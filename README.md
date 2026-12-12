@@ -4,10 +4,14 @@
 
 **开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。默认模拟执行，网络操作需单独开启。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，DevKey 与原客户端的协议也不兼容。
 
+## Mac 快速开始
+
+先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、复制手机配对码和 Codex MCP 配置。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式系统模式另需管理员审核策略、代码签名和 Apple 公证。
+
 ## 组件
 
 - [Mac 服务与 Codex MCP](devkey/src) 通过 Unix socket 校验本地用户，把授权绑定到连接、申请编号、机器、用户、项目和服务。项目是配置标签。同一用户的其他进程也可提交申请，审批时请核实操作。
-- [桌面控制台](devkey/desktop) 用于查看状态、切换预览和系统视图、紧急停止。执行日志保存在本机。
+- [桌面控制台](devkey/desktop) 用于首次配对、管理后台任务、查看状态、切换预览和系统视图、紧急停止。执行日志保存在本机。
 - [iPhone 客户端](phone) 支持手动配对、刷新申请、单次批准、会话批准、拒绝和撤销。使用 Secure Enclave，审批密钥要求当前设备的生物识别。尚未完成真机验证。
 - [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
 - [Cloudflare Worker](cloud/README.md) 提供可独立部署的公钥注册接口。注册默认关闭，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
@@ -24,7 +28,15 @@ cargo test --locked --manifest-path cloud/Cargo.toml
 cargo test --locked --manifest-path xtask/Cargo.toml
 ```
 
-测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。要在 Mac 上启动预览，先准备两个不同的 P-256 公钥（未压缩 SEC1 点，各自用标准 Base64 编码）。
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI，可运行下列独立测试，确认 Codex 实际启动 MCP 子进程并发现工具。测试会创建临时用户目录，不调用模型，也不需要用户的 Codex 会话。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
+```
+
+### 命令行预览
+
+如果不使用桌面后台注册，可选择手动启动。先准备两个不同的 P-256 公钥（未压缩 SEC1 点，各自用标准 Base64 编码）。
 
 ```sh
 cd devkey
@@ -41,7 +53,7 @@ cargo build --locked
 
 ## 部署边界
 
-系统模式支持[受限网络测试](docs/network.md)，也允许对管理员配置的一个 `devkey.test.*` 服务执行固定的 launchctl 操作，不接受任意 shell 命令。服务的二进制、配置、脚本和加载路径都必须由管理员控制。仓库内的 plist 仅供审查。正式发布前还需要签名安装器、升级与卸载、实机权限验证和安全审计。macOS 自身要求的系统扩展、隐私及 VPN 授权仍需按系统提示完成。
+系统模式支持[受限网络测试](docs/network.md)，也允许对管理员配置的一个 `devkey.test.*` 服务执行固定的 launchctl 操作，不接受任意 shell 命令。服务的二进制、配置、脚本和加载路径都必须由管理员控制。后台服务通过 SMAppService 注册。正式发布前仍需完成签名与公证、升级和卸载实测、实机权限验证和安全审计。macOS 自身要求的系统扩展、隐私及 VPN 授权仍需按系统提示完成。
 
 独立部署注册服务时，在 `cloud/` 内复制 `wrangler.example.toml` 为 `wrangler.toml`，配置独立 D1 数据库、HTTPS 域名及对应的 AUDIENCE，应用 [迁移](cloud/migrations) 并配置 Worker 自定义域名。使用 Rust wasm32-unknown-unknown 目标和 worker-build 构建。公开注册前应先配置限流、账号恢复和滥用防护。不要提交部署凭据、签名证书或个人配置。
 

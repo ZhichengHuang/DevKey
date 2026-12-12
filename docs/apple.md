@@ -13,7 +13,7 @@ cargo run --locked --manifest-path xtask/Cargo.toml -- mac
 
 mac 模式生成仅供本机测试的 ad hoc 签名 DevKey.app 和 DevKey.zip。每次构建写入新的 dist 子目录，失败时目录内可能有未签名的中间文件，仅使用成功退出时打印的路径。打包程序检查 plist、ARM64 架构、内嵌 CLI 和主应用签名。它不会安装守护进程，也不申请管理员权限。
 
-将 DevKey.app 放在自己的 Applications 目录，Codex MCP 的 command 和服务启动路径都可使用包内的 `Contents/Helpers/devkey`。打开应用前，按照[配对流程](../README.md)在终端启动 serve 和 bridge。退出桌面窗口不会终止后台进程。停止服务前先调用 stop，检查 recoveryRequired 为 false 后再退出进程。
+将应用放在稳定目录并参照[安装与后台服务](install.md)进行桌面配对。若选择手动调试，可使用包内的 `Contents/Helpers/devkey` 启动进程。同一模式只能使用一种启动方式。
 
 ## iPhone
 
@@ -34,7 +34,7 @@ cargo run --locked --manifest-path xtask/Cargo.toml -- ios
 
 ## 正式分发前
 
-mac-release 要求把 DEVKEY_MAC_IDENTITY 设置为钥匙串里的完整 Developer ID Application 身份。此模式开启 Hardened Runtime 与时间戳，依次签名内嵌 CLI 和应用，校验签名。生成 ZIP 不代表已通过公证。正式版需单独完成特权服务安装、升级、回滚与卸载设计，并用发行版实测。
+mac-release 要求把 DEVKEY_MAC_IDENTITY 设置为钥匙串里的完整 Developer ID Application 身份。此模式开启 Hardened Runtime 与时间戳，依次签名内嵌 CLI 和应用，校验签名。生成 ZIP 不代表已通过公证。发行包包含系统级 LaunchDaemon 及当前用户的系统桥，需在已公证版本中实测管理员批准、升级、回滚与卸载。
 
 对候选应用先用 `codesign -d --verbose=4` 确认 TeamIdentifier 和 runtime 标志并检查 entitlements。经发布者确认后才向 Apple 提交公证，接受后用 stapler 装订并验证，再重新制作 ZIP。在不同 Mac 上用 `spctl --assess --type execute --verbose=4` 验证下载后的应用。iOS 正式分发还需要 Apple Distribution 身份、匹配的描述文件、TestFlight 测试和隐私披露。
 

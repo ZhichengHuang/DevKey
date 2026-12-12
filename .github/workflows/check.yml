@@ -38,6 +38,16 @@ jobs:
         run: |
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin
           cargo test --manifest-path xtask/Cargo.toml --locked
+      - name: Verify discovery by the Codex CLI
+        run: |
+          tools="$(mktemp -d)"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            --output "$tools/codex.tgz" \
+            https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-aarch64-apple-darwin.tar.gz
+          echo "f6b0aa9a547a3e51c160103e7bc75d5070842e8986d9b134b52d25ee4b70ba34  $tools/codex.tgz" | shasum -a 256 --check
+          tar -xzf "$tools/codex.tgz" -C "$tools" codex-aarch64-apple-darwin
+          mv "$tools/codex-aarch64-apple-darwin" "$tools/codex"
+          PATH="$tools:$PATH" cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test codex -- --ignored --nocapture
       - name: Verify ad hoc Mac bundle and headless UI
         run: |
           cargo run --manifest-path xtask/Cargo.toml --locked -- mac
