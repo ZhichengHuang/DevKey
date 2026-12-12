@@ -1,0 +1,139 @@
+GOOGLE_AI_PRIVATE	Google AI	empty
+CLOUDFLARE_TURNSTILE	Turnstile	empty
+OPENAI_DATABASE	OpenAI	literal
+SESSION_POSTGRES	Session	referenceLike
+FLY_SECRET	Fly	referenceLike
+LOCAL_CREDENTIAL	General	literal
+DB_ID	Database	literal
+X_DB_ID	General	literal
+A-B.C	General	literal
+OPENROUTER_TEST	OpenRouter	empty
+my_openrouter_field	OpenRouter	empty
+OPENAI_TEST	OpenAI	literal
+my_openai_field	OpenAI	referenceLike
+ANTHROPIC_TEST	Anthropic	referenceLike
+my_anthropic_field	Anthropic	literal
+CLAUDE_API_TEST	Anthropic	literal
+my_claude_api_field	Anthropic	literal
+GEMINI_TEST	Google AI	literal
+my_gemini_field	Google AI	empty
+GOOGLE_AI_TEST	Google AI	empty
+my_google_ai_field	Google AI	literal
+GOOGLE_GENERATIVE_TEST	Google AI	referenceLike
+my_google_generative_field	Google AI	referenceLike
+REPLICATE_TEST	Replicate	literal
+my_replicate_field	Replicate	literal
+HUGGING_FACE_TEST	Hugging Face	literal
+my_hugging_face_field	Hugging Face	literal
+HUGGINGFACE_TEST	Hugging Face	empty
+my_huggingface_field	Hugging Face	empty
+HF__TEST	Hugging Face	literal
+my_hf__field	General	referenceLike
+FAL_TEST	fal.ai	referenceLike
+my_fal_field	fal.ai	literal
+XAI_TEST	xAI	literal
+my_xai_field	xAI	literal
+GROK_TEST	xAI	literal
+my_grok_field	xAI	empty
+STRIPE_TEST	Stripe	empty
+my_stripe_field	Stripe	literal
+GITHUB_TEST	GitHub OAuth	referenceLike
+my_github_field	GitHub OAuth	referenceLike
+REDDIT_TEST	Reddit	literal
+my_reddit_field	Reddit	literal
+PRODUCTHUNT_TEST	Product Hunt	literal
+my_producthunt_field	Product Hunt	literal
+PRODUCT_HUNT_TEST	Product Hunt	empty
+my_product_hunt_field	Product Hunt	empty
+PH__TEST	Product Hunt	literal
+my_ph__field	General	referenceLike
+DISCORD_TEST	Discord	referenceLike
+my_discord_field	Discord	literal
+SLACK_TEST	Slack	literal
+my_slack_field	Slack	literal
+GOOGLE_TEST	Google	literal
+my_google_field	Google	empty
+GCP__TEST	Google	empty
+my_gcp__field	General	literal
+GCLOUD__TEST	Google	referenceLike
+my_gcloud__field	General	referenceLike
+CLERK_TEST	Clerk	literal
+my_clerk_field	Clerk	literal
+AUTH0_TEST	Auth0	literal
+my_auth0_field	Auth0	literal
+AGORA_TEST	Agora	empty
+my_agora_field	Agora	empty
+TWILIO_TEST	Twilio	literal
+my_twilio_field	Twilio	referenceLike
+SENDGRID_TEST	SendGrid	referenceLike
+my_sendgrid_field	SendGrid	literal
+RESEND_TEST	Resend	literal
+my_resend_field	Resend	literal
+SUPABASE_TEST	Supabase	literal
+my_supabase_field	Supabase	empty
+TURSO_TEST	Turso	empty
+my_turso_field	Turso	literal
+UPSTASH_TEST	Upstash	referenceLike
+my_upstash_field	Upstash	referenceLike
+NEON_TEST	Neon	literal
+my_neon_field	Neon	literal
+DATABASE_TEST	Database	literal
+my_database_field	Database	literal
+DB__TEST	Database	empty
+my_db__field	General	empty
+REDIS_TEST	Redis	literal
+my_redis_field	Redis	referenceLike
+EXPO_TEST	Expo	referenceLike
+my_expo_field	Expo	literal
+DAYTONA_TEST	Daytona	literal
+my_daytona_field	Daytona	literal
+MAPBOX_TEST	Mapbox	literal
+my_mapbox_field	Mapbox	empty
+OPENWEATHER_TEST	OpenWeather	empty
+my_openweather_field	OpenWeather	literal
+COINBASE_TEST	Coinbase	referenceLike
+my_coinbase_field	Coinbase	referenceLike
+ALCHEMY_TEST	Alchemy	literal
+my_alchemy_field	Alchemy	literal
+WALLET_CONNECT_TEST	WalletConnect	literal
+my_wallet_connect_field	WalletConnect	literal
+WALLETCONNECT_TEST	WalletConnect	empty
+my_walletconnect_field	WalletConnect	empty
+PIMLICO_TEST	Pimlico	literal
+my_pimlico_field	Pimlico	referenceLike
+ETHERSCAN_TEST	Etherscan	referenceLike
+my_etherscan_field	Etherscan	literal
+TINA_TEST	TinaCMS	literal
+my_tina_field	TinaCMS	literal
+NOTION_TEST	Notion	literal
+my_notion_field	Notion	empty
+PLAUSIBLE_TEST	Plausible	empty
+my_plausible_field	Plausible	literal
+FORMSPREE_TEST	Formspree	referenceLike
+my_formspree_field	Formspree	referenceLike
+TURNSTILE_TEST	Turnstile	literal
+my_turnstile_field	Turnstile	literal
+CLOUDFLARE_TEST	Cloudflare	literal
+my_cloudflare_field	Cloudflare	literal
+R2__TEST	Cloudflare	empty
+my_r2__field	General	empty
+NPM_TEST	npm	literal
+my_npm_field	General	referenceLike
+AWS_TEST	AWS	referenceLike
+my_aws_field	General	literal
+EC2__TEST	AWS	literal
+my_ec2__field	General	literal
+VERCEL_TEST	Vercel	literal
+my_vercel_field	Vercel	empty
+FLY_TEST	Fly	empty
+my_fly_field	Fly	literal
+SENTRY_TEST	Sentry	referenceLike
+my_sentry_field	Sentry	referenceLike
+CLICKHOUSE_TEST	ClickHouse	literal
+my_clickhouse_field	ClickHouse	literal
+SANDBANK_TEST	Sandbank	literal
+my_sandbank_field	Sandbank	literal
+SANDBOX_TEST	Sandbank	empty
+my_sandbox_field	Sandbank	empty
+SESSION_TEST	Session	literal
+my_session_field	Session	referenceLike

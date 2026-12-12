@@ -26,6 +26,7 @@ mod grant_mcp;
 mod models_http;
 mod notify;
 mod pauses;
+mod scan;
 mod storage;
 const SYSTEM: &str = "/Library/DevKey";
 const MAX: u64 = 16 * 1024;
@@ -822,7 +823,13 @@ async fn serve_mcp(
 }
 #[tokio::main(worker_threads = 3)]
 async fn main() -> Result<()> {
-    let mut args = env::args().skip(1).collect::<Vec<_>>();
+    let mut args = env::args_os()
+        .skip(1)
+        .map(|s| {
+            s.into_string()
+                .map_err(|_| anyhow::anyhow!("invalid argument encoding"))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let system = args.first().is_some_and(|v| v == "--system");
     if system {
         args.remove(0);
@@ -833,6 +840,10 @@ async fn main() -> Result<()> {
         (uid() == 0) == (system && matches!(cmd, "serve" | "replace-phone")),
         "root is required and allowed only for system serve or offline system replace-phone"
     );
+    if cmd == "scan" {
+        ensure!(!system, "local project files only");
+        return scan::run(&args[1..]);
+    }
     if cmd == "deploy-mcp" {
         ensure!(
             !system && args.len() == 3,
@@ -1016,7 +1027,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | scan [--check] [--compare] FILE... | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())
