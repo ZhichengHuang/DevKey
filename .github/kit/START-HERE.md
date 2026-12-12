@@ -55,6 +55,10 @@ xcrun simctl launch booted dev.devkey.phone
 
 上面的 preview 测试会在隔离目录中启动签发器、手机桥和独立的状态查询进程，用临时手机签名验证批准与撤销。使用自己已配对的手机时，请参照 source/docs/grants.md 显式启用测试签发器，在独立终端运行 grant-status，向 grant-test 传入本地状态端口。确认输出包含 retirementConfirmed 为 true，测试后关闭状态进程。这不会转发请求或调用模型。独立查询协议、失败条件与部署限制见 source/gateway/README.md。
 
+## 暂停特定网关环境
+
+按 source/docs/environments.md 在 Mac 接入设置中读取已配置环境，或在配对 iPhone 的相关申请上确认暂停。暂停覆盖这台 Mac 预览服务下该环境的所有测试令牌与模型列表授权。检查是否已经保存，恢复需要停服并在 Mac 本机操作。自动化测试包括临时密钥审批、重启后仍暂停、恢复后旧令牌失效。
+
 ## 可选的真实外部请求
 
 模型列表读取默认关闭。按 source/docs/catalog.md 单独启用后，普通用户预览服务可以在手机批准后向 OpenAI 或 Anthropic 实际发起一次 HTTPS GET，使用 Mac 钥匙串中的测试密钥。请先在隔离设备通过拒绝路径验收。上面的自动化测试使用临时凭据与回环服务器，不需要真实密钥。不要把服务商密钥放在配置、命令参数或 Codex 对话中。

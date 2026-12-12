@@ -64,13 +64,17 @@ cp -n devkey/macos/gateway.example.json "$HOME/.devkey/gateway.json"
 
 | 请求 | 行为 |
 | --- | --- |
-| `{"action":"list"}` | 返回当前测试池、服务、环境、受众和临时公钥 |
+| `{"action":"list"}` | 返回当前测试池、服务、环境、暂停标记 paused、受众和临时公钥 |
 | `{"action":"request","provider":"openai","reason":"本机验证"}` | 返回 scope.id，等待手机决定。相同申请在本连接内复用 |
 | `{"action":"status","id":"申请 ID"}` | 查看状态。只有 active 可以尝试领取或续期 |
 | `{"action":"collect","id":"申请 ID"}` | 批准后 60 秒内领取一次。返回 token、expires、renewAfter、renewUntil，时间为 Unix 秒 |
 | `{"action":"renew","id":"申请 ID"}` | 仅在明确允许续期时使用。达到 renewAfter 且尚未到 expires 时可轮换。renewAfter 为空则不能续期 |
 | `{"action":"check","id":"申请 ID","provider":"openai","token":"当前令牌"}` | 在本地验证签名、受众、期限、环境、服务、连接、最新令牌编号和实时授权状态。不会发送外部请求 |
 | `{"action":"finish"}` | 结束本连接的申请和令牌 |
+
+## 暂停所有会话的授权
+
+在[环境暂停说明](environments.md)中查看手机二次确认、Mac 本机控制、保存失败和停服恢复流程。暂停期间 grants 仍支持 list、status 和 finish，无法申请、领取、续期或通过校验。同环境的服务商模型列表也会暂停。
 
 ## 权限和故障边界
 
