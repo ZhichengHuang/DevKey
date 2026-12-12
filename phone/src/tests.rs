@@ -94,11 +94,15 @@ fn missing_pairing() {
     let brief = std::time::Duration::from_millis(250);
     app.wait_for_gone("拒绝", brief).unwrap();
     app.wait_for_gone("撤销现有授权", brief).unwrap();
-    app.wait_for_gone("注册或验证账号", brief).unwrap();
+    app.wait_for_gone("注册并登录", brief).unwrap();
     app.press("独立部署账号设置").unwrap();
-    app.wait_for("注册或验证账号").unwrap();
+    app.wait_for("注册并登录").unwrap();
+    app.wait_for("登录已有账号").unwrap();
+    app.press("登录已有账号").unwrap();
+    app.wait_for("请输入账号域名").unwrap();
+    app.wait_for_gone("退出所有会话", brief).unwrap();
     app.press("收起账号设置").unwrap();
-    app.wait_for_gone("注册或验证账号", brief).unwrap();
+    app.wait_for_gone("注册并登录", brief).unwrap();
     app.press("刷新申请").unwrap();
     app.wait_for("请填写 HTTPS 域名和 Mac 配对码").unwrap();
 }

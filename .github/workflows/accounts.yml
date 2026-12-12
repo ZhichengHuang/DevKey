@@ -37,7 +37,7 @@ jobs:
           cargo build --locked --example local-proof
           worker-build --release --no-opt
           git diff --exit-code -- Cargo.lock
-      - name: Run isolated Worker and D1 registration checks
+      - name: Verify isolated D1 registration, signed sessions and account boundaries
         shell: bash
         run: |
           set -euo pipefail
@@ -70,18 +70,33 @@ jobs:
             exit 1
           }
           post() {
-            local code
+            local code path="${3:-register}"
+            local -a headers=()
+            if [[ -n "${4:-}" ]]; then headers=(-H "Authorization: Bearer $4"); fi
             code="$(curl --noproxy '*' --insecure --silent --show-error --max-time 5 \
-              --json "$1" -o "$scratch/response" -w '%{http_code}' "$url")"
+              "${headers[@]}" --json "$1" -D "$scratch/headers" -o "$scratch/response" \
+              -w '%{http_code}' "${url%/*}/$path")"
             if [[ "$code" != "$2" ]]; then
-              echo "Expected $2 but got $code" >&2
+              echo "Expected $2 on $path but got $code at line ${BASH_LINENO[0]}" >&2
               exit 1
             fi
+            grep -iq '^cache-control: no-store' "$scratch/headers"
+          }
+          session() { post "$(jq -c ".sessions[$2].login" <<<"$1")" "$3" session; }
+          secret() { jq -er ".sessions[$2].secret" <<<"$1"; }
+          identify() {
+            post '{}' 200 me "$1"
+            jq -e --arg owner "$2" --argjson count "$3" '.account_id==$owner and .active_sessions==$count and .expires>now' "$scratch/response" >/dev/null
           }
           wrangler d1 migrations apply "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1"
           start_worker open
-          alice="$(target/debug/examples/local-proof)"
-          bob="$(target/debug/examples/local-proof)"
+          a="$(target/debug/examples/local-proof --sessions)"
+          b="$(target/debug/examples/local-proof --sessions)"
+          alice="$(jq -c .registration <<<"$a")"
+          bob="$(jq -c .registration <<<"$b")"
+          session "$a" 1 403
+          session "$a" 0 200
+          session "$a" 0 403
           post "$alice" 200
           first="$(jq -er '.account_id | select(test("^[A-Za-z0-9_-]{43}$"))' "$scratch/response")"
           post "$alice" 200
@@ -92,12 +107,41 @@ jobs:
           post "$(jq --arg key "$(jq -r .public_key <<<"$bob")" '.public_key=$key' <<<"$alice")" 403
           post '{}' 400
           post "$(printf '%02049d' 0)" 413
+          session "$a" 1 200
+          session "$b" 1 200
+          a0="$(secret "$a" 0)"
+          a1="$(secret "$a" 1)"
+          b1="$(secret "$b" 1)"
+          identify "$a0" "$first" 2
+          identify "$b1" "$second" 1
+          post '{}' 403 me
+          post '{}' 403 me "$(jq -r '.sessions[0].login.session_hash' <<<"$a")"
+          post '{}' 403 me "$first"
+          post "{\"owner\":\"$second\"}" 400 logout-all "$a0"
+          post '{}' 200 logout "$a0"
+          post '{}' 403 me "$a0"
+          session "$a" 0 403
+          identify "$a1" "$first" 1
+          session "$a" 2 200
+          post '{}' 200 logout-all "$a1"
+          post '{}' 403 me "$a1"
+          post '{}' 403 me "$(secret "$a" 2)"
+          identify "$b1" "$second" 1
+          session "$a" 3 200
+          session "$b" 2 200
+          expired="$(jq -er '.sessions[2].login.session_hash|select(test("^[A-Za-z0-9_-]{43}$"))' <<<"$b")"
           stop_worker
           wrangler d1 execute "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1" \
             --command "SELECT COUNT(*) AS total FROM accounts" --json | jq -e '.[0].results[0].total == 2'
           wrangler d1 execute "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1" \
             --command "UPDATE accounts SET disabled=1 WHERE id='$first'" --json | jq -e '.[0].success'
+          wrangler d1 execute "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1" \
+            --command "UPDATE sessions SET issued=unixepoch()-901, expires=unixepoch()-1 WHERE session_hash='$expired'" --json | jq -e '.[0].success'
           start_worker open
+          post '{}' 403 me "$(secret "$a" 3)"
+          post '{}' 403 me "$(secret "$b" 2)"
+          identify "$b1" "$second" 1
+          session "$a" 4 403
           post "$alice" 403
           post "$bob" 200
           start_worker closed
@@ -105,4 +149,13 @@ jobs:
           post "$bob" 200
           test "$(jq -r .account_id "$scratch/response")" = "$second"
           post "$(target/debug/examples/local-proof)" 403
-          echo "Two independent accounts, disabled key, closed enrollment and malformed requests verified."
+          session "$b" 3 200
+          identify "$b1" "$second" 2
+          session "$(target/debug/examples/local-proof --sessions)" 0 403
+          stop_worker
+          wrangler d1 execute "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1" \
+            --command "UPDATE accounts SET disabled=0 WHERE id='$first'" --json | jq -e '.[0].success'
+          start_worker closed
+          post '{}' 403 me "$(secret "$a" 3)"
+          identify "$b1" "$second" 2
+          echo "Owner isolation, one-use proofs, expiry, logout and account disablement verified."

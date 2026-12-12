@@ -1,7 +1,11 @@
 //! Mint a single ephemeral proof for the local Wrangler integration test.
-use base64::{Engine, engine::general_purpose::STANDARD};
-use devkey_cloud::{Registration, message};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use devkey_cloud::{Login, Registration, message, session_hash};
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use rand_core::RngCore;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
@@ -18,5 +22,28 @@ fn main() {
         timestamp,
         signature: STANDARD.encode(sig.to_der()),
     };
-    println!("{}", serde_json::to_string(&proof).unwrap());
+    if std::env::args().nth(1).as_deref() == Some("--sessions") {
+        // Local test harness only. No long-term secret is written to disk.
+        let session = |enroll| {
+            let mut bytes = [0; 32];
+            rand_core::OsRng.fill_bytes(&mut bytes);
+            let secret = URL_SAFE_NO_PAD.encode(bytes);
+            let mut login = Login {
+                public_key: proof.public_key.clone(),
+                timestamp,
+                enroll,
+                session_hash: session_hash(origin, &secret).unwrap(),
+                signature: String::new(),
+            };
+            let sig: Signature = key.sign(login.message(origin).as_bytes());
+            login.signature = STANDARD.encode(sig.to_der());
+            serde_json::json!({"login":login,"secret":secret})
+        };
+        println!(
+            "{}",
+            serde_json::json!({"registration":proof,"sessions":[session(true),session(false),session(false),session(false),session(false)]})
+        );
+    } else {
+        println!("{}", serde_json::to_string(&proof).unwrap());
+    }
 }

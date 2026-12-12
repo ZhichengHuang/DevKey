@@ -1,0 +1,349 @@
+//! Volatile self-hosted account sessions. No token or signing material is
+//! available to the Mac approval bridge or its pairing UI.
+use super::{enclave, now, origin};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use devkey_cloud::{SESSION_SECONDS, SessionInfo, session_hash};
+use nsh_base::{button, input, theme};
+use nsh_core::prelude::*;
+use std::{rc::Rc, time::Duration};
+use zeroize::Zeroizing;
+
+#[derive(PartialEq)]
+struct Session {
+    origin: String,
+    id: String,
+    secret: Zeroizing<String>,
+    expires: u64,
+}
+
+#[derive(Copy, Clone, PartialEq)]
+enum Action {
+    Enroll,
+    Login,
+    Refresh,
+    Logout,
+    LogoutAll,
+}
+
+fn validate(body: &str, expected: &str, at: u64) -> Result<SessionInfo> {
+    ensure!(body.len() <= 1024, "large account response");
+    let state: SessionInfo = serde_json::from_str(body)?;
+    ensure!(
+        state.account_id == expected
+            && state.active_sessions > 0
+            && state.expires > at
+            && state.expires - at <= SESSION_SECONDS + 90,
+        "invalid session"
+    );
+    Ok(state)
+}
+async fn send(mut req: HttpRequest) -> Result<(u16, String)> {
+    req.follow_redirects = false;
+    req.cache = nsh_core::platform::HttpCache::NoStore;
+    let reply = fetch(req.header("Content-Type", "application/json"))
+        .await
+        .map_err(|_| anyhow::anyhow!("offline"))?;
+    let body = reply.text();
+    ensure!(body.len() <= 1024, "large account response");
+    Ok((reply.status(), body))
+}
+async fn start(site: String, enroll: bool) -> Result<(Rc<Session>, u64)> {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(bytes.as_mut()).map_err(|_| anyhow::anyhow!("no device entropy"))?;
+    let secret = Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice()));
+    let hash = session_hash(&site, &secret).context("invalid commitment")?;
+    let proof = enclave::login(&site, now(), hash, enroll)?;
+    let id = proof
+        .account_id(&site, now())
+        .context("invalid signature")?;
+    let (status, body) = send(HttpRequest::post(
+        format!("{site}/v1/session"),
+        serde_json::to_vec(&proof)?,
+    ))
+    .await?;
+    ensure!(status == 200, "session refused");
+    let info = validate(&body, &id, now())?;
+    Ok((
+        Rc::new(Session {
+            origin: site,
+            id,
+            secret,
+            expires: info.expires,
+        }),
+        info.active_sessions,
+    ))
+}
+impl Session {
+    fn request(&self, action: Action, at: u64) -> Result<HttpRequest> {
+        ensure!(self.expires > at, "session expired");
+        let path = match action {
+            Action::Refresh => "me",
+            Action::Logout => "logout",
+            Action::LogoutAll => "logout-all",
+            _ => anyhow::bail!("invalid session action"),
+        };
+        // The destination is fixed at login. Never consult an editable field.
+        let mut req = HttpRequest::post(format!("{}/v1/{path}", self.origin), b"{}".to_vec())
+            .header("Authorization", format!("Bearer {}", self.secret.as_str()));
+        req.follow_redirects = false;
+        Ok(req)
+    }
+    async fn call(&self, action: Action) -> Result<Option<u64>> {
+        let (status, body) = send(self.request(action, now())?).await?;
+        if status == 403 {
+            return Ok(None);
+        }
+        ensure!(status == 200, "session refused");
+        if action == Action::Refresh {
+            let info = validate(&body, &self.id, now())?;
+            ensure!(info.expires == self.expires, "unexpected expiry change");
+            return Ok(Some(info.active_sessions));
+        }
+        let receipt: serde_json::Value = serde_json::from_str(&body)?;
+        ensure!(receipt["signed_out"] == true, "unknown result");
+        Ok(Some(0))
+    }
+}
+
+// Placed in the app root so folding the account settings does not abandon
+// live credentials. No session is ever serialized to Keychain or preferences.
+#[derive(Clone, Copy)]
+pub(super) struct Panel {
+    domain: Signal<String>,
+    current: Signal<Option<Rc<Session>>>,
+    busy: Signal<bool>,
+    confirm: Signal<bool>,
+    info: Signal<String>,
+}
+impl Panel {
+    pub(super) fn new() -> Self {
+        let panel = Self {
+            domain: signal(String::new()),
+            current: signal(None),
+            busy: signal(false),
+            confirm: signal(false),
+            info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
+        };
+        set_interval(Duration::from_secs(5), move || {
+            if !panel.busy.get()
+                && panel
+                    .current
+                    .with(|v| v.as_ref().is_some_and(|s| s.expires <= now()))
+            {
+                panel.clear("会话已过期，请重新登录");
+            }
+        });
+        panel
+    }
+    fn clear(self, note: &str) {
+        self.current.set(None);
+        self.confirm.set(false);
+        self.info.set(note.into());
+    }
+    fn active(self, session: &Session, count: u64) {
+        let remaining = session.expires.saturating_sub(now()).div_ceil(60);
+        self.info.set(format!(
+            "已登录 · {}\n账号 ID · {}\n有效会话 {count} 个 · 查询时剩余约 {remaining} 分钟",
+            session.origin, session.id
+        ));
+    }
+    fn perform(self, action: Action) {
+        if self.busy.get() {
+            return;
+        }
+        if action == Action::LogoutAll && !self.confirm.get() {
+            self.confirm.set(true);
+            self.info
+                .set("将退出此账号的所有会话，Mac 配对不受影响。".into());
+            return;
+        }
+        self.confirm.set(false);
+        if let Some(session) = self.current.get() {
+            if matches!(action, Action::Enroll | Action::Login) {
+                return;
+            }
+            self.busy.set(true);
+            self.info.set("正在联系账号服务…".into());
+            spawn(async move {
+                match session.call(action).await {
+                    Ok(Some(n)) if action == Action::Refresh => self.active(&session, n),
+                    Ok(Some(_)) => self.clear("已退出登录"),
+                    Ok(None) => self.clear("会话已失效，请重新登录"),
+                    Err(_) if action == Action::Refresh => {
+                        self.info.set("未能验证会话，请检查网络后重试".into())
+                    }
+                    Err(_) => {
+                        self.clear("已清除本机会话，服务端退出未确认。请重新登录并退出所有会话。")
+                    }
+                }
+                self.busy.set(false);
+            });
+        } else {
+            if !matches!(action, Action::Enroll | Action::Login) {
+                return;
+            }
+            let Ok(site) = origin(&self.domain.get()) else {
+                self.info.set("请输入账号域名".into());
+                return;
+            };
+            self.busy.set(true);
+            self.info.set("正在验证本站专用密钥…".into());
+            spawn(async move {
+                match start(site, action == Action::Enroll).await {
+                    Ok((session, count)) => {
+                        self.active(&session, count);
+                        self.current.set(Some(session));
+                    }
+                    Err(_) => self
+                        .info
+                        .set("未能登录，请核对本站注册设置、生物识别和设备时间".into()),
+                }
+                self.busy.set(false);
+            });
+        }
+    }
+    pub(super) fn view(self) -> impl IntoElement {
+        let control = move |label: &'static str, action: Action| {
+            button()
+                .disabled(move || self.busy.get())
+                .disabled_style(|s| s.opacity(0.5))
+                .items_center()
+                .p_3()
+                .bg(move || theme().primary)
+                .rounded(px(10.))
+                .on_press(move || self.perform(action))
+                .child(
+                    text(move || {
+                        if action == Action::LogoutAll && self.confirm.get() {
+                            "确认退出所有会话"
+                        } else {
+                            label
+                        }
+                    })
+                    .text_color(move || theme().primary_foreground),
+                )
+        };
+        view()
+            .gap_2()
+            .p_3()
+            .bg(move || theme().secondary)
+            .rounded(px(12.))
+            .child(text("独立部署账号").text_size(px(18.)))
+            .child(text(move || self.info.get()))
+            .child(
+                when(
+                    move || self.current.with(Option::is_some),
+                    move || {
+                        view()
+                            .gap_2()
+                            .child(control("刷新会话", Action::Refresh))
+                            .child(control("退出登录", Action::Logout))
+                            .child(control("退出所有会话", Action::LogoutAll))
+                    },
+                )
+                .otherwise(move || {
+                    view()
+                        .gap_2()
+                        .child(
+                            input()
+                                .value(move || self.domain.get())
+                                .placeholder("账号域名，如 accounts.example.com")
+                                .on_change(move |s: &str| {
+                                    if !self.busy.get() {
+                                        self.domain.set(s.trim().to_ascii_lowercase());
+                                        self.info.set(
+                                            "登录有效期为 15 分钟，退出应用后需重新登录。".into(),
+                                        );
+                                    }
+                                })
+                                .p_3()
+                                .border_1()
+                                .border_color(move || theme().input)
+                                .text_color(move || theme().foreground)
+                                .rounded(px(10.)),
+                        )
+                        .child(control("登录已有账号", Action::Login))
+                        .child(control("注册并登录", Action::Enroll))
+                }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> Session {
+        Session {
+            origin: "https://accounts.example.org".into(),
+            id: "alice".into(),
+            secret: Zeroizing::new("session-secret".into()),
+            expires: 100,
+        }
+    }
+
+    #[test]
+    fn session_calls_pin_origin_and_reject_expiry_and_wrong_purpose() {
+        let active = session();
+        for (action, endpoint) in [
+            (Action::Refresh, "me"),
+            (Action::Logout, "logout"),
+            (Action::LogoutAll, "logout-all"),
+        ] {
+            let req = active.request(action, 99).unwrap();
+            assert!(!req.follow_redirects);
+            assert_eq!(
+                req.url,
+                format!("https://accounts.example.org/v1/{endpoint}")
+            );
+            assert_eq!(
+                req.headers,
+                vec![(
+                    "Authorization".to_owned(),
+                    "Bearer session-secret".to_owned()
+                )]
+            );
+            assert!(active.request(action, 100).is_err());
+        }
+        assert!(active.request(Action::Login, 99).is_err());
+        assert!(active.request(Action::Enroll, 99).is_err());
+    }
+
+    #[test]
+    fn only_expected_identity_and_bounded_expiry_are_shown() {
+        let state = |expires: u64, count: u64| {
+            serde_json::json!({"account_id":"alice","expires":expires,"active_sessions":count})
+                .to_string()
+        };
+        assert!(validate(&state(200, 2), "alice", 150).is_ok());
+        assert!(validate(&state(200, 2), "bob", 150).is_err());
+        assert!(validate(&state(200, 2), "alice", 200).is_err());
+        assert!(validate(&state(200, 0), "alice", 150).is_err());
+        assert!(validate(&state(10000, 1), "alice", 150).is_err());
+    }
+
+    #[component]
+    fn SignedIn() -> impl IntoElement {
+        let panel = Panel::new();
+        let mut user = session();
+        user.expires = now() + 300;
+        panel.current.set(Some(Rc::new(user)));
+        panel.view()
+    }
+
+    #[test]
+    fn other_sessions_require_confirmation() {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                SignedIn,
+            >()))
+            .unwrap();
+        app.wait_for("退出登录").unwrap();
+        app.wait_for("刷新会话").unwrap();
+        app.press("退出所有会话").unwrap();
+        app.wait_for("确认退出所有会话").unwrap();
+        app.wait_for_gone("注册并登录", Duration::from_millis(200))
+            .unwrap();
+    }
+}

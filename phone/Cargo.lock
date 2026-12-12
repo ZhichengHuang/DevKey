@@ -734,6 +734,7 @@ dependencies = [
  "devkey",
  "devkey-cloud",
  "devkey-protocol",
+ "getrandom 0.2.17",
  "nsh-base",
  "nsh-core",
  "nsh-engine",
@@ -744,6 +745,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

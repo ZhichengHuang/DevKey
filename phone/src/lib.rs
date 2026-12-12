@@ -8,11 +8,12 @@ use serde::Deserialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+mod account;
 #[cfg(target_os = "ios")]
 mod enclave;
 #[cfg(not(target_os = "ios"))]
 mod enclave {
-    pub fn registration(_: &str, _: u64) -> anyhow::Result<devkey_cloud::Registration> {
+    pub fn login(_: &str, _: u64, _: String, _: bool) -> anyhow::Result<devkey_cloud::Login> {
         anyhow::bail!("Requires iPhone")
     }
     pub fn saved() -> Option<(String, String)> {
@@ -195,79 +196,6 @@ fn describe(e: &Entry) -> String {
     )
 }
 
-async fn register(host: &str) -> Result<String> {
-    let origin = origin(host)?;
-    let proof = enclave::registration(&origin, now())?;
-    let expected = proof
-        .account_id(&origin, now())
-        .context("invalid account proof")?;
-    let mut req = HttpRequest::post(format!("{origin}/v1/register"), serde_json::to_vec(&proof)?)
-        .header("Content-Type", "application/json");
-    req.follow_redirects = false;
-    let reply = fetch(req).await.map_err(|_| anyhow::anyhow!("offline"))?;
-    ensure!(reply.status() == 200, "registration rejected");
-    let body = reply.text();
-    ensure!(body.len() <= 1024, "oversize");
-    let result: serde_json::Value = serde_json::from_str(&body)?;
-    ensure!(result["account_id"] == expected, "account mismatch");
-    Ok(expected)
-}
-
-fn account() -> impl IntoElement {
-    let host = signal(String::new());
-    let busy = signal(false);
-    let info = signal("独立账号不影响 Mac 审批。只在你信任的站点注册。".to_owned());
-    view()
-        .gap_2()
-        .p_3()
-        .bg(move || theme().secondary)
-        .rounded(px(12.))
-        .child(text("独立部署账号").text_size(px(18.)))
-        .child(
-            input()
-                .value(move || host.get())
-                .placeholder("账号域名，如 accounts.example.com")
-                .on_change(move |s: &str| {
-                    host.set(s.trim().to_ascii_lowercase());
-                    info.set("注册时会发送本站专用公钥和签名".into())
-                })
-                .p_3()
-                .border_1()
-                .border_color(move || theme().input),
-        )
-        .child(
-            button()
-                .p_3()
-                .bg(move || theme().primary)
-                .rounded(px(10.))
-                .on_press(move || {
-                    if busy.get() {
-                        return;
-                    }
-                    let domain = host.get();
-                    if origin(&domain).is_err() {
-                        info.set("请输入账号域名".into());
-                        return;
-                    }
-                    busy.set(true);
-                    info.set("正在验证本站专用密钥…".into());
-                    spawn(async move {
-                        let result = register(&domain).await;
-                        if domain == host.get() {
-                            info.set(match result {
-                                Ok(id) => format!("已验证 · {domain}\n账号 ID · {id}"),
-                                Err(_) => {
-                                    "未完成注册或验证，请检查生物识别、站点设置和设备时间".into()
-                                }
-                            });
-                        }
-                        busy.set(false);
-                    });
-                })
-                .child(text("注册或验证账号").text_color(move || theme().primary_foreground)),
-        )
-        .child(text(move || info.get()))
-}
 #[native_module("devkey/phone")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();
@@ -279,6 +207,7 @@ pub fn App() -> impl IntoElement {
     let linked = signal(!saved_code.is_empty());
     let settings = signal(saved_code.is_empty());
     let accounts = signal(false);
+    let panel = account::Panel::new();
     let host = signal(saved_host);
     let mac = signal(saved_code);
     let rows = signal(Vec::<Entry>::new());
@@ -593,7 +522,7 @@ pub fn App() -> impl IntoElement {
                                 .text_color(move || theme().muted_foreground),
                             ),
                     )
-                    .child(when(move || accounts.get(), account)),
+                    .child(when(move || accounts.get(), move || panel.view())),
             ),
         )
 }
