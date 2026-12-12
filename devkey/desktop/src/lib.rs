@@ -59,6 +59,19 @@ fn describe(state: Option<Value>) -> (String, String, String) {
     };
     let name = |k: &str| snapshot[k].as_str().unwrap_or("—").to_string();
     let mut entries = Vec::new();
+    for paused in snapshot["pausedEnvironments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let env = paused["environment"].as_str().unwrap_or("—");
+        let note = if paused["saved"] == true {
+            "已保存 · 恢复需停服"
+        } else {
+            "未保存 · 请重试暂停，暂勿重启"
+        };
+        entries.push(format!("网关环境 {env} 已暂停 · {note}"));
+    }
     for g in snapshot["grants"].as_array().into_iter().flatten() {
         let status = match g["state"].as_str() {
             Some("waiting") => "等待 iPhone 确认".to_string(),
@@ -296,6 +309,7 @@ mod tests {
         h.wait_for("首次配对").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
         h.wait_for("检查网络设置").unwrap();
+        h.wait_for("读取已配置环境").unwrap();
         h.wait_for("核对手机").unwrap();
         h.wait_for("撤销手机").unwrap();
         h.press("撤销手机").unwrap();

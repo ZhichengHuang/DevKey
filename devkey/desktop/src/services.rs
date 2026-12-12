@@ -7,6 +7,8 @@ pub enum Action {
     Inspect,
     CheckNetwork,
     InspectPhone,
+    Environments,
+    Pause(usize),
     RevokePhone,
     ReplacePhone,
     Enable,
@@ -29,6 +31,7 @@ enum Job {
 pub enum Output {
     Message(String),
     Phone(String, String),
+    Environments(Vec<String>),
     Copy(String),
 }
 type Result<T> = std::result::Result<T, String>;
@@ -238,7 +241,56 @@ pub fn replace_preview(old: &str, keys: &str) -> Result<Output> {
         "预览已换机。请核对新手机指纹，再启用服务并复制新配对码。".into(),
     ))
 }
+fn read_environments(state: &serde_json::Value) -> Result<Vec<String>> {
+    let names = state["configuredEnvironments"]
+        .as_array()
+        .ok_or("请更新本机 DevKey 服务")?;
+    if state["service"] != "preview" || names.len() > 2 {
+        return Err("网关环境列表异常".into());
+    }
+    names
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .filter(|s| {
+                    (1..=63).contains(&s.len())
+                        && s.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                        && !s.starts_with('-')
+                        && !s.ends_with('-')
+                })
+                .map(str::to_owned)
+                .ok_or("网关环境名称无效".into())
+        })
+        .collect()
+}
+
+fn pause_message(env: &str, state: &serde_json::Value) -> Result<String> {
+    if state["environment"] != env || state["state"] != "paused" {
+        return Err("未确认暂停，请核对授权状态".into());
+    }
+    if state["saved"] != true {
+        return Err(format!(
+            "{env} 已暂停，未确认保存。请检查磁盘，重试暂停，暂勿重启。"
+        ));
+    }
+    Ok(format!("{env} 已暂停并保存。恢复需停服后在本机操作。"))
+}
+
+pub fn pause(env: &str) -> Result<Output> {
+    let state = super::request_body(
+        false,
+        serde_json::json!({"kind":"pause-environment","environment":env}),
+    )
+    .ok_or("未确认暂停，请核对授权状态")?;
+    pause_message(env, &state).map(Output::Message)
+}
+
 pub fn run(system: bool, action: Action) -> Result<Output> {
+    if action == Action::Environments && !system {
+        let state = super::request(false, "status").ok_or("请先启用预览服务")?;
+        return read_environments(&state).map(Output::Environments);
+    }
     if action == Action::InspectPhone {
         let state = super::request(system, "status").ok_or("请先启用授权服务")?;
         return phone_state(&state);
@@ -508,5 +560,37 @@ mod tests {
                 .contains(r#"args = ["--system", "mcp"]"#)
         );
         assert!(!snippet("/Users/App User/bin", false).contains("--system"));
+    }
+
+    #[test]
+    fn pauses_match_the_exact_preview_environment_and_require_confirmation() {
+        use serde_json::json;
+        assert_eq!(
+            read_environments(
+                &json!({"service":"preview","configuredEnvironments":["demo","test-two"]})
+            )
+            .unwrap(),
+            ["demo", "test-two"]
+        );
+        for state in [
+            json!({"service":"network-only","configuredEnvironments":["demo"]}),
+            json!({"service":"preview","configuredEnvironments":["bad\nname"]}),
+            json!({"service":"preview","configuredEnvironments":["demo","two","three"]}),
+        ] {
+            assert!(read_environments(&state).is_err())
+        }
+        let mut reply = json!({"state":"paused","environment":"demo","saved":true});
+        assert!(
+            pause_message("demo", &reply)
+                .unwrap()
+                .contains("已暂停并保存")
+        );
+        assert!(pause_message("other", &reply).is_err());
+        reply["saved"] = json!(false);
+        assert!(
+            pause_message("demo", &reply)
+                .unwrap_err()
+                .contains("暂勿重启")
+        );
     }
 }

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use devkey_protocol::{Network, grant, wire};
+use devkey_protocol::{Network, PAUSE_ENVIRONMENT, grant, wire};
 use devkey_protocol::{Phone, Scope, catalog};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
@@ -47,6 +47,7 @@ struct Entry {
 impl Entry {
     fn offers(&self, kind: &str) -> bool {
         match (self.state.as_str(), kind) {
+            ("waiting" | "active", PAUSE_ENVIRONMENT) => self.scope.environment().is_some(),
             ("waiting", "deny") | ("active" | "applied", "revoke") => true,
             ("waiting", "once") => {
                 self.scope.operation == "service.restart"
@@ -60,7 +61,15 @@ impl Entry {
     }
 }
 #[derive(Deserialize)]
+struct Paused {
+    environment: String,
+    saved: bool,
+}
+
+#[derive(Deserialize)]
 struct Inbox {
+    #[serde(rename = "pausedEnvironments", default)]
+    paused: Vec<Paused>,
     mac: String,
     stopped: bool,
     #[serde(rename = "recoveryRequired")]
@@ -68,6 +77,34 @@ struct Inbox {
     grants: Vec<Entry>,
 }
 impl Inbox {
+    fn pause_notice(&self) -> Result<String> {
+        ensure!(
+            self.paused.iter().all(|e| grant::name(&e.environment)),
+            "invalid environment"
+        );
+        if self.paused.is_empty() {
+            return Ok(String::new());
+        }
+        let summary = self
+            .paused
+            .iter()
+            .take(3)
+            .map(|e| e.environment.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        let count = if self.paused.len() > 3 {
+            format!(" 等 {} 个环境", self.paused.len())
+        } else {
+            String::new()
+        };
+        let suffix = if self.paused.iter().all(|e| e.saved) {
+            "恢复需在 Mac 操作"
+        } else {
+            "暂停记录未完全保存，请在 Mac 重试，暂勿重启"
+        };
+        Ok(format!("\n已暂停 {summary}{count}。{suffix}"))
+    }
+
     fn warning(&self) -> Option<&'static str> {
         if self.recovery_required {
             Some("网络尚未恢复。请在 Mac 上核对原始设置，暂勿重启授权服务。")
@@ -245,6 +282,7 @@ pub fn App() -> impl IntoElement {
     let mac = signal(saved_code);
     let rows = signal(Vec::<Entry>::new());
     let busy = signal(false);
+    let pause_confirm = signal(None::<String>);
     let status = signal(
         if mac.get().is_empty() {
             "首次使用请复制公钥，在 Mac 上完成配对"
@@ -260,6 +298,17 @@ pub fn App() -> impl IntoElement {
         let h = host.get();
         let code = mac.get();
         let selected = rows.get().into_iter().next();
+        let pending = pause_confirm.get();
+        pause_confirm.set(None);
+        if action == PAUSE_ENVIRONMENT {
+            let Some(e) = selected.as_ref().filter(|e| e.offers(action)) else {
+                return;
+            };
+            if pending.as_ref() != Some(&e.scope.id) {
+                pause_confirm.set(Some(e.scope.id.clone()));
+                return;
+            }
+        }
         if action == "session"
             && selected
                 .as_ref()
@@ -286,6 +335,7 @@ pub fn App() -> impl IntoElement {
                     if let Some(warning) = inbox.warning() {
                         return Ok(warning.to_owned());
                     }
+                    let notice = inbox.pause_notice()?;
                     let list: Vec<_> = inbox
                         .grants
                         .into_iter()
@@ -303,9 +353,26 @@ pub fn App() -> impl IntoElement {
                     } else {
                         "已验证，但未保存配对信息"
                     };
-                    Ok::<_, anyhow::Error>(format!("{message} · 可处理的申请 {n}"))
+                    Ok::<_, anyhow::Error>(format!("{message} · 可处理的申请 {n}{notice}"))
                 } else {
                     let result: serde_json::Value = serde_json::from_str(&body)?;
+                    if action == PAUSE_ENVIRONMENT {
+                        let env = selected
+                            .as_ref()
+                            .and_then(|e| e.scope.environment())
+                            .context("Invalid environment")?;
+                        ensure!(
+                            result["id"] == p.id
+                                && result["environment"] == env
+                                && result["state"] == "paused",
+                            "Unexpected pause"
+                        );
+                        return Ok(if result["saved"] == true {
+                            format!("环境 {env} 已暂停并保存。恢复需在 Mac 操作。")
+                        } else {
+                            format!("环境 {env} 已暂停，但未确认保存。请在 Mac 重试，暂勿重启。")
+                        });
+                    }
                     let state = match action {
                         "deny" => "denied",
                         "revoke" => "revoked",
@@ -405,6 +472,7 @@ pub fn App() -> impl IntoElement {
                     .rounded(px(10.))
                     .placeholder("桥接域名，如 mac.example.com")
                     .on_change(move |s: &str| {
+                        pause_confirm.set(None);
                         rows.set(vec![]);
                         status.set("请刷新申请，验证 Mac 身份".into());
                         host.set(s.trim().to_owned())
@@ -420,6 +488,7 @@ pub fn App() -> impl IntoElement {
                     .rounded(px(10.))
                     .placeholder("Mac 配对码 · devkey pairing")
                     .on_change(move |s: &str| {
+                        pause_confirm.set(None);
                         rows.set(vec![]);
                         status.set("请刷新申请，验证 Mac 身份".into());
                         mac.set(s.trim().to_owned())
@@ -442,6 +511,7 @@ pub fn App() -> impl IntoElement {
                                     linked.set(false);
                                     host.set(String::new());
                                     mac.set(String::new());
+                                    pause_confirm.set(None);
                                     rows.set(vec![]);
                                     status.set("已清除本机连接信息，Mac 上的授权不变".into());
                                 } else {
@@ -473,6 +543,7 @@ pub fn App() -> impl IntoElement {
                         .on_press(move || {
                             let mut list = rows.get();
                             if !busy.get() && list.len() > 1 {
+                                pause_confirm.set(None);
                                 list.rotate_left(1);
                                 rows.set(list)
                             }
@@ -508,6 +579,17 @@ pub fn App() -> impl IntoElement {
                 move || allowed("revoke"),
                 move || action("撤销现有授权", "revoke"),
             ))
+            .child(when(move || allowed(PAUSE_ENVIRONMENT),move ||{
+                when(move || pause_confirm.get().is_some(),move ||{
+                    view().gap_2()
+                    .child(text(move || {
+                        let env=rows.with(|r|r.first().and_then(|e|e.scope.environment()).unwrap_or("").to_owned());
+                        format!("暂停这台 Mac 的 {env} 环境？所有会话的测试令牌和模型列表授权都会失效。恢复需在 Mac 操作。")
+                    }))
+                    .child(action("确认暂停整个环境",PAUSE_ENVIRONMENT))
+                    .child(button().p_2().on_press(move ||pause_confirm.set(None)).child(text("取消暂停")))
+                }).otherwise(move || action("暂停此环境的全部网关授权",PAUSE_ENVIRONMENT))
+            }))
     };
     view()
         .flex_1()

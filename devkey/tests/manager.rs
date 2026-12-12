@@ -863,3 +863,129 @@ fn a_restart_cannot_cross_the_deadline_while_reserving() {
     assert_eq!(receipt["ok"], false);
     assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn phone_environment_pause_closes_only_matching_grants_and_blocks_renewal() {
+    let (m, s, t) = gateway_setup(Fake::default());
+    let mut m = m
+        .with_catalog(
+            serde_json::from_str(include_str!("../macos/model-catalog.example.json")).unwrap(),
+        )
+        .unwrap();
+    let waiting = m
+        .gateway(
+            "second",
+            json!({"action":"request","provider":"anthropic","reason":"another client"}),
+            t,
+        )
+        .unwrap();
+    let waiting: Scope = serde_json::from_value(waiting["scope"].clone()).unwrap();
+    let models = m
+        .local(
+            "third",
+            "provider_request_models",
+            json!({"provider":"openai","reason":"models"}),
+            t,
+        )
+        .unwrap();
+    let models: Scope = serde_json::from_value(models["scope"].clone()).unwrap();
+    let service = m
+        .local("fourth", "mac_request", json!({"reason":"unrelated"}), t)
+        .unwrap();
+    let service: Scope = serde_json::from_value(service["scope"].clone()).unwrap();
+    let pause = devkey_protocol::PAUSE_ENVIRONMENT;
+    assert!(m.phone(sign(&service, pause), t).is_err());
+    assert!(m.pause_environment("other", t).is_err());
+    assert!(
+        m.local("agent", pause, json!({"environment":"demo"}), t)
+            .is_err()
+    );
+    m.phone(sign(&s, "renewable"), t).unwrap();
+    let token = m
+        .gateway("agent", json!({"action":"collect","id":s.id}), t)
+        .unwrap();
+    assert!(online_status(&mut m, &token, t));
+    let mut wrong = s.clone();
+    wrong.resource = wrong.resource.replace("demo", "other");
+    assert!(m.phone(sign(&wrong, pause), t).is_err());
+    assert!(m.phone(sign(&s, "resume-environment"), t).is_err());
+    let response = m.phone(sign(&s, pause), t).unwrap();
+    // The default Handler has no durable storage. Never claim a saved pause.
+    assert_eq!(
+        response,
+        json!({"id":s.id,"state":"paused","environment":"demo","saved":false,"revoked":3})
+    );
+    assert_eq!(
+        m.snapshot()["pausedEnvironments"],
+        json!([{"environment":"demo","saved":false}])
+    );
+    assert!(!online_status(&mut m, &token, t));
+    assert!(m.phone(sign(&s, pause), t).is_err());
+    assert!(m.phone(sign(&waiting, "issue"), t).is_err());
+    assert!(m.phone(sign(&models, "models"), t).is_err());
+    assert!(
+        m.local(
+            "new",
+            "provider_request_models",
+            json!({"provider":"openai","reason":"new"}),
+            t
+        )
+        .is_err()
+    );
+    assert_eq!(
+        m.local("new", "mac_list_operations", json!({}), t).unwrap()["externalModelCatalogs"],
+        json!([])
+    );
+    m.phone(sign(&service, "once"), t).unwrap();
+    assert_eq!(
+        m.gateway("agent", json!({"action":"list"}), t).unwrap()["paused"],
+        true
+    );
+    assert_eq!(
+        m.gateway("agent", json!({"action":"status","id":s.id}), t)
+            .unwrap()["state"],
+        "revoked"
+    );
+    assert!(
+        m.gateway("agent", json!({"action":"renew","id":s.id}), t + 240)
+            .is_err()
+    );
+}
+
+#[test]
+fn pausing_catalog_does_not_disable_a_different_issuer_environment() {
+    let (m, s, t) = gateway_setup(Fake::default());
+    let mut m = m
+        .with_catalog(
+            serde_json::from_value(
+                json!({"allowExternalRead":true,"environment":"other","providers":["openai"]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        m.snapshot()["configuredEnvironments"],
+        json!(["demo", "other"])
+    );
+    let proposal = m
+        .local(
+            "catalog",
+            "provider_request_models",
+            json!({"provider":"openai","reason":"test"}),
+            t,
+        )
+        .unwrap();
+    let catalog: Scope = serde_json::from_value(proposal["scope"].clone()).unwrap();
+    let pause = m
+        .phone(sign(&catalog, devkey_protocol::PAUSE_ENVIRONMENT), t)
+        .unwrap();
+    assert_eq!(pause["environment"], "other");
+    assert_eq!(pause["revoked"], 1);
+    m.phone(sign(&s, "issue"), t).unwrap();
+    let token = m
+        .gateway("agent", json!({"action":"collect","id":s.id}), t)
+        .unwrap();
+    assert!(online_status(&mut m, &token, t));
+    assert!(m.pause_environment("demo", t).is_ok());
+    assert!(!online_status(&mut m, &token, t));
+}

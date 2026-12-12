@@ -92,6 +92,8 @@ fn missing_pairing() {
             .unwrap();
     app.wait_for("刷新申请").unwrap();
     let brief = std::time::Duration::from_millis(250);
+    app.wait_for_gone("暂停此环境的全部网关授权", brief)
+        .unwrap();
     app.wait_for_gone("拒绝", brief).unwrap();
     app.wait_for_gone("撤销现有授权", brief).unwrap();
     app.wait_for_gone("注册并登录", brief).unwrap();
@@ -134,6 +136,7 @@ fn network_proposals_are_exact_and_single_use() {
     assert!(!entry.offers("session") && !entry.offers("revoke"));
     let description = describe(&entry);
     assert!(description.contains("修改 Mac 网络") && description.contains("127.0.0.1:1080"));
+    assert!(request(&mac, Some(&entry), PAUSE_ENVIRONMENT, t, fake).is_err());
     assert!(request(&mac, Some(&entry), "session", t, fake).is_err());
     assert!(request(&mac, Some(&entry), "once", t, fake).is_ok());
     entry.state = "applied".into();
@@ -194,7 +197,7 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     assert!(
         text.contains("openai") && text.contains("demo") && text.contains("gateway.example.com")
     );
-    for action in ["issue", "renewable", "deny"] {
+    for action in ["issue", "renewable", "deny", PAUSE_ENVIRONMENT] {
         assert!(e.offers(action));
     }
     for action in ["session", "once", "revoke"] {
@@ -216,6 +219,29 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     assert!(!e.offers("issue") && !e.offers("renewable") && e.offers("revoke"));
     manager.phone(request(&mac, Some(&e), "revoke", at, sign)?, at)?;
     assert!(manager.gateway(&session,json!({"action":"check","provider":"openai","id":e.scope.id,"token":issue["token"]}),at).is_err());
+    let next = manager.gateway(
+        &random(),
+        json!({"action":"request","provider":"openai","reason":"pause"}),
+        at,
+    )?;
+    let next: Entry = serde_json::from_value(next)?;
+    let pause = request(
+        &mac,
+        Some(&next),
+        PAUSE_ENVIRONMENT,
+        at,
+        |approve, input| {
+            assert!(approve);
+            assert_eq!(input, next.scope.message(PAUSE_ENVIRONMENT).as_bytes());
+            sign(approve, input)
+        },
+    )?;
+    let paused = manager.phone(pause, at)?;
+    assert_eq!(paused["environment"], "demo");
+    assert_eq!(paused["saved"], false);
+    let inbox: Inbox = serde_json::from_value(manager.snapshot())?;
+    assert!(inbox.pause_notice()?.contains("暂勿重启"));
+    assert!(request(&mac, Some(&next), "resume-environment", at, sign).is_err());
     Ok(())
 }
 

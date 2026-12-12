@@ -5,6 +5,7 @@ use std::{sync::mpsc, time::Duration};
 
 pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
     let message = signal("首次使用请先配对，已初始化的设备可直接启用。".to_owned());
+    let environments = signal(Vec::<String>::new());
     let project = signal(String::new());
     let keys = signal(String::new());
     let confirm = signal(None::<(Action, String, String)>);
@@ -15,6 +16,17 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             running.set(false);
             match result {
                 Ok(Output::Message(note)) | Err(note) => message.set(note),
+                Ok(Output::Environments(names)) => {
+                    message.set(
+                        if names.is_empty() {
+                            "尚未启用网关或模型列表"
+                        } else {
+                            "请核对要暂停的环境。暂停会撤销该环境所有会话的测试令牌与模型列表授权。"
+                        }
+                        .to_owned(),
+                    );
+                    environments.set(names);
+                }
                 Ok(Output::Phone(id, note)) => {
                     fingerprint.set(id);
                     message.set(note);
@@ -39,11 +51,21 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             return;
         }
         let system = system.get();
-        let id = fingerprint.get();
+        let id = if let Some(Action::Pause(index)) = action {
+            let Some(env) = environments.get().get(index).cloned() else {
+                return;
+            };
+            env
+        } else {
+            fingerprint.get()
+        };
         let new_keys = keys.get().trim().to_owned();
         let previous = confirm.get();
         confirm.set(None);
-        if let Some(kind @ (Action::Disable | Action::RevokePhone | Action::ReplacePhone)) = action
+        if let Some(
+            kind
+            @ (Action::Disable | Action::RevokePhone | Action::ReplacePhone | Action::Pause(_)),
+        ) = action
         {
             if kind != Action::Disable && id.is_empty() {
                 message.set("请先点击「核对手机」".into());
@@ -53,6 +75,9 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             if previous.as_ref() != Some(&token) {
                 confirm.set(Some(token));
                 message.set(match kind {
+                    Action::Pause(_) => format!(
+                        "将暂停 {id} 环境的测试令牌与模型列表授权。仅可停服后在本机恢复。再次点击确认。"
+                    ),
                     Action::RevokePhone => format!(
                         "将撤销此模式的手机 {id}，停止所有授权并尝试恢复网络。再次点击确认。"
                     ),
@@ -64,6 +89,9 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                 return;
             }
         }
+        if action == Some(Action::Environments) {
+            environments.set(Vec::new());
+        }
         if action == Some(Action::InspectPhone) {
             fingerprint.set(String::new());
         }
@@ -73,6 +101,10 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
         message.set("正在处理…".into());
         std::thread::spawn(move || {
             let result = match (action, init) {
+                (Some(Action::Pause(_)), _) if !system => services::pause(&id),
+                (Some(Action::Environments | Action::Pause(_)), _) if system => {
+                    Err("仅适用于预览网关".into())
+                }
                 (Some(Action::RevokePhone), _) => services::revoke_phone(system, &id),
                 (Some(Action::ReplacePhone), _) if !system => {
                     services::replace_preview(&id, &new_keys)
@@ -87,6 +119,7 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             let _ = reply.send(result);
         });
     });
+    let pause_submit = submit.clone();
     let action = move |label: &'static str, kind: Option<Action>| {
         let submit = submit.clone();
         button()
@@ -118,6 +151,32 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             .border_color(move || theme().input)
             .text_color(move || theme().foreground)
     };
+    let pause_button = move |i: usize| {
+        let submit = pause_submit.clone();
+        when(
+            move || environments.with(|names| i < names.len()),
+            move || {
+                let submit = submit.clone();
+                button()
+                    .p_3()
+                    .rounded(px(10.))
+                    .bg(move || theme().secondary)
+                    .on_press(move || submit(Some(Action::Pause(i))))
+                    .child(text(move || {
+                        let env = environments.get().get(i).cloned().unwrap_or_default();
+                        if confirm
+                            .get()
+                            .is_some_and(|(a, id, _)| a == Action::Pause(i) && id == env)
+                        {
+                            format!("确认暂停 {env}")
+                        } else {
+                            format!("暂停环境 {env}")
+                        }
+                    }))
+            },
+        )
+    };
+    let env_action = action.clone();
     let init = action.clone();
     let replace = action.clone();
     scroll().flex_1().child(
@@ -158,6 +217,11 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                         .child(replace("更换已撤销的预览手机", Some(Action::ReplacePhone)))
                 },
             ))
+            .child(when(move ||!system.get(),move ||{
+                view().gap_2().child(text("网关环境").text_size(px(17.)))
+                    .child(view().flex_row().child(env_action("读取已配置环境",Some(Action::Environments))))
+                    .child(pause_button(0)).child(pause_button(1))
+            }))
             .child(text("后台服务").text_size(px(17.)))
             .child(text(move || {
                 if system.get() {

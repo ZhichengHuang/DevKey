@@ -13,7 +13,18 @@ pub struct Scope {
     pub reason: String,
     pub deadline: u64,
 }
+/// A signed, deny-only action on a live grant or catalog request.
+pub const PAUSE_ENVIRONMENT: &str = "pause-environment";
+
 impl Scope {
+    pub fn environment(&self) -> Option<&str> {
+        match self.operation.as_str() {
+            grant::OPERATION => grant::parse(&self.resource).map(|(env, _, _)| env),
+            catalog::OPERATION => catalog::parse(&self.resource).map(|(_, env)| env),
+            _ => None,
+        }
+    }
+
     // Only ASCII labels, decimal integers, base64 and random UUIDs. No JSON reserialization.
     pub fn message(&self, decision: &str) -> String {
         format!(

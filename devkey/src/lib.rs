@@ -11,6 +11,7 @@ use std::{
 use uuid::Uuid;
 pub mod catalog;
 mod clock;
+mod environments;
 pub mod issuer;
 use devkey_protocol::catalog as models;
 pub mod network;
@@ -102,6 +103,9 @@ impl Grant {
     }
 }
 pub trait Handler: Send {
+    fn persist_pause(&mut self, _environment: &str) -> Result<()> {
+        bail!("environment persistence unavailable")
+    }
     fn suspended(&self) -> Result<Duration> {
         clock::suspended()
     }
@@ -126,6 +130,7 @@ pub struct Manager<H> {
     network: Option<network::Controller>,
     issuer: Option<issuer::Issuer>,
     catalog: Option<catalog::Policy>,
+    paused: BTreeMap<String, bool>,
 }
 impl<H: Handler> Manager<H> {
     pub fn new(config: Config, handler: H, system: bool) -> Result<Self> {
@@ -146,6 +151,7 @@ impl<H: Handler> Manager<H> {
             network: None,
             issuer: None,
             catalog: None,
+            paused: BTreeMap::new(),
         })
     }
     pub fn with_network(mut self, network: network::Controller) -> Self {
@@ -295,6 +301,7 @@ impl<H: Handler> Manager<H> {
             "service":self.config.service,"stopped":self.stopped,
             "phoneId":self.phone_id,"phoneRevoked":self.phone_revoked,
             "revocationSaved":self.revocation_saved,
+            "pausedEnvironments":self.paused_status(),"configuredEnvironments":self.environments(),
             "recoveryRequired":self.recovery_required(),
             "pendingNetwork":self.network.as_ref().and_then(|n|n.pending()),
             "grants":self.grants.values().collect::<Vec<_>>()
@@ -360,6 +367,20 @@ impl<H: Handler> Manager<H> {
             &g.scope.message(&p.action),
             &p.signature,
         )?;
+        if p.action == devkey_protocol::PAUSE_ENVIRONMENT {
+            ensure!(
+                matches!(g.state, "waiting" | "active"),
+                "decision no longer valid"
+            );
+            let environment = g
+                .scope
+                .environment()
+                .context("not an environment grant")?
+                .to_owned();
+            let mut result = self.pause_environment(&environment, at)?;
+            result["id"] = json!(p.id);
+            return Ok(result);
+        }
         let (status, uses, lifetime) = match (g.state, p.action.as_str()) {
             ("waiting", "issue" | "renewable") if g.scope.operation == GATEWAY => ("active", 1, 60),
             ("waiting", models::ACTION) if g.scope.operation == models::OPERATION => {

@@ -20,16 +20,22 @@ use tokio::{
 };
 
 mod devices;
+mod pauses;
+mod storage;
 const SYSTEM: &str = "/Library/DevKey";
 const MAX: u64 = 16 * 1024;
 fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 struct Executor {
+    preview: Option<PathBuf>,
     audit: File,
     target: Option<String>,
 }
 impl Handler for Executor {
+    fn persist_pause(&mut self, env: &str) -> Result<()> {
+        pauses::pause(self.preview.as_deref().context("preview only")?, env)
+    }
     fn record(&mut self, at: u64, id: &str, event: &str) -> Result<()> {
         writeln!(self.audit, "{}", json!({"at":at,"id":id,"event":event}))?;
         self.audit.sync_data()?;
@@ -152,6 +158,16 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             manager.stop();
             Ok(manager.snapshot())
         }
+        Some("pause-environment") => {
+            let env = req["environment"]
+                .as_str()
+                .context("expected environment")?;
+            ensure!(
+                req == json!({"kind":"pause-environment","environment":env}),
+                "unexpected arguments"
+            );
+            manager.pause_environment(env, at)
+        }
         Some("grant-status") => {
             let query = serde_json::from_value(req["body"].clone())?;
             Ok(serde_json::to_value(manager.grant_status(&query, at)?)?)
@@ -226,6 +242,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(home.join("audit.jsonl"))?;
     let mut executor = Executor {
+        preview: (!system).then(|| home.to_owned()),
         audit,
         target: None,
     };
@@ -270,6 +287,9 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         let meta = file.metadata()?;
         ensure!(meta.is_file() && meta.len() <= 4096, "invalid gateway file");
         manager = manager.with_gateway(serde_json::from_reader(file)?)?;
+    }
+    if !system {
+        manager = manager.with_pauses(pauses::load(home)?)?;
     }
     if !matches!(revoked, devices::Revocation::Active) {
         manager = manager.with_revoked_phone(matches!(revoked, devices::Revocation::Complete));
@@ -720,6 +740,27 @@ async fn main() -> Result<()> {
             );
             println!("{}", devices::replace_system(&args[1], &args[2])?);
         }
+        "pause-environment" if !system && args.len() == 2 => {
+            let state = one(
+                &sock,
+                json!({"kind":"pause-environment","environment":args[1]}),
+            )
+            .await?;
+            println!("{state}");
+            ensure!(
+                state["state"] == "paused"
+                    && state["environment"] == args[1]
+                    && state["saved"] == true,
+                "pause not confirmed on disk, keep service running and retry"
+            );
+        }
+        "resume-environment" if !system && args.len() == 2 => {
+            pauses::resume(&home, &args[1])?;
+            println!(
+                "{}",
+                json!({"environment":args[1],"state":"resume-on-start"})
+            );
+        }
         "serve" => serve(&home, system).await?,
         "bridge" => {
             bridge(
@@ -768,7 +809,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

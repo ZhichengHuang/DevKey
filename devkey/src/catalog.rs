@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Policy {
     allow_external_read: bool,
-    environment: String,
+    pub(super) environment: String,
     providers: Vec<Provider>,
 }
 impl<H: Handler> Manager<H> {
@@ -33,6 +33,7 @@ impl<H: Handler> Manager<H> {
     pub(super) fn catalog_targets(&self) -> Vec<Value> {
         self.catalog
             .iter()
+            .filter(|policy| !self.paused.contains_key(&policy.environment))
             .flat_map(|policy| {
                 policy.providers.iter().map(|p| {
                     json!({"provider":p,"resource":p.resource(&policy.environment),"external":true})
@@ -46,11 +47,21 @@ impl<H: Handler> Manager<H> {
             .as_ref()
             .filter(|p| p.providers.contains(&provider))
             .context("external model catalog disabled")?;
+        ensure!(
+            !self.paused.contains_key(&policy.environment),
+            "environment paused"
+        );
         Ok(provider.resource(&policy.environment))
     }
     fn live_catalog(&mut self, session: &str, id: &str, at: u64) -> Result<&mut Grant> {
         self.tick(at);
         ensure!(!self.stopped && !self.phone_revoked, "stopped");
+        ensure!(
+            self.catalog
+                .as_ref()
+                .is_some_and(|p| !self.paused.contains_key(&p.environment)),
+            "environment unavailable"
+        );
         self.grants
             .get_mut(id)
             .filter(|g| {

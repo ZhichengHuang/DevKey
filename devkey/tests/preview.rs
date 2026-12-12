@@ -677,3 +677,152 @@ fn offline_system_enrollment_rejects_an_unprivileged_cli() {
     );
     assert!(!home.0.exists());
 }
+
+#[test]
+fn encrypted_environment_pause_survives_restart_and_never_restores_a_lease() {
+    use devkey_gateway::{Error, Gateway, Pool};
+    use devkey_protocol::PAUSE_ENVIRONMENT as PAUSE;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let reader = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let approver = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let public = |k: &SigningKey| B64.encode(k.verifying_key().to_encoded_point(false).as_bytes());
+    let run = |args: &[&str]| home.command().args(args).output().unwrap();
+    assert!(
+        run(&[
+            "init",
+            "Environment",
+            &format!("{}.{}", public(&reader), public(&approver))
+        ])
+        .status
+        .success()
+    );
+    fs::write(
+        home.0.join("gateway.json"),
+        include_str!("../macos/gateway.example.json"),
+    )
+    .unwrap();
+    fs::write(
+        home.0.join("model-catalog.json"),
+        include_str!("../macos/model-catalog.example.json"),
+    )
+    .unwrap();
+    let serve = || {
+        let server = home.spawn(&["serve"]);
+        wait_for(|| run(&["status"]).status.success());
+        server
+    };
+    let status = || serde_json::from_slice::<Value>(&run(&["status"]).stdout).unwrap();
+    let server = serve();
+    let mut bridge = home.spawn(&["bridge", "0"]);
+    let addr = bridge.line().parse().unwrap();
+    let mut probe = home.spawn(&["grant-status", "0"]);
+    let source = probe.line();
+    let pairing = String::from_utf8(run(&["pairing"]).stdout).unwrap();
+    let (_, pin) = pairing.trim().split_once('.').unwrap();
+    let mut agent = home.spawn(&["grants"]);
+    let mut pending = home.spawn(&["grants"]);
+    let issuer = agent.grant(json!({"action":"list"}))["result"].clone();
+    let policy = json!([{"key":issuer["publicKey"],"gidPrefix":"cg-","maxSeconds":300,
+        "providers":["openai"],"environments":["demo"],"audience":issuer["audience"],"origin":"test"}]);
+    let gateway = Gateway::from_policy(&serde_json::to_vec(&policy).unwrap()).unwrap();
+    let request = json!({"action":"request","provider":"openai","reason":"pause test"});
+    let first = agent.grant(request.clone());
+    let scope: Scope = serde_json::from_value(first["result"]["scope"].clone()).unwrap();
+    let signed_action = |key, action: &str| signed(key, action, &scope.id, &scope.message(action));
+    support::encrypted(pin, addr, &signed_action(&approver, "renewable"), 200);
+    let issued = agent.grant(json!({"action":"collect","id":scope.id}));
+    let token = issued["result"]["token"].as_str().unwrap();
+    let live = || gateway.authorize_online(token, "demo", "openai", source.trim());
+    assert_eq!(live(), Ok(Pool::Test));
+    let second = pending.grant(request.clone());
+    let waiting: Scope = serde_json::from_value(second["result"]["scope"].clone()).unwrap();
+    assert!(!run(&[PAUSE, "other"]).status.success());
+    support::encrypted(pin, addr, &signed_action(&reader, PAUSE), 403);
+    support::encrypted(
+        pin,
+        addr,
+        &signed_action(&approver, "resume-environment"),
+        403,
+    );
+    assert_eq!(live(), Ok(Pool::Test));
+    let main = home.0.join("paused-environments.json");
+    let mirror = home.0.join("paused-environments.mirror.json");
+    // A damaged file added after startup blocks a durable write, even though
+    // memory is immediately locked down. A local retry must remain possible.
+    symlink("absent", &mirror).unwrap();
+    let packet = signed_action(&approver, PAUSE);
+    let result = support::encrypted(pin, addr, &packet, 200);
+    assert_eq!(
+        result,
+        json!({"state":"paused","environment":"demo","saved":false,"revoked":2,"id":scope.id})
+    );
+    assert_eq!(live(), Err(Error::Inactive));
+    assert!(!run(&[PAUSE, "demo"]).status.success());
+    fs::remove_file(&mirror).unwrap();
+    assert!(run(&[PAUSE, "demo"]).status.success());
+    assert_eq!(
+        status()["pausedEnvironments"],
+        json!([{"environment":"demo","saved":true}])
+    );
+    assert_eq!(status()["stopped"], false);
+    support::encrypted(pin, addr, &packet, 403);
+    support::encrypted(
+        pin,
+        addr,
+        &signed(&approver, "issue", &waiting.id, &waiting.message("issue")),
+        403,
+    );
+    assert!(agent.grant(request.clone())["error"].is_string());
+    assert!(agent.grant(json!({"action":"check","id":scope.id,"provider":"openai","token":token}))["error"].is_string());
+    let resume = ["resume-environment", "demo"];
+    assert!(!run(&resume).status.success());
+    assert_eq!(fs::read(&main).unwrap(), fs::read(&mirror).unwrap());
+    assert_eq!(fs::metadata(&mirror).unwrap().mode() & 0o777, 0o600);
+    drop(agent);
+    drop(pending);
+    drop(server);
+    fs::remove_file(&main).unwrap();
+    let restarted = serve();
+    assert_eq!(fs::read(&main).unwrap(), fs::read(&mirror).unwrap());
+    assert_eq!(status()["pausedEnvironments"][0]["saved"], true);
+    let mut blocked = home.spawn(&["grants"]);
+    assert_eq!(
+        blocked.grant(json!({"action":"list"}))["result"]["paused"],
+        true
+    );
+    assert!(blocked.grant(request.clone())["error"].is_string());
+    drop(blocked);
+    drop(restarted);
+    assert!(!run(&["resume-environment", "typo"]).status.success());
+    assert!(run(&resume).status.success());
+    let resumed = serve();
+    assert_eq!(status()["pausedEnvironments"], json!([]));
+    let mut fresh = home.spawn(&["grants"]);
+    let next = fresh.grant(request);
+    assert_eq!(next["result"]["state"], "waiting");
+    let next: Scope = serde_json::from_value(next["result"]["scope"].clone()).unwrap();
+    assert_eq!(live(), Err(Error::RevocationsUnavailable)); // New issuer key.
+    support::encrypted(pin, addr, &packet, 403);
+    let saved = support::encrypted(
+        pin,
+        addr,
+        &signed(&approver, PAUSE, &next.id, &next.message(PAUSE)),
+        200,
+    );
+    assert_eq!(
+        saved,
+        json!({"state":"paused","environment":"demo","id":next.id,"revoked":1,"saved":true})
+    );
+    assert_eq!(fs::read(&main).unwrap(), fs::read(&mirror).unwrap());
+    drop(fresh);
+    drop(resumed);
+    fs::write(&main, b"null").unwrap();
+    assert!(!run(&["serve"]).status.success());
+    let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
+    assert!(
+        audit.contains("environment_pause_unsaved")
+            && audit.contains("environment_paused")
+            && !audit.contains(token)
+    );
+}

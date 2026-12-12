@@ -220,7 +220,7 @@ impl Transport for Pause {
 }
 #[tokio::test]
 async fn revoke_while_keychain_or_http_is_blocked() {
-    for before in [true, false] {
+    for (before, environment) in [(true, false), (false, false), (true, true), (false, true)] {
         let (m, s) = approved("openai");
         let transport = Arc::new(Pause {
             before,
@@ -237,7 +237,12 @@ async fn revoke_while_keychain_or_http_is_blocked() {
             })
         };
         transport.phase.notified().await;
-        m.lock().await.phone(sign(&s, "revoke"), now()).unwrap();
+        if environment {
+            let result = m.lock().await.pause_environment("demo", now()).unwrap();
+            assert_eq!(result["revoked"], 1);
+        } else {
+            m.lock().await.phone(sign(&s, "revoke"), now()).unwrap();
+        }
         transport.release.wait();
         assert!(task.await.unwrap().is_err());
         assert_eq!(transport.calls.load(Ordering::SeqCst), usize::from(!before));

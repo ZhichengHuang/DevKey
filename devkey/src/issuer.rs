@@ -13,12 +13,12 @@ use p256::elliptic_curve::rand_core::{OsRng, RngCore};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    environment: String,
+    pub(super) environment: String,
     host: String,
     providers: Vec<String>,
 }
 pub(super) struct Issuer {
-    policy: Policy,
+    pub(super) policy: Policy,
     key: SigningKey,
     verifier: Gateway,
 }
@@ -158,6 +158,7 @@ impl<H: Handler> Manager<H> {
         Ok(challenge.answer(&issuer.key, |digest| {
             !self.stopped
                 && !self.phone_revoked
+                && !self.paused.contains_key(&issuer.policy.environment)
                 && self.grants.values().any(|g| {
                     g.scope.operation == OPERATION
                         && g.state == "active"
@@ -180,11 +181,22 @@ impl<H: Handler> Manager<H> {
         let req: Command =
             serde_json::from_value(args).map_err(|_| anyhow::anyhow!("invalid gateway request"))?;
         let policy = &issuer.policy;
+        let paused = self.paused.contains_key(&policy.environment);
+        ensure!(
+            !paused
+                || matches!(
+                    req,
+                    Command::List {} | Command::Status { .. } | Command::Finish {}
+                ),
+            "environment paused"
+        );
         let id = match &req {
             Command::List {} => {
-                return Ok(json!({"pool":"test","environment":policy.environment,
+                return Ok(
+                    json!({"pool":"test","environment":policy.environment,"paused":paused,
                 "providers":policy.providers,"audience":format!("https://{}",policy.host),
-                "publicKey":URL.encode(issuer.key.verifying_key().as_bytes())}));
+                "publicKey":URL.encode(issuer.key.verifying_key().as_bytes())}),
+                );
             }
             Command::Request { provider, reason } => {
                 ensure!(policy.providers.contains(provider), "unknown provider");
