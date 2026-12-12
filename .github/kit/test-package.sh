@@ -71,6 +71,17 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture | tee "$work/codex.log"
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"
   grep -Fq 'Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed' "$work/codex.log"
+  # Keep the blank operator checklist separate from simulation results.
+  test "$(wc -l < docs/network-results.csv)" -eq 26
+  for target in dns http https socks vpn; do
+    for scenario in Deny Finish Revoke Rounds BetweenRevoke; do
+      grep -Fxq "Codex preview network.$target $scenario passed" "$work/codex.log"
+      awk -F, -v op="network.$target" -v end="$scenario" '
+        $1==op && $3==end && $5=="未验收" && NF==15 {found++}
+        END{exit found!=1}' docs/network-results.csv
+    done
+  done
+  echo 'Verified all 25 simulated network scenarios through Codex.'
   grep -Fxq 'test codex_discovers_and_calls_devkey ... ok' "$work/codex.log"
 )
 verify

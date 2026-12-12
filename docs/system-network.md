@@ -1,6 +1,6 @@
 # 在 Apple Silicon Mac 和 iPhone 上验收真实网络变更
 
-仅在**隔离的测试 Mac** 上操作。一次只选一个目标、一种场景。批准后可能断网，须有人在 Mac 旁边，能直接查看系统设置和恢复原值。只想试用审批时，请先跑[普通用户预览](paired.md)，无需开通系统服务。
+仅在**隔离的测试 Mac** 上操作。一次只选一个目标、一种场景。多轮场景可能自动连续切换同一设置三次。批准后可能断网，须有人在 Mac 旁边，能直接查看系统设置和恢复原值。只想试用审批时，请先跑[普通用户预览](paired.md)，无需开通系统服务。
 
 这里验证已安装应用、系统服务、Codex CLI 和配对手机之间的审批与恢复。测试通过临时 Codex 配置调用应用内的 `--system mcp`，不会调用模型、生成手机签名、安装服务、修改策略或请求管理员密码。网络写入只通过现有系统服务，操作范围由管理员预先确定。macOS 对系统扩展、VPN 和隐私的授权仍按系统要求办理。
 
@@ -39,6 +39,12 @@ codex --version
 export DEVKEY_SYSTEM_TARGET='network.socks:system|Wi-Fi|127.0.0.1:1080|300s'
 ```
 
+## 记录实机结果
+
+先将[25 项真机验收表](network-results.csv)复制到仓库以外的私有目录。每个版本、每组设备和每个网络环境分别保留一份。表中所有场景初始均为「未验收」。不要导入 CI 预览结果，也不要上传含设备信息的副本。变更真实系统设置前，请确保对应网络目标已经满足上面的条件。
+
+每次只运行一项，对照 operation、end 和预期阶段核实终端末尾的 JSON。仅当脚本通过、手机决定符合预期且已在本机独立确认恢复后才填「通过」。有差异时填「未通过」，保留必要的脱敏证据并按[故障说明](#失败或断线时)处理。未运行、因环境不符而跳过或缺少证据时保持「未验收」。记录本地证据编号即可，不要粘贴完整申请、真实网络标识或凭据。
+
 ## 分轮操作
 
 每轮先核对终端的 Mac、用户、项目、目标和场景。确认后才启动 Codex。iPhone 上点「刷新申请」，核对「修改 Mac 网络」、Mac ID、用户、项目、核对码、完整申请编号、目标和本次理由。只在全部匹配时按本轮要求操作。申请在 120 秒后失效。任何不符请拒绝并停止本轮。
@@ -61,9 +67,27 @@ DEVKEY_SYSTEM_END=finish cargo test --locked --manifest-path devkey/Cargo.toml -
 DEVKEY_SYSTEM_END=revoke cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
 ```
 
-每轮结束均重新查看系统设置、status 和 check-network。确认恢复后才开始下一轮。对 DNS、HTTP、HTTPS、SOCKS 和 VPN 分别执行三轮，共十五项。不能满足初始条件时将对应项记录为未验收，不要为了通过检查去覆盖已有网络配置。
+每个场景结束均重新查看系统设置、status 和 check-network。确认恢复后才开始新场景。对 DNS、HTTP、HTTPS、SOCKS 和 VPN 分别执行以上三种基础场景，共十五项。不能满足初始条件时将对应项记录为未验收，不要为了通过检查去覆盖已有网络配置。
 
 代理测试还需在本机逐项人工核对。测试前记录三个开关的原值。核对手机的代理类型与端口。执行期间仅指定的开关应开启，结束后检查全部开关、服务器、端口、认证设置和例外列表与原值一致。拒绝时所有设置都应保持原状。即使 HTTP 和 HTTPS 端口相同也要分开检查。自动化只读取所选目标，不会检查其他代理或实际流量。
+
+## 多轮启用与轮次间撤销
+
+每个目标先完成以上基础验收。请将配对的两端、运行测试的源码和项目中的 Codex 指引一同升级。要测试的目标必须和 DEVKEY_SYSTEM_TARGET 完全一致。使用与上文相同的终端。新场景不会安装或启动系统服务。只有明确选择本节的命令并在本机确认后，测试才会申请多轮签名。
+
+**第四种场景，在同一目标上完成三轮。** 在 Mac 输入 `APPLY-3`，手机核对“同一目标连续启用和恢复 3 轮”后选择「同一目标 · 5 分钟内最多 3 轮」。从批准起共用 300 秒。程序会连续启用并恢复目标三次，轮次之间不等待手动确认。只在这种切换不会中断其他工作时使用。若选择单次，测试会结束且不执行。最后一轮通过 mac_finish 恢复，覆盖结束任务时的自动清理。
+
+```sh
+DEVKEY_SYSTEM_END=rounds cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
+```
+
+**第五种场景，恢复后撤销剩余两次。** 在 Mac 输入 `APPLY-1-REVOKE`，核对申请中的“只执行第一轮，恢复后请在手机撤销剩余次数”，手机选择同一项多轮批准。程序只启用一次。等终端提示第一轮已恢复后刷新手机，核对同一编号和剩余两次，60 秒内点「撤销现有授权」。测试须读到 revokedByPhone 为 true、剩余次数为零，再结束任务。不会为验证拒绝再次尝试真实启用。若只发生过期、失联或睡眠，本项不通过。
+
+```sh
+DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
+```
+
+每个网络目标两项，共十项，加上基础验收共 25 项。每次启用都要核对本轮调用编号和累计回执，系统服务的授权必须与 Codex 看到的完整授权一致。轮次间恢复时要求系统设置回到初始状态，恢复文件已移除，剩余次数扣减正确，原授权及截止时间不变。核验失败后测试会尝试结束任务并复查恢复。此流程不会检查具体网络流量，若需要手动验证请另做单次受控测试。
 
 ## 失败或断线时
 
@@ -73,7 +97,16 @@ DEVKEY_SYSTEM_END=revoke cargo test --locked --manifest-path devkey/Cargo.toml -
 
 ## 判断结果
 
-每轮需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。拒绝场景应包含 Baseline、Restored。批准场景还应在两者之间依次看到 Approved、Applied。记录源码版本、应用摘要、设备及系统版本、Codex 版本、网络类型、手机操作与恢复后的人工检查结果。只保存必要的脱敏信息。原始终端输出含本机和申请标识，请勿公开上传。
+每轮需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。每次成功验收都应从 Baseline 开始，以 Restored 结束。两者之间的 observations 应按以下顺序出现。
+
+| end | 中间核验阶段 |
+| --- | --- |
+| Deny | 无 |
+| Finish、Revoke | Approved、Applied |
+| Rounds | Approved、RoundApplied(1)、RoundRestored(1)、RoundApplied(2)、RoundRestored(2)、RoundApplied(3) |
+| BetweenRevoke | Approved、RoundApplied(1)、RoundRestored(1) |
+
+记录源码版本、应用摘要、设备及系统版本、Codex 版本、网络类型、手机操作与恢复后的人工检查结果。只保存必要的脱敏信息。原始终端输出含本机和申请标识，请勿公开上传。
 
 测试会用 [mac_current_task](codex.md) 重新查询当前设置和原始回执，核对 networkConfirmed 与剩余时间。还会对照 Codex 回执、系统服务中同一会话的授权、恢复文件的存在与权限，以及普通用户进程读到的 macOS 设置。它复用服务的解析规则，只读取目标状态和文件元数据，不读取管理员的恢复文件内容和审计日志。只在服务校验了针对该申请的手机撤销签名时，revokedByPhone 才为 true。
 

@@ -129,7 +129,7 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## 真实网络操作的验收条件
 
-上面的 system 命令只检查输入、状态和失败处理，真实操作默认跳过。codex 命令在模拟环境对 DNS、HTTP、HTTPS、SOCKS、VPN 各验证拒绝、正常结束和手机撤销。需进一步验收真实设置时，请在隔离的 Apple Silicon Mac 安装独立签名、公证和装订的正式构建，配对已签名的 iPhone 应用后按 source/docs/system-network.md 逐项操作。当前包内的预览应用无法执行此流程。网络切换可能中断远程连接，请保留 Mac 本机控制权。
+上面的 system 命令只检查输入、状态和失败处理，真实操作默认跳过。codex 命令在模拟环境对 DNS、HTTP、HTTPS、SOCKS、VPN 各验证拒绝、正常结束、执行中撤销、连续三轮与轮次间撤销。验证包要求这 25 个模拟场景全部成功。需进一步验收真实设置时，请在隔离的 Apple Silicon Mac 安装独立签名、公证和装订的正式构建，配对已签名的 iPhone 应用后按 source/docs/system-network.md 逐项操作。正式构建的实机验收记录表位于 source/docs/network-results.csv，请复制到私有目录使用。当前包内的预览应用无法执行此流程。网络切换可能中断远程连接，请保留 Mac 本机控制权。
 
 ## 测试令牌的实时状态
 

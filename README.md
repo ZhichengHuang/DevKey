@@ -48,7 +48,7 @@ cargo test --locked --manifest-path xtask/Cargo.toml
 cargo test --locked --offline --manifest-path deploy/Cargo.toml
 ```
 
-测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，分别检查 Mac 权限服务的 18 个工具、测试网关的 7 个工具和部署查询的 1 个工具。覆盖一次本机网关校验、一次审批下的两次模拟重启与回执找回、三轮模拟 HTTPS 代理切换与旧恢复请求拒绝、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共十五种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，分别检查 Mac 权限服务的 18 个工具、测试网关的 7 个工具和部署查询的 1 个工具。覆盖一次本机网关校验、一次审批下的两次模拟重启与回执找回、三轮模拟 HTTPS 代理切换与旧恢复请求拒绝、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 各五种模拟场景，共 25 项，涵盖拒绝、执行后结束、执行中撤销、连续三轮和轮次间撤销。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
