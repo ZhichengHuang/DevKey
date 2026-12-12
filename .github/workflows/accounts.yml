@@ -1,0 +1,108 @@
+name: DevKey local account deployment
+on:
+  push:
+    branches: [main]
+    paths: ['cloud/**', '.github/workflows/accounts.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: accounts-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  accounts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      CI: "true"
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Build Rust Worker and local test client
+        run: |
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked worker-build --version 0.9.0
+          npm install --prefix "$RUNNER_TEMP/worker-tools" --no-audit --no-fund wrangler@4.173.1
+          echo "$RUNNER_TEMP/worker-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          cargo test --locked
+          cargo build --locked --example local-proof
+          worker-build --release --no-opt
+          git diff --exit-code -- Cargo.lock
+      - name: Run isolated Worker and D1 registration checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          url='https://127.0.0.1:8989/v1/register'
+          db=devkey-accounts-local
+          pid=''
+          stop_worker() {
+            if [[ -n "$pid" ]]; then
+              kill -TERM -- "-$pid" 2>/dev/null || true
+              wait "$pid" || true
+              pid=''
+            fi
+          }
+          trap stop_worker EXIT
+          start_worker() {
+            stop_worker
+            setsid wrangler dev --local --config wrangler.local.toml --persist-to "$scratch/d1" \
+              --local-protocol https --ip 127.0.0.1 --port 8989 --var "REGISTRATION:$1" \
+              > "$scratch/worker.log" 2>&1 &
+            pid=$!
+            for i in {1..90}; do
+              kill -0 "$pid" 2>/dev/null || break
+              if [[ "$(curl --noproxy '*' --insecure --silent --max-time 2 -o /dev/null -w '%{http_code}' "$url" || true)" == 404 ]]; then
+                return
+              fi
+              sleep 1
+            done
+            tail -40 "$scratch/worker.log"
+            exit 1
+          }
+          post() {
+            local code
+            code="$(curl --noproxy '*' --insecure --silent --show-error --max-time 5 \
+              --json "$1" -o "$scratch/response" -w '%{http_code}' "$url")"
+            if [[ "$code" != "$2" ]]; then
+              echo "Expected $2 but got $code" >&2
+              exit 1
+            fi
+          }
+          wrangler d1 migrations apply "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1"
+          start_worker open
+          alice="$(target/debug/examples/local-proof)"
+          bob="$(target/debug/examples/local-proof)"
+          post "$alice" 200
+          first="$(jq -er '.account_id | select(test("^[A-Za-z0-9_-]{43}$"))' "$scratch/response")"
+          post "$alice" 200
+          test "$(jq -r .account_id "$scratch/response")" = "$first"
+          post "$bob" 200
+          second="$(jq -er '.account_id | select(test("^[A-Za-z0-9_-]{43}$"))' "$scratch/response")"
+          test "$second" != "$first"
+          post "$(jq --arg key "$(jq -r .public_key <<<"$bob")" '.public_key=$key' <<<"$alice")" 403
+          post '{}' 400
+          post "$(printf '%02049d' 0)" 413
+          stop_worker
+          wrangler d1 execute "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1" \
+            --command "SELECT COUNT(*) AS total FROM accounts" --json | jq -e '.[0].results[0].total == 2'
+          wrangler d1 execute "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1" \
+            --command "UPDATE accounts SET disabled=1 WHERE id='$first'" --json | jq -e '.[0].success'
+          start_worker open
+          post "$alice" 403
+          post "$bob" 200
+          start_worker closed
+          post "$alice" 403
+          post "$bob" 200
+          test "$(jq -r .account_id "$scratch/response")" = "$second"
+          post "$(target/debug/examples/local-proof)" 403
+          echo "Two independent accounts, disabled key, closed enrollment and malformed requests verified."

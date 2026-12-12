@@ -2,6 +2,10 @@
 
 这个 Rust Worker 在 D1 登记公钥。每个部署使用独立数据库和 HTTPS 域名。iPhone 首次注册时在 Secure Enclave 中为该域名单独生成账号密钥，以生物识别确认签名。账号密钥与 Mac 读取、审批密钥分开。用户无需注册也可使用[手机与 Mac 直连](../docs/bridge.md)。
 
+## 自动化验证
+
+[账号服务工作流](https://github.com/ZhichengHuang/DevKey/actions/workflows/accounts.yml)在隔离的 Linux 运行器上先构建 Rust Worker，再用 Wrangler 本地 HTTPS 服务和临时 D1 执行迁移与注册测试。它验证两个不同密钥对应不同账号、重复注册的幂等性、禁用账号无法重新激活、关闭注册后现有账号仍可验证，以及错误签名、格式与请求大小限制。可以从 GitHub Actions 手动运行，无需 Cloudflare 凭据。测试不会部署到公网，不覆盖真实 DNS、WAF 或生产 D1。
+
 ## 本地验证
 
 安装 Rust、worker-build 0.9.0 和 Wrangler 4。在 cloud 目录下执行以下命令。wrangler.local.toml 只用于本机回环地址，使用测试库和虚构的 D1 ID，不要部署它。
