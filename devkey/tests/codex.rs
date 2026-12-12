@@ -60,6 +60,7 @@ fn codex_discovers_and_calls_devkey() {
     let public =
         |sk: &SigningKey| B64.encode(sk.verifying_key().to_encoded_point(false).as_bytes());
     let keys = format!("{}.{}", public(&reader), public(&approver));
+    review_system_candidate(bin, &session.home, &keys);
     assert!(
         command(bin)
             .args(["init", "Codex", &keys])
@@ -915,4 +916,62 @@ fn codex_discovers_and_calls_devkey() {
             "Codex preview: one session approval, two restarts, recovered receipt, replay and revocation verified"
         );
     });
+}
+
+// The same packaged helper and synthetic phone keys as the Codex exercise.
+// Only generate candidate bytes, never register or launch a system service.
+fn review_system_candidate(bin: &str, home: &std::path::Path, keys: &str) {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = home.join("candidate");
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let config = if cfg!(target_os = "macos") {
+        let init = client::command(home, bin)
+            .args(["--system", "init", "Codex", keys])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        init.stdout
+    } else {
+        let (reader, approver) = keys.split_once('.').unwrap();
+        serde_json::to_vec(
+            &json!({"uid":unsafe{libc::geteuid()},"project":"Codex","service":"network-only",
+            "mac":devkey::random(),"reader":reader,"approver":approver}),
+        )
+        .unwrap()
+    };
+    let network = include_str!("../macos/network.example.json")
+        .replace("00000000-0000-4000-8000-000000000001", &devkey::random());
+    for (name, data) in [
+        ("config.json", config.as_slice()),
+        ("network.json", network.as_bytes()),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, data).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let review = client::command(home, bin)
+        .current_dir(&dir)
+        .arg("review-policy")
+        .output()
+        .unwrap();
+    assert!(review.status.success());
+    let report: Value = serde_json::from_slice(&review.stdout).unwrap();
+    let id = client::command(home, bin)
+        .args(["phone-id", keys])
+        .output()
+        .unwrap();
+    assert!(id.status.success());
+    assert_eq!(
+        report["phoneId"],
+        String::from_utf8(id.stdout).unwrap().trim()
+    );
+    assert_eq!(report["capabilities"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        report["capabilities"][3]["resource"],
+        "system|Wi-Fi|127.0.0.1:8080|300s"
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    println!(
+        "Codex policy review: five offline system candidates and paired phone fingerprint verified."
+    );
 }

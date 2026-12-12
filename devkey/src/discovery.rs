@@ -98,24 +98,41 @@ impl Grant {
     }
 }
 
+fn local_targets(config: &Config, network: &[Network]) -> Vec<Target> {
+    let mut targets = Vec::new();
+    let preview = config.service == "preview";
+    if config.restart_enabled() {
+        targets.push(Target {
+            operation: "service.restart",
+            resource: config.service.clone(),
+            provider: None,
+        });
+    }
+    for t in network {
+        targets.push(Target {
+            operation: t.operation(),
+            resource: t.resource(preview),
+            provider: None,
+        });
+    }
+    targets
+}
+
+// Describe exactly the choices the system service would expose with no
+// current task. Never construct a controller here: recovery can write.
+pub fn system_capabilities(config: &Config, network: &[Network]) -> Result<Vec<Value>> {
+    config.validate(true)?;
+    network::validate_targets(network)?;
+    Ok(local_targets(config, network)
+        .iter()
+        .map(|t| t.describe(false, None, 0))
+        .collect())
+}
+
 impl<H: Handler> Manager<H> {
     fn targets(&self) -> Vec<Target> {
-        let mut targets = Vec::new();
-        let preview = self.config.service == "preview";
-        if self.config.restart_enabled() {
-            targets.push(Target {
-                operation: "service.restart",
-                resource: self.config.service.clone(),
-                provider: None,
-            });
-        }
-        for t in self.network.iter().flat_map(|n| n.targets()) {
-            targets.push(Target {
-                operation: t.operation(),
-                resource: t.resource(preview),
-                provider: None,
-            });
-        }
+        let network = self.network.as_ref().map_or(&[][..], |n| n.targets());
+        let mut targets = local_targets(&self.config, network);
         for (provider, resource) in self.catalog_targets() {
             targets.push(Target {
                 operation: models::OPERATION,

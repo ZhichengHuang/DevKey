@@ -12,6 +12,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn validate_targets(targets: &[Network]) -> Result<()> {
+    ensure!(
+        targets.len() <= 5
+            && targets
+                .iter()
+                .enumerate()
+                .all(|(i, t)| t.valid()
+                    && targets[..i].iter().all(|p| p.operation() != t.operation())),
+        "invalid or duplicate network target"
+    );
+    Ok(())
+}
+
 pub trait Platform: Send {
     /// Return an error on any state other than the baseline or the exact test setting.
     fn active(&mut self, target: &Network) -> Result<bool>;
@@ -308,12 +321,7 @@ impl Controller {
         self.startup_event
     }
     pub fn configure(mut self, targets: Vec<Network>) -> Result<Self> {
-        ensure!(
-            targets.len() <= 5
-                && targets.iter().enumerate().all(|(i, t)| t.valid()
-                    && targets[..i].iter().all(|p| p.operation() != t.operation())),
-            "invalid or duplicate network target"
-        );
+        validate_targets(&targets)?;
         self.targets = targets;
         Ok(self)
     }

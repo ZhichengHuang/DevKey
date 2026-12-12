@@ -13,7 +13,7 @@ pub mod alerts;
 pub mod catalog;
 mod clock;
 mod discovery;
-pub use discovery::discovery_tool;
+pub use discovery::{discovery_tool, system_capabilities};
 mod environments;
 pub mod issuer;
 mod receipts;
