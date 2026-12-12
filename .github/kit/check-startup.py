@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import signal
 import subprocess
@@ -18,7 +19,7 @@ def no_file_growth():
 
 
 def check(helper, pair, home):
-    env = {"HOME": str(home), "DEVKEY_HOME": str(home / "preview")}
+    env = {"HOME": str(home), "DEVKEY_HOME": str(home / 'Preview "A"')}
     root = Path(env["DEVKEY_HOME"])
     pending = root / "pending-network.json"
     audit = root / "audit.jsonl"
@@ -27,6 +28,40 @@ def check(helper, pair, home):
         return subprocess.check_output(
             [helper, *args], env=env, cwd=home, stdin=subprocess.DEVNULL, timeout=10
         )
+
+    profile = None
+
+    def check_binding(stopped):
+        nonlocal profile
+        current = run("codex-config").decode()
+        if profile is None:
+            profile = current
+        # Runtime state (including stop and startup recovery) must not
+        # change the configured ceiling or authorize any extra action.
+        assert profile == current
+        match = re.search(r'^args = \["mcp-bound", "([a-f0-9]{64})"\]$', current, re.M)
+        assert match
+        pin = match.group(1)
+        assert current == (
+            "[mcp_servers.devkey]\n"
+            f"command = {json.dumps(str(helper), ensure_ascii=False)}\n"
+            f'args = ["mcp-bound", "{pin}"]\n'
+            "startup_timeout_sec = 10\ntool_timeout_sec = 60\n"
+            f"env = {{ DEVKEY_HOME = {json.dumps(str(root))} }}\n"
+        )
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "get_deployment", "arguments": {}
+        }}
+        response = subprocess.check_output(
+            [helper, "mcp-bound", pin], env=env, cwd=home, timeout=10,
+            input=(json.dumps(request) + "\n").encode()
+        )
+        assert pin.encode() not in response
+        result = json.loads(response)["result"]
+        deployment = result["structuredContent"]
+        assert deployment == json.loads(result["content"][0]["text"])
+        assert deployment["bindingChecked"] is True and deployment["preview"] is True
+        assert deployment["name"] == "Example" and deployment["stopped"] is stopped
 
     def inspect(target=None, *, fail_log=False):
         if target:
@@ -61,9 +96,11 @@ def check(helper, pair, home):
                 else:
                     assert report is None
                 assert json.loads(run("check-network"))["checks"] == []
+                check_binding(False)
                 stopped = json.loads(run("stop"))
                 assert stopped["stopped"] is True and stopped["startupRecovery"] == report
                 assert json.loads(run("status"))["startupRecovery"] == report
+                check_binding(True)
             finally:
                 service.terminate()
                 try:
@@ -87,4 +124,5 @@ if __name__ == "__main__":
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         check(Path(sys.argv[1]).resolve(), sys.argv[2], Path(directory))
+    print("Verified stable Codex binding across recovery, failed audit, stop and clean restart.")
     print("Verified five local startup reports, failed audit appends, stop and clean restart.")

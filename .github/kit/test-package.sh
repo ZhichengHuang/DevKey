@@ -290,6 +290,15 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   )
   codex --version
   cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture | tee "$work/codex.log"
+  for check in binding::tests::binding_is_typed_and_paths_cannot_add_configuration \
+      binding::tests::binding_checks_version_mode_user_and_contract_on_the_connected_peer \
+      codex_binding_covers_authority_and_policy_but_never_grants_permission \
+      bound_codex_profile_rejects_drift_before_any_request \
+      checks::bound_system_acceptance_requires_the_selected_owner_and_mode; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  grep -Fxq 'Codex binding: generated preview profile and checked service before discovery.' "$work/codex.log"
+  echo 'Verified Codex binding, stale profiles and explicit legacy mode.'
   grep -Fxq 'Codex full wait: 50 seconds elapsed, same pending request and unchanged deadline verified.' "$work/codex.log"
   grep -Fxq 'Codex policy review: five offline system candidates and paired phone fingerprint verified.' "$work/codex.log"
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"

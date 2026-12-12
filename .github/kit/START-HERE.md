@@ -35,7 +35,9 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 ## 先做只读检查
 
-在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
+启用预览后台服务后，使用「接入设置 → 复制 Codex 配置」，或用包内辅助程序运行 codex-config。将生成的配置合并到 ~/.codex/config.toml。检查 args 中的 mcp-bound 和校验值，勿直接覆盖其他配置。重启 Codex 连接。若项目、配对手机、桥接公钥、目标策略或工具定义改变，先在 Mac 核实预期变更，再重新复制。绑定检查只防误连，不能代替权限审批或软件签名。详见 source/docs/codex.md。
+
+在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，确认 get_deployment 中的 bindingChecked 为 true。旧的 mcp 入口未绑定，仅建议用于只读诊断。预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
 
 本版本的 Codex 测试会创建八个临时示例目标，检查六项模拟操作和两项外部模型列表的影响说明。用模拟手机核对代理申请等待、批准、生效、撤销时的可用次数。测试不会从钥匙串获取真实凭据或调用服务商。
 
