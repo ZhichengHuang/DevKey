@@ -61,6 +61,17 @@ collect() {
         ;;
       accounts)
         test "$(unzip -p "$kit/$dest" REVISION)" = "$sha"
+        # Reject missing, extra, duplicate or modified migrations. The
+        # operator must receive the instructions matching this schema.
+        unzip -p "$kit/$dest" README.md | cmp - "$kit/source/cloud/PACKAGE.md"
+        (
+          cd "$kit/source/cloud"
+          printf '%s\n' migrations/*.sql | sort > "$work/sql.expected"
+          unzip -Z1 "$kit/$dest" | grep '^migrations/' | sort | cmp - "$work/sql.expected"
+          for migration in migrations/*.sql; do
+            unzip -p "$kit/$dest" "$migration" | cmp - "$migration"
+          done
+        )
         # Only the two source build directives may be absent from the prebuilt package.
         sed '/^\[build\]$/d; /^command = "worker-build /d' "$kit/source/cloud/wrangler.example.toml" > "$work/expected.toml"
         unzip -p "$kit/$dest" wrangler.example.toml > "$work/packaged.toml"
