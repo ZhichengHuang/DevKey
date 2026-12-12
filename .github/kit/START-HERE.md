@@ -38,7 +38,17 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 启用预览后台服务后，使用「接入设置 → 复制 Codex 配置」，或用包内辅助程序运行 codex-config。将生成的配置合并到 ~/.codex/config.toml。检查 args 中的 mcp-bound 和校验值，勿直接覆盖其他配置。重启 Codex 连接。若项目、配对手机、桥接公钥、目标策略或工具定义改变，先在 Mac 核实预期变更，再重新复制。绑定检查只防误连，不能代替权限审批或软件签名。详见 source/docs/codex.md。
 
+本版新增 mac_check_network，工具定义变化会使旧绑定失效。更新 Mac 服务与辅助程序后请重新核对配置。在计划使用 Codex 的项目目录中，以下命令可用同一台 Mac 上的预览服务验证 Codex CLI 0.177.3 实际读取的标准配置。按自己的安装位置调整可信辅助程序的路径。不要分享原始 JSON。
+
+```sh
+codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey" codex-check
+```
+
+退出码应为 0，profileMatched 和 preview 为 true，另外三项均为 false。旧绑定、额外环境变量、工具筛选和停止状态均会导致检查失败。保留已有安全限制，在 Mac 核实差异。检查不会启动配置中的程序或改变设置。
+
 在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，确认 get_deployment 中的 bindingChecked 为 true。旧的 mcp 入口未绑定，仅建议用于只读诊断。预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
+
+确认是新网络任务且连接空闲时，从同一条登记记录复制 operation 和完整 resource 给 mac_check_network。核对项目、模式和目标一致。只有 readiness 为 ready 才可按用户原意申请。current_task 需查原任务，busy 不应干预其他连接。已启用或状态不明时停止。该检查不申请权限，不证明流量正常。详见 source/docs/codex.md。
 
 本版本的 Codex 测试会创建八个临时示例目标，检查六项模拟操作和两项外部模型列表的影响说明。用模拟手机核对代理申请等待、批准、生效、撤销时的可用次数。测试不会从钥匙串获取真实凭据或调用服务商。
 
