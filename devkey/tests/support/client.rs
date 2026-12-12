@@ -1,0 +1,296 @@
+//! Exercise only the preview MCP through a temporary, offline Codex profile.
+//! The paired-device test never creates a signing key or starts a server.
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub struct Session {
+    pub home: PathBuf,
+    pub children: Vec<Child>,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        for mut p in self.children.drain(..).rev() {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+impl Session {
+    pub fn new() -> Self {
+        let home = PathBuf::from("/tmp").join(format!("dk-{}", devkey::random()));
+        fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+        let session = Self {
+            home,
+            children: vec![],
+        };
+        fs::create_dir(session.home.join("codex")).unwrap();
+        session
+    }
+}
+pub fn command(home: &Path, name: &str) -> Command {
+    let codex = home.join("codex");
+    let mut cmd = Command::new(name);
+    cmd.current_dir(home)
+        .env_clear()
+        .env("HOME", home)
+        .env("CODEX_HOME", &codex)
+        .env("PATH", env::var_os("PATH").unwrap())
+        .env("NO_COLOR", "1");
+    cmd
+}
+pub type Tool<'a> = dyn FnMut(i32, &str, Value, bool) -> Value + 'a;
+pub fn run(session: &mut Session, bin: &str, service: &Path, exercise: impl FnOnce(&mut Tool<'_>)) {
+    assert!(Path::new(bin).is_absolute() && service.is_absolute());
+    let home = &session.home;
+    let codex = home.join("codex");
+    let command = |name: &str| command(home, name);
+    let config = include_str!("../../codex/config.example.toml").replace(
+        "\"/absolute/path/to/DevKey/devkey/target/debug/devkey\"",
+        &json!(bin).to_string(),
+    );
+    // Keep any app-server model discovery or connection warmup on loopback.
+    let offline = r#"model_provider = "devkey-test"
+[model_providers.devkey-test]
+name = "No model requests"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+supports_websockets = false
+"#;
+    fs::write(
+        codex.join("config.toml"),
+        format!(
+            "{offline}\n{config}\nenv = {{ DEVKEY_HOME = {} }}\n",
+            json!(service)
+        ),
+    )
+    .unwrap();
+    let inventory = command("codex")
+        .args(["mcp", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(inventory.status.success(), "codex mcp list failed");
+    let servers: Vec<Value> = serde_json::from_slice(&inventory.stdout).unwrap();
+    assert!(
+        servers
+            .iter()
+            .any(|s| s["name"] == "devkey" && s["enabled"] == true)
+    );
+    let mut app = command("codex")
+        .args(["app-server", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = app.stdin.take().unwrap();
+    let output = app.stdout.take().unwrap();
+    session.children.push(app);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Ok(packet) = serde_json::from_str::<Value>(&line)
+                && tx.send(packet).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let read = |id: i32| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            let packet = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("Codex response");
+            if packet["id"] == id && packet.get("method").is_none() {
+                assert!(packet.get("error").is_none(), "{}", packet["error"]);
+                return packet["result"].clone();
+            }
+        }
+    };
+    writeln!(input,"{}",json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"devkey_test","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).unwrap();
+    read(1);
+    writeln!(input, "{}", json!({"method":"initialized","params":{}})).unwrap();
+    writeln!(input,"{}",json!({"method":"mcpServerStatus/list","id":2,"params":{"serverName":"devkey","detail":"toolsAndAuthOnly"}})).unwrap();
+    let response = read(2);
+    let server = response["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "devkey")
+        .expect("DevKey registration");
+    assert!(server["toolsError"].is_null(), "{}", server["toolsError"]);
+    let tools = server["tools"].as_object().unwrap();
+    println!(
+        "Tools reported by Codex: {:?}",
+        tools.keys().collect::<Vec<_>>()
+    );
+    for name in [
+        "mac_list_operations",
+        "mac_request",
+        "mac_request_network",
+        "provider_request_models",
+        "provider_read_models",
+        "mac_status",
+        "mac_perform",
+        "mac_finish",
+    ] {
+        assert!(tools.contains_key(name), "missing {name}");
+    }
+
+    let mut rpc = |id: i32, method: &str, params: Value| {
+        writeln!(
+            input,
+            "{}",
+            json!({"method":method,"id":id,"params":params})
+        )
+        .unwrap();
+        read(id)
+    };
+    let start = rpc(
+        3,
+        "thread/start",
+        json!({"ephemeral":true,"cwd":home,"sandbox":"read-only","approvalPolicy":"never"}),
+    );
+    let thread_id = start["thread"]["id"].as_str().unwrap();
+    let mut tool = |id: i32, name: &str, args: Value, ok: bool| {
+        let r = rpc(
+            id,
+            "mcpServer/tool/call",
+            json!({"threadId":thread_id,"server":"devkey","tool":name,"arguments":args}),
+        );
+        assert_eq!(
+            r["isError"].as_bool().unwrap_or(false),
+            !ok,
+            "unexpected result for {name}"
+        );
+        if ok {
+            serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap()
+        } else {
+            Value::Null
+        }
+    };
+
+    exercise(&mut tool);
+}
+
+fn wait_state(tool: &mut Tool<'_>, id: &str, start: i32, from: &str, to: &str, until: u64) {
+    for i in 0..310 {
+        let result = tool(start + i, "mac_status", json!({"id":id}), true);
+        if result["state"] == to {
+            return;
+        }
+        assert_eq!(result["state"], from, "unexpected approval state");
+        assert!(devkey::now() < until, "approval or recovery timed out");
+        thread::sleep(Duration::from_secs(1));
+    }
+    panic!("no state transition");
+}
+
+// Inspect only events appended during this run. An unrelated restoration,
+// manual revocation or expiration must not count as a successful wake test.
+pub fn check_events(events: &[Value], id: &str, wake: bool) -> bool {
+    let mut wanted = vec![
+        (id, "requested"),
+        (id, "once"),
+        (id, "reserved"),
+        (id, "completed"),
+    ];
+    if !wake {
+        wanted.push((id, "revoke"));
+    }
+    wanted.push(("-", "network_restored"));
+    if wake {
+        wanted.push(("-", "wake_revoked"));
+    }
+    wanted.push((id, "finished"));
+    wanted.len() == events.len()
+        && wanted
+            .iter()
+            .zip(events)
+            .all(|((key, event), row)| row["id"] == *key && row["event"] == *event)
+}
+
+pub fn probe(
+    tool: &mut Tool<'_>,
+    service: &Path,
+    wake: bool,
+    mut prompt: impl FnMut(&devkey::Scope, &str),
+) {
+    let ops = tool(20, "mac_list_operations", json!({}), true);
+    assert_eq!(ops["preview"], true, "requires ordinary user preview");
+    let target = ops["network"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["operation"] == "network.socks")
+        .expect("register a SOCKS preview target in network.json");
+    assert!(target["resource"].as_str().unwrap().starts_with("preview|"));
+    let journal = service.join("pending-network.json");
+    assert!(!journal.try_exists().unwrap(), "finish other tests first");
+    let mut audit = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(service.join("audit.jsonl"))
+        .unwrap();
+    assert!(audit.metadata().unwrap().is_file());
+    audit.seek(SeekFrom::End(0)).unwrap();
+    let reason = if wake {
+        "Codex 模拟 SOCKS 测试，唤醒后恢复"
+    } else {
+        "Codex 模拟 SOCKS 测试，手机撤销后恢复"
+    };
+    let grant = tool(
+        21,
+        "mac_request_network",
+        json!({"operation":"network.socks","reason":reason}),
+        true,
+    );
+    assert_eq!(grant["state"], "waiting");
+    let scope: devkey::Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
+    assert_eq!(scope.operation, "network.socks");
+    assert_eq!(scope.resource, target["resource"]);
+    assert_eq!(scope.reason, reason);
+    assert_eq!(scope.project, ops["project"]);
+    let id = &scope.id;
+    // A paired user could act before the prompt. Never dispatch a mutation
+    // until the operator has had the opportunity to compare the scope.
+    prompt(&scope, "once");
+    wait_state(tool, id, 30, "waiting", "active", scope.deadline);
+    let receipt = tool(400, "mac_perform", json!({"id":id,"callId":"probe"}), true);
+    assert_eq!(receipt["preview"], true);
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["state"], "applied");
+    assert_eq!(receipt["auditRecorded"], true);
+    assert!(journal.try_exists().unwrap());
+    prompt(&scope, if wake { "wake" } else { "revoke" });
+    wait_state(
+        tool,
+        id,
+        410,
+        "applied",
+        "revoked",
+        receipt["until"].as_u64().unwrap(),
+    );
+    assert!(!journal.try_exists().unwrap(), "restoration incomplete");
+    tool(800, "mac_perform", json!({"id":id,"callId":"after"}), false);
+    assert_eq!(tool(801, "mac_finish", json!({}), true)["finished"], true);
+    let events = BufReader::new(audit.take(65537))
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).expect("invalid event"))
+        .collect::<Vec<Value>>();
+    assert!(
+        check_events(&events, id, wake),
+        "incomplete or concurrent audit sequence"
+    );
+    println!("已核实本次模拟审批、单次执行、撤销、恢复、再次执行被拒和审计顺序。");
+}
