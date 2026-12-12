@@ -55,14 +55,9 @@ mod api {
         if req.path() != "/v1/register" || req.method() != Method::Post {
             return Response::error("Not found", 404);
         }
-        if env
+        let open = env
             .var("REGISTRATION")
-            .map(|v| v.to_string())
-            .unwrap_or_default()
-            != "open"
-        {
-            return Response::error("Registration closed", 403);
-        }
+            .is_ok_and(|v| v.to_string() == "open");
         let size = req
             .headers()
             .get("content-length")?
@@ -77,9 +72,22 @@ mod api {
         let Some(id) = reg.account_id(&origin, now) else {
             return Response::error("Signature or time invalid", 403);
         };
-        // Repeated signed requests never reactivate or replace an existing account.
-        env.d1("DB")?.prepare("INSERT INTO accounts (id,public_key,created) VALUES (?1,?2,?3) ON CONFLICT(id) DO NOTHING")
- .bind(&[id.as_str().into(),reg.public_key.as_str().into(),(now as f64).into()])?.run().await?;
+        let db = env.d1("DB")?;
+        // Enrollment is optional. Existing users can still verify their key
+        // when new registrations have been closed. Never reset disabled.
+        if open {
+            db.prepare("INSERT INTO accounts (id, public_key, created) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING")
+                .bind(&[id.as_str().into(),reg.public_key.as_str().into(),(now as f64).into()])?
+                .run().await?;
+        }
+        let active = db
+            .prepare("SELECT id FROM accounts WHERE id=?1 AND public_key=?2 AND disabled=0")
+            .bind(&[id.as_str().into(), reg.public_key.as_str().into()])?
+            .first::<String>(Some("id"))
+            .await?;
+        if active.as_deref() != Some(&id) {
+            return Response::error("Enrollment unavailable", 403);
+        }
         Response::from_json(&serde_json::json!({"account_id":id}))
     }
 }

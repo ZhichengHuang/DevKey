@@ -1,0 +1,15 @@
+name = "devkey-accounts-local"
+main = "build/index.js"
+compatibility_date = "2026-03-01"
+workers_dev = false
+preview_urls = false
+[build]
+command = "worker-build --release --no-opt"
+[vars]
+AUDIENCE = "https://127.0.0.1:8989"
+REGISTRATION = "open"
+[[d1_databases]]
+binding = "DB"
+database_name = "devkey-accounts-local"
+database_id = "00000000-0000-4000-9000-000000000002"
+migrations_dir = "migrations"

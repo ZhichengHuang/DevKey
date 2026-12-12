@@ -19,6 +19,9 @@ fn key(decision: bool, create: bool) -> Result<SecKey> {
     } else {
         "dev.devkey.reader.v1"
     };
+    scoped_key(label, decision, create)
+}
+fn scoped_key(label: &str, decision: bool, create: bool) -> Result<SecKey> {
     match ItemSearchOptions::new()
         .key_class(KeyClass::private())
         .label(label)
@@ -106,4 +109,26 @@ pub fn forget() -> Result<()> {
         Err(e) if e.code() != -25300 => Err(e.into()),
         _ => Ok(()),
     }
+}
+
+// The per-deployment account key can never sign a Mac decision.
+pub fn registration(origin: &str, timestamp: u64) -> Result<devkey_cloud::Registration> {
+    let key = scoped_key(&format!("dev.devkey.account.v1.{origin}"), true, true)?;
+    let point = key
+        .public_key()
+        .and_then(|k| k.external_representation())
+        .context("missing public key")?;
+    let public_key = B64.encode(point.bytes());
+    let message = devkey_cloud::message(origin, &public_key, timestamp);
+    let der = key
+        .create_signature(
+            Algorithm::ECDSASignatureMessageX962SHA256,
+            message.as_bytes(),
+        )
+        .map_err(|_| anyhow!("account signature cancelled"))?;
+    Ok(devkey_cloud::Registration {
+        public_key,
+        timestamp,
+        signature: B64.encode(der),
+    })
 }

@@ -36,3 +36,6 @@ pending-network.json
 *.dmg
 *.pkg
 *.provisionprofile
+
+/cloud/build/
+/cloud/.dev.vars
