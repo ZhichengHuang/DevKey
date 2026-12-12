@@ -218,3 +218,52 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     assert!(manager.gateway(&session,json!({"action":"check","provider":"openai","id":e.scope.id,"token":issue["token"]}),at).is_err());
     Ok(())
 }
+
+#[test]
+fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
+    let mac = random();
+    let at = now();
+    let mut e = Entry {
+        scope: Scope {
+            mac: mac.clone(),
+            project: "Project".into(),
+            uid: 501,
+            id: random(),
+            session: random(),
+            operation: "gateway.models".into(),
+            resource: catalog::Provider::Openai.resource("demo"),
+            reason: "Check available models".into(),
+            deadline: at + 120,
+        },
+        state: "waiting".into(),
+        remaining: 0,
+    };
+    let signer = |decision: bool, input: &[u8]| -> Result<Vec<u8>> {
+        assert!(decision);
+        assert!(std::str::from_utf8(input)?.contains("\nmodels\n"));
+        Ok(vec![1])
+    };
+    let label = describe(&e);
+    assert!(
+        label.contains("真实外部请求") && label.contains("GET https://api.openai.com/v1/models")
+    );
+    assert!(e.offers("deny") && e.offers("models"));
+    for other in ["session", "issue", "renewable", "once", "revoke"] {
+        assert!(!e.offers(other));
+    }
+    assert!(request(&mac, Some(&e), "models", at, signer).is_ok());
+    for bad in [
+        "external|demo|openai|GET|https://api.openai.com/v1/models?foo=1|60s",
+        "external|demo|openai|GET|https://api.anthropic.com/v1/models|60s",
+        "external|demo|openai|POST|https://api.openai.com/v1/models|60s",
+        "external|demo|openai|GET|https://api.openai.com/v1/models|600s",
+    ] {
+        e.scope.resource = bad.into();
+        assert!(request(&mac, Some(&e), "models", at, signer).is_err());
+    }
+    e.scope.resource = catalog::Provider::Anthropic.resource("demo");
+    e.state = "active".into();
+    assert!(e.offers("revoke") && !e.offers("models"));
+    assert!(describe(&e).contains("撤销后不再返回结果"));
+    Ok(())
+}

@@ -66,7 +66,7 @@ impl Handler for Executor {
 use devkey_protocol::wire::{Envelope, Identity};
 struct Server {
     home: PathBuf,
-    authority: Mutex<Manager<Executor>>,
+    authority: Arc<Mutex<Manager<Executor>>>,
     identity: Identity,
 }
 type Shared = Arc<Server>;
@@ -114,6 +114,9 @@ async fn send<W: AsyncWriteExt + Unpin>(w: &mut W, v: &Value) -> Result<()> {
     Ok(())
 }
 async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
+    if req["kind"] == "tool" && req["name"] == "provider_read_models" {
+        return devkey::catalog::read(&shared.authority, session, &req["args"]).await;
+    }
     let mut manager = shared.authority.lock().await;
     let at = now();
     manager.tick(at);
@@ -245,6 +248,20 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     let network = network.configure(targets)?;
     let revoked = devices::blocked(home, &config)?;
     let mut manager = Manager::new(config, executor, system)?.with_network(network);
+    let models = home.join("model-catalog.json");
+    if !system && models.try_exists()? {
+        check_owner(&models)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(models)?;
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && meta.len() <= 4096,
+            "invalid model catalog policy"
+        );
+        manager = manager.with_catalog(serde_json::from_reader(file)?)?;
+    }
     let gateway = home.join("gateway.json");
     if !system && gateway.try_exists()? {
         check_owner(&gateway)?;
@@ -278,7 +295,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     }
     let shared = Arc::new(Server {
         home: home.into(),
-        authority: Mutex::new(manager),
+        authority: Arc::new(Mutex::new(manager)),
         identity,
     });
     let watchdog = shared.clone();
@@ -369,6 +386,8 @@ fn tools() -> Vec<Value> {
     [
  ("mac_list_operations","Show the registered test service and opt-in network tests. Check preview before making requests.",vec![]),
  ("mac_request","Ask iPhone to approve restarting the registered service. Reuse the identical reason within a task.",vec!["reason"]),
+ ("provider_request_models","Request separate iPhone approval to read real provider model IDs. Only listed externalModelCatalogs are eligible. No credentials, URLs or prompts.",vec!["provider","reason"]),
+ ("provider_read_models","Use one approved catalog request for a real GET /v1/models. Only model IDs are returned. Do not retry.",vec!["id"]),
  ("mac_request_network","Request one registered network test by operation after an automatic baseline check. One approval, automatic restore after 300 seconds or on finish. Check state and recoveryRequired.",vec!["operation","reason"]),
  ("mac_status","Check a request in this connection.",vec!["id"]),
  ("mac_perform","Use an active approval once. Retry with the same callId.",vec!["id","callId"]),
@@ -378,6 +397,47 @@ fn tools() -> Vec<Value> {
  for field in &fields {props[field]=json!({"type":"string"})}
  json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":fields,"additionalProperties":false}})
  }).collect()
+}
+// Uses the same authority and exact operation as the two MCP tools.
+async fn models(sock: &Path, provider: &str, reason: &str) -> Result<()> {
+    async fn tool(peer: &mut BufReader<UnixStream>, name: &str, args: Value) -> Result<Value> {
+        let response = exchange(peer, json!({"kind":"tool","name":name,"args":args})).await?;
+        if let Some(message) = response["error"].as_str() {
+            bail!("{message}")
+        }
+        Ok(response["result"].clone())
+    }
+    let mut peer = BufReader::new(UnixStream::connect(sock).await?);
+    let grant = tool(
+        &mut peer,
+        "provider_request_models",
+        json!({"provider":provider,"reason":reason}),
+    )
+    .await?;
+    let id = grant["scope"]["id"].as_str().context("no request ID")?;
+    let scope = grant["scope"]["resource"]
+        .as_str()
+        .context("missing resource")?;
+    let (target, env) = devkey_protocol::catalog::parse(scope).context("invalid catalog")?;
+    ensure!(target.name() == provider, "wrong provider");
+    eprintln!(
+        "真实外部请求 GET {}，环境 {env}。请在 iPhone 核对申请 {id}。",
+        target.endpoint()
+    );
+    let args = json!({"id":id});
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let status = tool(&mut peer, "mac_status", args.clone()).await?;
+        match status["state"].as_str() {
+            Some("waiting") => continue,
+            Some("active") => break,
+            _ => bail!("model catalog approval unavailable"),
+        }
+    }
+    let reply = tool(&mut peer, "provider_read_models", args).await?;
+    tool(&mut peer, "mac_finish", json!({})).await?;
+    println!("{reply}");
+    Ok(())
 }
 // A human-run smoke test: keep the bearer token inside this process and
 // close the connection once verified. No external provider is contacted.
@@ -589,6 +649,9 @@ async fn main() -> Result<()> {
             .await?
         }
         "mcp" => mcp(&sock).await?,
+        "models" if !system && args.len() == 3 => {
+            timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??
+        }
         "grant-test" if !system && args.len() == 3 => {
             timeout(
                 Duration::from_secs(150),
@@ -613,7 +676,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | grant-test PROVIDER REASON | grants (preview pipes only) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline only)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON | grants (preview pipes only) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline only)"
         ),
     }
     Ok(())

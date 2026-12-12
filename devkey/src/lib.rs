@@ -9,7 +9,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
+pub mod catalog;
 pub mod issuer;
+use devkey_protocol::catalog as models;
 pub mod network;
 use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, Network};
@@ -115,6 +117,7 @@ pub struct Manager<H> {
     revocation_saved: bool,
     network: Option<network::Controller>,
     issuer: Option<issuer::Issuer>,
+    catalog: Option<catalog::Policy>,
 }
 impl<H: Handler> Manager<H> {
     pub fn new(config: Config, handler: H, system: bool) -> Result<Self> {
@@ -133,6 +136,7 @@ impl<H: Handler> Manager<H> {
             stopped: false,
             network: None,
             issuer: None,
+            catalog: None,
         })
     }
     pub fn with_network(mut self, network: network::Controller) -> Self {
@@ -329,7 +333,15 @@ impl<H: Handler> Manager<H> {
         )?;
         let (status, uses, lifetime) = match (g.state, p.action.as_str()) {
             ("waiting", "issue" | "renewable") if g.scope.operation == GATEWAY => ("active", 1, 60),
-            ("waiting", "once") if g.scope.operation != GATEWAY => ("active", 1, 60),
+            ("waiting", models::ACTION) if g.scope.operation == models::OPERATION => {
+                ("active", 1, models::SECONDS)
+            }
+            ("waiting", "once")
+                if g.scope.operation == "service.restart"
+                    || g.scope.operation.starts_with("network.") =>
+            {
+                ("active", 1, 60)
+            }
             ("waiting", "session") if g.scope.operation == "service.restart" => {
                 ("active", 10, 1800)
             }
@@ -425,6 +437,7 @@ impl<H: Handler> Manager<H> {
         let allowed: &[&str] = match name {
             "mac_list_operations" | "mac_finish" => &[],
             "mac_request" => &["reason"],
+            "provider_request_models" => &["provider", "reason"],
             "mac_request_network" => &["operation", "reason"],
             "mac_status" => &["id"],
             "mac_perform" => &["id", "callId"],
@@ -445,13 +458,27 @@ impl<H: Handler> Manager<H> {
                 return Ok(json!({
                     "operation":restart.then_some("service.restart"),
                     "resource":restart.then_some(&self.config.service),
-                    "project":self.config.project,"preview":preview,"network":network
+                    "project":self.config.project,"preview":preview,"network":network,
+                    "externalModelCatalogs":self.catalog_targets()
                 }));
             }
             "mac_finish" => {
                 self.finish(session);
                 ensure!(!self.recovery_required(), "network recovery required");
                 return Ok(json!({"finished":true}));
+            }
+            "provider_request_models" => {
+                let provider = serde_json::from_value(args["provider"].clone())
+                    .map_err(|_| anyhow::anyhow!("unknown provider"))?;
+                let resource = self.catalog_resource(provider)?;
+                return self.propose(
+                    session,
+                    models::OPERATION,
+                    resource,
+                    args["reason"].as_str().unwrap(),
+                    None,
+                    at,
+                );
             }
             "mac_request" | "mac_request_network" => {
                 let (operation, resource, network_target) = if name == "mac_request" {
@@ -484,6 +511,10 @@ impl<H: Handler> Manager<H> {
         if name == "mac_status" {
             return Ok(json!(g));
         }
+        ensure!(
+            g.scope.operation != models::OPERATION,
+            "use provider_read_models"
+        );
         let call = args["callId"].as_str().unwrap();
         ensure!(label(call), "invalid callId");
         if let Some(previous) = g.calls.get(call) {

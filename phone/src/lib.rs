@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use devkey_protocol::{Network, grant, wire};
-use devkey_protocol::{Phone, Scope};
+use devkey_protocol::{Phone, Scope, catalog};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
 use serde::Deserialize;
@@ -48,7 +48,11 @@ impl Entry {
     fn offers(&self, kind: &str) -> bool {
         match (self.state.as_str(), kind) {
             ("waiting", "deny") | ("active" | "applied", "revoke") => true,
-            ("waiting", "once") => self.scope.operation != grant::OPERATION,
+            ("waiting", "once") => {
+                self.scope.operation == "service.restart"
+                    || self.scope.operation.starts_with("network.")
+            }
+            ("waiting", catalog::ACTION) => self.scope.operation == catalog::OPERATION,
             ("waiting", "issue" | "renewable") => self.scope.operation == grant::OPERATION,
             ("waiting", "session") => self.scope.operation == "service.restart",
             _ => false,
@@ -111,6 +115,7 @@ fn valid_scope(s: &Scope, mac: &str) -> bool {
             && (s.resource == "preview"
                 || (s.resource.starts_with("devkey.test.") && s.resource.len() > 12)))
             || (s.operation == grant::OPERATION && grant::parse(&s.resource).is_some())
+            || (s.operation == catalog::OPERATION && catalog::parse(&s.resource).is_some())
             || Network::parse(&s.operation, &s.resource).is_some())
         && !s.reason.trim().is_empty()
         && s.reason.len() <= 240
@@ -170,7 +175,16 @@ async fn send(url: String, pin: &str, p: &Phone) -> Result<String> {
 fn describe(e: &Entry) -> String {
     let s = &e.scope;
     let gateway = s.operation == grant::OPERATION;
-    let label = if gateway {
+    let label = if s.operation == catalog::OPERATION {
+        let Some((provider, env)) = catalog::parse(&s.resource) else {
+            return "无效的模型列表请求".into();
+        };
+        format!(
+            "真实外部请求 · 读取模型列表\n服务 {} · 环境 {env}\nGET {}\n使用 Mac 钥匙串中的服务商密钥。最多读取一次，只向客户端返回模型 ID。",
+            provider.name(),
+            provider.endpoint()
+        )
+    } else if gateway {
         let Some((env, provider, host)) = grant::parse(&s.resource) else {
             return "无效的网关申请".into();
         };
@@ -196,6 +210,12 @@ fn describe(e: &Entry) -> String {
     };
     let state = if e.state == "applied" {
         "网络测试中 · 可撤销".into()
+    } else if e.state == "active" && s.operation == catalog::OPERATION {
+        if e.remaining == 0 {
+            "正在读取 · 撤销后不再返回结果".into()
+        } else {
+            "已批准一次读取 · 可撤销".into()
+        }
     } else if e.state == "active" && gateway {
         "已批准测试令牌 · 可撤销".into()
     } else if e.state == "active" {
@@ -459,6 +479,10 @@ pub fn App() -> impl IntoElement {
                         })
                         .child(text("下一条"))
                 },
+            ))
+            .child(when(
+                move || allowed(catalog::ACTION),
+                move || action("允许读取一次 · 60 秒内有效", catalog::ACTION),
             ))
             .child(when(
                 move || allowed("issue"),

@@ -146,4 +146,5 @@ pub fn phone_keys(reader: &str, approver: &str) -> anyhow::Result<([String; 2], 
     );
     Ok(([key(&a), key(&b)], id))
 }
+pub mod catalog;
 pub mod grant;

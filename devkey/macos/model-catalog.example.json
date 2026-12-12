@@ -1,0 +1,5 @@
+{
+  "allowExternalRead": true,
+  "environment": "demo",
+  "providers": ["openai", "anthropic"]
+}

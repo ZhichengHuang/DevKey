@@ -67,6 +67,11 @@ fn codex_discovers_and_calls_devkey() {
         include_str!("../macos/network.example.json"),
     )
     .unwrap();
+    fs::write(
+        home.join(".devkey/model-catalog.json"),
+        include_str!("../macos/model-catalog.example.json"),
+    )
+    .unwrap();
     session
         .children
         .push(command(bin).arg("serve").spawn().unwrap());
@@ -95,7 +100,15 @@ fn codex_discovers_and_calls_devkey() {
         "\"/absolute/path/to/DevKey/devkey/target/debug/devkey\"",
         &json!(bin).to_string(),
     );
-    fs::write(codex.join("config.toml"), config).unwrap();
+    // Keep any app-server model discovery or connection warmup on loopback.
+    let offline = r#"model_provider = "devkey-test"
+[model_providers.devkey-test]
+name = "No model requests"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+supports_websockets = false
+"#;
+    fs::write(codex.join("config.toml"), format!("{offline}\n{config}")).unwrap();
     let inventory = command("codex")
         .args(["mcp", "list", "--json"])
         .output()
@@ -159,6 +172,8 @@ fn codex_discovers_and_calls_devkey() {
         "mac_list_operations",
         "mac_request",
         "mac_request_network",
+        "provider_request_models",
+        "provider_read_models",
         "mac_status",
         "mac_perform",
         "mac_finish",
@@ -250,6 +265,32 @@ fn codex_discovers_and_calls_devkey() {
         false,
     );
     assert_eq!(tool(13, "mac_finish", json!({}), true)["finished"], true);
+    assert_eq!(ops["externalModelCatalogs"][0]["external"], true);
+    tool(
+        14,
+        "provider_request_models",
+        json!({"provider":"openai","url":"https://other.example","reason":"bad"}),
+        false,
+    );
+    let catalog = tool(
+        15,
+        "provider_request_models",
+        json!({"provider":"openai","reason":"local rejection test"}),
+        true,
+    );
+    let pending: devkey::Scope = serde_json::from_value(catalog["scope"].clone()).unwrap();
+    assert_eq!(pending.operation, "gateway.models");
+    let args = json!({"id":pending.id});
+    tool(16, "provider_read_models", args.clone(), false);
+    let denial = post(&signed(
+        &approver,
+        "deny",
+        &pending.id,
+        &pending.message("deny"),
+    ));
+    assert_eq!(denial["state"], "denied");
+    tool(17, "provider_read_models", args, false);
+    tool(18, "mac_finish", json!({}), true);
     let audit = fs::read_to_string(home.join(".devkey/audit.jsonl")).unwrap();
     assert_eq!(audit.matches("network_restored").count(), 1);
     assert_eq!(audit.matches("reserved").count(), 1);

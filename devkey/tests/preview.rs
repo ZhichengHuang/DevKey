@@ -72,7 +72,7 @@ impl Process {
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
     }
 }
-fn wait_for(check: impl Fn() -> bool) {
+fn wait_for(mut check: impl FnMut() -> bool) {
     for _ in 0..200 {
         if check() {
             return;
@@ -456,6 +456,11 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
         include_str!("../macos/gateway.example.json"),
     )
     .unwrap();
+    fs::write(
+        home.0.join("model-catalog.json"),
+        include_str!("../macos/model-catalog.example.json"),
+    )
+    .unwrap();
     let _daemon = home.spawn(&["serve"]);
     wait_for(|| home.0.join("control.sock").exists());
     let mut bridge = home.spawn(&["bridge", "0"]);
@@ -540,4 +545,22 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
     assert_eq!(report["allowed"], true);
     assert!(!report.to_string().contains("sk1."));
     wait_for(|| status()["grants"].as_array().unwrap().is_empty());
+
+    let mut models = home.spawn(&["models", "anthropic", "Verify denial"]);
+    wait_for(|| !status()["grants"].as_array().unwrap().is_empty());
+    let scope: Scope = serde_json::from_value(status()["grants"][0]["scope"].clone()).unwrap();
+    assert_eq!(scope.operation, "gateway.models");
+    support::encrypted(
+        pin,
+        addr,
+        &signed(&approver, "deny", &scope.id, &scope.message("deny")),
+        200,
+    );
+    wait_for(|| models.0.try_wait().unwrap().is_some());
+    assert!(!models.0.wait().unwrap().success());
+    assert!(
+        !fs::read_to_string(home.0.join("audit.jsonl"))
+            .unwrap()
+            .contains("catalog_reserved")
+    );
 }
