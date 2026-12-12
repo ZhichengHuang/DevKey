@@ -388,6 +388,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         }
         .to_owned(),
     );
+    let review = review::Window::watch(rows, choosing, pause_confirm, busy, status);
     let history = confirmation::History::new(status);
     let waiting = wait::Wait::new(status);
     let scan = scan::Scan::listen(book, status, move || {
@@ -431,45 +432,53 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     };
     // Manual refresh and foreground waiting use identical verification.
     // None means an authenticated, empty inbox with no warning or notice.
-    let present =
-        move |original: &Book, h: &str, code: &str, inbox: Inbox| -> Result<Option<String>> {
-            ensure!(
-                host.get() == h && mac.get() == code && book.get() == *original,
-                "connection changed"
-            );
-            let (_, id, _) = connection(h, code)?;
-            ensure!(inbox.mac == id, "Mac unavailable");
-            if let Some(warning) = inbox.warning() {
-                return Ok(Some(warning.into()));
-            }
-            if !scan.matches(h, code, &inbox) {
-                return Ok(Some(
-                    "连接与扫码时的服务模式或身份不符，未保存。请核对 Mac".into(),
-                ));
-            }
-            let notice = inbox.pause_notice()?;
-            let Ok(verified) = original.verified(h, code, &inbox) else {
-                return Ok(Some("服务模式或申请与当前连接不符，请在 Mac 核对".into()));
-            };
-            if original.commit(&verified).is_err() {
-                return Ok(Some("未能确认钥匙串保存结果，请重新打开应用核对".into()));
-            }
-            scan.clear();
-            return_to.set(None);
-            book.set(verified);
-            adding.set(false);
-            settings.set(false);
-            let list: Vec<_> = inbox
-                .grants
-                .into_iter()
-                .filter(|g| matches!(g.state.as_str(), "waiting" | "active" | "applied"))
-                .collect();
-            let n = list.len();
-            choosing.set(n > 1);
-            rows.set(list);
-            Ok((n > 0 || !notice.is_empty())
-                .then(|| format!("已验证 Mac · 可处理的申请 {n}{notice}")))
+    let present = move |original: &Book,
+                        h: &str,
+                        code: &str,
+                        inbox: Inbox|
+          -> Result<Option<String>> {
+        ensure!(
+            host.get() == h && mac.get() == code && book.get() == *original,
+            "connection changed"
+        );
+        let (_, id, _) = connection(h, code)?;
+        ensure!(inbox.mac == id, "Mac unavailable");
+        if let Some(warning) = inbox.warning() {
+            return Ok(Some(warning.into()));
+        }
+        if !scan.matches(h, code, &inbox) {
+            return Ok(Some(
+                "连接与扫码时的服务模式或身份不符，未保存。请核对 Mac".into(),
+            ));
+        }
+        let notice = inbox.pause_notice()?;
+        let Ok(verified) = original.verified(h, code, &inbox) else {
+            return Ok(Some("服务模式或申请与当前连接不符，请在 Mac 核对".into()));
         };
+        if original.commit(&verified).is_err() {
+            return Ok(Some("未能确认钥匙串保存结果，请重新打开应用核对".into()));
+        }
+        scan.clear();
+        return_to.set(None);
+        book.set(verified);
+        adding.set(false);
+        settings.set(false);
+        let mut list: Vec<_> = inbox
+            .grants
+            .into_iter()
+            .filter(|g| matches!(g.state.as_str(), "waiting" | "active" | "applied"))
+            .collect();
+        let skipped = review.open(&mut list);
+        let n = list.len();
+        choosing.set(n > 1);
+        rows.set(list);
+        if skipped != 0 {
+            return Ok(Some(format!(
+                "已验证 Mac · 可处理的申请 {n}{notice}。已跳过 {skipped} 条过期或时间异常的申请，请核对设备时间"
+            )));
+        }
+        Ok((n > 0 || !notice.is_empty()).then(|| format!("已验证 Mac · 可处理的申请 {n}{notice}")))
+    };
     let saved_site = move || {
         book.with(|b| {
             b.selected(&host.get(), &mac.get())
@@ -522,7 +531,12 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let screen_owner = Owner::current();
     let run = move |action: &'static str, lookup: Option<confirmation::Last>| {
         let read = matches!(action, "inbox" | receipt::QUERY);
-        if busy.get() || unavailable || scan.reviewing() || (choosing.get() && !read) {
+        if lifecycle() != nsh_core::platform::Lifecycle::Active
+            || busy.get()
+            || unavailable
+            || scan.reviewing()
+            || (choosing.get() && !read)
+        {
             return;
         }
         if (action == receipt::QUERY) != lookup.is_some() || (history.browsing() && !read) {
@@ -600,10 +614,15 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     ensure!(history.contains(prior), "expired decision");
                     prior.query(&saved_site().context("no verified site")?, now())?
                 } else {
+                    if !read {
+                        review.check(selected.as_ref().context("no selection")?)?;
+                    }
                     let p = request(&m, selected.as_ref(), action, now(), enclave::sign)?;
                     if !read {
                         let site = saved_site().context("no verified site")?;
                         let entry = selected.as_ref().context("no selection")?;
+                        // Signing can block on the user's biometric prompt.
+                        review.check(entry)?;
                         history.remember(confirmation::Last::sent(site, entry, &p)?);
                         signed = true;
                     }
@@ -624,6 +643,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     return prior.describe(&body);
                 }
                 if action == "inbox" {
+                    ensure!(
+                        lifecycle() == nsh_core::platform::Lifecycle::Active,
+                        "inbox no longer visible"
+                    );
                     let inbox: Inbox = serde_json::from_str(&body)?;
                     Ok::<_, anyhow::Error>(
                         present(&original, &h, &code, inbox)?
@@ -673,6 +696,9 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 }
             }
             .await;
+            if action == "inbox" {
+                review.finish_read();
+            }
             busy.set(false);
             status.set(outcome.unwrap_or_else(|_| {
                 if from_list {
@@ -693,7 +719,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 }
             }))
         };
-        screen_owner.run(|| spawn(exchange));
+        let task = screen_owner.run(|| spawn(exchange));
+        if action == "inbox" && busy.get() {
+            review.reading(task);
+        }
     };
     let allowed =
         move |kind: &'static str| rows.with(|list| list.first().is_some_and(|e| e.offers(kind)));
@@ -954,6 +983,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 .text_size(px(22.))
                 .font_weight(FontWeight::SEMIBOLD),
             )
+            .child(review.countdown(rows))
             .child(
                 text("请同时核对完整申请编号、目标和理由。")
                     .text_color(move || theme().muted_foreground),

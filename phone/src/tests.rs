@@ -540,6 +540,7 @@ pub(super) mod reader {
 
     const MAC: &str = "00000000-0000-4000-8000-000000000001";
     thread_local! {
+        static DELAY_SIGNATURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static CANCEL_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static EMPTY_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static SAVED: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
@@ -577,6 +578,11 @@ pub(super) mod reader {
         if decision && input.starts_with(b"devkey.mac.v1\nonce\n") && CANCEL_ONCE.replace(false) {
             anyhow::bail!("cancelled signature");
         }
+        if decision && DELAY_SIGNATURE.replace(false) {
+            let clock = nsh_core::time::current();
+            assert!(clock.is_manual());
+            clock.advance_to(clock.now() + Duration::from_secs(121));
+        }
         let sig: Signature =
             SigningKey::from_slice(&[if decision { 2 } else { 1 }; 32])?.sign(input);
         Ok(sig.to_der().as_bytes().to_vec())
@@ -610,6 +616,15 @@ pub(super) mod reader {
         delay: Duration,
         root: nsh_engine::Root,
         controller: Option<devkey::network::Controller>,
+    ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+        configured_screen_with_delay(delay, root, controller, Duration::ZERO)
+    }
+
+    fn configured_screen_with_delay(
+        delay: Duration,
+        root: nsh_engine::Root,
+        controller: Option<devkey::network::Controller>,
+        first_read: Duration,
     ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
         let public = |n| {
             B64.encode(
@@ -660,6 +675,7 @@ pub(super) mod reader {
                     | receipt::NETWORK_QUERY
                     | devkey_protocol::alerts::ACTION
             ));
+            let inbox = p.action == "inbox";
             let delayed = p.action == "once";
             let mut lock = state.lock().unwrap();
             let (manager, nonces) = &mut *lock;
@@ -679,6 +695,8 @@ pub(super) mod reader {
             res.status = 200;
             if delayed {
                 res.delay = delay;
+            } else if inbox && nonces.len() == 1 {
+                res.delay = first_read;
             }
             res.body =
                 serde_json::to_vec(&back.seal(&serde_json::to_vec(&result).unwrap()).unwrap())
@@ -1306,6 +1324,150 @@ pub(super) mod reader {
         Ok(())
     }
 
+    fn foreground_request(server: &Server) -> Result<Entry> {
+        let proposal = server.lock().unwrap().0.local(
+            &random(),
+            "mac_request",
+            json!({"reason":"review build"}),
+            now(),
+        )?;
+        Ok(serde_json::from_value(proposal)?)
+    }
+
+    fn background_and_return(app: &mut Headless) {
+        use nsh_core::platform::Lifecycle;
+        app.set_environment("leave", |env| env.lifecycle = Lifecycle::Background)
+            .unwrap();
+        app.set_environment("return", |env| env.lifecycle = Lifecycle::Active)
+            .unwrap();
+    }
+
+    #[test]
+    fn foreground_expiry_requires_reselection_even_for_one_remaining_request() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let active = foreground_request(&server)?;
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for("最近决定 · 1").unwrap();
+        let pending = foreground_request(&server)?;
+        let label = |e: &Entry, state: &str| {
+            format!(
+                "{} · {state}\nDemo · service.restart\n申请 {}",
+                e.scope.check_code(),
+                e.scope.id
+            )
+        };
+        app.press("刷新申请").unwrap();
+        app.wait_for("选择要核对的申请").unwrap();
+        app.press(&label(&pending, "等待审批")).unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        // Advance only the phone clock. Existing grants use their own
+        // Mac-side lifetime, independent of the original review deadline.
+        app.fast_forward(Duration::from_secs(121)).unwrap();
+        app.wait_for("选择要核对的申请").unwrap();
+        assert!(!app.shows("拒绝") && !app.shows("撤销现有授权"));
+        assert!(!app.shows(&label(&pending, "等待审批")));
+        app.press(&label(&active, "已批准")).unwrap();
+        app.wait_for("撤销现有授权").unwrap();
+        assert_eq!(network.requests().len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_background_clears_controls_until_explicit_refresh() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let e = foreground_request(&server)?;
+        app.press("刷新申请").unwrap();
+        app.wait_for("拒绝").unwrap();
+        background_and_return(&mut app);
+        app.wait_for("已离开前台，请重新刷新申请并核对").unwrap();
+        assert!(!app.shows("拒绝") && !app.shows(&describe(&e)));
+        assert_eq!(network.requests().len(), 1);
+        app.press("刷新申请").unwrap();
+        app.wait_for(&describe(&e)).unwrap();
+        assert_eq!(network.requests().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_cancelled_refresh_cannot_replace_a_newer_inbox() -> Result<()> {
+        let (mut app, network, server) = configured_screen_with_delay(
+            Duration::ZERO,
+            nsh_engine::Root::of::<WaitingApp>(),
+            None,
+            Duration::from_secs(12),
+        )?;
+        let old = foreground_request(&server)?;
+        app.press("刷新申请").unwrap();
+        app.wait_for("处理中…").unwrap();
+        assert_eq!(network.requests().len(), 1);
+        background_and_return(&mut app);
+        app.wait_for("已离开前台，请重新刷新申请并核对").unwrap();
+        server.lock().unwrap().0.finish(&old.scope.session);
+        let fresh = foreground_request(&server)?;
+        app.press("刷新申请").unwrap();
+        app.wait_for(&describe(&fresh)).unwrap();
+        app.fast_forward(Duration::from_secs(46)).unwrap();
+        assert!(app.shows(&describe(&fresh)) && !app.shows(&describe(&old)));
+        assert_eq!(network.requests().len(), 2);
+        Ok(())
+    }
+
+    #[component]
+    fn SlowSignature() -> impl IntoElement {
+        DELAY_SIGNATURE.set(true);
+        ENABLED.set(true);
+        screen(Book::load())
+    }
+
+    #[test]
+    fn foreground_expiry_during_signing_discards_signature_before_transport() -> Result<()> {
+        let (mut app, network, server) =
+            simulated_screen(Duration::ZERO, nsh_engine::Root::of::<SlowSignature>())?;
+        foreground_request(&server)?;
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for("未发送决定。请核对申请有效期和生物识别结果。")
+            .unwrap();
+        assert!(!app.shows("最近决定 · 1"));
+        assert_eq!(network.requests().len(), 1);
+        assert_eq!(
+            server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+            "waiting"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_background_keeps_sent_decision_and_revocation_available() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::from_secs(8))?;
+        let e = foreground_request(&server)?;
+        let code = e.scope.check_code();
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for("处理中…").unwrap();
+        background_and_return(&mut app);
+        app.fast_forward(Duration::from_secs(9)).unwrap();
+        app.wait_for(&format!(
+            "Mac 已确认 · 已批准 · 核对码 {code}。请刷新查看状态"
+        ))
+        .unwrap();
+        assert_eq!(network.requests().len(), 2);
+        app.press("刷新申请").unwrap();
+        app.wait_for("撤销现有授权").unwrap();
+        app.fast_forward(Duration::from_secs(121)).unwrap();
+        assert!(app.shows("撤销现有授权"));
+        background_and_return(&mut app);
+        assert!(!app.shows("撤销现有授权"));
+        app.press(&format!("核实上次决定 · {code}")).unwrap();
+        app.wait_for(&format!("Mac 已收到「允许一次」 · 核对码 {code}\n申请 {}\n授权状态 · 已批准\n执行结果请在 Mac 核实。", e.scope.id)).unwrap();
+        assert_eq!(network.requests().len(), 4);
+        Ok(())
+    }
+
     #[test]
     fn foreground_wait_reads_authenticated_inbox_and_leaves_grant_pending() -> Result<()> {
         let (mut app, network, server) = paired_screen(Duration::ZERO)?;
@@ -1324,6 +1486,9 @@ pub(super) mod reader {
         app.wait_for("允许一次 · 60 秒内开始").unwrap();
         assert!(!app.shows("停止等待") && !app.shows("等待申请 · 前台最多 2 分钟"));
         app.fast_forward(Duration::from_secs(130)).unwrap();
+        app.wait_for("已移除过期或时间异常的申请 · 剩余 0。请核对设备时间或刷新")
+            .unwrap();
+        assert!(!app.shows("拒绝") && !app.shows("允许一次 · 60 秒内开始"));
         assert_eq!(network.requests().len(), 2);
         let lock = server.lock().unwrap();
         assert_ne!(lock.1[0], lock.1[1]);
