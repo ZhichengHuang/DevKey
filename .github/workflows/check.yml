@@ -31,9 +31,13 @@ jobs:
           xcodebuild -version
       - name: Format
         run: |
-          for crate in devkey devkey/desktop protocol phone cloud xtask; do
+          for crate in devkey devkey/desktop protocol phone cloud gateway xtask; do
             cargo fmt --manifest-path "$crate/Cargo.toml" --check
           done
+      - name: ShipKey grant compatibility and revocation checks
+        run: |
+          cargo test --manifest-path gateway/Cargo.toml --locked
+          cargo check --manifest-path gateway/Cargo.toml --lib --target wasm32-unknown-unknown --locked
       - name: Authority and preview integration
         run: |
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin
