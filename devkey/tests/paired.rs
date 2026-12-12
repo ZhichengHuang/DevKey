@@ -23,6 +23,9 @@ fn paired_preview() {
     );
     let mut session = client::Session::new();
     client::run(&mut session, &helper, &home, |tool| {
+        let deployment = tool(19, "get_deployment", serde_json::json!({}), true);
+        assert_eq!(deployment["bindingChecked"], true);
+        assert_eq!(deployment["preview"], true);
         client::probe(tool, &home, mode == "wake", |scope, action| match action {
             "once" => eprintln!(
                 "在 iPhone 刷新，核对项目 {}、核对码 {}、申请 {}、目标 {} 和理由「{}」，仅批准本次。",

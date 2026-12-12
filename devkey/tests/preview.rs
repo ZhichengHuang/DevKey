@@ -194,6 +194,9 @@ fn codex_to_bridge_and_back() {
         let reply = mcp.rpc("tools/call", json!({"name":name}));
         assert_eq!(reply["isError"], false);
         assert_eq!(reply["structuredContent"]["scope"], "macConnection");
+        if name == "get_deployment" {
+            assert_eq!(reply["structuredContent"]["bindingChecked"], false);
+        }
         assert_eq!(
             serde_json::from_str::<Value>(reply["content"][0]["text"].as_str().unwrap()).unwrap(),
             reply["structuredContent"]
@@ -1598,4 +1601,131 @@ fn wait_cancel_preserves_mac_and_grant_tasks_but_eof_ends_them() {
     let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
     assert_eq!(audit.matches("finished").count(), 2);
     assert!(!audit.contains("reserved") && !audit.contains("gateway_issued"));
+}
+
+#[test]
+fn bound_codex_profile_rejects_drift_before_any_request() {
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let point = || {
+        B64.encode(
+            SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+                .verifying_key()
+                .to_encoded_point(false)
+                .as_bytes(),
+        )
+    };
+    let pair = format!("{}.{}", point(), point());
+    assert!(
+        home.command()
+            .args(["init", "BoundLab", &pair])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let serve = || {
+        let process = home.spawn(&["serve"]);
+        wait_for(|| {
+            home.command()
+                .arg("status")
+                .output()
+                .is_ok_and(|r| r.status.success())
+        });
+        process
+    };
+    let pin = || {
+        let out = home.command().arg("codex-config").output().unwrap();
+        assert!(out.status.success());
+        let config = String::from_utf8(out.stdout).unwrap();
+        assert!(!config.contains(&pair) && !config.contains("BoundLab"));
+        let line = config
+            .lines()
+            .find_map(|l| l.strip_prefix("args = "))
+            .unwrap();
+        let args: Vec<String> = serde_json::from_str(line).unwrap();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "mcp-bound");
+        assert_eq!(args[1].len(), 64);
+        args[1].clone()
+    };
+    let rejected = |args: &[&str]| {
+        let mut child = home
+            .command()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = writeln!(
+            child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mac_request","arguments":{"reason":"must not run"}}})
+        );
+        let out = child.wait_with_output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(args[1]));
+    };
+    let server = serve();
+    let mut original = pin();
+    let mut peer = home.spawn(&["mcp-bound", &original]);
+    let response = peer.rpc("tools/call", json!({"name":"get_deployment"}));
+    assert_eq!(response["structuredContent"]["bindingChecked"], true);
+    assert_eq!(response["structuredContent"]["name"], "BoundLab");
+    assert!(!response.to_string().contains(&original));
+    assert_eq!(
+        serde_json::from_str::<Value>(response["content"][0]["text"].as_str().unwrap()).unwrap(),
+        response["structuredContent"]
+    );
+    peer.end_input();
+    rejected(&["mcp", &original]);
+    rejected(&["mcp-bound", &original, "ignored"]);
+    rejected(&["mcp-bound", &"0".repeat(64)]);
+    drop(server);
+    let server = serve();
+    assert_eq!(pin(), original);
+    drop(server);
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(home.0.join("config.json")).unwrap()).unwrap();
+    for field in ["project", "approver", "bridge", "network", "catalog"] {
+        match field {
+            "project" | "approver" => {
+                config[field] = if field == "project" {
+                    json!("Other")
+                } else {
+                    json!(point())
+                };
+                fs::write(home.0.join("config.json"), config.to_string()).unwrap();
+            }
+            "bridge" => fs::remove_file(home.0.join("bridge.key")).unwrap(),
+            "network" => fs::write(
+                home.0.join("network.json"),
+                include_bytes!("../macos/network.example.json"),
+            )
+            .unwrap(),
+            "catalog" => fs::write(
+                home.0.join("model-catalog.json"),
+                include_bytes!("../macos/model-catalog.example.json"),
+            )
+            .unwrap(),
+            _ => unreachable!(),
+        }
+        let server = serve();
+        let next = pin();
+        assert_ne!(next, original);
+        rejected(&["mcp-bound", &original]);
+        original = next.clone();
+        let mut bound = home.spawn(&["mcp-bound", &next]);
+        assert_eq!(
+            bound.tool("get_deployment", json!({}))["bindingChecked"],
+            true
+        );
+        bound.end_input();
+        assert!(
+            !fs::read_to_string(home.0.join("audit.jsonl"))
+                .unwrap()
+                .contains("requested")
+        );
+        drop(server);
+    }
 }

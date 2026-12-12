@@ -52,11 +52,19 @@ pub fn command(home: &Path, name: &str) -> Command {
 pub type Tool<'a> = dyn FnMut(i32, &str, Value, bool) -> Value + 'a;
 pub fn run(session: &mut Session, bin: &str, service: &Path, exercise: impl FnOnce(&mut Tool<'_>)) {
     assert!(Path::new(bin).is_absolute() && service.is_absolute());
-    let config = include_str!("../../codex/config.example.toml").replace(
-        "\"/absolute/path/to/DevKey/devkey/target/debug/devkey\"",
-        &json!(bin).to_string(),
+    let output = command(&session.home, bin)
+        .env("DEVKEY_HOME", service)
+        .arg("codex-config")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "cannot generate bound preview profile"
     );
-    let config = format!("{config}\nenv = {{ DEVKEY_HOME = {} }}\n", json!(service));
+    let config = String::from_utf8(output.stdout).unwrap();
+    assert!(config.contains(r#"args = ["mcp-bound", ""#));
+    assert!(!config.contains("--system"));
+    assert!(config.contains(&format!("env = {{ DEVKEY_HOME = {} }}", json!(service))));
     run_profile(session, &config, exercise);
 }
 

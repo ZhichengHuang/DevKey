@@ -28,7 +28,7 @@ shasum -a 256 --check SHA256SUMS
 3. 如需模拟五种网络申请，初始化后、启用后台服务前点「创建网络测试示例」。它只会新建 ~/.devkey/network.json。已有策略会保留。如只想登记个别目标，跳过此按钮并按[网络测试](network.md#选择代理开关)准备策略。
 4. 在「接入设置」先[检查安装文件](#检查安装文件)，确认没有待处理的恢复记录后点击「启用后台服务」。macOS 如果提示需要批准，进入「系统设置 → 通用 → 登录项与扩展」核对开发者与应用，在同意后回到应用再次点击启用。注册状态只表示 macOS 是否允许任务运行，授权服务在线状态请看概览。
 5. 服务在线并配置 HTTPS 通道后，可以在接入设置中[显示二维码并用 iPhone 扫码](bridge.md#扫码连接-mac)。也可点击「复制配对码」，把整行交给手机，在手机输入对应域名及配对码，刷新并确认 Mac ID。iPhone 支持[切换最多 8 条连接](bridge.md#在-iphone-切换多台-mac)。同一台 Mac 的预览和系统模式要分别添加。
-6. 点击「复制 Codex 配置」，核对绝对路径，将内容合并到 ~/.codex/config.toml。若已存在 mcp_servers.devkey，更新该表，避免重复声明。重启 Codex 会话，使用 `codex mcp list` 检查注册。把[调用说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md。首次接入或升级后按[Codex 只读检查](codex.md#只读检查)核对 get_deployment 和 mac_list_operations 的项目及 preview 标志与预期一致，再验证 mac_current_task 可用。
+6. 点击「复制 Codex 配置」，核对[绑定配置](codex.md#绑定本机授权服务)中的 mcp-bound、预览模式和绝对路径，将内容合并到 ~/.codex/config.toml。若已存在 mcp_servers.devkey，更新该表，避免重复声明。重启 Codex 会话，使用 `codex mcp list` 检查注册。把[调用说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md。首次接入或升级后按[Codex 只读检查](codex.md#只读检查)核对 get_deployment 和 mac_list_operations 的项目及 preview 标志与预期一致，确认 get_deployment 的 bindingChecked 为 true，再验证 mac_current_task 可用。
 
 退出桌面窗口不会停止后台授权服务和手机桥。可选的[桌面提醒](alerts.md#从-mac-桌面启动)需要应用保持运行。「紧急停止」会撤销授权并尝试恢复网络，服务在本次运行中保持停止状态。需要重新启用时，先停用并注销，再注册。不要同时手动启动同一模式下的服务。
 
@@ -114,7 +114,7 @@ sudo /usr/bin/shasum -a 256 /Library/DevKey/config.json /Library/DevKey/network.
 
    未安装 network.json 时跳过对应安装行，并从 shasum 参数中移除该路径。确认已安装的文件摘要与本次 review-policy 输出逐项相同。结果不符时不要启用服务。
 
-4. 在 DevKey 中切到系统服务，再进入「接入设置」[检查安装文件](#检查安装文件)。确认包含系统服务文件，核对策略和网络状态后点击启用。管理员在 macOS 系统设置中核准授权服务，返回 DevKey 再次启用以注册当前用户的手机桥。系统桥转发到 8792。重新复制配对码和 Codex 配置，检查 command 指向稳定安装位置，args 是 `["--system", "mcp"]`。
+4. 在 DevKey 中切到系统服务，再进入「接入设置」[检查安装文件](#检查安装文件)。确认包含系统服务文件，核对策略和网络状态后点击启用。管理员在 macOS 系统设置中核准授权服务，返回 DevKey 再次启用以注册当前用户的手机桥。系统桥转发到 8792。重新复制配对码和 Codex 配置，检查 command 指向稳定安装位置，args 是 `["--system", "mcp-bound", "校验值"]`。使用复制的实际校验值。重连 Codex 后，确认 get_deployment 中的 preview 为 false 且 bindingChecked 为 true。
 5. 程序不会放宽 sudo、隐私或系统扩展授权。网络与 VPN 操作范围见[限制](network.md)。常驻进程中只有授权服务使用系统身份，桌面、Codex、桥接器均为普通用户进程。系统模式[离线更换手机](devices.md#系统模式)由管理员在本机单独执行。
 6. 完成安装后，按[系统网络实机验收](system-network.md)从拒绝场景开始，用普通用户核验 Codex 申请、手机审批和 macOS 网络设置恢复。
 

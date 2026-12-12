@@ -130,6 +130,21 @@ pub fn system_capabilities(config: &Config, network: &[Network]) -> Result<Vec<V
 }
 
 impl<H: Handler> Manager<H> {
+    /// Compute once before applying runtime pauses. Only the configured
+    /// ceiling is pinned. Revocation, expiry and suspension still apply live.
+    pub fn codex_binding(&self, bridge_key: &str, contract: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(&self.config, bridge_key, contract, self.operations()))
+            .expect("JSON configuration");
+        format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update(b"devkey.codex.binding.v1\0")
+                .chain_update(data)
+                .finalize()
+        )
+    }
+
     fn targets(&self) -> Vec<Target> {
         let network = self.network.as_ref().map_or(&[][..], |n| n.targets());
         let mut targets = local_targets(&self.config, network);

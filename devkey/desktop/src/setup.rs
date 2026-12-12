@@ -45,13 +45,13 @@ pub fn panel(
                         message.set("请在两端核对连接指纹".into());
                     }
                 }
-                Ok(Output::Copy(value)) => {
+                Ok(Output::Copy(value, note)) => {
                     spawn(async move {
                         message.set(
                             if matches!(set_clipboard_text(value).await, ClipboardWrite::Failed) {
                                 "无法访问剪贴板"
                             } else {
-                                "已复制到剪贴板"
+                                note
                             }
                             .into(),
                         );

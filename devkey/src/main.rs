@@ -20,6 +20,9 @@ use tokio::{
 };
 
 mod approval_wait;
+mod binding;
+#[path = "../codex_config.rs"]
+mod codex_config;
 mod deploy;
 mod devices;
 mod grant_mcp;
@@ -94,6 +97,7 @@ fn record_startup(network: &Controller, executor: &mut Executor) -> Option<Value
 }
 
 struct Server {
+    codex_binding: Value,
     // Local status and stop only. Do not put this in the shared phone inbox.
     startup_recovery: Option<Value>,
     home: PathBuf,
@@ -185,6 +189,9 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             manager.config.mac,
             shared.identity.public()
         ))),
+        Some("codex-binding") if req == json!({"kind":"codex-binding"}) => {
+            Ok(shared.codex_binding.clone())
+        }
         Some("status") => Ok(local_status(&manager)),
         Some("reminder-desktop") => {
             manager.desktop_reminder(serde_json::from_value(req["sender"].clone())?, at)
@@ -412,13 +419,19 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         ensure!(meta.is_file() && meta.len() <= 4096, "invalid gateway file");
         manager = manager.with_gateway(serde_json::from_reader(file)?)?;
     }
-    if !system {
-        manager = manager.with_pauses(pauses::load(home)?)?;
+    let pauses = if !system {
+        Some(pauses::load(home)?)
+    } else {
+        None
+    };
+    let identity = identity(home)?;
+    let codex_binding = binding::describe(&manager, &identity);
+    if let Some(pauses) = pauses {
+        manager = manager.with_pauses(pauses)?;
     }
     if !matches!(revoked, devices::Revocation::Active) {
         manager = manager.with_revoked_phone(matches!(revoked, devices::Revocation::Complete));
     }
-    let identity = identity(home)?;
     let path = home.join("control.sock");
     if path.exists() {
         use std::os::unix::fs::FileTypeExt;
@@ -436,6 +449,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         std::os::unix::fs::chown(&path, Some(owner), None)?;
     }
     let shared = Arc::new(Server {
+        codex_binding,
         startup_recovery,
         home: home.into(),
         authority: Arc::new(Mutex::new(manager)),
@@ -780,7 +794,7 @@ async fn grants(sock: &Path) -> Result<()> {
 // Deployment lookup is a separate, unprivileged stdio server. It never
 // opens the Mac control socket, even when the caller supplies a local tool.
 enum Mcp {
-    Mac(BufReader<UnixStream>),
+    Mac(BufReader<UnixStream>, bool),
     Deploy(deploy::Site),
     Grant(BufReader<UnixStream>, String),
 }
@@ -812,7 +826,7 @@ async fn serve_mcp(
                     })
                     .unwrap_or("2025-06-18");
                 let name = match &server {
-                    Mcp::Mac(_) => "devkey",
+                    Mcp::Mac(..) => "devkey",
                     Mcp::Deploy(_) => "devkey-deploy",
                     Mcp::Grant(..) => "devkey-grants",
                 };
@@ -820,7 +834,7 @@ async fn serve_mcp(
             }
             Some("ping") => json!({}),
             Some("tools/list") => match &server {
-                Mcp::Mac(_) => json!({"tools":tools()}),
+                Mcp::Mac(..) => json!({"tools":tools()}),
                 Mcp::Deploy(_) => json!({"tools":[deploy::tool()]}),
                 Mcp::Grant(..) => json!({"tools":grant_mcp::tools()}),
             },
@@ -833,13 +847,18 @@ async fn serve_mcp(
                     };
                     grant_mcp::result(reply)
                 }
-                Mcp::Mac(peer) => {
+                Mcp::Mac(peer, bound) => {
                     let args = params.get("arguments").cloned().unwrap_or(json!({}));
                     let request = json!({"kind":"tool","name":params["name"],"args":args});
                     let Some(reply) = input.call(peer, id, request).await? else {
                         continue;
                     };
+                    let mut reply = reply;
                     let failed = reply.get("error").is_some();
+                    if !failed && params["name"] == "get_deployment" {
+                        ensure!(reply["result"].is_object(), "invalid deployment response");
+                        reply["result"]["bindingChecked"] = json!(*bound);
+                    }
                     let text = if failed {
                         reply.to_string()
                     } else {
@@ -1076,7 +1095,8 @@ async fn main() -> Result<()> {
             ))
             .await?;
         }
-        "mcp" => mcp(Mcp::Mac(BufReader::new(UnixStream::connect(&sock).await?))).await?,
+        "codex-config" if args.len() == 1 => print!("{}", binding::profile(&sock, system).await?),
+        "mcp" | "mcp-bound" => mcp(binding::server(&sock, system, &args).await?).await?,
         "models" if !system && args.len() == 3 => {
             let reply =
                 timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??;
@@ -1122,7 +1142,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | review-policy (offline system candidates in current directory) | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | codex-config | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | review-policy (offline system candidates in current directory) | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

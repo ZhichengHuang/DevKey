@@ -9,11 +9,33 @@
 3. 运行 `codex mcp list`，确认 devkey 已启用。在新会话中先执行下方[只读检查](#只读检查)，核对项目、模式和已有任务。首次连接应看到 get_status 的 task 和 mac_current_task 的 grant 均为 null。
 4. 使用模拟环境先演练一次。手机看到非预期目标时拒绝。旧版工具找不到 mac_current_task 时停止相关操作并检查版本。不要因为找不到旧回执就重新执行。
 
+### 绑定本机授权服务
+
+Mac 桌面「接入设置 → 复制 Codex 配置」读取所选服务的配置摘要，生成绑定到该服务的 `[mcp_servers.devkey]`。请先确认概览里的项目与模式。桌面和服务需要一起更新。如果是手动运行的预览服务，也可以在仓库根目录另开一个普通用户终端执行
+
+```sh
+./devkey/target/debug/devkey codex-config
+```
+
+该命令只输出配置，不改写文件。手动指定预览目录时请使用与服务相同的绝对路径 DEVKEY_HOME，输出会包含对应 env 项。使用桌面时沿用默认目录。已完成正式安装与准入的系统模式，在 Mac 上用普通用户执行
+
+```sh
+"/Applications/DevKey.app/Contents/Helpers/devkey" --system codex-config
+```
+
+确认 command 是所用辅助程序的绝对路径。预览的 args 为 `["mcp-bound", "校验值"]`，系统模式为 `["--system", "mcp-bound", "校验值"]`。请使用实际输出。将整段合并到 ~/.codex/config.toml，替换旧的 devkey 表，保留其他配置。不要直接重定向覆盖文件。重新启动 Codex 会话，调用 get_deployment 核对 bindingChecked 为 true，项目和 preview 与预期相符。仅看到工具注册成功还不够。
+
+- 初始化时在同一条 Unix 连接核对服务进程用户、模式、本机用户、工具定义和配置摘要。检查通过后才向 Codex 提供工具。摘要包括 Mac ID、项目、配对公钥、桥接公钥、重启服务、已登记的网络目标、模型列表目标和可选批准范围。暂停、撤销、紧急停止、网络恢复和剩余次数仍按实时状态判断。
+- 运行中的服务读取的是启动时加载的配置。改文件后按[升级与卸载说明](install.md#升级回滚与卸载)安全重启服务，再检查配置。单纯重启、重复测试、手机批准或拒绝不会改变校验值。更换手机、重新初始化、修改目标或更新工具定义后，旧配置可能无法连接。
+- 遇到配置不匹配，先核实预期项目、模式、服务版本、手机指纹和允许的操作。若更改符合预期，重新生成并替换配置。请勿自动接受新值或改用旧命令跳过提示。旧版服务不支持生成或核对校验值。旧版辅助程序也无法启动 mcp-bound。
+- 原有 `mcp` 入口保留兼容。新版辅助程序会核对对端用户和服务模式，但不锁定项目或策略。此时 bindingChecked 为 false，更早版本可能无此字段。建议升级到绑定配置后再申请操作。devkey_grants 和 devkey_deploy 沿用各自的配置。
+- 校验值不是密钥，不会授予权限。配置中可能包含本机路径，不宜提交到公开仓库。绑定用于防止误连，不能防止同一用户下的恶意程序替换预览服务或改写 Codex 配置，不验证软件签名、工作区路径、真实网络服务、钥匙串内容或手机在线状态。它也不能替代手机审批。
+
 ### 按用途选择服务
 
 | Codex 服务名 | 配置 | 用途 |
 | --- | --- | --- |
-| devkey | [本机权限](../devkey/codex/config.example.toml) | 预先登记的 Mac 测试操作和可选的模型列表读取 |
+| devkey | [本机权限](#绑定本机授权服务) | 预先登记的 Mac 测试操作和可选的模型列表读取 |
 | devkey_grants | [本机测试网关](grant-mcp.md) | request_grant、手机签名及一次性校验，不向 Codex 交付令牌 |
 | devkey_deploy | [部署查询](deploy-status.md) | 在预先配置的外部 ShipKey 站点查询 GitHub 部署审批 |
 
@@ -23,13 +45,13 @@
 
 首次接入或升级后，可把这段话直接发给 Codex。
 
-> 只使用 devkey MCP 的 get_deployment、list_capabilities、get_status 和 mac_current_task，参数都传空对象。报告项目、预览或系统模式、手机是否已撤销、是否有网络待恢复、有哪些真实外部请求和系统变更、当前连接是否还有待确认或可用的申请。不要发起申请、执行操作或结束原任务。
+> 只使用 devkey MCP 的 get_deployment、list_capabilities、get_status 和 mac_current_task，参数都传空对象。报告项目、预览或系统模式、本次连接是否核对过绑定配置、手机是否已撤销、是否有网络待恢复、有哪些真实外部请求和系统变更、当前连接是否还有待确认或可用的申请。不要发起申请、执行操作或结束原任务。
 
 前三个工具沿用 [ShipKey 工具名](acceptance.md#agent-请求与审批)，在 DevKey 上查询本机服务。MCP 同时提供 JSON 文本和内容相同的 structuredContent，工具标记为只读。概览一律传空对象。只有 get_status 另接受[单步查询](#按步骤核对执行次数)。不要传项目、会话标识或凭据。它们不会取用钥匙串、访问外部接口、申请或续期。正常的超时、唤醒撤销和恢复检查仍然生效。
 
 | 工具 | 重点字段 | 用法 |
 | --- | --- | --- |
-| get_deployment | name、preview、app、phoneRevoked、stopped、recoveryRequired | 核实项目标签、服务模式及本地阻塞原因。紧急停止或手机被撤销后仍可查询。任一阻塞标志为真时停止相关操作，在 Mac 处理 |
+| get_deployment | name、preview、bindingChecked、app、phoneRevoked、stopped、recoveryRequired | 核实项目标签、服务模式及本地阻塞原因。紧急停止或手机被撤销后仍可查询。任一阻塞标志为真时停止相关操作，在 Mac 处理 |
 | list_capabilities | capabilities 中每个目标的 operation、resource、provider、tier、worst、requestTool、policy、temporaryUses | 核对目标、影响和本连接剩余使用次数。服务商分别列出，暂停环境后对应目标会消失。只列配置，不检查实际网络基线 |
 | get_status | waiting、liveGrants、task.state、task.temporaryUses、task.secondsLeft | 查看当前连接最近的任务。waiting 只返回申请编号、能力名和截止时间。liveGrants 为 1 表示存在未到期且仍有次数的批准。不能用这个字段判定网络状态或调用是否成功 |
 

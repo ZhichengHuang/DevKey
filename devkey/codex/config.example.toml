@@ -1,4 +1,5 @@
-# Merge this table into your Codex configuration. Set an absolute path.
+# Legacy unbound profile for diagnostics only. Prefer the output of
+# devkey codex-config after starting the intended preview service.
 [mcp_servers.devkey]
 command = "/absolute/path/to/DevKey/devkey/target/debug/devkey"
 args = ["mcp"]

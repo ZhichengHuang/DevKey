@@ -22,12 +22,15 @@ use std::{
 
 const APP: &str = "/Applications/DevKey.app";
 const HOME: &str = "/Library/DevKey";
-const PROFILE: &str = r#"[mcp_servers.devkey]
-command = "/Applications/DevKey.app/Contents/Helpers/devkey"
-args = ["--system", "mcp"]
-startup_timeout_sec = 10
-tool_timeout_sec = 60
-"#;
+#[path = "../codex_config.rs"]
+mod codex_config;
+
+fn bound_system_profile(reply: &Value, uid: u32) -> Result<String> {
+    let pin = codex_config::read(reply, true, uid)
+        .context("check installed DevKey version, owner and system mode")?;
+    let helper = Path::new(APP).join("Contents/Helpers/devkey");
+    codex_config::render(&helper, true, pin, None).context("invalid system profile")
+}
 
 fn selection(target: &str, end: &str) -> Result<(Network, End)> {
     let (op, resource) = target
@@ -98,7 +101,7 @@ fn trusted_installation(uid: u32) -> Result<()> {
 fn query(kind: &str) -> Result<Value> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     ensure!(
-        matches!(kind, "status" | "check-network"),
+        matches!(kind, "status" | "check-network" | "codex-binding"),
         "unexpected diagnostic"
     );
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -268,6 +271,7 @@ fn paired_system_network() -> Result<()> {
     )?;
     let uid = unsafe { libc::geteuid() };
     trusted_installation(uid)?;
+    let profile = bound_system_profile(&query("codex-binding")?, uid)?;
     let status = query("status")?;
     let mac = status["mac"].as_str().context("missing Mac ID")?;
     let project = status["project"].as_str().context("missing project")?;
@@ -301,7 +305,14 @@ fn paired_system_network() -> Result<()> {
     let start = now();
     let mut observations = Vec::new();
     let mut result = None;
-    client::run_profile(&mut session, PROFILE, |tool| {
+    client::run_profile(&mut session, &profile, |tool| {
+        let deployment = tool(19, "get_deployment", json!({}), true);
+        assert_eq!(deployment["bindingChecked"], true);
+        assert_eq!(deployment["preview"], false);
+        assert_eq!(deployment["name"], project);
+        for key in ["stopped", "phoneRevoked", "recoveryRequired"] {
+            assert_eq!(deployment[key], false);
+        }
         result = Some(plan.exercise(
             tool,
             20,
@@ -343,6 +354,29 @@ fn paired_system_network() -> Result<()> {
 #[cfg(test)]
 mod checks {
     use super::*;
+
+    #[test]
+    fn bound_system_acceptance_requires_the_selected_owner_and_mode() {
+        let digest = "d".repeat(64);
+        let mut service = json!({"version":1,"uid":501,"preview":false,"binding":digest,"contract":"c".repeat(64)});
+        let profile = bound_system_profile(&service, 501).unwrap();
+        assert_eq!(
+            profile,
+            format!(
+                r#"[mcp_servers.devkey]
+command = "/Applications/DevKey.app/Contents/Helpers/devkey"
+args = ["--system", "mcp-bound", "{digest}"]
+startup_timeout_sec = 10
+tool_timeout_sec = 60
+"#
+            )
+        );
+        assert!(bound_system_profile(&service, 502).is_err());
+        assert!(bound_system_profile(&service, 0).is_err());
+        service["preview"] = json!(true);
+        assert!(bound_system_profile(&service, 501).is_err());
+        assert!(bound_system_profile(&Value::Null, 501).is_err());
+    }
 
     const DNS: &str = "network.dns:system|Wi-Fi|127.0.0.1|300s";
 

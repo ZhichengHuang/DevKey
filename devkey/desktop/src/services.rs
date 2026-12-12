@@ -1,6 +1,8 @@
 #![cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 //! Only the app can request registration. macOS owns the consent prompt.
 use std::{env, fs, path::PathBuf, process::Command};
+#[path = "../../codex_config.rs"]
+mod codex_config;
 #[path = "../../install.rs"]
 mod install;
 mod maintenance;
@@ -39,7 +41,7 @@ pub enum Output {
     Message(String),
     Phone(String, String),
     Environments(Vec<String>),
-    Copy(String),
+    Copy(String, &'static str),
     Pair(devkey_protocol::pairing::Pairing),
 }
 type Result<T> = std::result::Result<T, String>;
@@ -112,16 +114,13 @@ pub(super) fn helper() -> Result<PathBuf> {
     }
     Ok(binary)
 }
-fn snippet(path: &str, system: bool) -> String {
-    let args = if system {
-        r#"["--system", "mcp"]"#
-    } else {
-        r#"["mcp"]"#
-    };
-    format!(
-        "[mcp_servers.devkey]\ncommand = {}\nargs = {args}\nstartup_timeout_sec = 10\ntool_timeout_sec = 60\n",
-        serde_json::json!(path)
-    )
+fn snippet(binary: &std::path::Path, system: bool, state: &serde_json::Value) -> Result<String> {
+    // SAFETY: geteuid has no arguments or side effects.
+    let pin = codex_config::read(state, system, unsafe { libc::geteuid() })
+        .ok_or("授权服务版本、模式或本机用户不匹配，请核对后再复制")?;
+    let home = env::var_os("DEVKEY_HOME").map(PathBuf::from);
+    codex_config::render(binary, system, pin, home.as_deref())
+        .ok_or_else(|| "请核对辅助程序和预览配置目录的绝对路径".to_string())
 }
 pub fn initialize(project: &str, keys: &str) -> Result<String> {
     if project.is_empty() || keys.len() > 256 || !keys.contains('.') {
@@ -313,15 +312,20 @@ pub fn run(system: bool, action: Action) -> Result<Output> {
     }
     if action == Action::Mcp {
         let binary = helper()?;
-        return Ok(Output::Copy(snippet(
-            binary.to_str().ok_or("路径无法编码")?,
-            system,
-        )));
+        let state = super::request(system, "codex-binding")
+            .ok_or("请先启用同版本的本机授权服务，再复制 Codex 配置")?;
+        let message = if system {
+            "已复制系统服务绑定配置。合并后重启 Codex，核对项目和系统模式。"
+        } else {
+            "已复制预览服务绑定配置。合并后重启 Codex，核对项目和预览模式。"
+        };
+        return snippet(&binary, system, &state).map(|value| Output::Copy(value, message));
     }
     if action == Action::Pairing {
         let value = super::request(system, "pairing").ok_or("服务未就绪，请先启用")?;
         return Ok(Output::Copy(
             value.as_str().ok_or("无效配对码")?.to_string(),
+            "已复制配对码",
         ));
     }
     let home = super::home(system).ok_or("找不到配置目录")?;
@@ -667,17 +671,19 @@ mod tests {
     }
     #[test]
     fn mode_is_explicit_in_mcp() {
+        let pin = "a".repeat(64);
         for system in [true, false] {
-            assert!(
-                snippet("/Applications/DevKey.app/Contents/Helpers/devkey", system)
-                    .contains("tool_timeout_sec = 60\n")
-            );
+            let state = serde_json::json!({"version":1,"uid":unsafe {libc::geteuid()},"preview":!system,
+                "binding":pin,"contract":"8".repeat(64)});
+            let path = std::path::Path::new("/Applications/DevKey.app/Contents/Helpers/devkey");
+            let config = snippet(path, system, &state).unwrap();
+            assert!(config.contains("tool_timeout_sec = 60\n"));
+            assert_eq!(config.contains("--system"), system);
+            assert!(config.contains(&format!(r#""mcp-bound", "{pin}"]"#)));
+            assert!(!config.contains(&"8".repeat(64)));
+            assert!(snippet(path, !system, &state).is_err());
+            assert!(snippet(path, system, &serde_json::Value::Null).is_err());
         }
-        assert!(
-            snippet("/Applications/DevKey.app/Contents/Helpers/devkey", true)
-                .contains(r#"args = ["--system", "mcp"]"#)
-        );
-        assert!(!snippet("/Users/App User/bin", false).contains("--system"));
     }
 
     #[test]

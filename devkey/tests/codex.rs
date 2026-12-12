@@ -206,6 +206,9 @@ fn codex_discovers_and_calls_devkey() {
     client::run(&mut session, bin, &service, |tool| {
         let deployment = tool(51000, "get_deployment", json!({}), true);
         assert_eq!(deployment["name"], "Codex");
+        assert_eq!(deployment["bindingChecked"], true);
+        assert!(deployment.get("binding").is_none());
+        println!("Codex binding: generated preview profile and checked service before discovery.");
         assert_eq!(deployment["preview"], true);
         assert_eq!(deployment["approvalMethod"], "pairedIPhone");
         assert_eq!(deployment["stopped"], false);

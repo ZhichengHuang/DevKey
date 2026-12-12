@@ -3555,3 +3555,79 @@ fn guarded_step_network_rejects_delayed_calls_between_rounds_and_preserves_recov
     assert!(!driver.0.load(Ordering::SeqCst));
     assert!(!dir.0.join("pending-network.json").exists());
 }
+
+#[test]
+fn codex_binding_covers_authority_and_policy_but_never_grants_permission() {
+    let dir = Temp::new();
+    let base = config();
+    let build = |cfg: Config, targets: Vec<Network>| {
+        let system = cfg.service != "preview";
+        let net = Controller::recover(&dir.0, Box::<Driver>::default())
+            .unwrap()
+            .configure(targets)
+            .unwrap();
+        Manager::new(cfg, Fake::default(), system)
+            .unwrap()
+            .with_network(net)
+    };
+    let target = Network::Https {
+        service: "Wi-Fi".into(),
+        port: 8080,
+    };
+    let compute = |cfg: Config| build(cfg, vec![target.clone()]).codex_binding("bridge", "tools");
+    let expected = compute(base.clone());
+    assert_eq!(expected.len(), 64);
+    assert_eq!(expected, compute(base.clone()));
+    for key in ["mac", "project", "uid", "service", "reader", "approver"] {
+        let mut changed = base.clone();
+        match key {
+            "mac" => changed.mac = random(),
+            "project" => changed.project = "Demo".into(),
+            "uid" => changed.uid += 1,
+            "service" => changed.service = "network-only".into(),
+            "reader" => changed.reader = public(5),
+            "approver" => changed.approver = public(6),
+            _ => unreachable!(),
+        }
+        assert_ne!(compute(changed), expected, "{key}");
+    }
+    for targets in [
+        vec![],
+        vec![Network::Https {
+            service: "Wi-Fi".into(),
+            port: 8081,
+        }],
+        vec![Network::Http {
+            service: "Wi-Fi".into(),
+            port: 8080,
+        }],
+    ] {
+        assert_ne!(
+            build(base.clone(), targets).codex_binding("bridge", "tools"),
+            expected
+        );
+    }
+    let mut m = build(base.clone(), vec![target.clone()]);
+    assert_ne!(m.codex_binding("new-bridge", "tools"), expected);
+    assert_ne!(m.codex_binding("bridge", "new-tools"), expected);
+    assert_eq!(m.snapshot()["grants"], json!([]));
+    let t = now();
+    let g = m
+        .local("a", "mac_request", json!({"reason":"Test project"}), t)
+        .unwrap();
+    assert_eq!(m.codex_binding("bridge", "tools"), expected);
+    assert!(
+        m.local(
+            "a",
+            "mac_perform",
+            json!({"id":g["scope"]["id"],"callId":"a"}),
+            t
+        )
+        .is_err()
+    );
+    m.stop();
+    assert_eq!(m.codex_binding("bridge", "tools"), expected);
+    let policy = serde_json::from_str(include_str!("../macos/model-catalog.example.json")).unwrap();
+    let expanded = build(base, vec![target]).with_catalog(policy).unwrap();
+    assert_ne!(expanded.codex_binding("bridge", "tools"), expected);
+}
