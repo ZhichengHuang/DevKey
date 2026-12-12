@@ -255,7 +255,9 @@ impl Plan<'_> {
                 seq += 1;
                 let restored = tool(seq, "mac_restore_network", args, true);
                 ensure!(
-                    restored["restored"] == true
+                    restored["id"] == scope.id
+                        && restored["preview"] == self.preview
+                        && restored["restored"] == true
                         && restored["auditRecorded"] == true
                         && restored["confirmedBeforeRestore"] == true
                         && restored["callId"] == call
@@ -272,6 +274,8 @@ impl Plan<'_> {
                     between["grant"] == expected
                         && between["preview"] == self.preview
                         && between["receipts"] == history
+                        && between["lastRoundRestore"] == restored
+                        && between["baselineConfirmed"] == true
                         && between.get("appliedCallId") == Some(&Value::Null)
                         && between["networkConfirmed"] == false
                         && between["secondsLeft"]

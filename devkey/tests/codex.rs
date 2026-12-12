@@ -474,12 +474,31 @@ fn codex_discovers_and_calls_devkey() {
             let live = tool(n + 2, "mac_current_task", json!({}), true);
             assert_eq!(live["appliedCallId"], args["callId"]);
             assert_eq!(live["networkConfirmed"], true);
-            let done = tool(n + 3, "mac_restore_network", args.clone(), true);
-            assert_eq!(done["restored"], true);
-            assert_eq!(done["state"], if i < 2 { "active" } else { "spent" });
-            assert_eq!(done["until"], until);
+            assert!(live.get("lastRoundRestore").is_none());
+            // Deliberately discard the restore reply. Recover using only a
+            // read on the same Codex MCP connection, never another restore.
+            drop(tool(n + 3, "mac_restore_network", args.clone(), true));
+            let recovered = tool(n + 4, "mac_current_task", json!({}), true);
+            let state = if i < 2 { "active" } else { "spent" };
+            let call = args["callId"].as_str().unwrap();
+            assert_eq!(
+                recovered["lastRoundRestore"],
+                json!({
+                    "id":target.id, "callId":call, "preview":true, "restored":true,
+                    "confirmedBeforeRestore":true,"auditRecorded":true,
+                    "remaining":2-i,"until":until,"state":state
+                })
+            );
+            assert_eq!(recovered["receipts"][call], run);
+            assert_eq!(recovered["grant"]["scope"], json!(target));
+            assert_eq!(recovered["grant"]["state"], state);
+            assert_eq!(recovered["grant"]["remaining"], 2 - i);
+            assert_eq!(recovered["grant"]["until"], until);
+            assert_eq!(recovered["baselineConfirmed"], i < 2);
+            assert_eq!(recovered["networkConfirmed"], false);
+            assert!(recovered["appliedCallId"].is_null());
             assert!(!journal.exists());
-            assert_eq!(tool(n + 4, "mac_perform", args, true), run);
+            assert_eq!(tool(n + 5, "mac_perform", args, true), run);
             assert!(!journal.exists());
         }
         tool(
@@ -524,6 +543,10 @@ fn codex_discovers_and_calls_devkey() {
                 "round_restored",
                 "finished"
             ]
+        );
+
+        println!(
+            "Codex round readback: three discarded HTTPS restore replies recovered with no duplicate changes."
         );
 
         // The ticket never leaves this MCP connection. Exercise a fresh

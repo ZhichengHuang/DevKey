@@ -338,6 +338,11 @@ impl Controller {
             Err(_) => Readiness::Unknown,
         }
     }
+    // A journal may have appeared while reading the system setting.
+    pub(crate) fn confirm_baseline(&mut self, target: &Network) -> bool {
+        self.check(target) == Readiness::Ready && matches!(read_journal(&self.dir), Ok(None))
+    }
+
     // A historical receipt is not a live observation. Check the approved
     // target and undo record both before and after the bounded OS getter.
     pub(crate) fn confirm_applied(&mut self, target: &Network) -> bool {

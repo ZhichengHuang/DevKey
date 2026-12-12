@@ -2415,6 +2415,219 @@ fn round_task(dir: &Temp, d: &Driver, handler: Fake) -> (Manager<Fake>, Scope, u
 }
 
 #[test]
+fn round_readback_is_private_and_expires_at_the_next_reservation() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (mut m, s, t) = round_task(&dir, &d, Fake::default());
+    let current = |m: &mut Manager<Fake>| m.local("a", "mac_current_task", json!({}), t).unwrap();
+    let args = |call| json!({"id":s.id,"callId":call});
+    assert!(current(&mut m).get("lastRoundRestore").is_none());
+    let run = m.local("a", "mac_perform", args("first"), t).unwrap();
+    let restore = m
+        .local("a", "mac_restore_network", args("first"), t)
+        .unwrap();
+    assert_eq!(
+        restore,
+        json!({"id":s.id,"preview":true,"callId":"first","restored":true,
+        "confirmedBeforeRestore":true,"auditRecorded":true,"remaining":2,"until":t+300,"state":"active"})
+    );
+    for _ in 0..2 {
+        let task = current(&mut m);
+        assert_eq!(task["lastRoundRestore"], restore);
+        assert_eq!(task["receipts"]["first"], run);
+        assert_eq!(task["baselineConfirmed"], true);
+        assert_eq!(task["networkConfirmed"], false);
+        assert!(task["appliedCallId"].is_null());
+        assert_eq!(task["grant"]["remaining"], 2);
+        assert_eq!(task["grant"]["until"], t + 300);
+        assert!(
+            m.local("a", "mac_restore_network", args("first"), t)
+                .is_err()
+        );
+        assert_eq!(m.local("a", "mac_perform", args("first"), t).unwrap(), run);
+    }
+    for redacted in [
+        m.snapshot(),
+        m.local("a", "mac_status", json!({"id":s.id}), t).unwrap(),
+        m.local("a", "get_status", json!({}), t).unwrap(),
+        m.local("b", "mac_current_task", json!({}), t).unwrap(),
+    ] {
+        let content = redacted.to_string();
+        assert!(!content.contains("lastRoundRestore") && !content.contains("first"));
+    }
+    m.local("a", "mac_perform", args("second"), t).unwrap();
+    assert!(
+        m.local("a", "mac_restore_network", args("first"), t)
+            .is_err()
+    );
+    let live = current(&mut m);
+    assert!(live.get("lastRoundRestore").is_none() && live.get("baselineConfirmed").is_none());
+    assert_eq!(live["appliedCallId"], "second");
+    let second = m
+        .local("a", "mac_restore_network", args("second"), t)
+        .unwrap();
+    assert_eq!(current(&mut m)["lastRoundRestore"], second);
+    // A failed, reserved attempt must not expose the last successful
+    // restoration as evidence for another attempt.
+    d.0.store(true, Ordering::SeqCst);
+    let failed = m.local("a", "mac_perform", args("third"), t).unwrap();
+    assert_eq!(failed["ok"], false);
+    let terminal = current(&mut m);
+    assert!(terminal.get("lastRoundRestore").is_none());
+    assert_eq!(terminal["grant"]["state"], "spent");
+    assert!(d.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn round_readback_distinguishes_history_from_current_baseline_and_permission() {
+    for fault in [
+        "changed",
+        "unknown",
+        "journal",
+        "revoked",
+        "expired",
+        "local",
+        "finish",
+        "unaudited",
+        "manual",
+    ] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let h = Fake::default();
+        let (mut m, s, t) = round_task(&dir, &d, h.clone());
+        let args = json!({"id":s.id,"callId":"cycle"});
+        m.local("a", "mac_perform", args.clone(), t).unwrap();
+        if fault == "unaudited" {
+            h.full.store(true, Ordering::SeqCst);
+        }
+        if fault == "manual" {
+            d.0.store(false, Ordering::SeqCst);
+        }
+        let receipt = m.local("a", "mac_restore_network", args, t).unwrap();
+        h.full.store(false, Ordering::SeqCst);
+        let journal = dir.0.join("pending-network.json");
+        match fault {
+            "changed" => d.0.store(true, Ordering::SeqCst),
+            "unknown" => d.1.store(true, Ordering::SeqCst),
+            "journal" => fs::write(&journal, "unexpected").unwrap(),
+            "revoked" => {
+                m.phone(sign(&s, "revoke"), t).unwrap();
+            }
+            "local" => {
+                m.revoke_task(&s.id, &s.check_code(), true, t).unwrap();
+            }
+            "expired" => h.delay.store(301, Ordering::SeqCst),
+            "finish" => {
+                m.local("a", "mac_finish", json!({"id":s.id}), t).unwrap();
+            }
+            _ => (),
+        }
+        let task = m.local("a", "mac_current_task", json!({}), t).unwrap();
+        if fault == "finish" {
+            assert!(task["grant"].is_null() && task.get("lastRoundRestore").is_none());
+            continue;
+        }
+        assert_eq!(task["lastRoundRestore"], receipt);
+        assert_eq!(task["baselineConfirmed"], false, "{fault}");
+        assert_eq!(task["networkConfirmed"], false);
+        assert_eq!(receipt["auditRecorded"], fault != "unaudited");
+        assert_eq!(receipt["confirmedBeforeRestore"], fault != "manual");
+        assert_eq!(d.0.load(Ordering::SeqCst), fault == "changed");
+        if fault == "journal" {
+            assert_eq!(fs::read_to_string(journal).unwrap(), "unexpected");
+        }
+        if matches!(
+            fault,
+            "local" | "revoked" | "expired" | "manual" | "unaudited"
+        ) {
+            assert_eq!(task["grant"]["remaining"], 0);
+            assert_eq!(task["secondsLeft"], 0);
+        }
+    }
+}
+
+#[test]
+fn round_readback_rechecks_wake_expiry_and_journal_after_os_read() {
+    struct Observe {
+        on: bool,
+        armed: Arc<AtomicBool>,
+        fault: &'static str,
+        h: Fake,
+        path: PathBuf,
+    }
+    impl Platform for Observe {
+        fn active(&mut self, _: &Network) -> anyhow::Result<bool> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                match self.fault {
+                    "wake" => self.h.slept.store(8, Ordering::SeqCst),
+                    "expiry" => self.h.delay.store(310, Ordering::SeqCst),
+                    "journal" => fs::write(&self.path, "unexpected")?,
+                    _ => unreachable!(),
+                }
+            }
+            Ok(self.on)
+        }
+        fn set(&mut self, _: &Network, on: bool) -> anyhow::Result<()> {
+            self.on = on;
+            Ok(())
+        }
+    }
+    for fault in ["wake", "expiry", "journal"] {
+        let dir = Temp::new();
+        let h = Fake::default();
+        let armed = Arc::new(AtomicBool::new(false));
+        let path = dir.0.join("pending-network.json");
+        let driver = Observe {
+            on: false,
+            armed: armed.clone(),
+            fault,
+            h: h.clone(),
+            path: path.clone(),
+        };
+        let network = Controller::recover(&dir.0, Box::new(driver))
+            .unwrap()
+            .configure(vec![Network::Vpn { uuid: random() }])
+            .unwrap();
+        let mut m = Manager::new(config(), h, false)
+            .unwrap()
+            .with_network(network);
+        let t = now();
+        let p = m
+            .local(
+                "a",
+                "mac_request_network",
+                json!({"operation":"network.vpn","reason":"two cycles"}),
+                t,
+            )
+            .unwrap();
+        let s: Scope = serde_json::from_value(p["scope"].clone()).unwrap();
+        m.phone(sign(&s, "network-rounds"), t).unwrap();
+        let args = json!({"id":s.id,"callId":"one"});
+        m.local("a", "mac_perform", args.clone(), t).unwrap();
+        let done = m.local("a", "mac_restore_network", args, t).unwrap();
+        armed.store(true, Ordering::SeqCst);
+        let read = m.local("a", "mac_current_task", json!({}), t).unwrap();
+        assert!(!armed.load(Ordering::SeqCst));
+        assert_eq!(read["baselineConfirmed"], false, "{fault}");
+        assert_eq!(read["lastRoundRestore"], done);
+        if fault == "journal" {
+            assert_eq!(fs::read_to_string(path).unwrap(), "unexpected");
+        } else {
+            assert_eq!(
+                read["grant"]["state"],
+                if fault == "wake" {
+                    "revoked"
+                } else {
+                    "expired"
+                }
+            );
+            assert_eq!(read["grant"]["remaining"], 0);
+            assert_eq!(read["secondsLeft"], 0);
+        }
+    }
+}
+
+#[test]
 fn three_rounds_share_deadline_and_each_cleanup_matches_the_live_call() {
     let dir = Temp::new();
     let d = Driver::default();

@@ -155,6 +155,10 @@ pub struct Grant {
     network_rounds: Option<bool>,
     #[serde(skip)]
     applied_call: Option<String>,
+    // Only the originating MCP client may inspect this. Invalidate it on
+    // the next reservation, including attempts that fail before activation.
+    #[serde(skip)]
+    last_round_restore: Option<Value>,
     #[serde(skip)]
     progress: Option<receipt::Progress>,
     #[serde(rename = "revokedByPhone")]
@@ -764,6 +768,7 @@ impl<H: Handler> Manager<H> {
             remaining: 0,
             network_rounds: operation.starts_with("network.").then_some(true),
             applied_call: None,
+            last_round_restore: None,
             progress: operation
                 .starts_with("network.")
                 .then_some(receipt::Progress {
@@ -798,21 +803,32 @@ impl<H: Handler> Manager<H> {
             .filter(|g| g.scope.session == session && g.scope.operation != GATEWAY)
             .context("unknown task")?;
         let mut confirmed = false;
-        if g.state == "applied" {
+        let mut baseline = false;
+        let between = g.state == "active" && g.last_round_restore.is_some();
+        if g.state == "applied" || between {
             let (target, mode) = Network::parse(&g.scope.operation, &g.scope.resource)
                 .context("invalid network task")?;
             ensure!(mode == preview, "mode mismatch");
-            confirmed = g
-                .applied_call
-                .as_ref()
-                .is_some_and(|call| g.calls.contains_key(call))
-                && g.calls
-                    .values()
-                    .all(|r| r["ok"] == true && r["auditRecorded"] == true)
-                && self
+            if between {
+                // A stored receipt describes an earlier point in time. The
+                // OS can have changed again since the successful restore.
+                baseline = self
                     .network
                     .as_mut()
-                    .is_some_and(|n| n.confirm_applied(&target));
+                    .is_some_and(|n| n.confirm_baseline(&target));
+            } else {
+                confirmed = g
+                    .applied_call
+                    .as_ref()
+                    .is_some_and(|call| g.calls.contains_key(call))
+                    && g.calls
+                        .values()
+                        .all(|r| r["ok"] == true && r["auditRecorded"] == true)
+                    && self
+                        .network
+                        .as_mut()
+                        .is_some_and(|n| n.confirm_applied(&target));
+            }
             // A system getter can block past expiry or across sleep. Re-read
             // the grant after the normal watchdog checks, never renew it.
             let observed = self.handler.wall_time();
@@ -826,12 +842,21 @@ impl<H: Handler> Manager<H> {
         } else {
             0
         };
-        Ok(
-            json!({"preview":preview,"grant":grant,"receipts":grant.calls,
+        let mut task = json!({"preview":preview,"grant":grant,"receipts":grant.calls,
             "networkConfirmed":confirmed && grant.state == "applied" && seconds > 0,
             "appliedCallId":grant.applied_call,
-            "secondsLeft":seconds}),
-        )
+            "secondsLeft":seconds});
+        if let Some(restore) = &grant.last_round_restore {
+            task["lastRoundRestore"] = restore.clone();
+            task["baselineConfirmed"] = json!(
+                baseline
+                    && grant.state == "active"
+                    && grant.remaining > 0
+                    && grant.network_rounds == Some(true)
+                    && seconds > 0
+            );
+        }
+        Ok(task)
     }
 
     // Restore only the exact currently applied round. No prior receipt or
@@ -886,11 +911,12 @@ impl<H: Handler> Manager<H> {
         }
         self.tick(self.handler.wall_time());
         ensure!(!self.stopped, "emergency stop active");
-        let g = &self.grants[id];
-        Ok(
-            json!({"restored":true,"callId":call,"auditRecorded":recorded,"confirmedBeforeRestore":confirmed,
-            "state":g.state,"remaining":g.remaining,"until":g.until}),
-        )
+        let g = self.grants.get_mut(id).unwrap();
+        let result = json!({"id":id,"preview":preview,"restored":true,"callId":call,
+            "auditRecorded":recorded,"confirmedBeforeRestore":confirmed,
+            "state":g.state,"remaining":g.remaining,"until":g.until});
+        g.last_round_restore = Some(result.clone());
+        Ok(result)
     }
 
     fn clarify(&mut self, session: &str, args: Value, at: u64) -> Result<Value> {
@@ -1088,6 +1114,7 @@ impl<H: Handler> Manager<H> {
         };
         // All operations are serialized, including decision changes. Reserve before side effects.
         self.handler.record(at, id, "reserved")?;
+        g.last_round_restore = None;
         g.remaining -= 1;
         if g.remaining == 0 {
             g.close("spent")

@@ -526,6 +526,11 @@ mod checks {
             "lost-confirmation",
             "wrong-call",
             "restored-deadline",
+            "wrong-target-id",
+            "wrong-mode",
+            "missing-readback",
+            "wrong-round",
+            "baseline-lost",
             "residual",
             "changed-history",
             "os-read",
@@ -542,6 +547,7 @@ mod checks {
             let until = now() + 290;
             let mut grant = Value::Null;
             let mut current = Value::Null;
+            let mut latest = Value::Null;
             let mut history = json!({});
             let mut calls = Vec::new();
             let mut observed = Vec::new();
@@ -577,15 +583,26 @@ mod checks {
                     "mac_restore_network" => {
                         grant["state"] = json!("active");
                         current = Value::Null;
-                        json!({"restored":fault!="bad-restore","confirmedBeforeRestore":fault!="lost-confirmation","auditRecorded":fault!="lost-audit",
-                        "state":"active","callId":if fault=="wrong-call"{json!("stale")}else{args["callId"].clone()},"remaining":2,"until":until+u64::from(fault=="restored-deadline")})
+                        let receipt = json!({"id":if fault=="wrong-target-id" {"other"} else {scope.id.as_str()},
+                        "preview":fault=="wrong-mode","restored":fault!="bad-restore",
+                        "confirmedBeforeRestore":fault!="lost-confirmation","auditRecorded":fault!="lost-audit",
+                        "state":"active","callId":if fault=="wrong-call"{json!("stale")}else{args["callId"].clone()},"remaining":2,"until":until+u64::from(fault=="restored-deadline")});
+                        latest = receipt.clone();
+                        if fault == "missing-readback" {
+                            latest = Value::Null;
+                        }
+                        if fault == "wrong-round" {
+                            latest["callId"] = json!("other");
+                        }
+                        receipt
                     }
                     "mac_current_task" => {
                         let applied = !current.is_null();
                         if !applied && fault == "changed-history" {
                             history = json!({});
                         }
-                        json!({"preview":false,"grant":grant,"receipts":history,"networkConfirmed":applied || fault=="residual","appliedCallId":current,"secondsLeft":280})
+                        json!({"preview":false,"grant":grant,"receipts":history,"networkConfirmed":applied || fault=="residual","appliedCallId":current,"secondsLeft":280,
+                        "lastRoundRestore":latest,"baselineConfirmed":!applied && fault!="baseline-lost"})
                     }
                     "mac_finish" => {
                         assert_eq!(args, json!({"id":scope.id}));
