@@ -937,3 +937,64 @@ fn pause_retry_after_stop_persists_without_reopening_the_service() {
         fs::read(home.0.join("paused-environments.mirror.json")).unwrap()
     );
 }
+
+#[test]
+fn network_examples_require_an_idle_initialized_preview_and_never_replace_files() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let run = |args: &[&str]| home.command().args(args).output().unwrap().status.success();
+    let create = || run(&["preview-network-examples"]);
+    let policy = home.0.join("network.json");
+    let pending = home.0.join("pending-network.json");
+    let public = || {
+        B64.encode(
+            SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng)
+                .verifying_key()
+                .to_encoded_point(false)
+                .as_bytes(),
+        )
+    };
+    assert!(!create());
+    assert!(run(&[
+        "init",
+        "Examples",
+        &format!("{}.{}", public(), public())
+    ]));
+    let original_config = fs::read(home.0.join("config.json")).unwrap();
+    assert!(!run(&["--system", "preview-network-examples"]));
+    assert!(!run(&["preview-network-examples", "other"]));
+    assert!(!policy.exists());
+    fs::write(&pending, b"{}").unwrap();
+    fs::set_permissions(&pending, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!create());
+    assert!(!policy.exists());
+    assert_eq!(fs::read(&pending).unwrap(), b"{}");
+    fs::remove_file(&pending).unwrap();
+    let other = home.0.join("missing");
+    symlink(&other, &policy).unwrap();
+    assert!(!create());
+    assert!(policy.is_symlink());
+    assert!(!other.exists());
+    fs::remove_file(&policy).unwrap();
+    let authority = home.spawn(&["serve"]);
+    wait_for(|| home.0.join("control.sock").exists());
+    assert!(!create());
+    assert!(!policy.exists());
+    drop(authority);
+    assert!(create());
+    assert_eq!(
+        fs::metadata(&policy).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::read(&policy).unwrap(),
+        include_bytes!("../macos/network.example.json")
+    );
+    fs::write(&policy, b"[]").unwrap();
+    assert!(!create());
+    assert_eq!(fs::read(&policy).unwrap(), b"[]");
+    assert_eq!(
+        fs::read(home.0.join("config.json")).unwrap(),
+        original_config
+    );
+}

@@ -212,6 +212,9 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                             .child(field(project, "项目名 · 英文字母、数字或 . _ -"))
                             .child(field(keys, "在此粘贴 iPhone 复制的两把公钥"))
                             .child(view().flex_row().child(init("初始化预览", None)))
+                            .child(text("可选 · 初始化后、启用前创建 DNS、HTTP、HTTPS、SOCKS 和 VPN 模拟目标。不会改变 Mac 设置或覆盖已有文件。")
+                                .text_color(move ||theme().muted_foreground))
+                            .child(view().flex_row().child(init("创建网络测试示例", Some(Action::PreviewExamples))))
                     },
                 )
                 .otherwise(|| text("系统模式需在系统设置中批准。换机请先撤销、恢复网络并注销服务，再由管理员离线核对新旧指纹。")),

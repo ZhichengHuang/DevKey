@@ -8,6 +8,7 @@ pub enum Action {
     Inspect,
     Maintenance,
     CheckNetwork,
+    PreviewExamples,
     InspectPhone,
     Environments,
     Pause(usize),
@@ -287,6 +288,21 @@ pub fn run(system: bool, action: Action) -> Result<Output> {
         let state = super::request(system, "status").ok_or("请先启用授权服务")?;
         return phone_state(&state);
     }
+    if action == Action::PreviewExamples {
+        if system {
+            return Err("系统模式不支持模拟示例".into());
+        }
+        let result = Command::new(helper()?)
+            .arg("preview-network-examples")
+            .output()
+            .map_err(|_| "无法启动预览助手")?;
+        if !result.status.success() {
+            return Err("未确认创建。请检查预览初始化、停服状态、待恢复记录和已有的 network.json。已有文件不会被覆盖。".into());
+        }
+        return Ok(Output::Message(
+            "已创建五项模拟目标。启用预览服务后点「检查网络设置」核对。".into(),
+        ));
+    }
     if action == Action::CheckNetwork {
         let state =
             super::request(system, "check-network").ok_or("无法检查，请确认服务在线并已更新")?;
@@ -558,6 +574,10 @@ mod tests {
         assert!(note(&s).contains("还需恢复"));
         s["phoneId"] = "".into();
         assert!(phone_state(&s).is_err());
+    }
+    #[test]
+    fn examples_are_never_forwarded_in_system_mode() {
+        assert!(matches!(run(true,Action::PreviewExamples),Err(note) if note.contains("系统模式")));
     }
     #[test]
     fn network_report_distinguishes_preview_conflict_and_recovery() {

@@ -42,11 +42,17 @@ fn codex_discovers_and_calls_devkey() {
             .unwrap()
             .success()
     );
-    fs::write(
-        service.join("network.json"),
-        include_str!("../macos/network.example.json"),
-    )
-    .unwrap();
+    assert!(
+        command(bin)
+            .arg("preview-network-examples")
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fs::read(service.join("network.json")).unwrap(),
+        include_bytes!("../macos/network.example.json")
+    );
     fs::write(
         service.join("model-catalog.json"),
         include_str!("../macos/model-catalog.example.json"),

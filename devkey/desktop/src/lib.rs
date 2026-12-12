@@ -312,6 +312,7 @@ mod tests {
         h.wait_for("紧急停止").unwrap();
         h.press("接入设置").unwrap();
         h.wait_for("首次配对").unwrap();
+        h.wait_for("创建网络测试示例").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
         h.wait_for("显示配对二维码").unwrap();
         h.wait_for("检查网络设置").unwrap();

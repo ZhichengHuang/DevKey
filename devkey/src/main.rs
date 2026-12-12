@@ -242,6 +242,35 @@ fn server_lock(home: &Path, system: bool) -> Result<File> {
     lock.try_lock().context("another server is running")?;
     Ok(lock)
 }
+// Install only the embedded preview fixtures. No caller-controlled targets,
+// no system mode, no replacement of a policy or unfinished recovery.
+fn preview_network_examples(home: &Path) -> Result<()> {
+    let _lock = server_lock(home, false)?;
+    devices::config(home, false)?;
+    ensure!(
+        storage::private_file(&home.join("pending-network.json"), MAX)?.is_none(),
+        "network recovery required"
+    );
+    let dest = home.join("network.json");
+    let temp = home.join(format!(".{}.tmp", random()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let publish = (|| -> Result<()> {
+        file.write_all(include_bytes!("../macos/network.example.json"))?;
+        file.sync_all()?;
+        fs::hard_link(&temp, &dest).context("cannot create network.json without overwriting")?;
+        Ok(())
+    })();
+    let cleanup = fs::remove_file(&temp);
+    publish?;
+    cleanup?;
+    File::open(home)?.sync_all()?;
+    Ok(())
+}
+
 async fn serve(home: &Path, system: bool) -> Result<()> {
     let _lock = server_lock(home, system)?;
     // Only the lock holder may inspect or restore an unfinished network test.
@@ -829,6 +858,10 @@ async fn main() -> Result<()> {
                 .as_str()
                 .context("pairing unavailable")?
         ),
+        "preview-network-examples" if !system && args.len() == 1 => {
+            preview_network_examples(&home)?;
+            println!("Created network.json for simulated preview only");
+        }
         "check-network" => {
             ensure!(args.len() == 1, "check-network takes no arguments");
             println!(
@@ -838,7 +871,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())
