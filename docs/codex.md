@@ -212,7 +212,7 @@ DNS、[HTTP、HTTPS 和 SOCKS 代理](network.md#选择代理开关)以及 VPN �
 
 > 仅在 DevKey 预览模式下，检查已登记 HTTPS 代理连续三次开启和恢复的行为。只申请一次，说明测试需要反复切换。按手机实际批准的范围执行。每次启用后核对当前回执和配置，第一轮、第二轮分别在恢复后检查剩余时间和次数。最后用原申请编号调用 mac_finish 并核对结束回执。若只获单次批准，完成一轮后结束，不重新申请。
 
-按[多轮网络流程](network.md#同一目标反复启用和恢复)核对 mac_restore_network 的参数和响应。每一次 mac_perform 都会重新检查初始状态。只在同一连接内使用，不能切换为其他代理或 VPN。真实网络还需在 Mac 上检查恢复后的连接。等待票据返回 lapsed 时若 taskState 为 applied，表示当前不可再次启用。按当前任务核实本轮，不能据此发起新申请。
+按[多轮网络流程](network.md#同一目标反复启用和恢复)核对 mac_restore_network 的参数和响应。第一轮和第二轮分别[核对轮次间的恢复](network.md#核对轮次间的恢复)。即使直接回复丢失，也只用原连接查询，不重发恢复操作。每一次 mac_perform 都会重新检查初始状态。只在同一连接内使用，不能切换为其他代理或 VPN。真实网络还需在 Mac 上检查恢复后的连接。等待票据返回 lapsed 时若 taskState 为 applied，表示当前不可再次启用。按当前任务核实本轮，不能据此发起新申请。
 
 ## 查询结果如何使用
 
@@ -225,6 +225,8 @@ DNS、[HTTP、HTTPS 和 SOCKS 代理](network.md#选择代理开关)以及 VPN �
 | secondsLeft | waiting 为剩余审批时间，active 为剩余许可时间，applied 为网络测试剩余时间。结束或没有任务时为 0。每次查询只显示当时的值 |
 | receipts | 当前申请已收到的 mac_perform 回执，按 callId 索引。使用 ok、auditRecorded 和原 callId 复核执行结果。历史回执不会随撤销而改写 |
 | appliedCallId | 网络正在应用时标识对应的 mac_perform 调用。无当前轮次时为空或缺失。旧回执不代表当前轮次 |
+| lastRoundRestore | 最近一次 mac_restore_network 的完整历史回执。只在原连接、原任务、下一次扣减次数之前提供。核对 id、callId、preview、恢复前状态、审计和期限。与 mac_finish 的结束回执分开 |
+| baselineConfirmed | 仅随 lastRoundRestore 返回。为 true 时，当前多轮申请仍可用，且本次读取确认目标位于初始状态，未发现恢复文件。缺失或 false 时不得开始下一轮 |
 | networkConfirmed | 仅在网络测试仍为 applied、执行及审计成功、当前目标和恢复记录匹配、设置读取符合预期且时间仍有效时为 true。其余情况均为 false |
 
 - 当前授权以 grant.state 为准。waiting 继续等待同一申请。active 先核对任务、次数及时间。applied 需要 networkConfirmed 为 true 且剩余时间足够才可继续相同的测试。denied、spent、expired、revoked 均停止执行。
@@ -242,6 +244,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test manager clarify
 cargo test --locked --manifest-path phone/Cargo.toml --lib old_screen
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager identical_request
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager network_retry
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager round_readback
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager current_
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview codex_to_bridge_and_back
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture

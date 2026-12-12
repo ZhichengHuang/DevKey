@@ -87,7 +87,7 @@ DEVKEY_SYSTEM_END=rounds cargo test --locked --manifest-path devkey/Cargo.toml -
 DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
 ```
 
-每个网络目标两项，共十项，加上基础验收共 25 项。每次启用都要核对本轮调用编号和累计回执，系统服务的授权必须与 Codex 看到的完整授权一致。轮次间恢复时要求系统设置回到初始状态，恢复文件已移除，剩余次数扣减正确，原授权及截止时间不变。核验失败后测试会尝试结束任务并复查恢复。此流程不会检查具体网络流量，若需要手动验证请另做单次受控测试。
+每个网络目标两项，共十项，加上基础验收共 25 项。每次启用都要核对本轮调用编号和累计回执，系统服务的授权必须与 Codex 看到的完整授权一致。轮次间恢复时要求 [lastRoundRestore](network.md#核对轮次间的恢复) 与原回复完全相同，id 和 callId 正确、preview 为 false、baselineConfirmed 为 true。另用本机系统工具独立核对系统设置回到初始状态，恢复文件已移除，剩余次数扣减正确，原授权及截止时间不变。核验失败后测试会尝试结束任务并复查恢复。此流程不会检查具体网络流量，若需要手动验证请另做单次受控测试。
 
 ## 失败或断线时
 

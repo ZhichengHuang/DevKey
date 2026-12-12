@@ -41,9 +41,9 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 ## 一次审批下反复测试网络
 
-新版 iPhone 支持为同一个网络目标批准最多 3 轮启用与恢复，从批准起共用 5 分钟。只需检查多次连接时优先选择单次。按 source/docs/network.md 在隔离预览账户登记目标，再参考 source/docs/codex.md 的示例三。每轮之间的 mac_restore_network 要求当前申请编号和当前轮次的调用编号。最后用原申请编号调用 mac_finish 恢复并结束。按 source/docs/codex.md 核对结束回执。回复丢失时只能在原连接、未开始新任务前用同一 id 重查。勿重发旧版空参数调用。
+新版 iPhone 支持为同一个网络目标批准最多 3 轮启用与恢复，从批准起共用 5 分钟。只需检查多次连接时优先选择单次。按 source/docs/network.md 在隔离预览账户登记目标，再参考 source/docs/codex.md 的示例三。每轮之间的 mac_restore_network 要求当前申请编号和当前轮次的调用编号。若轮次间恢复回复丢失，只在原连接读取 mac_current_task，按 source/docs/network.md 核实 lastRoundRestore 和 baselineConfirmed。恢复回执、实时设置或剩余授权有一项不明就停止。最后用原申请编号调用 mac_finish 恢复并结束。按 source/docs/codex.md 核对结束回执。回复丢失时只能在原连接、未开始新任务前用同一 id 重查。勿重发旧版空参数调用。
 
-Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。成功时输出包含 Codex network rounds 和 Codex guarded finish。后者验证旧任务的结束请求无法关闭新的模拟 HTTPS 测试，并核对恢复回执。另有手机协议测试验证模拟 VPN 第二轮恢复后撤销，第三轮不能启动。实际手机签名和真机验收见 source/docs/paired.md。
+Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round readback 行验证丢弃三次恢复回复后能查回原记录，审计仍只记录三轮。成功时还会输出 Codex network rounds 和 Codex guarded finish。后者验证旧任务的结束请求无法关闭新的模拟 HTTPS 测试，并核对恢复回执。另有手机协议测试验证模拟 VPN 第二轮恢复后撤销，第三轮不能启动。实际手机签名和真机验收见 source/docs/paired.md。
 
 ## 可选的一次性测试网关授权
 

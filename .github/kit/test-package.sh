@@ -243,6 +243,14 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture | tee "$work/codex.log"
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"
   grep -Fq 'Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed' "$work/codex.log"
+  for check in round_readback_is_private_and_expires_at_the_next_reservation \
+      round_readback_distinguishes_history_from_current_baseline_and_permission \
+      round_readback_rechecks_wake_expiry_and_journal_after_os_read \
+      checks::ambiguous_round_stops_before_next_enable_and_attempts_cleanup; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  grep -Fxq 'Codex round readback: three discarded HTTPS restore replies recovered with no duplicate changes.' "$work/codex.log"
+  echo 'Verified per-round restore receipts and live network baseline checks.'
   grep -Fxq 'Codex guarded finish: stale id refused during HTTPS, restoration and receipt replay verified.' "$work/codex.log"
   for check in local_revoke_binds_mode_id_and_latest_reason_and_blocks_late_approval \
       local_revoke_isolates_parallel_work_and_reports_restore_to_phone \

@@ -82,12 +82,21 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 
 1. 按单次流程申请并说明为什么需要切换。手机核对目标及模式，选择多轮后，Mac 验证独立的 network-rounds 签名。等待期间显示 networkRounds 为 true 只表示支持此功能。以批准后的 mac_current_task 为准，核对 grant.state 为 active、grant.networkRounds 为 true、grant.remaining 大于零、secondsLeft 足够。记下 grant.until，后续不能延长。旧客户端或仅批准一次时不做第二次启用。
 2. 第一轮用 mac_perform 传 `{"id":"原申请编号","callId":"cycle-1"}`。核对 ok、auditRecorded、preview 和 state。用 mac_current_task 检查 appliedCallId 为 cycle-1、networkConfirmed 为 true、目标和期限正确，再验证应用流量。即使还有剩余次数，applied 时也不能再次启用。
-3. 若还有下一轮，调用 mac_restore_network，参数仍为 `{"id":"原申请编号","callId":"cycle-1"}`。只有本连接的当前轮次可以恢复。确认 restored、confirmedBeforeRestore 和 auditRecorded 都为 true。重新读取当前任务，确认权限仍为 active、appliedCallId 为空、剩余次数与时间足够、until 未变化。此时可以验证恢复后的连接行为。
+3. 若还有下一轮，调用 mac_restore_network，参数仍为 `{"id":"原申请编号","callId":"cycle-1"}`。只有本连接的当前轮次可以恢复。确认 restored、confirmedBeforeRestore 和 auditRecorded 都为 true。重新读取当前任务，按下方步骤核对本轮恢复回执及初始设置。此时可以验证恢复后的连接行为。
 4. 下一轮沿用 id，使用新编号 cycle-2。旧编号只返回旧执行回执，旧恢复请求无法关闭新一轮。结束测试时直接用原申请编号调用 mac_finish，服务会尝试恢复并结束整项授权。不要为了用满次数而继续执行。两轮之间同样可以在手机撤销，撤销会取消全部剩余次数。
 
 轮次之间恢复时，服务先恢复设置，再记录 network_restored 和本次申请的 round_restored。两条记录都写入成功才允许继续使用剩余授权。若任意一条写入失败，即使设置已恢复，auditRecorded 仍为 false，剩余次数为零。授权终止后不要通过重试继续启用。若看到 round_invalidated，检查原设置或恢复审计是否异常。恢复失败时优先处理 recoveryRequired。
 
-如响应丢失或核对失败，停止新的启用，查询 mac_current_task 并核对本地设置。不要自动重发恢复请求。确认仍是自己的任务后用原申请编号调用 mac_finish 收尾。出现恢复冲突时按[恢复与限制](#恢复与限制)在 Mac 处理。切换期间可能断网，务必保留 Mac 本地控制。多轮模式也无法代替系统要求的 VPN 或隐私授权。
+### 核对轮次间的恢复
+
+例如第一轮启用 HTTPS 代理后，用 cycle-1 恢复。即使恢复回复在传输中丢失，也不要重发恢复请求。保持原 MCP 连接，调用 `mac_current_task`，传空对象。此时检查两件事。
+
+1. **当时是否恢复成功。** 核对 `receipts["cycle-1"]` 中的执行结果和审计均成功。查看 `lastRoundRestore`，其中的 id、callId、preview 必须与申请编号、本轮调用编号和服务模式一致。若收到过直接恢复回复，两者必须相同。restored、confirmedBeforeRestore 和 auditRecorded 都应为 true，state 应为 active，remaining 和 until 要与执行回执及当前授权一致。
+2. **现在能否继续原测试。** 核对 grant.scope 与原申请完全一致、grant.state 为 active、grant.networkRounds 为 true，剩余次数和时间足够。要求 appliedCallId 为 null、networkConfirmed 为 false、baselineConfirmed 为 true。Mac 会重新读取该目标，确认它处于登记的初始状态，且读取前后均无待恢复文件。检查后仍会核对休眠和截止时间。此检查不能确认实际网络流量。
+
+只有原计划确实需要另一轮且以上条件全部满足，才使用新 callId。读回不会消耗次数、延长原授权或重复恢复。撤销、到期或次数耗尽后，即使仍能看到上次成功的恢复回执，也不得继续。结束任务或断开连接会清除回执。下一次执行扣减次数时会清除该回执，即使新执行最终失败。执行回执仍按调用编号分别保留。
+
+字段缺失、旧版服务、恢复冲突、连接中断或任何核对失败时，停止新操作，到 Mac 上核查设置。若原连接仍可用且已核实任务归属，用原申请编号调用 mac_finish 收尾。不要自动重发旧请求或重新申请。出现恢复冲突时按[恢复与限制](#恢复与限制)在 Mac 处理。切换期间可能断网，务必保留 Mac 本地控制。多轮模式也无法代替系统要求的 VPN 或隐私授权。
 
 ## 休眠和授权截止时间
 
