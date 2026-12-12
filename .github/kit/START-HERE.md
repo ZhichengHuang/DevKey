@@ -38,7 +38,7 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 启用预览后台服务后，使用「接入设置 → 复制 Codex 配置」，或用包内辅助程序运行 codex-config。将生成的配置合并到 ~/.codex/config.toml。检查 args 中的 mcp-bound 和校验值，勿直接覆盖其他配置。重启 Codex 连接。若项目、配对手机、桥接公钥、目标策略或工具定义改变，先在 Mac 核实预期变更，再重新复制。绑定检查只防误连，不能代替权限审批或软件签名。详见 source/docs/codex.md。
 
-本版新增 mac_check_network，工具定义变化会使旧绑定失效。更新 Mac 服务与辅助程序后请重新核对配置。在计划使用 Codex 的项目目录中，以下命令可用同一台 Mac 上的预览服务验证 Codex CLI 0.177.3 实际读取的标准配置。按自己的安装位置调整可信辅助程序的路径。不要分享原始 JSON。
+从还没有 mac_check_network 的版本升级时，工具定义变化会使旧绑定失效。更新 Mac 服务与辅助程序后请重新核对配置。在计划使用 Codex 的项目目录中，以下命令可用同一台 Mac 上的预览服务验证 Codex CLI 0.177.3 实际读取的标准配置。按自己的安装位置调整可信辅助程序的路径。不要分享原始 JSON。
 
 ```sh
 codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey" codex-check
@@ -91,6 +91,14 @@ Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round 
 参照 source/docs/codex.md 接入 mac_current_task、mac_update_reason 和 mac_wait_for_approval，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。手机决定前可用原申请编号等待，默认 15 秒，seconds 可设为 0 至 50 的整数。更正等待中的理由后请在手机刷新并核对新码，原申请的目标和期限不变。测试还会验证旧签名被拒绝。重复提交操作、目标和理由完全一致的当前申请不会重新触发审批，已撤销或用完的许可仍然失效。网络操作按手机选择的单次或多轮权限执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。
 
 ## 在多条申请中找到当前任务
+
+手机最新签署的是支持详细恢复查询的网络批准时，核对原申请和核对码后，可在首页点「跟踪网络恢复」。即使确认回复丢失，查询也不会重发审批。手机在前台最多查询 2 分钟、24 次。多轮任务在轮次之间仍可能显示已批准，注意检查最新的启用序号。停止跟踪不会撤销授权。点「刷新申请」可核对原任务并撤销。断网、低数据模式或离开前台后，恢复时需手动开始。详见 source/docs/bridge.md 的「在前台跟踪网络恢复」。
+
+开发测试使用内存加密桥和模拟 VPN。下列命令复测正常恢复、断线、迟到的结果、查询上限和撤销配对。真实签名设备另按 source/docs/paired.md 的「真机检查恢复跟踪」验收。
+
+```sh
+cargo test --locked --manifest-path source/phone/Cargo.toml --lib recovery_tracking
+```
 
 新版手机在多条申请时先显示列表。在 Codex 或 Mac 查看 checkCode，对照手机上的核对码和完整申请编号。打开详情，核实权限、目标及理由后再决定。短码只用于查找任务。回执未确认时点「核实上次决定」，再核查原任务执行结果。网络任务另显示最近一次启用尝试和恢复结果。预览模拟只能证明模拟执行器当时的状态。按 source/docs/paired.md 的「真机核对网络恢复」单独验收签名设备。请勿重复提交。
 

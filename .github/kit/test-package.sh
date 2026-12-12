@@ -143,6 +143,13 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   echo 'Verified request-specific network recovery and encrypted phone readback.'
+  for check in recovery_tracking_follows_rounds_until_disconnect_without_resubmitting \
+      recovery_tracking_after_timeout_stops_offline_and_requires_a_new_tap \
+      recovery_tracking_drops_a_late_receipt_on_timeout_refresh_or_background \
+      recovery_tracking_honors_read_limit_and_stops_on_revoked_pairing; do
+    grep -Fxq "test tests::reader::$check ... ok" "$work/tests.log"
+  done
+  echo 'Verified bounded foreground recovery tracking, interruption and no repeat decisions.'
   # BEGIN installation inspection. Only run the CLI built from source here.
   (
     umask 077
