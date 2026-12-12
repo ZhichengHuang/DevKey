@@ -56,19 +56,63 @@ shasum -a 256 --check SHA256SUMS
 
 检查不会验证文件内容、上级目录的控制权、ACL、签名、公证或开发者身份，也无法保证检查后文件不再改变。正式版需独立执行[发布验证](release.md)，管理员还应核对策略内容、应用和配置目录的实际访问权限。要检查在线状态，请按[接入说明](codex.md#只读检查)查询正在运行的服务。
 
+## 安装前核对系统权限
+
+要确认某个项目能申请哪些操作，先由实际使用 Codex 的普通用户在 Mac 上运行 `review-policy`。它只读取**当前目录**的候选策略，忽略 DEVKEY_HOME，不需要 sudo、签名身份或已运行的后台服务。预览包和正式包都能生成清单。正式启用前请再用最终版本核对。
+
+### 准备候选文件
+
+下面仅用于新装。替换项目名与手机上复制的两把公钥，使用可信版本的程序。命令会创建一个私有临时目录，输出的位置留在本机。若是升级，请在单独目录检查拟保留的原配置，避免重新初始化导致 Mac ID 改变。更换手机应按[换机流程](devices.md#系统模式)操作。
+
+```sh
+helper='/Applications/DevKey.app/Contents/Helpers/devkey'
+stage="$(mktemp -d)" && (
+  set -eu
+  umask 077
+  cd "$stage"
+  "$helper" --system init Example 'READER.APPROVER' > config.json
+  "$helper" review-policy
+  printf '候选目录 %s\n' "$stage"
+)
+```
+
+默认只允许配置网络目标，尚未指定任何目标时 capabilities 是空数组。确认需要测试某个操作后，再准备 network.json。例如已预置可信的本机 HTTPS 代理时，可在**同一终端**生成单个目标并检查。按实际服务名及端口修改，勿照搬未核实的配置。
+
+```sh
+(
+  set -euC
+  umask 077
+  cd "${stage:?}"
+  printf '%s\n' '[{"kind":"https","service":"Wi-Fi","port":8080}]' > network.json
+  "$helper" review-policy
+)
+```
+
+候选目录须由当前用户拥有，权限 0700。只接受 config.json 和可选的 network.json，两者均须归当前用户、权限 0600、单链接普通文件，大小各为 1 至 16384 字节。不要把报告、备份、恢复日志或任何其他文件写进该目录。发现其他条目时请新建干净目录，切勿通过删除恢复记录来通过检查。检查会拒绝示例 VPN 占位符，需使用真实测试服务的 UUID 或删除该目标。每种网络操作最多一个目标。
+
+### 逐项核对结果
+
+- `scope` 应为 `systemCandidate` 且 `offline` 为 true。核对 uid、project、mac 和手机上「复制配对公钥」显示的四段 phoneId。项目名是标识，同一用户下的其他进程也能提交申请。
+- 检查每一项 operation、resource、effect 和 policy.options。上例应仅有 network.https，目标为 `system|Wi-Fi|127.0.0.1:8080|300s`。一次批准的使用期限和生效后的恢复时限分开计算，多轮批准则共用 300 秒，最多三轮。若出现 service.restart，确认确实需要重启该指定测试服务。
+- `sha256` 绑定本次读取的文件字节。让管理员独立核查策略及受保护的安装副本，在启用前对照下方摘要。任何变动都应重新审查。报告包含机器标识、手机指纹及网络目标，请勿公开。
+- 清单使用与服务的 list_capabilities 相同的规则。它不会联系手机、读取撤销历史、检查 ACL、探测网络、启动服务、修复中断的测试或授予权限。签名、安装文件、在线状态与实际恢复仍需分别验证。
+
 ## 系统模式的准入条件
 
 仅限具备管理员权限的测试人员在隔离环境中验收。当前预览包不含 LaunchDaemon，正式分发必须先完成签名、公证和真机验收。不要直接把仓库中的 plist 复制到系统路径。程序通过 SMAppService 注册应用包内的服务。
 
 1. 按[正式版发布流程](release.md)检查最终下载包，用 mac-verify 核对可信 Team ID、公证票据和系统信任结果，再把应用安装到受管理员控制的 /Applications/DevKey.app，核对应用及内部文件均归 root 所有，普通用户无法写入或替换。检查目标网络服务、VPN 与测试代理确实受信任。
-2. 用要接入 Codex 的普通用户运行包内的 `Contents/Helpers/devkey --system init PROJECT READER.APPROVER`，将标准输出保存到私有目录中的 config.json，核对实际 UID、项目、Mac ID 与手机公钥。此命令只生成配置，不启动系统进程。默认 service 为 network-only。只有确实需要重启管理员预置的测试服务，才额外传入一个 devkey.test.* 标签。
-3. 管理员独立审查 config.json 和 [network.json](network.md)，检查没有多余的授权项。首次安装时可在只含审核后文件的私有目录中使用下列命令。若 /Library/DevKey 已存在，先执行下面的升级流程，禁止直接覆盖。仅在确定需要网络操作时安装 network.json。
+2. 按[安装前核对系统权限](#安装前核对系统权限)生成候选文件，核对手机指纹和权限清单。默认 service 为 network-only。只有确实需要重启管理员预置的测试服务，才在 init 的公钥参数后额外传入一个 devkey.test.* 标签。
+3. 管理员独立审查 config.json 和 [network.json](network.md)。在管理员控制的私有目录准备已审核的副本，核对摘要与清单一致。不要用 sudo 从其他用户可替换的目录直接安装。若 /Library/DevKey 已存在，先执行下面的升级流程，禁止直接覆盖。以下为首次安装示例。仅在确定需要网络操作时安装 network.json。
 
 ```sh
 sudo /usr/bin/install -d -o root -g wheel -m 0755 /Library/DevKey
 sudo /usr/bin/install -o root -g wheel -m 0600 config.json /Library/DevKey/config.json
 sudo /usr/bin/install -o root -g wheel -m 0600 network.json /Library/DevKey/network.json
+sudo /usr/bin/shasum -a 256 /Library/DevKey/config.json /Library/DevKey/network.json
 ```
+
+   未安装 network.json 时跳过对应安装行，并从 shasum 参数中移除该路径。确认已安装的文件摘要与本次 review-policy 输出逐项相同。结果不符时不要启用服务。
 
 4. 在 DevKey 中切到系统服务，再进入「接入设置」[检查安装文件](#检查安装文件)。确认包含系统服务文件，核对策略和网络状态后点击启用。管理员在 macOS 系统设置中核准授权服务，返回 DevKey 再次启用以注册当前用户的手机桥。系统桥转发到 8792。重新复制配对码和 Codex 配置，检查 command 指向稳定安装位置，args 是 `["--system", "mcp"]`。
 5. 程序不会放宽 sudo、隐私或系统扩展授权。网络与 VPN 操作范围见[限制](network.md)。常驻进程中只有授权服务使用系统身份，桌面、Codex、桥接器均为普通用户进程。系统模式[离线更换手机](devices.md#系统模式)由管理员在本机单独执行。

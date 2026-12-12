@@ -17,6 +17,7 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --lib
 cargo test --locked --manifest-path source/devkey/desktop/Cargo.toml --lib
 cargo test --locked --manifest-path source/devkey/Cargo.toml --bin devkey
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test paired
+cargo test --locked --manifest-path source/devkey/Cargo.toml --test policy
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test system
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test preview
 cargo test --locked --manifest-path source/gateway/Cargo.toml
@@ -96,6 +97,8 @@ xcrun simctl launch booted dev.devkey.phone
 ```
 
 3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。按 source/docs/apple.md 配置本机环境后，先在 source 目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check`，确认开发身份、有效期和目标设备，再用 ios 模式生成 IPA。本包没有开发描述文件、证书或可安装到真机的 IPA。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。独立校验只限测试池，生产网关不得信任临时测试公钥。
+
+准备系统策略时，先按 source/docs/install.md 的「安装前核对系统权限」在私有目录运行 `review-policy`。它不需要管理员密码，不会启动服务或操作网络。核对手机指纹、目标、审批上限及文件摘要。上面的 policy 测试使用临时公钥和模拟目标。
 
 正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。
 

@@ -19,7 +19,7 @@ codex --version
 "$helper" --system check-network
 ```
 
-核对 Mac ID、项目、用户与手机指纹。grants 为空、pendingNetwork 为 null，preview、stopped、phoneRevoked、recoveryRequired 均应在各自报告中为 false。记录目标初始设置和本地恢复步骤。只选 checks 内 readiness 为 ready 的目标。检查配置符合[初始条件](network.md)，并单独确认本机解析器、代理或 VPN 的可信性和可用性。
+核对 Mac ID、项目、用户与手机指纹。对照[安装前的权限清单](install.md#安装前核对系统权限)，按[只读检查](codex.md#只读检查)逐项比对 list_capabilities 的操作、目标、实际影响和审批上限。发现漏项、多余权限或目标不符时先停下核查。grants 为空、pendingNetwork 为 null，preview、stopped、phoneRevoked、recoveryRequired 均应在各自报告中为 false。记录目标初始设置和本地恢复步骤。只选 checks 内 readiness 为 ready 的目标。检查配置符合[初始条件](network.md)，并单独确认本机解析器、代理或 VPN 的可信性和可用性。
 
 ## 选定一个已登记目标
 

@@ -105,6 +105,12 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
       services::maintenance::tests::only_closed_preview_verification_tasks_allow_teardown; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  python3 -I .github/kit/check-policy.py
+  for check in policy_review_matches_system_discovery_without_recovery_or_installation \
+      policy_review_rejects_unsafe_files_and_never_processes_pending_recovery \
+      policy_review_rejects_wrong_user_service_phone_and_malformed_targets; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   # A simulated interrupted test must be recovered even if the new service
   # rejects the policy. Use disposable public keys and an isolated preview.
   (
@@ -241,6 +247,7 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   )
   codex --version
   cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture | tee "$work/codex.log"
+  grep -Fxq 'Codex policy review: five offline system candidates and paired phone fingerprint verified.' "$work/codex.log"
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"
   grep -Fq 'Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed' "$work/codex.log"
   for check in round_readback_is_private_and_expires_at_the_next_reservation \
