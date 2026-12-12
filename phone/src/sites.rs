@@ -1,6 +1,6 @@
 //! One local Keychain item, most recently verified connection first. The
 //! bridge transport and the independent account session have no access to it.
-use super::{Entry, Inbox, connection, enclave, valid_scope};
+use super::{Entry, Inbox, connection, enclave};
 use anyhow::{Result, ensure};
 use devkey_protocol::{Network, catalog, grant};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ impl Site {
             return false;
         };
         let s = &entry.scope;
-        if !valid_scope(s, mac) {
+        if !entry.matches_scope(mac) {
             return false;
         }
         let preview = match s.operation.as_str() {
@@ -247,6 +247,7 @@ mod tests {
             recovery_required: false,
             paused: vec![],
             grants: vec![Entry {
+                reported_code: None,
                 state: "waiting".into(),
                 remaining: 0,
                 scope: Scope {

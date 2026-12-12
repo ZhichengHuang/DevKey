@@ -39,7 +39,17 @@ fn phone_and_mac_interoperate() -> Result<()> {
     let inbox: Inbox =
         serde_json::from_value(manager.phone(request(&mac, None, "inbox", t, sign)?, t)?)?;
     let e = &inbox.grants[0];
+    assert_eq!(grant["checkCode"], e.scope.check_code());
+    assert_eq!(e.reported_code, Some(e.scope.check_code()));
     let mut malformed = e.clone();
+    malformed.scope.reason.push('!');
+    assert!(
+        request(&mac, Some(&malformed), "once", t, |_, _| panic!(
+            "invalid hint must not prompt"
+        ))
+        .is_err()
+    );
+    malformed = e.clone();
     malformed.scope.project.push_str("\nother");
     assert!(request(&mac, Some(&malformed), "once", t, sign).is_err());
     assert!(request(&random(), Some(e), "session", t, sign).is_err());
@@ -112,6 +122,52 @@ fn missing_pairing() {
 }
 
 #[test]
+fn review_code_tracks_the_full_scope_and_is_never_a_decision() -> Result<()> {
+    let scope = json!({"mac":"00000000-0000-4000-8000-000000000001","id":"00000000-0000-4000-8000-000000000002","session":"00000000-0000-4000-8000-000000000003","uid":501,
+    "project":"Demo","operation":"service.restart","resource":"preview","reason":"测试","deadline":1700000120});
+    let mut entry: Entry =
+        serde_json::from_value(json!({"scope":scope,"remaining":0,"state":"waiting"}))?;
+    assert_eq!(entry.scope.check_code(), "3D66-EADF");
+    assert!(!entry.offers("check-code"));
+    assert!(entry.matches_scope(&entry.scope.mac)); // Legacy response.
+    entry.reported_code = Some("3D66-EADF".into());
+    for k in [
+        "project",
+        "operation",
+        "id",
+        "session",
+        "uid",
+        "mac",
+        "resource",
+        "reason",
+        "deadline",
+    ] {
+        let mut changed = scope.clone();
+        changed[k] = match k {
+            "deadline" => json!(1700000121),
+            "uid" => json!(502),
+            _ => json!("other"),
+        };
+        let mut other = entry.clone();
+        other.scope = serde_json::from_value(changed)?;
+        assert_ne!(other.scope.check_code(), "3D66-EADF", "{k}");
+    }
+    let mut reply: Inbox = serde_json::from_value(
+        json!({"mac":entry.scope.mac,"service":"preview","stopped":false,"recoveryRequired":false,"grants":[]}),
+    )?;
+    let code = format!(
+        "{}.{}",
+        entry.scope.mac,
+        wire::Identity::generate()?.public()
+    );
+    reply.grants.push(entry);
+    let book = Book::default().verified("demo.example.org", &code, &reply)?;
+    reply.grants[0].reported_code = Some("bogus".into());
+    assert!(book.verified("demo.example.org", &code, &reply).is_err());
+    Ok(())
+}
+
+#[test]
 fn network_proposals_are_exact_and_single_use() {
     let mac = random();
     let t = now();
@@ -120,6 +176,7 @@ fn network_proposals_are_exact_and_single_use() {
         Ok(vec![1])
     };
     let mut entry = Entry {
+        reported_code: None,
         scope: Scope {
             mac: mac.clone(),
             project: "App".into(),
@@ -195,6 +252,7 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     let inbox: Inbox =
         serde_json::from_value(manager.phone(request(&mac, None, "inbox", at, sign)?, at)?)?;
     let mut e = inbox.grants[0].clone();
+    assert_eq!(e.reported_code, Some(e.scope.check_code()));
     let text = describe(&e);
     assert!(
         text.contains("openai") && text.contains("demo") && text.contains("gateway.example.com")
@@ -252,6 +310,7 @@ fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
     let mac = random();
     let at = now();
     let mut e = Entry {
+        reported_code: None,
         scope: Scope {
             mac: mac.clone(),
             project: "Project".into(),
@@ -379,7 +438,7 @@ fn one_phone_cannot_mix_two_paired_mac_inboxes_or_approvals() -> Result<()> {
 }
 
 // Only the headless engine thread running WaitingApp has a saved pairing.
-// There is deliberately no decision signer in this test environment.
+// Decision keys and the paired preview service are confined to this test module.
 #[cfg(not(target_os = "ios"))]
 pub(super) mod reader {
     use super::*;
@@ -405,8 +464,15 @@ pub(super) mod reader {
     }
     pub fn sign(decision: bool, input: &[u8]) -> Result<Vec<u8>> {
         ensure!(ENABLED.get(), "Requires iPhone");
-        assert!(!decision && input.starts_with(b"devkey.inbox.v1\n"));
-        let sig: Signature = SigningKey::from_slice(&[1; 32])?.sign(input);
+        assert!(if decision {
+            ["deny", "once", "revoke"]
+                .iter()
+                .any(|action| input.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes()))
+        } else {
+            input.starts_with(b"devkey.inbox.v1\n")
+        });
+        let sig: Signature =
+            SigningKey::from_slice(&[if decision { 2 } else { 1 }; 32])?.sign(input);
         Ok(sig.to_der().as_bytes().to_vec())
     }
 
@@ -416,8 +482,8 @@ pub(super) mod reader {
         screen(Book::load())
     }
 
-    #[test]
-    fn foreground_wait_reads_authenticated_inbox_and_leaves_grant_pending() -> Result<()> {
+    type Server = Arc<Mutex<(Manager<Preview>, Vec<String>)>>;
+    fn paired_screen(delay: Duration) -> Result<(Headless, Arc<StubNetwork>, Server)> {
         let public = |n| {
             B64.encode(
                 SigningKey::from_slice(&[n; 32])
@@ -452,13 +518,20 @@ pub(super) mod reader {
                 .open(&serde_json::from_slice(&data).unwrap())
                 .unwrap();
             let p: Phone = serde_json::from_slice(&plain).unwrap();
-            assert_eq!(p.action, "inbox");
+            assert!(matches!(
+                p.action.as_str(),
+                "inbox" | "deny" | "once" | "revoke"
+            ));
+            let delayed = p.action == "once";
             let mut lock = state.lock().unwrap();
             let (manager, nonces) = &mut *lock;
             nonces.push(p.id.clone());
             let result = manager.phone(p, now()).unwrap();
             let mut res = StubResponse::default();
             res.status = 200;
+            if delayed {
+                res.delay = delay;
+            }
             res.body =
                 serde_json::to_vec(&back.seal(&serde_json::to_vec(&result).unwrap()).unwrap())
                     .unwrap();
@@ -477,6 +550,130 @@ pub(super) mod reader {
         let mut app = Headless::start(config).unwrap();
         app.first_render().unwrap();
         app.pause_clock().unwrap();
+        Ok((app, network, server))
+    }
+
+    #[test]
+    fn picking_similar_requests_only_denies_the_selected_full_id() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let add = || -> Result<Entry> {
+            let v = server.lock().unwrap().0.local(
+                &random(),
+                "mac_request",
+                json!({"reason":"same build"}),
+                now(),
+            )?;
+            Ok(serde_json::from_value(v)?)
+        };
+        let a = add()?;
+        let b = add()?;
+        app.press("刷新申请").unwrap();
+        app.wait_for("选择要核对的申请").unwrap();
+        assert!(!app.shows("允许一次 · 60 秒内开始") && !app.shows("拒绝"));
+        let label = |e: &Entry| {
+            format!(
+                "{} · 等待审批\nDemo · service.restart\n申请 {}",
+                e.scope.check_code(),
+                e.scope.id
+            )
+        };
+        let hint = |e: &Entry| format!("核对码 {}", e.scope.check_code());
+        app.press(&label(&a)).unwrap();
+        app.wait_for(&hint(&a)).unwrap();
+        app.press("下一条").unwrap();
+        app.wait_for(&hint(&b)).unwrap();
+        app.press("返回申请列表").unwrap();
+        app.wait_for("选择要核对的申请").unwrap();
+        app.press(&label(&b)).unwrap();
+        app.wait_for(&hint(&b)).unwrap();
+        assert_eq!(network.requests().len(), 1);
+        app.press("拒绝").unwrap();
+        app.wait_for(&format!(
+            "Mac 已确认 · 已拒绝 · {}。请刷新查看状态",
+            hint(&b)
+        ))
+        .unwrap();
+        assert_eq!(network.requests().len(), 2);
+        let lock = server.lock().unwrap();
+        assert_eq!(lock.1[1], b.scope.id);
+        let snapshot = lock.0.snapshot();
+        for row in snapshot["grants"].as_array().unwrap() {
+            assert_eq!(
+                row["state"],
+                if row["scope"]["id"] == b.scope.id {
+                    "denied"
+                } else {
+                    "waiting"
+                }
+            );
+        }
+        drop(lock);
+        app.press("刷新申请").unwrap();
+        app.wait_for(&hint(&a)).unwrap();
+        assert!(!app.shows("返回申请列表"));
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for(&format!(
+            "Mac 已确认 · 已批准 · {}。请刷新查看状态",
+            hint(&a)
+        ))
+        .unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for(&hint(&a)).unwrap();
+        app.press("撤销现有授权").unwrap();
+        app.wait_for(&format!(
+            "Mac 已确认 · 已撤销 · {}。请刷新查看状态",
+            hint(&a)
+        ))
+        .unwrap();
+        let lock = server.lock().unwrap();
+        assert_eq!(lock.1[3], a.scope.id);
+        assert_eq!(lock.1[5], a.scope.id);
+        assert_eq!(lock.1.len(), 6);
+        assert!(
+            lock.0.snapshot()["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["scope"]["id"] == a.scope.id && g["state"] == "revoked")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lost_confirmation_does_not_repeat_or_block_the_next_read() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::from_secs(50))?;
+        let proposal = server.lock().unwrap().0.local(
+            &random(),
+            "mac_request",
+            json!({"reason":"test timeout"}),
+            now(),
+        )?;
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for("处理中…").unwrap();
+        app.fast_forward(Duration::from_secs(46)).unwrap();
+        let code = proposal["checkCode"].as_str().unwrap();
+        app.wait_for(&format!(
+            "未确认结果 · 核对码 {code}。请刷新或在 Mac 核实，勿重复提交。"
+        ))
+        .unwrap();
+        assert_eq!(network.requests().len(), 2);
+        assert_eq!(
+            server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+            "active"
+        );
+        app.press("刷新申请").unwrap();
+        app.wait_for("撤销现有授权").unwrap();
+        app.fast_forward(Duration::from_secs(10)).unwrap();
+        assert!(app.shows("撤销现有授权"));
+        assert_eq!(network.requests().len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_wait_reads_authenticated_inbox_and_leaves_grant_pending() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
         assert!(network.requests().is_empty());
         app.press("等待申请 · 前台最多 2 分钟").unwrap();
         app.wait_for("停止等待").unwrap();

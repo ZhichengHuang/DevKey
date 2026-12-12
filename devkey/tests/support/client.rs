@@ -262,6 +262,7 @@ pub fn probe(
     );
     assert_eq!(grant["state"], "waiting");
     let scope: devkey::Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
+    assert_eq!(grant["checkCode"], scope.check_code());
     assert_eq!(scope.operation, "network.socks");
     assert_eq!(scope.resource, target["resource"]);
     assert_eq!(scope.reason, reason);

@@ -25,8 +25,12 @@ fn paired_preview() {
     client::run(&mut session, &helper, &home, |tool| {
         client::probe(tool, &home, mode == "wake", |scope, action| match action {
             "once" => eprintln!(
-                "在 iPhone 刷新，核对项目 {}、申请 {}、目标 {} 和理由「{}」，仅批准本次。",
-                scope.project, scope.id, scope.resource, scope.reason
+                "在 iPhone 刷新，核对项目 {}、核对码 {}、申请 {}、目标 {} 和理由「{}」，仅批准本次。",
+                scope.project,
+                scope.check_code(),
+                scope.id,
+                scope.resource,
+                scope.reason
             ),
             "wake" => eprintln!("请通过苹果菜单让 Mac 睡眠，约 15 秒后唤醒。请勿手动撤销。"),
             "revoke" => eprintln!("请在 iPhone 刷新并撤销同一申请 {}。", scope.id),

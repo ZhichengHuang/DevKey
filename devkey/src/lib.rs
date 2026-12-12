@@ -86,6 +86,8 @@ fn verify(key: &str, message: &str, sig: &str) -> Result<()> {
 }
 #[derive(Serialize)]
 pub struct Grant {
+    #[serde(rename = "checkCode")]
+    check_code: String,
     pub scope: Scope,
     state: &'static str,
     remaining: u8,
@@ -490,6 +492,7 @@ impl<H: Handler> Manager<H> {
         };
         self.handler.record(at, &id, "requested")?;
         let g = Grant {
+            check_code: scope.check_code(),
             scope,
             state: "waiting",
             remaining: 0,

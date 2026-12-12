@@ -92,9 +92,9 @@ fn describe(state: Option<Value>) -> (String, String, String) {
             _ => "已撤销".into(),
         };
         let id = g["scope"]["id"].as_str().unwrap_or("");
+        let code = g["checkCode"].as_str().unwrap_or("不可用");
         entries.push(format!(
-            "{}    {}    {}\n{}",
-            id.chars().take(8).collect::<String>(),
+            "核对码 {code}    {}    {}\n{}\n申请 {id}",
             g["scope"]["operation"].as_str().unwrap_or(""),
             status,
             g["scope"]["resource"].as_str().unwrap_or("")
@@ -297,9 +297,10 @@ mod tests {
     #[test]
     fn status() {
         let s = describe(Some(
-            json!({"project":"sample","service":"preview","grants":[{"scope":{"id":"abc"},"state":"active","remaining":4}]}),
+            json!({"project":"sample","service":"preview","grants":[{"scope":{"id":"abc"},"checkCode":"7AF3-C1F3","state":"active","remaining":4}]}),
         ));
         assert!(s.2.contains("剩余 4 次"));
+        assert!(s.2.contains("核对码 7AF3-C1F3") && s.2.contains("申请 abc"));
     }
     #[test]
     fn window() {

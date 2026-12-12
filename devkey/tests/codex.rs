@@ -104,6 +104,15 @@ fn codex_discovers_and_calls_devkey() {
             &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
         ));
         assert_eq!(inbox["grants"][0]["scope"], g["scope"]);
+        assert_eq!(g["checkCode"], scope.check_code());
+        assert_eq!(inbox["grants"][0]["checkCode"], g["checkCode"]);
+        tool(50010, "mac_status", json!({"id":scope.check_code()}), false);
+        tool(
+            50011,
+            "mac_perform",
+            json!({"id":scope.check_code(),"callId":"bad"}),
+            false,
+        );
         let decide = |a: &str| post(&signed(&approver, a, &scope.id, &scope.message(a)));
         let status = json!({"id":scope.id});
         tool(
@@ -128,6 +137,13 @@ fn codex_discovers_and_calls_devkey() {
         });
         assert_eq!(observed["state"], "active");
         assert_eq!(observed["scope"], g["scope"]);
+        assert_eq!(observed["checkCode"], g["checkCode"]);
+        tool(
+            50012,
+            "mac_perform",
+            json!({"id":scope.check_code(),"callId":"short"}),
+            false,
+        );
         assert_eq!(observed["remaining"], 1);
         assert!(!journal.exists());
         assert_eq!(
@@ -188,6 +204,7 @@ fn codex_discovers_and_calls_devkey() {
         );
         let pending: devkey::Scope = serde_json::from_value(catalog["scope"].clone()).unwrap();
         assert_eq!(pending.operation, "gateway.models");
+        assert_eq!(catalog["checkCode"], pending.check_code());
         let args = json!({"id":pending.id});
         tool(16, "provider_read_models", args.clone(), false);
         let denial = post(&signed(
@@ -300,6 +317,7 @@ fn codex_discovers_and_calls_devkey() {
         let recovered = tool(seq + 3, "mac_current_task", json!({}), true);
         assert_eq!(recovered["receipts"]["build1"], receipt);
         assert_eq!(recovered["grant"]["remaining"], 9);
+        assert_eq!(recovered["grant"]["checkCode"], scope.check_code());
         assert_eq!(tool(seq + 4, "mac_perform", first, true), receipt);
         let next = tool(
             seq + 5,

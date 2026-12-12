@@ -17,6 +17,17 @@ pub struct Scope {
 pub const PAUSE_ENVIRONMENT: &str = "pause-environment";
 
 impl Scope {
+    /// A display hint shared by the requester and reviewer. This reserved
+    /// label is never a decision. Sign and verify the full scope as usual.
+    pub fn check_code(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.message("check-code").as_bytes());
+        format!(
+            "{:02X}{:02X}-{:02X}{:02X}",
+            digest[0], digest[1], digest[2], digest[3]
+        )
+    }
+
     pub fn environment(&self) -> Option<&str> {
         match self.operation.as_str() {
             grant::OPERATION => grant::parse(&self.resource).map(|(env, _, _)| env),

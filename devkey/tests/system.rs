@@ -280,8 +280,11 @@ fn paired_system_network() -> Result<()> {
                     _ => unreachable!(),
                 };
                 eprintln!(
-                    "请在 iPhone 刷新并核对申请 {}、目标 {}、理由「{}」，{action}。",
-                    scope.id, scope.resource, scope.reason
+                    "请在 iPhone 刷新并核对申请 {}、核对码 {}、目标 {}、理由「{}」，{action}。",
+                    scope.id,
+                    scope.check_code(),
+                    scope.resource,
+                    scope.reason
                 );
             },
         ));
@@ -430,6 +433,7 @@ mod checks {
         for fault in [
             "deny",
             "wrong-session",
+            "wrong-code",
             "wrong-decision",
             "interrupted",
             "bad-receipt",
@@ -459,7 +463,12 @@ mod checks {
                         {"operation":target.operation(),"resource":target.resource(false),"seconds":300}]}),
                     "mac_request_network" => {
                         scope.reason = args["reason"].as_str().unwrap().into();
-                        json!({"scope":scope,"state":"waiting","revokedByPhone":false,"remaining":0})
+                        let code = if fault == "wrong-code" {
+                            "bad".to_owned()
+                        } else {
+                            scope.check_code()
+                        };
+                        json!({"scope":scope,"checkCode":code,"state":"waiting","revokedByPhone":false,"remaining":0})
                     }
                     "mac_status" => {
                         statuses += 1;
@@ -520,7 +529,7 @@ mod checks {
                 calls.iter().filter(|s| *s == "mac_perform").count(),
                 usize::from(!matches!(
                     fault,
-                    "deny" | "wrong-session" | "wrong-decision"
+                    "deny" | "wrong-session" | "wrong-code" | "wrong-decision"
                 )),
                 "{fault}"
             );

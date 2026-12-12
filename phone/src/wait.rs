@@ -36,7 +36,7 @@ fn interruption() -> Option<&'static str> {
 
 // Dropping the future also discards a late response. Check the deadline
 // before polling in case a result and a timer became ready together.
-async fn bounded<T>(future: impl Future<Output = T>, until: Instant) -> Option<T> {
+pub(super) async fn bounded<T>(future: impl Future<Output = T>, until: Instant) -> Option<T> {
     let mut result = pin!(future);
     let mut timeout = pin!(timer_until(until));
     poll_fn(|cx| {

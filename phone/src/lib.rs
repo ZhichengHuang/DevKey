@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 mod account;
+mod review;
 mod sites;
 mod wait;
 use sites::Book;
@@ -44,11 +45,22 @@ fn now() -> u64 {
 }
 #[derive(Deserialize, Clone, PartialEq)]
 struct Entry {
+    #[serde(rename = "checkCode", default)]
+    reported_code: Option<String>,
     scope: Scope,
     state: String,
     remaining: u8,
 }
 impl Entry {
+    // Older Mac versions omit the hint. Compute it independently on the phone.
+    fn matches_scope(&self, mac: &str) -> bool {
+        valid_scope(&self.scope, mac)
+            && self
+                .reported_code
+                .as_ref()
+                .is_none_or(|code| *code == self.scope.check_code())
+    }
+
     fn offers(&self, kind: &str) -> bool {
         match (self.state.as_str(), kind) {
             ("waiting" | "active", PAUSE_ENVIRONMENT) => self.scope.environment().is_some(),
@@ -182,7 +194,7 @@ fn request(
     } else {
         let e = entry.context("Select a request")?;
         let s = &e.scope;
-        ensure!(valid_scope(s, mac), "Invalid target");
+        ensure!(e.matches_scope(mac), "Invalid target");
         ensure!(e.offers(action), "Invalid decision");
         if e.state == "waiting" {
             ensure!(
@@ -297,6 +309,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let host = signal(saved_host);
     let mac = signal(saved_code);
     let rows = signal(Vec::<Entry>::new());
+    let choosing = signal(false);
     let busy = signal(false);
     let pause_confirm = signal(None::<String>);
     let status = signal(
@@ -313,6 +326,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let reset = move || {
         waiting.stop("已停止等待");
         rows.set(vec![]);
+        choosing.set(false);
         pause_confirm.set(None);
         forget_pending.set(false);
     };
@@ -365,6 +379,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 .filter(|g| matches!(g.state.as_str(), "waiting" | "active" | "applied"))
                 .collect();
             let n = list.len();
+            choosing.set(n > 1);
             rows.set(list);
             Ok((n > 0 || !notice.is_empty())
                 .then(|| format!("已验证 Mac · 可处理的申请 {n}{notice}")))
@@ -415,8 +430,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             },
         );
     };
+    // Clearing the inbox removes the tapped button immediately. Keep the
+    // request and its acknowledgement alive for the lifetime of this screen.
+    let screen_owner = Owner::current();
     let run = move |action: &'static str| {
-        if busy.get() || unavailable {
+        if busy.get() || unavailable || (choosing.get() && action != "inbox") {
             return;
         }
         waiting.stop("已停止等待");
@@ -469,11 +487,17 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         }
         busy.set(true);
         rows.set(vec![]);
+        choosing.set(false);
         status.set("处理中…".into());
-        spawn(async move {
+        let exchange = async move {
             let outcome = async {
                 let p = request(&m, selected.as_ref(), action, now(), enclave::sign)?;
-                let body = send(url, &pin, &p).await?;
+                // Bound the transport after signing. A lost reply is ambiguous:
+                // never resend a decision or advance to a different request.
+                let until = nsh_core::time::now() + std::time::Duration::from_secs(45);
+                let body = wait::bounded(send(url, &pin, &p), until)
+                    .await
+                    .context("reply timeout")??;
                 ensure!(host.get() == h && mac.get() == code, "Connection changed");
                 if action == "inbox" {
                     let inbox: Inbox = serde_json::from_str(&body)?;
@@ -509,16 +533,37 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         result["id"] == p.id && result["state"] == state,
                         "Unexpected response"
                     );
-                    Ok("Mac 已确认，请刷新查看状态".into())
+                    let outcome = match action {
+                        "deny" => "已拒绝",
+                        "revoke" => "已撤销",
+                        _ => "已批准",
+                    };
+                    let check = selected
+                        .as_ref()
+                        .context("missing entry")?
+                        .scope
+                        .check_code();
+                    Ok(format!(
+                        "Mac 已确认 · {outcome} · 核对码 {check}。请刷新查看状态"
+                    ))
                 }
             }
             .await;
             busy.set(false);
-            status.set(
-                outcome
-                    .unwrap_or_else(|_| "未确认结果，请检查连接、申请状态和设备时间后刷新".into()),
-            )
-        });
+            status.set(outcome.unwrap_or_else(|_| {
+                if action != "inbox"
+                    && let Some(entry) = selected
+                {
+                    format!(
+                        "未确认结果 · 核对码 {}。请刷新或在 Mac 核实，勿重复提交。",
+                        entry.scope.check_code()
+                    )
+                } else {
+                    "未确认结果，请检查连接、申请状态和设备时间后刷新".into()
+                }
+            }))
+        };
+        screen_owner.run(|| spawn(exchange));
     };
     let allowed =
         move |kind: &'static str| rows.with(|list| list.first().is_some_and(|e| e.offers(kind)));
@@ -742,6 +787,31 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let decisions = move || {
         view()
             .gap_3()
+            .child(when(
+                move || rows.with(|r| r.len() > 1),
+                move || {
+                    button()
+                        .p_2()
+                        .on_press(move || {
+                            if !busy.get() {
+                                pause_confirm.set(None);
+                                choosing.set(true);
+                            }
+                        })
+                        .child(text("返回申请列表"))
+                },
+            ))
+            .child(
+                text(move || {
+                    rows.with(|r| r.first().map(|e| format!("核对码 {}", e.scope.check_code())).unwrap_or_default())
+                })
+                .text_size(px(22.))
+                .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                text("请同时核对完整申请编号、目标和理由。")
+                    .text_color(move || theme().muted_foreground),
+            )
             .child(
                 view()
                     .p_4()
@@ -885,7 +955,16 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                             }))
                     }))
                     .child(text(move || status.get()))
-                    .child(when(move || rows.with(|r| !r.is_empty()), decisions))
+                    .child(when(
+                        move || rows.with(|r| !r.is_empty()),
+                        move || {
+                            when(
+                                move || choosing.get(),
+                                move || review::picker(rows, choosing, busy),
+                            )
+                            .otherwise(decisions)
+                        },
+                    ))
                     .child(
                         button()
                             .p_3()

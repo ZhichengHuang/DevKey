@@ -130,6 +130,7 @@ impl Plan<'_> {
             let at = now();
             ensure!(
                 !scope.id.is_empty()
+                    && proposed["checkCode"] == scope.check_code()
                     && !scope.session.is_empty()
                     && scope.operation == operation
                     && scope.resource == resource
