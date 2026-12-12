@@ -96,6 +96,28 @@ fn codex_discovers_and_calls_devkey() {
         assert_eq!(scope.mac, mac);
         assert_eq!(scope.operation, "network.socks");
         assert!(scope.resource.starts_with("preview|"));
+        assert_eq!(g["reasonRevision"], 0);
+        let change = json!({"id":scope.id,"expectedRevision":0,"reason":"Check local proxy during a preview build"});
+        let old_code = scope.check_code();
+        let stale = signed(&approver, "once", &scope.id, &scope.message("once"));
+        let g = tool(50013, "mac_update_reason", change.clone(), true);
+        assert_eq!(g["state"], "waiting");
+        assert_eq!(g["scope"]["deadline"], scope.deadline);
+        assert_eq!(g["scope"]["id"], scope.id);
+        assert_eq!(g["reasonRevision"], 1);
+        assert_ne!(g["checkCode"], old_code);
+        assert_eq!(tool(50014, "mac_update_reason", change, true), g);
+        encrypted(pin, address, &stale, 403);
+        assert_eq!(
+            tool(
+                50015,
+                "mac_wait_for_approval",
+                json!({"id":scope.id,"seconds":0}),
+                true
+            ),
+            g
+        );
+        let scope: devkey::Scope = serde_json::from_value(g["scope"].clone()).unwrap();
         let nonce = format!("{}:{}", devkey::now(), devkey::random());
         let inbox = post(&signed(
             &reader,
@@ -133,7 +155,12 @@ fn codex_discovers_and_calls_devkey() {
                 thread::sleep(Duration::from_millis(250));
                 assert_eq!(decide("once")["state"], "active");
             });
-            tool(50003, "mac_wait_for_approval", status.clone(), true)
+            tool(
+                50003,
+                "mac_wait_for_approval",
+                json!({"id":scope.id,"seconds":50}),
+                true,
+            )
         });
         assert_eq!(observed["state"], "active");
         assert_eq!(observed["scope"], g["scope"]);

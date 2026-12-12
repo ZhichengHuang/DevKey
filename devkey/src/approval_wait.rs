@@ -1,6 +1,6 @@
 //! A single bounded, read-only MCP call in place of repeated agent turns.
 //! No lock is held while waiting for the phone or the watchdog.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use devkey::{Handler, Manager, now};
 use serde_json::Value;
 use std::time::Duration;
@@ -10,14 +10,33 @@ use tokio::{
 };
 
 const STEP: Duration = Duration::from_millis(500);
-const WINDOW: Duration = Duration::from_secs(15);
+pub const DEFAULT_SECONDS: u64 = 15;
+pub const MAX_SECONDS: u64 = 50;
+
+fn options(args: &Value) -> Result<(Value, Duration)> {
+    let mut status = args.clone();
+    let fields = status.as_object_mut().context("expected object")?;
+    let seconds = match fields.remove("seconds") {
+        Some(n) => n
+            .as_u64()
+            .filter(|n| *n <= MAX_SECONDS)
+            .context("invalid wait duration")?,
+        None => DEFAULT_SECONDS,
+    };
+    ensure!(
+        fields.len() == 1 && fields.get("id").is_some_and(Value::is_string),
+        "invalid arguments"
+    );
+    Ok((status, Duration::from_secs(seconds)))
+}
 
 pub async fn wait<H: Handler>(
     authority: &Mutex<Manager<H>>,
     session: &str,
     args: &Value,
 ) -> Result<Value> {
-    observe(authority, session, args, WINDOW, STEP).await
+    let (status, window) = options(args)?;
+    observe(authority, session, &status, window, STEP).await
 }
 
 async fn observe<H: Handler>(
@@ -92,6 +111,39 @@ mod tests {
             .local("caller", "mac_request", json!({"reason":"build"}), now())
             .unwrap();
         (Mutex::new(manager), request)
+    }
+
+    #[tokio::test]
+    async fn optional_seconds_are_bounded_and_zero_queries_once() {
+        let (m, req) = pending();
+        let id = &req["scope"]["id"];
+        let args = json!({"id":id});
+        assert_eq!(
+            options(&args).unwrap(),
+            (args.clone(), Duration::from_secs(15))
+        );
+        assert_eq!(
+            options(&json!({"id":id,"seconds":50})).unwrap(),
+            (args, Duration::from_secs(50))
+        );
+        for bad in [
+            json!(51),
+            json!(-1),
+            json!("2"),
+            json!(0.5),
+            json!(null),
+            json!(true),
+        ] {
+            assert!(options(&json!({"id":id,"seconds":bad})).is_err());
+        }
+        assert!(options(&json!({"seconds":5})).is_err());
+        assert!(options(&json!({"id":id,"seconds":5,"extra":true})).is_err());
+        let poll = json!({"id":id,"seconds":0});
+        assert_eq!(wait(&m, "caller", &poll).await.unwrap(), req);
+        assert!(wait(&m, "other", &poll).await.is_err());
+        let guard = m.lock().await;
+        assert!(wait(&m, "caller", &poll).await.is_err());
+        assert_eq!(guard.snapshot()["grants"], json!([req]));
     }
 
     #[tokio::test]

@@ -179,6 +179,7 @@ fn network_proposals_are_exact_and_single_use() {
     };
     let mut entry = Entry {
         reported_code: None,
+        reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),
             project: "App".into(),
@@ -313,6 +314,7 @@ fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
     let at = now();
     let mut e = Entry {
         reported_code: None,
+        reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),
             project: "Project".into(),
@@ -560,7 +562,7 @@ pub(super) mod reader {
             let is_readback = p.action == receipt::QUERY;
             let result = match manager.phone(p, now()) {
                 Ok(result) => result,
-                Err(_) if is_readback => {
+                Err(e) if is_readback || (delayed && e.to_string() == "invalid signature") => {
                     let mut response = StubResponse::default();
                     response.status = 403;
                     reply.send(response);
@@ -676,6 +678,54 @@ pub(super) mod reader {
                 .unwrap()
                 .iter()
                 .any(|g| g["scope"]["id"] == a.scope.id && g["state"] == "revoked")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn old_screen_cannot_approve_clarified_reason_and_refresh_shows_new_scope() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let session = random();
+        let old = server.lock().unwrap().0.local(
+            &session,
+            "mac_request",
+            json!({"reason":"original build"}),
+            now(),
+        )?;
+        let old_code = old["checkCode"].as_str().unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for(&format!("核对码 {old_code}")).unwrap();
+        let new = server.lock().unwrap().0.local(
+            &session,
+            "mac_update_reason",
+            json!({"id":old["scope"]["id"], "expectedRevision":0,"reason":"模拟第二轮构建"}),
+            now(),
+        )?;
+        // The screen still shows the old scope. Its valid signature cannot
+        // authorize this revision, even though the grant ID is unchanged.
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for(&format!(
+            "未确认结果 · 核对码 {old_code}。请核实上次决定，勿重复提交。"
+        ))
+        .unwrap();
+        assert_eq!(server.lock().unwrap().0.snapshot()["grants"], json!([new]));
+        app.press("刷新申请").unwrap();
+        let current: Entry = serde_json::from_value(new)?;
+        let code = current.scope.check_code();
+        assert_ne!(old_code, code);
+        app.wait_for(&format!("核对码 {code}")).unwrap();
+        let details = describe(&current);
+        assert!(details.starts_with("理由已更新 1 次") && details.ends_with("模拟第二轮构建"));
+        app.wait_for(&details).unwrap();
+        assert_eq!(network.requests().len(), 3);
+        app.press("拒绝").unwrap();
+        app.wait_for(&format!(
+            "Mac 已确认 · 已拒绝 · 核对码 {code}。请刷新查看状态"
+        ))
+        .unwrap();
+        assert_eq!(
+            server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+            "denied"
         );
         Ok(())
     }

@@ -1332,3 +1332,151 @@ fn confirmation_distinguishes_a_revocation_from_failed_network_recovery() {
         false
     );
 }
+
+#[test]
+fn clarify_preserves_scope_expiry_and_rejects_replayed_text_and_signatures() {
+    let (mut m, old, t) = setup(Fake::default());
+    let change = |expected: usize, text: &str| json!({"id":old.id, "expectedRevision":expected,"reason":text});
+    let edit = "mac_update_reason";
+    let first = change(0, "first build");
+    let updated = m.local("session", edit, first.clone(), t + 3).unwrap();
+    let mut current = old.clone();
+    current.reason = "first build".into();
+    assert_eq!(updated["scope"], json!(current));
+    assert_eq!(updated["state"], "waiting");
+    assert_eq!(updated["remaining"], 0);
+    assert_eq!(updated["until"], t + 120);
+    assert_eq!(updated["checkCode"], current.check_code());
+    assert_eq!(updated["reasonRevision"], 1);
+    assert_eq!(
+        m.local("session", edit, first.clone(), t + 4).unwrap(),
+        updated
+    );
+    assert!(
+        m.local("session", edit, change(1, &old.reason), t + 4)
+            .is_err()
+    );
+    assert!(
+        m.local("session", edit, change(0, "competing change"), t + 4)
+            .is_err()
+    );
+    assert!(m.phone(sign(&old, "session"), t + 4).is_err());
+    assert!(m.phone(sign(&old, "once"), t + 4).is_err());
+    for rev in 2..=devkey_protocol::MAX_REASON_REVISIONS {
+        let reason = format!("build {rev}");
+        let result = m
+            .local("session", edit, change(rev - 1, &reason), t + 5)
+            .unwrap();
+        assert_eq!(result["reasonRevision"], rev);
+        assert_eq!(result["until"], old.deadline);
+        assert!(m.phone(sign(&current, "once"), t + 5).is_err());
+        current.reason = reason;
+    }
+    assert!(m.local("session", edit, first, t + 5).is_err());
+    assert!(
+        m.local(
+            "session",
+            edit,
+            change(devkey_protocol::MAX_REASON_REVISIONS, "more"),
+            t + 5
+        )
+        .is_err()
+    );
+    let snapshot = m.snapshot();
+    assert_eq!(snapshot["grants"].as_array().unwrap().len(), 1);
+    assert!(!snapshot.to_string().contains("first build"));
+    assert_eq!(
+        m.phone(sign(&current, "once"), t + 6).unwrap()["state"],
+        "active"
+    );
+    assert!(
+        m.local("session", edit, change(3, "changed"), t + 6)
+            .is_err()
+    );
+    m.phone(sign(&current, "revoke"), t + 6).unwrap();
+    for text in [&old.reason, "first build", "build 2", &current.reason] {
+        let retry = m
+            .local("session", "mac_request", json!({"reason":text}), t + 6)
+            .unwrap();
+        assert_eq!(retry["scope"], json!(current));
+        assert_eq!(retry["state"], "revoked");
+    }
+    assert_eq!(m.snapshot()["grants"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn clarify_requires_pending_owner_valid_input_and_audit() {
+    let fake = Fake::default();
+    let (mut m, old, t) = setup(fake.clone());
+    let edit = "mac_update_reason";
+    let args = json!({"id":old.id,"expectedRevision":0,"reason":"clarify"});
+    let before = m.snapshot();
+    assert!(m.local("other", edit, args.clone(), t).is_err());
+    for invalid in [
+        json!({"id":old.id,"reason":"missing"}),
+        json!({"id":old.id,"expectedRevision":0,"reason":"more","operation":"network.dns"}),
+        json!({"id":old.id,"expectedRevision":"0","reason":"more"}),
+        json!({"id":old.id,"expectedRevision":-1,"reason":"more"}),
+    ] {
+        assert!(m.local("session", edit, invalid, t).is_err());
+    }
+    for reason in [
+        "  ",
+        "ok\nno",
+        "a\u{2028}b",
+        "a\u{061c}b",
+        "a\u{2066}b",
+        &"长".repeat(81),
+    ] {
+        let mut invalid = args.clone();
+        invalid["reason"] = json!(reason);
+        assert!(m.local("session", edit, invalid, t).is_err());
+        assert!(
+            m.local("other", "mac_request", json!({"reason":reason}), t)
+                .is_err()
+        );
+    }
+    fake.full.store(true, Ordering::SeqCst);
+    assert!(m.local("session", edit, args.clone(), t).is_err());
+    assert_eq!(before, m.snapshot());
+    fake.full.store(false, Ordering::SeqCst);
+    assert!(m.local("session", edit, args.clone(), t + 120).is_err());
+    assert_eq!(m.snapshot()["grants"][0]["state"], "expired");
+    for action in ["deny", "once", "session"] {
+        let (mut m, old, t) = setup(Fake::default());
+        m.phone(sign(&old, action), t).unwrap();
+        let mut args = args.clone();
+        args["id"] = json!(old.id);
+        assert!(m.local("session", edit, args, t).is_err());
+    }
+}
+
+#[test]
+fn clarify_isolated_from_gateway_and_binds_catalog_decision() {
+    let (m, s, t) = gateway_setup(Fake::default());
+    let mut m = m
+        .with_catalog(
+            serde_json::from_str(include_str!("../macos/model-catalog.example.json")).unwrap(),
+        )
+        .unwrap();
+    let change = |id: &str| json!({"id":id,"expectedRevision":0,"reason":"verify availability"});
+    assert!(
+        m.local("agent", "mac_update_reason", change(&s.id), t)
+            .is_err()
+    );
+    let result = m
+        .local(
+            "other",
+            "provider_request_models",
+            json!({"provider":"openai","reason":"models"}),
+            t,
+        )
+        .unwrap();
+    let mut scope: Scope = serde_json::from_value(result["scope"].clone()).unwrap();
+    m.local("other", "mac_update_reason", change(&scope.id), t)
+        .unwrap();
+    let action = devkey_protocol::catalog::ACTION;
+    assert!(m.phone(sign(&scope, action), t).is_err());
+    scope.reason = "verify availability".into();
+    assert_eq!(m.phone(sign(&scope, action), t).unwrap()["state"], "active");
+}

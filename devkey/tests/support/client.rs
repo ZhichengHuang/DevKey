@@ -140,6 +140,7 @@ supports_websockets = false
         "provider_read_models",
         "mac_status",
         "mac_wait_for_approval",
+        "mac_update_reason",
         "mac_current_task",
         "mac_perform",
         "mac_finish",

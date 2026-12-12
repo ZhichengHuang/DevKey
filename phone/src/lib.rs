@@ -61,6 +61,8 @@ fn now() -> u64 {
 struct Entry {
     #[serde(rename = "checkCode", default)]
     reported_code: Option<String>,
+    #[serde(rename = "reasonRevision", default)]
+    reason_revision: usize,
     scope: Scope,
     state: String,
     remaining: u8,
@@ -69,6 +71,7 @@ impl Entry {
     // Older Mac versions omit the hint. Compute it independently on the phone.
     fn matches_scope(&self, mac: &str) -> bool {
         valid_scope(&self.scope, mac)
+            && self.reason_revision <= devkey_protocol::MAX_REASON_REVISIONS
             && self
                 .reported_code
                 .as_ref()
@@ -186,13 +189,7 @@ fn valid_scope(s: &Scope, mac: &str) -> bool {
             || (s.operation == grant::OPERATION && grant::parse(&s.resource).is_some())
             || (s.operation == catalog::OPERATION && catalog::parse(&s.resource).is_some())
             || Network::parse(&s.operation, &s.resource).is_some())
-        && !s.reason.trim().is_empty()
-        && s.reason.len() <= 240
-        && !s.reason.chars().any(|c| {
-            c.is_control()
-                || (0x202a..=0x202e).contains(&(c as u32))
-                || (0x2066..=0x2069).contains(&(c as u32))
-        })
+        && devkey_protocol::valid_reason(&s.reason)
 }
 fn request(
     mac: &str,
@@ -293,8 +290,16 @@ fn describe(e: &Entry) -> String {
     } else {
         "等待审批".into()
     };
+    let notice = if e.reason_revision > 0 {
+        format!(
+            "理由已更新 {} 次，请核对新理由和核对码。\n",
+            e.reason_revision
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{state}\n{label}\n项目 {} · 用户 {}\nMac {}\n申请 {}\n会话 {}\n申请理由（来自客户端）\n{}",
+        "{notice}{state}\n{label}\n项目 {} · 用户 {}\nMac {}\n申请 {}\n会话 {}\n申请理由（来自客户端）\n{}",
         s.project, s.uid, s.mac, s.id, s.session, s.reason
     )
 }

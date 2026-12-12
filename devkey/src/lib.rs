@@ -90,6 +90,12 @@ fn verify(key: &str, message: &str, sig: &str) -> Result<()> {
 pub struct Grant {
     #[serde(rename = "checkCode")]
     check_code: String,
+    // A revision is only for concurrency control and UI. The approver
+    // signs the actual text. Never accept any superseded text again.
+    #[serde(rename = "reasonRevision")]
+    reason_revision: usize,
+    #[serde(skip)]
+    prior_reasons: Vec<(String, String)>,
     pub scope: Scope,
     state: &'static str,
     remaining: u8,
@@ -102,6 +108,9 @@ pub struct Grant {
     lease: Option<issuer::Lease>,
 }
 impl Grant {
+    fn submitted_reason(&self, reason: &str) -> bool {
+        self.scope.reason == reason || self.prior_reasons.iter().any(|(old, _)| old == reason)
+    }
     fn close(&mut self, status: &'static str) {
         self.state = status;
         self.remaining = 0;
@@ -460,19 +469,13 @@ impl<H: Handler> Manager<H> {
         network_target: Option<Network>,
         at: u64,
     ) -> Result<Value> {
-        ensure!(
-            !reason.trim().is_empty()
-                && reason.len() <= 240
-                && !reason.chars().any(|c| c.is_control()
-                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')),
-            "invalid reason"
-        );
+        ensure!(devkey_protocol::valid_reason(reason), "invalid reason");
         if let Some(g) = self.grants.values().find(|g| {
             g.scope.session == session
                 && matches!(g.state, "waiting" | "active" | "denied" | "applied")
         }) {
             ensure!(
-                g.scope.reason == reason
+                g.submitted_reason(reason)
                     && g.scope.operation == operation
                     && g.scope.resource == resource,
                 "finish existing task first"
@@ -489,7 +492,7 @@ impl<H: Handler> Manager<H> {
                 .and_then(|id| self.grants.get(id))
             && g.scope.session == session
             && g.scope.operation == operation
-            && g.scope.reason == reason
+            && g.submitted_reason(reason)
             && g.scope.resource == resource
         {
             return Ok(json!(g));
@@ -519,6 +522,8 @@ impl<H: Handler> Manager<H> {
         self.handler.record(at, &id, "requested")?;
         let g = Grant {
             check_code: scope.check_code(),
+            reason_revision: 0,
+            prior_reasons: Vec::new(),
             scope,
             state: "waiting",
             remaining: 0,
@@ -581,6 +586,67 @@ impl<H: Handler> Manager<H> {
         )
     }
 
+    fn clarify(&mut self, session: &str, args: Value, at: u64) -> Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Change {
+            id: String,
+            expected_revision: usize,
+            reason: String,
+        }
+        let change: Change =
+            serde_json::from_value(args).map_err(|_| anyhow::anyhow!("invalid clarification"))?;
+        ensure!(
+            devkey_protocol::valid_reason(&change.reason),
+            "invalid reason"
+        );
+        let g = self
+            .grants
+            .get_mut(&change.id)
+            .filter(|g| {
+                g.scope.session == session
+                    && g.scope.operation != GATEWAY
+                    && self.current_tasks.get(session) == Some(&change.id)
+            })
+            .context("unknown request")?;
+        ensure!(
+            g.state == "waiting" && at < g.scope.deadline,
+            "request no longer pending"
+        );
+        if change.reason == g.scope.reason {
+            // An identical retry after a lost reply may name the preceding version.
+            ensure!(
+                change.expected_revision == g.reason_revision
+                    || change.expected_revision.checked_add(1) == Some(g.reason_revision),
+                "refresh current task"
+            );
+            return Ok(json!(g));
+        }
+        ensure!(
+            change.expected_revision == g.reason_revision,
+            "refresh current task"
+        );
+        ensure!(
+            g.reason_revision < devkey_protocol::MAX_REASON_REVISIONS,
+            "clarification limit reached"
+        );
+        // A -> B -> A would make a delayed signature over A valid again.
+        ensure!(!g.submitted_reason(&change.reason), "superseded reason");
+        let mut scope = g.scope.clone();
+        scope.reason = change.reason;
+        let check_code = scope.check_code();
+        ensure!(
+            check_code != g.check_code && g.prior_reasons.iter().all(|(_, old)| old != &check_code),
+            "choose a different clarification"
+        );
+        self.handler.record(at, &change.id, "reason_updated")?;
+        let old_scope = std::mem::replace(&mut g.scope, scope);
+        let old_code = std::mem::replace(&mut g.check_code, check_code);
+        g.prior_reasons.push((old_scope.reason, old_code));
+        g.reason_revision = g.prior_reasons.len();
+        Ok(json!(g))
+    }
+
     pub fn local(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
         self.tick(at);
         ensure!(!self.stopped, "emergency stop active");
@@ -591,6 +657,7 @@ impl<H: Handler> Manager<H> {
             "provider_request_models" => &["provider", "reason"],
             "mac_request_network" => &["operation", "reason"],
             "mac_status" => &["id"],
+            "mac_update_reason" => return self.clarify(session, args, at),
             "mac_perform" => &["id", "callId"],
             _ => bail!("unknown tool"),
         };

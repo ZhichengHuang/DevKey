@@ -16,6 +16,16 @@ pub struct Scope {
 /// A signed, deny-only action on a live grant or catalog request.
 pub const PAUSE_ENVIRONMENT: &str = "pause-environment";
 
+/// Pending requests can be clarified without resetting their approval window.
+pub const MAX_REASON_REVISIONS: usize = 3;
+
+pub fn valid_reason(reason: &str) -> bool {
+    !reason.trim().is_empty()
+        && reason.len() <= 240
+        && !reason.chars().any(|c| c.is_control()
+            || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+
 impl Scope {
     /// A display hint shared by the requester and reviewer. This reserved
     /// label is never a decision. Sign and verify the full scope as usual.

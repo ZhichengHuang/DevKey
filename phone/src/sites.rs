@@ -248,6 +248,7 @@ mod tests {
             paused: vec![],
             grants: vec![Entry {
                 reported_code: None,
+                reason_revision: 0,
                 state: "waiting".into(),
                 remaining: 0,
                 scope: Scope {
