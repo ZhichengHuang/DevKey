@@ -37,11 +37,11 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test preview -- --nocapt
 
 ## Codex 测试流程
 
-1. 调用 mac_list_operations，检查 project、preview 和 network 中的目标。没有匹配项就停止。
+1. 调用 mac_list_operations，检查 project、preview 和 network 中的目标。没有匹配项就停止。先用 [mac_current_task](codex.md) 查询当前连接是否已有同一任务，避免重复申请。
 2. 调用 mac_request_network，例如 `{"operation":"network.socks","reason":"验证测试应用能否通过本机代理联网"}`。不要提供端口、命令或凭据。服务先自动检查初始设置，不符合条件时不会在手机产生新申请。
 3. 手机核对目标并批准一次。120 秒内未批准则申请过期。调用 mac_status 查询同一个 id。
 4. 状态变为 active 后，60 秒内调用 mac_perform，传 id 和唯一 callId。执行结果必须同时核对 ok、preview 与 state。相同 callId 返回原始执行回执，当前状态另查 mac_status。
-5. 状态为 applied 时进行测试。完成后立即调用 mac_finish。iPhone 也可以刷新并撤销。不要等待计时器作为正常收尾方式。
+5. 每轮测试前用 mac_current_task 核对相同申请、目标和原回执。仅在 grant.state 为 applied、networkConfirmed 为 true 且 secondsLeft 足够时继续同一次网络测试。查询不延长时间。设置无法确认时停止，核查恢复结果。完成后立即调用 mac_finish。iPhone 也可以刷新并撤销。不要等待计时器作为正常收尾方式。
 
 ## 休眠和授权截止时间
 

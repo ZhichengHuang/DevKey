@@ -24,6 +24,10 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --ignored --nocapture
 ```
 
+## 同一任务内避免重复审批
+
+参照 source/docs/codex.md 接入新的 mac_current_task，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。网络操作仍仅限单次执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。
+
 ## Mac 和手机
 
 1. 解压并检查 Mac 应用。应用只有 ad hoc 签名，没有 Apple 公证。若 macOS 拦截，请按 source/docs/apple.md 在本机构建，不要关闭 Gatekeeper。这个包不包含系统级守护进程，不会真正切换 DNS、VPN 或代理。

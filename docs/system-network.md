@@ -6,7 +6,7 @@
 
 ## 先核对安装和测试条件
 
-1. 使用 macOS 14 或更新版本、稳定版 Rust、Xcode 及 Codex CLI。自动化使用 Codex 0.177.3。请在对应应用版本的可信源码根目录操作。验证包内为 DevKey/source。测试需使用包含 `revokedByPhone` 字段的服务。
+1. 使用 macOS 14 或更新版本、稳定版 Rust、Xcode 及 Codex CLI。自动化使用 Codex 0.177.3。请在对应应用版本的可信源码根目录操作。验证包内为 DevKey/source。测试需使用支持 `mac_current_task` 和 `revokedByPhone` 的辅助程序及服务。
 2. 按[发行检查](release.md)和[系统安装](install.md#系统模式的准入条件)完成签名、公证、装订和安装。应用固定在 /Applications/DevKey.app，应用及包内文件均应归 root 所有，管理员应先检查所有者、写权限和访问控制列表。系统服务目录为 /Library/DevKey。预览包缺少系统服务，无法通过检查。
 3. 用[已签名的 iPhone 真机应用](apple.md#iphone-真机)配对**系统模式**的 Mac ID 和公钥。按[加密桥说明](bridge.md)将测试域名的 HTTPS POST /devkey/v2 转发至 Mac 回环端口 8792。若已在桌面启用服务，勿再手动启动。确认手机刷新正常，结束其他任务。远程验收另需在手机使用蜂窝网络时复测。
 4. 用管理员批准的普通用户在 Mac 本机交互终端执行下列命令。将 Team ID 占位值换成你从开发者账户核实的十位标识。不要使用 sudo，也无需把私钥、密码或配对码传给脚本。
@@ -71,6 +71,6 @@ DEVKEY_SYSTEM_END=revoke cargo test --locked --manifest-path devkey/Cargo.toml -
 
 每轮需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。拒绝场景应包含 Baseline、Restored。批准场景还应在两者之间依次看到 Approved、Applied。记录源码版本、应用摘要、设备及系统版本、Codex 版本、网络类型、手机操作与恢复后的人工检查结果。只保存必要的脱敏信息。原始终端输出含本机和申请标识，请勿公开上传。
 
-测试会对照 Codex 回执、系统服务中同一会话的授权、恢复文件的存在与权限，以及普通用户进程读到的 macOS 设置。它复用服务的解析规则，只读取目标状态和文件元数据，不读取管理员的恢复文件内容和审计日志。只在服务校验了针对该申请的手机撤销签名时，revokedByPhone 才为 true。
+测试会用 [mac_current_task](codex.md) 重新查询当前设置和原始回执，核对 networkConfirmed 与剩余时间。还会对照 Codex 回执、系统服务中同一会话的授权、恢复文件的存在与权限，以及普通用户进程读到的 macOS 设置。它复用服务的解析规则，只读取目标状态和文件元数据，不读取管理员的恢复文件内容和审计日志。只在服务校验了针对该申请的手机撤销签名时，revokedByPhone 才为 true。
 
 这些结果只覆盖设置变更及恢复。流量是否实际经过代理、DNS 解析结果、VPN 路由、Face ID 和公网连通性、睡眠与崩溃恢复、升级卸载、真实 Codex 开发任务仍需分项验收。常规 CI 使用模拟网络和临时签名密钥，跳过本页的实机操作。
