@@ -159,6 +159,9 @@ pub struct Grant {
     progress: Option<receipt::Progress>,
     #[serde(rename = "revokedByPhone")]
     revoked_by_phone: bool,
+    // Operator-only receipt, never included in snapshots or MCP replies.
+    #[serde(skip)]
+    local_revocation: Option<Value>,
     until: u64,
     #[serde(skip)]
     calls: HashMap<String, Value>,
@@ -424,6 +427,57 @@ impl<H: Handler> Manager<H> {
             "auditRecorded":recorded});
         self.finished_tasks
             .insert(session.to_owned(), receipt.clone());
+        Ok(receipt)
+    }
+
+    /// Deny-only control for the local operator. A changed reason invalidates
+    /// the old code. A racing approval does not prevent revocation.
+    pub fn revoke_task(&mut self, id: &str, code: &str, preview: bool, at: u64) -> Result<Value> {
+        self.tick(at);
+        ensure!(
+            preview == (self.config.service == "preview"),
+            "wrong service mode"
+        );
+        let grant = self
+            .grants
+            .get_mut(id)
+            .filter(|g| g.check_code == code)
+            .context("task missing or changed, check local status")?;
+        if let Some(receipt) = &grant.local_revocation {
+            let mut historical = receipt.clone();
+            historical["replayed"] = json!(true);
+            return Ok(historical);
+        }
+        let previous = grant.state;
+        ensure!(
+            matches!(previous, "waiting" | "active" | "applied"),
+            "task already closed"
+        );
+        let applied = previous == "applied";
+        if applied {
+            ensure!(
+                self.recovery_owner
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner == id)
+                    && self.network.as_ref().and_then(|n| n.pending()).is_some(),
+                "network state uncertain, use emergency stop"
+            );
+        }
+        grant.close("revoked");
+        grant.until = at;
+        let logged = self.handler.record(at, id, "local_revoke").is_ok();
+        // Never skip recovery when the revocation log fails. Do not touch
+        // another session's network test when retiring a different grant.
+        let restored_and_logged = applied && self.restore_if_idle();
+        let required = self.recovery_required();
+        let receipt = json!({"id":id, "checkCode":code, "preview":preview,
+            "stateBeforeRevoke":previous, "state":"revoked", "replayed":false,
+            "restoredOnRevoke":applied && !required, "recoveryRequired":required,
+            "auditRecorded":logged && (!applied || restored_and_logged)});
+        self.grants
+            .get_mut(id)
+            .expect("revocation retains the grant")
+            .local_revocation = Some(receipt.clone());
         Ok(receipt)
     }
 
@@ -717,6 +771,7 @@ impl<H: Handler> Manager<H> {
                     recovery: receipt::Recovery::NoRecord,
                 }),
             revoked_by_phone: false,
+            local_revocation: None,
             until: at + DECISION_SECONDS,
             calls: HashMap::new(),
             lease: None,

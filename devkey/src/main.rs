@@ -146,6 +146,16 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
                 reply.seal(&serde_json::to_vec(&response)?)?,
             )?)
         }
+        Some("revoke-task") => {
+            let id = req["id"].as_str().context("expected task id")?;
+            let code = req["checkCode"].as_str().context("expected check code")?;
+            let preview = req["preview"].as_bool().context("expected service mode")?;
+            ensure!(
+                req == json!({"kind":"revoke-task","id":id,"checkCode":code,"preview":preview}),
+                "unexpected arguments"
+            );
+            manager.revoke_task(id, code, preview, at)
+        }
         Some("revoke-phone") => {
             let expected = req["phoneId"]
                 .as_str()
@@ -914,6 +924,30 @@ async fn main() -> Result<()> {
                 println!("Mac ID: {}", config.mac)
             }
         }
+        "revoke-task" => {
+            ensure!(args.len() == 3, "revoke-task REQUEST_ID CHECK_CODE");
+            let reply = one(
+                &sock,
+                json!({"kind":"revoke-task","id":args[1],"checkCode":args[2],"preview":!system}),
+            )
+            .await?;
+            ensure!(
+                reply["id"] == args[1]
+                    && reply["checkCode"] == args[2]
+                    && reply["preview"] == !system
+                    && reply["state"] == "revoked",
+                "revocation not confirmed, check local status"
+            );
+            println!("{reply}");
+            ensure!(
+                reply["recoveryRequired"] == false,
+                "recovery unconfirmed at revocation, check Mac network settings"
+            );
+            ensure!(
+                reply["auditRecorded"] == true,
+                "revoked but audit incomplete"
+            );
+        }
         "revoke-phone" => {
             ensure!(args.len() == 2, "revoke-phone PHONE_FINGERPRINT");
             let state = one(&sock, json!({"kind":"revoke-phone","phoneId":args[1]})).await?;
@@ -1034,7 +1068,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

@@ -3,6 +3,7 @@ mod qr;
 mod reminders;
 mod services;
 mod setup;
+mod tasks;
 use nsh_base::{button, theme};
 use nsh_core::{element::desktop::window as app_window, prelude::*};
 use serde_json::{Value, json};
@@ -13,6 +14,7 @@ use std::{
     sync::mpsc,
     time::Duration,
 };
+use tasks::Card;
 
 #[native_module("devkey/control")]
 fn native(registry: &mut Registry) {
@@ -39,7 +41,7 @@ fn request_at(home: &std::path::Path, body: Value) -> Option<Value> {
     let mut stream = UnixStream::connect(home.join("control.sock")).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_secs(match kind {
-            "stop" | "revoke-phone" => 45,
+            "stop" | "revoke-phone" | "revoke-task" => 45,
             "check-network" => 20,
             _ => 7,
         })))
@@ -54,12 +56,12 @@ fn request_at(home: &std::path::Path, body: Value) -> Option<Value> {
         .get("result")
         .cloned()
 }
-fn describe(state: Option<Value>) -> (String, String, String) {
+fn describe(state: Option<Value>) -> (String, String, Vec<Card>) {
     let Some(snapshot) = state else {
         return (
             "未连接".into(),
             "请检查本机 DevKey 服务".into(),
-            "无法确认授权状态".into(),
+            vec![Card::note("无法确认授权状态".into())],
         );
     };
     let name = |k: &str| snapshot[k].as_str().unwrap_or("—").to_string();
@@ -75,7 +77,7 @@ fn describe(state: Option<Value>) -> (String, String, String) {
         } else {
             "未保存 · 请重试暂停，暂勿重启"
         };
-        entries.push(format!("网关环境 {env} 已暂停 · {note}"));
+        entries.push(Card::note(format!("网关环境 {env} 已暂停 · {note}")));
     }
     for g in snapshot["grants"].as_array().into_iter().flatten() {
         let status = match g["state"].as_str() {
@@ -93,15 +95,20 @@ fn describe(state: Option<Value>) -> (String, String, String) {
             Some("failed") => "未确认校验成功 · 授权已结束".into(),
             Some("spent") => "次数已用完".into(),
             Some("expired") => "已过期".into(),
-            _ => "已撤销".into(),
+            Some("revoked") => "已撤销".into(),
+            _ => "状态未知".into(),
         };
         let id = g["scope"]["id"].as_str().unwrap_or("");
         let code = g["checkCode"].as_str().unwrap_or("不可用");
-        entries.push(format!(
-            "核对码 {code}    {}    {}\n{}\n申请 {id}",
-            g["scope"]["operation"].as_str().unwrap_or(""),
-            status,
-            g["scope"]["resource"].as_str().unwrap_or("")
+        entries.push(Card::grant(
+            &snapshot,
+            g,
+            format!(
+                "核对码 {code}    {}    {}\n{}\n申请 {id}",
+                g["scope"]["operation"].as_str().unwrap_or(""),
+                status,
+                g["scope"]["resource"].as_str().unwrap_or("")
+            ),
         ))
     }
     let health = if snapshot["recoveryRequired"] == true {
@@ -118,9 +125,9 @@ fn describe(state: Option<Value>) -> (String, String, String) {
         "服务在线"
     };
     let rows = if entries.is_empty() {
-        "当前没有授权申请".to_string()
+        vec![Card::note("当前没有授权申请".to_string())]
     } else {
-        entries.join("\n")
+        entries
     };
     (
         format!("{health}   /   {}", name("project")),
@@ -143,8 +150,9 @@ pub fn App() -> impl IntoElement {
     let running = signal(false);
     let heading = signal(String::from("正在连接"));
     let target = signal(String::new());
-    let rows = signal(String::new());
-    let (tx, rx) = mpsc::channel::<(bool, String, String, String)>();
+    let rows = signal(Vec::<Card>::new());
+    let controls = tasks::Controls::new();
+    let (tx, rx) = mpsc::channel::<(bool, String, String, Vec<Card>)>();
     let pending = signal(false);
     let send = std::rc::Rc::new(move |mode: bool, stop: bool| {
         if pending.get() && !stop {
@@ -165,7 +173,10 @@ pub fn App() -> impl IntoElement {
             if system.get() == mode {
                 heading.set(a);
                 target.set(b);
-                rows.set(c);
+                if rows.get() != c {
+                    controls.sync(&c);
+                    rows.set(c);
+                }
             }
         }
     });
@@ -193,6 +204,7 @@ pub fn App() -> impl IntoElement {
                             .bg(move || theme().secondary)
                             .on_press(move || {
                                 if !running.get() {
+                                    controls.reset();
                                     settings.set(!settings.get());
                                     confirm.set(false)
                                 }
@@ -221,7 +233,8 @@ pub fn App() -> impl IntoElement {
                                 confirm.set(false);
                                 heading.set("正在连接".into());
                                 target.set(String::new());
-                                rows.set(String::new());
+                                controls.reset();
+                                rows.set(Vec::new());
                                 change(next, false)
                             })
                             .child(text(move || {
@@ -266,7 +279,7 @@ pub fn App() -> impl IntoElement {
                             move || text(move || reminders.summary(system.get())),
                         ))
                         .child(text("本机授权").text_size(px(18.0)))
-                        .child(scroll().flex_1().child(text(move || rows.get())))
+                        .child(controls.panel(system, rows, running, confirm, request_body))
                 }),
             )
             .child(
@@ -280,6 +293,7 @@ pub fn App() -> impl IntoElement {
                     .rounded(px(10.0))
                     .bg(move || theme().primary)
                     .on_press(move || {
+                        controls.reset();
                         if confirm.get() {
                             reminders.stop(system.get());
                             stop(system.get(), true);
@@ -309,8 +323,8 @@ mod tests {
         let s = describe(Some(
             json!({"project":"sample","service":"preview","grants":[{"scope":{"id":"abc"},"checkCode":"7AF3-C1F3","state":"active","remaining":4}]}),
         ));
-        assert!(s.2.contains("剩余 4 次"));
-        assert!(s.2.contains("核对码 7AF3-C1F3") && s.2.contains("申请 abc"));
+        assert!(s.2[0].text.contains("剩余 4 次"));
+        assert!(s.2[0].text.contains("核对码 7AF3-C1F3") && s.2[0].text.contains("申请 abc"));
     }
     #[test]
     fn window() {

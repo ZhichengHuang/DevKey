@@ -2912,3 +2912,214 @@ fn recovery_retry_updates_only_its_own_decisions_even_after_disconnect() {
     }
     assert!(!d.0.load(Ordering::SeqCst));
 }
+
+#[test]
+fn local_revoke_binds_mode_id_and_latest_reason_and_blocks_late_approval() {
+    let (mut m, s, t) = setup(Fake::default());
+    let old = s.check_code();
+    let changed = m
+        .local(
+            "session",
+            "mac_update_reason",
+            json!({"id":s.id,"expectedRevision":0,"reason":"updated build"}),
+            t,
+        )
+        .unwrap();
+    let scope: Scope = serde_json::from_value(changed["scope"].clone()).unwrap();
+    let code = scope.check_code();
+    let before = m.snapshot();
+    assert!(m.revoke_task(&s.id, &old, true, t).is_err());
+    assert!(m.revoke_task(&s.id, &code, false, t).is_err());
+    assert!(m.revoke_task(&random(), &code, true, t).is_err());
+    assert!(
+        m.local(
+            "session",
+            "revoke-task",
+            json!({"id":s.id,"checkCode":code}),
+            t
+        )
+        .is_err()
+    );
+    assert_eq!(m.snapshot(), before);
+    let receipt = m.revoke_task(&s.id, &code, true, t).unwrap();
+    assert_eq!(
+        receipt,
+        json!({"id":s.id,"checkCode":code,"preview":true,"stateBeforeRevoke":"waiting","state":"revoked","auditRecorded":true,"restoredOnRevoke":false,"replayed":false,"recoveryRequired":false})
+    );
+    assert!(m.phone(sign(&scope, "once"), t).is_err());
+    assert_eq!(m.snapshot()["grants"][0]["revokedByPhone"], false);
+    assert!(!m.snapshot().to_string().contains("stateBeforeRevoke"));
+    let next = m
+        .local(
+            "session",
+            "mac_request",
+            json!({"reason":"different task"}),
+            t,
+        )
+        .unwrap();
+    assert_eq!(
+        m.revoke_task(&s.id, &code, true, t).unwrap()["replayed"],
+        true
+    );
+    assert_eq!(
+        m.local("session", "mac_current_task", json!({}), t)
+            .unwrap()["grant"],
+        next
+    );
+    m.finish("session");
+    assert!(m.revoke_task(&s.id, &code, true, t).is_err());
+}
+
+#[test]
+fn local_revoke_isolates_parallel_work_and_reports_restore_to_phone() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (mut m, s, t) = applied(&dir, &d);
+    let ask = |m: &mut Manager<Fake>, session: &str| -> Scope {
+        let task = m
+            .local(session, "mac_request", json!({"reason":"build"}), t)
+            .unwrap();
+        let job = serde_json::from_value(task["scope"].clone()).unwrap();
+        m.phone(sign(&job, "session"), t).unwrap();
+        job
+    };
+    let a = ask(&mut m, "other");
+    let b = ask(&mut m, "kept");
+    let r = m.revoke_task(&a.id, &a.check_code(), true, t).unwrap();
+    assert_eq!(r["stateBeforeRevoke"], "active");
+    assert_eq!(r["restoredOnRevoke"], false);
+    assert!(d.0.load(Ordering::SeqCst));
+    assert!(
+        m.local(
+            "other",
+            "mac_perform",
+            json!({"id":a.id,"callId":"after"}),
+            t
+        )
+        .is_err()
+    );
+    let res = m.revoke_task(&s.id, &s.check_code(), true, t).unwrap();
+    assert_eq!(res["restoredOnRevoke"], true);
+    assert_eq!(res["auditRecorded"], true);
+    assert!(!d.0.load(Ordering::SeqCst));
+    assert!(!dir.0.join("pending-network.json").exists());
+    assert_eq!(m.snapshot()["stopped"], false);
+    let query = || {
+        network_lookup(
+            &s.mac,
+            &devkey_protocol::receipt::digest(&sign(&s, "once")),
+            t,
+        )
+    };
+    for finish in [false, true] {
+        if finish {
+            m.finish("a");
+        }
+        let result = m.phone(query(), t).unwrap();
+        assert_eq!(result["decision"]["state"], "revoked");
+        assert_eq!(result["progress"]["recovery"], "restored");
+    }
+    assert_eq!(
+        m.local("kept", "mac_perform", json!({"id":b.id,"callId":"kept"}), t)
+            .unwrap()["ok"],
+        true
+    );
+}
+
+#[test]
+fn local_revoke_never_skips_recovery_on_audit_loss_or_retries_a_conflict() {
+    for failure in ["local_revoke", "network_restored", "conflict"] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let (mut m, s, t) = applied_with(
+            &dir,
+            &d,
+            Fake {
+                lost_event: Some(failure),
+                ..Fake::default()
+            },
+        );
+        let conflict = failure == "conflict";
+        d.1.store(conflict, Ordering::SeqCst);
+        let result = m.revoke_task(&s.id, &s.check_code(), true, t).unwrap();
+        assert_eq!(result["state"], "revoked");
+        assert_eq!(result["auditRecorded"], false);
+        assert_eq!(result["restoredOnRevoke"], !conflict);
+        assert_eq!(result["recoveryRequired"], conflict);
+        assert_eq!(m.snapshot()["stopped"], conflict);
+        d.1.store(false, Ordering::SeqCst);
+        let again = m.revoke_task(&s.id, &s.check_code(), true, t).unwrap();
+        assert_eq!(again["replayed"], true);
+        assert_eq!(again["recoveryRequired"], conflict);
+        assert_eq!(d.0.load(Ordering::SeqCst), conflict);
+        assert_eq!(dir.0.join("pending-network.json").exists(), conflict);
+        m.stop();
+        assert!(!d.0.load(Ordering::SeqCst));
+    }
+}
+
+#[test]
+fn local_revoke_retires_test_token_without_pausing_environment() {
+    let (mut m, s, t) = gateway_setup(Fake::default());
+    m.phone(sign(&s, "renewable"), t).unwrap();
+    let token = m
+        .gateway("agent", json!({"action":"collect","id":s.id}), t)
+        .unwrap();
+    assert!(online_status(&mut m, &token, t));
+    let result = m.revoke_task(&s.id, &s.check_code(), true, t).unwrap();
+    assert_eq!(result["state"], "revoked");
+    assert!(!result.to_string().contains("sk1."));
+    assert!(!online_status(&mut m, &token, t));
+    assert!(
+        m.gateway("agent", json!({"action":"renew","id":s.id}), t + 240)
+            .is_err()
+    );
+    assert_eq!(m.snapshot()["pausedEnvironments"], json!([]));
+}
+
+#[test]
+fn local_revoke_system_policy_handles_both_orderings_without_real_network_changes() {
+    for approved_first in [true, false] {
+        let dir = Temp::new();
+        let driver = Driver::default();
+        let mut config = config();
+        config.service = "network-only".into();
+        let mut m = Manager::new(config, Fake::default(), true)
+            .unwrap()
+            .with_network(controller(&dir, &driver));
+        let t = now();
+        let request = m
+            .local(
+                "caller",
+                "mac_request_network",
+                json!({"operation":"network.dns","reason":"policy test"}),
+                t,
+            )
+            .unwrap();
+        let scope: Scope = serde_json::from_value(request["scope"].clone()).unwrap();
+        let code = scope.check_code();
+        let approval = sign(&scope, "once");
+        if approved_first {
+            m.phone(sign(&scope, "once"), t).unwrap();
+        }
+        assert!(m.revoke_task(&scope.id, &code, true, t).is_err());
+        let result = m.revoke_task(&scope.id, &code, false, t).unwrap();
+        assert_eq!(result["preview"], false);
+        assert_eq!(
+            result["stateBeforeRevoke"],
+            if approved_first { "active" } else { "waiting" }
+        );
+        assert!(m.phone(approval, t).is_err());
+        assert!(
+            m.local(
+                "caller",
+                "mac_perform",
+                json!({"id":scope.id,"callId":"blocked"}),
+                t
+            )
+            .is_err()
+        );
+        assert!(!driver.0.load(Ordering::SeqCst));
+        assert!(!dir.0.join("pending-network.json").exists());
+    }
+}

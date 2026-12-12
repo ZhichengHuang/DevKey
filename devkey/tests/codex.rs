@@ -643,6 +643,78 @@ fn codex_discovers_and_calls_devkey() {
             "Codex tickets: HTTPS request, reason revision, approval, single use and recovery verified."
         );
 
+        let vpn = tool(
+            55000,
+            "mac_request_network",
+            json!({"operation":"network.vpn","reason":"local cancel"}),
+            true,
+        );
+        let vpn: devkey::Scope = serde_json::from_value(vpn["scope"].clone()).unwrap();
+        let revoke = |code: &str| {
+            command(bin)
+                .args(["revoke-task", &vpn.id, code])
+                .output()
+                .unwrap()
+        };
+        assert!(!revoke("stale").status.success());
+        let action = "network-rounds";
+        let approval = signed(&approver, action, &vpn.id, &vpn.message(action));
+        assert_eq!(post(&approval)["state"], "active");
+        let call = json!({"id":vpn.id,"callId":"first"});
+        assert_eq!(tool(55001, "mac_perform", call, true)["state"], "applied");
+        assert!(journal.exists());
+        for replayed in [false, true] {
+            let out = revoke(&vpn.check_code());
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                result,
+                json!({"id":vpn.id,"checkCode":vpn.check_code(),"preview":true,"state":"revoked","stateBeforeRevoke":"applied","recoveryRequired":false,"restoredOnRevoke":true,"replayed":replayed,"auditRecorded":true})
+            );
+        }
+        assert!(!journal.exists());
+        let status = tool(55002, "mac_status", json!({"id":vpn.id}), true);
+        assert_eq!(status["state"], "revoked");
+        assert_eq!(status["revokedByPhone"], false);
+        tool(
+            55003,
+            "mac_perform",
+            json!({"id":vpn.id,"callId":"blocked"}),
+            false,
+        );
+        let digest = devkey_protocol::receipt::digest(&serde_json::from_value(approval).unwrap());
+        let readback = || {
+            use devkey_protocol::receipt;
+            let nonce = format!("{}:{}:{digest}", devkey::now(), devkey::random());
+            let proof = post(&signed(
+                &reader,
+                receipt::NETWORK_QUERY,
+                &nonce,
+                &receipt::network_message(&vpn.mac, &nonce),
+            ));
+            assert_eq!(proof["decision"]["state"], "revoked");
+            assert_eq!(
+                proof["progress"],
+                json!({"attempt":1,"recovery":"restored"})
+            );
+        };
+        readback();
+        assert_eq!(
+            tool(55004, "mac_finish", json!({"id":vpn.id}), true)["restoredOnFinish"],
+            false
+        );
+        readback();
+        assert!(!revoke(&vpn.check_code()).status.success());
+        let audit = fs::read_to_string(service.join("audit.jsonl")).unwrap();
+        assert_eq!(audit.matches("local_revoke").count(), 1);
+        println!(
+            "Codex local revoke: VPN restored, later round refused and encrypted phone readback verified."
+        );
+
         client::probe(tool, &service, false, |scope, action| {
             let message = signed(&approver, action, &scope.id, &scope.message(action));
             let response = post(&message);
