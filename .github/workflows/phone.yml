@@ -56,9 +56,14 @@ jobs:
       - name: Install and launch on an iPhone simulator
         run: |
           cd dist/ios-simulator-*
-          udid="$(xcrun simctl list devices available -j | jq -er '
-            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[] |
-             select(.name | startswith("iPhone"))] | last.udid')"
+          set -eo pipefail
+          # Prefer a 3x display on the simulator runtime matching the SDK.
+          runtime="iOS-$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)"
+          udid="$(xcrun simctl list devices available -j | jq -er --arg runtime "$runtime" '
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) |
+             (.key | endswith($runtime)) as $matched | .value[] |
+             select(.name | startswith("iPhone")) | {matched:$matched, name, udid}] |
+             sort_by(.matched, (.name | endswith("Pro Max")), .name) | last.udid')"
           xcrun simctl bootstatus "$udid" -b
           trap 'xcrun simctl shutdown "$udid" || true' EXIT
           xcrun simctl install "$udid" DevKey.app
@@ -77,11 +82,7 @@ jobs:
           containers="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data/Containers/Data/Application"
           shot="$(find "$containers" -name DevKey-Pairing.png -type f)"
           cp "$shot" DevKey-Pairing.png
-          labels=""
-          if grep -Fxq "DevKey matched pairing accessibility labels" "$RUNNER_TEMP/Pairing.log"; then
-            labels="--verified-labels"
-          fi
-          xcrun swift "$root/Check.swift" DevKey-Pairing.png "$labels"
+          xcrun swift "$root/Check.swift" DevKey-Pairing.png
       - name: Preserve a failed review for diagnosis
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
