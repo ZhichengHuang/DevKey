@@ -41,6 +41,8 @@ cargo test --locked --manifest-path xtask/Cargo.toml
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
 ```
 
+已配对真机时，可按[手机撤销与 Mac 唤醒联调](docs/paired.md)使用隔离的 Codex 配置分别验证手机撤销和睡眠后的自动恢复。两轮均只使用预览服务。服务检测到睡眠后会撤销原有授权，恢复成功后需重新申请。
+
 ### 命令行预览
 
 如果不使用桌面后台注册，可选择手动启动。先准备两个不同的 P-256 公钥（未压缩 SEC1 点，各自用标准 Base64 编码）。

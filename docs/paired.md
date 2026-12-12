@@ -1,0 +1,44 @@
+# 用已配对的 iPhone 验证 Codex 审批和唤醒恢复
+
+这项测试专门验证真实设备上的审批路径。它通过临时 Codex CLI 会话访问**已运行的普通用户预览服务**。手机上的批准、撤销和 Mac 睡眠都要由测试人员实际操作。网络变更仍在内存中模拟，测试不会启动系统服务、接管已有代理、修改 Codex 常用配置、调用模型或生成代签密钥。
+
+## 开始前
+
+- 使用 Apple Silicon Mac、稳定版 Rust、Xcode 命令行工具和支持 app-server 的 Codex CLI。自动化使用 Codex CLI 0.177.3。请核对本机版本。
+- 使用同版本的 Mac 应用和已签名的 iPhone 应用。按[安装说明](install.md)在普通用户下初始化，按[配对说明](bridge.md)接通手机和 Mac，确认 iPhone 刷新时显示预期的 Mac。真机包见 [Apple 构建](apple.md)。模拟器截图无法证明设备配对或 Face ID。
+- 使用默认的 `~/.devkey`。在启动预览服务前按[网络说明](network.md)登记模拟 SOCKS。独立测试账户可使用 [示例策略](../devkey/macos/network.example.json)。不要覆盖现有策略。检查 `check-network` 返回的 preview 为 true、stopped 和 recoveryRequired 为 false，且 socks 条目为 ready。
+- 在隔离测试账户进行，先结束其他 DevKey 任务。休眠会使本服务的其他有效授权一并失效。不要在测试时并发操作或轮转日志。全程请保留 Mac 本地控制权。
+- 进入源码根目录。验证包内为 DevKey/source。将下列路径替换成实际已核实来源的应用路径，在同一终端中执行。请勿使用 sudo。
+
+```sh
+export DEVKEY_PAIRED_HELPER="$HOME/Applications/DevKey.app/Contents/Helpers/devkey"
+"$DEVKEY_PAIRED_HELPER" check-network
+codex --version
+```
+
+## 第一次，手机批准后主动撤销
+
+```sh
+DEVKEY_PAIRED_TEST=revoke cargo test --locked --manifest-path devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
+```
+
+1. 等终端打印申请，打开已配对 iPhone，刷新并对照完整的申请编号、项目、服务名、127.0.0.1 端口和理由。手机必须显示「模拟测试」。出现意外目标或「修改 Mac 网络」时拒绝并结束。
+2. 在 120 秒内批准一次。等待终端提示撤销后再刷新，在「网络测试中」找到同一申请并撤销。首次请求可能触发生物识别，取消时测试应无法执行。
+3. 终端需显示 `paired_preview ... ok` 且测试数为 1。再次运行 check-network，核对模拟目标回到 ready。
+
+## 第二次，Mac 睡眠后自动恢复
+
+```sh
+DEVKEY_PAIRED_TEST=wake cargo test --locked --manifest-path devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
+```
+
+同样核实新申请并批准一次。出现睡眠提示后，通过苹果菜单让 Mac 睡眠，约 15 秒后唤醒，留在 5 分钟测试期限内。仅锁屏或熄灭屏幕可能不会让系统睡眠。此轮不要手动撤销。唤醒后测试会查询原申请、检查恢复记录、核对恢复原因，并确认追加执行被拒绝。最后再运行 check-network。若电脑没有实际进入睡眠，请在手机撤销并记录本次失败，确认恢复后再重试。
+
+## 如何判断证据
+
+- 两次测试都要在同一次 Codex 连接中观察到 waiting、active、applied、revoked，检查恢复记录先创建再消失、后续执行被拒、结束会话。只读取本次测试期间新写入的本地审计记录。测试不上传日志。
+- 主动撤销要求对应申请的 revoke 紧接 network_restored。睡眠测试要求 network_restored 后出现 wake_revoked。测试检查完整事件顺序，手动撤销、超时、其他任务或缺失事件都会导致睡眠验收失败。
+- 测试异常中断时，检查同一手机申请和 Mac 状态。必要时从手机撤销或在 Mac 紧急停止。若显示 recoveryRequired，按[恢复说明](network.md#恢复与限制)处理。不要删除恢复记录。
+- 在内部验收记录写明源码提交、应用摘要、Codex 与系统版本、设备类型、两轮结果、是否观察到 Face ID 及恢复后检查。避免上传原始日志、配对码、个人路径或设备编号。该测试不能自行证明手机密钥驻留 Secure Enclave、网络经公网转发、设备实际睡眠时长或系统代理真实改变，仍需单独记录和实机核验。
+
+自动化命令 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored` 使用真实 Codex 与临时签名密钥，验证同一套撤销检查。普通 `cargo test` 检查日志判定和模拟时钟，跳过真机测试。只看到自动化成功不能填写真机通过。
