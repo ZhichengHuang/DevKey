@@ -12,6 +12,7 @@ mod account;
 mod alerts;
 mod confirmation;
 use devkey_protocol::receipt;
+mod release;
 mod review;
 mod scan;
 mod sites;
@@ -44,6 +45,16 @@ mod enclave {
     }
     #[cfg(not(test))]
     pub fn save(_: Option<&[u8]>) -> anyhow::Result<()> {
+        anyhow::bail!("Requires iPhone")
+    }
+    #[cfg(test)]
+    pub use super::release::tests::{release_public, release_sign};
+    #[cfg(not(test))]
+    pub fn release_public(_: bool) -> anyhow::Result<String> {
+        anyhow::bail!("Requires iPhone")
+    }
+    #[cfg(not(test))]
+    pub fn release_sign(_: &[u8]) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("Requires iPhone")
     }
     pub fn pair() -> anyhow::Result<String> {
@@ -370,6 +381,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let forget_pending = signal(false);
     let return_to = signal(None::<sites::Site>);
     let (saved_host, saved_code) = first.map(|s| (s.host, s.code)).unwrap_or_default();
+    let release_open = signal(false);
     let accounts = signal(false);
     let panel = account::Panel::new();
     let host = signal(saved_host);
@@ -396,6 +408,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             && adding.get()
             && settings.get()
             && !busy.get()
+            && !release_open.get()
             && !accounts.get()
             && !waiting.running()
             && host.get().is_empty()
@@ -489,6 +502,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let can_wait = move || {
         !unavailable
             && !settings.get()
+            && !release_open.get()
             && !accounts.get()
             && !history.browsing()
             && rows.with(Vec::is_empty)
@@ -1061,134 +1075,166 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 }).otherwise(move || action("暂停此环境的全部网关授权",PAUSE_ENVIRONMENT))
             }))
     };
-    view()
-        .flex_1()
-        .p_safe_area()
-        .bg(move || theme().background)
-        .text_color(move || theme().foreground)
-        .child(
-            scroll().flex_1().child(
-                view()
-                    .gap_3()
-                    .p_5()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .child(
-                                text("DevKey")
-                                    .text_size(px(29.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .flex_1(),
-                            )
-                            .child(when(
-                                move || book.with(|b| !b.all().is_empty()),
+    let mac_screen = move || {
+        view()
+            .flex_1()
+            .p_safe_area()
+            .bg(move || theme().background)
+            .text_color(move || theme().foreground)
+            .child(
+                scroll().flex_1().child(
+                    view()
+                        .gap_3()
+                        .p_5()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .child(
+                                    text("DevKey")
+                                        .text_size(px(29.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .flex_1(),
+                                )
+                                .child(when(
+                                    move || book.with(|b| !b.all().is_empty()),
+                                    move || {
+                                        button()
+                                            .p_2()
+                                            .disabled(move || busy.get())
+                                            .on_press(move || {
+                                                if busy.get() {
+                                                    return;
+                                                }
+                                                reset();
+                                                if adding.get() {
+                                                    select(return_to.get());
+                                                } else {
+                                                    settings.set(!settings.get());
+                                                    status.set("请选择连接并刷新申请".into());
+                                                }
+                                            })
+                                            .child(text(move || {
+                                                if adding.get() {
+                                                    "取消添加"
+                                                } else if settings.get() {
+                                                    "收起"
+                                                } else {
+                                                    "连接设置"
+                                                }
+                                            }))
+                                    },
+                                )),
+                        )
+                        .child(
+                            when(move || !unavailable && settings.get(), pairing).otherwise(
                                 move || {
-                                    button()
-                                        .p_2()
-                                        .disabled(move || busy.get())
-                                        .on_press(move || {
-                                            if busy.get() {
-                                                return;
-                                            }
-                                            reset();
-                                            if adding.get() {
-                                                select(return_to.get());
-                                            } else {
-                                                settings.set(!settings.get());
-                                                status.set("请选择连接并刷新申请".into());
-                                            }
-                                        })
-                                        .child(text(move || {
-                                            if adding.get() {
-                                                "取消添加"
-                                            } else if settings.get() {
-                                                "收起"
-                                            } else {
-                                                "连接设置"
-                                            }
-                                        }))
+                                    text(selected_label)
+                                        .text_color(move || theme().muted_foreground)
                                 },
-                            )),
-                    )
-                    .child(
-                        when(move || !unavailable && settings.get(), pairing).otherwise(
-                            move || {
-                                text(selected_label).text_color(move || theme().muted_foreground)
-                            },
-                        ),
-                    )
-                    .child(when(
-                        move || {
-                            !unavailable && !scan.reviewing() && (!settings.get() || adding.get())
-                        },
-                        move || action("刷新申请", "inbox"),
-                    ))
-                    .child(when(can_wait, move || {
-                        button()
-                            .p_3()
-                            .rounded(px(12.))
-                            .items_center()
-                            .bg(move || theme().secondary)
-                            .disabled(move || busy.get())
-                            .on_press(toggle_wait)
-                            .child(text(move || {
-                                if waiting.running() {
-                                    "停止等待"
-                                } else {
-                                    "等待申请 · 前台最多 2 分钟"
-                                }
-                            }))
-                    }))
-                    .child(text(move || status.get()))
-                    .child(when(
-                        move || !settings.get(),
-                        move || {
-                            history.panel(
-                                busy,
-                                status,
-                                move || {
-                                    waiting.stop("已停止等待");
-                                    pause_confirm.set(None);
-                                    choosing.set(false);
-                                    rows.set(vec![]);
-                                    status.set("按核对码、决定和完整编号选择记录。".into());
-                                },
-                                move |prior| run(receipt::QUERY, Some(prior)),
-                            )
-                        },
-                    ))
-                    .child(when(
-                        move || rows.with(|r| !r.is_empty()),
-                        move || {
-                            when(
-                                move || choosing.get(),
-                                move || review::picker(rows, choosing, busy),
-                            )
-                            .otherwise(decisions)
-                        },
-                    ))
-                    .child(
-                        button()
-                            .p_3()
-                            .on_press(move || {
-                                waiting.stop("已停止等待");
-                                accounts.set(!accounts.get());
-                            })
-                            .child(
-                                text(move || {
-                                    if accounts.get() {
-                                        "收起账号设置"
-                                    } else {
-                                        "独立部署账号设置"
-                                    }
-                                })
-                                .text_color(move || theme().muted_foreground),
                             ),
-                    )
-                    .child(when(move || accounts.get(), move || panel.view())),
-            ),
-        )
+                        )
+                        .child(when(
+                            move || {
+                                !unavailable
+                                    && !scan.reviewing()
+                                    && (!settings.get() || adding.get())
+                            },
+                            move || action("刷新申请", "inbox"),
+                        ))
+                        .child(when(can_wait, move || {
+                            button()
+                                .p_3()
+                                .rounded(px(12.))
+                                .items_center()
+                                .bg(move || theme().secondary)
+                                .disabled(move || busy.get())
+                                .on_press(toggle_wait)
+                                .child(text(move || {
+                                    if waiting.running() {
+                                        "停止等待"
+                                    } else {
+                                        "等待申请 · 前台最多 2 分钟"
+                                    }
+                                }))
+                        }))
+                        .child(text(move || status.get()))
+                        .child(when(
+                            move || !settings.get(),
+                            move || {
+                                history.panel(
+                                    busy,
+                                    status,
+                                    move || {
+                                        waiting.stop("已停止等待");
+                                        pause_confirm.set(None);
+                                        choosing.set(false);
+                                        rows.set(vec![]);
+                                        status.set("按核对码、决定和完整编号选择记录。".into());
+                                    },
+                                    move |prior| run(receipt::QUERY, Some(prior)),
+                                )
+                            },
+                        ))
+                        .child(when(
+                            move || rows.with(|r| !r.is_empty()),
+                            move || {
+                                when(
+                                    move || choosing.get(),
+                                    move || review::picker(rows, choosing, busy),
+                                )
+                                .otherwise(decisions)
+                            },
+                        ))
+                        .child(
+                            button()
+                                .p_3()
+                                .on_press(move || {
+                                    waiting.stop("已停止等待");
+                                    accounts.set(!accounts.get());
+                                })
+                                .child(
+                                    text(move || {
+                                        if accounts.get() {
+                                            "收起账号设置"
+                                        } else {
+                                            "独立部署账号设置"
+                                        }
+                                    })
+                                    .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(when(move || accounts.get(), move || panel.view()))
+                        .child(when(
+                            move || {
+                                !accounts.get()
+                                    && !busy.get()
+                                    && rows.with(Vec::is_empty)
+                                    && !scan.reviewing()
+                                    && !history.browsing()
+                            },
+                            move || {
+                                button()
+                                    .p_3()
+                                    .on_press(move || {
+                                        if busy.get() || accounts.get() || !rows.with(Vec::is_empty)
+                                        {
+                                            return;
+                                        }
+                                        waiting.stop("已停止等待");
+                                        release_open.set(true);
+                                    })
+                                    .child(text("离线发布审批"))
+                            },
+                        )),
+                ),
+            )
+    };
+    when(
+        move || release_open.get(),
+        move || release::page(release_open),
+    )
+    .otherwise(mac_screen)
 }
 
 #[cfg(test)]

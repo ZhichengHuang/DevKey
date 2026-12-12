@@ -150,3 +150,20 @@ pub fn login(
     proof.signature = B64.encode(der);
     Ok(proof)
 }
+
+// A release reviewer must be enrolled separately from the Mac and login keys.
+const RELEASE: &str = "dev.devkey.accounts-review.v1";
+
+pub fn release_public(create: bool) -> Result<String> {
+    let raw = scoped_key(RELEASE, true, create)?
+        .public_key()
+        .and_then(|k| k.external_representation())
+        .context("Deployment key unavailable")?;
+    devkey_protocol::deployment::public_key(raw.bytes())
+}
+
+pub fn release_sign(message: &[u8]) -> Result<Vec<u8>> {
+    scoped_key(RELEASE, true, false)?
+        .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, message)
+        .map_err(|_| anyhow!("Deployment signing cancelled or denied"))
+}
