@@ -26,7 +26,7 @@ const PROFILE: &str = r#"[mcp_servers.devkey]
 command = "/Applications/DevKey.app/Contents/Helpers/devkey"
 args = ["--system", "mcp"]
 startup_timeout_sec = 10
-tool_timeout_sec = 45
+tool_timeout_sec = 60
 "#;
 
 fn selection(target: &str, end: &str) -> Result<(Network, End)> {

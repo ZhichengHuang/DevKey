@@ -317,7 +317,22 @@ fn codex_discovers_and_calls_devkey() {
             json!({"id": devkey::random()}),
             false,
         );
-        // A phone can decide while the first tool call is outstanding.
+        // Exercise the full window through the actual installed Codex
+        // transport. A tool timeout must not truncate a valid pending wait.
+        let started = Instant::now();
+        let still_pending = tool(
+            50016,
+            "mac_wait_for_approval",
+            json!({"id":scope.id,"seconds":50}),
+            true,
+        );
+        assert!(started.elapsed() >= Duration::from_secs(50));
+        assert_eq!(still_pending, g);
+        assert!(!journal.exists());
+        println!(
+            "Codex full wait: 50 seconds elapsed, same pending request and unchanged deadline verified."
+        );
+        // A phone can decide while the next tool call is outstanding.
         let observed = thread::scope(|threads| {
             threads.spawn(|| {
                 thread::sleep(Duration::from_millis(250));

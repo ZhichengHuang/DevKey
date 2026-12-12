@@ -50,6 +50,38 @@ impl Drop for Process {
     }
 }
 impl Process {
+    // Real hosts can close stdin without killing the helper. Keep the
+    // process handle and stdout open so a forced kill cannot mask a leak.
+    fn end_input(&mut self) {
+        drop(self.0.stdin.take());
+        wait_for(|| self.0.try_wait().unwrap().is_some_and(|s| s.success()));
+        let mut tail = String::new();
+        assert_eq!(self.1.read_line(&mut tail).unwrap(), 0);
+    }
+
+    fn cancel_wait(&mut self, params: &Value) {
+        let stdin = self.0.stdin.as_mut().unwrap();
+        let cancel = |id: Value| json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+        let wait = json!({"jsonrpc":"2.0","id":"42","method":"tools/call","params":params});
+        let queued = json!({"jsonrpc":"2.0","id":43,"method":"ping"});
+        let ping = json!({"jsonrpc":"2.0","id":44,"method":"ping"});
+        // A numeric ID does not cancel the string ID. Cancel a queued
+        // request and then the active wait, preserving the remaining ping.
+        let started = std::time::Instant::now();
+        for frame in [
+            wait,
+            cancel(json!(42)),
+            queued,
+            cancel(json!(43)),
+            ping,
+            cancel(json!("42")),
+        ] {
+            writeln!(stdin, "{frame}").unwrap();
+        }
+        let res: Value = serde_json::from_str(&self.line()).unwrap();
+        assert_eq!(res, json!({"jsonrpc":"2.0","id":44,"result":{}}));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
     fn line(&mut self) -> String {
         let mut line = String::new();
         assert_ne!(self.1.read_line(&mut line).unwrap(), 0);
@@ -189,7 +221,7 @@ fn codex_to_bridge_and_back() {
     )
     .unwrap();
     sleep(Duration::from_millis(100));
-    drop(other);
+    other.end_input();
     wait_for(|| {
         let out = command().arg("status").output().unwrap();
         out.status.success()
@@ -223,7 +255,7 @@ fn codex_to_bridge_and_back() {
     )
     .unwrap();
     sleep(Duration::from_millis(100));
-    drop(abandoned);
+    abandoned.end_input();
     wait_for(|| {
         let out = command().arg("status").output().unwrap();
         out.status.success()
@@ -1437,7 +1469,7 @@ fn grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request() {
     )
     .unwrap();
     sleep(Duration::from_millis(100));
-    drop(mcp);
+    mcp.end_input();
     wait_for(empty);
     let log = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
     assert_eq!(log.matches("finished").count(), 3);
@@ -1459,4 +1491,76 @@ fn model_key_rejects_automation_without_opening_a_store() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("local macOS terminal"));
         assert!(!home.0.exists());
     }
+}
+
+#[test]
+fn wait_cancel_preserves_mac_and_grant_tasks_but_eof_ends_them() {
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let key = || {
+        let sk = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        B64.encode(sk.verifying_key().to_encoded_point(false).as_bytes())
+    };
+    assert!(
+        home.command()
+            .args(["init", "Check", &format!("{}.{}", key(), key())])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        home.0.join("gateway.json"),
+        include_str!("../macos/gateway.example.json"),
+    )
+    .unwrap();
+    let _daemon = home.spawn(&["serve"]);
+    wait_for(|| home.0.join("control.sock").exists());
+    let mut mcp = home.spawn(&["mcp"]);
+    let ticket = mcp.tool(
+        "request_capability",
+        json!({"capability":"service.restart","why":"integration check"}),
+    );
+    let before = mcp.tool("mac_current_task", json!({}))["grant"].clone();
+    assert_eq!(before["state"], "waiting");
+    let mut gateway = home.spawn(&["grant-mcp", "demo", "openai", "gateway.example.com"]);
+    let other = gateway.tool("request_grant", json!({"why":"integration check"}));
+    let initial = fs::read(home.0.join("audit.jsonl")).unwrap();
+    let grant_wait =
+        json!({"name":"wait_for_approval","arguments":{"ticket":other["ticket"],"seconds":50}});
+    let by_id =
+        json!({"name":"mac_wait_for_approval","arguments":{"id":ticket["requestId"],"seconds":50}});
+    let by_ticket =
+        json!({"name":"wait_for_approval","arguments":{"ticket":ticket["ticket"],"seconds":50}});
+    for params in [&by_id, &by_ticket] {
+        mcp.cancel_wait(params);
+        assert_eq!(mcp.tool("mac_current_task", json!({}))["grant"], before);
+        assert_eq!(
+            mcp.tool(
+                "wait_for_approval",
+                json!({"ticket":ticket["ticket"],"seconds":0})
+            ),
+            ticket
+        );
+    }
+    gateway.cancel_wait(&grant_wait);
+    assert_eq!(gateway.tool("get_status", json!({}))["grant"], other);
+    assert_eq!(fs::read(home.0.join("audit.jsonl")).unwrap(), initial);
+    for (process, params) in [(&mut mcp, by_id), (&mut gateway, grant_wait)] {
+        let stdin = process.0.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":params})
+        )
+        .unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":3,"method":"ping"})).unwrap();
+        process.end_input();
+    }
+    wait_for(|| {
+        let output = home.command().arg("status").output().unwrap();
+        output.status.success()
+            && serde_json::from_slice::<Value>(&output.stdout).unwrap()["grants"] == json!([])
+    });
+    let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
+    assert_eq!(audit.matches("finished").count(), 2);
+    assert!(!audit.contains("reserved") && !audit.contains("gateway_issued"));
 }

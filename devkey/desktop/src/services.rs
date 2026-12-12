@@ -119,7 +119,7 @@ fn snippet(path: &str, system: bool) -> String {
         r#"["mcp"]"#
     };
     format!(
-        "[mcp_servers.devkey]\ncommand = {}\nargs = {args}\nstartup_timeout_sec = 10\ntool_timeout_sec = 45\n",
+        "[mcp_servers.devkey]\ncommand = {}\nargs = {args}\nstartup_timeout_sec = 10\ntool_timeout_sec = 60\n",
         serde_json::json!(path)
     )
 }
@@ -667,6 +667,12 @@ mod tests {
     }
     #[test]
     fn mode_is_explicit_in_mcp() {
+        for system in [true, false] {
+            assert!(
+                snippet("/Applications/DevKey.app/Contents/Helpers/devkey", system)
+                    .contains("tool_timeout_sec = 60\n")
+            );
+        }
         assert!(
             snippet("/Applications/DevKey.app/Contents/Helpers/devkey", true)
                 .contains(r#"args = ["--system", "mcp"]"#)

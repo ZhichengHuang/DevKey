@@ -27,6 +27,7 @@ mod grant_mcp;
 mod install;
 #[cfg(test)]
 mod install_tests;
+mod mcp_input;
 mod model_key;
 mod models_http;
 mod notify;
@@ -118,12 +119,7 @@ fn identity(home: &Path) -> Result<Identity> {
     Ok(secret)
 }
 async fn line<R: AsyncBufRead + Unpin>(reader: &mut R, max: u64) -> Result<Option<Value>> {
-    let mut buf = Vec::new();
-    if reader.take(max).read_until(b'\n', &mut buf).await? == 0 {
-        return Ok(None);
-    }
-    ensure!(buf.last() == Some(&b'\n'), "invalid frame");
-    Ok(Some(serde_json::from_slice(&buf)?))
+    mcp_input::frame(reader, &mut Vec::new(), max).await
 }
 async fn send<W: AsyncWriteExt + Unpin>(w: &mut W, v: &Value) -> Result<()> {
     let mut data = serde_json::to_vec(v)?;
@@ -228,6 +224,19 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
                 *grant_mode.get_or_insert(is_grant) == is_grant,
                 "connection mode changed"
             );
+            // Private stdio adapter marker. Always acknowledge it, even
+            // when the original wait completed just before it arrived.
+            if req["cancelWait"] == true
+                && (is_grant || req["kind"] == "tool")
+                && req == json!({"kind":req["kind"],"cancelWait":true})
+            {
+                timeout(
+                    Duration::from_secs(5),
+                    send(peer.get_mut(), &json!({"waitInterrupted":true})),
+                )
+                .await??;
+                continue;
+            }
             let outcome = if (req["kind"] == "tool"
                 && matches!(
                     req["name"].as_str(),
@@ -257,7 +266,11 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
                     result = &mut wait => result,
                     next = peer.fill_buf() => {
                         if next?.is_empty() { break; }
-                        wait.await
+                        if req["interruptible"] == true {
+                            Err(anyhow::anyhow!("wait interrupted"))
+                        } else {
+                            wait.await
+                        }
                     }
                 }
             } else if req["kind"] == "tool" && req["name"] == "provider_read_models" {
@@ -759,10 +772,11 @@ async fn mcp(server: Mcp) -> Result<()> {
 
 async fn serve_mcp(
     mut server: Mcp,
-    mut input: impl AsyncBufRead + Unpin,
+    input: impl AsyncBufRead + Unpin,
     mut out: impl AsyncWriteExt + Unpin,
 ) -> Result<()> {
-    while let Some(req) = line(&mut input, MAX).await? {
+    let mut input = mcp_input::Input::new(input);
+    while let Some(req) = input.next().await? {
         let Some(id) = req.get("id") else { continue };
         let params = &req["params"];
         let result = match req["method"].as_str() {
@@ -788,11 +802,19 @@ async fn serve_mcp(
             },
             Some("tools/call") => match &mut server {
                 Mcp::Deploy(site) => site.call(params).await,
-                Mcp::Grant(peer, resource) => grant_mcp::call(peer, resource, params).await?,
+                Mcp::Grant(peer, resource) => {
+                    let request = grant_mcp::request(resource, params);
+                    let Some(reply) = input.call(peer, id, request).await? else {
+                        continue;
+                    };
+                    grant_mcp::result(reply)
+                }
                 Mcp::Mac(peer) => {
                     let args = params.get("arguments").cloned().unwrap_or(json!({}));
                     let request = json!({"kind":"tool","name":params["name"],"args":args});
-                    let reply = exchange(peer, request).await?;
+                    let Some(reply) = input.call(peer, id, request).await? else {
+                        continue;
+                    };
                     let failed = reply.get("error").is_some();
                     let text = if failed {
                         reply.to_string()

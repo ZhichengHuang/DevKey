@@ -22,19 +22,15 @@ pub(super) fn tools() -> Vec<Value> {
     }).collect()
 }
 
-pub(super) async fn call(
-    peer: &mut BufReader<UnixStream>,
-    resource: &str,
-    params: &Value,
-) -> Result<Value> {
+pub(super) fn request(resource: &str, params: &Value) -> Value {
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
-    let req = json!({"kind":"grant-tool","resource":resource,"name":params["name"],"args":args});
-    let reply = exchange(peer, req).await?;
+    json!({"kind":"grant-tool","resource":resource,"name":params["name"],"args":args})
+}
+
+pub(super) fn result(reply: Value) -> Value {
     if let Some(error) = reply.get("error") {
-        return Ok(json!({"isError":true,"content":[{"type":"text","text":error}]}));
+        return json!({"isError":true,"content":[{"type":"text","text":error}]});
     }
     let result = &reply["result"];
-    Ok(
-        json!({"isError":false,"content":[{"type":"text","text":result.to_string()}],"structuredContent":result}),
-    )
+    json!({"isError":false,"content":[{"type":"text","text":result.to_string()}],"structuredContent":result})
 }

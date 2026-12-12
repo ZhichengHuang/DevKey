@@ -113,7 +113,8 @@ supports_websockets = false
         }
     });
     let read = |id: i32| {
-        let deadline = Instant::now() + Duration::from_secs(40);
+        // Cover the full 50-second wait plus Codex transport overhead.
+        let deadline = Instant::now() + Duration::from_secs(70);
         loop {
             let packet = rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
