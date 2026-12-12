@@ -41,6 +41,9 @@ fn run(tool: &str, args: &[&str]) -> Result<String> {
         cfg!(target_os = "macos") && unsafe { libc::geteuid() } == 0,
         "system mode required"
     );
+    invoke(tool, args)
+}
+fn invoke(tool: &str, args: &[&str]) -> Result<String> {
     let mut child = Command::new(tool)
         .args(args)
         .env_clear()
@@ -146,15 +149,25 @@ fn settled_vpn(
         }
     }
 }
+/// Independently read the registered setting, including from the ordinary
+/// operator account in an installed-system test. No general command interface.
+pub fn observe_macos(target: &Network) -> Result<bool> {
+    ensure!(
+        cfg!(target_os = "macos") && target.valid(),
+        "expected a valid macOS target"
+    );
+    let body = match target {
+        Network::Dns { service } => invoke(SETUP, &["-getdnsservers", service])?,
+        Network::Socks { service, .. } => invoke(SETUP, &["-getsocksfirewallproxy", service])?,
+        Network::Vpn { uuid } => invoke(SCUTIL, &["--nc", "status", uuid])?,
+    };
+    parse_state(target, &body)
+}
+
 impl Platform for Mac {
     fn active(&mut self, target: &Network) -> Result<bool> {
-        ensure!(target.valid(), "bad target");
-        let body = match target {
-            Network::Dns { service } => run(SETUP, &["-getdnsservers", service])?,
-            Network::Socks { service, .. } => run(SETUP, &["-getsocksfirewallproxy", service])?,
-            Network::Vpn { uuid } => run(SCUTIL, &["--nc", "status", uuid])?,
-        };
-        parse_state(target, &body)
+        ensure!(unsafe { libc::geteuid() } == 0, "system mode required");
+        observe_macos(target)
     }
     fn active_for_restore(&mut self, target: &Network) -> Result<bool> {
         let Network::Vpn { uuid } = target else {

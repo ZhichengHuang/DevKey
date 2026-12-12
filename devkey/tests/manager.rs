@@ -726,9 +726,9 @@ fn wake_restores_the_network_and_invalidates_all_live_decisions() {
     let grants = snap["grants"].as_array().unwrap();
     assert_eq!(grants.len(), 3);
     assert!(
-        grants
-            .iter()
-            .all(|g| g["state"] == "revoked" && g["remaining"] == 0)
+        grants.iter().all(|g| g["state"] == "revoked"
+            && g["remaining"] == 0
+            && g["revokedByPhone"] == false)
     );
     assert!(m.phone(sign(&pending.unwrap(), "once"), t).is_err());
     let fresh = m

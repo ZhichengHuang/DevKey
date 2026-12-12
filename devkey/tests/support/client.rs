@@ -1,4 +1,4 @@
-//! Exercise only the preview MCP through a temporary, offline Codex profile.
+//! Exercise one explicitly selected MCP service through a temporary, offline Codex profile.
 //! The paired-device test never creates a signing key or starts a server.
 use serde_json::{Value, json};
 use std::{
@@ -52,13 +52,18 @@ pub fn command(home: &Path, name: &str) -> Command {
 pub type Tool<'a> = dyn FnMut(i32, &str, Value, bool) -> Value + 'a;
 pub fn run(session: &mut Session, bin: &str, service: &Path, exercise: impl FnOnce(&mut Tool<'_>)) {
     assert!(Path::new(bin).is_absolute() && service.is_absolute());
-    let home = &session.home;
-    let codex = home.join("codex");
-    let command = |name: &str| command(home, name);
     let config = include_str!("../../codex/config.example.toml").replace(
         "\"/absolute/path/to/DevKey/devkey/target/debug/devkey\"",
         &json!(bin).to_string(),
     );
+    let config = format!("{config}\nenv = {{ DEVKEY_HOME = {} }}\n", json!(service));
+    run_profile(session, &config, exercise);
+}
+
+pub fn run_profile(session: &mut Session, config: &str, exercise: impl FnOnce(&mut Tool<'_>)) {
+    let home = &session.home;
+    let codex = home.join("codex");
+    let command = |name: &str| command(home, name);
     // Keep any app-server model discovery or connection warmup on loopback.
     let offline = r#"model_provider = "devkey-test"
 [model_providers.devkey-test]
@@ -67,14 +72,7 @@ base_url = "http://127.0.0.1:1/v1"
 wire_api = "responses"
 supports_websockets = false
 "#;
-    fs::write(
-        codex.join("config.toml"),
-        format!(
-            "{offline}\n{config}\nenv = {{ DEVKEY_HOME = {} }}\n",
-            json!(service)
-        ),
-    )
-    .unwrap();
+    fs::write(codex.join("config.toml"), format!("{offline}\n{config}\n")).unwrap();
     let inventory = command("codex")
         .args(["mcp", "list", "--json"])
         .output()

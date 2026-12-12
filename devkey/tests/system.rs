@@ -1,0 +1,521 @@
+//! Explicit operator-assisted acceptance only. No signing, sudo, daemon
+//! startup, raw setting writes, user-supplied executables or policy changes.
+#[allow(dead_code)]
+#[path = "support/client.rs"]
+mod client;
+#[path = "support/network_probe.rs"]
+mod network_probe;
+
+use anyhow::{Context, Result, ensure};
+use devkey::{Scope, network::observe_macos, now};
+use devkey_protocol::Network;
+use network_probe::{End, Plan, Step};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{self, IsTerminal},
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::Path,
+    process::Command,
+    time::Duration,
+};
+
+const APP: &str = "/Applications/DevKey.app";
+const HOME: &str = "/Library/DevKey";
+const PROFILE: &str = r#"[mcp_servers.devkey]
+command = "/Applications/DevKey.app/Contents/Helpers/devkey"
+args = ["--system", "mcp"]
+startup_timeout_sec = 10
+tool_timeout_sec = 45
+"#;
+
+fn selection(target: &str, end: &str) -> Result<(Network, End)> {
+    let (op, resource) = target
+        .split_once(':')
+        .context("expected operation:system|target|300s")?;
+    let (target, preview) = Network::parse(op, resource).context("invalid exact system target")?;
+    ensure!(!preview, "system target required");
+    let end = match end {
+        "deny" => End::Deny,
+        "finish" => End::Finish,
+        "revoke" => End::Revoke,
+        _ => anyhow::bail!("select deny, finish or revoke"),
+    };
+    Ok((target, end))
+}
+
+fn check_bundle_owner(path: &Path) -> Result<()> {
+    let m = fs::symlink_metadata(path)?;
+    ensure!(
+        m.uid() == 0 && (m.is_dir() || m.is_file()),
+        "expected a root-owned release"
+    );
+    if m.is_dir() {
+        for entry in fs::read_dir(path)? {
+            check_bundle_owner(&entry?.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn trusted_installation(uid: u32) -> Result<()> {
+    ensure!(
+        cfg!(all(target_os = "macos", target_arch = "aarch64")) && uid != 0,
+        "requires ordinary user on Apple Silicon macOS"
+    );
+    ensure!(
+        io::stdin().is_terminal(),
+        "local interactive terminal required"
+    );
+    for path in [APP, HOME] {
+        let meta = fs::symlink_metadata(path)?;
+        ensure!(
+            meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0,
+            "expected root-owned installation"
+        );
+    }
+    let meta = fs::symlink_metadata(Path::new(HOME).join("control.sock"))?;
+    ensure!(
+        meta.file_type().is_socket() && meta.uid() == uid && meta.mode() & 0o7777 == 0o600,
+        "unexpected system socket"
+    );
+    // Reuse the release checker for Team ID, helper, expected plists,
+    // Hardened Runtime, notarization ticket and Gatekeeper checks.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../xtask/Cargo.toml");
+    let check = Command::new(env!("CARGO"))
+        .args(["run", "--locked", "--manifest-path"])
+        .arg(manifest)
+        .args(["--", "mac-verify", APP])
+        .status()?;
+    ensure!(check.success(), "installed release verification failed");
+    check_bundle_owner(Path::new(APP))
+}
+
+// Read-only local service status, from a root peer. An independent platform
+// read is also required. The root-only policy, journal and log stay private.
+fn query(kind: &str) -> Result<Value> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    ensure!(
+        matches!(kind, "status" | "check-network"),
+        "unexpected diagnostic"
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let mut socket =
+                tokio::net::UnixStream::connect(Path::new(HOME).join("control.sock")).await?;
+            ensure!(socket.peer_cred()?.uid() == 0, "expected a system service");
+            socket
+                .write_all(format!("{}\n", json!({"kind":kind})).as_bytes())
+                .await?;
+            let mut data = Vec::new();
+            BufReader::new(socket)
+                .take(262144)
+                .read_until(b'\n', &mut data)
+                .await?;
+            ensure!(data.last() == Some(&b'\n'), "truncated system status");
+            let reply: Value = serde_json::from_slice(&data)?;
+            ensure!(
+                reply["result"].is_object() && reply.get("error").is_none(),
+                "system query rejected"
+            );
+            Ok(reply["result"].clone())
+        })
+        .await
+        .context("system query timed out")?
+    })
+}
+
+fn journal() -> Result<bool> {
+    match fs::symlink_metadata(Path::new(HOME).join("pending-network.json")) {
+        Ok(m) => {
+            ensure!(
+                m.is_file() && m.uid() == 0 && m.nlink() == 1 && m.mode() & 0o7777 == 0o600,
+                "unsafe recovery record"
+            );
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn verify_snapshot(
+    plan: &Plan<'_>,
+    step: Step,
+    scope: Option<&Scope>,
+    status: &Value,
+    active: bool,
+    pending: bool,
+) -> Result<()> {
+    let applied = step == Step::Applied;
+    ensure!(
+        !plan.preview
+            && status["mac"] == plan.mac
+            && status["uid"] == plan.uid
+            && status["project"] == plan.project
+            && status["service"]
+                .as_str()
+                .is_some_and(|s| s == "network-only" || s.starts_with("devkey.test."))
+            && status["phoneRevoked"] == false
+            && status["stopped"] == false
+            && status["recoveryRequired"] == false,
+        "identity changed or service stopped"
+    );
+    ensure!(
+        active == applied && pending == applied,
+        "OS or journal does not match expected phase"
+    );
+    let expected = if applied {
+        json!(plan.target)
+    } else {
+        Value::Null
+    };
+    ensure!(
+        status.get("pendingNetwork") == Some(&expected),
+        "unexpected pending target"
+    );
+    let grants = status["grants"].as_array().context("missing grants")?;
+    if matches!(step, Step::Baseline | Step::Restored) {
+        ensure!(
+            scope.is_none() && grants.is_empty(),
+            "finish other tasks first"
+        );
+    } else {
+        let [grant] = grants.as_slice() else {
+            anyhow::bail!("unexpected concurrent operation")
+        };
+        ensure!(
+            grant["scope"] == json!(scope.context("missing request")?)
+                && grant["revokedByPhone"] == false
+                && grant["remaining"] == if applied { 0 } else { 1 }
+                && grant["scope"]["resource"] == plan.target.resource(false)
+                && grant["scope"]["operation"] == plan.target.operation()
+                && grant["state"] == if applied { "applied" } else { "active" },
+            "unexpected live target"
+        );
+    }
+    Ok(())
+}
+
+fn observe(plan: &Plan<'_>, step: Step, scope: Option<&Scope>) -> Result<()> {
+    // Only read settings. Never attempt an alternative write if the service
+    // reports an error, the VPN is transitioning or the baseline has changed.
+    let active = observe_macos(plan.target)
+        .context("cannot read macOS network settings as the current user")?;
+    let pending = journal()?;
+    verify_snapshot(plan, step, scope, &query("status")?, active, pending)?;
+    if matches!(step, Step::Baseline | Step::Restored) {
+        let report = query("check-network")?;
+        let checks = report["checks"]
+            .as_array()
+            .context("missing system targets")?;
+        ensure!(
+            report["preview"] == false
+                && report["stopped"] == false
+                && report["recoveryRequired"] == false
+                && checks
+                    .iter()
+                    .any(|c| c["target"] == json!(plan.target) && c["readiness"] == "ready"),
+            "target not ready"
+        );
+    }
+    eprintln!("系统核验 {step:?} · 目标已启用 {active} · 恢复记录存在 {pending}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a verified installed release, isolated network, interactive Apple Silicon Mac and paired iPhone"]
+fn paired_system_network() -> Result<()> {
+    let (target, end) = selection(
+        &env::var("DEVKEY_SYSTEM_TARGET")?,
+        &env::var("DEVKEY_SYSTEM_END")?,
+    )?;
+    let uid = unsafe { libc::geteuid() };
+    trusted_installation(uid)?;
+    let status = query("status")?;
+    let mac = status["mac"].as_str().context("missing Mac ID")?;
+    let project = status["project"].as_str().context("missing project")?;
+    let plan = Plan {
+        preview: false,
+        mac,
+        uid,
+        project,
+        target: &target,
+        end,
+    };
+    observe(&plan, Step::Baseline, None)?;
+    eprintln!(
+        "实机验收 · Mac {mac} · 项目 {project} · 用户 {uid}\n目标 {} {} · {end:?}",
+        target.operation(),
+        target.resource(false)
+    );
+    let confirm = if end == End::Deny { "DENY" } else { "APPLY" };
+    eprintln!(
+        "仅限隔离测试机。批准后可能改变真实网络并导致断线。确认目标与本地恢复条件后输入 {confirm}，其他输入取消。"
+    );
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    ensure!(line.trim() == confirm, "cancelled");
+    let mut session = client::Session::new();
+    let start = now();
+    let mut observations = Vec::new();
+    let mut result = None;
+    client::run_profile(&mut session, PROFILE, |tool| {
+        result = Some(plan.exercise(
+            tool,
+            20,
+            |step, scope| {
+                observe(&plan, step, scope)?;
+                observations.push(format!("{step:?}"));
+                Ok(())
+            },
+            |scope, decision| {
+                let action = match decision {
+                    "once" => "只批准一次",
+                    "deny" => "点拒绝，不要批准",
+                    "revoke" => "已确认系统变更。请在 60 秒内从手机撤销",
+                    _ => unreachable!(),
+                };
+                eprintln!(
+                    "请在 iPhone 刷新并核对申请 {}、目标 {}、理由「{}」，{action}。",
+                    scope.id, scope.resource, scope.reason
+                );
+            },
+        ));
+    });
+    result.context("Codex session unavailable")??;
+    println!(
+        "{}",
+        json!({"test":"installed-network-v1","preview":false,"operation":target.operation(),
+        "end":format!("{end:?}"),"observations":observations,"startedAt":start,"finishedAt":now()})
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+
+    const DNS: &str = "network.dns:system|Wi-Fi|127.0.0.1|300s";
+
+    #[test]
+    fn selection_requires_an_exact_system_target_and_scenario() {
+        for target in
+            serde_json::from_str::<Vec<Network>>(include_str!("../macos/network.example.json"))
+                .unwrap()
+        {
+            let key = format!("{}:{}", target.operation(), target.resource(false));
+            for (mode, end) in [
+                ("deny", End::Deny),
+                ("finish", End::Finish),
+                ("revoke", End::Revoke),
+            ] {
+                assert_eq!(selection(&key, mode).unwrap(), (target.clone(), end));
+            }
+        }
+        for invalid in [
+            "network.dns",
+            "network.dns:preview|Wi-Fi|127.0.0.1|300s",
+            "network.dns:system|Wi-Fi|127.0.0.1|301s",
+            "network.dns:system|Wi-Fi|127.0.0.1|300s|extra",
+            "network.dns:system|-Wi-Fi|127.0.0.1|300s",
+            "network.socks:system|Wi-Fi|127.0.0.1:80|300s",
+            "network.socks:system|Wi-Fi|localhost:1080|300s",
+            "network.vpn:system|profile|300s",
+            "service.restart:system|Wi-Fi|127.0.0.1|300s",
+        ] {
+            assert!(selection(invalid, "finish").is_err());
+        }
+        assert!(selection(DNS, "").is_err());
+    }
+
+    fn plan(target: &Network, end: End) -> Plan<'_> {
+        Plan {
+            preview: false,
+            mac: "mac",
+            uid: 501,
+            project: "proj",
+            target,
+            end,
+        }
+    }
+
+    fn baseline() -> Value {
+        json!({"service":"network-only","mac":"mac","uid":501,"project":"proj",
+            "phoneRevoked":false,"stopped":false,"recoveryRequired":false,
+            "pendingNetwork":null,"grants":[]})
+    }
+
+    #[test]
+    fn invalid_baseline_or_incomplete_restoration_fails_closed() {
+        let target = selection(DNS, "finish").unwrap().0;
+        let p = plan(&target, End::Finish);
+        for step in [Step::Baseline, Step::Restored] {
+            let check = |status: &Value, active, pending| {
+                verify_snapshot(&p, step, None, status, active, pending)
+            };
+            check(&baseline(), false, false).unwrap();
+            assert!(check(&baseline(), true, false).is_err());
+            assert!(check(&baseline(), false, true).is_err());
+            for (key, bad) in [
+                ("mac", json!("other")),
+                ("project", json!("test")),
+                ("uid", json!(0)),
+                ("stopped", json!(true)),
+                ("phoneRevoked", json!(true)),
+                ("service", json!("preview")),
+                ("recoveryRequired", json!(true)),
+                ("pendingNetwork", json!(target)),
+                ("grants", json!([{}])),
+            ] {
+                let mut status = baseline();
+                status[key] = bad;
+                assert!(check(&status, false, false).is_err());
+                status.as_object_mut().unwrap().remove(key);
+                assert!(check(&status, false, false).is_err());
+            }
+        }
+    }
+
+    fn request(target: &Network, reason: &str) -> Scope {
+        Scope {
+            mac: "mac".into(),
+            uid: 501,
+            project: "proj".into(),
+            id: "request".into(),
+            session: "connection".into(),
+            operation: target.operation().into(),
+            resource: target.resource(false),
+            reason: reason.into(),
+            deadline: now() + 120,
+        }
+    }
+
+    #[test]
+    fn real_setting_record_and_request_must_match() {
+        let target = selection(DNS, "finish").unwrap().0;
+        let p = plan(&target, End::Finish);
+        let scope = request(&target, "test");
+        let check = |status: &Value, active, pending| {
+            verify_snapshot(&p, Step::Applied, Some(&scope), status, active, pending)
+        };
+        let mut status = baseline();
+        status["pendingNetwork"] = json!(target);
+        status["grants"] =
+            json!([{"scope":scope,"state":"applied","remaining":0,"revokedByPhone":false}]);
+        check(&status, true, true).unwrap();
+        assert!(check(&status, true, false).is_err());
+        assert!(check(&status, false, true).is_err());
+        for (pointer, value) in [
+            ("/pendingNetwork/service", json!("Other")),
+            ("/grants/0/scope/session", json!("different")),
+            ("/grants/0/state", json!("active")),
+            ("/grants/0/remaining", json!(1)),
+            ("/grants/0/revokedByPhone", json!(true)),
+        ] {
+            let mut bad = status.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(check(&bad, true, true).is_err());
+        }
+        status["grants"].as_array_mut().unwrap().push(json!({}));
+        assert!(check(&status, true, true).is_err());
+    }
+
+    #[test]
+    fn failed_or_interrupted_probe_attempts_finish_and_checks_restoration() {
+        // In-memory fault injection only. No OS access, Codex or signing.
+        for fault in [
+            "deny",
+            "wrong-session",
+            "wrong-decision",
+            "interrupted",
+            "bad-receipt",
+            "bad-status",
+            "read-failed",
+            "wake",
+            "restore-failed",
+            "finish-failed",
+        ] {
+            let target = selection(DNS, "finish").unwrap().0;
+            let end = match fault {
+                "deny" | "wrong-decision" => End::Deny,
+                "wake" => End::Revoke,
+                _ => End::Finish,
+            };
+            let mut scope = request(&target, "");
+            let until = now() + 300;
+            let mut statuses = 0;
+            let mut calls = Vec::new();
+            let mut observations = Vec::new();
+            let mut rpc = |_: i32, name: &str, args: Value, _: bool| {
+                calls.push(name.to_owned());
+                match name {
+                    "mac_list_operations" => json!({"preview":false,"project":"proj","network":[
+                        {"operation":target.operation(),"resource":target.resource(false),"seconds":300}]}),
+                    "mac_request_network" => {
+                        scope.reason = args["reason"].as_str().unwrap().into();
+                        json!({"scope":scope,"state":"waiting","revokedByPhone":false,"remaining":0})
+                    }
+                    "mac_status" => {
+                        statuses += 1;
+                        if fault == "wrong-session" {
+                            scope.session = "other".into();
+                        }
+                        let state = match statuses {
+                            1 if fault == "deny" => "denied",
+                            1 => "active",
+                            2 => "applied",
+                            _ => "revoked",
+                        };
+                        let expires = if statuses == 1 {
+                            now() + 60
+                        } else if fault == "bad-status" {
+                            until + 1
+                        } else {
+                            until
+                        };
+                        json!({"state":state,"scope":scope,"remaining":u8::from(state=="active"),
+                            "until":expires,"revokedByPhone":false})
+                    }
+                    "mac_perform" => {
+                        assert_ne!(fault, "interrupted", "simulated RPC interruption");
+                        json!({"state":"applied","preview":false,"remaining":0,"until":until,
+                            "callId":args["callId"],"ok":true,"auditRecorded":fault!="bad-receipt"})
+                    }
+                    "mac_finish" => json!({"finished":fault!="finish-failed"}),
+                    _ => unreachable!(),
+                }
+            };
+            let result = plan(&target, end).exercise(
+                &mut rpc,
+                20,
+                |step, _| {
+                    observations.push(step);
+                    ensure!(
+                        !matches!(
+                            (step, fault),
+                            (Step::Applied, "read-failed") | (Step::Restored, "restore-failed")
+                        ),
+                        "observation failed"
+                    );
+                    Ok(())
+                },
+                |_, _| {},
+            );
+            assert_eq!(calls.last().unwrap(), "mac_finish", "{fault}");
+            assert_eq!(observations.last(), Some(&Step::Restored), "{fault}");
+            assert_eq!(
+                calls.iter().filter(|s| *s == "mac_perform").count(),
+                usize::from(!matches!(
+                    fault,
+                    "deny" | "wrong-session" | "wrong-decision"
+                )),
+                "{fault}"
+            );
+            assert_eq!(result.is_ok(), fault == "deny", "{fault}");
+        }
+    }
+}

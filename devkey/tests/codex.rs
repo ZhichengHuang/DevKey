@@ -1,6 +1,8 @@
 //! Optional test with the installed Codex binary. No model turn or API key.
 #[path = "support/client.rs"]
 mod client;
+#[path = "support/network_probe.rs"]
+mod network_probe;
 mod support;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use p256::ecdsa::SigningKey;
@@ -177,5 +179,62 @@ fn codex_discovers_and_calls_devkey() {
                 }
             );
         });
+        use network_probe::{End, Plan, Step};
+        let profiles: Vec<devkey_protocol::Network> =
+            serde_json::from_str(include_str!("../macos/network.example.json")).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let mut seq = 2000;
+        for target in &profiles {
+            for end in [End::Deny, End::Finish, End::Revoke] {
+                let mut steps = Vec::new();
+                Plan {
+                    preview: true,
+                    mac,
+                    uid,
+                    project: "Codex",
+                    target,
+                    end,
+                }
+                .exercise(
+                    tool,
+                    seq,
+                    |step, _| {
+                        steps.push(step);
+                        if step == Step::Applied {
+                            let stored: devkey_protocol::Network =
+                                serde_json::from_slice(&fs::read(&journal)?)?;
+                            assert_eq!(stored, *target);
+                        } else {
+                            assert!(!journal.try_exists()?);
+                        }
+                        Ok(())
+                    },
+                    |scope, action| {
+                        post(&signed(
+                            &approver,
+                            action,
+                            &scope.id,
+                            &scope.message(action),
+                        ));
+                    },
+                )
+                .unwrap();
+                if end == End::Deny {
+                    assert_eq!(steps, [Step::Baseline, Step::Restored]);
+                } else {
+                    assert_eq!(
+                        steps,
+                        [
+                            Step::Baseline,
+                            Step::Approved,
+                            Step::Applied,
+                            Step::Restored
+                        ]
+                    );
+                }
+                println!("Codex preview {} {end:?} passed", target.operation());
+                seq += 1000;
+            }
+        }
     });
 }

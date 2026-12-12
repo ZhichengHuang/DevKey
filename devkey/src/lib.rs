@@ -89,6 +89,8 @@ pub struct Grant {
     pub scope: Scope,
     state: &'static str,
     remaining: u8,
+    #[serde(rename = "revokedByPhone")]
+    revoked_by_phone: bool,
     until: u64,
     #[serde(skip)]
     calls: HashMap<String, Value>,
@@ -408,6 +410,7 @@ impl<H: Handler> Manager<H> {
             g.lease = (status == "active").then(|| issuer::Lease::new(&p.action, at));
         }
         g.state = status;
+        g.revoked_by_phone = p.action == "revoke";
         g.remaining = uses;
         g.until = at + lifetime;
         self.restore_if_idle();
@@ -472,6 +475,7 @@ impl<H: Handler> Manager<H> {
             scope,
             state: "waiting",
             remaining: 0,
+            revoked_by_phone: false,
             until: at + 120,
             calls: HashMap::new(),
             lease: None,
