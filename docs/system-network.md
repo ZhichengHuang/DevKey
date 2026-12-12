@@ -1,0 +1,76 @@
+# 在 Apple Silicon Mac 和 iPhone 上验收真实网络变更
+
+仅在**隔离的测试 Mac** 上操作。一次只选一个目标、一种场景。批准后可能断网，须有人在 Mac 旁边，能直接查看系统设置和恢复原值。只想试用审批时，请先跑[普通用户预览](paired.md)，无需开通系统服务。
+
+这里验证已安装应用、系统服务、Codex CLI 和配对手机之间的审批与恢复。测试通过临时 Codex 配置调用应用内的 `--system mcp`，不会调用模型、生成手机签名、安装服务、修改策略或请求管理员密码。网络写入只通过现有系统服务，操作范围由管理员预先确定。macOS 对系统扩展、VPN 和隐私的授权仍按系统要求办理。
+
+## 先核对安装和测试条件
+
+1. 使用 macOS 14 或更新版本、稳定版 Rust、Xcode 及 Codex CLI。自动化使用 Codex 0.177.3。请在对应应用版本的可信源码根目录操作。验证包内为 DevKey/source。测试需使用包含 `revokedByPhone` 字段的服务。
+2. 按[发行检查](release.md)和[系统安装](install.md#系统模式的准入条件)完成签名、公证、装订和安装。应用固定在 /Applications/DevKey.app，应用及包内文件均应归 root 所有，管理员应先检查所有者、写权限和访问控制列表。系统服务目录为 /Library/DevKey。预览包缺少系统服务，无法通过检查。
+3. 用[已签名的 iPhone 真机应用](apple.md#iphone-真机)配对**系统模式**的 Mac ID 和公钥。按[加密桥说明](bridge.md)将测试域名的 HTTPS POST /devkey/v2 转发至 Mac 回环端口 8792。若已在桌面启用服务，勿再手动启动。确认手机刷新正常，结束其他任务。远程验收另需在手机使用蜂窝网络时复测。
+4. 用管理员批准的普通用户在 Mac 本机交互终端执行下列命令。将 Team ID 占位值换成你从开发者账户核实的十位标识。不要使用 sudo，也无需把私钥、密码或配对码传给脚本。
+
+```sh
+export DEVKEY_APPLE_TEAM_ID='A1B2C3D4E5'
+helper='/Applications/DevKey.app/Contents/Helpers/devkey'
+codex --version
+"$helper" --system status
+"$helper" --system check-network
+```
+
+核对 Mac ID、项目、用户与手机指纹。grants 为空、pendingNetwork 为 null，preview、stopped、phoneRevoked、recoveryRequired 均应在各自报告中为 false。记录目标初始设置和本地恢复步骤。只选 checks 内 readiness 为 ready 的目标。检查配置符合[初始条件](network.md)，并单独确认本机解析器、代理或 VPN 的可信性和可用性。
+
+## 选定一个已登记目标
+
+对照 check-network 输出的 target 对象，用下面格式填写 DEVKEY_SYSTEM_TARGET。服务名、端口和 UUID 需要完全匹配。命令只传递期望值，不能注册或修改服务上的目标。
+
+| 已登记的目标 | 期望值示例 | 执行和恢复时应观察到的设置 |
+| --- | --- | --- |
+| socks，Wi-Fi，端口 1080 | `network.socks:system\|Wi-Fi\|127.0.0.1:1080\|300s` | 预置的无认证本机 SOCKS 从关闭到开启，再关闭，地址和端口不变 |
+| dns，Wi-Fi | `network.dns:system\|Wi-Fi\|127.0.0.1\|300s` | 从自动 DNS 到 127.0.0.1，再恢复自动 DNS |
+| vpn，已有 scutil 配置 | `network.vpn:system\|00000000-0000-4000-8000-000000000001\|300s` | 从 Disconnected 到 Connected，再回到 Disconnected。请替换示例 UUID |
+
+例如，只有第一项完全匹配时才能使用以下值。单引号要保留，避免终端解释竖线。
+
+```sh
+export DEVKEY_SYSTEM_TARGET='network.socks:system|Wi-Fi|127.0.0.1:1080|300s'
+```
+
+## 分轮操作
+
+每轮先核对终端的 Mac、用户、项目、目标和场景。确认后才启动 Codex。iPhone 上点「刷新申请」，核对「修改 Mac 网络」、Mac ID、用户、项目、申请编号、目标和本次理由。只在全部匹配时按本轮要求操作。申请在 120 秒后失效。任何不符请拒绝并停止本轮。
+
+**第一轮，拒绝。** 在 Mac 输入 `DENY`，在手机点拒绝。测试应收到 denied，跳过执行并核对初始状态。误点批准也不应调用 mac_perform，本轮按失败处理。
+
+```sh
+DEVKEY_SYSTEM_END=deny cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
+```
+
+**第二轮，正常结束。** 在 Mac 输入 `APPLY`，核对手机上的新申请并批准一次。测试在确认变更后立即通过 mac_finish 结束会话并核验恢复。
+
+```sh
+DEVKEY_SYSTEM_END=finish cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
+```
+
+**第三轮，手机撤销。** 在 Mac 输入 `APPLY`，批准一次。等终端提示已确认系统变更，再在手机刷新，找到同一申请的「网络测试中」，在 60 秒内撤销。超时、休眠、服务停止或其他原因导致的授权失效均不能算作手机撤销。
+
+```sh
+DEVKEY_SYSTEM_END=revoke cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
+```
+
+每轮结束均重新查看系统设置、status 和 check-network。确认恢复后才开始下一轮。对 DNS、SOCKS 和 VPN 分别执行三轮，共九项。不能满足初始条件时将对应项记录为未验收，不要为了通过检查去覆盖已有网络配置。
+
+## 失败或断线时
+
+- 在 Mac 检查系统设置和 `"$helper" --system status`。手机可达时撤销原申请。如仍未恢复或状态不确定，在 Mac 点击紧急停止，或运行 `"$helper" --system stop`。这会停止该服务的所有授权。
+- 测试发现回执异常、检查失败或等待超时后会尝试 mac_finish，并再次检查恢复状态。进程被强制终止、服务失联或设备休眠时无法保证执行这一步。不要依赖手机连接或 300 秒时限来保证恢复。
+- 如有残留，按[恢复说明](network.md#恢复与限制)人工核对并恢复到记录的初始设置。保留 pending-network.json。确认恢复、检查失败原因后再重新启用服务。普通用户无法读取相关系统设置时应中止验收，勿提权运行测试或放宽策略文件权限。
+
+## 判断结果
+
+每轮需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。拒绝场景应包含 Baseline、Restored。批准场景还应在两者之间依次看到 Approved、Applied。记录源码版本、应用摘要、设备及系统版本、Codex 版本、网络类型、手机操作与恢复后的人工检查结果。只保存必要的脱敏信息。原始终端输出含本机和申请标识，请勿公开上传。
+
+测试会对照 Codex 回执、系统服务中同一会话的授权、恢复文件的存在与权限，以及普通用户进程读到的 macOS 设置。它复用服务的解析规则，只读取目标状态和文件元数据，不读取管理员的恢复文件内容和审计日志。只在服务校验了针对该申请的手机撤销签名时，revokedByPhone 才为 true。
+
+这些结果只覆盖设置变更及恢复。流量是否实际经过代理、DNS 解析结果、VPN 路由、Face ID 和公网连通性、睡眠与崩溃恢复、升级卸载、真实 Codex 开发任务仍需分项验收。常规 CI 使用模拟网络和临时签名密钥，跳过本页的实机操作。

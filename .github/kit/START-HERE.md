@@ -12,6 +12,7 @@ cat BUILDS
 cargo test --locked --manifest-path source/devkey/Cargo.toml --lib
 cargo test --locked --manifest-path source/devkey/Cargo.toml --bin devkey
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test paired
+cargo test --locked --manifest-path source/devkey/Cargo.toml --test system
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test preview
 cargo test --locked --manifest-path source/gateway/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
@@ -50,6 +51,10 @@ xcrun simctl launch booted dev.devkey.phone
 参照 source/docs/paired.md 分两轮核验手机主动撤销与 Mac 唤醒恢复。仅在 Apple Silicon Mac 上使用已签名的真机应用、已配对的普通用户预览服务和 Codex CLI 运行。测试会在终端显示申请，请在 iPhone 核实对应的模拟目标、项目和申请编号。休眠会撤销本服务的其他授权，请先结束其他任务。上方的 paired 命令只检查日志判定，真实配对测试默认跳过。网络设置仍为模拟。
 
 换机前参照 source/docs/devices.md 核对撤销结果和网络恢复状态。上面的 --bin devkey 在临时目录验证系统策略换机、指纹拒绝和撤销记录恢复。正式系统换机仅限已公证安装的应用，由管理员停服后在 Mac 上核对新旧指纹。升级或回滚时请同时保留最近两份撤销清单和数量下限文件。
+
+## 真实网络操作的验收条件
+
+上面的 system 命令只检查输入、状态和失败处理，真实操作默认跳过。codex 命令在模拟环境对 DNS、SOCKS、VPN 各验证拒绝、正常结束和手机撤销。需进一步验收真实设置时，请在隔离的 Apple Silicon Mac 安装独立签名、公证和装订的正式构建，配对已签名的 iPhone 应用后按 source/docs/system-network.md 逐项操作。当前包内的预览应用无法执行此流程。网络切换可能中断远程连接，请保留 Mac 本机控制权。
 
 ## 测试令牌的实时状态
 

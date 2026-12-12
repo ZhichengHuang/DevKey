@@ -36,7 +36,7 @@ shasum -a 256 --check SHA256SUMS
 
 仅限具备管理员权限的测试人员在隔离环境中验收。当前预览包不含 LaunchDaemon，正式分发必须先完成签名、公证和真机验收。不要直接把仓库中的 plist 复制到系统路径。程序通过 SMAppService 注册应用包内的服务。
 
-1. 按[正式版发布流程](release.md)检查最终下载包，用 mac-verify 核对可信 Team ID、公证票据和系统信任结果，再把应用安装到受管理员控制的 /Applications。检查目标网络服务、VPN 与测试代理确实受信任。
+1. 按[正式版发布流程](release.md)检查最终下载包，用 mac-verify 核对可信 Team ID、公证票据和系统信任结果，再把应用安装到受管理员控制的 /Applications/DevKey.app，核对应用及内部文件均归 root 所有，普通用户无法写入或替换。检查目标网络服务、VPN 与测试代理确实受信任。
 2. 用要接入 Codex 的普通用户运行包内的 `Contents/Helpers/devkey --system init PROJECT READER.APPROVER`，将标准输出保存到私有目录中的 config.json，核对实际 UID、项目、Mac ID 与手机公钥。此命令只生成配置，不启动系统进程。默认 service 为 network-only。只有确实需要重启管理员预置的测试服务，才额外传入一个 devkey.test.* 标签。
 3. 管理员独立审查 config.json 和 [network.json](network.md)，检查没有多余的授权项。首次安装时可在只含审核后文件的私有目录中使用下列命令。若 /Library/DevKey 已存在，先执行下面的升级流程，禁止直接覆盖。仅在确定需要网络操作时安装 network.json。
 
@@ -48,6 +48,7 @@ sudo /usr/bin/install -o root -g wheel -m 0600 network.json /Library/DevKey/netw
 
 4. 在 DevKey 中切到系统服务，再进入「接入设置」点击启用。管理员在 macOS 系统设置中核准授权服务，返回 DevKey 再次启用以注册当前用户的手机桥。系统桥转发到 8792。重新复制配对码和 Codex 配置，检查 command 指向稳定安装位置，args 是 `["--system", "mcp"]`。
 5. 程序不会放宽 sudo、隐私或系统扩展授权。网络与 VPN 操作范围见[限制](network.md)。常驻进程中只有授权服务使用系统身份，桌面、Codex、桥接器均为普通用户进程。系统模式[离线更换手机](devices.md#系统模式)由管理员在本机单独执行。
+6. 完成安装后，按[系统网络实机验收](system-network.md)从拒绝场景开始，用普通用户核验 Codex 申请、手机审批和 macOS 网络设置恢复。
 
 ## 升级、回滚与卸载
 

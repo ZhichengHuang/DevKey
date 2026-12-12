@@ -35,13 +35,13 @@ cargo test --locked --manifest-path gateway/Cargo.toml
 cargo test --locked --manifest-path xtask/Cargo.toml
 ```
 
-测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 8 个工具、外部模型列表的拒绝路径和 SOCKS 测试流程。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 8 个工具、外部模型列表的拒绝路径和 DNS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共九种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
 ```
 
-已配对真机时，可按[手机撤销与 Mac 唤醒联调](docs/paired.md)使用隔离的 Codex 配置分别验证手机撤销和睡眠后的自动恢复。两轮均只使用预览服务。服务检测到睡眠后会撤销原有授权，恢复成功后需重新申请。
+已配对真机时，可按[手机撤销与 Mac 唤醒联调](docs/paired.md)使用隔离的 Codex 配置分别验证手机撤销和睡眠后的自动恢复。两轮均只使用预览服务。服务检测到睡眠后会撤销原有授权，恢复成功后需重新申请。已在隔离 Mac 安装公证版并配对系统服务的测试人员，还可以运行[真实网络变更与恢复验收](docs/system-network.md)。
 
 ### 命令行预览
 
