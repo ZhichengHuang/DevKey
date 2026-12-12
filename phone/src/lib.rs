@@ -376,7 +376,6 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let mac = signal(saved_code);
     let rows = signal(Vec::<Entry>::new());
     let choosing = signal(false);
-    let last = signal(None::<confirmation::Last>);
     let busy = signal(false);
     let pause_confirm = signal(None::<String>);
     let status = signal(
@@ -389,6 +388,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         }
         .to_owned(),
     );
+    let history = confirmation::History::new(status);
     let waiting = wait::Wait::new(status);
     let scan = scan::Scan::listen(book, status, move || {
         !unavailable
@@ -403,7 +403,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     });
     let reset = move || {
         scan.clear();
-        last.set(None);
+        history.clear();
         waiting.stop("已停止等待");
         rows.set(vec![]);
         choosing.set(false);
@@ -481,6 +481,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         !unavailable
             && !settings.get()
             && !accounts.get()
+            && !history.browsing()
             && rows.with(Vec::is_empty)
             && saved_site().is_some()
     };
@@ -519,11 +520,22 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     // Clearing the inbox removes the tapped button immediately. Keep the
     // request and its acknowledgement alive for the lifetime of this screen.
     let screen_owner = Owner::current();
-    let run = move |action: &'static str| {
+    let run = move |action: &'static str, lookup: Option<confirmation::Last>| {
         let read = matches!(action, "inbox" | receipt::QUERY);
         if busy.get() || unavailable || scan.reviewing() || (choosing.get() && !read) {
             return;
         }
+        if (action == receipt::QUERY) != lookup.is_some() || (history.browsing() && !read) {
+            return;
+        }
+        if let Some(prior) = &lookup
+            && !history.contains(prior)
+        {
+            status.set("本机查询入口已过期，请在 Mac 核实。".into());
+            return;
+        }
+        let from_list = history.browsing() && lookup.is_some();
+        history.close();
         waiting.stop("已停止等待");
         forget_pending.set(false);
         let h = host.get();
@@ -575,27 +587,25 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         if !read {
             // A cancelled biometric prompt must not leave the previous
             // decision's lookup button next to the new request's status.
-            last.set(None);
+            history.begin();
         }
         busy.set(true);
         rows.set(vec![]);
         choosing.set(false);
         status.set("处理中…".into());
         let exchange = async move {
+            let mut signed = false;
             let outcome = async {
-                let lookup = if action == receipt::QUERY {
-                    Some(last.get().context("no previous decision")?)
-                } else {
-                    None
-                };
                 let p = if let Some(prior) = &lookup {
+                    ensure!(history.contains(prior), "expired decision");
                     prior.query(&saved_site().context("no verified site")?, now())?
                 } else {
                     let p = request(&m, selected.as_ref(), action, now(), enclave::sign)?;
                     if !read {
                         let site = saved_site().context("no verified site")?;
                         let entry = selected.as_ref().context("no selection")?;
-                        last.set(Some(confirmation::Last::sent(site, entry, &p)?));
+                        history.remember(confirmation::Last::sent(site, entry, &p)?);
+                        signed = true;
                     }
                     p
                 };
@@ -608,7 +618,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 ensure!(host.get() == h && mac.get() == code, "Connection changed");
                 if let Some(prior) = lookup {
                     ensure!(
-                        Book::load()? == original && last.get().as_ref() == Some(&prior),
+                        Book::load()? == original && history.contains(&prior),
                         "site changed"
                     );
                     return prior.describe(&body);
@@ -665,9 +675,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             .await;
             busy.set(false);
             status.set(outcome.unwrap_or_else(|_| {
-                if action == receipt::QUERY {
+                if from_list {
+                    "未能核实所选决定。请在 Mac 核对原申请，勿重复提交。".into()
+                } else if action == receipt::QUERY {
                     "未能核实上次决定。记录可能已过期、服务重启或连接中断。请在 Mac 核实，勿重复提交。".into()
-                } else if !read && last.get().is_none() {
+                } else if !read && !signed {
                     "未发送决定。请核对申请有效期和生物识别结果。".into()
                 } else if !read
                     && let Some(entry) = selected
@@ -700,7 +712,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     theme().secondary
                 }
             })
-            .on_press(move || run(kind))
+            .on_press(move || run(kind, None))
             .child(text(label).text_color(move || {
                 if primary {
                     theme().primary_foreground
@@ -1100,17 +1112,20 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     }))
                     .child(text(move || status.get()))
                     .child(when(
-                        move || !settings.get() && last.get().is_some(),
+                        move || !settings.get(),
                         move || {
-                            button()
-                                .p_3()
-                                .rounded(px(12.))
-                                .disabled(move || busy.get())
-                                .bg(move || theme().secondary)
-                                .on_press(move || run(receipt::QUERY))
-                                .child(text(move || {
-                                    last.get().map(|l| l.label()).unwrap_or_default()
-                                }))
+                            history.panel(
+                                busy,
+                                status,
+                                move || {
+                                    waiting.stop("已停止等待");
+                                    pause_confirm.set(None);
+                                    choosing.set(false);
+                                    rows.set(vec![]);
+                                    status.set("按核对码、决定和完整编号选择记录。".into());
+                                },
+                                move |prior| run(receipt::QUERY, Some(prior)),
+                            )
                         },
                     ))
                     .child(when(

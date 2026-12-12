@@ -1,9 +1,11 @@
-//! A read-only lookup of the last signed decision on the selected site.
+//! A read-only lookup of recent signed decisions on the selected site.
 //! Drop the signature itself once sent. Never synthesize a second decision.
+mod history;
 use super::{B64, Entry, Phone, enclave, sites::Site};
 use anyhow::{Result, ensure};
 use base64::Engine;
 use devkey_protocol::{PAUSE_ENVIRONMENT, catalog, receipt};
+pub(super) use history::History;
 use uuid::Uuid;
 
 #[derive(Clone, PartialEq)]
@@ -13,6 +15,7 @@ pub(super) struct Last {
     code: String,
     action: String,
     digest: String,
+    operation: String,
     network: bool,
     // Present only if this verified network entry advertised the extension.
     receipt_preview: Option<bool>,
@@ -39,6 +42,7 @@ impl Last {
             code: entry.scope.check_code(),
             action: packet.action.clone(),
             digest: receipt::digest(packet),
+            operation: entry.scope.operation.clone(),
             network: entry.scope.operation.starts_with("network."),
         })
     }
@@ -66,6 +70,30 @@ impl Last {
         format!("核实上次决定 · {}", self.code)
     }
 
+    fn action_label(&self) -> Result<&'static str> {
+        Ok(match self.action.as_str() {
+            "deny" => "拒绝",
+            "revoke" => "撤销",
+            PAUSE_ENVIRONMENT => "暂停环境",
+            "once" => "允许一次",
+            devkey_protocol::NETWORK_ROUNDS if self.network => "同一目标 5 分钟内最多 3 轮",
+            "session" => "允许本次会话",
+            devkey_protocol::grant::VERIFY => "允许本机校验一次",
+            "issue" => "签发测试令牌",
+            "renewable" => "允许续期",
+            catalog::ACTION => "允许读取模型列表",
+            _ => anyhow::bail!("unexpected action"),
+        })
+    }
+
+    pub fn summary(&self) -> String {
+        let action = self.action_label().unwrap_or("未知决定");
+        format!(
+            "核实 · {} · {action}\n{}\n申请 {}",
+            self.code, self.operation, self.id
+        )
+    }
+
     pub fn describe(&self, body: &str) -> Result<String> {
         let (reply, progress) = if let Some(preview) = self.receipt_preview {
             let result: receipt::NetworkConfirmation = serde_json::from_str(body)?;
@@ -85,19 +113,14 @@ impl Last {
                 && reply.pause_saved.is_some() == (self.action == PAUSE_ENVIRONMENT),
             "wrong confirmation"
         );
-        let action = match self.action.as_str() {
-            "deny" if reply.state == "denied" => "拒绝",
-            "revoke" if reply.state == "revoked" => "撤销",
-            PAUSE_ENVIRONMENT if reply.state == "revoked" => "暂停环境",
-            "once" => "允许一次",
-            devkey_protocol::NETWORK_ROUNDS if self.network => "同一目标 5 分钟内最多 3 轮",
-            "session" => "允许本次会话",
-            devkey_protocol::grant::VERIFY => "允许本机校验一次",
-            "issue" => "签发测试令牌",
-            "renewable" => "允许续期",
-            catalog::ACTION => "允许读取模型列表",
-            _ => anyhow::bail!("unexpected action"),
-        };
+        match self.action.as_str() {
+            "deny" => ensure!(reply.state == "denied", "unexpected denial"),
+            "revoke" | PAUSE_ENVIRONMENT => {
+                ensure!(reply.state == "revoked", "unexpected revocation")
+            }
+            _ => (),
+        }
+        let action = self.action_label()?;
         let state = match reply.state.as_str() {
             "denied" if self.action == "deny" => "已拒绝",
             "revoked" => "已撤销",

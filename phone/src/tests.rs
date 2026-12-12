@@ -540,6 +540,7 @@ pub(super) mod reader {
 
     const MAC: &str = "00000000-0000-4000-8000-000000000001";
     thread_local! {
+        static CANCEL_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static EMPTY_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static SAVED: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
         static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -573,6 +574,9 @@ pub(super) mod reader {
                 || input.starts_with(b"devkey.receipt.v1\n")
                 || input.starts_with(b"devkey.network-receipt.v1\n")
         });
+        if decision && input.starts_with(b"devkey.mac.v1\nonce\n") && CANCEL_ONCE.replace(false) {
+            anyhow::bail!("cancelled signature");
+        }
         let sig: Signature =
             SigningKey::from_slice(&[if decision { 2 } else { 1 }; 32])?.sign(input);
         Ok(sig.to_der().as_bytes().to_vec())
@@ -916,6 +920,17 @@ pub(super) mod reader {
             server.lock().unwrap().0.snapshot()["grants"][0]["state"],
             "denied"
         );
+        app.press("最近决定 · 2").unwrap();
+        let prior = format!(
+            "核实 · {old_code} · 允许一次\nservice.restart\n申请 {}",
+            current.scope.id
+        );
+        app.wait_for(&prior).unwrap();
+        app.press(&prior).unwrap();
+        app.wait_for("未能核实所选决定。请在 Mac 核对原申请，勿重复提交。")
+            .unwrap();
+        assert!(app.shows(&format!("核实上次决定 · {code}")));
+        assert_eq!(network.requests().len(), 5);
         Ok(())
     }
 
@@ -1077,6 +1092,217 @@ pub(super) mod reader {
         )
         .unwrap();
         assert_eq!(network.requests().len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn history_separates_approval_and_revocation_for_the_same_network_task() -> Result<()> {
+        let dir = std::env::temp_dir().join(random());
+        std::fs::create_dir(&dir)?;
+        let controller =
+            devkey::network::Controller::recover(&dir, Box::<devkey::network::Preview>::default())?
+                .configure(vec![Network::Vpn { uuid: random() }])?;
+        let (mut app, transport, server) = configured_screen(
+            Duration::ZERO,
+            nsh_engine::Root::of::<WaitingApp>(),
+            Some(controller),
+        )?;
+        let session = random();
+        let proposal = server.lock().unwrap().0.local(
+            &session,
+            "mac_request_network",
+            json!({"operation":"network.vpn","reason":"test network"}),
+            now(),
+        )?;
+        let code = proposal["checkCode"].as_str().unwrap();
+        let id = proposal["scope"]["id"].as_str().unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for(&format!(
+            "Mac 已确认 · 已批准 · 核对码 {code}。请刷新查看状态"
+        ))
+        .unwrap();
+        let active = server.lock().unwrap().0.local(
+            &session,
+            "mac_perform",
+            json!({"id":id,"callId":"cycle"}),
+            now(),
+        )?;
+        assert_eq!(active["state"], "applied");
+        app.press("刷新申请").unwrap();
+        app.wait_for("撤销现有授权").unwrap();
+        app.press("撤销现有授权").unwrap();
+        app.wait_for(&format!(
+            "Mac 已确认 · 已撤销 · 核对码 {code}。请刷新查看状态"
+        ))
+        .unwrap();
+        assert!(!dir.join("pending-network.json").exists());
+        server.lock().unwrap().0.finish(&session);
+
+        let item = |action: &str| format!("核实 · {code} · {action}\nnetwork.vpn\n申请 {id}");
+        let proof = |action: &str| {
+            format!(
+                "Mac 已收到「{action}」 · 核对码 {code}\n申请 {id}\n授权状态 · 已撤销\n执行结果请在 Mac 核实。\n预览模拟 · 第 1 次启用尝试\n当时已核实恢复。当前连接请在 Mac 核查。"
+            )
+        };
+        app.press("最近决定 · 2").unwrap();
+        app.wait_for(&item("允许一次")).unwrap();
+        app.wait_for(&item("撤销")).unwrap();
+        assert_eq!(transport.requests().len(), 4);
+        app.press(&item("允许一次")).unwrap();
+        app.wait_for(&proof("允许一次")).unwrap();
+        let shortcut = format!("核实上次决定 · {code}");
+        app.press(&shortcut).unwrap();
+        app.wait_for(&proof("撤销")).unwrap();
+        app.press("最近决定 · 2").unwrap();
+        app.wait_for("清空本机查询入口").unwrap();
+        app.press("清空本机查询入口").unwrap();
+        app.wait_for("已清空本机查询入口。Mac 上的权限和记录未改变。")
+            .unwrap();
+        assert!(!app.shows(&shortcut) && !app.shows("最近决定 · 2"));
+        assert_eq!(transport.requests().len(), 6);
+        let lock = server.lock().unwrap();
+        assert_eq!(lock.1[1], id);
+        assert_eq!(lock.1[3], id);
+        assert_ne!(lock.1[4].split(':').nth(2), lock.1[5].split(':').nth(2));
+        std::fs::remove_dir(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn history_recovers_an_earlier_ambiguous_decision_after_a_newer_denial() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::from_secs(50))?;
+        let session = random();
+        let first = server.lock().unwrap().0.local(
+            &session,
+            "mac_request",
+            json!({"reason":"first build"}),
+            now(),
+        )?;
+        let code = first["checkCode"].as_str().unwrap();
+        let id = first["scope"]["id"].as_str().unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for("处理中…").unwrap();
+        app.fast_forward(Duration::from_secs(46)).unwrap();
+        app.wait_for(&format!("核实上次决定 · {code}")).unwrap();
+        server.lock().unwrap().0.finish(&session);
+        let second = server.lock().unwrap().0.local(
+            &random(),
+            "mac_request",
+            json!({"reason":"another build"}),
+            now(),
+        )?;
+        let latest = format!("核实上次决定 · {}", second["checkCode"].as_str().unwrap());
+        app.press("刷新申请").unwrap();
+        app.wait_for("拒绝").unwrap();
+        app.press("拒绝").unwrap();
+        app.wait_for(&latest).unwrap();
+        app.press("最近决定 · 2").unwrap();
+        let earlier = format!("核实 · {code} · 允许一次\nservice.restart\n申请 {id}");
+        app.wait_for(&earlier).unwrap();
+        assert_eq!(network.requests().len(), 4);
+        app.press(&earlier).unwrap();
+        app.wait_for(&format!(
+            "Mac 已收到「允许一次」 · 核对码 {code}\n申请 {id}\n授权状态 · 会话任务已结束\n执行结果请在 Mac 核实。"
+        )).unwrap();
+        app.fast_forward(Duration::from_secs(10)).unwrap();
+        assert!(app.shows(&latest));
+        assert_eq!(
+            server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+            "denied"
+        );
+        app.press("连接设置").unwrap();
+        app.wait_for("选择连接 · 1/8").unwrap();
+        app.press("收起").unwrap();
+        app.wait_for("刷新申请").unwrap();
+        assert!(!app.shows("最近决定 · 2") && !app.shows(&latest));
+        assert_eq!(network.requests().len(), 5);
+        Ok(())
+    }
+
+    #[component]
+    fn CancelOnce() -> impl IntoElement {
+        CANCEL_ONCE.set(true);
+        ENABLED.set(true);
+        screen(Book::load())
+    }
+
+    #[test]
+    fn history_never_substitutes_an_old_receipt_after_cancelled_signing() -> Result<()> {
+        let (mut app, network, server) =
+            simulated_screen(Duration::ZERO, nsh_engine::Root::of::<CancelOnce>())?;
+        let session = random();
+        let request = |s: &str| {
+            server
+                .lock()
+                .unwrap()
+                .0
+                .local(s, "mac_request", json!({"reason":"approval"}), now())
+        };
+        let grant = request(&session)?;
+        let code = grant["checkCode"].as_str().unwrap();
+        let id = grant["scope"]["id"].as_str().unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for("拒绝").unwrap();
+        app.press("拒绝").unwrap();
+        let shortcut = format!("核实上次决定 · {code}");
+        app.wait_for(&shortcut).unwrap();
+        server.lock().unwrap().0.finish(&session);
+        request(&random())?;
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for("未发送决定。请核对申请有效期和生物识别结果。")
+            .unwrap();
+        assert!(!app.shows(&shortcut));
+        app.press("最近决定 · 1").unwrap();
+        app.wait_for(&format!("核实 · {code} · 拒绝\nservice.restart\n申请 {id}"))
+            .unwrap();
+        assert_eq!(
+            server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+            "waiting"
+        );
+        assert_eq!(network.requests().len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn history_expires_and_browsing_clears_pending_controls() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let session = random();
+        let request = |s: &str| {
+            server.lock().unwrap().0.local(
+                s,
+                "mac_request",
+                json!({"reason":"another build"}),
+                now(),
+            )
+        };
+        let grant = request(&session)?;
+        let code = grant["checkCode"].as_str().unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for("拒绝").unwrap();
+        app.press("拒绝").unwrap();
+        let shortcut = format!("核实上次决定 · {code}");
+        app.wait_for(&shortcut).unwrap();
+        server.lock().unwrap().0.finish(&session);
+        request(&random())?;
+        app.press("刷新申请").unwrap();
+        app.wait_for("拒绝").unwrap();
+        app.press("最近决定 · 1").unwrap();
+        app.wait_for("收起最近决定").unwrap();
+        assert!(!app.shows("拒绝") && !app.shows("允许一次 · 60 秒内开始"));
+        app.fast_forward(Duration::from_secs(605)).unwrap();
+        app.wait_for("本机查询入口已过期，请在 Mac 核实。").unwrap();
+        assert!(!app.shows(&shortcut) && !app.shows("最近决定 · 1"));
+        assert_eq!(
+            server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+            "waiting"
+        );
+        assert_eq!(network.requests().len(), 3);
         Ok(())
     }
 
