@@ -29,6 +29,7 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 ```sh
 ditto -x -k DevKey-Mac.zip MacPreview
 codesign --verify --strict --deep MacPreview/DevKey.app
+cargo run --manifest-path source/xtask/Cargo.toml --locked -- mac-preview-check MacPreview/DevKey.app
 ```
 
 2. 先在 Xcode Simulator 里启动一台空白 iPhone 模拟器，再运行以下命令。也可以直接查看 DevKey-Simulator.png。模拟器应用无法安装到真机，不能用于 Face ID 或 Secure Enclave 验收。
@@ -40,6 +41,8 @@ xcrun simctl launch booted dev.devkey.phone
 ```
 
 3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。该测试令牌只用于本机校验。不要把临时公钥作为外部网关的信任来源。
+
+正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。
 
 ## 已配对 iPhone 的联调
 

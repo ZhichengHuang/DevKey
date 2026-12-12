@@ -7,7 +7,7 @@
 | 构建 | 服务 | 监听地址 | 签名与用途 |
 | --- | --- | --- | --- |
 | mac | 当前用户的预览服务和手机桥 | 127.0.0.1:8791 | 本地 ad hoc 签名，用于开发 |
-| mac-release | 包含预览服务，另有系统级授权服务和用户级系统桥 | 系统桥为 127.0.0.1:8792 | 需要 Developer ID Application 签名、Apple 公证和管理员批准 |
+| mac-release 签名候选版，经公证及装订后 | 包含预览服务，另有系统级授权服务和用户级系统桥 | 系统桥为 127.0.0.1:8792 | 需要 Developer ID Application 签名、Apple 公证和管理员批准 |
 
 两种模式有不同的配置目录、Mac ID 和配对码。手机审批通过[加密桥](bridge.md)。如独立启用[模型列表](catalog.md)，普通用户服务会直接向所选服务商发出只读 HTTPS 请求。手机桥只在对应用户登录后运行。系统服务没有 HTTP 监听器，默认没有服务重启权限。
 
@@ -19,7 +19,7 @@
 shasum -a 256 --check SHA256SUMS
 ```
 
-核对输出和同一运行的 Check preview contents 步骤。校验和用于检查文件完整性，不能替代 Apple 签名或公证。下载的 ad hoc 应用可能被 Gatekeeper 或后台服务策略拒绝。请使用本机构建或经公证版本，不要关闭系统保护。
+核对输出和同一运行的 Check preview contents 步骤。可在对应的源码根目录执行 `cargo run --locked --manifest-path xtask/Cargo.toml -- mac-preview-check /absolute/path/to/DevKey.app` 检查解压后的预览版。校验和用于检查文件完整性，不能替代 Apple 签名或公证。下载的 ad hoc 应用可能被 Gatekeeper 或后台服务策略拒绝。请使用本机构建或经公证版本，不要关闭系统保护。
 
 ### 从桌面接入
 
@@ -36,7 +36,7 @@ shasum -a 256 --check SHA256SUMS
 
 仅限具备管理员权限的测试人员在隔离环境中验收。当前预览包不含 LaunchDaemon，正式分发必须先完成签名、公证和真机验收。不要直接把仓库中的 plist 复制到系统路径。程序通过 SMAppService 注册应用包内的服务。
 
-1. 使用有签名和公证的构建，检查来源、Team ID 和系统信任结果，再把应用安装到受管理员控制的 /Applications。检查目标网络服务、VPN 与测试代理确实受信任。
+1. 按[正式版发布流程](release.md)检查最终下载包，用 mac-verify 核对可信 Team ID、公证票据和系统信任结果，再把应用安装到受管理员控制的 /Applications。检查目标网络服务、VPN 与测试代理确实受信任。
 2. 用要接入 Codex 的普通用户运行包内的 `Contents/Helpers/devkey --system init PROJECT READER.APPROVER`，将标准输出保存到私有目录中的 config.json，核对实际 UID、项目、Mac ID 与手机公钥。此命令只生成配置，不启动系统进程。默认 service 为 network-only。只有确实需要重启管理员预置的测试服务，才额外传入一个 devkey.test.* 标签。
 3. 管理员独立审查 config.json 和 [network.json](network.md)，检查没有多余的授权项。首次安装时可在只含审核后文件的私有目录中使用下列命令。若 /Library/DevKey 已存在，先执行下面的升级流程，禁止直接覆盖。仅在确定需要网络操作时安装 network.json。
 

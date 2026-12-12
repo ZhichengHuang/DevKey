@@ -47,8 +47,8 @@ cargo run --locked --manifest-path xtask/Cargo.toml -- ios
 
 ## 正式分发前
 
-mac-release 要求把 DEVKEY_MAC_IDENTITY 设置为钥匙串里的完整 Developer ID Application 身份。此模式开启 Hardened Runtime 与时间戳，依次签名内嵌 CLI 和应用，校验签名。生成 ZIP 不代表已通过公证。发行包包含系统级 LaunchDaemon 及当前用户的系统桥，需在已公证版本中实测管理员批准、升级、回滚与卸载。
+从 [Mac 正式版发布流程](release.md)开始。mac-release 需要 DEVKEY_APPLE_TEAM_ID 和本机 Developer ID Application 身份，生成 DevKey-candidate.zip。只有 mac-notarize 会把应用提交至 Apple。已被接受的原始候选应用可通过 mac-finalize 单独装订。完成后用 mac-verify 在另一台 Mac 上检查正式应用签名、票据与 Gatekeeper。
 
-对候选应用先用 `codesign -d --verbose=4` 确认 TeamIdentifier 和 runtime 标志并检查 entitlements。经发布者确认后才向 Apple 提交公证，接受后用 stapler 装订并验证，再重新制作 ZIP。在不同 Mac 上用 `spctl --assess --type execute --verbose=4` 验证下载后的应用。iOS 正式分发还需要 Apple Distribution 身份、匹配的描述文件、TestFlight 测试和隐私披露。
+iOS 正式分发另需 Apple Distribution 身份、匹配的描述文件、TestFlight 测试和隐私披露。
 
 [交付验收记录](acceptance.md)区分本地模拟、构建检查和真实发布结果。

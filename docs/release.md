@@ -1,0 +1,96 @@
+# Mac 正式版签名、公证与安装前检查
+
+面向 Apple Silicon Mac 上的发布者和测试人员。使用 macOS 14 或更高版本、完整 Xcode 和稳定版 Rust。命令在**与待验收版本一致的可信源码**根目录运行，使用普通用户账户。验证工具不安装应用、不注册后台服务、不改变网络配置。只有 `mac-notarize` 会提交应用给 Apple。Developer ID 签名的安全时间戳、公证票据下载和系统信任评估也可能需要联网。
+
+| 模式 | 输入 | 输出或检查 |
+| --- | --- | --- |
+| `mac` | 本地源码 | ad hoc 预览包，只含两个当前用户服务 |
+| `mac-preview-check` | 解压后的预览应用 | 检查文件、两个 ARM64 可执行文件、ad hoc 签名和预览服务 |
+| `mac-release` | 发布身份、Team ID、源码 | 生成已签名的候选应用和 DevKey-candidate.zip，未公证 |
+| `mac-candidate-check` | Team ID、未装订的候选应用 | 校验发行签名、时间戳、Hardened Runtime、服务及附带文件 |
+| `mac-notarize` | 候选应用、Team ID 和钥匙串配置名称 | 向 Apple 送审，等待接受，装订，在最终 ZIP 上复验 |
+| `mac-finalize` | 已获 Apple 接受的原始候选应用、Team ID | 重新获取票据并完成打包，不重复送审 |
+| `mac-verify` | 最终应用、Team ID | 检查正式签名、公证票据与 Gatekeeper 评估 |
+
+每次构建或装订都会创建新的 dist 子目录。只有命令成功结束并输出对应路径后才可使用产物。工具不会把预览版转成正式版。旧版 CLI 的签名标识可能不同，旧版应用应使用它对应的源码验收。
+
+## 1. 确认发布身份
+
+使用个人 Apple Developer Program 团队。请在 Apple 开发者账户中独立核对十位 Team ID。不要从待验证应用提取一个 Team ID 再把它当作信任依据。签名需要带私钥的 Developer ID Application 证书。用钥匙串管理私钥，不在仓库、构建输出、聊天或环境变量中放置私钥、Apple 密码或令牌。
+
+```sh
+xcodebuild -version
+xcrun --find notarytool
+xcrun --find stapler
+security find-identity -v -p codesigning
+rustup target add aarch64-apple-darwin
+cargo test --manifest-path xtask/Cargo.toml --locked
+```
+
+下列 Team ID 和姓名仅作示例，必须替换为可信团队和本机列出的完整身份。
+
+```sh
+export DEVKEY_APPLE_TEAM_ID='A1B2C3D4E5'
+export DEVKEY_MAC_IDENTITY='Developer ID Application: Your Name (A1B2C3D4E5)'
+cargo run --manifest-path xtask/Cargo.toml --locked -- mac-release
+```
+
+记录源码提交、构建环境和成功输出的 DevKey.app 路径。把下一条命令中的路径替换为本次构建的绝对路径。后续步骤在同一终端中进行。
+
+```sh
+candidate='/absolute/path/to/dist/mac-release-123/DevKey.app'
+cargo run --manifest-path xtask/Cargo.toml --locked -- mac-candidate-check "$candidate"
+```
+
+检查器要求主程序签名标识为 dev.devkey.control，内嵌工具为 dev.devkey.helper。两个签名都要通过 Apple Developer ID 证书链要求及对应团队校验，含安全时间戳和 Hardened Runtime。当前 Mac 程序不申请额外 entitlements。若将来功能需要新增权限，需重新审查并同步修改验证策略。
+
+检查器还会比对 Info.plist、许可证、两个预览任务、系统桥和系统授权服务配置。每个配置文件必须与当前源码逐字节一致。预览包不得携带系统任务。工具拒绝额外文件、链接、组或其他用户可写的内容以及带 setuid 或 setgid 位的文件。不要往应用中放入开发者描述文件、个人配置、凭据或日志。目录和文件的 ACL、安装路径所有权及设备管理策略仍需在实际 Mac 上检查。
+
+## 2. 对选定候选应用提交公证
+
+仅发布者在确认送审后执行。首次使用 `notarytool` 的交互流程，将公证凭据保存到本机钥匙串。已经有可用配置的发布者直接使用现有配置名称。
+
+```sh
+xcrun notarytool store-credentials "DevKey-Notary"
+```
+
+以下命令会将候选应用复制到新的输出目录，复验签名并向 Apple 提交新建的 submission.zip。只将钥匙串配置名传给工具。
+
+```sh
+export DEVKEY_NOTARY_PROFILE='DevKey-Notary'
+cargo run --manifest-path xtask/Cargo.toml --locked -- mac-notarize "$candidate"
+```
+
+保留 Apple 返回的提交编号。工具只有在命令成功、响应包含合法格式的提交编号且状态为 Accepted 时才继续。随后在副本上装订，执行 stapler validate 和 spctl，创建归档，再将其解压到另一个目录复验。成功时打印最终 DevKey.zip 的路径，并在同目录写入 SHA256SUMS。候选 ZIP、submission.zip、verify.zip 和未完成目录均不可作为发行包。
+
+## 3. 提交中断或装订失败
+
+先查询提交历史和状态。以下命令中的示例编号必须替换为真实提交号。诊断输出可能包含个人路径和开发者元数据，应保存在私有位置。
+
+```sh
+xcrun notarytool history --keychain-profile "$DEVKEY_NOTARY_PROFILE"
+submission='00000000-0000-4000-8000-000000000001'
+xcrun notarytool info "$submission" --keychain-profile "$DEVKEY_NOTARY_PROFILE"
+xcrun notarytool log "$submission" --keychain-profile "$DEVKEY_NOTARY_PROFILE"
+```
+
+仍在处理中时等待结果。无效或拒绝时按 Apple 日志修复并重新构建。已经确认 Accepted 且仅装订或组包失败时，保留未改动的原候选应用，使用以下命令。它不提交新申请，也不需要将原候选应用重新签名。
+
+```sh
+cargo run --manifest-path xtask/Cargo.toml --locked -- mac-finalize "$candidate"
+```
+
+## 4. 在另一台 Mac 上验证最终下载包
+
+在独立测试 Mac 上，用可信的校验值和本次发布对应的源码。先在仅包含发行 ZIP 和 SHA256SUMS 的新目录验证，再回到源码根目录执行验证工具。不要清除隔离属性、关闭 Gatekeeper 或绕过系统提示。
+
+```sh
+release_dir='/absolute/path/to/download'
+(cd "$release_dir" && shasum -a 256 -c SHA256SUMS)
+unpack="$(mktemp -d)"
+ditto -x -k "$release_dir/DevKey.zip" "$unpack"
+export DEVKEY_APPLE_TEAM_ID='A1B2C3D4E5'
+cargo run --manifest-path xtask/Cargo.toml --locked -- mac-verify "$unpack/DevKey.app"
+```
+
+验证成功后，才进入[安装、升级与卸载验收](install.md)。还需验证已安装应用归管理员控制、SMAppService 首次批准、普通用户访问限制、真实网络恢复、旧版回滚及卸载。记录下载包 SHA-256、源码版本、系统版本和各步骤的实际结果。CI 仅验证预览签名和拒绝路径，模拟签名输出、模拟公证回执和预览应用启动均不能证明正式签名、公证或实机安装已成功。
