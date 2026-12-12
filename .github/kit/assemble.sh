@@ -61,7 +61,13 @@ collect() {
         ;;
       accounts)
         test "$(unzip -p "$kit/$dest" REVISION)" = "$sha"
-        unzip -p "$kit/$dest" wrangler.example.toml | grep -Fx 'REGISTRATION = "closed"'
+        # Only the two source build directives may be absent from the prebuilt package.
+        sed '/^\[build\]$/d; /^command = "worker-build /d' "$kit/source/cloud/wrangler.example.toml" > "$work/expected.toml"
+        unzip -p "$kit/$dest" wrangler.example.toml > "$work/packaged.toml"
+        cmp "$work/expected.toml" "$work/packaged.toml"
+        grep -Fx 'REGISTRATION = "closed"' "$work/packaged.toml"
+        grep -Fx 'name = "AUTH_LIMIT"' "$work/packaged.toml"
+        grep -Fx 'simple = { limit = 30, period = 60 }' "$work/packaged.toml"
         ;;
     esac
     printf '%s %s https://github.com/%s/actions/runs/%s %s\n' "$dest" "$sha" "$GITHUB_REPOSITORY" "$run" "$digest" >> "$kit/BUILDS"

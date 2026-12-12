@@ -51,6 +51,6 @@ xcrun simctl launch booted dev.devkey.phone
 
 ## 独立部署和正式验收
 
-将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
+将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。旧站点升级前先把模板中的 [[ratelimits]] 表合入实际配置，核对 AUTH_LIMIT 绑定和独立 namespace_id。缺少该绑定会导致注册与登录返回 503。默认在单个边缘节点上，同一站点的每个 IPv4 地址或 IPv6 /64 网络每分钟共用 30 次注册和登录额度。超限后手机提示稍后再试，退出账号仍可用。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
 
 正式交付前的实机和部署要求见 source/docs/acceptance.md。网络恢复见 source/docs/network.md。请勿将本验证包用作主力 Mac 上的特权服务，也不要向 Codex 开放任意 sudo 权限。
