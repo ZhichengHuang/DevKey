@@ -12,8 +12,19 @@ struct Fake {
     full: Arc<AtomicBool>,
     calls: Arc<AtomicUsize>,
     fail: bool,
+    slept: Arc<AtomicUsize>,
+    delay: Arc<AtomicUsize>,
 }
 impl Handler for Fake {
+    fn suspended(&self) -> anyhow::Result<std::time::Duration> {
+        let slept = self.slept.load(Ordering::SeqCst);
+        anyhow::ensure!(slept != usize::MAX, "missing clock");
+        Ok(std::time::Duration::from_secs(slept as u64))
+    }
+    fn wall_time(&self) -> u64 {
+        now() + self.delay.load(Ordering::SeqCst) as u64
+    }
+
     fn record(&mut self, _: u64, _: &str, _: &str) -> anyhow::Result<()> {
         anyhow::ensure!(!self.full.load(Ordering::SeqCst), "disk full");
         Ok(())
@@ -220,7 +231,10 @@ fn controller(dir: &Temp, d: &Driver) -> Controller {
         .unwrap()
 }
 fn applied(dir: &Temp, d: &Driver) -> (Manager<Fake>, Scope, u64) {
-    let mut m = Manager::new(config(), Fake::default(), false)
+    applied_with(dir, d, Fake::default())
+}
+fn applied_with(dir: &Temp, d: &Driver, handler: Fake) -> (Manager<Fake>, Scope, u64) {
+    let mut m = Manager::new(config(), handler, false)
         .unwrap()
         .with_network(controller(dir, d));
     let t = now();
@@ -668,4 +682,170 @@ fn closing_a_grant_connection_stopping_or_retiring_the_phone_denies_live_tokens(
                 .is_err()
         );
     }
+}
+
+#[test]
+fn wake_restores_the_network_and_invalidates_all_live_decisions() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let handler = Fake::default();
+    let (mut m, _, t) = applied_with(&dir, &d, handler.clone());
+    let mut pending = None;
+    for client in ["approved", "waiting"] {
+        let req = m
+            .local(client, "mac_request", json!({"reason":"service"}), t)
+            .unwrap();
+        let scope: Scope = serde_json::from_value(req["scope"].clone()).unwrap();
+        if client == "approved" {
+            m.phone(sign(&scope, "session"), t).unwrap();
+        } else {
+            pending = Some(scope);
+        }
+    }
+    // Calendar time did not move. The awake-only clock still detects the sleep.
+    handler.slept.store(15, Ordering::SeqCst);
+    m.tick(t);
+    assert!(!d.0.load(Ordering::SeqCst));
+    assert!(!dir.0.join("pending-network.json").exists());
+    let snap = m.snapshot();
+    assert_eq!(snap["stopped"], false);
+    let grants = snap["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 3);
+    assert!(
+        grants
+            .iter()
+            .all(|g| g["state"] == "revoked" && g["remaining"] == 0)
+    );
+    assert!(m.phone(sign(&pending.unwrap(), "once"), t).is_err());
+    let fresh = m
+        .local("new", "mac_request", json!({"reason":"after wake"}), t)
+        .unwrap();
+    assert_eq!(fresh["state"], "waiting");
+    m.tick(t);
+    assert_eq!(
+        m.local("new", "mac_status", json!({"id":fresh["scope"]["id"]}), t)
+            .unwrap()["state"],
+        "waiting"
+    );
+}
+
+#[test]
+fn clock_failure_stops_and_a_rollback_cannot_retry_an_ambiguous_recovery() {
+    for fault in ["clock error", "rollback", "wake"] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let handler = Fake::default();
+        let (mut m, _, t) = applied_with(&dir, &d, handler.clone());
+        d.1.store(true, Ordering::SeqCst);
+        match fault {
+            "clock error" => handler.slept.store(usize::MAX, Ordering::SeqCst),
+            "wake" => handler.slept.store(7, Ordering::SeqCst),
+            _ => (),
+        }
+        m.tick(if fault == "rollback" { t - 60 } else { t });
+        assert_eq!(m.snapshot()["stopped"], true);
+        assert_eq!(m.snapshot()["recoveryRequired"], true);
+        d.1.store(false, Ordering::SeqCst);
+        m.tick(t - 50);
+        m.tick(t - 49);
+        assert!(d.0.load(Ordering::SeqCst));
+        assert!(dir.0.join("pending-network.json").exists());
+        m.stop();
+        assert!(!d.0.load(Ordering::SeqCst));
+        assert!(!dir.0.join("pending-network.json").exists());
+    }
+}
+
+#[test]
+fn expiry_or_sleep_inside_network_work_never_leaves_an_active_test() {
+    struct Delayed {
+        handler: Fake,
+        point: &'static str,
+        active: bool,
+        journal: PathBuf,
+        writes: Arc<AtomicUsize>,
+    }
+    impl Platform for Delayed {
+        fn active(&mut self, _: &Network) -> anyhow::Result<bool> {
+            if self.journal.exists() && !self.active {
+                match self.point {
+                    "before" => self.handler.slept.store(3, Ordering::SeqCst),
+                    "expired" => self.handler.delay.store(61, Ordering::SeqCst),
+                    _ => (),
+                }
+            }
+            Ok(self.active)
+        }
+        fn set(&mut self, _: &Network, on: bool) -> anyhow::Result<()> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            self.active = on;
+            if on {
+                match self.point {
+                    "during" => self.handler.slept.store(4, Ordering::SeqCst),
+                    "lease" => self.handler.delay.store(301, Ordering::SeqCst),
+                    _ => (),
+                }
+            }
+            Ok(())
+        }
+    }
+    for (point, expected) in [("before", 0), ("expired", 0), ("during", 2), ("lease", 2)] {
+        let dir = Temp::new();
+        let handler = Fake::default();
+        let writes = Arc::new(AtomicUsize::new(0));
+        let journal = dir.0.join("pending-network.json");
+        let d = Delayed {
+            handler: handler.clone(),
+            point,
+            active: false,
+            journal: journal.clone(),
+            writes: writes.clone(),
+        };
+        let ctrl = Controller::recover(&dir.0, Box::new(d))
+            .unwrap()
+            .configure(vec![Network::Dns {
+                service: "Wi-Fi".into(),
+            }])
+            .unwrap();
+        let mut m = Manager::new(config(), handler, false)
+            .unwrap()
+            .with_network(ctrl);
+        let t = now();
+        let req = m
+            .local(
+                "a",
+                "mac_request_network",
+                json!({"operation":"network.dns","reason":"time"}),
+                t,
+            )
+            .unwrap();
+        let scope: Scope = serde_json::from_value(req["scope"].clone()).unwrap();
+        m.phone(sign(&scope, "once"), t).unwrap();
+        let result = m
+            .local("a", "mac_perform", json!({"id":scope.id,"callId":"run"}), t)
+            .unwrap();
+        assert_eq!(result["ok"], false, "{point}");
+        assert_eq!(result["state"], "spent");
+        assert_eq!(writes.load(Ordering::SeqCst), expected, "{point}");
+        assert!(!journal.exists());
+        assert_eq!(m.snapshot()["recoveryRequired"], false);
+    }
+}
+
+#[test]
+fn a_restart_cannot_cross_the_deadline_while_reserving() {
+    let handler = Fake::default();
+    let (mut m, scope, t) = setup(handler.clone());
+    m.phone(sign(&scope, "once"), t).unwrap();
+    handler.delay.store(60, Ordering::SeqCst);
+    let receipt = m
+        .local(
+            "session",
+            "mac_perform",
+            json!({"id":scope.id,"callId":"late"}),
+            t,
+        )
+        .unwrap();
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
 }

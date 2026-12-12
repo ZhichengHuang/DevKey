@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 pub mod catalog;
+mod clock;
 pub mod issuer;
 use devkey_protocol::catalog as models;
 pub mod network;
@@ -101,6 +102,12 @@ impl Grant {
     }
 }
 pub trait Handler: Send {
+    fn suspended(&self) -> Result<Duration> {
+        clock::suspended()
+    }
+    fn wall_time(&self) -> u64 {
+        now()
+    }
     fn record(&mut self, at: u64, id: &str, event: &str) -> Result<()>;
     fn restart(&mut self) -> Result<()>;
 }
@@ -111,6 +118,7 @@ pub struct Manager<H> {
     nonces: HashMap<String, u64>,
     start: Instant,
     wall: u64,
+    suspended: Duration,
     stopped: bool,
     phone_id: String,
     phone_revoked: bool,
@@ -128,6 +136,7 @@ impl<H: Handler> Manager<H> {
             phone_revoked: false,
             revocation_saved: false,
             config,
+            suspended: handler.suspended()?,
             handler,
             grants: BTreeMap::new(),
             nonces: HashMap::new(),
@@ -176,9 +185,26 @@ impl<H: Handler> Manager<H> {
         }
     }
     pub fn tick(&mut self, at: u64) {
+        // Only an explicit stop can retry an ambiguous recovery. In particular,
+        // a latched clock rollback must not re-run it every second.
+        if self.stopped {
+            self.nonces.retain(|_, t| *t > at);
+            return;
+        }
         let elapsed = self.wall.saturating_add(self.start.elapsed().as_secs());
+        let Ok(suspended) = self.handler.suspended() else {
+            self.stop();
+            return;
+        };
         if at.saturating_add(2) < elapsed {
             self.stop();
+            return;
+        }
+        if clock::changed(self.suspended, suspended) {
+            self.suspended = suspended;
+            self.revoke_live();
+            self.restore_if_idle();
+            let _ = self.handler.record(at, "-", "wake_revoked");
         }
         // Track forward jumps including sleep. Never extend a grant when the clock goes back.
         if at > elapsed.saturating_add(2) {
@@ -202,13 +228,16 @@ impl<H: Handler> Manager<H> {
             return;
         }
         self.stopped = true;
+        self.revoke_live();
+        self.restore_if_idle();
+        let _ = self.handler.record(now(), "-", "stop");
+    }
+    fn revoke_live(&mut self) {
         for g in self.grants.values_mut() {
             if matches!(g.state, "waiting" | "active" | "applied") {
                 g.close("revoked");
             }
         }
-        self.restore_if_idle();
-        let _ = self.handler.record(now(), "-", "stop");
     }
     pub fn finish(&mut self, session: &str) {
         self.grants.retain(|id, g| {
@@ -540,15 +569,32 @@ impl<H: Handler> Manager<H> {
         if g.remaining == 0 {
             g.close("spent")
         }
+        // Audit sync and network preflight can block across a sleep. Recheck
+        // immediately before the mutation and after network verification.
+        let current = |until: u64| {
+            let wall = self.handler.wall_time();
+            wall.saturating_add(2) >= at
+                && wall < until
+                && self
+                    .handler
+                    .suspended()
+                    .is_ok_and(|v| !clock::changed(self.suspended, v))
+        };
         let ok = if let Some(t) = target {
-            let success = self.network.as_mut().unwrap().apply(&t).is_ok();
+            let success = self
+                .network
+                .as_mut()
+                .unwrap()
+                .apply_checked(&t, || current(g.until))
+                .is_ok()
+                && current(at + LEASE_SECONDS);
             if success {
                 g.state = "applied";
                 g.until = at + LEASE_SECONDS;
             }
             success
         } else {
-            self.handler.restart().is_ok()
+            current(g.until) && self.handler.restart().is_ok()
         };
         let recorded = self
             .handler

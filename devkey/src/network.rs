@@ -4,9 +4,10 @@ use devkey_protocol::Network;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
+    os::fd::AsRawFd,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -49,18 +50,54 @@ fn run(tool: &str, args: &[&str]) -> Result<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let start = Instant::now();
-    while child.try_wait()?.is_none() {
-        if start.elapsed() > Duration::from_secs(3) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("macOS operation timed out");
-        }
-        sleep(Duration::from_millis(40));
+    let result = collect_output(&mut child, Duration::from_secs(3));
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    let output = child.wait_with_output()?;
-    ensure!(output.status.success(), "macOS operation failed");
-    let text = String::from_utf8(output.stdout)?;
+    result
+}
+
+// Drain during execution to avoid filling the pipe. Never switch back to a
+// blocking read after exit: another process may still own the write end.
+fn collect_output(child: &mut Child, timeout: Duration) -> Result<String> {
+    const MAX: usize = 64 * 1024;
+    let start = Instant::now();
+    let stdout = child.stdout.as_mut().context("missing output pipe")?;
+    let fd = stdout.as_raw_fd();
+    // SAFETY: fd belongs to this child stdout and remains open for both calls.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    ensure!(
+        flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
+        "cannot configure output pipe"
+    );
+    let mut bytes = Vec::new();
+    let mut buf = [0; 4096];
+    let mut eof = false;
+    loop {
+        ensure!(start.elapsed() < timeout, "macOS operation timed out");
+        if !eof {
+            match child.stdout.as_mut().unwrap().read(&mut buf) {
+                Ok(0) => eof = true,
+                Ok(count) => {
+                    ensure!(bytes.len() + count <= MAX, "excessive macOS output");
+                    bytes.extend_from_slice(&buf[..count]);
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "macOS operation failed");
+            if eof {
+                break;
+            }
+        }
+        sleep(Duration::from_millis(20));
+    }
+    let text = String::from_utf8(bytes)?;
     ensure!(!text.contains("** Error:"), "macOS rejected the setting");
     Ok(text.trim().to_owned())
 }
@@ -269,6 +306,13 @@ impl Controller {
         }
     }
     pub fn apply(&mut self, target: &Network) -> Result<()> {
+        self.apply_checked(target, || true)
+    }
+    pub(crate) fn apply_checked(
+        &mut self,
+        target: &Network,
+        allowed: impl FnOnce() -> bool,
+    ) -> Result<()> {
         ensure!(
             self.pending.is_none() && self.targets.contains(target),
             "unavailable target"
@@ -302,6 +346,10 @@ impl Controller {
             read_journal(&self.dir)?.as_ref() == Some(target),
             "journal changed"
         );
+        if !allowed() {
+            self.clear()?;
+            bail!("approval no longer current")
+        }
         self.driver.set(target, true)?;
         ensure!(self.driver.active(target)?, "activation not verified");
         Ok(())
@@ -336,6 +384,41 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn output_is_drained_bounded_and_checked() {
+        for (script, expected) in [
+            ("printf 'Disconnected\n'", Some("Disconnected")),
+            ("printf 'Connected'; exit 1", None),
+            ("printf '** Error: denied'", None),
+            ("head -c 65537 /dev/zero", None),
+        ] {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let result = collect_output(&mut child, Duration::from_secs(3));
+            let _ = child.kill();
+            child.wait().unwrap();
+            assert_eq!(result.ok().as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn inherited_stdout_does_not_freeze_recovery_after_tool_exit() {
+        // The direct child exits successfully while a second writer is open.
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut child = Command::new("/usr/bin/true")
+            .stdout(writer.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        child.stdout = Some(std::os::fd::OwnedFd::from(reader).into());
+        assert!(child.wait().unwrap().success());
+        let result = collect_output(&mut child, Duration::from_millis(100));
+        drop(writer);
+        assert_eq!(result.unwrap_err().to_string(), "macOS operation timed out");
+    }
+
     #[test]
     fn only_exact_baselines_are_accepted() {
         let dns = Network::Dns {
