@@ -40,8 +40,19 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
-    cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}"
+    cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}" | tee -a "$work/tests.log"
   done
+  # Require the scoped readback and phone UI checks to run, even if a
+  # future test filter, ignore marker or rename changes test discovery.
+  for check in network_evidence_is_domain_separated_bounded_and_read_only \
+      network_readback_tracks_wake_expiry_disconnect_and_missing_restore_log \
+      recovery_retry_updates_only_its_own_decisions_even_after_disconnect \
+      sites::tests::network_receipt_requires_matching_mode_attempt_and_decision \
+      tests::reader::encrypted_screen_confirms_simulated_recovery_after_lost_reply_and_disconnect \
+      tests::phone_approves_limited_vpn_rounds_and_revokes_between_them; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  echo 'Verified request-specific network recovery and encrypted phone readback.'
   # Only synthetic project data. Check both exit status and the complete
   # redacted output before accepting the inventory feature in the kit.
   (

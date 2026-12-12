@@ -103,11 +103,32 @@ DEVKEY_PAIRED_TEST=wake cargo test --locked --manifest-path devkey/Cargo.toml --
 3. 新建下一轮测试，用 wait_for_approval 等待期间在手机单次批准。核对 approved 和完整编号。仅用原编号执行一次，检查成功回执和 networkConfirmed。再次查询票据应为 lapsed 和 applied。结束后核对 Mac 预览已恢复，旧票据查询失败。
 4. 再单独验证等待中断开原 Codex 连接。确认申请被清理，手机迟到的批准无效。离线、拒绝或超时均不得自行扩大权限或重试。核实以上测试都没有改变实际系统代理。
 
+## 真机核对网络恢复
+
+先在普通用户预览完成[真机核实已结束的决定](#真机核实已结束的决定)。使用新版 Mac 服务和手机，保持同一连接页面，全部查询在接受决定后的 10 分钟内完成。只记录脱敏版本和通过情况。
+
+1. 选一个预览 VPN 目标，确认没有其他测试运行。让 Codex 等手机批准后先暂停执行。用 iPhone 选择单次批准，点「核实上次决定」。应看到相同申请编号、预览模拟、没有启用尝试记录。
+2. 让 Codex 执行第一轮模拟变更并保留连接。核对 Mac 的 networkConfirmed 和执行回执。手机再次核实应显示「网络测试中」和第 1 次启用尝试尚未记录恢复。
+3. 保持手机和 Mac 服务运行，正常结束原 Codex 连接。确认 Mac 上临时恢复记录已清除，再用原手机按钮查询。应看到「会话任务已结束」及「当时已核实恢复」。脱离原任务的连接不能取回权限。
+4. 分别重新发起独立的预览测试，核查手机主动撤销、到期和 Mac 睡眠后唤醒。原申请应显示已撤销或已过期。若恢复成功，显示同一申请的恢复记录。若出现 Mac 整体恢复警告，按[恢复与限制](network.md#恢复与限制)处理，不继续测试。休眠时间过长或服务重启后，可能无法再查询。
+5. 进入系统模式前完成[真机准入](system-network.md)。在隔离设备逐项核对「系统网络」标识、实际设置和审计结果。不要在主力网络主动制造断连或恢复冲突。
+
+以下自动化覆盖模拟休眠与超时、重放、过期、查询范围、界面丢失回复以及断开连接后的恢复。未使用真实生物识别或更改系统设置。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager network_readback
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager network_evidence
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager recovery_retry_updates
+cargo test --locked --manifest-path devkey/Cargo.toml --test preview codex_to_bridge_and_back
+cargo test --locked --manifest-path phone/Cargo.toml --lib encrypted_screen_confirms_simulated_recovery
+cargo test --locked --manifest-path phone/Cargo.toml --lib network_receipt_requires
+```
+
 ## 真机检查多轮网络授权
 
 先完成[开始前](#开始前)的普通用户预览配置。选择一个已登记的模拟 HTTPS 或 VPN 目标，用同版本 Mac 和已签名的 iPhone 应用，运行[Codex 多轮示例](codex.md#示例三同一代理反复启用和恢复)。本节需要手动在两轮之间停留，请让 Codex 在第一次恢复后等待指示，保持同一 MCP 连接。不要切换到系统服务。
 
 1. 核对申请中的模拟标识、目标、理由、核对码和完整编号。第一次选择「允许一次」。确认 Codex 完成一次后结束，不再申请。第二次独立测试时点「同一目标 · 5 分钟内最多 3 轮」，取消生物识别，确认 Mac 尚未批准。若仍在原审批期限内，刷新并核对同一申请后再批准。
-2. 在 Mac 当前任务中记录授权的 until 时间，检查启用一次后剩余 2 次。手机刷新显示测试中，点「核实上次决定」确认多轮决定。第一轮恢复后再次刷新，确认还可以撤销。此时从 iPhone 撤销，在 Mac 核对授权已撤销、剩余次数为零、没有待恢复记录。不能再启动第二轮。
-3. 另开一次预览任务，完成 3 轮，每轮之间先检查恢复。核对所有回执共用同一截止时间，重复读取上一轮回执不能改变当前设置。最后结束任务后检查本地 status 和 audit.jsonl，没有未完成的恢复。另测第一轮恢复后等待超过截止时间，原连接不能再启用。
+2. 在 Mac 当前任务中记录授权的 until 时间，检查启用一次后剩余 2 次。手机刷新显示测试中，点「核实上次决定」确认多轮决定。第一轮恢复后再次核实，确认显示第 1 次启用尝试当时已核实恢复。刷新后确认还可以撤销。此时从 iPhone 撤销，在 Mac 核对授权已撤销、剩余次数为零、没有待恢复记录。不能再启动第二轮。
+3. 另开一次预览任务，完成 3 轮，每轮之间先检查恢复。逐轮点「核实上次决定」，确认尝试序号按 1、2、3 变化，启用后上一轮的恢复结果不再显示。核对所有回执共用同一截止时间，重复读取上一轮回执不能改变当前设置。最后结束任务后检查本地 status 和 audit.jsonl，没有未完成的恢复。另测第一轮恢复后等待超过截止时间，原连接不能再启用。
 4. 在有本地人员值守的隔离 Mac 上完成[系统模式单次验收](system-network.md)后，才可用该模式已签名配对和预先登记的同一目标，按[系统模式多轮验收命令](system-network.md#多轮启用与轮次间撤销)单独复测。每次启用和恢复都要在 Mac 核实实际设置及流量。若出现设置冲突、断网或无法确认恢复，结束测试，在本机处理。不要在公网报告里记录账号、设备编号、网络配置或完整日志。

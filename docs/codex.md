@@ -126,7 +126,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 
 先在已配对的 iPhone 上[开启前台等待](bridge.md#在前台等待申请)，也可以在创建申请后手动刷新。个人设备可选配[锁屏提醒](alerts.md)，Codex 无需接触设备令牌或开发者密钥。Codex 只提交一次申请。向用户展示结果中的 checkCode、完整的 scope.id 和目标。使用 [iPhone 申请列表](bridge.md#按核对码选择申请)核对时，短码只帮助定位。mac_status 和 mac_wait_for_approval 返回同一份申请的 checkCode。mac_current_task 对应的字段是 grant.checkCode。工具的 id 参数始终使用完整的申请编号。
 
-在手机没有收到回复时，可先[核实上次决定](bridge.md#核实上次决定)。手机查询核实审批决定和授权状态。要判断重启或网络更改是否成功，请检查原连接的执行回执与实际状态。mac_finish 后无法再取回执行回执。
+在手机没有收到回复时，可先[核实上次决定](bridge.md#核实上次决定)。新版还可[在手机核对网络恢复](bridge.md#在手机核对网络恢复)。要判断重启或网络更改是否成功，请检查原连接的执行回执与实际状态。mac_finish 后无法再取回执行回执。
 
 [项目操作说明](../devkey/codex/AGENTS.example.md)包含以下核对要求。
 
