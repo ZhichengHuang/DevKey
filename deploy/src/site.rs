@@ -6,20 +6,31 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-pub const USAGE: &str = "devkey-site prepare|check ZONE DIRECTORY [--accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE] [--preview MAC TUNNEL_UUID CREDENTIALS_DIRECTORY] [--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY]";
+pub const USAGE: &str = "devkey-site prepare|check ZONE DIRECTORY [--accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE] [--registration approved] [--preview MAC TUNNEL_UUID CREDENTIALS_DIRECTORY] [--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY]";
 type Result<T> = std::result::Result<T, &'static str>;
 const MISMATCH: &str =
     "Configuration missing, changed or unsafe. Compare the private files with a fresh plan.";
 const WRITE: &str = "Cannot create private files. Use a new directory with an existing parent. Do not deploy a partial plan.";
+
+/// Metadata from a freshly matched, private plan. No account credentials.
+#[derive(Debug, PartialEq)]
+pub struct Accounts {
+    pub host: String,
+    pub database: String,
+    pub uuid: String,
+    pub config: PathBuf,
+    pub approved: bool,
+}
 
 #[derive(Default)]
 struct Plan {
     // Generated names only. The CLI cannot choose the relative output paths.
     files: BTreeMap<String, String>,
     ids: BTreeSet<String>,
+    database: Option<(String, String)>,
     hosts: BTreeMap<String, (String, String)>,
 }
 
@@ -117,6 +128,7 @@ impl Plan {
         if replaced.len() != 4 {
             return Err("Worker template has changed.");
         }
+        self.database = Some((database.into(), id));
         self.hosts
             .insert("accounts".into(), (host, "Worker".into()));
         self.files.insert("accounts/wrangler.toml".into(), output);
@@ -153,8 +165,13 @@ impl Plan {
         }
         let zone = zone.to_ascii_lowercase();
         let mut plan = Self::default();
+        let mut approved = false;
         while !args.is_empty() {
             match args {
+                ["--registration", "approved", rest @ ..] if !approved => {
+                    approved = true;
+                    args = rest;
+                }
                 ["--accounts", name, database, id, namespace, rest @ ..] => {
                     plan.accounts(&zone, name, database, id, namespace)?;
                     args = rest;
@@ -165,6 +182,11 @@ impl Plan {
                 }
                 _ => return Err(USAGE),
             }
+        }
+        if approved {
+            let config = plan.files.get_mut("accounts/wrangler.toml").ok_or(USAGE)?;
+            // worker() has already verified that the closed setting occurs exactly once.
+            *config = config.replace(r#"REGISTRATION = "closed""#, r#"REGISTRATION = "approved""#);
         }
         let mut hosts = String::from("service\thostname\torigin\n");
         let mut rules = String::from(
@@ -266,16 +288,43 @@ impl Plan {
     }
 }
 
-pub fn run(args: &[OsString]) -> Result<()> {
-    let [action, zone, dir, options @ ..] = args else {
+fn parse(args: &[OsString]) -> Result<(Plan, &Path)> {
+    let [zone, dir, options @ ..] = args else {
         return Err(USAGE);
     };
     let options = options
         .iter()
         .map(|a| a.to_str().ok_or(USAGE))
         .collect::<Result<Vec<_>>>()?;
-    let plan = Plan::build(zone.to_str().ok_or(USAGE)?, &options)?;
-    let dest = Path::new(dir);
+    Ok((
+        Plan::build(zone.to_str().ok_or(USAGE)?, &options)?,
+        Path::new(dir),
+    ))
+}
+
+/// Rebuild the entire plan from operator-supplied inputs. Never select the
+/// database from an arbitrary configuration file.
+pub fn verify_accounts(args: &[OsString]) -> Result<Accounts> {
+    let (plan, dest) = parse(args)?;
+    plan.check(dest)?;
+    let (database, uuid) = plan.database.ok_or("The plan must include --accounts.")?;
+    Ok(Accounts {
+        host: plan.hosts["accounts"].0.clone(),
+        config: dest
+            .join("accounts/wrangler.toml")
+            .canonicalize()
+            .map_err(|_| MISMATCH)?,
+        approved: plan.files["accounts/wrangler.toml"].contains(r#"REGISTRATION = "approved""#),
+        database,
+        uuid,
+    })
+}
+
+pub fn run(args: &[OsString]) -> Result<()> {
+    let Some((action, rest)) = args.split_first() else {
+        return Err(USAGE);
+    };
+    let (plan, dest) = parse(rest)?;
     if action == "prepare" {
         plan.save(dest)?;
     } else if action != "check" {

@@ -1,0 +1,166 @@
+//! An operator utility, never part of the public Worker or Codex toolset.
+mod operation;
+use devkey_site::site::{Accounts, verify_accounts};
+use operation::{Action, Id, Status};
+use serde_json::Value;
+use std::{
+    env,
+    ffi::OsString,
+    io::{self, BufRead, IsTerminal, Read, Write},
+    process::{Command, ExitCode, Stdio},
+};
+
+type Result<T> = std::result::Result<T, &'static str>;
+const USAGE: &str = "Usage: devkey-accounts status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin.";
+const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0003 and access. Check status before retrying any change.";
+const UNCERTAIN: &str =
+    "Change unconfirmed. Check status on the same database before taking further action.";
+
+fn wrangler() -> Command {
+    let mut cmd = Command::new("wrangler");
+    cmd.env("WRANGLER_SEND_METRICS", "false")
+        .env("WRANGLER_HIDE_BANNER", "true")
+        .stdin(Stdio::null());
+    cmd
+}
+
+// An explicit config and the DB binding resolve to the verified UUID.
+// No shell or caller-provided SQL. Never echo Wrangler output or diagnostics.
+fn execute(target: &Accounts, remote: bool, sql: &str) -> Result<Value> {
+    let output = wrangler()
+        .args([
+            "d1",
+            "execute",
+            "DB",
+            if remote { "--remote" } else { "--local" },
+            "--config",
+        ])
+        .arg(&target.config)
+        .args(["--json", "--command", sql])
+        .output()
+        .map_err(|_| FAILED)?;
+    if !output.status.success() {
+        return Err(FAILED);
+    }
+    row(&output.stdout)
+}
+
+fn row(data: &[u8]) -> Result<Value> {
+    let result: Value = serde_json::from_slice(data).map_err(|_| FAILED)?;
+    let [only] = result.as_array().ok_or(FAILED)?.as_slice() else {
+        return Err(FAILED);
+    };
+    if only["success"] != true {
+        return Err(FAILED);
+    }
+    let [row] = only["results"].as_array().ok_or(FAILED)?.as_slice() else {
+        return Err(FAILED);
+    };
+    Ok(row.clone())
+}
+
+fn confirm(action: Action, id: &Id, target: &Accounts) -> Result<()> {
+    // An account ID may come from a pasted multi-line message. The next
+    // line cannot serve as an unattended, predictable confirmation.
+    let mut bytes = [0_u8; 4];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|_| "No confirmation code available. Cancelled.")?;
+    let response = format!("{} {:08x}", action.name(), u32::from_ne_bytes(bytes));
+    eprintln!(
+        "REMOTE · {} · {} · {}\nAccount {}\n{}",
+        target.host,
+        target.database,
+        target.uuid,
+        id.as_str(),
+        action.effect()
+    );
+    eprint!("Type {response} to continue > ");
+    io::stderr().flush().map_err(|_| "Cancelled.")?;
+    let mut typed = String::new();
+    io::stdin()
+        .lock()
+        .take(64)
+        .read_line(&mut typed)
+        .map_err(|_| "Cancelled.")?;
+    if typed != format!("{response}\n") {
+        return Err("Cancelled.");
+    }
+    Ok(())
+}
+
+fn run(args: &[OsString]) -> Result<()> {
+    let [action, mode, plan @ ..] = args else {
+        return Err(USAGE);
+    };
+    let action = Action::parse(action.to_str().ok_or(USAGE)?)?;
+    let remote = match mode.to_str() {
+        Some("--remote") => true,
+        Some("--local") => false,
+        _ => return Err(USAGE),
+    };
+    let interactive = io::stdin().is_terminal();
+    if remote && action != Action::Status && !(interactive && io::stderr().is_terminal()) {
+        return Err("Remote changes require an interactive terminal for confirmation.");
+    }
+    let target = verify_accounts(plan)?;
+    if action == Action::Approve && !target.approved {
+        return Err("Approval requires a verified --registration approved plan.");
+    }
+    eprintln!(
+        "{} · {} · {} · {}",
+        if remote { "REMOTE" } else { "LOCAL" },
+        target.host,
+        target.database,
+        target.uuid
+    );
+    if interactive {
+        eprint!("Public account ID > ");
+    }
+    let id = Id::read(io::stdin().lock(), interactive)?;
+    let version = wrangler()
+        .arg("--version")
+        .output()
+        .map_err(|_| "Install Wrangler 4.173.1 on PATH.")?;
+    if !version.status.success() || version.stdout.trim_ascii() != b"4.173.1" {
+        return Err("Expected Wrangler 4.173.1 on PATH.");
+    }
+    let check = || {
+        if verify_accounts(plan)? != target {
+            return Err("Deployment plan changed.");
+        }
+        Ok(())
+    };
+    let status = || {
+        check()?;
+        Status::parse(&execute(&target, remote, &id.status_sql())?)
+    };
+    let before = status()?;
+    if action == Action::Status {
+        println!("{}", before.describe());
+        return Ok(());
+    }
+    let sql = action.sql(&id, &before)?;
+    if remote {
+        confirm(action, &id, &target)?;
+    }
+    check()?;
+    let receipt = execute(&target, remote, &sql).map_err(|_| UNCERTAIN)?;
+    let after = status().map_err(|_| UNCERTAIN)?;
+    action.verify(&before, &receipt, &after)?;
+    println!("{} verified. {}", action.name(), after.describe());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run(&env::args_os().skip(1).collect::<Vec<_>>()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -33,7 +33,7 @@
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [本地环境配置检查](docs/scan.md) 可在普通用户终端运行 `devkey scan --compare .env.example .env`。按行定位缺项、重复项和可能的明文值。不会写入配置或输出变量名、原值及密钥库地址。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从默认钥匙串获取。可[在 Mac 终端离线新增、替换和移除测试密钥](docs/catalog.md#在-mac-管理模型密钥)。读取支持 CLI、Codex 和[单次本机 HTTP 请求](docs/catalog.md#让本机-http-客户端读取一次)。默认关闭，不支持通用转发。
-- [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及在 iPhone [管理其他会话](cloud/README.md#管理其他会话)。注册默认关闭，可[逐个批准新账号](cloud/PACKAGE.md#按账号批准注册)。iPhone 可离线复制本站账号 ID。注册和登录共享[边缘限流](cloud/README.md#注册和登录限流)，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
+- [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及在 iPhone [管理其他会话](cloud/README.md#管理其他会话)。注册默认关闭，可用 [Rust 账号管理命令](deploy/admin/README.md)查询、限时批准、取消批准及停用单个账号，也可[在 D1 中逐个批准](cloud/PACKAGE.md#按账号批准注册)。iPhone 可离线复制本站账号 ID。注册和登录共享[边缘限流](cloud/README.md#注册和登录限流)，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
 
 ## 本地验证
 
@@ -47,6 +47,7 @@ cargo test --locked --manifest-path cloud/Cargo.toml
 cargo test --locked --manifest-path gateway/Cargo.toml
 cargo test --locked --manifest-path xtask/Cargo.toml
 cargo test --locked --offline --manifest-path deploy/Cargo.toml
+cargo test --locked --manifest-path deploy/admin/Cargo.toml
 ```
 
 测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，分别检查 Mac 权限服务的 18 个工具、测试网关的 7 个工具和部署查询的 1 个工具。覆盖一次本机网关校验、一次审批下的两次模拟重启与回执找回、三轮模拟 HTTPS 代理切换与旧恢复请求拒绝、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 各五种模拟场景，共 25 项，涵盖拒绝、执行后结束、执行中撤销、连续三轮和轮次间撤销。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。

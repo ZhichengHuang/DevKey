@@ -78,13 +78,15 @@ unzip -n DevKey-accounts.zip -d "$plan/accounts"
 (cd "$plan/accounts" && npx wrangler@4.173.1 deploy --dry-run --config wrangler.toml)
 ```
 
-此时已有私有 `accounts/wrangler.toml`，不要再用样例覆盖。预演应显示专用数据库、AUTH_LIMIT、账号域名对应的 AUDIENCE 和 closed。使用 [Worker 首次上线流程](../cloud/PACKAGE.md#首次上线)核对账号、迁移与部署，命令中的数据库名必须换成计划中的名称。预演不验证数据库归属。切换至按账号批准注册时须另行复核并部署，初始配置检查会报告这个修改。
+此时已有私有 `accounts/wrangler.toml`，不要再用样例覆盖。预演应显示专用数据库、AUTH_LIMIT、账号域名对应的 AUDIENCE 和 closed。使用 [Worker 首次上线流程](../cloud/PACKAGE.md#首次上线)核对账号、迁移与部署，命令中的数据库名必须换成计划中的名称。预演不验证数据库归属。切换至按账号批准注册时，需在原参数数组中追加一次 `--registration approved` 并用 check 复核新配置。保持原参数会报告模式不匹配。复核后按前述说明重新部署。使用 [Rust 账号管理命令](admin/README.md)可查询单个账号、批准注册、取消待用批准或停用已注册账号。这个命令另行编译并调用 Wrangler。
 
 | 选项 | 每项参数 | 域名和隔离要求 |
 | --- | --- | --- |
 | `--preview` | Mac 标签、隧道 UUID、绝对凭据目录 | `devkey-mac-<标签>.<区域>`，只用 8791 |
 | `--system` | Mac 标签、另一条隧道 UUID、绝对凭据目录 | `devkey-system-<标签>.<区域>`，只用 8792。仅在隔离 Mac 完成签名、公证、安装和本机验收后单独添加 |
 | `--accounts` | Worker 名、D1 名、D1 UUID、限流命名空间 | 每份计划最多一次。使用 `devkey-accounts.<区域>`，与桥分开。命名空间使用 1 至 4294967295 的十进制数，无前导零 |
+
+`--registration approved` 只适用于含 --accounts 的计划。生成和检查时省略此参数，期望的注册模式均为 closed。工具不接受 open。
 
 每台 Mac 只取对应模式的 `tunnel.yml`。同一计划中每个 UUID 只能出现一次。标签和资源名以小写英文字母开始，仅用小写英文字母、数字和中划线，结尾不能是中划线，最长 48 字符。标签会出现在公开 DNS，避免使用个人信息。凭据目录按目标 Mac 填写，支持字母、数字、内部空格、点、中划线和下划线，不能有相对路径段或尾部斜杠。使用独立的测试区域，按目标主机重复路由检查。每台手机最多保留 8 条连接。
 

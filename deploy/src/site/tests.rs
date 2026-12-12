@@ -209,3 +209,36 @@ fn verification_rejects_changed_files_extra_tunnels_and_links() {
     symlink(&dest, &link).unwrap();
     assert!(p.check(&link).is_err());
 }
+
+#[test]
+fn registration_is_an_explicit_part_of_the_verified_d1_plan() {
+    let tmp = Tmp::new();
+    let dest = tmp.0.join("private");
+    let flag: &[&str] = &["--registration", "approved"];
+    let requested = [DB, flag, PREVIEW].concat();
+    let plan = Plan::build(ZONE, &requested).unwrap();
+    plan.save(&dest).unwrap();
+    let mut args: Vec<OsString> = vec![ZONE.into(), dest.clone().into_os_string()];
+    args.extend(DB.iter().chain(PREVIEW).map(OsString::from));
+    assert!(verify_accounts(&args).is_err());
+    args.extend(flag.iter().map(OsString::from));
+    let target = verify_accounts(&args).unwrap();
+    assert!(target.approved);
+    assert_eq!(target.host, "devkey-accounts.example.org");
+    assert_eq!(target.database, "staging-database");
+    assert_eq!(target.uuid, C);
+    assert_eq!(
+        target.config,
+        dest.join("accounts/wrangler.toml").canonicalize().unwrap()
+    );
+    for opts in [
+        [DB, flag, flag].concat(),
+        [DB, &["--registration", "open"]].concat(),
+        [PREVIEW, flag].concat(),
+    ] {
+        assert!(Plan::build(ZONE, &opts).is_err());
+    }
+    let f = &target.config;
+    fs::write(f, fs::read_to_string(f).unwrap().replace(C, B)).unwrap();
+    assert!(verify_accounts(&args).is_err());
+}

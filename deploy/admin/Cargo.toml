@@ -1,0 +1,10 @@
+[package]
+name = "devkey-accounts"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+devkey-site = { path = ".." }
+serde_json = "1"

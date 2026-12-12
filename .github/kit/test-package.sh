@@ -36,12 +36,16 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway xtask deploy; do
+  for crate in devkey devkey/desktop phone cloud gateway xtask deploy deploy/admin; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
     cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}" | tee -a "$work/tests.log"
   done
+  # Run the operator binary only with a private SQLite test double.
+  cargo build --locked --offline --manifest-path deploy/Cargo.toml
+  cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
+  python3 -I .github/kit/check-accounts.py
   # Require the scoped readback and phone UI checks to run, even if a
   # future test filter, ignore marker or rename changes test discovery.
   for check in confirmation::history::tests::bounds_same_code_entries_by_signed_decision_and_site \
