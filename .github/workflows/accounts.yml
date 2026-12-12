@@ -284,6 +284,49 @@ jobs:
           session "$invited" 2 403
           session "$legacy" 2 200
           echo "Time-limited registration, one-time consumption and disabled accounts verified."
+          # Only the authenticated owner can review and end another session.
+          stop_worker
+          store="$scratch/management"
+          wrangler d1 migrations apply "$db" --local --config wrangler.local.toml --persist-to "$store"
+          start_worker open
+          x="$("$proof" --sessions)"
+          y="$("$proof" --sessions)"
+          for i in {0..7}; do session "$x" "$i" 200; done
+          session "$y" 0 200
+          session "$y" 1 200
+          x0="$(secret "$x" 0)"
+          y0="$(secret "$y" 0)"
+          post '{}' 403 sessions
+          post '{}' 200 sessions "$x0"
+          jq -e --arg owner "$(account_id "$x")" '
+            .account_id==$owner and .active_sessions==8 and (.others|length)==6 and
+            ([.current,.others[]]|all(.[]; (keys==["expires","issued","session_id"]) and .expires-.issued==900 and
+              (.session_id|test("^[A-Za-z0-9_-]{22}$")))) and
+            ([.current.session_id,.others[].session_id]|unique|length)==7' "$scratch/response" >/dev/null
+          current="$(jq -cr '.current|{session_id}' "$scratch/response")"
+          target="$(jq -cr '.others[0]|{session_id}' "$scratch/response")"
+          post '{}' 403 me "$(jq -r .session_id <<<"$target")"
+          post "$current" 409 revoke-session "$x0"
+          post "$target" 409 revoke-session "$y0"
+          post "$(jq -c --arg id "$(account_id "$x")" '.+{owner:$id}' <<<"$target")" 400 revoke-session "$y0"
+          post "$target" 400 logout-others "$x0"
+          post '{}' 400 revoke-session "$x0"
+          identify "$x0" "$(account_id "$x")" 8
+          post "$target" 200 revoke-session "$x0"
+          jq -e --argjson removed "$target" --argjson here "$current" '
+            .current.session_id==$here.session_id and .active_sessions==7 and (.others|length)==6 and
+            all(.others[];.session_id!=$removed.session_id)' "$scratch/response" >/dev/null
+          post "$target" 409 revoke-session "$x0"
+          post '{}' 200 logout-others "$x0"
+          jq -e --argjson here "$current" '.current.session_id==$here.session_id and .active_sessions==1 and .others==[]' "$scratch/response" >/dev/null
+          for i in {1..7}; do post '{}' 403 sessions "$(secret "$x" "$i")"; done
+          post '{}' 403 logout-others "$(secret "$x" 1)"
+          post "$current" 403 revoke-session "$(secret "$x" 1)"
+          session "$x" 1 403
+          post '{}' 200 logout-others "$x0"
+          identify "$x0" "$(account_id "$x")" 1
+          identify "$y0" "$(account_id "$y")" 2
+          echo "Session inventory, selective logout, bounded results and owner isolation verified."
           # Run this in a separate local store with a fresh counter. Reduced
           # capacity makes the test independent of earlier session traffic.
           stop_worker

@@ -1,8 +1,10 @@
 //! Volatile self-hosted account sessions. No token or signing material is
 //! available to the Mac approval bridge or its pairing UI.
+mod manage;
 use super::{enclave, now, origin};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use devkey_cloud::sessions::Inventory;
 use devkey_cloud::{SESSION_SECONDS, SessionInfo, session_hash};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
@@ -23,6 +25,9 @@ enum Action {
     Enroll,
     Login,
     Refresh,
+    Review,
+    Revoke(usize),
+    Others,
     Logout,
     LogoutAll,
 }
@@ -125,6 +130,9 @@ impl Session {
     fn request(&self, action: Action, at: u64) -> Result<HttpRequest> {
         ensure!(self.expires > at, "session expired");
         let path = match action {
+            Action::Review => "sessions",
+            Action::Revoke(_) => "revoke-session",
+            Action::Others => "logout-others",
             Action::Refresh => "me",
             Action::Logout => "logout",
             Action::LogoutAll => "logout-all",
@@ -162,7 +170,8 @@ pub(super) struct Panel {
     current: Signal<Option<Rc<Session>>>,
     busy: Signal<bool>,
     cooldown: Signal<Option<Cooldown>>,
-    confirm: Signal<bool>,
+    confirm: Signal<Option<Action>>,
+    inventory: Signal<Option<Inventory>>,
     info: Signal<String>,
 }
 impl Panel {
@@ -173,7 +182,8 @@ impl Panel {
             current: signal(None),
             busy: signal(false),
             cooldown: signal(None),
-            confirm: signal(false),
+            confirm: signal(None),
+            inventory: signal(None),
             info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
         };
         set_interval(Duration::from_secs(5), move || {
@@ -189,7 +199,8 @@ impl Panel {
     }
     fn clear(self, note: &str) {
         self.current.set(None);
-        self.confirm.set(false);
+        self.confirm.set(None);
+        self.inventory.set(None);
         self.info.set(note.into());
     }
     fn active(self, session: &Session, count: u64) {
@@ -225,13 +236,20 @@ impl Panel {
         if self.busy.get() {
             return;
         }
-        if action == Action::LogoutAll && !self.confirm.get() {
-            self.confirm.set(true);
+        if matches!(action, Action::Review | Action::Revoke(_) | Action::Others) {
+            if let Some(session) = self.current.get() {
+                self.manage(session, action);
+            }
+            return;
+        }
+        if action == Action::LogoutAll && self.confirm.get() != Some(action) {
+            self.confirm.set(Some(action));
             self.info
                 .set("将退出此账号的所有会话，Mac 配对不受影响。".into());
             return;
         }
-        self.confirm.set(false);
+        self.confirm.set(None);
+        self.inventory.set(None);
         if let Some(session) = self.current.get() {
             if matches!(action, Action::CopyId | Action::Enroll | Action::Login) {
                 return;
@@ -303,7 +321,10 @@ impl Panel {
                 .on_press(move || self.perform(action))
                 .child(
                     text(move || {
-                        if action == Action::LogoutAll && self.confirm.get() {
+                        if action == Action::Others && self.confirm.get() == Some(action) {
+                            "确认退出其他会话"
+                        } else if action == Action::LogoutAll && self.confirm.get() == Some(action)
+                        {
                             "确认退出所有会话"
                         } else {
                             label
@@ -326,6 +347,15 @@ impl Panel {
                         view()
                             .gap_2()
                             .child(control("刷新会话", Action::Refresh))
+                            .child(control("查看其他会话", Action::Review))
+                            .child(when(
+                                move || self.inventory.with(Option::is_some),
+                                move || self.rows(),
+                            ))
+                            .child(when(
+                                move || self.inventory.with(|v| v.as_ref().is_some_and(|i| !i.others.is_empty())),
+                                move || control("退出其他会话", Action::Others),
+                            ))
                             .child(control("退出登录", Action::Logout))
                             .child(control("退出所有会话", Action::LogoutAll))
                     },

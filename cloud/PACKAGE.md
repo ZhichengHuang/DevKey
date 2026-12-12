@@ -34,8 +34,14 @@ npx wrangler@4.173.1 d1 migrations apply devkey-accounts --remote --config wrang
 npx wrangler@4.173.1 deploy --config wrangler.toml
 ```
 
-4. 核对 HTTPS 和自定义域名。向 `/v1/session` 发送空 JSON 对象的 POST 请求，预期为 400 并带 Cache-Control: no-store。活动路径只有 `/v1/register`、`/v1/session`、`/v1/me`、`/v1/logout`、`/v1/logout-all`。为这些路径禁用重定向和缓存，限制请求频率，不记录请求体、Authorization 头或完整转储。
+4. 核对 HTTPS 和自定义域名。向 `/v1/session` 发送空 JSON 对象的 POST 请求，预期为 400 并带 Cache-Control: no-store。活动路径只有 `/v1/register`、`/v1/session`、`/v1/me`、`/v1/sessions`、`/v1/revoke-session`、`/v1/logout-others`、`/v1/logout`、`/v1/logout-all`。为这些路径禁用重定向和缓存，限制请求频率，不记录请求体、Authorization 头或完整转储。
 5. 小范围试用建议按下文设置 REGISTRATION 为 approved 并重新部署。用不同 iPhone 注册测试账号，核实独立会话、退出、停用。改回 closed 并重新部署后检查新账号无法注册、旧账号仍可登录。会话最长 15 分钟。尚未提供账号找回和跨设备同步，真机验收和生产限流演练尚未完成。
+
+## 验证会话管理
+
+已迁移至 0003 的站点无需新增迁移。先升级 Worker，确保上述八条路径均可访问，再升级手机。旧版本 Worker 会对新增路径返回 404。
+
+在 15 分钟内彻底关闭应用后重新登录同一账号，点「查看其他会话」。一次登录对应一个短码，同一台手机可能有多次登录。手机显示当前会话、最新六个其他会话及总数。单独退出前核对短码并再次确认。「退出其他会话」也需确认，会包含执行时所有未显示或刚新增的会话。两种操作均保留当前登录，「退出所有会话」会同时退出当前登录。验证第二个账号不受影响。若列表已变化或请求超时，请重新查询，客户端不会自动重试。账号退出不会撤销 Mac 配对。
 
 ## 按账号批准注册
 

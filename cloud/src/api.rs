@@ -23,7 +23,14 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
         || url.query().is_some()
         || !matches!(
             path.as_str(),
-            "/v1/register" | "/v1/session" | "/v1/me" | "/v1/logout" | "/v1/logout-all"
+            "/v1/register"
+                | "/v1/session"
+                | "/v1/me"
+                | "/v1/logout"
+                | "/v1/logout-all"
+                | "/v1/sessions"
+                | "/v1/revoke-session"
+                | "/v1/logout-others"
         )
     {
         return Response::error("Not found", 404);
@@ -113,7 +120,7 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
             info(&db, &proof.session_hash).await
         }
         _ => {
-            if body != b"{}" {
+            if path != "/v1/revoke-session" && body != b"{}" {
                 return Response::error("No parameters accepted", 400);
             }
             let Some(hash) = req.headers().get("authorization")?.and_then(|value| {
@@ -123,6 +130,36 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
             }) else {
                 return denied();
             };
+            if path == "/v1/sessions" {
+                return inventory(&db, &origin, &hash).await;
+            }
+            if path == "/v1/revoke-session" {
+                let Ok(target) = serde_json::from_slice::<sessions::Revoke>(&body) else {
+                    return Response::error("Invalid selection", 400);
+                };
+                if !sessions::valid_id(&target.session_id) {
+                    return Response::error("Invalid selection", 400);
+                }
+                let active = rows(&db, &hash).await?;
+                if active.is_empty() {
+                    return denied();
+                }
+                let Some(row) = active.iter().find(|r| {
+                    r.session_hash != hash
+                        && sessions::session_id(&origin, &r.session_hash).as_ref()
+                            == Some(&target.session_id)
+                }) else {
+                    return stale();
+                };
+                if !revoke_others(&db, &hash, Some(&row.session_hash)).await? {
+                    return stale();
+                }
+                return inventory(&db, &origin, &hash).await;
+            }
+            if path == "/v1/logout-others" {
+                revoke_others(&db, &hash, None).await?;
+                return inventory(&db, &origin, &hash).await;
+            }
             if path == "/v1/me" {
                 return info(&db, &hash).await;
             }
@@ -185,4 +222,75 @@ async fn info(db: &D1Database, hash: &str) -> Result<Response> {
         Some(row) => Response::from_json(&row),
         None => denied(),
     }
+}
+
+fn stale() -> Result<Response> {
+    Response::error("Refresh session list", 409)
+}
+
+#[derive(Deserialize)]
+struct Row {
+    owner: String,
+    session_hash: String,
+    issued: u64,
+    expires: u64,
+    active_sessions: u64,
+}
+
+// One snapshot, bounded output, current row first. Never serialize a Row.
+async fn rows(db: &D1Database, hash: &str) -> Result<Vec<Row>> {
+    db.prepare(
+        "SELECT r.owner,r.session_hash,r.issued,r.expires,COUNT(*) OVER () AS active_sessions
+        FROM sessions s JOIN accounts a ON s.owner=a.id JOIN sessions r ON r.owner=s.owner
+        WHERE s.session_hash=?1 AND s.revoked=0 AND s.expires>unixepoch() AND a.disabled=0
+        AND r.revoked=0 AND r.expires>unixepoch()
+        ORDER BY (r.session_hash=?1) DESC,r.issued DESC,r.session_hash LIMIT ?2",
+    )
+    .bind(&[hash.into(), ((sessions::OTHER_LIMIT + 1) as f64).into()])?
+    .all()
+    .await?
+    .results()
+}
+
+async fn inventory(db: &D1Database, origin: &str, hash: &str) -> Result<Response> {
+    let active = rows(db, hash).await?;
+    let Some((first, others)) = active.split_first() else {
+        return denied();
+    };
+    if first.session_hash != hash {
+        return denied();
+    }
+    let entry = |r: &Row| -> Result<sessions::Entry> {
+        let session_id = sessions::session_id(origin, &r.session_hash)
+            .ok_or_else(|| Error::RustError("Invalid session".into()))?;
+        Ok(sessions::Entry {
+            session_id,
+            issued: r.issued,
+            expires: r.expires,
+        })
+    };
+    Response::from_json(&sessions::Inventory {
+        account_id: first.owner.clone(),
+        active_sessions: first.active_sessions,
+        current: entry(first)?,
+        others: others.iter().map(entry).collect::<Result<_>>()?,
+    })
+}
+
+// Selection never authorizes a write. Re-check caller and target in one
+// statement, even if either changed after reading the previous inventory.
+async fn revoke_others(db: &D1Database, hash: &str, target: Option<&str>) -> Result<bool> {
+    let result = db
+        .prepare(
+            "UPDATE sessions SET revoked=1
+        WHERE revoked=0 AND expires>unixepoch() AND session_hash<>?1
+        AND (?2='' OR session_hash=?2) AND owner=(
+          SELECT s.owner FROM sessions s JOIN accounts a ON s.owner=a.id
+          WHERE s.session_hash=?1 AND s.revoked=0 AND s.expires>unixepoch() AND a.disabled=0
+        )",
+        )
+        .bind(&[hash.into(), target.unwrap_or_default().into()])?
+        .run()
+        .await?;
+    Ok(result.meta()?.and_then(|m| m.changes).unwrap_or(0) > 0)
 }
