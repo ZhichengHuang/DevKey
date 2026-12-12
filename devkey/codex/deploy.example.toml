@@ -1,0 +1,7 @@
+# Optional. Use your own ShipKey issuer and GitHub repository.
+# This server exposes only check_deploy. Never add credentials.
+[mcp_servers.devkey_deploy]
+command = "/absolute/path/to/DevKey/devkey/target/debug/devkey"
+args = ["deploy-mcp", "https://issuer.example.org/issuer", "owner/project"]
+startup_timeout_sec = 10
+tool_timeout_sec = 20

@@ -21,6 +21,31 @@ fn codex_discovers_and_calls_devkey() {
     let bundled = env::var("DEVKEY_TEST_HELPER").ok();
     let bin = bundled.as_deref().unwrap_or(env!("CARGO_BIN_EXE_devkey"));
 
+    // Separate process and profile, no socket and no outbound query. Both
+    // errors are local validation failures, regardless of network access.
+    let deploy = include_str!("../codex/deploy.example.toml").replace(
+        r#""/absolute/path/to/DevKey/devkey/target/debug/devkey""#,
+        &json!(bin).to_string(),
+    );
+    client::run_server(
+        &mut client::Session::new(),
+        &deploy,
+        "devkey_deploy",
+        |tool| {
+            tool(
+                4,
+                "check_deploy",
+                json!({"link":"https://other.example.org/issuer/deploy#ca-0123456789abcdef01234567"}),
+                false,
+            );
+            tool(
+                5,
+                "check_deploy",
+                json!({"link":"ca-0123456789abcdef01234567/approve"}),
+                false,
+            );
+        },
+    );
     let mut session = client::Session::new();
     let home = session.home.clone();
     // The running helper and the temporary Codex profile must have distinct homes.

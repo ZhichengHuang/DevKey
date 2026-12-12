@@ -1,0 +1,241 @@
+use super::*;
+use crate::{Mcp, serve_mcp};
+use std::{
+    io::{BufRead, Read, Write},
+    net::TcpListener,
+    thread,
+};
+
+const BASE: &str = "https://example.org/issuer";
+const REPO: &str = "owner/project";
+const ID: &str = "ca-0123456789abcdef01234567";
+
+fn site() -> Site {
+    Site::new(BASE, REPO).unwrap()
+}
+fn params(link: &str) -> Value {
+    json!({"name":"check_deploy","arguments":{"link":link}})
+}
+fn view() -> Value {
+    json!({"id":ID,"status":"pending","ruleCurrent":true,"repository":REPO,
+        "sha":"a".repeat(40),"workflow":".github/workflows/release.yml",
+        "expiresAt":(OffsetDateTime::now_utc()+time::Duration::minutes(10)).replace_nanosecond(0).unwrap().format(&Rfc3339).unwrap(),"cloudflare":["provider-secret"],
+        "actor":"provider-secret","link":"https://untrusted.example.org/"})
+}
+
+#[test]
+fn only_exact_configured_issuer_and_unique_id_are_accepted() {
+    for base in [
+        "http://example.org",
+        "https://user@example.org",
+        "https://example.org:8080",
+        "https://example.org/../a",
+        "https://example.org//a",
+        "https://example.org/%2F",
+        "https://example.org/issuer?test",
+        "https://example.org/#fragment",
+        "https://127.0.0.1",
+        "https://localhost",
+    ] {
+        assert!(Site::new(base, REPO).is_err(), "{base}");
+    }
+    for repo in [
+        "owner/",
+        "owner/project/action",
+        "../repo",
+        "owner/repo#x",
+        "owner repo/test",
+    ] {
+        assert!(Site::new(BASE, repo).is_err());
+    }
+    let site = site();
+    let link = format!("{BASE}/deploy#{ID}");
+    for text in [ID.to_owned(), link.clone(), format!("{WAITING}{link}")] {
+        assert_eq!(site.id(&params(&text)), Some(ID));
+    }
+    for text in [
+        format!("{BASE}2/deploy#{ID}"),
+        format!("https://other.example.org/deploy#{ID}"),
+        format!("{ID}/approve"),
+        format!("{ID} {ID}"),
+        format!("log {ID}"),
+        format!("{link}0"),
+        format!("{link}?x"),
+        format!("{link}\n"),
+        ID.to_ascii_uppercase(),
+    ] {
+        assert!(site.id(&params(&text)).is_none(), "{text}");
+    }
+    let mut wrong = params(ID);
+    wrong["arguments"]["issuer"] = BASE.into();
+    assert!(site.id(&wrong).is_none());
+}
+
+#[test]
+fn only_sane_matching_snapshots_can_report_an_approval() {
+    let site = site();
+    let at = OffsetDateTime::now_utc();
+    let snapshot = |v: &Value| site.snapshot(ID, &serde_json::to_vec(v).unwrap(), at);
+    for state in [
+        "pending", "approved", "used", "rejected", "lapsed", "expired",
+    ] {
+        let mut data = view();
+        data["status"] = state.into();
+        let out = snapshot(&data).unwrap();
+        assert_eq!(out["state"], state);
+        assert_eq!(out["link"], format!("{BASE}/deploy#{ID}"));
+        assert!(!out.to_string().contains("provider-secret"));
+    }
+    for (key, bad) in [
+        ("id", "ca-123"),
+        ("sha", "unverified"),
+        ("repository", "someone/project"),
+        ("status", "unknown"),
+        ("workflow", ".github/workflows/../submit.yml"),
+        ("expiresAt", "1970-01-01T00:00:00.000Z"),
+        ("expiresAt", "2099-02-30T00:00:00Z"),
+        ("expiresAt", "2099-01-01T00:00:00Z"),
+    ] {
+        let mut data = view();
+        data["status"] = "approved".into();
+        data[key] = bad.into();
+        assert!(snapshot(&data).is_none(), "{key}");
+    }
+    let mut data = view();
+    data["ruleCurrent"] = false.into();
+    for state in ["approved", "pending"] {
+        data["status"] = state.into();
+        assert!(snapshot(&data).is_none());
+    }
+    data["status"] = "used".into();
+    data["expiresAt"] = "1970-01-01T00:00:00.000Z".into();
+    assert_eq!(snapshot(&data).unwrap()["state"], "used");
+}
+
+// Exercise the production JSON-RPC dispatcher and HTTP encoding together.
+// The loopback override exists only in unit-test builds.
+async fn exercise(status: &str, headers: &str, body: &str) -> Value {
+    let mut site = site();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    site.local = Some(listener.local_addr().unwrap());
+    let response = format!(
+        "HTTP/1.1 {status}\r\n{headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let worker = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = std::io::BufReader::new(&socket);
+        let mut header = String::new();
+        while !header.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut header).unwrap() > 0);
+            assert!(header.len() < 4096);
+        }
+        assert_eq!(
+            header.lines().next().unwrap(),
+            format!("POST /issuer/ci/approvals/{ID} HTTP/1.1")
+        );
+        let lower = header.to_ascii_lowercase();
+        assert!(
+            !lower.contains("authorization") && !lower.contains("cookie") && !lower.contains(REPO)
+        );
+        assert!(lower.contains("content-length: 2\r\n"));
+        let mut payload = [0; 2];
+        reader.read_exact(&mut payload).unwrap();
+        assert_eq!(&payload, b"{}");
+        let _ = socket.write_all(response.as_bytes());
+        listener
+    });
+    let requests = [
+        ("initialize", json!({})),
+        ("tools/list", json!({})),
+        ("tools/call", json!({"name":"mac_perform","arguments":{}})),
+        ("tools/call", params(&format!("{ID}/approve"))),
+        (
+            "tools/call",
+            params(&format!("{WAITING}{BASE}/deploy#{ID}")),
+        ),
+    ];
+    let mut input = Vec::new();
+    for (id, (method, params)) in requests.into_iter().enumerate() {
+        writeln!(
+            &mut input,
+            "{}",
+            json!({"id":id,"method":method,"params":params,"jsonrpc":"2.0"})
+        )
+        .unwrap();
+    }
+    let mut out = Vec::new();
+    serve_mcp(Mcp::Deploy(site), input.as_slice(), &mut out)
+        .await
+        .unwrap();
+    let listener = worker.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    let out = String::from_utf8(out).unwrap();
+    assert!(!out.contains("provider-secret"));
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["result"].clone())
+        .collect();
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0]["serverInfo"]["name"], "devkey-deploy");
+    assert_eq!(lines[1]["tools"], json!([tool()]));
+    assert_eq!(lines[2]["isError"], true);
+    assert_eq!(lines[3]["isError"], true);
+    lines[4].clone()
+}
+
+#[tokio::test]
+async fn mcp_can_only_read_the_public_view_and_never_follows_redirects() {
+    let body = view().to_string();
+    let header = "Content-Type: application/json; charset=UTF-8";
+    let result = exercise("200 OK", header, &body).await;
+    assert_eq!(result["isError"], false);
+    let out = &result["structuredContent"];
+    assert_eq!(out["state"], "pending");
+    assert_eq!(
+        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+        *out
+    );
+    for (code, fields, data) in [
+        ("307 Temporary Redirect", "Location: /approve", &body),
+        ("429 Too Many Requests", header, &body),
+        ("200 OK", "Content-Type: text/html", &body),
+        (
+            "200 OK",
+            "Content-Type: application/json\r\nContent-Encoding: gzip",
+            &body,
+        ),
+        ("200 OK", header, &format!("{body}{}", " ".repeat(65536))),
+        ("200 OK", header, &"provider-secret".to_string()),
+    ] {
+        let error = exercise(code, fields, data).await;
+        assert_eq!(error["isError"], true);
+        assert!(error.get("structuredContent").is_none());
+    }
+}
+
+// Public query responses from ShipKey 5f0f7d6 with synthetic approval
+// rows and its original 0008 schema, no real accounts or credentials.
+#[test]
+fn reads_shipkey_worker_snapshots_and_strips_unrelated_fields() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("views.json")).unwrap();
+    let states = ["pending", "approved", "used", "rejected", "lapsed"];
+    let now = OffsetDateTime::parse("2098-12-31T23:55:00Z", &Rfc3339).unwrap();
+    assert_eq!(cases.len(), states.len());
+    for (row, state) in cases.iter().zip(states) {
+        let projected = site()
+            .snapshot(ID, &serde_json::to_vec(row).unwrap(), now)
+            .unwrap();
+        assert_eq!(projected["state"], state);
+        assert_eq!(projected["repository"], REPO);
+        assert_eq!(projected["workflow"], row["workflow"]);
+        assert_eq!(projected["sha"], row["sha"]);
+        for extra in ["actor", "cloudflare", "permissions", "decidedBy"] {
+            assert!(projected.get(extra).is_none());
+        }
+    }
+}

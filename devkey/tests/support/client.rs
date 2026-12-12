@@ -61,6 +61,15 @@ pub fn run(session: &mut Session, bin: &str, service: &Path, exercise: impl FnOn
 }
 
 pub fn run_profile(session: &mut Session, config: &str, exercise: impl FnOnce(&mut Tool<'_>)) {
+    run_server(session, config, "devkey", exercise)
+}
+
+pub fn run_server(
+    session: &mut Session,
+    config: &str,
+    server_name: &str,
+    exercise: impl FnOnce(&mut Tool<'_>),
+) {
     let home = &session.home;
     let codex = home.join("codex");
     let command = |name: &str| command(home, name);
@@ -82,7 +91,7 @@ supports_websockets = false
     assert!(
         servers
             .iter()
-            .any(|s| s["name"] == "devkey" && s["enabled"] == true)
+            .any(|s| s["name"] == server_name && s["enabled"] == true)
     );
     let mut app = command("codex")
         .args(["app-server", "--stdio"])
@@ -118,13 +127,13 @@ supports_websockets = false
     writeln!(input,"{}",json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"devkey_test","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).unwrap();
     read(1);
     writeln!(input, "{}", json!({"method":"initialized","params":{}})).unwrap();
-    writeln!(input,"{}",json!({"method":"mcpServerStatus/list","id":2,"params":{"serverName":"devkey","detail":"toolsAndAuthOnly"}})).unwrap();
+    writeln!(input,"{}",json!({"method":"mcpServerStatus/list","id":2,"params":{"serverName":server_name,"detail":"toolsAndAuthOnly"}})).unwrap();
     let response = read(2);
     let server = response["data"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|v| v["name"] == "devkey")
+        .find(|v| v["name"] == server_name)
         .expect("DevKey registration");
     assert!(server["toolsError"].is_null(), "{}", server["toolsError"]);
     let tools = server["tools"].as_object().unwrap();
@@ -132,28 +141,33 @@ supports_websockets = false
         "Tools reported by Codex: {:?}",
         tools.keys().collect::<Vec<_>>()
     );
-    for name in [
-        "get_deployment",
-        "list_capabilities",
-        "request_capability",
-        "add_reason",
-        "wait_for_approval",
-        "get_status",
-        "mac_list_operations",
-        "mac_request",
-        "mac_request_network",
-        "provider_request_models",
-        "provider_read_models",
-        "mac_status",
-        "mac_wait_for_approval",
-        "mac_update_reason",
-        "mac_current_task",
-        "mac_perform",
-        "mac_finish",
-    ] {
-        assert!(tools.contains_key(name), "missing {name}");
+    if server_name == "devkey_deploy" {
+        assert_eq!(tools.len(), 1);
+        assert!(tools.contains_key("check_deploy"));
+    } else {
+        assert!(!tools.contains_key("check_deploy"));
+        for name in [
+            "get_deployment",
+            "list_capabilities",
+            "request_capability",
+            "add_reason",
+            "wait_for_approval",
+            "get_status",
+            "mac_list_operations",
+            "mac_request",
+            "mac_request_network",
+            "provider_request_models",
+            "provider_read_models",
+            "mac_status",
+            "mac_wait_for_approval",
+            "mac_update_reason",
+            "mac_current_task",
+            "mac_perform",
+            "mac_finish",
+        ] {
+            assert!(tools.contains_key(name), "missing {name}");
+        }
     }
-
     let mut rpc = |id: i32, method: &str, params: Value| {
         writeln!(
             input,
@@ -173,7 +187,7 @@ supports_websockets = false
         let r = rpc(
             id,
             "mcpServer/tool/call",
-            json!({"threadId":thread_id,"server":"devkey","tool":name,"arguments":args}),
+            json!({"threadId":thread_id,"server":server_name,"tool":name,"arguments":args}),
         );
         assert_eq!(
             r["isError"].as_bool().unwrap_or(false),

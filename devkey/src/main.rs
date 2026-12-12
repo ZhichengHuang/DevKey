@@ -20,6 +20,7 @@ use tokio::{
 };
 
 mod approval_wait;
+mod deploy;
 mod devices;
 mod notify;
 mod pauses;
@@ -697,10 +698,27 @@ async fn grants(sock: &Path) -> Result<()> {
     }
     Ok(())
 }
-async fn mcp(sock: &Path) -> Result<()> {
-    let mut peer = BufReader::new(UnixStream::connect(sock).await?);
-    let mut input = BufReader::new(tokio::io::stdin());
-    let mut out = tokio::io::stdout();
+// Deployment lookup is a separate, unprivileged stdio server. It never
+// opens the Mac control socket, even when the caller supplies a local tool.
+enum Mcp {
+    Mac(BufReader<UnixStream>),
+    Deploy(deploy::Site),
+}
+
+async fn mcp(server: Mcp) -> Result<()> {
+    serve_mcp(
+        server,
+        BufReader::new(tokio::io::stdin()),
+        tokio::io::stdout(),
+    )
+    .await
+}
+
+async fn serve_mcp(
+    mut server: Mcp,
+    mut input: impl AsyncBufRead + Unpin,
+    mut out: impl AsyncWriteExt + Unpin,
+) -> Result<()> {
     while let Some(req) = line(&mut input, MAX).await? {
         let Some(id) = req.get("id") else { continue };
         let params = &req["params"];
@@ -712,32 +730,45 @@ async fn mcp(sock: &Path) -> Result<()> {
                         ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"].contains(v)
                     })
                     .unwrap_or("2025-06-18");
-                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"devkey","version":env!("CARGO_PKG_VERSION")}})
+                let name = match &server {
+                    Mcp::Mac(_) => "devkey",
+                    Mcp::Deploy(_) => "devkey-deploy",
+                };
+                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":name,"version":env!("CARGO_PKG_VERSION")}})
             }
             Some("ping") => json!({}),
-            Some("tools/list") => json!({"tools":tools()}),
-            Some("tools/call") => {
-                let reply=exchange(&mut peer,json!({"kind":"tool","name":params["name"],"args":params.get("arguments").cloned().unwrap_or(json!({}))})).await?;
-                let failed = reply.get("error").is_some();
-                let text = if failed {
-                    reply.to_string()
-                } else {
-                    reply["result"].to_string()
-                };
-                let mut result = json!({"isError":failed,"content":[{"type":"text","text":text}]});
-                if !failed
-                    && params["name"].as_str().is_some_and(|name| {
-                        devkey::discovery_tool(name)
-                            || matches!(
-                                name,
-                                "request_capability" | "add_reason" | "wait_for_approval"
-                            )
-                    })
-                {
-                    result["structuredContent"] = reply["result"].clone();
+            Some("tools/list") => match &server {
+                Mcp::Mac(_) => json!({"tools":tools()}),
+                Mcp::Deploy(_) => json!({"tools":[deploy::tool()]}),
+            },
+            Some("tools/call") => match &mut server {
+                Mcp::Deploy(site) => site.call(params).await,
+                Mcp::Mac(peer) => {
+                    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                    let request = json!({"kind":"tool","name":params["name"],"args":args});
+                    let reply = exchange(peer, request).await?;
+                    let failed = reply.get("error").is_some();
+                    let text = if failed {
+                        reply.to_string()
+                    } else {
+                        reply["result"].to_string()
+                    };
+                    let mut result =
+                        json!({"isError":failed,"content":[{"type":"text","text":text}]});
+                    if !failed
+                        && params["name"].as_str().is_some_and(|name| {
+                            devkey::discovery_tool(name)
+                                || matches!(
+                                    name,
+                                    "request_capability" | "add_reason" | "wait_for_approval"
+                                )
+                        })
+                    {
+                        result["structuredContent"] = reply["result"].clone();
+                    }
+                    result
                 }
-                result
-            }
+            },
             _ => {
                 send(&mut out,&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})).await?;
                 out.flush().await?;
@@ -762,6 +793,13 @@ async fn main() -> Result<()> {
         (uid() == 0) == (system && matches!(cmd, "serve" | "replace-phone")),
         "root is required and allowed only for system serve or offline system replace-phone"
     );
+    if cmd == "deploy-mcp" {
+        ensure!(
+            !system && args.len() == 3,
+            "deploy-mcp https://issuer.example.org[/base] OWNER/REPO"
+        );
+        return mcp(Mcp::Deploy(deploy::Site::new(&args[1], &args[2])?)).await;
+    }
     let home = if system {
         PathBuf::from(SYSTEM)
     } else {
@@ -879,7 +917,7 @@ async fn main() -> Result<()> {
             )
             .await?
         }
-        "mcp" => mcp(&sock).await?,
+        "mcp" => mcp(Mcp::Mac(BufReader::new(UnixStream::connect(&sock).await?))).await?,
         "models" if !system && args.len() == 3 => {
             timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??
         }
@@ -920,7 +958,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | deploy-mcp HTTPS_ISSUER OWNER/REPO | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())
