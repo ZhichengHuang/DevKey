@@ -1,11 +1,14 @@
 #![cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 //! Only the app can request registration. macOS owns the consent prompt.
 use std::{env, fs, path::PathBuf, process::Command};
+#[path = "../../install.rs"]
+mod install;
 mod maintenance;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Inspect,
+    CheckInstall,
     Maintenance,
     CheckNetwork,
     PreviewExamples,
@@ -322,7 +325,34 @@ pub fn run(system: bool, action: Action) -> Result<Output> {
         ));
     }
     let home = super::home(system).ok_or("找不到配置目录")?;
+    if action == Action::CheckInstall {
+        let report = install::inspect(&home, system, true)?;
+        let mode = if system { "系统" } else { "预览" };
+        let jobs = if report.system_jobs {
+            "含系统服务文件"
+        } else {
+            "仅含预览服务文件"
+        };
+        let network = if report.network_policy {
+            "存在 network.json"
+        } else {
+            "未安装 network.json"
+        };
+        let note = if report.recovery_record {
+            "检测到网络恢复记录，请在 Mac 核对设置，暂勿升级或卸载。"
+        } else {
+            "未发现恢复记录。仍需核对签名、公证、访问控制和策略内容。"
+        };
+        return Ok(Output::Message(format!(
+            "{mode}模式 · 安装文件属性检查\n{jobs} · {network}\n{note}"
+        )));
+    }
     if action == Action::Enable {
+        if system {
+            // Check the actual running bundle again, independent of any
+            // earlier inspection. Stop, recovery and removal remain available.
+            install::bundle(true, true)?;
+        }
         let config = fs::symlink_metadata(home.join("config.json")).map_err(|_| {
             if system {
                 "请先安装管理员审核过的系统策略"

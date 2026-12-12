@@ -336,6 +336,10 @@ mod tests {
         h.wait_for("创建网络测试示例").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
         h.wait_for("显示配对二维码").unwrap();
+        h.wait_for("检查安装文件").unwrap();
+        h.press("检查安装文件").unwrap();
+        h.wait_for("请使用已安装的 DevKey.app 及包内辅助程序。")
+            .unwrap();
         h.wait_for("检查网络设置").unwrap();
         h.wait_for("升级与卸载检查").unwrap();
         h.wait_for("读取已配置环境").unwrap();

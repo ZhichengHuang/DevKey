@@ -54,3 +54,25 @@ pub fn write(home: &Path, name: &str, data: &[u8]) -> Result<()> {
     }
     result
 }
+
+// Apply the same metadata rules as the offline inspection. Validate the
+// opened descriptor and bound reads even if the file grows after stat.
+pub fn network_policy(home: &Path) -> Result<Vec<devkey_protocol::Network>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(home.join("network.json"))
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        crate::install::valid_policy_file(&file.metadata()?, uid()),
+        "unsafe network.json"
+    );
+    let mut data = Vec::new();
+    file.take(crate::MAX + 1).read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= crate::MAX, "oversized network.json");
+    serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("invalid network.json"))
+}

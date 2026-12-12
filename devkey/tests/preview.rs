@@ -649,6 +649,23 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
             .unwrap()
             .success()
     );
+    // The packaged-helper job must exercise the actual extracted bundle.
+    if std::env::var_os("DEVKEY_TEST_HELPER")
+        .is_some_and(|file| PathBuf::from(file).ends_with("DevKey.app/Contents/Helpers/devkey"))
+    {
+        let inspection = home.command().arg("check-install").output().unwrap();
+        assert!(
+            inspection.status.success(),
+            "{}",
+            String::from_utf8_lossy(&inspection.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&inspection.stdout).unwrap(),
+            json!({"metadataOnly":true,"preview":true,"systemJobs":false,"networkPolicy":false,"recoveryRecord":false})
+        );
+        assert!(!home.0.join("control.sock").exists());
+        println!("Verified read-only installation inspection with the archived Mac helper.");
+    }
     fs::write(
         home.0.join("gateway.json"),
         include_str!("../macos/gateway.example.json"),

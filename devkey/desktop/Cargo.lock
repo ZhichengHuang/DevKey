@@ -604,6 +604,7 @@ name = "devkey-desktop"
 version = "0.1.0"
 dependencies = [
  "devkey-protocol",
+ "libc",
  "nsh-base",
  "nsh-core",
  "nsh-engine",

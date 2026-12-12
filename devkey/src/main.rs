@@ -23,6 +23,10 @@ mod approval_wait;
 mod deploy;
 mod devices;
 mod grant_mcp;
+#[path = "../install.rs"]
+mod install;
+#[cfg(test)]
+mod install_tests;
 mod model_key;
 mod models_http;
 mod notify;
@@ -352,14 +356,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     let owner = config.uid;
     executor.target =
         (system && config.restart_enabled()).then(|| format!("system/{}", config.service));
-    let policy = home.join("network.json");
-    let targets = if policy.try_exists()? {
-        check_owner(&policy)?;
-        serde_json::from_slice(&fs::read(&policy)?)?
-    } else {
-        Vec::new()
-    };
-    let network = network.configure(targets)?;
+    let network = network.configure(storage::network_policy(home)?)?;
     let revoked = devices::status(home, &config)?;
     let mut manager = Manager::new(config, executor, system)?.with_network(network);
     if !system && let Some(policy) = model_key::policy(home)? {
@@ -857,6 +854,15 @@ async fn main() -> Result<()> {
     };
     let sock = home.join("control.sock");
     match cmd {
+        "check-install" => {
+            ensure!(args.len() == 1, "check-install takes no arguments");
+            let report = install::inspect(&home, system, false).map_err(anyhow::Error::msg)?;
+            println!(
+                "{}",
+                json!({"metadataOnly":true,"preview":!system,"systemJobs":report.system_jobs,
+                "networkPolicy":report.network_policy,"recoveryRecord":report.recovery_record})
+            );
+        }
         "model-key" => {
             ensure!(!system, "model-key is preview only");
             model_key::run(&home, &args[1..])?;
@@ -1028,7 +1034,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

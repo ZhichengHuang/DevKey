@@ -252,6 +252,7 @@ pub fn panel(
                     .child(pause_button(0)).child(pause_button(1))
             }))
             .child(text("后台服务").text_size(px(17.)))
+            .child(view().flex_row().child(action("检查安装文件", Some(Action::CheckInstall))))
             .child(text(move || {
                 if system.get() {
                     "开机运行授权服务 · 登录后启动手机桥 8792"

@@ -69,6 +69,16 @@ fn snapshot(state: &Value, system: bool) -> Result<Activity> {
             Some("active") => activity.active += 1,
             Some("applied") => activity.applied += 1,
             Some("expired" | "spent" | "denied" | "revoked") if grant["remaining"] == 0 => (),
+            // A preview grant MCP client can remain connected after the
+            // test token has been retired. No live uses remain in this state.
+            Some("verified" | "failed")
+                if !system
+                    && grant["remaining"] == 0
+                    && grant["scope"]["operation"] == devkey_protocol::grant::OPERATION
+                    && grant["scope"]["resource"]
+                        .as_str()
+                        .and_then(devkey_protocol::grant::parse_verification)
+                        .is_some() => {}
             _ => return Err(UNKNOWN.into()),
         }
     }
@@ -247,6 +257,31 @@ mod tests {
                 matches!(state, "revoked" | "denied" | "spent" | "expired"),
                 "{state}"
             );
+        }
+    }
+
+    #[test]
+    fn only_closed_preview_verification_tasks_allow_teardown() {
+        for terminal in ["verified", "failed"] {
+            let mut state = stopped();
+            let target =
+                devkey_protocol::grant::verification("demo", "openai", "gateway.example.org")
+                    .unwrap();
+            state["grants"] = json!([{"state":terminal,"remaining":0,"scope":{"operation":"gateway.grant","resource":target}}]);
+            assert!(verify_stop(&state, false).is_ok());
+            for (field, bad) in [
+                ("/grants/0/remaining", json!(1)),
+                ("/grants/0/scope/operation", json!("network.vpn")),
+                ("/grants/0/scope/resource", json!("other")),
+                ("/grants/0/scope", json!(null)),
+                ("/recoveryRequired", json!(true)),
+            ] {
+                let mut wrong = state.clone();
+                *wrong.pointer_mut(field).unwrap() = bad;
+                assert!(verify_stop(&wrong, false).is_err());
+            }
+            state["service"] = json!("network-only");
+            assert!(verify_stop(&state, true).is_err());
         }
     }
 
