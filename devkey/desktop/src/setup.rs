@@ -136,7 +136,7 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                             .child(view().flex_row().child(init("初始化预览", None)))
                     },
                 )
-                .otherwise(|| text("系统模式使用管理员安装的策略。启用后请在系统设置中批准。")),
+                .otherwise(|| text("系统模式需在系统设置中批准。换机请先撤销、恢复网络并注销服务，再由管理员离线核对新旧指纹。")),
             )
             .child(text("配对手机").text_size(px(17.)))
             .child(when(

@@ -259,9 +259,9 @@ impl<H: Handler> Manager<H> {
         self.phone_revoked
     }
     /// Called before accepting clients when either configured key is retired.
-    pub fn with_revoked_phone(mut self) -> Self {
+    pub fn with_revoked_phone(mut self, both_saved: bool) -> Self {
         self.phone_revoked = true;
-        self.revocation_saved = true;
+        self.revocation_saved = both_saved;
         self.stopped = true;
         self
     }

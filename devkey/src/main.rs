@@ -228,14 +228,8 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     if let Some(event) = network.startup_event() {
         let _ = executor.record(now(), "-", event);
     }
-    check_owner(&home.join("config.json"))?;
-    let config: Config = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
-    config.validate(system)?;
+    let config = devices::config(home, system)?;
     let owner = config.uid;
-    ensure!(
-        system || owner == uid(),
-        "preview belongs to a different user"
-    );
     executor.target =
         (system && config.restart_enabled()).then(|| format!("system/{}", config.service));
     let policy = home.join("network.json");
@@ -246,7 +240,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         Vec::new()
     };
     let network = network.configure(targets)?;
-    let revoked = devices::blocked(home, &config)?;
+    let revoked = devices::status(home, &config)?;
     let mut manager = Manager::new(config, executor, system)?.with_network(network);
     let models = home.join("model-catalog.json");
     if !system && models.try_exists()? {
@@ -273,8 +267,8 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         ensure!(meta.is_file() && meta.len() <= 4096, "invalid gateway file");
         manager = manager.with_gateway(serde_json::from_reader(file)?)?;
     }
-    if revoked {
-        manager = manager.with_revoked_phone();
+    if !matches!(revoked, devices::Revocation::Active) {
+        manager = manager.with_revoked_phone(matches!(revoked, devices::Revocation::Complete));
     }
     let identity = identity(home)?;
     let path = home.join("control.sock");
@@ -558,8 +552,8 @@ async fn main() -> Result<()> {
     }
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     ensure!(
-        (uid() == 0) == (system && cmd == "serve"),
-        "only the system service may run as root"
+        (uid() == 0) == (system && matches!(cmd, "serve" | "replace-phone")),
+        "root is required and allowed only for system serve or offline system replace-phone"
     );
     let home = if system {
         PathBuf::from(SYSTEM)
@@ -637,6 +631,13 @@ async fn main() -> Result<()> {
             );
             println!("{}", devices::replace_preview(&home, &args[1], &args[2])?);
         }
+        "replace-phone" => {
+            ensure!(
+                args.len() == 3,
+                "--system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT"
+            );
+            println!("{}", devices::replace_system(&args[1], &args[2])?);
+        }
         "serve" => serve(&home, system).await?,
         "bridge" => {
             bridge(
@@ -676,7 +677,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON | grants (preview pipes only) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline only)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON | grants (preview pipes only) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

@@ -377,7 +377,16 @@ fn retiring_a_phone_stops_active_work_and_survives_restart_and_config_rollback()
     let saved = fs::read(&registry).unwrap();
     let ids: Vec<String> = serde_json::from_slice(&saved).unwrap();
     assert_eq!(ids.len(), 2);
+    let mirror = home.0.join("revoked-keys.mirror.json");
+    let floor = home.0.join("revocation-floor.json");
+    assert_eq!(fs::read(&mirror).unwrap(), saved);
+    assert_eq!(fs::read(&floor).unwrap(), b"2");
+    // Upgrade from the single-file registry used by older installations.
+    fs::remove_file(&mirror).unwrap();
+    fs::remove_file(&floor).unwrap();
     let restarted = serve();
+    assert_eq!(fs::read(&mirror).unwrap(), saved);
+    assert_eq!(fs::read(&floor).unwrap(), b"2");
     assert_eq!(status()["stopped"], true);
     assert_eq!(status()["phoneRevoked"], true);
     read(&old_read, mac, 403);
@@ -417,10 +426,35 @@ fn retiring_a_phone_stops_active_work_and_survives_restart_and_config_rollback()
     drop(mcp);
     drop(replacement);
     fs::write(&config, original).unwrap();
+    fs::remove_file(&registry).unwrap();
     let rollback = serve();
+    assert_eq!(fs::read(&registry).unwrap(), saved);
     assert_eq!(status()["phoneRevoked"], true);
     read(&old_read, mac, 403);
     drop(rollback);
+    // A partially retired pair must stop the service without claiming that
+    // both keys are saved. Explicit local revocation completes that record.
+    let mut mixed: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    mixed["approver"] = json!(public(&new_sign));
+    fs::write(&config, serde_json::to_vec(&mixed).unwrap()).unwrap();
+    let mixed_id = fingerprint(&old_read, &new_sign);
+    let partial = serve();
+    assert_eq!(status()["phoneRevoked"], true);
+    assert_eq!(status()["stopped"], true);
+    assert_eq!(status()["revocationSaved"], false);
+    read(&old_read, mac, 403);
+    drop(partial);
+    assert!(
+        !command(&["replace-phone", &mixed_id, &pair(&make(), &make())])
+            .status
+            .success()
+    );
+    let partial = serve();
+    success(&["revoke-phone", &mixed_id]);
+    assert_eq!(status()["revocationSaved"], true);
+    assert_eq!(fs::read(&floor).unwrap(), b"3");
+    assert_eq!(fs::read(&registry).unwrap(), fs::read(&mirror).unwrap());
+    drop(partial);
     fs::write(&registry, b"[]").unwrap();
     assert!(!command(&["serve"]).status.success());
     fs::remove_file(&registry).unwrap();
@@ -563,4 +597,30 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
             .unwrap()
             .contains("catalog_reserved")
     );
+}
+
+#[test]
+fn offline_system_enrollment_rejects_an_unprivileged_cli() {
+    assert_ne!(
+        unsafe { libc::geteuid() },
+        0,
+        "run preview tests without root"
+    );
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let result = home
+        .command()
+        .args(["--system", "replace-phone", "old", "new"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let err = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        err.contains(if cfg!(target_os = "macos") {
+            "root is required"
+        } else {
+            "system mode requires macOS"
+        }),
+        "{err}"
+    );
+    assert!(!home.0.exists());
 }
