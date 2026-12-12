@@ -32,6 +32,14 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 参照 source/docs/codex.md 接入 mac_current_task 和 mac_wait_for_approval，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。手机决定前可用原申请编号等待，每次最多 15 秒。重复提交操作、目标和理由完全一致的当前申请不会重新触发审批，已撤销或用完的许可仍然失效。网络操作仍仅限单次执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。
 
+## 在多条申请中找到当前任务
+
+新版手机在多条申请时先显示列表。在 Codex 或 Mac 查看 checkCode，对照手机上的核对码和完整申请编号。打开详情，核实权限、目标及理由后再决定。短码只用于查找任务。回执未确认时先刷新并核实原任务状态，不要重复提交。参见 source/docs/bridge.md 和 source/docs/paired.md。以下命令验证多条相似申请的选择、拒绝、批准一次、撤销以及超时后重新读取，使用模拟签名和内存服务。
+
+```sh
+cargo test --locked --manifest-path source/phone/Cargo.toml --lib tests::reader::
+```
+
 ## Mac 和手机
 
 1. 解压并检查 Mac 应用。应用只有 ad hoc 签名，没有 Apple 公证。若 macOS 拦截，请按 source/docs/apple.md 在本机构建，不要关闭 Gatekeeper。这个包不包含系统级守护进程，不会真正切换 DNS、VPN 或代理。

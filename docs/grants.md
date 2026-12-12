@@ -28,7 +28,7 @@ cp -n devkey/macos/gateway.example.json "$HOME/.devkey/gateway.json"
 /Applications/DevKey.app/Contents/Helpers/devkey grant-test openai '核对本机测试网关授权'
 ```
 
-4. 在 120 秒内用手机刷新。核对终端打印的完整申请 ID、项目、Mac、用户、服务、环境、受众、理由与期限。选择「签发测试令牌 · 最长 5 分钟」。命令领取并提交给内置校验器，结束授权后只输出 `{"allowed":true,"finished":true,"pool":"test"}`。再次刷新，申请应已消失。用新申请测试拒绝、Face ID 取消、超时和紧急停止。旧版手机无法识别此类请求。此流程尚需实体设备验收。
+4. 在 120 秒内用手机刷新。核对终端打印的核对码、完整申请 ID、项目、Mac、用户、服务、环境、受众、理由与期限。选择「签发测试令牌 · 最长 5 分钟」。命令领取并提交给内置校验器，结束授权后只输出 `{"allowed":true,"finished":true,"pool":"test"}`。再次刷新，申请应已消失。用新申请测试拒绝、Face ID 取消、超时和紧急停止。旧版手机无法识别此类请求。此流程尚需实体设备验收。
 5. 关闭该功能时，先停用预览服务，将 gateway.json 移到配置目录外，再启用。切换版本前结束所有授权。更换手机请先[撤销旧密钥](devices.md)。
 
 ## 验证独立网关的实时状态
