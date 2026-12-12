@@ -293,3 +293,85 @@ fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
     assert!(describe(&e).contains("撤销后不再返回结果"));
     Ok(())
 }
+
+#[test]
+fn one_phone_cannot_mix_two_paired_mac_inboxes_or_approvals() -> Result<()> {
+    let key = |decision: bool| SigningKey::from_slice(&[if decision { 2 } else { 1 }; 32]).unwrap();
+    let public = |d| B64.encode(key(d).verifying_key().to_encoded_point(false).as_bytes());
+    let sign = |d: bool, data: &[u8]| {
+        let sig: Signature = key(d).sign(data);
+        Ok(sig.to_der().as_bytes().to_vec())
+    };
+    let make = |system: bool| {
+        Manager::new(
+            Config {
+                mac: random(),
+                uid: 501,
+                project: "Test".into(),
+                service: if system {
+                    "devkey.test.server"
+                } else {
+                    "preview"
+                }
+                .into(),
+                reader: public(false),
+                approver: public(true),
+            },
+            Preview,
+            system,
+        )
+    };
+    let mut a = make(false)?;
+    let mut b = make(true)?;
+    let at = now();
+    let session = random();
+    for manager in [&mut a, &mut b] {
+        manager.local(&session, "mac_request", json!({"reason":"same job"}), at)?;
+    }
+    let key_a = wire::Identity::generate()?;
+    let key_b = wire::Identity::generate()?;
+    let pair_a = format!("{}.{}", a.config.mac, key_a.public());
+    let pair_b = format!("{}.{}", b.config.mac, key_b.public());
+    let exchange = |manager: &mut Manager<Preview>,
+                    right: &wire::Identity,
+                    wrong: &wire::Identity,
+                    p: &Phone|
+     -> Result<Vec<u8>> {
+        let (msg, response) = wire::start(&right.public(), &serde_json::to_vec(p)?)?;
+        assert!(wrong.open(&msg).is_err());
+        let (bytes, reply) = right.open(&msg)?;
+        let result = manager.phone(serde_json::from_slice(&bytes)?, at)?;
+        response.finish(&reply.seal(&serde_json::to_vec(&result)?)?)
+    };
+    let read_a = request(&a.config.mac, None, "inbox", at, sign)?;
+    let read_b = request(&b.config.mac, None, "inbox", at, sign)?;
+    assert!(exchange(&mut b, &key_b, &key_a, &read_a).is_err());
+    let inbox_a: Inbox = serde_json::from_slice(&exchange(&mut a, &key_a, &key_b, &read_a)?)?;
+    let inbox_b: Inbox = serde_json::from_slice(&exchange(&mut b, &key_b, &key_a, &read_b)?)?;
+    let book = Book::default()
+        .verified("preview.example.org", &pair_a, &inbox_a)?
+        .verified("system.example.org", &pair_b, &inbox_b)?;
+    assert!(
+        book.verified("system.example.org", &pair_b, &inbox_a)
+            .is_err()
+    );
+    let site_b = book.selected("system.example.org", &pair_b).unwrap();
+    assert!(!site_b.accepts(&inbox_a.grants[0]));
+    assert!(site_b.accepts(&inbox_b.grants[0]));
+    let decision = request(&a.config.mac, inbox_a.grants.first(), "once", at, sign)?;
+    assert!(exchange(&mut b, &key_b, &key_a, &decision).is_err());
+    let substituted = Phone {
+        id: inbox_b.grants[0].scope.id.clone(),
+        action: decision.action.clone(),
+        signature: decision.signature.clone(),
+    };
+    assert!(exchange(&mut b, &key_b, &key_a, &substituted).is_err());
+    assert_eq!(b.snapshot()["grants"][0]["state"], "waiting");
+    exchange(&mut a, &key_a, &key_b, &decision)?;
+    assert_eq!(a.snapshot()["grants"][0]["state"], "active");
+    let deny = request(&b.config.mac, inbox_b.grants.first(), "deny", at, sign)?;
+    exchange(&mut b, &key_b, &key_a, &deny)?;
+    assert_eq!(b.snapshot()["grants"][0]["state"], "denied");
+    assert_eq!(a.snapshot()["grants"][0]["state"], "active");
+    Ok(())
+}

@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 mod account;
+mod sites;
+use sites::Book;
 #[cfg(target_os = "ios")]
 mod enclave;
 #[cfg(not(target_os = "ios"))]
@@ -16,14 +18,11 @@ mod enclave {
     pub fn login(_: &str, _: u64, _: String, _: bool) -> anyhow::Result<devkey_cloud::Login> {
         anyhow::bail!("Requires iPhone")
     }
-    pub fn saved() -> Option<(String, String)> {
-        None
+    pub fn saved() -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(None)
     }
-    pub fn remember(_: &str, _: &str) -> anyhow::Result<()> {
+    pub fn save(_: Option<&[u8]>) -> anyhow::Result<()> {
         anyhow::bail!("Requires iPhone")
-    }
-    pub fn forget() -> anyhow::Result<()> {
-        Ok(())
     }
     pub fn pair() -> anyhow::Result<String> {
         anyhow::bail!("Requires iPhone")
@@ -71,6 +70,8 @@ struct Inbox {
     #[serde(rename = "pausedEnvironments", default)]
     paused: Vec<Paused>,
     mac: String,
+    #[serde(default)]
+    service: String,
     stopped: bool,
     #[serde(rename = "recoveryRequired")]
     recovery_required: bool,
@@ -202,6 +203,7 @@ async fn send(url: String, pin: &str, p: &Phone) -> Result<String> {
     let mut req = HttpRequest::post(url, serde_json::to_vec(&body)?)
         .header("Content-Type", "application/json");
     req.follow_redirects = false;
+    req.cache = nsh_core::platform::HttpCache::NoStore;
     let reply = fetch(req).await.map_err(|_| anyhow::anyhow!("Offline"))?;
     ensure!(reply.status() == 200, "Rejected");
     let raw = reply.text();
@@ -273,9 +275,18 @@ fn native(registry: &mut Registry) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let (saved_host, saved_code) = enclave::saved().unwrap_or_default();
-    let linked = signal(!saved_code.is_empty());
-    let settings = signal(saved_code.is_empty());
+    screen(Book::load())
+}
+
+fn screen(loaded: Result<Book>) -> impl IntoElement {
+    let unavailable = loaded.is_err();
+    let book = signal(loaded.unwrap_or_default());
+    let first = book.with(|b| b.all().first().cloned());
+    let settings = signal(first.is_none());
+    let adding = signal(first.is_none());
+    let forget_pending = signal(false);
+    let return_to = signal(None::<sites::Site>);
+    let (saved_host, saved_code) = first.map(|s| (s.host, s.code)).unwrap_or_default();
     let accounts = signal(false);
     let panel = account::Panel::new();
     let host = signal(saved_host);
@@ -284,17 +295,44 @@ pub fn App() -> impl IntoElement {
     let busy = signal(false);
     let pause_confirm = signal(None::<String>);
     let status = signal(
-        if mac.get().is_empty() {
+        if unavailable {
+            "无法读取已保存的连接。请解锁设备并重新打开应用，原记录未改动"
+        } else if mac.get().is_empty() {
             "首次使用请复制公钥，在 Mac 上完成配对"
         } else {
             "已加载配对信息，请刷新申请"
         }
         .to_owned(),
     );
-    let run = move |action: &'static str| {
+    let reset = move || {
+        rows.set(vec![]);
+        pause_confirm.set(None);
+        forget_pending.set(false);
+    };
+    let select = move |entry: Option<sites::Site>| {
         if busy.get() {
             return;
         }
+        reset();
+        adding.set(entry.is_none());
+        settings.set(entry.is_none());
+        if let Some(site) = entry {
+            return_to.set(None);
+            host.set(site.host);
+            mac.set(site.code);
+            status.set("已选择连接，请刷新申请，核对 Mac 和服务模式".into());
+        } else {
+            return_to.set(book.with(|b| b.selected(&host.get(), &mac.get()).cloned()));
+            host.set(String::new());
+            mac.set(String::new());
+            status.set("填写新连接并刷新申请，验证成功后保存".into());
+        }
+    };
+    let run = move |action: &'static str| {
+        if busy.get() || unavailable {
+            return;
+        }
+        forget_pending.set(false);
         let h = host.get();
         let code = mac.get();
         let selected = rows.get().into_iter().next();
@@ -321,6 +359,26 @@ pub fn App() -> impl IntoElement {
             status.set("请填写 HTTPS 域名和 Mac 配对码".into());
             return;
         };
+        let original = book.get();
+        if original.check(&h, &code).is_err() {
+            status.set("与已保存的域名、Mac ID 或公钥冲突，或已达连接上限。请核对连接设置".into());
+            return;
+        }
+        if action != "inbox"
+            && !original
+                .selected(&h, &code)
+                .zip(selected.as_ref())
+                .is_some_and(|(site, e)| site.accepts(e))
+        {
+            reset();
+            status.set("请重新验证当前 Mac".into());
+            return;
+        }
+        if !Book::load().is_ok_and(|saved| saved == original) {
+            reset();
+            status.set("无法核实钥匙串记录，请解锁并重新打开应用".into());
+            return;
+        }
         busy.set(true);
         rows.set(vec![]);
         status.set("处理中…".into());
@@ -336,24 +394,24 @@ pub fn App() -> impl IntoElement {
                         return Ok(warning.to_owned());
                     }
                     let notice = inbox.pause_notice()?;
+                    let Ok(verified) = original.verified(&h, &code, &inbox) else {
+                        return Ok("服务模式或申请与当前连接不符，请在 Mac 核对".into());
+                    };
+                    if original.commit(&verified).is_err() {
+                        return Ok("未能确认钥匙串保存结果，请重新打开应用核对".into());
+                    }
+                    return_to.set(None);
+                    book.set(verified);
+                    adding.set(false);
+                    settings.set(false);
                     let list: Vec<_> = inbox
                         .grants
                         .into_iter()
-                        .filter(|g| {
-                            valid_scope(&g.scope, &m)
-                                && matches!(g.state.as_str(), "waiting" | "active" | "applied")
-                        })
+                        .filter(|g| matches!(g.state.as_str(), "waiting" | "active" | "applied"))
                         .collect();
                     let n = list.len();
                     rows.set(list);
-                    let message = if enclave::remember(&h, &code).is_ok() {
-                        linked.set(true);
-                        settings.set(false);
-                        "已验证 Mac"
-                    } else {
-                        "已验证，但未保存配对信息"
-                    };
-                    Ok::<_, anyhow::Error>(format!("{message} · 可处理的申请 {n}{notice}"))
+                    Ok::<_, anyhow::Error>(format!("已验证 Mac · 可处理的申请 {n}{notice}"))
                 } else {
                     let result: serde_json::Value = serde_json::from_str(&body)?;
                     if action == PAUSE_ENVIRONMENT {
@@ -419,7 +477,7 @@ pub fn App() -> impl IntoElement {
                 }
             }))
     };
-    let pairing = move || {
+    let form = move || {
         view()
             .gap_3()
             .child(
@@ -472,10 +530,12 @@ pub fn App() -> impl IntoElement {
                     .rounded(px(10.))
                     .placeholder("桥接域名，如 mac.example.com")
                     .on_change(move |s: &str| {
-                        pause_confirm.set(None);
-                        rows.set(vec![]);
+                        if busy.get() {
+                            return;
+                        }
+                        reset();
                         status.set("请刷新申请，验证 Mac 身份".into());
-                        host.set(s.trim().to_owned())
+                        host.set(s.trim().to_ascii_lowercase())
                     })
                     .p_3()
                     .border_1()
@@ -488,8 +548,10 @@ pub fn App() -> impl IntoElement {
                     .rounded(px(10.))
                     .placeholder("Mac 配对码 · devkey pairing")
                     .on_change(move |s: &str| {
-                        pause_confirm.set(None);
-                        rows.set(vec![]);
+                        if busy.get() {
+                            return;
+                        }
+                        reset();
                         status.set("请刷新申请，验证 Mac 身份".into());
                         mac.set(s.trim().to_owned())
                     })
@@ -497,31 +559,116 @@ pub fn App() -> impl IntoElement {
                     .border_1()
                     .border_color(move || theme().input),
             )
-            .child(when(
-                move || linked.get(),
+    };
+    let selected_label = move || {
+        book.with(|b| {
+            b.selected(&host.get(), &mac.get())
+                .map(sites::Site::label)
+                .unwrap_or_default()
+        })
+    };
+    let pairing = move || {
+        let mut list = view().gap_2();
+        for index in 0..sites::LIMIT {
+            list = list.child(when(
+                move || book.with(|b| b.all().len() > index),
                 move || {
-                    view().child(
+                    button()
+                        .p_3()
+                        .rounded(px(10.))
+                        .bg(move || theme().secondary)
+                        .disabled(move || busy.get())
+                        .on_press(move || {
+                            if let Some(site) = book.with(|b| b.all().get(index).cloned()) {
+                                select(Some(site));
+                            }
+                        })
+                        .child(text(move || {
+                            book.with(|b| {
+                                b.all()
+                                    .get(index)
+                                    .map(sites::Site::label)
+                                    .unwrap_or_default()
+                            })
+                        }))
+                },
+            ));
+        }
+        let forget = move || {
+            if busy.get() {
+                return;
+            }
+            if !forget_pending.get() {
+                forget_pending.set(true);
+                return;
+            }
+            forget_pending.set(false);
+            let old = book.get();
+            let Ok(next) = old.without(&host.get(), &mac.get()) else {
+                return;
+            };
+            if old.commit(&next).is_err() {
+                status.set("移除未确认，请重新打开应用核对".into());
+                return;
+            }
+            let next_site = next.all().first().cloned();
+            book.set(next);
+            select(next_site);
+            status.set("已移除此连接，Mac 上的授权不变".into());
+        };
+        let manage = move || {
+            let warning = "只移除本机保存的连接。要撤销手机权限，请在对应的 Mac 上操作。";
+            view()
+                .gap_2()
+                .child(when(
+                    move || book.with(|b| b.all().len() < sites::LIMIT),
+                    move || {
+                        button()
+                            .p_3()
+                            .rounded(px(10.))
+                            .bg(move || theme().secondary)
+                            .on_press(move || select(None))
+                            .child(text("添加连接"))
+                    },
+                ))
+                .child(text(move || format!("当前连接 · {}", selected_label())))
+                .child(when(move || forget_pending.get(), move || text(warning)))
+                .child(
+                    button()
+                        .p_2()
+                        .disabled(move || busy.get())
+                        .on_press(forget)
+                        .child(text(move || {
+                            if forget_pending.get() {
+                                "确认移除当前连接"
+                            } else {
+                                "移除当前连接"
+                            }
+                        })),
+                )
+                .child(when(
+                    move || forget_pending.get(),
+                    move || {
                         button()
                             .p_2()
-                            .on_press(move || {
-                                if busy.get() {
-                                    return;
-                                }
-                                if enclave::forget().is_ok() {
-                                    linked.set(false);
-                                    host.set(String::new());
-                                    mac.set(String::new());
-                                    pause_confirm.set(None);
-                                    rows.set(vec![]);
-                                    status.set("已清除本机连接信息，Mac 上的授权不变".into());
-                                } else {
-                                    status.set("无法清除钥匙串记录".into());
-                                }
-                            })
-                            .child(text("清除本机连接信息")),
-                    )
+                            .on_press(move || forget_pending.set(false))
+                            .child(text("取消移除"))
+                    },
+                ))
+        };
+        view()
+            .gap_2()
+            .child(when(
+                move || book.with(|b| !b.all().is_empty()),
+                move || {
+                    text(move || {
+                        book.with(|b| format!("选择连接 · {}/{}", b.all().len(), sites::LIMIT))
+                    })
+                    .font_weight(FontWeight::SEMIBOLD)
                 },
             ))
+            .child(list)
+            .child(when(move || adding.get(), form).otherwise(manage))
     };
     let decisions = move || {
         view()
@@ -612,14 +759,27 @@ pub fn App() -> impl IntoElement {
                                     .flex_1(),
                             )
                             .child(when(
-                                move || linked.get(),
+                                move || book.with(|b| !b.all().is_empty()),
                                 move || {
                                     button()
                                         .p_2()
                                         .disabled(move || busy.get())
-                                        .on_press(move || settings.set(!settings.get()))
+                                        .on_press(move || {
+                                            if busy.get() {
+                                                return;
+                                            }
+                                            reset();
+                                            if adding.get() {
+                                                select(return_to.get());
+                                            } else {
+                                                settings.set(!settings.get());
+                                                status.set("请选择连接并刷新申请".into());
+                                            }
+                                        })
                                         .child(text(move || {
-                                            if settings.get() {
+                                            if adding.get() {
+                                                "取消添加"
+                                            } else if settings.get() {
                                                 "收起"
                                             } else {
                                                 "连接设置"
@@ -628,10 +788,17 @@ pub fn App() -> impl IntoElement {
                                 },
                             )),
                     )
-                    .child(when(move || settings.get(), pairing).otherwise(move || {
-                        text(move || host.get()).text_color(move || theme().muted_foreground)
-                    }))
-                    .child(action("刷新申请", "inbox"))
+                    .child(
+                        when(move || !unavailable && settings.get(), pairing).otherwise(
+                            move || {
+                                text(selected_label).text_color(move || theme().muted_foreground)
+                            },
+                        ),
+                    )
+                    .child(when(
+                        move || !unavailable && (!settings.get() || adding.get()),
+                        move || action("刷新申请", "inbox"),
+                    ))
                     .child(text(move || status.get()))
                     .child(when(move || rows.with(|r| !r.is_empty()), decisions))
                     .child(

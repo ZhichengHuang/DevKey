@@ -1,0 +1,418 @@
+//! One local Keychain item, most recently verified connection first. The
+//! bridge transport and the independent account session have no access to it.
+use super::{Entry, Inbox, connection, enclave, valid_scope};
+use anyhow::{Result, ensure};
+use devkey_protocol::{Network, catalog, grant};
+use serde::{Deserialize, Serialize};
+
+pub(super) const LIMIT: usize = 8;
+const MAX_BYTES: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Preview,
+    System,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Site {
+    pub host: String,
+    pub code: String,
+    // The single-site format did not record a mode. It cannot be used to
+    // sign a decision until the first authenticated refresh.
+    mode: Option<Mode>,
+}
+
+impl Site {
+    pub fn label(&self) -> String {
+        let mode = match self.mode {
+            Some(Mode::System) => "系统服务",
+            Some(Mode::Preview) => "预览服务",
+            None => "待验证",
+        };
+        let id = self.code.split_once('.').map_or("", |(mac, _)| mac);
+        format!("{mode} · {}\n{id}", self.host)
+    }
+
+    pub fn accepts(&self, entry: &Entry) -> bool {
+        let Some((mac, _)) = self.code.split_once('.') else {
+            return false;
+        };
+        let s = &entry.scope;
+        if !valid_scope(s, mac) {
+            return false;
+        }
+        let preview = match s.operation.as_str() {
+            "service.restart" => s.resource == "preview",
+            grant::OPERATION | catalog::OPERATION => true,
+            _ => match Network::parse(&s.operation, &s.resource) {
+                Some((_, preview)) => preview,
+                None => return false,
+            },
+        };
+        self.mode == Some(if preview { Mode::Preview } else { Mode::System })
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Book(Vec<Site>);
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    version: u8,
+    sites: Vec<Site>,
+}
+
+impl Book {
+    pub fn all(&self) -> &[Site] {
+        &self.0
+    }
+
+    pub fn selected(&self, host: &str, code: &str) -> Option<&Site> {
+        self.0.iter().find(|s| s.host == host && s.code == code)
+    }
+
+    // Reject changes to a saved binding before signing even a read request.
+    // Never silently evict an existing site to make room for a new one.
+    pub fn check(&self, host: &str, code: &str) -> Result<()> {
+        let (_, id, pin) = connection(host, code)?;
+        ensure!(host == host.to_ascii_lowercase(), "noncanonical host");
+        if self.selected(host, code).is_some() {
+            return Ok(());
+        }
+        ensure!(self.0.len() < LIMIT, "connection limit reached");
+        for other in &self.0 {
+            let (other_id, other_pin) = other.code.split_once('.').unwrap();
+            ensure!(
+                other.host != host && other_id != id && other_pin != pin,
+                "conflicting Mac, host or key"
+            );
+        }
+        Ok(())
+    }
+
+    // Call only on an authenticated inbox, never on pasted material alone.
+    pub fn verified(&self, host: &str, code: &str, inbox: &Inbox) -> Result<Self> {
+        self.check(host, code)?;
+        let (_, id, _) = connection(host, code)?;
+        ensure!(
+            inbox.mac == id && inbox.warning().is_none(),
+            "Mac unavailable"
+        );
+        let mode = match inbox.service.as_str() {
+            "preview" => Mode::Preview,
+            "network-only" => Mode::System,
+            s if s.starts_with("devkey.test.")
+                && (13..=90).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
+            {
+                Mode::System
+            }
+            _ => anyhow::bail!("invalid service"),
+        };
+        if let Some(old) = self.selected(host, code).and_then(|site| site.mode) {
+            ensure!(mode == old, "service mode changed");
+        }
+        let site = Site {
+            host: host.into(),
+            code: code.into(),
+            mode: Some(mode),
+        };
+        ensure!(
+            inbox.grants.iter().all(|entry| site.accepts(entry)
+                && (entry.scope.operation != "service.restart"
+                    || entry.scope.resource == inbox.service)),
+            "inconsistent request"
+        );
+        let mut updated = self.clone();
+        updated.0.retain(|s| s.code != code);
+        updated.0.insert(0, site);
+        Ok(updated)
+    }
+
+    pub fn without(&self, host: &str, code: &str) -> Result<Self> {
+        ensure!(self.selected(host, code).is_some(), "unknown connection");
+        let mut updated = self.clone();
+        updated.0.retain(|s| s.code != code);
+        Ok(updated)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() <= MAX_BYTES, "oversize record");
+        let sites = if let Ok((host, code)) = serde_json::from_slice::<(String, String)>(bytes) {
+            vec![Site {
+                host: host.to_ascii_lowercase(),
+                code,
+                mode: None,
+            }]
+        } else {
+            let data: Stored = serde_json::from_slice(bytes)?;
+            ensure!(data.version == 3, "unknown format");
+            data.sites
+        };
+        ensure!(
+            (1..=LIMIT).contains(&sites.len()),
+            "invalid connection count"
+        );
+        let mut result = Self::default();
+        for site in sites {
+            result.check(&site.host, &site.code)?;
+            ensure!(
+                result.selected(&site.host, &site.code).is_none(),
+                "duplicate site"
+            );
+            result.0.push(site);
+        }
+        Ok(result)
+    }
+
+    fn encoded(&self) -> Result<Option<Vec<u8>>> {
+        if self.0.is_empty() {
+            return Ok(None);
+        }
+        let data = serde_json::to_vec(&Stored {
+            version: 3,
+            sites: self.0.clone(),
+        })?;
+        ensure!(data.len() <= MAX_BYTES, "oversize record");
+        Ok(Some(data))
+    }
+
+    pub fn load() -> Result<Self> {
+        Ok(enclave::saved()?
+            .as_deref()
+            .map(Self::decode)
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn commit(&self, next: &Self) -> Result<()> {
+        self.store(next, Self::load, enclave::save)
+    }
+
+    fn store(
+        &self,
+        next: &Self,
+        read: impl FnOnce() -> Result<Self>,
+        write: impl FnOnce(Option<&[u8]>) -> Result<()>,
+    ) -> Result<()> {
+        // A failed Keychain read must never be treated as an empty book.
+        ensure!(&read()? == self, "saved connections changed");
+        if next != self {
+            write(next.encoded()?.as_deref())?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Scope, screen};
+    use devkey_protocol::wire::Identity;
+    use nsh_core::prelude::*;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn site(n: u8, mode: Mode) -> Site {
+        Site {
+            host: format!("mac{n}.example.org"),
+            code: format!(
+                "{}.{}",
+                Uuid::from_u128(n.into()),
+                Identity::load(&[n; 32]).unwrap().public()
+            ),
+            mode: Some(mode),
+        }
+    }
+
+    fn response(s: &Site) -> Inbox {
+        let mac = s.code.split_once('.').unwrap().0.to_string();
+        let preview = s.mode == Some(Mode::Preview);
+        let target = Network::Dns {
+            service: "Wi-Fi".into(),
+        };
+        Inbox {
+            mac: mac.clone(),
+            service: if preview { "preview" } else { "network-only" }.into(),
+            stopped: false,
+            recovery_required: false,
+            paused: vec![],
+            grants: vec![Entry {
+                state: "waiting".into(),
+                remaining: 0,
+                scope: Scope {
+                    mac,
+                    id: Uuid::new_v4().to_string(),
+                    session: Uuid::new_v4().to_string(),
+                    uid: 501,
+                    project: "Test".into(),
+                    resource: target.resource(preview),
+                    reason: "test".into(),
+                    operation: target.operation().into(),
+                    deadline: crate::now() + 120,
+                },
+            }],
+        }
+    }
+
+    fn add(book: &Book, s: &Site) -> Book {
+        book.verified(&s.host, &s.code, &response(s)).unwrap()
+    }
+
+    #[test]
+    fn migrates_legacy_only_after_refresh_and_keeps_last_verified_first() {
+        let a = site(1, Mode::Preview);
+        let b = site(2, Mode::System);
+        let legacy = serde_json::to_vec(&(a.host.to_uppercase(), &a.code)).unwrap();
+        let old = Book::decode(&legacy).unwrap();
+        let req = &response(&a).grants[0];
+        assert!(!old.all()[0].accepts(req));
+        let verified = add(&old, &a);
+        assert!(verified.all()[0].accepts(req));
+        let both = add(&verified, &b);
+        assert!(both.all() == [b.clone(), a.clone()]);
+        let serialized = both.encoded().unwrap().unwrap();
+        assert!(Book::decode(&serialized).unwrap() == both);
+        let switched = add(&both, &a);
+        assert!(switched.all() == [a.clone(), b.clone()]);
+        assert!(add(&switched, &a) == switched);
+        assert!(switched.without(&b.host, &a.code).is_err());
+        let only_a = switched.without(&b.host, &b.code).unwrap();
+        assert!(only_a == verified);
+        let empty = only_a.without(&a.host, &a.code).unwrap();
+        assert!(empty.encoded().unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_rebinding_and_cross_site_or_cross_mode_requests() {
+        let a = site(1, Mode::Preview);
+        let b = site(2, Mode::System);
+        let book = add(&Book::default(), &a);
+        let (id, pin) = a.code.split_once('.').unwrap();
+        let (other_id, other_pin) = b.code.split_once('.').unwrap();
+        assert!(book.check(&a.host, &b.code).is_err());
+        assert!(book.check(&b.host, &a.code).is_err());
+        assert!(book.check(&b.host, &format!("{id}.{other_pin}")).is_err());
+        assert!(book.check(&b.host, &format!("{other_id}.{pin}")).is_err());
+        assert!(book.verified(&a.host, &a.code, &response(&b)).is_err());
+        let changed = Site {
+            mode: Some(Mode::System),
+            ..a.clone()
+        };
+        assert!(
+            book.verified(&a.host, &a.code, &response(&changed))
+                .is_err()
+        );
+        for altered in [&b, &changed] {
+            let mut inbox = response(&a);
+            inbox.grants.extend(response(altered).grants);
+            assert!(!a.accepts(&inbox.grants[1]));
+            assert!(book.verified(&a.host, &a.code, &inbox).is_err());
+        }
+        let mut inbox = response(&b);
+        inbox.service = "unknown".into();
+        assert!(book.verified(&b.host, &b.code, &inbox).is_err());
+        inbox.service = "devkey.test.worker".into();
+        inbox.grants[0].scope.operation = "service.restart".into();
+        inbox.grants[0].scope.resource = "devkey.test.other".into();
+        assert!(book.verified(&b.host, &b.code, &inbox).is_err());
+        inbox.grants[0].scope.resource = inbox.service.clone();
+        assert!(book.verified(&b.host, &b.code, &inbox).is_ok());
+        inbox.recovery_required = true;
+        assert!(book.verified(&b.host, &b.code, &inbox).is_err());
+    }
+
+    #[test]
+    fn bounded_storage_never_evicts_a_connection_or_replaces_unreadable_data() {
+        let mut book = Book::default();
+        for n in 1..=LIMIT as u8 {
+            let mut s = site(n, Mode::Preview);
+            let part = "x".repeat(63);
+            s.host = format!("{part}.{part}.{part}.{}{n}", "x".repeat(60));
+            assert_eq!(s.host.len(), 253);
+            book = add(&book, &s);
+        }
+        assert!(Book::decode(&book.encoded().unwrap().unwrap()).unwrap() == book);
+        let extra = site(10, Mode::System);
+        assert!(book.check(&extra.host, &extra.code).is_err());
+        let last = &book.all()[LIMIT - 1];
+        assert_eq!(add(&book, last).all().len(), LIMIT);
+        let original = book.without(&last.host, &last.code).unwrap();
+        assert!(
+            book.store(
+                &original,
+                || anyhow::bail!("locked"),
+                |_| panic!("unexpected write")
+            )
+            .is_err()
+        );
+        assert!(
+            book.store(&original, || Ok(Book::default()), |_| panic!("stale write"))
+                .is_err()
+        );
+        book.store(&book, || Ok(book.clone()), |_| panic!("redundant write"))
+            .unwrap();
+        assert!(
+            book.store(&original, || Ok(book.clone()), |_| anyhow::bail!("full"))
+                .is_err()
+        );
+        assert_eq!(book.all().len(), LIMIT);
+        let s = site(3, Mode::Preview);
+        for bad in [
+            json!({"version":4,"sites":[s]}),
+            json!({"version":3,"sites":[s,s]}),
+            json!({"version":3,"sites":[]}),
+            json!(["invalid", &s.code]),
+            json!([s.host, "bad"]),
+        ] {
+            assert!(Book::decode(&serde_json::to_vec(&bad).unwrap()).is_err());
+        }
+        assert!(Book::decode(&[0; MAX_BYTES + 1]).is_err());
+    }
+
+    #[component]
+    fn Paired() -> impl IntoElement {
+        screen(Ok(Book(vec![
+            site(1, Mode::Preview),
+            site(2, Mode::System),
+        ])))
+    }
+
+    #[test]
+    fn switch_and_cancel_leave_only_the_selected_mac_in_view() {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                Paired,
+            >()))
+            .unwrap();
+        let preview = site(1, Mode::Preview).label();
+        let system = site(2, Mode::System).label();
+        let brief = std::time::Duration::from_millis(250);
+        app.wait_for(&preview).unwrap();
+        app.press("连接设置").unwrap();
+        app.wait_for("选择连接 · 2/8").unwrap();
+        app.press(&system).unwrap();
+        app.wait_for_gone(&preview, brief).unwrap();
+        app.wait_for("刷新申请").unwrap();
+        app.press("连接设置").unwrap();
+        app.press("添加连接").unwrap();
+        app.wait_for("复制配对公钥").unwrap();
+        app.press("取消添加").unwrap();
+        app.wait_for(&system).unwrap();
+        app.wait_for_gone(&preview, brief).unwrap();
+        app.press("连接设置").unwrap();
+        app.press("移除当前连接").unwrap();
+        app.wait_for("确认移除当前连接").unwrap();
+        app.press("取消移除").unwrap();
+        app.wait_for_gone("确认移除当前连接", brief).unwrap();
+        app.wait_for("选择连接 · 2/8").unwrap();
+        app.press("收起").unwrap();
+        app.wait_for(&system).unwrap();
+        app.wait_for_gone("拒绝", brief).unwrap();
+    }
+}
