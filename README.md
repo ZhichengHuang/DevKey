@@ -1,0 +1,43 @@
+# DevKey
+
+用 iPhone 确认 Codex 在 Mac 上发起的受限操作。项目参考 [ShipKey](https://github.com/chekusu/shipkey) 的远程授权思路，以 Rust 重写，界面使用 [Native Shell](https://nsh.dev/zh-CN/)。上游 MIT 声明见 [LICENSE](LICENSE)。
+
+**开发预览版**。当前只实现了重启一个预先登记的测试服务。默认模拟执行，不修改网络设置。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，DevKey 与原客户端的协议也不兼容。
+
+## 组件
+
+- [Mac 服务与 Codex MCP](devkey/src) 通过 Unix socket 校验本地用户，把授权绑定到连接、申请编号、机器、用户、项目和服务。项目是配置标签。同一用户的其他进程也可提交申请，审批时请核实操作。
+- [桌面控制台](devkey/desktop) 用于查看状态、切换预览和系统视图、紧急停止。执行日志保存在本机。
+- [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
+- [Cloudflare Worker](cloud) 提供可独立部署的公钥注册接口。注册默认关闭，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
+
+## 本地验证
+
+安装稳定版 Rust，在仓库根目录运行
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml
+cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib
+cargo test --locked --manifest-path cloud/Cargo.toml
+```
+
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。要在 Mac 上启动预览，先准备两个不同的 P-256 公钥（未压缩 SEC1 点，各自用标准 Base64 编码）。
+
+```sh
+cd devkey
+cargo build --locked
+./target/debug/devkey init MyProject 'READER_PUBLIC_KEY.APPROVER_PUBLIC_KEY'
+./target/debug/devkey serve
+```
+
+保存初始化时显示的 Mac ID。在另外的终端中进入同一目录，分别运行 `./target/debug/devkey bridge` 和 `cargo run --locked --manifest-path desktop/Cargo.toml`。手机桥仅监听 `127.0.0.1:8791` 的 `POST /devkey/v1`。远程测试需要自己配置可信 HTTPS 通道，只转发该路径。通道可以看到申请描述，请勿写入敏感信息。
+
+参照 [MCP 配置](devkey/codex/config.example.toml) 填写二进制的绝对路径，并把 [操作说明](devkey/codex/AGENTS.example.md) 合并到测试项目中。一次申请等待 120 秒。单次许可最多持续 60 秒，会话许可最多 30 分钟或 10 次。重复的调用编号返回原结果，失败也扣减次数。连接断开会清理该会话。执行 `devkey stop` 终止所有授权，需重启服务恢复。
+
+## 部署边界
+
+系统模式只允许对管理员配置的一个 `devkey.test.*` 服务执行固定的 launchctl 操作，不接受任意 shell 命令。服务的二进制、配置、脚本和加载路径都必须由管理员控制。仓库内的 plist 仅供审查。正式发布前还需要签名安装器、升级与卸载、实机权限验证和安全审计。macOS 自身要求的系统扩展、隐私及 VPN 授权仍需按系统提示完成。
+
+独立部署注册服务时，在 `cloud/` 内复制 `wrangler.example.toml` 为 `wrangler.toml`，配置独立 D1 数据库、HTTPS 域名及对应的 AUDIENCE，应用 [迁移](cloud/migrations) 并配置 Worker 自定义域名。使用 Rust wasm32-unknown-unknown 目标和 worker-build 构建。公开注册前应先配置限流、账号恢复和滥用防护。不要提交部署凭据、签名证书或个人配置。
+
+后续工作包括 VPN、代理和 DNS 的受限操作及回滚、端到端加密中继、设备撤销、账户生命周期管理和 ShipKey 功能兼容性测试。

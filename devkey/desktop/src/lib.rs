@@ -1,0 +1,224 @@
+//! Local status only. No approval material or privileged operation endpoint in this UI.
+use nsh_base::{button, theme};
+use nsh_core::{element::desktop::window as app_window, prelude::*};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    sync::mpsc,
+    time::Duration,
+};
+
+#[native_module("devkey/control")]
+fn native(registry: &mut Registry) {
+    registry.register::<App>();
+}
+
+fn query(system: bool, stop: bool) -> Option<Value> {
+    let dir = if system {
+        PathBuf::from("/Library/DevKey")
+    } else {
+        std::env::var_os("DEVKEY_HOME")
+            .map(PathBuf::from)
+            .unwrap_or(PathBuf::from(std::env::var_os("HOME")?).join(".devkey"))
+    };
+    let mut stream = UnixStream::connect(dir.join("control.sock")).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(7))).ok()?;
+    writeln!(stream, "{}", json!({"kind":if stop{"stop"}else{"status"}})).ok()?;
+    let mut buf = String::new();
+    BufReader::new(stream.take(262144))
+        .read_line(&mut buf)
+        .ok()?;
+    serde_json::from_str::<Value>(&buf)
+        .ok()?
+        .get("result")
+        .cloned()
+}
+fn describe(state: Option<Value>) -> (String, String, String) {
+    let Some(snapshot) = state else {
+        return (
+            "未连接".into(),
+            "请检查本机 DevKey 服务".into(),
+            "无法确认授权状态".into(),
+        );
+    };
+    let name = |k: &str| snapshot[k].as_str().unwrap_or("—").to_string();
+    let mut entries = Vec::new();
+    for g in snapshot["grants"].as_array().into_iter().flatten() {
+        let status = match g["state"].as_str() {
+            Some("waiting") => "等待 iPhone 确认".to_string(),
+            Some("active") => format!("已批准 · 剩余 {} 次", g["remaining"]),
+            Some("denied") => "已拒绝".into(),
+            Some("spent") => "次数已用完".into(),
+            Some("expired") => "已过期".into(),
+            _ => "已撤销".into(),
+        };
+        let id = g["scope"]["id"].as_str().unwrap_or("");
+        entries.push(format!(
+            "{}    {}",
+            id.chars().take(8).collect::<String>(),
+            status
+        ))
+    }
+    let health = if snapshot["stopped"] == true {
+        "已紧急停止"
+    } else {
+        "服务在线"
+    };
+    let rows = if entries.is_empty() {
+        "当前没有授权申请".to_string()
+    } else {
+        entries.join("\n")
+    };
+    (
+        format!("{health}   /   {}", name("project")),
+        format!("重启测试服务   ·   {}", name("service")),
+        rows,
+    )
+}
+#[component]
+pub fn App() -> impl IntoElement {
+    let system = signal(false);
+    let confirm = signal(false);
+    let heading = signal(String::from("正在连接"));
+    let target = signal(String::new());
+    let rows = signal(String::new());
+    let (tx, rx) = mpsc::channel::<(bool, String, String, String)>();
+    let pending = signal(false);
+    let send = std::rc::Rc::new(move |mode: bool, stop: bool| {
+        if pending.get() && !stop {
+            return;
+        }
+        pending.set(true);
+        let reply = tx.clone();
+        std::thread::spawn(move || {
+            let (a, b, c) = describe(query(mode, stop));
+            let _ = reply.send((mode, a, b, c));
+        });
+    });
+    let refresh = send.clone();
+    refresh(false, false);
+    set_interval(Duration::from_millis(200), move || {
+        while let Ok((mode, a, b, c)) = rx.try_recv() {
+            pending.set(false);
+            if system.get() == mode {
+                heading.set(a);
+                target.set(b);
+                rows.set(c);
+            }
+        }
+    });
+    set_interval(Duration::from_secs(3), move || refresh(system.get(), false));
+    app_window().id("main").content(move || {
+        let change = send.clone();
+        let stop = send.clone();
+        view()
+            .flex_1()
+            .p_6()
+            .gap_4()
+            .bg(move || theme().background)
+            .text_color(move || theme().foreground)
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(text("DevKey").text_size(px(25.0)))
+                    .child(
+                        button()
+                            .px_3()
+                            .py_2()
+                            .bg(move || theme().secondary)
+                            .rounded(px(9.0))
+                            .on_press(move || {
+                                let next = !system.get();
+                                system.set(next);
+                                confirm.set(false);
+                                heading.set("正在连接".into());
+                                target.set(String::new());
+                                rows.set(String::new());
+                                change(next, false)
+                            })
+                            .child(text(move || {
+                                if system.get() {
+                                    "切到预览"
+                                } else {
+                                    "切到系统服务"
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                text(move || {
+                    if system.get() {
+                        "系统模式   /   macOS"
+                    } else {
+                        "预览模式   /   不会执行系统操作"
+                    }
+                })
+                .text_color(move || theme().muted_foreground),
+            )
+            .child(
+                view()
+                    .p_4()
+                    .gap_2()
+                    .rounded(px(14.0))
+                    .bg(move || theme().secondary)
+                    .child(text(move || heading.get()).text_size(px(19.0)))
+                    .child(text(move || target.get())),
+            )
+            .child(text("本机授权").text_size(px(18.0)))
+            .child(scroll().flex_1().child(text(move || rows.get())))
+            .child(
+                text("紧急停止将撤销本机授权，需重启服务才能恢复。")
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(
+                button()
+                    .p_3()
+                    .items_center()
+                    .rounded(px(10.0))
+                    .bg(move || theme().primary)
+                    .on_press(move || {
+                        if confirm.get() {
+                            stop(system.get(), true);
+                            confirm.set(false)
+                        } else {
+                            confirm.set(true)
+                        }
+                    })
+                    .child(
+                        text(move || {
+                            if confirm.get() {
+                                "再次点击确认停止"
+                            } else {
+                                "紧急停止"
+                            }
+                        })
+                        .text_color(move || theme().primary_foreground),
+                    ),
+            )
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn status() {
+        let s = describe(Some(
+            json!({"project":"sample","service":"preview","grants":[{"scope":{"id":"abc"},"state":"active","remaining":4}]}),
+        ));
+        assert!(s.2.contains("剩余 4 次"));
+    }
+    #[test]
+    fn window() {
+        let mut h = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<App>(),
+        ))
+        .unwrap();
+        h.wait_for("紧急停止").unwrap();
+        h.press("紧急停止").unwrap();
+        h.wait_for("再次点击确认停止").unwrap();
+    }
+}

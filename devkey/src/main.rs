@@ -1,0 +1,340 @@
+use anyhow::{Context, Result, bail, ensure};
+use axum::{Json, Router, extract::DefaultBodyLimit, http::StatusCode, routing::post};
+use devkey::{Config, Handler, Manager, Phone, now, random};
+use serde_json::{Value, json};
+use std::{
+    env,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, UnixListener, UnixStream},
+    sync::{Mutex, Semaphore},
+    time::timeout,
+};
+
+const SYSTEM: &str = "/Library/DevKey";
+const MAX: u64 = 16 * 1024;
+fn uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+struct Executor {
+    audit: File,
+    target: Option<String>,
+}
+impl Handler for Executor {
+    fn record(&mut self, at: u64, id: &str, event: &str) -> Result<()> {
+        writeln!(self.audit, "{}", json!({"at":at,"id":id,"event":event}))?;
+        self.audit.sync_data()?;
+        Ok(())
+    }
+    fn restart(&mut self) -> Result<()> {
+        let Some(target) = &self.target else {
+            return Ok(());
+        };
+        ensure!(
+            cfg!(target_os = "macos") && uid() == 0,
+            "macOS system mode required"
+        );
+        let mut child = std::process::Command::new("/bin/launchctl")
+            .env_clear()
+            .current_dir("/")
+            .args(["kickstart", "-k", target])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        for _ in 0..100 {
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "launchctl failed");
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("unknown launchctl outcome")
+    }
+}
+type Shared = Arc<Mutex<Manager<Executor>>>;
+async fn line<R: AsyncBufRead + Unpin>(reader: &mut R, max: u64) -> Result<Option<Value>> {
+    let mut buf = Vec::new();
+    if reader.take(max).read_until(b'\n', &mut buf).await? == 0 {
+        return Ok(None);
+    }
+    ensure!(buf.last() == Some(&b'\n'), "invalid frame");
+    Ok(Some(serde_json::from_slice(&buf)?))
+}
+async fn send<W: AsyncWriteExt + Unpin>(w: &mut W, v: &Value) -> Result<()> {
+    let mut data = serde_json::to_vec(v)?;
+    data.push(b'\n');
+    w.write_all(&data).await?;
+    Ok(())
+}
+async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
+    let mut manager = shared.lock().await;
+    let at = now();
+    manager.tick(at);
+    match req["kind"].as_str() {
+        Some("phone") => manager.phone(serde_json::from_value(req["body"].clone())?, at),
+        Some("status") => Ok(manager.snapshot()),
+        Some("stop") => {
+            manager.stop();
+            Ok(manager.snapshot())
+        }
+        Some("tool") => manager.local(
+            session,
+            req["name"].as_str().context("missing tool")?,
+            req["args"].clone(),
+            at,
+        ),
+        _ => bail!("unknown endpoint"),
+    }
+}
+async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
+    let session = random();
+    let mut peer = BufReader::new(stream);
+    let result: Result<()> = async {
+        while let Some(req) = timeout(Duration::from_secs(2100), line(&mut peer, MAX)).await?? {
+            let reply = match dispatch(&shared, &session, req).await {
+                Ok(value) => json!({"result":value}),
+                Err(e) => json!({"error":e.to_string()}),
+            };
+            timeout(Duration::from_secs(5), send(peer.get_mut(), &reply)).await??;
+        }
+        Ok(())
+    }
+    .await;
+    shared.lock().await.finish(&session);
+    result
+}
+fn check_owner(path: &Path) -> Result<()> {
+    let info = fs::symlink_metadata(path)?;
+    ensure!(
+        !info.is_symlink() && info.uid() == uid() && info.mode() & 0o022 == 0,
+        "unsafe owner or mode: {}",
+        path.display()
+    );
+    Ok(())
+}
+async fn serve(home: &Path, system: bool) -> Result<()> {
+    check_owner(home)?;
+    if !system {
+        ensure!(
+            fs::metadata(home)?.mode() & 0o077 == 0,
+            "preview requires a private directory (0700)"
+        );
+    }
+    check_owner(&home.join("config.json"))?;
+    let config: Config = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
+    config.validate(system)?;
+    let owner = config.uid;
+    let audit = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(home.join("audit.jsonl"))?;
+    let executor = Executor {
+        audit,
+        target: system.then(|| format!("system/{}", config.service)),
+    };
+    let mut manager = Manager::new(config, executor, system)?;
+    manager.tick(now());
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(home.join("server.lock"))?;
+    lock.try_lock().context("another server is running")?;
+    let path = home.join("control.sock");
+    if path.exists() {
+        use std::os::unix::fs::FileTypeExt;
+        ensure!(
+            fs::symlink_metadata(&path)?.file_type().is_socket(),
+            "unexpected socket path"
+        );
+        fs::remove_file(&path)?;
+    }
+    let socket = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    // The containing system directory stays root-owned. Also check peer credentials
+    // on every connection (macOS may ignore socket inode modes).
+    if system {
+        std::os::unix::fs::chown(&path, Some(owner), None)?;
+    }
+    let shared = Arc::new(Mutex::new(manager));
+    let slots = Arc::new(Semaphore::new(48));
+    loop {
+        let (client, _) = socket.accept().await?;
+        if client.peer_cred().map(|c| c.uid()).ok() != Some(owner) {
+            continue;
+        }
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        let state = shared.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = serve_client(state, client).await;
+        });
+    }
+}
+async fn exchange(peer: &mut BufReader<UnixStream>, body: Value) -> Result<Value> {
+    send(peer.get_mut(), &body).await?;
+    line(peer, 256 * 1024).await?.context("connection lost")
+}
+async fn one(sock: &Path, body: Value) -> Result<Value> {
+    let mut peer = BufReader::new(UnixStream::connect(sock).await?);
+    let reply = timeout(Duration::from_secs(10), exchange(&mut peer, body)).await??;
+    if let Some(e) = reply["error"].as_str() {
+        bail!("{e}")
+    }
+    Ok(reply["result"].clone())
+}
+// No generic RPC forwarding. Only authenticated inbox reads and signed decisions.
+async fn bridge(sock: PathBuf) -> Result<()> {
+    let app = Router::new()
+        .route(
+            "/devkey/v1",
+            post(move |Json(p): Json<Phone>| async move {
+                match one(&sock, json!({"kind":"phone","body":p})).await {
+                    Ok(value) => Ok((
+                        [(axum::http::header::CACHE_CONTROL, "no-store")],
+                        Json(value),
+                    )),
+                    Err(_) => Err(StatusCode::FORBIDDEN),
+                }
+            }),
+        )
+        .layer(DefaultBodyLimit::max(4096));
+    axum::serve(TcpListener::bind("127.0.0.1:8791").await?, app).await?;
+    Ok(())
+}
+fn tools() -> Vec<Value> {
+    [
+ ("mac_list_operations","Show the registered test service; no arbitrary commands.",vec![]),
+ ("mac_request","Ask iPhone to approve restarting the registered service. Reuse the identical reason within a task.",vec!["reason"]),
+ ("mac_status","Check a request in this connection.",vec!["id"]),
+ ("mac_perform","Use an active approval once. Retry with the same callId.",vec!["id","callId"]),
+ ("mac_finish","End this task and remove its approvals.",vec![])
+ ].into_iter().map(|(name,description,fields)|{
+ let mut props=json!({});
+ for field in &fields {props[field]=json!({"type":"string"})}
+ json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":fields,"additionalProperties":false}})
+ }).collect()
+}
+async fn mcp(sock: &Path) -> Result<()> {
+    let mut peer = BufReader::new(UnixStream::connect(sock).await?);
+    let mut input = BufReader::new(tokio::io::stdin());
+    let mut out = tokio::io::stdout();
+    while let Some(req) = line(&mut input, MAX).await? {
+        let Some(id) = req.get("id") else { continue };
+        let params = &req["params"];
+        let result = match req["method"].as_str() {
+            Some("initialize") => {
+                let version = params["protocolVersion"]
+                    .as_str()
+                    .filter(|v| {
+                        ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"].contains(v)
+                    })
+                    .unwrap_or("2025-06-18");
+                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"devkey","version":env!("CARGO_PKG_VERSION")}})
+            }
+            Some("ping") => json!({}),
+            Some("tools/list") => json!({"tools":tools()}),
+            Some("tools/call") => {
+                let reply=exchange(&mut peer,json!({"kind":"tool","name":params["name"],"args":params.get("arguments").cloned().unwrap_or(json!({}))})).await?;
+                let failed = reply.get("error").is_some();
+                let text = if failed {
+                    reply.to_string()
+                } else {
+                    reply["result"].to_string()
+                };
+                json!({"isError":failed,"content":[{"type":"text","text":text}]})
+            }
+            _ => {
+                send(&mut out,&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})).await?;
+                out.flush().await?;
+                continue;
+            }
+        };
+        send(&mut out, &json!({"jsonrpc":"2.0","id":id,"result":result})).await?;
+        out.flush().await?;
+    }
+    Ok(())
+}
+#[tokio::main(worker_threads = 3)]
+async fn main() -> Result<()> {
+    let mut args = env::args().skip(1).collect::<Vec<_>>();
+    let system = args.first().is_some_and(|v| v == "--system");
+    if system {
+        args.remove(0);
+        ensure!(cfg!(target_os = "macos"), "system mode requires macOS")
+    }
+    let cmd = args.first().map(String::as_str).unwrap_or("help");
+    ensure!(
+        (uid() == 0) == (system && cmd == "serve"),
+        "only the system service may run as root"
+    );
+    let home = if system {
+        PathBuf::from(SYSTEM)
+    } else {
+        env::var_os("DEVKEY_HOME")
+            .map(PathBuf::from)
+            .unwrap_or(PathBuf::from(env::var("HOME")?).join(".devkey"))
+    };
+    let sock = home.join("control.sock");
+    match cmd {
+        "init" => {
+            ensure!(
+                args.len() == if system { 4 } else { 3 },
+                "init PROJECT READER.APPROVER [devkey.test.LABEL]"
+            );
+            let (reader, approver) = args[2].split_once('.').context("paste both public keys")?;
+            let config = Config {
+                mac: random(),
+                project: args[1].clone(),
+                uid: uid(),
+                reader: reader.into(),
+                approver: approver.into(),
+                service: args.get(3).cloned().unwrap_or("preview".into()),
+            };
+            config.validate(system)?;
+            if system {
+                println!("{}", serde_json::to_string_pretty(&config)?)
+            } else {
+                if !home.exists() {
+                    fs::DirBuilder::new().mode(0o700).create(&home)?;
+                }
+                check_owner(&home)?;
+                ensure!(
+                    fs::metadata(&home)?.mode() & 0o077 == 0,
+                    "preview requires a private directory (0700)"
+                );
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(home.join("config.json"))?;
+                serde_json::to_writer(&mut file, &config)?;
+                println!("Mac ID: {}", config.mac)
+            }
+        }
+        "serve" => serve(&home, system).await?,
+        "bridge" => bridge(sock).await?,
+        "mcp" => mcp(&sock).await?,
+        "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
+        _ => bail!(
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge | mcp | status | stop"
+        ),
+    }
+    Ok(())
+}
