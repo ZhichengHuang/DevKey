@@ -606,6 +606,14 @@ fn issuer_is_opt_in_and_cannot_use_mac_execution_or_cross_scope_signatures() {
             .is_err()
     );
 }
+fn online_status(m: &mut Manager<Fake>, value: &serde_json::Value, at: u64) -> bool {
+    let hash = devkey_gateway::status::token_hash(value["token"].as_str().unwrap());
+    let query = serde_json::from_value(json!({"nonce":vec![1u8;32],"tokenHash":hash})).unwrap();
+    let proof = serde_json::to_value(m.grant_status(&query, at).unwrap()).unwrap();
+    assert_eq!(proof.as_object().unwrap().len(), 2);
+    proof["active"].as_bool().unwrap()
+}
+
 #[test]
 fn renewable_grant_rotates_and_never_exceeds_signed_window() {
     let (mut m, s, t) = gateway_setup(Fake::default());
@@ -623,9 +631,12 @@ fn renewable_grant_rotates_and_never_exceeds_signed_window() {
         assert!(next > at && next < t + 1800);
         assert!(m.gateway("agent", renew.clone(), next - 1).is_err());
         assert!(m.gateway("agent", check(&live), next).is_ok());
+        assert!(online_status(&mut m, &live, next));
         let new = m.gateway("agent", renew.clone(), next).unwrap();
         assert!(m.gateway("agent", check(&live), next).is_err());
         assert!(m.gateway("agent", check(&new), next).is_ok());
+        assert!(!online_status(&mut m, &live, next));
+        assert!(online_status(&mut m, &new, next));
         assert_eq!(new["renewUntil"], t + 1800);
         live = new;
         at = next;
@@ -634,6 +645,7 @@ fn renewable_grant_rotates_and_never_exceeds_signed_window() {
     assert!(m.gateway("agent", renew, t + 1799).is_err());
     assert!(m.gateway("agent", check(&live), t + 1799).is_ok());
     assert!(m.gateway("agent", check(&live), t + 1800).is_err());
+    assert!(!online_status(&mut m, &live, t + 1800));
 }
 #[test]
 fn issuer_single_grant_cannot_renew_and_fails_closed_on_audit_errors() {
@@ -668,6 +680,7 @@ fn closing_a_grant_connection_stopping_or_retiring_the_phone_denies_live_tokens(
             .unwrap();
         let check = json!({"action":"check","id":s.id,"provider":"openai","token":issued["token"]});
         assert!(m.gateway("agent", check.clone(), t).is_ok());
+        assert!(online_status(&mut m, &issued, t));
         match action {
             "disconnect" => m.finish("agent"),
             "stop" => m.stop(),
@@ -677,6 +690,7 @@ fn closing_a_grant_connection_stopping_or_retiring_the_phone_denies_live_tokens(
             }
         }
         assert!(m.gateway("agent", check, t).is_err());
+        assert!(!online_status(&mut m, &issued, t));
         assert!(
             m.gateway("agent", json!({"action":"renew","id":s.id}), t + 250)
                 .is_err()

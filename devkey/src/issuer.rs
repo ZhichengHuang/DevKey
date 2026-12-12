@@ -2,7 +2,10 @@
 //! credentials or long-lived signing key are needed. Never called from MCP.
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
-use devkey_gateway::{Gateway, Pool};
+use devkey_gateway::{
+    Gateway, Pool,
+    status::{Challenge, Proof, token_hash},
+};
 use devkey_protocol::grant::{self, OPERATION, TTL, WINDOW};
 use ed25519_dalek::{Signer, SigningKey};
 use p256::elliptic_curve::rand_core::{OsRng, RngCore};
@@ -21,7 +24,11 @@ pub(super) struct Issuer {
 }
 pub(super) struct Lease {
     end: u64,
-    current: Option<String>,
+    current: Option<Current>,
+}
+struct Current {
+    gid: String,
+    digest: [u8; 32],
 }
 impl Lease {
     pub(super) fn new(action: &str, at: u64) -> Self {
@@ -123,12 +130,14 @@ impl Issuer {
         )?;
         // The old gid is retired atomically under the same lock as phone
         // decisions. Do not cache the token, even for retries.
-        lease.current = Some(gid);
+        let token = format!("{signed}.{}", URL.encode(signature.to_bytes()));
+        lease.current = Some(Current {
+            gid,
+            digest: token_hash(&token),
+        });
         grant.until = exp;
-        Ok(
-            json!({"token":format!("{signed}.{}",URL.encode(signature.to_bytes())),
-            "expires":exp,"renewUntil":lease.end,"renewAfter":(exp<lease.end).then_some(exp-60)}),
-        )
+        Ok(json!({"token":token,
+            "expires":exp,"renewUntil":lease.end,"renewAfter":(exp<lease.end).then_some(exp-60)}))
     }
 }
 
@@ -141,6 +150,26 @@ impl<H: Handler> Manager<H> {
         self.issuer = Some(Issuer::new(policy)?);
         Ok(self)
     }
+    /// Read-only, no bearer or grant data returned. Only an explicit preview
+    /// issuer can sign. Querying does not renew a lease or claim its session.
+    pub fn grant_status(&mut self, challenge: &Challenge, at: u64) -> Result<Proof> {
+        self.tick(at);
+        let issuer = self.issuer.as_ref().context("gateway disabled")?;
+        Ok(challenge.answer(&issuer.key, |digest| {
+            !self.stopped
+                && !self.phone_revoked
+                && self.grants.values().any(|g| {
+                    g.scope.operation == OPERATION
+                        && g.state == "active"
+                        && g.until > at
+                        && g.lease
+                            .as_ref()
+                            .and_then(|l| l.current.as_ref())
+                            .is_some_and(|c| &c.digest == digest)
+                })
+        }))
+    }
+
     pub fn gateway(&mut self, session: &str, args: Value, at: u64) -> Result<Value> {
         self.tick(at);
         ensure!(
@@ -197,7 +226,10 @@ impl<H: Handler> Manager<H> {
                         Some(
                             grant.state == "active"
                                 && grant.until > at
-                                && grant.lease.as_ref().and_then(|l| l.current.as_deref())
+                                && grant
+                                    .lease
+                                    .as_ref()
+                                    .and_then(|l| l.current.as_ref().map(|c| c.gid.as_str()))
                                     == Some(gid),
                         )
                     },

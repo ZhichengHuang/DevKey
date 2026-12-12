@@ -217,3 +217,105 @@ fn live_revocations_require_explicit_positive_confirmation() {
         .is_err()
     );
 }
+
+#[test]
+fn online_cli_never_sends_bearer_or_reuses_a_receipt() {
+    use devkey_gateway::status::{Challenge, PATH, token_hash};
+    use std::{
+        io::{BufRead, BufReader, Read},
+        net::TcpListener,
+        time::Duration,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let k = SigningKey::from_bytes(&[55; 32]);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut c = claims();
+    c["iat"] = json!(now);
+    c["exp"] = json!(now + 300);
+    let token = sign(&k, c);
+    fs::write(tmp.path().join("rules"), bytes(policy(&public(&k)))).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    listener.set_nonblocking(true).unwrap();
+    let mut old = String::new();
+    let mut seen = std::collections::HashSet::new();
+    for outcome in [
+        "valid",
+        "replay",
+        "denied",
+        "redirect",
+        "oversize",
+        "malformed",
+        "unavailable",
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_devkey-grant-check"))
+            .current_dir(tmp.path())
+            .args(["--online", "rules", &addr, "demo", "openai"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{token}").unwrap();
+        let (mut conn, _) = (0..500)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                listener.accept().ok()
+            })
+            .expect("online check never connected");
+        conn.set_nonblocking(false).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = BufReader::new(&conn);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut headers).unwrap() > 0 && headers.len() < 8192);
+        }
+        assert!(headers.starts_with(&format!("POST {PATH} HTTP/1.1\r\n")));
+        assert!(!headers.contains(&token));
+        let len = headers
+            .to_lowercase()
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("content-length: ")
+                    .map(|s| s.parse::<usize>().unwrap())
+            })
+            .unwrap();
+        assert!(len <= 1024);
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body).unwrap();
+        let q: Challenge = serde_json::from_slice(&body).unwrap();
+        assert!(seen.insert(body));
+        let proof = q.answer(&k, |hash| {
+            assert_eq!(*hash, token_hash(&token));
+            outcome != "denied"
+        });
+        let good = serde_json::to_string(&proof).unwrap();
+        let (code, data) = match outcome {
+            "valid" => {
+                old = good.clone();
+                ("200 OK", good)
+            }
+            "replay" => ("200 OK", old.clone()),
+            "denied" => ("200 OK", good),
+            "oversize" => ("200 OK", good + &" ".repeat(513)),
+            "malformed" => ("200 OK", "{}".into()),
+            "redirect" => ("307 Temporary Redirect\r\nLocation: /untrusted", good),
+            _ => ("503 Unavailable", good),
+        };
+        write!(conn,"HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).unwrap();
+        drop(conn);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.success(), outcome == "valid", "{outcome}");
+        if out.status.success() {
+            assert_eq!(out.stdout, b"allowed test\n");
+            assert!(out.stderr.is_empty());
+        } else {
+            assert_eq!(out.stderr, b"denied\n");
+            assert!(out.stdout.is_empty());
+        }
+        assert!(listener.accept().is_err());
+    }
+}

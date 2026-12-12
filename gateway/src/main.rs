@@ -9,12 +9,15 @@ use std::{
 use zeroize::Zeroizing;
 
 fn check() -> Option<Pool> {
-    let [policy, store, environment, provider]: [String; 4] = env::args_os()
+    let mut args = env::args_os()
         .skip(1)
         .map(|s| s.into_string().ok())
-        .collect::<Option<Vec<_>>>()?
-        .try_into()
-        .ok()?;
+        .collect::<Option<Vec<_>>>()?;
+    let online = args.first().is_some_and(|flag| flag == "--online");
+    if online {
+        args.remove(0);
+    }
+    let [policy, store, environment, provider]: [String; 4] = args.try_into().ok()?;
     let input = io::stdin();
     if input.is_terminal() {
         return None;
@@ -39,6 +42,11 @@ fn check() -> Option<Pool> {
         Some(buf)
     };
     let gateway = Gateway::from_policy(&read(policy, MAX_POLICY)?).ok()?;
+    if online {
+        return gateway
+            .authorize_online(token, &environment, &provider, &store)
+            .ok();
+    }
     let revocations = read(store, MAX_STORE)?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

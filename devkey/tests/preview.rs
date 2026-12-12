@@ -509,10 +509,29 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
     };
     let mut client = home.spawn(&["grants"]);
     let mut unrelated = home.spawn(&["grants"]);
-    assert_eq!(
-        client.grant(json!({"action":"list"}))["result"]["pool"],
-        "test"
-    );
+    let list = client.grant(json!({"action":"list"}));
+    let issuer = &list["result"];
+    assert_eq!(issuer["pool"], "test");
+    let policy = json!([{"key":issuer["publicKey"],"gidPrefix":"cg-","maxSeconds":300,
+        "providers":["openai","anthropic"],"environments":["demo"],"audience":issuer["audience"],"origin":"test"}]);
+    let independent =
+        devkey_gateway::Gateway::from_policy(&serde_json::to_vec(&policy).unwrap()).unwrap();
+    let mut probe = home.spawn(&["grant-status", "0"]);
+    let source: SocketAddr = probe.line().parse().unwrap();
+    assert!(source.ip().is_loopback());
+    raw_post(source, &json!({"kind":"stop"}), 404);
+    let status_url = format!("http://{source}{}", devkey_gateway::status::PATH);
+    for value in [
+        json!({"kind":"stop"}),
+        json!({"action":"collect"}),
+        json!({"tokenHash":[0],"nonce":[0]}),
+    ] {
+        let response = ureq::post(&status_url)
+            .header("content-type", "application/json")
+            .send(value.to_string());
+        assert!(matches!(response, Err(ureq::Error::StatusCode(400))));
+    }
+    assert_eq!(status()["stopped"], false);
     let request = json!({"action":"request","provider":"openai","reason":"Grant integration test"});
     let grant = client.grant(request.clone());
     let s: Scope = serde_json::from_value(grant["result"]["scope"].clone()).unwrap();
@@ -536,6 +555,16 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
     let issued = client.grant(collect.clone());
     let token = issued["result"]["token"].as_str().unwrap();
     assert!(token.starts_with("sk1."));
+    use devkey_gateway::{Error, Pool};
+    let online = |socket: SocketAddr| {
+        independent.authorize_online(token, "demo", "openai", &socket.to_string())
+    };
+    assert_eq!(online(source), Ok(Pool::Test));
+    assert_eq!(online(addr), Err(Error::RevocationsUnavailable));
+    assert_eq!(
+        independent.authorize_online(token, "demo", "anthropic", &source.to_string()),
+        Err(Error::Denied)
+    );
     assert!(client.grant(collect)["error"].is_string());
     let check = json!({"action":"check","id":s.id,"token":token,"provider":"openai"});
     assert_eq!(client.grant(check.clone())["result"]["allowed"], true);
@@ -558,6 +587,7 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
         200,
     );
     assert!(client.grant(check)["error"].is_string());
+    assert_eq!(online(source), Err(Error::Inactive));
     let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
     assert!(
         audit.contains("gateway_issued")
@@ -578,6 +608,29 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
     let report: Value = serde_json::from_str(&diagnostic.line()).unwrap();
     assert_eq!(report["allowed"], true);
     assert!(!report.to_string().contains("sk1."));
+    wait_for(|| status()["grants"].as_array().unwrap().is_empty());
+
+    let mut live = home.spawn(&[
+        "grant-test",
+        "openai",
+        "Online test",
+        &source.port().to_string(),
+    ]);
+    wait_for(|| !status()["grants"].as_array().unwrap().is_empty());
+    let s: Scope = serde_json::from_value(status()["grants"][0]["scope"].clone()).unwrap();
+    support::encrypted(
+        pin,
+        addr,
+        &signed(&approver, "issue", &s.id, &s.message("issue")),
+        200,
+    );
+    let report: Value = serde_json::from_str(&live.line()).unwrap();
+    assert_eq!(
+        report,
+        json!({"allowed":true,"pool":"test","finished":true,"online":true,"retirementConfirmed":true})
+    );
+    drop(probe);
+    assert_eq!(online(source), Err(Error::RevocationsUnavailable));
     wait_for(|| status()["grants"].as_array().unwrap().is_empty());
 
     let mut models = home.spawn(&["models", "anthropic", "Verify denial"]);

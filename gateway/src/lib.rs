@@ -5,6 +5,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 
+pub mod status;
+
 pub const MAX_TOKEN: usize = 8192;
 pub const MAX_POLICY: usize = 65536;
 pub const MAX_STORE: usize = 1024 * 1024;
@@ -15,6 +17,8 @@ pub enum Error {
     Configuration,
     Denied,
     RevocationsUnavailable,
+    /// A valid signed response confirms this test token is inactive.
+    Inactive,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -128,7 +132,7 @@ impl Gateway {
         now_ms: u64,
     ) -> Result<Pool, Error> {
         use Error::{Denied, RevocationsUnavailable};
-        let (pool, claims) = self.verified(token, environment, provider, now_ms)?;
+        let (pool, claims, _) = self.verified(token, environment, provider, now_ms)?;
         let bytes = store
             .filter(|s| s.len() <= MAX_STORE)
             .ok_or(RevocationsUnavailable)?;
@@ -162,7 +166,7 @@ impl Gateway {
         now_ms: u64,
         is_active: impl FnOnce(&str) -> Option<bool>,
     ) -> Result<Pool, Error> {
-        let (pool, claims) = self.verified(token, environment, provider, now_ms)?;
+        let (pool, claims, _) = self.verified(token, environment, provider, now_ms)?;
         match is_active(&claims.gid) {
             Some(true) => Ok(pool),
             Some(false) => Err(Error::Denied),
@@ -176,7 +180,7 @@ impl Gateway {
         environment: &str,
         provider: &str,
         now_ms: u64,
-    ) -> Result<(Pool, Claims), Error> {
+    ) -> Result<(Pool, Claims, &VerifyingKey), Error> {
         use Error::Denied;
         if token.len() > MAX_TOKEN {
             return Err(Denied);
@@ -185,7 +189,7 @@ impl Gateway {
         let body = signed.strip_prefix("sk1.").ok_or(Denied)?;
         let signature = Signature::from_slice(&B64.decode(signature).map_err(|_| Denied)?)
             .map_err(|_| Denied)?;
-        let (_, rule) = self
+        let (key, rule) = self
             .0
             .iter()
             .find(|(k, _)| k.verify_strict(signed.as_bytes(), &signature).is_ok())
@@ -208,6 +212,6 @@ impl Gateway {
         {
             return Err(Denied);
         }
-        Ok((rule.origin, claims))
+        Ok((rule.origin, claims, key))
     }
 }

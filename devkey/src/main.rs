@@ -152,6 +152,10 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             manager.stop();
             Ok(manager.snapshot())
         }
+        Some("grant-status") => {
+            let query = serde_json::from_value(req["body"].clone())?;
+            Ok(serde_json::to_value(manager.grant_status(&query, at)?)?)
+        }
         Some("gateway") => manager.gateway(session, req["args"].clone(), at),
         Some("tool") => manager.local(
             session,
@@ -376,6 +380,40 @@ async fn bridge(sock: PathBuf, port: u16) -> Result<()> {
     axum::serve(listener, app).await?;
     Ok(())
 }
+// Separate opt-in listener. Never mount the status route on the phone
+// bridge, forward arbitrary RPC, or expose the system service.
+async fn grant_status(sock: PathBuf, port: u16) -> Result<()> {
+    use devkey_gateway::status::{Challenge, PATH, Proof};
+    type Query = Result<Json<Challenge>, axum::extract::rejection::JsonRejection>;
+    let requests = Arc::new(Semaphore::new(4));
+    let app = Router::new()
+        .route(
+            PATH,
+            post(move |query: Query| async move {
+                let Json(challenge) = query.map_err(|_| StatusCode::BAD_REQUEST)?;
+                let _permit = requests
+                    .try_acquire()
+                    .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+                let body = json!({"kind":"grant-status","body":challenge});
+                let value = timeout(Duration::from_secs(3), one(&sock, body))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|v| serde_json::from_value::<Proof>(v).ok())
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                Ok::<_, StatusCode>((
+                    [(axum::http::header::CACHE_CONTROL, "no-store")],
+                    Json(value),
+                ))
+            }),
+        )
+        .layer(DefaultBodyLimit::max(1024));
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    println!("{}", listener.local_addr()?);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
 fn tools() -> Vec<Value> {
     [
  ("mac_list_operations","Show the registered test service and opt-in network tests. Check preview before making requests.",vec![]),
@@ -435,7 +473,12 @@ async fn models(sock: &Path, provider: &str, reason: &str) -> Result<()> {
 }
 // A human-run smoke test: keep the bearer token inside this process and
 // close the connection once verified. No external provider is contacted.
-async fn grant_test(sock: &Path, provider: &str, reason: &str) -> Result<()> {
+async fn grant_test(
+    sock: &Path,
+    provider: &str,
+    reason: &str,
+    status_port: Option<u16>,
+) -> Result<()> {
     async fn call(peer: &mut BufReader<UnixStream>, args: Value) -> Result<Value> {
         let reply = exchange(peer, json!({"kind":"gateway","args":args})).await?;
         if let Some(error) = reply["error"].as_str() {
@@ -469,8 +512,47 @@ async fn grant_test(sock: &Path, provider: &str, reason: &str) -> Result<()> {
         result["allowed"] == true && result["pool"] == "test",
         "gateway denied"
     );
-    call(&mut peer, json!({"action":"finish"})).await?;
-    println!("{}", json!({"allowed":true,"pool":"test","finished":true}));
+    if let Some(port) = status_port {
+        // This self-test gets the ephemeral preview key over the trusted
+        // local connection. An independent gateway pins its own policy.
+        let policy = call(&mut peer, json!({"action":"list"})).await?;
+        let env = policy["environment"]
+            .as_str()
+            .context("missing environment")?
+            .to_owned();
+        let rules = json!([{"key":policy["publicKey"],"gidPrefix":"cg-","maxSeconds":devkey_protocol::grant::TTL,
+            "providers":[provider],"environments":[env],"audience":policy["audience"],"origin":"test"}]);
+        let gateway = Arc::new(
+            devkey_gateway::Gateway::from_policy(&serde_json::to_vec(&rules)?)
+                .map_err(|_| anyhow::anyhow!("invalid test policy"))?,
+        );
+        let token = issued["token"].as_str().context("missing token")?;
+        let confirm = || {
+            let gw = gateway.clone();
+            let token = zeroize::Zeroizing::new(token.to_owned());
+            let provider = provider.to_owned();
+            let env = env.clone();
+            tokio::task::spawn_blocking(move || {
+                gw.authorize_online(&token, &env, &provider, &format!("127.0.0.1:{port}"))
+            })
+        };
+        ensure!(
+            confirm().await? == Ok(devkey_gateway::Pool::Test),
+            "online status not confirmed"
+        );
+        call(&mut peer, json!({"action":"finish"})).await?;
+        ensure!(
+            confirm().await? == Err(devkey_gateway::Error::Inactive),
+            "signed retirement not confirmed"
+        );
+        println!(
+            "{}",
+            json!({"allowed":true,"pool":"test","finished":true,"online":true,"retirementConfirmed":true})
+        );
+    } else {
+        call(&mut peer, json!({"action":"finish"})).await?;
+        println!("{}", json!({"allowed":true,"pool":"test","finished":true}));
+    }
     Ok(())
 }
 // Dedicated JSONL pipe. Never expose issuance via MCP or the HTTP bridge.
@@ -653,10 +735,19 @@ async fn main() -> Result<()> {
         "models" if !system && args.len() == 3 => {
             timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??
         }
-        "grant-test" if !system && args.len() == 3 => {
+        "grant-status" if !system && args.len() <= 2 => {
+            grant_status(
+                sock,
+                args.get(1).map(|s| s.parse()).transpose()?.unwrap_or(8793),
+            )
+            .await?
+        }
+        "grant-test" if !system && matches!(args.len(), 3 | 4) => {
+            let port = args.get(3).map(|s| s.parse::<u16>()).transpose()?;
+            ensure!(port != Some(0), "invalid status port");
             timeout(
                 Duration::from_secs(150),
-                grant_test(&sock, &args[1], &args[2]),
+                grant_test(&sock, &args[1], &args[2], port),
             )
             .await??
         }
@@ -677,7 +768,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON | grants (preview pipes only) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())
