@@ -46,6 +46,18 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   cargo build --locked --offline --manifest-path deploy/Cargo.toml
   cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
   python3 -I .github/kit/check-accounts.py
+  for check in mcp_input::tests::cancelled_wait_drains_racing_decision_and_requires_separate_ack \
+      mcp_input::tests::wait_keeps_partial_host_frames_bounded_across_decisions \
+      mcp_input::tests::wait_rejects_ambiguous_ids_and_excess_backlog \
+      wait_cancel_preserves_mac_and_grant_tasks_but_eof_ends_them \
+      services::tests::mode_is_explicit_in_mcp \
+      grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request codex_to_bridge_and_back; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  for file in devkey/codex/config.example.toml devkey/codex/grant.example.toml devkey/tests/system.rs; do
+    grep -Fxq 'tool_timeout_sec = 60' "$file"
+  done
+  echo 'Verified MCP cancellation, input closure, late signatures and Codex timeouts.'
   # Require the scoped readback and phone UI checks to run, even if a
   # future test filter, ignore marker or rename changes test discovery.
   for check in confirmation::history::tests::bounds_same_code_entries_by_signed_decision_and_site \
@@ -247,6 +259,7 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   )
   codex --version
   cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture | tee "$work/codex.log"
+  grep -Fxq 'Codex full wait: 50 seconds elapsed, same pending request and unchanged deadline verified.' "$work/codex.log"
   grep -Fxq 'Codex policy review: five offline system candidates and paired phone fingerprint verified.' "$work/codex.log"
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"
   grep -Fq 'Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed' "$work/codex.log"

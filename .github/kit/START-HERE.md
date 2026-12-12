@@ -24,7 +24,7 @@ cargo test --locked --manifest-path source/gateway/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
 ```
 
-如果已安装 Codex CLI，还可验证实际 MCP 调用，CI 使用版本 0.177.3。测试启动独立的本地 Codex 配置，不调用模型，不使用个人凭据。
+如果已安装 Codex CLI，还可验证实际 MCP 调用，CI 使用版本 0.177.3。测试包含一次完整的 50 秒审批等待。更新配置时请将 devkey 的 tool_timeout_sec 设为 60，并参考 source/docs/codex.md 区分取消等待、结束任务和断开连接。测试启动独立的本地 Codex 配置，不调用模型，不使用个人凭据。
 
 ```sh
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --ignored --nocapture

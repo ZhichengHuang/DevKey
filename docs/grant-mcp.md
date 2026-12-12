@@ -18,6 +18,8 @@ tool_timeout_sec = 60
 3. 重新连接 Codex，用 `codex mcp list` 核对服务名。只在 devkey_grants 上调用 get_deployment 和 get_status，参数均为空对象。核对 name、env、profile、audience、pool、paused、phoneRevoked 和 stopped。池应为 test，暂停、撤销和停止标记都应为 false。若存在 grant，先核查任务归属。
 4. 普通 Mac 权限服务 devkey、部署查询服务 devkey_deploy 和此处的 devkey_grants 各自运行。它们的工具和会话独立。同名工具要指定正确的服务，票据不能混用。关闭时先结束当前申请，移除 devkey_grants 配置并断开连接。若不再需要测试签发器，另按[停用步骤](grants.md#本人设备联调)处理 gateway.json。
 
+等待工具同样支持[取消等待与断开连接](codex.md#取消等待与断开连接)。取消等待本身不会撤回已送达手机的申请，也不会触发签发、校验或续期。仍在原连接时用本服务的 get_status 核实。用户停止任务时，用最新票据调用 finish_grant 并再次查询。连接已关闭时请在 Mac 检查，切勿重新发起同一申请来判断之前的结果。
+
 ## 一次操作
 
 可以把这段话交给 Codex。只在本人发起的预览测试中使用。
