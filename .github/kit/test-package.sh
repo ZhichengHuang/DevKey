@@ -145,6 +145,14 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
       policy_review_rejects_wrong_user_service_phone_and_malformed_targets; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  for check in interrupted_network_recovery failed_startup_undo_keeps_the_service_stopped_until_inspection \
+      install_tests::startup_audit_failure_is_reported_without_restoring_twice \
+      recovery::tests::startup_note_is_historical_and_separate_from_current_recovery \
+      recovery::tests::startup_note_rejects_unknown_or_mixed_mode_reports \
+      tasks::tests::local_revoke_requires_confirmation_and_shows_simulated_recovery; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  echo 'Verified interrupted recovery, repeated crashes and historical desktop notes.'
   # A simulated interrupted test must be recovered even if the new service
   # rejects the policy. Use disposable public keys and an isolated preview.
   (
@@ -156,6 +164,7 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     reader=$(public_key)
     approver=$(public_key)
     bin="$work/mock/DevKey.app/Contents/Helpers/devkey"
+    python3 -I .github/kit/check-startup.py "$bin" "$reader.$approver"
     for case_name in writable hardlink fifo oversized symlink; do
       export DEVKEY_HOME="$work/upgrade-$case_name"
       "$bin" init Example "$reader.$approver" >/dev/null
@@ -176,7 +185,7 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
       fi
       test ! -e "$journal"
       test ! -e "$DEVKEY_HOME/control.sock"
-      jq -se 'length == 1 and .[0].event == "network_restored"' "$DEVKEY_HOME/audit.jsonl" >/dev/null
+      jq -se 'length == 1 and .[0].event == "network_baseline_confirmed"' "$DEVKEY_HOME/audit.jsonl" >/dev/null
     done
     echo 'Verified simulated VPN recovery precedes rejection of five unsafe policy layouts.'
   )

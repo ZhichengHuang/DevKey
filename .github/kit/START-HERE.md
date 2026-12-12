@@ -20,9 +20,12 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test paired
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test policy
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test system
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test preview
+cargo test --locked --manifest-path source/devkey/Cargo.toml --test interrupted -- --nocapture
 cargo test --locked --manifest-path source/gateway/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
 ```
+
+interrupted 使用文件模拟网络设置，在 40 个场景中强制中断测试自己的子进程，覆盖重启恢复期间再次退出和外部设置冲突。正常输出包含 40 行以 verified 结尾的结果和 1 项通过。它不会改动系统设置。
 
 如果已安装 Codex CLI，还可验证实际 MCP 调用，CI 使用版本 0.177.3。测试包含一次完整的 50 秒审批等待。更新配置时请将 devkey 的 tool_timeout_sec 设为 60，并参考 source/docs/codex.md 区分取消等待、结束任务和断开连接。测试启动独立的本地 Codex 配置，不调用模型，不使用个人凭据。
 
@@ -45,6 +48,10 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 新版 iPhone 支持为同一个网络目标批准最多 3 轮启用与恢复，从批准起共用 5 分钟。只需检查多次连接时优先选择单次。按 source/docs/network.md 在隔离预览账户登记目标，再参考 source/docs/codex.md 的示例三。每轮之间的 mac_restore_network 要求当前申请编号和当前轮次的调用编号。若轮次间恢复回复丢失，只在原连接读取 mac_current_task，按 source/docs/network.md 核实 lastRoundRestore 和 baselineConfirmed。恢复回执、实时设置或剩余授权有一项不明就停止。最后用原申请编号调用 mac_finish 恢复并结束。按 source/docs/codex.md 核对结束回执。回复丢失时只能在原连接、未开始新任务前用同一 id 重查。勿重发旧版空参数调用。
 
 Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round readback 行验证丢弃三次恢复回复后能查回原记录，审计仍只记录三轮。成功时还会输出 Codex network rounds 和 Codex guarded finish。后者验证旧任务的结束请求无法关闭新的模拟 HTTPS 测试，并核对恢复回执。另有手机协议测试验证模拟 VPN 第二轮恢复后撤销，第三轮不能启动。实际手机签名和真机验收见 source/docs/paired.md。
+
+## 服务意外退出后
+
+在 Mac 概览查看「本次启动」。对应模式的 status 命令会显示 startupRecovery，可区分当时已是初始设置、执行了恢复和无法确认恢复。预览模式重启后模拟设置会重置。这里显示的是历史结果。请另看当前 recoveryRequired、pendingNetwork 和实际设置。未确认前停止测试，保留恢复文件，按 source/docs/network.md 处理。旧授权不能接续。
 
 ## 可选的一次性测试网关授权
 
