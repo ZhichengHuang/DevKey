@@ -6,7 +6,6 @@ use plist::{Dictionary, Value};
 use sha1::{Digest, Sha1};
 use std::{
     env, fs,
-    io::Cursor,
     path::{Path, PathBuf},
     process::Command,
     time::SystemTime,
@@ -335,7 +334,7 @@ fn verify(app: &Path) -> Result<()> {
         .arg(app))
 }
 fn check_rights(bytes: &[u8], expected: &Value) -> Result<()> {
-    let signed = Value::from_reader(Cursor::new(bytes)).context("read signed entitlements")?;
+    let signed = Value::from_reader_xml(bytes).context("read signed entitlements")?;
     ensure!(
         &signed == expected,
         "signed entitlements differ from DevKey policy"
@@ -369,9 +368,10 @@ fn sign_and_archive(dir: &Path, identity: &str, rights: &Value) -> Result<PathBu
         .arg(dir.join("verify")))?;
     let restored = dir.join("verify/Payload/DevKey.app");
     verify(&restored)?;
+    // Without --xml recent versions of codesign emit a human-readable tree.
     let bytes = output(
         Command::new(SIGN)
-            .args(["--display", "--entitlements", "-"])
+            .args(["--display", "--entitlements", "-", "--xml"])
             .arg(&restored),
     )?;
     check_rights(&bytes, rights)?;

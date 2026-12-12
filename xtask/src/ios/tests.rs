@@ -81,8 +81,9 @@ fn explicit_app_uses_own_group_only_and_checks_archived_rights() -> Result<()> {
     let mut extra = rights.clone();
     extra.insert(GROUPS.into(), array("PREFIX0001.*"));
     bytes.clear();
-    Value::Dictionary(extra).to_writer_binary(&mut bytes)?;
+    Value::Dictionary(extra).to_writer_xml(&mut bytes)?;
     assert!(check_rights(&bytes, &expected.rights).is_err());
+    assert!(check_rights(b"[Dict] [Key] get-task-allow [Bool] true", &expected.rights).is_err());
     assert!(check_rights(b"", &expected.rights).is_err());
     Ok(())
 }
