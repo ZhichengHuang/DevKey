@@ -1,4 +1,5 @@
-//! Local Apple builds. No installer, uploads, key export or root operations.
+//! Apple builds. Only mac-notarize submits to Apple. No installer, key export or root operations.
+mod distribution;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -60,15 +61,10 @@ fn stage(bins: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
     Ok(app)
 }
 fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
-    let identity = if release {
-        let identity = env::var("DEVKEY_MAC_IDENTITY").context("set DEVKEY_MAC_IDENTITY")?;
-        ensure!(
-            identity.starts_with("Developer ID Application: "),
-            "expected a Developer ID Application certificate"
-        );
-        identity
-    } else {
-        "-".into()
+    let team = release.then(distribution::expected_team).transpose()?;
+    let identity = match team.as_deref() {
+        Some(team) => distribution::identity(team)?,
+        None => "-".to_owned(),
     };
     let target = root.join("target/apple");
     for manifest in ["devkey/Cargo.toml", "devkey/desktop/Cargo.toml"] {
@@ -111,23 +107,25 @@ fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
     for file in [contents.join("Helpers/devkey"), app.clone()] {
         let mut sign = Command::new("/usr/bin/codesign");
         sign.args(["--force", "--sign", &identity]);
+        if file != app {
+            sign.args(["--identifier", distribution::HELPER_ID]);
+        }
         if release {
             sign.args(["--options", "runtime", "--timestamp"]);
         } else {
             sign.arg("--timestamp=none");
         }
         run(sign.arg(&file))?;
-        run(Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict", "--verbose=2"])
-            .arg(&file))?;
     }
-    run(Command::new("/usr/bin/codesign")
-        .args(["--verify", "--deep", "--strict"])
-        .arg(&app))?;
-    run(Command::new("/usr/bin/ditto")
-        .args(["-c", "-k", "--keepParent"])
-        .arg(&app)
-        .arg(dir.join("DevKey.zip")))?;
+    distribution::check(&app, team.as_deref(), false)?;
+    distribution::archive(
+        &app,
+        &dir.join(if release {
+            "DevKey-candidate.zip"
+        } else {
+            "DevKey.zip"
+        }),
+    )?;
     println!("{} (not notarized)", app.display());
     Ok(())
 }
@@ -187,17 +185,41 @@ fn ios(root: &Path, dir: &Path, device: bool) -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
-    let mode = env::args().nth(1).unwrap_or_default();
-    if !matches!(
-        mode.as_str(),
-        "mac" | "mac-release" | "ios" | "ios-simulator"
-    ) {
-        bail!("expected mac, mac-release, ios or ios-simulator")
-    }
+    let mut args = env::args_os().skip(1);
+    let mode = args.next().unwrap_or_default();
+    let mode = mode.to_str().context("invalid mode")?;
+    let input = match mode {
+        "mac" | "mac-release" | "ios" | "ios-simulator" => None,
+        "mac-preview-check"
+        | "mac-candidate-check"
+        | "mac-verify"
+        | "mac-notarize"
+        | "mac-finalize" => Some(PathBuf::from(
+            args.next().context("provide the path to DevKey.app")?,
+        )),
+        _ => bail!(
+            "expected mac, mac-release, ios, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
+        ),
+    };
+    ensure!(args.next().is_none(), "unexpected arguments");
     ensure!(
         cfg!(target_os = "macos"),
         "Apple builds require a Mac with Xcode"
     );
+    if let Some(app) = input.as_deref() {
+        match mode {
+            "mac-preview-check" | "mac-candidate-check" | "mac-verify" => {
+                let team = (mode != "mac-preview-check")
+                    .then(distribution::expected_team)
+                    .transpose()?;
+                distribution::check(app, team.as_deref(), mode == "mac-verify")?;
+                println!("{mode} passed for {}", app.display());
+                return Ok(());
+            }
+            "mac-notarize" | "mac-finalize" => (),
+            _ => unreachable!(),
+        }
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -210,8 +232,11 @@ fn main() -> Result<()> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()
     ));
     fs::create_dir(&dir)?;
-    match mode.as_str() {
+    match mode {
         "mac" | "mac-release" => mac(&root, &dir, mode == "mac-release"),
+        "mac-notarize" | "mac-finalize" => {
+            distribution::finalize(input.as_deref().unwrap(), &dir, mode == "mac-notarize")
+        }
         _ => ios(&root, &dir, mode == "ios"),
     }
 }

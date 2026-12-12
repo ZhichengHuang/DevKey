@@ -51,6 +51,13 @@ jobs:
           ditto -x -k dist/mac-*/DevKey.zip "$RUNNER_TEMP/installed"
           app="$RUNNER_TEMP/installed/DevKey.app"
           codesign --verify --strict --deep "$app"
+          cargo run --manifest-path xtask/Cargo.toml --locked -- mac-preview-check "$app"
+          # No account, certificate or upload. Distribution checks must reject a preview.
+          if DEVKEY_APPLE_TEAM_ID=TESTTEAM01 cargo run --manifest-path xtask/Cargo.toml --locked -- mac-candidate-check "$app" 2>"$RUNNER_TEMP/rejection.log"; then
+            echo "::error::preview accepted as a signed candidate"
+            exit 1
+          fi
+          grep -Fq 'missing bundle files' "$RUNNER_TEMP/rejection.log"
           test -x "$app/Contents/Helpers/devkey"
           export DEVKEY_HOME="$(mktemp -d /tmp/devkey-ui.XXXXXXXX)"
           "$app/Contents/MacOS/DevKey" &
