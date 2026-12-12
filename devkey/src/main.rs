@@ -452,7 +452,7 @@ async fn grant_status(sock: PathBuf, port: u16) -> Result<()> {
 
 fn tools() -> Vec<Value> {
     [
- ("mac_list_operations","Show the registered test service and opt-in network tests. Check preview and mac_current_task before making requests.",vec![]),
+ ("mac_list_operations","Show configured targets and approvalPolicy with effects, use limits and deadlines. External HTTPS reads are real even in preview. Only the phone selects an approval. Check mac_current_task before requesting.",vec![]),
  ("mac_request","Show checkCode and the full request ID. Ask iPhone to approve restarting the registered service. Identical retries of the current task return its original grant, even after it ends. Never retry a terminal result.",vec!["reason"]),
  ("provider_request_models","Request separate iPhone approval to read real provider model IDs. Show checkCode and the full request ID. Only listed externalModelCatalogs are eligible. No credentials, URLs or prompts.",vec!["provider","reason"]),
  ("provider_read_models","Use one approved catalog request for a real GET /v1/models. Only model IDs are returned. Do not retry.",vec!["id"]),

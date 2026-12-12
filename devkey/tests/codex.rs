@@ -80,6 +80,22 @@ fn codex_discovers_and_calls_devkey() {
     client::run(&mut session, bin, &service, |tool| {
         let ops = tool(4, "mac_list_operations", json!({}), true);
         assert_eq!(ops["preview"], true);
+        let policy = &ops["approvalPolicy"];
+        assert_eq!(policy["decisionSeconds"], 120);
+        let rules = &policy["operations"];
+        assert_eq!(
+            rules["service.restart"]["options"][1],
+            json!({"action":"session","maxUses":10,"validSeconds":1800})
+        );
+        for op in ["network.socks", "network.vpn", "network.dns"] {
+            assert_eq!(
+                rules[op],
+                json!({
+                    "effect":"simulation","restoreAfterSeconds":300,
+                    "options":[{"action":"once","maxUses":1,"validSeconds":60}]
+                })
+            );
+        }
         let g = tool(
             5,
             "mac_request_network",

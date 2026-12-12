@@ -359,6 +359,7 @@ fn network_only_policy_offers_no_restart_even_with_valid_phone_keys() {
     let capabilities = manager
         .local("a", "mac_list_operations", json!({}), now)
         .unwrap();
+    assert_eq!(capabilities["approvalPolicy"]["operations"], json!({}));
     assert!(capabilities["operation"].is_null());
     assert!(capabilities["resource"].is_null());
     assert_eq!(capabilities["preview"], false);
@@ -937,9 +938,12 @@ fn phone_environment_pause_closes_only_matching_grants_and_blocks_renewal() {
         )
         .is_err()
     );
-    assert_eq!(
-        m.local("new", "mac_list_operations", json!({}), t).unwrap()["externalModelCatalogs"],
-        json!([])
+    let after = m.local("new", "mac_list_operations", json!({}), t).unwrap();
+    assert_eq!(after["externalModelCatalogs"], json!([]));
+    assert!(
+        after["approvalPolicy"]["operations"]
+            .get("gateway.models")
+            .is_none()
     );
     m.phone(sign(&service, "once"), t).unwrap();
     assert_eq!(
@@ -1479,4 +1483,83 @@ fn clarify_isolated_from_gateway_and_binds_catalog_decision() {
     assert!(m.phone(sign(&scope, action), t).is_err());
     scope.reason = "verify availability".into();
     assert_eq!(m.phone(sign(&scope, action), t).unwrap()["state"], "active");
+}
+
+#[test]
+fn discovery_describes_limits_without_granting_or_changing_settings() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let fake = Fake::default();
+    let t = now();
+    let mut cfg = config();
+    cfg.service = "devkey.test.worker".into();
+    let mut m = Manager::new(cfg, fake.clone(), true)
+        .unwrap()
+        .with_network(controller(&dir, &d));
+    let listed = m.local("a", "mac_list_operations", json!({}), t).unwrap();
+    let ops = &listed["approvalPolicy"]["operations"];
+    assert_eq!(ops.as_object().unwrap().len(), 2);
+    assert_eq!(ops["service.restart"]["effect"], "serviceRestart");
+    assert_eq!(ops["network.dns"]["effect"], "networkChange");
+    assert_eq!(
+        ops["network.dns"]["options"],
+        json!([{"action":"once","maxUses":1,"validSeconds":60}])
+    );
+    assert!(
+        m.local(
+            "a",
+            "mac_request",
+            json!({"reason":"test","action":"session"}),
+            t
+        )
+        .is_err()
+    );
+    assert_eq!(m.snapshot()["grants"], json!([]));
+    assert_eq!(
+        ops["service.restart"]["options"].as_array().unwrap().len(),
+        2
+    );
+    for option in ops["service.restart"]["options"].as_array().unwrap() {
+        let session = option["action"].as_str().unwrap();
+        let grant = m
+            .local(session, "mac_request", json!({"reason":"test"}), t)
+            .unwrap();
+        let scope: Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
+        assert_eq!(
+            scope.deadline - t,
+            listed["approvalPolicy"]["decisionSeconds"]
+        );
+        m.phone(sign(&scope, session), t + 1).unwrap();
+        let g = m
+            .local(session, "mac_status", json!({"id":scope.id}), t + 1)
+            .unwrap();
+        assert_eq!(g["remaining"], option["maxUses"]);
+        assert_eq!(
+            g["until"].as_u64().unwrap() - (t + 1),
+            option["validSeconds"]
+        );
+    }
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+    assert!(!d.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn discovery_distinguishes_external_reads_in_preview() {
+    let mut m = Manager::new(config(), Fake::default(), false)
+        .unwrap()
+        .with_catalog(
+            serde_json::from_str(include_str!("../macos/model-catalog.example.json")).unwrap(),
+        )
+        .unwrap();
+    let p = m
+        .local("a", "mac_list_operations", json!({}), now())
+        .unwrap();
+    assert_eq!(p["preview"], true);
+    let ops = &p["approvalPolicy"]["operations"];
+    assert_eq!(ops["service.restart"]["effect"], "simulation");
+    assert_eq!(
+        ops["gateway.models"],
+        json!({"effect":"externalHttpsRead","options":[{"action":"models","maxUses":1,"validSeconds":60}]})
+    );
+    assert_eq!(m.snapshot()["grants"], json!([]));
 }

@@ -20,6 +20,43 @@ pub mod network;
 use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, Network};
 use network::Readiness;
+const DECISION_SECONDS: u64 = 120;
+
+// Use the same limits when explaining a possible approval to Codex and
+// when consuming a signed decision. Only the phone chooses an option.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalOption {
+    action: &'static str,
+    max_uses: u8,
+    valid_seconds: u64,
+}
+
+fn approval_options(operation: &str) -> &'static [ApprovalOption] {
+    const ONCE: ApprovalOption = ApprovalOption {
+        action: "once",
+        max_uses: 1,
+        valid_seconds: 60,
+    };
+    match operation {
+        "service.restart" => &[
+            ONCE,
+            ApprovalOption {
+                action: "session",
+                max_uses: 10,
+                valid_seconds: 1800,
+            },
+        ],
+        "network.dns" | "network.socks" | "network.vpn" => &[ONCE],
+        models::OPERATION => &[ApprovalOption {
+            action: models::ACTION,
+            max_uses: 1,
+            valid_seconds: models::SECONDS,
+        }],
+        _ => &[],
+    }
+}
+
 pub fn random() -> String {
     Uuid::new_v4().to_string()
 }
@@ -424,19 +461,14 @@ impl<H: Handler> Manager<H> {
         }
         let (status, uses, lifetime) = match (g.state, p.action.as_str()) {
             ("waiting", "issue" | "renewable") if g.scope.operation == GATEWAY => ("active", 1, 60),
-            ("waiting", models::ACTION) if g.scope.operation == models::OPERATION => {
-                ("active", 1, models::SECONDS)
-            }
-            ("waiting", "once")
-                if g.scope.operation == "service.restart"
-                    || g.scope.operation.starts_with("network.") =>
-            {
-                ("active", 1, 60)
-            }
-            ("waiting", "session") if g.scope.operation == "service.restart" => {
-                ("active", 10, 1800)
-            }
             ("waiting", "deny") => ("denied", 0, 0),
+            ("waiting", action) => {
+                let option = approval_options(&g.scope.operation)
+                    .iter()
+                    .find(|option| option.action == action)
+                    .context("decision no longer valid")?;
+                ("active", option.max_uses, option.valid_seconds)
+            }
             ("active" | "applied", "revoke") => ("revoked", 0, 0),
             _ => bail!("decision no longer valid"),
         };
@@ -517,7 +549,7 @@ impl<H: Handler> Manager<H> {
             operation: operation.into(),
             resource,
             reason: reason.into(),
-            deadline: at + 120,
+            deadline: at + DECISION_SECONDS,
         };
         self.handler.record(at, &id, "requested")?;
         let g = Grant {
@@ -528,7 +560,7 @@ impl<H: Handler> Manager<H> {
             state: "waiting",
             remaining: 0,
             revoked_by_phone: false,
-            until: at + 120,
+            until: at + DECISION_SECONDS,
             calls: HashMap::new(),
             lease: None,
         };
@@ -647,6 +679,54 @@ impl<H: Handler> Manager<H> {
         Ok(json!(g))
     }
 
+    // Only describe configured targets. No preflight, reads of external
+    // credentials, or creation of a request while discovering capabilities.
+    fn operations(&self) -> Value {
+        let preview = self.config.service == "preview";
+        let restart = self.config.restart_enabled();
+        let catalogs = self.catalog_targets();
+        let mut policies = BTreeMap::new();
+        if restart {
+            policies.insert(
+                "service.restart",
+                json!({
+                    "effect": if preview {"simulation"} else {"serviceRestart"},
+                    "options":approval_options("service.restart")
+                }),
+            );
+        }
+        let mut network = Vec::new();
+        for t in self.network.iter().flat_map(|n| n.targets()) {
+            let op = t.operation();
+            network.push(
+                json!({"operation":op,"resource":t.resource(preview),"seconds":LEASE_SECONDS}),
+            );
+            policies.insert(
+                op,
+                json!({
+                    "effect": if preview {"simulation"} else {"networkChange"},
+                    "restoreAfterSeconds":LEASE_SECONDS, "options":approval_options(op)
+                }),
+            );
+        }
+        if !catalogs.is_empty() {
+            // A preview service may opt in to real read-only HTTPS requests.
+            policies.insert(
+                models::OPERATION,
+                json!({
+                    "effect":"externalHttpsRead", "options":approval_options(models::OPERATION)
+                }),
+            );
+        }
+        json!({
+            "operation":restart.then_some("service.restart"),
+            "resource":restart.then_some(&self.config.service),
+            "project":self.config.project,"preview":preview,"network":network,
+            "externalModelCatalogs":catalogs,
+            "approvalPolicy":{"decisionSeconds":DECISION_SECONDS,"operations":policies}
+        })
+    }
+
     pub fn local(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
         self.tick(at);
         ensure!(!self.stopped, "emergency stop active");
@@ -667,20 +747,7 @@ impl<H: Handler> Manager<H> {
         );
         match name {
             "mac_current_task" => return self.current_task(session, at),
-            "mac_list_operations" => {
-                let preview = self.config.service == "preview";
-                let network:Vec<_>=self.network.iter()
-                    .flat_map(|n|n.targets())
-                    .map(|t|json!({"operation":t.operation(),"resource":t.resource(preview),"seconds":LEASE_SECONDS}))
-                    .collect();
-                let restart = self.config.restart_enabled();
-                return Ok(json!({
-                    "operation":restart.then_some("service.restart"),
-                    "resource":restart.then_some(&self.config.service),
-                    "project":self.config.project,"preview":preview,"network":network,
-                    "externalModelCatalogs":self.catalog_targets()
-                }));
-            }
+            "mac_list_operations" => return Ok(self.operations()),
             "mac_finish" => {
                 self.finish(session);
                 ensure!(!self.recovery_required(), "network recovery required");
