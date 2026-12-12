@@ -1,0 +1,8 @@
+# Preview bridge only. Replace the tunnel ID, credentials path and hostname.
+tunnel: 00000000-0000-4000-8000-000000000001
+credentials-file: /REPLACE_WITH_PRIVATE_DIRECTORY/00000000-0000-4000-8000-000000000001.json
+ingress:
+  - hostname: preview.example.com
+    path: ^/devkey/v2$
+    service: http://127.0.0.1:8791
+  - service: http_status:404

@@ -1,0 +1,9 @@
+# Isolated acceptance only. Requires the notarized Mac app and local approval.
+# Use a separate tunnel, credential and hostname from the preview bridge.
+tunnel: 00000000-0000-4000-8000-000000000002
+credentials-file: /REPLACE_WITH_PRIVATE_DIRECTORY/00000000-0000-4000-8000-000000000002.json
+ingress:
+  - hostname: system.example.com
+    path: ^/devkey/v2$
+    service: http://127.0.0.1:8792
+  - service: http_status:404

@@ -18,7 +18,7 @@
 
 - [Mac 服务与 Codex MCP](devkey/src) 通过 Unix socket 校验本地用户，把授权绑定到连接、申请编号、机器、用户、项目和服务。项目是配置标签。同一用户的其他进程也可提交申请，审批时请核实操作。
 - [桌面控制台](devkey/desktop) 用于首次配对、管理后台任务、查看状态、切换预览和系统视图、紧急停止。执行日志保存在本机。
-- [iPhone 客户端](phone) 支持手动配对、刷新申请、单次批准、会话批准、拒绝和撤销。使用 Secure Enclave，审批密钥要求当前设备的生物识别。Mac 端可[核对、撤销或更换配对手机](docs/devices.md)。系统换机需管理员在 Mac 本地离线核对新旧指纹。真机验证尚未完成。
+- [iPhone 客户端](phone) 支持[保存和切换最多 8 条 Mac 连接](docs/bridge.md#在-iphone-切换多台-mac)、手动配对、刷新申请、单次批准、会话批准、拒绝和撤销。使用 Secure Enclave，审批密钥要求当前设备的生物识别。Mac 端可[核对、撤销或更换配对手机](docs/devices.md)。系统换机需管理员在 Mac 本地离线核对新旧指纹。真机验证尚未完成。
 - [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从钥匙串获取。默认关闭，不支持通用转发。

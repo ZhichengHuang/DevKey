@@ -50,6 +50,16 @@ xcrun simctl launch booted dev.devkey.phone
 
 正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。
 
+## 一部手机连接多台 Mac
+
+参照 source/docs/bridge.md，在「连接设置」里添加或切换最多 8 条已验证连接。每次切换后都要重新刷新并核对 Mac ID 和服务模式。移除连接不会撤销手机权限。旧版单条记录会在升级后显示为待验证。需要配对两种模式时，使用不同域名和独立的隧道，样例见 source/docs/tunnel-preview.example.yml 和 source/docs/tunnel-system.example.yml。系统服务需另外安装公证版。验证包未配置或发布任何隧道。
+
+以下测试在临时数据上验证连接切换、跨机混用拒绝和旧格式读取。真实钥匙串、Apple 签名与公网连接仍需按指南真机验收。
+
+```sh
+cargo test --locked --manifest-path source/phone/Cargo.toml --lib
+```
+
 ## 已配对 iPhone 的联调
 
 参照 source/docs/paired.md 分两轮核验手机主动撤销与 Mac 唤醒恢复。仅在 Apple Silicon Mac 上使用已签名的真机应用、已配对的普通用户预览服务和 Codex CLI 运行。测试会在终端显示申请，请在 iPhone 核实对应的模拟目标、项目和申请编号。休眠会撤销本服务的其他授权，请先结束其他任务。上方的 paired 命令只检查日志判定，真实配对测试默认跳过。网络设置仍为模拟。
