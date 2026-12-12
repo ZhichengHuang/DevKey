@@ -44,6 +44,16 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   done
   # Require the scoped readback and phone UI checks to run, even if a
   # future test filter, ignore marker or rename changes test discovery.
+  for check in confirmation::history::tests::bounds_same_code_entries_by_signed_decision_and_site \
+      confirmation::history::tests::lookup_and_duplicate_packets_cannot_extend_either_deadline \
+      tests::reader::history_expires_and_browsing_clears_pending_controls \
+      tests::reader::history_never_substitutes_an_old_receipt_after_cancelled_signing \
+      tests::reader::history_recovers_an_earlier_ambiguous_decision_after_a_newer_denial \
+      tests::reader::history_separates_approval_and_revocation_for_the_same_network_task \
+      tests::reader::old_screen_cannot_approve_clarified_reason_and_refresh_shows_new_scope; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  echo 'Verified recent decision history, expiry, signature cancellation and scoped encrypted readback.'
   for check in network_evidence_is_domain_separated_bounded_and_read_only \
       network_readback_tracks_wake_expiry_disconnect_and_missing_restore_log \
       recovery_retry_updates_only_its_own_decisions_even_after_disconnect \
