@@ -35,6 +35,12 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 本版本的 Codex 测试会创建八个临时示例目标，检查六项模拟操作和两项外部模型列表的影响说明。用模拟手机核对代理申请等待、批准、生效、撤销时的可用次数。测试不会从钥匙串获取真实凭据或调用服务商。
 
+## 一次审批下反复测试网络
+
+新版 iPhone 支持为同一个网络目标批准最多 3 轮启用与恢复，从批准起共用 5 分钟。只需检查多次连接时优先选择单次。按 source/docs/network.md 在隔离预览账户登记目标，再参考 source/docs/codex.md 的示例三。每轮之间的 mac_restore_network 要求当前申请编号和当前轮次的调用编号。最后直接用 mac_finish 恢复并结束。
+
+Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。成功时输出包含 Codex network rounds。另有手机协议测试验证模拟 VPN 第二轮恢复后撤销，第三轮不能启动。实际手机签名和真机验收见 source/docs/paired.md。
+
 ## 可选的一次性测试网关授权
 
 需要检查本机签发与撤销流程时，按 source/docs/grant-mcp.md 准备 gateway.json 和 source/devkey/codex/grant.example.toml。独立服务 devkey_grants 不处理 Mac 系统操作。Codex 在该服务调用 request_grant，手机核对「Codex · 本机测试网关校验」后可选择「允许本机校验一次」。批准后 60 秒内用 verify_grant 核验，令牌随即在本机注销。只有 verifiedAndRetired 为 true 才算成功，用 finish_grant 结束。普通 Mac 授权无需此配置。
@@ -55,7 +61,7 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 先调用 mac_list_operations，按操作名检查 approvalPolicy 中的影响与次数上限。预览下的重启和网络设置均为模拟，单独启用的模型列表读取仍会访问外部接口。实际批准范围由 iPhone 决定。
 
-参照 source/docs/codex.md 接入 mac_current_task、mac_update_reason 和 mac_wait_for_approval，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。手机决定前可用原申请编号等待，默认 15 秒，seconds 可设为 0 至 50 的整数。更正等待中的理由后请在手机刷新并核对新码，原申请的目标和期限不变。测试还会验证旧签名被拒绝。重复提交操作、目标和理由完全一致的当前申请不会重新触发审批，已撤销或用完的许可仍然失效。网络操作仍仅限单次执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。
+参照 source/docs/codex.md 接入 mac_current_task、mac_update_reason 和 mac_wait_for_approval，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。手机决定前可用原申请编号等待，默认 15 秒，seconds 可设为 0 至 50 的整数。更正等待中的理由后请在手机刷新并核对新码，原申请的目标和期限不变。测试还会验证旧签名被拒绝。重复提交操作、目标和理由完全一致的当前申请不会重新触发审批，已撤销或用完的许可仍然失效。网络操作按手机选择的单次或多轮权限执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。
 
 ## 在多条申请中找到当前任务
 

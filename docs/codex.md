@@ -70,7 +70,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 | 操作 | effect | iPhone 可批准的范围 |
 | --- | --- | --- |
 | service.restart | simulation 表示模拟，serviceRestart 表示实际重启已登记的测试服务 | once 为 60 秒内 1 次，session 为 30 分钟内最多 10 次 |
-| network.dns、network.http、network.https、network.socks、network.vpn | simulation 表示模拟，networkChange 会改变系统设置，可能中断连接 | once 为 60 秒内 1 次，生效后最长约 300 秒，结束任务时提前尝试恢复 |
+| network.dns、network.http、network.https、network.socks、network.vpn | simulation 表示模拟，networkChange 会改变系统设置，可能中断连接 | once 为 60 秒内 1 次，启用后最长约 300 秒。network-rounds 为批准后 300 秒内最多 3 轮，恢复不续期 |
 | gateway.models | externalHttpsRead 将向 externalModelCatalogs 中选定的服务商发起真实 HTTPS 请求，即使 preview 为 true | models 为 60 秒内 1 次，仅可读取模型列表 |
 
 - decisionSeconds 表示提交申请后等待手机决定的上限，目前为 120 秒。每个 options 项的 action 由手机选择，maxUses 和 validSeconds 表示从批准时开始计算的次数与有效期上限。网络的 restoreAfterSeconds 单独从执行阶段计算。
@@ -176,7 +176,13 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 
 > 仅在预览模式对登记的 SOCKS 目标申请一次测试。批准后仅调用一次 mac_perform。模拟两轮检查，每轮前通过 mac_current_task 核对同一申请、设置和剩余时间。若设置无法确认或授权失效，立即停止。结束时调用 mac_finish 并报告模拟结果。
 
-DNS、[HTTP、HTTPS 和 SOCKS 代理](network.md#选择代理开关)以及 VPN 只允许单次批准。批准后要在 60 秒内执行，生效后最多约 300 秒。多轮检查共享同一次设置变更。中途不能重新启用网络、切换目标或延长时间。真实环境操作需先通过[隔离设备验收](system-network.md)。networkConfirmed 不代表流量能通过隧道，也无法确认代理进程身份。
+DNS、[HTTP、HTTPS 和 SOCKS 代理](network.md#选择代理开关)以及 VPN 均可选择单次批准。单次批准后要在 60 秒内执行，生效后最多约 300 秒。多轮检查共享同一次设置变更。中途不能重新启用网络、切换目标或延长时间。真实环境操作需先通过[隔离设备验收](system-network.md)。networkConfirmed 不代表流量能通过隧道，也无法确认代理进程身份。
+
+## 示例三，同一代理反复启用和恢复
+
+> 仅在 DevKey 预览模式下，检查已登记 HTTPS 代理连续三次开启和恢复的行为。只申请一次，说明测试需要反复切换。按手机实际批准的范围执行。每次启用后核对当前回执和配置，第一轮、第二轮分别在恢复后检查剩余时间和次数。最后调用 mac_finish。若只获单次批准，完成一轮后结束，不重新申请。
+
+按[多轮网络流程](network.md#同一目标反复启用和恢复)核对 mac_restore_network 的参数和响应。每一次 mac_perform 都会重新检查初始状态。只在同一连接内使用，不能切换为其他代理或 VPN。真实网络还需在 Mac 上检查恢复后的连接。等待票据返回 lapsed 时若 taskState 为 applied，表示当前不可再次启用。按当前任务核实本轮，不能据此发起新申请。
 
 ## 查询结果如何使用
 
@@ -188,6 +194,7 @@ DNS、[HTTP、HTTPS 和 SOCKS 代理](network.md#选择代理开关)以及 VPN �
 | grant | 申请范围、当前状态、remaining、until 等信息。没有本连接的任务时为 null。新申请会替换本入口展示的旧申请 |
 | secondsLeft | waiting 为剩余审批时间，active 为剩余许可时间，applied 为网络测试剩余时间。结束或没有任务时为 0。每次查询只显示当时的值 |
 | receipts | 当前申请已收到的 mac_perform 回执，按 callId 索引。使用 ok、auditRecorded 和原 callId 复核执行结果。历史回执不会随撤销而改写 |
+| appliedCallId | 网络正在应用时标识对应的 mac_perform 调用。无当前轮次时为空或缺失。旧回执不代表当前轮次 |
 | networkConfirmed | 仅在网络测试仍为 applied、执行及审计成功、当前目标和恢复记录匹配、设置读取符合预期且时间仍有效时为 true。其余情况均为 false |
 
 - 当前授权以 grant.state 为准。waiting 继续等待同一申请。active 先核对任务、次数及时间。applied 需要 networkConfirmed 为 true 且剩余时间足够才可继续相同的测试。denied、spent、expired、revoked 均停止执行。

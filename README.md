@@ -20,7 +20,7 @@
 
 还可[按能力名申请](docs/codex.md#按能力名申请和等待)。request_capability 从已登记的目标中选择一个，add_reason 可更正待审批理由，wait_for_approval 使用当前连接的票据等待手机决定。票据不具备执行权限，结束任务或断开连接后失效。
 
-在同一次开发任务里，可用 [mac_wait_for_approval](docs/codex.md#等待手机决定) 等待原申请的审批结果，默认 15 秒，可指定 0 到 50 秒。需要[补充申请理由](docs/codex.md#补充等待中的申请理由)时，原编号和截止时间不变，手机刷新后须核对新码。用 [Codex 当前任务查询](docs/codex.md)找回申请、剩余次数与执行回执。测试服务的会话授权最多支持 30 分钟内重启 10 次。同一网络设置生效期间可进行多轮测试，仍只允许执行一次网络变更。
+在同一次开发任务里，可用 [mac_wait_for_approval](docs/codex.md#等待手机决定) 等待原申请的审批结果，默认 15 秒，可指定 0 到 50 秒。需要[补充申请理由](docs/codex.md#补充等待中的申请理由)时，原编号和截止时间不变，手机刷新后须核对新码。用 [Codex 当前任务查询](docs/codex.md)找回申请、剩余次数与执行回执。测试服务的会话授权最多支持 30 分钟内重启 10 次。同一网络设置生效期间可以做多次检查。需要反复切换时，iPhone 可单独批准[同一目标 5 分钟内最多 3 轮启用与恢复](docs/network.md#同一目标反复启用和恢复)。
 
 ## 组件
 
@@ -48,7 +48,7 @@ cargo test --locked --manifest-path xtask/Cargo.toml
 cargo test --locked --offline --manifest-path deploy/Cargo.toml
 ```
 
-测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，分别检查 Mac 权限服务的 17 个工具、测试网关的 7 个工具和部署查询的 1 个工具。覆盖一次本机网关校验、一次审批下的两次模拟重启与回执找回、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共十五种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，分别检查 Mac 权限服务的 18 个工具、测试网关的 7 个工具和部署查询的 1 个工具。覆盖一次本机网关校验、一次审批下的两次模拟重启与回执找回、三轮模拟 HTTPS 代理切换与旧恢复请求拒绝、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共十五种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
@@ -71,7 +71,7 @@ cargo build --locked
 
 在装有 Xcode 和 Native Shell 0.9 的 Mac 上，按 [Apple 构建与验收](docs/apple.md) 生成 Mac 应用和 iOS 测试包。真机安装前可先运行[本机签名预检](docs/apple.md#本机签名预检)，检查开发身份、描述文件和目标设备。使用启用设备密码和生物识别的 iPhone，把「复制配对公钥」得到的整段文本作为上面 init 的第二个参数。手机输入桥接域名和 pairing 的完整输出，刷新后自动保存已验证的配对信息。详见[加密配对、Cloudflare Tunnel 和 v1 升级](docs/bridge.md)。
 
-参照 [MCP 配置](devkey/codex/config.example.toml) 填写二进制的绝对路径，并把 [操作说明](devkey/codex/AGENTS.example.md) 合并到测试项目中。一次申请等待 120 秒。单次许可最多持续 60 秒，会话许可最多 30 分钟或 10 次。重复的调用编号返回原结果，失败也扣减次数。连接断开会清理该会话。执行 `devkey stop` 终止所有授权，需重启服务恢复。
+参照 [MCP 配置](devkey/codex/config.example.toml) 填写二进制的绝对路径，并把 [操作说明](devkey/codex/AGENTS.example.md) 合并到测试项目中。一次申请等待 120 秒。单次许可须在 60 秒内开始。服务重启的会话许可最多 30 分钟或 10 次，网络多轮许可从批准起共用 300 秒。重复的调用编号返回原结果，失败也扣减次数。连接断开会清理该会话。执行 `devkey stop` 终止所有授权，需重启服务恢复。
 
 ## 部署边界
 
