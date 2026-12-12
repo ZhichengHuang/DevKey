@@ -4,6 +4,10 @@
 
 **开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。默认模拟执行，网络操作需单独开启。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
 
+## 下载整套开发验证包
+
+打开 [DevKey preview kit](https://github.com/ZhichengHuang/DevKey/actions/workflows/kit.yml)，在最近一次成功运行的 Artifacts 中下载 ZIP。解开外层归档，运行 `shasum -a 256 -c SHA256SUMS`，再解开 DevKey-preview-kit.zip，查看 START-HERE.md。包含普通用户版 Mac 应用、iPhone 模拟器应用与截图、独立账号服务、源码和测试指引。模拟器包无法安装到真机。不同运行的组件来源见包内 BUILDS。构件保留七天，[维护者可重新生成](docs/acceptance.md#重新生成验证包)。
+
 ## Mac 快速开始
 
 先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、复制手机配对码和 Codex MCP 配置。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式系统模式另需管理员审核策略、代码签名和 Apple 公证。

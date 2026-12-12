@@ -1,0 +1,46 @@
+# DevKey 开发验证包
+
+适用 Apple Silicon Mac 和 macOS 14 及以上。先在新目录解压 GitHub Actions 的外层构件，核对内部 ZIP 的摘要，再解压进入 DevKey 目录。这里包含公开源码、Mac 普通用户预览、iPhone 模拟器应用及启动截图、独立账号服务。BUILDS 记录每个组件的原始提交、工作流和外层构件摘要。各组件可来自不同提交，组包时已比较对应的构建输入。
+
+## 从不修改网络的验证开始
+
+在包含本说明的目录执行。若摘要不符请停止。测试需要稳定版 Rust 和 Xcode 命令行工具，第一次编译需要下载依赖。使用临时目录和模拟手机签名，无需管理员密码或 Apple 证书。
+
+```sh
+shasum -a 256 -c SHA256SUMS
+cat BUILDS
+cargo test --locked --manifest-path source/devkey/Cargo.toml --test preview
+cargo test --locked --manifest-path source/gateway/Cargo.toml
+cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
+```
+
+如果已安装 Codex CLI，还可验证实际 MCP 调用，CI 使用版本 0.177.3。测试启动独立的本地 Codex 配置，不调用模型，不使用个人凭据。
+
+```sh
+cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --ignored --nocapture
+```
+
+## Mac 和手机
+
+1. 解压并检查 Mac 应用。应用只有 ad hoc 签名，没有 Apple 公证。若 macOS 拦截，请按 source/docs/apple.md 在本机构建，不要关闭 Gatekeeper。这个包不包含系统级守护进程，不会真正切换 DNS、VPN 或代理。
+
+```sh
+ditto -x -k DevKey-Mac.zip MacPreview
+codesign --verify --strict --deep MacPreview/DevKey.app
+```
+
+2. 先在 Xcode Simulator 里启动一台空白 iPhone 模拟器，再运行以下命令。也可以直接查看 DevKey-Simulator.png。模拟器应用无法安装到真机，不能用于 Face ID 或 Secure Enclave 验收。
+
+```sh
+ditto -x -k DevKey-Simulator.zip PhonePreview
+xcrun simctl install booted PhonePreview/DevKey.app
+xcrun simctl launch booted dev.devkey.phone
+```
+
+3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。预览只验证令牌，不接入外部提供商。不要把临时公钥作为外部网关的信任来源。
+
+## 独立部署和正式验收
+
+将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。
+
+正式交付前的实机和部署要求见 source/docs/acceptance.md。网络恢复见 source/docs/network.md。请勿将本验证包用作主力 Mac 上的特权服务，也不要向 Codex 开放任意 sudo 权限。
