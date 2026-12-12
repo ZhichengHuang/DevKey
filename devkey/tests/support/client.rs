@@ -315,7 +315,22 @@ pub fn probe(
     // until the operator has had the opportunity to compare the scope.
     prompt(&scope, "once");
     wait_state(tool, id, 30, "waiting", "active", scope.deadline);
-    let receipt = tool(400, "mac_perform", json!({"id":id,"callId":"probe"}), true);
+    let query = json!({"step":{"id":id,"callId":"probe"}});
+    let status = tool(399, "get_status", query.clone(), true);
+    assert_eq!(
+        status["step"],
+        json!({"id":id,"callId":"probe","expectedRemaining":1,"receipt":null,"guardRequired":false})
+    );
+    let receipt = tool(
+        400,
+        "mac_perform",
+        json!({"id":id,"callId":"probe","expectedRemaining":1}),
+        true,
+    );
+    assert_eq!(receipt["expectedRemaining"], 1);
+    let recorded = tool(401, "get_status", query, true);
+    assert_eq!(recorded["step"]["receipt"], receipt);
+    assert_eq!(recorded["step"]["guardRequired"], true);
     assert_eq!(receipt["preview"], true);
     assert_eq!(receipt["ok"], true);
     assert_eq!(receipt["state"], "applied");
@@ -331,7 +346,12 @@ pub fn probe(
         receipt["until"].as_u64().unwrap(),
     );
     assert!(!journal.try_exists().unwrap(), "restoration incomplete");
-    tool(800, "mac_perform", json!({"id":id,"callId":"after"}), false);
+    tool(
+        800,
+        "mac_perform",
+        json!({"id":id,"callId":"after","expectedRemaining":1}),
+        false,
+    );
     let done = tool(801, "mac_finish", json!({"id":id}), true);
     assert_eq!(
         done,

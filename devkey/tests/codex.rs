@@ -475,7 +475,14 @@ fn codex_discovers_and_calls_devkey() {
         for i in 0..3 {
             let n = 54100 + i * 10;
             let args = json!({"id":target.id,"callId":format!("cycle{i}")});
-            let run = tool(n, "mac_perform", args.clone(), true);
+            let saved = tool(n + 6, "get_status", json!({"step":args}), true);
+            let step = &saved["step"];
+            assert_eq!(step["expectedRemaining"], 3 - i);
+            assert_eq!(step["guardRequired"], i > 0);
+            assert!(step["receipt"].is_null());
+            let mut checked = args.clone();
+            checked["expectedRemaining"] = step["expectedRemaining"].clone();
+            let run = tool(n, "mac_perform", checked.clone(), true);
             assert_eq!(run["until"], until);
             assert_eq!(run["remaining"], 2 - i);
             assert!(journal.exists());
@@ -514,7 +521,22 @@ fn codex_discovers_and_calls_devkey() {
             assert_eq!(recovered["networkConfirmed"], false);
             assert!(recovered["appliedCallId"].is_null());
             assert!(!journal.exists());
-            assert_eq!(tool(n + 5, "mac_perform", args, true), run);
+            let observed = tool(n + 7, "get_status", json!({"step":args}), true);
+            assert_eq!(observed["step"]["receipt"], run);
+            assert!(observed["step"]["expectedRemaining"].is_null());
+            assert_eq!(tool(n + 5, "mac_perform", checked, true), run);
+            tool(
+                n + 8,
+                "mac_perform",
+                json!({"id":target.id,"callId":"delayed","expectedRemaining":3-i}),
+                false,
+            );
+            tool(
+                n + 9,
+                "mac_perform",
+                json!({"id":target.id,"callId":"unguarded"}),
+                false,
+            );
             assert!(!journal.exists());
         }
         tool(
@@ -868,7 +890,10 @@ fn codex_discovers_and_calls_devkey() {
         let scope: devkey::Scope = serde_json::from_value(task["grant"]["scope"].clone()).unwrap();
         let decide = |a: &str| post(&signed(&approver, a, &scope.id, &scope.message(a)));
         assert_eq!(decide("session")["state"], "active");
-        let first = json!({"id":scope.id,"callId":"build1"});
+        let step = |call: &str| json!({"step":{"id":scope.id,"callId":call}});
+        let initial = tool(seq + 52, "get_status", step("build1"), true)["step"].clone();
+        assert_eq!(initial["expectedRemaining"], 10);
+        let first = json!({"id":scope.id,"callId":"build1","expectedRemaining":initial["expectedRemaining"]});
         let receipt = tool(seq + 2, "mac_perform", first.clone(), true);
         assert_eq!(receipt["remaining"], 9);
         let recovered = tool(seq + 3, "mac_current_task", json!({}), true);
@@ -876,10 +901,29 @@ fn codex_discovers_and_calls_devkey() {
         assert_eq!(recovered["grant"]["remaining"], 9);
         assert_eq!(recovered["grant"]["checkCode"], scope.check_code());
         assert_eq!(tool(seq + 4, "mac_perform", first, true), receipt);
+        assert_eq!(
+            tool(seq + 53, "get_status", step("build1"), true)["step"].clone()["receipt"],
+            receipt
+        );
+        tool(
+            seq + 54,
+            "mac_perform",
+            json!({"id":scope.id,"callId":"late","expectedRemaining":10}),
+            false,
+        );
+        tool(
+            seq + 55,
+            "mac_perform",
+            json!({"id":scope.id,"callId":"build2"}),
+            false,
+        );
+        let later = tool(seq + 56, "get_status", step("build2"), true)["step"].clone();
+        assert_eq!(later["guardRequired"], true);
+        assert_eq!(later["expectedRemaining"], 9);
         let next = tool(
             seq + 5,
             "mac_perform",
-            json!({"id":recovered["grant"]["scope"]["id"],"callId":"build2"}),
+            json!({"id":recovered["grant"]["scope"]["id"],"callId":"build2","expectedRemaining":later["expectedRemaining"]}),
             true,
         );
         assert_eq!(next["remaining"], 8);
@@ -926,6 +970,9 @@ fn codex_discovers_and_calls_devkey() {
                 "revoke",
                 "finished"
             ]
+        );
+        println!(
+            "Codex guarded steps: two restarts and three HTTPS cycles, stale counts and guard downgrade refused, receipts verified."
         );
         println!(
             "Codex preview: one session approval, two restarts, recovered receipt, replay and revocation verified"

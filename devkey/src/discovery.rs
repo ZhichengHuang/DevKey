@@ -192,7 +192,19 @@ impl<H: Handler> Manager<H> {
         })
     }
 
-    pub(super) fn discover(&self, session: &str, name: &str, at: u64) -> Result<Value> {
+    pub(super) fn discover(
+        &self,
+        session: &str,
+        name: &str,
+        args: &Value,
+        at: u64,
+    ) -> Result<Value> {
+        let fields = args.as_object().context("expected object")?;
+        let step = fields.get("step");
+        ensure!(
+            fields.is_empty() || (name == "get_status" && fields.len() == 1 && step.is_some()),
+            "unexpected discovery arguments"
+        );
         let preview = self.config.service == "preview";
         if name == "get_deployment" {
             // The service remains reachable after a stop for local diagnostics.
@@ -253,10 +265,34 @@ impl<H: Handler> Manager<H> {
         });
         // held and approval describe durable environment rights in ShipKey.
         // A short-lived task or an already applied network change is neither.
-        Ok(json!({
+        let mut status = json!({
             "env":self.config.project,"scope":"macConnection","preview":preview,"provedWith":"localUser",
             "profile":null,"approval":null,"renewsWithoutOwner":false,
             "capabilities":{"held":[],"changed":[]},"liveGrants":live,"waiting":waiting,"task":summary
-        }))
+        });
+        if let Some(step) = step {
+            let call = step["callId"]
+                .as_str()
+                .filter(|s| label(s))
+                .context("invalid callId")?;
+            ensure!(
+                step.as_object().is_some_and(|v| v.len() == 2),
+                "invalid step"
+            );
+            let g = task
+                .filter(|g| g.scope.id == step["id"] && g.scope.operation != models::OPERATION)
+                .context("unknown mac_perform task")?;
+            let receipt = g.calls.get(call);
+            // No device reads or implicit state changes. This count is a
+            // precondition, never a replacement for the live approval.
+            let expected = if receipt.is_none() && live == 1 {
+                g.guarded_uses(at)
+            } else {
+                None
+            };
+            status["step"] = json!({"id":g.scope.id,"callId":call,"receipt":receipt,
+                "expectedRemaining":expected,"guardRequired":g.guard_required()});
+        }
+        Ok(status)
     }
 }

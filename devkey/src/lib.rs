@@ -25,6 +25,7 @@ use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
 use network::Readiness;
 const DECISION_SECONDS: u64 = 120;
+pub const MAX_RESTART_USES: u8 = 10;
 
 // Use the same limits when explaining a possible approval to Codex and
 // when consuming a signed decision. Only the phone chooses an option.
@@ -47,7 +48,7 @@ fn approval_options(operation: &str) -> &'static [ApprovalOption] {
             ONCE,
             ApprovalOption {
                 action: "session",
-                max_uses: 10,
+                max_uses: MAX_RESTART_USES,
                 valid_seconds: 1800,
             },
         ],
@@ -173,6 +174,26 @@ pub struct Grant {
     lease: Option<issuer::Lease>,
 }
 impl Grant {
+    // Remaining uses strictly decrease at reservation, including failures.
+    // A step may only spend a *previously observed* count once. No counter
+    // is issued for a task with an ambiguous or unsuccessful earlier effect.
+    fn guarded_uses(&self, at: u64) -> Option<u8> {
+        (self.state == "active"
+            && self.remaining > 0
+            && at < self.until
+            && self
+                .calls
+                .values()
+                .all(|r| r["ok"] == true && r["auditRecorded"] == true))
+        .then_some(self.remaining)
+    }
+
+    fn guard_required(&self) -> bool {
+        self.calls
+            .values()
+            .any(|r| r.get("expectedRemaining").is_some())
+    }
+
     fn submitted_reason(&self, reason: &str) -> bool {
         self.scope.reason == reason || self.prior_reasons.iter().any(|(old, _)| old == reason)
     }
@@ -1000,11 +1021,7 @@ impl<H: Handler> Manager<H> {
     pub fn local(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
         self.tick(at);
         if discovery_tool(name) {
-            ensure!(
-                args.as_object().is_some_and(|v| v.is_empty()),
-                "expected empty arguments"
-            );
-            return self.discover(session, name, at);
+            return self.discover(session, name, &args, at);
         }
         ensure!(!self.stopped, "emergency stop active");
         self.native_tool(session, name, args, at)
@@ -1025,8 +1042,23 @@ impl<H: Handler> Manager<H> {
             "mac_perform" | "mac_restore_network" => &["id", "callId"],
             _ => bail!("unknown tool"),
         };
+        let expected = if name == "mac_perform" {
+            fields
+                .get("expectedRemaining")
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .filter(|n| (1..=MAX_RESTART_USES.max(MAX_NETWORK_ROUNDS)).contains(n))
+                        .context("invalid expectedRemaining")
+                })
+                .transpose()?
+        } else {
+            None
+        };
         ensure!(
-            fields.len() == allowed.len() && allowed.iter().all(|key| args[key].is_string()),
+            fields.len() == allowed.len() + usize::from(expected.is_some())
+                && allowed.iter().all(|key| args[key].is_string()),
             "invalid arguments"
         );
         match name {
@@ -1096,7 +1128,23 @@ impl<H: Handler> Manager<H> {
         let call = args["callId"].as_str().unwrap();
         ensure!(label(call), "invalid callId");
         if let Some(previous) = g.calls.get(call) {
+            // Only the exact original argument tuple may replay a receipt.
+            ensure!(
+                previous.get("expectedRemaining") == fields.get("expectedRemaining"),
+                "step already recorded, check get_status"
+            );
             return Ok(previous.clone());
+        }
+        if let Some(count) = expected {
+            ensure!(
+                g.guarded_uses(at) == Some(count),
+                "step state changed, inspect original request and receipts"
+            );
+        } else {
+            ensure!(
+                !g.guard_required(),
+                "expectedRemaining required for this task"
+            );
         }
         ensure!(g.state == "active" && g.remaining > 0, "approval required");
         let target = if g.scope.operation == "service.restart" {
@@ -1174,10 +1222,15 @@ impl<H: Handler> Manager<H> {
             .is_ok();
         // Never keep a change applied or allow more attempts if its
         // completion could not be audited, even for a single-use change.
-        if !recorded || (repeated && !ok) {
+        // Guarded restart failures may have had partial effects. Do not
+        // advertise remaining uses or allow another step on this grant.
+        if !recorded || ((repeated || expected.is_some()) && !ok) {
             g.close("spent");
         }
-        let result = json!({"ok":ok,"auditRecorded":recorded,"preview":self.config.service=="preview","remaining":g.remaining,"callId":call,"state":g.state,"until":g.until});
+        let mut result = json!({"ok":ok,"auditRecorded":recorded,"preview":self.config.service=="preview","remaining":g.remaining,"callId":call,"state":g.state,"until":g.until});
+        if let Some(count) = expected {
+            result["expectedRemaining"] = json!(count);
+        }
         g.calls.insert(call.into(), result.clone());
         self.restore_if_idle();
         ensure!(!self.recovery_required(), "network recovery required");

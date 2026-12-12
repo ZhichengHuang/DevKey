@@ -164,6 +164,21 @@ fn codex_to_bridge_and_back() {
         5
     );
     let listed = mcp.rpc("tools/list", json!({}));
+    let schema = |name: &str| {
+        &listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap()["inputSchema"]
+    };
+    let step = &schema("get_status")["properties"]["step"];
+    assert_eq!(step["additionalProperties"], false);
+    assert_eq!(step["required"], json!(["id", "callId"]));
+    let guard = &schema("mac_perform")["properties"]["expectedRemaining"];
+    assert_eq!(guard["minimum"], 1);
+    assert_eq!(guard["maximum"], 10);
+    assert_eq!(guard["type"], "integer");
     for name in ["get_deployment", "get_status", "list_capabilities"] {
         let item = listed["tools"]
             .as_array()

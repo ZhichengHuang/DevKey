@@ -196,7 +196,20 @@ impl Plan<'_> {
                 let args = json!({"id":scope.id,"callId":call});
                 let remaining = uses - round;
                 seq += 1;
-                let receipt = tool(seq, "mac_perform", args.clone(), true);
+                let status = tool(seq, "get_status", json!({"step":args}), true);
+                ensure!(
+                    status["preview"] == self.preview
+                        && status["task"]["id"] == scope.id
+                        && status["task"]["state"] == "active"
+                        && status["step"]
+                            == json!({"id":scope.id,"callId":call,"receipt":null,
+                        "guardRequired":round>1,"expectedRemaining":remaining+1}),
+                    "step already used or approval count changed"
+                );
+                let mut guarded = args.clone();
+                guarded["expectedRemaining"] = status["step"]["expectedRemaining"].clone();
+                seq += 1;
+                let receipt = tool(seq, "mac_perform", guarded, true);
                 let until = receipt["until"].as_u64().context("missing finish time")?;
                 let at = now();
                 ensure!(
@@ -205,6 +218,7 @@ impl Plan<'_> {
                         && receipt["state"] == "applied"
                         && receipt["callId"] == call
                         && receipt["preview"] == self.preview
+                        && receipt["expectedRemaining"] == remaining + 1
                         && receipt["remaining"] == remaining
                         && until > at
                         && until - at <= LEASE_SECONDS

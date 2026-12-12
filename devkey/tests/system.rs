@@ -520,6 +520,10 @@ mod checks {
         // first activation to the re-check immediately before the next one.
         for fault in [
             "single",
+            "stale-count",
+            "wrong-step",
+            "already-recorded",
+            "missing-guard",
             "extended",
             "bad-restore",
             "lost-audit",
@@ -571,11 +575,19 @@ mod checks {
                         }
                         grant.clone()
                     }
+                    "get_status" => {
+                        assert_eq!(args["step"]["id"], scope.id);
+                        json!({"preview":false,"task":{"id":scope.id,"state":grant["state"]},
+                            "step":{"id":scope.id,"callId":if fault=="wrong-step" {json!("wrong")} else {args["step"]["callId"].clone()},
+                            "guardRequired":false,"receipt":if fault=="already-recorded" {json!({"ok":true})}else{Value::Null},
+                            "expectedRemaining":if fault=="stale-count" {2}else{3}}})
+                    }
                     "mac_perform" => {
+                        assert_eq!(args["expectedRemaining"], 3);
                         grant["remaining"] = json!(2);
                         grant["state"] = json!("applied");
                         current = args["callId"].clone();
-                        let receipt = json!({"ok":true,"state":"applied","remaining":2,"callId":current,"auditRecorded":true,
+                        let receipt = json!({"ok":true,"state":"applied","remaining":2,"expectedRemaining":if fault=="missing-guard"{Value::Null}else{json!(3)},"callId":current,"auditRecorded":true,
                         "until":until+u64::from(fault=="extended"),"preview":false});
                         history[current.as_str().unwrap()] = receipt.clone();
                         receipt
@@ -628,7 +640,10 @@ mod checks {
             assert_eq!(result.is_ok(), fault == "phone", "{fault}");
             assert_eq!(
                 calls.iter().filter(|s| *s == "mac_perform").count(),
-                usize::from(fault != "single"),
+                usize::from(!matches!(
+                    fault,
+                    "single" | "stale-count" | "wrong-step" | "already-recorded"
+                )),
                 "{fault}"
             );
             assert_eq!(calls.last().unwrap(), "mac_finish", "{fault}");
@@ -710,10 +725,13 @@ mod checks {
                         json!({"state":state,"scope":scope,"networkRounds":false,"remaining":u8::from(state=="active"),
                             "until":expires,"revokedByPhone":false})
                     }
+                    "get_status" => json!({"preview":false,"task":{"id":scope.id,"state":"active"},
+                        "step":{"id":scope.id,"callId":args["step"]["callId"],"receipt":null,"expectedRemaining":1,"guardRequired":false}}),
                     "mac_perform" => {
+                        assert_eq!(args["expectedRemaining"], 1);
                         assert_ne!(fault, "interrupted", "simulated RPC interruption");
                         let receipt = json!({"state":"applied","preview":false,"remaining":0,"until":until,
-                            "callId":args["callId"],"ok":true,"auditRecorded":fault!="bad-receipt"});
+                            "callId":args["callId"],"expectedRemaining":1,"ok":true,"auditRecorded":fault!="bad-receipt"});
                         receipts[args["callId"].as_str().unwrap()] = receipt.clone();
                         receipt
                     }

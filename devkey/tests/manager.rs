@@ -1915,6 +1915,15 @@ mod discovery {
         let scope: Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
         m.phone(sign(&scope, devkey_protocol::catalog::ACTION), t)
             .unwrap();
+        assert!(
+            m.local(
+                "models",
+                "get_status",
+                json!({"step":{"id":scope.id,"callId":"no"}}),
+                t
+            )
+            .is_err()
+        );
         let caps = read(&mut m, "models", "list_capabilities", t);
         assert!(!caps.to_string().contains("private text"));
         let caps = caps["capabilities"].as_array().unwrap();
@@ -3335,4 +3344,214 @@ fn local_revoke_system_policy_handles_both_orderings_without_real_network_change
         assert!(!driver.0.load(Ordering::SeqCst));
         assert!(!dir.0.join("pending-network.json").exists());
     }
+}
+
+#[test]
+fn guarded_step_replays_exactly_once_without_spending_the_next_restart() {
+    let fake = Fake::default();
+    let (mut m, s, t) = setup(fake.clone());
+    let query = |name: &str| json!({"step":{"id":s.id,"callId":name}});
+    let read = |m: &mut Manager<Fake>, name: &str| {
+        m.local("session", "get_status", query(name), t).unwrap()["step"].clone()
+    };
+    let run = |m: &mut Manager<Fake>, args| m.local("session", "mac_perform", args, t);
+    assert_eq!(
+        read(&mut m, "one"),
+        json!({"id":s.id,"callId":"one","guardRequired":false,"receipt":null,"expectedRemaining":null})
+    );
+    let first = json!({"id":s.id,"callId":"one","expectedRemaining":10});
+    assert!(run(&mut m, first.clone()).is_err());
+    m.phone(sign(&s, "session"), t).unwrap();
+    assert_eq!(read(&mut m, "one")["expectedRemaining"], 10);
+    assert_eq!(read(&mut m, "two")["expectedRemaining"], 10);
+    let receipt = run(&mut m, first.clone()).unwrap();
+    assert_eq!(receipt["expectedRemaining"], 10);
+    assert_eq!(receipt["remaining"], 9);
+    let observed = read(&mut m, "one");
+    assert_eq!(observed["receipt"], receipt);
+    assert_eq!(observed["guardRequired"], true);
+    assert!(observed["expectedRemaining"].is_null());
+    let before = m.snapshot();
+    for invalid in [
+        json!({"id":s.id,"callId":"one","expectedRemaining":9}),
+        json!({"id":s.id,"callId":"two","expectedRemaining":10}),
+        json!({"id":s.id,"callId":"one"}),
+        json!({"id":s.id,"callId":"two"}),
+    ] {
+        assert!(run(&mut m, invalid).is_err());
+    }
+    assert_eq!(m.snapshot(), before);
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(read(&mut m, "two")["expectedRemaining"], 9);
+    let second = run(
+        &mut m,
+        json!({"id":s.id,"callId":"two","expectedRemaining":9}),
+    )
+    .unwrap();
+    assert_eq!(second["until"], receipt["until"]);
+    assert_eq!(second["remaining"], 8);
+    m.phone(sign(&s, "revoke"), t).unwrap();
+    assert_eq!(run(&mut m, first).unwrap(), receipt);
+    assert_eq!(read(&mut m, "two")["receipt"], second);
+    assert!(read(&mut m, "three")["expectedRemaining"].is_null());
+    assert!(
+        run(
+            &mut m,
+            json!({"id":s.id,"callId":"three","expectedRemaining":8})
+        )
+        .is_err()
+    );
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+    m.finish("session");
+    assert!(m.local("session", "get_status", query("one"), t).is_err());
+}
+
+#[test]
+fn guarded_step_rejects_ambiguous_inputs_wrong_connections_and_expired_counts() {
+    let fake = Fake::default();
+    let (mut m, s, t) = setup(fake.clone());
+    m.phone(sign(&s, "once"), t).unwrap();
+    let args = json!({"id":s.id,"callId":"alpha"});
+    let query = json!({"step":args});
+    for bad in [
+        json!({"step":null}),
+        json!({"step":args,"mode":"system"}),
+        json!({"step":{"id":s.id,"callId":"a","extra":1}}),
+        json!({"step":{"id":s.id}}),
+        json!({"step":{"callId":"alpha"}}),
+        json!({"step":{"id":random(),"callId":"alpha"}}),
+        json!({"step":{"id":s.id,"callId":"x/y"}}),
+        json!({"step":{"id":s.id,"callId":"a".repeat(91)}}),
+    ] {
+        assert!(m.local("session", "get_status", bad, t).is_err());
+    }
+    for name in ["get_deployment", "list_capabilities"] {
+        assert!(m.local("session", name, query.clone(), t).is_err());
+    }
+    assert!(m.local("other", "get_status", query.clone(), t).is_err());
+    let valid = json!({"id":s.id,"callId":"alpha","expectedRemaining":1});
+    assert!(m.local("other", "mac_perform", valid.clone(), t).is_err());
+    for bad in [
+        json!(null),
+        json!(true),
+        json!("1"),
+        json!(1.0),
+        json!(2),
+        json!(-1),
+        json!(0),
+        json!(11),
+        json!(u64::MAX),
+    ] {
+        let mut changed = valid.clone();
+        changed["expectedRemaining"] = bad;
+        assert!(m.local("session", "mac_perform", changed, t).is_err());
+    }
+    for name in [
+        "mac_restore_network",
+        "mac_status",
+        "get_status",
+        "mac_finish",
+    ] {
+        assert!(m.local("session", name, valid.clone(), t).is_err());
+    }
+    let reply = m
+        .local("session", "get_status", query.clone(), t + 59)
+        .unwrap();
+    assert_eq!(reply["step"]["expectedRemaining"], 1);
+    for hidden in [
+        "checkCode",
+        "reason",
+        "ticket",
+        "resource",
+        "receipts",
+        "session",
+    ] {
+        assert!(!reply.to_string().contains(hidden));
+    }
+    assert!(m.local("session", "mac_perform", valid, t + 60).is_err());
+    let expired = m.local("session", "get_status", query, t + 60).unwrap();
+    assert_eq!(expired["task"]["state"], "expired");
+    assert!(expired["step"]["expectedRemaining"].is_null());
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn guarded_step_stops_after_failed_effect_or_missing_audit() {
+    for fail in [true, false] {
+        let fake = Fake {
+            fail,
+            lost_event: (!fail).then_some("completed"),
+            ..Default::default()
+        };
+        let (mut m, s, t) = setup(fake.clone());
+        m.phone(sign(&s, "session"), t).unwrap();
+        let args = json!({"id":s.id,"callId":"build","expectedRemaining":10});
+        let result = m.local("session", "mac_perform", args.clone(), t).unwrap();
+        assert_eq!(result["ok"], !fail);
+        assert_eq!(result["auditRecorded"], fail);
+        assert_eq!(result["state"], "spent");
+        assert_eq!(result["remaining"], 0);
+        assert_eq!(m.local("session", "mac_perform", args, t).unwrap(), result);
+        let other = json!({"id":s.id,"callId":"other"});
+        let status = m
+            .local("session", "get_status", json!({"step":other}), t)
+            .unwrap();
+        assert!(status["step"]["expectedRemaining"].is_null());
+        assert!(m.local("session", "mac_perform", other, t).is_err());
+        assert!(
+            m.local(
+                "session",
+                "mac_perform",
+                json!({"id":s.id,"callId":"new","expectedRemaining":9}),
+                t
+            )
+            .is_err()
+        );
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn guarded_step_network_rejects_delayed_calls_between_rounds_and_preserves_recovery() {
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let (mut m, s, t) = round_task(&dir, &driver, Fake::default());
+    let args = |name| json!({"id":s.id,"callId":name});
+    let check = |m: &mut Manager<Fake>, name| {
+        m.local("a", "get_status", json!({"step":args(name)}), t)
+            .unwrap()["step"]
+            .clone()
+    };
+    let execute = |m: &mut Manager<Fake>, name, count| {
+        m.local(
+            "a",
+            "mac_perform",
+            json!({"id":s.id,"callId":name,"expectedRemaining":count}),
+            t,
+        )
+    };
+    assert_eq!(check(&mut m, "one")["expectedRemaining"], 3);
+    let first = execute(&mut m, "one", 3).unwrap();
+    assert!(check(&mut m, "two")["expectedRemaining"].is_null());
+    assert!(execute(&mut m, "two", 2).is_err());
+    assert!(driver.0.load(Ordering::SeqCst));
+    m.local("a", "mac_restore_network", args("one"), t).unwrap();
+    assert_eq!(check(&mut m, "one")["receipt"], first);
+    assert_eq!(check(&mut m, "two")["expectedRemaining"], 2);
+    assert!(execute(&mut m, "late", 3).is_err());
+    assert!(m.local("a", "mac_perform", args("late"), t).is_err());
+    assert_eq!(execute(&mut m, "one", 3).unwrap(), first);
+    assert!(!driver.0.load(Ordering::SeqCst));
+    assert!(!dir.0.join("pending-network.json").exists());
+    let current = m.local("a", "mac_current_task", json!({}), t).unwrap();
+    assert_eq!(current["baselineConfirmed"], true);
+    assert_eq!(current["lastRoundRestore"]["callId"], "one");
+    let second = execute(&mut m, "two", 2).unwrap();
+    assert_eq!(second["until"], first["until"]);
+    assert_eq!(second["remaining"], 1);
+    assert_eq!(check(&mut m, "one")["receipt"], first);
+    assert!(driver.0.load(Ordering::SeqCst));
+    m.finish("a");
+    assert!(!driver.0.load(Ordering::SeqCst));
+    assert!(!dir.0.join("pending-network.json").exists());
 }

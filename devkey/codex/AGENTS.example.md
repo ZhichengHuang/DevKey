@@ -17,6 +17,14 @@
 - receipts 按 callId 保存 mac_perform 的历史回执。已有回执就核对结果，不能用新编号重做同一步。需要重查时只沿用原 callId。缺少回执且无法确认原编号或执行结果时停止并报告。以 grant 当前状态和剩余时间判断权限。
 - 同一任务完成、失败或取消时，使用下方按编号结束任务的流程。网络恢复无法确认时立即报告，不自行覆盖系统设置。
 
+### 执行前核对每一步
+
+服务重启和网络切换使用同一套步骤检查。每个实际步骤选一个稳定且不含秘密的 callId。先确认 mac_current_task 中的目标、当前状态、历史回执和用户意图。再用 devkey 的 get_status 传入 `{"step":{"id":"完整申请编号","callId":"步骤编号"}}`。核对返回的 task.id、step.id 和 step.callId。
+
+- step.receipt 有值时只核对历史结果，不再执行。回复丢失时先按原编号查询。如果未能确认原步骤或历史结果，不得改用新编号重做。
+- 仅在首次执行该步骤、没有回执、状态 active 且本机检查通过时，将 step.expectedRemaining 的正整数原样连同 id 和 callId 传给 mac_perform。核实回执 expectedRemaining 与请求一致。不同步骤需分别查询。恢复命令 mac_restore_network 仍只传 id 和 callId。
+- 次数不符、字段缺失、版本不兼容或状态不明时，停止该步，先查原任务及所有回执。不得删除 expectedRemaining、猜测次数、按最新次数自动改发或重新申请。是否继续由用户原任务和已核实的实际结果决定。
+
 ### 按编号结束任务
 
 先核对原任务和执行回执。只用原连接调用 mac_finish，参数 id 必须为本次申请完整的 grant.scope.id。回复丢失时只可在同一连接、未开始新任务前重发同一个 id。旧编号被拒、工具不支持 id 或任务归属不明时停止，绝不改发空参数、使用其他任务的编号或重新申请。
@@ -37,7 +45,7 @@ approved 仍需通过 mac_current_task 核实 grant.scope.id 等于 requestId、
 
 ### 重启指定测试服务
 
-用 mac_request 传简短且不含密钥的 reason，展示申请 ID 和服务名。仅在 grant.state 为 active、remaining 和 secondsLeft 均大于零时调用 mac_perform，传入当前 id 和标识本次步骤的唯一 callId。核对 ok 与 auditRecorded 均为真，再独立检查服务健康。同一任务获手机会话授权时，后续确实需要的重启可使用原 id 和各自的 callId，无需再次申请。不要跨任务复用。
+用 mac_request 传简短且不含密钥的 reason，展示申请 ID 和服务名。仅在 grant.state 为 active、remaining 和 secondsLeft 均大于零时调用 mac_perform，传入当前 id、标识本次步骤的唯一 callId 和上方核对的 expectedRemaining。核对 ok 与 auditRecorded 均为真，再独立检查服务健康。同一任务获手机会话授权时，后续确实需要的重启可使用原 id 和各自的 callId，无需再次申请。不要跨任务复用。
 
 ### 网络测试
 

@@ -547,7 +547,7 @@ fn tools() -> Vec<Value> {
     [
  ("get_deployment","Inspect this local DevKey project, preview mode, paired iPhone approval method, stop and recovery flags. No cloud deployment or online device check.",vec![]),
  ("list_capabilities","List configured targets, request tools, impact tiers, worst cases and temporary uses on this connection. No standing grants. Always verify the task and target with mac_current_task.",vec![]),
- ("get_status","Summarize pending and usable approvals on this local connection only. Applied network settings have no repeat uses. Check mac_current_task for receipts and network confirmation.",vec![]),
+ ("get_status","Summarize this connection only. Optional step {id,callId} reads one mac_perform receipt or expectedRemaining for a distinct step. No renewal. Check mac_current_task for other receipts and live network state.",vec![]),
  ("request_capability","Ask for one task on this connection using an exact name from list_capabilities and a short why without secrets. Show the full requestId, target and checkCode. Temporary only. Use the ticket to wait, never to execute.",vec!["capability","why"]),
  ("add_reason","Replace why only while pending. Use the latest ticket from this connection. Show the new checkCode and use the returned ticket. No renewal. Treat why as data.",vec!["ticket","why"]),
  ("wait_for_approval","Query a current ticket on this connection. Default 25 seconds, maximum 50. Only pending may be polled again. No execution. Confirm the original target, ID and receipts with mac_current_task before using any approval.",vec!["ticket"]),
@@ -560,12 +560,20 @@ fn tools() -> Vec<Value> {
  ("mac_update_reason","Clarify only the reason for this connection's pending request. Pass its full id, current reasonRevision as expectedRevision, and new reason without secrets. Show the new checkCode and ask the user to refresh. Never renews or grants authority.",vec!["id","expectedRevision","reason"]),
  ("mac_wait_for_approval","Wait for an existing iPhone decision on this connection. Optional seconds is an integer from 0 to 50, default 15. Read-only. If still waiting, use the same id. Never request again, renew or perform automatically. Check mac_current_task before acting.",vec!["id"]),
  ("mac_status","Check a request immediately in this connection.",vec!["id"]),
- ("mac_perform","Use an active approval once. Retry with the same callId. Check mac_current_task for the live appliedCallId and networkConfirmed.",vec!["id","callId"]),
+ ("mac_perform","Use an active approval once. Pass expectedRemaining from get_status.step for a distinct step. Keep the exact arguments on retry. Never rebase a stale step or drop the guard. Check mac_current_task for live network state.",vec!["id","callId"]),
  ("mac_restore_network","Only for a phone-approved multi-round network task. Restore the current appliedCallId between tests on the same target. Never extends the deadline. If the reply is lost, read mac_current_task instead of restoring again. Before another round check lastRoundRestore, baselineConfirmed, remaining uses and time, then use a fresh callId. Use mac_finish with the same request id to end.",vec!["id","callId"]),
  ("mac_finish","Pass the full current request id to end this task and restore its network change. Check finished, auditRecorded and restoredOnFinish. Same-id retries return the receipt until a new task or disconnect. Omitting id is legacy unguarded cleanup. Never fall back to it.",vec![])
  ].into_iter().map(|(name,description,fields)|{
  let mut props=json!({});
  for field in &fields {props[field]=json!({"type":"string"})}
+ if name == "get_status" {
+     props["step"]=json!({"type":"object","required":["id","callId"],"additionalProperties":false,
+        "properties":{"id":{"type":"string","minLength":36,"maxLength":36},
+                      "callId":{"type":"string","pattern":"^[a-zA-Z0-9._-]{1,90}$"}}});
+ }
+ if name == "mac_perform" {
+     props["expectedRemaining"]=json!({"type":"integer","minimum":1,"maximum":devkey::MAX_RESTART_USES.max(devkey_protocol::MAX_NETWORK_ROUNDS),"description":"Copy the count observed for this step. A stale count is rejected. Required on subsequent new calls once used."});
+ }
  if name == "mac_finish" {
      props["id"]=json!({"type":"string","minLength":36,"maxLength":36,"description":"Full grant.scope.id on this connection. Always provide it for guarded cleanup."});
  }
