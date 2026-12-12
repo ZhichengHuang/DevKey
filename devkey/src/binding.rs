@@ -47,9 +47,77 @@ async fn inspect(peer: &mut BufReader<UnixStream>, system: bool) -> Result<Strin
     Ok(pin.to_owned())
 }
 
-pub async fn profile(sock: &Path, system: bool) -> Result<String> {
+// These hashes come from the same reads used to construct the manager.
+// Never re-open files on a request: they may have changed since startup.
+pub struct Loaded {
+    pub config: String,
+    pub network: Option<String>,
+}
+
+impl Loaded {
+    fn parse(system: bool, args: &[String]) -> Result<Option<Self>> {
+        match args {
+            [] => Ok(None),
+            [flag, config, network]
+                if system
+                    && flag == "--reviewed"
+                    && codex_config::valid(config)
+                    && (network == "none" || codex_config::valid(network)) =>
+            {
+                Ok(Some(Self {
+                    config: config.clone(),
+                    network: (network != "none").then(|| network.clone()),
+                }))
+            }
+            _ => bail!(
+                "Expected --system codex-config --reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none"
+            ),
+        }
+    }
+
+    pub fn reply(&self, binding: &Value, status: &Value) -> Result<Value> {
+        ensure!(
+            binding["preview"] == false
+                && ["stopped", "phoneRevoked", "recoveryRequired"]
+                    .iter()
+                    .all(|k| status[k] == false)
+                && status.get("pendingNetwork") == Some(&Value::Null),
+            "service unavailable or network task outstanding"
+        );
+        Ok(json!({"configSha256":self.config,"networkSha256":self.network,"profile":binding}))
+    }
+
+    async fn checked_pin(&self, peer: &mut BufReader<UnixStream>) -> Result<String> {
+        const ERROR: &str = "Cannot confirm reviewed system policy. Check both SHA-256 values, service version and status before configuring Codex.";
+        let reply = timeout(
+            Duration::from_secs(6),
+            exchange(peer, json!({"kind":"reviewed-binding"})),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .context(ERROR)?;
+        let result = &reply["result"];
+        let profile = &result["profile"];
+        let pin = codex_config::read(profile, true, uid()).context(ERROR)?;
+        ensure!(
+            reply.get("error").is_none()
+                && profile["contract"] == contract()
+                && result
+                    == &json!({"configSha256":self.config,"networkSha256":self.network,"profile":profile}),
+            ERROR
+        );
+        Ok(pin.to_owned())
+    }
+}
+
+pub async fn profile(sock: &Path, system: bool, args: &[String]) -> Result<String> {
+    let reviewed = Loaded::parse(system, args)?;
     let mut peer = connect(sock, system).await?;
-    let pin = inspect(&mut peer, system).await?;
+    let pin = match reviewed {
+        Some(expected) => expected.checked_pin(&mut peer).await?,
+        None => inspect(&mut peer, system).await?,
+    };
     let home = env::var_os("DEVKEY_HOME").map(PathBuf::from);
     codex_config::render(&env::current_exe()?, system, &pin, home.as_deref())
         .context("Expected absolute UTF-8 helper and preview home paths without control characters")
@@ -154,6 +222,86 @@ mod tests {
             assert_eq!(r.is_ok(), fault == "valid");
             if let Err(e) = r {
                 assert!(!e.to_string().contains("hidden"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod reviewed_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reviewed_binding_requires_exact_startup_bytes_and_idle_system_authority() {
+        let config = policy::digest(b"example config");
+        let network = policy::digest(b"[]");
+        let idle = json!({"stopped":false,"recoveryRequired":false,"phoneRevoked":false,"pendingNetwork":null});
+        let binding = json!({"version":1,"preview":false,"uid":uid(),"contract":contract(),"binding":"f".repeat(64)});
+        for selected in [None, Some(network.clone())] {
+            let args = [
+                "--reviewed".into(),
+                config.clone(),
+                selected.clone().unwrap_or_else(|| "none".into()),
+            ];
+            assert!(Loaded::parse(false, &args).is_err());
+            assert!(Loaded::parse(true, &args[..2]).is_err());
+            let loaded = Loaded::parse(true, &args).unwrap().unwrap();
+            assert_eq!(loaded.network, selected);
+            for key in [
+                "stopped",
+                "recoveryRequired",
+                "phoneRevoked",
+                "pendingNetwork",
+            ] {
+                let mut blocked = idle.clone();
+                blocked[key] = json!(true);
+                assert!(loaded.reply(&binding, &blocked).is_err());
+                blocked.as_object_mut().unwrap().remove(key);
+                assert!(loaded.reply(&binding, &blocked).is_err());
+            }
+            for fault in [
+                "valid", "changed", "presence", "network", "uid", "contract", "error", "preview",
+                "missing",
+            ] {
+                let mut reply = json!({"result":loaded.reply(&binding,&idle).unwrap()});
+                match fault {
+                    "valid" => (),
+                    "changed" => {
+                        reply["result"]["configSha256"] = json!(policy::digest(b"example config\n"))
+                    }
+                    "presence" => {
+                        reply["result"]["networkSha256"] =
+                            json!(selected.is_none().then_some(&network))
+                    }
+                    "network" => reply["result"]["networkSha256"] = json!(policy::digest(b"[]\n")),
+                    "uid" => reply["result"]["profile"]["uid"] = json!(uid() + 1),
+                    "contract" => reply["result"]["profile"]["contract"] = json!("a".repeat(64)),
+                    "preview" => reply["result"]["profile"]["preview"] = json!(true),
+                    "error" => reply["error"] = json!("hidden"),
+                    "missing" => {
+                        reply["result"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("networkSha256");
+                    }
+                    _ => unreachable!(),
+                }
+                let (client, server) = UnixStream::pair().unwrap();
+                let respond = async {
+                    let mut peer = BufReader::new(server);
+                    assert_eq!(
+                        line(&mut peer, MAX).await.unwrap().unwrap(),
+                        json!({"kind":"reviewed-binding"})
+                    );
+                    send(peer.get_mut(), &reply).await.unwrap();
+                };
+                let mut client = BufReader::new(client);
+                let (result, ()) = tokio::join!(loaded.checked_pin(&mut client), respond);
+                if fault == "valid" {
+                    assert_eq!(result.unwrap(), "f".repeat(64));
+                } else {
+                    assert!(!result.unwrap_err().to_string().contains("hidden"));
+                }
             }
         }
     }

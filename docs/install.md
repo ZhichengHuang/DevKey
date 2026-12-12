@@ -114,9 +114,25 @@ sudo /usr/bin/shasum -a 256 /Library/DevKey/config.json /Library/DevKey/network.
 
    未安装 network.json 时跳过对应安装行，并从 shasum 参数中移除该路径。确认已安装的文件摘要与本次 review-policy 输出逐项相同。结果不符时不要启用服务。
 
-4. 在 DevKey 中切到系统服务，再进入「接入设置」[检查安装文件](#检查安装文件)。确认包含系统服务文件，核对策略和网络状态后点击启用。管理员在 macOS 系统设置中核准授权服务，返回 DevKey 再次启用以注册当前用户的手机桥。系统桥转发到 8792。重新复制配对码和 Codex 配置，检查 command 指向稳定安装位置，args 是 `["--system", "mcp-bound", "校验值"]`。使用复制的实际校验值。重连 Codex 后，确认 get_deployment 中的 preview 为 false 且 bindingChecked 为 true。
+4. 在 DevKey 中切到系统服务，再进入「接入设置」[检查安装文件](#检查安装文件)。确认包含系统服务文件，核对策略和网络状态后点击启用。管理员在 macOS 系统设置中核准授权服务，返回 DevKey 再次启用以注册当前用户的手机桥。系统桥转发到 8792。重新复制配对码，按下方「用已审查的摘要生成配置」取得 Codex 配置，检查 command 指向稳定安装位置，args 是 `["--system", "mcp-bound", "校验值"]`。使用复制的实际校验值。重连 Codex 后，确认 get_deployment 中的 preview 为 false 且 bindingChecked 为 true。
 5. 程序不会放宽 sudo、隐私或系统扩展授权。网络与 VPN 操作范围见[限制](network.md)。常驻进程中只有授权服务使用系统身份，桌面、Codex、桥接器均为普通用户进程。系统模式[离线更换手机](devices.md#系统模式)由管理员在本机单独执行。
 6. 完成安装后，按[系统网络实机验收](system-network.md)从拒绝场景开始，用普通用户核验 Codex 申请、手机审批和 macOS 网络设置恢复。
+
+### 用已审查的摘要生成配置
+
+普通用户从独立核对过的 review-policy 报告中复制两个 64 位小写十六进制摘要。未设置网络策略时第二项必须写成 `none`，即使内容为空数组的文件也有自己的摘要。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+export DEVKEY_CONFIG_SHA256='替换为 config.json 摘要'
+export DEVKEY_NETWORK_SHA256='替换为 network.json 摘要或 none'
+"$helper" --system codex-config --reviewed "$DEVKEY_CONFIG_SHA256" "$DEVKEY_NETWORK_SHA256"
+```
+
+只有系统服务启动时解析的文件与审核记录逐字节一致，且服务未停止、手机未撤销、没有网络任务或待恢复记录时，命令才会输出绑定到该服务的 TOML。它会核对同一连接的系统身份、用户及工具版本，不读取 root 的文件，也不更改 Codex 配置。将结果用于[接入 Codex](codex.md)。这两个摘要只在生成时检查，后续连接仍核对实际权限、设备和工具绑定。桌面复制和不带 --reviewed 的旧命令不执行这次文件比对。
+
+没有输出或报错时先核对安装版本与服务状态。替换文件后按升级流程安全重启，再重新核对。不要通过去掉参数来跳过失败的比对。摘要无法证明管理员身份、应用签名或审批设备在线。
+
 
 ## 升级、回滚与卸载
 

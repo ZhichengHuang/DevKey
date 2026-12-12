@@ -12,16 +12,19 @@
 4. 用管理员批准的普通用户在 Mac 本机交互终端执行下列命令。将 Team ID 占位值换成你从开发者账户核实的十位标识。不要使用 sudo，也无需把私钥、密码或配对码传给脚本。
 
 ```sh
+export DEVKEY_CONFIG_SHA256='替换为已审查的 config.json 摘要'
+export DEVKEY_NETWORK_SHA256='替换为已审查的 network.json 摘要'
 export DEVKEY_APPLE_TEAM_ID='A1B2C3D4E5'
 helper='/Applications/DevKey.app/Contents/Helpers/devkey'
 codex --version
+"$helper" --system codex-config --reviewed "$DEVKEY_CONFIG_SHA256" "$DEVKEY_NETWORK_SHA256"
 "$helper" --system status
 "$helper" --system check-network
 ```
 
 核对 Mac ID、项目、用户与手机指纹。对照[安装前的权限清单](install.md#安装前核对系统权限)，按[只读检查](codex.md#只读检查)逐项比对 list_capabilities 的操作、目标、实际影响和审批上限。发现漏项、多余权限或目标不符时先停下核查。grants 为空、pendingNetwork 为 null，preview、stopped、phoneRevoked、recoveryRequired 均应在各自报告中为 false。记录目标初始设置和本地恢复步骤。只选 checks 内 readiness 为 ready 的目标。检查配置符合[初始条件](network.md)，并单独确认本机解析器、代理或 VPN 的可信性和可用性。
 
-验收脚本在本机确认之前读取系统服务的[配置摘要](codex.md#绑定本机授权服务)，用它创建临时 Codex 配置。提交申请前核对 bindingChecked、系统模式、项目和停止标志。出现不匹配时请停止并核实安装版本、配对和策略。
+验收脚本在本机确认之前读取系统服务的[配置摘要](codex.md#绑定本机授权服务)，并调用已安装的辅助程序[核对服务实际加载的策略](install.md#用已审查的摘要生成配置)。两份配置必须完全一致才会创建临时 Codex 配置。提交申请前核对 bindingChecked、系统模式、项目和停止标志。出现不匹配时请停止并核实安装版本、配对和策略。
 
 ## 选定一个已登记目标
 
@@ -97,7 +100,8 @@ DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Carg
 
 若服务曾重启，按[重启后核对网络恢复](network.md#重启后核对网络恢复)查看本机提示。先确认 preview 为 false。记录启动时是否更改设置和审计是否完整，再独立核对当前设置。旧任务不能继续，意外中断的实机场景不得记为通过。
 
-- 在 Mac 检查系统设置和 `"$helper" --system status`。手机可达时撤销原申请。如仍未恢复或状态不确定，在 Mac 点击紧急停止，或运行 `"$helper" --system stop`。这会停止该服务的所有授权。
+- 在 Mac 检查系统设置和 `"$helper" --system codex-config --reviewed "$DEVKEY_CONFIG_SHA256" "$DEVKEY_NETWORK_SHA256"
+"$helper" --system status`。手机可达时撤销原申请。如仍未恢复或状态不确定，在 Mac 点击紧急停止，或运行 `"$helper" --system stop`。这会停止该服务的所有授权。
 - 测试在核实申请归属后，即使执行回执异常、检查失败或等待超时也会尝试[按编号结束任务](codex.md#按编号结束任务)，并独立检查恢复状态。若申请本身无法核实，测试不会发送空参数结束命令，必须在 Mac 复核。进程被强制终止、服务失联或设备休眠时无法保证执行这一步。不要依赖手机连接或 300 秒时限来保证恢复。
 - 如有残留，按[恢复说明](network.md#恢复与限制)人工核对并恢复到记录的初始设置。保留 pending-network.json。确认恢复、检查失败原因后再重新启用服务。普通用户无法读取相关系统设置时应中止验收，勿提权运行测试或放宽策略文件权限。
 

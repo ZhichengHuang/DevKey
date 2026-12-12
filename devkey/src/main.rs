@@ -98,6 +98,7 @@ fn record_startup(network: &Controller, executor: &mut Executor) -> Option<Value
 
 struct Server {
     codex_binding: Value,
+    loaded_policy: Option<binding::Loaded>,
     // Local status and stop only. Do not put this in the shared phone inbox.
     startup_recovery: Option<Value>,
     home: PathBuf,
@@ -191,6 +192,10 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
         ))),
         Some("codex-binding") if req == json!({"kind":"codex-binding"}) => {
             Ok(shared.codex_binding.clone())
+        }
+        Some("reviewed-binding") if req == json!({"kind":"reviewed-binding"}) => {
+            let loaded = shared.loaded_policy.as_ref().context("system only")?;
+            loaded.reply(&shared.codex_binding, &manager.snapshot())
         }
         Some("status") => Ok(local_status(&manager)),
         Some("reminder-desktop") => {
@@ -398,11 +403,16 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         target: None,
     };
     let startup_recovery = record_startup(&network, &mut executor);
-    let config = devices::config(home, system)?;
+    let (config, config_hash) = devices::loaded_config(home, system)?;
     let owner = config.uid;
     executor.target =
         (system && config.restart_enabled()).then(|| format!("system/{}", config.service));
-    let network = network.configure(storage::network_policy(home)?)?;
+    let (targets, network_hash) = storage::network_policy(home)?;
+    let loaded_policy = system.then_some(binding::Loaded {
+        config: config_hash,
+        network: network_hash,
+    });
+    let network = network.configure(targets)?;
     let revoked = devices::status(home, &config)?;
     let mut manager = Manager::new(config, executor, system)?.with_network(network);
     if !system && let Some(policy) = model_key::policy(home)? {
@@ -450,6 +460,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     }
     let shared = Arc::new(Server {
         codex_binding,
+        loaded_policy,
         startup_recovery,
         home: home.into(),
         authority: Arc::new(Mutex::new(manager)),
@@ -1097,7 +1108,7 @@ async fn main() -> Result<()> {
             .await?;
         }
         "codex-check" if args.len() == 1 => binding::check::run(&sock, system).await?,
-        "codex-config" if args.len() == 1 => print!("{}", binding::profile(&sock, system).await?),
+        "codex-config" => print!("{}", binding::profile(&sock, system, &args[1..]).await?),
         "mcp" | "mcp-bound" => mcp(binding::server(&sock, system, &args).await?).await?,
         "models" if !system && args.len() == 3 => {
             let reply =
@@ -1144,7 +1155,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | codex-config | codex-check | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | review-policy (offline system candidates in current directory) | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | review-policy (offline system candidates in current directory) | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

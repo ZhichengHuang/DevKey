@@ -272,6 +272,20 @@ fn paired_system_network() -> Result<()> {
     let uid = unsafe { libc::geteuid() };
     trusted_installation(uid)?;
     let profile = bound_system_profile(&query("codex-binding")?, uid)?;
+    let config = env::var("DEVKEY_CONFIG_SHA256")?;
+    let network = env::var("DEVKEY_NETWORK_SHA256")?;
+    ensure!(
+        codex_config::valid(&config) && codex_config::valid(&network),
+        "expected reviewed SHA-256 digests"
+    );
+    let checked = Command::new(Path::new(APP).join("Contents/Helpers/devkey"))
+        .env_clear()
+        .args(["--system", "codex-config", "--reviewed", &config, &network])
+        .output()?;
+    ensure!(
+        checked.status.success() && checked.stdout == profile.as_bytes(),
+        "cannot confirm reviewed system profile"
+    );
     let status = query("status")?;
     let mac = status["mac"].as_str().context("missing Mac ID")?;
     let project = status["project"].as_str().context("missing project")?;

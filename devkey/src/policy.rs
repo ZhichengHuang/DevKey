@@ -25,7 +25,7 @@ fn input(name: &str) -> Result<Vec<u8>> {
         })
 }
 
-fn digest(data: &[u8]) -> String {
+pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 

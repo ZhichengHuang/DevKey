@@ -19,11 +19,15 @@ const FLOOR: &str = "revocation-floor.json";
 type Denied = BTreeSet<String>;
 
 pub fn config(home: &Path, system: bool) -> Result<Config> {
+    Ok(loaded_config(home, system)?.0)
+}
+
+pub fn loaded_config(home: &Path, system: bool) -> Result<(Config, String)> {
     let data = private_file(&home.join("config.json"), crate::MAX)?.context("missing config")?;
     let c: Config = serde_json::from_slice(&data)?;
     c.validate(system)?;
     ensure!(system || c.uid == uid(), "preview owner mismatch");
-    Ok(c)
+    Ok((c, crate::policy::digest(&data)))
 }
 
 fn read(home: &Path, name: &str) -> Result<Option<Denied>> {

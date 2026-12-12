@@ -141,7 +141,8 @@ fn network_policy_refuses_unsafe_files_in_inspection_and_service() {
         assert!(inspect().is_err());
         assert!(storage::network_policy(home).is_err());
     };
-    assert!(storage::network_policy(home).unwrap().is_empty());
+    let (targets, digest) = storage::network_policy(home).unwrap();
+    assert!(targets.is_empty() && digest.is_none());
     storage::write(
         home,
         "network.json",
@@ -149,7 +150,14 @@ fn network_policy_refuses_unsafe_files_in_inspection_and_service() {
     )
     .unwrap();
     assert!(inspect().unwrap().network_policy);
-    assert_eq!(storage::network_policy(home).unwrap().len(), 5);
+    let (targets, digest) = storage::network_policy(home).unwrap();
+    assert_eq!(targets.len(), 5);
+    assert_eq!(
+        digest,
+        Some(crate::policy::digest(include_bytes!(
+            "../macos/network.example.json"
+        )))
+    );
     mode(&file, 0o666);
     reject();
     mode(&file, 0o644);
