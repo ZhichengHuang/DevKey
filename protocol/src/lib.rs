@@ -40,7 +40,9 @@ impl Scope {
 
     pub fn environment(&self) -> Option<&str> {
         match self.operation.as_str() {
-            grant::OPERATION => grant::parse(&self.resource).map(|(env, _, _)| env),
+            grant::OPERATION => grant::parse(&self.resource)
+                .or_else(|| grant::parse_verification(&self.resource))
+                .map(|(env, _, _)| env),
             catalog::OPERATION => catalog::parse(&self.resource).map(|(_, env)| env),
             _ => None,
         }

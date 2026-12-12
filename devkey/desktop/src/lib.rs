@@ -89,6 +89,8 @@ fn describe(state: Option<Value>) -> (String, String, String) {
             Some("active") => format!("已批准 · 剩余 {} 次", g["remaining"]),
             Some("applied") => "测试中 · 最长 5 分钟后尝试恢复".into(),
             Some("denied") => "已拒绝".into(),
+            Some("verified") => "本机校验通过 · 测试令牌已注销".into(),
+            Some("failed") => "未确认校验成功 · 授权已结束".into(),
             Some("spent") => "次数已用完".into(),
             Some("expired") => "已过期".into(),
             _ => "已撤销".into(),

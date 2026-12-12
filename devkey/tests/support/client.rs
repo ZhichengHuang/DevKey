@@ -144,7 +144,20 @@ supports_websockets = false
     if server_name == "devkey_deploy" {
         assert_eq!(tools.len(), 1);
         assert!(tools.contains_key("check_deploy"));
+    } else if server_name == "devkey_grants" {
+        let expected = [
+            "get_deployment",
+            "get_status",
+            "request_grant",
+            "wait_for_approval",
+            "add_reason",
+            "verify_grant",
+            "finish_grant",
+        ];
+        assert_eq!(tools.len(), expected.len());
+        assert!(expected.iter().all(|key| tools.contains_key(*key)));
     } else {
+        assert!(!tools.contains_key("request_grant"));
         assert!(!tools.contains_key("check_deploy"));
         for name in [
             "get_deployment",
@@ -194,6 +207,9 @@ supports_websockets = false
             !ok,
             "unexpected result for {name}"
         );
+        if server_name == "devkey_grants" {
+            assert!(!r.to_string().contains("sk1.") && !r.to_string().contains("\"token\""));
+        }
         if ok {
             serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap()
         } else {

@@ -22,3 +22,16 @@ pub fn parse(value: &str) -> Option<(&str, &str, &str)> {
     let (env, provider, host) = (parts.next()?, parts.next()?, parts.next()?);
     (resource(env, provider, host)? == value).then_some((env, provider, host))
 }
+
+// This resource and its decision cannot be reused for private-pipe token
+// delivery. Older clients reject the unknown scope instead of offering issue.
+pub const VERIFY: &str = "verify-grant";
+pub fn verification(env: &str, provider: &str, host: &str) -> Option<String> {
+    resource(env, provider, host)?;
+    Some(format!("verify|{env}|{provider}|{host}|once"))
+}
+pub fn parse_verification(value: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = value.split('|').skip(1);
+    let (env, provider, host) = (parts.next()?, parts.next()?, parts.next()?);
+    (verification(env, provider, host)? == value).then_some((env, provider, host))
+}

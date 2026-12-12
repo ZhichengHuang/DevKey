@@ -79,6 +79,11 @@ fn codex_discovers_and_calls_devkey() {
         include_bytes!("../macos/network.example.json")
     );
     fs::write(
+        service.join("gateway.json"),
+        include_str!("../macos/gateway.example.json"),
+    )
+    .unwrap();
+    fs::write(
         service.join("model-catalog.json"),
         include_str!("../macos/model-catalog.example.json"),
     )
@@ -108,6 +113,95 @@ fn codex_discovers_and_calls_devkey() {
     let (mac, pin) = pairing.trim().split_once('.').unwrap();
     let post = |p: &Value| encrypted(pin, address, p, 200);
 
+    let profile = include_str!("../codex/grant.example.toml").replace(
+        r#""/absolute/path/to/DevKey/devkey/target/debug/devkey""#,
+        &json!(bin).to_string(),
+    );
+    let profile = format!("{profile}\nenv = {{ DEVKEY_HOME = {} }}\n", json!(service));
+    client::run_server(
+        &mut client::Session::new(),
+        &profile,
+        "devkey_grants",
+        |tool| {
+            let info = tool(4, "get_deployment", json!({}), true);
+            assert_eq!(info["env"], "demo");
+            assert_eq!(info["profile"], "openai");
+            assert_eq!(info["returnsCredentials"], false);
+            let request = json!({"why":"preview verification","env":"demo","profile":"openai"});
+            tool(
+                5,
+                "request_grant",
+                json!({"why":"mismatch","profile":"anthropic"}),
+                false,
+            );
+            let pending = tool(6, "request_grant", request.clone(), true);
+            assert_eq!(pending["state"], "pending");
+            let observe = json!({"ticket":pending["ticket"],"seconds":0});
+            assert_eq!(tool(7, "wait_for_approval", observe.clone(), true), pending);
+            tool(
+                8,
+                "verify_grant",
+                json!({"ticket":pending["ticket"]}),
+                false,
+            );
+            let revised = tool(
+                9,
+                "add_reason",
+                json!({"ticket":pending["ticket"],"why":"check the isolated test pool"}),
+                true,
+            );
+            assert_ne!(pending["ticket"], revised["ticket"]);
+            tool(10, "wait_for_approval", observe, false);
+            let nonce = format!("{}:{}", devkey::now(), devkey::random());
+            let inbox = post(&signed(
+                &reader,
+                "inbox",
+                &nonce,
+                &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+            ));
+            assert!(!inbox.to_string().contains("dk1-"));
+            let s: devkey::Scope =
+                serde_json::from_value(inbox["grants"][0]["scope"].clone()).unwrap();
+            assert_eq!(s.id, revised["requestId"]);
+            assert_eq!(s.check_code(), revised["checkCode"]);
+            assert_eq!(s.resource, "verify|demo|openai|gateway.example.com|once");
+            assert_eq!(
+                post(&signed(
+                    &approver,
+                    "verify-grant",
+                    &s.id,
+                    &s.message("verify-grant")
+                ))["state"],
+                "active"
+            );
+            let ticket = json!({"ticket":revised["ticket"]});
+            let approved = tool(11, "wait_for_approval", ticket.clone(), true);
+            assert_eq!(approved["state"], "approved");
+            let verified = tool(12, "verify_grant", ticket.clone(), true);
+            assert_eq!(verified["verifiedAndRetired"], true);
+            assert_eq!(verified["state"], "verified");
+            assert_eq!(tool(13, "verify_grant", ticket.clone(), true), verified);
+            assert_eq!(tool(14, "request_grant", request, true), verified);
+            assert_eq!(tool(15, "get_status", json!({}), true)["grant"], verified);
+            assert_eq!(
+                tool(16, "finish_grant", ticket.clone(), true)["finished"],
+                true
+            );
+            tool(17, "wait_for_approval", ticket, false);
+            assert!(tool(18, "get_status", json!({}), true)["grant"].is_null());
+            let events = fs::read_to_string(service.join("audit.jsonl")).unwrap();
+            assert_eq!(events.matches("gateway_issued").count(), 1);
+            assert_eq!(events.matches("gateway_verified_retired").count(), 1);
+            assert!(
+                !events.contains("dk1-")
+                    && !events.contains("sk1.")
+                    && !events.contains("gateway_renewed")
+            );
+            println!(
+                "Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed"
+            );
+        },
+    );
     client::run(&mut session, bin, &service, |tool| {
         let deployment = tool(51000, "get_deployment", json!({}), true);
         assert_eq!(deployment["name"], "Codex");

@@ -263,6 +263,27 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     ))?)?;
     let at = now();
     let session = random();
+    let resource = grant::verification("demo", "openai", "gateway.example.com").unwrap();
+    let pending = manager.grant_tool(
+        &session,
+        &resource,
+        "request_grant",
+        &json!({"why":"本机校验"}),
+        at,
+    )?;
+    let entry: Entry = serde_json::from_value(manager.snapshot()["grants"][0].clone())?;
+    assert!(describe(&entry).contains("随即注销"));
+    for bad in ["once", "issue", "renewable", "session", catalog::ACTION] {
+        assert!(request(&mac, Some(&entry), bad, at, sign).is_err());
+    }
+    assert!(entry.offers("deny") && entry.offers(PAUSE_ENVIRONMENT));
+    manager.phone(request(&mac, Some(&entry), grant::VERIFY, at, sign)?, at)?;
+    let ticket = json!({"ticket":pending["ticket"]});
+    assert_eq!(
+        manager.grant_tool(&session, &resource, "verify_grant", &ticket, at)?["verifiedAndRetired"],
+        true
+    );
+    manager.grant_tool(&session, &resource, "finish_grant", &ticket, at)?;
     manager.gateway(
         &session,
         json!({"action":"request","provider":"openai","reason":"API 测试"}),
@@ -279,7 +300,7 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     for action in ["issue", "renewable", "deny", PAUSE_ENVIRONMENT] {
         assert!(e.offers(action));
     }
-    for action in ["session", "once", "revoke"] {
+    for action in ["session", "once", "revoke", grant::VERIFY] {
         assert!(request(&mac, Some(&e), action, at, sign).is_err());
     }
     for bad in [

@@ -1,5 +1,7 @@
 //! Opt-in test issuer for the current user's preview daemon. No provider
-//! credentials or long-lived signing key are needed. Never called from MCP.
+//! credentials or long-lived signing key are needed. Only the private pipe
+//! returns bearer tokens. The grant MCP endpoint verifies and retires internally.
+mod tools;
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as URL;
 use devkey_gateway::{
@@ -64,6 +66,19 @@ enum Command {
     Finish {},
 }
 
+struct Issued {
+    token: zeroize::Zeroizing<String>,
+    expires: u64,
+    renew_until: u64,
+    renew_after: Option<u64>,
+}
+impl Issued {
+    fn into_private_reply(self) -> Value {
+        json!({"token":self.token.as_str(),"expires":self.expires,
+            "renewUntil":self.renew_until,"renewAfter":self.renew_after})
+    }
+}
+
 impl Issuer {
     fn new(policy: Policy) -> Result<Self> {
         ensure!(
@@ -92,13 +107,40 @@ impl Issuer {
             verifier,
         })
     }
+    fn check(
+        &self,
+        grant: &Grant,
+        token: &str,
+        provider: &str,
+        at: u64,
+    ) -> std::result::Result<Pool, devkey_gateway::Error> {
+        self.verifier.authorize_live(
+            token,
+            &self.policy.environment,
+            provider,
+            at * 1000,
+            |gid| {
+                Some(
+                    grant.state == "active"
+                        && grant.until > at
+                        && grant
+                            .lease
+                            .as_ref()
+                            .and_then(|lease| lease.current.as_ref())
+                            .is_some_and(|current| {
+                                current.gid == gid && current.digest == token_hash(token)
+                            }),
+                )
+            },
+        )
+    }
     fn issue(
         &self,
         grant: &mut Grant,
         renew: bool,
         at: u64,
         handler: &mut impl Handler,
-    ) -> Result<Value> {
+    ) -> Result<Issued> {
         ensure!(
             grant.state == "active" && at < grant.until,
             "approval required"
@@ -111,8 +153,13 @@ impl Issuer {
                 "outside renewal window"
             );
         }
-        let (_, provider, _) =
-            grant::parse(&grant.scope.resource).context("invalid grant scope")?;
+        let (_, provider, _) = if grant.ticket.is_some() {
+            ensure!(!renew, "verification grants cannot renew");
+            grant::parse_verification(&grant.scope.resource)
+        } else {
+            grant::parse(&grant.scope.resource)
+        }
+        .context("invalid grant scope")?;
         let exp = (at + TTL).min(lease.end);
         let gid = format!("cg-{}", Uuid::new_v4().simple());
         let claims = json!({"v":1,"gid":gid,"env":self.policy.environment,"iat":at,"exp":exp,
@@ -130,14 +177,19 @@ impl Issuer {
         )?;
         // The old gid is retired atomically under the same lock as phone
         // decisions. Do not cache the token, even for retries.
-        let token = format!("{signed}.{}", URL.encode(signature.to_bytes()));
+        let token =
+            zeroize::Zeroizing::new(format!("{signed}.{}", URL.encode(signature.to_bytes())));
         lease.current = Some(Current {
             gid,
             digest: token_hash(&token),
         });
         grant.until = exp;
-        Ok(json!({"token":token,
-            "expires":exp,"renewUntil":lease.end,"renewAfter":(exp<lease.end).then_some(exp-60)}))
+        Ok(Issued {
+            token,
+            expires: exp,
+            renew_until: lease.end,
+            renew_after: (exp < lease.end).then_some(exp - 60),
+        })
     }
 }
 
@@ -178,6 +230,13 @@ impl<H: Handler> Manager<H> {
             "emergency stop active"
         );
         let issuer = self.issuer.as_ref().context("gateway disabled")?;
+        ensure!(
+            !self
+                .grants
+                .values()
+                .any(|g| g.scope.session == session && g.ticket.is_some()),
+            "separate gateway connection required"
+        );
         let req: Command =
             serde_json::from_value(args).map_err(|_| anyhow::anyhow!("invalid gateway request"))?;
         let policy = &issuer.policy;
@@ -220,32 +279,18 @@ impl<H: Handler> Manager<H> {
             .context("unknown gateway request")?;
         match req {
             Command::Status { .. } => Ok(json!(grant)),
-            Command::Collect { .. } | Command::Renew { .. } => issuer.issue(
-                grant,
-                matches!(req, Command::Renew { .. }),
-                at,
-                &mut self.handler,
-            ),
+            Command::Collect { .. } | Command::Renew { .. } => issuer
+                .issue(
+                    grant,
+                    matches!(req, Command::Renew { .. }),
+                    at,
+                    &mut self.handler,
+                )
+                .map(Issued::into_private_reply),
             Command::Check {
                 provider, token, ..
             } => {
-                let pool = issuer.verifier.authorize_live(
-                    &token,
-                    &policy.environment,
-                    &provider,
-                    at * 1000,
-                    |gid| {
-                        Some(
-                            grant.state == "active"
-                                && grant.until > at
-                                && grant
-                                    .lease
-                                    .as_ref()
-                                    .and_then(|l| l.current.as_ref().map(|c| c.gid.as_str()))
-                                    == Some(gid),
-                        )
-                    },
-                );
+                let pool = issuer.check(grant, &token, &provider, at);
                 ensure!(pool == Ok(Pool::Test), "gateway denied");
                 Ok(json!({"allowed":true,"pool":"test"}))
             }

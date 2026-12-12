@@ -481,7 +481,20 @@ impl<H: Handler> Manager<H> {
             return Ok(result);
         }
         let (status, uses, lifetime) = match (g.state, p.action.as_str()) {
-            ("waiting", "issue" | "renewable") if g.scope.operation == GATEWAY => ("active", 1, 60),
+            ("waiting", devkey_protocol::grant::VERIFY)
+                if g.scope.operation == GATEWAY
+                    && g.ticket.is_some()
+                    && devkey_protocol::grant::parse_verification(&g.scope.resource).is_some() =>
+            {
+                ("active", 1, 60)
+            }
+            ("waiting", "issue" | "renewable")
+                if g.scope.operation == GATEWAY
+                    && g.ticket.is_none()
+                    && devkey_protocol::grant::parse(&g.scope.resource).is_some() =>
+            {
+                ("active", 1, 60)
+            }
             ("waiting", "deny") => ("denied", 0, 0),
             ("waiting", action) => {
                 let option = approval_options(&g.scope.operation)
@@ -641,6 +654,16 @@ impl<H: Handler> Manager<H> {
     }
 
     fn clarify(&mut self, session: &str, args: Value, at: u64) -> Result<Value> {
+        self.revise_reason(session, args, at, false)
+    }
+
+    fn revise_reason(
+        &mut self,
+        session: &str,
+        args: Value,
+        at: u64,
+        gateway_ticket: bool,
+    ) -> Result<Value> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields, rename_all = "camelCase")]
         struct Change {
@@ -659,8 +682,12 @@ impl<H: Handler> Manager<H> {
             .get_mut(&change.id)
             .filter(|g| {
                 g.scope.session == session
-                    && g.scope.operation != GATEWAY
-                    && self.current_tasks.get(session) == Some(&change.id)
+                    && if gateway_ticket {
+                        g.scope.operation == GATEWAY && g.ticket.is_some()
+                    } else {
+                        g.scope.operation != GATEWAY
+                            && self.current_tasks.get(session) == Some(&change.id)
+                    }
             })
             .context("unknown request")?;
         ensure!(

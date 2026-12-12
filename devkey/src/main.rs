@@ -22,6 +22,7 @@ use tokio::{
 mod approval_wait;
 mod deploy;
 mod devices;
+mod grant_mcp;
 mod notify;
 mod pauses;
 mod storage;
@@ -179,6 +180,13 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             let query = serde_json::from_value(req["body"].clone())?;
             Ok(serde_json::to_value(manager.grant_status(&query, at)?)?)
         }
+        Some("grant-tool") => manager.grant_tool(
+            session,
+            req["resource"].as_str().context("missing grant target")?,
+            req["name"].as_str().context("missing tool")?,
+            &req["args"],
+            at,
+        ),
         Some("gateway") => manager.gateway(session, req["args"].clone(), at),
         Some("tool") => manager.local(
             session,
@@ -193,16 +201,34 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
     let session = random();
     let mut peer = BufReader::new(stream);
     let result: Result<()> = async {
+        let mut grant_mode = None;
         while let Some(req) = timeout(Duration::from_secs(2100), line(&mut peer, MAX)).await?? {
-            let outcome = if req["kind"] == "tool"
+            // A grant MCP connection cannot switch to the private token
+            // exchange or to the Mac executor, even via a malformed frame.
+            let is_grant = req["kind"] == "grant-tool";
+            ensure!(
+                *grant_mode.get_or_insert(is_grant) == is_grant,
+                "connection mode changed"
+            );
+            let outcome = if (req["kind"] == "tool"
                 && matches!(
                     req["name"].as_str(),
                     Some("mac_wait_for_approval" | "wait_for_approval")
-                ) {
+                ))
+                || (is_grant && req["name"] == "wait_for_approval")
+            {
                 // A disconnected client must not keep a pending request alive
                 // for the wait window. Do not consume a pipelined next frame.
                 let wait = async {
-                    if req["name"] == "wait_for_approval" {
+                    if is_grant {
+                        approval_wait::wait_grant(
+                            &shared.authority,
+                            &session,
+                            req["resource"].as_str().context("missing grant target")?,
+                            &req["args"],
+                        )
+                        .await
+                    } else if req["name"] == "wait_for_approval" {
                         approval_wait::wait_ticket(&shared.authority, &session, &req["args"]).await
                     } else {
                         approval_wait::wait(&shared.authority, &session, &req["args"]).await
@@ -703,6 +729,7 @@ async fn grants(sock: &Path) -> Result<()> {
 enum Mcp {
     Mac(BufReader<UnixStream>),
     Deploy(deploy::Site),
+    Grant(BufReader<UnixStream>, String),
 }
 
 async fn mcp(server: Mcp) -> Result<()> {
@@ -733,6 +760,7 @@ async fn serve_mcp(
                 let name = match &server {
                     Mcp::Mac(_) => "devkey",
                     Mcp::Deploy(_) => "devkey-deploy",
+                    Mcp::Grant(..) => "devkey-grants",
                 };
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":name,"version":env!("CARGO_PKG_VERSION")}})
             }
@@ -740,9 +768,11 @@ async fn serve_mcp(
             Some("tools/list") => match &server {
                 Mcp::Mac(_) => json!({"tools":tools()}),
                 Mcp::Deploy(_) => json!({"tools":[deploy::tool()]}),
+                Mcp::Grant(..) => json!({"tools":grant_mcp::tools()}),
             },
             Some("tools/call") => match &mut server {
                 Mcp::Deploy(site) => site.call(params).await,
+                Mcp::Grant(peer, resource) => grant_mcp::call(peer, resource, params).await?,
                 Mcp::Mac(peer) => {
                     let args = params.get("arguments").cloned().unwrap_or(json!({}));
                     let request = json!({"kind":"tool","name":params["name"],"args":args});
@@ -917,6 +947,19 @@ async fn main() -> Result<()> {
             )
             .await?
         }
+        "grant-mcp" => {
+            ensure!(
+                !system && args.len() == 4,
+                "grant-mcp ENV PROVIDER HOST (preview only)"
+            );
+            let resource = devkey_protocol::grant::verification(&args[1], &args[2], &args[3])
+                .context("invalid grant target")?;
+            mcp(Mcp::Grant(
+                BufReader::new(UnixStream::connect(&sock).await?),
+                resource,
+            ))
+            .await?;
+        }
         "mcp" => mcp(Mcp::Mac(BufReader::new(UnixStream::connect(&sock).await?))).await?,
         "models" if !system && args.len() == 3 => {
             timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??
@@ -958,7 +1001,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | deploy-mcp HTTPS_ISSUER OWNER/REPO | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

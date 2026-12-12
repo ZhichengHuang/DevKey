@@ -2175,3 +2175,222 @@ mod tickets {
         assert!(m.local("a", ASK, args, t).is_err());
     }
 }
+
+const VERIFY_TARGET: &str = "verify|demo|openai|gateway.example.com|once";
+fn grant_manager(fake: Fake) -> Manager<Fake> {
+    Manager::new(config(), fake, false)
+        .unwrap()
+        .with_gateway(serde_json::from_str(include_str!("../macos/gateway.example.json")).unwrap())
+        .unwrap()
+}
+fn current_scope(manager: &Manager<Fake>) -> Scope {
+    serde_json::from_value(manager.snapshot()["grants"][0]["scope"].clone()).unwrap()
+}
+
+#[test]
+fn grant_tickets_are_bound_to_session_reason_target_and_signed_action() {
+    let mut m = grant_manager(Fake::default());
+    let t = now();
+    let why = json!({"why":"check test pool"});
+    for bad in [
+        json!({"why":"test","env":"other"}),
+        json!({"why":"test","profile":"anthropic"}),
+        json!({"why":"test","capabilities":["network"]}),
+        json!({"why":"test","enroll_code":"secret"}),
+        json!({"why":"test","provider":"openai"}),
+        json!({"why":""}),
+        json!({"why":"one\ntwo"}),
+    ] {
+        assert!(
+            m.grant_tool("agent", VERIFY_TARGET, "request_grant", &bad, t)
+                .is_err()
+        );
+    }
+    for target in [
+        "verify|other|openai|gateway.example.com|once",
+        "verify|demo|openai|other.example.com|once",
+        "test|demo|openai|gateway.example.com|300s|1800s",
+        "verify|demo|unknown|gateway.example.com|once",
+    ] {
+        assert!(
+            m.grant_tool("agent", target, "request_grant", &why, t)
+                .is_err()
+        );
+    }
+    assert!(m.snapshot()["grants"].as_array().unwrap().is_empty());
+    let pending = m
+        .grant_tool("agent", VERIFY_TARGET, "request_grant", &why, t)
+        .unwrap();
+    let old = current_scope(&m);
+    let ticket = json!({"ticket":pending["ticket"]});
+    for action in ["finish_grant", "verify_grant", "wait_for_approval"] {
+        assert!(
+            m.grant_tool("other", VERIFY_TARGET, action, &ticket, t)
+                .is_err()
+        );
+    }
+    assert!(
+        m.grant_tool("agent", VERIFY_TARGET, "verify_grant", &ticket, t)
+            .is_err()
+    );
+    assert!(
+        m.ticket_status("agent", pending["ticket"].as_str().unwrap(), t)
+            .is_err()
+    );
+    assert!(
+        m.local(
+            "agent",
+            "mac_update_reason",
+            json!({"id":old.id,"expectedRevision":0,"reason":"substitute"}),
+            t
+        )
+        .is_err()
+    );
+    let edit = json!({"ticket":pending["ticket"],"why":"verify the configured preview"});
+    let revised = m
+        .grant_tool("agent", VERIFY_TARGET, "add_reason", &edit, t + 1)
+        .unwrap();
+    let new = current_scope(&m);
+    assert_eq!(old.deadline, new.deadline);
+    assert_ne!(pending["ticket"], revised["ticket"]);
+    assert_ne!(pending["checkCode"], revised["checkCode"]);
+    assert!(
+        !m.snapshot()
+            .to_string()
+            .contains(revised["ticket"].as_str().unwrap())
+    );
+    assert_eq!(
+        m.grant_tool("agent", VERIFY_TARGET, "add_reason", &edit, t + 1)
+            .unwrap(),
+        revised
+    );
+    for action in ["finish_grant", "verify_grant", "wait_for_approval"] {
+        assert!(
+            m.grant_tool("agent", VERIFY_TARGET, action, &ticket, t + 1)
+                .is_err()
+        );
+    }
+    for action in ["issue", "renewable", "once", "session"] {
+        assert!(m.phone(sign(&new, action), t + 1).is_err());
+    }
+    assert!(m.phone(sign(&old, "verify-grant"), t + 1).is_err());
+    m.phone(sign(&new, "verify-grant"), t + 2).unwrap();
+    for action in ["collect", "renew"] {
+        assert!(
+            m.gateway("agent", json!({"action":action,"id":new.id}), t + 2)
+                .is_err()
+        );
+    }
+    let verify = json!({"ticket":revised["ticket"]});
+    let result = m
+        .grant_tool("agent", VERIFY_TARGET, "verify_grant", &verify, t + 3)
+        .unwrap();
+    assert_eq!(result["verifiedAndRetired"], true);
+    assert_eq!(result["state"], "verified");
+    assert!(!result.to_string().contains("sk1."));
+    assert_eq!(
+        m.grant_tool("agent", VERIFY_TARGET, "verify_grant", &verify, t + 4)
+            .unwrap(),
+        result
+    );
+    assert_eq!(
+        m.grant_tool("agent", VERIFY_TARGET, "request_grant", &why, t + 4)
+            .unwrap(),
+        result
+    );
+    assert!(m.phone(sign(&new, "verify-grant"), t + 4).is_err());
+    m.grant_tool("agent", VERIFY_TARGET, "finish_grant", &verify, t + 4)
+        .unwrap();
+    let other = m
+        .grant_tool("agent", VERIFY_TARGET, "request_grant", &why, t + 5)
+        .unwrap();
+    assert_ne!(other["requestId"], result["requestId"]);
+    assert!(
+        m.grant_tool("agent", VERIFY_TARGET, "finish_grant", &verify, t + 5)
+            .is_err()
+    );
+    assert_eq!(
+        m.grant_tool("agent", VERIFY_TARGET, "get_status", &json!({}), t + 5)
+            .unwrap()["grant"],
+        other
+    );
+}
+
+#[test]
+fn grant_verification_fails_closed_on_loss_of_permission() {
+    for reason in [
+        "deny",
+        "revoke",
+        "expiry",
+        "pause",
+        "sleep",
+        "stop",
+        "disk",
+        "disconnect",
+    ] {
+        let fake = Fake::default();
+        let mut m = grant_manager(fake.clone());
+        let t = now();
+        let request = json!({"why":"test"});
+        let grant = m
+            .grant_tool("s", VERIFY_TARGET, "request_grant", &request, t)
+            .unwrap();
+        let ticket = json!({"ticket":grant["ticket"]});
+        let scope = current_scope(&m);
+        m.phone(
+            sign(
+                &scope,
+                if reason == "deny" {
+                    "deny"
+                } else {
+                    "verify-grant"
+                },
+            ),
+            t,
+        )
+        .unwrap();
+        match reason {
+            "revoke" => {
+                m.phone(sign(&scope, "revoke"), t).unwrap();
+            }
+            "pause" => {
+                m.phone(sign(&scope, devkey_protocol::PAUSE_ENVIRONMENT), t)
+                    .unwrap();
+            }
+            "sleep" => fake.slept.store(3, Ordering::SeqCst),
+            "stop" => m.stop(),
+            "disk" => fake.full.store(true, Ordering::SeqCst),
+            "disconnect" => m.finish("s"),
+            _ => {}
+        }
+        let at = if reason == "expiry" { t + 60 } else { t + 1 };
+        assert!(
+            m.grant_tool("s", VERIFY_TARGET, "verify_grant", &ticket, at)
+                .is_err(),
+            "{reason}"
+        );
+        let state = m
+            .grant_tool("s", VERIFY_TARGET, "get_status", &json!({}), at)
+            .unwrap();
+        if reason == "disconnect" {
+            assert!(state["grant"].is_null());
+            continue;
+        }
+        if reason == "disk" {
+            assert_eq!(state["grant"]["taskState"], "failed");
+            fake.full.store(false, Ordering::SeqCst);
+            assert!(
+                m.grant_tool("s", VERIFY_TARGET, "verify_grant", &ticket, at)
+                    .is_err()
+            );
+            continue;
+        }
+        assert!(matches!(
+            state["grant"]["state"].as_str(),
+            Some("lapsed" | "rejected")
+        ));
+        if let Ok(late) = m.grant_tool("s", VERIFY_TARGET, "request_grant", &request, at) {
+            assert_eq!(late, state["grant"]);
+        }
+    }
+}

@@ -60,6 +60,35 @@ async fn observe<H: Handler>(
     window: Duration,
     step: Duration,
 ) -> Result<Value> {
+    poll(authority, window, step, |manager| {
+        if let Some(ticket) = args["ticket"].as_str() {
+            manager.ticket_status(session, ticket, now())
+        } else {
+            manager.local(session, "mac_status", args.clone(), now())
+        }
+    })
+    .await
+}
+
+pub async fn wait_grant<H: Handler>(
+    authority: &Mutex<Manager<H>>,
+    session: &str,
+    resource: &str,
+    args: &Value,
+) -> Result<Value> {
+    let (status, window) = parse(args, "ticket", TICKET_DEFAULT_SECONDS)?;
+    poll(authority, window, STEP, |manager| {
+        manager.grant_tool(session, resource, "wait_for_approval", &status, now())
+    })
+    .await
+}
+
+async fn poll<H: Handler>(
+    authority: &Mutex<Manager<H>>,
+    window: Duration,
+    step: Duration,
+    read: impl Fn(&mut Manager<H>) -> Result<Value>,
+) -> Result<Value> {
     let deadline = Instant::now() + window;
     loop {
         // Reuse the authority's exact argument, session and state checks,
@@ -71,11 +100,7 @@ async fn observe<H: Handler>(
             } else {
                 timeout_at(deadline, authority.lock()).await.context(busy)?
             };
-            if let Some(ticket) = args["ticket"].as_str() {
-                manager.ticket_status(session, ticket, now())?
-            } else {
-                manager.local(session, "mac_status", args.clone(), now())?
-            }
+            read(&mut manager)?
         };
         if !matches!(grant["state"].as_str(), Some("waiting" | "pending"))
             || Instant::now() >= deadline

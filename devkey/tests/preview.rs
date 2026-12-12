@@ -1220,3 +1220,93 @@ fn desktop_sender_requires_parent_and_exits_on_disconnect_before_keychain() {
         assert_eq!(events, if give_reply { vec![4] } else { vec![] });
     }
 }
+
+#[test]
+fn grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request() {
+    use std::os::unix::net::UnixStream;
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let key = || {
+        let key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        B64.encode(key.verifying_key().to_encoded_point(false).as_bytes())
+    };
+    assert!(
+        home.command()
+            .args(["init", "Check", &format!("{}.{}", key(), key())])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        home.0.join("gateway.json"),
+        include_str!("../macos/gateway.example.json"),
+    )
+    .unwrap();
+    let _daemon = home.spawn(&["serve"]);
+    let path = home.0.join("control.sock");
+    wait_for(|| path.exists());
+    let empty = || {
+        let out = home.command().arg("status").output().unwrap();
+        out.status.success()
+            && serde_json::from_slice::<Value>(&out.stdout).unwrap()["grants"] == json!([])
+    };
+    let request = json!({"why":"test grant cancellation"});
+    let tool = |name: &str, args: Value| json!({"kind":"grant-tool","resource":"verify|demo|openai|gateway.example.com|once","name":name,"args":args});
+    for kind in ["gateway", "tool"] {
+        let mut stream = BufReader::new(UnixStream::connect(&path).unwrap());
+        stream
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            tool("request_grant", request.clone())
+        )
+        .unwrap();
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        let pending = serde_json::from_str::<Value>(&line).unwrap()["result"].clone();
+        assert_eq!(pending["state"], "pending");
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            json!({"kind":kind,"name":"mac_current_task","args":{"action":"list"}})
+        )
+        .unwrap();
+        line.clear();
+        assert_eq!(stream.read_line(&mut line).unwrap(), 0);
+        wait_for(empty);
+    }
+    let cmd = ["grant-mcp", "demo", "openai", "gateway.example.com"];
+    let mut mcp = home.spawn(&cmd);
+    let pending = mcp.tool("request_grant", request);
+    let mut other = home.spawn(&cmd);
+    let params =
+        json!({"name":"wait_for_approval","arguments":{"ticket":pending["ticket"],"seconds":50}});
+    assert_eq!(other.rpc("tools/call", params.clone())["isError"], true);
+    for name in [
+        "mac_perform",
+        "provider_read_models",
+        "collect",
+        "renew",
+        "grant-status",
+        "resume-environment",
+    ] {
+        assert_eq!(
+            mcp.rpc("tools/call", json!({"name":name,"arguments":{}}))["isError"],
+            true
+        );
+    }
+    writeln!(
+        mcp.0.stdin.as_mut().unwrap(),
+        "{}",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":params})
+    )
+    .unwrap();
+    sleep(Duration::from_millis(100));
+    drop(mcp);
+    wait_for(empty);
+    let log = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
+    assert_eq!(log.matches("finished").count(), 3);
+    assert!(!log.contains("gateway_issued"));
+}

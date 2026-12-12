@@ -13,6 +13,19 @@ fn fresh() -> String {
 }
 
 impl Ticket {
+    pub(super) fn new() -> Self {
+        Self {
+            current: fresh(),
+            previous: None,
+        }
+    }
+    pub(super) fn value(&self) -> &str {
+        &self.current
+    }
+    pub(super) fn permits_edit(&self, presented: &Value, same_reason: bool) -> bool {
+        presented == &self.current
+            || (same_reason && self.previous.as_ref().is_some_and(|p| presented == p))
+    }
     pub(super) fn rotate(&mut self) {
         self.previous = Some(std::mem::replace(&mut self.current, fresh()));
     }
@@ -78,10 +91,7 @@ impl<H: Handler> Manager<H> {
                     && g.scope.operation != GATEWAY
             })
             .context("not the current task")?;
-        g.ticket.get_or_insert_with(|| Ticket {
-            current: fresh(),
-            previous: None,
-        });
+        g.ticket.get_or_insert_with(Ticket::new);
         g.ticket_reply()
     }
 
@@ -92,9 +102,7 @@ impl<H: Handler> Manager<H> {
         // Only an exact retry of the last edit may recover its lost reply.
         // A stale ticket cannot change text or observe the new decision.
         ensure!(
-            presented == &ticket.current
-                || (ticket.previous.as_ref().is_some_and(|p| presented == p)
-                    && args["why"] == g.scope.reason),
+            ticket.permits_edit(presented, args["why"] == g.scope.reason),
             "unknown ticket"
         );
         let change =

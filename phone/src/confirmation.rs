@@ -70,6 +70,7 @@ impl Last {
             PAUSE_ENVIRONMENT if reply.state == "revoked" => "暂停环境",
             "once" => "允许一次",
             "session" => "允许本次会话",
+            devkey_protocol::grant::VERIFY => "允许本机校验一次",
             "issue" => "签发测试令牌",
             "renewable" => "允许续期",
             catalog::ACTION => "允许读取模型列表",
@@ -78,6 +79,12 @@ impl Last {
         let state = match reply.state.as_str() {
             "denied" if self.action == "deny" => "已拒绝",
             "revoked" => "已撤销",
+            "verified" if self.action == devkey_protocol::grant::VERIFY => {
+                "本机校验通过，令牌已注销"
+            }
+            "failed" if self.action == devkey_protocol::grant::VERIFY => {
+                "未确认校验成功，授权已结束"
+            }
             "spent" => "次数已用完",
             "expired" => "已过期",
             "finished" => "会话任务已结束",

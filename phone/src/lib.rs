@@ -90,7 +90,14 @@ impl Entry {
                     || self.scope.operation.starts_with("network.")
             }
             ("waiting", catalog::ACTION) => self.scope.operation == catalog::OPERATION,
-            ("waiting", "issue" | "renewable") => self.scope.operation == grant::OPERATION,
+            ("waiting", "issue" | "renewable") => {
+                self.scope.operation == grant::OPERATION
+                    && grant::parse(&self.scope.resource).is_some()
+            }
+            ("waiting", grant::VERIFY) => {
+                self.scope.operation == grant::OPERATION
+                    && grant::parse_verification(&self.scope.resource).is_some()
+            }
             ("waiting", "session") => self.scope.operation == "service.restart",
             _ => false,
         }
@@ -191,7 +198,9 @@ fn valid_scope(s: &Scope, mac: &str) -> bool {
             && label(&s.resource)
             && (s.resource == "preview"
                 || (s.resource.starts_with("devkey.test.") && s.resource.len() > 12)))
-            || (s.operation == grant::OPERATION && grant::parse(&s.resource).is_some())
+            || (s.operation == grant::OPERATION
+                && (grant::parse(&s.resource).is_some()
+                    || grant::parse_verification(&s.resource).is_some()))
             || (s.operation == catalog::OPERATION && catalog::parse(&s.resource).is_some())
             || Network::parse(&s.operation, &s.resource).is_some())
         && devkey_protocol::valid_reason(&s.reason)
@@ -256,6 +265,10 @@ fn describe(e: &Entry) -> String {
             provider.name(),
             provider.endpoint()
         )
+    } else if gateway && let Some((env, provider, host)) = grant::parse_verification(&s.resource) {
+        format!(
+            "Codex · 本机测试网关校验\n服务 {provider} · 环境 {env}\n目标 https://{host}\n60 秒内允许校验一次。令牌仅在本机服务内使用，随即注销。不会访问外部服务或续期。"
+        )
     } else if gateway {
         let Some((env, provider, host)) = grant::parse(&s.resource) else {
             return "无效的网关申请".into();
@@ -294,6 +307,8 @@ fn describe(e: &Entry) -> String {
         } else {
             "已批准一次读取 · 可撤销".into()
         }
+    } else if e.state == "active" && gateway && grant::parse_verification(&s.resource).is_some() {
+        "已批准本机校验一次 · 可撤销".into()
     } else if e.state == "active" && gateway {
         "已批准测试令牌 · 可撤销".into()
     } else if e.state == "active" {
@@ -652,7 +667,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let allowed =
         move |kind: &'static str| rows.with(|list| list.first().is_some_and(|e| e.offers(kind)));
     let action = move |label: &'static str, kind: &'static str| {
-        let primary = matches!(kind, "inbox" | "once" | "issue");
+        let primary = matches!(kind, "inbox" | "once" | "issue" | grant::VERIFY);
         button()
             .disabled(move || busy.get())
             .disabled_style(|style| style.opacity(0.5))
@@ -940,6 +955,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             .child(when(
                 move || allowed(catalog::ACTION),
                 move || action("允许读取一次 · 60 秒内有效", catalog::ACTION),
+            ))
+            .child(when(
+                move || allowed(grant::VERIFY),
+                move || action("允许本机校验一次 · 60 秒内", grant::VERIFY),
             ))
             .child(when(
                 move || allowed("issue"),
