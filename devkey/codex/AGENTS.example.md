@@ -28,6 +28,8 @@
 
 仅选择 mac_list_operations 中登记的网络操作。用 mac_request_network 传 operation 和 reason，不提供地址或命令。服务会先检查初始设置。目标已启用或无法确认初始状态时停止，不得自行重设或绕过检查。
 
+HTTP、HTTPS 和 SOCKS 是三个独立开关。即使服务和端口相同，也要逐项核对 operation 和 resource。network.http 只切换 HTTP，network.https 只切换 HTTPS。不得自动扩大测试范围或并发申请，核对上一轮恢复后再按用户指定的范围继续。无法确认测试代理可信或网络恢复时停止。
+
 网络审批只授权一次 mac_perform。在 active 时执行并核对 ok、auditRecorded 和 applied。继续同一任务的每轮测试前用 mac_current_task 检查 grant.state 为 applied、networkConfirmed 为真、secondsLeft 足够，并核对原回执与目标。符合时直接测试，不再次执行网络变更。检查失败或时间不足时结束任务。配置状态不代表流量验证成功。执行后尽快调用 mac_finish，最长约 5 分钟后服务会尝试恢复。
 
 ### 模型列表

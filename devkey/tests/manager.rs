@@ -1563,3 +1563,95 @@ fn discovery_distinguishes_external_reads_in_preview() {
     );
     assert_eq!(m.snapshot()["grants"], json!([]));
 }
+
+#[test]
+fn shared_proxy_endpoint_does_not_share_approval_or_restore_the_other_switch() {
+    #[derive(Clone)]
+    struct Switches {
+        http: Arc<AtomicBool>,
+        https: Arc<AtomicBool>,
+    }
+    impl Switches {
+        fn switch(&self, target: &Network) -> &AtomicBool {
+            match target {
+                Network::Http { .. } => &self.http,
+                Network::Https { .. } => &self.https,
+                _ => panic!("unexpected network setting"),
+            }
+        }
+    }
+    impl Platform for Switches {
+        fn active(&mut self, target: &Network) -> anyhow::Result<bool> {
+            Ok(self.switch(target).load(Ordering::SeqCst))
+        }
+        fn set(&mut self, target: &Network, on: bool) -> anyhow::Result<()> {
+            assert_ne!(self.switch(target).swap(on, Ordering::SeqCst), on);
+            Ok(())
+        }
+    }
+    let http = Network::Http {
+        service: "LAN".into(),
+        port: 8080,
+    };
+    let https = Network::Https {
+        service: "LAN".into(),
+        port: 8080,
+    };
+    for (target, other) in [(&http, &https), (&https, &http)] {
+        let dir = Temp::new();
+        let driver = Switches {
+            http: Arc::default(),
+            https: Arc::default(),
+        };
+        // The other switch belongs to the operator, even on the same port.
+        driver.switch(other).store(true, Ordering::SeqCst);
+        let recover = || Controller::recover(&dir.0, Box::new(driver.clone())).unwrap();
+        assert!(
+            recover()
+                .configure(vec![target.clone(), target.clone()])
+                .is_err()
+        );
+        let mut manager = Manager::new(config(), Fake::default(), false)
+            .unwrap()
+            .with_network(
+                recover()
+                    .configure(vec![http.clone(), https.clone()])
+                    .unwrap(),
+            );
+        let t = now();
+        let ask = |p: &Network| json!({"operation":p.operation(),"reason":"test one switch"});
+        assert!(
+            manager
+                .local("a", "mac_request_network", ask(other), t)
+                .is_err()
+        );
+        let g = manager
+            .local("a", "mac_request_network", ask(target), t)
+            .unwrap();
+        let scope: Scope = serde_json::from_value(g["scope"].clone()).unwrap();
+        let mut wrong = scope.clone();
+        wrong.operation = other.operation().into();
+        assert_eq!(scope.resource, other.resource(true));
+        assert!(manager.phone(sign(&wrong, "once"), t).is_err());
+        assert!(manager.phone(sign(&scope, "session"), t).is_err());
+        manager.phone(sign(&scope, "once"), t).unwrap();
+        let reply = manager
+            .local(
+                "a",
+                "mac_perform",
+                json!({"id":scope.id,"callId":"apply"}),
+                t,
+            )
+            .unwrap();
+        assert_eq!(reply["state"], "applied");
+        assert!(driver.switch(target).load(Ordering::SeqCst));
+        assert!(driver.switch(other).load(Ordering::SeqCst));
+        assert!(manager.phone(sign(&wrong, "revoke"), t).is_err());
+        drop(manager);
+        let fresh = recover();
+        assert_eq!(fresh.startup_event(), Some("network_restored"));
+        assert!(!driver.switch(target).load(Ordering::SeqCst));
+        assert!(driver.switch(other).load(Ordering::SeqCst));
+        assert!(!dir.0.join("pending-network.json").exists());
+    }
+}

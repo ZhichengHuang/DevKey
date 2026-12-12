@@ -78,6 +78,8 @@ pub struct Phone {
 pub enum Network {
     Dns { service: String },
     Socks { service: String, port: u16 },
+    Http { service: String, port: u16 },
+    Https { service: String, port: u16 },
     Vpn { uuid: String },
 }
 
@@ -93,7 +95,9 @@ impl Network {
         }
         match self {
             Self::Dns { service } => service_ok(service),
-            Self::Socks { service, port } => service_ok(service) && *port >= 1024,
+            Self::Socks { service, port }
+            | Self::Http { service, port }
+            | Self::Https { service, port } => service_ok(service) && *port >= 1024,
             Self::Vpn { uuid } => {
                 uuid.len() == 36
                     && uuid.bytes().enumerate().all(|(i, b)| {
@@ -110,6 +114,8 @@ impl Network {
         match self {
             Self::Dns { .. } => "network.dns",
             Self::Socks { .. } => "network.socks",
+            Self::Http { .. } => "network.http",
+            Self::Https { .. } => "network.https",
             Self::Vpn { .. } => "network.vpn",
         }
     }
@@ -117,7 +123,9 @@ impl Network {
         let mode = if preview { "preview" } else { "system" };
         let target = match self {
             Self::Dns { service } => format!("{service}|127.0.0.1"),
-            Self::Socks { service, port } => format!("{service}|127.0.0.1:{port}"),
+            Self::Socks { service, port }
+            | Self::Http { service, port }
+            | Self::Https { service, port } => format!("{service}|127.0.0.1:{port}"),
             Self::Vpn { uuid } => uuid.clone(),
         };
         format!("{mode}|{target}|{LEASE_SECONDS}s")
@@ -127,11 +135,21 @@ impl Network {
         let mut parts = resource.split('|');
         let preview = parts.next()? == "preview";
         let target = parts.next()?.to_string();
+        let proxy = parts.next();
+        let port = || proxy?.strip_prefix("127.0.0.1:")?.parse::<u16>().ok();
         let profile = match op {
             "network.dns" => Self::Dns { service: target },
             "network.socks" => Self::Socks {
                 service: target,
-                port: parts.next()?.strip_prefix("127.0.0.1:")?.parse().ok()?,
+                port: port()?,
+            },
+            "network.http" => Self::Http {
+                service: target,
+                port: port()?,
+            },
+            "network.https" => Self::Https {
+                service: target,
+                port: port()?,
             },
             "network.vpn" => Self::Vpn { uuid: target },
             _ => return None,

@@ -38,6 +38,15 @@ jobs:
         run: |
           cargo test --manifest-path gateway/Cargo.toml --locked
           cargo check --manifest-path gateway/Cargo.toml --lib --target wasm32-unknown-unknown --locked
+      - name: Verify macOS proxy command names without reading or changing settings
+        run: |
+          help="$(/usr/sbin/networksetup -help 2>&1 || true)"
+          for proxy in webproxy securewebproxy socksfirewallproxy; do
+            for flag in "-get$proxy" "-set${proxy}state"; do
+              grep -Eq "(^|[[:space:]])${flag}([[:space:]]|$)" <<< "$help"
+              echo "Confirmed $flag in networksetup help"
+            done
+          done
       - name: Authority and preview integration
         run: |
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin
@@ -70,7 +79,7 @@ jobs:
       - name: Issue and revoke a grant with the archived Mac helper
         run: |
           DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey" cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test preview local_grant_pipe_and_encrypted_phone_approval
-      - name: Call the archived helper through Codex and revoke a SOCKS preview
+      - name: Test DNS, HTTP, HTTPS, SOCKS and VPN previews through Codex with the archived helper
         run: |
           tools="$(mktemp -d)"
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \

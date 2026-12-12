@@ -87,7 +87,13 @@ fn codex_discovers_and_calls_devkey() {
             rules["service.restart"]["options"][1],
             json!({"action":"session","maxUses":10,"validSeconds":1800})
         );
-        for op in ["network.socks", "network.vpn", "network.dns"] {
+        for op in [
+            "network.socks",
+            "network.http",
+            "network.https",
+            "network.vpn",
+            "network.dns",
+        ] {
             assert_eq!(
                 rules[op],
                 json!({

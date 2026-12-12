@@ -129,7 +129,7 @@ fn codex_to_bridge_and_back() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        5
     );
     // Disconnect while the server is waiting. Another client cannot
     // observe the request, and the abandoned phone signature must fail.
@@ -163,7 +163,7 @@ fn codex_to_bridge_and_back() {
         let summary: Value = serde_json::from_slice(&res.stdout).unwrap();
         assert_eq!(summary["preview"], true);
         let checks = summary["checks"].as_array().unwrap();
-        assert_eq!(checks.len(), 3);
+        assert_eq!(checks.len(), 5);
         assert!(checks.iter().all(|check| check["readiness"] == state));
     };
     check("ready");
@@ -183,6 +183,8 @@ fn codex_to_bridge_and_back() {
         ("network.socks", "crash"),
         ("network.dns", "broken_config"),
         ("network.vpn", "broken_policy"),
+        ("network.http", "disconnect"),
+        ("network.https", "crash"),
         ("network.dns", "terminate"),
     ] {
         let g = mcp.tool(
@@ -325,7 +327,7 @@ fn codex_to_bridge_and_back() {
     assert!(authority.0.wait().unwrap().success());
     drop(mcp);
     let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
-    assert_eq!(audit.matches("network_restored").count(), 7);
+    assert_eq!(audit.matches("network_restored").count(), 9);
 }
 
 #[test]

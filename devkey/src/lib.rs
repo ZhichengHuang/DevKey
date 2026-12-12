@@ -47,7 +47,9 @@ fn approval_options(operation: &str) -> &'static [ApprovalOption] {
                 valid_seconds: 1800,
             },
         ],
-        "network.dns" | "network.socks" | "network.vpn" => &[ONCE],
+        "network.dns" | "network.socks" | "network.http" | "network.https" | "network.vpn" => {
+            &[ONCE]
+        }
         models::OPERATION => &[ApprovalOption {
             action: models::ACTION,
             max_uses: 1,

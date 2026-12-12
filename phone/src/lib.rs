@@ -269,6 +269,12 @@ fn describe(e: &Entry) -> String {
         let change = match profile {
             Network::Dns { service } => format!("{service} · DNS → 127.0.0.1"),
             Network::Socks { service, port } => format!("{service} · 启用 SOCKS 127.0.0.1:{port}"),
+            Network::Http { service, port } => {
+                format!("{service} · 启用 HTTP 代理 127.0.0.1:{port}\n只变更 HTTP 开关")
+            }
+            Network::Https { service, port } => {
+                format!("{service} · 启用 HTTPS 代理 127.0.0.1:{port}\n只变更 HTTPS 开关")
+            }
             Network::Vpn { uuid } => format!("连接 VPN · {uuid}"),
         };
         format!("{mode}\n{change}\n仅限一次 · 5 分钟后尝试恢复")

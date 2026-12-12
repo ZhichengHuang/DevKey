@@ -327,6 +327,9 @@ mod checks {
             "network.dns:system|-Wi-Fi|127.0.0.1|300s",
             "network.socks:system|Wi-Fi|127.0.0.1:80|300s",
             "network.socks:system|Wi-Fi|localhost:1080|300s",
+            "network.http:system|Wi-Fi|127.0.0.1:8080|600s",
+            "network.https:preview|Wi-Fi|127.0.0.1:8080|300s",
+            "network.https:system|Wi-Fi|proxy.example.org:8080|300s",
             "network.vpn:system|profile|300s",
             "service.restart:system|Wi-Fi|127.0.0.1|300s",
         ] {

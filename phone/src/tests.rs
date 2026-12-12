@@ -201,6 +201,22 @@ fn network_proposals_are_exact_and_single_use() {
     assert!(request(&mac, Some(&entry), PAUSE_ENVIRONMENT, t, fake).is_err());
     assert!(request(&mac, Some(&entry), "session", t, fake).is_err());
     assert!(request(&mac, Some(&entry), "once", t, fake).is_ok());
+    let mut codes = vec![entry.scope.check_code()];
+    for name in ["HTTP", "HTTPS"] {
+        let mut proxy = entry.clone();
+        proxy.scope.operation = format!("network.{}", name.to_ascii_lowercase());
+        let description = describe(&proxy);
+        assert!(description.contains(&format!("启用 {name} 代理 127.0.0.1:1080")));
+        assert!(description.contains(&format!("只变更 {name} 开关")));
+        assert!(!codes.contains(&proxy.scope.check_code()));
+        codes.push(proxy.scope.check_code());
+        assert!(request(&mac, Some(&proxy), "once", t, fake).is_ok());
+        assert!(request(&mac, Some(&proxy), "session", t, fake).is_err());
+        proxy.state = "applied".into();
+        assert!(request(&mac, Some(&proxy), "revoke", t, fake).is_ok());
+        proxy.scope.resource = "system|Wi-Fi|127.0.0.1:80|300s".into();
+        assert!(request(&mac, Some(&proxy), "revoke", t, fake).is_err());
+    }
     entry.state = "applied".into();
     assert!(entry.offers("revoke") && !entry.offers("once") && !entry.offers("deny"));
     assert!(request(&mac, Some(&entry), "revoke", t, fake).is_ok());

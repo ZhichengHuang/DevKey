@@ -157,8 +157,9 @@ fn describe_checks(state: &serde_json::Value, system: bool) -> Result<String> {
         let service = || target["service"].as_str().ok_or("缺少网络服务名");
         let name = match target["kind"].as_str() {
             Some("dns") => format!("DNS · {}", service()?),
-            Some("socks") => format!(
-                "SOCKS · {} · 127.0.0.1:{}",
+            Some(kind @ ("socks" | "http" | "https")) => format!(
+                "{} · {} · 127.0.0.1:{}",
+                kind.to_ascii_uppercase(),
                 service()?,
                 target["port"].as_u64().ok_or("缺少端口")?
             ),
@@ -564,12 +565,16 @@ mod tests {
             "checks":[
                 {"target":{"kind":"dns","service":"Wi-Fi"},"readiness":"already_active"},
                 {"target":{"kind":"socks","service":"LAN","port":1080},"readiness":"ready"},
+                {"target":{"kind":"http","service":"LAN","port":8080},"readiness":"ready"},
+                {"target":{"kind":"https","service":"LAN","port":8080},"readiness":"already_active"},
                 {"target":{"kind":"vpn","uuid":"test"},"readiness":"unknown"}]});
         let summary = describe_checks(&report, false).unwrap();
         for detail in [
             "仅模拟",
             "已经启用",
-            "127.0.0.1:1080",
+            "SOCKS · LAN · 127.0.0.1:1080",
+            "HTTP · LAN · 127.0.0.1:8080 · 可申请",
+            "HTTPS · LAN · 127.0.0.1:8080 · 已经启用",
             "可申请",
             "暂不可申请",
         ] {

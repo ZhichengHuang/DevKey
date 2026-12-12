@@ -86,7 +86,7 @@ fn describe(state: Option<Value>) -> (String, String, String) {
                 "测试网关已批准 · 可撤销".to_string()
             }
             Some("active") => format!("已批准 · 剩余 {} 次", g["remaining"]),
-            Some("applied") => "测试中 · 5 分钟后自动恢复".into(),
+            Some("applied") => "测试中 · 最长 5 分钟后尝试恢复".into(),
             Some("denied") => "已拒绝".into(),
             Some("spent") => "次数已用完".into(),
             Some("expired") => "已过期".into(),

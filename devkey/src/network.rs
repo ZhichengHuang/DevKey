@@ -114,7 +114,7 @@ fn parse_state(target: &Network, body: &str) -> Result<bool> {
                 return Ok(true);
             }
         }
-        Network::Socks { port, .. } => {
+        Network::Socks { port, .. } | Network::Http { port, .. } | Network::Https { port, .. } => {
             // Keep the existing server, port and authentication settings intact.
             for (on, flag) in [(true, "Yes"), (false, "No")] {
                 if body
@@ -149,6 +149,29 @@ fn settled_vpn(
         }
     }
 }
+// The proxy endpoints are preconfigured by the operator. Only inspect or
+// toggle one switch. Never pass server, port, credentials or PAC settings
+// to a setter, even when HTTP and HTTPS share the same endpoint.
+fn proxy_args(target: &Network, change: Option<bool>) -> Result<Vec<&str>> {
+    ensure!(target.valid(), "bad proxy target");
+    let (service, get, set) = match target {
+        Network::Socks { service, .. } => (
+            service,
+            "-getsocksfirewallproxy",
+            "-setsocksfirewallproxystate",
+        ),
+        Network::Http { service, .. } => (service, "-getwebproxy", "-setwebproxystate"),
+        Network::Https { service, .. } => {
+            (service, "-getsecurewebproxy", "-setsecurewebproxystate")
+        }
+        _ => bail!("not a proxy"),
+    };
+    Ok(match change {
+        None => vec![get, service],
+        Some(on) => vec![set, service, if on { "on" } else { "off" }],
+    })
+}
+
 /// Independently read the registered setting, including from the ordinary
 /// operator account in an installed-system test. No general command interface.
 pub fn observe_macos(target: &Network) -> Result<bool> {
@@ -158,7 +181,9 @@ pub fn observe_macos(target: &Network) -> Result<bool> {
     );
     let body = match target {
         Network::Dns { service } => invoke(SETUP, &["-getdnsservers", service])?,
-        Network::Socks { service, .. } => invoke(SETUP, &["-getsocksfirewallproxy", service])?,
+        Network::Socks { .. } | Network::Http { .. } | Network::Https { .. } => {
+            invoke(SETUP, &proxy_args(target, None)?)?
+        }
         Network::Vpn { uuid } => invoke(SCUTIL, &["--nc", "status", uuid])?,
     };
     parse_state(target, &body)
@@ -194,14 +219,9 @@ impl Platform for Mac {
                     if on { "127.0.0.1" } else { "Empty" },
                 ],
             )?,
-            Network::Socks { service, .. } => run(
-                SETUP,
-                &[
-                    "-setsocksfirewallproxystate",
-                    service,
-                    if on { "on" } else { "off" },
-                ],
-            )?,
+            Network::Socks { .. } | Network::Http { .. } | Network::Https { .. } => {
+                run(SETUP, &proxy_args(target, Some(on))?)?
+            }
             Network::Vpn { uuid } => {
                 run(SCUTIL, &["--nc", if on { "start" } else { "stop" }, uuid])?
             }
@@ -289,7 +309,7 @@ impl Controller {
     }
     pub fn configure(mut self, targets: Vec<Network>) -> Result<Self> {
         ensure!(
-            targets.len() <= 3
+            targets.len() <= 5
                 && targets.iter().enumerate().all(|(i, t)| t.valid()
                     && targets[..i].iter().all(|p| p.operation() != t.operation())),
             "invalid or duplicate network target"
@@ -496,6 +516,65 @@ mod tests {
         assert!(settled_vpn(|| Ok("Invalid".into()), || panic!("unexpected wait")).is_err());
         assert!(settled_vpn(|| bail!("cannot read"), || panic!("unexpected wait")).is_err());
     }
+    #[test]
+    fn proxy_controls_only_toggle_the_matching_switch() {
+        for (kind, read, toggle) in [
+            ("http", "-getwebproxy", "-setwebproxystate"),
+            ("https", "-getsecurewebproxy", "-setsecurewebproxystate"),
+            (
+                "socks",
+                "-getsocksfirewallproxy",
+                "-setsocksfirewallproxystate",
+            ),
+        ] {
+            let op = format!("network.{kind}");
+            let (p, preview) = Network::parse(&op, "system|USB LAN|127.0.0.1:8080|300s").unwrap();
+            assert!(!preview);
+            assert_eq!(proxy_args(&p, None).unwrap(), [read, "USB LAN"]);
+            for (on, flag, value) in [(true, "Yes", "on"), (false, "No", "off")] {
+                assert_eq!(
+                    proxy_args(&p, Some(on)).unwrap(),
+                    [toggle, "USB LAN", value]
+                );
+                let exact = format!(
+                    "Enabled: {flag}\nServer: 127.0.0.1\nPort: 8080\nAuthenticated Proxy Enabled: 0"
+                );
+                assert_eq!(parse_state(&p, &exact).unwrap(), on);
+                for bad in [
+                    exact.replace("8080", "8081"),
+                    exact.replace(": 0", ": 1"),
+                    exact.replace("127.0.0.1", "localhost"),
+                    format!("{exact}\nUnexpected"),
+                ] {
+                    assert!(parse_state(&p, &bad).is_err());
+                }
+            }
+            for addr in [
+                "localhost:8080",
+                "127.0.0.1:08080",
+                "127.0.0.1:80",
+                "127.0.0.1:65536",
+                "127.0.0.2:8080",
+                "user@127.0.0.1:8080",
+                "127.0.0.1:8080|extra",
+            ] {
+                assert!(Network::parse(&op, &format!("system|USB LAN|{addr}|300s")).is_none());
+            }
+            let mut input = serde_json::to_value(p).unwrap();
+            input["server"] = serde_json::json!("127.0.0.1");
+            assert!(serde_json::from_value::<Network>(input).is_err());
+        }
+        assert!(
+            proxy_args(
+                &Network::Dns {
+                    service: "LAN".into()
+                },
+                Some(true)
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn profiles_are_exact_and_canonical() {
         let profiles: Vec<Network> =
