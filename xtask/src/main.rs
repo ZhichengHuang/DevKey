@@ -1,5 +1,6 @@
 //! Apple builds. Only mac-notarize submits to Apple. No installer, key export or root operations.
 mod distribution;
+mod ios;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -129,67 +130,12 @@ fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
     println!("{} (not notarized)", app.display());
     Ok(())
 }
-fn ios(root: &Path, dir: &Path, device: bool) -> Result<()> {
-    let mut cmd = Command::new("nsh");
-    cmd.current_dir(root.join("phone"))
-        .args([
-            "package",
-            "--target",
-            if device { "ios" } else { "ios-simulator" },
-            "--out",
-        ])
-        .arg(dir);
-    if device {
-        let profile =
-            PathBuf::from(env::var_os("DEVKEY_IOS_PROFILE").context("set DEVKEY_IOS_PROFILE")?)
-                .canonicalize()?;
-        ensure!(
-            profile.is_file() && !profile.starts_with(root),
-            "store the profile outside the repo"
-        );
-        let id = env::var("DEVKEY_IOS_ID").context("set DEVKEY_IOS_ID")?;
-        let identity = env::var("DEVKEY_IOS_IDENTITY").context("set DEVKEY_IOS_IDENTITY")?;
-        ensure!(
-            identity.starts_with("Apple Development: ")
-                || identity.starts_with("Apple Distribution: "),
-            "expected an Apple signing identity"
-        );
-        ensure!(
-            id.contains('.')
-                && id
-                    .split('.')
-                    .all(|v| !v.is_empty()
-                        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
-            "invalid bundle id"
-        );
-        cmd.args(["--id", &id, "--sign", &identity, "--profile"])
-            .arg(profile);
-    }
-    run(&mut cmd)?;
-    let output = dir.join(if device { "DevKey.ipa" } else { "DevKey.app" });
-    ensure!(output.exists(), "package missing");
-    if device {
-        run(Command::new("/usr/bin/ditto")
-            .args(["-x", "-k"])
-            .arg(&output)
-            .arg(dir.join("verify")))?;
-        let app = dir.join("verify/Payload/DevKey.app");
-        run(Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict"])
-            .arg(&app))?;
-        run(Command::new("/usr/bin/plutil")
-            .args(["-extract", "NSFaceIDUsageDescription", "raw"])
-            .arg(app.join("Info.plist")))?;
-    }
-    println!("{}", output.display());
-    Ok(())
-}
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let mode = args.next().unwrap_or_default();
     let mode = mode.to_str().context("invalid mode")?;
     let input = match mode {
-        "mac" | "mac-release" | "ios" | "ios-simulator" => None,
+        "mac" | "mac-release" | "ios" | "ios-check" | "ios-simulator" => None,
         "mac-preview-check"
         | "mac-candidate-check"
         | "mac-verify"
@@ -198,7 +144,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected mac, mac-release, ios, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
+            "expected mac, mac-release, ios-check, ios, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");
@@ -224,6 +170,12 @@ fn main() -> Result<()> {
         .parent()
         .unwrap()
         .canonicalize()?;
+    let device = matches!(mode, "ios" | "ios-check")
+        .then(|| ios::Device::check(&root))
+        .transpose()?;
+    if mode == "ios-check" {
+        return Ok(());
+    }
     let dist = root.join("dist");
     fs::create_dir_all(&dist)?;
     let dir = dist.join(format!(
@@ -231,13 +183,14 @@ fn main() -> Result<()> {
         mode,
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()
     ));
-    fs::create_dir(&dir)?;
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
     match mode {
         "mac" | "mac-release" => mac(&root, &dir, mode == "mac-release"),
         "mac-notarize" | "mac-finalize" => {
             distribution::finalize(input.as_deref().unwrap(), &dir, mode == "mac-notarize")
         }
-        _ => ios(&root, &dir, mode == "ios"),
+        _ => ios::package(&root, &dir, device),
     }
 }
 

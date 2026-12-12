@@ -19,7 +19,7 @@ const HELPER: &str = "Contents/Helpers/devkey";
 const MAIN: &str = "Contents/MacOS/DevKey";
 const TICKET: &str = "Contents/CodeResources";
 
-fn valid_team(s: &str) -> bool {
+pub(crate) fn valid_team(s: &str) -> bool {
     s.len() == 10
         && s.bytes()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
