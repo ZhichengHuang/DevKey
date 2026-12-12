@@ -137,3 +137,112 @@ fn verify_requires_matching_write_receipt_and_fresh_account_state() {
         Err(UNCERTAIN)
     );
 }
+
+fn totals() -> Value {
+    json!({"migrations":1,"definitions":9,"triggers":3,"inconsistent":0,
+        "accounts":4,"disabled":1,"sessions":8,"unrevoked":0,"approvals":0})
+}
+
+fn recovery() -> inspection::Inspection {
+    inspection::Inspection::Restore {
+        accounts: 4,
+        disabled: 1,
+        sessions: 8,
+    }
+}
+
+#[test]
+fn restore_requires_closed_plan_and_canonical_expected_totals() {
+    use inspection::Inspection;
+    let args: Vec<_> = [
+        "--expect-accounts",
+        "4",
+        "--expect-disabled",
+        "1",
+        "--expect-sessions",
+        "8",
+        "test.org",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    let (check, plan) = Inspection::parse("check-restore", &args).unwrap();
+    assert_eq!(check, recovery());
+    assert_eq!(plan, &args[6..]);
+    assert!(check.plan(false).is_ok() && check.plan(true).is_err());
+    assert!(Inspection::Site.plan(true).is_ok());
+    for i in 0..6 {
+        assert!(Inspection::parse("check-restore", &args[..i]).is_err());
+    }
+    for (index, bad) in [
+        (0, "--expect-disabled"),
+        (1, "0"),
+        (1, "+4"),
+        (1, " 4"),
+        (3, "5"),
+        (3, "01"),
+        (5, "9007199254740992"),
+        (5, "-1"),
+        (5, "0;"),
+    ] {
+        let mut changed = args.clone();
+        changed[index] = bad.into();
+        assert!(Inspection::parse("check-restore", &changed).is_err());
+    }
+}
+
+#[test]
+fn restore_distinguishes_missing_rows_and_remaining_session_or_approval() {
+    let row = totals();
+    assert_eq!(
+        recovery().verify(&row).unwrap(),
+        "check-restore verified. accounts=4 disabled=1 sessions=8 unrevoked_sessions=0 approvals=0"
+    );
+    for (field, value) in [
+        ("accounts", 3),
+        ("disabled", 0),
+        ("sessions", 7),
+        ("unrevoked", 1),
+        ("approvals", 1),
+    ] {
+        let mut changed = row.clone();
+        changed[field] = json!(value);
+        assert!(inspection::Inspection::Site.verify(&changed).is_ok());
+        assert!(recovery().verify(&changed).is_err());
+    }
+}
+
+#[test]
+fn inspection_refuses_incomplete_inconsistent_or_untrusted_results() {
+    for (field, value) in [
+        ("migrations", json!(0)),
+        ("definitions", json!(8)),
+        ("triggers", json!(4)),
+        ("inconsistent", json!(1)),
+        ("disabled", json!(5)),
+        ("unrevoked", json!(9)),
+        ("approvals", json!(-1)),
+        ("sessions", json!("8")),
+        ("accounts", json!(9007199254740992u64)),
+    ] {
+        let mut row = totals();
+        row[field] = value;
+        assert!(inspection::Inspection::Site.verify(&row).is_err());
+        assert!(recovery().verify(&row).is_err());
+    }
+    for field in totals().as_object().unwrap().keys() {
+        let mut row = totals();
+        row.as_object_mut().unwrap().remove(field);
+        assert!(inspection::Inspection::Site.verify(&row).is_err());
+    }
+}
+
+#[test]
+fn inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions() {
+    let sql = inspection::query();
+    assert!(sql.starts_with("SELECT") && !sql.contains(';'));
+    assert_eq!(sql.matches("CREATE TABLE ").count(), 4);
+    assert_eq!(sql.matches("CREATE TRIGGER ").count(), 3);
+    assert_eq!(sql.matches("CREATE INDEX ").count(), 2);
+    assert!(sql.len() < 8192);
+}

@@ -78,7 +78,7 @@ unzip -n DevKey-accounts.zip -d "$plan/accounts"
 (cd "$plan/accounts" && npx wrangler@4.173.1 deploy --dry-run --config wrangler.toml)
 ```
 
-此时已有私有 `accounts/wrangler.toml`，不要再用样例覆盖。预演应显示专用数据库、AUTH_LIMIT、账号域名对应的 AUDIENCE 和 closed。使用 [Worker 首次上线流程](../cloud/PACKAGE.md#首次上线)核对账号、迁移与部署，命令中的数据库名必须换成计划中的名称。预演不验证数据库归属。切换至按账号批准注册时，需在原参数数组中追加一次 `--registration approved` 并用 check 复核新配置。保持原参数会报告模式不匹配。复核后按前述说明重新部署。使用 [Rust 账号管理命令](admin/README.md)可查询单个账号、批准注册、取消待用批准或停用已注册账号。这个命令另行编译并调用 Wrangler。
+此时已有私有 `accounts/wrangler.toml`，不要再用样例覆盖。预演应显示专用数据库、AUTH_LIMIT、账号域名对应的 AUDIENCE 和 closed。使用 [Worker 首次上线流程](../cloud/PACKAGE.md#首次上线)核对账号、迁移与部署，命令中的数据库名必须换成计划中的名称。预演不验证数据库归属。切换至按账号批准注册时，需在原参数数组中追加一次 `--registration approved` 并用 check 复核新配置。保持原参数会报告模式不匹配。复核后按前述说明重新部署。使用 [Rust 账号管理命令](admin/README.md)可查询单个账号、批准注册、取消待用批准或停用已注册账号。这个命令另行编译并调用 Wrangler。站点上线和备份恢复后，可先做[只读检查](admin/README.md#站点检查与备份恢复)，核对迁移、触发器及会话清理。
 
 | 选项 | 每项参数 | 域名和隔离要求 |
 | --- | --- | --- |

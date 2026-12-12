@@ -25,11 +25,19 @@ def intercept():
         if not sql.startswith("SELECT"):
             with open("writes", "a", encoding="ascii") as audit:
                 audit.write("attempt\n")
+        if os.getenv("SWAP_TRIGGER") and sql.startswith("UPDATE accounts"):
+            con.execute("DROP TRIGGER disable_sessions")
+            con.execute("CREATE TRIGGER disable_sessions AFTER UPDATE ON accounts BEGIN SELECT 1; END")
         if os.getenv("CHANGE") and sql.startswith("DELETE"):
             con.execute("UPDATE registration_approvals SET expires=expires+1")
         if os.getenv("LATE") and sql.startswith("INSERT"):
             now = con.execute("SELECT unixepoch()").fetchone()[0]
             con.create_function("unixepoch", 0, lambda: now + 121)
+        if os.getenv("INSPECT"):
+            assert sql.startswith("SELECT") and ";" not in sql
+            con.execute("PRAGMA query_only=ON")
+            if os.getenv("DRIFT"):
+                cfg.write_bytes(cfg.read_bytes().replace(b"28170", b"28171"))
         rows = [dict(r) for r in con.execute(sql)]
     if os.getenv("LOST") and sql.startswith("UPDATE"):
         sys.exit("private-response-canary")
@@ -50,6 +58,46 @@ def check(root, directory):
     for path in sorted((root / "cloud/migrations").glob("*.sql")):
         db.executescript(path.read_text())
     first, second = "A" * 43, "B" * 42 + "I"
+
+    # Inspect a real SQLite snapshot through the CLI, using a separate
+    # branch of the simulated Wrangler transport with query_only enabled.
+    def inspect(action, expected, *counts, remote=False, changed=False):
+        flags = []
+        if counts:
+            assert len(counts) == 3
+            for field, n in zip(["accounts", "disabled", "sessions"], counts):
+                flags.extend(["--expect-" + field, str(n)])
+        cfg = directory / "plan/accounts/wrangler.toml"
+        original = cfg.read_bytes()
+        before = list(db.iterdump())
+        settings = env | {"INSPECT": "1"}
+        if remote:
+            settings["SIMULATE_CONFIRM"] = "yes"
+        if changed:
+            settings["DRIFT"] = "yes"
+        try:
+            result = subprocess.run([bins / "devkey-accounts", action,
+                                     "--remote" if remote else "--local", *flags, *args],
+                                    cwd=directory, env=settings, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=10)
+            assert all(v not in result.stdout + result.stderr for v in (first, second, "canary"))
+            if expected is None:
+                assert result.returncode != 0 and not result.stdout
+            else:
+                assert result.returncode == 0 and result.stdout.strip() == expected, result.stderr
+            assert before == list(db.iterdump())
+        finally:
+            if changed:
+                cfg.write_bytes(original)
+
+    with db:
+        db.execute("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        for i, path in enumerate(sorted((root / "cloud/migrations").glob("*.sql")), 1):
+            db.execute("INSERT INTO d1_migrations VALUES (?,?)", (i, path.name))
+    empty = "check-site verified. accounts=0 disabled=0 sessions=0 unrevoked_sessions=0 approvals=0"
+    inspect("check-site", empty)
+    inspect("check-site", None, changed=True)
+    inspect("check-restore", None, 0, 0, 0)  # Approved registration is still configured.
 
     def run(action, expected, owner=first, mode="--local", **extra):
         proc = subprocess.run([bins / "devkey-accounts", action, mode, *args],
@@ -131,10 +179,54 @@ def check(root, directory):
     run("approve", None)
     run("disable", None)
     run("status", "account=enabled approval=none active_sessions=1", second)
+    # Reuse the two test accounts after the first was disabled. Verify a
+    # closed plan and keep stale session commitments during the restore.
+    cfg = directory / "plan/accounts/wrangler.toml"
+    cfg.write_bytes(cfg.read_bytes().replace(b'REGISTRATION = "approved"', b'REGISTRATION = "closed"'))
+    del args[-2:]
+    inspect("check-site", "check-site verified. accounts=2 disabled=1 sessions=2 unrevoked_sessions=1 approvals=0")
+    inspect("check-restore", None, 2, 1, 2)
+    with db:
+        db.execute("UPDATE sessions SET issued=1,expires=901 WHERE revoked=0")
+    inspect("check-restore", None, 2, 1, 2)  # Expiry alone does not revoke.
+    with db:
+        db.execute("UPDATE sessions SET revoked=1")
+        db.execute("INSERT INTO registration_approvals VALUES (?,1,901)", ("C"*42+"A",))
+    inspect("check-restore", None, 2, 1, 2)  # Expired approvals must also be gone.
+    with db:
+        db.execute("DELETE FROM registration_approvals")
+    inspect("check-restore", None, 2, 0, 2)
+    inspect("check-restore", None, 2, 1, 3)
+    inspect("check-restore", "check-restore verified. accounts=2 disabled=1 sessions=2 unrevoked_sessions=0 approvals=0",
+            2, 1, 2, remote=True)
+    snapshot = "\n".join(db.iterdump())
+    for corrupt in [
+        "UPDATE d1_migrations SET name='unexpected' WHERE id=2",
+        "UPDATE sessions SET owner='absent'",
+        "INSERT INTO devices VALUES ('absent','canary','synthetic',0)",
+        "UPDATE sessions SET revoked=0 WHERE owner=(SELECT id FROM accounts WHERE disabled=1)",
+        "CREATE TRIGGER unplanned AFTER INSERT ON accounts BEGIN SELECT 1; END",
+        "DROP INDEX sessions_expiry",
+    ]:
+        with db:
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute(corrupt)
+            db.commit()
+        inspect("check-site", None)
+        db.close()
+        (directory / "state").unlink()
+        db = sqlite3.connect(directory / "state")
+        db.executescript(snapshot)
+    run("disable", None, second, SWAP_TRIGGER="yes")
+    assert db.execute("SELECT disabled FROM accounts WHERE id=?", (second,)).fetchone() == (0,)
+    assert writes.read_text().count("attempt") == before+2
+    inspect("check-restore", None, 2, 1, 2)
+    run("disable", None, second)
     with db:
         db.execute("DROP TRIGGER disable_sessions")
     run("disable", None, second)
-    assert writes.read_text().count("attempt") == before+1
+    assert writes.read_text().count("attempt") == before+2
+    print("Verified read-only site and restore checks, schema drift, stale sessions and retained commitments.")
     db.close()
     print("Verified local registration, stale changes, lost responses and isolated suspension in SQLite.")
 

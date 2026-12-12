@@ -45,6 +45,12 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   # Run the operator binary only with a private SQLite test double.
   cargo build --locked --offline --manifest-path deploy/Cargo.toml
   cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
+  for check in tests::inspection_refuses_incomplete_inconsistent_or_untrusted_results \
+      tests::inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions \
+      tests::restore_distinguishes_missing_rows_and_remaining_session_or_approval \
+      tests::restore_requires_closed_plan_and_canonical_expected_totals; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   python3 -I .github/kit/check-accounts.py
   for check in mcp_input::tests::cancelled_wait_drains_racing_decision_and_requires_separate_ack \
       mcp_input::tests::wait_keeps_partial_host_frames_bounded_across_decisions \

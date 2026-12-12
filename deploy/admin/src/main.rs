@@ -1,4 +1,5 @@
 //! An operator utility, never part of the public Worker or Codex toolset.
+mod inspection;
 mod operation;
 use devkey_site::site::{Accounts, verify_accounts};
 use operation::{Action, Id, Status};
@@ -11,7 +12,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "Usage: devkey-accounts status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin.";
+const USAGE: &str = "Usage: devkey-accounts status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-site --local|--remote PLAN_ARGS | check-restore --local|--remote --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS (no account ID).";
 const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0003 and access. Check status before retrying any change.";
 const UNCERTAIN: &str =
     "Change unconfirmed. Check status on the same database before taking further action.";
@@ -89,16 +90,54 @@ fn confirm(action: Action, id: &Id, target: &Accounts) -> Result<()> {
     Ok(())
 }
 
+fn check_version() -> Result<()> {
+    let version = wrangler()
+        .arg("--version")
+        .output()
+        .map_err(|_| "Install Wrangler 4.173.1 on PATH.")?;
+    if !version.status.success() || version.stdout.trim_ascii() != b"4.173.1" {
+        return Err("Expected Wrangler 4.173.1 on PATH.");
+    }
+    Ok(())
+}
+
+fn show_target(remote: bool, target: &Accounts) {
+    eprintln!(
+        "{} · {} · {} · {}",
+        if remote { "REMOTE" } else { "LOCAL" },
+        target.host,
+        target.database,
+        target.uuid
+    );
+}
+
 fn run(args: &[OsString]) -> Result<()> {
     let [action, mode, plan @ ..] = args else {
         return Err(USAGE);
     };
-    let action = Action::parse(action.to_str().ok_or(USAGE)?)?;
+    let name = action.to_str().ok_or(USAGE)?;
     let remote = match mode.to_str() {
         Some("--remote") => true,
         Some("--local") => false,
         _ => return Err(USAGE),
     };
+    if matches!(name, "check-site" | "check-restore") {
+        let (inspection, plan) = inspection::Inspection::parse(name, plan)?;
+        let target = verify_accounts(plan)?;
+        inspection.plan(target.approved)?;
+        show_target(remote, &target);
+        check_version()?;
+        if verify_accounts(plan)? != target {
+            return Err("Deployment plan changed.");
+        }
+        let report = execute(&target, remote, &inspection::query())?;
+        if verify_accounts(plan)? != target {
+            return Err("Deployment plan changed.");
+        }
+        println!("{}", inspection.verify(&report)?);
+        return Ok(());
+    }
+    let action = Action::parse(name)?;
     let interactive = io::stdin().is_terminal();
     if remote && action != Action::Status && !(interactive && io::stderr().is_terminal()) {
         return Err("Remote changes require an interactive terminal for confirmation.");
@@ -107,24 +146,12 @@ fn run(args: &[OsString]) -> Result<()> {
     if action == Action::Approve && !target.approved {
         return Err("Approval requires a verified --registration approved plan.");
     }
-    eprintln!(
-        "{} · {} · {} · {}",
-        if remote { "REMOTE" } else { "LOCAL" },
-        target.host,
-        target.database,
-        target.uuid
-    );
+    show_target(remote, &target);
     if interactive {
         eprint!("Public account ID > ");
     }
     let id = Id::read(io::stdin().lock(), interactive)?;
-    let version = wrangler()
-        .arg("--version")
-        .output()
-        .map_err(|_| "Install Wrangler 4.173.1 on PATH.")?;
-    if !version.status.success() || version.stdout.trim_ascii() != b"4.173.1" {
-        return Err("Expected Wrangler 4.173.1 on PATH.");
-    }
+    check_version()?;
     let check = || {
         if verify_accounts(plan)? != target {
             return Err("Deployment plan changed.");

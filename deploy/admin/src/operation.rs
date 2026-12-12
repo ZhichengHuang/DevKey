@@ -39,12 +39,12 @@ impl Id {
         // Only aggregate values leave D1. Verify the triggers expected by
         // the account service are present before planning a write.
         let id = self.as_str();
+        let triggers = crate::inspection::trigger_count();
         format!("SELECT
         COALESCE((SELECT disabled FROM accounts WHERE id='{id}'),-1) AS disabled,
         COALESCE((SELECT expires FROM registration_approvals WHERE account_id='{id}'),0) AS approval,
         (SELECT COUNT(*) FROM sessions WHERE owner='{id}' AND revoked=0 AND expires>unixepoch()) AS active,
-        (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN
-        ('consume_registration_approval','disable_sessions','prune_expired_sessions')) AS triggers,
+        {triggers} AS triggers,
         unixepoch() AS checked")
     }
 }
@@ -136,9 +136,10 @@ impl Action {
         // Use the server clock at both ends. A stale interactive prompt
         // cannot authorize an unbounded future change.
         let time = format!(
-            "unixepoch() BETWEEN {} AND {}",
+            "unixepoch() BETWEEN {} AND {} AND {}=3",
             before.checked,
-            before.checked.saturating_add(120)
+            before.checked.saturating_add(120),
+            crate::inspection::trigger_count()
         );
         let statement = match self {
             Self::Approve if before.disabled == -1 && old == 0 => format!(
