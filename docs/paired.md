@@ -42,6 +42,21 @@ cargo test --locked --manifest-path phone/Cargo.toml --lib tests::reader::
 cargo test --locked --manifest-path phone/Cargo.toml --lib review_code_tracks
 ```
 
+## 真机核实已结束的决定
+
+1. 在同一套隔离预览环境中创建一项新的模拟重启申请。手机核对完整编号后拒绝，确认 Codex 看到 denied。让 Codex 调用 mac_finish，维持 Mac 授权服务运行。
+2. 在手机上点「刷新申请」，确认原申请已不在列表中。10 分钟内点「核实上次决定」，应返回「拒绝」、同一完整编号和「已拒绝」。查询过程中不应触发审批签名或重新出现可用授权。
+3. 可在申请结束且没有其他工作时单独测试离线。关闭测试手机的网络，查询时应显示未确认。恢复连接后，手动再查一次。核对 Mac 端没有新的审批决定。勿在真实网络测试运行期间做此演练。
+4. 超过 10 分钟后查询，结果应为无法核实。打开并收起连接设置后旧查询入口应消失。记录系统版本、构建提交、所见状态及是否有多余操作，勿提交查询摘要或签名。
+
+自动化测试使用临时密钥和回环连接，覆盖真实预览进程退出、手机界面收到迟到回执、查询重放拒绝及恢复警告。真实断网、Face ID 与公网路由仍需单独测试。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager confirmation
+cargo test --locked --manifest-path devkey/Cargo.toml --test preview codex_to_bridge_and_back
+cargo test --locked --manifest-path phone/Cargo.toml --lib tests::reader::
+```
+
 ## 第一次，手机批准后主动撤销
 
 本轮通过 Codex CLI 的 mac_wait_for_approval 等待同一编号。建议在申请出现后先等约 20 秒再批准，核对第二个等待窗口内仍是同一个编号，没有第二条相同申请。展示的操作、目标或理由改变时停止。等待不会延长 120 秒的审批期限。

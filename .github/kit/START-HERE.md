@@ -34,7 +34,7 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 ## 在多条申请中找到当前任务
 
-新版手机在多条申请时先显示列表。在 Codex 或 Mac 查看 checkCode，对照手机上的核对码和完整申请编号。打开详情，核实权限、目标及理由后再决定。短码只用于查找任务。回执未确认时先刷新并核实原任务状态，不要重复提交。参见 source/docs/bridge.md 和 source/docs/paired.md。以下命令验证多条相似申请的选择、拒绝、批准一次、撤销以及超时后重新读取，使用模拟签名和内存服务。
+新版手机在多条申请时先显示列表。在 Codex 或 Mac 查看 checkCode，对照手机上的核对码和完整申请编号。打开详情，核实权限、目标及理由后再决定。短码只用于查找任务。回执未确认时点「核实上次决定」，再核查原任务执行结果。请勿重复提交。保持当前连接，先不要打开连接设置或开始新的决定。Mac 进程只在内存中保留最近 64 条决定，最长 10 分钟。参见 source/docs/bridge.md 和 source/docs/paired.md。以下命令验证多条相似申请的选择、拒绝、批准一次、撤销以及超时后重新读取，使用模拟签名和内存服务。
 
 ```sh
 cargo test --locked --manifest-path source/phone/Cargo.toml --lib tests::reader::
