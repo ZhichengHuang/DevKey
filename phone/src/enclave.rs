@@ -1,0 +1,90 @@
+use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use core_foundation::{
+    base::TCFType, boolean::CFBoolean, dictionary::CFDictionary, number::CFNumber, string::CFString,
+};
+use security_framework::{
+    access_control::{ProtectionMode, SecAccessControl},
+    item::{ItemSearchOptions, KeyClass, Reference, SearchResult},
+    key::{Algorithm, SecKey},
+};
+use security_framework_sys::{
+    access_control::{kSecAccessControlBiometryCurrentSet, kSecAccessControlPrivateKeyUsage},
+    item::*,
+};
+
+fn key(decision: bool, create: bool) -> Result<SecKey> {
+    let label = if decision {
+        "dev.devkey.approver.v1"
+    } else {
+        "dev.devkey.reader.v1"
+    };
+    match ItemSearchOptions::new()
+        .key_class(KeyClass::private())
+        .label(label)
+        .load_refs(true)
+        .search()
+    {
+        Ok(mut found) => match found.pop() {
+            Some(SearchResult::Ref(Reference::Key(k))) => return Ok(k),
+            _ => bail!("Unexpected Keychain entry"),
+        },
+        Err(e) if e.code() == -25300 && create => (),
+        Err(e) => return Err(e.into()),
+    }
+    let flags = kSecAccessControlPrivateKeyUsage
+        | if decision {
+            kSecAccessControlBiometryCurrentSet
+        } else {
+            0
+        };
+    let acl = SecAccessControl::create_with_protection(
+        Some(ProtectionMode::AccessibleWhenPasscodeSetThisDeviceOnly),
+        flags,
+    )?;
+    // Security.framework constants are retained by the CF wrapper and dictionary.
+    let attrs = unsafe {
+        let string = |s| CFString::wrap_under_get_rule(s);
+        let private = CFDictionary::from_CFType_pairs(&[
+            (
+                string(kSecAttrIsPermanent),
+                CFBoolean::true_value().as_CFType(),
+            ),
+            (string(kSecAttrAccessControl), acl.as_CFType()),
+            (string(kSecAttrLabel), CFString::new(label).as_CFType()),
+        ]);
+        CFDictionary::from_CFType_pairs(&[
+            (
+                string(kSecAttrKeyType),
+                string(kSecAttrKeyTypeECSECPrimeRandom).as_CFType(),
+            ),
+            (
+                string(kSecAttrKeySizeInBits),
+                CFNumber::from(256i32).as_CFType(),
+            ),
+            (
+                string(kSecAttrTokenID),
+                string(kSecAttrTokenIDSecureEnclave).as_CFType(),
+            ),
+            (string(kSecPrivateKeyAttrs), private.as_CFType()),
+        ])
+    };
+    // GenerateKeyOptions omits kSecPrivateKeyAttrs on iOS in security-framework 3.7.
+    #[allow(deprecated)]
+    SecKey::generate(attrs.to_untyped()).map_err(|_| anyhow!("Secure Enclave unavailable"))
+}
+pub fn pair() -> Result<String> {
+    let public = |decision| -> Result<String> {
+        let raw = key(decision, true)?
+            .public_key()
+            .and_then(|k| k.external_representation())
+            .context("Public key unavailable")?;
+        Ok(B64.encode(raw.bytes()))
+    };
+    Ok(format!("{}.{}", public(false)?, public(true)?))
+}
+pub fn sign(decision: bool, input: &[u8]) -> Result<Vec<u8>> {
+    key(decision, false)?
+        .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, input)
+        .map_err(|_| anyhow!("Signing cancelled or denied"))
+}

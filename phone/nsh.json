@@ -1,0 +1,12 @@
+{
+  "name": "DevKey",
+  "id": "dev.devkey.phone",
+  "appearance": "system",
+  "rust": ".",
+  "root": "App",
+  "ios": {
+    "infoPlist": {
+      "NSFaceIDUsageDescription": "通过面容 ID 确认 Mac 上的 DevKey 操作"
+    }
+  }
+}

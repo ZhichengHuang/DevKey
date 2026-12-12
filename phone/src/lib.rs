@@ -1,0 +1,301 @@
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use devkey_protocol::{Phone, Scope};
+use nsh_base::{button, input, theme};
+use nsh_core::prelude::*;
+use serde::Deserialize;
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+#[cfg(target_os = "ios")]
+mod enclave;
+#[cfg(not(target_os = "ios"))]
+mod enclave {
+    pub fn pair() -> anyhow::Result<String> {
+        anyhow::bail!("Requires iPhone")
+    }
+    pub fn sign(_: bool, _: &[u8]) -> anyhow::Result<Vec<u8>> {
+        anyhow::bail!("Requires iPhone")
+    }
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+#[derive(Deserialize, Clone, PartialEq)]
+struct Entry {
+    scope: Scope,
+    state: String,
+    remaining: u8,
+}
+#[derive(Deserialize)]
+struct Inbox {
+    mac: String,
+    stopped: bool,
+    grants: Vec<Entry>,
+}
+fn endpoint(host: &str, mac: &str) -> Result<String> {
+    ensure!(Uuid::parse_str(mac)?.to_string() == mac, "Mac ID");
+    ensure!(
+        host.len() <= 253
+            && host.contains('.')
+            && host.split('.').all(|part| (1..=63).contains(&part.len())
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')),
+        "Host"
+    );
+    Ok(format!("https://{host}/devkey/v1"))
+}
+// Treat the bridge response as untrusted, even over TLS. Keep signed fields
+// on a single line and reject a different operation before displaying it.
+fn valid_scope(s: &Scope, mac: &str) -> bool {
+    let label = |part: &str| {
+        (1..=90).contains(&part.len())
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    };
+    let id = |part: &str| Uuid::parse_str(part).is_ok_and(|v| v.to_string() == part);
+    s.mac == mac
+        && id(mac)
+        && id(&s.id)
+        && id(&s.session)
+        && s.uid > 0
+        && label(&s.project)
+        && label(&s.resource)
+        && s.operation == "service.restart"
+        && (s.resource == "preview"
+            || (s.resource.starts_with("devkey.test.") && s.resource.len() > 12))
+        && !s.reason.trim().is_empty()
+        && s.reason.len() <= 240
+        && !s.reason.chars().any(|c| {
+            c.is_control()
+                || (0x202a..=0x202e).contains(&(c as u32))
+                || (0x2066..=0x2069).contains(&(c as u32))
+        })
+}
+fn request(
+    mac: &str,
+    entry: Option<&Entry>,
+    action: &str,
+    at: u64,
+    sign: impl FnOnce(bool, &[u8]) -> Result<Vec<u8>>,
+) -> Result<Phone> {
+    let (id, message) = if action == "inbox" {
+        let id = format!("{}:{}", at, Uuid::new_v4());
+        let text = format!("devkey.inbox.v1\n{mac}\n{id}");
+        (id, text)
+    } else {
+        let e = entry.context("Select a request")?;
+        let s = &e.scope;
+        ensure!(valid_scope(s, mac), "Invalid target");
+        ensure!(
+            match (e.state.as_str(), action) {
+                ("waiting", "once" | "session" | "deny") =>
+                    s.deadline > at && s.deadline - at <= 120,
+                ("active", "revoke") => true,
+                _ => false,
+            },
+            "Invalid decision"
+        );
+        (s.id.clone(), s.message(action))
+    };
+    Ok(Phone {
+        id,
+        action: action.into(),
+        signature: B64.encode(sign(action != "inbox", message.as_bytes())?),
+    })
+}
+async fn send(url: String, p: &Phone) -> Result<String> {
+    let mut req =
+        HttpRequest::post(url, serde_json::to_vec(p)?).header("Content-Type", "application/json");
+    req.follow_redirects = false;
+    let reply = fetch(req).await.map_err(|_| anyhow::anyhow!("Offline"))?;
+    ensure!(reply.status() == 200, "Rejected");
+    Ok(reply.text().to_owned())
+}
+fn describe(e: &Entry) -> String {
+    let s = &e.scope;
+    let state = if e.state == "active" {
+        format!("已批准 · 剩余 {} 次", e.remaining)
+    } else {
+        "等待审批".into()
+    };
+    format!(
+        "{state}\n重启测试服务 · {}\n项目 {} · 用户 {}\nMac {}\n申请 {}\n会话 {}\n申请理由（来自客户端）\n{}",
+        s.resource, s.project, s.uid, s.mac, s.id, s.session, s.reason
+    )
+}
+
+#[native_module("devkey/phone")]
+fn native(registry: &mut Registry) {
+    registry.register::<App>();
+}
+
+#[component]
+pub fn App() -> impl IntoElement {
+    let host = signal(String::new());
+    let mac = signal(String::new());
+    let rows = signal(Vec::<Entry>::new());
+    let busy = signal(false);
+    let status = signal("首次使用请复制公钥，在 Mac 上完成配对".to_string());
+    let run = move |action: &'static str| {
+        if busy.get() {
+            return;
+        }
+        let h = host.get();
+        let m = mac.get();
+        let selected = rows.get().into_iter().next();
+        let Ok(url) = endpoint(&h, &m) else {
+            status.set("请填写 HTTPS 域名和 Mac ID".into());
+            return;
+        };
+        busy.set(true);
+        rows.set(vec![]);
+        status.set("处理中…".into());
+        spawn(async move {
+            let outcome = async {
+                let p = request(&m, selected.as_ref(), action, now(), enclave::sign)?;
+                let body = send(url, &p).await?;
+                ensure!(host.get() == h && mac.get() == m, "Connection changed");
+                if action == "inbox" {
+                    let inbox: Inbox = serde_json::from_str(&body)?;
+                    ensure!(inbox.mac == m && !inbox.stopped, "Mac unavailable");
+                    let list: Vec<_> = inbox
+                        .grants
+                        .into_iter()
+                        .filter(|g| {
+                            valid_scope(&g.scope, &m)
+                                && matches!(g.state.as_str(), "waiting" | "active")
+                        })
+                        .collect();
+                    let n = list.len();
+                    rows.set(list);
+                    Ok::<_, anyhow::Error>(format!("可处理的申请 · {n}"))
+                } else {
+                    let result: serde_json::Value = serde_json::from_str(&body)?;
+                    let state = match action {
+                        "deny" => "denied",
+                        "revoke" => "revoked",
+                        _ => "active",
+                    };
+                    ensure!(
+                        result["id"] == p.id && result["state"] == state,
+                        "Unexpected response"
+                    );
+                    Ok("Mac 已确认，请刷新查看状态".into())
+                }
+            }
+            .await;
+            busy.set(false);
+            status.set(
+                outcome
+                    .unwrap_or_else(|_| "未确认结果，请检查连接、申请状态和设备时间后刷新".into()),
+            )
+        });
+    };
+    let action = move |label: &'static str, kind: &'static str| {
+        button()
+            .p_3()
+            .rounded(px(10.))
+            .bg(move || theme().secondary)
+            .on_press(move || run(kind))
+            .child(text(label))
+    };
+    view()
+        .flex_1()
+        .p_safe_area()
+        .bg(move || theme().background)
+        .text_color(move || theme().foreground)
+        .child(
+            scroll().flex_1().child(
+                view()
+                    .gap_3()
+                    .p_5()
+                    .child(text("DevKey").text_size(px(28.)))
+                    .child(
+                        button()
+                            .p_3()
+                            .bg(move || theme().secondary)
+                            .rounded(px(10.))
+                            .on_press(move || {
+                                if busy.get() {
+                                    return;
+                                }
+                                match enclave::pair() {
+                                    Ok(keys) => {
+                                        spawn(async move {
+                                            status.set(
+                                                if matches!(
+                                                    set_clipboard_text(keys).await,
+                                                    ClipboardWrite::Failed
+                                                ) {
+                                                    "复制失败"
+                                                } else {
+                                                    "已请求复制两把公钥，请在 Mac 上粘贴"
+                                                }
+                                                .into(),
+                                            )
+                                        });
+                                    }
+                                    Err(_) => {
+                                        status.set("请在已启用生物识别的 iPhone 上配对".into())
+                                    }
+                                }
+                            })
+                            .child(text("复制配对公钥")),
+                    )
+                    .child(
+                        input()
+                            .value(move || host.get())
+                            .placeholder("桥接域名，如 mac.example.com")
+                            .on_change(move |s: &str| {
+                                rows.set(vec![]);
+                                host.set(s.trim().to_owned())
+                            })
+                            .p_3()
+                            .border_1()
+                            .border_color(move || theme().input),
+                    )
+                    .child(
+                        input()
+                            .value(move || mac.get())
+                            .placeholder("Mac ID")
+                            .on_change(move |s: &str| {
+                                rows.set(vec![]);
+                                mac.set(s.trim().to_owned())
+                            })
+                            .p_3()
+                            .border_1()
+                            .border_color(move || theme().input),
+                    )
+                    .child(action("刷新申请", "inbox"))
+                    .child(text(move || status.get()))
+                    .child(text(move || {
+                        rows.get().first().map(describe).unwrap_or_default()
+                    }))
+                    .child(
+                        button()
+                            .p_2()
+                            .on_press(move || {
+                                let mut list = rows.get();
+                                if list.len() > 1 {
+                                    list.rotate_left(1);
+                                    rows.set(list)
+                                }
+                            })
+                            .child(text("下一条")),
+                    )
+                    .child(action("允许一次 · 60 秒", "once"))
+                    .child(action("允许本次会话 · 30 分钟内最多 10 次", "session"))
+                    .child(action("拒绝", "deny"))
+                    .child(action("撤销现有授权", "revoke")),
+            ),
+        )
+}
+
+#[cfg(test)]
+mod tests;

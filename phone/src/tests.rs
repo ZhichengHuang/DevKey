@@ -1,0 +1,96 @@
+use super::*;
+use devkey::{Config, Handler, Manager, random};
+use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use serde_json::json;
+struct Preview;
+impl Handler for Preview {
+    fn record(&mut self, _: u64, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn restart(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn phone_and_mac_interoperate() -> Result<()> {
+    let key = |decision: bool| SigningKey::from_slice(&[if decision { 2 } else { 1 }; 32]).unwrap();
+    let public = |d| B64.encode(key(d).verifying_key().to_encoded_point(false).as_bytes());
+    let sign = |d: bool, input: &[u8]| {
+        let sig: Signature = key(d).sign(input);
+        Ok(sig.to_der().as_bytes().to_vec())
+    };
+    let mac = random();
+    let mut manager = Manager::new(
+        Config {
+            mac: mac.clone(),
+            project: "VPN".into(),
+            uid: 501,
+            service: "preview".into(),
+            reader: public(false),
+            approver: public(true),
+        },
+        Preview,
+        false,
+    )?;
+    let t = now();
+    let session = random();
+    let grant = manager.local(&session, "mac_request", json!({"reason":"测试重启"}), t)?;
+    let inbox: Inbox =
+        serde_json::from_value(manager.phone(request(&mac, None, "inbox", t, sign)?, t)?)?;
+    let e = &inbox.grants[0];
+    let mut malformed = e.clone();
+    malformed.scope.project.push_str("\nother");
+    assert!(request(&mac, Some(&malformed), "once", t, sign).is_err());
+    assert!(request(&random(), Some(e), "session", t, sign).is_err());
+    assert!(request(&mac, Some(e), "once", t + 120, sign).is_err());
+    assert!(request(&mac, Some(e), "revoke", t, sign).is_err());
+    let reply = manager.phone(request(&mac, Some(e), "session", t, sign)?, t)?;
+    assert_eq!(reply["state"], "active");
+    let args = json!({"id":grant["scope"]["id"],"callId":"first"});
+    assert_eq!(
+        manager.local(&session, "mac_perform", args, t)?["remaining"],
+        9
+    );
+    let inbox: Inbox =
+        serde_json::from_value(manager.phone(request(&mac, None, "inbox", t, sign)?, t)?)?;
+    manager.phone(request(&mac, inbox.grants.first(), "revoke", t, sign)?, t)?;
+    assert!(
+        manager
+            .local(
+                &session,
+                "mac_perform",
+                json!({"id":e.scope.id,"callId":"next"}),
+                t
+            )
+            .is_err()
+    );
+    Ok(())
+}
+#[test]
+fn requires_a_host_and_mac_id() {
+    let mac = random();
+    assert_eq!(
+        endpoint("mac.example.org", &mac).unwrap(),
+        "https://mac.example.org/devkey/v1"
+    );
+    for host in [
+        "http://mac.example.org",
+        "x@mac.example.org",
+        "mac.example.org/path",
+        "mac.example.org?to=evil",
+        "",
+    ] {
+        assert!(endpoint(host, &mac).is_err())
+    }
+    assert!(endpoint("mac.example.org", "").is_err());
+}
+#[test]
+fn missing_pairing() {
+    let mut app =
+        nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<App>()))
+            .unwrap();
+    app.wait_for("刷新申请").unwrap();
+    app.press("刷新申请").unwrap();
+    app.wait_for("请填写 HTTPS 域名和 Mac ID").unwrap();
+}
