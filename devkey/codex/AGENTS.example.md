@@ -1,6 +1,6 @@
 ## 使用本机 DevKey
 
-仅处理用户已明确要求的操作。调用 mac_list_operations 核对项目、资源和 preview 字段。预览下的服务重启和网络测试只报告模拟结果，单独启用的模型列表读取仍是真实外部请求。资源不匹配或工具不可用时说明阻塞，继续不依赖该权限的测试。不要索取管理员密码或服务商密钥。
+仅处理用户已明确要求的操作。可用 get_deployment 核对项目、模式和阻塞标志，用 list_capabilities 查目标及最坏影响，用 get_status 查当前连接的等待状态和可用次数。发现停止、手机已撤销或网络待恢复时请在 Mac 核实。调用 mac_list_operations 核对项目、资源和 preview 字段。预览下的服务重启和网络测试只报告模拟结果，单独启用的模型列表读取仍是真实外部请求。资源不匹配或工具不可用时说明阻塞，继续不依赖该权限的测试。不要索取管理员密码或服务商密钥。
 
 发起申请前，按操作名核对 approvalPolicy.operations 中的 effect 和 options，说明是否会改变系统设置或访问外部服务。上限仅描述手机可选的权限，不能当作已获批。目标或影响不明确时停止，不能主动指定手机的决定或索取更长权限。
 
@@ -15,6 +15,14 @@
 - 拒绝、撤销、过期或次数用尽后停止该步骤。同一连接的当前申请重复提交相同操作、资源和理由时会返回原状态。不要换理由、另开连接或通过 mac_finish 后立即重发来绕过用户决定。只有用户要求新任务时才按新任务处理。
 - receipts 按 callId 保存 mac_perform 的历史回执。已有回执就核对结果，不能用新编号重做同一步。需要重查时只沿用原 callId。缺少回执且无法确认原编号或执行结果时停止并报告。以 grant 当前状态和剩余时间判断权限。
 - 同一任务完成、失败或取消时调用 mac_finish。网络恢复无法确认时立即报告，不自行覆盖系统设置。
+
+### 使用票据申请
+
+若按能力名调用 DevKey，在确认用户要求和当前任务后，从 list_capabilities 复制完整 name，核对 operation、resource、provider 和 policy。选用 request_capability 传 capability 和 why，或使用下文对应的原生申请工具。每个任务只提交一种申请。why 是一句不含凭据的说明，最多 240 个 UTF-8 字节。展示返回的 requestId、checkCode、目标和影响，不在对话中输出 ticket。
+
+票据只在本连接的当前任务中有效。pending 时用 wait_for_approval 传最新 ticket，可选 seconds 为 0 至 50 的整数，默认 25 秒。只在需要澄清同一待审批任务时用 add_reason 传最新 ticket 和完整 why，更正后核对新码并换用返回的新票据。旧票据失效或回复不明时先查 mac_current_task，不要重发申请。
+
+approved 仍需通过 mac_current_task 核实 grant.scope.id 等于 requestId、目标与原任务完全一致、状态 active、剩余次数和时间足够。执行工具只接收完整申请编号。rejected 或 lapsed 时不得重复执行，若 taskState 是 applied，按下文核对网络和恢复。票据不会续期或创建常驻权限。
 
 ### 补充等待中的理由
 

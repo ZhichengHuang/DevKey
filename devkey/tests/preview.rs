@@ -158,6 +158,53 @@ fn codex_to_bridge_and_back() {
         assert_eq!(rejected["isError"], true);
         assert!(rejected.get("structuredContent").is_none());
     }
+    let requested=mcp.rpc("tools/call",json!({"name":"request_capability","arguments":{"capability":"service.restart","why":"ticketed review"}}));
+    let first = &requested["structuredContent"];
+    assert_eq!(first["state"], "pending");
+    let changed = mcp.rpc(
+        "tools/call",
+        json!({"name":"add_reason","arguments":{"ticket":first["ticket"],"why":"ticketed build"}}),
+    );
+    assert_eq!(changed["structuredContent"]["reasonRevision"], 1);
+    let query = json!({"name":"wait_for_approval","arguments":{"ticket":changed["structuredContent"]["ticket"],"seconds":0}});
+    assert_eq!(
+        mcp.rpc("tools/call", query.clone())["structuredContent"],
+        changed["structuredContent"]
+    );
+    let mut other = spawn(&["mcp"]);
+    assert_eq!(other.rpc("tools/call", query)["isError"], true);
+    mcp.tool("mac_finish", json!({}));
+    let abandoned_ask = other.tool(
+        "request_capability",
+        json!({"capability":"service.restart","why":"cancel ticket wait"}),
+    );
+    let abandoned_scope: Scope =
+        serde_json::from_value(other.tool("mac_current_task", json!({}))["grant"]["scope"].clone())
+            .unwrap();
+    let pending = json!({"name":"wait_for_approval","arguments":{"ticket":abandoned_ask["ticket"],"seconds":50}});
+    writeln!(
+        other.0.stdin.as_mut().unwrap(),
+        "{}",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":pending})
+    )
+    .unwrap();
+    sleep(Duration::from_millis(100));
+    drop(other);
+    wait_for(|| {
+        let out = command().arg("status").output().unwrap();
+        out.status.success()
+            && serde_json::from_slice::<Value>(&out.stdout).unwrap()["grants"] == json!([])
+    });
+    post(
+        addr,
+        &signed(
+            &approver,
+            "once",
+            &abandoned_scope.id,
+            &abandoned_scope.message("once"),
+        ),
+        403,
+    );
     // Disconnect while the server is waiting. Another client cannot
     // observe the request, and the abandoned phone signature must fail.
     let mut abandoned = spawn(&["mcp"]);

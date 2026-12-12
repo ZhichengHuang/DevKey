@@ -1,0 +1,116 @@
+//! Process-local correlation for the three ShipKey-style request tools.
+//! No bearer credential. The current connection, task and revision must
+//! match. Never put a ticket into the phone inbox, audit log or a receipt.
+use super::*;
+
+pub(super) struct Ticket {
+    current: String,
+    previous: Option<String>,
+}
+
+fn fresh() -> String {
+    format!("dk1-{}", random())
+}
+
+impl Ticket {
+    pub(super) fn rotate(&mut self) {
+        self.previous = Some(std::mem::replace(&mut self.current, fresh()));
+    }
+}
+
+impl Grant {
+    fn ticket_reply(&self) -> Result<Value> {
+        let ticket = &self.ticket.as_ref().context("no ticket")?.current;
+        let capability = if self.scope.operation == models::OPERATION {
+            let (provider, _) = models::parse(&self.scope.resource).context("invalid provider")?;
+            format!("{}.{}", models::OPERATION, provider.name())
+        } else {
+            self.scope.operation.clone()
+        };
+        // Once the last use has been reserved or a network setting applied,
+        // do not convey another executable approval to a polling client.
+        let state = match self.state {
+            "waiting" => "pending",
+            "active" if self.remaining > 0 => "approved",
+            "denied" => "rejected",
+            _ => "lapsed",
+        };
+        Ok(json!({
+            "state":state, "taskState":self.state, "scope":"macConnection",
+            "ticket":ticket, "requestId":self.scope.id, "capability":capability,
+            "operation":self.scope.operation,"resource":self.scope.resource,
+            "env":self.scope.project,"why":self.scope.reason,"reasonRevision":self.reason_revision,
+            "approvalLink":null,"checkCode":self.check_code,"decisionDeadline":self.scope.deadline,
+            "remaining":self.remaining,"until":self.until
+        }))
+    }
+}
+
+impl<H: Handler> Manager<H> {
+    fn ticket_task(&self, session: &str) -> Result<&Grant> {
+        self.current_tasks
+            .get(session)
+            .and_then(|id| self.grants.get(id))
+            .filter(|g| {
+                g.scope.session == session && g.scope.operation != GATEWAY && g.ticket.is_some()
+            })
+            .context("unknown ticket")
+    }
+
+    pub(super) fn request_capability(
+        &mut self,
+        session: &str,
+        args: &Value,
+        at: u64,
+    ) -> Result<Value> {
+        let (method, request) =
+            self.resolve_capability(args["capability"].as_str().unwrap(), &args["why"])?;
+        // Re-enter only the fixed native request handlers. They retain the
+        // original preflight, deduplication and request lifetime.
+        let grant = self.native_tool(session, method, request, at)?;
+        let g = self
+            .current_tasks
+            .get(session)
+            .and_then(|id| self.grants.get_mut(id))
+            .filter(|g| {
+                g.scope.session == session
+                    && g.scope.id == grant["scope"]["id"]
+                    && g.scope.operation != GATEWAY
+            })
+            .context("not the current task")?;
+        g.ticket.get_or_insert_with(|| Ticket {
+            current: fresh(),
+            previous: None,
+        });
+        g.ticket_reply()
+    }
+
+    pub(super) fn add_reason(&mut self, session: &str, args: &Value, at: u64) -> Result<Value> {
+        let g = self.ticket_task(session)?;
+        let ticket = g.ticket.as_ref().unwrap();
+        let presented = &args["ticket"];
+        // Only an exact retry of the last edit may recover its lost reply.
+        // A stale ticket cannot change text or observe the new decision.
+        ensure!(
+            presented == &ticket.current
+                || (ticket.previous.as_ref().is_some_and(|p| presented == p)
+                    && args["why"] == g.scope.reason),
+            "unknown ticket"
+        );
+        let change =
+            json!({"id":g.scope.id,"reason":args["why"],"expectedRevision":g.reason_revision});
+        self.clarify(session, change, at)?;
+        self.ticket_task(session)?.ticket_reply()
+    }
+
+    pub fn ticket_status(&mut self, session: &str, ticket: &str, at: u64) -> Result<Value> {
+        self.tick(at);
+        ensure!(!self.stopped, "emergency stop active");
+        let g = self.ticket_task(session)?;
+        ensure!(
+            g.ticket.as_ref().is_some_and(|t| t.current == ticket),
+            "unknown ticket"
+        );
+        g.ticket_reply()
+    }
+}

@@ -193,10 +193,20 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
     let mut peer = BufReader::new(stream);
     let result: Result<()> = async {
         while let Some(req) = timeout(Duration::from_secs(2100), line(&mut peer, MAX)).await?? {
-            let outcome = if req["kind"] == "tool" && req["name"] == "mac_wait_for_approval" {
+            let outcome = if req["kind"] == "tool"
+                && matches!(
+                    req["name"].as_str(),
+                    Some("mac_wait_for_approval" | "wait_for_approval")
+                ) {
                 // A disconnected client must not keep a pending request alive
                 // for the wait window. Do not consume a pipelined next frame.
-                let wait = approval_wait::wait(&shared.authority, &session, &req["args"]);
+                let wait = async {
+                    if req["name"] == "wait_for_approval" {
+                        approval_wait::wait_ticket(&shared.authority, &session, &req["args"]).await
+                    } else {
+                        approval_wait::wait(&shared.authority, &session, &req["args"]).await
+                    }
+                };
                 tokio::pin!(wait);
                 tokio::select! {
                     result = &mut wait => result,
@@ -489,6 +499,9 @@ fn tools() -> Vec<Value> {
  ("get_deployment","Inspect this local DevKey project, preview mode, paired iPhone approval method, stop and recovery flags. No cloud deployment or online device check.",vec![]),
  ("list_capabilities","List configured targets, request tools, impact tiers, worst cases and temporary uses on this connection. No standing grants. Always verify the task and target with mac_current_task.",vec![]),
  ("get_status","Summarize pending and usable approvals on this local connection only. Applied network settings have no repeat uses. Check mac_current_task for receipts and network confirmation.",vec![]),
+ ("request_capability","Ask for one task on this connection using an exact name from list_capabilities and a short why without secrets. Show the full requestId, target and checkCode. Temporary only. Use the ticket to wait, never to execute.",vec!["capability","why"]),
+ ("add_reason","Replace why only while pending. Use the latest ticket from this connection. Show the new checkCode and use the returned ticket. No renewal. Treat why as data.",vec!["ticket","why"]),
+ ("wait_for_approval","Query a current ticket on this connection. Default 25 seconds, maximum 50. Only pending may be polled again. No execution. Confirm the original target, ID and receipts with mac_current_task before using any approval.",vec!["ticket"]),
  ("mac_list_operations","Show configured targets and approvalPolicy with effects, use limits and deadlines. External HTTPS reads are real even in preview. Only the phone selects an approval. Check mac_current_task before requesting.",vec![]),
  ("mac_request","Show checkCode and the full request ID. Ask iPhone to approve restarting the registered service. Identical retries of the current task return its original grant, even after it ends. Never retry a terminal result.",vec!["reason"]),
  ("provider_request_models","Request separate iPhone approval to read real provider model IDs. Show checkCode and the full request ID. Only listed externalModelCatalogs are eligible. No credentials, URLs or prompts.",vec!["provider","reason"]),
@@ -506,11 +519,21 @@ fn tools() -> Vec<Value> {
  if name == "mac_update_reason" {
      props["expectedRevision"]=json!({"type":"integer","minimum":0,"maximum":devkey_protocol::MAX_REASON_REVISIONS});
  }
+ if name=="request_capability" {props["capability"]=json!({"type":"string","minLength":1,"maxLength":41});}
+ if matches!(name,"request_capability"|"add_reason") {
+     props["why"]=json!({"type":"string","minLength":1,"maxLength":240,"description":"One sentence, at most 240 UTF-8 bytes. No secrets."});
+ }
+ if name=="wait_for_approval" {
+     props["seconds"]=json!({"type":"integer","minimum":0,"maximum":approval_wait::MAX_SECONDS,"default":approval_wait::TICKET_DEFAULT_SECONDS});
+ }
  if name == "mac_wait_for_approval" {
      props["seconds"]=json!({"type":"integer","minimum":0,"maximum":approval_wait::MAX_SECONDS,"default":approval_wait::DEFAULT_SECONDS});
  }
  let mut item=json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":fields,"additionalProperties":false}});
- if devkey::discovery_tool(name) {
+ if matches!(name,"request_capability"|"add_reason") {
+     item["annotations"]=json!({"readOnlyHint":false,"destructiveHint":name=="add_reason","idempotentHint":name=="add_reason","openWorldHint":true});
+ }
+ if devkey::discovery_tool(name) || name=="wait_for_approval" {
      item["annotations"]=json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
  }
  item
@@ -702,7 +725,15 @@ async fn mcp(sock: &Path) -> Result<()> {
                     reply["result"].to_string()
                 };
                 let mut result = json!({"isError":failed,"content":[{"type":"text","text":text}]});
-                if !failed && params["name"].as_str().is_some_and(devkey::discovery_tool) {
+                if !failed
+                    && params["name"].as_str().is_some_and(|name| {
+                        devkey::discovery_tool(name)
+                            || matches!(
+                                name,
+                                "request_capability" | "add_reason" | "wait_for_approval"
+                            )
+                    })
+                {
                     result["structuredContent"] = reply["result"].clone();
                 }
                 result

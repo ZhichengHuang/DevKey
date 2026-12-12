@@ -17,6 +17,7 @@ pub use discovery::discovery_tool;
 mod environments;
 pub mod issuer;
 mod receipts;
+mod tickets;
 use devkey_protocol::catalog as models;
 use devkey_protocol::receipt;
 pub mod network;
@@ -138,6 +139,8 @@ pub struct Grant {
     reason_revision: usize,
     #[serde(skip)]
     prior_reasons: Vec<(String, String)>,
+    #[serde(skip)]
+    ticket: Option<tickets::Ticket>,
     pub scope: Scope,
     state: &'static str,
     remaining: u8,
@@ -574,6 +577,7 @@ impl<H: Handler> Manager<H> {
             check_code: scope.check_code(),
             reason_revision: 0,
             prior_reasons: Vec::new(),
+            ticket: None,
             scope,
             state: "waiting",
             remaining: 0,
@@ -694,6 +698,9 @@ impl<H: Handler> Manager<H> {
         let old_code = std::mem::replace(&mut g.check_code, check_code);
         g.prior_reasons.push((old_scope.reason, old_code));
         g.reason_revision = g.prior_reasons.len();
+        if let Some(ticket) = &mut g.ticket {
+            ticket.rotate();
+        }
         Ok(json!(g))
     }
 
@@ -707,9 +714,15 @@ impl<H: Handler> Manager<H> {
             return self.discover(session, name, at);
         }
         ensure!(!self.stopped, "emergency stop active");
+        self.native_tool(session, name, args, at)
+    }
+
+    fn native_tool(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
         let fields = args.as_object().context("expected object")?;
         let allowed: &[&str] = match name {
             "mac_list_operations" | "mac_current_task" | "mac_finish" => &[],
+            "request_capability" => &["capability", "why"],
+            "add_reason" => &["ticket", "why"],
             "mac_request" => &["reason"],
             "provider_request_models" => &["provider", "reason"],
             "mac_request_network" => &["operation", "reason"],
@@ -723,6 +736,8 @@ impl<H: Handler> Manager<H> {
             "invalid arguments"
         );
         match name {
+            "request_capability" => return self.request_capability(session, &args, at),
+            "add_reason" => return self.add_reason(session, &args, at),
             "mac_current_task" => return self.current_task(session, at),
             "mac_list_operations" => return Ok(self.operations()),
             "mac_finish" => {

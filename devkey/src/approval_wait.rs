@@ -11,9 +11,14 @@ use tokio::{
 
 const STEP: Duration = Duration::from_millis(500);
 pub const DEFAULT_SECONDS: u64 = 15;
+pub const TICKET_DEFAULT_SECONDS: u64 = 25;
 pub const MAX_SECONDS: u64 = 50;
 
 fn options(args: &Value) -> Result<(Value, Duration)> {
+    parse(args, "id", DEFAULT_SECONDS)
+}
+
+fn parse(args: &Value, key: &str, default: u64) -> Result<(Value, Duration)> {
     let mut status = args.clone();
     let fields = status.as_object_mut().context("expected object")?;
     let seconds = match fields.remove("seconds") {
@@ -21,10 +26,10 @@ fn options(args: &Value) -> Result<(Value, Duration)> {
             .as_u64()
             .filter(|n| *n <= MAX_SECONDS)
             .context("invalid wait duration")?,
-        None => DEFAULT_SECONDS,
+        None => default,
     };
     ensure!(
-        fields.len() == 1 && fields.get("id").is_some_and(Value::is_string),
+        fields.len() == 1 && fields.get(key).is_some_and(Value::is_string),
         "invalid arguments"
     );
     Ok((status, Duration::from_secs(seconds)))
@@ -36,6 +41,15 @@ pub async fn wait<H: Handler>(
     args: &Value,
 ) -> Result<Value> {
     let (status, window) = options(args)?;
+    observe(authority, session, &status, window, STEP).await
+}
+
+pub async fn wait_ticket<H: Handler>(
+    authority: &Mutex<Manager<H>>,
+    session: &str,
+    args: &Value,
+) -> Result<Value> {
+    let (status, window) = parse(args, "ticket", TICKET_DEFAULT_SECONDS)?;
     observe(authority, session, &status, window, STEP).await
 }
 
@@ -57,9 +71,15 @@ async fn observe<H: Handler>(
             } else {
                 timeout_at(deadline, authority.lock()).await.context(busy)?
             };
-            manager.local(session, "mac_status", args.clone(), now())?
+            if let Some(ticket) = args["ticket"].as_str() {
+                manager.ticket_status(session, ticket, now())?
+            } else {
+                manager.local(session, "mac_status", args.clone(), now())?
+            }
         };
-        if grant["state"] != "waiting" || Instant::now() >= deadline {
+        if !matches!(grant["state"].as_str(), Some("waiting" | "pending"))
+            || Instant::now() >= deadline
+        {
             return Ok(grant);
         }
         // Include a final read at the boundary, without extending the wait.
@@ -111,6 +131,50 @@ mod tests {
             .local("caller", "mac_request", json!({"reason":"build"}), now())
             .unwrap();
         (Mutex::new(manager), request)
+    }
+
+    #[tokio::test]
+    async fn ticket_wait_is_bounded_session_scoped_and_cancellable() {
+        let (m, req) = pending();
+        let reply = m
+            .lock()
+            .await
+            .local(
+                "caller",
+                "request_capability",
+                json!({"capability":"service.restart","why":"build"}),
+                now(),
+            )
+            .unwrap();
+        let ticket = &reply["ticket"];
+        let poll = json!({"ticket":ticket,"seconds":0});
+        assert_eq!(
+            parse(&json!({"ticket":ticket}), "ticket", TICKET_DEFAULT_SECONDS)
+                .unwrap()
+                .1,
+            Duration::from_secs(25)
+        );
+        assert_eq!(wait_ticket(&m, "caller", &poll).await.unwrap(), reply);
+        assert!(wait_ticket(&m, "other", &poll).await.is_err());
+        assert!(wait(&m, "caller", &poll).await.is_err());
+        for bad in [
+            json!({"ticket":ticket,"seconds":51}),
+            json!({"ticket":ticket,"seconds":-1}),
+            json!({"ticket":ticket,"seconds":"0"}),
+            json!({"ticket":ticket,"session":"caller"}),
+            json!({"id":req["scope"]["id"]}),
+        ] {
+            assert!(wait_ticket(&m, "caller", &bad).await.is_err());
+        }
+        let query = json!({"ticket":ticket,"seconds":50});
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), wait_ticket(&m, "caller", &query))
+                .await
+                .is_err()
+        );
+        assert_eq!(m.try_lock().unwrap().snapshot()["grants"], json!([req]));
+        m.lock().await.finish("caller");
+        assert!(wait_ticket(&m, "caller", &poll).await.is_err());
     }
 
     #[tokio::test]

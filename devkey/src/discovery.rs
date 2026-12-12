@@ -124,6 +124,29 @@ impl<H: Handler> Manager<H> {
         targets
     }
 
+    pub(super) fn resolve_capability(
+        &self,
+        name: &str,
+        why: &Value,
+    ) -> Result<(&'static str, Value)> {
+        let target = self
+            .targets()
+            .into_iter()
+            .find(|t| t.name() == name)
+            .context("unknown capability")?;
+        match target.operation {
+            "service.restart" => Ok(("mac_request", json!({"reason":why}))),
+            models::OPERATION => Ok((
+                "provider_request_models",
+                json!({"provider":target.provider,"reason":why}),
+            )),
+            op if op.starts_with("network.") => {
+                Ok(("mac_request_network", json!({"operation":op,"reason":why})))
+            }
+            _ => bail!("unsupported capability"),
+        }
+    }
+
     // Keep both discovery formats on the same allowlist and effect policy.
     pub(super) fn operations(&self) -> Value {
         let preview = self.config.service == "preview";

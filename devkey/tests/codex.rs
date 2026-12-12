@@ -318,6 +318,107 @@ fn codex_discovers_and_calls_devkey() {
             "Codex SOCKS preview: read-only wait, applied once, restored on revocation, late retry deduplicated"
         );
 
+        // The ticket never leaves this MCP connection. Exercise a fresh
+        // network grant with the same manager, bridge and actual Codex CLI.
+        let ask = json!({"capability":"network.https","why":"verify preview routing"});
+        tool(
+            52000,
+            "request_capability",
+            json!({"capability":"network.https","why":"x","port":8888}),
+            false,
+        );
+        let ticketed = tool(52001, "request_capability", ask.clone(), true);
+        assert_eq!(ticketed["state"], "pending");
+        assert_eq!(ticketed["capability"], "network.https");
+        assert_eq!(tool(52002, "request_capability", ask, true), ticketed);
+        let task = tool(52003, "mac_current_task", json!({}), true);
+        let original: devkey::Scope =
+            serde_json::from_value(task["grant"]["scope"].clone()).unwrap();
+        assert_eq!(ticketed["requestId"], original.id);
+        assert_eq!(ticketed["checkCode"], original.check_code());
+        assert!(
+            !task
+                .to_string()
+                .contains(ticketed["ticket"].as_str().unwrap())
+        );
+        let prior = json!({"ticket":ticketed["ticket"],"seconds":0});
+        assert_eq!(
+            tool(52004, "wait_for_approval", prior.clone(), true),
+            ticketed
+        );
+        let change = json!({"ticket":ticketed["ticket"],"why":"verify the HTTPS preview only"});
+        let updated = tool(52005, "add_reason", change.clone(), true);
+        assert_eq!(tool(52006, "add_reason", change, true), updated);
+        assert_ne!(updated["ticket"], ticketed["ticket"]);
+        assert_ne!(updated["checkCode"], ticketed["checkCode"]);
+        assert_eq!(updated["decisionDeadline"], ticketed["decisionDeadline"]);
+        tool(52007, "wait_for_approval", prior, false);
+        encrypted(
+            pin,
+            address,
+            &signed(&approver, "once", &original.id, &original.message("once")),
+            403,
+        );
+        let current = tool(52008, "mac_current_task", json!({}), true);
+        let grant: devkey::Scope =
+            serde_json::from_value(current["grant"]["scope"].clone()).unwrap();
+        assert_eq!(grant.id, original.id);
+        assert_eq!(grant.check_code(), updated["checkCode"]);
+        let approved = thread::scope(|threads| {
+            threads.spawn(|| {
+                thread::sleep(Duration::from_millis(250));
+                assert_eq!(
+                    post(&signed(
+                        &approver,
+                        "once",
+                        &grant.id,
+                        &grant.message("once")
+                    ))["state"],
+                    "active"
+                );
+            });
+            tool(
+                52009,
+                "wait_for_approval",
+                json!({"ticket":updated["ticket"],"seconds":15}),
+                true,
+            )
+        });
+        assert_eq!(approved["state"], "approved");
+        assert_eq!(approved["remaining"], 1);
+        assert!(!journal.exists());
+        tool(
+            52010,
+            "mac_perform",
+            json!({"id":updated["ticket"],"callId":"invalid"}),
+            false,
+        );
+        assert!(!journal.exists());
+        let receipt = tool(
+            52011,
+            "mac_perform",
+            json!({"id":grant.id,"callId":"https"}),
+            true,
+        );
+        assert_eq!(receipt["ok"], true);
+        assert_eq!(receipt["state"], "applied");
+        let check = json!({"ticket":updated["ticket"],"seconds":0});
+        let used = tool(52012, "wait_for_approval", check.clone(), true);
+        assert_eq!(used["state"], "lapsed");
+        assert_eq!(used["taskState"], "applied");
+        assert_eq!(used["remaining"], 0);
+        assert!(journal.exists());
+        assert_eq!(tool(52013, "mac_finish", json!({}), true)["finished"], true);
+        assert!(!journal.exists());
+        tool(52014, "wait_for_approval", check, false);
+        let log = fs::read_to_string(service.join("audit.jsonl")).unwrap();
+        for result in [&updated, &ticketed] {
+            assert!(!log.contains(result["ticket"].as_str().unwrap()));
+        }
+        println!(
+            "Codex tickets: HTTPS request, reason revision, approval, single use and recovery verified."
+        );
+
         client::probe(tool, &service, false, |scope, action| {
             let message = signed(&approver, action, &scope.id, &scope.message(action));
             let response = post(&message);

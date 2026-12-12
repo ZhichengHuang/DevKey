@@ -1965,3 +1965,213 @@ mod discovery {
         assert_eq!(m.snapshot()["grants"], json!([]));
     }
 }
+
+mod tickets {
+    use super::*;
+    use serde_json::Value;
+    const ASK: &str = "request_capability";
+    fn restart() -> Value {
+        json!({"capability":"service.restart","why":"verify local build"})
+    }
+    fn poll(m: &mut Manager<Fake>, reply: &Value, t: u64) -> Value {
+        m.ticket_status("a", reply["ticket"].as_str().unwrap(), t)
+            .unwrap()
+    }
+    fn scope(m: &mut Manager<Fake>, t: u64) -> Scope {
+        serde_json::from_value(
+            m.local("a", "mac_current_task", json!({}), t).unwrap()["grant"]["scope"].clone(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn tickets_are_local_private_and_never_executable() {
+        let fake = Fake::default();
+        let mut m = Manager::new(config(), fake.clone(), false).unwrap();
+        let t = now();
+        let ask = m.local("a", ASK, restart(), t).unwrap();
+        let ticket = ask["ticket"].as_str().unwrap();
+        let s = scope(&mut m, t);
+        assert_eq!(ask["requestId"], s.id);
+        assert_ne!(ticket, s.id);
+        assert_eq!(ask["state"], "pending");
+        assert_eq!(ask["checkCode"], s.check_code());
+        assert_eq!(m.local("a", ASK, restart(), t + 1).unwrap(), ask);
+        assert_eq!(m.snapshot()["grants"].as_array().unwrap().len(), 1);
+        assert!(!m.snapshot().to_string().contains(ticket));
+        for tool in [
+            "mac_current_task",
+            "get_status",
+            "list_capabilities",
+            "get_deployment",
+        ] {
+            assert!(
+                !m.local("a", tool, json!({}), t + 1)
+                    .unwrap()
+                    .to_string()
+                    .contains(ticket)
+            );
+        }
+        assert!(m.ticket_status("b", ticket, t + 1).is_err());
+        assert!(m.ticket_status("a", &s.id, t + 1).is_err());
+        assert!(
+            m.local(
+                "b",
+                "add_reason",
+                json!({"ticket":ticket,"why":"other"}),
+                t + 1
+            )
+            .is_err()
+        );
+        m.phone(sign(&s, "session"), t + 2).unwrap();
+        assert_eq!(poll(&mut m, &ask, t + 3)["remaining"], 10);
+        assert!(
+            m.local(
+                "a",
+                "mac_perform",
+                json!({"id":ticket,"callId":"oops"}),
+                t + 3
+            )
+            .is_err()
+        );
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        fake.delay.store(3, Ordering::SeqCst);
+        let receipt = m
+            .local("a", "mac_perform", json!({"id":s.id,"callId":"r1"}), t + 3)
+            .unwrap();
+        assert_eq!(receipt["ok"], true);
+        assert_eq!(receipt["auditRecorded"], true);
+        assert_eq!(receipt["remaining"], 9);
+        let active = poll(&mut m, &ask, t + 4);
+        assert_eq!(active["state"], "approved");
+        assert_eq!(active["remaining"], 9);
+        assert_eq!(active["until"], t + 1802);
+        m.phone(sign(&s, "revoke"), t + 5).unwrap();
+        assert_eq!(poll(&mut m, &ask, t + 5)["state"], "lapsed");
+        assert_eq!(
+            m.local("a", ASK, restart(), t + 5).unwrap()["taskState"],
+            "revoked"
+        );
+        m.finish("a");
+        assert!(m.ticket_status("a", ticket, t + 6).is_err());
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn edits_rotate_the_ticket_and_reject_stale_signatures_and_replays() {
+        let mut m = Manager::new(config(), Fake::default(), false).unwrap();
+        let t = now();
+        let first = m.local("a", ASK, restart(), t).unwrap();
+        let old = scope(&mut m, t);
+        let edit = json!({"ticket":first["ticket"],"why":"updated build"});
+        let next = m.local("a", "add_reason", edit.clone(), t + 1).unwrap();
+        assert_ne!(next["ticket"], first["ticket"]);
+        assert_eq!(next["decisionDeadline"], first["decisionDeadline"]);
+        assert_ne!(next["checkCode"], first["checkCode"]);
+        assert_eq!(
+            m.local("a", "add_reason", edit.clone(), t + 2).unwrap(),
+            next
+        );
+        assert_eq!(m.local("a", ASK, restart(), t + 2).unwrap(), next);
+        assert!(
+            m.ticket_status("a", first["ticket"].as_str().unwrap(), t + 2)
+                .is_err()
+        );
+        assert!(
+            m.local(
+                "a",
+                "add_reason",
+                json!({"ticket":first["ticket"],"why":"different"}),
+                t + 2
+            )
+            .is_err()
+        );
+        assert!(m.phone(sign(&old, "once"), t + 2).is_err());
+        let mac = m
+            .local(
+                "a",
+                "mac_update_reason",
+                json!({"id":old.id,"expectedRevision":1,"reason":"updated again"}),
+                t + 3,
+            )
+            .unwrap();
+        assert!(
+            m.ticket_status("a", next["ticket"].as_str().unwrap(), t + 4)
+                .is_err()
+        );
+        assert!(m.local("a", "add_reason", edit, t + 4).is_err());
+        let current = m.local("a", ASK, restart(), t + 5).unwrap();
+        assert_eq!(current["checkCode"], mac["checkCode"]);
+        assert_eq!(current["reasonRevision"], 2);
+        assert_eq!(poll(&mut m, &current, t + 120)["taskState"], "expired");
+        assert!(
+            m.local(
+                "a",
+                "add_reason",
+                json!({"ticket":current["ticket"],"why":"late"}),
+                t + 121
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn capabilities_enforce_registration_and_never_accept_extra_authority() {
+        let mut m = Manager::new(config(), Fake::default(), false).unwrap();
+        let t = now();
+        for bad in [
+            json!({"capability":"service.restart","why":"x","session":true}),
+            json!({"capability":"service.restart","why":"x","resource":"devkey.test.other"}),
+            json!({"capability":"network.http","why":"x"}),
+            json!({"capability":"service.restart","why":" "}),
+            json!({"capability":"service.restart","why":"x".repeat(241)}),
+            json!({"capability":"service.restart","why":5}),
+            json!({"capability":"gateway.models.openai","why":"x"}),
+            json!({"capability":"gateway.grant","why":"x"}),
+            json!({"capability":"mac_perform","why":"x"}),
+        ] {
+            assert!(m.local("a", ASK, bad, t).is_err());
+        }
+        assert_eq!(m.snapshot()["grants"], json!([]));
+        let mut c = config();
+        c.service = "network-only".into();
+        let mut m = Manager::new(c, Fake::default(), true).unwrap();
+        assert!(m.local("a", ASK, restart(), t).is_err());
+        assert_eq!(m.snapshot()["grants"], json!([]));
+    }
+
+    #[test]
+    fn named_targets_keep_the_network_guard_and_catalog_pause() {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let (m, s, t) = applied(&dir, &d);
+        let mut m = m
+            .with_catalog(
+                serde_json::from_str(include_str!("../macos/model-catalog.example.json")).unwrap(),
+            )
+            .unwrap();
+        let net = json!({"capability":"network.dns","why":"network test"});
+        assert!(m.local("b", ASK, net.clone(), t).is_err());
+        let existing = m.local("a", ASK, net, t).unwrap();
+        assert_eq!(existing["state"], "lapsed");
+        assert_eq!(existing["taskState"], "applied");
+        assert_eq!(existing["requestId"], s.id);
+        m.finish("a");
+        assert!(!d.0.load(Ordering::SeqCst));
+        let args = json!({"capability":"gateway.models.anthropic","why":"verify models"});
+        let ask = m.local("a", ASK, args.clone(), t).unwrap();
+        assert_eq!(ask["capability"], "gateway.models.anthropic");
+        let s = scope(&mut m, t);
+        assert!(s.resource.contains("|anthropic|"));
+        assert!(m.phone(sign(&s, "once"), t).is_err());
+        m.phone(sign(&s, "deny"), t).unwrap();
+        assert_eq!(poll(&mut m, &ask, t)["state"], "rejected");
+        assert_eq!(
+            m.local("a", ASK, args.clone(), t).unwrap()["requestId"],
+            s.id
+        );
+        m.finish("a");
+        m.pause_environment("demo", t).unwrap();
+        assert!(m.local("a", ASK, args, t).is_err());
+    }
+}

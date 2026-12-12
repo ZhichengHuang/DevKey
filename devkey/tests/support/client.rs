@@ -135,6 +135,9 @@ supports_websockets = false
     for name in [
         "get_deployment",
         "list_capabilities",
+        "request_capability",
+        "add_reason",
+        "wait_for_approval",
         "get_status",
         "mac_list_operations",
         "mac_request",
