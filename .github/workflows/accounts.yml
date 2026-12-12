@@ -37,10 +37,44 @@ jobs:
           cargo build --locked --example local-proof
           worker-build --release --no-opt
           git diff --exit-code -- Cargo.lock
+      - name: Assemble and unpack the standalone Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          out="$RUNNER_TEMP/devkey-artifacts"
+          unpack="$RUNNER_TEMP/devkey-install"
+          mkdir -p "$stage/build" "$stage/migrations" "$out" "$unpack"
+          cp build/{index.js,index_bg.wasm,package.json} "$stage/build/"
+          cp migrations/*.sql "$stage/migrations/"
+          cp ../LICENSE "$stage/"
+          cp PACKAGE.md "$stage/README.md"
+          printf '%s\n' "$GITHUB_SHA" > "$stage/REVISION"
+          sed '/^\[build\]$/d; /^command = "worker-build /d' wrangler.example.toml > "$stage/wrangler.example.toml"
+          (
+            cd "$stage"
+            grep -qx 'REGISTRATION = "closed"' wrangler.example.toml
+            grep -qx 'workers_dev = false' wrangler.example.toml
+            grep -qx 'preview_urls = false' wrangler.example.toml
+            if grep -qE 'worker-build|^\[build\]' wrangler.example.toml; then exit 1; fi
+            files=(LICENSE REVISION README.md wrangler.example.toml build/* migrations/*.sql)
+            sha256sum "${files[@]}" > SHA256SUMS
+            zip -q -X "$out/DevKey-accounts.zip" SHA256SUMS "${files[@]}"
+          )
+          (cd "$out" && sha256sum DevKey-accounts.zip > SHA256SUMS)
+          unzip -q "$out/DevKey-accounts.zip" -d "$unpack"
+          (
+            cd "$unpack"
+            sha256sum --check SHA256SUMS
+            wrangler deploy --dry-run --config wrangler.example.toml --outdir "$RUNNER_TEMP/worker-check"
+          )
+          sed '/^\[build\]$/d; /^command = "worker-build /d' wrangler.local.toml > "$unpack/wrangler.local.toml"
       - name: Verify isolated D1 registration, signed sessions and account boundaries
         shell: bash
         run: |
           set -euo pipefail
+          proof="$PWD/target/debug/examples/local-proof"
+          cd "$RUNNER_TEMP/devkey-install"
           scratch="$(mktemp -d)"
           url='https://127.0.0.1:8989/v1/register'
           db=devkey-accounts-local
@@ -90,8 +124,8 @@ jobs:
           }
           wrangler d1 migrations apply "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1"
           start_worker open
-          a="$(target/debug/examples/local-proof --sessions)"
-          b="$(target/debug/examples/local-proof --sessions)"
+          a="$("$proof" --sessions)"
+          b="$("$proof" --sessions)"
           alice="$(jq -c .registration <<<"$a")"
           bob="$(jq -c .registration <<<"$b")"
           session "$a" 1 403
@@ -148,10 +182,10 @@ jobs:
           post "$alice" 403
           post "$bob" 200
           test "$(jq -r .account_id "$scratch/response")" = "$second"
-          post "$(target/debug/examples/local-proof)" 403
+          post "$("$proof")" 403
           session "$b" 3 200
           identify "$b1" "$second" 2
-          session "$(target/debug/examples/local-proof --sessions)" 0 403
+          session "$("$proof" --sessions)" 0 403
           stop_worker
           wrangler d1 execute "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1" \
             --command "UPDATE accounts SET disabled=0 WHERE id='$first'" --json | jq -e '.[0].success'
@@ -159,3 +193,13 @@ jobs:
           post '{}' 403 me "$(secret "$a" 3)"
           identify "$b1" "$second" 2
           echo "Owner isolation, one-use proofs, expiry, logout and account disablement verified."
+      - name: Archive verified standalone Worker
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: DevKey-accounts-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/devkey-artifacts/DevKey-accounts.zip
+            ${{ runner.temp }}/devkey-artifacts/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0

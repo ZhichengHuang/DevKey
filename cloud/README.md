@@ -2,9 +2,13 @@
 
 这个 Rust Worker 在 D1 登记公钥并管理短期登录会话。每个部署使用独立数据库和 HTTPS 域名。iPhone 首次注册时在 Secure Enclave 中为该域名单独生成账号密钥，以生物识别确认签名。账号密钥与 Mac 读取、审批密钥分开。用户无需注册也可使用[手机与 Mac 直连](../docs/bridge.md)。
 
+## 直接使用预编译包
+
+打开[账号服务工作流](https://github.com/ZhichengHuang/DevKey/actions/workflows/accounts.yml)，选择所需提交对应的成功运行，下载 DevKey-accounts 构件，解开外层压缩包。用 SHA256SUMS 核对内部的 DevKey-accounts.zip，解压后按照[预编译部署说明](PACKAGE.md)操作。安装端只需 Node.js 24、npm 和 Wrangler，无需 Rust。包内模板默认关闭注册，不含部署凭据。每次运行的构件保留 7 天，过期后维护者可重新运行工作流。
+
 ## 自动化验证
 
-[账号服务工作流](https://github.com/ZhichengHuang/DevKey/actions/workflows/accounts.yml)在隔离的 Linux 运行器上先构建 Rust Worker，再用 Wrangler 本地 HTTPS 服务和临时 D1 执行迁移与注册测试。它验证两个不同密钥对应不同账号、重复注册的幂等性、禁用账号无法重新激活、关闭注册后现有账号仍可验证，以及错误签名、格式与请求大小限制。它还验证单次登录证明、防止跨账号查询、退出单个或所有会话、过期、账号停用和重新启用后的旧会话失效。可以从 GitHub Actions 手动运行，无需 Cloudflare 凭据。测试不会部署到公网，不覆盖真实 DNS、WAF 或生产 D1。
+[账号服务工作流](https://github.com/ZhichengHuang/DevKey/actions/workflows/accounts.yml)在隔离的 Linux 运行器上先构建 Rust Worker，在空目录解压预编译包，验证每个文件摘要、默认设置和 Wrangler 部署预检，再用解压后的 Worker、本地 HTTPS 和临时 D1 执行迁移与注册测试。它验证两个不同密钥对应不同账号、重复注册的幂等性、禁用账号无法重新激活、关闭注册后现有账号仍可验证，以及错误签名、格式与请求大小限制。它还验证单次登录证明、防止跨账号查询、退出单个或所有会话、过期、账号停用和重新启用后的旧会话失效。可以从 GitHub Actions 手动运行，无需 Cloudflare 凭据。测试不会部署到公网，不覆盖真实 DNS、WAF 或生产 D1。
 
 ## 本地验证
 
