@@ -427,6 +427,49 @@ tool_timeout_sec = 60
         }
     }
 
+    fn preflight(target: &Network, args: &Value) -> Value {
+        assert_eq!(
+            args,
+            &json!({"operation":target.operation(),"resource":target.resource(false)})
+        );
+        json!({"scope":"macConnection","project":"proj","preview":false,
+            "operation":target.operation(),"resource":target.resource(false),"readiness":"ready"})
+    }
+
+    #[test]
+    fn preflight_mismatch_stops_before_phone_or_cleanup() {
+        let target = selection(DNS, "finish").unwrap().0;
+        for (field, value) in [
+            ("scope", json!("other")),
+            ("project", json!("other")),
+            ("preview", json!(true)),
+            ("resource", json!(target.resource(true))),
+            ("operation", json!("network.vpn")),
+            ("readiness", json!("busy")),
+            ("readiness", json!(null)),
+        ] {
+            let result = plan(&target,End::Finish).exercise(
+                &mut |_,name,args,_| match name {
+                    "mac_list_operations" => json!({"project":"proj","preview":false,"network":[{
+                        "operation":target.operation(),"resource":target.resource(false),"seconds":300}]}),
+                    "mac_check_network" => {
+                        let mut check = preflight(&target,&args);
+                        check[field]=value.clone();
+                        check
+                    },
+                    _ => panic!("unexpected tool {name}"),
+                },
+                100,
+                |_,_| panic!("unexpected observation"),
+                |_,_| panic!("unexpected phone prompt"),
+            );
+            assert!(
+                result.unwrap_err().to_string().contains("preflight"),
+                "{field}"
+            );
+        }
+    }
+
     fn baseline() -> Value {
         json!({"service":"network-only","mac":"mac","uid":501,"project":"proj",
             "phoneRevoked":false,"stopped":false,"recoveryRequired":false,
@@ -596,6 +639,7 @@ tool_timeout_sec = 60
                         "operation":target.operation(),"resource":target.resource(false),"seconds":300}],
                         "approvalPolicy":{"operations":{"network.dns":{"restoreTool":"mac_restore_network","roundsShareDeadline":true,
                         "options":[{"action":"network-rounds","maxUses":3,"validSeconds":300}]}}}}),
+                    "mac_check_network" => preflight(&target, &args),
                     "mac_request_network" => {
                         scope.reason = args["reason"].as_str().unwrap().into();
                         grant = json!({"scope":scope,"networkRounds":fault!="single","state":"active","remaining":if fault=="single"{1}else{3},"until":until,"revokedByPhone":false});
@@ -729,6 +773,7 @@ tool_timeout_sec = 60
                 match name {
                     "mac_list_operations" => json!({"preview":false,"project":"proj","network":[
                         {"operation":target.operation(),"resource":target.resource(false),"seconds":300}]}),
+                    "mac_check_network" => preflight(&target, &args),
                     "mac_request_network" => {
                         scope.reason = args["reason"].as_str().unwrap().into();
                         let code = if fault == "wrong-code" {

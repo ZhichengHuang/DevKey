@@ -353,15 +353,20 @@ impl Controller {
         if !self.targets.contains(target) || !matches!(read_journal(&self.dir), Ok(None)) {
             return Readiness::Unknown;
         }
-        match self.driver.active(target) {
+        let observation = self.driver.active(target);
+        // A system getter can block. Never report a clean baseline when a
+        // recovery file appeared during the read, even before requesting.
+        if !matches!(read_journal(&self.dir), Ok(None)) {
+            return Readiness::Unknown;
+        }
+        match observation {
             Ok(false) => Readiness::Ready,
             Ok(true) => Readiness::AlreadyActive,
             Err(_) => Readiness::Unknown,
         }
     }
-    // A journal may have appeared while reading the system setting.
     pub(crate) fn confirm_baseline(&mut self, target: &Network) -> bool {
-        self.check(target) == Readiness::Ready && matches!(read_journal(&self.dir), Ok(None))
+        self.check(target) == Readiness::Ready
     }
 
     // A historical receipt is not a live observation. Check the approved

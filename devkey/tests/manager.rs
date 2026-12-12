@@ -3631,3 +3631,115 @@ fn codex_binding_covers_authority_and_policy_but_never_grants_permission() {
     let expanded = build(base, vec![target]).with_catalog(policy).unwrap();
     assert_ne!(expanded.codex_binding("bridge", "tools"), expected);
 }
+
+#[test]
+fn network_preflight_is_target_bound_read_only_and_session_scoped() {
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let mut m = Manager::new(config(), Fake::default(), false)
+        .unwrap()
+        .with_network(controller(&dir, &driver));
+    let at = now();
+    let name = "mac_check_network";
+    let args = json!({"operation":"network.dns","resource":"preview|Wi-Fi|127.0.0.1|300s"});
+    let expected = |state: &str| {
+        json!({"project":"Test","scope":"macConnection","preview":true,
+        "operation":"network.dns","resource":args["resource"],"readiness":state})
+    };
+    for bad in [
+        json!({}),
+        json!({"operation":"network.dns"}),
+        json!({"resource":args["resource"]}),
+        json!({"operation":"network.dns","resource":"system|Wi-Fi|127.0.0.1|300s"}),
+        json!({"operation":"network.vpn","resource":args["resource"]}),
+        json!({"operation":"network.dns","resource":args["resource"],"session":"other"}),
+        json!({"operation":"network.dns","resource":args["resource"],"reason":"test"}),
+    ] {
+        assert!(m.local("a", name, bad, at).is_err());
+    }
+    for (active, failed, state) in [
+        (true, false, "already_active"),
+        (false, true, "unknown"),
+        (false, false, "ready"),
+    ] {
+        driver.0.store(active, Ordering::SeqCst);
+        driver.1.store(failed, Ordering::SeqCst);
+        assert_eq!(
+            m.local("a", name, args.clone(), at).unwrap(),
+            expected(state)
+        );
+        assert_eq!(driver.0.load(Ordering::SeqCst), active);
+        assert!(m.snapshot()["grants"].as_array().unwrap().is_empty());
+        assert!(!dir.0.join("pending-network.json").exists());
+    }
+    // A previously clean check does not reserve the setting or bypass a live check.
+    let ask = json!({"capability":"network.dns","why":"private reason"});
+    driver.0.store(true, Ordering::SeqCst);
+    assert!(m.local("a", "request_capability", ask.clone(), at).is_err());
+    driver.0.store(false, Ordering::SeqCst);
+    m.local("a", "request_capability", ask, at).unwrap();
+    let before = m.snapshot();
+    assert_eq!(
+        m.local("a", name, args.clone(), at).unwrap(),
+        expected("current_task")
+    );
+    assert_eq!(
+        m.local("b", name, args.clone(), at).unwrap(),
+        expected("busy")
+    );
+    assert_eq!(before, m.snapshot());
+    let scope: Scope = serde_json::from_value(before["grants"][0]["scope"].clone()).unwrap();
+    m.phone(sign(&scope, "deny"), at).unwrap();
+    assert_eq!(
+        m.local("a", name, args.clone(), at).unwrap(),
+        expected("current_task")
+    );
+    assert_eq!(
+        m.local("b", name, args.clone(), at).unwrap(),
+        expected("ready")
+    );
+    m.stop();
+    assert!(m.local("b", name, args, at).is_err());
+}
+
+#[test]
+fn network_preflight_cannot_publish_ready_if_recovery_appears_during_read() {
+    struct Race(PathBuf);
+    impl Platform for Race {
+        fn active(&mut self, _: &Network) -> anyhow::Result<bool> {
+            fs::write(&self.0, "unexpected")?;
+            Ok(false)
+        }
+        fn set(&mut self, _: &Network, _: bool) -> anyhow::Result<()> {
+            panic!("unexpected change")
+        }
+    }
+    let dir = Temp::new();
+    let path = dir.0.join("pending-network.json");
+    let target = Network::Vpn { uuid: random() };
+    let network = Controller::recover(&dir.0, Box::new(Race(path.clone())))
+        .unwrap()
+        .configure(vec![target.clone()])
+        .unwrap();
+    let mut c = config();
+    c.service = "network-only".into();
+    let mut m = Manager::new(c, Fake::default(), true)
+        .unwrap()
+        .with_network(network);
+    let args = json!({"operation":"network.vpn","resource":target.resource(false)});
+    let t = now();
+    let result = m.local("a", "mac_check_network", args, t).unwrap();
+    assert_eq!(result["preview"], false);
+    assert_eq!(result["readiness"], "unknown");
+    assert!(
+        m.local(
+            "a",
+            "mac_request_network",
+            json!({"operation":"network.vpn","reason":"test"}),
+            t
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "unexpected");
+    assert_eq!(m.snapshot()["grants"], json!([]));
+}

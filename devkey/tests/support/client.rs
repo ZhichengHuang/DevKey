@@ -181,6 +181,7 @@ supports_websockets = false
             "get_status",
             "mac_list_operations",
             "mac_request",
+            "mac_check_network",
             "mac_request_network",
             "provider_request_models",
             "provider_read_models",

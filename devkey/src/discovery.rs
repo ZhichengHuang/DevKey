@@ -4,7 +4,10 @@ use super::*;
 use models::Provider;
 
 pub fn discovery_tool(name: &str) -> bool {
-    matches!(name, "get_deployment" | "get_status" | "list_capabilities")
+    matches!(
+        name,
+        "get_deployment" | "get_status" | "list_capabilities" | "mac_check_network"
+    )
 }
 
 struct Target {
@@ -207,13 +210,39 @@ impl<H: Handler> Manager<H> {
         })
     }
 
+    // Check exactly one registered setting. Never accept a client-supplied
+    // address or profile for a system query, or probe through a live task.
+    fn check_network(&mut self, session: &str, args: &Value) -> Result<Value> {
+        let preview = self.config.service == "preview";
+        let target = self.registered_network(&args["operation"])?;
+        let resource = target.resource(preview);
+        ensure!(
+            args.as_object().is_some_and(|fields| fields.len() == 2)
+                && args["resource"] == resource,
+            "expected operation and exact registered resource"
+        );
+        let readiness = if self.current_tasks.contains_key(session) {
+            json!("current_task")
+        } else {
+            json!(self.network_readiness(&target))
+        };
+        Ok(
+            json!({"project":self.config.project, "scope":"macConnection", "preview":preview,
+            "operation":target.operation(), "resource":resource,"readiness":readiness}),
+        )
+    }
+
     pub(super) fn discover(
-        &self,
+        &mut self,
         session: &str,
         name: &str,
         args: &Value,
         at: u64,
     ) -> Result<Value> {
+        if name == "mac_check_network" {
+            ensure!(!self.stopped, "emergency stop active");
+            return self.check_network(session, args);
+        }
         let fields = args.as_object().context("expected object")?;
         let step = fields.get("step");
         ensure!(

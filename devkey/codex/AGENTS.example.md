@@ -33,6 +33,12 @@
 
 核对回复的 id、preview、stateBeforeFinish、finished 和 auditRecorded。只有最后两项均为 true 才可报告结束且审计已写入。结束时仍在应用的网络设置应显示 restoredOnFinish 为 true，appliedCallId 与最后一轮一致。手机已撤销、超时或先前已恢复时，restoredOnFinish 为 false，单凭该字段无法判断实际网络状态。回执只反映当时的处理结果。核查 Mac 上的恢复状态，有冲突立即报告。
 
+### 新网络任务先检查目标
+
+仅在确认是新任务、绑定通过、当前连接无任务时使用 mac_check_network。无论准备使用 request_capability 还是 mac_request_network，都从清单复制同一条网络目标的 operation 和完整 resource，仅传这两项。核对返回的 project、preview、operation、resource 和 scope 为 macConnection。只有 readiness 为 ready 才可按用户原意发起申请。检查不会预留目标或授予权限。
+
+current_task 时查 mac_current_task。busy 不要干预其他任务。already_active 不接管已启用的设置。unknown、缺少工具、字段不符或出错时停止，核实 get_deployment 并请用户在 Mac 检查。不要反复查询或重发申请。已有任务在执行中及轮次间使用 mac_current_task 核实状态，不用新申请检查代替。
+
 ### 使用票据申请
 
 若按能力名调用 DevKey，在确认用户要求和当前任务后，从 list_capabilities 复制完整 name，核对 operation、resource、provider 和 policy。选用 request_capability 传 capability 和 why，或使用下文对应的原生申请工具。每个任务只提交一种申请。why 是一句不含凭据的说明，最多 240 个 UTF-8 字节。展示返回的 requestId、checkCode、目标和影响，不在对话中输出 ticket。

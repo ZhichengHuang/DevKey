@@ -556,6 +556,14 @@ impl<H: Handler> Manager<H> {
             "grants":self.grants.values().collect::<Vec<_>>()
         })
     }
+    fn registered_network(&self, operation: &Value) -> Result<Network> {
+        self.network
+            .iter()
+            .flat_map(|n| n.targets())
+            .find(|t| operation == t.operation())
+            .cloned()
+            .context("network operation not registered")
+    }
     fn network_readiness(&mut self, target: &Network) -> Readiness {
         if self.recovery_required() {
             return Readiness::RecoveryRequired;
@@ -1092,16 +1100,11 @@ impl<H: Handler> Manager<H> {
                     ensure!(self.config.restart_enabled(), "service restart disabled");
                     ("service.restart", self.config.service.clone(), None)
                 } else {
-                    let target = self
-                        .network
-                        .iter()
-                        .flat_map(|n| n.targets())
-                        .find(|t| t.operation() == args["operation"])
-                        .context("network operation not registered")?;
+                    let target = self.registered_network(&args["operation"])?;
                     (
                         target.operation(),
                         target.resource(self.config.service == "preview"),
-                        Some(target.clone()),
+                        Some(target),
                     )
                 };
                 let reason = args["reason"].as_str().unwrap();

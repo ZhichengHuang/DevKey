@@ -65,7 +65,7 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 
 ## Codex 单次测试流程
 
-1. 调用 mac_list_operations，检查 project、preview 和 network 中的目标。没有匹配项就停止。先用 [mac_current_task](codex.md) 查询当前连接是否已有同一任务，避免重复申请。
+1. 调用 mac_list_operations，检查 project、preview 和 network 中的目标。没有匹配项就停止。先用 [mac_current_task](codex.md) 查询当前连接是否已有同一任务，避免重复申请。确认是新任务且连接空闲时，用 [mac_check_network](codex.md#申请前检查网络目标) 检查同一条目的 operation 和完整 resource，核对项目、模式和目标一致且 readiness 为 ready 后再申请。
 2. 调用 mac_request_network，例如 `{"operation":"network.socks","reason":"验证测试应用能否通过本机代理联网"}`。不要提供端口、命令或凭据。服务先自动检查初始设置，不符合条件时不会在手机产生新申请。
 3. 手机核对目标并批准一次。120 秒内未批准则申请过期。可用 [mac_wait_for_approval](codex.md#等待手机决定) 等待同一个 id，或调用 mac_status 立即查询。
 4. 状态变为 active 后，60 秒内[核对步骤和剩余次数](codex.md#按步骤核对执行次数)，调用 mac_perform，传入 id、唯一 callId 和刚核对的 expectedRemaining。核对 ok、auditRecorded、preview、expectedRemaining 与 state。原样重试可返回已有执行回执，当前状态另查 mac_status。

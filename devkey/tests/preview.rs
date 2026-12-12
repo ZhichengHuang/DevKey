@@ -179,7 +179,17 @@ fn codex_to_bridge_and_back() {
     assert_eq!(guard["minimum"], 1);
     assert_eq!(guard["maximum"], 10);
     assert_eq!(guard["type"], "integer");
-    for name in ["get_deployment", "get_status", "list_capabilities"] {
+    assert_eq!(
+        schema("mac_check_network")["required"],
+        json!(["operation", "resource"])
+    );
+    let registered = mcp.tool("mac_list_operations", json!({}))["network"][0].clone();
+    for name in [
+        "get_deployment",
+        "get_status",
+        "list_capabilities",
+        "mac_check_network",
+    ] {
         let item = listed["tools"]
             .as_array()
             .unwrap()
@@ -191,7 +201,12 @@ fn codex_to_bridge_and_back() {
             json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false})
         );
         assert_eq!(item["inputSchema"]["additionalProperties"], false);
-        let reply = mcp.rpc("tools/call", json!({"name":name}));
+        let mut params = json!({"name":name});
+        if name == "mac_check_network" {
+            params["arguments"] =
+                json!({"operation":registered["operation"],"resource":registered["resource"]});
+        }
+        let reply = mcp.rpc("tools/call", params);
         assert_eq!(reply["isError"], false);
         assert_eq!(reply["structuredContent"]["scope"], "macConnection");
         if name == "get_deployment" {

@@ -247,6 +247,27 @@ fn codex_discovers_and_calls_devkey() {
                 })
             );
         }
+        let dns = caps
+            .iter()
+            .find(|c| c["operation"] == "network.dns")
+            .unwrap();
+        let check = json!({"operation":"network.dns","resource":dns["resource"]});
+        let audit = service.join("audit.jsonl");
+        let before = fs::read(&audit).unwrap();
+        tool(
+            56000,
+            "mac_check_network",
+            json!({"operation":"network.dns","resource":"wrong"}),
+            false,
+        );
+        let ready = tool(56001, "mac_check_network", check.clone(), true);
+        assert_eq!(
+            ready,
+            json!({"project":"Codex","preview":true,"scope":"macConnection",
+            "operation":"network.dns","resource":dns["resource"],"readiness":"ready"})
+        );
+        assert!(tool(56002, "mac_current_task", json!({}), true)["grant"].is_null());
+        assert_eq!(fs::read(&audit).unwrap(), before);
         let g = tool(
             5,
             "mac_request_network",
@@ -254,6 +275,13 @@ fn codex_discovers_and_calls_devkey() {
             true,
         );
         assert_eq!(g["state"], "waiting");
+        assert_eq!(
+            tool(56003, "mac_check_network", check, true)["readiness"],
+            "current_task"
+        );
+        println!(
+            "Codex network preflight: wrong target rejected, clean baseline without a request, current task preserved."
+        );
         let pending = tool(51004, "get_status", json!({}), true);
         assert_eq!(pending["waiting"][0]["id"], g["scope"]["id"]);
         assert_eq!(pending["liveGrants"], 0);

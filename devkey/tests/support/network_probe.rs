@@ -117,6 +117,21 @@ impl Plan<'_> {
                 "multi-round policy missing"
             );
         }
+        let check = tool(
+            base + 1,
+            "mac_check_network",
+            json!({"operation":operation,"resource":resource}),
+            true,
+        );
+        ensure!(
+            check["scope"] == "macConnection"
+                && check["project"] == self.project
+                && check["preview"] == self.preview
+                && check["operation"] == operation
+                && check["resource"] == resource
+                && check["readiness"] == "ready",
+            "network preflight did not confirm this target"
+        );
         observe(Step::Baseline, None)?;
         let mode = if self.preview {
             "模拟"
@@ -131,7 +146,7 @@ impl Plan<'_> {
             End::BetweenRevoke => "只执行第一轮，恢复后请在手机撤销剩余次数",
         };
         let reason = format!("Codex {mode}验收 · {operation} · {end}");
-        let mut seq = base + 1;
+        let mut seq = base + 2;
         // Only ever finish the verified task, even when an RPC panics.
         let mut finish_id = None;
         let mut last_call = None;

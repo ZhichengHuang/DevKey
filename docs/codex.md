@@ -59,6 +59,28 @@ scope 固定为 macConnection。name 和 env 使用 Mac 的项目标签。同名
 
 已有 ShipKey 签发站点时，可另行接入[部署审批查询](deploy-status.md)。独立服务 devkey_deploy 只提供 check_deploy，不需要启动本地权限服务。该查询会将审批编号发送给预先配置的 HTTPS 站点。
 
+### 申请前检查网络目标
+
+本版新增 mac_check_network，工具定义已变化。升级时先结束旧任务并确认恢复，然后一起更新 Mac 服务和辅助程序，[重新生成绑定配置](#绑定本机授权服务)，重启 Codex。手机无需重新配对。将项目说明的「新网络任务先检查目标」同步到 AGENTS.md。
+
+先核对 get_deployment 的项目、模式、绑定和停止标志。确认用户需要新任务，且 mac_current_task 未显示已有申请。只把 list_capabilities 中同一条网络操作的 operation 和 resource 原样传给 mac_check_network。比如预览环境已登记以下 DNS 目标时可用
+
+```json
+{"operation":"network.dns","resource":"preview|Wi-Fi|127.0.0.1|300s"}
+```
+
+核对返回的 scope 为 macConnection，project、preview、operation 和 resource 均与预期相符。它只检查这一项，不消耗授权，不读取其他连接的申请内容，不创建手机申请。日常超时和恢复检查仍会运行。系统模式读取 Mac 的对应设置，预览只读模拟状态。不能据此判断 VPN 已能传输数据、代理已监听或 DNS 能解析。
+
+| readiness | 下一步 |
+| --- | --- |
+| ready | 当时符合初始设置。按原任务选择一种申请方式。提交时和执行前仍会重新检查 |
+| current_task | 当前连接有任务记录，包括拒绝或用完的记录。先查 mac_current_task，不重新申请 |
+| busy | 网络被占用。停止此步骤，不会返回其他连接的申请编号或理由 |
+| already_active | 设置已经启用，不能接管或自动关闭 |
+| unknown | 系统设置、输出或恢复记录无法确认，在 Mac 检查 |
+
+服务停止时工具会报错，只有 get_deployment 可用于查询停止和待恢复标志。错误、缺少字段或目标不符时不提交申请。在已有批准内继续测试时，改查 mac_current_task 中的 networkConfirmed 或 baselineConfirmed。详见[逐轮操作](network.md#同一目标反复启用和恢复)。
+
 ### 风险和有效期
 
 风险等级由 DevKey 根据操作影响给出，用来提醒操作者核对后果，不改变权限，也不能替代审批。
