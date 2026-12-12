@@ -41,7 +41,7 @@ xcrun simctl install booted PhonePreview/DevKey.app
 xcrun simctl launch booted dev.devkey.phone
 ```
 
-3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。该测试令牌只用于本机校验。不要把临时公钥作为外部网关的信任来源。
+3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。独立校验只限测试池，生产网关不得信任临时测试公钥。
 
 正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。
 
@@ -50,6 +50,10 @@ xcrun simctl launch booted dev.devkey.phone
 参照 source/docs/paired.md 分两轮核验手机主动撤销与 Mac 唤醒恢复。仅在 Apple Silicon Mac 上使用已签名的真机应用、已配对的普通用户预览服务和 Codex CLI 运行。测试会在终端显示申请，请在 iPhone 核实对应的模拟目标、项目和申请编号。休眠会撤销本服务的其他授权，请先结束其他任务。上方的 paired 命令只检查日志判定，真实配对测试默认跳过。网络设置仍为模拟。
 
 换机前参照 source/docs/devices.md 核对撤销结果和网络恢复状态。上面的 --bin devkey 在临时目录验证系统策略换机、指纹拒绝和撤销记录恢复。正式系统换机仅限已公证安装的应用，由管理员停服后在 Mac 上核对新旧指纹。升级或回滚时请同时保留最近两份撤销清单和数量下限文件。
+
+## 测试令牌的实时状态
+
+上面的 preview 测试会在隔离目录中启动签发器、手机桥和独立的状态查询进程，用临时手机签名验证批准与撤销。使用自己已配对的手机时，请参照 source/docs/grants.md 显式启用测试签发器，在独立终端运行 grant-status，向 grant-test 传入本地状态端口。确认输出包含 retirementConfirmed 为 true，测试后关闭状态进程。这不会转发请求或调用模型。独立查询协议、失败条件与部署限制见 source/gateway/README.md。
 
 ## 可选的真实外部请求
 
