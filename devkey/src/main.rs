@@ -390,7 +390,7 @@ async fn one(sock: &Path, body: Value) -> Result<Value> {
     }
     Ok(reply["result"].clone())
 }
-// No generic RPC forwarding. Only authenticated inbox reads and signed decisions.
+// No generic RPC forwarding. Only authenticated inbox and confirmation reads and signed decisions.
 async fn bridge(sock: PathBuf, port: u16) -> Result<()> {
     // Reserve most local socket slots for Codex and the emergency controls.
     let requests = Arc::new(Semaphore::new(6));

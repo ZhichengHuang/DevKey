@@ -205,6 +205,12 @@ fn codex_to_bridge_and_back() {
             403,
         );
         let decision = signed(&approver, "once", &s.id, &s.message("once"));
+        let query = || {
+            use devkey_protocol::receipt;
+            let digest = receipt::digest(&serde_json::from_value(decision.clone()).unwrap());
+            let id = format!("{}:{}:{digest}", now(), random());
+            signed(&reader, receipt::QUERY, &id, &receipt::message(&s.mac, &id))
+        };
         assert_eq!(post(addr, &decision, 200)["state"], "active");
         post(addr, &decision, 403);
         let result = mcp.tool("mac_perform", json!({"id":s.id,"callId":"first"}));
@@ -216,11 +222,19 @@ fn codex_to_bridge_and_back() {
         assert_eq!(task["grant"]["scope"], g["scope"]);
         assert_eq!(task["receipts"]["first"], result);
         assert_eq!(task["networkConfirmed"], true);
+        let proof = query();
+        let received = post(addr, &proof, 200);
+        assert_eq!(received["state"], "applied");
+        assert_eq!(received["id"], s.id);
+        assert_eq!(received["action"], "once");
+        assert!(received.get("receipts").is_none() && received.get("scope").is_none());
+        post(addr, &proof, 403);
         if exit == "disconnect" {
             let mut parallel = spawn(&["mcp"]);
             assert!(parallel.tool("mac_current_task", json!({}))["grant"].is_null());
             drop(mcp);
             wait_for(|| !journal.exists());
+            assert_eq!(post(addr, &query(), 200)["state"], "finished");
             mcp = spawn(&["mcp"]);
             assert!(mcp.tool("mac_current_task", json!({}))["grant"].is_null());
             continue;
@@ -271,6 +285,7 @@ fn codex_to_bridge_and_back() {
             assert_eq!(state["grants"], json!([]));
             assert_eq!(state["recoveryRequired"], false);
             post(addr, &decision, 403);
+            post(addr, &query(), 403);
             mcp = spawn(&["mcp"]);
             assert!(mcp.tool("mac_current_task", json!({}))["grant"].is_null());
             continue;
@@ -290,6 +305,14 @@ fn codex_to_bridge_and_back() {
             assert!(!journal.exists());
         }
         assert_eq!(mcp.tool("mac_finish", json!({}))["finished"], true);
+        assert_eq!(
+            post(addr, &query(), 200)["state"],
+            if exit == "revoke" {
+                "revoked"
+            } else {
+                "finished"
+            }
+        );
         assert!(!journal.exists());
     }
     // Terminate only the test's own child while MCP is still connected.

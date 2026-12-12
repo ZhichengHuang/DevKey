@@ -13,7 +13,9 @@ pub mod catalog;
 mod clock;
 mod environments;
 pub mod issuer;
+mod receipts;
 use devkey_protocol::catalog as models;
+use devkey_protocol::receipt;
 pub mod network;
 use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, Network};
@@ -125,6 +127,7 @@ pub struct Manager<H> {
     grants: BTreeMap<String, Grant>,
     current_tasks: HashMap<String, String>,
     nonces: HashMap<String, u64>,
+    recent: receipts::Recent,
     start: Instant,
     wall: u64,
     suspended: Duration,
@@ -151,6 +154,7 @@ impl<H: Handler> Manager<H> {
             grants: BTreeMap::new(),
             current_tasks: HashMap::new(),
             nonces: HashMap::new(),
+            recent: receipts::Recent::default(),
             start: Instant::now(),
             wall: now(),
             stopped: false,
@@ -197,6 +201,7 @@ impl<H: Handler> Manager<H> {
         }
     }
     pub fn tick(&mut self, at: u64) {
+        self.recent.expire(at);
         // Only an explicit stop can retry an ambiguous recovery. In particular,
         // a latched clock rollback must not re-run it every second.
         if self.stopped {
@@ -255,6 +260,7 @@ impl<H: Handler> Manager<H> {
         self.current_tasks.remove(session);
         self.grants.retain(|id, g| {
             if g.scope.session == session {
+                self.recent.finish(g);
                 let _ = self.handler.record(now(), id, "finished");
                 false
             } else {
@@ -288,6 +294,7 @@ impl<H: Handler> Manager<H> {
         ensure!(expected == self.phone_id, "phone fingerprint changed");
         if !self.revocation_saved {
             self.phone_revoked = true;
+            self.recent = receipts::Recent::default();
             self.revocation_saved = persist(&self.config).is_ok();
             self.stop();
             let _ = self.handler.record(
@@ -351,8 +358,21 @@ impl<H: Handler> Manager<H> {
     pub fn phone(&mut self, p: Phone, at: u64) -> Result<Value> {
         self.tick(at);
         ensure!(!self.phone_revoked, "phone revoked");
-        if p.action == "inbox" {
-            let (ts, nonce) = p.id.split_once(':').context("bad nonce")?;
+        if p.action == "inbox" || p.action == receipt::QUERY {
+            let (ts, tail) = p.id.split_once(':').context("bad nonce")?;
+            let (nonce, query) = if p.action == receipt::QUERY {
+                let (nonce, digest) = tail.split_once(':').context("bad lookup")?;
+                ensure!(
+                    digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                    "bad digest"
+                );
+                (nonce, Some(digest))
+            } else {
+                (tail, None)
+            };
             ensure!(
                 at.abs_diff(ts.parse()?) <= 60
                     && Uuid::parse_str(nonce).is_ok()
@@ -360,13 +380,17 @@ impl<H: Handler> Manager<H> {
                     && self.nonces.len() < 1024,
                 "stale read"
             );
-            verify(
-                &self.config.reader,
-                &format!("devkey.inbox.v1\n{}\n{}", self.config.mac, p.id),
-                &p.signature,
-            )?;
-            self.nonces.insert(p.id, at + 125);
-            return Ok(self.snapshot());
+            let text = if query.is_some() {
+                receipt::message(&self.config.mac, &p.id)
+            } else {
+                format!("devkey.inbox.v1\n{}\n{}", self.config.mac, p.id)
+            };
+            verify(&self.config.reader, &text, &p.signature)?;
+            self.nonces.insert(p.id.clone(), at.saturating_add(125));
+            return match query {
+                Some(digest) => Ok(json!(self.confirmation(digest)?)),
+                None => Ok(self.snapshot()),
+            };
         }
         let g = self.grants.get_mut(&p.id).context("unknown request")?;
         verify(
@@ -385,6 +409,7 @@ impl<H: Handler> Manager<H> {
                 .context("not an environment grant")?
                 .to_owned();
             let mut result = self.pause_environment(&environment, at)?;
+            self.recent.remember(&p, at, Some(result["saved"] == true));
             result["id"] = json!(p.id);
             return Ok(result);
         }
@@ -418,6 +443,7 @@ impl<H: Handler> Manager<H> {
         g.revoked_by_phone = p.action == "revoke";
         g.remaining = uses;
         g.until = at + lifetime;
+        self.recent.remember(&p, at, None);
         self.restore_if_idle();
         ensure!(
             !self.recovery_required(),
@@ -510,7 +536,7 @@ impl<H: Handler> Manager<H> {
     }
     // A client may have lost a reply or no longer remember the request ID.
     // Look up only the latest MCP task on this connection, even if terminal.
-    // Neither the phone inbox nor the HTTP bridge exposes the receipt cache.
+    // The execution receipts stay local and separate from phone confirmations.
     fn current_task(&mut self, session: &str, mut at: u64) -> Result<Value> {
         let preview = self.config.service == "preview";
         let Some(id) = self.current_tasks.get(session).cloned() else {

@@ -909,7 +909,12 @@ fn phone_environment_pause_closes_only_matching_grants_and_blocks_renewal() {
     wrong.resource = wrong.resource.replace("demo", "other");
     assert!(m.phone(sign(&wrong, pause), t).is_err());
     assert!(m.phone(sign(&s, "resume-environment"), t).is_err());
-    let response = m.phone(sign(&s, pause), t).unwrap();
+    let decision = sign(&s, pause);
+    let digest = devkey_protocol::receipt::digest(&decision);
+    let response = m.phone(decision, t).unwrap();
+    let proof = m.phone(lookup(&s.mac, &digest, t, 1), t).unwrap();
+    assert_eq!(proof["pauseSaved"], false);
+    assert_eq!(proof["state"], "revoked");
     // The default Handler has no durable storage. Never claim a saved pause.
     assert_eq!(
         response,
@@ -1211,4 +1216,119 @@ fn network_retry_after_recovery_preserves_receipt_and_does_not_reserve_target() 
     let second = m.local("b", "mac_request_network", args, t).unwrap();
     assert_eq!(second["state"], "waiting");
     assert_ne!(second["scope"]["id"], s.id);
+}
+
+fn lookup(mac: &str, digest: &str, at: u64, key_id: u8) -> Phone {
+    use devkey_protocol::receipt;
+    let id = format!("{at}:{}:{digest}", random());
+    let sig: Signature = key(key_id).sign(receipt::message(mac, &id).as_bytes());
+    Phone {
+        action: receipt::QUERY.into(),
+        id,
+        signature: B64.encode(sig.to_der()),
+    }
+}
+
+#[test]
+fn confirmation_requires_fresh_reader_signature_and_exact_decision() {
+    use devkey_protocol::receipt::digest;
+    let (mut m, s, t) = setup(Fake::default());
+    let p = sign(&s, "once");
+    let d = digest(&p);
+    let query = || lookup(&s.mac, &d, t, 1);
+    let early = query();
+    let early_copy = serde_json::from_value(json!(early)).unwrap();
+    assert!(m.phone(early, t).is_err());
+    m.phone(p, t).unwrap();
+    assert!(m.phone(early_copy, t).is_err());
+    let before = m.snapshot();
+    for wrong in [
+        lookup(&s.mac, &d, t, 2),
+        lookup(&random(), &d, t, 1),
+        lookup(&s.mac, &d, t - 61, 1),
+        lookup(&s.mac, &d, t + 61, 1),
+        lookup(&s.mac, &digest(&sign(&s, "session")), t, 1),
+        lookup(&s.mac, &s.check_code(), t, 1),
+    ] {
+        assert!(m.phone(wrong, t).is_err());
+    }
+    let q = query();
+    let copy = serde_json::from_value(json!(q)).unwrap();
+    let proof = m.phone(q, t).unwrap();
+    assert_eq!(
+        proof,
+        json!({"id":s.id,"mac":s.mac,"digest":d,"action":"once","state":"active","stopped":false,"recoveryRequired":false,"pauseSaved":null})
+    );
+    assert!(m.phone(copy, t).is_err());
+    assert_eq!(m.snapshot(), before);
+    assert!(!before.to_string().contains(&d));
+    let op = json!({"id":s.id,"callId":"test"});
+    m.local("session", "mac_perform", op, t).unwrap();
+    m.finish("session");
+    assert_eq!(m.snapshot()["grants"], json!([]));
+    assert_eq!(m.phone(query(), t).unwrap()["state"], "spent");
+    assert_eq!(
+        m.phone(lookup(&s.mac, &d, t + 599, 1), t + 599).unwrap()["state"],
+        "spent"
+    );
+    assert!(m.phone(lookup(&s.mac, &d, t + 600, 1), t + 600).is_err());
+}
+
+#[test]
+fn confirmations_are_bounded_and_never_reactivate_ended_sessions() {
+    use devkey_protocol::receipt::digest;
+    let (mut m, s, t) = setup(Fake::default());
+    let first = sign(&s, "once");
+    let d = digest(&first);
+    m.phone(first, t).unwrap();
+    assert_eq!(
+        m.phone(lookup(&s.mac, &d, t + 60, 1), t + 60).unwrap()["state"],
+        "expired"
+    );
+    m.finish("session");
+    let at = t + 60;
+    let mut newest = String::new();
+    for _ in 0..64 {
+        let v = m
+            .local("session", "mac_request", json!({"reason":"same"}), at)
+            .unwrap();
+        let scope = serde_json::from_value(v["scope"].clone()).unwrap();
+        let packet = sign(&scope, "deny");
+        newest = digest(&packet);
+        m.phone(packet, at).unwrap();
+        m.finish("session");
+    }
+    assert!(m.phone(lookup(&s.mac, &d, at, 1), at).is_err());
+    assert_eq!(
+        m.phone(lookup(&s.mac, &newest, at, 1), at).unwrap()["state"],
+        "denied"
+    );
+    assert_eq!(m.snapshot()["grants"], json!([]));
+    let phone = m.phone_id().to_owned();
+    m.revoke_phone(&phone, |_| Ok(())).unwrap();
+    assert!(m.phone(lookup(&s.mac, &newest, at, 1), at).is_err());
+}
+
+#[test]
+fn confirmation_distinguishes_a_revocation_from_failed_network_recovery() {
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let (mut m, s, t) = applied(&dir, &driver);
+    driver.1.store(true, Ordering::SeqCst);
+    let revoke = sign(&s, "revoke");
+    let digest = devkey_protocol::receipt::digest(&revoke);
+    assert!(m.phone(revoke, t).is_err());
+    m.finish("a");
+    let result = m.phone(lookup(&s.mac, &digest, t, 1), t).unwrap();
+    assert_eq!(result["action"], "revoke");
+    assert_eq!(result["state"], "revoked");
+    assert_eq!(result["stopped"], true);
+    assert_eq!(result["recoveryRequired"], true);
+    assert!(dir.0.join("pending-network.json").exists());
+    driver.1.store(false, Ordering::SeqCst);
+    m.stop();
+    assert_eq!(
+        m.phone(lookup(&s.mac, &digest, t, 1), t).unwrap()["recoveryRequired"],
+        false
+    );
 }

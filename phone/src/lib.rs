@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 mod account;
+mod confirmation;
+use devkey_protocol::receipt;
 mod review;
 mod sites;
 mod wait;
@@ -310,6 +312,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let mac = signal(saved_code);
     let rows = signal(Vec::<Entry>::new());
     let choosing = signal(false);
+    let last = signal(None::<confirmation::Last>);
     let busy = signal(false);
     let pause_confirm = signal(None::<String>);
     let status = signal(
@@ -324,6 +327,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     );
     let waiting = wait::Wait::new(status);
     let reset = move || {
+        last.set(None);
         waiting.stop("已停止等待");
         rows.set(vec![]);
         choosing.set(false);
@@ -434,7 +438,8 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     // request and its acknowledgement alive for the lifetime of this screen.
     let screen_owner = Owner::current();
     let run = move |action: &'static str| {
-        if busy.get() || unavailable || (choosing.get() && action != "inbox") {
+        let read = matches!(action, "inbox" | receipt::QUERY);
+        if busy.get() || unavailable || (choosing.get() && !read) {
             return;
         }
         waiting.stop("已停止等待");
@@ -470,7 +475,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             status.set("与已保存的域名、Mac ID 或公钥冲突，或已达连接上限。请核对连接设置".into());
             return;
         }
-        if action != "inbox"
+        if !read
             && !original
                 .selected(&h, &code)
                 .zip(selected.as_ref())
@@ -485,13 +490,33 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             status.set("无法核实钥匙串记录，请解锁并重新打开应用".into());
             return;
         }
+        if !read {
+            // A cancelled biometric prompt must not leave the previous
+            // decision's lookup button next to the new request's status.
+            last.set(None);
+        }
         busy.set(true);
         rows.set(vec![]);
         choosing.set(false);
         status.set("处理中…".into());
         let exchange = async move {
             let outcome = async {
-                let p = request(&m, selected.as_ref(), action, now(), enclave::sign)?;
+                let lookup = if action == receipt::QUERY {
+                    Some(last.get().context("no previous decision")?)
+                } else {
+                    None
+                };
+                let p = if let Some(prior) = &lookup {
+                    prior.query(&saved_site().context("no verified site")?, now())?
+                } else {
+                    let p = request(&m, selected.as_ref(), action, now(), enclave::sign)?;
+                    if !read {
+                        let site = saved_site().context("no verified site")?;
+                        let entry = selected.as_ref().context("no selection")?;
+                        last.set(Some(confirmation::Last::sent(site, entry, &p)?));
+                    }
+                    p
+                };
                 // Bound the transport after signing. A lost reply is ambiguous:
                 // never resend a decision or advance to a different request.
                 let until = nsh_core::time::now() + std::time::Duration::from_secs(45);
@@ -499,6 +524,13 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     .await
                     .context("reply timeout")??;
                 ensure!(host.get() == h && mac.get() == code, "Connection changed");
+                if let Some(prior) = lookup {
+                    ensure!(
+                        Book::load()? == original && last.get().as_ref() == Some(&prior),
+                        "site changed"
+                    );
+                    return prior.describe(&body);
+                }
                 if action == "inbox" {
                     let inbox: Inbox = serde_json::from_str(&body)?;
                     Ok::<_, anyhow::Error>(
@@ -551,11 +583,15 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             .await;
             busy.set(false);
             status.set(outcome.unwrap_or_else(|_| {
-                if action != "inbox"
+                if action == receipt::QUERY {
+                    "未能核实上次决定。记录可能已过期、服务重启或连接中断。请在 Mac 核实，勿重复提交。".into()
+                } else if !read && last.get().is_none() {
+                    "未发送决定。请核对申请有效期和生物识别结果。".into()
+                } else if !read
                     && let Some(entry) = selected
                 {
                     format!(
-                        "未确认结果 · 核对码 {}。请刷新或在 Mac 核实，勿重复提交。",
+                        "未确认结果 · 核对码 {}。请核实上次决定，勿重复提交。",
                         entry.scope.check_code()
                     )
                 } else {
@@ -955,6 +991,20 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                             }))
                     }))
                     .child(text(move || status.get()))
+                    .child(when(
+                        move || !settings.get() && last.get().is_some(),
+                        move || {
+                            button()
+                                .p_3()
+                                .rounded(px(12.))
+                                .disabled(move || busy.get())
+                                .bg(move || theme().secondary)
+                                .on_press(move || run(receipt::QUERY))
+                                .child(text(move || {
+                                    last.get().map(|l| l.label()).unwrap_or_default()
+                                }))
+                        },
+                    ))
                     .child(when(
                         move || rows.with(|r| !r.is_empty()),
                         move || {
