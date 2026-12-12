@@ -8,7 +8,7 @@ mod network_probe;
 
 use anyhow::{Context, Result, ensure};
 use devkey::{Scope, network::observe_macos, now};
-use devkey_protocol::Network;
+use devkey_protocol::{MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
 use network_probe::{End, Plan, Step};
 use serde_json::{Value, json};
 use std::{
@@ -39,7 +39,9 @@ fn selection(target: &str, end: &str) -> Result<(Network, End)> {
         "deny" => End::Deny,
         "finish" => End::Finish,
         "revoke" => End::Revoke,
-        _ => anyhow::bail!("select deny, finish or revoke"),
+        "rounds" => End::Rounds,
+        "between-revoke" => End::BetweenRevoke,
+        _ => anyhow::bail!("select deny, finish, revoke, rounds or between-revoke"),
     };
     Ok((target, end))
 }
@@ -145,12 +147,34 @@ fn journal() -> Result<bool> {
 fn verify_snapshot(
     plan: &Plan<'_>,
     step: Step,
-    scope: Option<&Scope>,
+    expected_grant: Option<&Value>,
     status: &Value,
     active: bool,
     pending: bool,
 ) -> Result<()> {
-    let applied = step == Step::Applied;
+    let applied = matches!(step, Step::Applied | Step::RoundApplied(_));
+    let multiple = plan.end.multiple();
+    let remaining = match step {
+        Step::Baseline | Step::Restored => 0,
+        Step::Approved => {
+            if multiple {
+                MAX_NETWORK_ROUNDS
+            } else {
+                1
+            }
+        }
+        Step::Applied if !multiple => 0,
+        Step::RoundApplied(n) | Step::RoundRestored(n)
+            if multiple
+                && n > 0
+                && n <= MAX_NETWORK_ROUNDS
+                && (applied || n < MAX_NETWORK_ROUNDS)
+                && (plan.end == End::Rounds || n == 1) =>
+        {
+            MAX_NETWORK_ROUNDS - n
+        }
+        _ => anyhow::bail!("invalid network phase"),
+    };
     ensure!(
         !plan.preview
             && status["mac"] == plan.mac
@@ -180,7 +204,7 @@ fn verify_snapshot(
     let grants = status["grants"].as_array().context("missing grants")?;
     if matches!(step, Step::Baseline | Step::Restored) {
         ensure!(
-            scope.is_none() && grants.is_empty(),
+            expected_grant.is_none() && grants.is_empty(),
             "finish other tasks first"
         );
     } else {
@@ -188,9 +212,11 @@ fn verify_snapshot(
             anyhow::bail!("unexpected concurrent operation")
         };
         ensure!(
-            grant["scope"] == json!(scope.context("missing request")?)
+            grant == expected_grant.context("missing original grant")?
                 && grant["revokedByPhone"] == false
-                && grant["remaining"] == if applied { 0 } else { 1 }
+                && grant["remaining"] == remaining
+                && grant["networkRounds"] == multiple
+                && grant["until"].as_u64().is_some_and(|t| t > now())
                 && grant["scope"]["resource"] == plan.target.resource(false)
                 && grant["scope"]["operation"] == plan.target.operation()
                 && grant["state"] == if applied { "applied" } else { "active" },
@@ -200,13 +226,20 @@ fn verify_snapshot(
     Ok(())
 }
 
-fn observe(plan: &Plan<'_>, step: Step, scope: Option<&Scope>) -> Result<()> {
+fn observe(plan: &Plan<'_>, step: Step, expected_grant: Option<&Value>) -> Result<()> {
     // Only read settings. Never attempt an alternative write if the service
     // reports an error, the VPN is transitioning or the baseline has changed.
     let active = observe_macos(plan.target)
         .context("cannot read macOS network settings as the current user")?;
     let pending = journal()?;
-    verify_snapshot(plan, step, scope, &query("status")?, active, pending)?;
+    verify_snapshot(
+        plan,
+        step,
+        expected_grant,
+        &query("status")?,
+        active,
+        pending,
+    )?;
     if matches!(step, Step::Baseline | Step::Restored) {
         let report = query("check-network")?;
         let checks = report["checks"]
@@ -252,7 +285,12 @@ fn paired_system_network() -> Result<()> {
         target.operation(),
         target.resource(false)
     );
-    let confirm = if end == End::Deny { "DENY" } else { "APPLY" };
+    let confirm = match end {
+        End::Deny => "DENY",
+        End::Rounds => "APPLY-3",
+        End::BetweenRevoke => "APPLY-1-REVOKE",
+        _ => "APPLY",
+    };
     eprintln!(
         "仅限隔离测试机。批准后可能改变真实网络并导致断线。确认目标与本地恢复条件后输入 {confirm}，其他输入取消。"
     );
@@ -267,14 +305,18 @@ fn paired_system_network() -> Result<()> {
         result = Some(plan.exercise(
             tool,
             20,
-            |step, scope| {
-                observe(&plan, step, scope)?;
+            |step, grant| {
+                observe(&plan, step, grant)?;
                 observations.push(format!("{step:?}"));
                 Ok(())
             },
             |scope, decision| {
                 let action = match decision {
                     "once" => "只批准一次",
+                    NETWORK_ROUNDS => "选择「同一目标 · 5 分钟内最多 3 轮」",
+                    "revoke" if end == End::BetweenRevoke => {
+                        "第一轮已恢复。请在 60 秒内撤销剩余次数"
+                    }
                     "deny" => "点拒绝，不要批准",
                     "revoke" => "已确认系统变更。请在 60 秒内从手机撤销",
                     _ => unreachable!(),
@@ -315,6 +357,8 @@ mod checks {
                 ("deny", End::Deny),
                 ("finish", End::Finish),
                 ("revoke", End::Revoke),
+                ("rounds", End::Rounds),
+                ("between-revoke", End::BetweenRevoke),
             ] {
                 assert_eq!(selection(&key, mode).unwrap(), (target.clone(), end));
             }
@@ -405,13 +449,13 @@ mod checks {
         let target = selection(DNS, "finish").unwrap().0;
         let p = plan(&target, End::Finish);
         let scope = request(&target, "test");
+        let grant = json!({"scope":scope,"state":"applied","remaining":0,"revokedByPhone":false,"networkRounds":false,"until":now()+300});
         let check = |status: &Value, active, pending| {
-            verify_snapshot(&p, Step::Applied, Some(&scope), status, active, pending)
+            verify_snapshot(&p, Step::Applied, Some(&grant), status, active, pending)
         };
         let mut status = baseline();
         status["pendingNetwork"] = json!(target);
-        status["grants"] =
-            json!([{"scope":scope,"state":"applied","remaining":0,"revokedByPhone":false}]);
+        status["grants"] = json!([grant]);
         check(&status, true, true).unwrap();
         assert!(check(&status, true, false).is_err());
         assert!(check(&status, false, true).is_err());
@@ -428,6 +472,150 @@ mod checks {
         }
         status["grants"].as_array_mut().unwrap().push(json!({}));
         assert!(check(&status, true, true).is_err());
+    }
+
+    #[test]
+    fn between_rounds_requires_original_grant_no_journal_and_restored_os_setting() {
+        let (target, end) = selection(DNS, "rounds").unwrap();
+        let p = plan(&target, end);
+        let mut status = baseline();
+        let grant = json!({"scope":request(&target,"three"),"state":"active","remaining":2,
+            "revokedByPhone":false,"networkRounds":true,"until":now()+300});
+        status["grants"] = json!([grant]);
+        let check = |status: &Value, n, active, pending| {
+            verify_snapshot(
+                &p,
+                Step::RoundRestored(n),
+                Some(&grant),
+                status,
+                active,
+                pending,
+            )
+        };
+        check(&status, 1, false, false).unwrap();
+        for (n, on, file) in [
+            (1, true, false),
+            (1, false, true),
+            (2, false, false),
+            (0, false, false),
+            (3, false, false),
+        ] {
+            assert!(check(&status, n, on, file).is_err());
+        }
+        for (key, value) in [
+            ("until", json!(now() + 600)),
+            ("networkRounds", json!(false)),
+            ("remaining", json!(3)),
+            ("state", json!("applied")),
+        ] {
+            let mut altered = status.clone();
+            altered["grants"][0][key] = value;
+            assert!(check(&altered, 1, false, false).is_err());
+        }
+    }
+
+    #[test]
+    fn ambiguous_round_stops_before_next_enable_and_attempts_cleanup() {
+        // Simulated control replies only. Exercise every transition from the
+        // first activation to the re-check immediately before the next one.
+        for fault in [
+            "single",
+            "extended",
+            "bad-restore",
+            "lost-audit",
+            "lost-confirmation",
+            "wrong-call",
+            "restored-deadline",
+            "residual",
+            "changed-history",
+            "os-read",
+            "not-phone",
+            "phone",
+        ] {
+            let end = if matches!(fault, "phone" | "not-phone") {
+                End::BetweenRevoke
+            } else {
+                End::Rounds
+            };
+            let target = selection(DNS, "rounds").unwrap().0;
+            let mut scope = request(&target, "");
+            let until = now() + 290;
+            let mut grant = Value::Null;
+            let mut current = Value::Null;
+            let mut history = json!({});
+            let mut calls = Vec::new();
+            let mut observed = Vec::new();
+            let mut rpc = |_: i32, name: &str, args: Value, _: bool| {
+                calls.push(name.to_owned());
+                match name {
+                    "mac_list_operations" => json!({"project":"proj","preview":false,"network":[{
+                        "operation":target.operation(),"resource":target.resource(false),"seconds":300}],
+                        "approvalPolicy":{"operations":{"network.dns":{"restoreTool":"mac_restore_network","roundsShareDeadline":true,
+                        "options":[{"action":"network-rounds","maxUses":3,"validSeconds":300}]}}}}),
+                    "mac_request_network" => {
+                        scope.reason = args["reason"].as_str().unwrap().into();
+                        grant = json!({"scope":scope,"networkRounds":fault!="single","state":"active","remaining":if fault=="single"{1}else{3},"until":until,"revokedByPhone":false});
+                        json!({"state":"waiting","remaining":0,"scope":scope,"checkCode":scope.check_code(),"networkRounds":true,"revokedByPhone":false})
+                    }
+                    "mac_status" => {
+                        if grant["remaining"] == 2 && current.is_null() {
+                            grant["state"] = json!("revoked");
+                            grant["remaining"] = json!(0);
+                            grant["revokedByPhone"] = json!(fault == "phone");
+                        }
+                        grant.clone()
+                    }
+                    "mac_perform" => {
+                        grant["remaining"] = json!(2);
+                        grant["state"] = json!("applied");
+                        current = args["callId"].clone();
+                        let receipt = json!({"ok":true,"state":"applied","remaining":2,"callId":current,"auditRecorded":true,
+                        "until":until+u64::from(fault=="extended"),"preview":false});
+                        history[current.as_str().unwrap()] = receipt.clone();
+                        receipt
+                    }
+                    "mac_restore_network" => {
+                        grant["state"] = json!("active");
+                        current = Value::Null;
+                        json!({"restored":fault!="bad-restore","confirmedBeforeRestore":fault!="lost-confirmation","auditRecorded":fault!="lost-audit",
+                        "state":"active","callId":if fault=="wrong-call"{json!("stale")}else{args["callId"].clone()},"remaining":2,"until":until+u64::from(fault=="restored-deadline")})
+                    }
+                    "mac_current_task" => {
+                        let applied = !current.is_null();
+                        if !applied && fault == "changed-history" {
+                            history = json!({});
+                        }
+                        json!({"preview":false,"grant":grant,"receipts":history,"networkConfirmed":applied || fault=="residual","appliedCallId":current,"secondsLeft":280})
+                    }
+                    "mac_finish" => json!({"finished":true}),
+                    _ => unreachable!(),
+                }
+            };
+            let result = plan(&target, end).exercise(
+                &mut rpc,
+                10,
+                |step, _| {
+                    observed.push(step);
+                    ensure!(
+                        fault != "os-read" || step != Step::RoundRestored(1),
+                        "setting unknown"
+                    );
+                    Ok(())
+                },
+                |_, _| {},
+            );
+            assert_eq!(result.is_ok(), fault == "phone", "{fault}");
+            assert_eq!(
+                calls.iter().filter(|s| *s == "mac_perform").count(),
+                usize::from(fault != "single"),
+                "{fault}"
+            );
+            assert_eq!(calls.last().unwrap(), "mac_finish", "{fault}");
+            assert_eq!(observed.last(), Some(&Step::Restored), "{fault}");
+            if matches!(fault, "not-phone" | "phone") {
+                assert!(observed.contains(&Step::RoundRestored(1)));
+            }
+        }
     }
 
     #[test]
@@ -491,7 +679,7 @@ mod checks {
                         } else {
                             until
                         };
-                        json!({"state":state,"scope":scope,"remaining":u8::from(state=="active"),
+                        json!({"state":state,"scope":scope,"networkRounds":false,"remaining":u8::from(state=="active"),
                             "until":expires,"revokedByPhone":false})
                     }
                     "mac_perform" => {
@@ -502,9 +690,9 @@ mod checks {
                         receipt
                     }
                     "mac_current_task" => {
-                        json!({"preview":false,"networkConfirmed":fault!="unconfirmed",
+                        json!({"preview":false,"networkConfirmed":fault!="unconfirmed","appliedCallId":receipts.as_object().unwrap().keys().next(),
                         "secondsLeft":295,"receipts":receipts,"grant":{
-                        "state":"applied","scope":scope,"remaining":0,"until":until,"revokedByPhone":false}})
+                        "state":"applied","scope":scope,"remaining":0,"networkRounds":false,"until":until,"revokedByPhone":false}})
                     }
                     "mac_finish" => json!({"finished":fault!="finish-failed"}),
                     _ => unreachable!(),

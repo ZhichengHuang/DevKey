@@ -638,7 +638,13 @@ fn codex_discovers_and_calls_devkey() {
         let uid = unsafe { libc::geteuid() };
         let mut seq = 2000;
         for target in &profiles {
-            for end in [End::Deny, End::Finish, End::Revoke] {
+            for end in [
+                End::Deny,
+                End::Finish,
+                End::Revoke,
+                End::Rounds,
+                End::BetweenRevoke,
+            ] {
                 let mut steps = Vec::new();
                 Plan {
                     preview: true,
@@ -653,7 +659,7 @@ fn codex_discovers_and_calls_devkey() {
                     seq,
                     |step, _| {
                         steps.push(step);
-                        if step == Step::Applied {
+                        if matches!(step, Step::Applied | Step::RoundApplied(_)) {
                             let stored: devkey_protocol::Network =
                                 serde_json::from_slice(&fs::read(&journal)?)?;
                             assert_eq!(stored, *target);
@@ -672,7 +678,32 @@ fn codex_discovers_and_calls_devkey() {
                     },
                 )
                 .unwrap();
-                if end == End::Deny {
+                if end == End::Rounds {
+                    assert_eq!(
+                        steps,
+                        [
+                            Step::Baseline,
+                            Step::Approved,
+                            Step::RoundApplied(1),
+                            Step::RoundRestored(1),
+                            Step::RoundApplied(2),
+                            Step::RoundRestored(2),
+                            Step::RoundApplied(3),
+                            Step::Restored
+                        ]
+                    );
+                } else if end == End::BetweenRevoke {
+                    assert_eq!(
+                        steps,
+                        [
+                            Step::Baseline,
+                            Step::Approved,
+                            Step::RoundApplied(1),
+                            Step::RoundRestored(1),
+                            Step::Restored
+                        ]
+                    );
+                } else if end == End::Deny {
                     assert_eq!(steps, [Step::Baseline, Step::Restored]);
                 } else {
                     assert_eq!(

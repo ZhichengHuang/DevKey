@@ -9,6 +9,7 @@ use std::sync::{
 
 #[derive(Clone, Default)]
 struct Fake {
+    lost_event: Option<&'static str>,
     full: Arc<AtomicBool>,
     calls: Arc<AtomicUsize>,
     fail: bool,
@@ -25,7 +26,8 @@ impl Handler for Fake {
         now() + self.delay.load(Ordering::SeqCst) as u64
     }
 
-    fn record(&mut self, _: u64, _: &str, _: &str) -> anyhow::Result<()> {
+    fn record(&mut self, _: u64, _: &str, event: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(self.lost_event != Some(event), "simulated event failure");
         anyhow::ensure!(!self.full.load(Ordering::SeqCst), "disk full");
         Ok(())
     }
@@ -2542,6 +2544,35 @@ fn network_rounds_end_on_loss_of_authority_or_recovery_evidence() {
             m.local("a", "mac_perform", json!({"id":s.id,"callId":"again"}), at)
                 .is_err(),
             "{reason}"
+        );
+    }
+}
+
+#[test]
+fn either_missing_restore_event_ends_round_authority_without_blocking_recovery() {
+    for event in ["network_restored", "round_restored"] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let (mut m, s, t) = round_task(
+            &dir,
+            &d,
+            Fake {
+                lost_event: Some(event),
+                ..Default::default()
+            },
+        );
+        let args = json!({"id":s.id,"callId":"first"});
+        m.local("a", "mac_perform", args.clone(), t).unwrap();
+        let report = m.local("a", "mac_restore_network", args, t).unwrap();
+        assert_eq!(report["restored"], true);
+        assert!(!dir.0.join("pending-network.json").exists());
+        assert!(!d.0.load(Ordering::SeqCst));
+        assert_eq!(report["auditRecorded"], false, "{event}");
+        assert_eq!(report["remaining"], 0);
+        assert_eq!(report["state"], "spent");
+        assert!(
+            m.local("a", "mac_perform", json!({"id":s.id,"callId":"again"}), t)
+                .is_err()
         );
     }
 }
