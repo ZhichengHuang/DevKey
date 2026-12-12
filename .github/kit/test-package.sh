@@ -36,12 +36,43 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway xtask deploy deploy/admin; do
+  for crate in devkey devkey/desktop phone cloud gateway xtask deploy deploy/admin deploy/review; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
     cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}" | tee -a "$work/tests.log"
   done
+  # Use the archived accounts ZIP as data. The phone UI runs headlessly
+  # with a test-only key. No production identity or deployment is available.
+  cargo build --locked --offline --manifest-path deploy/review/Cargo.toml
+  (
+    export DEVKEY_REVIEW_BIN="$CARGO_TARGET_DIR/debug/devkey-review"
+    export DEVKEY_REVIEW_ZIP="$kit/DevKey-accounts.zip"
+    export DEVKEY_REVIEW_DIR="$work/accounts-review"
+    DEVKEY_REVIEW_SHA=$(awk '$1=="DevKey-accounts.zip"{print $2}' "$kit/BUILDS")
+    export DEVKEY_REVIEW_SHA
+    [[ "$DEVKEY_REVIEW_SHA" =~ ^[0-9a-f]{40}$ ]]
+    cargo test --locked --offline --manifest-path phone/Cargo.toml --lib offline_review_with_cli \
+      -- --ignored --nocapture | tee -a "$work/tests.log"
+    set -- "$DEVKEY_REVIEW_DIR"/*.zip
+    test "$#" = 1
+    cmp "$1" "$DEVKEY_REVIEW_ZIP"
+  )
+  for check in release::tests::offline_review_with_cli \
+      release::tests::release_page_signs_only_the_reviewed_artifact_offline \
+      release::tests::release_countdown_removes_expired_controls \
+      release::tests::release_background_and_late_signature_leave_no_decision \
+      state::tests::signature_binds_every_review_field_and_decision \
+      state::tests::expiry_is_bounded_by_both_windows_and_rejects_clock_rollback \
+      request_refuses_wrong_revision_inventory_and_conflicting_headers \
+      failed_publication_cannot_rearm_or_overwrite \
+      interrupted_writes_distinguish_unspent_state_from_spent_export \
+      open_recovers_the_original_request_but_never_the_signature \
+      mismatched_file_run_and_attempt_leave_the_approval_unspent \
+      concurrent_processes_accept_one_decision_and_publish_one_exact_copy; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  echo 'Verified one reviewed accounts ZIP, expiry, rollback and concurrent export refusal.'
   # Run the operator binary only with a private SQLite test double.
   cargo build --locked --offline --manifest-path deploy/Cargo.toml
   cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
