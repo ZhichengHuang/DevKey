@@ -6,6 +6,15 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
+pub const KEYCHAIN_SERVICE: &str = "dev.devkey.models.v1";
+
+pub fn valid_secret(bytes: &[u8]) -> bool {
+    (16..=512).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Policy {
@@ -13,18 +22,30 @@ pub struct Policy {
     pub(super) environment: String,
     providers: Vec<Provider>,
 }
+impl Policy {
+    fn valid(&self) -> bool {
+        self.allow_external_read
+            && devkey_protocol::grant::name(&self.environment)
+            && matches!(
+                self.providers.as_slice(),
+                [_] | [Provider::Anthropic, Provider::Openai]
+                    | [Provider::Openai, Provider::Anthropic]
+            )
+    }
+
+    pub fn model_account(&self, environment: &str, provider: Provider) -> Result<String> {
+        ensure!(
+            self.valid() && self.environment == environment && self.providers.contains(&provider),
+            "target unavailable in model-catalog.json"
+        );
+        Ok(format!("{}:{}", self.environment, provider.name()))
+    }
+}
+
 impl<H: Handler> Manager<H> {
     pub fn with_catalog(mut self, policy: Policy) -> Result<Self> {
         ensure!(
-            self.config.service == "preview"
-                && self.catalog.is_none()
-                && policy.allow_external_read
-                && devkey_protocol::grant::name(&policy.environment)
-                && matches!(
-                    policy.providers.as_slice(),
-                    [_] | [Provider::Anthropic, Provider::Openai]
-                        | [Provider::Openai, Provider::Anthropic]
-                ),
+            self.config.service == "preview" && self.catalog.is_none() && policy.valid(),
             "invalid external catalog policy"
         );
         self.catalog = Some(policy);
@@ -95,9 +116,12 @@ struct External;
 impl Transport for External {
     #[cfg(target_os = "macos")]
     fn credential(&self, account: &str) -> Option<Zeroizing<Vec<u8>>> {
-        use security_framework::passwords::{PasswordOptions, generic_password};
-        let options = PasswordOptions::new_generic_password("dev.devkey.models.v1", account);
-        generic_password(options).ok().map(Zeroizing::new)
+        use security_framework::os::macos::keychain::SecKeychain;
+        let chain = SecKeychain::default().ok()?;
+        let (value, _) = chain
+            .find_generic_password(KEYCHAIN_SERVICE, account)
+            .ok()?;
+        Some(Zeroizing::new(value.to_vec()))
     }
     #[cfg(not(target_os = "macos"))]
     fn credential(&self, _: &str) -> Option<Zeroizing<Vec<u8>>> {

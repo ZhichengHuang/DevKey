@@ -1398,3 +1398,20 @@ fn grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request() {
     assert_eq!(log.matches("finished").count(), 3);
     assert!(!log.contains("gateway_issued"));
 }
+
+#[test]
+fn model_key_rejects_automation_without_opening_a_store() {
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    for verb in ["add", "replace", "remove"] {
+        let output = home
+            .command()
+            .args(["model-key", verb, "demo", "openai"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("local macOS terminal"));
+        assert!(!home.0.exists());
+    }
+}

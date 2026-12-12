@@ -23,6 +23,7 @@ mod approval_wait;
 mod deploy;
 mod devices;
 mod grant_mcp;
+mod model_key;
 mod models_http;
 mod notify;
 mod pauses;
@@ -361,19 +362,8 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     let network = network.configure(targets)?;
     let revoked = devices::status(home, &config)?;
     let mut manager = Manager::new(config, executor, system)?.with_network(network);
-    let models = home.join("model-catalog.json");
-    if !system && models.try_exists()? {
-        check_owner(&models)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(models)?;
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file() && meta.len() <= 4096,
-            "invalid model catalog policy"
-        );
-        manager = manager.with_catalog(serde_json::from_reader(file)?)?;
+    if !system && let Some(policy) = model_key::policy(home)? {
+        manager = manager.with_catalog(policy)?;
     }
     let gateway = home.join("gateway.json");
     if !system && gateway.try_exists()? {
@@ -860,6 +850,10 @@ async fn main() -> Result<()> {
     };
     let sock = home.join("control.sock");
     match cmd {
+        "model-key" => {
+            ensure!(!system, "model-key is preview only");
+            model_key::run(&home, &args[1..])?;
+        }
         "phone-id" => {
             ensure!(args.len() == 2, "phone-id READER.APPROVER");
             let (reader, approver) = args[1].split_once('.').context("paste both public keys")?;
@@ -1027,7 +1021,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | scan [--check] [--compare] FILE... | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

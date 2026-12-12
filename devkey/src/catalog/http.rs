@@ -16,11 +16,7 @@ pub(super) fn fetch(
     #[cfg(test)] local: Option<std::net::SocketAddr>,
 ) -> Option<Vec<String>> {
     let key = std::str::from_utf8(&secret).ok()?;
-    if !(16..=512).contains(&key.len())
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
+    if !valid_secret(&secret) {
         return None;
     }
     let endpoint = provider.endpoint().to_owned();
