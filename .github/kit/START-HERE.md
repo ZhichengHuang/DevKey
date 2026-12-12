@@ -72,13 +72,19 @@ xcrun simctl launch booted dev.devkey.phone
 
 参照 source/docs/bridge.md，在「连接设置」里添加或切换最多 8 条已验证连接。每次切换后都要核对 Mac ID 和服务模式，重新查询申请。移除连接不会撤销手机权限。旧版单条记录会在升级后显示为待验证。需要配对两种模式时，使用不同域名和独立的隧道，样例见 source/docs/tunnel-preview.example.yml 和 source/docs/tunnel-system.example.yml。系统服务需另外安装公证版。验证包未配置或发布任何隧道。
 
-配对并刷新成功后，若列表为空，可在已签名的 iPhone 上点「等待申请 · 前台最多 2 分钟」，再由 Codex 发起申请。只读取当前 Mac，收到申请后停下，仍需自己核对和审批。离开前台后不会自行恢复。自己的 Mac 和签名 iPhone 可按 source/docs/alerts.md 单独开启个人 APNs 提醒，最长 8 小时。需要自备推送密钥，切勿分发给其他用户。模拟器包不验证真实推送。真机中断和审批验收见 source/docs/paired.md。
+配对并刷新成功后，若列表为空，可在已签名的 iPhone 上点「等待申请 · 前台最多 2 分钟」，再由 Codex 发起申请。只读取当前 Mac，收到申请后停下，仍需自己核对和审批。离开前台后不会自行恢复。
 
 以下测试在临时数据上验证连接切换、跨机混用拒绝和旧格式读取。真实钥匙串、Apple 签名与公网连接仍需按指南真机验收。
 
 ```sh
 cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 ```
+
+### 可选的 iPhone 审批提醒
+
+按 source/docs/alerts.md 准备自己的专用推送密钥和签入推送权限的 iPhone 真机。Mac「接入设置 → iPhone 审批提醒」填写三个标识，核对环境后点「启动桌面提醒」。请勿在界面输入私钥或把推送密钥分发给其他用户。即使预览模式也会连接 Apple。
+
+发送进程在线后，在 5 分钟内从已配对的 iPhone 连接设置开启提醒。可返回 Mac 概览，无需终端。桌面启动的进程最长运行 8 小时，退出 Mac 应用后停止。收到通知仍要手动刷新、核对申请和确认。模拟器包不验证真实推送。真机中断和审批验收见 source/docs/paired.md。
 
 ## 已配对 iPhone 的联调
 
