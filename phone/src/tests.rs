@@ -72,7 +72,7 @@ fn requires_a_host_and_mac_id() {
     let mac = random();
     assert_eq!(
         endpoint("mac.example.org", &mac).unwrap(),
-        "https://mac.example.org/devkey/v1"
+        "https://mac.example.org/devkey/v2"
     );
     for host in [
         "http://mac.example.org",
@@ -92,7 +92,7 @@ fn missing_pairing() {
             .unwrap();
     app.wait_for("刷新申请").unwrap();
     app.press("刷新申请").unwrap();
-    app.wait_for("请填写 HTTPS 域名和 Mac ID").unwrap();
+    app.wait_for("请填写 HTTPS 域名和 Mac 配对码").unwrap();
 }
 
 #[test]

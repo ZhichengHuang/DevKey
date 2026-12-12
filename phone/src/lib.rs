@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use devkey_protocol::Network;
+use devkey_protocol::{Network, wire};
 use devkey_protocol::{Phone, Scope};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
@@ -12,6 +12,15 @@ use uuid::Uuid;
 mod enclave;
 #[cfg(not(target_os = "ios"))]
 mod enclave {
+    pub fn saved() -> Option<(String, String)> {
+        None
+    }
+    pub fn remember(_: &str, _: &str) -> anyhow::Result<()> {
+        anyhow::bail!("Requires iPhone")
+    }
+    pub fn forget() -> anyhow::Result<()> {
+        Ok(())
+    }
     pub fn pair() -> anyhow::Result<String> {
         anyhow::bail!("Requires iPhone")
     }
@@ -48,7 +57,7 @@ fn endpoint(host: &str, mac: &str) -> Result<String> {
                 && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')),
         "Host"
     );
-    Ok(format!("https://{host}/devkey/v1"))
+    Ok(format!("https://{host}/devkey/v2"))
 }
 // Treat the bridge response as untrusted, even over TLS. Keep signed fields
 // on a single line and reject a different operation before displaying it.
@@ -115,13 +124,22 @@ fn request(
         signature: B64.encode(sign(action != "inbox", message.as_bytes())?),
     })
 }
-async fn send(url: String, p: &Phone) -> Result<String> {
-    let mut req =
-        HttpRequest::post(url, serde_json::to_vec(p)?).header("Content-Type", "application/json");
+fn connection(host: &str, code: &str) -> Result<(String, String, String)> {
+    let (mac, pin) = code.split_once('.').context("missing pin")?;
+    wire::pin(pin)?;
+    Ok((endpoint(host, mac)?, mac.into(), pin.into()))
+}
+async fn send(url: String, pin: &str, p: &Phone) -> Result<String> {
+    let (body, pending) = wire::start(pin, &serde_json::to_vec(p)?)?;
+    let mut req = HttpRequest::post(url, serde_json::to_vec(&body)?)
+        .header("Content-Type", "application/json");
     req.follow_redirects = false;
     let reply = fetch(req).await.map_err(|_| anyhow::anyhow!("Offline"))?;
     ensure!(reply.status() == 200, "Rejected");
-    Ok(reply.text().to_owned())
+    let raw = reply.text();
+    ensure!(raw.len() < 90_000, "oversize reply");
+    let envelope = serde_json::from_str(&raw)?;
+    Ok(String::from_utf8(pending.finish(&envelope)?)?)
 }
 fn describe(e: &Entry) -> String {
     let s = &e.scope;
@@ -160,17 +178,25 @@ fn native(registry: &mut Registry) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let host = signal(String::new());
-    let mac = signal(String::new());
+    let (saved_host, saved_code) = enclave::saved().unwrap_or_default();
+    let host = signal(saved_host);
+    let mac = signal(saved_code);
     let rows = signal(Vec::<Entry>::new());
     let busy = signal(false);
-    let status = signal("首次使用请复制公钥，在 Mac 上完成配对".to_string());
+    let status = signal(
+        if mac.get().is_empty() {
+            "首次使用请复制公钥，在 Mac 上完成配对"
+        } else {
+            "已加载配对信息，请刷新申请"
+        }
+        .to_owned(),
+    );
     let run = move |action: &'static str| {
         if busy.get() {
             return;
         }
         let h = host.get();
-        let m = mac.get();
+        let code = mac.get();
         let selected = rows.get().into_iter().next();
         if action == "session"
             && selected
@@ -180,8 +206,8 @@ pub fn App() -> impl IntoElement {
             status.set("网络测试只允许单次批准".into());
             return;
         }
-        let Ok(url) = endpoint(&h, &m) else {
-            status.set("请填写 HTTPS 域名和 Mac ID".into());
+        let Ok((url, m, pin)) = connection(&h, &code) else {
+            status.set("请填写 HTTPS 域名和 Mac 配对码".into());
             return;
         };
         busy.set(true);
@@ -190,8 +216,8 @@ pub fn App() -> impl IntoElement {
         spawn(async move {
             let outcome = async {
                 let p = request(&m, selected.as_ref(), action, now(), enclave::sign)?;
-                let body = send(url, &p).await?;
-                ensure!(host.get() == h && mac.get() == m, "Connection changed");
+                let body = send(url, &pin, &p).await?;
+                ensure!(host.get() == h && mac.get() == code, "Connection changed");
                 if action == "inbox" {
                     let inbox: Inbox = serde_json::from_str(&body)?;
                     ensure!(inbox.mac == m && !inbox.stopped, "Mac unavailable");
@@ -205,7 +231,12 @@ pub fn App() -> impl IntoElement {
                         .collect();
                     let n = list.len();
                     rows.set(list);
-                    Ok::<_, anyhow::Error>(format!("可处理的申请 · {n}"))
+                    let message = if enclave::remember(&h, &code).is_ok() {
+                        "已验证 Mac"
+                    } else {
+                        "已验证，但未保存配对信息"
+                    };
+                    Ok::<_, anyhow::Error>(format!("{message} · 可处理的申请 {n}"))
                 } else {
                     let result: serde_json::Value = serde_json::from_str(&body)?;
                     let state = match action {
@@ -294,7 +325,7 @@ pub fn App() -> impl IntoElement {
                     .child(
                         input()
                             .value(move || mac.get())
-                            .placeholder("Mac ID")
+                            .placeholder("Mac 配对码 · devkey pairing")
                             .on_change(move |s: &str| {
                                 rows.set(vec![]);
                                 mac.set(s.trim().to_owned())
@@ -323,7 +354,25 @@ pub fn App() -> impl IntoElement {
                     .child(action("允许一次 · 60 秒内开始", "once"))
                     .child(action("允许本次会话 · 30 分钟内最多 10 次", "session"))
                     .child(action("拒绝", "deny"))
-                    .child(action("撤销现有授权", "revoke")),
+                    .child(action("撤销现有授权", "revoke"))
+                    .child(
+                        button()
+                            .p_2()
+                            .on_press(move || {
+                                if busy.get() {
+                                    return;
+                                }
+                                if enclave::forget().is_ok() {
+                                    host.set(String::new());
+                                    mac.set(String::new());
+                                    rows.set(vec![]);
+                                    status.set("已清除本机连接信息，Mac 上的授权不变".into());
+                                } else {
+                                    status.set("无法清除钥匙串记录".into());
+                                }
+                            })
+                            .child(text("清除本机连接信息")),
+                    ),
             ),
         )
 }

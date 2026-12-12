@@ -312,7 +312,8 @@ impl<H: Handler> Manager<H> {
                     );
                     return Ok(json!(g));
                 }
-                ensure!(self.grants.len() < 64, "too many requests");
+                // Bound the entire inbox below one Noise response.
+                ensure!(self.grants.len() < 32, "too many requests");
                 let id = random();
                 let scope = Scope {
                     mac: self.config.mac.clone(),

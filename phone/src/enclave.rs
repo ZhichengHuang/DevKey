@@ -88,3 +88,22 @@ pub fn sign(decision: bool, input: &[u8]) -> Result<Vec<u8>> {
         .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, input)
         .map_err(|_| anyhow!("Signing cancelled or denied"))
 }
+
+// Only store the verified HTTPS host and public Mac pin. No Mac password or
+// signing key is present in this record.
+const PAIRING: &str = "dev.devkey.bridge.v2";
+pub fn saved() -> Option<(String, String)> {
+    let data = security_framework::passwords::get_generic_password(PAIRING, "mac").ok()?;
+    serde_json::from_slice(&data).ok()
+}
+pub fn remember(host: &str, code: &str) -> Result<()> {
+    let data = serde_json::to_vec(&(host, code))?;
+    security_framework::passwords::set_generic_password(PAIRING, "mac", &data)?;
+    Ok(())
+}
+pub fn forget() -> Result<()> {
+    match security_framework::passwords::delete_generic_password(PAIRING, "mac") {
+        Err(e) if e.code() != -25300 => Err(e.into()),
+        _ => Ok(()),
+    }
+}

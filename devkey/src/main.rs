@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use axum::{Json, Router, extract::DefaultBodyLimit, http::StatusCode, routing::post};
 use devkey::network::{Controller, Mac, Platform, Preview};
-use devkey::{Config, Handler, Manager, Phone, now, random};
+use devkey::{Config, Handler, Manager, now, random};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -62,7 +62,41 @@ impl Handler for Executor {
         bail!("unknown launchctl outcome")
     }
 }
-type Shared = Arc<Mutex<Manager<Executor>>>;
+use devkey_protocol::wire::{Envelope, Identity};
+struct Server {
+    authority: Mutex<Manager<Executor>>,
+    identity: Identity,
+}
+type Shared = Arc<Server>;
+
+fn identity(home: &Path) -> Result<Identity> {
+    let path = home.join("bridge.key");
+    if path.try_exists()? {
+        check_owner(&path)?;
+        let meta = fs::symlink_metadata(&path)?;
+        ensure!(
+            meta.file_type().is_file() && meta.mode() & 0o077 == 0 && meta.len() == 32,
+            "invalid bridge key permissions or length"
+        );
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        return Identity::read(&mut file);
+    }
+    let secret = Identity::generate()?;
+    let temp = home.join(format!("{}.key", random()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    file.write_all(secret.private_bytes())?;
+    file.sync_all()?;
+    fs::rename(temp, path)?;
+    File::open(home)?.sync_all()?;
+    Ok(secret)
+}
 async fn line<R: AsyncBufRead + Unpin>(reader: &mut R, max: u64) -> Result<Option<Value>> {
     let mut buf = Vec::new();
     if reader.take(max).read_until(b'\n', &mut buf).await? == 0 {
@@ -78,11 +112,23 @@ async fn send<W: AsyncWriteExt + Unpin>(w: &mut W, v: &Value) -> Result<()> {
     Ok(())
 }
 async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
-    let mut manager = shared.lock().await;
+    let mut manager = shared.authority.lock().await;
     let at = now();
     manager.tick(at);
     match req["kind"].as_str() {
-        Some("phone") => manager.phone(serde_json::from_value(req["body"].clone())?, at),
+        Some("phone") => {
+            let packet: Envelope = serde_json::from_value(req["body"].clone())?;
+            let (data, reply) = shared.identity.open(&packet)?;
+            let response = manager.phone(serde_json::from_slice(&data)?, now())?;
+            Ok(serde_json::to_value(
+                reply.seal(&serde_json::to_vec(&response)?)?,
+            )?)
+        }
+        Some("pairing") => Ok(json!(format!(
+            "{}.{}",
+            manager.config.mac,
+            shared.identity.public()
+        ))),
         Some("status") => Ok(manager.snapshot()),
         Some("stop") => {
             manager.stop();
@@ -111,7 +157,7 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
         Ok(())
     }
     .await;
-    shared.lock().await.finish(&session);
+    shared.authority.lock().await.finish(&session);
     result
 }
 fn check_owner(path: &Path) -> Result<()> {
@@ -172,6 +218,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     };
     let network = Controller::open(home, targets, driver)?;
     let manager = Manager::new(config, executor, system)?.with_network(network);
+    let identity = identity(home)?;
     let path = home.join("control.sock");
     if path.exists() {
         use std::os::unix::fs::FileTypeExt;
@@ -188,19 +235,43 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     if system {
         std::os::unix::fs::chown(&path, Some(owner), None)?;
     }
-    let shared = Arc::new(Mutex::new(manager));
+    let shared = Arc::new(Server {
+        authority: Mutex::new(manager),
+        identity,
+    });
     let watchdog = shared.clone();
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(1));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
-            watchdog.lock().await.tick(now());
+            watchdog.authority.lock().await.tick(now());
         }
     });
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     let slots = Arc::new(Semaphore::new(48));
     loop {
-        let (client, _) = socket.accept().await?;
+        let incoming = tokio::select! {
+            biased;
+            _=interrupt.recv()=>None,
+            _=terminate.recv()=>None,
+            result=socket.accept()=>Some(result)
+        };
+        let Some(Ok((client, _))) = incoming else {
+            let mut manager = shared.authority.lock().await;
+            manager.stop();
+            ensure!(
+                manager.snapshot()["recoveryRequired"] == false,
+                "manual network recovery required"
+            );
+            if let Some(Err(e)) = incoming {
+                return Err(e.into());
+            }
+            fs::remove_file(&path)?;
+            return Ok(());
+        };
         if client.peer_cred().map(|c| c.uid()).ok() != Some(owner) {
             continue;
         }
@@ -228,10 +299,15 @@ async fn one(sock: &Path, body: Value) -> Result<Value> {
 }
 // No generic RPC forwarding. Only authenticated inbox reads and signed decisions.
 async fn bridge(sock: PathBuf, port: u16) -> Result<()> {
+    // Reserve most local socket slots for Codex and the emergency controls.
+    let requests = Arc::new(Semaphore::new(6));
     let app = Router::new()
         .route(
-            "/devkey/v1",
-            post(move |Json(p): Json<Phone>| async move {
+            "/devkey/v2",
+            post(move |Json(p): Json<Envelope>| async move {
+                let _permit = requests
+                    .try_acquire()
+                    .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
                 match one(&sock, json!({"kind":"phone","body":p})).await {
                     Ok(value) => Ok((
                         [(axum::http::header::CACHE_CONTROL, "no-store")],
@@ -367,9 +443,16 @@ async fn main() -> Result<()> {
             .await?
         }
         "mcp" => mcp(&sock).await?,
+        "pairing" => println!(
+            "{}",
+            one(&sock, json!({"kind":"pairing"}))
+                .await?
+                .as_str()
+                .context("pairing unavailable")?
+        ),
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | status | stop"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | pairing | status | stop"
         ),
     }
     Ok(())

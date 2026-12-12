@@ -107,3 +107,5 @@ impl Network {
         (profile.valid() && profile.resource(preview) == resource).then_some((profile, preview))
     }
 }
+
+pub mod wire;

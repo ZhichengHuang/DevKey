@@ -10,7 +10,7 @@
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview -- --nocapture
 ```
 
-手机联调时，按[首页](../README.md)完成 init，启动 serve 前把 [network.example.json](../devkey/macos/network.example.json) 拷贝到预览目录下的 network.json，默认目录是 ~/.devkey。样例 UUID 是占位符。在预览模式下不会调用 macOS 网络工具。用可信的 HTTPS 通道将单个 POST 路由转到 Mac 的本地桥。手机输入域名和 Mac ID，在 Codex 发起申请后手动刷新。
+手机联调时，按[首页](../README.md)完成 init，启动 serve 前把 [network.example.json](../devkey/macos/network.example.json) 拷贝到预览目录下的 network.json，默认目录是 ~/.devkey。样例 UUID 是占位符。在预览模式下不会调用 macOS 网络工具。用可信的 HTTPS 通道将单个 POST 路由转到 Mac 的本地桥。手机输入域名和 [Mac 配对码](bridge.md)，在 Codex 发起申请后手动刷新。
 
 | 操作 | 管理员预先指定 | 开始前必须满足 | 恢复行为 |
 | --- | --- | --- | --- |
