@@ -17,7 +17,7 @@
 1. 确认 main 上的 Mac、手机和账号服务都有匹配的成功运行。若构件已过期，分别手动运行 [Mac](../.github/workflows/check.yml)、[iPhone](../.github/workflows/phone.yml) 或 [账号服务](../.github/workflows/accounts.yml) 的工作流。创建验证包无需 Apple 签名或 Cloudflare 凭据。
 2. 等三个组件完成后，在 [DevKey preview kit](../.github/workflows/kit.yml) 的 Actions 页面选择 Run workflow，使用 main。验证包工具本身有变更时也会触发一次。普通源码更新不自动组包，避免在组件仍构建时混用版本。
 3. [脚本](../.github/kit/assemble.sh) 在各工作流最近 20 次成功运行中选择本仓库 main 上的匹配构件，只接受推送或手动触发的祖先提交。它比较各自的工作流、源码、打包输入及锁文件，允许文档等无关改动。找不到匹配构件、摘要不一致、Mac 包内含系统守护进程或账号服务默认开放注册时会失败。原始工作流与摘要写入 BUILDS。
-4. 下载归档后，先核对外层 SHA256SUMS。解压内部 ZIP 再核对其中的 SHA256SUMS。验证包只含版本库文件和已验证的预览构件，不使用自有 Apple 证书、描述文件、部署配置或测试数据库。摘要用于检测损坏，不能替代 Apple 签名和公证。打包流程可重跑，不保证不同工具链生成逐字节相同的文件。
+4. 下载归档后，先核对外层 SHA256SUMS。解压内部 ZIP 再核对其中的 SHA256SUMS。验证包只含版本库文件和已验证的预览构件，不使用自有 Apple 证书、描述文件、部署配置或测试数据库。摘要用于检测损坏，不能替代 Apple 签名和公证。对相同的源码提交和相同的三个原始构件，封装时统一文件时间、权限及顺序。可从组包步骤日志读取内部 DevKey-preview-kit.zip 的 SHA-256，在独立环境比较。重新编译 Apple 应用或更换构件后摘要可能变化。
 
 ## ShipKey 迁移
 

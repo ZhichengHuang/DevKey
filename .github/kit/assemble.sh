@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build-only job. No downloaded application, script or installer is run here.
 set -euo pipefail
+export TZ=UTC LC_ALL=C
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}" "${RUNNER_TEMP:?}"
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
@@ -78,8 +79,15 @@ cat "$kit/BUILDS"
   cd "$kit"
   find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 )
-(cd "$work" && zip -q -X -r "$out/DevKey-preview-kit.zip" DevKey)
+# Preserve all three prebuilt payloads byte-for-byte. Normalize only the
+# outer wrapper so two independent assemblers can compare its digest.
+epoch="$(git show -s --format=%ct "$GITHUB_SHA")"
+(
+  cd "$work"
+  find DevKey -type f -exec chmod 0644 {} + -exec touch -d "@$epoch" {} +
+  find DevKey -type f | sort | zip -q -0 -X "$out/DevKey-preview-kit.zip" -@
+)
 mkdir "$work/verify"
 unzip -q "$out/DevKey-preview-kit.zip" -d "$work/verify"
 (cd "$work/verify/DevKey" && sha256sum --check --quiet SHA256SUMS)
-(cd "$out" && sha256sum DevKey-preview-kit.zip > SHA256SUMS)
+(cd "$out" && sha256sum DevKey-preview-kit.zip | tee SHA256SUMS)
