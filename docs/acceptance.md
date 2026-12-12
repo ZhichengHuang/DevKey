@@ -4,9 +4,9 @@
 
 | 范围 | 当前证据 | 正式交付前还需验证或实现 |
 | --- | --- | --- |
-| Codex 和 Mac 授权 | Codex CLI 发现工具、MCP 实际调用、[同一连接找回申请与历史回执](codex.md)、跨连接隔离、[更正理由和拒绝旧签名](codex.md#补充等待中的申请理由)、可指定时长的只读等待、断开辅助程序后拒绝迟到审批、撤销后重复请求不再发起审批、两次模拟重启共用一次批准、加密 HTTP 桥、模拟审批、撤销和恢复测试 | Codex 实际任务、账户隔离、安装后最小权限验证、[真机撤销与唤醒联调](paired.md)、[手机旧页面与理由更新](paired.md#真机检查理由更新) |
+| Codex 和 Mac 授权 | Codex CLI 发现工具、[操作影响及审批上限](codex.md#申请前核对操作影响)、MCP 实际调用、[同一连接找回申请与历史回执](codex.md)、跨连接隔离、[更正理由和拒绝旧签名](codex.md#补充等待中的申请理由)、可指定时长的只读等待、断开辅助程序后拒绝迟到审批、撤销后重复请求不再发起审批、两次模拟重启共用一次批准、加密 HTTP 桥、模拟审批、撤销和恢复测试 | Codex 实际任务、账户隔离、安装后最小权限验证、[真机撤销与唤醒联调](paired.md)、[手机旧页面与理由更新](paired.md#真机检查理由更新) |
 | 网络与服务 | Codex 下三类网络各三种模拟场景、实机入口的错误目标与失败清理检查、模拟预检、进程强制终止与重启、损坏策略、互斥锁、冲突恢复、模拟休眠与写入前过期、输出管道超时和 macOS 输出解析测试 | 隔离 Apple Silicon Mac [逐项核验真实网络变更与恢复](system-network.md)、服务重启、睡眠恢复、崩溃重启和卸载前恢复 |
-| iPhone | Rust iOS 目标检查、模拟器安装和启动、签名协议、前台等待的模拟时钟与生命周期测试、界面到 Mac 内存加密查询、[核对码与多申请选择](bridge.md#按核对码选择申请)、拒绝、单次批准、撤销、迟到回执与[会话结束后核实决定](bridge.md#核实上次决定)测试、双 Mac 内存加密互操作及跨机签名拒绝、旧记录迁移与界面切换测试、预览换机、旧密钥拒绝、撤销副本恢复、临时目录中的系统策略换机测试 | 签名安装、Face ID 取消与重录、扫码配对、[真机多申请验收](paired.md#真机检查多条申请)、[真机核实已结束的决定](paired.md#真机核实已结束的决定)、[真机前台等待与中断](paired.md#真机检查前台等待)、[真机双连接与钥匙串迁移](bridge.md#双连接验收)、同一服务支持多部手机、推送、[真机撤销、换机和重启复核](devices.md#复核与真机验收)，正式版管理员路径与策略保留检查 |
+| iPhone | Rust iOS 目标检查、模拟器安装和启动、[配对二维码独立解码及链接核对](bridge.md#扫码连接-mac)、错误模式拒绝与模拟钥匙串验证、签名协议、前台等待的模拟时钟与生命周期测试、界面到 Mac 内存加密查询、[核对码与多申请选择](bridge.md#按核对码选择申请)、拒绝、单次批准、撤销、迟到回执与[会话结束后核实决定](bridge.md#核实上次决定)测试、双 Mac 内存加密互操作及跨机签名拒绝、旧记录迁移与界面切换测试、预览换机、旧密钥拒绝、撤销副本恢复、临时目录中的系统策略换机测试 | 签名安装、Face ID 取消与重录、[真机相机与扫码连接](bridge.md#扫码验收)、[真机多申请验收](paired.md#真机检查多条申请)、[真机核实已结束的决定](paired.md#真机核实已结束的决定)、[真机前台等待与中断](paired.md#真机检查前台等待)、[真机双连接与钥匙串迁移](bridge.md#双连接验收)、同一服务支持多部手机、推送、[真机撤销、换机和重启复核](devices.md#复核与真机验收)，正式版管理员路径与策略保留检查 |
 | 独立部署与注册 | iPhone 独立账号密钥、离线复制 ID 的界面测试、[按账号限时批准注册](../cloud/PACKAGE.md#按账号批准注册)、Worker/D1 本地注册与停用、短期登录、退出、跨账号隔离、[本地注册和登录限流](../cloud/README.md#注册和登录限流)及[本地备份恢复演练](../cloud/PACKAGE.md#备份恢复演练) | [真机按账号注册与登录](#按账号注册验收)、边缘节点限流与共用网络误限、账号恢复、设备管理、真实 D1 备份恢复及独立域名演练 |
 | 远程连接 | Noise 双向加密、固定 Mac 公钥、跨请求替换和篡改拒绝测试 | 独立协议审查、跨公网真机测试、离线恢复和超时验证 |
 | 网关授权 | [Rust 校验器](../gateway/README.md) 通过上游签发样本、密钥轮换、服务交集、环境撤销和无有效快照拒绝测试。[本地签发](grants.md) 已通过模拟手机审批、跨连接拒绝、限时续期和撤销测试。[独立实时校验](../gateway/README.md#实时签名校验)通过回环 HTTP、旧回复重放拒绝、状态服务离线和签名失效检查。[本机环境暂停](environments.md)通过模拟手机签名、跨会话撤销、保存失败重试与中断恢复测试 | 真机审批与环境暂停、跨机 HTTPS 实测、生产公钥分发与跨节点环境撤销同步、实际调用及凭据隔离 |
@@ -57,7 +57,7 @@ bash .github/kit/test-package.sh
 | ShipKey 工具 | DevKey 已能验证的操作 | 迁移缺口 |
 | --- | --- | --- |
 | get_deployment | mac_list_operations 可查看当前项目和模式 | 云端部署信息、注册要求与授权配置列表 |
-| list_capabilities | mac_list_operations 列出预设的本机操作与可选模型列表 | 环境级能力、权限风险与长期授权选择 |
+| list_capabilities | mac_list_operations 列出预设操作、可选模型列表、模拟或实际影响、手机批准选项与上限 | 上游环境级能力、风险分级与长期授权选择 |
 | get_status | mac_status 查询一个申请，mac_current_task 查看同一连接最近的任务 | 跨容器的环境级持有权限与续期窗口 |
 | request_grant | [预览签发器](grants.md)可用本机独立管道申请测试令牌，终端和手机支持 DevKey 核对码 | 远程注册、配置选择、审批链接、上游核对码兼容及独立票据 |
 | request_capability | mac_request、mac_request_network 和 provider_request_models 分别提交具体操作 | 独立的环境能力申请及获批后的持久化 |
@@ -73,4 +73,4 @@ bash .github/kit/test-package.sh
 | [gateway](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/gateway) | [sk1 校验器](../gateway/README.md)兼容上游样本，测试池可在线校验撤销。[模型列表](catalog.md)另走一次性审批 | HTTP、流式与 WebSocket 转发，按服务商和路由隔离凭据，实际断流和撤销故障演练 |
 | [node](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/node)、provisioner 和 demo | [独立账号服务](../cloud/README.md)可在本地验证注册与登录，账号不能授予 Mac 权限 | 一体化自托管节点、邀请、独立租户的资源开通与回收、产品令牌和演示环境隔离 |
 | [CLI](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands) 和 core | 模型列表支持本机钥匙串取用路径，实际钥匙串待验证 | 1Password、Bitwarden 和设备密钥，项目扫描、可逆的 .env 引用迁移、同步、轮换与日志脱敏 |
-| [iPhone](https://github.com/chekusu/shipkey-ios)、push-relay 和 [Agent 插件](https://github.com/chekusu/shipkey-agent-plugin) | Native Shell 手机界面、前台等待、[加密配对协议](bridge.md)、本地 Codex CLI | 真机生物识别、推送、扫码、浏览器审批、云端 Codex、Claude、Cursor 与 Gemini 等客户端互操作 |
+| [iPhone](https://github.com/chekusu/shipkey-ios)、push-relay 和 [Agent 插件](https://github.com/chekusu/shipkey-agent-plugin) | Native Shell 手机界面、前台等待、[加密配对协议及二维码核对](bridge.md)、本地 Codex CLI | 真机生物识别、推送、相机扫码、浏览器审批、云端 Codex、Claude、Cursor 与 Gemini 等客户端互操作 |

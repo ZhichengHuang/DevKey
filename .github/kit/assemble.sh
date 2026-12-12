@@ -56,8 +56,11 @@ collect() {
         if grep -Fq 'LaunchDaemons' "$work/mac-files"; then exit 1; fi
         ;;
       phone)
-        unzip -p "$file" "${entry%"$member"}DevKey-Simulator.png" > "$kit/DevKey-Simulator.png"
-        test -s "$kit/DevKey-Simulator.png"
+        for screen in DevKey-Simulator.png DevKey-Pairing.png; do
+          unzip -p "$file" "${entry%"$member"}$screen" > "$kit/$screen"
+          test -s "$kit/$screen"
+        done
+        if cmp -s "$kit/DevKey-Simulator.png" "$kit/DevKey-Pairing.png"; then exit 1; fi
         ;;
       accounts)
         test "$(unzip -p "$kit/$dest" REVISION)" = "$sha"

@@ -10,7 +10,7 @@
 
 ## Mac 快速开始
 
-先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、复制手机配对码和 Codex MCP 配置。维护前可逐个模式运行[升级与卸载检查](docs/install.md#升级与卸载检查)。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式系统模式另需管理员审核策略以及 [Developer ID 签名、公证和安装前验证](docs/release.md)。
+先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、[显示连接二维码](docs/bridge.md#扫码连接-mac)、复制手机配对码和 Codex MCP 配置。维护前可逐个模式运行[升级与卸载检查](docs/install.md#升级与卸载检查)。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式系统模式另需管理员审核策略以及 [Developer ID 签名、公证和安装前验证](docs/release.md)。
 
 同时收到多条申请时，可在 iPhone 上按[核对码选择任务](docs/bridge.md#按核对码选择申请)，再核实完整编号、目标和理由。如果手机没有收到审批回复，点[核实上次决定](docs/bridge.md#核实上次决定)，可以在 Codex 结束任务后短时间内核对 Mac 收到的决定。
 

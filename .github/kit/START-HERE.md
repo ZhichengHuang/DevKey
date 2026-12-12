@@ -1,6 +1,6 @@
 # DevKey 开发验证包
 
-适用 Apple Silicon Mac 和 macOS 14 及以上。先在新目录解压 GitHub Actions 的外层构件，核对内部 ZIP 的摘要，再解压进入 DevKey 目录。这里包含公开源码、Mac 普通用户预览、iPhone 模拟器应用及启动截图、独立账号服务。BUILDS 记录每个组件的原始提交、工作流和外层构件摘要。各组件可来自不同提交，组包时已比较对应的构建输入。
+适用 Apple Silicon Mac 和 macOS 14 及以上。先在新目录解压 GitHub Actions 的外层构件，核对内部 ZIP 的摘要，再解压进入 DevKey 目录。这里包含公开源码、Mac 普通用户预览、iPhone 模拟器应用、启动及配对核对截图、独立账号服务。BUILDS 记录每个组件的原始提交、工作流和外层构件摘要。各组件可来自不同提交，组包时已比较对应的构建输入。
 
 上传前，GitHub 在 Linux 下重新解压验证包，与对应的 Git 提交逐文件核对源码，再运行 Rust 回归和 Codex CLI 模拟联调。查看组包工作流的 Test the unpacked source with Codex before upload 步骤，或参照 source/docs/acceptance.md 在 Linux 复测。下面的命令适用于本地开发验收。
 
@@ -30,6 +30,8 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 ## 同一任务内避免重复审批
 
+先调用 mac_list_operations，按操作名检查 approvalPolicy 中的影响与次数上限。预览下的重启和网络设置均为模拟，单独启用的模型列表读取仍会访问外部接口。实际批准范围由 iPhone 决定。
+
 参照 source/docs/codex.md 接入 mac_current_task、mac_update_reason 和 mac_wait_for_approval，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。手机决定前可用原申请编号等待，默认 15 秒，seconds 可设为 0 至 50 的整数。更正等待中的理由后请在手机刷新并核对新码，原申请的目标和期限不变。测试还会验证旧签名被拒绝。重复提交操作、目标和理由完全一致的当前申请不会重新触发审批，已撤销或用完的许可仍然失效。网络操作仍仅限单次执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。
 
 ## 在多条申请中找到当前任务
@@ -50,7 +52,7 @@ codesign --verify --strict --deep MacPreview/DevKey.app
 cargo run --manifest-path source/xtask/Cargo.toml --locked -- mac-preview-check MacPreview/DevKey.app
 ```
 
-2. 先在 Xcode Simulator 里启动一台空白 iPhone 模拟器，再运行以下命令。也可以直接查看 DevKey-Simulator.png。模拟器应用无法安装到真机，不能用于 Face ID 或 Secure Enclave 验收。
+2. 先在 Xcode Simulator 里启动一台空白 iPhone 模拟器，再运行以下命令。也可以直接查看首次启动截图 DevKey-Simulator.png 和模拟链接核对截图 DevKey-Pairing.png，后者只用了示例域名和公开测试密钥。模拟器应用无法安装到真机，不能用于 Face ID 或 Secure Enclave 验收。
 
 ```sh
 ditto -x -k DevKey-Simulator.zip PhonePreview
@@ -61,6 +63,10 @@ xcrun simctl launch booted dev.devkey.phone
 3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。按 source/docs/apple.md 配置本机环境后，先在 source 目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check`，确认开发身份、有效期和目标设备，再用 ios 模式生成 IPA。本包没有开发描述文件、证书或可安装到真机的 IPA。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。独立校验只限测试池，生产网关不得信任临时测试公钥。
 
 正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。
+
+## 用 iPhone 扫码连接
+
+先在 Mac 登记 iPhone 的两把公钥并核对手机指纹，启用授权服务并配置桥接域名。在「接入设置」输入该域名，点「显示配对二维码」。将 iPhone 上的新连接表单留空，用系统相机扫码，在 DevKey 中逐段核对两端的连接指纹、域名、Mac ID 和模式。点「核对一致，填入连接」，再手动点「刷新申请」进行加密验证。仅扫描自己正在使用的 Mac 屏幕。二维码可重复读取，不要公开截图。支持手动输入。详见 source/docs/bridge.md。
 
 ## 一部手机连接多台 Mac
 

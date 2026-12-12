@@ -27,7 +27,7 @@ shasum -a 256 --check SHA256SUMS
 2. 在 [iPhone 测试包](apple.md#iphone) 中选择「复制配对公钥」。按[手机指纹核对步骤](devices.md)确认公钥，在 Mac 的「接入设置」填写项目名和两把公钥，点击「初始化预览」。使用默认的 ~/.devkey 目录，已有配置不会被覆盖。不要给桌面或后台服务设置 DEVKEY_HOME。
 3. 如需模拟网络申请，在启用后台服务前按[网络测试](network.md)准备 ~/.devkey/network.json。
 4. 点击「启用后台服务」。macOS 如果提示需要批准，进入「系统设置 → 通用 → 登录项与扩展」核对开发者与应用，在同意后回到应用再次点击启用。注册状态只表示 macOS 是否允许任务运行，授权服务在线状态请看概览。
-5. 服务在线后点击「复制配对码」，将整行交给手机。配置 HTTPS 通道后，在手机输入对应域名及配对码，刷新并确认 Mac ID。iPhone 支持[切换最多 8 条连接](bridge.md#在-iphone-切换多台-mac)。同一台 Mac 的预览和系统模式要分别添加。
+5. 服务在线并配置 HTTPS 通道后，可以在接入设置中[显示二维码并用 iPhone 扫码](bridge.md#扫码连接-mac)。也可点击「复制配对码」，把整行交给手机，在手机输入对应域名及配对码，刷新并确认 Mac ID。iPhone 支持[切换最多 8 条连接](bridge.md#在-iphone-切换多台-mac)。同一台 Mac 的预览和系统模式要分别添加。
 6. 点击「复制 Codex 配置」，核对绝对路径，将内容合并到 ~/.codex/config.toml。若已存在 mcp_servers.devkey，更新该表，避免重复声明。重启 Codex 会话，使用 `codex mcp list` 检查注册。把[调用说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md。确认 mac_list_operations 的 preview 标志与预期一致。首次接入时按[Codex 演练](codex.md)验证 mac_current_task 可用。
 
 退出桌面窗口不会停止后台服务。「紧急停止」会撤销授权并尝试恢复网络，服务在本次运行中保持停止状态。需要重新启用时，先停用并注销，再注册。不要同时手动启动同一模式下的服务。

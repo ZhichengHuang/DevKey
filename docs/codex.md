@@ -9,6 +9,20 @@
 3. 运行 `codex mcp list`，确认 devkey 已启用。在新会话中让 Codex 只调用 mac_list_operations 和 mac_current_task，检查项目和 preview。首次连接应看到 grant 为 null。mac_current_task 不需要输入申请编号，不产生审批请求。
 4. 使用模拟环境先演练一次。手机看到非预期目标时拒绝。旧版工具找不到 mac_current_task 时停止相关操作并检查版本。不要因为找不到旧回执就重新执行。
 
+## 申请前核对操作影响
+
+让 Codex 调用 `mac_list_operations`，参数为空对象。先核对 project 和目标，再按操作名查 `approvalPolicy.operations`。例如，测试本机代理时查 `network.socks`，核对 network 数组中的资源。查询不会创建新申请。只有已配置的操作才会列出，暂停的环境不再列出对应的模型列表。没有找到目标或缺少策略时，应核对配置和版本。
+
+| 操作 | effect | iPhone 可批准的范围 |
+| --- | --- | --- |
+| service.restart | simulation 表示模拟，serviceRestart 表示实际重启已登记的测试服务 | once 为 60 秒内 1 次，session 为 30 分钟内最多 10 次 |
+| network.dns、network.socks、network.vpn | simulation 表示模拟，networkChange 会改变系统设置，可能中断连接 | once 为 60 秒内 1 次，生效后最长约 300 秒，结束任务时提前尝试恢复 |
+| gateway.models | externalHttpsRead 将向 externalModelCatalogs 中选定的服务商发起真实 HTTPS 请求，即使 preview 为 true | models 为 60 秒内 1 次，仅可读取模型列表 |
+
+- decisionSeconds 表示提交申请后等待手机决定的上限，目前为 120 秒。每个 options 项的 action 由手机选择，maxUses 和 validSeconds 表示从批准时开始计算的次数与有效期上限。网络的 restoreAfterSeconds 单独从执行阶段计算。
+- 此结果只说明可申请的范围。它不会预先验证网络基线、读取服务商密钥或保留执行次数。实际权限以原连接 mac_current_task 中的状态、剩余时间和次数为准。休眠、撤销、结束任务或检查失败都可能提前终止。
+- 手机做决定前，Codex 不能指定 action，也不能要求把网络权限升级为会话权限。只执行用户明确需要的步骤。真实网络测试时必须核查恢复结果。
+
 ## 等待手机决定
 
 先在已配对的 iPhone 上[开启前台等待](bridge.md#在前台等待申请)，也可以在创建申请后手动刷新。Codex 只提交一次申请。向用户展示结果中的 checkCode、完整的 scope.id 和目标。使用 [iPhone 申请列表](bridge.md#按核对码选择申请)核对时，短码只帮助定位。mac_status 和 mac_wait_for_approval 返回同一份申请的 checkCode。mac_current_task 对应的字段是 grant.checkCode。工具的 id 参数始终使用完整的申请编号。

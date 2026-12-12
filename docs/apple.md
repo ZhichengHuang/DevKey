@@ -30,7 +30,13 @@ xcrun simctl install booted Preview/DevKey.app
 xcrun simctl launch booted dev.devkey.phone
 ```
 
-自动化任务在临时模拟器上检查能否安装、启动并保持运行十秒，归档包含首次启动截图。为加快验证，任务关闭了 Rust runner 的优化和 LTO。模拟器包仅用于界面与启动验证，无法安装到 iPhone。移除测试应用时，先确认当前启动的模拟器与应用标识，再执行 `xcrun simctl uninstall booted dev.devkey.phone`。
+自动化任务在临时模拟器上检查能否安装、启动并保持运行十秒，归档包含首次启动截图 DevKey-Simulator.png。[独立 XCTest 驱动](../phone/uitest/PairingTests.swift)用公开测试数据向已安装的应用投递链接，用 [Apple Vision 截图识别](../phone/uitest/Check.swift)核对域名和连接指纹，保存 DevKey-Pairing.png。测试驱动使用 XcodeGen 生成独立工程，只在模拟器验证时运行，不编入 Rust 应用。打包工具检查应用只注册 devkey-pair 自定义方案。为加快验证，任务关闭了 Rust runner 的优化和 LTO。模拟器包仅用于界面与启动验证，无法安装到 iPhone。移除测试应用时，先确认当前启动的模拟器与应用标识，再执行 `xcrun simctl uninstall booted dev.devkey.phone`。
+
+可以在上述空白模拟器中复现核对页。以下地址使用保留的示例域名和公开测试数据，不能用于实际配对。若系统询问是否打开 DevKey，请确认应用名称再选择打开。只查看核对页面，点「取消扫码」。预期显示预览服务、mac.example.org、以 0001 结尾的 Mac ID 和连接指纹 `3216-B813-4776-254B-CA9E-062A`。
+
+```sh
+xcrun simctl openurl booted "devkey-pair://mac/v1/preview/mac.example.org/00000000-0000-4000-8000-000000000001.hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
+```
 
 ### iPhone 真机
 
