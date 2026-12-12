@@ -105,12 +105,19 @@ pub struct Manager<H> {
     start: Instant,
     wall: u64,
     stopped: bool,
+    phone_id: String,
+    phone_revoked: bool,
+    revocation_saved: bool,
     network: Option<network::Controller>,
 }
 impl<H: Handler> Manager<H> {
     pub fn new(config: Config, handler: H, system: bool) -> Result<Self> {
         config.validate(system)?;
+        let (_, phone_id) = devkey_protocol::phone_keys(&config.reader, &config.approver)?;
         Ok(Self {
+            phone_id,
+            phone_revoked: false,
+            revocation_saved: false,
             config,
             handler,
             grants: BTreeMap::new(),
@@ -205,9 +212,53 @@ impl<H: Handler> Manager<H> {
             self.restore_if_idle();
         }
     }
+    pub fn phone_id(&self) -> &str {
+        &self.phone_id
+    }
+    pub fn phone_revoked(&self) -> bool {
+        self.phone_revoked
+    }
+    /// Called before accepting clients when either configured key is retired.
+    pub fn with_revoked_phone(mut self) -> Self {
+        self.phone_revoked = true;
+        self.revocation_saved = true;
+        self.stopped = true;
+        self
+    }
+    /// The server holds the same exclusive manager lock as all phone decisions.
+    /// A write error still stops this process and revokes outstanding grants.
+    pub fn revoke_phone(
+        &mut self,
+        expected: &str,
+        persist: impl FnOnce(&Config) -> Result<()>,
+    ) -> Result<Value> {
+        ensure!(expected == self.phone_id, "phone fingerprint changed");
+        if !self.revocation_saved {
+            self.phone_revoked = true;
+            self.revocation_saved = persist(&self.config).is_ok();
+            self.stop();
+            let _ = self.handler.record(
+                now(),
+                &self.phone_id,
+                if self.revocation_saved {
+                    "phone_revoked"
+                } else {
+                    "phone_revocation_unsaved"
+                },
+            );
+        }
+        Ok(self.snapshot())
+    }
     pub fn snapshot(&self) -> Value {
-        json!({"mac":self.config.mac,"project":self.config.project,"uid":self.config.uid,"service":self.config.service,"stopped":self.stopped,"recoveryRequired":self.recovery_required(),"pendingNetwork":self.network.as_ref().and_then(|n|n.pending()),
- "grants":self.grants.values().collect::<Vec<_>>()})
+        json!({
+            "mac":self.config.mac, "project":self.config.project, "uid":self.config.uid,
+            "service":self.config.service,"stopped":self.stopped,
+            "phoneId":self.phone_id,"phoneRevoked":self.phone_revoked,
+            "revocationSaved":self.revocation_saved,
+            "recoveryRequired":self.recovery_required(),
+            "pendingNetwork":self.network.as_ref().and_then(|n|n.pending()),
+            "grants":self.grants.values().collect::<Vec<_>>()
+        })
     }
     fn network_readiness(&mut self, target: &Network) -> Readiness {
         if self.recovery_required() {
@@ -245,6 +296,7 @@ impl<H: Handler> Manager<H> {
     }
     pub fn phone(&mut self, p: Phone, at: u64) -> Result<Value> {
         self.tick(at);
+        ensure!(!self.phone_revoked, "phone revoked");
         if p.action == "inbox" {
             let (ts, nonce) = p.id.split_once(':').context("bad nonce")?;
             ensure!(

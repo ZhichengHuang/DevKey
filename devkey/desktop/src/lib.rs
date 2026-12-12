@@ -27,15 +27,19 @@ fn home(system: bool) -> Option<PathBuf> {
     })
 }
 fn request(system: bool, kind: &str) -> Option<Value> {
+    request_body(system, json!({"kind":kind}))
+}
+fn request_body(system: bool, body: Value) -> Option<Value> {
+    let kind = body["kind"].as_str()?;
     let mut stream = UnixStream::connect(home(system)?.join("control.sock")).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_secs(match kind {
-            "stop" => 45,
+            "stop" | "revoke-phone" => 45,
             "check-network" => 20,
             _ => 7,
         })))
         .ok()?;
-    writeln!(stream, "{}", json!({"kind":kind})).ok()?;
+    writeln!(stream, "{body}").ok()?;
     let mut buf = String::new();
     BufReader::new(stream.take(262144))
         .read_line(&mut buf)
@@ -76,6 +80,12 @@ fn describe(state: Option<Value>) -> (String, String, String) {
     }
     let health = if snapshot["recoveryRequired"] == true {
         "恢复失败 · 请检查网络设置"
+    } else if snapshot["phoneRevoked"] == true {
+        if snapshot["revocationSaved"] == true {
+            "手机已撤销"
+        } else {
+            "撤销未保存，请立即关闭隧道"
+        }
     } else if snapshot["stopped"] == true {
         "已紧急停止"
     } else {
@@ -280,6 +290,10 @@ mod tests {
         h.wait_for("首次配对").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
         h.wait_for("检查网络设置").unwrap();
+        h.wait_for("核对手机").unwrap();
+        h.wait_for("撤销手机").unwrap();
+        h.press("撤销手机").unwrap();
+        h.wait_for("请先点击「核对手机」").unwrap();
         h.press("停用并注销后台服务").unwrap();
         h.wait_for("确认停用并注销").unwrap();
         h.press("返回概览").unwrap();

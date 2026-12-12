@@ -413,17 +413,21 @@ pub fn App() -> impl IntoElement {
                         }
                         match enclave::pair() {
                             Ok(keys) => {
+                                let Some((_, fingerprint)) = keys.split_once('.').and_then(|(reader,approver)|
+                                    devkey_protocol::phone_keys(reader,approver).ok()) else {
+                                    status.set("无法核对手机公钥".into());
+                                    return;
+                                };
                                 spawn(async move {
                                     status.set(
                                         if matches!(
                                             set_clipboard_text(keys).await,
                                             ClipboardWrite::Failed
                                         ) {
-                                            "复制失败"
+                                            "复制失败".into()
                                         } else {
-                                            "已请求复制两把公钥，请在 Mac 上粘贴"
-                                        }
-                                        .into(),
+                                            format!("请在 Mac 上粘贴两把公钥，并核对手机指纹\n{fingerprint}")
+                                        },
                                     )
                                 });
                             }

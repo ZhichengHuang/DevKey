@@ -16,6 +16,24 @@ use std::{
 };
 use support::{raw_post, signed};
 struct Home(PathBuf);
+impl Home {
+    fn command(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_devkey"));
+        c.env("DEVKEY_HOME", &self.0);
+        c
+    }
+    fn spawn(&self, args: &[&str]) -> Process {
+        let mut child = self
+            .command()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Process(child, stdout)
+    }
+}
 impl Drop for Home {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -64,21 +82,8 @@ fn wait_for(check: impl Fn() -> bool) {
 fn codex_to_bridge_and_back() {
     // Unix domain sockets on macOS have a 104-byte path limit.
     let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
-    let command = || {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_devkey"));
-        c.env("DEVKEY_HOME", &home.0);
-        c
-    };
-    let spawn = |args: &[&str]| {
-        let mut child = command()
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        Process(child, stdout)
-    };
+    let command = || home.command();
+    let spawn = |args: &[&str]| home.spawn(args);
     let reader = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
     let approver = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
     let public = |k: &SigningKey| B64.encode(k.verifying_key().to_encoded_point(false).as_bytes());
@@ -262,4 +267,160 @@ fn codex_to_bridge_and_back() {
     drop(mcp);
     let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
     assert_eq!(audit.matches("network_restored").count(), 7);
+}
+
+#[test]
+fn retiring_a_phone_stops_active_work_and_survives_restart_and_config_rollback() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let command = |args: &[&str]| home.command().args(args).output().unwrap();
+    let success = |args: &[&str]| {
+        let res = command(args);
+        assert!(
+            res.status.success(),
+            "{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        String::from_utf8(res.stdout).unwrap().trim().to_owned()
+    };
+    let status = || serde_json::from_str::<Value>(&success(&["status"])).unwrap();
+    let serve = || {
+        let server = home.spawn(&["serve"]);
+        wait_for(|| command(&["status"]).status.success());
+        server
+    };
+    let make = || SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let (old_read, old_sign, new_read, new_sign) = (make(), make(), make(), make());
+    let public =
+        |key: &SigningKey| B64.encode(key.verifying_key().to_encoded_point(false).as_bytes());
+    let pair = |r: &SigningKey, a: &SigningKey| format!("{}.{}", public(r), public(a));
+    let fingerprint = |r: &SigningKey, a: &SigningKey| {
+        devkey_protocol::phone_keys(&public(r), &public(a))
+            .unwrap()
+            .1
+    };
+    let old = fingerprint(&old_read, &old_sign);
+    let new = fingerprint(&new_read, &new_sign);
+    assert_ne!(old, fingerprint(&old_sign, &old_read));
+    let next = pair(&new_read, &new_sign);
+    assert_eq!(success(&["phone-id", &next]), new);
+    assert!(!command(&["phone-id", "bad"]).status.success());
+    success(&["init", "Device", &pair(&old_read, &old_sign)]);
+    let config = home.0.join("config.json");
+    let original = fs::read(&config).unwrap();
+    fs::write(
+        home.0.join("network.json"),
+        include_str!("../macos/network.example.json"),
+    )
+    .unwrap();
+    assert!(!command(&["replace-phone", &old, &next]).status.success());
+    let authority = serve();
+    let mut bridge = home.spawn(&["bridge", "0"]);
+    let addr = bridge.line().parse().unwrap();
+    let pairing = success(&["pairing"]);
+    let (mac, pin) = pairing.split_once('.').unwrap();
+    let read = |reader: &SigningKey, mac: &str, expected| {
+        let nonce = format!("{}:{}", now(), random());
+        let packet = signed(
+            reader,
+            "inbox",
+            &nonce,
+            &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+        );
+        support::encrypted(pin, addr, &packet, expected)
+    };
+    assert_eq!(status()["phoneId"], old);
+    assert!(!command(&["revoke-phone", &new]).status.success());
+    assert_eq!(read(&old_read, mac, 200)["phoneRevoked"], false);
+    let mut mcp = home.spawn(&["mcp"]);
+    let g = mcp.tool(
+        "mac_request_network",
+        json!({"operation":"network.dns","reason":"phone loss"}),
+    );
+    let s: Scope = serde_json::from_value(g["scope"].clone()).unwrap();
+    let approval = signed(&old_sign, "once", &s.id, &s.message("once"));
+    support::encrypted(pin, addr, &approval, 200);
+    mcp.tool("mac_perform", json!({"id":s.id,"callId":"apply"}));
+    let journal = home.0.join("pending-network.json");
+    assert!(journal.exists());
+    assert_eq!(
+        mcp.rpc(
+            "tools/call",
+            json!({"name":"revoke-phone","arguments":{"phoneId":old}})
+        )["isError"],
+        true
+    );
+    assert!(!status()["stopped"].as_bool().unwrap());
+    success(&["revoke-phone", &old]);
+    success(&["revoke-phone", &old]);
+    assert!(!journal.exists());
+    assert_eq!(status()["grants"][0]["state"], "revoked");
+    assert_eq!(status()["revocationSaved"], true);
+    assert_eq!(
+        mcp.rpc(
+            "tools/call",
+            json!({"name":"mac_request","arguments":{"reason":"new"}})
+        )["isError"],
+        true
+    );
+    assert!(!command(&["pairing"]).status.success());
+    assert!(!command(&["replace-phone", &old, &next]).status.success());
+    read(&old_read, mac, 403);
+    support::encrypted(pin, addr, &approval, 403);
+    drop(mcp);
+    drop(authority);
+    let registry = home.0.join("revoked-keys.json");
+    assert_eq!(fs::metadata(&registry).unwrap().mode() & 0o777, 0o600);
+    let saved = fs::read(&registry).unwrap();
+    let ids: Vec<String> = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(ids.len(), 2);
+    let restarted = serve();
+    assert_eq!(status()["stopped"], true);
+    assert_eq!(status()["phoneRevoked"], true);
+    read(&old_read, mac, 403);
+    drop(restarted);
+    for bad in [
+        pair(&old_read, &new_sign),
+        pair(&new_read, &old_sign),
+        pair(&old_sign, &old_read),
+        pair(&old_sign, &new_sign),
+    ] {
+        assert!(!command(&["replace-phone", &old, &bad]).status.success());
+        assert_eq!(fs::read(&config).unwrap(), original);
+    }
+    fs::write(&journal, b"{}").unwrap();
+    assert!(!command(&["replace-phone", &old, &next]).status.success());
+    fs::remove_file(&journal).unwrap();
+    assert_eq!(success(&["replace-phone", &old, &next]), new);
+    let replacement = serve();
+    let new_state = status();
+    assert_eq!(new_state["phoneRevoked"], false);
+    assert_eq!(new_state["phoneId"], new);
+    assert_eq!(new_state["project"], "Device");
+    let new_mac = new_state["mac"].as_str().unwrap();
+    assert_ne!(mac, new_mac);
+    read(&old_read, new_mac, 403);
+    read(&new_read, new_mac, 200);
+    let mut mcp = home.spawn(&["mcp"]);
+    let request = mcp.tool("mac_request", json!({"reason":"after replacement"}));
+    let scope: Scope = serde_json::from_value(request["scope"].clone()).unwrap();
+    let decision = |k: &SigningKey| signed(k, "once", &scope.id, &scope.message("once"));
+    support::encrypted(pin, addr, &decision(&old_sign), 403);
+    support::encrypted(pin, addr, &decision(&new_sign), 200);
+    assert_eq!(
+        mcp.tool("mac_perform", json!({"id":scope.id,"callId":"first"}))["ok"],
+        true
+    );
+    drop(mcp);
+    drop(replacement);
+    fs::write(&config, original).unwrap();
+    let rollback = serve();
+    assert_eq!(status()["phoneRevoked"], true);
+    read(&old_read, mac, 403);
+    drop(rollback);
+    fs::write(&registry, b"[]").unwrap();
+    assert!(!command(&["serve"]).status.success());
+    fs::remove_file(&registry).unwrap();
+    symlink(home.0.join("missing"), &registry).unwrap();
+    assert!(!command(&["serve"]).status.success());
 }

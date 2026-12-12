@@ -109,3 +109,40 @@ impl Network {
 }
 
 pub mod wire;
+
+/// Stable fingerprints of canonical, uncompressed P-256 public keys. Key
+/// fingerprints deliberately exclude the role so a retired reader cannot
+/// later be enrolled as an approver. The pair fingerprint includes role order.
+pub fn phone_keys(reader: &str, approver: &str) -> anyhow::Result<([String; 2], String)> {
+    use sha2::{Digest, Sha256};
+    let point = |encoded: &str| -> anyhow::Result<Vec<u8>> {
+        let raw = B64.decode(encoded)?;
+        anyhow::ensure!(
+            raw.len() == 65 && raw[0] == 4,
+            "expected uncompressed P-256 key"
+        );
+        Ok(raw)
+    };
+    let a = point(reader)?;
+    let b = point(approver)?;
+    anyhow::ensure!(a != b, "use separate phone keys");
+    let key = |bytes: &[u8]| {
+        let mut digest = Sha256::new();
+        digest.update(b"devkey.phone.key.v1\0");
+        digest.update(bytes);
+        format!("{:x}", digest.finalize())
+    };
+    let mut pair = Sha256::new();
+    pair.update(b"devkey.phone.pair.v1\0");
+    pair.update(&a);
+    pair.update(&b);
+    let hash = format!("{:x}", pair.finalize());
+    let id = format!(
+        "{}-{}-{}-{}",
+        &hash[..8],
+        &hash[8..16],
+        &hash[16..24],
+        &hash[24..32]
+    );
+    Ok(([key(&a), key(&b)], id))
+}

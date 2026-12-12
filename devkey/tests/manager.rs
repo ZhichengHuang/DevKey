@@ -488,3 +488,49 @@ fn preflight_refuses_unsafe_requests_and_still_rechecks_after_approval() {
         "stopped"
     );
 }
+
+#[test]
+fn failed_revocation_writes_still_block_the_phone_and_can_be_retried() {
+    let (mut manager, scope, t) = setup(Fake::default());
+    manager.phone(sign(&scope, "session"), t).unwrap();
+    let id = manager.phone_id().to_owned();
+    let state = manager
+        .revoke_phone(&id, |_| anyhow::bail!("disk full"))
+        .unwrap();
+    assert_eq!(state["phoneRevoked"], true);
+    assert_eq!(state["revocationSaved"], false);
+    assert_eq!(state["grants"][0]["state"], "revoked");
+    assert!(manager.phone(sign(&scope, "revoke"), t).is_err());
+    assert!(
+        manager
+            .local(
+                "session",
+                "mac_perform",
+                json!({"id":scope.id,"callId":"v"}),
+                t
+            )
+            .is_err()
+    );
+    let retried = manager.revoke_phone(&id, |_| Ok(())).unwrap();
+    assert_eq!(retried["revocationSaved"], true);
+    assert_eq!(retried["stopped"], true);
+}
+
+#[test]
+fn device_revocation_and_network_recovery_are_independent() {
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let (mut manager, _, _) = applied(&dir, &driver);
+    driver.1.store(true, Ordering::SeqCst);
+    let id = manager.phone_id().to_owned();
+    let state = manager.revoke_phone(&id, |_| Ok(())).unwrap();
+    assert_eq!(state["revocationSaved"], true);
+    assert_eq!(state["phoneRevoked"], true);
+    assert_eq!(state["recoveryRequired"], true);
+    assert!(dir.0.join("pending-network.json").exists());
+    driver.1.store(false, Ordering::SeqCst);
+    manager.stop();
+    assert_eq!(manager.snapshot()["recoveryRequired"], false);
+    assert_eq!(manager.snapshot()["phoneRevoked"], true);
+    assert!(!driver.0.load(Ordering::SeqCst));
+}

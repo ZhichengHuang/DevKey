@@ -6,6 +6,9 @@ use std::{env, fs, path::PathBuf, process::Command};
 pub enum Action {
     Inspect,
     CheckNetwork,
+    InspectPhone,
+    RevokePhone,
+    ReplacePhone,
     Enable,
     Disable,
     Pairing,
@@ -25,6 +28,7 @@ enum Job {
 
 pub enum Output {
     Message(String),
+    Phone(String, String),
     Copy(String),
 }
 type Result<T> = std::result::Result<T, String>;
@@ -83,6 +87,19 @@ fn change(b: &impl Backend, enable: bool) -> Result<String> {
         }
     }
     summary(b)
+}
+
+fn verify_stop(state: &serde_json::Value) -> Result<()> {
+    if state["phoneRevoked"] == true && state["revocationSaved"] != true {
+        return Err("撤销记录尚未保存。请关闭隧道并重试撤销，已取消注销。".into());
+    }
+    if state["stopped"] != true
+        || state["recoveryRequired"] != false
+        || !state["pendingNetwork"].is_null()
+    {
+        return Err("网络恢复未完成，已保留服务。请检查 Mac 网络设置。".into());
+    }
+    Ok(())
 }
 
 fn helper() -> Result<PathBuf> {
@@ -167,7 +184,65 @@ fn describe_checks(state: &serde_json::Value, system: bool) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
+fn phone_state(state: &serde_json::Value) -> Result<Output> {
+    let id = state["phoneId"]
+        .as_str()
+        .filter(|v| {
+            v.len() == 35
+                && v.split('-').count() == 4
+                && v.split('-')
+                    .all(|s| s.len() == 8 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        })
+        .ok_or("缺少手机指纹，请检查服务版本")?;
+    let note = if state["phoneRevoked"] == true {
+        if state["revocationSaved"] != true {
+            "已阻止手机，但撤销记录未保存。立即关闭隧道，检查磁盘并重试撤销。"
+        } else if state["recoveryRequired"] != false {
+            "手机已撤销，网络还需恢复。请核对网络设置。"
+        } else {
+            "已保存此模式的手机撤销记录。换机前请停用并注销服务。"
+        }
+    } else if state["phoneRevoked"] == false {
+        "请与 iPhone 复制配对公钥后显示的指纹逐段核对。"
+    } else {
+        return Err("无法确认手机状态".into());
+    };
+    Ok(Output::Phone(id.into(), note.into()))
+}
+pub fn revoke_phone(system: bool, id: &str) -> Result<Output> {
+    let state = super::request_body(
+        system,
+        serde_json::json!({"kind":"revoke-phone","phoneId":id}),
+    )
+    .ok_or("未确认撤销。请立即关闭外部隧道，再核对手机状态。")?;
+    if state["phoneId"] != id || state["phoneRevoked"] != true || state["stopped"] != true {
+        return Err("撤销结果不匹配，请重新核对手机".into());
+    }
+    phone_state(&state)
+}
+pub fn replace_preview(old: &str, keys: &str) -> Result<Output> {
+    if keys.len() > 256 || !keys.contains('.') {
+        return Err("请在配对栏粘贴新手机的两把公钥".into());
+    }
+    let output = Command::new(helper()?)
+        .args(["replace-phone", old, keys])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(
+            "换机失败。请确认已撤销旧手机、恢复网络并注销后台服务，且两把公钥都是新的。".into(),
+        );
+    }
+    Ok(Output::Phone(
+        String::from_utf8_lossy(&output.stdout).trim().into(),
+        "预览已换机。请核对新手机指纹，再启用服务并复制新配对码。".into(),
+    ))
+}
 pub fn run(system: bool, action: Action) -> Result<Output> {
+    if action == Action::InspectPhone {
+        let state = super::request(system, "status").ok_or("请先启用授权服务")?;
+        return phone_state(&state);
+    }
     if action == Action::CheckNetwork {
         let state =
             super::request(system, "check-network").ok_or("无法检查，请确认服务在线并已更新")?;
@@ -267,12 +342,7 @@ mod platform {
             let home = super::super::home(self.system).ok_or("无法定位服务")?;
             let pending = home.join("pending-network.json");
             if let Some(state) = super::super::request(self.system, "stop") {
-                if state["stopped"] != true
-                    || state["recoveryRequired"] != false
-                    || !state["pendingNetwork"].is_null()
-                {
-                    return Err("网络恢复未完成，已保留服务。请检查 Mac 网络设置。".into());
-                }
+                verify_stop(&state)?;
             } else if self.state(Job::Authority)? == State::Enabled
                 || home.join("control.sock").try_exists().unwrap_or(true)
             {
@@ -358,6 +428,26 @@ mod tests {
                 Ok(())
             }
         }
+    }
+    #[test]
+    fn revocation_message_never_treats_a_disk_failure_as_durable() {
+        let mut s = serde_json::json!({"phoneId":"12345678-01234567-abcd1234-abcdef01","phoneRevoked":true,"revocationSaved":false,"recoveryRequired":false});
+        let note = |v: &serde_json::Value| {
+            let Output::Phone(_, n) = phone_state(v).unwrap() else {
+                panic!()
+            };
+            n
+        };
+        s["stopped"] = true.into();
+        assert!(note(&s).contains("未保存"));
+        assert!(verify_stop(&s).is_err());
+        s["revocationSaved"] = true.into();
+        assert!(note(&s).contains("已保存此模式"));
+        assert!(verify_stop(&s).is_ok());
+        s["recoveryRequired"] = true.into();
+        assert!(note(&s).contains("还需恢复"));
+        s["phoneId"] = "".into();
+        assert!(phone_state(&s).is_err());
     }
     #[test]
     fn network_report_distinguishes_preview_conflict_and_recovery() {

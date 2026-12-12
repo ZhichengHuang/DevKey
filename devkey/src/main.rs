@@ -19,6 +19,7 @@ use tokio::{
     time::timeout,
 };
 
+mod devices;
 const SYSTEM: &str = "/Library/DevKey";
 const MAX: u64 = 16 * 1024;
 fn uid() -> u32 {
@@ -64,6 +65,7 @@ impl Handler for Executor {
 }
 use devkey_protocol::wire::{Envelope, Identity};
 struct Server {
+    home: PathBuf,
     authority: Mutex<Manager<Executor>>,
     identity: Identity,
 }
@@ -124,7 +126,17 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
                 reply.seal(&serde_json::to_vec(&response)?)?,
             )?)
         }
-        Some("pairing") => Ok(json!(format!(
+        Some("revoke-phone") => {
+            let expected = req["phoneId"]
+                .as_str()
+                .context("expected phone fingerprint")?;
+            ensure!(
+                req == json!({"kind":"revoke-phone","phoneId":expected}),
+                "unexpected arguments"
+            );
+            manager.revoke_phone(expected, |config| devices::revoke(&shared.home, config))
+        }
+        Some("pairing") if !manager.phone_revoked() => Ok(json!(format!(
             "{}.{}",
             manager.config.mac,
             shared.identity.public()
@@ -172,7 +184,7 @@ fn check_owner(path: &Path) -> Result<()> {
     );
     Ok(())
 }
-async fn serve(home: &Path, system: bool) -> Result<()> {
+fn server_lock(home: &Path, system: bool) -> Result<File> {
     check_owner(home)?;
     if !system {
         ensure!(
@@ -188,6 +200,10 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(home.join("server.lock"))?;
     lock.try_lock().context("another server is running")?;
+    Ok(lock)
+}
+async fn serve(home: &Path, system: bool) -> Result<()> {
+    let _lock = server_lock(home, system)?;
     // Only the lock holder may inspect or restore an unfinished network test.
     let driver: Box<dyn Platform> = if system {
         Box::new(Mac)
@@ -226,7 +242,11 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         Vec::new()
     };
     let network = network.configure(targets)?;
-    let manager = Manager::new(config, executor, system)?.with_network(network);
+    let revoked = devices::blocked(home, &config)?;
+    let mut manager = Manager::new(config, executor, system)?.with_network(network);
+    if revoked {
+        manager = manager.with_revoked_phone();
+    }
     let identity = identity(home)?;
     let path = home.join("control.sock");
     if path.exists() {
@@ -245,6 +265,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         std::os::unix::fs::chown(&path, Some(owner), None)?;
     }
     let shared = Arc::new(Server {
+        home: home.into(),
         authority: Mutex::new(manager),
         identity,
     });
@@ -408,6 +429,12 @@ async fn main() -> Result<()> {
     };
     let sock = home.join("control.sock");
     match cmd {
+        "phone-id" => {
+            ensure!(args.len() == 2, "phone-id READER.APPROVER");
+            let (reader, approver) = args[1].split_once('.').context("paste both public keys")?;
+            let (_, id) = devkey_protocol::phone_keys(reader, approver)?;
+            println!("{id}");
+        }
         "init" => {
             ensure!(
                 args.len() == 3 || (system && args.len() == 4),
@@ -449,6 +476,26 @@ async fn main() -> Result<()> {
                 println!("Mac ID: {}", config.mac)
             }
         }
+        "revoke-phone" => {
+            ensure!(args.len() == 2, "revoke-phone PHONE_FINGERPRINT");
+            let state = one(&sock, json!({"kind":"revoke-phone","phoneId":args[1]})).await?;
+            println!("{state}");
+            ensure!(
+                state["phoneRevoked"] == true && state["revocationSaved"] == true,
+                "revocation not confirmed on disk, isolate the bridge before restarting"
+            );
+            ensure!(
+                state["recoveryRequired"] == false,
+                "revoked but network recovery is required"
+            );
+        }
+        "replace-phone" if !system => {
+            ensure!(
+                args.len() == 3,
+                "replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER"
+            );
+            println!("{}", devices::replace_preview(&home, &args[1], &args[2])?);
+        }
         "serve" => serve(&home, system).await?,
         "bridge" => {
             bridge(
@@ -477,7 +524,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | pairing | check-network | status | stop"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline only)"
         ),
     }
     Ok(())

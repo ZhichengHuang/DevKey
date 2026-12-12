@@ -7,13 +7,18 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
     let message = signal("首次使用请先配对，已初始化的设备可直接启用。".to_owned());
     let project = signal(String::new());
     let keys = signal(String::new());
-    let confirm = signal(false);
+    let confirm = signal(None::<(Action, String, String)>);
+    let fingerprint = signal(String::new());
     let (tx, rx) = mpsc::channel::<Result<Output, String>>();
     set_interval(Duration::from_millis(120), move || {
         while let Ok(result) = rx.try_recv() {
             running.set(false);
             match result {
                 Ok(Output::Message(note)) | Err(note) => message.set(note),
+                Ok(Output::Phone(id, note)) => {
+                    fingerprint.set(id);
+                    message.set(note);
+                }
                 Ok(Output::Copy(value)) => {
                     spawn(async move {
                         message.set(
@@ -33,19 +38,46 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
         if running.get() {
             return;
         }
-        if action == Some(Action::Disable) && !confirm.get() {
-            confirm.set(true);
-            message.set("将撤销此模式下所有授权并尝试恢复网络。再次点击确认。".into());
-            return;
-        }
-        confirm.set(false);
         let system = system.get();
+        let id = fingerprint.get();
+        let new_keys = keys.get().trim().to_owned();
+        let previous = confirm.get();
+        confirm.set(None);
+        if let Some(kind @ (Action::Disable | Action::RevokePhone | Action::ReplacePhone)) = action
+        {
+            if kind != Action::Disable && id.is_empty() {
+                message.set("请先点击「核对手机」".into());
+                return;
+            }
+            let token = (kind, id.clone(), new_keys.clone());
+            if previous.as_ref() != Some(&token) {
+                confirm.set(Some(token));
+                message.set(match kind {
+                    Action::RevokePhone => format!(
+                        "将撤销此模式的手机 {id}，停止所有授权并尝试恢复网络。再次点击确认。"
+                    ),
+                    Action::ReplacePhone => {
+                        format!("将替换已撤销的预览手机 {id}。请确认已粘贴新公钥，再次点击确认。")
+                    }
+                    _ => "将撤销此模式下所有授权并尝试恢复网络。再次点击确认。".into(),
+                });
+                return;
+            }
+        }
+        if action == Some(Action::InspectPhone) {
+            fingerprint.set(String::new());
+        }
         let reply = tx.clone();
         let init = action.is_none().then(|| (project.get(), keys.get()));
         running.set(true);
         message.set("正在处理…".into());
         std::thread::spawn(move || {
             let result = match (action, init) {
+                (Some(Action::RevokePhone), _) => services::revoke_phone(system, &id),
+                (Some(Action::ReplacePhone), _) if !system => {
+                    services::replace_preview(&id, &new_keys)
+                }
+                (Some(Action::ReplacePhone), _) => Err("系统模式需要管理员重新审核".into()),
                 (Some(action), _) => services::run(system, action),
                 (None, Some((project, pair))) if !system => {
                     services::initialize(project.trim(), pair.trim()).map(Output::Message)
@@ -64,12 +96,14 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             .rounded(px(10.))
             .bg(move || theme().secondary)
             .on_press(move || submit(kind))
-            .child(text(move || {
-                if kind == Some(Action::Disable) && confirm.get() {
-                    "确认停用并注销"
-                } else {
-                    label
-                }
+            .child(text(move || match (kind, confirm.get()) {
+                (Some(action), Some((pending, _, _))) if action == pending => match action {
+                    Action::Disable => "确认停用并注销",
+                    Action::RevokePhone => "确认撤销手机",
+                    Action::ReplacePhone => "确认更换手机",
+                    _ => label,
+                },
+                _ => label,
             }))
     };
     let field = |state: Signal<String>, hint: &'static str| {
@@ -85,6 +119,7 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             .text_color(move || theme().foreground)
     };
     let init = action.clone();
+    let replace = action.clone();
     scroll().flex_1().child(
         view()
             .gap_3()
@@ -103,6 +138,26 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                 )
                 .otherwise(|| text("系统模式使用管理员安装的策略。启用后请在系统设置中批准。")),
             )
+            .child(text("配对手机").text_size(px(17.)))
+            .child(when(
+                move || !fingerprint.get().is_empty(),
+                move || text(move || fingerprint.get()),
+            ))
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(action("核对手机", Some(Action::InspectPhone)))
+                    .child(action("撤销手机", Some(Action::RevokePhone))),
+            )
+            .child(when(
+                move || !system.get() && !fingerprint.get().is_empty(),
+                move || {
+                    view()
+                        .flex_row()
+                        .child(replace("更换已撤销的预览手机", Some(Action::ReplacePhone)))
+                },
+            ))
             .child(text("后台服务").text_size(px(17.)))
             .child(text(move || {
                 if system.get() {
