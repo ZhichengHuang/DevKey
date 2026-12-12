@@ -1116,3 +1116,99 @@ fn current_task_does_not_expose_gateway_authorizations() {
         json!({"preview":true,"grant":null,"receipts":{},"networkConfirmed":false,"secondsLeft":0})
     );
 }
+
+#[test]
+fn identical_request_after_terminal_state_does_not_prompt_again() {
+    for terminal in ["spent", "failed", "denied", "revoked", "expired", "wake"] {
+        let fake = Fake {
+            fail: terminal == "failed",
+            ..Fake::default()
+        };
+        let (mut m, s, t) = setup(fake.clone());
+        let mut at = t;
+        match terminal {
+            "spent" | "failed" => {
+                m.phone(sign(&s, "once"), t).unwrap();
+                let receipt = m
+                    .local(
+                        "session",
+                        "mac_perform",
+                        json!({"id":s.id,"callId":"attempt"}),
+                        t,
+                    )
+                    .unwrap();
+                assert_eq!(receipt["ok"], terminal == "spent");
+            }
+            "denied" => {
+                m.phone(sign(&s, "deny"), t).unwrap();
+            }
+            "revoked" => {
+                m.phone(sign(&s, "session"), t).unwrap();
+                m.phone(sign(&s, "revoke"), t).unwrap();
+            }
+            "expired" => {
+                at += 120;
+            }
+            "wake" => fake.slept.store(10, Ordering::SeqCst),
+            _ => unreachable!(),
+        }
+        let before = m
+            .local("session", "mac_current_task", json!({}), at)
+            .unwrap();
+        let state = match terminal {
+            "failed" => "spent",
+            "wake" => "revoked",
+            other => other,
+        };
+        assert_eq!(before["grant"]["state"], state);
+        for _ in 0..3 {
+            let reply = m
+                .local("session", "mac_request", json!({"reason":"test"}), at)
+                .unwrap();
+            assert_eq!(reply, before["grant"]);
+        }
+        assert_eq!(
+            m.local("session", "mac_current_task", json!({}), at)
+                .unwrap(),
+            before
+        );
+        assert_eq!(m.snapshot()["grants"].as_array().unwrap().len(), 1);
+        assert!(m.phone(sign(&s, "once"), at).is_err());
+        assert_eq!(
+            fake.calls.load(Ordering::SeqCst),
+            usize::from(matches!(terminal, "spent" | "failed"))
+        );
+        let other = m
+            .local("other", "mac_request", json!({"reason":"test"}), at)
+            .unwrap();
+        assert_ne!(other["scope"]["id"], s.id);
+        m.finish("session");
+        let fresh = m
+            .local("session", "mac_request", json!({"reason":"test"}), at)
+            .unwrap();
+        assert_ne!(fresh["scope"]["id"], s.id);
+        assert_eq!(fresh["state"], "waiting");
+    }
+}
+
+#[test]
+fn network_retry_after_recovery_preserves_receipt_and_does_not_reserve_target() {
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let (mut m, s, t) = applied(&dir, &driver);
+    m.phone(sign(&s, "revoke"), t).unwrap();
+    let args = json!({"operation":"network.dns","reason":"network test"});
+    let old = m
+        .local("a", "mac_request_network", args.clone(), t)
+        .unwrap();
+    assert_eq!(old["scope"]["id"], s.id);
+    assert_eq!(old["state"], "revoked");
+    let task = m.local("a", "mac_current_task", json!({}), t).unwrap();
+    assert_eq!(task["receipts"]["a1"]["state"], "applied");
+    assert_eq!(task["networkConfirmed"], false);
+    assert!(!driver.0.load(Ordering::SeqCst));
+    assert!(!dir.0.join("pending-network.json").exists());
+    let second = m.local("b", "mac_request_network", args, t).unwrap();
+    assert_eq!(second["state"], "waiting");
+    assert_ne!(second["scope"]["id"], s.id);
+}

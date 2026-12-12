@@ -131,6 +131,31 @@ fn codex_to_bridge_and_back() {
             .len(),
         3
     );
+    // Disconnect while the server is waiting. Another client cannot
+    // observe the request, and the abandoned phone signature must fail.
+    let mut abandoned = spawn(&["mcp"]);
+    let old = abandoned.tool("mac_request", json!({"reason":"disconnect while waiting"}));
+    let scope: Scope = serde_json::from_value(old["scope"].clone()).unwrap();
+    let wait = json!({"name":"mac_wait_for_approval","arguments":{"id":scope.id}});
+    assert_eq!(mcp.rpc("tools/call", wait.clone())["isError"], true);
+    writeln!(
+        abandoned.0.stdin.as_mut().unwrap(),
+        "{}",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":wait})
+    )
+    .unwrap();
+    sleep(Duration::from_millis(100));
+    drop(abandoned);
+    wait_for(|| {
+        let out = command().arg("status").output().unwrap();
+        out.status.success()
+            && serde_json::from_slice::<Value>(&out.stdout).unwrap()["grants"] == json!([])
+    });
+    post(
+        addr,
+        &signed(&approver, "once", &scope.id, &scope.message("once")),
+        403,
+    );
     let journal = home.0.join("pending-network.json");
     let check = |state: &str| {
         let res = command().arg("check-network").output().unwrap();

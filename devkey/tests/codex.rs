@@ -105,8 +105,31 @@ fn codex_discovers_and_calls_devkey() {
         ));
         assert_eq!(inbox["grants"][0]["scope"], g["scope"]);
         let decide = |a: &str| post(&signed(&approver, a, &scope.id, &scope.message(a)));
-        assert_eq!(decide("once")["state"], "active");
         let status = json!({"id":scope.id});
+        tool(
+            50001,
+            "mac_wait_for_approval",
+            json!({"id":scope.id, "command":"bad"}),
+            false,
+        );
+        tool(
+            50002,
+            "mac_wait_for_approval",
+            json!({"id": devkey::random()}),
+            false,
+        );
+        // A phone can decide while the first tool call is outstanding.
+        let observed = thread::scope(|threads| {
+            threads.spawn(|| {
+                thread::sleep(Duration::from_millis(250));
+                assert_eq!(decide("once")["state"], "active");
+            });
+            tool(50003, "mac_wait_for_approval", status.clone(), true)
+        });
+        assert_eq!(observed["state"], "active");
+        assert_eq!(observed["scope"], g["scope"]);
+        assert_eq!(observed["remaining"], 1);
+        assert!(!journal.exists());
         assert_eq!(
             tool(7, "mac_status", status.clone(), true)["state"],
             "active"
@@ -126,7 +149,22 @@ fn codex_discovers_and_calls_devkey() {
         );
         assert_eq!(decide("revoke")["state"], "revoked");
         assert!(!journal.exists());
-        assert_eq!(tool(11, "mac_status", status, true)["state"], "revoked");
+        let revoked = tool(11, "mac_status", status.clone(), true);
+        assert_eq!(revoked["state"], "revoked");
+        assert_eq!(
+            tool(50004, "mac_wait_for_approval", status.clone(), true),
+            revoked
+        );
+        assert_eq!(
+            tool(
+                50005,
+                "mac_request_network",
+                json!({"operation":"network.socks","reason":"Codex integration test"}),
+                true
+            ),
+            revoked
+        );
+        assert!(!journal.exists());
         tool(
             12,
             "mac_perform",
@@ -134,6 +172,7 @@ fn codex_discovers_and_calls_devkey() {
             false,
         );
         assert_eq!(tool(13, "mac_finish", json!({}), true)["finished"], true);
+        tool(50006, "mac_wait_for_approval", status, false);
         assert_eq!(ops["externalModelCatalogs"][0]["external"], true);
         tool(
             14,
@@ -158,6 +197,10 @@ fn codex_discovers_and_calls_devkey() {
             &pending.message("deny"),
         ));
         assert_eq!(denial["state"], "denied");
+        assert_eq!(
+            tool(50007, "mac_wait_for_approval", args.clone(), true)["state"],
+            "denied"
+        );
         tool(17, "provider_read_models", args, false);
         tool(18, "mac_finish", json!({}), true);
         assert!(tool(19, "mac_current_task", json!({}), true)["grant"].is_null());
@@ -165,7 +208,7 @@ fn codex_discovers_and_calls_devkey() {
         assert_eq!(audit.matches("network_restored").count(), 1);
         assert_eq!(audit.matches("reserved").count(), 1);
         println!(
-            "Codex SOCKS preview: denied before approval, applied once, restored on revocation"
+            "Codex SOCKS preview: read-only wait, applied once, restored on revocation, late retry deduplicated"
         );
 
         client::probe(tool, &service, false, |scope, action| {
@@ -270,6 +313,14 @@ fn codex_discovers_and_calls_devkey() {
         let closed = tool(seq + 6, "mac_current_task", json!({}), true);
         assert_eq!(closed["grant"]["state"], "revoked");
         assert_eq!(closed["secondsLeft"], 0);
+        let retry = tool(
+            seq + 50,
+            "mac_request",
+            json!({"reason":"two preview builds"}),
+            true,
+        );
+        assert_eq!(retry, closed["grant"]);
+        assert_eq!(tool(seq + 51, "mac_current_task", json!({}), true), closed);
         assert_eq!(closed["receipts"]["build2"], next);
         tool(
             seq + 7,

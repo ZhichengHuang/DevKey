@@ -451,6 +451,21 @@ impl<H: Handler> Manager<H> {
             );
             return Ok(json!(g));
         }
+        // A late retry after expiry, revocation or the last use must not
+        // silently ask the phone again. Return only the latest MCP task on
+        // this connection. mac_finish explicitly ends that retry window.
+        if operation != GATEWAY
+            && let Some(g) = self
+                .current_tasks
+                .get(session)
+                .and_then(|id| self.grants.get(id))
+            && g.scope.session == session
+            && g.scope.operation == operation
+            && g.scope.reason == reason
+            && g.scope.resource == resource
+        {
+            return Ok(json!(g));
+        }
         // Bound the entire inbox below one Noise response.
         ensure!(self.grants.len() < 32, "too many requests");
         if let Some(target) = network_target {

@@ -139,6 +139,7 @@ supports_websockets = false
         "provider_request_models",
         "provider_read_models",
         "mac_status",
+        "mac_wait_for_approval",
         "mac_current_task",
         "mac_perform",
         "mac_finish",
@@ -184,7 +185,12 @@ supports_websockets = false
 
 fn wait_state(tool: &mut Tool<'_>, id: &str, start: i32, from: &str, to: &str, until: u64) {
     for i in 0..310 {
-        let result = tool(start + i, "mac_status", json!({"id":id}), true);
+        let name = if from == "waiting" {
+            "mac_wait_for_approval"
+        } else {
+            "mac_status"
+        };
+        let result = tool(start + i, name, json!({"id":id}), true);
         if result["state"] == to {
             return;
         }
