@@ -12,6 +12,7 @@
 shasum -a 256 -c SHA256SUMS
 cat BUILDS
 cargo test --locked --manifest-path source/xtask/Cargo.toml
+cargo test --locked --offline --manifest-path source/deploy/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --lib
 cargo test --locked --manifest-path source/devkey/desktop/Cargo.toml --lib
 cargo test --locked --manifest-path source/devkey/Cargo.toml --bin devkey
@@ -128,8 +129,12 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## 独立部署和正式验收
 
-将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。旧站点升级前先把模板中的 [[ratelimits]] 表合入实际配置，核对 AUTH_LIMIT 绑定和独立 namespace_id。缺少该绑定会导致注册与登录返回 503。默认在单个边缘节点上，同一站点的每个 IPv4 地址或 IPv6 /64 网络每分钟共用 30 次注册和登录额度。超限后手机提示稍后再试，退出账号仍可用。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先清空待注册批准、撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
+若需使用自己的域名，在验证包根目录按 source/deploy/README.md 生成站点模板。Rust 工具会为账号服务、Mac 预览桥与可选系统桥生成分开的配置和边缘规则草案，拒绝覆盖旧目录。只做手机配对审批时无须启用账号注册。
+
+手动部署时可将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。旧站点升级前先把模板中的 [[ratelimits]] 表合入实际配置，核对 AUTH_LIMIT 绑定和独立 namespace_id。缺少该绑定会导致注册与登录返回 503。默认在单个边缘节点上，同一站点的每个 IPv4 地址或 IPv6 /64 网络每分钟共用 30 次注册和登录额度。超限后手机提示稍后再试，退出账号仍可用。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先清空待注册批准、撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
 
 小范围试用可先将 D1 迁移至 0003，部署时将 REGISTRATION 设为 approved。新用户在真机「独立部署账号设置」中填入账号域名，点「复制本站账号 ID」。管理员核实身份和完整 ID 后按账号包内说明设置限时批准。用户再点「注册并登录」。换机会创建新账号，旧账号停用和 Mac 撤销配对需分别处理。
+
+先升级 Worker 并核对八条账号路径，再更新手机。登录后可点「查看其他会话」核对每次登录的短码。单独退出或「退出其他会话」均需再次确认并保留当前登录。批量处理包括未显示的会话。若结果未确认，重新查看列表。「退出所有会话」会同时结束当前登录。
 
 正式交付前的实机和部署要求见 source/docs/acceptance.md。网络恢复见 source/docs/network.md。请勿将本验证包用作主力 Mac 上的特权服务，也不要向 Codex 开放任意 sudo 权限。

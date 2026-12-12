@@ -30,7 +30,7 @@
 - [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从钥匙串获取。默认关闭，不支持通用转发。
-- [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及按账号退出。注册默认关闭，可[逐个批准新账号](cloud/PACKAGE.md#按账号批准注册)。iPhone 可离线复制本站账号 ID。注册和登录共享[边缘限流](cloud/README.md#注册和登录限流)，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
+- [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及在 iPhone [管理其他会话](cloud/README.md#管理其他会话)。注册默认关闭，可[逐个批准新账号](cloud/PACKAGE.md#按账号批准注册)。iPhone 可离线复制本站账号 ID。注册和登录共享[边缘限流](cloud/README.md#注册和登录限流)，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
 
 ## 本地验证
 
@@ -43,6 +43,7 @@ cargo test --locked --manifest-path phone/Cargo.toml --lib
 cargo test --locked --manifest-path cloud/Cargo.toml
 cargo test --locked --manifest-path gateway/Cargo.toml
 cargo test --locked --manifest-path xtask/Cargo.toml
+cargo test --locked --offline --manifest-path deploy/Cargo.toml
 ```
 
 测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 10 个工具、一次审批下的两次模拟重启与回执找回、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共十五种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
@@ -73,6 +74,8 @@ cargo build --locked
 ## 部署边界
 
 系统模式支持[受限网络测试](docs/network.md)，也允许对管理员配置的一个 `devkey.test.*` 服务执行固定的 launchctl 操作，不接受任意 shell 命令。服务的二进制、配置、脚本和加载路径都必须由管理员控制。后台服务通过 SMAppService 注册。正式发布前仍需完成签名与公证、升级和卸载实测、实机权限验证和安全审计。macOS 自身要求的系统扩展、隐私及 VPN 授权仍需按系统提示完成。
+
+独立部署可用 [Rust 离线工具](deploy/README.md)为自己的域名生成 Worker 配置、预览和系统隧道模板及 WAF 规则草案。工具配合验证包内的预编译账号服务使用，默认关闭注册，不会创建远程资源。
 
 可直接使用[预编译账号服务包](cloud/README.md#直接使用预编译包)。从源码独立部署注册服务时，在 `cloud/` 内复制 `wrangler.example.toml` 为 `wrangler.toml`，配置独立 D1 数据库、HTTPS 域名及对应的 AUDIENCE，配置 AUTH_LIMIT 绑定，应用 [迁移](cloud/migrations) 并配置 Worker 自定义域名。使用 Rust wasm32-unknown-unknown 目标和 worker-build 构建。公开注册前应先配置限流、账号恢复和滥用防护。不要提交部署凭据、签名证书或个人配置。
 

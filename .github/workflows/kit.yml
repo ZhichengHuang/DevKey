@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/kit/**', '.github/workflows/kit.yml']
+    paths: ['deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
 permissions:
   contents: read
   actions: read

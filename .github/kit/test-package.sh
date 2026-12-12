@@ -36,12 +36,19 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway xtask; do
+  for crate in devkey devkey/desktop phone cloud gateway xtask deploy; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
     cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}"
   done
+  # Check that custom-domain settings change only routing and audience.
+  cargo run --locked --offline --manifest-path deploy/Cargo.toml -- example.org "$work/site"
+  sed -e '/^preview_urls = false$/a routes = [{ pattern = "devkey-accounts.example.org", custom_domain = true }]' \
+      -e 's/https:\/\/devkey.example.com/https:\/\/devkey-accounts.example.org/' \
+      < <(unzip -p "$kit/DevKey-accounts.zip" wrangler.example.toml) \
+      | cmp - "$work/site/accounts/wrangler.site.toml"
+  echo 'Verified independent site templates against the archived Worker.'
   codex --version
   cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture | tee "$work/codex.log"
   grep -Fxq 'test codex_discovers_and_calls_devkey ... ok' "$work/codex.log"
