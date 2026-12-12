@@ -15,12 +15,40 @@ fn run(cmd: &mut Command) -> Result<()> {
     ensure!(status.success(), "{program} failed ({status})");
     Ok(())
 }
-fn stage(bins: &Path, dir: &Path) -> Result<PathBuf> {
+const PREVIEW: &[(&str, &[u8])] = &[
+    (
+        "LaunchAgents/dev.devkey.preview.plist",
+        include_bytes!("../../devkey/macos/dev.devkey.preview.plist"),
+    ),
+    (
+        "LaunchAgents/dev.devkey.preview-bridge.plist",
+        include_bytes!("../../devkey/macos/dev.devkey.preview-bridge.plist"),
+    ),
+];
+const SYSTEM: &[(&str, &[u8])] = &[
+    (
+        "LaunchDaemons/dev.devkey.authority.plist",
+        include_bytes!("../../devkey/macos/dev.devkey.authority.plist"),
+    ),
+    (
+        "LaunchAgents/dev.devkey.bridge.plist",
+        include_bytes!("../../devkey/macos/dev.devkey.bridge.plist"),
+    ),
+];
+fn services(release: bool) -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    PREVIEW.iter().chain(SYSTEM.iter().filter(move |_| release))
+}
+fn stage(bins: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
     let app = dir.join("DevKey.app");
     fs::create_dir(&app)?;
     let contents = app.join("Contents");
     for name in ["Helpers", "MacOS", "Resources"] {
         fs::create_dir_all(contents.join(name))?;
+    }
+    for (name, bytes) in services(release) {
+        let path = contents.join("Library").join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, bytes)?;
     }
     fs::write(contents.join("Info.plist"), include_bytes!("../Info.plist"))?;
     fs::write(
@@ -65,11 +93,16 @@ fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
     let bins = target
         .join(TARGET)
         .join(if release { "release" } else { "debug" });
-    let app = stage(&bins, dir)?;
+    let app = stage(&bins, dir, release)?;
     let contents = app.join("Contents");
     run(Command::new("/usr/bin/plutil")
         .arg("-lint")
         .arg(contents.join("Info.plist")))?;
+    for (name, _) in services(release) {
+        run(Command::new("/usr/bin/plutil")
+            .arg("-lint")
+            .arg(contents.join("Library").join(name)))?;
+    }
     for file in ["Helpers/devkey", "MacOS/DevKey"] {
         run(Command::new("/usr/bin/lipo")
             .arg(contents.join(file))
@@ -196,12 +229,29 @@ mod tests {
         fs::create_dir(&test)?;
         fs::write(test.join("devkey"), b"authority")?;
         fs::write(test.join("devkey-desktop"), b"desktop")?;
-        let app = stage(&test, &test)?;
+        let app = stage(&test, &test, false)?;
         assert_eq!(fs::read(app.join("Contents/Helpers/devkey"))?, b"authority");
         assert_eq!(fs::read(app.join("Contents/MacOS/DevKey"))?, b"desktop");
         assert!(app.join("Contents/Info.plist").is_file());
         assert!(app.join("Contents/Resources/LICENSE").is_file());
-        assert!(stage(&test, &test).is_err());
+        assert!(stage(&test, &test, false).is_err());
+        assert!(!app.join("Contents/Library/LaunchDaemons").exists());
+        for (name, _) in PREVIEW {
+            assert!(app.join("Contents/Library").join(name).is_file());
+        }
+        let release = test.join("release");
+        fs::create_dir(&release)?;
+        let full = stage(&test, &release, true)?;
+        for (name, _) in services(true) {
+            let xml = fs::read_to_string(full.join("Contents/Library").join(name))?;
+            assert!(
+                xml.contains("<key>BundleProgram</key><string>Contents/Helpers/devkey</string>")
+            );
+            assert_eq!(
+                xml.contains("<string>--system</string>") && xml.contains("<string>serve</string>"),
+                name.starts_with("LaunchDaemons/")
+            );
+        }
         fs::remove_dir_all(test)?;
         Ok(())
     }

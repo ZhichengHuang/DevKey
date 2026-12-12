@@ -5,7 +5,7 @@ fn main() -> impl std::process::Termination {
         platform::AppSource::Rust(platform::Root::of::<devkey_desktop::App>()),
         platform::AppOptions {
             title: "DevKey".to_owned(),
-            size: (500, 580),
+            size: (540, 790),
             ..Default::default()
         },
     )

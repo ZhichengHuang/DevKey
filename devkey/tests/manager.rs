@@ -336,3 +336,26 @@ fn one_network_change_at_a_time() {
     m.finish("a");
     assert!(!driver.0.load(Ordering::SeqCst));
 }
+
+#[test]
+fn network_only_policy_offers_no_restart_even_with_valid_phone_keys() {
+    let mut c = config();
+    c.service = "network-only".into();
+    assert!(c.validate(false).is_err());
+    let fake = Fake::default();
+    let mut manager = Manager::new(c, fake.clone(), true).unwrap();
+    let now = now();
+    let capabilities = manager
+        .local("a", "mac_list_operations", json!({}), now)
+        .unwrap();
+    assert!(capabilities["operation"].is_null());
+    assert!(capabilities["resource"].is_null());
+    assert_eq!(capabilities["preview"], false);
+    assert!(
+        manager
+            .local("a", "mac_request", json!({"reason":"test"}), now)
+            .is_err()
+    );
+    assert_eq!(manager.snapshot()["grants"], json!([]));
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+}

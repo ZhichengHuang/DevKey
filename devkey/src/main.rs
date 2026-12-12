@@ -181,6 +181,10 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     let config: Config = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
     config.validate(system)?;
     let owner = config.uid;
+    ensure!(
+        system || owner == uid(),
+        "preview belongs to a different user"
+    );
     let audit = OpenOptions::new()
         .create(true)
         .append(true)
@@ -189,7 +193,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         .open(home.join("audit.jsonl"))?;
     let executor = Executor {
         audit,
-        target: system.then(|| format!("system/{}", config.service)),
+        target: (system && config.restart_enabled()).then(|| format!("system/{}", config.service)),
     };
     let lock = OpenOptions::new()
         .create(true)
@@ -401,7 +405,7 @@ async fn main() -> Result<()> {
     match cmd {
         "init" => {
             ensure!(
-                args.len() == if system { 4 } else { 3 },
+                args.len() == 3 || (system && args.len() == 4),
                 "init PROJECT READER.APPROVER [devkey.test.LABEL]"
             );
             let (reader, approver) = args[2].split_once('.').context("paste both public keys")?;
@@ -411,7 +415,13 @@ async fn main() -> Result<()> {
                 uid: uid(),
                 reader: reader.into(),
                 approver: approver.into(),
-                service: args.get(3).cloned().unwrap_or("preview".into()),
+                service: args.get(3).cloned().unwrap_or_else(|| {
+                    if system {
+                        "network-only".into()
+                    } else {
+                        "preview".into()
+                    }
+                }),
             };
             config.validate(system)?;
             if system {
@@ -438,7 +448,10 @@ async fn main() -> Result<()> {
         "bridge" => {
             bridge(
                 sock,
-                args.get(1).map(|p| p.parse()).transpose()?.unwrap_or(8791),
+                args.get(1)
+                    .map(|p| p.parse())
+                    .transpose()?
+                    .unwrap_or(if system { 8792 } else { 8791 }),
             )
             .await?
         }

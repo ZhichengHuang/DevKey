@@ -44,6 +44,9 @@ fn public(s: &str) -> Result<VerifyingKey> {
     Ok(VerifyingKey::from_sec1_bytes(&raw)?)
 }
 impl Config {
+    pub fn restart_enabled(&self) -> bool {
+        self.service != "network-only"
+    }
     pub fn validate(&self, system: bool) -> Result<()> {
         ensure!(
             Uuid::parse_str(&self.mac).is_ok() && label(&self.project) && self.uid > 0,
@@ -52,7 +55,9 @@ impl Config {
         ensure!(
             label(&self.service)
                 && if system {
-                    self.service.starts_with("devkey.test.") && self.service.len() > 13
+                    !self.restart_enabled()
+                        || (self.service.starts_with("devkey.test.")
+                            && self.service.len() > "devkey.test.".len())
                 } else {
                     self.service == "preview"
                 },
@@ -267,10 +272,16 @@ impl<H: Handler> Manager<H> {
         match name {
             "mac_list_operations" => {
                 let preview = self.config.service == "preview";
-                let network:Vec<_>=self.network.iter().flat_map(|n|n.targets()).map(|t|json!({"operation":t.operation(),"resource":t.resource(preview),"seconds":LEASE_SECONDS})).collect();
-                return Ok(
-                    json!({"operation":"service.restart","resource":self.config.service,"project":self.config.project,"preview":preview,"network":network}),
-                );
+                let network:Vec<_>=self.network.iter()
+                    .flat_map(|n|n.targets())
+                    .map(|t|json!({"operation":t.operation(),"resource":t.resource(preview),"seconds":LEASE_SECONDS}))
+                    .collect();
+                let restart = self.config.restart_enabled();
+                return Ok(json!({
+                    "operation":restart.then_some("service.restart"),
+                    "resource":restart.then_some(&self.config.service),
+                    "project":self.config.project,"preview":preview,"network":network
+                }));
             }
             "mac_finish" => {
                 self.finish(session);
@@ -279,6 +290,7 @@ impl<H: Handler> Manager<H> {
             }
             "mac_request" | "mac_request_network" => {
                 let (operation, resource) = if name == "mac_request" {
+                    ensure!(self.config.restart_enabled(), "service restart disabled");
                     ("service.restart", self.config.service.clone())
                 } else {
                     let target = self

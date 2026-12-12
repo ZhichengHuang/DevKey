@@ -19,7 +19,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - name: Toolchain
@@ -50,3 +50,23 @@ jobs:
         run: |
           cargo test --manifest-path cloud/Cargo.toml --locked
           cargo build --manifest-path cloud/Cargo.toml --target wasm32-unknown-unknown --locked
+
+      - name: Check preview contents
+        run: |
+          cd dist/mac-*
+          test ! -e DevKey.app/Contents/Library/LaunchDaemons
+          test -f DevKey.app/Contents/Library/LaunchAgents/dev.devkey.preview.plist
+          test -f DevKey.app/Contents/Library/LaunchAgents/dev.devkey.preview-bridge.plist
+          codesign --verify --strict --deep DevKey.app
+          shasum -a 256 DevKey.zip > SHA256SUMS
+          cat SHA256SUMS
+      - name: Archive ad hoc preview for testing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: DevKey-macOS-arm64-preview-${{ github.sha }}
+          path: |
+            dist/mac-*/DevKey.zip
+            dist/mac-*/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0

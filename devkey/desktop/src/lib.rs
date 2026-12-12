@@ -1,4 +1,6 @@
-//! Local status only. No approval material or privileged operation endpoint in this UI.
+//! The UI can register bundled helpers and revoke access, but cannot approve requests.
+mod services;
+mod setup;
 use nsh_base::{button, theme};
 use nsh_core::{element::desktop::window as app_window, prelude::*};
 use serde_json::{Value, json};
@@ -15,17 +17,25 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-fn query(system: bool, stop: bool) -> Option<Value> {
-    let dir = if system {
+fn home(system: bool) -> Option<PathBuf> {
+    Some(if system {
         PathBuf::from("/Library/DevKey")
     } else {
         std::env::var_os("DEVKEY_HOME")
             .map(PathBuf::from)
             .unwrap_or(PathBuf::from(std::env::var_os("HOME")?).join(".devkey"))
-    };
-    let mut stream = UnixStream::connect(dir.join("control.sock")).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(7))).ok()?;
-    writeln!(stream, "{}", json!({"kind":if stop{"stop"}else{"status"}})).ok()?;
+    })
+}
+fn request(system: bool, kind: &str) -> Option<Value> {
+    let mut stream = UnixStream::connect(home(system)?.join("control.sock")).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(if kind == "stop" {
+            45
+        } else {
+            7
+        })))
+        .ok()?;
+    writeln!(stream, "{}", json!({"kind":kind})).ok()?;
     let mut buf = String::new();
     BufReader::new(stream.take(262144))
         .read_line(&mut buf)
@@ -80,6 +90,8 @@ fn describe(state: Option<Value>) -> (String, String, String) {
         format!("{health}   /   {}", name("project")),
         if snapshot["recoveryRequired"] == true {
             format!("待恢复 · {}", snapshot["pendingNetwork"])
+        } else if name("service") == "network-only" {
+            "仅网络测试 · 无服务重启权限".into()
         } else {
             format!("测试服务   ·   {}", name("service"))
         },
@@ -90,6 +102,8 @@ fn describe(state: Option<Value>) -> (String, String, String) {
 pub fn App() -> impl IntoElement {
     let system = signal(false);
     let confirm = signal(false);
+    let settings = signal(false);
+    let running = signal(false);
     let heading = signal(String::from("正在连接"));
     let target = signal(String::new());
     let rows = signal(String::new());
@@ -102,7 +116,7 @@ pub fn App() -> impl IntoElement {
         pending.set(true);
         let reply = tx.clone();
         std::thread::spawn(move || {
-            let (a, b, c) = describe(query(mode, stop));
+            let (a, b, c) = describe(request(mode, if stop { "stop" } else { "status" }));
             let _ = reply.send((mode, a, b, c));
         });
     });
@@ -138,9 +152,33 @@ pub fn App() -> impl IntoElement {
                         button()
                             .px_3()
                             .py_2()
+                            .rounded(px(9.))
+                            .bg(move || theme().secondary)
+                            .on_press(move || {
+                                if !running.get() {
+                                    settings.set(!settings.get());
+                                    confirm.set(false)
+                                }
+                            })
+                            .child(text(move || {
+                                if settings.get() {
+                                    "返回概览"
+                                } else {
+                                    "接入设置"
+                                }
+                            })),
+                    )
+                    .child(
+                        button()
+                            .px_3()
+                            .py_2()
                             .bg(move || theme().secondary)
                             .rounded(px(9.0))
                             .on_press(move || {
+                                if running.get() {
+                                    return;
+                                }
+                                settings.set(false);
                                 let next = !system.get();
                                 system.set(next);
                                 confirm.set(false);
@@ -177,8 +215,19 @@ pub fn App() -> impl IntoElement {
                     .child(text(move || heading.get()).text_size(px(19.0)))
                     .child(text(move || target.get())),
             )
-            .child(text("本机授权").text_size(px(18.0)))
-            .child(scroll().flex_1().child(text(move || rows.get())))
+            .child(
+                when(
+                    move || settings.get(),
+                    move || setup::panel(system, running),
+                )
+                .otherwise(move || {
+                    view()
+                        .flex_1()
+                        .gap_3()
+                        .child(text("本机授权").text_size(px(18.0)))
+                        .child(scroll().flex_1().child(text(move || rows.get())))
+                }),
+            )
             .child(
                 text("紧急停止将撤销本机授权，需重启服务才能恢复。")
                     .text_color(move || theme().muted_foreground),
@@ -227,6 +276,12 @@ mod tests {
         ))
         .unwrap();
         h.wait_for("紧急停止").unwrap();
+        h.press("接入设置").unwrap();
+        h.wait_for("首次配对").unwrap();
+        h.wait_for("复制 Codex 配置").unwrap();
+        h.press("停用并注销后台服务").unwrap();
+        h.wait_for("确认停用并注销").unwrap();
+        h.press("返回概览").unwrap();
         h.press("紧急停止").unwrap();
         h.wait_for("再次点击确认停止").unwrap();
     }
