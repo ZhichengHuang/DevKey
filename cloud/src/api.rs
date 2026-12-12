@@ -56,9 +56,10 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
         return Response::error("Invalid body size", 400);
     }
     let db = env.d1("DB")?;
-    let open = env
+    let policy = env
         .var("REGISTRATION")
-        .is_ok_and(|v| v.to_string() == "open");
+        .map(|v| v.to_string())
+        .unwrap_or_default();
     let now = Date::now().as_millis() / 1000;
     match path.as_str() {
         "/v1/register" => {
@@ -68,9 +69,7 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
             let Some(id) = reg.account_id(&origin, now) else {
                 return denied();
             };
-            if open {
-                enroll(&db, &id, &reg.public_key, now).await?;
-            }
+            enroll(&db, &policy, &id, &reg.public_key, now).await?;
             let active = db
                 .prepare("SELECT id FROM accounts WHERE id=?1 AND public_key=?2 AND disabled=0")
                 .bind(&[id.as_str().into(), reg.public_key.as_str().into()])?
@@ -88,8 +87,8 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
             let Some(id) = proof.account_id(&origin, now) else {
                 return denied();
             };
-            if open && proof.enroll {
-                enroll(&db, &id, &proof.public_key, now).await?;
+            if proof.enroll {
+                enroll(&db, &policy, &id, &proof.public_key, now).await?;
             }
             // One atomic insert verifies the owner is still active, and a UNIQUE
             // constraint consumes this signed commitment only once.
@@ -155,13 +154,25 @@ fn denied() -> Result<Response> {
     Response::error("Account or session unavailable", 403)
 }
 
-async fn enroll(db: &D1Database, id: &str, public_key: &str, now: u64) -> Result<()> {
-    db.prepare(
-        "INSERT INTO accounts (id, public_key, created) VALUES (?1,?2,?3) ON CONFLICT DO NOTHING",
-    )
-    .bind(&[id.into(), public_key.into(), (now as f64).into()])?
-    .run()
-    .await?;
+async fn enroll(db: &D1Database, policy: &str, id: &str, public_key: &str, now: u64) -> Result<()> {
+    // The ID is derived exclusively from this deployment and the verified
+    // key. Re-check time at the write, not when the HTTP request arrived.
+    let statement = match policy {
+        "open" => {
+            "INSERT INTO accounts (id, public_key, created) VALUES (?1,?2,?3) ON CONFLICT DO NOTHING"
+        }
+        "approved" => {
+            "INSERT INTO accounts (id, public_key, created)
+            SELECT ?1,?2,?3 FROM registration_approvals
+            WHERE account_id=?1 AND approved_at<=unixepoch() AND expires>unixepoch()
+            ON CONFLICT DO NOTHING"
+        }
+        _ => return Ok(()),
+    };
+    db.prepare(statement)
+        .bind(&[id.into(), public_key.into(), (now as f64).into()])?
+        .run()
+        .await?;
     Ok(())
 }
 async fn info(db: &D1Database, hash: &str) -> Result<Response> {

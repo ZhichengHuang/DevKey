@@ -112,18 +112,27 @@ pub fn save(bytes: Option<&[u8]>) -> Result<()> {
 }
 
 // The per-deployment account key can never sign a Mac decision.
+fn account_key(origin: &str, create: bool) -> Result<(SecKey, String)> {
+    let key = scoped_key(&format!("dev.devkey.account.v1.{origin}"), true, create)?;
+    let point = key
+        .public_key()
+        .and_then(|k| k.external_representation())
+        .context("missing public key")?;
+    Ok((key, B64.encode(point.bytes())))
+}
+
+pub fn enrollment_id(origin: &str) -> Result<String> {
+    let (_, public_key) = account_key(origin, true)?;
+    devkey_cloud::enrollment_id(origin, &public_key).context("invalid account key")
+}
+
 pub fn login(
     origin: &str,
     timestamp: u64,
     session_hash: String,
     enroll: bool,
 ) -> Result<devkey_cloud::Login> {
-    let key = scoped_key(&format!("dev.devkey.account.v1.{origin}"), true, enroll)?;
-    let point = key
-        .public_key()
-        .and_then(|k| k.external_representation())
-        .context("missing public key")?;
-    let public_key = B64.encode(point.bytes());
+    let (key, public_key) = account_key(origin, enroll)?;
     let mut proof = devkey_cloud::Login {
         public_key,
         timestamp,

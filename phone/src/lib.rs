@@ -19,6 +19,18 @@ use sites::Book;
 mod enclave;
 #[cfg(not(target_os = "ios"))]
 mod enclave {
+    #[cfg(not(test))]
+    pub fn enrollment_id(_: &str) -> anyhow::Result<String> {
+        anyhow::bail!("Requires iPhone")
+    }
+    #[cfg(test)]
+    pub fn enrollment_id(site: &str) -> anyhow::Result<String> {
+        use super::{B64, Engine};
+        let key = p256::ecdsa::SigningKey::from_slice(&[8; 32])?;
+        let point = key.verifying_key().to_encoded_point(false);
+        devkey_cloud::enrollment_id(site, &B64.encode(point.as_bytes()))
+            .ok_or_else(|| anyhow::anyhow!("invalid test key"))
+    }
     pub fn login(_: &str, _: u64, _: String, _: bool) -> anyhow::Result<devkey_cloud::Login> {
         anyhow::bail!("Requires iPhone")
     }

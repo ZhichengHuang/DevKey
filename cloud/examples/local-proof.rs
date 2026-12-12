@@ -41,7 +41,7 @@ fn main() {
         };
         println!(
             "{}",
-            serde_json::json!({"registration":proof,"sessions":[session(true),session(false),session(false),session(false),session(false)]})
+            serde_json::json!({"account_id":proof.account_id(origin,timestamp).unwrap(),"registration":proof,"sessions":[session(true),session(false),session(false),session(false),session(false)]})
         );
     } else {
         println!("{}", serde_json::to_string(&proof).unwrap());

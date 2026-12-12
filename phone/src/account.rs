@@ -19,6 +19,7 @@ struct Session {
 
 #[derive(Copy, Clone, PartialEq)]
 enum Action {
+    CopyId,
     Enroll,
     Login,
     Refresh,
@@ -41,9 +42,13 @@ fn validate(body: &str, expected: &str, at: u64) -> Result<SessionInfo> {
 async fn send(mut req: HttpRequest) -> Result<(u16, String)> {
     req.follow_redirects = false;
     req.cache = nsh_core::platform::HttpCache::NoStore;
-    let reply = fetch(req.header("Content-Type", "application/json"))
-        .await
-        .map_err(|_| anyhow::anyhow!("offline"))?;
+    let reply = super::wait::bounded(
+        fetch(req.header("Content-Type", "application/json")),
+        nsh_core::time::now() + Duration::from_secs(20),
+    )
+    .await
+    .context("account request timed out")?
+    .map_err(|_| anyhow::anyhow!("offline"))?;
     if reply.status() != 200 {
         // Never display a provider or edge error document in the app.
         return Ok((reply.status(), String::new()));
@@ -152,6 +157,7 @@ impl Session {
 // live credentials. No session is ever serialized to Keychain or preferences.
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
+    owner: Owner,
     domain: Signal<String>,
     current: Signal<Option<Rc<Session>>>,
     busy: Signal<bool>,
@@ -162,6 +168,7 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new() -> Self {
         let panel = Self {
+            owner: Owner::current(),
             domain: signal(String::new()),
             current: signal(None),
             busy: signal(false),
@@ -192,6 +199,28 @@ impl Panel {
             session.origin, session.id
         ));
     }
+    // Keep the exchange alive even if the user folds the account panel.
+    fn launch(self, task: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| spawn(task));
+    }
+    fn copy_id(self, site: String) {
+        let Ok(id) = enclave::enrollment_id(&site) else {
+            self.info
+                .set("无法读取本站账号密钥，请检查手机密码与生物识别设置。".into());
+            return;
+        };
+        self.busy.set(true);
+        self.launch(async move {
+            let note = if matches!(set_clipboard_text(id.clone()).await, ClipboardWrite::Failed) {
+                "复制失败，请手动核对"
+            } else {
+                "账号 ID 已复制"
+            };
+            self.info
+                .set(format!("{site}\n{id}\n{note}，仅交给可信管理员。"));
+            self.busy.set(false);
+        });
+    }
     fn perform(self, action: Action) {
         if self.busy.get() {
             return;
@@ -204,12 +233,12 @@ impl Panel {
         }
         self.confirm.set(false);
         if let Some(session) = self.current.get() {
-            if matches!(action, Action::Enroll | Action::Login) {
+            if matches!(action, Action::CopyId | Action::Enroll | Action::Login) {
                 return;
             }
             self.busy.set(true);
             self.info.set("正在联系账号服务…".into());
-            spawn(async move {
+            self.launch(async move {
                 match session.call(action).await {
                     Ok(Some(n)) if action == Action::Refresh => self.active(&session, n),
                     Ok(Some(_)) => self.clear("已退出登录"),
@@ -224,13 +253,16 @@ impl Panel {
                 self.busy.set(false);
             });
         } else {
-            if !matches!(action, Action::Enroll | Action::Login) {
+            if !matches!(action, Action::CopyId | Action::Enroll | Action::Login) {
                 return;
             }
             let Ok(site) = origin(&self.domain.get()) else {
                 self.info.set("请输入账号域名".into());
                 return;
             };
+            if action == Action::CopyId {
+                return self.copy_id(site);
+            }
             if let Some(limit) = self.cooldown.get() {
                 let remaining = limit.remaining(&site, now());
                 if remaining > 0 {
@@ -241,7 +273,7 @@ impl Panel {
             }
             self.busy.set(true);
             self.info.set("正在验证本站专用密钥…".into());
-            spawn(async move {
+            self.launch(async move {
                 match start(site, action == Action::Enroll).await {
                     Ok(LoginReply::Limited(limit)) => {
                         self.cooldown.set(Some(limit));
@@ -321,6 +353,8 @@ impl Panel {
                         )
                         .child(control("登录已有账号", Action::Login))
                         .child(control("注册并登录", Action::Enroll))
+                        .child(text("若需管理员批准，请先复制本站账号 ID。首次复制会在本机创建密钥，无需联网，不会注册。"))
+                        .child(control("复制本站账号 ID", Action::CopyId))
                 }),
             )
     }
@@ -389,6 +423,7 @@ mod tests {
         }
         assert!(active.request(Action::Login, 99).is_err());
         assert!(active.request(Action::Enroll, 99).is_err());
+        assert!(active.request(Action::CopyId, 99).is_err());
     }
 
     #[test]
@@ -405,12 +440,88 @@ mod tests {
     }
 
     #[component]
+    fn PreviewId() -> impl IntoElement {
+        let panel = Panel::new();
+        panel.domain.set("TEst.example.org".into());
+        panel.view()
+    }
+
+    #[test]
+    fn enrollment_preview_is_local_and_site_specific() -> Result<()> {
+        let site = "https://test.example.org";
+        let id = enclave::enrollment_id(site)?;
+        let mut config = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<PreviewId>());
+        let network =
+            std::sync::Arc::new(nsh_testing::StubNetwork::new::<nsh_testing::StubRoute>([]));
+        config.network = Some(network.clone());
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("复制本站账号 ID").unwrap();
+        app.press("复制本站账号 ID").unwrap();
+        app.wait_for(&format!(
+            "text:{site}\n{id}\n账号 ID 已复制，仅交给可信管理员。"
+        ))
+        .unwrap();
+        assert_eq!(app.screen().clipboard(), Some(id.as_str()));
+        assert!(network.requests().is_empty());
+        assert!(app.shows("注册并登录") && !app.shows("退出登录"));
+        Ok(())
+    }
+
+    #[component]
     fn SignedIn() -> impl IntoElement {
         let panel = Panel::new();
         let mut user = session();
         user.expires = now() + 300;
         panel.current.set(Some(Rc::new(user)));
-        panel.view()
+        let open = signal(true);
+        view()
+            .child(
+                button()
+                    .on_press(move || open.set(!open.get()))
+                    .child(text("切换面板")),
+            )
+            .child(when(move || open.get(), move || panel.view()))
+    }
+
+    #[test]
+    fn logout_survives_panel_closure_and_times_out_without_retries() {
+        use nsh_testing::{Headless, StubNetwork, StubResponse};
+        for (delay, outcome) in [
+            (1, "已退出登录"),
+            (
+                30,
+                "已清除本机会话，服务端退出未确认。请重新登录并退出所有会话。",
+            ),
+        ] {
+            let mut config = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<SignedIn>());
+            config.clock = nsh_core::time::Clock::manual(std::time::UNIX_EPOCH);
+            let mut response = StubResponse::default();
+            response.status = 200;
+            response.body = br#"{"signed_out":true}"#.to_vec();
+            response.delay = Duration::from_secs(delay);
+            let network = std::sync::Arc::new(
+                StubNetwork::new([(
+                    "POST https://accounts.example.org/v1/logout".to_owned(),
+                    response,
+                )])
+                .with_clock(config.clock.clone()),
+            );
+            config.network = Some(network.clone());
+            let mut app = Headless::start(config).unwrap();
+            app.first_render().unwrap();
+            app.pause_clock().unwrap();
+            app.press("退出登录").unwrap();
+            app.wait_for("正在联系账号服务…").unwrap();
+            app.press("切换面板").unwrap();
+            assert!(!app.shows("退出登录"));
+            app.fast_forward(Duration::from_secs(delay.min(21)))
+                .unwrap();
+            app.press("切换面板").unwrap();
+            app.wait_for(outcome).unwrap();
+            app.fast_forward(Duration::from_secs(35)).unwrap();
+            assert!(app.shows(outcome) && app.shows("登录已有账号"));
+            assert_eq!(network.requests().len(), 1);
+        }
     }
 
     #[test]

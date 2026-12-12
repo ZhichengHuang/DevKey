@@ -27,10 +27,23 @@ fn verified_id(
     now: u64,
     text: &str,
 ) -> Option<String> {
-    if !origin.starts_with("https://")
-        || origin.contains(char::is_whitespace)
-        || now.abs_diff(timestamp) > 90
-    {
+    if now.abs_diff(timestamp) > 90 {
+        return None;
+    }
+    let (key, id) = identity(origin, public_key)?;
+    let sig = Signature::from_der(&STANDARD.decode(signature).ok()?).ok()?;
+    key.verify(text.as_bytes(), &sig).ok()?;
+    Some(id)
+}
+
+/// Public identifier for out-of-band enrollment. No login or proof of
+/// possession follows from knowing an identifier.
+pub fn enrollment_id(origin: &str, public_key: &str) -> Option<String> {
+    identity(origin, public_key).map(|(_, id)| id)
+}
+
+fn identity(origin: &str, public_key: &str) -> Option<(VerifyingKey, String)> {
+    if !origin.starts_with("https://") || origin.contains(char::is_whitespace) {
         return None;
     }
     let point = STANDARD.decode(public_key).ok()?;
@@ -38,14 +51,12 @@ fn verified_id(
         return None;
     }
     let key = VerifyingKey::from_sec1_bytes(&point).ok()?;
-    let sig = Signature::from_der(&STANDARD.decode(signature).ok()?).ok()?;
-    key.verify(text.as_bytes(), &sig).ok()?;
     let mut h = Sha256::new();
     h.update(b"devkey.account.v1\0");
     h.update(origin);
     h.update([0]);
     h.update(point);
-    Some(URL_SAFE_NO_PAD.encode(h.finalize()))
+    Some((key, URL_SAFE_NO_PAD.encode(h.finalize())))
 }
 impl Registration {
     pub fn account_id(&self, origin: &str, now: u64) -> Option<String> {
@@ -144,6 +155,24 @@ mod tests {
         let mut bad = request(1);
         bad.public_key = b.public_key;
         assert!(bad.account_id(origin, 200).is_none());
+    }
+
+    #[test]
+    fn offline_enrollment_id_is_site_scoped_and_confers_no_authority() {
+        let origin = "https://alpha.example";
+        let mut a = request(1);
+        let id = enrollment_id(origin, &a.public_key).unwrap();
+        assert_eq!(id.len(), 43);
+        assert_eq!(a.account_id(origin, 200).as_ref(), Some(&id));
+        assert_ne!(
+            enrollment_id("https://beta.example", &a.public_key).unwrap(),
+            id
+        );
+        assert_ne!(enrollment_id(origin, &request(2).public_key).unwrap(), id);
+        assert!(enrollment_id("http://alpha.example", &a.public_key).is_none());
+        assert!(enrollment_id(origin, &STANDARD.encode([4; 65])).is_none());
+        a.signature = id;
+        assert!(a.account_id(origin, 200).is_none());
     }
 
     #[test]

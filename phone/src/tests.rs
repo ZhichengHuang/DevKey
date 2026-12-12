@@ -112,6 +112,8 @@ fn missing_pairing() {
     app.press("独立部署账号设置").unwrap();
     app.wait_for("注册并登录").unwrap();
     app.wait_for("登录已有账号").unwrap();
+    app.press("复制本站账号 ID").unwrap();
+    app.wait_for("请输入账号域名").unwrap();
     app.press("登录已有账号").unwrap();
     app.wait_for("请输入账号域名").unwrap();
     app.wait_for_gone("退出所有会话", brief).unwrap();

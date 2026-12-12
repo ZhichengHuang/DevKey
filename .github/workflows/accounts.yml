@@ -201,6 +201,10 @@ jobs:
           # Wrangler export uses the config directory's default local store. Copy
           # only a stopped, ephemeral test store into a fresh export directory.
           stop_worker
+          account_id() { jq -er '.account_id | select(test("^[A-Za-z0-9_-]{43}$"))' <<<"$1"; }
+          pending="$(account_id "$("$proof" --sessions)")"
+          wrangler d1 execute "$db" --local --config wrangler.local.toml --persist-to "$store" --json \
+            --command "INSERT INTO registration_approvals(account_id,expires) VALUES ('$pending',unixepoch()+900)" | jq -e '.[0].success'
           mkdir -p "$scratch/export/.wrangler"
           cp wrangler.local.toml "$scratch/export/"
           cp -R "$scratch/d1" "$scratch/export/.wrangler/state"
@@ -213,9 +217,10 @@ jobs:
           # Test data only. There must be live rows in the snapshot to exercise invalidation.
           restored_db --command "SELECT (SELECT COUNT(*) FROM accounts) AS owners,
             (SELECT COUNT(*) FROM sessions WHERE revoked=0 AND expires>unixepoch()) AS live,
+            (SELECT COUNT(*) FROM registration_approvals) AS pending,
             (SELECT COUNT(*) FROM d1_migrations) AS migrations,
-            (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('disable_sessions','prune_expired_sessions')) AS triggers" |
-            jq -e '.[0].results[0] | .owners==2 and .live==3 and .migrations==2 and .triggers==2'
+            (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('disable_sessions','prune_expired_sessions','consume_registration_approval')) AS triggers" |
+            jq -e '.[0].results[0] | .owners==2 and .live==3 and .migrations==3 and .triggers==3 and .pending==1'
           # Reconcile a disablement recorded after the snapshot. Keep traffic off
           # until the restore has invalidated every previous session.
           restored_db --command "UPDATE accounts SET disabled=1 WHERE id='$second'" | jq -e '.[0].success'
@@ -224,6 +229,8 @@ jobs:
           restored_db --command "SELECT COUNT(*) AS live FROM sessions WHERE revoked=0" | jq -e '.[0].results[0].live==1'
           restored_db --command "UPDATE sessions SET revoked=1" | jq -e '.[0].success'
           restored_db --command "SELECT COUNT(*) AS live FROM sessions WHERE revoked=0" | jq -e '.[0].results[0].live==0'
+          restored_db --command "DELETE FROM registration_approvals" | jq -e '.[0].success'
+          restored_db --command "SELECT COUNT(*) AS pending FROM registration_approvals" | jq -e '.[0].results[0].pending==0'
           restored_db --command "PRAGMA foreign_key_check" | jq -e '.[0].results==[]'
           start_worker closed
           post '{}' 403 me "$b1"
@@ -233,6 +240,50 @@ jobs:
           post "$alice" 200
           test "$(jq -r .account_id "$scratch/response")" = "$first"
           echo "Local D1 restore preserved accounts and rejected old sessions."
+          stop_worker
+          store="$scratch/approvals"
+          wrangler d1 migrations apply "$db" --local --config wrangler.local.toml --persist-to "$store"
+          invited="$("$proof" --sessions)"
+          legacy="$("$proof" --sessions)"
+          late="$("$proof" --sessions)"
+          invited_id="$(account_id "$invited")"
+          legacy_id="$(account_id "$legacy")"
+          late_id="$(account_id "$late")"
+          start_worker approved
+          session "$invited" 0 403
+          post "$(jq -c .registration <<<"$legacy")" 403
+          stop_worker
+          restored_db --command "INSERT INTO registration_approvals(account_id,approved_at,expires) VALUES
+            ('$invited_id',unixepoch(),unixepoch()+900),('$legacy_id',unixepoch(),unixepoch()+900),
+            ('$late_id',unixepoch()-60,unixepoch()-1)" | jq -e '.[0].success'
+          start_worker closed
+          session "$invited" 0 403
+          start_worker unknown
+          session "$invited" 0 403
+          start_worker approved
+          session "$invited" 1 403
+          session "$late" 0 403
+          post "$(jq -c .registration <<<"$late")" 403
+          session "$("$proof" --sessions)" 0 403
+          session "$invited" 0 200
+          session "$invited" 0 403
+          identify "$(secret "$invited" 0)" "$invited_id" 1
+          post "$(jq -c .registration <<<"$legacy")" 200
+          session "$legacy" 1 200
+          identify "$(secret "$legacy" 1)" "$legacy_id" 1
+          stop_worker
+          restored_db --command "SELECT (SELECT COUNT(*) FROM accounts) AS users,
+            (SELECT COUNT(*) FROM registration_approvals) AS pending,
+            (SELECT COUNT(*) FROM registration_approvals WHERE account_id='$late_id') AS stale" |
+            jq -e '.[0].results[0] | .users==2 and .pending==1 and .stale==1'
+          restored_db --command "UPDATE accounts SET disabled=1 WHERE id='$invited_id'" | jq -e '.[0].success'
+          restored_db --command "INSERT INTO registration_approvals(account_id,expires) VALUES ('$invited_id',unixepoch()+900)" | jq -e '.[0].success'
+          start_worker approved
+          post '{}' 403 me "$(secret "$invited" 0)"
+          post "$(jq -c .registration <<<"$invited")" 403
+          session "$invited" 2 403
+          session "$legacy" 2 200
+          echo "Time-limited registration, one-time consumption and disabled accounts verified."
           # Run this in a separate local store with a fresh counter. Reduced
           # capacity makes the test independent of earlier session traffic.
           stop_worker
