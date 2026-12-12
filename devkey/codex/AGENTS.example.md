@@ -38,7 +38,11 @@ approved 仍需通过 mac_current_task 核实 grant.scope.id 等于 requestId、
 
 HTTP、HTTPS 和 SOCKS 是三个独立开关。即使服务和端口相同，也要逐项核对 operation 和 resource。network.http 只切换 HTTP，network.https 只切换 HTTPS。不得自动扩大测试范围或并发申请，核对上一轮恢复后再按用户指定的范围继续。无法确认测试代理可信或网络恢复时停止。
 
-网络审批只授权一次 mac_perform。在 active 时执行并核对 ok、auditRecorded 和 applied。继续同一任务的每轮测试前用 mac_current_task 检查 grant.state 为 applied、networkConfirmed 为真、secondsLeft 足够，并核对原回执与目标。符合时直接测试，不再次执行网络变更。检查失败或时间不足时结束任务。配置状态不代表流量验证成功。执行后尽快调用 mac_finish，最长约 5 分钟后服务会尝试恢复。
+单次批准只允许一次 mac_perform。在 active 且 remaining 和 secondsLeft 足够时执行并核对 ok、auditRecorded 和 applied。继续同一任务的每轮测试前用 mac_current_task 检查 grant.state 为 applied、networkConfirmed 为真、secondsLeft 足够，并核对原回执与目标。符合时直接测试，不再次执行网络变更。检查失败或时间不足时结束任务。配置状态不代表流量验证成功。执行后尽快调用 mac_finish，最长约 5 分钟后服务会尝试恢复。
+
+仅当用户明确要求同一目标反复启用和恢复，且手机批准后 mac_current_task 的 grant.networkRounds 为 true 时，才分轮切换。waiting 中该字段只说明版本支持。多轮授权从批准起共用 5 分钟，最多启用 3 次。每轮使用同一 id 和不同 callId。执行后核实 appliedCallId 正是本轮编号、networkConfirmed 和原回执都正常。
+
+只有结束本轮且还需下一轮时，才用 mac_restore_network 传 id 和当前 appliedCallId 作为 callId。恢复回复中 restored、confirmedBeforeRestore 和 auditRecorded 均须为真。再查 mac_current_task，核对同一申请已回到 active、appliedCallId 为空、次数和时间足够。回复不确定或任何检查失败时结束原任务并核实恢复，不重新启用。最后一轮直接 mac_finish，不能延长期限或切换目标。
 
 ### 模型列表
 

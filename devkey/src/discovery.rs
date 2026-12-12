@@ -34,6 +34,8 @@ impl Target {
             }
             _ => {
                 policy["restoreAfterSeconds"] = json!(LEASE_SECONDS);
+                policy["roundsShareDeadline"] = json!(true);
+                policy["restoreTool"] = json!("mac_restore_network");
                 if preview {
                     "simulation"
                 } else {
@@ -79,7 +81,7 @@ impl Target {
         json!({
             "name":self.name(), "operation":self.operation, "provider":self.provider,
             "resource":self.resource, "requestTool":request, "description":description,
-            "mode":if self.operation=="service.restart" {"task"}else{"once"},
+            "mode":if self.operation==models::OPERATION {"once"}else{"task"},
             "tier":tier, "worst":worst,"effect":policy["effect"],"policy":policy,
             "held":false, "temporaryUses":uses,
         })

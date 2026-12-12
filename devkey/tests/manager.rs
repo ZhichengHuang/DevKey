@@ -1503,7 +1503,7 @@ fn discovery_describes_limits_without_granting_or_changing_settings() {
     assert_eq!(ops["network.dns"]["effect"], "networkChange");
     assert_eq!(
         ops["network.dns"]["options"],
-        json!([{"action":"once","maxUses":1,"validSeconds":60}])
+        json!([{"action":"once","maxUses":1,"validSeconds":60},{"action":"network-rounds","maxUses":3,"validSeconds":300}])
     );
     assert!(
         m.local(
@@ -2392,5 +2392,156 @@ fn grant_verification_fails_closed_on_loss_of_permission() {
         if let Ok(late) = m.grant_tool("s", VERIFY_TARGET, "request_grant", &request, at) {
             assert_eq!(late, state["grant"]);
         }
+    }
+}
+
+fn round_task(dir: &Temp, d: &Driver, handler: Fake) -> (Manager<Fake>, Scope, u64) {
+    let mut m = Manager::new(config(), handler, false)
+        .unwrap()
+        .with_network(controller(dir, d));
+    let t = now();
+    let args = json!({"operation":"network.dns","reason":"repeat test"});
+    let proposal = m.local("a", "mac_request_network", args, t).unwrap();
+    assert_eq!(proposal["networkRounds"], true);
+    let scope: Scope = serde_json::from_value(proposal["scope"].clone()).unwrap();
+    let mut altered = sign(&scope, "once");
+    altered.action = "network-rounds".into();
+    assert!(m.phone(altered, t).is_err());
+    m.phone(sign(&scope, "network-rounds"), t).unwrap();
+    assert!(m.phone(sign(&scope, "network-rounds"), t).is_err());
+    (m, scope, t)
+}
+
+#[test]
+fn three_rounds_share_deadline_and_each_cleanup_matches_the_live_call() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let h = Fake::default();
+    let (mut m, s, t) = round_task(&dir, &d, h.clone());
+    let restore = "mac_restore_network";
+    let args = |call| json!({"id":s.id,"callId":call});
+    for (i, name) in ["one", "two", "three"].into_iter().enumerate() {
+        h.delay.store(i * 100, Ordering::SeqCst);
+        let at = t + i as u64 * 100;
+        let run = m.local("a", "mac_perform", args(name), at).unwrap();
+        assert_eq!(run["remaining"], 2 - i);
+        assert_eq!(run["until"], t + 300);
+        assert_eq!(run["state"], "applied");
+        assert_eq!(m.local("a", "mac_perform", args(name), at).unwrap(), run);
+        assert!(m.local("a", "mac_perform", args("extra"), at).is_err());
+        assert!(m.local("b", restore, args(name), at).is_err());
+        if i > 0 {
+            assert!(m.local("a", restore, args("one"), at).is_err());
+        }
+        let task = m.local("a", "mac_current_task", json!({}), at).unwrap();
+        assert_eq!(task["appliedCallId"], name);
+        assert_eq!(task["networkConfirmed"], true);
+        assert_eq!(task["receipts"].as_object().unwrap().len(), i + 1);
+        assert!(d.0.load(Ordering::SeqCst));
+        let done = m.local("a", restore, args(name), at).unwrap();
+        assert_eq!(done["state"], if i < 2 { "active" } else { "spent" });
+        assert_eq!(done["remaining"], 2 - i);
+        assert_eq!(done["until"], t + 300);
+        assert!(m.local("a", restore, args(name), at).is_err());
+        assert_eq!(m.local("a", "mac_perform", args(name), at).unwrap(), run);
+        assert!(!d.0.load(Ordering::SeqCst));
+        assert!(!dir.0.join("pending-network.json").exists());
+        assert!(
+            m.local("a", "mac_current_task", json!({}), at).unwrap()["appliedCallId"].is_null()
+        );
+    }
+    assert!(m.local("a", "mac_perform", args("four"), t + 200).is_err());
+    let (mut other, service, at) = setup(Fake::default());
+    assert!(other.phone(sign(&service, "network-rounds"), at).is_err());
+    let (mut once, s, at) = applied(&dir, &d);
+    assert!(
+        once.local("a", restore, json!({"id":s.id,"callId":"a1"}), at)
+            .is_err()
+    );
+    once.finish("a");
+    assert!(!d.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn network_rounds_end_on_loss_of_authority_or_recovery_evidence() {
+    for reason in [
+        "applied-expiry",
+        "between-expiry",
+        "wake",
+        "revoke",
+        "audit",
+        "conflict",
+        "manual",
+        "removed",
+        "recheck",
+        "exit",
+    ] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let h = Fake::default();
+        let (mut m, s, t) = round_task(&dir, &d, h.clone());
+        let args = json!({"id":s.id,"callId":"first"});
+        let path = dir.0.join("pending-network.json");
+        m.local("a", "mac_perform", args.clone(), t).unwrap();
+        match reason {
+            "applied-expiry" => m.tick(t + 300),
+            "exit" => m.finish("a"),
+            _ => {
+                match reason {
+                    "audit" => h.full.store(true, Ordering::SeqCst),
+                    "conflict" => d.1.store(true, Ordering::SeqCst),
+                    "manual" => d.0.store(false, Ordering::SeqCst),
+                    "removed" => fs::remove_file(&path).unwrap(),
+                    _ => (),
+                }
+                let r = m.local("a", "mac_restore_network", args, t);
+                if reason == "conflict" {
+                    assert!(
+                        r.is_err() && m.snapshot()["recoveryRequired"] == true && path.exists()
+                    );
+                    assert_eq!(m.snapshot()["stopped"], true);
+                    d.1.store(false, Ordering::SeqCst);
+                    m.stop();
+                } else {
+                    let restored = r.unwrap();
+                    if matches!(reason, "audit" | "manual" | "removed") {
+                        assert_eq!(restored["remaining"], 0);
+                        assert_eq!(restored["state"], "spent");
+                    }
+                    match reason {
+                        "wake" => {
+                            h.slept.store(8, Ordering::SeqCst);
+                            m.tick(t)
+                        }
+                        "between-expiry" => m.tick(t + 300),
+                        "revoke" => {
+                            m.phone(sign(&s, "revoke"), t).unwrap();
+                        }
+                        "audit" => h.full.store(false, Ordering::SeqCst),
+                        "recheck" => {
+                            d.0.store(true, Ordering::SeqCst);
+                            let failed = m
+                                .local("a", "mac_perform", json!({"id":s.id,"callId":"changed"}), t)
+                                .unwrap();
+                            assert_eq!(failed["ok"], false);
+                            assert_eq!(failed["remaining"], 0);
+                            assert!(d.0.swap(false, Ordering::SeqCst));
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+        assert!(!path.exists() && !d.0.load(Ordering::SeqCst), "{reason}");
+        let at = if reason.ends_with("expiry") {
+            t + 300
+        } else {
+            t
+        };
+        assert!(
+            m.local("a", "mac_perform", json!({"id":s.id,"callId":"again"}), at)
+                .is_err(),
+            "{reason}"
+        );
     }
 }

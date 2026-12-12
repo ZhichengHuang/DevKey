@@ -86,6 +86,9 @@ pub enum Network {
 }
 
 pub const LEASE_SECONDS: u64 = 300;
+/// Separate signed choice. All rounds share a single, non-sliding deadline.
+pub const NETWORK_ROUNDS: &str = "network-rounds";
+pub const MAX_NETWORK_ROUNDS: u8 = 3;
 impl Network {
     pub fn valid(&self) -> bool {
         fn service_ok(s: &str) -> bool {

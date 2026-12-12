@@ -69,6 +69,7 @@ impl Last {
             "revoke" if reply.state == "revoked" => "撤销",
             PAUSE_ENVIRONMENT if reply.state == "revoked" => "暂停环境",
             "once" => "允许一次",
+            devkey_protocol::NETWORK_ROUNDS if self.network => "同一目标 5 分钟内最多 3 轮",
             "session" => "允许本次会话",
             devkey_protocol::grant::VERIFY => "允许本机校验一次",
             "issue" => "签发测试令牌",
@@ -93,7 +94,10 @@ impl Last {
                 if self.network
                     && !reply.stopped
                     && !reply.recovery_required
-                    && self.action == "once" =>
+                    && matches!(
+                        self.action.as_str(),
+                        "once" | devkey_protocol::NETWORK_ROUNDS
+                    ) =>
             {
                 "网络测试中"
             }

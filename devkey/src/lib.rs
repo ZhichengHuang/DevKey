@@ -22,7 +22,7 @@ use devkey_protocol::catalog as models;
 use devkey_protocol::receipt;
 pub mod network;
 use devkey_protocol::grant::OPERATION as GATEWAY;
-use devkey_protocol::{LEASE_SECONDS, Network};
+use devkey_protocol::{LEASE_SECONDS, MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
 use network::Readiness;
 const DECISION_SECONDS: u64 = 120;
 
@@ -51,9 +51,14 @@ fn approval_options(operation: &str) -> &'static [ApprovalOption] {
                 valid_seconds: 1800,
             },
         ],
-        "network.dns" | "network.socks" | "network.http" | "network.https" | "network.vpn" => {
-            &[ONCE]
-        }
+        "network.dns" | "network.socks" | "network.http" | "network.https" | "network.vpn" => &[
+            ONCE,
+            ApprovalOption {
+                action: NETWORK_ROUNDS,
+                max_uses: MAX_NETWORK_ROUNDS,
+                valid_seconds: LEASE_SECONDS,
+            },
+        ],
         models::OPERATION => &[ApprovalOption {
             action: models::ACTION,
             max_uses: 1,
@@ -144,6 +149,12 @@ pub struct Grant {
     pub scope: Scope,
     state: &'static str,
     remaining: u8,
+    // Present on registered network tasks only. While waiting this advertises
+    // support to the phone. After approval it reflects the signed choice.
+    #[serde(rename = "networkRounds", skip_serializing_if = "Option::is_none")]
+    network_rounds: Option<bool>,
+    #[serde(skip)]
+    applied_call: Option<String>,
     #[serde(rename = "revokedByPhone")]
     revoked_by_phone: bool,
     until: u64,
@@ -157,6 +168,7 @@ impl Grant {
         self.scope.reason == reason || self.prior_reasons.iter().any(|(old, _)| old == reason)
     }
     fn close(&mut self, status: &'static str) {
+        self.applied_call = None;
         self.state = status;
         self.remaining = 0;
         self.lease = None;
@@ -514,6 +526,10 @@ impl<H: Handler> Manager<H> {
         if g.scope.operation == GATEWAY {
             g.lease = (status == "active").then(|| issuer::Lease::new(&p.action, at));
         }
+        if status == "active" && g.network_rounds.is_some() {
+            g.network_rounds = Some(p.action == NETWORK_ROUNDS);
+        }
+        g.applied_call = None;
         g.state = status;
         g.revoked_by_phone = p.action == "revoke";
         g.remaining = uses;
@@ -594,6 +610,8 @@ impl<H: Handler> Manager<H> {
             scope,
             state: "waiting",
             remaining: 0,
+            network_rounds: operation.starts_with("network.").then_some(true),
+            applied_call: None,
             revoked_by_phone: false,
             until: at + DECISION_SECONDS,
             calls: HashMap::new(),
@@ -625,7 +643,10 @@ impl<H: Handler> Manager<H> {
             let (target, mode) = Network::parse(&g.scope.operation, &g.scope.resource)
                 .context("invalid network task")?;
             ensure!(mode == preview, "mode mismatch");
-            confirmed = g.calls.len() == 1
+            confirmed = g
+                .applied_call
+                .as_ref()
+                .is_some_and(|call| g.calls.contains_key(call))
                 && g.calls
                     .values()
                     .all(|r| r["ok"] == true && r["auditRecorded"] == true)
@@ -649,7 +670,66 @@ impl<H: Handler> Manager<H> {
         Ok(
             json!({"preview":preview,"grant":grant,"receipts":grant.calls,
             "networkConfirmed":confirmed && grant.state == "applied" && seconds > 0,
+            "appliedCallId":grant.applied_call,
             "secondsLeft":seconds}),
+        )
+    }
+
+    // Restore only the exact currently applied round. No prior receipt or
+    // delayed cleanup may undo a newer round. Hold the authority lock across
+    // restoration. Re-enable remaining uses only after verified cleanup.
+    fn restore_round(&mut self, session: &str, id: &str, call: &str, at: u64) -> Result<Value> {
+        let g = self
+            .grants
+            .get_mut(id)
+            .filter(|g| {
+                g.scope.session == session
+                    && g.state == "applied"
+                    && g.network_rounds == Some(true)
+                    && g.applied_call.as_deref() == Some(call)
+            })
+            .context("current network round required")?;
+        let (target, preview) = Network::parse(&g.scope.operation, &g.scope.resource)
+            .context("invalid network task")?;
+        ensure!(
+            preview == (self.config.service == "preview"),
+            "mode mismatch"
+        );
+        let remaining = g.remaining;
+        let controller = self.network.as_mut().context("network disabled")?;
+        ensure!(
+            controller.pending() == Some(&target),
+            "missing network recovery record"
+        );
+        let confirmed = controller.confirm_applied(&target);
+        g.close("spent");
+        // Cleanup must still run when the audit disk fills or a setting
+        // changes. A conflict latches the same stop as expiry or revoke.
+        self.restore_if_idle();
+        ensure!(!self.recovery_required(), "network recovery required");
+        let recorded = self
+            .handler
+            .record(
+                at,
+                id,
+                if confirmed {
+                    "round_restored"
+                } else {
+                    "round_invalidated"
+                },
+            )
+            .is_ok();
+        let g = self.grants.get_mut(id).unwrap();
+        if recorded && confirmed && remaining > 0 {
+            g.remaining = remaining;
+            g.state = "active";
+        }
+        self.tick(self.handler.wall_time());
+        ensure!(!self.stopped, "emergency stop active");
+        let g = &self.grants[id];
+        Ok(
+            json!({"restored":true,"callId":call,"auditRecorded":recorded,"confirmedBeforeRestore":confirmed,
+            "state":g.state,"remaining":g.remaining,"until":g.until}),
         )
     }
 
@@ -755,7 +835,7 @@ impl<H: Handler> Manager<H> {
             "mac_request_network" => &["operation", "reason"],
             "mac_status" => &["id"],
             "mac_update_reason" => return self.clarify(session, args, at),
-            "mac_perform" => &["id", "callId"],
+            "mac_perform" | "mac_restore_network" => &["id", "callId"],
             _ => bail!("unknown tool"),
         };
         ensure!(
@@ -808,6 +888,9 @@ impl<H: Handler> Manager<H> {
             _ => (),
         }
         let id = args["id"].as_str().unwrap();
+        if name == "mac_restore_network" {
+            return self.restore_round(session, id, args["callId"].as_str().unwrap(), at);
+        }
         let g = self
             .grants
             .get_mut(id)
@@ -856,17 +939,24 @@ impl<H: Handler> Manager<H> {
                     .suspended()
                     .is_ok_and(|v| !clock::changed(self.suspended, v))
         };
+        let repeated = g.network_rounds == Some(true);
         let ok = if let Some(t) = target {
+            let end = if repeated {
+                g.until
+            } else {
+                at + LEASE_SECONDS
+            };
             let success = self
                 .network
                 .as_mut()
                 .unwrap()
                 .apply_checked(&t, || current(g.until))
                 .is_ok()
-                && current(at + LEASE_SECONDS);
+                && current(end);
             if success {
                 g.state = "applied";
-                g.until = at + LEASE_SECONDS;
+                g.applied_call = Some(call.into());
+                g.until = end;
             }
             success
         } else {
@@ -876,6 +966,9 @@ impl<H: Handler> Manager<H> {
             .handler
             .record(at, id, if ok { "completed" } else { "failed" })
             .is_ok();
+        if repeated && (!ok || !recorded) {
+            g.close("spent");
+        }
         let result = json!({"ok":ok,"auditRecorded":recorded,"preview":self.config.service=="preview","remaining":g.remaining,"callId":call,"state":g.state,"until":g.until});
         g.calls.insert(call.into(), result.clone());
         self.restore_if_idle();

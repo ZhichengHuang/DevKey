@@ -176,6 +176,7 @@ supports_websockets = false
             "mac_update_reason",
             "mac_current_task",
             "mac_perform",
+            "mac_restore_network",
             "mac_finish",
         ] {
             assert!(tools.contains_key(name), "missing {name}");

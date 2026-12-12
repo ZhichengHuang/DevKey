@@ -238,8 +238,8 @@ fn codex_discovers_and_calls_devkey() {
             assert_eq!(
                 rules[op],
                 json!({
-                    "effect":"simulation","restoreAfterSeconds":300,
-                    "options":[{"action":"once","maxUses":1,"validSeconds":60}]
+                    "effect":"simulation","restoreAfterSeconds":300,"restoreTool":"mac_restore_network","roundsShareDeadline":true,
+                    "options":[{"action":"once","maxUses":1,"validSeconds":60},{"action":"network-rounds","maxUses":3,"validSeconds":300}]
                 })
             );
         }
@@ -435,6 +435,88 @@ fn codex_discovers_and_calls_devkey() {
         assert_eq!(audit.matches("reserved").count(), 1);
         println!(
             "Codex SOCKS preview: read-only wait, applied once, restored on revocation, late retry deduplicated"
+        );
+
+        let repeated = tool(
+            54000,
+            "mac_request_network",
+            json!({"operation":"network.https","reason":"three proxy cycles"}),
+            true,
+        );
+        let target: devkey::Scope = serde_json::from_value(repeated["scope"].clone()).unwrap();
+        assert_eq!(repeated["networkRounds"], true);
+        let action = "network-rounds";
+        assert_eq!(
+            post(&signed(
+                &approver,
+                action,
+                &target.id,
+                &target.message(action)
+            ))["state"],
+            "active"
+        );
+        let until = tool(54001, "mac_status", json!({"id":target.id}), true)["until"].clone();
+        for i in 0..3 {
+            let n = 54100 + i * 10;
+            let args = json!({"id":target.id,"callId":format!("cycle{i}")});
+            let run = tool(n, "mac_perform", args.clone(), true);
+            assert_eq!(run["until"], until);
+            assert_eq!(run["remaining"], 2 - i);
+            assert!(journal.exists());
+            if i > 0 {
+                tool(
+                    n + 1,
+                    "mac_restore_network",
+                    json!({"id":target.id,"callId":"cycle0"}),
+                    false,
+                );
+            }
+            let live = tool(n + 2, "mac_current_task", json!({}), true);
+            assert_eq!(live["appliedCallId"], args["callId"]);
+            assert_eq!(live["networkConfirmed"], true);
+            let done = tool(n + 3, "mac_restore_network", args.clone(), true);
+            assert_eq!(done["restored"], true);
+            assert_eq!(done["state"], if i < 2 { "active" } else { "spent" });
+            assert_eq!(done["until"], until);
+            assert!(!journal.exists());
+            assert_eq!(tool(n + 4, "mac_perform", args, true), run);
+            assert!(!journal.exists());
+        }
+        tool(
+            54200,
+            "mac_perform",
+            json!({"id":target.id,"callId":"fourth"}),
+            false,
+        );
+        tool(54201, "mac_finish", json!({}), true);
+        println!(
+            "Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed"
+        );
+        let after = fs::read_to_string(service.join("audit.jsonl")).unwrap();
+        let delta = after.strip_prefix(&audit).unwrap();
+        assert_eq!(delta.matches("network_restored").count(), 3);
+        let events = delta
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["id"] == target.id)
+            .map(|event| event["event"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events,
+            [
+                "requested",
+                "network-rounds",
+                "reserved",
+                "completed",
+                "round_restored",
+                "reserved",
+                "completed",
+                "round_restored",
+                "reserved",
+                "completed",
+                "round_restored",
+                "finished"
+            ]
         );
 
         // The ticket never leaves this MCP connection. Exercise a fresh

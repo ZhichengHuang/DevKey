@@ -249,6 +249,7 @@ mod tests {
             paused: vec![],
             grants: vec![Entry {
                 reported_code: None,
+                network_rounds: false,
                 reason_revision: 0,
                 state: "waiting".into(),
                 remaining: 0,

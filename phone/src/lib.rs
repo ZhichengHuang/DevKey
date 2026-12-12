@@ -64,6 +64,8 @@ fn now() -> u64 {
 struct Entry {
     #[serde(rename = "checkCode", default)]
     reported_code: Option<String>,
+    #[serde(default, rename = "networkRounds")]
+    network_rounds: bool,
     #[serde(rename = "reasonRevision", default)]
     reason_revision: usize,
     scope: Scope,
@@ -88,6 +90,10 @@ impl Entry {
             ("waiting", "once") => {
                 self.scope.operation == "service.restart"
                     || self.scope.operation.starts_with("network.")
+            }
+            ("waiting", devkey_protocol::NETWORK_ROUNDS) => {
+                self.network_rounds
+                    && Network::parse(&self.scope.operation, &self.scope.resource).is_some()
             }
             ("waiting", catalog::ACTION) => self.scope.operation == catalog::OPERATION,
             ("waiting", "issue" | "renewable") => {
@@ -293,7 +299,18 @@ fn describe(e: &Entry) -> String {
             }
             Network::Vpn { uuid } => format!("连接 VPN · {uuid}"),
         };
-        format!("{mode}\n{change}\n仅限一次 · 5 分钟后尝试恢复")
+        let limit = match (e.state.as_str(), e.network_rounds) {
+            ("waiting", true) => {
+                "单次从启用起计时。多轮仅限同一目标，批准后共用 5 分钟，每轮之间须先恢复。"
+                    .to_owned()
+            }
+            (_, true) => format!(
+                "批准后共用 5 分钟 · 还可启用 {} 次，恢复不续期",
+                e.remaining
+            ),
+            _ => "仅限一次 · 启用 5 分钟后尝试恢复".to_owned(),
+        };
+        format!("{mode}\n{change}\n{limit}")
     } else if s.resource == "preview" {
         "模拟测试 · 不会重启真实服务".to_owned()
     } else {
@@ -526,7 +543,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 .as_ref()
                 .is_some_and(|e| e.scope.operation != "service.restart")
         {
-            status.set("网络测试只允许单次批准".into());
+            status.set("网络测试不能使用服务重启授权".into());
             return;
         }
         let Ok((url, m, pin)) = connection(&h, &code) else {
@@ -971,6 +988,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             .child(when(
                 move || allowed("once"),
                 move || action("允许一次 · 60 秒内开始", "once"),
+            ))
+            .child(when(
+                move || allowed(devkey_protocol::NETWORK_ROUNDS),
+                move || action("同一目标 · 5 分钟内最多 3 轮", devkey_protocol::NETWORK_ROUNDS),
             ))
             .child(when(
                 move || allowed("session"),

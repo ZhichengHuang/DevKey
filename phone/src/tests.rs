@@ -179,6 +179,7 @@ fn network_proposals_are_exact_and_single_use() {
     };
     let mut entry = Entry {
         reported_code: None,
+        network_rounds: false,
         reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),
@@ -201,6 +202,18 @@ fn network_proposals_are_exact_and_single_use() {
     assert!(request(&mac, Some(&entry), PAUSE_ENVIRONMENT, t, fake).is_err());
     assert!(request(&mac, Some(&entry), "session", t, fake).is_err());
     assert!(request(&mac, Some(&entry), "once", t, fake).is_ok());
+    let rounds = devkey_protocol::NETWORK_ROUNDS;
+    assert!(!entry.offers(rounds));
+    entry.network_rounds = true;
+    assert!(entry.offers(rounds));
+    assert!(describe(&entry).contains("批准后共用 5 分钟"));
+    request(&mac, Some(&entry), rounds, t, |approved, bytes| {
+        assert!(approved);
+        assert_eq!(bytes, entry.scope.message("network-rounds").as_bytes());
+        assert_ne!(bytes, entry.scope.message("once").as_bytes());
+        Ok(vec![1])
+    })
+    .unwrap();
     let mut codes = vec![entry.scope.check_code()];
     for name in ["HTTP", "HTTPS"] {
         let mut proxy = entry.clone();
@@ -218,6 +231,9 @@ fn network_proposals_are_exact_and_single_use() {
         assert!(request(&mac, Some(&proxy), "revoke", t, fake).is_err());
     }
     entry.state = "applied".into();
+    entry.remaining = 2;
+    assert!(!entry.offers(rounds));
+    assert!(describe(&entry).contains("还可启用 2 次"));
     assert!(entry.offers("revoke") && !entry.offers("once") && !entry.offers("deny"));
     assert!(request(&mac, Some(&entry), "revoke", t, fake).is_ok());
     entry.scope.resource = "system|Wi-Fi|proxy.example:1080|300s".into();
@@ -351,6 +367,7 @@ fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
     let at = now();
     let mut e = Entry {
         reported_code: None,
+        network_rounds: false,
         reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),
@@ -1006,4 +1023,91 @@ pub(super) mod reader {
         assert_eq!(lock.0.snapshot()["grants"][0]["state"], "waiting");
         Ok(())
     }
+}
+
+#[test]
+fn phone_approves_limited_vpn_rounds_and_revokes_between_them() -> Result<()> {
+    use devkey::network::{Controller, Preview as Simulated};
+    let key = |d: bool| SigningKey::from_slice(&[if d { 2 } else { 1 }; 32]).unwrap();
+    let sign = |d: bool, data: &[u8]| {
+        let sig: Signature = key(d).sign(data);
+        Ok(sig.to_der().as_bytes().to_vec())
+    };
+    let public = |d| B64.encode(key(d).verifying_key().to_encoded_point(false).as_bytes());
+    let mac = random();
+    let dir = std::env::temp_dir().join(random());
+    std::fs::create_dir(&dir)?;
+    let network = Controller::recover(&dir, Box::<Simulated>::default())?
+        .configure(vec![Network::Vpn { uuid: random() }])?;
+    let mut m = Manager::new(
+        Config {
+            mac: mac.clone(),
+            uid: 501,
+            project: "Test".into(),
+            service: "preview".into(),
+            reader: public(false),
+            approver: public(true),
+        },
+        Preview,
+        false,
+    )?
+    .with_network(network);
+    let session = random();
+    let t = now();
+    let grant = m.local(
+        &session,
+        "mac_request_network",
+        json!({"operation":"network.vpn","reason":"controlled VPN cycles"}),
+        t,
+    )?;
+    let refresh = |m: &mut Manager<Preview>| -> Result<Inbox> {
+        Ok(serde_json::from_value(
+            m.phone(request(&mac, None, "inbox", t, sign)?, t)?,
+        )?)
+    };
+    let initial = refresh(&mut m)?;
+    let entry = &initial.grants[0];
+    assert!(describe(entry).contains("共用 5 分钟"));
+    let packet = request(&mac, Some(entry), devkey_protocol::NETWORK_ROUNDS, t, sign)?;
+    let pair = format!("{mac}.{}", wire::Identity::generate()?.public());
+    let book = Book::default().verified("preview.example.org", &pair, &initial)?;
+    let site = book.selected("preview.example.org", &pair).unwrap();
+    let prior = confirmation::Last::sent(site.clone(), entry, &packet)?;
+    let digest = receipt::digest(&packet);
+    assert_eq!(m.phone(packet, t)?["state"], "active");
+    let args = |call| json!({"id":grant["scope"]["id"],"callId":call});
+    let verify = |m: &mut Manager<Preview>| -> Result<String> {
+        let id = format!("{t}:{}:{digest}", random());
+        let signature = B64.encode(sign(false, receipt::message(&mac, &id).as_bytes())?);
+        let reply = m.phone(
+            Phone {
+                id,
+                signature,
+                action: receipt::QUERY.into(),
+            },
+            t,
+        )?;
+        prior.describe(&reply.to_string())
+    };
+    for n in ["one", "two"] {
+        assert_eq!(
+            m.local(&session, "mac_perform", args(n), t)?["state"],
+            "applied"
+        );
+        let note = verify(&mut m)?;
+        assert!(note.contains("网络测试中") && note.contains("最多 3 轮"));
+        assert_eq!(
+            m.local(&session, "mac_restore_network", args(n), t)?["state"],
+            "active"
+        );
+    }
+    let active = refresh(&mut m)?;
+    let entry = &active.grants[0];
+    assert!(entry.offers("revoke") && !entry.offers(devkey_protocol::NETWORK_ROUNDS));
+    assert!(describe(entry).contains("还可启用 1 次"));
+    m.phone(request(&mac, Some(entry), "revoke", t, sign)?, t)?;
+    assert!(verify(&mut m)?.contains("已撤销"));
+    assert!(m.local(&session, "mac_perform", args("third"), t).is_err());
+    std::fs::remove_dir(&dir)?;
+    Ok(())
 }
