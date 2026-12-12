@@ -180,4 +180,5 @@ pub fn phone_keys(reader: &str, approver: &str) -> anyhow::Result<([String; 2], 
 }
 pub mod catalog;
 pub mod grant;
+pub mod pairing;
 pub mod receipt;

@@ -16,6 +16,7 @@ pub enum Action {
     Enable,
     Disable,
     Pairing,
+    Qr,
     Mcp,
 }
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -35,6 +36,7 @@ pub enum Output {
     Phone(String, String),
     Environments(Vec<String>),
     Copy(String),
+    Pair(devkey_protocol::pairing::Pairing),
 }
 type Result<T> = std::result::Result<T, String>;
 

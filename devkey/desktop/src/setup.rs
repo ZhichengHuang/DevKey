@@ -6,6 +6,8 @@ use std::{sync::mpsc, time::Duration};
 pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
     let message = signal("首次使用请先配对，已初始化的设备可直接启用。".to_owned());
     let environments = signal(Vec::<String>::new());
+    let bridge_host = signal(String::new());
+    let qr = signal(None::<devkey_protocol::pairing::Pairing>);
     let project = signal(String::new());
     let keys = signal(String::new());
     let confirm = signal(None::<(Action, String, String)>);
@@ -31,6 +33,14 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                     fingerprint.set(id);
                     message.set(note);
                 }
+                Ok(Output::Pair(pair)) => {
+                    if bridge_host.get().trim().to_ascii_lowercase() == pair.host()
+                        && system.get() == pair.system()
+                    {
+                        qr.set(Some(pair));
+                        message.set("请在两端核对连接指纹".into());
+                    }
+                }
                 Ok(Output::Copy(value)) => {
                     spawn(async move {
                         message.set(
@@ -50,6 +60,8 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
         if running.get() {
             return;
         }
+        qr.set(None);
+        let bridge = bridge_host.get();
         let system = system.get();
         let id = if let Some(Action::Pause(index)) = action {
             let Some(env) = environments.get().get(index).cloned() else {
@@ -110,6 +122,12 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                     services::replace_preview(&id, &new_keys)
                 }
                 (Some(Action::ReplacePhone), _) => Err("系统模式需要管理员重新审核".into()),
+                (Some(Action::Qr), _) => (|| {
+                    let raw = super::request(system, "pairing").ok_or("请先启用授权服务")?;
+                    let state = super::request(system, "status").ok_or("无法确认授权服务状态")?;
+                    crate::qr::build(system, &bridge, raw.as_str().ok_or("无效配对码")?, &state)
+                        .map(Output::Pair)
+                })(),
                 (Some(action), _) => services::run(system, action),
                 (None, Some((project, pair))) if !system => {
                     services::initialize(project.trim(), pair.trim()).map(Output::Message)
@@ -176,6 +194,7 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             },
         )
     };
+    let show_qr = action.clone();
     let env_action = action.clone();
     let init = action.clone();
     let replace = action.clone();
@@ -237,6 +256,32 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                     .child(action("启用后台服务", Some(Action::Enable)))
                     .child(action("检查注册状态", Some(Action::Inspect))),
             )
+            .child(text("扫码连接 iPhone").text_size(px(17.)))
+            .child(
+                input()
+                    .value(move || bridge_host.get())
+                    .placeholder("桥接域名，如 mac.example.com")
+                    .on_change(move |s: &str| {
+                        qr.set(None);
+                        bridge_host.set(s.to_owned());
+                    })
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(move || theme().input)
+                    .text_color(move || theme().foreground),
+            )
+            .child(view().flex_row().child(show_qr("显示配对二维码", Some(Action::Qr))))
+            .child(when(
+                move || qr.with(Option::is_some),
+                move || {
+                    view()
+                        .gap_2()
+                        .child(crate::qr::display(qr.get().unwrap()))
+                        .child(button().p_2().on_press(move || qr.set(None)).child(text("隐藏二维码")))
+                },
+            ))
             .child(
                 view()
                     .flex_row()

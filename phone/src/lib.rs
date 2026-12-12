@@ -12,6 +12,7 @@ mod account;
 mod confirmation;
 use devkey_protocol::receipt;
 mod review;
+mod scan;
 mod sites;
 mod wait;
 use sites::Book;
@@ -35,11 +36,12 @@ mod enclave {
         anyhow::bail!("Requires iPhone")
     }
     #[cfg(test)]
-    pub use super::tests::reader::{saved, sign};
+    pub use super::tests::reader::{save, saved, sign};
     #[cfg(not(test))]
     pub fn saved() -> anyhow::Result<Option<Vec<u8>>> {
         Ok(None)
     }
+    #[cfg(not(test))]
     pub fn save(_: Option<&[u8]>) -> anyhow::Result<()> {
         anyhow::bail!("Requires iPhone")
     }
@@ -343,7 +345,19 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         .to_owned(),
     );
     let waiting = wait::Wait::new(status);
+    let scan = scan::Scan::listen(book, status, move || {
+        !unavailable
+            && adding.get()
+            && settings.get()
+            && !busy.get()
+            && !accounts.get()
+            && !waiting.running()
+            && host.get().is_empty()
+            && mac.get().is_empty()
+            && rows.with(Vec::is_empty)
+    });
     let reset = move || {
+        scan.clear();
         last.set(None);
         waiting.stop("已停止等待");
         rows.set(vec![]);
@@ -383,6 +397,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             if let Some(warning) = inbox.warning() {
                 return Ok(Some(warning.into()));
             }
+            if !scan.matches(h, code, &inbox) {
+                return Ok(Some(
+                    "连接与扫码时的服务模式或身份不符，未保存。请核对 Mac".into(),
+                ));
+            }
             let notice = inbox.pause_notice()?;
             let Ok(verified) = original.verified(h, code, &inbox) else {
                 return Ok(Some("服务模式或申请与当前连接不符，请在 Mac 核对".into()));
@@ -390,6 +409,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             if original.commit(&verified).is_err() {
                 return Ok(Some("未能确认钥匙串保存结果，请重新打开应用核对".into()));
             }
+            scan.clear();
             return_to.set(None);
             book.set(verified);
             adding.set(false);
@@ -456,7 +476,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let screen_owner = Owner::current();
     let run = move |action: &'static str| {
         let read = matches!(action, "inbox" | receipt::QUERY);
-        if busy.get() || unavailable || (choosing.get() && !read) {
+        if busy.get() || unavailable || scan.reviewing() || (choosing.get() && !read) {
             return;
         }
         waiting.stop("已停止等待");
@@ -653,7 +673,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                text("将公钥粘贴到 Mac 的「接入设置」，再填写桥接域名和 Mac 配对码。")
+                text("将公钥粘贴到 Mac 的「接入设置」。保持此页空白，用系统相机扫码，或手动填写域名和配对码。")
                     .text_color(move || theme().muted_foreground),
             )
             .child(
@@ -835,7 +855,19 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 },
             ))
             .child(list)
-            .child(when(move || adding.get(), form).otherwise(manage))
+            .child(
+                when(
+                    move || adding.get(),
+                    move || {
+                        when(
+                            move || scan.visible(),
+                            move || scan.card(host, mac, busy, status),
+                        )
+                        .otherwise(form)
+                    },
+                )
+                .otherwise(manage),
+            )
     };
     let decisions = move || {
         view()
@@ -988,7 +1020,9 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         ),
                     )
                     .child(when(
-                        move || !unavailable && (!settings.get() || adding.get()),
+                        move || {
+                            !unavailable && !scan.reviewing() && (!settings.get() || adding.get())
+                        },
                         move || action("刷新申请", "inbox"),
                     ))
                     .child(when(can_wait, move || {

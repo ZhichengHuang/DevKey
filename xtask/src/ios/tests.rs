@@ -159,6 +159,16 @@ fn rejects_swapped_platform_wrong_bundle_or_blank_face_id() {
     data.insert("CFBundleExecutable".into(), "DevKey".into());
     data.insert("CFBundlePackageType".into(), "APPL".into());
     data.insert("NSFaceIDUsageDescription".into(), "Approval".into());
+    assert!(info(&data, ID, true).is_err());
+    let handler = |scheme: &str| {
+        let mut entry = Dictionary::new();
+        entry.insert("CFBundleURLName".into(), ID.into());
+        entry.insert("CFBundleURLSchemes".into(), array(scheme));
+        Value::Array(vec![Value::Dictionary(entry)])
+    };
+    data.insert("CFBundleURLTypes".into(), handler("https"));
+    assert!(info(&data, ID, true).is_err());
+    data.insert("CFBundleURLTypes".into(), handler("devkey-pair"));
     assert!(info(&data, ID, true).is_ok());
     assert!(info(&data, ID, false).is_err());
     assert!(info(&data, "org.example.other", true).is_err());

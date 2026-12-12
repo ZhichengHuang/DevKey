@@ -1,4 +1,5 @@
 //! The UI can register bundled helpers and revoke access, but cannot approve requests.
+mod qr;
 mod services;
 mod setup;
 use nsh_base::{button, theme};
@@ -312,6 +313,7 @@ mod tests {
         h.press("接入设置").unwrap();
         h.wait_for("首次配对").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
+        h.wait_for("显示配对二维码").unwrap();
         h.wait_for("检查网络设置").unwrap();
         h.wait_for("升级与卸载检查").unwrap();
         h.wait_for("读取已配置环境").unwrap();

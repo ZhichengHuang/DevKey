@@ -304,6 +304,19 @@ fn info(plist: &Dictionary, id: &str, device: bool) -> Result<()> {
             "unexpected {key}"
         );
     }
+    let handlers = plist
+        .get("CFBundleURLTypes")
+        .and_then(Value::as_array)
+        .context("missing pairing handler")?;
+    ensure!(handlers.len() == 1, "unexpected URL handlers");
+    let pair = handlers[0]
+        .as_dictionary()
+        .context("invalid pairing handler")?;
+    ensure!(
+        strings(pair, "CFBundleURLSchemes")? == ["devkey-pair"]
+            && pair.get("CFBundleURLName").and_then(Value::as_string) == Some(id),
+        "unexpected pairing URL scheme"
+    );
     ensure!(
         plist
             .get("NSFaceIDUsageDescription")

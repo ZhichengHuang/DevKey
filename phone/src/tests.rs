@@ -484,9 +484,19 @@ pub(super) mod reader {
 
     const MAC: &str = "00000000-0000-4000-8000-000000000001";
     thread_local! {
+        static EMPTY_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static SAVED: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
         static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
+    pub fn save(data: Option<&[u8]>) -> Result<()> {
+        ensure!(EMPTY_START.get(), "read-only test storage");
+        SAVED.set(data.map(<[u8]>::to_vec));
+        Ok(())
+    }
     pub fn saved() -> Result<Option<Vec<u8>>> {
+        if EMPTY_START.get() {
+            return Ok(SAVED.with(|store| store.borrow().clone()));
+        }
         if !ENABLED.get() {
             return Ok(None);
         }
@@ -515,8 +525,21 @@ pub(super) mod reader {
         screen(Book::load())
     }
 
+    #[component]
+    fn FirstRun() -> impl IntoElement {
+        EMPTY_START.set(true);
+        ENABLED.set(true);
+        screen(Book::load())
+    }
+
     type Server = Arc<Mutex<(Manager<Preview>, Vec<String>)>>;
     fn paired_screen(delay: Duration) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+        simulated_screen(delay, nsh_engine::Root::of::<WaitingApp>())
+    }
+    fn simulated_screen(
+        delay: Duration,
+        root: nsh_engine::Root,
+    ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
         let public = |n| {
             B64.encode(
                 SigningKey::from_slice(&[n; 32])
@@ -580,7 +603,8 @@ pub(super) mod reader {
                     .unwrap();
             reply.send(res);
         });
-        let mut config = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<WaitingApp>());
+        let mut config =
+            nsh_engine::EngineConfig::new(root.url_schemes([devkey_protocol::pairing::SCHEME]));
         config.clock = nsh_core::time::Clock::manual(UNIX_EPOCH);
         let network = Arc::new(
             StubNetwork::new([(
@@ -594,6 +618,38 @@ pub(super) mod reader {
         app.first_render().unwrap();
         app.pause_clock().unwrap();
         Ok((app, network, server))
+    }
+
+    #[test]
+    fn scanned_mac_must_authenticate_and_match_mode_before_storage() -> Result<()> {
+        use devkey_protocol::pairing::Pairing;
+        let (mut app, network, server) =
+            simulated_screen(Duration::ZERO, nsh_engine::Root::of::<FirstRun>())?;
+        let code = format!("{MAC}.{}", wire::Identity::load(&[7; 32])?.public());
+        for (index, system) in [true, false].into_iter().enumerate() {
+            let pair = Pairing::new("watch.example.org", &code, system)?;
+            app.send_url_scheme(&pair.url());
+            app.wait_for(&pair.summary()).unwrap();
+            app.press("核对一致，填入连接").unwrap();
+            app.wait_for("刷新申请").unwrap();
+            assert_eq!(network.requests().len(), index);
+            app.press("刷新申请").unwrap();
+            if system {
+                app.wait_for("连接与扫码时的服务模式或身份不符，未保存。请核对 Mac")
+                    .unwrap();
+                app.press("取消扫码").unwrap();
+                app.wait_for("复制配对公钥").unwrap();
+            } else {
+                app.wait_for("已验证 Mac · 暂无可处理的申请").unwrap();
+                app.wait_for(&format!("预览服务 · watch.example.org\n{MAC}"))
+                    .unwrap();
+                app.press("刷新申请").unwrap();
+                app.wait_for("已验证 Mac · 暂无可处理的申请").unwrap();
+            }
+        }
+        assert_eq!(network.requests().len(), 3);
+        assert_eq!(server.lock().unwrap().0.snapshot()["grants"], json!([]));
+        Ok(())
     }
 
     #[test]

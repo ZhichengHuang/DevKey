@@ -4,6 +4,7 @@
   "appearance": "system",
   "rust": ".",
   "root": "App",
+  "schemes": ["devkey-pair"],
   "ios": {
     "infoPlist": {
       "NSFaceIDUsageDescription": "通过面容 ID 确认 Mac 操作、测试网关授权和独立账号登录"

@@ -390,6 +390,32 @@ mod tests {
     }
 
     #[test]
+    fn unsolicited_pairing_links_never_replace_the_active_site() {
+        use devkey_protocol::pairing::{Pairing, SCHEME};
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_engine::Root::of::<Paired>().url_schemes([SCHEME]),
+        ))
+        .unwrap();
+        let saved = site(1, Mode::Preview);
+        let other = site(3, Mode::System);
+        let url = Pairing::new(&other.host, &other.code, true).unwrap().url();
+        app.wait_for(&saved.label()).unwrap();
+        app.send_url_scheme(&url);
+        app.press("连接设置").unwrap();
+        app.press("添加连接").unwrap();
+        app.wait_for("复制配对公钥").unwrap();
+        app.send_url_scheme(&Pairing::new(&saved.host, &other.code, true).unwrap().url());
+        app.wait_for("连接已存在或与现有记录冲突，请核对 Mac")
+            .unwrap();
+        assert!(!app.shows("核对 Mac 连接"));
+        app.send_url_scheme(&url);
+        app.wait_for("核对 Mac 连接").unwrap();
+        app.press("取消添加").unwrap();
+        app.wait_for(&saved.label()).unwrap();
+        assert!(!app.shows("核对 Mac 连接"));
+    }
+
+    #[test]
     fn switch_and_cancel_leave_only_the_selected_mac_in_view() {
         let mut app =
             nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<

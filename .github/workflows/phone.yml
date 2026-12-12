@@ -62,6 +62,14 @@ jobs:
           sleep 10
           kill -0 "$pid"
           xcrun simctl io "$udid" screenshot DevKey-Simulator.png
+          # Synthetic public key and reserved example host. Opening the
+          # link must leave the user on a review screen, without a request.
+          xcrun simctl openurl "$udid" "devkey-pair://mac/v1/preview/mac.example.org/00000000-0000-4000-8000-000000000001.hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
+          sleep 4
+          kill -0 "$pid"
+          xcrun simctl io "$udid" screenshot DevKey-Pairing.png
+          test -s DevKey-Pairing.png
+          if cmp -s DevKey-Simulator.png DevKey-Pairing.png; then exit 1; fi
           xcrun simctl terminate "$udid" dev.devkey.phone
       - name: Archive simulator app and first screen
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -71,6 +79,7 @@ jobs:
             dist/ios-simulator-*/DevKey-Simulator.zip
             dist/ios-simulator-*/SHA256SUMS
             dist/ios-simulator-*/DevKey-Simulator.png
+            dist/ios-simulator-*/DevKey-Pairing.png
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
