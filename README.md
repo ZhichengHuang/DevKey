@@ -2,7 +2,7 @@
 
 用 iPhone 确认 Codex 在 Mac 上发起的受限操作。项目参考 [ShipKey](https://github.com/chekusu/shipkey) 的远程授权思路，以 Rust 重写，界面使用 [Native Shell](https://nsh.dev/zh-CN/)。上游 MIT 声明见 [LICENSE](LICENSE)。
 
-**开发预览版**。已支持预先登记的服务重启和限时 DNS、[HTTP、HTTPS、SOCKS 代理](docs/network.md#选择代理开关)及 VPN 测试。系统设置默认模拟执行，网络操作需单独开启。独立启用的[模型列表](docs/catalog.md)会访问真实服务商，即使在预览模式下也会发送请求。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。[ShipKey 功能迁移](docs/acceptance.md#shipkey-迁移)尚未完成，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
+**开发预览版**。已支持预先登记的服务重启和限时 DNS、[HTTP、HTTPS、SOCKS 代理](docs/network.md#选择代理开关)及 VPN 测试。系统设置默认模拟执行，网络操作需单独开启。独立启用的[模型列表](docs/catalog.md)会访问真实服务商，即使在预览模式下也会发送请求。可在桌面「接入设置」检查网络设置，或由 Codex [只读检查单个网络目标](docs/codex.md#申请前检查网络目标)，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。[ShipKey 功能迁移](docs/acceptance.md#shipkey-迁移)尚未完成，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
 
 ## 下载整套开发验证包
 
@@ -14,7 +14,7 @@
 
 需要锁屏提醒时，先[准备开发者密钥和签名 iPhone](docs/alerts.md)，再从 Mac「接入设置 → iPhone 审批提醒」[启动桌面提醒](docs/alerts.md#从-mac-桌面启动)。保持应用运行，在手机端开启提醒即可，无需保留终端。提醒默认关闭，通知内容固定，审批仍需手动刷新并核对。实际送达尚待验证。
 
-新版「复制 Codex 配置」会[绑定所选的本机服务](docs/codex.md#绑定本机授权服务)。重新连接时若项目、配对公钥或目标策略发生变化，Codex 会在加载工具前停止。原有 mcp 配置仍可使用，建议重新复制。
+新版「复制 Codex 配置」会[绑定所选的本机服务](docs/codex.md#绑定本机授权服务)。重新连接时若项目、配对公钥或目标策略发生变化，Codex 会在加载工具前停止。原有 mcp 配置仍可使用，建议重新复制。升级后可用 [codex-check 核对 Codex 实际配置](docs/codex.md#核对-codex-实际配置)。
 
 接入后可先让 Codex [只读检查当前权限](docs/codex.md#只读检查)。get_deployment 核对项目和服务状态，list_capabilities 按目标显示风险和审批上限，get_status 查询当前连接的申请及剩余次数。以上查询沿用 ShipKey 工具名，作用范围为本机 DevKey 服务。
 

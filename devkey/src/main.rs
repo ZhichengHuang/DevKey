@@ -1096,6 +1096,7 @@ async fn main() -> Result<()> {
             ))
             .await?;
         }
+        "codex-check" if args.len() == 1 => binding::check::run(&sock, system).await?,
         "codex-config" if args.len() == 1 => print!("{}", binding::profile(&sock, system).await?),
         "mcp" | "mcp-bound" => mcp(binding::server(&sock, system, &args).await?).await?,
         "models" if !system && args.len() == 3 => {
@@ -1143,7 +1144,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | codex-config | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | review-policy (offline system candidates in current directory) | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | codex-config | codex-check | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | review-policy (offline system candidates in current directory) | scan [--check] [--compare] FILE... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

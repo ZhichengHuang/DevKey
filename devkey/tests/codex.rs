@@ -9,7 +9,7 @@ use p256::ecdsa::SigningKey;
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     process::Stdio,
     thread,
     time::{Duration, Instant},
@@ -204,6 +204,48 @@ fn codex_discovers_and_calls_devkey() {
         },
     );
     client::run(&mut session, bin, &service, |tool| {
+        let get = command("codex")
+            .args(["mcp", "get", "devkey", "--json"])
+            .output()
+            .unwrap();
+        assert!(get.status.success());
+        let check_entry = |entry: &[u8]| {
+            let mut p = command(bin)
+                .arg("codex-check")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            p.stdin.take().unwrap().write_all(entry).unwrap();
+            p.wait_with_output().unwrap()
+        };
+        let report = |stopped: bool| {
+            let result = check_entry(&get.stdout);
+            assert_eq!(
+                result.status.success(),
+                !stopped,
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+                json!({
+                    "profileMatched":true,"preview":true,"stopped":stopped,
+                    "phoneRevoked":false,"recoveryRequired":false
+                })
+            );
+        };
+        report(false);
+        let mut changed: Value = serde_json::from_slice(&get.stdout).unwrap();
+        changed["transport"]["args"][1] = json!("f".repeat(64));
+        let failed = check_entry(changed.to_string().as_bytes());
+        assert!(!failed.status.success() && failed.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("binding differs"));
+        changed["transport"]["env"]["private-sentinel"] = json!("private-sentinel");
+        let failed = check_entry(changed.to_string().as_bytes());
+        assert!(!failed.status.success() && failed.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&failed.stderr).contains("private-sentinel"));
         let deployment = tool(51000, "get_deployment", json!({}), true);
         assert_eq!(deployment["name"], "Codex");
         assert_eq!(deployment["bindingChecked"], true);
@@ -1007,6 +1049,11 @@ fn codex_discovers_and_calls_devkey() {
         );
         println!(
             "Codex preview: one session approval, two restarts, recovered receipt, replay and revocation verified"
+        );
+        assert!(command(bin).arg("stop").output().unwrap().status.success());
+        report(true);
+        println!(
+            "Codex profile check: real CLI entry matched, stale binding and extra environment refused, stop reported."
         );
     });
 }

@@ -1,6 +1,7 @@
 //! Check the actual control connection before advertising any Mac tools.
 //! Binding prevents accidental profile drift. It is not a secret or an
 //! authorization check. All decisions still go through the authority.
+pub mod check;
 use super::*;
 use sha2::{Digest, Sha256};
 
