@@ -9,45 +9,8 @@ use std::{
     sync::Barrier,
 };
 const SHA: &str = "abcdef0123456789abcdef0123456789abcdef01";
-fn package(revision: &str, replacement: &str, extra: bool) -> Vec<u8> {
-    use devkey_protocol::deployment::digest;
-    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-    let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Stored)
-        .unix_permissions(0o644);
-    let mut entries = vec![];
-    let mut manifest = String::new();
-    for name in [
-        "LICENSE",
-        "REVISION",
-        "README.md",
-        "wrangler.example.toml",
-        "build/index.js",
-        "build/index_bg.wasm",
-        "build/package.json",
-        "migrations/0001_accounts.sql",
-        "migrations/0002_sessions.sql",
-        "migrations/0003_registration_approvals.sql",
-    ] {
-        let text = match name {
-            "REVISION" => format!("{revision}\n"),
-            "README.md" => replacement.to_string(),
-            _ => format!("synthetic {name}"),
-        };
-        manifest.push_str(&format!("{}  {name}\n", digest(text.as_bytes())));
-        entries.push((name, text));
-    }
-    entries.insert(0, ("SHA256SUMS", manifest));
-    if extra {
-        entries.push(("extra", "extra".into()));
-    }
-    for (name, value) in entries {
-        writer.start_file(name, opts).unwrap();
-        writer.write_all(value.as_bytes()).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
+mod common;
+use common::package;
 fn original() -> Vec<u8> {
     package(SHA, "original", false)
 }
@@ -329,4 +292,42 @@ fn interrupted_writes_distinguish_unspent_state_from_spent_export() {
         refused(t.export());
         assert_eq!(t.status(), "used");
     }
+}
+
+#[test]
+fn mode_and_repository_pin_are_fixed_without_contacting_github() {
+    let t = Trial::start();
+    let sibling = t.dir.with_file_name("github");
+    let p = public_key(key().verifying_key().to_encoded_point(false).as_bytes()).unwrap();
+    for bad in ["0", "007", "-1", "1234/other", ""] {
+        refused(call(
+            &sibling,
+            "init-github",
+            &["owner/example", bad, "example.test", "staging"],
+            &p,
+        ));
+        assert!(!sibling.exists());
+    }
+    ok(call(
+        &sibling,
+        "init-github",
+        &["owner/example", "41", "example.test", "staging"],
+        &p,
+    ));
+    let state = sibling.join("state.json");
+    let before = fs::read(&state).unwrap();
+    for action in ["request-github", "check-github"] {
+        refused(call(&t.dir, action, &["52", &t.zip], ""));
+        refused(call(&sibling, action, &["52/extra", &t.zip], ""));
+    }
+    refused(call(&sibling, "request", &[SHA, "52", "1", &t.zip], ""));
+    refused(call(
+        &sibling,
+        "export",
+        &[&t.id, SHA, "52", "1", &t.zip],
+        "",
+    ));
+    assert_eq!(fs::read(&state).unwrap(), before);
+    assert_eq!(ok(call(&sibling, "open", &[], "")), "[]");
+    assert_eq!(t.status(), "pending");
 }

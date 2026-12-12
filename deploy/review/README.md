@@ -4,6 +4,8 @@
 
 **开发预览**。只控制本工具导出的副本。原 ZIP 仍可读取，有 Cloudflare 凭据的人仍可直接部署。审批没有验证 GitHub OIDC，也不会签发云令牌、修改站点或验证部署结果。请在隔离测试站点演练，不要将这里的状态接入自动上线流程。已有 ShipKey 签发站点的 [check_deploy](../../docs/deploy-status.md) 另行运行，不接收这里的编号或签名。
 
+可选择[在发布机核对 GitHub 来源](#在发布机核对-github-来源)，以免手填运行、提交和内部包摘要。此模式需联网，使用独立目录。原有离线流程保持可用。
+
 ## 先运行本地联调
 
 从可信来源取得开发验证包，在解压后的 DevKey 目录使用稳定版 Rust。首次编译要下载依赖。Linux 的写入中断测试还需要 util-linux 中的 prlimit。此段使用临时目录、Native Shell 无界面测试和固定测试密钥。仓库、运行编号和站点是演示值，提交与 ZIP 来自验证包。它会批准一次，确认第二次导出被拒，再针对同一提交重新申请并拒绝，检查之后无法再申请。没有真实生物识别，也不执行包内代码。
@@ -30,6 +32,8 @@
 确认输出有 `test release::tests::offline_review_with_cli ... ok`，仅见 0 项通过不能算完成。测试目录和公钥不得转作正式用途。
 
 ## 在可信发布机上建立规则
+
+下方 init、request 和 export 用于完全离线的方式。若选择 GitHub 核验，请只完成设备和公钥准备，然后按后文 init-github 建立规则。
 
 1. 使用本人控制的 macOS 或 Linux 普通用户和本地磁盘。保持系统时间同步。目录及其上级由可信管理员控制，和 Codex 工作区、CI 任务、同步盘及公开仓库隔离。不要让运行待审代码的进程接触该用户、发布机配置、剪贴板或密钥。每个站点只保留一个活动目录。
 2. 按[签名安装说明](../../docs/apple.md)准备真机。点「离线发布审批」→「复制专用发布公钥」。首次使用时在 Secure Enclave 创建独立密钥，和 Mac 配对、账号登录使用不同的钥匙串项目。通过可信渠道将公钥送到发布机的剪贴板。手机只显示公钥指纹。不要使用测试密钥或用 Mac 配对公钥代替。
@@ -90,6 +94,82 @@ used 表示这次批准已消耗。必须另查导出文件、大小和独立来
 "$tool" cancel "$gate" "$id"
 "$tool" status "$gate" "$id"
 ```
+
+## 在发布机核对 GitHub 来源
+
+如果从 GitHub.com 的公开仓库发布，建议从一开始就使用专门的 GitHub 目录。手机审批仍用上面的离线界面。发布机在申请和导出前分别联网核验。若无法独立确认审批公钥、仓库数字 ID 或源代码，请停止操作。
+
+### 绑定仓库
+
+从受信任的 GitHub 组织或账号核实仓库全名和数字 ID。先从可信来源下载本工具，按前面的说明编译。下面演示用 macOS 终端配置一个**新**目录。域名和 Worker 是虚构的预发布值。替换全部站点信息，复制本人手机的专用发布公钥后执行。Linux 可直接重定向公钥文件。示例中的 gh 只用于管理员查询公开元数据，发布工具不调用 gh。
+
+```sh
+repo=ZhichengHuang/DevKey
+gh api --hostname github.com "repos/$repo" --jq '[.full_name,.id,.private]'
+```
+
+核实返回的仓库、数字 ID 和公开状态后继续。从可信渠道再核对一次公钥指纹。以下指令不需要 Cloudflare 账户权限。
+
+```sh
+umask 077
+tool="$HOME/.cache/devkey-review/debug/devkey-review"
+gate="$(cd "$HOME" && pwd -P)/accounts-github-review"
+repo_id=1493347525
+pbpaste | "$tool" init-github "$gate" "$repo" "$repo_id" devkey-accounts.example.org staging-worker
+```
+
+init-github 仅初始化本地规则。它不会自动识别仓库或迁移离线目录。首次核对时，若名称一致但数字 ID 不同，会拒绝申请。目录版本 2 强制要求核验来源，旧版工具无法打开。原有版本 1 目录仍可离线使用，不接受新的联网命令。切换前须结束旧流程、封存旧目录并独立核对历史拒绝记录。若发布人员仍能从旧目录或原始 ZIP 上线，单独使用本工具无法阻止绕行。
+
+### 选择和核验归档
+
+在仓库的 Actions 中打开成功的账号构建，确认是 main 上的 accounts.yml。从运行页面下载名称为 DevKey-accounts-加完整提交号的**原始构件 ZIP**，关闭浏览器的下载后自动解压功能。不要使用重新压缩的文件、内部 DevKey-accounts.zip 或整个预览验证包。构件默认保留 7 天。例子中的运行会过期，请替换成已核实且尚未过期的运行 ID 和路径。
+
+```sh
+run=48974934464
+archive="$HOME/Downloads/DevKey-accounts-a1578b2c942cf9357b1232d4aae7ebd28a9182af.zip"
+"$tool" check-github "$gate" "$run" "$archive"
+```
+
+check-github 只读，不创建申请，也不预留权限。核对以下结果后才可申请。
+
+| 输出 | 核对内容 |
+| --- | --- |
+| repository、sha、run、attempt | 仓库、提交、运行编号和尝试次数。只支持首次运行。若发生重跑，请从可信代码发起一次新的构建 |
+| github.repositoryId、github.workflowId、github.artifactId | GitHub 返回的数字标识。还须核对 main、提交差异和工作流文件本身 |
+| github.archiveSha256、github.expires | 下载的原始 ZIP 的完整摘要和 GitHub 到期时间，时间为 Unix 秒 |
+| artifactSha256 | 内层 DevKey-accounts.zip 的摘要。与手机所示的 ZIP 摘要及最终导出文件核对 |
+
+### 发起和导出
+
+```sh
+"$tool" request-github "$gate" "$run" "$archive" | pbcopy
+"$tool" open "$gate"
+```
+
+检查 open 有没有本次申请，记下编号。没有预期记录时不要把剪贴板旧内容送到手机。按上文在 iPhone 上逐项核对并签名，复制决定到发布机。手机不联网检查 GitHub，也不显示外层 ZIP 摘要或仓库数字 ID。它签署的是审批目标、仓库全名、提交、运行及尝试次数、内部 ZIP 摘要和本次申请信息。外层构件信息由发布机核对。
+
+```sh
+printf '完整申请 ID > '
+read -r id
+pbpaste | "$tool" record "$gate"
+"$tool" status "$gate" "$id"
+```
+
+只在该编号状态为 approved，且站点、Worker、提交、运行、内部摘要及 githubAtRequest 均匹配时继续。githubAtRequest 反映申请时的来源，不代表当前仍可导出。审批时限、拒绝和取消规则与离线方式相同。
+
+```sh
+"$tool" export-github "$gate" "$id" "$run" "$archive"
+"$tool" status "$gate" "$id"
+shasum -a 256 "$gate/$id.zip"
+```
+
+导出前会重新查询 GitHub，并要求来源、原始归档及批准的内部 ZIP 完全一致。核对失败时不消耗批准，仍应先查 status。若已显示 used，按前文的写入失败流程处理。若已过期或运行发生变化，不能以离线命令代替。这里的 offlineReviewOnly 表示只接受手机离线签名并导出副本，不表示发布机未联网。
+
+### 数据和限制
+
+- 仅 check-github、request-github、export-github 联网。每次成功核验向 api.github.com 发送三次只读 HTTPS GET，按顺序读取运行、构件清单和同一运行。请求路径包括本地规则里的仓库全名和指定运行编号。DevKey 不读取 GitHub 令牌或登录 Cookie，不上传包、审批公钥、签名、域名或 Worker 名。沿用系统信任根，网络环境的代理可能处理连接。拒绝重定向、压缩响应、超过 256 KiB 的 JSON 以及 HTTP 日期和本机相差超过 60 秒的响应。遇到限流或时钟错误时停止，检查后再试。
+- 仅接受同一公开仓库中 main 分支通过 push 或 workflow_dispatch 触发且成功完成的 .github/workflows/accounts.yml。要求只有一个未过期构件，匹配仓库、来源、提交、名称、时间、大小和 SHA-256。构件元数据没有标识第几次运行尝试，故拒绝重跑。归档大小上限同为 8 MiB。
+- 此核验依赖 GitHub API、系统时钟和本机私有状态。它不验证构建证明、GitHub OIDC、提交签名、工作流是否安全、当前分支头或线上部署结果。审批人仍需独立审查代码和实际发布目标。仓库转移、更名或变更发布计划后，停止旧流程并重新核对。
 
 ## 期限和信任边界
 

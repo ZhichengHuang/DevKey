@@ -34,6 +34,7 @@ fn build(r: &Request) -> Build {
         run: r.run,
         attempt: r.attempt,
         artifact: r.artifact.clone(),
+        origin: None,
     }
 }
 fn sign(r: &Request, decision: Decision, at: u64) -> String {

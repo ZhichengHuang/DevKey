@@ -1,5 +1,6 @@
-//! Offline, single-operator accounts artifact review. Does not deploy,
-//! start a listener, interpret archive entries or issue credentials.
+//! Single-operator accounts artifact review. Does not deploy,
+//! start a listener, execute archive contents or issue credentials.
+mod github;
 mod package;
 mod state;
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +17,9 @@ use std::{
 use tempfile::NamedTempFile;
 
 const HELP: &str = "devkey-review init DIR OWNER/REPO HOST WORKER < public-key
+devkey-review init-github DIR OWNER/REPO REPO_ID HOST WORKER < public-key
+devkey-review check-github|request-github DIR RUN ACTIONS_ZIP
+devkey-review export-github DIR ID RUN ACTIONS_ZIP
 devkey-review request DIR SHA RUN ATTEMPT ZIP
 devkey-review record DIR < decision
 devkey-review open DIR
@@ -79,12 +83,15 @@ fn save(dir: &Path, gate: &Gate) -> Result<()> {
     File::open(dir)?.sync_all()?;
     Ok(())
 }
-fn init(dir: &Path, repo: &str, host: &str, worker: &str) -> Result<()> {
+fn init(dir: &Path, repo: &str, host: &str, worker: &str, github: Option<u64>) -> Result<()> {
     ensure!(
         dir.parent().context("parent")?.canonicalize()? == dir.parent().context("parent")?,
         "use canonical parent"
     );
-    let gate = Gate::new(repo, host, worker, input()?, now()?)?;
+    let mut gate = Gate::new(repo, host, worker, input()?, now()?)?;
+    if let Some(id) = github {
+        gate = gate.require_github(id)?;
+    }
     fs::DirBuilder::new().mode(0o700).create(dir)?;
     private(&fs::symlink_metadata(dir)?, true)?;
     let lock = OpenOptions::new()
@@ -110,12 +117,23 @@ fn build(args: &[String]) -> Result<(Build, Vec<u8>)> {
         run: run.parse()?,
         attempt: attempt.parse()?,
         artifact: digest(&bytes),
+        origin: None,
     };
     ensure!(
         result.run.to_string() == *run && result.attempt.to_string() == *attempt,
         "noncanonical run"
     );
     Ok((result, bytes))
+}
+fn number(value: &str) -> Result<u64> {
+    let id: u64 = value.parse()?;
+    ensure!(id > 0 && id.to_string() == value, "expected a positive ID");
+    Ok(id)
+}
+fn load(dir: &Path) -> Result<Gate> {
+    let gate: Gate = serde_json::from_slice(&read(&dir.join("state.json"), true)?)?;
+    gate.validate(now()?)?;
+    Ok(gate)
 }
 fn run() -> Result<()> {
     let args = env::args_os()
@@ -138,7 +156,10 @@ fn run() -> Result<()> {
         "expected absolute gate path"
     );
     if let ("init", [repo, host, worker]) = (action.as_str(), rest) {
-        return init(dir, repo, host, worker);
+        return init(dir, repo, host, worker, None);
+    }
+    if let ("init-github", [repo, id, host, worker]) = (action.as_str(), rest) {
+        return init(dir, repo, host, worker, Some(number(id)?));
     }
     ensure!(dir.canonicalize()? == dir, "use the canonical gate path");
     private(&fs::symlink_metadata(dir)?, true)?;
@@ -148,7 +169,22 @@ fn run() -> Result<()> {
     } else {
         None
     };
+    let mut verified_rule = None;
     let package = match (action.as_str(), rest) {
+        ("check-github" | "request-github", [run, path]) | ("export-github", [_, run, path]) => {
+            // Snapshot trusted settings before contacting GitHub, then
+            // recheck them under the lock. No network I/O inside the lock.
+            let snapshot = load(dir)?;
+            let repo_id = snapshot
+                .github_repository_id
+                .context("requires a GitHub gate")?;
+            let rule = snapshot.rule();
+            let archive = read(Path::new(path), false)?;
+            let verified =
+                github::verify(&rule, repo_id, number(run)?, &archive).context(GithubFailure)?;
+            verified_rule = Some(rule);
+            Some(verified)
+        }
         ("request", args) | ("export", [_, args @ ..]) => Some(build(args)?),
         _ => None,
     };
@@ -158,17 +194,39 @@ fn run() -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join("lock"))?;
     private(&lock.metadata()?, false)?;
-    lock.lock()?;
-    let mut gate: Gate = serde_json::from_slice(&read(&dir.join("state.json"), true)?)?;
+    if verified_rule.is_some() {
+        // A blocked writer must not allow an old remote check to be used later.
+        lock.try_lock()?;
+    } else {
+        lock.lock()?;
+    }
+    let mut gate = load(dir)?;
+    if let Some((b, _)) = &package {
+        ensure!(
+            gate.github_repository_id == b.origin.as_ref().map(|v| v.repository_id)
+                && verified_rule
+                    .as_ref()
+                    .is_none_or(|rule| rule == &gate.rule()),
+            "gate changed"
+        );
+        if action == "check-github" {
+            println!(
+                "{}",
+                serde_json::json!({"repository":gate.rule().repository,"sha":b.sha,
+                "run":b.run,"attempt":b.attempt,"artifactSha256":b.artifact,"github":b.origin})
+            );
+            return Ok(());
+        }
+    }
     let at = now()?;
-    gate.validate(at)?;
+    ensure!(at >= gate.last, "clock rollback");
     // Persist the observed clock even if an expired operation is rejected.
     if at > gate.last {
         gate.last = at;
         save(dir, &gate)?;
     }
     let id = match (action.as_str(), rest, receipt, package) {
-        ("request", _, None, Some((b, _))) => {
+        ("request" | "request-github", _, None, Some((b, _))) => {
             let mut nonce = [0u8; 16];
             getrandom::getrandom(&mut nonce[4..])
                 .map_err(|_| anyhow::anyhow!("random ID unavailable"))?;
@@ -182,7 +240,7 @@ fn run() -> Result<()> {
                 artifact: b.artifact,
                 created: gate.last,
             };
-            let value = gate.request(req)?;
+            let value = gate.add(req, b.origin)?;
             save(dir, &gate)?;
             eprintln!("{}", gate.view(&id)?);
             println!("{value}");
@@ -201,7 +259,7 @@ fn run() -> Result<()> {
             println!("{}", gate.view(id)?);
             return Ok(());
         }
-        ("export", [id, ..], None, Some((b, bytes))) => {
+        ("export" | "export-github", [id, ..], None, Some((b, bytes))) => {
             // The destination is derived only after matching a canonical ID.
             // Burn the approval durably BEFORE publishing any artifact. An
             // I/O failure may lose an export but cannot authorize a retry.
@@ -229,11 +287,20 @@ fn run() -> Result<()> {
     println!("{}", gate.view(&id)?);
     Ok(())
 }
+#[derive(Debug)]
+struct GithubFailure;
+impl std::fmt::Display for GithubFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Review failed. GitHub verification did not complete. Check the public run, first attempt, original Actions ZIP, expiry, network and clock.")
+    }
+}
 fn main() {
     if let Err(error) = run() {
         // Never echo untrusted input, signatures or local paths.
         if error.to_string() == HELP {
             eprintln!("{HELP}");
+        } else if error.is::<GithubFailure>() {
+            eprintln!("{GithubFailure}");
         } else {
             eprintln!(
                 "Review failed. Check the rule, time, files and status before continuing. An export may already be spent."

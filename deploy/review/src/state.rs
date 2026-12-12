@@ -1,5 +1,6 @@
 //! One private, fixed rule. The trusted operator owns the directory and
 //! clock. A signature never authorizes a release against another rule.
+use crate::github::Origin;
 use anyhow::{Context, Result, ensure};
 use devkey_protocol::deployment::{
     APPROVED, BRANCH, Decision, Receipt, Request, Rule, WORKFLOW, decode_key, digest,
@@ -13,6 +14,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 #[serde(deny_unknown_fields)]
 pub struct Gate {
     version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_repository_id: Option<u64>,
     public: String,
     repository: String,
     host: String,
@@ -24,6 +27,8 @@ pub struct Gate {
 #[serde(deny_unknown_fields)]
 struct Row {
     request: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<Origin>,
     signed: Option<String>,
     used: Option<u64>,
     cancelled: Option<u64>,
@@ -43,6 +48,7 @@ impl Gate {
     ) -> Result<Self> {
         let gate = Self {
             version: 1,
+            github_repository_id: None,
             public,
             repository: repository.into(),
             host: host.into(),
@@ -52,6 +58,15 @@ impl Gate {
         };
         gate.validate(at)?;
         Ok(gate)
+    }
+    pub fn require_github(mut self, id: u64) -> Result<Self> {
+        ensure!(
+            id > 0 && self.rows.is_empty() && self.version == 1,
+            "cannot change gate"
+        );
+        self.version = 2;
+        self.github_repository_id = Some(id);
+        Ok(self)
     }
     pub fn rule(&self) -> Rule {
         Rule {
@@ -63,7 +78,11 @@ impl Gate {
     }
     pub fn validate(&self, at: u64) -> Result<()> {
         ensure!(
-            self.version == 1 && self.last <= at && self.rows.len() <= 4096,
+            matches!(
+                (self.version, self.github_repository_id),
+                (1, None) | (2, Some(1..))
+            ) && self.last <= at
+                && self.rows.len() <= 4096,
             "unsupported gate, state limit or clock rollback"
         );
         self.rule().validate()?;
@@ -74,6 +93,7 @@ impl Gate {
             ensure!(
                 request.rule == self.rule()
                     && request.created <= self.last
+                    && self.github_repository_id == row.origin.as_ref().map(|v| v.repository_id)
                     && ids.insert(request.id),
                 "inconsistent history"
             );
@@ -143,7 +163,18 @@ impl Gate {
             .position(|row| Request::parse(&row.request).is_ok_and(|r| r.id == id))
             .context("unknown review")
     }
+    #[cfg(test)]
     pub fn request(&mut self, request: Request) -> Result<String> {
+        self.add(request, None)
+    }
+    pub fn add(&mut self, request: Request, origin: Option<Origin>) -> Result<String> {
+        ensure!(
+            self.github_repository_id == origin.as_ref().map(|v| v.repository_id)
+                && origin
+                    .as_ref()
+                    .is_none_or(|v| v.valid_at(self.last) && request.attempt == 1),
+            "source mismatch"
+        );
         ensure!(self.rows.len() < 4096, "history full");
         let value = request.encode()?;
         ensure!(
@@ -167,6 +198,7 @@ impl Gate {
         ensure!(waiting < 5, "too many open requests");
         self.rows.push(Row {
             request: value.clone(),
+            origin,
             signed: None,
             used: None,
             cancelled: None,
@@ -202,7 +234,13 @@ impl Gate {
                 && r.sha == expected.sha
                 && r.run == expected.run
                 && r.attempt == expected.attempt
-                && r.artifact == expected.artifact,
+                && r.artifact == expected.artifact
+                && self.rows[i].origin == expected.origin
+                && self.github_repository_id == expected.origin.as_ref().map(|v| v.repository_id)
+                && expected
+                    .origin
+                    .as_ref()
+                    .is_none_or(|v| v.valid_at(self.last)),
             "no matching live approval"
         );
         self.rows[i].used = Some(self.last);
@@ -233,12 +271,14 @@ impl Gate {
             expires,
         } = self.check(row, self.last)?;
         let expiry = OffsetDateTime::from_unix_timestamp(expires.try_into()?)?.format(&Rfc3339)?;
-        Ok(
-            json!({"id":r.id,"repository":r.rule.repository,"sha":r.sha,"workflow":WORKFLOW,"ref":BRANCH,
+        let mut view = json!({"id":r.id,"repository":r.rule.repository,"sha":r.sha,"workflow":WORKFLOW,"ref":BRANCH,
         "status":status,"ruleCurrent":true,"expiresAt":expiry,"run":r.run,"attempt":r.attempt,
         "artifactSha256":r.artifact,"host":r.rule.host,"worker":r.rule.worker,"reviewer":r.rule.reviewer,
-        "created":r.created,"consumed":row.used,"cancelled":row.cancelled,"offlineReviewOnly":true}),
-        )
+        "created":r.created,"consumed":row.used,"cancelled":row.cancelled,"offlineReviewOnly":true});
+        if let Some(source) = &row.origin {
+            view["githubAtRequest"] = json!(source);
+        }
+        Ok(view)
     }
 }
 
@@ -248,6 +288,7 @@ pub struct Build {
     pub run: u64,
     pub attempt: u32,
     pub artifact: String,
+    pub origin: Option<Origin>,
 }
 
 #[cfg(test)]

@@ -73,7 +73,18 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   echo 'Verified one reviewed accounts ZIP, expiry, rollback and concurrent export refusal.'
-  # Run the operator binary only with a private SQLite test double.
+  for check in github::tests::verified_package_uses_two_matching_run_snapshots_and_the_inner_digest \
+      github::tests::changed_run_fork_rerun_and_non_main_sources_are_refused \
+      github::tests::artifact_identity_expiration_and_run_are_bound_before_unpacking \
+      github::tests::exact_github_digest_alone_cannot_authorize_other_contents \
+      github::tests::incomplete_or_unavailable_api_never_counts_as_a_match \
+      github::tests::pinned_gate_cannot_downgrade_or_export_a_different_origin \
+      github::tests::bounded_metadata_get_refuses_stale_redirected_encoded_and_large_replies \
+      mode_and_repository_pin_are_fixed_without_contacting_github; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  echo 'Verified GitHub origin fixtures, snapshot consistency and refusal of offline downgrade.'
+  # Run the account operator binary only with a private SQLite test double.
   cargo build --locked --offline --manifest-path deploy/Cargo.toml
   cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
   for check in tests::inspection_refuses_incomplete_inconsistent_or_untrusted_results \
