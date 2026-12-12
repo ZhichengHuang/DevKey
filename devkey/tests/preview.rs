@@ -859,3 +859,56 @@ fn encrypted_environment_pause_survives_restart_and_never_restores_a_lease() {
             && !audit.contains(token)
     );
 }
+
+#[test]
+fn pause_retry_after_stop_persists_without_reopening_the_service() {
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let public = || {
+        let key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        B64.encode(key.verifying_key().to_encoded_point(false).as_bytes())
+    };
+    let run = |args: &[&str]| home.command().args(args).output().unwrap();
+    assert!(
+        run(&["init", "Maintenance", &format!("{}.{}", public(), public())])
+            .status
+            .success()
+    );
+    fs::write(
+        home.0.join("model-catalog.json"),
+        include_str!("../macos/model-catalog.example.json"),
+    )
+    .unwrap();
+    let _server = home.spawn(&["serve"]);
+    wait_for(|| run(&["status"]).status.success());
+    let stop = || {
+        let output = run(&["stop"]);
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    // Prevent writes only inside this temporary service's policy directory.
+    let path = home.0.join("paused-environments.json");
+    fs::create_dir(&path).unwrap();
+    let pause = ["pause-environment", "demo"];
+    assert!(!run(&pause).status.success());
+    let blocked = stop();
+    assert_eq!(blocked["stopped"], true);
+    assert_eq!(
+        blocked["pausedEnvironments"],
+        json!([{"environment":"demo","saved":false}])
+    );
+    fs::remove_dir(&path).unwrap();
+    assert!(run(&pause).status.success());
+    let after = serde_json::from_slice::<Value>(&run(&["status"]).stdout).unwrap();
+    assert_eq!(after["stopped"], true);
+    assert_eq!(
+        after["pausedEnvironments"],
+        json!([{"environment":"demo","saved":true}])
+    );
+    assert_eq!(after, stop());
+    let contents = fs::read(path).unwrap();
+    assert_eq!(contents, br#"["demo"]"#);
+    assert_eq!(
+        contents,
+        fs::read(home.0.join("paused-environments.mirror.json")).unwrap()
+    );
+}

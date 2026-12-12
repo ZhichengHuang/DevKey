@@ -1,10 +1,12 @@
 #![cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 //! Only the app can request registration. macOS owns the consent prompt.
 use std::{env, fs, path::PathBuf, process::Command};
+mod maintenance;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Inspect,
+    Maintenance,
     CheckNetwork,
     InspectPhone,
     Environments,
@@ -90,19 +92,6 @@ fn change(b: &impl Backend, enable: bool) -> Result<String> {
         }
     }
     summary(b)
-}
-
-fn verify_stop(state: &serde_json::Value) -> Result<()> {
-    if state["phoneRevoked"] == true && state["revocationSaved"] != true {
-        return Err("撤销记录尚未保存。请关闭隧道并重试撤销，已取消注销。".into());
-    }
-    if state["stopped"] != true
-        || state["recoveryRequired"] != false
-        || !state["pendingNetwork"].is_null()
-    {
-        return Err("网络恢复未完成，已保留服务。请检查 Mac 网络设置。".into());
-    }
-    Ok(())
 }
 
 fn helper() -> Result<PathBuf> {
@@ -392,15 +381,15 @@ mod platform {
         }
         fn stop_and_verify(&self) -> Result<()> {
             let home = super::super::home(self.system).ok_or("无法定位服务")?;
-            let pending = home.join("pending-network.json");
+
             if let Some(state) = super::super::request(self.system, "stop") {
-                verify_stop(&state)?;
+                maintenance::verify_stop(&state, self.system)?;
             } else if self.state(Job::Authority)? == State::Enabled
-                || home.join("control.sock").try_exists().unwrap_or(true)
+                || !maintenance::absent(&home, "control.sock")
             {
                 return Err("无法确认服务已停止，已取消注销。请先检查服务状态。".into());
             }
-            if pending.try_exists().unwrap_or(true) {
+            if !maintenance::absent(&home, "pending-network.json") {
                 return Err("无法确认网络已恢复，已取消注销。".into());
             }
             Ok(())
@@ -410,6 +399,10 @@ mod platform {
         autoreleasepool(|_| {
             let backend = Services { system };
             match action {
+                Action::Maintenance => {
+                    let home = super::super::home(system).ok_or("无法定位服务")?;
+                    maintenance::check(&backend, system, &home, maintenance::port_clear)
+                }
                 Action::Enable => change(&backend, true),
                 Action::Disable => change(&backend, false),
                 _ => summary(&backend),
@@ -482,6 +475,64 @@ mod tests {
         }
     }
     #[test]
+    fn maintenance_reads_only_status_and_never_echoes_private_details() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            os::unix::{fs::symlink, net::UnixListener},
+        };
+        let home = PathBuf::from("/tmp").join(format!("dk-check-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let socket = home.join("control.sock");
+        let server = UnixListener::bind(&socket).unwrap();
+        let reply = std::thread::spawn(move || {
+            let (mut conn, _) = server.accept().unwrap();
+            let mut buf = String::new();
+            BufReader::new(&conn).read_line(&mut buf).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&buf).unwrap(),
+                serde_json::json!({"kind":"status"})
+            );
+            let body = serde_json::json!({"result":{"service":"preview","stopped":false,
+                "phoneRevoked":false,"revocationSaved":false,"phoneId":"private-id",
+                "pausedEnvironments":[],"recoveryRequired":false,"pendingNetwork":{"target":"private-name"},
+                "grants":[{"state":"waiting"},{"state":"active"},{"state":"applied"}]}});
+            writeln!(conn, "{body}").unwrap();
+        });
+        let m = Mock::new();
+        m.a.set(State::Enabled);
+        let journal = home.join("pending-network.json");
+        symlink("absent", &journal).unwrap();
+        let bridge = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let msg = maintenance::check(&m, false, &home, |port| {
+            assert_eq!(port, 8791);
+            maintenance::port_clear(bridge.local_addr().unwrap().port())
+        })
+        .unwrap();
+        reply.join().unwrap();
+        assert!(m.log.borrow().is_empty());
+        assert!(!msg.contains("private"));
+        for expected in [
+            "等待审批 1",
+            "已批准 1",
+            "网络测试 1",
+            "网络尚未确认恢复",
+            "核对网络恢复记录",
+            "8791",
+            "已登记",
+        ] {
+            assert!(msg.contains(expected), "{msg}");
+        }
+        assert!(!maintenance::absent(&home, "control.sock"));
+        assert!(!maintenance::absent(&journal, "control.sock"));
+        fs::remove_file(journal).unwrap();
+        fs::remove_file(socket).unwrap();
+        assert!(maintenance::absent(&home, "pending-network.json"));
+        fs::remove_dir(&home).unwrap();
+        assert!(maintenance::absent(&home, "control.sock"));
+    }
+
+    #[test]
     fn revocation_message_never_treats_a_disk_failure_as_durable() {
         let mut s = serde_json::json!({"phoneId":"12345678-01234567-abcd1234-abcdef01","phoneRevoked":true,"revocationSaved":false,"recoveryRequired":false});
         let note = |v: &serde_json::Value| {
@@ -491,11 +542,15 @@ mod tests {
             n
         };
         s["stopped"] = true.into();
+        s["service"] = "preview".into();
+        s["pendingNetwork"] = serde_json::Value::Null;
+        s["pausedEnvironments"] = serde_json::json!([]);
+        s["grants"] = serde_json::json!([]);
         assert!(note(&s).contains("未保存"));
-        assert!(verify_stop(&s).is_err());
+        assert!(maintenance::verify_stop(&s, false).is_err());
         s["revocationSaved"] = true.into();
         assert!(note(&s).contains("已保存此模式"));
-        assert!(verify_stop(&s).is_ok());
+        assert!(maintenance::verify_stop(&s, false).is_ok());
         s["recoveryRequired"] = true.into();
         assert!(note(&s).contains("还需恢复"));
         s["phoneId"] = "".into();

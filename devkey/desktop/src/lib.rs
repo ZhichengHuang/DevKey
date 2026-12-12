@@ -30,8 +30,11 @@ fn request(system: bool, kind: &str) -> Option<Value> {
     request_body(system, json!({"kind":kind}))
 }
 fn request_body(system: bool, body: Value) -> Option<Value> {
+    request_at(&home(system)?, body)
+}
+fn request_at(home: &std::path::Path, body: Value) -> Option<Value> {
     let kind = body["kind"].as_str()?;
-    let mut stream = UnixStream::connect(home(system)?.join("control.sock")).ok()?;
+    let mut stream = UnixStream::connect(home.join("control.sock")).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_secs(match kind {
             "stop" | "revoke-phone" => 45,
@@ -309,6 +312,7 @@ mod tests {
         h.wait_for("首次配对").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
         h.wait_for("检查网络设置").unwrap();
+        h.wait_for("升级与卸载检查").unwrap();
         h.wait_for("读取已配置环境").unwrap();
         h.wait_for("核对手机").unwrap();
         h.wait_for("撤销手机").unwrap();

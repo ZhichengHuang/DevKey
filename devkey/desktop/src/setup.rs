@@ -251,8 +251,9 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                     .child(action("检查网络设置", Some(Action::CheckNetwork)))
                     .child(action("停用并注销后台服务", Some(Action::Disable))),
             )
+            .child(view().flex_row().child(action("升级与卸载检查", Some(Action::Maintenance))))
             .child(
-                text("升级或卸载前请停用服务。配对和审计记录将保留。")
+                text("检查仅覆盖当前模式。升级或卸载前请停用服务。配对和审计记录将保留。")
                     .text_color(move || theme().muted_foreground),
             ),
     )
