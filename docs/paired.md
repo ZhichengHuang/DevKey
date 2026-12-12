@@ -93,3 +93,12 @@ DEVKEY_PAIRED_TEST=wake cargo test --locked --manifest-path devkey/Cargo.toml --
 - 在内部验收记录写明源码提交、应用摘要、Codex 与系统版本、设备类型、两轮结果、是否观察到 Face ID 及恢复后检查。避免上传原始日志、配对码、个人路径或设备编号。该测试不能自行证明手机密钥驻留 Secure Enclave、网络经公网转发、设备实际睡眠时长或系统代理真实改变，仍需单独记录和实机核验。
 
 自动化命令 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored` 使用真实 Codex 与临时签名密钥，验证同一套撤销检查。普通 `cargo test` 检查日志判定和模拟时钟，跳过真机测试。只看到自动化成功不能填写真机通过。
+
+## 真机检查票据申请
+
+使用已签名 iPhone、已配对的普通用户预览服务、真实 Codex CLI 和[预览 HTTPS 代理示例](network.md#选择代理开关)。先核实 get_deployment 的 preview 为 true，list_capabilities 中的 network.https 影响为 simulation，且原任务已结束。仅在私有的本机记录上做核对，不对外提供票据、配对码、推送令牌或设备标识。
+
+1. 按[票据流程](codex.md#按能力名申请和等待)提交一次申请。核对 Mac、iPhone 和 Codex 显示的完整编号、目标和核对码。重复相同调用后应仍只有一项。用另一条连接查询，确认看不到原申请。
+2. 保留手机上的旧页面。用 add_reason 更正说明，核对新码与原截止时间。验证旧票据的等待被拒，旧页面不能批准新内容。刷新并核对后拒绝。wait_for_approval 应返回 rejected。结束任务。
+3. 新建下一轮测试，用 wait_for_approval 等待期间在手机单次批准。核对 approved 和完整编号。仅用原编号执行一次，检查成功回执和 networkConfirmed。再次查询票据应为 lapsed 和 applied。结束后核对 Mac 预览已恢复，旧票据查询失败。
+4. 再单独验证等待中断开原 Codex 连接。确认申请被清理，手机迟到的批准无效。离线、拒绝或超时均不得自行扩大权限或重试。核实以上测试都没有改变实际系统代理。

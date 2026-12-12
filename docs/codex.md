@@ -65,6 +65,51 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 - 此结果只说明可申请的范围。它不会预先验证网络基线、读取服务商密钥或保留执行次数。实际权限以原连接 mac_current_task 中的状态、剩余时间和次数为准。休眠、撤销、结束任务或检查失败都可能提前终止。
 - 手机做决定前，Codex 不能指定 action，也不能要求把网络权限升级为会话权限。只执行用户明确需要的步骤。真实网络测试时必须核查恢复结果。
 
+## 按能力名申请和等待
+
+如果 Codex 已通过 list_capabilities 找到目标，可使用下列三个工具。它们沿用 ShipKey 的调用名称，在 Mac 上仍由同一套本机策略和 iPhone 签名决定权限。与后文的原生申请流程任选一种。同一任务不应重复提交。
+
+| 工具 | 参数示例 | 结果 |
+| --- | --- | --- |
+| request_capability | `{"capability":"network.https","why":"在预览环境验证 HTTPS 代理恢复"}` | 按完整 name 查找目标。只接受已登记的名称和说明，返回 requestId、ticket、checkCode、resource、state 等字段 |
+| add_reason | `{"ticket":"上次返回的票据","why":"只验证 HTTPS 代理开关和测试后的恢复"}` | 仅允许修改当前待审批申请的理由。文字改变后重新展示核对码，换用返回的新票据 |
+| wait_for_approval | `{"ticket":"最新票据","seconds":25}` | 查询手机决定，默认等待 25 秒，允许 0 到 50 的整数秒。0 只查一次。调用结束不会执行或续期 |
+
+调用 request_capability 前核对 get_deployment、get_status 和 mac_current_task。capability 是 list_capabilities 返回的完整 name。例如，gateway.models.openai 只能申请指定服务商的模型列表。gateway.models、gateway.grant 和任意命令都不接受。why 必须是一句不含凭据、控制字符或双向文本控制符的说明，最多 240 个 UTF-8 字节。不能额外指定主机、端口、权限等级、次数或审批期限。系统模式下的实际变更需要预先审核并安装系统服务。
+
+### 票据与申请编号
+
+- **requestId** 是完整申请编号。告诉用户编号、核对码、项目、目标、实际影响及理由。执行前使用 mac_current_task 核对 grant.scope.id 与 requestId 相同。
+- **ticket** 是当前连接中这一版申请的随机引用，只交给 add_reason 和 wait_for_approval。它不具备执行权限。无需复制给用户、手机或其他进程。MCP 的文本与 structuredContent 都含票据，客户端可能保存工具调用记录。DevKey 不把票据写入手机收件箱、状态快照或审计日志。
+- **checkCode** 方便用户查找申请。理由更新时会变化，不能代替票据、完整编号或手机签名。
+
+重复提交同一任务的相同目标和理由会返回现状。更正理由不会延长最初 120 秒的等待期限，最多可更正 3 次。旧签名和旧票据失效。仅在上次修改回复丢失、申请仍待审批时，可用紧邻上一版的票据和完全相同的新理由取回该次修改结果。若旧版客户端通过 mac_update_reason 修改理由，也会更换已有票据。回复不明时先用 mac_current_task 核实，必要时改用原始编号调用 mac_wait_for_approval，不要重新申请。
+
+### 读懂返回状态
+
+| state | taskState | 应如何继续 |
+| --- | --- | --- |
+| pending | waiting | 在原期限内使用最新 ticket 继续等待。核对理由和核对码，提醒用户在 iPhone 刷新 |
+| approved | active 且 remaining 大于零 | 先用 mac_current_task 核对状态、目标和回执。仅为用户原任务调用 mac_perform 或 provider_read_models，id 填完整 requestId |
+| rejected | denied | 停止当前步骤，不重新提交 |
+| lapsed | applied、spent、expired、revoked 或耗尽次数的 active | 不再执行。applied 表示测试设置可能仍在生效，需核对 networkConfirmed、回执和恢复。其他情况先核实原任务的实际结果 |
+
+decisionDeadline 是原审批截止时间。until 随任务阶段变化。mac_finish、连接断开、当前任务替换或服务重启后，原票据无法继续使用。紧急停止后不能凭票据继续查询或执行。此流程使用本机临时许可，approvalLink 为空，不兼容上游加密票据、跨连接查询、浏览器审批或常驻授权。
+
+### 演练票据流程
+
+先确保已登记预览目标，且没有未完成的任务。可交给 Codex 下面的指令。
+
+> 仅当确认 DevKey 是预览模式并列出了 network.https 时，使用 request_capability 申请一次模拟 HTTPS 代理测试。展示完整编号、核对码、理由和目标。使用 wait_for_approval 等待。获批后核对原任务，执行一次模拟开关，确认应用状态并调用 mac_finish 恢复。不要修改真实系统设置，不展示票据，不重发申请。
+
+以下自动化测试使用临时配置和模拟手机签名，覆盖更正、拒绝、超时、跨连接访问、迟到决定、真实 Codex CLI 与模拟代理恢复。真机验收另按[手机联调文档](paired.md#真机检查票据申请)操作。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager --bin devkey ticket
+cargo test --locked --manifest-path devkey/Cargo.toml --test preview codex_to_bridge_and_back
+cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
+```
+
 ## 等待手机决定
 
 先在已配对的 iPhone 上[开启前台等待](bridge.md#在前台等待申请)，也可以在创建申请后手动刷新。个人设备可选配[锁屏提醒](alerts.md)，Codex 无需接触设备令牌或开发者密钥。Codex 只提交一次申请。向用户展示结果中的 checkCode、完整的 scope.id 和目标。使用 [iPhone 申请列表](bridge.md#按核对码选择申请)核对时，短码只帮助定位。mac_status 和 mac_wait_for_approval 返回同一份申请的 checkCode。mac_current_task 对应的字段是 grant.checkCode。工具的 id 参数始终使用完整的申请编号。

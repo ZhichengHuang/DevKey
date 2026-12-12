@@ -34,6 +34,12 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 本版本的 Codex 测试会创建八个临时示例目标，检查六项模拟操作和两项外部模型列表的影响说明。用模拟手机核对代理申请等待、批准、生效、撤销时的可用次数。测试不会从钥匙串获取真实凭据或调用服务商。
 
+## 按能力名申请
+
+可按 source/docs/codex.md 使用 request_capability、add_reason 和 wait_for_approval。申请的目标从 list_capabilities 复制完整 name，等待用最新 ticket，执行用完整 requestId。更正理由后旧签名失效，核对新码并使用新票据。连接断开后无法取回原票据。不要把 ticket 发给他人。
+
+上面的 Codex CLI 测试还会对模拟 HTTPS 代理发起一次票据申请，核对更正后的签名、等待、单次使用、恢复及结束后拒绝访问。成功时日志包含 Codex tickets。
+
 ## 同一任务内避免重复审批
 
 先调用 mac_list_operations，按操作名检查 approvalPolicy 中的影响与次数上限。预览下的重启和网络设置均为模拟，单独启用的模型列表读取仍会访问外部接口。实际批准范围由 iPhone 决定。
