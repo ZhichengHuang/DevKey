@@ -63,7 +63,7 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 2. 调用 mac_request_network，例如 `{"operation":"network.socks","reason":"验证测试应用能否通过本机代理联网"}`。不要提供端口、命令或凭据。服务先自动检查初始设置，不符合条件时不会在手机产生新申请。
 3. 手机核对目标并批准一次。120 秒内未批准则申请过期。可用 [mac_wait_for_approval](codex.md#等待手机决定) 等待同一个 id，或调用 mac_status 立即查询。
 4. 状态变为 active 后，60 秒内调用 mac_perform，传 id 和唯一 callId。执行结果必须同时核对 ok、preview 与 state。相同 callId 返回原始执行回执，当前状态另查 mac_status。
-5. 每轮测试前用 mac_current_task 核对相同申请、目标和原回执。仅在 grant.state 为 applied、networkConfirmed 为 true 且 secondsLeft 足够时继续同一次网络测试。查询不延长时间。设置无法确认时停止，核查恢复结果。完成后立即调用 mac_finish。iPhone 也可以刷新并撤销。不要等待计时器作为正常收尾方式。
+5. 每轮测试前用 mac_current_task 核对相同申请、目标和原回执。仅在 grant.state 为 applied、networkConfirmed 为 true 且 secondsLeft 足够时继续同一次网络测试。查询不延长时间。设置无法确认时停止，核查恢复结果。完成后立即[按申请编号调用 mac_finish](codex.md#按编号结束任务)，核对结束回执。iPhone 也可以刷新并撤销。不要等待计时器作为正常收尾方式。
 
 ## 同一目标反复启用和恢复
 
@@ -77,11 +77,11 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 1. 按单次流程申请并说明为什么需要切换。手机核对目标及模式，选择多轮后，Mac 验证独立的 network-rounds 签名。等待期间显示 networkRounds 为 true 只表示支持此功能。以批准后的 mac_current_task 为准，核对 grant.state 为 active、grant.networkRounds 为 true、grant.remaining 大于零、secondsLeft 足够。记下 grant.until，后续不能延长。旧客户端或仅批准一次时不做第二次启用。
 2. 第一轮用 mac_perform 传 `{"id":"原申请编号","callId":"cycle-1"}`。核对 ok、auditRecorded、preview 和 state。用 mac_current_task 检查 appliedCallId 为 cycle-1、networkConfirmed 为 true、目标和期限正确，再验证应用流量。即使还有剩余次数，applied 时也不能再次启用。
 3. 若还有下一轮，调用 mac_restore_network，参数仍为 `{"id":"原申请编号","callId":"cycle-1"}`。只有本连接的当前轮次可以恢复。确认 restored、confirmedBeforeRestore 和 auditRecorded 都为 true。重新读取当前任务，确认权限仍为 active、appliedCallId 为空、剩余次数与时间足够、until 未变化。此时可以验证恢复后的连接行为。
-4. 下一轮沿用 id，使用新编号 cycle-2。旧编号只返回旧执行回执，旧恢复请求无法关闭新一轮。结束测试时直接 mac_finish，服务会尝试恢复并结束整项授权。不要为了用满次数而继续执行。两轮之间同样可以在手机撤销，撤销会取消全部剩余次数。
+4. 下一轮沿用 id，使用新编号 cycle-2。旧编号只返回旧执行回执，旧恢复请求无法关闭新一轮。结束测试时直接用原申请编号调用 mac_finish，服务会尝试恢复并结束整项授权。不要为了用满次数而继续执行。两轮之间同样可以在手机撤销，撤销会取消全部剩余次数。
 
 轮次之间恢复时，服务先恢复设置，再记录 network_restored 和本次申请的 round_restored。两条记录都写入成功才允许继续使用剩余授权。若任意一条写入失败，即使设置已恢复，auditRecorded 仍为 false，剩余次数为零。授权终止后不要通过重试继续启用。若看到 round_invalidated，检查原设置或恢复审计是否异常。恢复失败时优先处理 recoveryRequired。
 
-如响应丢失或核对失败，停止新的启用，查询 mac_current_task 并核对本地设置。不要自动重发恢复请求。确认仍是自己的任务后用 mac_finish 收尾。出现恢复冲突时按[恢复与限制](#恢复与限制)在 Mac 处理。切换期间可能断网，务必保留 Mac 本地控制。多轮模式也无法代替系统要求的 VPN 或隐私授权。
+如响应丢失或核对失败，停止新的启用，查询 mac_current_task 并核对本地设置。不要自动重发恢复请求。确认仍是自己的任务后用原申请编号调用 mac_finish 收尾。出现恢复冲突时按[恢复与限制](#恢复与限制)在 Mac 处理。切换期间可能断网，务必保留 Mac 本地控制。多轮模式也无法代替系统要求的 VPN 或隐私授权。
 
 ## 休眠和授权截止时间
 
@@ -92,6 +92,8 @@ Mac 服务比较包含睡眠时间和仅在清醒时推进的两种时钟。两�
 [已配对设备验收](paired.md)提供 Codex、iPhone 主动撤销和实际睡眠的两轮联调命令。安装公证版后可按[系统网络实机验收](system-network.md)分别核验五种网络操作的拒绝、正常结束和手机撤销，再检查[多轮启用与轮次间撤销](system-network.md#多轮启用与轮次间撤销)。mac_status 的 revokedByPhone 字段仅在对应申请已通过手机撤销签名验证并执行撤销时为 true。
 
 ## 恢复与限制
+
+单次或多轮执行结果的审计写入失败时，服务会耗尽本次授权并尝试恢复。即使 mac_perform 返回 ok 为 true，只要 auditRecorded 为 false，就不能继续使用该网络设置。请在 Mac 核对实际状态，报告审计缺失。结束时用原申请编号取得结束回执，该回执无法补写执行时的审计事件。
 
 全机同时只允许一个 DevKey 网络测试。写入设置前先同步恢复记录 pending-network.json。服务每秒检查到期时间。单次从执行开始计时，多轮从批准开始计时，约 300 秒后尝试恢复。连接断开、mac_finish、撤销、紧急停止或检测到时钟回拨也会尝试恢复。服务异常退出时，下次启动先取得独占锁，再处理恢复记录，最后加载授权配置和测试策略。配置损坏时仍会尝试撤销旧变更，随后拒绝新任务。遇到正在连接或断开的 VPN，恢复流程短暂等待状态稳定，无法确认时保留记录。设备休眠、服务未运行、系统命令阻塞或操作系统拒绝时无法保证精确恢复时间。
 

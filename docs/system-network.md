@@ -55,7 +55,7 @@ export DEVKEY_SYSTEM_TARGET='network.socks:system|Wi-Fi|127.0.0.1:1080|300s'
 DEVKEY_SYSTEM_END=deny cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
 ```
 
-**第二轮，正常结束。** 在 Mac 输入 `APPLY`，核对手机上的新申请并批准一次。测试在确认变更后立即通过 mac_finish 结束会话并核验恢复。
+**第二轮，正常结束。** 在 Mac 输入 `APPLY`，核对手机上的新申请并批准一次。测试在确认变更后立即用完整申请编号调用 mac_finish，核对结束回执中的模式、申请编号、执行编号、审计结果和本次恢复标记，再独立核验实际设置与服务状态。
 
 ```sh
 DEVKEY_SYSTEM_END=finish cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
@@ -92,7 +92,7 @@ DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Carg
 ## 失败或断线时
 
 - 在 Mac 检查系统设置和 `"$helper" --system status`。手机可达时撤销原申请。如仍未恢复或状态不确定，在 Mac 点击紧急停止，或运行 `"$helper" --system stop`。这会停止该服务的所有授权。
-- 测试发现回执异常、检查失败或等待超时后会尝试 mac_finish，并再次检查恢复状态。进程被强制终止、服务失联或设备休眠时无法保证执行这一步。不要依赖手机连接或 300 秒时限来保证恢复。
+- 测试在核实申请归属后，即使执行回执异常、检查失败或等待超时也会尝试[按编号结束任务](codex.md#按编号结束任务)，并独立检查恢复状态。若申请本身无法核实，测试不会发送空参数结束命令，必须在 Mac 复核。进程被强制终止、服务失联或设备休眠时无法保证执行这一步。不要依赖手机连接或 300 秒时限来保证恢复。
 - 如有残留，按[恢复说明](network.md#恢复与限制)人工核对并恢复到记录的初始设置。保留 pending-network.json。确认恢复、检查失败原因后再重新启用服务。普通用户无法读取相关系统设置时应中止验收，勿提权运行测试或放宽策略文件权限。
 
 ## 判断结果
