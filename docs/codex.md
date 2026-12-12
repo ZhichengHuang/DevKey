@@ -6,8 +6,50 @@
 
 1. 先按[安装说明](install.md)启用普通用户预览服务，配对 iPhone。合并桌面复制的 MCP 配置，确保服务和 Codex 使用同一版本的辅助程序。系统版和预览版的配对码不同。
 2. 将[项目操作说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md，保留项目已有规则。如果已经接入旧版，请更新该段并重启 Codex 连接。升级前先结束原任务，核实网络已恢复。
-3. 运行 `codex mcp list`，确认 devkey 已启用。在新会话中让 Codex 只调用 mac_list_operations 和 mac_current_task，检查项目和 preview。首次连接应看到 grant 为 null。mac_current_task 不需要输入申请编号，不产生审批请求。
+3. 运行 `codex mcp list`，确认 devkey 已启用。在新会话中先执行下方[只读检查](#只读检查)，核对项目、模式和已有任务。首次连接应看到 get_status 的 task 和 mac_current_task 的 grant 均为 null。
 4. 使用模拟环境先演练一次。手机看到非预期目标时拒绝。旧版工具找不到 mac_current_task 时停止相关操作并检查版本。不要因为找不到旧回执就重新执行。
+
+## 只读检查
+
+首次接入或升级后，可把这段话直接发给 Codex。
+
+> 只使用 devkey MCP 的 get_deployment、list_capabilities、get_status 和 mac_current_task，参数都传空对象。报告项目、预览或系统模式、手机是否已撤销、是否有网络待恢复、有哪些真实外部请求和系统变更、当前连接是否还有待确认或可用的申请。不要发起申请、执行操作或结束原任务。
+
+前三个工具沿用 [ShipKey 工具名](acceptance.md#agent-请求与审批)，在 DevKey 上查询本机服务。MCP 同时提供 JSON 文本和内容相同的 structuredContent，工具标记为只读。不传项目、申请编号、会话标识或凭据，额外参数会被拒绝。它们不会取用钥匙串、访问外部接口、申请或续期。正常的超时、唤醒撤销和恢复检查仍然生效。
+
+| 工具 | 重点字段 | 用法 |
+| --- | --- | --- |
+| get_deployment | name、preview、app、phoneRevoked、stopped、recoveryRequired | 核实项目标签、服务模式及本地阻塞原因。紧急停止或手机被撤销后仍可查询。任一阻塞标志为真时停止相关操作，在 Mac 处理 |
+| list_capabilities | capabilities 中每个目标的 operation、resource、provider、tier、worst、requestTool、policy、temporaryUses | 核对目标、影响和本连接剩余使用次数。服务商分别列出，暂停环境后对应目标会消失。只列配置，不检查实际网络基线 |
+| get_status | waiting、liveGrants、task.state、task.temporaryUses、task.secondsLeft | 查看当前连接最近的任务。waiting 只返回申请编号、能力名和截止时间。liveGrants 为 1 表示存在未到期且仍有次数的批准。不能用这个字段判定网络状态或调用是否成功 |
+
+scope 固定为 macConnection。name 和 env 使用 Mac 的项目标签。同名项目没有共享权限。app 为真只表示登记的手机尚未撤销，无法证明手机在线、推送已送达或隧道可用。approvalMethod 是 pairedIPhone，newEnvironments 为 localPairingRequired。没有网页审批入口，approvalPage 为 null，profiles 为空，deployApprovals 为 false。这里不查询远程 Cloudflare 部署，也不提供 ShipKey 云端环境身份和令牌互换。
+
+### 风险和有效期
+
+风险等级由 DevKey 根据操作影响给出，用来提醒操作者核对后果，不改变权限，也不能替代审批。
+
+- green 只模拟测试服务重启或网络设置。它不能证明真实操作可用。
+- yellow 会读取真实外部模型列表，即使在预览模式也会向指定服务商发出请求。gateway.models.openai 和 gateway.models.anthropic 分开计数，调用时使用原始 provider 字段。
+- red 会重启真实测试服务或改变 Mac 网络配置，可能中断连接、重定向流量或丢失未保存状态。先确认本机恢复方式。
+
+mode 为 once 时只允许单次使用。task 表示 iPhone 可为本次测试任务选择单次或有限次数的会话许可。policy.options 给出手机可选的上限。DevKey 没有跨连接常驻权限，held 为 false，get_status 的 capabilities.held 列表为空，approval 为 null，renewsWithoutOwner 为 false。临时批准请看 temporaryUses。只读结果不含申请理由、核对码、其他连接的任务或签发器令牌。
+
+以一次代理测试为例，等待手机决定时 liveGrants 为 0。单次批准后为 1。执行成功后 task.state 变成 applied，liveGrants 和 temporaryUses 都变为 0。此时 secondsLeft 表示到恢复期限的剩余秒数。继续测试前仍要用 mac_current_task 核对原编号、回执和 networkConfirmed。不得因为没有剩余次数就重新切换代理。结束任务后 task 为空，换连接也看不到原任务。
+
+### 项目说明补充
+
+可将下段合并到已有的[项目操作说明](../devkey/codex/AGENTS.example.md)中。
+
+> 执行 DevKey 任务前，用 get_deployment 核对项目、模式与阻塞标志，用 list_capabilities 检查具体资源和最坏影响。用 get_status 查本连接的等待状态与剩余次数。若任务已经存在，先用 mac_current_task 核实同一目标、编号、回执及网络状态。只读查询不能代替用户批准。目标、模式、执行结果或停止状态不明时不要重试变更。
+
+在源码根目录复测，最后一项需要 Codex CLI，使用临时配置和模拟手机。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager discovery
+cargo test --locked --manifest-path devkey/Cargo.toml --test preview
+cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
+```
 
 ## 申请前核对操作影响
 

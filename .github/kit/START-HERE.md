@@ -28,6 +28,12 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --ignored --nocapture
 ```
 
+## 先做只读检查
+
+在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
+
+本版本的 Codex 测试会创建八个临时示例目标，检查六项模拟操作和两项外部模型列表的影响说明。用模拟手机核对代理申请等待、批准、生效、撤销时的可用次数。测试不会从钥匙串获取真实凭据或调用服务商。
+
 ## 同一任务内避免重复审批
 
 先调用 mac_list_operations，按操作名检查 approvalPolicy 中的影响与次数上限。预览下的重启和网络设置均为模拟，单独启用的模型列表读取仍会访问外部接口。实际批准范围由 iPhone 决定。

@@ -28,7 +28,7 @@ shasum -a 256 --check SHA256SUMS
 3. 如需模拟五种网络申请，初始化后、启用后台服务前点「创建网络测试示例」。它只会新建 ~/.devkey/network.json。已有策略会保留。如只想登记个别目标，跳过此按钮并按[网络测试](network.md#选择代理开关)准备策略。
 4. 点击「启用后台服务」。macOS 如果提示需要批准，进入「系统设置 → 通用 → 登录项与扩展」核对开发者与应用，在同意后回到应用再次点击启用。注册状态只表示 macOS 是否允许任务运行，授权服务在线状态请看概览。
 5. 服务在线并配置 HTTPS 通道后，可以在接入设置中[显示二维码并用 iPhone 扫码](bridge.md#扫码连接-mac)。也可点击「复制配对码」，把整行交给手机，在手机输入对应域名及配对码，刷新并确认 Mac ID。iPhone 支持[切换最多 8 条连接](bridge.md#在-iphone-切换多台-mac)。同一台 Mac 的预览和系统模式要分别添加。
-6. 点击「复制 Codex 配置」，核对绝对路径，将内容合并到 ~/.codex/config.toml。若已存在 mcp_servers.devkey，更新该表，避免重复声明。重启 Codex 会话，使用 `codex mcp list` 检查注册。把[调用说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md。确认 mac_list_operations 的 preview 标志与预期一致。首次接入时按[Codex 演练](codex.md)验证 mac_current_task 可用。
+6. 点击「复制 Codex 配置」，核对绝对路径，将内容合并到 ~/.codex/config.toml。若已存在 mcp_servers.devkey，更新该表，避免重复声明。重启 Codex 会话，使用 `codex mcp list` 检查注册。把[调用说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md。首次接入或升级后按[Codex 只读检查](codex.md#只读检查)核对 get_deployment 和 mac_list_operations 的项目及 preview 标志与预期一致，再验证 mac_current_task 可用。
 
 退出桌面窗口不会停止后台授权服务和手机桥。可选的[桌面提醒](alerts.md#从-mac-桌面启动)需要应用保持运行。「紧急停止」会撤销授权并尝试恢复网络，服务在本次运行中保持停止状态。需要重新启用时，先停用并注销，再注册。不要同时手动启动同一模式下的服务。
 

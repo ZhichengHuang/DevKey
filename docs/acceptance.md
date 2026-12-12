@@ -4,7 +4,7 @@
 
 | 范围 | 当前证据 | 正式交付前还需验证或实现 |
 | --- | --- | --- |
-| Codex 和 Mac 授权 | Codex CLI 发现工具、[操作影响及审批上限](codex.md#申请前核对操作影响)、MCP 实际调用、[同一连接找回申请与历史回执](codex.md)、跨连接隔离、[更正理由和拒绝旧签名](codex.md#补充等待中的申请理由)、可指定时长的只读等待、断开辅助程序后拒绝迟到审批、撤销后重复请求不再发起审批、两次模拟重启共用一次批准、加密 HTTP 桥、模拟审批、撤销和恢复测试 | Codex 实际任务、账户隔离、安装后最小权限验证、[真机撤销与唤醒联调](paired.md)、[手机旧页面与理由更新](paired.md#真机检查理由更新) |
+| Codex 和 Mac 授权 | Codex CLI [本地部署、逐目标风险和本连接权限查询](codex.md#只读检查)、[操作影响及审批上限](codex.md#申请前核对操作影响)、MCP 实际调用、[同一连接找回申请与历史回执](codex.md)、跨连接隔离、[更正理由和拒绝旧签名](codex.md#补充等待中的申请理由)、可指定时长的只读等待、断开辅助程序后拒绝迟到审批、撤销后重复请求不再发起审批、两次模拟重启共用一次批准、加密 HTTP 桥、模拟审批、撤销和恢复测试 | Codex 实际任务、账户隔离、安装后最小权限验证、[真机撤销与唤醒联调](paired.md)、[手机旧页面与理由更新](paired.md#真机检查理由更新) |
 | 网络与服务 | Codex 下五类网络各三种模拟场景、[HTTP 与 HTTPS 同端口签名隔离和重启恢复](network.md#选择代理开关)、实机入口的错误目标与失败清理检查、模拟预检、进程强制终止与重启、损坏策略、互斥锁、冲突恢复、模拟休眠与写入前过期、输出管道超时和 macOS 输出解析测试 | 隔离 Apple Silicon Mac [逐项核验真实网络变更与恢复](system-network.md)、服务重启、睡眠恢复、崩溃重启和卸载前恢复 |
 | iPhone | Rust iOS 目标检查、模拟器安装和启动、[配对二维码独立解码及链接核对](bridge.md#扫码连接-mac)、错误模式拒绝与模拟钥匙串验证、签名协议、前台等待的模拟时钟与生命周期测试、界面到 Mac 内存加密查询、[核对码与多申请选择](bridge.md#按核对码选择申请)、拒绝、单次批准、撤销、迟到回执与[会话结束后核实决定](bridge.md#核实上次决定)测试、双 Mac 内存加密互操作及跨机签名拒绝、旧记录迁移与界面切换测试、预览换机、旧密钥拒绝、撤销副本恢复、临时目录中的系统策略换机测试 | 签名安装、Face ID 取消与重录、[真机相机与扫码连接](bridge.md#扫码验收)、[真机多申请验收](paired.md#真机检查多条申请)、[真机核实已结束的决定](paired.md#真机核实已结束的决定)、[真机前台等待与中断](paired.md#真机检查前台等待)、[真机双连接与钥匙串迁移](bridge.md#双连接验收)、同一服务支持多部手机、[真机撤销、换机和重启复核](devices.md#复核与真机验收)，正式版管理员路径与策略保留检查 |
 | [个人 APNs 提醒](alerts.md) | [桌面启动与切换模式](alerts.md#从-mac-桌面启动)的界面测试、等待期间关闭父进程管道、模式错误时拒绝读取钥匙串、本地签名登记和关闭、加密交互、发送进程隔离、过期与重放拒绝、ES256 验签、内存 HTTP/2 固定通知和签名权限匹配测试 | [真机登记、锁屏送达和停用](alerts.md#真机验收)、真实桌面退出与强制退出、钥匙串访问控制、跨网验证和多人中继 |
@@ -53,13 +53,13 @@ bash .github/kit/test-package.sh
 
 ### Agent 请求与审批
 
-按上游 [MCP 工具定义](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer/src/mcp-tools.ts)逐项对照 [DevKey 工具](../devkey/src/main.rs)。下表列出相近的用户操作。两套工具的名称、输入、凭据和授权范围不同，现有 ShipKey 客户端无法直接切换到 DevKey。
+按上游 [MCP 工具定义](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer/src/mcp-tools.ts)逐项对照 [DevKey 工具](../devkey/src/main.rs)。下表列出相近的用户操作。前三项沿用上游名称并接受空对象，返回本机数据，保留原有 Mac 任务接口。两套服务的身份、权限范围及其他工具仍有差异，现有 ShipKey 客户端无法直接切换到 DevKey。
 
 | ShipKey 工具 | DevKey 已能验证的操作 | 迁移缺口 |
 | --- | --- | --- |
-| get_deployment | mac_list_operations 可查看当前项目和模式 | 云端部署信息、注册要求与授权配置列表 |
-| list_capabilities | mac_list_operations 列出预设操作、可选模型列表、模拟或实际影响、手机批准选项与上限 | 上游环境级能力、风险分级与长期授权选择 |
-| get_status | mac_status 查询一个申请，mac_current_task 查看同一连接最近的任务 | 跨容器的环境级持有权限与续期窗口 |
+| get_deployment | [get_deployment](codex.md#只读检查) 查询本机项目、服务模式、审批入口、配对要求及停止和恢复标志 | 云端部署信息、网页审批、环境注册码与授权配置列表 |
+| list_capabilities | [list_capabilities](codex.md#风险和有效期) 按目标列出影响、风险、最坏后果、手机选项及剩余次数，与 mac_list_operations 共用策略 | 上游清单定义的环境级能力、自定义风险与长期授权 |
+| get_status | [get_status](codex.md#只读检查) 汇总本连接的等待申请、可用次数及终态，mac_current_task 可进一步核对回执 | 跨容器的环境级持有权限与续期窗口 |
 | request_grant | [预览签发器](grants.md)可用本机独立管道申请测试令牌，终端和手机支持 DevKey 核对码 | 远程注册、配置选择、审批链接、上游核对码兼容及独立票据 |
 | request_capability | mac_request、mac_request_network 和 provider_request_models 分别提交具体操作 | 独立的环境能力申请及获批后的持久化 |
 | add_reason | [mac_update_reason](codex.md#补充等待中的申请理由) 支持同一连接更正待审批理由，原期限不变、旧签名失效 | 上游票据、无理由申请、理由变化提醒的真机送达及联调 |
