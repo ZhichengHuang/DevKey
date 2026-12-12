@@ -157,6 +157,10 @@ supports_websockets = false
         assert_eq!(tools.len(), expected.len());
         assert!(expected.iter().all(|key| tools.contains_key(*key)));
     } else {
+        assert_eq!(
+            tools["mac_finish"]["inputSchema"]["properties"]["id"]["type"],
+            "string"
+        );
         assert!(!tools.contains_key("request_grant"));
         assert!(!tools.contains_key("check_deploy"));
         for name in [
@@ -327,7 +331,12 @@ pub fn probe(
     );
     assert!(!journal.try_exists().unwrap(), "restoration incomplete");
     tool(800, "mac_perform", json!({"id":id,"callId":"after"}), false);
-    assert_eq!(tool(801, "mac_finish", json!({}), true)["finished"], true);
+    let done = tool(801, "mac_finish", json!({"id":id}), true);
+    assert_eq!(
+        done,
+        json!({"finished":true,"preview":true,"id":id,"stateBeforeFinish":"revoked",
+        "auditRecorded":true,"restoredOnFinish":false,"appliedCallId":null})
+    );
     let events = BufReader::new(audit.take(65537))
         .lines()
         .map(|line| serde_json::from_str(&line.unwrap()).expect("invalid event"))

@@ -132,8 +132,9 @@ impl Plan<'_> {
         };
         let reason = format!("Codex {mode}验收 · {operation} · {end}");
         let mut seq = base + 1;
-        // Always attempt finish before propagating a failed observation,
-        // interrupted RPC or timeout. Also verify recovery on failure.
+        // Only ever finish the verified task, even when an RPC panics.
+        let mut finish_id = None;
+        let mut last_call = None;
         let attempt = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
             let proposed = tool(
                 seq,
@@ -163,6 +164,7 @@ impl Plan<'_> {
                     && scope.deadline - at <= 120,
                 "unexpected approval scope"
             );
+            finish_id = Some(scope.id.clone());
             if self.end == End::Deny {
                 prompt(&scope, "deny");
                 return wait(tool, &scope, "waiting", "denied", scope.deadline, &mut seq)
@@ -190,6 +192,7 @@ impl Plan<'_> {
             for round in 1..=uses {
                 ensure!(now() < deadline, "grant expired during observation");
                 let call = random();
+                last_call = Some(call.clone());
                 let args = json!({"id":scope.id,"callId":call});
                 let remaining = uses - round;
                 seq += 1;
@@ -285,16 +288,33 @@ impl Plan<'_> {
             }
             Ok(())
         }));
-        let finish = catch_unwind(AssertUnwindSafe(|| {
-            tool(base + 800, "mac_finish", json!({}), true)
-        }));
+        let finish = finish_id.as_ref().map(|id| {
+            catch_unwind(AssertUnwindSafe(|| {
+                tool(base + 800, "mac_finish", json!({"id":id}), true)
+            }))
+        });
         observe(Step::Restored, None)
             .context("未能独立确认网络恢复。请立即在 Mac 上核查系统设置，保留恢复记录")?;
-        ensure!(
-            finish.is_ok_and(|r| r["finished"] == true),
-            "service did not confirm finish"
-        );
         attempt.map_err(|_| anyhow::anyhow!("Codex call interrupted"))??;
+        let done = finish
+            .and_then(Result::ok)
+            .context("missing finish receipt")?;
+        let state = match self.end {
+            End::Deny => "denied",
+            End::Revoke | End::BetweenRevoke => "revoked",
+            End::Finish | End::Rounds => "applied",
+        };
+        let restore = state == "applied";
+        ensure!(
+            done["finished"] == true
+                && done["auditRecorded"] == true
+                && done["id"] == json!(finish_id)
+                && done["preview"] == self.preview
+                && done["stateBeforeFinish"] == state
+                && done["restoredOnFinish"] == restore
+                && done.get("appliedCallId") == Some(&json!(last_call.filter(|_| restore))),
+            "wrong or incomplete network finish receipt"
+        );
         Ok(())
     }
 }

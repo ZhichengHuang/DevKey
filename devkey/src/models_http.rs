@@ -231,7 +231,11 @@ mod tests {
                     json!({"id":"test"}),
                     json!({"external":true,"provider":"anthropic","models":["alpha","beta-2"],"state":"spent","extra":"never"}),
                 ),
-                ("mac_finish", json!({}), json!({})),
+                (
+                    "mac_finish",
+                    json!({"id":"test"}),
+                    json!({"id":"test","finished":true,"auditRecorded":true}),
+                ),
             ] {
                 let req = line(&mut client, MAX).await.unwrap().unwrap();
                 assert_eq!(req, json!({"kind":"tool","name":name,"args":args}));

@@ -192,6 +192,9 @@ pub struct Manager<H> {
     handler: H,
     grants: BTreeMap<String, Grant>,
     current_tasks: HashMap<String, String>,
+    // At most one non-authorizing receipt per live connection. Never in
+    // snapshots or phone responses. Cleared on a new task or disconnect.
+    finished_tasks: HashMap<String, Value>,
     nonces: HashMap<String, u64>,
     alerts: Option<alerts::Channel>,
     recent: receipts::Recent,
@@ -220,6 +223,7 @@ impl<H: Handler> Manager<H> {
             handler,
             grants: BTreeMap::new(),
             current_tasks: HashMap::new(),
+            finished_tasks: HashMap::new(),
             nonces: HashMap::new(),
             alerts: None,
             recent: receipts::Recent::default(),
@@ -330,20 +334,73 @@ impl<H: Handler> Manager<H> {
         }
     }
     pub fn finish(&mut self, session: &str) {
+        self.retire_session(session);
+    }
+
+    // Failure to log must never prevent revocation or network recovery.
+    fn retire_session(&mut self, session: &str) -> bool {
+        self.finished_tasks.remove(session);
         self.current_tasks.remove(session);
+        let mut recorded = true;
         self.grants.retain(|id, g| {
             if g.scope.session == session {
                 self.recent.finish(g);
-                let _ = self.handler.record(now(), id, "finished");
+                recorded &= self.handler.record(now(), id, "finished").is_ok();
                 false
             } else {
                 true
             }
         });
-        if !self.stopped {
-            self.restore_if_idle();
+        if !self.stopped && self.recovery_required() {
+            let restored_and_logged = self.restore_if_idle();
+            recorded &= restored_and_logged;
         }
+        recorded
     }
+
+    // The authority lock spans comparison, cleanup and receipt publication.
+    // A delayed retry must never tear down a newer task on this connection.
+    fn finish_task(&mut self, session: &str, id: &str) -> Result<Value> {
+        if let Some(receipt) = self.finished_tasks.get(session) {
+            ensure!(receipt["id"] == id, "current task required");
+            return Ok(receipt.clone());
+        }
+        let g = self
+            .current_tasks
+            .get(session)
+            .filter(|current| current.as_str() == id)
+            .and_then(|key| self.grants.get(key))
+            .filter(|g| g.scope.session == session && g.scope.operation != GATEWAY)
+            .context("current task required")?;
+        ensure!(
+            !self
+                .grants
+                .values()
+                .any(|other| other.scope.session == session && other.scope.operation == GATEWAY),
+            "separate gateway session required"
+        );
+        let state = g.state;
+        let applied = g.applied_call.clone();
+        if state == "applied" {
+            let (target, preview) = Network::parse(&g.scope.operation, &g.scope.resource)
+                .context("invalid network task")?;
+            ensure!(
+                applied.is_some()
+                    && preview == (self.config.service == "preview")
+                    && self.network.as_ref().and_then(|n| n.pending()) == Some(&target),
+                "network recovery record mismatch"
+            );
+        }
+        let recorded = self.retire_session(session);
+        ensure!(!self.recovery_required(), "network recovery required");
+        let receipt = json!({"finished":true, "id":id, "preview":self.config.service=="preview",
+            "stateBeforeFinish":state, "appliedCallId":applied, "restoredOnFinish":state=="applied",
+            "auditRecorded":recorded});
+        self.finished_tasks
+            .insert(session.to_owned(), receipt.clone());
+        Ok(receipt)
+    }
+
     pub fn phone_id(&self) -> &str {
         &self.phone_id
     }
@@ -605,6 +662,7 @@ impl<H: Handler> Manager<H> {
             deadline: at + DECISION_SECONDS,
         };
         self.handler.record(at, &id, "requested")?;
+        self.finished_tasks.remove(session);
         let g = Grant {
             check_code: scope.check_code(),
             reason_revision: 0,
@@ -831,6 +889,7 @@ impl<H: Handler> Manager<H> {
     fn native_tool(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
         let fields = args.as_object().context("expected object")?;
         let allowed: &[&str] = match name {
+            "mac_finish" if !fields.is_empty() => &["id"],
             "mac_list_operations" | "mac_current_task" | "mac_finish" => &[],
             "request_capability" => &["capability", "why"],
             "add_reason" => &["ticket", "why"],
@@ -852,6 +911,9 @@ impl<H: Handler> Manager<H> {
             "mac_current_task" => return self.current_task(session, at),
             "mac_list_operations" => return Ok(self.operations()),
             "mac_finish" => {
+                if let Some(id) = args["id"].as_str() {
+                    return self.finish_task(session, id);
+                }
                 self.finish(session);
                 ensure!(!self.recovery_required(), "network recovery required");
                 return Ok(json!({"finished":true}));
@@ -970,7 +1032,9 @@ impl<H: Handler> Manager<H> {
             .handler
             .record(at, id, if ok { "completed" } else { "failed" })
             .is_ok();
-        if repeated && (!ok || !recorded) {
+        // Never keep a change applied or allow more attempts if its
+        // completion could not be audited, even for a single-use change.
+        if !recorded || (repeated && !ok) {
             g.close("spent");
         }
         let result = json!({"ok":ok,"auditRecorded":recorded,"preview":self.config.service=="preview","remaining":g.remaining,"callId":call,"state":g.state,"until":g.until});

@@ -2576,3 +2576,190 @@ fn either_missing_restore_event_ends_round_authority_without_blocking_recovery()
         );
     }
 }
+
+#[test]
+fn guarded_finish_only_accepts_the_current_connection_and_request() {
+    let (mut m, s, t) = setup(Fake::default());
+    let close = json!({"id":s.id});
+    for bad in [
+        json!({"id":null}),
+        json!({"id":""}),
+        json!({"id":random()}),
+        json!({"id":s.id,"extra":false}),
+        json!({"ticket":s.id}),
+        json!(false),
+    ] {
+        assert!(m.local("session", "mac_finish", bad, t).is_err());
+    }
+    assert!(m.local("other", "mac_finish", close.clone(), t).is_err());
+    assert_eq!(m.snapshot()["grants"][0]["state"], "waiting");
+    let receipt = m.local("session", "mac_finish", close.clone(), t).unwrap();
+    assert_eq!(
+        receipt,
+        json!({"finished":true,"id":s.id,"stateBeforeFinish":"waiting",
+        "preview":true,"appliedCallId":null,"restoredOnFinish":false,"auditRecorded":true})
+    );
+    assert!(m.phone(sign(&s, "once"), t).is_err());
+    assert!(m.local("other", "mac_finish", close.clone(), t).is_err());
+    assert_eq!(
+        m.local("session", "mac_finish", close.clone(), t).unwrap(),
+        receipt
+    );
+    assert!(!m.snapshot().to_string().contains(&s.id));
+    assert!(
+        m.local("session", "mac_current_task", json!({}), t)
+            .unwrap()["grant"]
+            .is_null()
+    );
+    let next = m
+        .local("session", "mac_request", json!({"reason":"test"}), t)
+        .unwrap();
+    let newer: Scope = serde_json::from_value(next["scope"].clone()).unwrap();
+    assert_ne!(s.id, newer.id);
+    m.phone(sign(&newer, "session"), t).unwrap();
+    assert!(m.local("session", "mac_finish", close, t).is_err());
+    assert_eq!(m.snapshot()["grants"][0]["remaining"], 10);
+    let finish = json!({"id":newer.id});
+    assert_eq!(
+        m.local("session", "mac_finish", finish.clone(), t).unwrap()["stateBeforeFinish"],
+        "active"
+    );
+    m.finish("session");
+    assert!(m.local("session", "mac_finish", finish, t).is_err());
+}
+
+#[test]
+fn guarded_finish_replays_no_effects_and_does_not_touch_another_network_task() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (mut m, s, t) = applied(&dir, &d);
+    let second = m
+        .local("b", "mac_request", json!({"reason":"separate removal"}), t)
+        .unwrap();
+    let args = json!({"id":second["scope"]["id"]});
+    let done = m.local("b", "mac_finish", args.clone(), t).unwrap();
+    assert_eq!(done["restoredOnFinish"], false);
+    assert!(d.0.load(Ordering::SeqCst));
+    let finish = json!({"id":s.id});
+    let result = m.local("a", "mac_finish", finish.clone(), t).unwrap();
+    assert_eq!(
+        result,
+        json!({"finished":true,"preview":true,"id":s.id,"appliedCallId":"a1",
+        "stateBeforeFinish":"applied","auditRecorded":true,"restoredOnFinish":true})
+    );
+    assert!(!d.0.load(Ordering::SeqCst));
+    let grant = m
+        .local(
+            "c",
+            "mac_request_network",
+            json!({"operation":"network.dns","reason":"next"}),
+            t,
+        )
+        .unwrap();
+    let scope: Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
+    m.phone(sign(&scope, "once"), t).unwrap();
+    m.local(
+        "c",
+        "mac_perform",
+        json!({"id":scope.id,"callId":"third"}),
+        t,
+    )
+    .unwrap();
+    assert_eq!(m.local("a", "mac_finish", finish, t).unwrap(), result);
+    assert_eq!(m.local("b", "mac_finish", args, t).unwrap(), done);
+    assert!(d.0.load(Ordering::SeqCst));
+    assert_eq!(
+        m.local("c", "mac_current_task", json!({}), t).unwrap()["networkConfirmed"],
+        true
+    );
+    m.finish("c");
+    assert!(!d.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn guarded_finish_reports_partial_audit_but_never_caches_failed_recovery() {
+    for event in ["network_restored", "finished", "conflict"] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let (mut m, s, t) = applied_with(
+            &dir,
+            &d,
+            Fake {
+                lost_event: Some(event),
+                ..Fake::default()
+            },
+        );
+        d.1.store(event == "conflict", Ordering::SeqCst);
+        let close = json!({"id":s.id});
+        let result = m.local("a", "mac_finish", close.clone(), t);
+        if event == "conflict" {
+            assert!(result.is_err());
+            assert!(d.0.load(Ordering::SeqCst));
+            assert_eq!(m.snapshot()["recoveryRequired"], true);
+            assert_eq!(m.snapshot()["stopped"], true);
+            assert!(m.local("a", "mac_finish", close, t).is_err());
+            d.1.store(false, Ordering::SeqCst);
+            m.stop();
+        } else {
+            let receipt = result.unwrap();
+            assert_eq!(receipt["auditRecorded"], false);
+            assert_eq!(receipt["restoredOnFinish"], true);
+            assert_eq!(m.local("a", "mac_finish", close, t).unwrap(), receipt);
+        }
+        assert!(!d.0.load(Ordering::SeqCst));
+        assert!(!dir.0.join("pending-network.json").exists());
+    }
+}
+
+#[test]
+fn missing_completion_audit_ends_restart_session_and_restores_one_shot_network() {
+    let fake = Fake {
+        lost_event: Some("completed"),
+        ..Fake::default()
+    };
+    let (mut m, s, t) = setup(fake.clone());
+    m.phone(sign(&s, "session"), t).unwrap();
+    let args = json!({"id":s.id,"callId":"first"});
+    let first = m.local("session", "mac_perform", args.clone(), t).unwrap();
+    assert_eq!(first["ok"], true);
+    assert_eq!(first["auditRecorded"], false);
+    assert_eq!(first["remaining"], 0);
+    assert_eq!(first["state"], "spent");
+    assert_eq!(m.local("session", "mac_perform", args, t).unwrap(), first);
+    assert!(
+        m.local(
+            "session",
+            "mac_perform",
+            json!({"id":s.id,"callId":"second"}),
+            t
+        )
+        .is_err()
+    );
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    let dir = Temp::new();
+    let d = Driver::default();
+    let mut m = Manager::new(config(), fake, false)
+        .unwrap()
+        .with_network(controller(&dir, &d));
+    let grant = m
+        .local(
+            "a",
+            "mac_request_network",
+            json!({"operation":"network.dns","reason":"single"}),
+            t,
+        )
+        .unwrap();
+    let scope: Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
+    m.phone(sign(&scope, "once"), t).unwrap();
+    let args = json!({"id":scope.id,"callId":"once"});
+    let done = m.local("a", "mac_perform", args.clone(), t).unwrap();
+    assert_eq!(done["auditRecorded"], false);
+    assert_eq!(done["state"], "spent");
+    assert_eq!(m.local("a", "mac_perform", args, t).unwrap(), done);
+    assert_eq!(
+        m.local("a", "mac_current_task", json!({}), t).unwrap()["networkConfirmed"],
+        false
+    );
+    assert!(!d.0.load(Ordering::SeqCst));
+    assert!(!dir.0.join("pending-network.json").exists());
+}

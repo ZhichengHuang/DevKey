@@ -14,7 +14,13 @@
 - waiting 时用 mac_wait_for_approval 传原 id，默认等待 15 秒。可按客户端超时和剩余期限设置 seconds 为 0 到 50 的整数，0 立即查询。仍为 waiting 且原任务仍需继续时，可在原申请 120 秒期限内沿用同一 id 等待。需要立即查询时用 mac_status。工具出错或返回不明确时先用 mac_current_task 核对。等待不会批准、执行或续期。
 - 拒绝、撤销、过期或次数用尽后停止该步骤。同一连接的当前申请重复提交相同操作、资源和理由时会返回原状态。不要换理由、另开连接或通过 mac_finish 后立即重发来绕过用户决定。只有用户要求新任务时才按新任务处理。
 - receipts 按 callId 保存 mac_perform 的历史回执。已有回执就核对结果，不能用新编号重做同一步。需要重查时只沿用原 callId。缺少回执且无法确认原编号或执行结果时停止并报告。以 grant 当前状态和剩余时间判断权限。
-- 同一任务完成、失败或取消时调用 mac_finish。网络恢复无法确认时立即报告，不自行覆盖系统设置。
+- 同一任务完成、失败或取消时，使用下方按编号结束任务的流程。网络恢复无法确认时立即报告，不自行覆盖系统设置。
+
+### 按编号结束任务
+
+先核对原任务和执行回执。只用原连接调用 mac_finish，参数 id 必须为本次申请完整的 grant.scope.id。回复丢失时只可在同一连接、未开始新任务前重发同一个 id。旧编号被拒、工具不支持 id 或任务归属不明时停止，绝不改发空参数、使用其他任务的编号或重新申请。
+
+核对回复的 id、preview、stateBeforeFinish、finished 和 auditRecorded。只有最后两项均为 true 才可报告结束且审计已写入。结束时仍在应用的网络设置应显示 restoredOnFinish 为 true，appliedCallId 与最后一轮一致。手机已撤销、超时或先前已恢复时，restoredOnFinish 为 false，单凭该字段无法判断实际网络状态。回执只反映当时的处理结果。核查 Mac 上的恢复状态，有冲突立即报告。
 
 ### 使用票据申请
 
@@ -38,11 +44,11 @@ approved 仍需通过 mac_current_task 核实 grant.scope.id 等于 requestId、
 
 HTTP、HTTPS 和 SOCKS 是三个独立开关。即使服务和端口相同，也要逐项核对 operation 和 resource。network.http 只切换 HTTP，network.https 只切换 HTTPS。不得自动扩大测试范围或并发申请，核对上一轮恢复后再按用户指定的范围继续。无法确认测试代理可信或网络恢复时停止。
 
-单次批准只允许一次 mac_perform。在 active 且 remaining 和 secondsLeft 足够时执行并核对 ok、auditRecorded 和 applied。继续同一任务的每轮测试前用 mac_current_task 检查 grant.state 为 applied、networkConfirmed 为真、secondsLeft 足够，并核对原回执与目标。符合时直接测试，不再次执行网络变更。检查失败或时间不足时结束任务。配置状态不代表流量验证成功。执行后尽快调用 mac_finish，最长约 5 分钟后服务会尝试恢复。
+单次批准只允许一次 mac_perform。在 active 且 remaining 和 secondsLeft 足够时执行并核对 ok、auditRecorded 和 applied。继续同一任务的每轮测试前用 mac_current_task 检查 grant.state 为 applied、networkConfirmed 为真、secondsLeft 足够，并核对原回执与目标。符合时直接测试，不再次执行网络变更。检查失败或时间不足时结束任务。配置状态不代表流量验证成功。执行后尽快用原申请编号调用 mac_finish，最长约 5 分钟后服务会尝试恢复。
 
 仅当用户明确要求同一目标反复启用和恢复，且手机批准后 mac_current_task 的 grant.networkRounds 为 true 时，才分轮切换。waiting 中该字段只说明版本支持。多轮授权从批准起共用 5 分钟，最多启用 3 次。每轮使用同一 id 和不同 callId。执行后核实 appliedCallId 正是本轮编号、networkConfirmed 和原回执都正常。
 
-只有结束本轮且还需下一轮时，才用 mac_restore_network 传 id 和当前 appliedCallId 作为 callId。恢复回复中 restored、confirmedBeforeRestore 和 auditRecorded 均须为真。再查 mac_current_task，核对同一申请已回到 active、appliedCallId 为空、次数和时间足够。回复不确定或任何检查失败时结束原任务并核实恢复，不重新启用。最后一轮直接 mac_finish，不能延长期限或切换目标。
+只有结束本轮且还需下一轮时，才用 mac_restore_network 传 id 和当前 appliedCallId 作为 callId。恢复回复中 restored、confirmedBeforeRestore 和 auditRecorded 均须为真。再查 mac_current_task，核对同一申请已回到 active、appliedCallId 为空、次数和时间足够。回复不确定或任何检查失败时结束原任务并核实恢复，不重新启用。最后一轮直接用原申请编号调用 mac_finish，不能延长期限或切换目标。
 
 ### 模型列表
 

@@ -587,7 +587,11 @@ mod checks {
                         }
                         json!({"preview":false,"grant":grant,"receipts":history,"networkConfirmed":applied || fault=="residual","appliedCallId":current,"secondsLeft":280})
                     }
-                    "mac_finish" => json!({"finished":true}),
+                    "mac_finish" => {
+                        assert_eq!(args, json!({"id":scope.id}));
+                        json!({"finished":true,"id":scope.id,"preview":false,"auditRecorded":true,
+                            "stateBeforeFinish":"revoked","restoredOnFinish":false,"appliedCallId":null})
+                    }
                     _ => unreachable!(),
                 }
             };
@@ -634,6 +638,13 @@ mod checks {
             "wake",
             "restore-failed",
             "finish-failed",
+            "finish-id",
+            "finish-mode",
+            "finish-state",
+            "finish-call",
+            "finish-audit",
+            "finish-restore",
+            "complete",
         ] {
             let target = selection(DNS, "finish").unwrap().0;
             let end = match fault {
@@ -694,7 +705,16 @@ mod checks {
                         "secondsLeft":295,"receipts":receipts,"grant":{
                         "state":"applied","scope":scope,"remaining":0,"networkRounds":false,"until":until,"revokedByPhone":false}})
                     }
-                    "mac_finish" => json!({"finished":fault!="finish-failed"}),
+                    "mac_finish" => {
+                        assert_eq!(args, json!({"id":scope.id}));
+                        let applied = fault != "deny";
+                        json!({"finished":fault!="finish-failed",
+                            "id":if fault=="finish-id" {"wrong"}else{&scope.id},
+                            "preview":fault=="finish-mode","auditRecorded":fault!="finish-audit",
+                            "stateBeforeFinish":if !applied || fault=="finish-state" {"denied"}else{"applied"},
+                            "appliedCallId":if fault=="finish-call" {json!("stale")}else{json!(receipts.as_object().unwrap().keys().next())},
+                            "restoredOnFinish":applied && fault!="finish-restore"})
+                    }
                     _ => unreachable!(),
                 }
             };
@@ -714,7 +734,11 @@ mod checks {
                 },
                 |_, _| {},
             );
-            assert_eq!(calls.last().unwrap(), "mac_finish", "{fault}");
+            if fault == "wrong-code" {
+                assert!(!calls.iter().any(|v| v == "mac_finish"));
+            } else {
+                assert_eq!(calls.last().unwrap(), "mac_finish", "{fault}");
+            }
             assert_eq!(observations.last(), Some(&Step::Restored), "{fault}");
             assert_eq!(
                 calls.iter().filter(|s| *s == "mac_perform").count(),
@@ -724,7 +748,11 @@ mod checks {
                 )),
                 "{fault}"
             );
-            assert_eq!(result.is_ok(), fault == "deny", "{fault}");
+            assert_eq!(
+                result.is_ok(),
+                matches!(fault, "deny" | "complete"),
+                "{fault}"
+            );
             if matches!(
                 fault,
                 "wake" | "read-failed" | "restore-failed" | "finish-failed"

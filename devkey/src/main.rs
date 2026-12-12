@@ -540,11 +540,14 @@ fn tools() -> Vec<Value> {
  ("mac_wait_for_approval","Wait for an existing iPhone decision on this connection. Optional seconds is an integer from 0 to 50, default 15. Read-only. If still waiting, use the same id. Never request again, renew or perform automatically. Check mac_current_task before acting.",vec!["id"]),
  ("mac_status","Check a request immediately in this connection.",vec!["id"]),
  ("mac_perform","Use an active approval once. Retry with the same callId. Check mac_current_task for the live appliedCallId and networkConfirmed.",vec!["id","callId"]),
- ("mac_restore_network","Only for a phone-approved multi-round network task. Restore the current appliedCallId between tests on the same target. Never extends the deadline. Check mac_current_task before another round with a fresh callId. Use mac_finish to end.",vec!["id","callId"]),
- ("mac_finish","End this task, restore any temporary network change and remove approvals.",vec![])
+ ("mac_restore_network","Only for a phone-approved multi-round network task. Restore the current appliedCallId between tests on the same target. Never extends the deadline. Check mac_current_task before another round with a fresh callId. Use mac_finish with the same request id to end.",vec!["id","callId"]),
+ ("mac_finish","Pass the full current request id to end this task and restore its network change. Check finished, auditRecorded and restoredOnFinish. Same-id retries return the receipt until a new task or disconnect. Omitting id is legacy unguarded cleanup. Never fall back to it.",vec![])
  ].into_iter().map(|(name,description,fields)|{
  let mut props=json!({});
  for field in &fields {props[field]=json!({"type":"string"})}
+ if name == "mac_finish" {
+     props["id"]=json!({"type":"string","minLength":36,"maxLength":36,"description":"Full grant.scope.id on this connection. Always provide it for guarded cleanup."});
+ }
  if name == "mac_update_reason" {
      props["expectedRevision"]=json!({"type":"integer","minimum":0,"maximum":devkey_protocol::MAX_REASON_REVISIONS});
  }
@@ -606,7 +609,11 @@ async fn models(sock: &Path, provider: &str, reason: &str) -> Result<Value> {
         }
     }
     let reply = tool(&mut peer, "provider_read_models", args).await?;
-    tool(&mut peer, "mac_finish", json!({})).await?;
+    let finish = tool(&mut peer, "mac_finish", json!({"id":id})).await?;
+    ensure!(
+        finish["finished"] == true && finish["id"] == id && finish["auditRecorded"] == true,
+        "catalog cleanup unconfirmed"
+    );
     Ok(reply)
 }
 // A human-run smoke test: keep the bearer token inside this process and

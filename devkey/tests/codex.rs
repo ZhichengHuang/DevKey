@@ -488,7 +488,14 @@ fn codex_discovers_and_calls_devkey() {
             json!({"id":target.id,"callId":"fourth"}),
             false,
         );
-        tool(54201, "mac_finish", json!({}), true);
+        let previous = json!({"id":target.id});
+        let done = tool(54201, "mac_finish", previous.clone(), true);
+        assert_eq!(
+            done,
+            json!({"finished":true,"id":target.id,"preview":true,
+            "stateBeforeFinish":"spent","restoredOnFinish":false,"auditRecorded":true,"appliedCallId":null})
+        );
+        assert_eq!(tool(54202, "mac_finish", previous.clone(), true), done);
         println!(
             "Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed"
         );
@@ -609,7 +616,23 @@ fn codex_discovers_and_calls_devkey() {
         assert_eq!(used["taskState"], "applied");
         assert_eq!(used["remaining"], 0);
         assert!(journal.exists());
-        assert_eq!(tool(52013, "mac_finish", json!({}), true)["finished"], true);
+        // Simulate delayed delivery of an old finish while HTTPS is on.
+        tool(54203, "mac_finish", previous, false);
+        assert!(journal.exists());
+        let live = tool(54204, "mac_current_task", json!({}), true);
+        assert_eq!(live["grant"]["scope"]["id"], grant.id);
+        assert_eq!(live["networkConfirmed"], true);
+        let close = json!({"id":grant.id});
+        let finished = tool(52013, "mac_finish", close.clone(), true);
+        assert_eq!(
+            finished,
+            json!({"finished":true,"id":grant.id,"preview":true,
+            "stateBeforeFinish":"applied","restoredOnFinish":true,"auditRecorded":true,"appliedCallId":"https"})
+        );
+        assert_eq!(tool(54205, "mac_finish", close, true), finished);
+        println!(
+            "Codex guarded finish: stale id refused during HTTPS, restoration and receipt replay verified."
+        );
         assert!(!journal.exists());
         tool(52014, "wait_for_approval", check, false);
         let log = fs::read_to_string(service.join("audit.jsonl")).unwrap();
