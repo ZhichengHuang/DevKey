@@ -21,6 +21,7 @@ use tokio::{
 
 mod approval_wait;
 mod devices;
+mod notify;
 mod pauses;
 mod storage;
 const SYSTEM: &str = "/Library/DevKey";
@@ -152,6 +153,7 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             shared.identity.public()
         ))),
         Some("status") => Ok(manager.snapshot()),
+        Some("reminder") => manager.reminder(serde_json::from_value(req["sender"].clone())?, at),
         Some("check-network") if req == json!({"kind":"check-network"}) => {
             Ok(manager.network_report())
         }
@@ -819,6 +821,7 @@ async fn main() -> Result<()> {
                 json!({"environment":args[1],"state":"resume-on-start"})
             );
         }
+        "notify" => notify::run(&sock, &args[1..]).await?,
         "serve" => serve(&home, system).await?,
         "bridge" => {
             bridge(
@@ -871,7 +874,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

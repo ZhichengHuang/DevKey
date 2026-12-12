@@ -20,6 +20,7 @@ fn sample() -> (Settings, Dictionary) {
         identity: LABEL.into(),
         team: Some("TEAM000001".into()),
         device: Some("A1-B2".into()),
+        push: None,
     };
     let mut grant = Dictionary::new();
     grant.insert(TEAM.into(), "TEAM000001".into());
@@ -199,5 +200,33 @@ fn apple_archive_round_trip_preserves_signed_entitlements() -> Result<()> {
     let restored = sign_and_archive(&dir, "-", &Value::Dictionary(test))?;
     assert!(restored.join("Contents/MacOS/DevKey").is_file());
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn push_requires_explicit_matching_environment_and_profile() -> Result<()> {
+    let (mut s, mut p) = sample();
+    for wrong in ["", "true", "production"] {
+        s.push = Some(wrong.into());
+        assert!(plan(&s, &p, &fingerprint(), at(101)).is_err());
+    }
+    s.push = Some("development".into());
+    let allowed = plan(&s, &p, &fingerprint(), at(101))?;
+    assert_eq!(
+        allowed.rights.as_dictionary().unwrap()["aps-environment"].as_string(),
+        Some("development")
+    );
+    grant(&mut p).remove("aps-environment");
+    assert!(plan(&s, &p, &fingerprint(), at(101)).is_err());
+    s.identity = "Apple Distribution: Example".into();
+    grant(&mut p).insert(DEBUG.into(), false.into());
+    grant(&mut p).insert("aps-environment".into(), "production".into());
+    assert!(plan(&s, &p, &fingerprint(), at(101)).is_err());
+    s.push = Some("production".into());
+    let distribution = plan(&s, &p, &fingerprint(), at(101))?;
+    assert_eq!(
+        distribution.rights.as_dictionary().unwrap()["aps-environment"].as_string(),
+        Some("production")
+    );
     Ok(())
 }

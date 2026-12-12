@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 mod account;
+mod alerts;
 mod confirmation;
 use devkey_protocol::receipt;
 mod review;
@@ -103,6 +104,8 @@ struct Paused {
 
 #[derive(Deserialize)]
 struct Inbox {
+    #[serde(default)]
+    alerts: Option<devkey_protocol::alerts::Offer>,
     #[serde(rename = "pausedEnvironments", default)]
     paused: Vec<Paused>,
     mac: String,
@@ -314,6 +317,8 @@ fn describe(e: &Entry) -> String {
 
 #[native_module("devkey/phone")]
 fn native(registry: &mut Registry) {
+    #[cfg(target_os = "ios")]
+    alerts::ios::install();
     registry.register::<App>();
 }
 
@@ -810,7 +815,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             status.set("已移除此连接，Mac 上的授权不变".into());
         };
         let manage = move || {
-            let warning = "只移除本机保存的连接。要撤销手机权限，请在对应的 Mac 上操作。";
+            let warning = "移除前请先关闭提醒。移除只清除本机记录，撤销手机权限请在 Mac 上操作。";
             view()
                 .gap_2()
                 .child(when(
@@ -825,6 +830,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     },
                 ))
                 .child(text(move || format!("当前连接 · {}", selected_label())))
+                .child(when(
+                    move || saved_site().is_some() && !forget_pending.get(),
+                    move || alerts::panel(saved_site, book, busy, status),
+                ))
                 .child(when(move || forget_pending.get(), move || text(warning)))
                 .child(
                     button()

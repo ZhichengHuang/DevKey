@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
+pub mod alerts;
 pub mod catalog;
 mod clock;
 mod environments;
@@ -175,6 +176,7 @@ pub struct Manager<H> {
     grants: BTreeMap<String, Grant>,
     current_tasks: HashMap<String, String>,
     nonces: HashMap<String, u64>,
+    alerts: Option<alerts::Channel>,
     recent: receipts::Recent,
     start: Instant,
     wall: u64,
@@ -202,6 +204,7 @@ impl<H: Handler> Manager<H> {
             grants: BTreeMap::new(),
             current_tasks: HashMap::new(),
             nonces: HashMap::new(),
+            alerts: None,
             recent: receipts::Recent::default(),
             start: Instant::now(),
             wall: now(),
@@ -249,6 +252,7 @@ impl<H: Handler> Manager<H> {
         }
     }
     pub fn tick(&mut self, at: u64) {
+        self.expire_alerts(at);
         self.recent.expire(at);
         // Only an explicit stop can retry an ambiguous recovery. In particular,
         // a latched clock rollback must not re-run it every second.
@@ -288,6 +292,7 @@ impl<H: Handler> Manager<H> {
         self.nonces.retain(|_, t| *t > at);
     }
     pub fn stop(&mut self) {
+        self.alerts = None;
         if self.stopped {
             self.restore_if_idle();
             return;
@@ -406,6 +411,9 @@ impl<H: Handler> Manager<H> {
     pub fn phone(&mut self, p: Phone, at: u64) -> Result<Value> {
         self.tick(at);
         ensure!(!self.phone_revoked, "phone revoked");
+        if p.action == devkey_protocol::alerts::ACTION {
+            return self.set_alerts(p, at);
+        }
         if p.action == "inbox" || p.action == receipt::QUERY {
             let (ts, tail) = p.id.split_once(':').context("bad nonce")?;
             let (nonce, query) = if p.action == receipt::QUERY {
@@ -437,7 +445,13 @@ impl<H: Handler> Manager<H> {
             self.nonces.insert(p.id.clone(), at.saturating_add(125));
             return match query {
                 Some(digest) => Ok(json!(self.confirmation(digest)?)),
-                None => Ok(self.snapshot()),
+                None => {
+                    let mut inbox = self.snapshot();
+                    if let Some(offer) = self.offer() {
+                        inbox["alerts"] = json!(offer);
+                    }
+                    Ok(inbox)
+                }
             };
         }
         let g = self.grants.get_mut(&p.id).context("unknown request")?;

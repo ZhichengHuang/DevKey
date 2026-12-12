@@ -1655,3 +1655,137 @@ fn shared_proxy_endpoint_does_not_share_approval_or_restore_the_other_switch() {
         assert!(!dir.0.join("pending-network.json").exists());
     }
 }
+
+mod alerts {
+    use super::*;
+    use devkey::alerts::Sender;
+    use devkey_protocol::alerts::{ACTION, LIFETIME, Offer};
+
+    fn sender(instance: &str) -> Sender {
+        Sender {
+            instance: instance.into(),
+            environment: "development".into(),
+            topic: "my.app.devkey".into(),
+        }
+    }
+    fn offer(m: &mut Manager<Fake>, t: u64) -> Offer {
+        let id = format!("{t}:{}", random());
+        let mac = &m.snapshot()["mac"];
+        let message = format!("devkey.inbox.v1\n{}\n{id}", mac.as_str().unwrap());
+        let sig: Signature = key(1).sign(message.as_bytes());
+        let reply = m
+            .phone(
+                Phone {
+                    action: "inbox".into(),
+                    id,
+                    signature: B64.encode(sig.to_der().as_bytes()),
+                },
+                t,
+            )
+            .unwrap();
+        serde_json::from_value(reply["alerts"].clone()).unwrap()
+    }
+    fn change(offer: &Offer, mac: &str, t: u64, token: &str, signer: u8) -> Phone {
+        let id = format!("{t}:{token}");
+        let sig: Signature = key(signer).sign(offer.message(mac, &id).unwrap().as_bytes());
+        Phone {
+            action: ACTION.into(),
+            id,
+            signature: B64.encode(sig.to_der().as_bytes()),
+        }
+    }
+    #[test]
+    fn registration_requires_fresh_approval_and_never_leaks_to_status_or_codex() {
+        let (mut m, s, t) = setup(Fake::default());
+        let client = random();
+        let poll = || sender(&client);
+        let token = "001122deadbeef";
+        assert!(m.reminder(poll(), t).unwrap().is_null());
+        let a = offer(&mut m, t);
+        assert!(m.phone(change(&a, &s.mac, t, token, 1), t).is_err());
+        assert!(m.phone(change(&a, &random(), t, token, 2), t).is_err());
+        assert!(m.phone(change(&a, &s.mac, t - 31, token, 2), t).is_err());
+        assert!(m.local("session", "reminder", json!({}), t).is_err());
+        let enroll = || change(&a, &s.mac, t, token, 2);
+        assert_eq!(m.phone(enroll(), t).unwrap()["until"], t + LIFETIME);
+        assert!(m.phone(enroll(), t).is_err());
+        assert!(m.reminder(sender(&random()), t).is_err());
+        for view in [
+            m.snapshot(),
+            m.local("session", "mac_current_task", json!({}), t)
+                .unwrap(),
+            m.local("session", "mac_list_operations", json!({}), t)
+                .unwrap(),
+        ] {
+            assert!(!view.to_string().contains(token));
+            assert!(view.get("alerts").is_none());
+        }
+        assert_eq!(
+            m.reminder(poll(), t).unwrap(),
+            json!({"token":token,"until":s.deadline})
+        );
+        assert!(m.reminder(poll(), t + 10).unwrap().is_null());
+        m.local(
+            "session",
+            "mac_update_reason",
+            json!({"id":s.id,"expectedRevision":0,"reason":"changed"}),
+            t + 11,
+        )
+        .unwrap();
+        assert_eq!(m.reminder(poll(), t + 11).unwrap()["token"], token);
+        m.local("other", "mac_request", json!({"reason":"next"}), t + 12)
+            .unwrap();
+        assert!(m.reminder(poll(), t + 13).unwrap().is_null());
+        assert_eq!(m.reminder(poll(), t + 21).unwrap()["token"], token);
+        let off = offer(&mut m, t + 21);
+        assert_eq!(
+            m.phone(change(&off, &s.mac, t + 21, "off", 2), t + 21)
+                .unwrap()["until"],
+            0
+        );
+        assert!(m.phone(enroll(), t + 21).is_err());
+        assert!(m.reminder(poll(), t + 22).unwrap().is_null());
+        assert_eq!(m.snapshot()["grants"][0]["state"], "waiting");
+    }
+
+    #[test]
+    fn reminders_end_on_timeout_disconnect_revoke_or_stop() {
+        for end in ["timeout", "disconnect", "revoke", "stop"] {
+            let (mut m, s, t) = setup(Fake::default());
+            let client = random();
+            let poll = || sender(&client);
+            assert!(m.reminder(poll(), t).unwrap().is_null());
+            let a = offer(&mut m, t);
+            m.phone(change(&a, &s.mac, t, "010203", 2), t).unwrap();
+            match end {
+                "timeout" => {
+                    for i in (20..LIFETIME).step_by(20) {
+                        m.reminder(poll(), t + i).unwrap();
+                    }
+                    let at = t + LIFETIME;
+                    m.local("new", "mac_request", json!({"reason":"after expiry"}), at)
+                        .unwrap();
+                    assert!(m.reminder(poll(), at).unwrap().is_null());
+                    assert_eq!(offer(&mut m, at).until, 0);
+                }
+                "disconnect" => {
+                    assert!(m.reminder(poll(), t + 30).unwrap().is_null());
+                    assert_eq!(offer(&mut m, t + 30).until, 0);
+                    assert!(
+                        m.phone(change(&a, &s.mac, t + 30, "010203", 2), t + 30)
+                            .is_err()
+                    );
+                }
+                _ => {
+                    if end == "stop" {
+                        m.stop()
+                    } else {
+                        let id = m.phone_id().to_owned();
+                        m.revoke_phone(&id, |_| Ok(())).unwrap();
+                    }
+                    assert!(m.reminder(poll(), t).is_err());
+                }
+            }
+        }
+    }
+}

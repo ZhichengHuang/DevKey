@@ -171,6 +171,7 @@ mod tests {
                             }
                             anyhow::ensure!(label != "error", "test error");
                             Ok(Inbox {
+                                alerts: None,
                                 paused: vec![],
                                 mac: "fixture".into(),
                                 service: "preview".into(),

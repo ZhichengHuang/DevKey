@@ -998,3 +998,84 @@ fn network_examples_require_an_idle_initialized_preview_and_never_replace_files(
         original_config
     );
 }
+
+#[test]
+fn alert_sender_only_gets_a_generic_hint_over_local_socket_after_signed_opt_in() {
+    use devkey_protocol::alerts::{ACTION, Offer};
+    use std::os::unix::net::UnixStream;
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let make_key = || SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let reader = make_key();
+    let approver = make_key();
+    let public = |k: &SigningKey| B64.encode(k.verifying_key().to_encoded_point(false).as_bytes());
+    let pair = format!("{}.{}", public(&reader), public(&approver));
+    assert!(
+        home.command()
+            .args(["init", "Alerts", &pair])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _server = home.spawn(&["serve"]);
+    let sock = home.0.join("control.sock");
+    wait_for(|| sock.exists());
+    let mut bridge = home.spawn(&["bridge", "0"]);
+    let addr = bridge.line().parse().unwrap();
+    let pairing =
+        String::from_utf8(home.command().arg("pairing").output().unwrap().stdout).unwrap();
+    let (mac, pin) = pairing.trim().split_once('.').unwrap();
+    let post = |body: &Value, code| support::encrypted(pin, addr, body, code);
+    let sender =
+        json!({"instance":random(),"topic":"org.example.phone","environment":"development"});
+    let pull = || {
+        let mut stream = UnixStream::connect(&sock).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        writeln!(stream, "{}", json!({"kind":"reminder","sender":sender})).unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert!(reply.get("result").is_some());
+        reply["result"].clone()
+    };
+    let mut mcp = home.spawn(&["mcp"]);
+    mcp.rpc("initialize", json!({}));
+    let scope = mcp.tool("mac_request", json!({"reason":"hidden developer reason"}));
+    assert!(pull().is_null());
+    let inbox = || {
+        let nonce = format!("{}:{}", now(), random());
+        post(
+            &signed(
+                &reader,
+                "inbox",
+                &nonce,
+                &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+            ),
+            200,
+        )
+    };
+    let token = "ab1212cd".repeat(8);
+    let update = |value: &str| {
+        let a: Offer = serde_json::from_value(inbox()["alerts"].clone()).unwrap();
+        let id = format!("{}:{value}", now());
+        signed(&approver, ACTION, &id, &a.message(mac, &id).unwrap())
+    };
+    let enable = update(&token);
+    post(&enable, 200);
+    post(&enable, 403);
+    assert_eq!(
+        pull(),
+        json!({"token":token,"until":scope["scope"]["deadline"]})
+    );
+    assert!(pull().is_null());
+    assert!(!inbox().to_string().contains(&token));
+    let task = mcp.tool("mac_current_task", json!({}));
+    assert_eq!(task["grant"]["state"], "waiting");
+    assert!(!task.to_string().contains(&token));
+    assert_eq!(post(&update("off"), 200)["until"], 0);
+    assert_eq!(inbox()["alerts"]["until"], 0);
+    let log = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
+    assert!(log.contains("alerts_on") && log.contains("alerts_off"));
+    assert!(!log.contains(&token) && !log.contains("hidden developer reason"));
+}

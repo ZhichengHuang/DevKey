@@ -40,6 +40,7 @@ struct Settings {
     identity: String,
     team: Option<String>,
     device: Option<String>,
+    push: Option<String>,
 }
 
 impl Settings {
@@ -49,6 +50,7 @@ impl Settings {
             identity: env::var("DEVKEY_IOS_IDENTITY").context("set DEVKEY_IOS_IDENTITY")?,
             team: optional("DEVKEY_APPLE_TEAM_ID")?,
             device: optional("DEVKEY_IOS_UDID")?,
+            push: optional("DEVKEY_IOS_PUSH")?,
         })
     }
     fn development(&self) -> Result<bool> {
@@ -212,6 +214,15 @@ fn plan(
     rights.insert(TEAM.into(), team.into());
     rights.insert(GROUPS.into(), Value::Array(vec![app.into()]));
     rights.insert(DEBUG.into(), dev.into());
+    if let Some(push) = &settings.push {
+        let expected = if dev { "development" } else { "production" };
+        ensure!(
+            push == expected
+                && grant.get("aps-environment").and_then(Value::as_string) == Some(expected),
+            "DEVKEY_IOS_PUSH must match the signing identity and profile aps-environment"
+        );
+        rights.insert("aps-environment".into(), expected.into());
+    }
     if grant.get(BETA).and_then(Value::as_boolean) == Some(true) {
         ensure!(
             kind == "store distribution",
@@ -274,6 +285,10 @@ impl Device {
             } else {
                 "No individual device checked."
             }
+        );
+        println!(
+            "APNs entitlement: {}",
+            settings.push.as_deref().unwrap_or("disabled")
         );
         Ok(Self {
             settings,
@@ -397,6 +412,7 @@ pub fn package(root: &Path, dir: &Path, device: Option<Device>) -> Result<()> {
         "DEVKEY_IOS_UDID",
         "DEVKEY_IOS_IDENTITY",
         "DEVKEY_IOS_PROFILE",
+        "DEVKEY_IOS_PUSH",
         "DEVKEY_APPLE_TEAM_ID",
     ] {
         cmd.env_remove(name);

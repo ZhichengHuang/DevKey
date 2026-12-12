@@ -158,6 +158,7 @@ impl Network {
     }
 }
 
+pub mod alerts;
 pub mod wire;
 
 /// Stable fingerprints of canonical, uncompressed P-256 public keys. Key

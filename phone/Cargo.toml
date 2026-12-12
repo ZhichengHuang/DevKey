@@ -27,3 +27,8 @@ nsh-engine = {version="=0.9.0",default-features=false}
 security-framework = "3.7"
 core-foundation = "0.10"
 security-framework-sys = "2.17"
+nsh-platform-ios = { version = "=0.9.0", default-features = false }
+objc2 = "0.6"
+objc2-ui-kit = {version="0.3.2",default-features=false,features=["UIApplication","UIResponder","std"]}
+objc2-foundation = {version="0.3.2",default-features=false,features=["NSBundle","NSString","std"]}
+futures-channel = "0.3"

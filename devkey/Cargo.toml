@@ -15,6 +15,11 @@ serde_json = "1"
 tokio = {version = "1", features = ["full"]}
 uuid = {version = "1", features = ["v4"]}
 libc = "0.2"
+bytes = "1"
+http = "1"
+h2 = "0.4"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring","tls12"] }
+webpki-roots = "1"
 devkey-gateway = { path = "../gateway" }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1"

@@ -524,9 +524,10 @@ pub(super) mod reader {
     pub fn sign(decision: bool, input: &[u8]) -> Result<Vec<u8>> {
         ensure!(ENABLED.get(), "Requires iPhone");
         assert!(if decision {
-            ["deny", "once", "revoke"]
-                .iter()
-                .any(|action| input.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes()))
+            input.starts_with(b"devkey.alerts.v1\n")
+                || ["deny", "once", "revoke"].iter().any(|action| {
+                    input.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes())
+                })
         } else {
             input.starts_with(b"devkey.inbox.v1\n") || input.starts_with(b"devkey.receipt.v1\n")
         });
@@ -592,7 +593,12 @@ pub(super) mod reader {
             let p: Phone = serde_json::from_slice(&plain).unwrap();
             assert!(matches!(
                 p.action.as_str(),
-                "inbox" | "deny" | "once" | "revoke" | receipt::QUERY
+                "inbox"
+                    | "deny"
+                    | "once"
+                    | "revoke"
+                    | receipt::QUERY
+                    | devkey_protocol::alerts::ACTION
             ));
             let delayed = p.action == "once";
             let mut lock = state.lock().unwrap();
@@ -634,6 +640,61 @@ pub(super) mod reader {
         app.first_render().unwrap();
         app.pause_clock().unwrap();
         Ok((app, network, server))
+    }
+
+    #[test]
+    fn encrypted_alert_enrollment_and_shutdown_never_approve_a_request() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let instance = random();
+        let sender = || devkey::alerts::Sender {
+            instance: instance.clone(),
+            topic: "test.example.devkey".into(),
+            environment: "development".into(),
+        };
+        app.press("连接设置").unwrap();
+        app.wait_for("审批提醒").unwrap();
+        app.press("查询提醒状态").unwrap();
+        app.wait_for("提醒未启用。请先在此 Mac 启动新版提醒发送进程。")
+            .unwrap();
+        assert!(
+            server
+                .lock()
+                .unwrap()
+                .0
+                .reminder(sender(), now())?
+                .is_null()
+        );
+        app.press("开启提醒 · 最长 8 小时").unwrap();
+        app.wait_for("已登记此 Mac 的提醒，最长 8 小时。收到后请手动刷新申请。")
+            .unwrap();
+        {
+            let mut lock = server.lock().unwrap();
+            let m = &mut lock.0;
+            m.local(
+                &random(),
+                "mac_request",
+                json!({"reason":"private reason"}),
+                now(),
+            )?;
+            let push = m.reminder(sender(), now())?;
+            assert_eq!(push["token"], "00ab12");
+            assert!(!push.to_string().contains("private reason"));
+            assert_eq!(m.snapshot()["grants"][0]["state"], "waiting");
+        }
+        app.press("查询提醒状态").unwrap();
+        app.wait_for("已登记提醒，实际送达取决于 Apple 和设备设置。")
+            .unwrap();
+        app.press("关闭此 Mac 的提醒").unwrap();
+        app.wait_for("已关闭此 Mac 的提醒。已发出的通知仍可能到达。")
+            .unwrap();
+        app.press("查询提醒状态").unwrap();
+        app.wait_for("Mac 发送进程在线，尚未登记提醒。").unwrap();
+        assert_eq!(network.requests().len(), 7);
+        let mut lock = server.lock().unwrap();
+        let m = &mut lock.0;
+        assert_eq!(m.snapshot()["grants"][0]["state"], "waiting");
+        assert!(m.reminder(sender(), now() + 11)?.is_null());
+        Ok(())
     }
 
     #[test]

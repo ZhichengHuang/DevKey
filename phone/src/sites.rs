@@ -241,6 +241,7 @@ mod tests {
             service: "Wi-Fi".into(),
         };
         Inbox {
+            alerts: None,
             mac: mac.clone(),
             service: if preview { "preview" } else { "network-only" }.into(),
             stopped: false,
