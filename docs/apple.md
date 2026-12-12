@@ -60,6 +60,8 @@ export DEVKEY_IOS_UDID='YOUR_DEVICE_IDENTIFIER'
 cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check
 ```
 
+可选的[个人审批提醒](alerts.md)需要另行启用 Push Notifications 并更新描述文件。在同一终端为开发签名设置 `export DEVKEY_IOS_PUSH=development`，分发签名用 production，重新预检并核对 APNs entitlement。用 `unset DEVKEY_IOS_PUSH` 恢复默认签名。
+
 预检只读取本地配置和签名身份，不打包、不安装，也不向 Apple 提交应用。请检查输出中的类型、到期时间和目标设备结果。开发安装应显示 `development`。未设置 DEVKEY_IOS_UDID 时仅确认描述文件中有注册设备，无法证明你的手机在名单中。未设置 DEVKEY_APPLE_TEAM_ID 时只检查描述文件内部团队一致性与证书匹配。
 
 | 失败提示 | 本机处理 |
@@ -78,7 +80,7 @@ GitHub 的 Mac 测试用临时签名的 macOS 测试程序验证 codesign、ditt
 cargo run --locked --manifest-path xtask/Cargo.toml -- ios
 ```
 
-打包会重复预检。Native Shell 在第一阶段生成未签名的真机应用，可能提示 unsigned。Rust 工具随后嵌入已检查的描述文件，用系统 codesign 签名。它只签入应用标识、团队、应用自己的钥匙串组和调试标志。商店包可附带描述文件允许的 beta 测试标志。描述文件允许的其他组或推送权限不会自动复制。
+打包会重复预检。Native Shell 在第一阶段生成未签名的真机应用，可能提示 unsigned。Rust 工具随后嵌入已检查的描述文件，用系统 codesign 签名。它默认只签入应用标识、团队、应用自己的钥匙串组和调试标志。商店包可附带描述文件允许的 beta 测试标志。其他组不会自动复制。只有显式选择推送且与描述文件和证书类型匹配时，工具才会签入 aps-environment。
 
 工具解开候选 IPA，复核签名、权限、证书原始数据、嵌入的描述文件、Bundle ID、平台、ARM64 和 Face ID 用途。只使用命令成功退出并打印 `Verified development IPA` 的 DevKey.ipa。不要安装中间文件，整个 dist 输出目录应保持私密。开发 IPA 和描述文件都可能包含设备标识。
 
