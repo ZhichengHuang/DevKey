@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 mod account;
 mod sites;
+mod wait;
 use sites::Book;
 #[cfg(target_os = "ios")]
 mod enclave;
@@ -18,6 +19,9 @@ mod enclave {
     pub fn login(_: &str, _: u64, _: String, _: bool) -> anyhow::Result<devkey_cloud::Login> {
         anyhow::bail!("Requires iPhone")
     }
+    #[cfg(test)]
+    pub use super::tests::reader::{saved, sign};
+    #[cfg(not(test))]
     pub fn saved() -> anyhow::Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -27,6 +31,7 @@ mod enclave {
     pub fn pair() -> anyhow::Result<String> {
         anyhow::bail!("Requires iPhone")
     }
+    #[cfg(not(test))]
     pub fn sign(_: bool, _: &[u8]) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("Requires iPhone")
     }
@@ -304,7 +309,9 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         }
         .to_owned(),
     );
+    let waiting = wait::Wait::new(status);
     let reset = move || {
+        waiting.stop("已停止等待");
         rows.set(vec![]);
         pause_confirm.set(None);
         forget_pending.set(false);
@@ -328,10 +335,91 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             status.set("填写新连接并刷新申请，验证成功后保存".into());
         }
     };
+    // Manual refresh and foreground waiting use identical verification.
+    // None means an authenticated, empty inbox with no warning or notice.
+    let present =
+        move |original: &Book, h: &str, code: &str, inbox: Inbox| -> Result<Option<String>> {
+            ensure!(
+                host.get() == h && mac.get() == code && book.get() == *original,
+                "connection changed"
+            );
+            let (_, id, _) = connection(h, code)?;
+            ensure!(inbox.mac == id, "Mac unavailable");
+            if let Some(warning) = inbox.warning() {
+                return Ok(Some(warning.into()));
+            }
+            let notice = inbox.pause_notice()?;
+            let Ok(verified) = original.verified(h, code, &inbox) else {
+                return Ok(Some("服务模式或申请与当前连接不符，请在 Mac 核对".into()));
+            };
+            if original.commit(&verified).is_err() {
+                return Ok(Some("未能确认钥匙串保存结果，请重新打开应用核对".into()));
+            }
+            return_to.set(None);
+            book.set(verified);
+            adding.set(false);
+            settings.set(false);
+            let list: Vec<_> = inbox
+                .grants
+                .into_iter()
+                .filter(|g| matches!(g.state.as_str(), "waiting" | "active" | "applied"))
+                .collect();
+            let n = list.len();
+            rows.set(list);
+            Ok((n > 0 || !notice.is_empty())
+                .then(|| format!("已验证 Mac · 可处理的申请 {n}{notice}")))
+        };
+    let saved_site = move || {
+        book.with(|b| {
+            b.selected(&host.get(), &mac.get())
+                .filter(|s| s.verified_mode())
+                .cloned()
+        })
+    };
+    let can_wait = move || {
+        !unavailable
+            && !settings.get()
+            && !accounts.get()
+            && rows.with(Vec::is_empty)
+            && saved_site().is_some()
+    };
+    let toggle_wait = move || {
+        if waiting.running() {
+            waiting.stop("已停止等待");
+            return;
+        }
+        if busy.get() || !can_wait() {
+            return;
+        }
+        let Some(site) = saved_site() else { return };
+        let target = site.clone();
+        waiting.start(
+            move || {
+                let current = site.clone();
+                async move {
+                    ensure!(
+                        can_wait()
+                            && saved_site().as_ref() == Some(&current)
+                            && Book::load()? == book.get(),
+                        "connection changed"
+                    );
+                    wait::read(current).await
+                }
+            },
+            move |inbox| {
+                ensure!(
+                    can_wait() && saved_site().as_ref() == Some(&target),
+                    "connection changed"
+                );
+                present(&book.get(), &target.host, &target.code, inbox)
+            },
+        );
+    };
     let run = move |action: &'static str| {
         if busy.get() || unavailable {
             return;
         }
+        waiting.stop("已停止等待");
         forget_pending.set(false);
         let h = host.get();
         let code = mac.get();
@@ -389,29 +477,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 ensure!(host.get() == h && mac.get() == code, "Connection changed");
                 if action == "inbox" {
                     let inbox: Inbox = serde_json::from_str(&body)?;
-                    ensure!(inbox.mac == m, "Mac unavailable");
-                    if let Some(warning) = inbox.warning() {
-                        return Ok(warning.to_owned());
-                    }
-                    let notice = inbox.pause_notice()?;
-                    let Ok(verified) = original.verified(&h, &code, &inbox) else {
-                        return Ok("服务模式或申请与当前连接不符，请在 Mac 核对".into());
-                    };
-                    if original.commit(&verified).is_err() {
-                        return Ok("未能确认钥匙串保存结果，请重新打开应用核对".into());
-                    }
-                    return_to.set(None);
-                    book.set(verified);
-                    adding.set(false);
-                    settings.set(false);
-                    let list: Vec<_> = inbox
-                        .grants
-                        .into_iter()
-                        .filter(|g| matches!(g.state.as_str(), "waiting" | "active" | "applied"))
-                        .collect();
-                    let n = list.len();
-                    rows.set(list);
-                    Ok::<_, anyhow::Error>(format!("已验证 Mac · 可处理的申请 {n}{notice}"))
+                    Ok::<_, anyhow::Error>(
+                        present(&original, &h, &code, inbox)?
+                            .unwrap_or_else(|| "已验证 Mac · 暂无可处理的申请".into()),
+                    )
                 } else {
                     let result: serde_json::Value = serde_json::from_str(&body)?;
                     if action == PAUSE_ENVIRONMENT {
@@ -799,12 +868,31 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         move || !unavailable && (!settings.get() || adding.get()),
                         move || action("刷新申请", "inbox"),
                     ))
+                    .child(when(can_wait, move || {
+                        button()
+                            .p_3()
+                            .rounded(px(12.))
+                            .items_center()
+                            .bg(move || theme().secondary)
+                            .disabled(move || busy.get())
+                            .on_press(toggle_wait)
+                            .child(text(move || {
+                                if waiting.running() {
+                                    "停止等待"
+                                } else {
+                                    "等待申请 · 前台最多 2 分钟"
+                                }
+                            }))
+                    }))
                     .child(text(move || status.get()))
                     .child(when(move || rows.with(|r| !r.is_empty()), decisions))
                     .child(
                         button()
                             .p_3()
-                            .on_press(move || accounts.set(!accounts.get()))
+                            .on_press(move || {
+                                waiting.stop("已停止等待");
+                                accounts.set(!accounts.get());
+                            })
                             .child(
                                 text(move || {
                                     if accounts.get() {

@@ -94,6 +94,8 @@ fn missing_pairing() {
     let brief = std::time::Duration::from_millis(250);
     app.wait_for_gone("暂停此环境的全部网关授权", brief)
         .unwrap();
+    app.wait_for_gone("等待申请 · 前台最多 2 分钟", brief)
+        .unwrap();
     app.wait_for_gone("拒绝", brief).unwrap();
     app.wait_for_gone("撤销现有授权", brief).unwrap();
     app.wait_for_gone("注册并登录", brief).unwrap();
@@ -374,4 +376,126 @@ fn one_phone_cannot_mix_two_paired_mac_inboxes_or_approvals() -> Result<()> {
     assert_eq!(b.snapshot()["grants"][0]["state"], "denied");
     assert_eq!(a.snapshot()["grants"][0]["state"], "active");
     Ok(())
+}
+
+// Only the headless engine thread running WaitingApp has a saved pairing.
+// There is deliberately no decision signer in this test environment.
+#[cfg(not(target_os = "ios"))]
+pub(super) mod reader {
+    use super::*;
+    use nsh_core::platform::{HttpBody, HttpCache};
+    use nsh_testing::{Headless, StubHandler, StubNetwork, StubResponse, StubRoute};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    const MAC: &str = "00000000-0000-4000-8000-000000000001";
+    thread_local! {
+        static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    pub fn saved() -> Result<Option<Vec<u8>>> {
+        if !ENABLED.get() {
+            return Ok(None);
+        }
+        let pin = wire::Identity::load(&[7; 32])?.public();
+        Ok(Some(serde_json::to_vec(&json!({"version":3,"sites":[{
+            "host":"watch.example.org", "code":format!("{MAC}.{pin}"), "mode":"preview"
+        }]}))?))
+    }
+    pub fn sign(decision: bool, input: &[u8]) -> Result<Vec<u8>> {
+        ensure!(ENABLED.get(), "Requires iPhone");
+        assert!(!decision && input.starts_with(b"devkey.inbox.v1\n"));
+        let sig: Signature = SigningKey::from_slice(&[1; 32])?.sign(input);
+        Ok(sig.to_der().as_bytes().to_vec())
+    }
+
+    #[component]
+    fn WaitingApp() -> impl IntoElement {
+        ENABLED.set(true);
+        screen(Book::load())
+    }
+
+    #[test]
+    fn foreground_wait_reads_authenticated_inbox_and_leaves_grant_pending() -> Result<()> {
+        let public = |n| {
+            B64.encode(
+                SigningKey::from_slice(&[n; 32])
+                    .unwrap()
+                    .verifying_key()
+                    .to_encoded_point(false)
+                    .as_bytes(),
+            )
+        };
+        let manager = Manager::new(
+            Config {
+                mac: MAC.into(),
+                uid: 501,
+                project: "Demo".into(),
+                service: "preview".into(),
+                reader: public(1),
+                approver: public(2),
+            },
+            Preview,
+            false,
+        )?;
+        let server = Arc::new(Mutex::new((manager, Vec::<String>::new())));
+        let state = server.clone();
+        let identity = wire::Identity::load(&[7; 32])?;
+        let handler: StubHandler = Arc::new(move |req, reply| {
+            assert!(!req.follow_redirects);
+            assert_eq!(req.cache, HttpCache::NoStore);
+            let HttpBody::Bytes(data) = req.body else {
+                panic!("missing encrypted request")
+            };
+            let (plain, back) = identity
+                .open(&serde_json::from_slice(&data).unwrap())
+                .unwrap();
+            let p: Phone = serde_json::from_slice(&plain).unwrap();
+            assert_eq!(p.action, "inbox");
+            let mut lock = state.lock().unwrap();
+            let (manager, nonces) = &mut *lock;
+            nonces.push(p.id.clone());
+            let result = manager.phone(p, now()).unwrap();
+            let mut res = StubResponse::default();
+            res.status = 200;
+            res.body =
+                serde_json::to_vec(&back.seal(&serde_json::to_vec(&result).unwrap()).unwrap())
+                    .unwrap();
+            reply.send(res);
+        });
+        let mut config = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<WaitingApp>());
+        config.clock = nsh_core::time::Clock::manual(UNIX_EPOCH);
+        let network = Arc::new(
+            StubNetwork::new([(
+                "POST https://watch.example.org/devkey/v2".to_owned(),
+                StubRoute::Handler(handler),
+            )])
+            .with_clock(config.clock.clone()),
+        );
+        config.network = Some(network.clone());
+        let mut app = Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        app.pause_clock().unwrap();
+        assert!(network.requests().is_empty());
+        app.press("等待申请 · 前台最多 2 分钟").unwrap();
+        app.wait_for("停止等待").unwrap();
+        assert_eq!(network.requests().len(), 1);
+        server.lock().unwrap().0.local(
+            &random(),
+            "mac_request",
+            json!({"reason":"test read"}),
+            now(),
+        )?;
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.wait_for("已验证 Mac · 可处理的申请 1").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        assert!(!app.shows("停止等待") && !app.shows("等待申请 · 前台最多 2 分钟"));
+        app.fast_forward(Duration::from_secs(130)).unwrap();
+        assert_eq!(network.requests().len(), 2);
+        let lock = server.lock().unwrap();
+        assert_ne!(lock.1[0], lock.1[1]);
+        assert_eq!(lock.0.snapshot()["grants"][0]["state"], "waiting");
+        Ok(())
+    }
 }

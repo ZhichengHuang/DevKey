@@ -26,6 +26,10 @@ pub(super) struct Site {
 }
 
 impl Site {
+    pub fn verified_mode(&self) -> bool {
+        self.mode.is_some()
+    }
+
     pub fn label(&self) -> String {
         let mode = match self.mode {
             Some(Mode::System) => "系统服务",
@@ -394,7 +398,14 @@ mod tests {
         let system = site(2, Mode::System).label();
         let brief = std::time::Duration::from_millis(250);
         app.wait_for(&preview).unwrap();
+        app.wait_for("等待申请 · 前台最多 2 分钟").unwrap();
+        app.press("独立部署账号设置").unwrap();
+        app.wait_for_gone("等待申请 · 前台最多 2 分钟", brief)
+            .unwrap();
+        app.press("收起账号设置").unwrap();
         app.press("连接设置").unwrap();
+        app.wait_for_gone("等待申请 · 前台最多 2 分钟", brief)
+            .unwrap();
         app.wait_for("选择连接 · 2/8").unwrap();
         app.press(&system).unwrap();
         app.wait_for_gone(&preview, brief).unwrap();
