@@ -3,7 +3,11 @@ use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
 use std::{sync::mpsc, time::Duration};
 
-pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
+pub fn panel(
+    system: Signal<bool>,
+    running: Signal<bool>,
+    reminders: crate::reminders::Reminders,
+) -> impl IntoElement {
     let message = signal("首次使用请先配对，已初始化的设备可直接启用。".to_owned());
     let environments = signal(Vec::<String>::new());
     let bridge_host = signal(String::new());
@@ -100,6 +104,9 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                 });
                 return;
             }
+        }
+        if matches!(action, Some(Action::Disable | Action::RevokePhone)) {
+            reminders.stop(system);
         }
         if action == Some(Action::Environments) {
             environments.set(Vec::new());
@@ -259,6 +266,7 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
                     .child(action("启用后台服务", Some(Action::Enable)))
                     .child(action("检查注册状态", Some(Action::Inspect))),
             )
+            .child(reminders.panel(system.get(),running))
             .child(text("扫码连接 iPhone").text_size(px(17.)))
             .child(
                 input()

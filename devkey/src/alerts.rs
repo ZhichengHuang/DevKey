@@ -77,6 +77,13 @@ impl<H: Handler> Manager<H> {
         Ok(json!({"nonce":nonce,"until":a.offer.until,"mac":self.config.mac}))
     }
 
+    /// Same sender check as the CLI. Only the helper receives delivery details.
+    pub fn desktop_reminder(&mut self, sender: Sender, at: u64) -> Result<Value> {
+        let delivery = self.reminder(sender, at)?;
+        let enrolled = self.offer().is_some_and(|a| a.until > at);
+        Ok(json!({"enrolled":enrolled, "delivery":delivery}))
+    }
+
     /// Private Unix socket endpoint only. Never mounted on MCP or the phone bridge.
     pub fn reminder(&mut self, sender: Sender, at: u64) -> Result<Value> {
         self.tick(at);

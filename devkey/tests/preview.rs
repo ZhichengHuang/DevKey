@@ -1027,12 +1027,12 @@ fn alert_sender_only_gets_a_generic_hint_over_local_socket_after_signed_opt_in()
     let post = |body: &Value, code| support::encrypted(pin, addr, body, code);
     let sender =
         json!({"instance":random(),"topic":"org.example.phone","environment":"development"});
-    let pull = || {
+    let pull = |kind: &str| {
         let mut stream = UnixStream::connect(&sock).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(4)))
             .unwrap();
-        writeln!(stream, "{}", json!({"kind":"reminder","sender":sender})).unwrap();
+        writeln!(stream, "{}", json!({"kind":kind,"sender":sender})).unwrap();
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap();
@@ -1042,7 +1042,7 @@ fn alert_sender_only_gets_a_generic_hint_over_local_socket_after_signed_opt_in()
     let mut mcp = home.spawn(&["mcp"]);
     mcp.rpc("initialize", json!({}));
     let scope = mcp.tool("mac_request", json!({"reason":"hidden developer reason"}));
-    assert!(pull().is_null());
+    assert!(pull("reminder").is_null());
     let inbox = || {
         let nonce = format!("{}:{}", now(), random());
         post(
@@ -1065,17 +1065,80 @@ fn alert_sender_only_gets_a_generic_hint_over_local_socket_after_signed_opt_in()
     post(&enable, 200);
     post(&enable, 403);
     assert_eq!(
-        pull(),
+        pull("reminder"),
         json!({"token":token,"until":scope["scope"]["deadline"]})
     );
-    assert!(pull().is_null());
+    assert_eq!(
+        pull("reminder-desktop"),
+        json!({"enrolled":true,"delivery":null})
+    );
     assert!(!inbox().to_string().contains(&token));
     let task = mcp.tool("mac_current_task", json!({}));
     assert_eq!(task["grant"]["state"], "waiting");
     assert!(!task.to_string().contains(&token));
     assert_eq!(post(&update("off"), 200)["until"], 0);
     assert_eq!(inbox()["alerts"]["until"], 0);
+    assert_eq!(
+        pull("reminder-desktop"),
+        json!({"enrolled":false,"delivery":null})
+    );
     let log = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
     assert!(log.contains("alerts_on") && log.contains("alerts_off"));
     assert!(!log.contains(&token) && !log.contains("hidden developer reason"));
+}
+
+// Use the real helper, but never let it reach the Keychain. A closed UI
+// pipe must interrupt even a socket request that has not received a reply.
+#[test]
+fn desktop_sender_requires_parent_and_exits_on_disconnect_before_keychain() {
+    use std::{io::Read, os::unix::net::UnixListener};
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    fs::create_dir(&home.0).unwrap();
+    let socket = UnixListener::bind(home.0.join("control.sock")).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let args = [
+        "notify-attached",
+        "development",
+        "TEAM000001",
+        "KEY0000001",
+        "org.example.phone",
+    ];
+    let closed = home
+        .command()
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!closed.status.success());
+    assert!(closed.stdout.is_empty());
+    assert!(socket.accept().is_err());
+    for give_reply in [false, true] {
+        let mut child = home.spawn(&args);
+        child.0.stdin.as_mut().unwrap().write_all(&[1]).unwrap();
+        let mut client = None;
+        wait_for(|| {
+            client = socket.accept().ok();
+            client.is_some()
+        });
+        let (mut stream, _) = client.unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = String::new();
+        BufReader::new(&stream).read_line(&mut request).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&request).unwrap(),
+            json!({"kind":"status"})
+        );
+        if give_reply {
+            let reply = json!({"result":{"service":"network-only","phoneRevoked":false,"recoveryRequired":false,"stopped":false,"private":"must never echo"}});
+            writeln!(stream, "{reply}").unwrap();
+        } else {
+            drop(child.0.stdin.take());
+        }
+        wait_for(|| child.0.try_wait().unwrap().is_some());
+        let mut events = Vec::new();
+        child.1.read_to_end(&mut events).unwrap();
+        assert_eq!(events, if give_reply { vec![4] } else { vec![] });
+    }
 }

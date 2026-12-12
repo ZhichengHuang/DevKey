@@ -76,6 +76,10 @@ jobs:
           kill -0 "$pid"
           test ! -e "$DEVKEY_HOME/control.sock"
           test ! -e "$DEVKEY_HOME/config.json"
+      - name: Verify reminder shutdown and encrypted enrollment with the archived helper
+        run: |
+          export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
+          cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test preview sender_
       - name: Issue and revoke a grant with the archived Mac helper
         run: |
           DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey" cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test preview local_grant_pipe_and_encrypted_phone_approval

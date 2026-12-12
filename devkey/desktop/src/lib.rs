@@ -1,5 +1,6 @@
 //! The UI can register bundled helpers and revoke access, but cannot approve requests.
 mod qr;
+mod reminders;
 mod services;
 mod setup;
 use nsh_base::{button, theme};
@@ -134,6 +135,7 @@ fn describe(state: Option<Value>) -> (String, String, String) {
 #[component]
 pub fn App() -> impl IntoElement {
     let system = signal(false);
+    let reminders = reminders::Reminders::new();
     let confirm = signal(false);
     let settings = signal(false);
     let running = signal(false);
@@ -251,12 +253,16 @@ pub fn App() -> impl IntoElement {
             .child(
                 when(
                     move || settings.get(),
-                    move || setup::panel(system, running),
+                    move || setup::panel(system, running, reminders),
                 )
                 .otherwise(move || {
                     view()
                         .flex_1()
                         .gap_3()
+                        .child(when(
+                            move || !reminders.summary(system.get()).is_empty(),
+                            move || text(move || reminders.summary(system.get())),
+                        ))
                         .child(text("本机授权").text_size(px(18.0)))
                         .child(scroll().flex_1().child(text(move || rows.get())))
                 }),
@@ -273,6 +279,7 @@ pub fn App() -> impl IntoElement {
                     .bg(move || theme().primary)
                     .on_press(move || {
                         if confirm.get() {
+                            reminders.stop(system.get());
                             stop(system.get(), true);
                             confirm.set(false)
                         } else {
@@ -312,6 +319,18 @@ mod tests {
         h.wait_for("紧急停止").unwrap();
         h.press("接入设置").unwrap();
         h.wait_for("首次配对").unwrap();
+        h.wait_for("iPhone 审批提醒").unwrap();
+        h.press("启动桌面提醒").unwrap();
+        h.wait_for("请填写 10 位大写字母或数字的 Team ID、Key ID 及有效的 Bundle ID。")
+            .unwrap();
+        h.press("推送环境 · development  /  点击切换").unwrap();
+        h.wait_for("推送环境 · production  /  点击切换").unwrap();
+        h.press("切到系统服务").unwrap();
+        h.press("接入设置").unwrap();
+        h.wait_for("推送环境 · development  /  点击切换").unwrap();
+        h.press("切到预览").unwrap();
+        h.press("接入设置").unwrap();
+        h.wait_for("推送环境 · production  /  点击切换").unwrap();
         h.wait_for("创建网络测试示例").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
         h.wait_for("显示配对二维码").unwrap();

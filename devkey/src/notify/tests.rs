@@ -73,3 +73,19 @@ async fn http2_alert_has_no_identifiers_or_approval_action_in_payload() -> Resul
     h.await?;
     Ok(())
 }
+
+#[test]
+fn desktop_registration_is_bounded_and_stops_on_phone_disable() {
+    let at = Duration::from_secs;
+    let mut early = Enrollment::default();
+    assert_eq!(early.update(false, at(0)), None);
+    assert_eq!(early.update(false, at(299)), None);
+    assert_eq!(early.update(true, at(300)), Some(ENDED));
+    let mut active = Enrollment::default();
+    assert_eq!(active.update(true, at(17)), Some(REGISTERED));
+    assert_eq!(active.update(true, at(310)), None);
+    assert_eq!(active.update(false, at(311)), Some(ENDED));
+    let mut renewed = Enrollment::default();
+    assert_eq!(renewed.update(true, at(250)), Some(REGISTERED));
+    assert_eq!(renewed.update(true, at(28800)), Some(ENDED));
+}

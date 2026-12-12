@@ -153,6 +153,9 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             shared.identity.public()
         ))),
         Some("status") => Ok(manager.snapshot()),
+        Some("reminder-desktop") => {
+            manager.desktop_reminder(serde_json::from_value(req["sender"].clone())?, at)
+        }
         Some("reminder") => manager.reminder(serde_json::from_value(req["sender"].clone())?, at),
         Some("check-network") if req == json!({"kind":"check-network"}) => {
             Ok(manager.network_report())
@@ -821,7 +824,8 @@ async fn main() -> Result<()> {
                 json!({"environment":args[1],"state":"resume-on-start"})
             );
         }
-        "notify" => notify::run(&sock, &args[1..]).await?,
+        "notify" => notify::run(&sock, &args[1..], None).await?,
+        "notify-attached" => notify::run(&sock, &args[1..], Some(system)).await?,
         "serve" => serve(&home, system).await?,
         "bridge" => {
             bridge(

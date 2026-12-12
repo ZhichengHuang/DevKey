@@ -30,11 +30,10 @@ struct Provider {
     key: SigningKey,
     cached: Option<(u64, HeaderValue)>,
 }
-fn identifier(s: &str) -> bool {
-    s.len() == 10
-        && s.bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-}
+#[path = "../notify_pipe.rs"]
+mod pipe;
+use pipe::*;
+
 #[cfg(target_os = "macos")]
 fn signing_key(team: &str, id: &str) -> Result<SigningKey> {
     use p256::pkcs8::DecodePrivateKey;
@@ -148,7 +147,49 @@ impl Provider {
     }
 }
 
-pub async fn run(sock: &Path, args: &[String]) -> Result<()> {
+fn attach() -> Result<()> {
+    use std::io::Read;
+    let mut start = [0];
+    std::io::stdin().read_exact(&mut start)?;
+    ensure!(start == [START], "missing desktop handshake");
+    // The parent holds the only writer. Even a crash or forced quit closes
+    // this pipe. Do not wait for a Keychain prompt, network or socket timeout.
+    std::thread::Builder::new().spawn(|| {
+        let _ = std::io::stdin().read(&mut [0]);
+        std::process::exit(0);
+    })?;
+    Ok(())
+}
+
+fn event(code: u8) -> Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    out.write_all(&[code])?;
+    out.flush()?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Enrollment {
+    active: bool,
+}
+impl Enrollment {
+    fn update(&mut self, registered: bool, elapsed: Duration) -> Option<u8> {
+        if self.active && !registered
+            || !self.active && elapsed >= Duration::from_secs(300)
+            || elapsed >= Duration::from_secs(8 * 3600)
+        {
+            return Some(ENDED);
+        }
+        if !self.active && registered {
+            self.active = true;
+            return Some(REGISTERED);
+        }
+        None
+    }
+}
+
+pub async fn run(sock: &Path, args: &[String], desktop: Option<bool>) -> Result<()> {
     let [environment, team, key_id, topic] = args else {
         bail!("notify development|production TEAM_ID KEY_ID BUNDLE_ID")
     };
@@ -156,6 +197,27 @@ pub async fn run(sock: &Path, args: &[String]) -> Result<()> {
         identifier(team) && identifier(key_id) && valid_topic(topic, environment),
         "invalid APNs settings"
     );
+    let attached = desktop.is_some();
+    if let Some(system) = desktop {
+        attach()?;
+        let state = one(sock, json!({"kind":"status"}))
+            .await
+            .unwrap_or_default();
+        let service = state["service"].as_str().unwrap_or_default();
+        let valid = if system {
+            service == "network-only" || service.starts_with("devkey.test.")
+        } else {
+            service == "preview"
+        };
+        if !valid
+            || state["phoneRevoked"] != false
+            || state["stopped"] != false
+            || state["recoveryRequired"] != false
+        {
+            return event(UNAVAILABLE);
+        }
+        event(KEYCHAIN)?;
+    }
     let mut provider = Provider {
         sender: Sender {
             instance: random(),
@@ -164,24 +226,55 @@ pub async fn run(sock: &Path, args: &[String]) -> Result<()> {
         },
         team: team.clone(),
         key_id: key_id.clone(),
-        key: signing_key(team, key_id)?,
+        key: match signing_key(team, key_id) {
+            Err(_) if attached => return event(KEY_FAILED),
+            result => result?,
+        },
         cached: None,
     };
     let mut conn = None;
     let mut first = true;
+    let mut enrollment = Enrollment::default();
+    let started = now();
+    let kind = if attached {
+        "reminder-desktop"
+    } else {
+        "reminder"
+    };
     loop {
-        let delivery = one(sock, json!({"kind":"reminder","sender":&provider.sender}))
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("alert sender unavailable, check service status or another sender")
-            })?;
-        if first {
-            println!("Sender ready. Enable alerts for this Mac in DevKey on iPhone.");
-            first = false;
-        }
+        let reply = match one(sock, json!({"kind":kind,"sender":&provider.sender})).await {
+            Ok(value) => value,
+            Err(_) if attached => return event(UNAVAILABLE),
+            Err(_) => bail!("alert sender unavailable, check service status or another sender"),
+        };
+        let delivery = if attached {
+            let registered = reply["enrolled"].as_bool().context("missing enrollment")?;
+            let elapsed =
+                Duration::from_secs(now().checked_sub(started).context("clock rollback")?);
+            if let Some(code) = enrollment.update(registered, elapsed) {
+                event(code)?;
+                if code == ENDED {
+                    return Ok(());
+                }
+            } else if first {
+                event(WAITING)?;
+            }
+            let data = reply.get("delivery").context("missing delivery")?;
+            ensure!(registered || data.is_null(), "missing registration");
+            data
+        } else {
+            if first {
+                println!("Sender ready. Enable alerts for this Mac in DevKey on iPhone.");
+            }
+            &reply
+        };
+        first = false;
         if !delivery.is_null() {
             // Never print an APNs URL, headers, key, server body or transport errors.
-            match timeout(Duration::from_secs(8), provider.send(&mut conn, &delivery)).await {
+            match timeout(Duration::from_secs(8), provider.send(&mut conn, delivery)).await {
+                Ok(Ok(200)) if attached => event(ACCEPTED)?,
+                Ok(Ok(_)) if attached => return event(REJECTED),
+                Err(_) | Ok(Err(_)) if attached => event(UNCONFIRMED)?,
                 Ok(Ok(200)) => {
                     println!("APNs accepted an alert. Delivery and approval are unconfirmed.")
                 }

@@ -97,7 +97,7 @@ fn change(b: &impl Backend, enable: bool) -> Result<String> {
     summary(b)
 }
 
-fn helper() -> Result<PathBuf> {
+pub(super) fn helper() -> Result<PathBuf> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let contents = exe
         .parent()
