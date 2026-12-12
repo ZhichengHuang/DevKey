@@ -1,0 +1,20 @@
+# Standalone XCTest driver for the already installed Native Shell app.
+name: Pairing
+targets:
+  PairingTests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "16.4"
+    sources: [PairingTests.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.devkey.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+schemes:
+  Pairing:
+    build:
+      targets:
+        PairingTests: [test]
+    test:
+      targets: [PairingTests]

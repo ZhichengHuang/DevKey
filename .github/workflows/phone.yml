@@ -21,6 +21,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Build standalone XCTest driver
+        run: |
+          command -v xcodegen || brew install xcodegen
+          cd phone/uitest
+          xcodegen generate
+          xcodebuild build-for-testing -project Pairing.xcodeproj -scheme Pairing \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/Pairing" -quiet
       - name: Install pinned Native Shell CLI
         run: |
           test "$(uname -m)" = arm64
@@ -62,16 +69,28 @@ jobs:
           sleep 10
           kill -0 "$pid"
           xcrun simctl io "$udid" screenshot DevKey-Simulator.png
-          # Synthetic public key and reserved example host. Opening the
-          # link must leave the user on a review screen, without a request.
-          xcrun simctl openurl "$udid" "devkey-pair://mac/v1/preview/mac.example.org/00000000-0000-4000-8000-000000000001.hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
-          sleep 4
-          kill -0 "$pid"
-          xcrun simctl io "$udid" screenshot DevKey-Pairing.png
-          test -s DevKey-Pairing.png
-          if cmp -s DevKey-Simulator.png DevKey-Pairing.png; then exit 1; fi
-          xcrun simctl terminate "$udid" dev.devkey.phone
-      - name: Archive simulator app and first screen
+          # Exercise the installed application with public, synthetic data.
+          root="$GITHUB_WORKSPACE/phone/uitest"
+          xcodebuild test-without-building -project "$root/Pairing.xcodeproj" -scheme Pairing \
+            -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$RUNNER_TEMP/Pairing" \
+            -parallel-testing-enabled NO | tee "$RUNNER_TEMP/Pairing.log"
+          containers="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data/Containers/Data/Application"
+          shot="$(find "$containers" -name DevKey-Pairing.png -type f)"
+          cp "$shot" DevKey-Pairing.png
+          labels=""
+          if grep -Fxq "DevKey matched pairing accessibility labels" "$RUNNER_TEMP/Pairing.log"; then
+            labels="--verified-labels"
+          fi
+          xcrun swift "$root/Check.swift" DevKey-Pairing.png "$labels"
+      - name: Preserve a failed review for diagnosis
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Pairing-diagnostics
+          path: dist/ios-simulator-*/DevKey-Pairing.png
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Archive simulator app and verified screens
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: DevKey-iOS-simulator-${{ github.sha }}
