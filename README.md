@@ -58,7 +58,7 @@ cargo build --locked
 
 在其他终端进入同一目录，分别运行 `./target/debug/devkey pairing`、`./target/debug/devkey bridge` 和 `cargo run --locked --manifest-path desktop/Cargo.toml`。桥接服务只监听本机的 `127.0.0.1:8791`，对外只需通过 HTTPS 转发 `POST /devkey/v2`。
 
-在装有 Xcode 和 Native Shell 0.9 的 Mac 上，按 [Apple 构建与验收](docs/apple.md) 生成 Mac 应用和 iOS 测试包。使用启用设备密码和生物识别的 iPhone，把「复制配对公钥」得到的整段文本作为上面 init 的第二个参数。手机输入桥接域名和 pairing 的完整输出，刷新后自动保存已验证的配对信息。详见[加密配对、Cloudflare Tunnel 和 v1 升级](docs/bridge.md)。
+在装有 Xcode 和 Native Shell 0.9 的 Mac 上，按 [Apple 构建与验收](docs/apple.md) 生成 Mac 应用和 iOS 测试包。真机安装前可先运行[本机签名预检](docs/apple.md#本机签名预检)，检查开发身份、描述文件和目标设备。使用启用设备密码和生物识别的 iPhone，把「复制配对公钥」得到的整段文本作为上面 init 的第二个参数。手机输入桥接域名和 pairing 的完整输出，刷新后自动保存已验证的配对信息。详见[加密配对、Cloudflare Tunnel 和 v1 升级](docs/bridge.md)。
 
 参照 [MCP 配置](devkey/codex/config.example.toml) 填写二进制的绝对路径，并把 [操作说明](devkey/codex/AGENTS.example.md) 合并到测试项目中。一次申请等待 120 秒。单次许可最多持续 60 秒，会话许可最多 30 分钟或 10 次。重复的调用编号返回原结果，失败也扣减次数。连接断开会清理该会话。执行 `devkey stop` 终止所有授权，需重启服务恢复。
 

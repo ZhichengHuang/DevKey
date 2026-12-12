@@ -9,6 +9,7 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat BUILDS
+cargo test --locked --manifest-path source/xtask/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --lib
 cargo test --locked --manifest-path source/devkey/Cargo.toml --bin devkey
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test paired
@@ -46,7 +47,7 @@ xcrun simctl install booted PhonePreview/DevKey.app
 xcrun simctl launch booted dev.devkey.phone
 ```
 
-3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。独立校验只限测试池，生产网关不得信任临时测试公钥。
+3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。按 source/docs/apple.md 配置本机环境后，先在 source 目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check`，确认开发身份、有效期和目标设备，再用 ios 模式生成 IPA。本包没有开发描述文件、证书或可安装到真机的 IPA。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。独立校验只限测试池，生产网关不得信任临时测试公钥。
 
 正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。
 

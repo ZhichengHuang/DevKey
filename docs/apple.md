@@ -34,16 +34,51 @@ xcrun simctl launch booted dev.devkey.phone
 
 ### iPhone 真机
 
-Secure Enclave、Face ID 和真实审批只在支持的真机验收。使用个人开发者团队在 Apple Developer 中注册独立 Bundle ID，将设备加入开发描述文件，把对应的 Apple Development 证书及私钥保留在钥匙串。用 `security find-identity -v -p codesigning` 查询本机身份。
+在 Apple Silicon Mac 上使用自己的个人开发者团队签名。Secure Enclave、Face ID 和真实审批需在支持的 iPhone 验收。使用一个独立的测试 Bundle ID，首次安装前先确认不会覆盖同标识的其他应用。
+
+1. 在 Apple Developer 的 Certificates, Identifiers & Profiles 中登记明确的 App ID，例如 `com.example.devkey.phone`。不要使用通配符 App ID。默认只需应用自己的钥匙串，无需开通推送、共享钥匙串或应用组。
+2. 在 Xcode 的 Settings → Accounts 为该团队准备 Apple Development 签名身份。通过 USB 连接 iPhone，完成信任和配对。在 Window → Devices and Simulators 中核对手机的 Identifier。为开发安装按系统提示开启开发者模式。
+3. 在 Apple Developer 登记测试设备，创建 iOS App Development 描述文件，选择上面的 App ID、开发证书和测试设备。下载到仓库外的私人目录。证书和私钥留在本机钥匙串。
+4. 在本机运行 `security find-identity -v -p codesigning`，使用引号内的完整身份名。不要从身份名最后的括号推断 Team ID，个人开发证书的后缀可能不同。Team ID 从开发者账户 Membership details 核对。
+
+#### 本机签名预检
+
+在同一终端替换示例值。最后两个变量可选，建议在首次安装和换机时都设置。设备号只在本机使用，避免把它写进共享脚本、提交或问题报告。
 
 ```sh
 export DEVKEY_IOS_ID='com.example.devkey.phone'
-export DEVKEY_IOS_IDENTITY='Apple Development: Your Name (TEAMID)'
+export DEVKEY_IOS_IDENTITY='Apple Development: Your Name (XXXXXXXXXX)'
 export DEVKEY_IOS_PROFILE="$HOME/Profiles/DevKey.mobileprovision"
+export DEVKEY_APPLE_TEAM_ID='AAAAAAAAAA'
+export DEVKEY_IOS_UDID='YOUR_DEVICE_IDENTIFIER'
+cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check
+```
+
+预检只读取本地配置和签名身份，不打包、不安装，也不向 Apple 提交应用。请检查输出中的类型、到期时间和目标设备结果。开发安装应显示 `development`。未设置 DEVKEY_IOS_UDID 时仅确认描述文件中有注册设备，无法证明你的手机在名单中。未设置 DEVKEY_APPLE_TEAM_ID 时只检查描述文件内部团队一致性与证书匹配。
+
+| 失败提示 | 本机处理 |
+| --- | --- |
+| no matching valid signing identity 或 ambiguous signing identity | 核对完整名称、有效期、本机私钥及同名证书。在 Xcode 中确认有效身份，勿将私钥发给他人 |
+| selected signing certificate missing | 重新生成包含当前签名证书的描述文件，更新本地路径 |
+| profile expired 或 not yet valid | 核对系统时间和描述文件有效期，按需重新下载 |
+| profile team mismatch 或 explicit Bundle ID | 核对 Team ID 和明确的 App ID。不要把 App ID 前缀填入 Bundle ID |
+| target device missing | 在开发者账户核对设备，更新描述文件并重新下载。不要仅清空设备号跳过检查 |
+
+GitHub 的 Mac 测试用临时签名的 macOS 测试程序验证 codesign、ditto 和解包后的权限比对。其他自动化测试用构造的描述文件字段验证拒绝条件。公开构建不使用个人开发者证书或真实设备列表。
+
+#### 打包与安装
+
+```sh
 cargo run --locked --manifest-path xtask/Cargo.toml -- ios
 ```
 
-请使用自己的值。脚本通过 nsh package 生成 IPA，解包校验签名及 Face ID 用途文字。用 Xcode 的 Devices and Simulators 安装对应开发包。切勿上传开发 IPA、描述文件、私钥或包含设备标识的输出目录。更换 Bundle ID 或重置生物识别后需重新核对配对密钥。
+打包会重复预检。Native Shell 在第一阶段生成未签名的真机应用，可能提示 unsigned。Rust 工具随后嵌入已检查的描述文件，用系统 codesign 签名。它只签入应用标识、团队、应用自己的钥匙串组和调试标志。商店包可附带描述文件允许的 beta 测试标志。描述文件允许的其他组或推送权限不会自动复制。
+
+工具解开候选 IPA，复核签名、权限、证书原始数据、嵌入的描述文件、Bundle ID、平台、ARM64 和 Face ID 用途。只使用命令成功退出并打印 `Verified development IPA` 的 DevKey.ipa。不要安装中间文件，整个 dist 输出目录应保持私密。开发 IPA 和描述文件都可能包含设备标识。
+
+在 Xcode 的 Devices and Simulators 选择对应 iPhone，通过 Installed Apps 下的添加按钮安装开发 IPA。确认能启动和复制配对公钥，再按[加密配对](bridge.md)及[真实设备联调](paired.md)检查审批和撤销。遇到签名或安装报错时记录脱敏后的错误码，核对 Xcode、手机系统、证书和团队。不要关闭设备安全校验。更换 Bundle ID、钥匙串组或重置生物识别后，先[复核公钥并处理旧设备信任](devices.md)。
+
+Apple Distribution 配合含设备名单的描述文件时显示 `ad hoc`。商店描述文件没有设备名单，须在单独的分发环境中使用，不能设置目标设备，输出为 `store distribution`。这种包不能直接安装到手机。通过预检和解包检查不代表 Apple 已接受上传或审核。
 
 ## 正式分发前
 
