@@ -28,9 +28,9 @@ helper="/Applications/DevKey.app/Contents/Helpers/devkey"
 "$helper" status
 ```
 
-检查 configuredEnvironments 包含预期名称。暂停命令应返回 state 为 paused、environment 为目标名称、saved 为 true。revoked 只统计本次关闭的等待中和已批准申请，重复操作可能为 0。status 的 pausedEnvironments 中应包含同一名称和保存结果。操作不会把 stopped 改为 true。
+检查 configuredEnvironments 包含预期名称。暂停命令应返回 state 为 paused、environment 为目标名称、saved 为 true。revoked 只统计本次关闭的等待中和已批准申请，重复操作可能为 0。status 的 pausedEnvironments 中应包含同一名称和保存结果。暂停操作保留原有的 stopped 状态。
 
-**如果保存失败**，当前进程会继续阻止该环境的新旧授权。暂停记录可能尚未落盘。先隔离外部访问，不要重启服务，检查磁盘空间与文件权限，修复后在 Mac 再次暂停同一环境，确认 saved 为 true。审计写入失败不会阻止撤销。没有回复时请核实状态。
+**如果保存失败**，当前进程会继续阻止该环境的新旧授权。暂停记录可能尚未落盘。先隔离外部访问，不要重启服务，检查磁盘空间与文件权限，修复后在 Mac 再次暂停同一环境，确认 saved 为 true。若[停用并注销](install.md#升级与卸载检查)已经发出 stop，进程仍在时也可以重试保存，成功后仍处于停止状态。审计写入失败不会阻止撤销。没有回复时请核实状态。
 
 ## 在 Mac 离线恢复
 
@@ -56,6 +56,7 @@ helper="/Applications/DevKey.app/Contents/Helpers/devkey"
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview encrypted_environment_pause_survives_restart_and_never_restores_a_lease
+cargo test --locked --manifest-path devkey/Cargo.toml --test preview pause_retry_after_stop
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager paus
 cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey interrupted_resume
 cargo test --locked --manifest-path devkey/Cargo.toml --lib revoke_while_keychain_or_http_is_blocked

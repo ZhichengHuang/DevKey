@@ -2,7 +2,7 @@
 
 用 iPhone 确认 Codex 在 Mac 上发起的受限操作。项目参考 [ShipKey](https://github.com/chekusu/shipkey) 的远程授权思路，以 Rust 重写，界面使用 [Native Shell](https://nsh.dev/zh-CN/)。上游 MIT 声明见 [LICENSE](LICENSE)。
 
-**开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。系统设置默认模拟执行，网络操作需单独开启。独立启用的[模型列表](docs/catalog.md)会访问真实服务商，即使在预览模式下也会发送请求。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
+**开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。系统设置默认模拟执行，网络操作需单独开启。独立启用的[模型列表](docs/catalog.md)会访问真实服务商，即使在预览模式下也会发送请求。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。[ShipKey 功能迁移](docs/acceptance.md#shipkey-迁移)尚未完成，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
 
 ## 下载整套开发验证包
 
@@ -10,7 +10,7 @@
 
 ## Mac 快速开始
 
-先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、复制手机配对码和 Codex MCP 配置。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式系统模式另需管理员审核策略以及 [Developer ID 签名、公证和安装前验证](docs/release.md)。
+先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、复制手机配对码和 Codex MCP 配置。维护前可逐个模式运行[升级与卸载检查](docs/install.md#升级与卸载检查)。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式系统模式另需管理员审核策略以及 [Developer ID 签名、公证和安装前验证](docs/release.md)。
 
 在同一次开发任务里，可用 [mac_wait_for_approval](docs/codex.md#等待手机决定) 等待原申请的审批结果，每次最多 15 秒。用 [Codex 当前任务查询](docs/codex.md)找回申请、剩余次数与执行回执。测试服务的会话授权最多支持 30 分钟内重启 10 次。同一网络设置生效期间可进行多轮测试，仍只允许执行一次网络变更。
 
@@ -37,7 +37,7 @@ cargo test --locked --manifest-path gateway/Cargo.toml
 cargo test --locked --manifest-path xtask/Cargo.toml
 ```
 
-测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 9 个工具、一次审批下的两次模拟重启与回执找回、外部模型列表的拒绝路径和 DNS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共九种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 10 个工具、一次审批下的两次模拟重启与回执找回、外部模型列表的拒绝路径和 DNS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共九种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture

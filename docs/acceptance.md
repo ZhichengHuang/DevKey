@@ -11,7 +11,7 @@
 | 远程连接 | Noise 双向加密、固定 Mac 公钥、跨请求替换和篡改拒绝测试 | 独立协议审查、跨公网真机测试、离线恢复和超时验证 |
 | 网关授权 | [Rust 校验器](../gateway/README.md) 通过上游签发样本、密钥轮换、服务交集、环境撤销和无有效快照拒绝测试。[本地签发](grants.md) 已通过模拟手机审批、跨连接拒绝、限时续期和撤销测试。[独立实时校验](../gateway/README.md#实时签名校验)通过回环 HTTP、旧回复重放拒绝、状态服务离线和签名失效检查。[本机环境暂停](environments.md)通过模拟手机签名、跨会话撤销、保存失败重试与中断恢复测试 | 真机审批与环境暂停、跨机 HTTPS 实测、生产公钥分发与跨节点环境撤销同步、实际调用及凭据隔离 |
 | 服务商 API | [模型列表](catalog.md) 使用真实回环 HTTP 验证两种认证头、重定向拒绝、响应筛选、等待钥匙串及 HTTP 期间撤销。Codex 验证拒绝路径 | macOS 钥匙串与真机签名，受限测试密钥和线上接口验收，通用转发与流式响应 |
-| 发行 | 只读 CI、Rust 打包工具、iOS 描述文件样例与最小权限检查、Mac 临时签名测试程序的归档解包及签名权限比对、后台注册流程模拟、预览包签名校验、正式版拒绝路径及模拟公证回执检查 | [开发证书、目标设备名单与真机 IPA 安装](apple.md#本机签名预检)、[真实 Apple 签名、公证、装订和独立 Mac 下载验收](release.md)、升级、回滚和卸载验证 |
+| 发行 | 只读 CI、Rust 打包工具、iOS 描述文件样例与最小权限检查、Mac 临时签名测试程序的归档解包及签名权限比对、后台注册流程模拟、只读维护检查、未保存暂停阻止注销和停止后重试、预览包签名校验、正式版拒绝路径及模拟公证回执检查 | [开发证书、目标设备名单与真机 IPA 安装](apple.md#本机签名预检)、[真实 Apple 签名、公证、装订和独立 Mac 下载验收](release.md)、[真机升级、回滚和卸载验证](install.md#真机维护验收) |
 
 ## 重新生成验证包
 
@@ -38,10 +38,29 @@ bash .github/kit/test-package.sh
 
 ## ShipKey 迁移
 
-以下功能尚未达到上游可替代水平。迁移以 Rust 实现及独立兼容测试为准。
+下表使用 [ShipKey 中文说明](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/README.zh.md)和对应提交的源码作基线。DevKey 的 macOS 服务重启与网络测试是独立功能。上游 iPhone 应用和 Agent 插件各有自己的仓库，仍需单独核对版本与兼容性。
 
-- issuer 和 gateway 的完整签发与续期流程、权限策略同步、跨节点环境撤销与跨机撤销服务故障演练。
-- HTTP、流式响应及 WebSocket 请求转发与凭据隔离，Cloudflare 和自托管节点两种运行方式。
-- GitHub OIDC 与逐提交部署审批、受限的 Cloudflare 临时权限和资源配置。
-- 1Password、Bitwarden、设备密钥和 .env 引用迁移，含可逆迁移和日志脱敏。
-- 手机和网页审批、Passkey、通知、CLI 与多代理接入。
+### Agent 请求与审批
+
+按上游 [MCP 工具定义](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer/src/mcp-tools.ts)逐项对照 [DevKey 工具](../devkey/src/main.rs)。下表列出相近的用户操作。两套工具的名称、输入、凭据和授权范围不同，现有 ShipKey 客户端无法直接切换到 DevKey。
+
+| ShipKey 工具 | DevKey 已能验证的操作 | 迁移缺口 |
+| --- | --- | --- |
+| get_deployment | mac_list_operations 可查看当前项目和模式 | 云端部署信息、注册要求与授权配置列表 |
+| list_capabilities | mac_list_operations 列出预设的本机操作与可选模型列表 | 环境级能力、权限风险与长期授权选择 |
+| get_status | mac_status 查询一个申请，mac_current_task 查看同一连接最近的任务 | 跨容器的环境级持有权限与续期窗口 |
+| request_grant | [预览签发器](grants.md)可用本机独立管道申请测试令牌 | 远程注册、配置选择、审批链接、核对码及独立票据 |
+| request_capability | mac_request、mac_request_network 和 provider_request_models 分别提交具体操作 | 独立的环境能力申请及获批后的持久化 |
+| add_reason | [签名内容](../protocol/src/lib.rs)包含提交时的理由 | 待审批期间更新理由与重新通知，需验证旧签名不能批准新内容 |
+| wait_for_approval | mac_wait_for_approval 在当前连接内按编号等待，每次最多 15 秒 | 上游票据查询、调用者选择等待时长与跨连接查询 |
+| check_deploy | 暂无部署审批查询 | 按部署链接或编号查询批准、拒绝、使用与过期状态 |
+
+### 服务与客户端
+
+| 上游范围 | 已验证的部分 | 迁移验收仍需覆盖 |
+| --- | --- | --- |
+| [issuer](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer) | 普通用户预览进程的手机签名、测试令牌续期与[环境暂停](environments.md) | 云端策略同步、多设备、浏览器 Passkey、跨节点撤销、密钥轮换、GitHub OIDC 逐提交部署审批与受限 Cloudflare 临时权限 |
+| [gateway](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/gateway) | [sk1 校验器](../gateway/README.md)兼容上游样本，测试池可在线校验撤销。[模型列表](catalog.md)另走一次性审批 | HTTP、流式与 WebSocket 转发，按服务商和路由隔离凭据，实际断流和撤销故障演练 |
+| [node](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/node)、provisioner 和 demo | [独立账号服务](../cloud/README.md)可在本地验证注册与登录，账号不能授予 Mac 权限 | 一体化自托管节点、邀请、独立租户的资源开通与回收、产品令牌和演示环境隔离 |
+| [CLI](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands) 和 core | 模型列表支持本机钥匙串取用路径，实际钥匙串待验证 | 1Password、Bitwarden 和设备密钥，项目扫描、可逆的 .env 引用迁移、同步、轮换与日志脱敏 |
+| [iPhone](https://github.com/chekusu/shipkey-ios)、push-relay 和 [Agent 插件](https://github.com/chekusu/shipkey-agent-plugin) | Native Shell 手机界面、前台等待、[加密配对协议](bridge.md)、本地 Codex CLI | 真机生物识别、推送、扫码、浏览器审批、云端 Codex、Claude、Cursor 与 Gemini 等客户端互操作 |
