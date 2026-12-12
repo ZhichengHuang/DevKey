@@ -18,7 +18,23 @@
 1. 确认 main 上的 Mac、手机和账号服务都有匹配的成功运行。若构件已过期，分别手动运行 [Mac](../.github/workflows/check.yml)、[iPhone](../.github/workflows/phone.yml) 或 [账号服务](../.github/workflows/accounts.yml) 的工作流。创建验证包无需 Apple 签名或 Cloudflare 凭据。
 2. 等三个组件完成后，在 [DevKey preview kit](../.github/workflows/kit.yml) 的 Actions 页面选择 Run workflow，使用 main。验证包工具本身有变更时也会触发一次。普通源码更新不自动组包，避免在组件仍构建时混用版本。
 3. [脚本](../.github/kit/assemble.sh) 在各工作流最近 20 次成功运行中选择本仓库 main 上的匹配构件，只接受推送或手动触发的祖先提交。它比较各自的工作流、源码、打包输入及锁文件，允许文档等无关改动。找不到匹配构件、摘要不一致、Mac 包内含系统守护进程或账号服务默认开放注册时会失败。原始工作流与摘要写入 BUILDS。
-4. 下载归档后，先核对外层 SHA256SUMS。解压内部 ZIP 再核对其中的 SHA256SUMS。验证包只含版本库文件和已验证的预览构件，不使用自有 Apple 证书、描述文件、部署配置或测试数据库。摘要用于检测损坏，不能替代 Apple 签名和公证。对相同的源码提交和相同的三个原始构件，封装时统一文件时间、权限及顺序。可从组包步骤日志读取内部 DevKey-preview-kit.zip 的 SHA-256，在独立环境比较。重新编译 Apple 应用或更换构件后摘要可能变化。
+4. 组包后，[自动复测脚本](../.github/kit/test-package.sh)在新的 Linux 目录重新解压 ZIP，重新生成清单并比对，核对 BUILDS 的提交号、起始指南和本次提交的全部源码。随后从解压目录按锁文件运行服务、桌面、手机、账号、网关和打包工具测试。另用经摘要验证的 Codex CLI 0.177.3 执行 MCP 联调。测试结束再核对源码、清单和 ZIP。任一步失败都会阻止上传。测试阶段不使用组包步骤的 GH_TOKEN。
+5. 下载归档后，先核对外层 SHA256SUMS。解压内部 ZIP 再核对其中的 SHA256SUMS。验证包只含版本库文件和已验证的预览构件，不使用自有 Apple 证书、描述文件、部署配置或测试数据库。摘要用于检测损坏，不能替代 Apple 签名和公证。对相同的源码提交和相同的三个原始构件，封装时统一文件时间、权限及顺序。可从组包步骤日志读取内部 DevKey-preview-kit.zip 的 SHA-256，在独立环境比较。重新编译 Apple 应用或更换构件后摘要可能变化。
+
+### 在 Linux 复测已下载的验证包
+
+使用可信的独立源码检出，切到与包内 BUILDS 第一行相同的完整提交，并从该提交对应的成功工作流确认 ZIP 摘要。需要稳定版 Rust、Git、GNU coreutils、unzip 和 PATH 中的 Codex CLI 0.177.3。只对自己确认来源的验证包执行以下操作。不要把未知来源的压缩包交给脚本。
+
+在源码根目录运行。将命令中的路径替换成已下载的外层归档。脚本会解压、编译并执行源码测试，临时目录需有充足空间。复测不启动内含的 Apple 应用，也不触发真实设备操作或云端部署。
+
+```sh
+export RUNNER_TEMP="$(mktemp -d)"
+export GITHUB_SHA="$(git rev-parse HEAD)"
+unzip -q /path/to/outer-artifact.zip -d "$RUNNER_TEMP/output"
+bash .github/kit/test-package.sh
+```
+
+检查输出中的 `test codex_discovers_and_calls_devkey ... ok` 和末行 `Rechecked source, manifest and ZIP after regression tests.`。真实 Mac 应用和 iPhone 模拟器的运行证据分别见 BUILDS 所指的 Apple 工作流。真机和系统服务测试仍需独立执行。
 
 ## ShipKey 迁移
 

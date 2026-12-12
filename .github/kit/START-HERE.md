@@ -2,6 +2,8 @@
 
 适用 Apple Silicon Mac 和 macOS 14 及以上。先在新目录解压 GitHub Actions 的外层构件，核对内部 ZIP 的摘要，再解压进入 DevKey 目录。这里包含公开源码、Mac 普通用户预览、iPhone 模拟器应用及启动截图、独立账号服务。BUILDS 记录每个组件的原始提交、工作流和外层构件摘要。各组件可来自不同提交，组包时已比较对应的构建输入。
 
+上传前，GitHub 在 Linux 下重新解压验证包，与对应的 Git 提交逐文件核对源码，再运行 Rust 回归和 Codex CLI 模拟联调。查看组包工作流的 Test the unpacked source with Codex before upload 步骤，或参照 source/docs/acceptance.md 在 Linux 复测。下面的命令适用于本地开发验收。
+
 ## 从不修改网络的验证开始
 
 在包含本说明的目录执行。若摘要不符请停止。测试需要稳定版 Rust 和 Xcode 命令行工具，第一次编译需要下载依赖。使用临时目录和模拟手机签名，无需管理员密码或 Apple 证书。
