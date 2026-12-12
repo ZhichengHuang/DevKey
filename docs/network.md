@@ -68,7 +68,7 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 1. 调用 mac_list_operations，检查 project、preview 和 network 中的目标。没有匹配项就停止。先用 [mac_current_task](codex.md) 查询当前连接是否已有同一任务，避免重复申请。
 2. 调用 mac_request_network，例如 `{"operation":"network.socks","reason":"验证测试应用能否通过本机代理联网"}`。不要提供端口、命令或凭据。服务先自动检查初始设置，不符合条件时不会在手机产生新申请。
 3. 手机核对目标并批准一次。120 秒内未批准则申请过期。可用 [mac_wait_for_approval](codex.md#等待手机决定) 等待同一个 id，或调用 mac_status 立即查询。
-4. 状态变为 active 后，60 秒内调用 mac_perform，传 id 和唯一 callId。执行结果必须同时核对 ok、preview 与 state。相同 callId 返回原始执行回执，当前状态另查 mac_status。
+4. 状态变为 active 后，60 秒内[核对步骤和剩余次数](codex.md#按步骤核对执行次数)，调用 mac_perform，传入 id、唯一 callId 和刚核对的 expectedRemaining。核对 ok、auditRecorded、preview、expectedRemaining 与 state。原样重试可返回已有执行回执，当前状态另查 mac_status。
 5. 每轮测试前用 mac_current_task 核对相同申请、目标和原回执。仅在 grant.state 为 applied、networkConfirmed 为 true 且 secondsLeft 足够时继续同一次网络测试。查询不延长时间。设置无法确认时停止，核查恢复结果。完成后立即[按申请编号调用 mac_finish](codex.md#按编号结束任务)，核对结束回执。iPhone 也可以刷新并撤销。不要等待计时器作为正常收尾方式。
 
 ## 同一目标反复启用和恢复
@@ -81,9 +81,9 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 | 同一目标 · 5 分钟内最多 3 轮 | 从批准起共用 300 秒，等待、执行、检查和恢复均占用这段时间 | 同一 Mac、用户、项目、连接、申请、操作及精确目标，最多启用 3 次 |
 
 1. 按单次流程申请并说明为什么需要切换。手机核对目标及模式，选择多轮后，Mac 验证独立的 network-rounds 签名。等待期间显示 networkRounds 为 true 只表示支持此功能。以批准后的 mac_current_task 为准，核对 grant.state 为 active、grant.networkRounds 为 true、grant.remaining 大于零、secondsLeft 足够。记下 grant.until，后续不能延长。旧客户端或仅批准一次时不做第二次启用。
-2. 第一轮用 mac_perform 传 `{"id":"原申请编号","callId":"cycle-1"}`。核对 ok、auditRecorded、preview 和 state。用 mac_current_task 检查 appliedCallId 为 cycle-1、networkConfirmed 为 true、目标和期限正确，再验证应用流量。即使还有剩余次数，applied 时也不能再次启用。
+2. 第一轮先用 get_status 查询 step，核实该步骤未执行且 expectedRemaining 为 3，再用 mac_perform 传 `{"id":"原申请编号","callId":"cycle-1","expectedRemaining":3}`。核对 ok、auditRecorded、preview 和 state。用 mac_current_task 检查 appliedCallId 为 cycle-1、networkConfirmed 为 true、目标和期限正确，再验证应用流量。即使还有剩余次数，applied 时也不能再次启用。
 3. 若还有下一轮，调用 mac_restore_network，参数仍为 `{"id":"原申请编号","callId":"cycle-1"}`。只有本连接的当前轮次可以恢复。确认 restored、confirmedBeforeRestore 和 auditRecorded 都为 true。重新读取当前任务，按下方步骤核对本轮恢复回执及初始设置。此时可以验证恢复后的连接行为。
-4. 下一轮沿用 id，使用新编号 cycle-2。旧编号只返回旧执行回执，旧恢复请求无法关闭新一轮。结束测试时直接用原申请编号调用 mac_finish，服务会尝试恢复并结束整项授权。不要为了用满次数而继续执行。两轮之间同样可以在手机撤销，撤销会取消全部剩余次数。
+4. 下一轮沿用 id，使用新编号 cycle-2，单独核对该步骤的 expectedRemaining 为 2。原样重试只返回已有的执行回执，旧恢复请求无法关闭新一轮。结束测试时直接用原申请编号调用 mac_finish，服务会尝试恢复并结束整项授权。不要为了用满次数而继续执行。两轮之间同样可以在手机撤销，撤销会取消全部剩余次数。
 
 轮次之间恢复时，服务先恢复设置，再记录 network_restored 和本次申请的 round_restored。两条记录都写入成功才允许继续使用剩余授权。若任意一条写入失败，即使设置已恢复，auditRecorded 仍为 false，剩余次数为零。授权终止后不要通过重试继续启用。若看到 round_invalidated，检查原设置或恢复审计是否异常。恢复失败时优先处理 recoveryRequired。
 

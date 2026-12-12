@@ -64,6 +64,8 @@ Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round 
 
 ## 同一任务内避免重复审批
 
+更新 Mac 服务和 MCP 辅助程序后，合并 source/devkey/codex/AGENTS.example.md 的「执行前核对每一步」。在原连接用 get_status 的 step 参数查目标步骤。已有回执时不要重做，否则确认是新步骤且仍有效后，才把返回的 expectedRemaining 原样传给 mac_perform。收到旧次数错误时检查原任务，不要直接换数字。详见 source/docs/codex.md。无需重新配对 iPhone。
+
 先调用 mac_list_operations，按操作名检查 approvalPolicy 中的影响与次数上限。预览下的重启和网络设置均为模拟，单独启用的模型列表读取仍会访问外部接口。实际批准范围由 iPhone 决定。
 
 参照 source/docs/codex.md 接入 mac_current_task、mac_update_reason 和 mac_wait_for_approval，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。手机决定前可用原申请编号等待，默认 15 秒，seconds 可设为 0 至 50 的整数。更正等待中的理由后请在手机刷新并核对新码，原申请的目标和期限不变。测试还会验证旧签名被拒绝。重复提交操作、目标和理由完全一致的当前申请不会重新触发审批，已撤销或用完的许可仍然失效。网络操作按手机选择的单次或多轮权限执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。

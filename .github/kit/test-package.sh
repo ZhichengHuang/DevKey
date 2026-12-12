@@ -287,6 +287,14 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   done
   grep -Fxq 'Codex round readback: three discarded HTTPS restore replies recovered with no duplicate changes.' "$work/codex.log"
   echo 'Verified per-round restore receipts and live network baseline checks.'
+  for check in guarded_step_network_rejects_delayed_calls_between_rounds_and_preserves_recovery \
+      guarded_step_rejects_ambiguous_inputs_wrong_connections_and_expired_counts \
+      guarded_step_replays_exactly_once_without_spending_the_next_restart \
+      guarded_step_stops_after_failed_effect_or_missing_audit; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  grep -Fxq 'Codex guarded steps: two restarts and three HTTPS cycles, stale counts and guard downgrade refused, receipts verified.' "$work/codex.log"
+  echo 'Verified step receipts and remaining-use checks for restarts and network changes.'
   grep -Fxq 'Codex guarded finish: stale id refused during HTTPS, restoration and receipt replay verified.' "$work/codex.log"
   for check in local_revoke_binds_mode_id_and_latest_reason_and_blocks_late_approval \
       local_revoke_isolates_parallel_work_and_reports_restore_to_phone \
