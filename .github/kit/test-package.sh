@@ -230,6 +230,17 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"
   grep -Fq 'Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed' "$work/codex.log"
   grep -Fxq 'Codex guarded finish: stale id refused during HTTPS, restoration and receipt replay verified.' "$work/codex.log"
+  for check in local_revoke_binds_mode_id_and_latest_reason_and_blocks_late_approval \
+      local_revoke_isolates_parallel_work_and_reports_restore_to_phone \
+      local_revoke_never_skips_recovery_on_audit_loss_or_retries_a_conflict \
+      local_revoke_retires_test_token_without_pausing_environment \
+      local_revoke_system_policy_handles_both_orderings_without_real_network_changes \
+      tasks::tests::local_revoke_requires_confirmation_and_shows_simulated_recovery \
+      tasks::tests::local_revoke_never_claims_success_for_other_or_inconsistent_receipts; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  grep -Fxq 'Codex local revoke: VPN restored, later round refused and encrypted phone readback verified.' "$work/codex.log"
+  echo 'Verified scoped Mac revocation and recovery without stopping unrelated tasks.'
   # Keep the blank operator checklist separate from simulation results.
   test "$(wc -l < docs/network-results.csv)" -eq 26
   for target in dns http https socks vpn; do

@@ -142,6 +142,8 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 
 如果重发的是**当前连接最近一项申请**，操作和资源一致，且传入该申请的当前或历史理由，mac_request、mac_request_network 和 provider_request_models 会在策略仍允许查询时返回已有申请。即使授权已用尽、撤销或过期，也不会因这一重试创建新申请。原始执行回执仍通过 mac_current_task 核对。不要更改理由、通过 mac_finish 重新申请或更换连接来绕过拒绝。结束任务或断开连接后不再保留这项去重记录。不同连接之间不共享权限。
 
+Mac 操作者可以在[本机单独撤销申请](devices.md#在-mac-撤销单项申请)。此时当前任务状态为 revoked，revokedByPhone 为 false。手机撤销、紧急停止和睡眠等也可能终止权限，不能只凭 revokedByPhone 为 false 推断具体原因。请停止使用该授权，核对网络和回执，仅清理原任务，勿自动重提。撤销入口仅供本机操作，Codex 的 MCP 工具清单不包含它。
+
 ## 按编号结束任务
 
 同一连接可以先后处理多项工作。结束前核对 mac_current_task，保存需要的执行结果，确保当前任务和原申请一致。调用 `mac_finish` 时，传入原申请的完整 `grant.scope.id`。用票据申请时可以取同一申请的 requestId。下方 UUID 仅为示例。

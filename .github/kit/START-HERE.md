@@ -125,6 +125,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 完成预览初始化后，在 Mac「接入设置」点「检查安装文件」，或以普通用户运行安装包里的 `Contents/Helpers/devkey check-install`。预览包应显示仅含预览服务文件。若检测到恢复记录，请核对并结束网络测试，保留记录。此检查只查看文件属性，签名及运行状态另行验证。详见 source/docs/install.md。
 
+在 Mac 的「本机授权」可核对编号和核对码，单独撤销等待中、已批准或正在测试的申请。先按 source/docs/devices.md 在预览模式演练。Codex 自动化的 Codex local revoke 行对应模拟 VPN 恢复、拒绝后续轮次和加密回执查询。
+
 升级或卸载前，在 Mac 的「接入设置」运行「升级与卸载检查」，按 source/docs/install.md 处理提示，停用并注销后再检查一次。检查仅覆盖所选模式。若撤销或暂停尚未保存，保留服务进程并在本机重试。
 
 换机前参照 source/docs/devices.md 核对撤销结果和网络恢复状态。上面的 --bin devkey 在临时目录验证系统策略换机、指纹拒绝和撤销记录恢复。正式系统换机仅限已公证安装的应用，由管理员停服后在 Mac 上核对新旧指纹。升级或回滚时请同时保留最近两份撤销清单和数量下限文件。
