@@ -42,6 +42,14 @@ cargo test --locked --manifest-path phone/Cargo.toml --lib tests::reader::
 cargo test --locked --manifest-path phone/Cargo.toml --lib review_code_tracks
 ```
 
+## 真机检查理由更新
+
+请在已配对的普通用户预览环境中单独测试，保持同一条 Codex 连接。测试期间不执行 mac_perform。
+
+1. 申请一次模拟重启，手机打开详情，暂不签名。让 Codex 按[补充理由步骤](codex.md#补充等待中的申请理由)更正一次。核对原编号和期限未变、核对码变化且仍为 waiting。
+2. 仅在确认是隔离预览任务时，尝试从未刷新的旧详情选择允许一次。旧签名应被拒绝。手机上核实结果未确认，原连接查询仍为 waiting，remaining 为 0。若已批准或发生执行，立即停止验收并紧急停止服务。
+3. 手机刷新后核对「理由已更新 1 次」、新码和完整说明，选择拒绝。在原连接通过 mac_wait_for_approval 传同一编号和 seconds 为 0，确认 denied。此时再次更正应失败，最后用 mac_finish 清理。
+
 ## 真机核实已结束的决定
 
 1. 在同一套隔离预览环境中创建一项新的模拟重启申请。手机核对完整编号后拒绝，确认 Codex 看到 denied。让 Codex 调用 mac_finish，维持 Mac 授权服务运行。
