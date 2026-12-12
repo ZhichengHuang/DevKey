@@ -11,7 +11,7 @@
 | 独立部署与注册 | iPhone 独立账号密钥、离线复制 ID 的界面测试、[按账号限时批准注册](../cloud/PACKAGE.md#按账号批准注册)、Worker/D1 本地注册与停用、短期登录、[单独及批量退出其他会话](../cloud/README.md#管理其他会话)、跨账号隔离、[离线生成独立部署模板](../deploy/README.md)、[本地注册和登录限流](../cloud/README.md#注册和登录限流)及[本地备份恢复演练](../cloud/PACKAGE.md#备份恢复演练) | [真机按账号注册与登录](#按账号注册验收)、边缘节点限流与共用网络误限、账号恢复、设备管理、真实 D1 备份恢复及独立域名演练 |
 | 远程连接 | Noise 双向加密、固定 Mac 公钥、跨请求替换和篡改拒绝测试 | 独立协议审查、跨公网真机测试、离线恢复和超时验证 |
 | 网关授权 | [Rust 校验器](../gateway/README.md) 通过上游签发样本、密钥轮换、服务交集、环境撤销和无有效快照拒绝测试。[独立的 Codex 测试网关](grant-mcp.md)已验证本机校验、即时注销、连接隔离和丢失回复恢复。[本地签发](grants.md) 已通过模拟手机审批、跨连接拒绝、限时续期和撤销测试。[独立实时校验](../gateway/README.md#实时签名校验)通过回环 HTTP、旧回复重放拒绝、状态服务离线和签名失效检查。[本机环境暂停](environments.md)通过模拟手机签名、跨会话撤销、保存失败重试与中断恢复测试 | [真机核对一次性签名](grant-mcp.md#自动化与真机验收)、环境暂停、跨机 HTTPS 实测、生产公钥分发与跨节点环境撤销同步、实际调用及凭据隔离 |
-| 服务商 API | [模型列表](catalog.md) 使用真实回环 HTTP 验证两种认证头、重定向拒绝、响应筛选、等待钥匙串及 HTTP 期间撤销。Codex 验证拒绝路径 | macOS 钥匙串与真机签名，受限测试密钥和线上接口验收，通用转发与流式响应 |
+| 服务商 API | [模型列表](catalog.md) 使用真实回环 HTTP 验证两种认证头、重定向拒绝、响应筛选、等待钥匙串及 HTTP 期间撤销。Codex 验证拒绝路径。[本机 HTTP 接口](catalog.md#单次-http-验收)已通过模拟控制服务的成功响应、多进程错误随机码、断连、迟到审批与拒绝测试 | macOS 钥匙串与真机签名，受限测试密钥和线上接口验收，通用转发与流式响应 |
 | 发行 | 只读 CI、Rust 打包工具、iOS 描述文件样例与最小权限检查、Mac 临时签名测试程序的归档解包及签名权限比对、后台注册流程模拟、只读维护检查、未保存暂停阻止注销和停止后重试、预览包签名校验、正式版拒绝路径及模拟公证回执检查 | [开发证书、目标设备名单与真机 IPA 安装](apple.md#本机签名预检)、[真实 Apple 签名、公证、装订和独立 Mac 下载验收](release.md)、[真机升级、回滚和卸载验证](install.md#真机维护验收) |
 
 ## 部署审批查询验收
@@ -35,12 +35,12 @@
 1. 确认 main 上的 Mac、手机和账号服务都有匹配的成功运行。若构件已过期，分别手动运行 [Mac](../.github/workflows/check.yml)、[iPhone](../.github/workflows/phone.yml) 或 [账号服务](../.github/workflows/accounts.yml) 的工作流。创建验证包无需 Apple 签名或 Cloudflare 凭据。
 2. 等三个组件完成后，在 [DevKey preview kit](../.github/workflows/kit.yml) 的 Actions 页面选择 Run workflow，使用 main。验证包工具本身有变更时也会触发一次。普通源码更新不自动组包，避免在组件仍构建时混用版本。
 3. [脚本](../.github/kit/assemble.sh) 在各工作流最近 20 次成功运行中选择本仓库 main 上的匹配构件，只接受推送或手动触发的祖先提交。它比较各自的工作流、源码、打包输入及锁文件，允许文档等无关改动。找不到匹配构件、摘要不一致、Mac 包内含系统守护进程或账号服务默认开放注册或包内迁移与源码不符时会失败。原始工作流与摘要写入 BUILDS。
-4. 组包后，[自动复测脚本](../.github/kit/test-package.sh)在新的 Linux 目录重新解压 ZIP，重新生成清单并比对，核对 BUILDS 的提交号、起始指南和本次提交的全部源码。随后从解压目录按锁文件运行服务、桌面、手机、账号、网关、打包及部署工具测试，离线生成示例域名模板并核对 Worker 配置与账号包一致。另用经摘要验证的 Codex CLI 0.177.3 执行 MCP 联调。测试结束再核对源码、清单和 ZIP。任一步失败都会阻止上传。测试阶段不使用组包步骤的 GH_TOKEN。
+4. 组包后，[自动复测脚本](../.github/kit/test-package.sh)在新的 Linux 目录重新解压 ZIP，重新生成清单并比对，核对 BUILDS 的提交号、起始指南和本次提交的全部源码。随后从解压目录按锁文件运行服务、桌面、手机、账号、网关、打包及部署工具测试，离线生成示例域名模板并核对 Worker 配置与账号包一致。在隔离目录用 curl 检查单次 HTTP 模型列表接口在服务离线时拒绝并移除套接字。另用经摘要验证的 Codex CLI 0.177.3 执行 MCP 联调。测试结束再核对源码、清单和 ZIP。任一步失败都会阻止上传。测试阶段不使用组包步骤的 GH_TOKEN。
 5. 下载归档后，先核对外层 SHA256SUMS。解压内部 ZIP 再核对其中的 SHA256SUMS。验证包只含版本库文件和已验证的预览构件，不使用自有 Apple 证书、描述文件、部署配置或测试数据库。摘要用于检测损坏，不能替代 Apple 签名和公证。对相同的源码提交和相同的三个原始构件，封装时统一文件时间、权限及顺序。可从组包步骤日志读取内部 DevKey-preview-kit.zip 的 SHA-256，在独立环境比较。重新编译 Apple 应用或更换构件后摘要可能变化。
 
 ### 在 Linux 复测已下载的验证包
 
-使用可信的独立源码检出，切到与包内 BUILDS 第一行相同的完整提交，并从该提交对应的成功工作流确认 ZIP 摘要。需要稳定版 Rust、Git、GNU coreutils、unzip 和 PATH 中的 Codex CLI 0.177.3。只对自己确认来源的验证包执行以下操作。不要把未知来源的压缩包交给脚本。
+使用可信的独立源码检出，切到与包内 BUILDS 第一行相同的完整提交，并从该提交对应的成功工作流确认 ZIP 摘要。需要稳定版 Rust、Git、GNU coreutils、unzip、jq、支持 Unix 套接字的 curl 和 PATH 中的 Codex CLI 0.177.3。只对自己确认来源的验证包执行以下操作。不要把未知来源的压缩包交给脚本。
 
 在源码根目录运行。将命令中的路径替换成已下载的外层归档。脚本会解压、编译并执行源码测试，临时目录需有充足空间。复测不启动内含的 Apple 应用，也不触发真实设备操作或云端部署。
 
@@ -77,7 +77,7 @@ bash .github/kit/test-package.sh
 | 上游范围 | 已验证的部分 | 迁移验收仍需覆盖 |
 | --- | --- | --- |
 | [issuer](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer) | 普通用户预览进程的手机签名、测试令牌续期与[环境暂停](environments.md) | 云端策略同步、多设备、浏览器 Passkey、跨节点撤销、密钥轮换、GitHub OIDC 逐提交部署审批与受限 Cloudflare 临时权限 |
-| [gateway](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/gateway) | [sk1 校验器](../gateway/README.md)兼容上游样本，测试池可在线校验撤销。[模型列表](catalog.md)另走一次性审批 | HTTP、流式与 WebSocket 转发，按服务商和路由隔离凭据，实际断流和撤销故障演练 |
+| [gateway](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/gateway) | [sk1 校验器](../gateway/README.md)兼容上游样本，测试池可在线校验撤销。[模型列表](catalog.md)支持独立审批和[单次本机 HTTP 请求](catalog.md#让本机-http-客户端读取一次) | 通用 HTTP、流式与 WebSocket 转发，按服务商和路由隔离凭据，实际断流和撤销故障演练 |
 | [node](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/node)、provisioner 和 demo | [独立账号服务](../cloud/README.md)可在本地验证注册与登录，账号不能授予 Mac 权限 | 一体化自托管节点、邀请、独立租户的资源开通与回收、产品令牌和演示环境隔离 |
 | [CLI](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands) 和 core | 模型列表支持本机钥匙串取用路径，实际钥匙串待验证 | 1Password、Bitwarden 和设备密钥，项目扫描、可逆的 .env 引用迁移、同步、轮换与日志脱敏 |
 | [iPhone](https://github.com/chekusu/shipkey-ios)、push-relay 和 [Agent 插件](https://github.com/chekusu/shipkey-agent-plugin) | Native Shell 手机界面、前台等待、[个人 Mac 直连 APNs 提醒](alerts.md)、[加密配对协议及二维码核对](bridge.md)、本地 Codex CLI | 真机生物识别、APNs 真机送达、多人推送中继、相机扫码、浏览器审批、云端 Codex、Claude、Cursor 与 Gemini 等客户端互操作 |

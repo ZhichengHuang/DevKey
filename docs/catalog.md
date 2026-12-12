@@ -17,9 +17,12 @@
 
 ```sh
 cargo test --manifest-path devkey/Cargo.toml --locked --lib catalog::tests
+cargo test --manifest-path devkey/Cargo.toml --locked --bin devkey models_http
 cargo test --manifest-path phone/Cargo.toml --locked --lib external_provider_approval
 cargo test --manifest-path devkey/Cargo.toml --locked --test preview local_grant_pipe_and_encrypted_phone_approval
 ```
+
+单次 HTTP 测试通过模拟控制服务验证成功响应。多进程测试使用真实的普通用户服务和模拟手机，验证请求头、临时码、断开、迟到批准及拒绝，不读取真实服务商凭据。
 
 已安装 Codex CLI 时还可运行首页的独立 Codex 测试，检查服务商申请在未授权和被拒绝时无法执行。该测试不会向服务商发请求。
 
@@ -38,6 +41,39 @@ cargo test --manifest-path devkey/Cargo.toml --locked --test preview local_grant
 4. 在手机刷新并核对短码、完整申请编号、Mac、服务商、环境及 GET 地址。先拒绝，确认命令失败且不读取钥匙串。新建另一次申请，按需同意一次。若 macOS 提示访问钥匙串，先检查发起进程、安装位置和签名。系统可能要求本地确认，远程审批无法替代系统要求。不得关闭钥匙串保护或允许所有应用访问。
 5. 成功时 stdout 只含服务商标识、模型 ID 数组、external 与状态。建议和服务商控制台核对。未经授权、拒绝、超时、取密钥失败、返回异常或逸出范围均不得自动重试。先排查原因，确实需要时重新申请。
 6. 结束后停用预览服务，移走 model-catalog.json 并重启。按需从钥匙串移除测试项目，并在服务商端撤销测试密钥。只删除配置不会撤销服务商凭据。
+
+## 让本机 HTTP 客户端读取一次
+
+适用于能通过 Unix 套接字访问 HTTP 的本地测试脚本。只支持上面配置过的普通用户服务。使用前先完成[真机联调](#真机联调)的配置和拒绝测试。此命令不启动系统服务、不监听 TCP，也不需要为它创建 Cloudflare 路由。Mac 上的手机桥继续负责向已配对的 iPhone 提供待审批的请求。
+
+在单独的 Bash 进程中运行下面的示例，需要 jq 和支持 --unix-socket、--header @- 的 curl。路径按实际安装位置修改。不要启用 shell 跟踪、curl 详细日志或管道录制。示例使用进程替换，只读描述符的一行，避免命令替换等到服务退出。服务的标准错误会显示上游地址、申请编号和核对码。**手机批准后会向指定服务商实际发出一次请求**。
+
+```sh
+set -euo pipefail
+set +x
+devkey=/Applications/DevKey.app/Contents/Helpers/devkey
+IFS= read -r descriptor < <("$devkey" models-http openai '核对测试账号模型')
+socket=$(printf '%s\n' "$descriptor" | jq -er '.socket')
+printf '%s\n' "$descriptor" | jq -er '"X-DevKey-Ticket: " + .ticket' |
+  curl -q --silent --show-error --fail --max-time 175 --noproxy '*' \
+    --unix-socket "$socket" --http1.1 --header @- http://localhost/v1/models
+unset descriptor socket
+```
+
+- 首次使用请在 iPhone 拒绝。curl 应以 22 退出。重新运行并核对环境、服务商、地址、完整编号和核对码，再决定是否同意。换 Anthropic 时只替换命令中的 openai。请勿更改 localhost 或将请求发送到网络端口。
+- 客户端接收一行 JSON，其中 socket 为本次路径，ticket 为临时随机码。标准输出必须连接到管道或套接字。由调用方保证管道私有。随机码仅在本机首次连接时有效，不能代替手机签名。请勿将它写入文件、命令参数、环境变量或日志。
+- 60 秒内只接受一个同用户连接，接受后立即关闭监听并移除套接字路径。即使首次请求无效，也不能重试或复用。请求头限 4096 字节和 5 秒。只接受 `GET /v1/models HTTP/1.1`、`Host: localhost`、`X-DevKey-Ticket`，可附加单个 User-Agent、Accept（*/* 或 application/json）和 Connection（close）。禁止查询、请求体、其他头、重复字段及流水线请求。收到的字节均不透传给上游。
+- 成功返回 HTTP 200，例如 `{"data":[{"id":"example"}]}`，只有第一页的 ID。格式或随机码错误返回 400。未启用、未批准、控制服务离线或读取失败时统一返回 502。连接超时、提前关闭或追加数据时可能直接断开。请求送达上游后无法撤回，不能根据断连推断服务商未收到请求。
+- 手机等待期间断开客户端会结束对应申请。客户端需保持双向连接直到收到响应。不要半关闭写端。套接字和随机码降低误用风险，同一账户内受控的恶意进程仍可能干扰服务。
+
+### 单次 HTTP 验收
+
+在隔离账户运行上面的示例，分别验证以下场景。每次从头启动新进程。
+
+1. 先停用服务，检查返回 502。恢复服务后，把示例中的临时请求头换成固定的无效值，检查返回 400 且 iPhone 没有新申请。不要用真实服务商密钥做错误输入。
+2. 恢复示例。手机看到申请后，在 Mac 终止 curl。刷新确认申请消失，旧申请无法再次批准。下一次申请的编号与核对码应更新。
+3. 验证一次拒绝、一次批准。成功时核对服务商控制台记录，确认响应中只有 ID。审计只应记录时间、事件和编号。暂停 demo 环境后，下一次调用应失败，不读取钥匙串。按[环境恢复步骤](environments.md)手动恢复。
+4. 测试结束后按[真机联调](#真机联调)清理配置及服务商测试凭据。不要把随机码、账号标识、API 密钥或真实模型列表上传到公开仓库。
 
 ## 在 Codex 中使用
 

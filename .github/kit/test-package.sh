@@ -42,6 +42,24 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     echo "Testing $crate"
     cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}"
   done
+  # Test the documented client on an isolated empty home. No Mac service,
+  # Keychain, real approval or provider is available to this process.
+  (
+    set +x
+    export DEVKEY_HOME
+    DEVKEY_HOME=$(mktemp -d /tmp/devkey-http.XXXXXXXX)
+    trap 'rmdir "$DEVKEY_HOME"' EXIT
+    IFS= read -r descriptor < <("$CARGO_TARGET_DIR/debug/devkey" models-http openai 'Offline test')
+    socket=$(printf '%s\n' "$descriptor" | jq -er '.socket')
+    [[ "$socket" == "$DEVKEY_HOME"/models-*.sock && -S "$socket" ]]
+    result=$(printf '%s\n' "$descriptor" | jq -er '"X-DevKey-Ticket: " + .ticket' |
+      curl -q --silent --show-error --max-time 10 --noproxy '*' \
+        --unix-socket "$socket" --http1.1 --header @- --write-out ' %{http_code}' http://localhost/v1/models)
+    test "$result" = '{"error":"catalog_unavailable"} 502'
+    test ! -e "$socket"
+    echo 'Verified single-use curl request fails closed without the Mac service.'
+  )
+
   # Check that custom-domain settings change only routing and audience.
   cargo run --locked --offline --manifest-path deploy/Cargo.toml -- example.org "$work/site"
   sed -e '/^preview_urls = false$/a routes = [{ pattern = "devkey-accounts.example.org", custom_domain = true }]' \
