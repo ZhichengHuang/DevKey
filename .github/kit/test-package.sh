@@ -51,6 +51,7 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   echo 'Verified independent site templates against the archived Worker.'
   codex --version
   cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture | tee "$work/codex.log"
+  grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"
   grep -Fxq 'test codex_discovers_and_calls_devkey ... ok' "$work/codex.log"
 )
 verify

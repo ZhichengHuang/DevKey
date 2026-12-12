@@ -28,6 +28,7 @@
 - [桌面控制台](devkey/desktop) 用于首次配对、管理后台任务、查看状态、切换预览和系统视图、紧急停止。执行日志保存在本机。
 - [iPhone 客户端](phone) 支持[保存和切换最多 8 条 Mac 连接](docs/bridge.md#在-iphone-切换多台-mac)、手动配对、刷新申请、[在前台等待新申请](docs/bridge.md#在前台等待申请)、单次批准、会话批准、拒绝和撤销。使用 Secure Enclave，审批密钥要求当前设备的生物识别。Mac 端可[核对、撤销或更换配对手机](docs/devices.md)。系统换机需管理员在 Mac 本地离线核对新旧指纹。真机验证尚未完成。
 - [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
+- [Codex 测试网关授权](docs/grant-mcp.md)提供可选的 request_grant。iPhone 单独批准一次本机校验，Mac 完成签发、验签与注销，Codex 只拿到结果和会话票据。
 - [部署审批查询](docs/deploy-status.md)为已有 ShipKey 站点提供独立的只读 MCP 服务。Codex 可按链接或编号查看指定仓库的 GitHub 部署审批。默认不启用，不会签发部署令牌。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从钥匙串获取。默认关闭，不支持通用转发。
@@ -47,7 +48,7 @@ cargo test --locked --manifest-path xtask/Cargo.toml
 cargo test --locked --offline --manifest-path deploy/Cargo.toml
 ```
 
-测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 10 个工具、一次审批下的两次模拟重启与回执找回、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共十五种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，分别检查 Mac 权限服务的 17 个工具、测试网关的 7 个工具和部署查询的 1 个工具。覆盖一次本机网关校验、一次审批下的两次模拟重启与回执找回、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共十五种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture

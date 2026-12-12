@@ -9,6 +9,16 @@
 3. 运行 `codex mcp list`，确认 devkey 已启用。在新会话中先执行下方[只读检查](#只读检查)，核对项目、模式和已有任务。首次连接应看到 get_status 的 task 和 mac_current_task 的 grant 均为 null。
 4. 使用模拟环境先演练一次。手机看到非预期目标时拒绝。旧版工具找不到 mac_current_task 时停止相关操作并检查版本。不要因为找不到旧回执就重新执行。
 
+### 按用途选择服务
+
+| Codex 服务名 | 配置 | 用途 |
+| --- | --- | --- |
+| devkey | [本机权限](../devkey/codex/config.example.toml) | 预先登记的 Mac 测试操作和可选的模型列表读取 |
+| devkey_grants | [本机测试网关](grant-mcp.md) | request_grant、手机签名及一次性校验，不向 Codex 交付令牌 |
+| devkey_deploy | [部署查询](deploy-status.md) | 在预先配置的外部 ShipKey 站点查询 GitHub 部署审批 |
+
+三者可分别启用。下文的 mac_current_task、request_capability 与 mac_finish 只用于 devkey。测试网关使用自己的 get_status 和 finish_grant，即使工具同名也不能互换票据。
+
 ## 只读检查
 
 首次接入或升级后，可把这段话直接发给 Codex。

@@ -1,0 +1,58 @@
+# 用 Codex 申请一次本机网关校验
+
+通过 `devkey_grants` 验证 Codex 申请、iPhone 核对、Mac 签发、网关验签和即时注销。此入口仅面向普通用户预览服务的测试池，无需服务商密钥。Codex 只接收会话票据和结果。整个校验留在本机授权服务内，不会调用外部模型、改动网络或赋予管理员权限。
+
+## 接入
+
+1. 在预览 Mac 上使用同一版本的 App 和辅助程序，配对已签名的新版 iPhone 应用。先按[测试网关配置](grants.md#本人设备联调)的前两步安装 gateway.json，再启动预览服务和手机桥。系统服务不加载测试网关。旧版手机无法批准本次校验。
+2. 合并[可选配置](../devkey/codex/grant.example.toml)到个人 Codex 配置。按实际安装位置填写辅助程序的绝对路径。以下示例按本机 gateway.json 固定环境 demo、服务 openai 和受众主机 gateway.example.com。受众用于验签，校验时不会连接该域名。不要添加密钥、账号令牌或 `--system`。
+
+```toml
+[mcp_servers.devkey_grants]
+command = "/Applications/DevKey.app/Contents/Helpers/devkey"
+args = ["grant-mcp", "demo", "openai", "gateway.example.com"]
+startup_timeout_sec = 10
+tool_timeout_sec = 60
+```
+
+3. 重新连接 Codex，用 `codex mcp list` 核对服务名。只在 devkey_grants 上调用 get_deployment 和 get_status，参数均为空对象。核对 name、env、profile、audience、pool、paused、phoneRevoked 和 stopped。池应为 test，暂停、撤销和停止标记都应为 false。若存在 grant，先核查任务归属。
+4. 普通 Mac 权限服务 devkey、部署查询服务 devkey_deploy 和此处的 devkey_grants 各自运行。它们的工具和会话独立。同名工具要指定正确的服务，票据不能混用。关闭时先结束当前申请，移除 devkey_grants 配置并断开连接。若不再需要测试签发器，另按[停用步骤](grants.md#本人设备联调)处理 gateway.json。
+
+## 一次操作
+
+可以把这段话交给 Codex。只在本人发起的预览测试中使用。
+
+> 只使用 devkey_grants。先确认当前没有申请，检查环境 demo、服务 openai、受众 https://gateway.example.com 和测试池。申请一次本机网关校验，说明理由，给我看申请编号、核对码、项目与目标。不要输出 ticket。等待我在 iPhone 上核对并批准。只有同一申请仍为 approved 时，调用一次 verify_grant，再读取 get_status 核实结果。报告是否 verifiedAndRetired，最后结束这个申请。被拒、过期、撤销或无法确认状态时停止，不自动重新申请。
+
+在 iPhone 刷新，选择匹配的申请。确认详情为「Codex · 本机测试网关校验」，核对完整申请编号、核对码、Mac、项目、理由、服务、环境和受众。要继续时选择「允许本机校验一次 · 60 秒内」。若看到「签发测试令牌」或「允许续期」，那是另一类申请，请停止并核对。批准后、校验开始前仍可在手机撤销。
+
+| 工具 | 参数 | 返回与约束 |
+| --- | --- | --- |
+| get_deployment | `{}` | 当前预览服务与绑定目标。profiles 只列启动参数指定的服务 |
+| get_status | `{}` | 同一连接的当前 grant。没有申请时为 null，用于找回等待结果及最新票据 |
+| request_grant | `{"why":"验证本机网关签名与注销"}` | why 为不含凭据的一句话，最多 240 个 UTF-8 字节。可选 env、profile 只能与绑定值相同。审批窗口 120 秒 |
+| add_reason | `ticket`、`why` | 等待中最多更正三次，审批期限不变。重新核对 checkCode 并改用新票据。旧签名不再有效 |
+| wait_for_approval | `ticket`，可选整数 `seconds` | 0 至 50 秒，默认 25 秒。仅 pending 可继续等待，不触发签发 |
+| verify_grant | `ticket` | 仅批准后 60 秒内可首次校验。测试签发器在同一临界区签发、核验、撤销，再用同一校验器确认拒绝。只有 verifiedAndRetired 为 true 才算成功 |
+| finish_grant | `ticket` | 取消等待或结束当前申请，删除当前票据及结果。先保存核对结果，切勿保存票据 |
+
+## 处理异常
+
+- `state` 为 pending 表示仍在等待，approved 表示允许本机校验，verified 表示校验通过且测试令牌已注销。rejected 或 lapsed 均应停止。用 taskState 区分 denied、revoked、expired 和 failed。时间字段为 Unix 秒，截止时刻即失效。
+- 网络中断或工具回复丢失时，在原连接先调用 get_status。核对 requestId、checkCode 和最新理由。同一张已完成票据重复验证只返回历史结果。校验或审计失败不会给客户端发放令牌。finish_grant 后不能找回历史结果。服务检测到连接关闭后清除本连接的申请。不能因查询不到旧申请就自动重发。
+- 手机可[暂停环境](environments.md)。这会同时影响其他连接中该环境下的令牌和模型列表请求。暂停、休眠、紧急停止或撤销手机后，旧批准不可继续使用。需要本人在 Mac 上按说明恢复。
+- 这条路径的签名资源为 `verify|环境|服务|受众主机|once`，决定为 `verify-grant`。原有[私有管道](grants.md#客户端接口)的资源以 test 开头，可由用户另行批准领取或续期。两类签名互不通用。票据绑定连接，手机和审计日志不包含该票据。Codex 自身可记录工具结果。此设计无法抵御已控制同一 macOS 用户的其他进程。
+- 当前只支持本机固定目标。未接入 ShipKey 云端环境注册、enroll_code、长期能力、网页审批、跨连接领取或生产服务商代理。
+
+## 自动化与真机验收
+
+在仓库根目录使用稳定版 Rust 和 Codex CLI 0.177.3。测试生成临时密钥，以回环加密桥模拟手机决定。成功时 Codex 日志包含 `Codex request_grant`，校验结果应仅有一次签发和一次注销。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager grant_
+cargo test --locked --manifest-path devkey/Cargo.toml --test preview grant_mcp
+cargo test --locked --manifest-path phone/Cargo.toml --lib phone_distinguishes_gateway
+cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
+```
+
+真机需要单独检查生物识别取消、审批后主动撤销、超时、更正理由后旧签名失效、断开连接清除申请、环境暂停和 Mac 睡眠恢复。检查 Mac 端完成记录与 iPhone「核实上次决定」一致。仅在同一申请 ID 的事件中统计 gateway_issued 和 gateway_verified_retired。日志和工具结果不得包含可用测试令牌。不要把账号凭据、票据或私有审计日志发到公开仓库。

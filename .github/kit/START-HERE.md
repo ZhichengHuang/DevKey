@@ -35,6 +35,12 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 本版本的 Codex 测试会创建八个临时示例目标，检查六项模拟操作和两项外部模型列表的影响说明。用模拟手机核对代理申请等待、批准、生效、撤销时的可用次数。测试不会从钥匙串获取真实凭据或调用服务商。
 
+## 可选的一次性测试网关授权
+
+需要检查本机签发与撤销流程时，按 source/docs/grant-mcp.md 准备 gateway.json 和 source/devkey/codex/grant.example.toml。独立服务 devkey_grants 不处理 Mac 系统操作。Codex 在该服务调用 request_grant，手机核对「Codex · 本机测试网关校验」后可选择「允许本机校验一次」。批准后 60 秒内用 verify_grant 核验，令牌随即在本机注销。只有 verifiedAndRetired 为 true 才算成功，用 finish_grant 结束。普通 Mac 授权无需此配置。
+
+上方 Codex 联调命令用临时密钥模拟手机，相应成功日志包含 Codex request_grant。真机需要重新签名并安装新版手机应用。旧手机无法批准这种申请，不要改用私有管道的「签发测试令牌」或「允许续期」。
+
 ## 可选的 ShipKey 部署审批查询
 
 已有 ShipKey 签发站点时，按 source/docs/deploy-status.md 配置 source/devkey/codex/deploy.example.toml。devkey_deploy 只提供 check_deploy，查询会把审批编号发给指定的外部站点。普通 Mac 授权和账号服务无需此配置。Codex 联调测试分别核对独立查询服务与本地权限服务的工具清单，不发起线上部署。需要查看真实状态时，核对完整提交和工作流。已批准或已使用都不表示部署成功。
