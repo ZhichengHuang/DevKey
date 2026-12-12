@@ -53,6 +53,79 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   echo 'Verified request-specific network recovery and encrypted phone readback.'
+  # BEGIN installation inspection. Only run the CLI built from source here.
+  (
+    umask 077
+    app="$work/mock/DevKey.app"
+    export DEVKEY_HOME="$work/check-home"
+    mkdir -p "$DEVKEY_HOME" "$app"/Contents/{Helpers,MacOS,Resources,Library/LaunchAgents,_CodeSignature}
+    bin="$app/Contents/Helpers/devkey"
+    cp "$CARGO_TARGET_DIR/debug/devkey" "$bin"
+    for file in MacOS/DevKey Info.plist Resources/LICENSE _CodeSignature/CodeResources \
+        Library/LaunchAgents/dev.devkey.preview.plist Library/LaunchAgents/dev.devkey.preview-bridge.plist; do
+      printf 'fixture\n' > "$app/Contents/$file"
+    done
+    chmod 700 "$app/Contents/MacOS/DevKey"
+    printf 'synthetic-private\n' > "$DEVKEY_HOME/config.json"
+    "$bin" check-install | jq -e '. == {"metadataOnly":true,"preview":true,"systemJobs":false,
+      "networkPolicy":false,"recoveryRecord":false}' >/dev/null
+    ln -s missing "$DEVKEY_HOME/pending-network.json"
+    printf '[]' > "$DEVKEY_HOME/network.json"
+    "$bin" check-install | jq -e '.networkPolicy and .recoveryRecord' >/dev/null
+    chmod 0666 "$DEVKEY_HOME/network.json"
+    if "$bin" check-install >"$work/out" 2>"$work/err"; then
+      exit 1
+    fi
+    test ! -s "$work/out"
+    grep -Fq 'network.json' "$work/err"
+    test "$(readlink "$DEVKEY_HOME/pending-network.json")" = missing
+    test "$(find "$DEVKEY_HOME" -mindepth 1 | wc -l)" -eq 3
+    printf 'synthetic-private\n' | cmp - "$DEVKEY_HOME/config.json"
+    printf '[]' | cmp - "$DEVKEY_HOME/network.json"
+    echo 'Verified read-only installation metadata and recovery warnings.'
+  )
+  # END installation inspection.
+  for check in install_tests::network_policy_refuses_unsafe_files_in_inspection_and_service \
+      install_tests::offline_inspection_never_parses_private_data_or_clears_recovery \
+      install_tests::package_inspection_requires_complete_matching_jobs_and_owned_unlinked_files \
+      services::maintenance::tests::only_closed_preview_verification_tasks_allow_teardown; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  # A simulated interrupted test must be recovered even if the new service
+  # rejects the policy. Use disposable public keys and an isolated preview.
+  (
+    umask 077
+    public_key() {
+      openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 |
+        openssl pkey -pubout -outform DER | tail -c 65 | base64 -w 0
+    }
+    reader=$(public_key)
+    approver=$(public_key)
+    bin="$work/mock/DevKey.app/Contents/Helpers/devkey"
+    for case_name in writable hardlink fifo oversized symlink; do
+      export DEVKEY_HOME="$work/upgrade-$case_name"
+      "$bin" init Example "$reader.$approver" >/dev/null
+      journal="$DEVKEY_HOME/pending-network.json"
+      policy="$DEVKEY_HOME/network.json"
+      jq -ce '.[] | select(.kind=="vpn")' devkey/macos/network.example.json > "$journal"
+      case "$case_name" in
+        writable) printf '[]' > "$policy"; chmod 0666 "$policy" ;;
+        hardlink) printf '[]' > "$policy"; ln "$policy" "$DEVKEY_HOME/alias" ;;
+        fifo) mkfifo "$policy" ;;
+        oversized) printf '%16383s[]' '' > "$policy" ;;
+        symlink) ln -s missing "$policy" ;;
+      esac
+      if timeout 10 "$bin" serve >"$work/out" 2>"$work/err"; then
+        exit 1
+      else
+        test "$?" -eq 1
+      fi
+      test ! -e "$journal"
+      test ! -e "$DEVKEY_HOME/control.sock"
+      jq -se 'length == 1 and .[0].event == "network_restored"' "$DEVKEY_HOME/audit.jsonl" >/dev/null
+    done
+    echo 'Verified simulated VPN recovery precedes rejection of five unsafe policy layouts.'
+  )
   # Only synthetic project data. Check both exit status and the complete
   # redacted output before accepting the inventory feature in the kit.
   (
