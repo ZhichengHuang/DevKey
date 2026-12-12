@@ -9,7 +9,8 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat BUILDS
-cargo test --locked --manifest-path source/devkey/Cargo.toml --lib catalog::tests
+cargo test --locked --manifest-path source/devkey/Cargo.toml --lib
+cargo test --locked --manifest-path source/devkey/Cargo.toml --test paired
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test preview
 cargo test --locked --manifest-path source/gateway/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
@@ -40,12 +41,16 @@ xcrun simctl launch booted dev.devkey.phone
 
 3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。该测试令牌只用于本机校验。不要把临时公钥作为外部网关的信任来源。
 
+## 已配对 iPhone 的联调
+
+参照 source/docs/paired.md 分两轮核验手机主动撤销与 Mac 唤醒恢复。仅在 Apple Silicon Mac 上使用已签名的真机应用、已配对的普通用户预览服务和 Codex CLI 运行。测试会在终端显示申请，请在 iPhone 核实对应的模拟目标、项目和申请编号。休眠会撤销本服务的其他授权，请先结束其他任务。上方的 paired 命令只检查日志判定，真实配对测试默认跳过。网络设置仍为模拟。
+
 ## 可选的真实外部请求
 
 模型列表读取默认关闭。按 source/docs/catalog.md 单独启用后，普通用户预览服务可以在手机批准后向 OpenAI 或 Anthropic 实际发起一次 HTTPS GET，使用 Mac 钥匙串中的测试密钥。请先在隔离设备通过拒绝路径验收。上面的自动化测试使用临时凭据与回环服务器，不需要真实密钥。不要把服务商密钥放在配置、命令参数或 Codex 对话中。
 
 ## 独立部署和正式验收
 
-将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。
+将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
 
 正式交付前的实机和部署要求见 source/docs/acceptance.md。网络恢复见 source/docs/network.md。请勿将本验证包用作主力 Mac 上的特权服务，也不要向 Codex 开放任意 sudo 权限。
