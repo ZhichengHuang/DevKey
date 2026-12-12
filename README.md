@@ -34,7 +34,7 @@ cargo build --locked
 
 保存初始化时显示的 Mac ID。在另外的终端中进入同一目录，分别运行 `./target/debug/devkey bridge` 和 `cargo run --locked --manifest-path desktop/Cargo.toml`。手机桥仅监听 `127.0.0.1:8791` 的 `POST /devkey/v1`。远程测试需要自己配置可信 HTTPS 通道，只转发该路径。通道可以看到申请描述，请勿写入敏感信息。
 
-在装有 Xcode 和 Native Shell 0.9 的 Mac 上，使用 [phone/nsh.json](phone/nsh.json) 配置 iOS 工程，设置自己的 Bundle ID 和签名团队。需使用启用设备密码和生物识别的 iPhone。在手机上选择「复制配对公钥」，把剪贴板中的整段文本作为上面 init 的第二个参数。输入可信的桥接域名（不含协议和路径）与 Mac ID，手动刷新申请。核对目标、项目、UID 和会话再授权。当前不会自动保存域名和 Mac ID。
+在装有 Xcode 和 Native Shell 0.9 的 Mac 上，按照 [Apple 构建与验收](docs/apple.md) 生成 Mac 应用和 iOS 测试包。需使用启用设备密码和生物识别的 iPhone。在手机上选择「复制配对公钥」，把剪贴板中的整段文本作为上面 init 的第二个参数。输入可信的桥接域名（不含协议和路径）与 Mac ID，手动刷新申请。核对目标、项目、UID 和会话再授权。当前不会自动保存域名和 Mac ID。
 
 参照 [MCP 配置](devkey/codex/config.example.toml) 填写二进制的绝对路径，并把 [操作说明](devkey/codex/AGENTS.example.md) 合并到测试项目中。一次申请等待 120 秒。单次许可最多持续 60 秒，会话许可最多 30 分钟或 10 次。重复的调用编号返回原结果，失败也扣减次数。连接断开会清理该会话。执行 `devkey stop` 终止所有授权，需重启服务恢复。
 

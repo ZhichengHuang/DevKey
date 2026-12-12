@@ -2,19 +2,20 @@ name: DevKey checks
 on:
   push:
     branches: [main]
-    paths: ['**/*.rs', '**/Cargo.*', '**/*.json', '.github/workflows/check.yml']
+    paths: ['**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: checks-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   apple:
     runs-on: macos-15
     timeout-minutes: 40
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/apple
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
@@ -25,23 +26,25 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt
           rustup default stable
-          rustup target add aarch64-apple-ios wasm32-unknown-unknown
+          rustup target add aarch64-apple-darwin aarch64-apple-ios wasm32-unknown-unknown
           rustc -vV
           xcodebuild -version
       - name: Format
         run: |
-          for crate in devkey devkey/desktop protocol phone cloud; do
+          for crate in devkey devkey/desktop protocol phone cloud xtask; do
             cargo fmt --manifest-path "$crate/Cargo.toml" --check
           done
       - name: Authority and preview integration
-        run: cargo test --manifest-path devkey/Cargo.toml --locked
-      - name: macOS desktop build and headless UI
         run: |
-          cargo build --manifest-path devkey/desktop/Cargo.toml --locked
-          cargo test --manifest-path devkey/desktop/Cargo.toml --lib --locked
+          cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin
+          cargo test --manifest-path xtask/Cargo.toml --locked
+      - name: Verify ad hoc Mac bundle and headless UI
+        run: |
+          cargo run --manifest-path xtask/Cargo.toml --locked -- mac
+          cargo test --manifest-path devkey/desktop/Cargo.toml --lib --locked --target aarch64-apple-darwin
       - name: Phone protocol, headless UI and iOS library
         run: |
-          cargo test --manifest-path phone/Cargo.toml --lib --locked
+          cargo test --manifest-path phone/Cargo.toml --lib --locked --target aarch64-apple-darwin
           cargo build --manifest-path phone/Cargo.toml --target aarch64-apple-ios --locked
       - name: Cloudflare registration
         run: |

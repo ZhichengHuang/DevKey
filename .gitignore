@@ -30,3 +30,9 @@ wrangler.toml
 *.zip
 network.json
 pending-network.json
+.nsh/
+*.ipa
+*.app/
+*.dmg
+*.pkg
+*.provisionprofile
