@@ -2,7 +2,7 @@
 
 用 iPhone 确认 Codex 在 Mac 上发起的受限操作。项目参考 [ShipKey](https://github.com/chekusu/shipkey) 的远程授权思路，以 Rust 重写，界面使用 [Native Shell](https://nsh.dev/zh-CN/)。上游 MIT 声明见 [LICENSE](LICENSE)。
 
-**开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。系统设置默认模拟执行，网络操作需单独开启。独立启用的[模型列表](docs/catalog.md)会访问真实服务商，即使在预览模式下也会发送请求。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。[ShipKey 功能迁移](docs/acceptance.md#shipkey-迁移)尚未完成，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
+**开发预览版**。已支持预先登记的服务重启和限时 DNS、[HTTP、HTTPS、SOCKS 代理](docs/network.md#选择代理开关)及 VPN 测试。系统设置默认模拟执行，网络操作需单独开启。独立启用的[模型列表](docs/catalog.md)会访问真实服务商，即使在预览模式下也会发送请求。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。[ShipKey 功能迁移](docs/acceptance.md#shipkey-迁移)尚未完成，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
 
 ## 下载整套开发验证包
 
@@ -10,7 +10,7 @@
 
 ## Mac 快速开始
 
-先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、[显示连接二维码](docs/bridge.md#扫码连接-mac)、复制手机配对码和 Codex MCP 配置。维护前可逐个模式运行[升级与卸载检查](docs/install.md#升级与卸载检查)。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式系统模式另需管理员审核策略以及 [Developer ID 签名、公证和安装前验证](docs/release.md)。
+先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、[显示连接二维码](docs/bridge.md#扫码连接-mac)、复制手机配对码和 Codex MCP 配置。初次使用可在初始化后、启用服务前点「创建网络测试示例」，免手写预览配置。维护前可逐个模式运行[升级与卸载检查](docs/install.md#升级与卸载检查)。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式系统模式另需管理员审核策略以及 [Developer ID 签名、公证和安装前验证](docs/release.md)。
 
 同时收到多条申请时，可在 iPhone 上按[核对码选择任务](docs/bridge.md#按核对码选择申请)，再核实完整编号、目标和理由。如果手机没有收到审批回复，点[核实上次决定](docs/bridge.md#核实上次决定)，可以在 Codex 结束任务后短时间内核对 Mac 收到的决定。
 
@@ -39,7 +39,7 @@ cargo test --locked --manifest-path gateway/Cargo.toml
 cargo test --locked --manifest-path xtask/Cargo.toml
 ```
 
-测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 10 个工具、一次审批下的两次模拟重启与回执找回、外部模型列表的拒绝路径和 DNS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共九种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 10 个工具、一次审批下的两次模拟重启与回执找回、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 的拒绝、执行后结束与手机撤销共十五种模拟场景。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture

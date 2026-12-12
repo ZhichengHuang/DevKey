@@ -16,7 +16,7 @@
 | 操作 | effect | iPhone 可批准的范围 |
 | --- | --- | --- |
 | service.restart | simulation 表示模拟，serviceRestart 表示实际重启已登记的测试服务 | once 为 60 秒内 1 次，session 为 30 分钟内最多 10 次 |
-| network.dns、network.socks、network.vpn | simulation 表示模拟，networkChange 会改变系统设置，可能中断连接 | once 为 60 秒内 1 次，生效后最长约 300 秒，结束任务时提前尝试恢复 |
+| network.dns、network.http、network.https、network.socks、network.vpn | simulation 表示模拟，networkChange 会改变系统设置，可能中断连接 | once 为 60 秒内 1 次，生效后最长约 300 秒，结束任务时提前尝试恢复 |
 | gateway.models | externalHttpsRead 将向 externalModelCatalogs 中选定的服务商发起真实 HTTPS 请求，即使 preview 为 true | models 为 60 秒内 1 次，仅可读取模型列表 |
 
 - decisionSeconds 表示提交申请后等待手机决定的上限，目前为 120 秒。每个 options 项的 action 由手机选择，maxUses 和 validSeconds 表示从批准时开始计算的次数与有效期上限。网络的 restoreAfterSeconds 单独从执行阶段计算。
@@ -77,7 +77,7 @@
 
 > 仅在预览模式对登记的 SOCKS 目标申请一次测试。批准后仅调用一次 mac_perform。模拟两轮检查，每轮前通过 mac_current_task 核对同一申请、设置和剩余时间。若设置无法确认或授权失效，立即停止。结束时调用 mac_finish 并报告模拟结果。
 
-DNS、SOCKS 和 VPN 只允许单次批准。批准后要在 60 秒内执行，生效后最多约 300 秒。多轮检查共享同一次设置变更。中途不能重新启用网络、切换目标或延长时间。真实环境操作需先通过[隔离设备验收](system-network.md)。networkConfirmed 不代表流量能通过隧道，也无法确认代理进程身份。
+DNS、[HTTP、HTTPS 和 SOCKS 代理](network.md#选择代理开关)以及 VPN 只允许单次批准。批准后要在 60 秒内执行，生效后最多约 300 秒。多轮检查共享同一次设置变更。中途不能重新启用网络、切换目标或延长时间。真实环境操作需先通过[隔离设备验收](system-network.md)。networkConfirmed 不代表流量能通过隧道，也无法确认代理进程身份。
 
 ## 查询结果如何使用
 
@@ -111,4 +111,4 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test preview codex_to_br
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
 ```
 
-最后一项使用临时 Codex 配置和签名密钥，通过真实 MCP 连接和加密桥检查理由更正、旧签名拒绝、指定等待时长、等待期间的加密审批、撤销后的重复申请、单次会话授权、两次模拟重启、重复回执、撤销以及 DNS、SOCKS、VPN 的模拟流程。测试不使用个人会话、模型或生产网络，也不能证明真机审批或真实服务已重启。
+最后一项使用临时 Codex 配置和签名密钥，通过真实 MCP 连接和加密桥检查理由更正、旧签名拒绝、指定等待时长、等待期间的加密审批、撤销后的重复申请、单次会话授权、两次模拟重启、重复回执、撤销以及 DNS、HTTP、HTTPS、SOCKS、VPN 的模拟流程。测试不使用个人会话、模型或生产网络，也不能证明真机审批或真实服务已重启。

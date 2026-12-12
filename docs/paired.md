@@ -8,7 +8,7 @@
 
 - 使用 Apple Silicon Mac、稳定版 Rust、Xcode 命令行工具和支持 app-server 的 Codex CLI。自动化使用 Codex CLI 0.177.3。请核对本机版本。
 - 使用同版本的 Mac 应用和已签名的 iPhone 应用。按[安装说明](install.md)在普通用户下初始化，按[配对说明](bridge.md)接通手机和 Mac，确认 iPhone 刷新时显示预期的 Mac。真机包见 [Apple 构建](apple.md)。模拟器截图无法证明设备配对或 Face ID。
-- 使用默认的 `~/.devkey`。在启动预览服务前按[网络说明](network.md)登记模拟 SOCKS。独立测试账户可使用 [示例策略](../devkey/macos/network.example.json)。不要覆盖现有策略。检查 `check-network` 返回的 preview 为 true、stopped 和 recoveryRequired 为 false，且 socks 条目为 ready。
+- 使用默认的 `~/.devkey`。在启动预览服务前按[网络说明](network.md)登记模拟 SOCKS。空白预览配置可在初始化后点击「创建网络测试示例」，其中包含 [SOCKS 示例策略](../devkey/macos/network.example.json)。不要覆盖现有策略。检查 `check-network` 返回的 preview 为 true、stopped 和 recoveryRequired 为 false，且 socks 条目为 ready。
 - 在隔离测试账户进行，先结束其他 DevKey 任务。休眠会使本服务的其他有效授权一并失效。不要在测试时并发操作或轮转日志。全程请保留 Mac 本地控制权。
 - 进入源码根目录。验证包内为 DevKey/source。将下列路径替换成实际已核实来源的应用路径，在同一终端中执行。请勿使用 sudo。
 

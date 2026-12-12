@@ -28,6 +28,8 @@ codex --version
 | 已登记的目标 | 期望值示例 | 执行和恢复时应观察到的设置 |
 | --- | --- | --- |
 | socks，Wi-Fi，端口 1080 | `network.socks:system\|Wi-Fi\|127.0.0.1:1080\|300s` | 预置的无认证本机 SOCKS 从关闭到开启，再关闭，地址和端口不变 |
+| http，Wi-Fi，端口 8080 | `network.http:system\|Wi-Fi\|127.0.0.1:8080\|300s` | 只切换网页代理 (HTTP)，安全网页代理及 SOCKS 保持原状 |
+| https，Wi-Fi，端口 8080 | `network.https:system\|Wi-Fi\|127.0.0.1:8080\|300s` | 只切换安全网页代理 (HTTPS)，网页代理及 SOCKS 保持原状 |
 | dns，Wi-Fi | `network.dns:system\|Wi-Fi\|127.0.0.1\|300s` | 从自动 DNS 到 127.0.0.1，再恢复自动 DNS |
 | vpn，已有 scutil 配置 | `network.vpn:system\|00000000-0000-4000-8000-000000000001\|300s` | 从 Disconnected 到 Connected，再回到 Disconnected。请替换示例 UUID |
 
@@ -59,7 +61,9 @@ DEVKEY_SYSTEM_END=finish cargo test --locked --manifest-path devkey/Cargo.toml -
 DEVKEY_SYSTEM_END=revoke cargo test --locked --manifest-path devkey/Cargo.toml --test system paired_system_network -- --ignored --exact --nocapture
 ```
 
-每轮结束均重新查看系统设置、status 和 check-network。确认恢复后才开始下一轮。对 DNS、SOCKS 和 VPN 分别执行三轮，共九项。不能满足初始条件时将对应项记录为未验收，不要为了通过检查去覆盖已有网络配置。
+每轮结束均重新查看系统设置、status 和 check-network。确认恢复后才开始下一轮。对 DNS、HTTP、HTTPS、SOCKS 和 VPN 分别执行三轮，共十五项。不能满足初始条件时将对应项记录为未验收，不要为了通过检查去覆盖已有网络配置。
+
+代理测试还需在本机逐项人工核对。测试前记录三个开关的原值。核对手机的代理类型与端口。执行期间仅指定的开关应开启，结束后检查全部开关、服务器、端口、认证设置和例外列表与原值一致。拒绝时所有设置都应保持原状。即使 HTTP 和 HTTPS 端口相同也要分开检查。自动化只读取所选目标，不会检查其他代理或实际流量。
 
 ## 失败或断线时
 

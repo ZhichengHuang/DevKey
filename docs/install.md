@@ -25,7 +25,7 @@ shasum -a 256 --check SHA256SUMS
 
 1. 把应用移到稳定位置，例如用户目录下的 Applications，确认没有另一份 DevKey 正在运行。已手动运行 serve 和 bridge 的用户，先用 stop 检查恢复状态，再退出这两个进程。
 2. 在 [iPhone 测试包](apple.md#iphone) 中选择「复制配对公钥」。按[手机指纹核对步骤](devices.md)确认公钥，在 Mac 的「接入设置」填写项目名和两把公钥，点击「初始化预览」。使用默认的 ~/.devkey 目录，已有配置不会被覆盖。不要给桌面或后台服务设置 DEVKEY_HOME。
-3. 如需模拟网络申请，在启用后台服务前按[网络测试](network.md)准备 ~/.devkey/network.json。
+3. 如需模拟五种网络申请，初始化后、启用后台服务前点「创建网络测试示例」。它只会新建 ~/.devkey/network.json。已有策略会保留。如只想登记个别目标，跳过此按钮并按[网络测试](network.md#选择代理开关)准备策略。
 4. 点击「启用后台服务」。macOS 如果提示需要批准，进入「系统设置 → 通用 → 登录项与扩展」核对开发者与应用，在同意后回到应用再次点击启用。注册状态只表示 macOS 是否允许任务运行，授权服务在线状态请看概览。
 5. 服务在线并配置 HTTPS 通道后，可以在接入设置中[显示二维码并用 iPhone 扫码](bridge.md#扫码连接-mac)。也可点击「复制配对码」，把整行交给手机，在手机输入对应域名及配对码，刷新并确认 Mac ID。iPhone 支持[切换最多 8 条连接](bridge.md#在-iphone-切换多台-mac)。同一台 Mac 的预览和系统模式要分别添加。
 6. 点击「复制 Codex 配置」，核对绝对路径，将内容合并到 ~/.codex/config.toml。若已存在 mcp_servers.devkey，更新该表，避免重复声明。重启 Codex 会话，使用 `codex mcp list` 检查注册。把[调用说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md。确认 mac_list_operations 的 preview 标志与预期一致。首次接入时按[Codex 演练](codex.md)验证 mac_current_task 可用。
@@ -51,6 +51,10 @@ sudo /usr/bin/install -o root -g wheel -m 0600 network.json /Library/DevKey/netw
 6. 完成安装后，按[系统网络实机验收](system-network.md)从拒绝场景开始，用普通用户核验 Codex 申请、手机审批和 macOS 网络设置恢复。
 
 ## 升级、回滚与卸载
+
+### 代理策略兼容性
+
+现有 DNS、SOCKS、VPN 策略无需修改。升级不会自动添加目标。计划使用 [HTTP 或 HTTPS 代理](network.md#选择代理开关)时，先完成下方检查和两端升级，再单独登记需要的开关。旧版 Mac 无法处理 http 或 https 策略和对应的恢复记录，旧版手机会拒绝包含这些操作的申请。回滚前先用当前版本确认网络恢复且无待处理记录，注销后移除新目标，再安装旧版本。
 
 ### 升级与卸载检查
 

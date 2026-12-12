@@ -88,9 +88,13 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 换机前参照 source/docs/devices.md 核对撤销结果和网络恢复状态。上面的 --bin devkey 在临时目录验证系统策略换机、指纹拒绝和撤销记录恢复。正式系统换机仅限已公证安装的应用，由管理员停服后在 Mac 上核对新旧指纹。升级或回滚时请同时保留最近两份撤销清单和数量下限文件。
 
+## HTTP 与 HTTPS 代理
+
+第一次演练时，在 Mac「接入设置」初始化预览后点「创建网络测试示例」，再启用预览服务并检查网络设置。该按钮只会新建预览配置，已登记的目标保持原状。若只需单项测试，请跳过该按钮，按 source/docs/network.md 登记一个目标。network.http、network.https、network.socks 各自需要单独批准，端口相同也不会共享批准。手机会显示具体开关、服务、地址及端口。设置模拟成功不能证明流量实际通过代理。系统模式只允许切换已配置、已停用、无认证的 127.0.0.1 代理。升级两端后再使用新开关。降级前按 source/docs/install.md 检查恢复状态并处理策略。
+
 ## 真实网络操作的验收条件
 
-上面的 system 命令只检查输入、状态和失败处理，真实操作默认跳过。codex 命令在模拟环境对 DNS、SOCKS、VPN 各验证拒绝、正常结束和手机撤销。需进一步验收真实设置时，请在隔离的 Apple Silicon Mac 安装独立签名、公证和装订的正式构建，配对已签名的 iPhone 应用后按 source/docs/system-network.md 逐项操作。当前包内的预览应用无法执行此流程。网络切换可能中断远程连接，请保留 Mac 本机控制权。
+上面的 system 命令只检查输入、状态和失败处理，真实操作默认跳过。codex 命令在模拟环境对 DNS、HTTP、HTTPS、SOCKS、VPN 各验证拒绝、正常结束和手机撤销。需进一步验收真实设置时，请在隔离的 Apple Silicon Mac 安装独立签名、公证和装订的正式构建，配对已签名的 iPhone 应用后按 source/docs/system-network.md 逐项操作。当前包内的预览应用无法执行此流程。网络切换可能中断远程连接，请保留 Mac 本机控制权。
 
 ## 测试令牌的实时状态
 
