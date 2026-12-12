@@ -83,7 +83,19 @@ impl Handler for Executor {
     }
 }
 use devkey_protocol::wire::{Envelope, Identity};
+fn record_startup(network: &Controller, executor: &mut Executor) -> Option<Value> {
+    let recovery = network.startup_recovery()?;
+    let at = now();
+    let logged = executor.record(at, "-", recovery.event).is_ok();
+    Some(
+        json!({"operation":recovery.operation, "event":recovery.event, "at":at,
+        "preview":executor.preview.is_some(), "auditRecorded":logged}),
+    )
+}
+
 struct Server {
+    // Local status and stop only. Do not put this in the shared phone inbox.
+    startup_recovery: Option<Value>,
     home: PathBuf,
     authority: Arc<Mutex<Manager<Executor>>>,
     identity: Identity,
@@ -134,6 +146,11 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
     let mut manager = shared.authority.lock().await;
     let at = now();
     manager.tick(at);
+    let local_status = |manager: &Manager<Executor>| {
+        let mut state = manager.snapshot();
+        state["startupRecovery"] = json!(shared.startup_recovery);
+        state
+    };
     match req["kind"].as_str() {
         Some("phone") => {
             let packet: Envelope = serde_json::from_value(req["body"].clone())?;
@@ -168,7 +185,7 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             manager.config.mac,
             shared.identity.public()
         ))),
-        Some("status") => Ok(manager.snapshot()),
+        Some("status") => Ok(local_status(&manager)),
         Some("reminder-desktop") => {
             manager.desktop_reminder(serde_json::from_value(req["sender"].clone())?, at)
         }
@@ -178,7 +195,7 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
         }
         Some("stop") => {
             manager.stop();
-            Ok(manager.snapshot())
+            Ok(local_status(&manager))
         }
         Some("pause-environment") => {
             let env = req["environment"]
@@ -373,9 +390,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         audit,
         target: None,
     };
-    if let Some(event) = network.startup_event() {
-        let _ = executor.record(now(), "-", event);
-    }
+    let startup_recovery = record_startup(&network, &mut executor);
     let config = devices::config(home, system)?;
     let owner = config.uid;
     executor.target =
@@ -421,6 +436,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         std::os::unix::fs::chown(&path, Some(owner), None)?;
     }
     let shared = Arc::new(Server {
+        startup_recovery,
         home: home.into(),
         authority: Arc::new(Mutex::new(manager)),
         identity,

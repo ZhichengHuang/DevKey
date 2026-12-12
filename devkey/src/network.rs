@@ -290,12 +290,20 @@ pub enum Readiness {
     Stopped,
 }
 
+/// One startup observation, never a grant or a statement about current state.
+/// Keep the operation kind only. The old target may belong to another policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartupRecovery {
+    pub operation: &'static str,
+    pub event: &'static str,
+}
+
 pub struct Controller {
     dir: PathBuf,
     driver: Box<dyn Platform>,
     targets: Vec<Network>,
     pending: Option<Network>,
-    startup_event: Option<&'static str>,
+    startup: Option<StartupRecovery>,
 }
 impl Controller {
     /// Called by the exclusive lock holder, before opening any new policy or keys.
@@ -306,19 +314,24 @@ impl Controller {
             targets: Vec::new(),
             driver,
             pending: read_journal(dir)?,
-            startup_event: None,
+            startup: None,
         };
-        if controller.pending.is_some() {
-            controller.startup_event = Some(if controller.restore().is_ok() {
-                "network_restored"
-            } else {
-                "recovery_required"
-            });
+        if let Some(target) = &controller.pending {
+            let operation = target.operation();
+            let event = match controller.restore_pending() {
+                Ok(true) => "network_restored",
+                Ok(false) => "network_baseline_confirmed",
+                Err(_) => "recovery_required",
+            };
+            controller.startup = Some(StartupRecovery { operation, event });
         }
         Ok(controller)
     }
+    pub fn startup_recovery(&self) -> Option<StartupRecovery> {
+        self.startup
+    }
     pub fn startup_event(&self) -> Option<&'static str> {
-        self.startup_event
+        self.startup.map(|r| r.event)
     }
     pub fn configure(mut self, targets: Vec<Network>) -> Result<Self> {
         validate_targets(&targets)?;
@@ -422,19 +435,24 @@ impl Controller {
         Ok(())
     }
     pub fn restore(&mut self) -> Result<()> {
+        self.restore_pending().map(|_| ())
+    }
+    // True only when the setter ran, the baseline was confirmed and the
+    // recovery record was cleared. Failure at any stage stays unconfirmed.
+    fn restore_pending(&mut self) -> Result<bool> {
         let Some(target) = self.pending.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
-        // Do not overwrite changes made by the user or another configuration tool.
-        if self
+        let changed = self
             .driver
             .active_for_restore(target)
-            .context("check current setting")?
-        {
+            .context("check current setting")?;
+        if changed {
             self.driver.set(target, false)?;
             ensure!(!self.driver.active(target)?, "restoration not verified");
         }
-        self.clear()
+        self.clear()?;
+        Ok(changed)
     }
 }
 

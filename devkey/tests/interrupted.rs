@@ -1,0 +1,216 @@
+//! Terminate the test's own child at a precise boundary without running Drop.
+//! A file-backed fake setting survives independently of the real undo journal.
+//! Never invoke networksetup, scutil or the installed service.
+use anyhow::{Result, ensure};
+use devkey::network::{Controller, Platform};
+use devkey_protocol::Network;
+use std::{
+    fs,
+    os::unix::{fs::DirBuilderExt, process::ExitStatusExt},
+    path::{Path, PathBuf},
+    process::Command,
+};
+const JOURNAL: &str = "pending-network.json";
+const CHILD: &str = "DEVKEY_TEST_CRASH_FIXTURE";
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Result<Self> {
+        let path = std::env::temp_dir().join(format!("devkey-interrupted-{}", devkey::random()));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        let fixture = Self(path);
+        fs::write(fixture.0.join("setting"), "0")?;
+        fs::write(fixture.0.join("changes"), "")?;
+        Ok(fixture)
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Disk {
+    dir: PathBuf,
+    target: Network,
+    cut: String,
+}
+impl Disk {
+    fn interrupt(&self, point: &str) -> Result<()> {
+        if self.cut == point {
+            let t: Network = serde_json::from_slice(&fs::read(self.dir.join(JOURNAL))?)?;
+            assert_eq!(t, self.target);
+            fs::write(self.dir.join("cut"), point)?;
+            // SAFETY: raise signals only the isolated child that calls it.
+            unsafe {
+                libc::raise(libc::SIGKILL);
+            }
+            panic!("survived test interruption")
+        }
+        Ok(())
+    }
+}
+impl Platform for Disk {
+    fn active(&mut self, t: &Network) -> Result<bool> {
+        ensure!(t == &self.target);
+        let v = fs::read_to_string(self.dir.join("setting"))?;
+        ensure!(v == "0" || v == "1", "another app changed the setting");
+        Ok(v == "1")
+    }
+    fn set(&mut self, t: &Network, on: bool) -> Result<()> {
+        ensure!(self.active(t)? != on);
+        self.interrupt(if on { "before-on" } else { "before-off" })?;
+        let n = if on { "1" } else { "0" };
+        fs::write(self.dir.join("setting"), n)?;
+        let history = self.dir.join("changes");
+        fs::write(&history, fs::read_to_string(&history)? + n)?;
+        self.interrupt(if on { "after-on" } else { "after-off" })
+    }
+}
+
+fn targets() -> [Network; 5] {
+    let s = "Lab".to_owned();
+    [
+        Network::Dns { service: s.clone() },
+        Network::Http {
+            service: s.clone(),
+            port: 8800,
+        },
+        Network::Https {
+            service: s.clone(),
+            port: 8800,
+        },
+        Network::Socks {
+            service: s,
+            port: 8801,
+        },
+        Network::Vpn {
+            uuid: "00000000-0000-4000-8000-000000000001".into(),
+        },
+    ]
+}
+
+fn child(dir: &Path) -> Result<()> {
+    ensure!(dir.parent() == Some(std::env::temp_dir().as_path()));
+    let nonce = dir
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("devkey-interrupted-")
+        .unwrap();
+    ensure!(uuid::Uuid::parse_str(nonce)?.to_string() == nonce);
+    let t = targets()[std::env::var("DEVKEY_TEST_NETWORK_INDEX")?.parse::<usize>()?].clone();
+    let cut = std::env::var("DEVKEY_TEST_INTERRUPT_AT")?;
+    let fake = || Disk {
+        dir: dir.into(),
+        target: t.clone(),
+        cut: cut.clone(),
+    };
+    let retry = dir.join(JOURNAL).try_exists()?;
+    let mut c = Controller::recover(dir, Box::new(fake()))?.configure(vec![t.clone()])?;
+    assert!(!retry, "missed interruption during recovery");
+    c.apply(&t)?;
+    fake().interrupt("active")?;
+    c.restore()?;
+    panic!("missed interruption point")
+}
+
+fn interrupt_at(dir: &Path, i: usize, point: &str) -> Result<()> {
+    let result = Command::new(std::env::current_exe()?)
+        .args(["--exact", "interrupted_network_recovery"])
+        .env(CHILD, dir)
+        .env("DEVKEY_TEST_NETWORK_INDEX", i.to_string())
+        .env("DEVKEY_TEST_INTERRUPT_AT", point)
+        .output()?;
+    assert_eq!(
+        result.status.signal(),
+        Some(libc::SIGKILL),
+        "{} {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(dir.join("cut"))?, point);
+    fs::remove_file(dir.join("cut"))?;
+    Ok(())
+}
+
+#[test]
+fn interrupted_network_recovery() -> Result<()> {
+    if let Some(dir) = std::env::var_os(CHILD) {
+        return child(Path::new(&dir));
+    }
+    for (i, t) in targets().iter().enumerate() {
+        for point in [
+            "before-on",
+            "after-on",
+            "active",
+            "before-off",
+            "after-off",
+            "conflict",
+            "retry-before-off",
+            "retry-after-off",
+        ] {
+            let fixture = Fixture::new()?;
+            let dir = &fixture.0;
+            let state = dir.join("setting");
+            let changes = dir.join("changes");
+            let journal = dir.join(JOURNAL);
+            let cut = if point == "conflict" || point.starts_with("retry-") {
+                "active"
+            } else {
+                point
+            };
+            interrupt_at(dir, i, cut)?;
+            let record = fs::read(&journal)?;
+            assert_eq!(serde_json::from_slice::<Network>(&record)?, *t);
+            if let Some(second) = point.strip_prefix("retry-") {
+                interrupt_at(dir, i, second)?;
+                assert_eq!(fs::read(&journal)?, record);
+            }
+            let restart = || {
+                Controller::recover(
+                    dir,
+                    Box::new(Disk {
+                        dir: dir.clone(),
+                        target: t.clone(),
+                        cut: String::new(),
+                    }),
+                )
+            };
+            if point == "conflict" {
+                fs::write(&state, "other")?;
+                for _ in 0..2 {
+                    let c = restart()?;
+                    assert_eq!(c.startup_event(), Some("recovery_required"));
+                    assert_eq!(c.pending(), Some(t));
+                    assert_eq!(fs::read(&journal)?, record);
+                    assert_eq!(fs::read_to_string(&state)?, "other");
+                    assert_eq!(fs::read_to_string(&changes)?, "1");
+                }
+                fs::write(&state, "1")?;
+            }
+            let c = restart()?;
+            let observation = c.startup_recovery().unwrap();
+            assert_eq!(observation.operation, t.operation());
+            assert_eq!(
+                observation.event,
+                match point {
+                    "before-on" | "after-off" | "retry-after-off" => "network_baseline_confirmed",
+                    _ => "network_restored",
+                }
+            );
+            assert_eq!(c.pending(), None);
+            drop(c);
+            assert!(!journal.try_exists()?);
+            assert_eq!(restart()?.startup_recovery(), None);
+            assert_eq!(fs::read_to_string(&state)?, "0");
+            assert_eq!(
+                fs::read_to_string(&changes)?,
+                if point == "before-on" { "" } else { "10" }
+            );
+            println!("{} at {point}: verified", t.operation());
+        }
+    }
+    Ok(())
+}

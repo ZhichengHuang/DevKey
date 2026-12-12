@@ -434,6 +434,25 @@ fn codex_to_bridge_and_back() {
             let state = post(addr, &read, 200);
             assert_eq!(state["grants"], json!([]));
             assert_eq!(state["recoveryRequired"], false);
+            assert!(state.get("startupRecovery").is_none());
+            // The preview driver forgets its simulated setting on restart.
+            // A failed configuration load still recovers, but the next
+            // successful launch has no new observation.
+            let local = command().arg("status").output().unwrap();
+            assert!(local.status.success());
+            let local: Value = serde_json::from_slice(&local.stdout).unwrap();
+            let recovery = local.get("startupRecovery").unwrap();
+            if exit == "crash" {
+                let at = recovery["at"].as_u64().unwrap();
+                assert!(at > 0 && at <= now());
+                assert_eq!(
+                    recovery,
+                    &json!({"at":at, "preview":true, "operation":op,
+                    "event":"network_baseline_confirmed","auditRecorded":true})
+                );
+            } else {
+                assert!(recovery.is_null());
+            }
             post(addr, &decision, 403);
             post(addr, &query(), 403);
             post(addr, &progress(), 403);
@@ -480,7 +499,8 @@ fn codex_to_bridge_and_back() {
     assert!(authority.0.wait().unwrap().success());
     drop(mcp);
     let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
-    assert_eq!(audit.matches("network_restored").count(), 9);
+    assert_eq!(audit.matches("network_restored").count(), 5);
+    assert_eq!(audit.matches("network_baseline_confirmed").count(), 4);
 }
 
 #[test]

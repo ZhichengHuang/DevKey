@@ -1,5 +1,6 @@
 //! The UI can register bundled helpers and revoke access, but cannot approve requests.
 mod qr;
+mod recovery;
 mod reminders;
 mod services;
 mod setup;
@@ -56,7 +57,7 @@ fn request_at(home: &std::path::Path, body: Value) -> Option<Value> {
         .get("result")
         .cloned()
 }
-fn describe(state: Option<Value>) -> (String, String, Vec<Card>) {
+fn describe(system: bool, state: Option<Value>) -> (String, String, Vec<Card>) {
     let Some(snapshot) = state else {
         return (
             "未连接".into(),
@@ -66,6 +67,9 @@ fn describe(state: Option<Value>) -> (String, String, Vec<Card>) {
     };
     let name = |k: &str| snapshot[k].as_str().unwrap_or("—").to_string();
     let mut entries = Vec::new();
+    if let Some(note) = recovery::note(system, &snapshot) {
+        entries.push(note);
+    }
     for paused in snapshot["pausedEnvironments"]
         .as_array()
         .into_iter()
@@ -161,7 +165,7 @@ pub fn App() -> impl IntoElement {
         pending.set(true);
         let reply = tx.clone();
         std::thread::spawn(move || {
-            let (a, b, c) = describe(request(mode, if stop { "stop" } else { "status" }));
+            let (a, b, c) = describe(mode, request(mode, if stop { "stop" } else { "status" }));
             let _ = reply.send((mode, a, b, c));
         });
     });
@@ -320,9 +324,12 @@ mod tests {
     use super::*;
     #[test]
     fn status() {
-        let s = describe(Some(
-            json!({"project":"sample","service":"preview","grants":[{"scope":{"id":"abc"},"checkCode":"7AF3-C1F3","state":"active","remaining":4}]}),
-        ));
+        let s = describe(
+            false,
+            Some(
+                json!({"project":"sample","service":"preview","grants":[{"scope":{"id":"abc"},"checkCode":"7AF3-C1F3","state":"active","remaining":4}]}),
+            ),
+        );
         assert!(s.2[0].text.contains("剩余 4 次"));
         assert!(s.2[0].text.contains("核对码 7AF3-C1F3") && s.2[0].text.contains("申请 abc"));
     }

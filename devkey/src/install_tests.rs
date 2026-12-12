@@ -167,3 +167,34 @@ fn network_policy_refuses_unsafe_files_in_inspection_and_service() {
     fs::create_dir(&file).unwrap();
     reject();
 }
+
+#[test]
+fn startup_audit_failure_is_reported_without_restoring_twice() {
+    use crate::{Controller, Executor, Preview, record_startup};
+    use devkey_protocol::Network;
+    let dir = Temp::new();
+    let path = dir.0.join("pending-network.json");
+    let audit = dir.0.join("audit.jsonl");
+    fs::write(&audit, b"").unwrap();
+    let mut executor = Executor {
+        target: None,
+        preview: Some(dir.0.clone()),
+        audit: fs::File::open(&audit).unwrap(),
+    };
+    let recover = || Controller::recover(&dir.0, Box::<Preview>::default()).unwrap();
+    assert!(record_startup(&recover(), &mut executor).is_none());
+    let dns = Network::Dns {
+        service: "Private".into(),
+    };
+    fs::write(&path, serde_json::to_vec(&dns).unwrap()).unwrap();
+    mode(&path, 0o600);
+    let record = record_startup(&recover(), &mut executor).unwrap();
+    assert_eq!(record["operation"], "network.dns");
+    assert_eq!(record["event"], "network_baseline_confirmed");
+    assert_eq!(record["auditRecorded"], false);
+    assert_eq!(record["preview"], true);
+    assert!(!record.to_string().contains("Private"));
+    assert!(!path.try_exists().unwrap());
+    assert!(record_startup(&recover(), &mut executor).is_none());
+    assert!(fs::read(&audit).unwrap().is_empty());
+}

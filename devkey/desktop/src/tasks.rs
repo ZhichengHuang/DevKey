@@ -235,7 +235,10 @@ mod tests {
     #[component]
     fn LocalControl() -> impl IntoElement {
         let controls = Controls::new();
-        let rows = signal(crate::describe(Some(snapshot())).2);
+        let mut state = snapshot();
+        state["startupRecovery"] = json!({"operation":"network.https","event":"network_baseline_confirmed",
+            "preview":true,"auditRecorded":true,"at":50});
+        let rows = signal(crate::describe(false, Some(state)).2);
         let system = signal(false);
         let busy = signal(false);
         let confirm = signal(false);
@@ -249,6 +252,8 @@ mod tests {
             nsh_testing::windowed_root::<LocalControl>(),
         ))
         .unwrap();
+        h.wait_for("本次启动 · 模拟 HTTPS 代理\n当时已是初始设置，未执行更改")
+            .unwrap();
         let code = fixture().check_code();
         let button = format!("撤销申请 · {code}");
         let confirm = format!("确认撤销 · {code}");
@@ -291,10 +296,10 @@ mod tests {
         for key in ["mac", "uid", "project", "stopped", "recoveryRequired"] {
             let mut s = snapshot();
             s[key] = Value::Null;
-            assert!(crate::describe(Some(s)).2[0].target.is_none());
+            assert!(crate::describe(false, Some(s)).2[0].target.is_none());
         }
         let mut s = snapshot();
         s["grants"][0]["scope"]["reason"] = json!("revised");
-        assert!(crate::describe(Some(s)).2[0].target.is_none());
+        assert!(crate::describe(false, Some(s)).2[0].target.is_none());
     }
 }
