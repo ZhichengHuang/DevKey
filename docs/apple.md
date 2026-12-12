@@ -21,7 +21,20 @@ mac 模式生成仅供本机测试的 ad hoc 签名 DevKey.app 和 DevKey.zip。
 cargo run --locked --manifest-path xtask/Cargo.toml -- ios-simulator
 ```
 
-模拟器用于布局验证。Secure Enclave、Face ID 和真实审批只在支持的真机验收。使用个人开发者团队在 Apple Developer 中注册独立 Bundle ID，将设备加入开发描述文件，把对应的 Apple Development 证书及私钥保留在钥匙串。用 `security find-identity -v -p codesigning` 查询本机身份。
+也可从 [iPhone 模拟器构建](https://github.com/ZhichengHuang/DevKey/actions/workflows/phone.yml) 下载成功运行的归档。解开外层归档后，在含有 SHA256SUMS 的目录内执行以下命令。需要在 Xcode 的 Simulator 中先启动一台可用的 Apple Silicon iPhone 模拟器，建议使用空白测试设备。
+
+```sh
+shasum -a 256 --check SHA256SUMS
+ditto -x -k DevKey-Simulator.zip Preview
+xcrun simctl install booted Preview/DevKey.app
+xcrun simctl launch booted dev.devkey.phone
+```
+
+自动化任务在临时模拟器上检查能否安装、启动并保持运行十秒，归档包含首次启动截图。为加快验证，任务关闭了 Rust runner 的优化和 LTO。模拟器包仅用于界面与启动验证，无法安装到 iPhone。移除测试应用时，先确认当前启动的模拟器与应用标识，再执行 `xcrun simctl uninstall booted dev.devkey.phone`。
+
+### iPhone 真机
+
+Secure Enclave、Face ID 和真实审批只在支持的真机验收。使用个人开发者团队在 Apple Developer 中注册独立 Bundle ID，将设备加入开发描述文件，把对应的 Apple Development 证书及私钥保留在钥匙串。用 `security find-identity -v -p codesigning` 查询本机身份。
 
 ```sh
 export DEVKEY_IOS_ID='com.example.devkey.phone'

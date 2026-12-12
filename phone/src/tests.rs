@@ -91,6 +91,14 @@ fn missing_pairing() {
         nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<App>()))
             .unwrap();
     app.wait_for("刷新申请").unwrap();
+    let brief = std::time::Duration::from_millis(250);
+    app.wait_for_gone("拒绝", brief).unwrap();
+    app.wait_for_gone("撤销现有授权", brief).unwrap();
+    app.wait_for_gone("注册或验证账号", brief).unwrap();
+    app.press("独立部署账号设置").unwrap();
+    app.wait_for("注册或验证账号").unwrap();
+    app.press("收起账号设置").unwrap();
+    app.wait_for_gone("注册或验证账号", brief).unwrap();
     app.press("刷新申请").unwrap();
     app.wait_for("请填写 HTTPS 域名和 Mac 配对码").unwrap();
 }
@@ -118,12 +126,28 @@ fn network_proposals_are_exact_and_single_use() {
         state: "waiting".into(),
         remaining: 0,
     };
+    assert!(entry.offers("once") && entry.offers("deny"));
+    assert!(!entry.offers("session") && !entry.offers("revoke"));
     let description = describe(&entry);
     assert!(description.contains("修改 Mac 网络") && description.contains("127.0.0.1:1080"));
     assert!(request(&mac, Some(&entry), "session", t, fake).is_err());
     assert!(request(&mac, Some(&entry), "once", t, fake).is_ok());
     entry.state = "applied".into();
+    assert!(entry.offers("revoke") && !entry.offers("once") && !entry.offers("deny"));
     assert!(request(&mac, Some(&entry), "revoke", t, fake).is_ok());
     entry.scope.resource = "system|Wi-Fi|proxy.example:1080|300s".into();
     assert!(request(&mac, Some(&entry), "revoke", t, fake).is_err());
+}
+
+#[test]
+fn a_pending_recovery_has_priority_over_stop_status() {
+    let mut inbox: Inbox = serde_json::from_value(json!({
+        "mac":random(), "grants":[], "stopped":true, "recoveryRequired":true
+    }))
+    .unwrap();
+    assert!(inbox.warning().unwrap().contains("网络尚未恢复"));
+    inbox.recovery_required = false;
+    assert!(inbox.warning().unwrap().contains("已停止授权"));
+    inbox.stopped = false;
+    assert!(inbox.warning().is_none());
 }

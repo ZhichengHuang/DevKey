@@ -43,11 +43,33 @@ struct Entry {
     state: String,
     remaining: u8,
 }
+impl Entry {
+    fn offers(&self, kind: &str) -> bool {
+        match (self.state.as_str(), kind) {
+            ("waiting", "once" | "deny") | ("active" | "applied", "revoke") => true,
+            ("waiting", "session") => self.scope.operation == "service.restart",
+            _ => false,
+        }
+    }
+}
 #[derive(Deserialize)]
 struct Inbox {
     mac: String,
     stopped: bool,
+    #[serde(rename = "recoveryRequired")]
+    recovery_required: bool,
     grants: Vec<Entry>,
+}
+impl Inbox {
+    fn warning(&self) -> Option<&'static str> {
+        if self.recovery_required {
+            Some("网络尚未恢复。请在 Mac 上核对原始设置，暂勿重启授权服务。")
+        } else if self.stopped {
+            Some("Mac 已停止授权。确认安全后，请在 Mac 上重新启用服务。")
+        } else {
+            None
+        }
+    }
 }
 fn origin(host: &str) -> Result<String> {
     ensure!(
@@ -109,19 +131,13 @@ fn request(
         let e = entry.context("Select a request")?;
         let s = &e.scope;
         ensure!(valid_scope(s, mac), "Invalid target");
-        ensure!(
-            action != "session" || s.operation == "service.restart",
-            "One-time only"
-        );
-        ensure!(
-            match (e.state.as_str(), action) {
-                ("waiting", "once" | "session" | "deny") =>
-                    s.deadline > at && s.deadline - at <= 120,
-                ("active" | "applied", "revoke") => true,
-                _ => false,
-            },
-            "Invalid decision"
-        );
+        ensure!(e.offers(action), "Invalid decision");
+        if e.state == "waiting" {
+            ensure!(
+                s.deadline > at && s.deadline - at <= 120,
+                "Invalid deadline"
+            );
+        }
         (s.id.clone(), s.message(action))
     };
     Ok(Phone {
@@ -161,8 +177,10 @@ fn describe(e: &Entry) -> String {
             Network::Vpn { uuid } => format!("连接 VPN · {uuid}"),
         };
         format!("{mode}\n{change}\n仅限一次 · 5 分钟后尝试恢复")
+    } else if s.resource == "preview" {
+        "模拟测试 · 不会重启真实服务".to_owned()
     } else {
-        format!("重启测试服务 · {}", s.resource)
+        format!("重启 Mac 测试服务 · {}", s.resource)
     };
     let state = if e.state == "applied" {
         "网络测试中 · 可撤销".into()
@@ -258,6 +276,9 @@ fn native(registry: &mut Registry) {
 #[component]
 pub fn App() -> impl IntoElement {
     let (saved_host, saved_code) = enclave::saved().unwrap_or_default();
+    let linked = signal(!saved_code.is_empty());
+    let settings = signal(saved_code.is_empty());
+    let accounts = signal(false);
     let host = signal(saved_host);
     let mac = signal(saved_code);
     let rows = signal(Vec::<Entry>::new());
@@ -299,7 +320,10 @@ pub fn App() -> impl IntoElement {
                 ensure!(host.get() == h && mac.get() == code, "Connection changed");
                 if action == "inbox" {
                     let inbox: Inbox = serde_json::from_str(&body)?;
-                    ensure!(inbox.mac == m && !inbox.stopped, "Mac unavailable");
+                    ensure!(inbox.mac == m, "Mac unavailable");
+                    if let Some(warning) = inbox.warning() {
+                        return Ok(warning.to_owned());
+                    }
                     let list: Vec<_> = inbox
                         .grants
                         .into_iter()
@@ -311,6 +335,8 @@ pub fn App() -> impl IntoElement {
                     let n = list.len();
                     rows.set(list);
                     let message = if enclave::remember(&h, &code).is_ok() {
+                        linked.set(true);
+                        settings.set(false);
                         "已验证 Mac"
                     } else {
                         "已验证，但未保存配对信息"
@@ -338,13 +364,172 @@ pub fn App() -> impl IntoElement {
             )
         });
     };
+    let allowed =
+        move |kind: &'static str| rows.with(|list| list.first().is_some_and(|e| e.offers(kind)));
     let action = move |label: &'static str, kind: &'static str| {
+        let primary = matches!(kind, "inbox" | "once");
         button()
+            .disabled(move || busy.get())
+            .disabled_style(|style| style.opacity(0.5))
+            .items_center()
             .p_3()
-            .rounded(px(10.))
-            .bg(move || theme().secondary)
+            .rounded(px(12.))
+            .bg(move || {
+                if primary {
+                    theme().primary
+                } else {
+                    theme().secondary
+                }
+            })
             .on_press(move || run(kind))
-            .child(text(label))
+            .child(text(label).text_color(move || {
+                if primary {
+                    theme().primary_foreground
+                } else {
+                    theme().foreground
+                }
+            }))
+    };
+    let pairing = move || {
+        view()
+            .gap_3()
+            .child(
+                text("连接你的 Mac")
+                    .text_size(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                text("将公钥粘贴到 Mac 的「接入设置」，再填写桥接域名和 Mac 配对码。")
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(
+                button()
+                    .p_3()
+                    .bg(move || theme().secondary)
+                    .rounded(px(10.))
+                    .on_press(move || {
+                        if busy.get() {
+                            return;
+                        }
+                        match enclave::pair() {
+                            Ok(keys) => {
+                                spawn(async move {
+                                    status.set(
+                                        if matches!(
+                                            set_clipboard_text(keys).await,
+                                            ClipboardWrite::Failed
+                                        ) {
+                                            "复制失败"
+                                        } else {
+                                            "已请求复制两把公钥，请在 Mac 上粘贴"
+                                        }
+                                        .into(),
+                                    )
+                                });
+                            }
+                            Err(_) => status.set("请在已启用生物识别的 iPhone 上配对".into()),
+                        }
+                    })
+                    .child(text("复制配对公钥")),
+            )
+            .child(
+                input()
+                    .value(move || host.get())
+                    .text_color(move || theme().foreground)
+                    .rounded(px(10.))
+                    .placeholder("桥接域名，如 mac.example.com")
+                    .on_change(move |s: &str| {
+                        rows.set(vec![]);
+                        status.set("请刷新申请，验证 Mac 身份".into());
+                        host.set(s.trim().to_owned())
+                    })
+                    .p_3()
+                    .border_1()
+                    .border_color(move || theme().input),
+            )
+            .child(
+                input()
+                    .value(move || mac.get())
+                    .text_color(move || theme().foreground)
+                    .rounded(px(10.))
+                    .placeholder("Mac 配对码 · devkey pairing")
+                    .on_change(move |s: &str| {
+                        rows.set(vec![]);
+                        status.set("请刷新申请，验证 Mac 身份".into());
+                        mac.set(s.trim().to_owned())
+                    })
+                    .p_3()
+                    .border_1()
+                    .border_color(move || theme().input),
+            )
+            .child(when(
+                move || linked.get(),
+                move || {
+                    view().child(
+                        button()
+                            .p_2()
+                            .on_press(move || {
+                                if busy.get() {
+                                    return;
+                                }
+                                if enclave::forget().is_ok() {
+                                    linked.set(false);
+                                    host.set(String::new());
+                                    mac.set(String::new());
+                                    rows.set(vec![]);
+                                    status.set("已清除本机连接信息，Mac 上的授权不变".into());
+                                } else {
+                                    status.set("无法清除钥匙串记录".into());
+                                }
+                            })
+                            .child(text("清除本机连接信息")),
+                    )
+                },
+            ))
+    };
+    let decisions = move || {
+        view()
+            .gap_3()
+            .child(
+                view()
+                    .p_4()
+                    .rounded(px(14.))
+                    .bg(move || theme().secondary)
+                    .child(text(move || {
+                        rows.with(|r| r.first().map(describe).unwrap_or_default())
+                    })),
+            )
+            .child(when(
+                move || rows.with(|r| r.len() > 1),
+                move || {
+                    button()
+                        .p_2()
+                        .on_press(move || {
+                            let mut list = rows.get();
+                            if !busy.get() && list.len() > 1 {
+                                list.rotate_left(1);
+                                rows.set(list)
+                            }
+                        })
+                        .child(text("下一条"))
+                },
+            ))
+            .child(when(
+                move || allowed("once"),
+                move || action("允许一次 · 60 秒内开始", "once"),
+            ))
+            .child(when(
+                move || allowed("session"),
+                move || action("允许本次会话 · 30 分钟内最多 10 次", "session"),
+            ))
+            .child(when(
+                move || allowed("deny"),
+                move || action("拒绝", "deny"),
+            ))
+            .child(when(
+                move || allowed("revoke"),
+                move || action("撤销现有授权", "revoke"),
+            ))
     };
     view()
         .flex_1()
@@ -356,103 +541,55 @@ pub fn App() -> impl IntoElement {
                 view()
                     .gap_3()
                     .p_5()
-                    .child(text("DevKey").text_size(px(28.)))
                     .child(
-                        button()
-                            .p_3()
-                            .bg(move || theme().secondary)
-                            .rounded(px(10.))
-                            .on_press(move || {
-                                if busy.get() {
-                                    return;
-                                }
-                                match enclave::pair() {
-                                    Ok(keys) => {
-                                        spawn(async move {
-                                            status.set(
-                                                if matches!(
-                                                    set_clipboard_text(keys).await,
-                                                    ClipboardWrite::Failed
-                                                ) {
-                                                    "复制失败"
-                                                } else {
-                                                    "已请求复制两把公钥，请在 Mac 上粘贴"
-                                                }
-                                                .into(),
-                                            )
-                                        });
-                                    }
-                                    Err(_) => {
-                                        status.set("请在已启用生物识别的 iPhone 上配对".into())
-                                    }
-                                }
-                            })
-                            .child(text("复制配对公钥")),
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                text("DevKey")
+                                    .text_size(px(29.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .flex_1(),
+                            )
+                            .child(when(
+                                move || linked.get(),
+                                move || {
+                                    button()
+                                        .p_2()
+                                        .disabled(move || busy.get())
+                                        .on_press(move || settings.set(!settings.get()))
+                                        .child(text(move || {
+                                            if settings.get() {
+                                                "收起"
+                                            } else {
+                                                "连接设置"
+                                            }
+                                        }))
+                                },
+                            )),
                     )
-                    .child(
-                        input()
-                            .value(move || host.get())
-                            .placeholder("桥接域名，如 mac.example.com")
-                            .on_change(move |s: &str| {
-                                rows.set(vec![]);
-                                host.set(s.trim().to_owned())
-                            })
-                            .p_3()
-                            .border_1()
-                            .border_color(move || theme().input),
-                    )
-                    .child(
-                        input()
-                            .value(move || mac.get())
-                            .placeholder("Mac 配对码 · devkey pairing")
-                            .on_change(move |s: &str| {
-                                rows.set(vec![]);
-                                mac.set(s.trim().to_owned())
-                            })
-                            .p_3()
-                            .border_1()
-                            .border_color(move || theme().input),
-                    )
+                    .child(when(move || settings.get(), pairing).otherwise(move || {
+                        text(move || host.get()).text_color(move || theme().muted_foreground)
+                    }))
                     .child(action("刷新申请", "inbox"))
                     .child(text(move || status.get()))
-                    .child(text(move || {
-                        rows.get().first().map(describe).unwrap_or_default()
-                    }))
+                    .child(when(move || rows.with(|r| !r.is_empty()), decisions))
                     .child(
                         button()
-                            .p_2()
-                            .on_press(move || {
-                                let mut list = rows.get();
-                                if list.len() > 1 {
-                                    list.rotate_left(1);
-                                    rows.set(list)
-                                }
-                            })
-                            .child(text("下一条")),
+                            .p_3()
+                            .on_press(move || accounts.set(!accounts.get()))
+                            .child(
+                                text(move || {
+                                    if accounts.get() {
+                                        "收起账号设置"
+                                    } else {
+                                        "独立部署账号设置"
+                                    }
+                                })
+                                .text_color(move || theme().muted_foreground),
+                            ),
                     )
-                    .child(action("允许一次 · 60 秒内开始", "once"))
-                    .child(action("允许本次会话 · 30 分钟内最多 10 次", "session"))
-                    .child(action("拒绝", "deny"))
-                    .child(action("撤销现有授权", "revoke"))
-                    .child(
-                        button()
-                            .p_2()
-                            .on_press(move || {
-                                if busy.get() {
-                                    return;
-                                }
-                                if enclave::forget().is_ok() {
-                                    host.set(String::new());
-                                    mac.set(String::new());
-                                    rows.set(vec![]);
-                                    status.set("已清除本机连接信息，Mac 上的授权不变".into());
-                                } else {
-                                    status.set("无法清除钥匙串记录".into());
-                                }
-                            })
-                            .child(text("清除本机连接信息")),
-                    )
-                    .child(account()),
+                    .child(when(move || accounts.get(), account)),
             ),
         )
 }
