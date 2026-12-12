@@ -196,3 +196,24 @@ fn cli_reads_secret_from_pipe_and_rechecks_store_on_each_invocation() {
     .unwrap();
     assert!(!check());
 }
+
+#[test]
+fn live_revocations_require_explicit_positive_confirmation() {
+    let (key, t) = fixture();
+    let g = Gateway::from_policy(&bytes(policy(key))).unwrap();
+    let verify = |v| {
+        g.authorize_live(t, "demo", "openai", NOW, |gid| {
+            assert_eq!(gid, "cg-fixture000123");
+            v
+        })
+    };
+    assert_eq!(verify(None), Err(Error::RevocationsUnavailable));
+    assert_eq!(verify(Some(false)), Err(Error::Denied));
+    assert_eq!(verify(Some(true)), Ok(Pool::Test));
+    assert!(
+        g.authorize_live(t, "demo", "other", NOW, |_| panic!(
+            "invalid grant reached store"
+        ))
+        .is_err()
+    );
+}

@@ -128,6 +128,56 @@ impl Gateway {
         now_ms: u64,
     ) -> Result<Pool, Error> {
         use Error::{Denied, RevocationsUnavailable};
+        let (pool, claims) = self.verified(token, environment, provider, now_ms)?;
+        let bytes = store
+            .filter(|s| s.len() <= MAX_STORE)
+            .ok_or(RevocationsUnavailable)?;
+        let list: Revocations =
+            serde_json::from_slice(bytes).map_err(|_| RevocationsUnavailable)?;
+        if now_ms
+            .checked_sub(list.at)
+            .is_none_or(|age| age > MAX_AGE_MS)
+            || !list
+                .revoked
+                .iter()
+                .chain(&list.environments)
+                .all(|s| name(s))
+        {
+            return Err(RevocationsUnavailable);
+        }
+        if list.revoked.contains(&claims.gid) || list.environments.contains(&claims.env) {
+            return Err(Denied);
+        }
+        Ok(pool)
+    }
+
+    /// Verify against a live issuer record instead of a published snapshot.
+    /// The gateway obtains this decision from its own trusted store. An
+    /// unavailable record source must never be treated as authorization.
+    pub fn authorize_live(
+        &self,
+        token: &str,
+        environment: &str,
+        provider: &str,
+        now_ms: u64,
+        is_active: impl FnOnce(&str) -> Option<bool>,
+    ) -> Result<Pool, Error> {
+        let (pool, claims) = self.verified(token, environment, provider, now_ms)?;
+        match is_active(&claims.gid) {
+            Some(true) => Ok(pool),
+            Some(false) => Err(Error::Denied),
+            None => Err(Error::RevocationsUnavailable),
+        }
+    }
+
+    fn verified(
+        &self,
+        token: &str,
+        environment: &str,
+        provider: &str,
+        now_ms: u64,
+    ) -> Result<(Pool, Claims), Error> {
+        use Error::Denied;
         if token.len() > MAX_TOKEN {
             return Err(Denied);
         }
@@ -158,25 +208,6 @@ impl Gateway {
         {
             return Err(Denied);
         }
-        let bytes = store
-            .filter(|s| s.len() <= MAX_STORE)
-            .ok_or(RevocationsUnavailable)?;
-        let list: Revocations =
-            serde_json::from_slice(bytes).map_err(|_| RevocationsUnavailable)?;
-        if now_ms
-            .checked_sub(list.at)
-            .is_none_or(|age| age > MAX_AGE_MS)
-            || !list
-                .revoked
-                .iter()
-                .chain(&list.environments)
-                .all(|s| name(s))
-        {
-            return Err(RevocationsUnavailable);
-        }
-        if list.revoked.contains(&claims.gid) || list.environments.contains(&claims.env) {
-            return Err(Denied);
-        }
-        Ok(rule.origin)
+        Ok((rule.origin, claims))
     }
 }

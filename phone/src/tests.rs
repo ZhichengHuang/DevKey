@@ -155,3 +155,66 @@ fn a_pending_recovery_has_priority_over_stop_status() {
     inbox.stopped = false;
     assert!(inbox.warning().is_none());
 }
+
+#[test]
+fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
+    let key = |d: bool| SigningKey::from_slice(&[if d { 2 } else { 1 }; 32]).unwrap();
+    let public = |d| B64.encode(key(d).verifying_key().to_encoded_point(false).as_bytes());
+    let sign = |d: bool, input: &[u8]| {
+        let sig: Signature = key(d).sign(input);
+        Ok(sig.to_der().as_bytes().to_vec())
+    };
+    let mac = random();
+    let mut manager = Manager::new(
+        Config {
+            mac: mac.clone(),
+            project: "Demo".into(),
+            uid: 501,
+            reader: public(false),
+            approver: public(true),
+            service: "preview".into(),
+        },
+        Preview,
+        false,
+    )?
+    .with_gateway(serde_json::from_str(include_str!(
+        "../../devkey/macos/gateway.example.json"
+    ))?)?;
+    let at = now();
+    let session = random();
+    manager.gateway(
+        &session,
+        json!({"action":"request","provider":"openai","reason":"API 测试"}),
+        at,
+    )?;
+    let inbox: Inbox =
+        serde_json::from_value(manager.phone(request(&mac, None, "inbox", at, sign)?, at)?)?;
+    let mut e = inbox.grants[0].clone();
+    let text = describe(&e);
+    assert!(
+        text.contains("openai") && text.contains("demo") && text.contains("gateway.example.com")
+    );
+    for action in ["issue", "renewable", "deny"] {
+        assert!(e.offers(action));
+    }
+    for action in ["session", "once", "revoke"] {
+        assert!(request(&mac, Some(&e), action, at, sign).is_err());
+    }
+    for bad in [
+        "prod|demo|openai|gateway.example.com|300s|1800s",
+        "test|demo|openai|gateway.example.com|300s|1801s",
+        "test|demo|openai|user@other.example|300s|1800s",
+    ] {
+        let mut invalid = e.clone();
+        invalid.scope.resource = bad.into();
+        assert!(request(&mac, Some(&invalid), "issue", at, sign).is_err());
+    }
+    manager.phone(request(&mac, Some(&e), "renewable", at, sign)?, at)?;
+    let issue = manager.gateway(&session, json!({"action":"collect","id":e.scope.id}), at)?;
+    assert_eq!(issue["renewUntil"], at + 1800);
+    e.state = "active".into();
+    assert!(!e.offers("issue") && !e.offers("renewable") && e.offers("revoke"));
+    manager.phone(request(&mac, Some(&e), "revoke", at, sign)?, at)?;
+    assert!(manager.gateway(&session,json!({"action":"check","provider":"openai","id":e.scope.id,"token":issue["token"]}),at).is_err());
+    Ok(())
+}

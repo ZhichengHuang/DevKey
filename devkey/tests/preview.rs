@@ -18,7 +18,10 @@ use support::{raw_post, signed};
 struct Home(PathBuf);
 impl Home {
     fn command(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_devkey"));
+        let mut c = Command::new(
+            std::env::var_os("DEVKEY_TEST_HELPER")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_devkey").into()),
+        );
         c.env("DEVKEY_HOME", &self.0);
         c
     }
@@ -423,4 +426,118 @@ fn retiring_a_phone_stops_active_work_and_survives_restart_and_config_rollback()
     fs::remove_file(&registry).unwrap();
     symlink(home.0.join("missing"), &registry).unwrap();
     assert!(!command(&["serve"]).status.success());
+}
+
+impl Process {
+    fn grant(&mut self, req: Value) -> Value {
+        writeln!(self.0.stdin.as_mut().unwrap(), "{req}").unwrap();
+        serde_json::from_str(&self.line()).unwrap()
+    }
+}
+#[test]
+fn local_grant_pipe_and_encrypted_phone_approval() {
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let reader = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let approver = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let public = |k: &SigningKey| B64.encode(k.verifying_key().to_encoded_point(false).as_bytes());
+    assert!(
+        home.command()
+            .args([
+                "init",
+                "GrantTest",
+                &format!("{}.{}", public(&reader), public(&approver))
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        home.0.join("gateway.json"),
+        include_str!("../macos/gateway.example.json"),
+    )
+    .unwrap();
+    let _daemon = home.spawn(&["serve"]);
+    wait_for(|| home.0.join("control.sock").exists());
+    let mut bridge = home.spawn(&["bridge", "0"]);
+    let addr: SocketAddr = bridge.line().parse().unwrap();
+    let pairing =
+        String::from_utf8(home.command().arg("pairing").output().unwrap().stdout).unwrap();
+    let (mac, pin) = pairing.trim().split_once('.').unwrap();
+    let status = || {
+        let out = home.command().arg("status").output().unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let mut client = home.spawn(&["grants"]);
+    let mut unrelated = home.spawn(&["grants"]);
+    assert_eq!(
+        client.grant(json!({"action":"list"}))["result"]["pool"],
+        "test"
+    );
+    let request = json!({"action":"request","provider":"openai","reason":"Grant integration test"});
+    let grant = client.grant(request.clone());
+    let s: Scope = serde_json::from_value(grant["result"]["scope"].clone()).unwrap();
+    let collect = json!({"action":"collect","id":s.id});
+    assert!(client.grant(collect.clone())["error"].is_string());
+    let nonce = format!("{}:{}", now(), random());
+    let inbox = signed(
+        &reader,
+        "inbox",
+        &nonce,
+        &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+    );
+    assert_eq!(
+        support::encrypted(pin, addr, &inbox, 200)["grants"][0]["scope"],
+        grant["result"]["scope"]
+    );
+    let approve = signed(&approver, "issue", &s.id, &s.message("issue"));
+    support::encrypted(pin, addr, &approve, 200);
+    support::encrypted(pin, addr, &approve, 403);
+    assert!(unrelated.grant(collect.clone())["error"].is_string());
+    let issued = client.grant(collect.clone());
+    let token = issued["result"]["token"].as_str().unwrap();
+    assert!(token.starts_with("sk1."));
+    assert!(client.grant(collect)["error"].is_string());
+    let check = json!({"action":"check","id":s.id,"token":token,"provider":"openai"});
+    assert_eq!(client.grant(check.clone())["result"]["allowed"], true);
+    assert!(unrelated.grant(check.clone())["error"].is_string());
+    assert!(client.grant(json!({"action":"check","id":s.id,"token":token,"provider":"anthropic"}))["error"].is_string());
+    assert!(!status().to_string().contains("sk1."));
+    assert!(!client.grant(request.clone()).to_string().contains("sk1."));
+    let mut mcp = home.spawn(&["mcp"]);
+    assert_eq!(
+        mcp.rpc(
+            "tools/call",
+            json!({"name":"collect","arguments":{"id":s.id}})
+        )["isError"],
+        true
+    );
+    support::encrypted(
+        pin,
+        addr,
+        &signed(&approver, "revoke", &s.id, &s.message("revoke")),
+        200,
+    );
+    assert!(client.grant(check)["error"].is_string());
+    let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
+    assert!(
+        audit.contains("gateway_issued")
+            && !audit.contains("sk1.")
+            && !audit.contains("Grant integration test")
+    );
+    drop(client);
+    wait_for(|| status()["grants"].as_array().unwrap().is_empty());
+    let mut diagnostic = home.spawn(&["grant-test", "openai", "Dry run"]);
+    wait_for(|| !status()["grants"].as_array().unwrap().is_empty());
+    let s: Scope = serde_json::from_value(status()["grants"][0]["scope"].clone()).unwrap();
+    support::encrypted(
+        pin,
+        addr,
+        &signed(&approver, "issue", &s.id, &s.message("issue")),
+        200,
+    );
+    let report: Value = serde_json::from_str(&diagnostic.line()).unwrap();
+    assert_eq!(report["allowed"], true);
+    assert!(!report.to_string().contains("sk1."));
+    wait_for(|| status()["grants"].as_array().unwrap().is_empty());
 }

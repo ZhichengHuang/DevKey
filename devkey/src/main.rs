@@ -149,6 +149,7 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             manager.stop();
             Ok(manager.snapshot())
         }
+        Some("gateway") => manager.gateway(session, req["args"].clone(), at),
         Some("tool") => manager.local(
             session,
             req["name"].as_str().context("missing tool")?,
@@ -244,6 +245,17 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
     let network = network.configure(targets)?;
     let revoked = devices::blocked(home, &config)?;
     let mut manager = Manager::new(config, executor, system)?.with_network(network);
+    let gateway = home.join("gateway.json");
+    if !system && gateway.try_exists()? {
+        check_owner(&gateway)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&gateway)?;
+        let meta = file.metadata()?;
+        ensure!(meta.is_file() && meta.len() <= 4096, "invalid gateway file");
+        manager = manager.with_gateway(serde_json::from_reader(file)?)?;
+    }
     if revoked {
         manager = manager.with_revoked_phone();
     }
@@ -366,6 +378,75 @@ fn tools() -> Vec<Value> {
  for field in &fields {props[field]=json!({"type":"string"})}
  json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":fields,"additionalProperties":false}})
  }).collect()
+}
+// A human-run smoke test: keep the bearer token inside this process and
+// close the connection once verified. No external provider is contacted.
+async fn grant_test(sock: &Path, provider: &str, reason: &str) -> Result<()> {
+    async fn call(peer: &mut BufReader<UnixStream>, args: Value) -> Result<Value> {
+        let reply = exchange(peer, json!({"kind":"gateway","args":args})).await?;
+        if let Some(error) = reply["error"].as_str() {
+            bail!("{error}");
+        }
+        Ok(reply["result"].clone())
+    }
+    let mut peer = BufReader::new(UnixStream::connect(sock).await?);
+    let mut state = call(
+        &mut peer,
+        json!({"action":"request","provider":provider,"reason":reason}),
+    )
+    .await?;
+    let id = state["scope"]["id"]
+        .as_str()
+        .context("missing grant ID")?
+        .to_string();
+    eprintln!("请在 iPhone 上刷新并核对申请 {id}。本次验证不访问外部服务。");
+    while state["state"] == "waiting" {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        state = call(&mut peer, json!({"action":"status","id":id})).await?;
+    }
+    ensure!(state["state"] == "active", "approval unavailable");
+    let issued = call(&mut peer, json!({"action":"collect","id":id})).await?;
+    let result = call(
+        &mut peer,
+        json!({"action":"check","id":id,"token":issued["token"],"provider":provider}),
+    )
+    .await?;
+    ensure!(
+        result["allowed"] == true && result["pool"] == "test",
+        "gateway denied"
+    );
+    call(&mut peer, json!({"action":"finish"})).await?;
+    println!("{}", json!({"allowed":true,"pool":"test","finished":true}));
+    Ok(())
+}
+// Dedicated JSONL pipe. Never expose issuance via MCP or the HTTP bridge.
+async fn grants(sock: &Path) -> Result<()> {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileTypeExt;
+    for fd in [std::io::stdin().as_fd(), std::io::stdout().as_fd()] {
+        let kind = File::from(fd.try_clone_to_owned()?).metadata()?.file_type();
+        ensure!(
+            kind.is_fifo() || kind.is_socket(),
+            "grants requires private input and output pipes"
+        );
+    }
+    let mut peer = BufReader::new(UnixStream::connect(sock).await?);
+    let mut input = BufReader::new(tokio::io::stdin());
+    let mut out = tokio::io::stdout();
+    while let Some(args) = line(&mut input, MAX - 128)
+        .await
+        .map_err(|_| anyhow::anyhow!("invalid grant frame"))?
+    {
+        let request = json!({"kind":"gateway","args":args});
+        ensure!(
+            serde_json::to_vec(&request)?.len() < MAX as usize,
+            "oversized grant frame"
+        );
+        let reply = timeout(Duration::from_secs(35), exchange(&mut peer, request)).await??;
+        send(&mut out, &reply).await?;
+        out.flush().await?;
+    }
+    Ok(())
 }
 async fn mcp(sock: &Path) -> Result<()> {
     let mut peer = BufReader::new(UnixStream::connect(sock).await?);
@@ -508,6 +589,14 @@ async fn main() -> Result<()> {
             .await?
         }
         "mcp" => mcp(&sock).await?,
+        "grant-test" if !system && args.len() == 3 => {
+            timeout(
+                Duration::from_secs(150),
+                grant_test(&sock, &args[1], &args[2]),
+            )
+            .await??
+        }
+        "grants" if !system && args.len() == 1 => grants(&sock).await?,
         "pairing" => println!(
             "{}",
             one(&sock, json!({"kind":"pairing"}))
@@ -524,7 +613,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline only)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | grant-test PROVIDER REASON | grants (preview pipes only) | pairing | phone-id READER.APPROVER | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline only)"
         ),
     }
     Ok(())

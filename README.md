@@ -2,7 +2,7 @@
 
 用 iPhone 确认 Codex 在 Mac 上发起的受限操作。项目参考 [ShipKey](https://github.com/chekusu/shipkey) 的远程授权思路，以 Rust 重写，界面使用 [Native Shell](https://nsh.dev/zh-CN/)。上游 MIT 声明见 [LICENSE](LICENSE)。
 
-**开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。默认模拟执行，网络操作需单独开启。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，Mac 审批协议独立于 ShipKey。网关可以校验一部分上游短期令牌。
+**开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。默认模拟执行，网络操作需单独开启。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
 
 ## Mac 快速开始
 
@@ -14,7 +14,7 @@
 - [桌面控制台](devkey/desktop) 用于首次配对、管理后台任务、查看状态、切换预览和系统视图、紧急停止。执行日志保存在本机。
 - [iPhone 客户端](phone) 支持手动配对、刷新申请、单次批准、会话批准、拒绝和撤销。使用 Secure Enclave，审批密钥要求当前设备的生物识别。Mac 端可[核对、撤销或更换配对手机](docs/devices.md)。尚未完成真机验证。
 - [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
-- [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。尚未接入签发与 API 转发。
+- [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销，尚未接入外部 API 转发。
 - [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及按账号退出。注册默认关闭，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
 
 ## 本地验证

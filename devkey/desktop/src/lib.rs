@@ -62,6 +62,9 @@ fn describe(state: Option<Value>) -> (String, String, String) {
     for g in snapshot["grants"].as_array().into_iter().flatten() {
         let status = match g["state"].as_str() {
             Some("waiting") => "等待 iPhone 确认".to_string(),
+            Some("active") if g["scope"]["operation"] == "gateway.grant" => {
+                "测试网关已批准 · 可撤销".to_string()
+            }
             Some("active") => format!("已批准 · 剩余 {} 次", g["remaining"]),
             Some("applied") => "测试中 · 5 分钟后自动恢复".into(),
             Some("denied") => "已拒绝".into(),

@@ -9,7 +9,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
+pub mod issuer;
 pub mod network;
+use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, Network};
 use network::Readiness;
 pub fn random() -> String {
@@ -86,11 +88,14 @@ pub struct Grant {
     until: u64,
     #[serde(skip)]
     calls: HashMap<String, Value>,
+    #[serde(skip)]
+    lease: Option<issuer::Lease>,
 }
 impl Grant {
     fn close(&mut self, status: &'static str) {
         self.state = status;
         self.remaining = 0;
+        self.lease = None;
     }
 }
 pub trait Handler: Send {
@@ -109,6 +114,7 @@ pub struct Manager<H> {
     phone_revoked: bool,
     revocation_saved: bool,
     network: Option<network::Controller>,
+    issuer: Option<issuer::Issuer>,
 }
 impl<H: Handler> Manager<H> {
     pub fn new(config: Config, handler: H, system: bool) -> Result<Self> {
@@ -126,6 +132,7 @@ impl<H: Handler> Manager<H> {
             wall: now(),
             stopped: false,
             network: None,
+            issuer: None,
         })
     }
     pub fn with_network(mut self, network: network::Controller) -> Self {
@@ -268,7 +275,7 @@ impl<H: Handler> Manager<H> {
             return Readiness::Stopped;
         }
         if self.grants.values().any(|g| {
-            g.scope.operation != "service.restart"
+            g.scope.operation.starts_with("network.")
                 && matches!(g.state, "waiting" | "active" | "applied")
         }) {
             return Readiness::Busy;
@@ -321,7 +328,8 @@ impl<H: Handler> Manager<H> {
             &p.signature,
         )?;
         let (status, uses, lifetime) = match (g.state, p.action.as_str()) {
-            ("waiting", "once") => ("active", 1, 60),
+            ("waiting", "issue" | "renewable") if g.scope.operation == GATEWAY => ("active", 1, 60),
+            ("waiting", "once") if g.scope.operation != GATEWAY => ("active", 1, 60),
             ("waiting", "session") if g.scope.operation == "service.restart" => {
                 ("active", 10, 1800)
             }
@@ -334,6 +342,9 @@ impl<H: Handler> Manager<H> {
         if uses > 0 {
             log?;
         }
+        if g.scope.operation == GATEWAY {
+            g.lease = (status == "active").then(|| issuer::Lease::new(&p.action, at));
+        }
         g.state = status;
         g.remaining = uses;
         g.until = at + lifetime;
@@ -343,6 +354,69 @@ impl<H: Handler> Manager<H> {
             "manual network recovery required"
         );
         Ok(json!({"id":p.id,"state":status}))
+    }
+    fn propose(
+        &mut self,
+        session: &str,
+        operation: &str,
+        resource: String,
+        reason: &str,
+        network_target: Option<Network>,
+        at: u64,
+    ) -> Result<Value> {
+        ensure!(
+            !reason.trim().is_empty()
+                && reason.len() <= 240
+                && !reason.chars().any(|c| c.is_control()
+                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')),
+            "invalid reason"
+        );
+        if let Some(g) = self.grants.values().find(|g| {
+            g.scope.session == session
+                && matches!(g.state, "waiting" | "active" | "denied" | "applied")
+        }) {
+            ensure!(
+                g.scope.reason == reason
+                    && g.scope.operation == operation
+                    && g.scope.resource == resource,
+                "finish existing task first"
+            );
+            return Ok(json!(g));
+        }
+        // Bound the entire inbox below one Noise response.
+        ensure!(self.grants.len() < 32, "too many requests");
+        if let Some(target) = network_target {
+            match self.network_readiness(&target) {
+                Readiness::Ready => (),
+                Readiness::Busy => bail!("another network request is pending or active"),
+                Readiness::AlreadyActive => bail!("network target already active"),
+                _ => bail!("network baseline unavailable, check settings on the Mac"),
+            }
+        }
+        let id = random();
+        let scope = Scope {
+            mac: self.config.mac.clone(),
+            id: id.clone(),
+            session: session.into(),
+            uid: self.config.uid,
+            project: self.config.project.clone(),
+            operation: operation.into(),
+            resource,
+            reason: reason.into(),
+            deadline: at + 120,
+        };
+        self.handler.record(at, &id, "requested")?;
+        let g = Grant {
+            scope,
+            state: "waiting",
+            remaining: 0,
+            until: at + 120,
+            calls: HashMap::new(),
+            lease: None,
+        };
+        let result = json!(g);
+        self.grants.insert(id, g);
+        Ok(result)
     }
     pub fn local(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
         self.tick(at);
@@ -397,58 +471,7 @@ impl<H: Handler> Manager<H> {
                     )
                 };
                 let reason = args["reason"].as_str().unwrap();
-                ensure!(
-                    !reason.trim().is_empty()
-                        && reason.len() <= 240
-                        && !reason.chars().any(|c| c.is_control()
-                            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')),
-                    "invalid reason"
-                );
-                if let Some(g) = self.grants.values().find(|g| {
-                    g.scope.session == session
-                        && matches!(g.state, "waiting" | "active" | "denied" | "applied")
-                }) {
-                    ensure!(
-                        g.scope.reason == reason
-                            && g.scope.operation == operation
-                            && g.scope.resource == resource,
-                        "finish existing task first"
-                    );
-                    return Ok(json!(g));
-                }
-                // Bound the entire inbox below one Noise response.
-                ensure!(self.grants.len() < 32, "too many requests");
-                if let Some(target) = network_target {
-                    match self.network_readiness(&target) {
-                        Readiness::Ready => (),
-                        Readiness::Busy => bail!("another network request is pending or active"),
-                        Readiness::AlreadyActive => bail!("network target already active"),
-                        _ => bail!("network baseline unavailable, check settings on the Mac"),
-                    }
-                }
-                let id = random();
-                let scope = Scope {
-                    mac: self.config.mac.clone(),
-                    id: id.clone(),
-                    session: session.into(),
-                    uid: self.config.uid,
-                    project: self.config.project.clone(),
-                    operation: operation.into(),
-                    resource,
-                    reason: reason.into(),
-                    deadline: at + 120,
-                };
-                self.handler.record(at, &id, "requested")?;
-                let g = Grant {
-                    scope,
-                    state: "waiting",
-                    remaining: 0,
-                    until: at + 120,
-                    calls: HashMap::new(),
-                };
-                let result = json!(g);
-                self.grants.insert(id, g);
-                return Ok(result);
+                return self.propose(session, operation, resource, reason, network_target, at);
             }
             _ => (),
         }
@@ -456,7 +479,7 @@ impl<H: Handler> Manager<H> {
         let g = self
             .grants
             .get_mut(id)
-            .filter(|g| g.scope.session == session)
+            .filter(|g| g.scope.session == session && g.scope.operation != GATEWAY)
             .context("unknown request")?;
         if name == "mac_status" {
             return Ok(json!(g));

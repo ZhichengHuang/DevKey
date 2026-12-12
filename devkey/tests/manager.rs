@@ -534,3 +534,138 @@ fn device_revocation_and_network_recovery_are_independent() {
     assert_eq!(manager.snapshot()["phoneRevoked"], true);
     assert!(!driver.0.load(Ordering::SeqCst));
 }
+
+fn gateway_setup(fake: Fake) -> (Manager<Fake>, Scope, u64) {
+    let mut m = Manager::new(config(), fake, false)
+        .unwrap()
+        .with_gateway(serde_json::from_str(include_str!("../macos/gateway.example.json")).unwrap())
+        .unwrap();
+    let t = now();
+    let request = json!({"action":"request","provider":"openai","reason":"Verify API access"});
+    let response = m.gateway("agent", request.clone(), t).unwrap();
+    assert_eq!(m.gateway("agent", request, t).unwrap(), response);
+    let s = serde_json::from_value(response["scope"].clone()).unwrap();
+    (m, s, t)
+}
+#[test]
+fn issuer_is_opt_in_and_cannot_use_mac_execution_or_cross_scope_signatures() {
+    let (mut m, mac, t) = setup(Fake::default());
+    assert!(m.gateway("agent", json!({"action":"list"}), t).is_err());
+    assert!(m.phone(sign(&mac, "issue"), t).is_err());
+    let mut system = config();
+    system.service = "network-only".into();
+    assert!(
+        Manager::new(system, Fake::default(), true)
+            .unwrap()
+            .with_gateway(
+                serde_json::from_str(include_str!("../macos/gateway.example.json")).unwrap()
+            )
+            .is_err()
+    );
+    let (mut m, s, t) = gateway_setup(Fake::default());
+    for bad in [
+        json!({"action":"request","provider":"other","reason":"test"}),
+        json!({"action":"request","provider":"openai","reason":"test","environment":"admin"}),
+        json!({"action":"request","provider":"openai","reason":"line\nline"}),
+        json!({"action":"collect","id":s.id}),
+    ] {
+        assert!(m.gateway("agent", bad, t).is_err());
+    }
+    for action in ["once", "session"] {
+        assert!(m.phone(sign(&s, action), t).is_err());
+    }
+    let mut fake = s.clone();
+    fake.resource = fake.resource.replace("openai", "other");
+    assert!(m.phone(sign(&fake, "issue"), t).is_err());
+    m.phone(sign(&s, "issue"), t).unwrap();
+    assert!(m.phone(sign(&s, "renewable"), t).is_err());
+    assert!(
+        m.local("agent", "mac_perform", json!({"id":s.id,"callId":"go"}), t)
+            .is_err()
+    );
+    assert!(
+        m.gateway("other", json!({"action":"collect","id":s.id}), t)
+            .is_err()
+    );
+    assert!(
+        m.gateway("agent", json!({"action":"collect","id":s.id}), t + 60)
+            .is_err()
+    );
+}
+#[test]
+fn renewable_grant_rotates_and_never_exceeds_signed_window() {
+    let (mut m, s, t) = gateway_setup(Fake::default());
+    m.phone(sign(&s, "renewable"), t).unwrap();
+    let collect = json!({"action":"collect","id":s.id});
+    let renew = json!({"action":"renew","id":s.id});
+    let mut live = m.gateway("agent", collect.clone(), t).unwrap();
+    let check = |g: &serde_json::Value| json!({"action":"check","id":s.id,"provider":"openai","token":g["token"]});
+    assert!(m.gateway("agent", collect, t).is_err());
+    assert!(m.gateway("other", check(&live), t).is_err());
+    assert!(!m.snapshot().to_string().contains("sk1."));
+    assert_eq!(live["expires"], t + 300);
+    let mut at = t;
+    while let Some(next) = live["renewAfter"].as_u64() {
+        assert!(next > at && next < t + 1800);
+        assert!(m.gateway("agent", renew.clone(), next - 1).is_err());
+        assert!(m.gateway("agent", check(&live), next).is_ok());
+        let new = m.gateway("agent", renew.clone(), next).unwrap();
+        assert!(m.gateway("agent", check(&live), next).is_err());
+        assert!(m.gateway("agent", check(&new), next).is_ok());
+        assert_eq!(new["renewUntil"], t + 1800);
+        live = new;
+        at = next;
+    }
+    assert_eq!(live["expires"], t + 1800);
+    assert!(m.gateway("agent", renew, t + 1799).is_err());
+    assert!(m.gateway("agent", check(&live), t + 1799).is_ok());
+    assert!(m.gateway("agent", check(&live), t + 1800).is_err());
+}
+#[test]
+fn issuer_single_grant_cannot_renew_and_fails_closed_on_audit_errors() {
+    let fake = Fake::default();
+    let (mut m, s, t) = gateway_setup(fake.clone());
+    m.phone(sign(&s, "issue"), t).unwrap();
+    let collect = json!({"action":"collect","id":s.id});
+    fake.full.store(true, Ordering::SeqCst);
+    assert!(m.gateway("agent", collect.clone(), t).is_err());
+    fake.full.store(false, Ordering::SeqCst);
+    let issued = m.gateway("agent", collect, t + 30).unwrap();
+    assert_eq!(issued["expires"], t + 300);
+    assert!(issued["renewAfter"].is_null());
+    let check = json!({"action":"check","id":s.id,"provider":"openai","token":issued["token"]});
+    assert!(m.gateway("agent", check.clone(), t + 250).is_ok());
+    assert!(
+        m.gateway("agent", json!({"action":"renew","id":s.id}), t + 250)
+            .is_err()
+    );
+    fake.full.store(true, Ordering::SeqCst);
+    m.phone(sign(&s, "revoke"), t + 250).unwrap();
+    assert!(m.gateway("agent", check, t + 250).is_err());
+}
+
+#[test]
+fn closing_a_grant_connection_stopping_or_retiring_the_phone_denies_live_tokens() {
+    for action in ["disconnect", "stop", "retire"] {
+        let (mut m, s, t) = gateway_setup(Fake::default());
+        m.phone(sign(&s, "renewable"), t).unwrap();
+        let issued = m
+            .gateway("agent", json!({"action":"collect","id":s.id}), t)
+            .unwrap();
+        let check = json!({"action":"check","id":s.id,"provider":"openai","token":issued["token"]});
+        assert!(m.gateway("agent", check.clone(), t).is_ok());
+        match action {
+            "disconnect" => m.finish("agent"),
+            "stop" => m.stop(),
+            _ => {
+                let id = m.phone_id().to_owned();
+                m.revoke_phone(&id, |_| Ok(())).unwrap();
+            }
+        }
+        assert!(m.gateway("agent", check, t).is_err());
+        assert!(
+            m.gateway("agent", json!({"action":"renew","id":s.id}), t + 250)
+                .is_err()
+        );
+    }
+}

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use devkey_protocol::{Network, wire};
+use devkey_protocol::{Network, grant, wire};
 use devkey_protocol::{Phone, Scope};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
@@ -47,7 +47,9 @@ struct Entry {
 impl Entry {
     fn offers(&self, kind: &str) -> bool {
         match (self.state.as_str(), kind) {
-            ("waiting", "once" | "deny") | ("active" | "applied", "revoke") => true,
+            ("waiting", "deny") | ("active" | "applied", "revoke") => true,
+            ("waiting", "once") => self.scope.operation != grant::OPERATION,
+            ("waiting", "issue" | "renewable") => self.scope.operation == grant::OPERATION,
             ("waiting", "session") => self.scope.operation == "service.restart",
             _ => false,
         }
@@ -108,6 +110,7 @@ fn valid_scope(s: &Scope, mac: &str) -> bool {
             && label(&s.resource)
             && (s.resource == "preview"
                 || (s.resource.starts_with("devkey.test.") && s.resource.len() > 12)))
+            || (s.operation == grant::OPERATION && grant::parse(&s.resource).is_some())
             || Network::parse(&s.operation, &s.resource).is_some())
         && !s.reason.trim().is_empty()
         && s.reason.len() <= 240
@@ -166,7 +169,15 @@ async fn send(url: String, pin: &str, p: &Phone) -> Result<String> {
 }
 fn describe(e: &Entry) -> String {
     let s = &e.scope;
-    let label = if let Some((profile, preview)) = Network::parse(&s.operation, &s.resource) {
+    let gateway = s.operation == grant::OPERATION;
+    let label = if gateway {
+        let Some((env, provider, host)) = grant::parse(&s.resource) else {
+            return "无效的网关申请".into();
+        };
+        format!(
+            "本地网关 · 测试密钥池\n服务 {provider} · 环境 {env}\n目标 https://{host}\n令牌有效期内可多次调用。批准后须在 60 秒内领取。"
+        )
+    } else if let Some((profile, preview)) = Network::parse(&s.operation, &s.resource) {
         let mode = if preview {
             "模拟测试"
         } else {
@@ -185,6 +196,8 @@ fn describe(e: &Entry) -> String {
     };
     let state = if e.state == "applied" {
         "网络测试中 · 可撤销".into()
+    } else if e.state == "active" && gateway {
+        "已批准测试令牌 · 可撤销".into()
     } else if e.state == "active" {
         format!("已批准 · 剩余 {} 次", e.remaining)
     } else {
@@ -296,7 +309,7 @@ pub fn App() -> impl IntoElement {
     let allowed =
         move |kind: &'static str| rows.with(|list| list.first().is_some_and(|e| e.offers(kind)));
     let action = move |label: &'static str, kind: &'static str| {
-        let primary = matches!(kind, "inbox" | "once");
+        let primary = matches!(kind, "inbox" | "once" | "issue");
         button()
             .disabled(move || busy.get())
             .disabled_style(|style| style.opacity(0.5))
@@ -446,6 +459,14 @@ pub fn App() -> impl IntoElement {
                         })
                         .child(text("下一条"))
                 },
+            ))
+            .child(when(
+                move || allowed("issue"),
+                move || action("签发测试令牌 · 最长 5 分钟", "issue"),
+            ))
+            .child(when(
+                move || allowed("renewable"),
+                move || action("允许续期 · 总计最长 30 分钟", "renewable"),
             ))
             .child(when(
                 move || allowed("once"),

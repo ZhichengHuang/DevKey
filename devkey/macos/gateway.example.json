@@ -1,0 +1,5 @@
+{
+  "environment": "demo",
+  "host": "gateway.example.com",
+  "providers": ["openai", "anthropic"]
+}
