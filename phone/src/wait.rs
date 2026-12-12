@@ -1,6 +1,6 @@
 //! User-started, foreground-only reads. A wait never selects a grant, signs
 //! a decision, changes sites, or retries an ambiguous approval.
-use super::{Inbox, connection, enclave, request, send, sites::Site};
+use super::{Inbox, confirmation::Last, connection, enclave, request, send, sites::Site};
 use anyhow::Result;
 use nsh_core::{
     platform::Lifecycle,
@@ -48,11 +48,23 @@ pub(super) async fn bounded<T>(future: impl Future<Output = T>, until: Instant) 
     .await
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Inbox,
+    Recovery,
+}
+
+enum Update {
+    Empty,
+    Following(String),
+    Done(String),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Wait {
     owner: Owner,
     task: Stored<Option<Spawned<()>>>,
-    running: Signal<bool>,
+    mode: Signal<Option<Mode>>,
     status: Signal<String>,
 }
 
@@ -61,7 +73,7 @@ impl Wait {
         let wait = Self {
             owner: Owner::current(),
             task: stored(None),
-            running: signal(false),
+            mode: signal(None),
             status,
         };
         effect(move || {
@@ -73,12 +85,16 @@ impl Wait {
     }
 
     pub fn running(self) -> bool {
-        self.running.get()
+        self.mode.get().is_some()
+    }
+
+    pub fn tracking(self) -> bool {
+        self.mode.get() == Some(Mode::Recovery)
     }
 
     pub fn stop(self, message: &str) {
         if self.running() {
-            self.running.set(false);
+            self.mode.set(None);
             if let Some(task) = self.task.replace(None) {
                 task.cancel();
             }
@@ -88,8 +104,45 @@ impl Wait {
 
     pub fn start<F: Future<Output = Result<Inbox>> + 'static>(
         self,
-        mut read: impl FnMut() -> F + 'static,
+        read: impl FnMut() -> F + 'static,
         mut display: impl FnMut(Inbox) -> Result<Option<String>> + 'static,
+    ) {
+        self.poll(Mode::Inbox, read, move |inbox| {
+            Ok(display(inbox)?.map_or(Update::Empty, Update::Done))
+        });
+    }
+
+    pub fn track(self, prior: Last, verify: impl Fn(&Last) -> Result<Site> + Copy + 'static) {
+        let decision = prior.clone();
+        self.poll(
+            Mode::Recovery,
+            move || {
+                let prior = prior.clone();
+                async move {
+                    let site = verify(&prior)?;
+                    let (url, _, pin) = connection(&site.host, &site.code)?;
+                    let query = prior.query(&site, super::now())?;
+                    anyhow::ensure!(query.action == devkey_protocol::receipt::NETWORK_QUERY);
+                    send(url, &pin, &query).await
+                }
+            },
+            move |body| {
+                verify(&decision)?;
+                let (note, live) = decision.report(&body)?;
+                Ok(if live {
+                    Update::Following(note)
+                } else {
+                    Update::Done(note)
+                })
+            },
+        );
+    }
+
+    fn poll<T: 'static, F: Future<Output = Result<T>> + 'static>(
+        self,
+        mode: Mode,
+        mut read: impl FnMut() -> F + 'static,
+        mut display: impl FnMut(T) -> Result<Update> + 'static,
     ) {
         if self.running() {
             return;
@@ -99,7 +152,7 @@ impl Wait {
             return;
         }
         let deadline = now() + BUDGET;
-        self.running.set(true);
+        self.mode.set(Some(mode));
         // The temporary button that initiated this task can disappear.
         // Own the task on the screen so cancelling it is always possible.
         let task = self.owner.run(|| {
@@ -112,29 +165,51 @@ impl Wait {
                         if now() >= deadline {
                             break;
                         }
-                        self.status
-                            .set(format!("正在等待当前 Mac · 第 {attempt}/{LIMIT} 次查询"));
+                        if mode == Mode::Inbox {
+                            self.status
+                                .set(format!("正在等待当前 Mac · 第 {attempt}/{LIMIT} 次查询"));
+                        } else if attempt == 1 {
+                            self.status.set("正在查询网络恢复 · 前台最多 2 分钟".into());
+                        }
                         let until = deadline.min(now() + READ_TIMEOUT);
                         let response = bounded(read(), until).await;
                         if let Some(reason) = interruption() {
                             return reason.to_owned();
                         }
                         let Some(result) = response.filter(|_| now() < until) else {
-                            return TIMEOUT.to_owned();
+                            return match mode {
+                                Mode::Inbox => TIMEOUT.to_owned(),
+                                Mode::Recovery => {
+                                    "网络恢复查询超时，已停止跟踪。请核实上次决定，勿重复审批。"
+                                        .into()
+                                }
+                            };
                         };
                         match result.and_then(&mut display) {
-                            Ok(Some(message)) => return message,
+                            Ok(Update::Done(message)) => return message,
+                            Ok(Update::Following(message)) => self.status.set(format!(
+                                "跟踪中 · 第 {attempt}/{LIMIT} 次查询 · 前台最多 2 分钟\n{message}"
+                            )),
+                            Err(_) if mode == Mode::Recovery => {
+                                return "无法核实网络恢复，已停止跟踪。请在 Mac 核对，勿重复审批。"
+                                    .into();
+                            }
                             Err(_) => return FAILED.to_owned(),
-                            Ok(None) => (),
+                            Ok(Update::Empty) => (),
                         }
                         if attempt < LIMIT {
                             timer_until(deadline.min(now() + INTERVAL)).await;
                         }
                     }
-                    ENDED.to_owned()
+                    match mode {
+                        Mode::Inbox => ENDED.to_owned(),
+                        Mode::Recovery => {
+                            "跟踪结束，尚未确认任务结束。请核实上次决定或在 Mac 检查。".into()
+                        }
+                    }
                 }
                 .await;
-                self.running.set(false);
+                self.mode.set(None);
                 self.status.set(outcome);
             })
         });

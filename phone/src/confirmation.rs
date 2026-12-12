@@ -94,7 +94,17 @@ impl Last {
         )
     }
 
+    pub fn track_label(&self) -> String {
+        format!("跟踪网络恢复 · {}", self.code)
+    }
+
     pub fn describe(&self, body: &str) -> Result<String> {
+        self.report(body).map(|(text, _)| text)
+    }
+
+    // Only a fully verified network receipt can sustain another read.
+    // A restored round may still have a live multi-round approval.
+    pub fn report(&self, body: &str) -> Result<(String, bool)> {
         let (reply, progress) = if let Some(preview) = self.receipt_preview {
             let result: receipt::NetworkConfirmation = serde_json::from_str(body)?;
             ensure!(result.preview == preview, "wrong network mode");
@@ -166,7 +176,11 @@ impl Last {
         } else if reply.stopped {
             note.push_str("\nMac 已停止授权。");
         }
-        Ok(note)
+        let live = progress.is_some()
+            && !reply.stopped
+            && !reply.recovery_required
+            && matches!(reply.state.as_str(), "active" | "applied");
+        Ok((note, live))
     }
 }
 

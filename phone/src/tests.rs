@@ -567,9 +567,11 @@ pub(super) mod reader {
         ensure!(ENABLED.get(), "Requires iPhone");
         assert!(if decision {
             input.starts_with(b"devkey.alerts.v1\n")
-                || ["deny", "once", "revoke"].iter().any(|action| {
-                    input.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes())
-                })
+                || ["deny", "once", "revoke", devkey_protocol::NETWORK_ROUNDS]
+                    .iter()
+                    .any(|action| {
+                        input.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes())
+                    })
         } else {
             input.starts_with(b"devkey.inbox.v1\n")
                 || input.starts_with(b"devkey.receipt.v1\n")
@@ -617,14 +619,14 @@ pub(super) mod reader {
         root: nsh_engine::Root,
         controller: Option<devkey::network::Controller>,
     ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
-        configured_screen_with_delay(delay, root, controller, Duration::ZERO)
+        configured_screen_with_delay(delay, root, controller, (1, Duration::ZERO))
     }
 
     fn configured_screen_with_delay(
         delay: Duration,
         root: nsh_engine::Root,
         controller: Option<devkey::network::Controller>,
-        first_read: Duration,
+        delayed_read: (usize, Duration),
     ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
         let public = |n| {
             B64.encode(
@@ -673,6 +675,7 @@ pub(super) mod reader {
                     | "revoke"
                     | receipt::QUERY
                     | receipt::NETWORK_QUERY
+                    | devkey_protocol::NETWORK_ROUNDS
                     | devkey_protocol::alerts::ACTION
             ));
             let inbox = p.action == "inbox";
@@ -695,8 +698,8 @@ pub(super) mod reader {
             res.status = 200;
             if delayed {
                 res.delay = delay;
-            } else if inbox && nonces.len() == 1 {
-                res.delay = first_read;
+            } else if (inbox || is_readback) && nonces.len() == delayed_read.0 {
+                res.delay = delayed_read.1;
             }
             res.body =
                 serde_json::to_vec(&back.seal(&serde_json::to_vec(&result).unwrap()).unwrap())
@@ -949,6 +952,261 @@ pub(super) mod reader {
             .unwrap();
         assert!(app.shows(&format!("核实上次决定 · {code}")));
         assert_eq!(network.requests().len(), 5);
+        Ok(())
+    }
+
+    fn tracking_screen(
+        dir: &std::path::Path,
+        delay: Duration,
+        receipt_delay: Duration,
+    ) -> Result<(Headless, Arc<StubNetwork>, Server, Entry)> {
+        std::fs::create_dir(dir)?;
+        let controller =
+            devkey::network::Controller::recover(dir, Box::<devkey::network::Preview>::default())?
+                .configure(vec![Network::Vpn { uuid: random() }])?;
+        let (app, transport, server) = configured_screen_with_delay(
+            delay,
+            nsh_engine::Root::of::<WaitingApp>(),
+            Some(controller),
+            (3, receipt_delay),
+        )?;
+        let proposal = server.lock().unwrap().0.local(
+            &random(),
+            "mac_request_network",
+            json!({"operation":"network.vpn","reason":"verify recovery"}),
+            now(),
+        )?;
+        Ok((app, transport, server, serde_json::from_value(proposal)?))
+    }
+
+    #[test]
+    fn recovery_tracking_follows_rounds_until_disconnect_without_resubmitting() -> Result<()> {
+        let dir = std::env::temp_dir().join(random());
+        let (mut app, transport, server, entry) =
+            tracking_screen(&dir, Duration::ZERO, Duration::ZERO)?;
+        let code = entry.scope.check_code();
+        let id = &entry.scope.id;
+        let label = format!("跟踪网络恢复 · {code}");
+        app.press("刷新申请").unwrap();
+        let rounds = "同一目标 · 5 分钟内最多 3 轮";
+        app.wait_for(rounds).unwrap();
+        assert!(!app.shows(&label));
+        app.press(rounds).unwrap();
+        app.wait_for(&label).unwrap();
+        assert_eq!(transport.requests().len(), 2);
+        let proof = |state: &str| {
+            format!(
+                "Mac 已收到「同一目标 5 分钟内最多 3 轮」 · 核对码 {code}\n申请 {id}\n授权状态 · {state}\n执行结果请在 Mac 核实。\n预览模拟 · "
+            )
+        };
+        let following = |n, state: &str, note: &str| {
+            format!(
+                "跟踪中 · 第 {n}/24 次查询 · 前台最多 2 分钟\n{}{note}",
+                proof(state)
+            )
+        };
+        app.press(&label).unwrap();
+        app.wait_for(&following(1, "已批准", "本申请没有启用尝试记录。"))
+            .unwrap();
+        assert!(app.shows("停止跟踪") && !app.shows(&label));
+        let change = |name, call| {
+            server.lock().unwrap().0.local(
+                &entry.scope.session,
+                name,
+                json!({"id":id,"callId":call}),
+                now(),
+            )
+        };
+        change("mac_perform", "first")?;
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.wait_for(&following(
+            2,
+            "网络测试中",
+            "第 1 次启用尝试\n尚未记录恢复，请在 Mac 核查。",
+        ))
+        .unwrap();
+        change("mac_restore_network", "first")?;
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.wait_for(&following(
+            3,
+            "已批准",
+            "第 1 次启用尝试\n当时已核实恢复。当前连接请在 Mac 核查。",
+        ))
+        .unwrap();
+        change("mac_perform", "second")?;
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.wait_for(&following(
+            4,
+            "网络测试中",
+            "第 2 次启用尝试\n尚未记录恢复，请在 Mac 核查。",
+        ))
+        .unwrap();
+        assert!(dir.join("pending-network.json").exists());
+        server.lock().unwrap().0.finish(&entry.scope.session);
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.wait_for(&format!(
+            "{}第 2 次启用尝试\n当时已核实恢复。当前连接请在 Mac 核查。",
+            proof("会话任务已结束")
+        ))
+        .unwrap();
+        assert!(!app.shows("停止跟踪"));
+        app.fast_forward(Duration::from_secs(130)).unwrap();
+        assert_eq!(transport.requests().len(), 7);
+        let lock = server.lock().unwrap();
+        assert_eq!(lock.0.snapshot()["grants"], json!([]));
+        assert_eq!(lock.1[1], *id);
+        let reads = &lock.1[2..];
+        assert_eq!(
+            reads.iter().collect::<std::collections::HashSet<_>>().len(),
+            5
+        );
+        let digest = reads[0].split(':').nth(2).unwrap();
+        assert!(
+            reads
+                .iter()
+                .all(|nonce| nonce.split(':').nth(2) == Some(digest))
+        );
+        std::fs::remove_dir(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_tracking_after_timeout_stops_offline_and_requires_a_new_tap() -> Result<()> {
+        use nsh_core::platform::{Network as Route, NetworkKind};
+        let dir = std::env::temp_dir().join(random());
+        let (mut app, transport, server, entry) =
+            tracking_screen(&dir, Duration::from_secs(50), Duration::ZERO)?;
+        let id = &entry.scope.id;
+        let code = entry.scope.check_code();
+        let label = format!("跟踪网络恢复 · {code}");
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for("处理中…").unwrap();
+        app.fast_forward(Duration::from_secs(46)).unwrap();
+        app.wait_for(&label).unwrap();
+        assert_eq!(transport.requests().len(), 2);
+        app.press(&label).unwrap();
+        app.wait_for("停止跟踪").unwrap();
+        assert_eq!(transport.requests().len(), 3);
+        app.set_environment("offline", |e| e.network = Route::new(NetworkKind::None))
+            .unwrap();
+        app.wait_for(&label).unwrap();
+        app.set_environment("online", |e| e.network = Route::new(NetworkKind::Wifi))
+            .unwrap();
+        app.fast_forward(Duration::from_secs(12)).unwrap();
+        assert_eq!(transport.requests().len(), 3);
+        assert!(!app.shows("停止跟踪"));
+        app.press(&label).unwrap();
+        app.wait_for("停止跟踪").unwrap();
+        app.press("停止跟踪").unwrap();
+        app.wait_for("已停止跟踪，未请求撤销或恢复。请在 Mac 核对当前状态。")
+            .unwrap();
+        app.fast_forward(Duration::from_secs(10)).unwrap();
+        assert_eq!(transport.requests().len(), 4);
+        assert_eq!(
+            server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+            "active"
+        );
+        app.press(&label).unwrap();
+        app.wait_for("停止跟踪").unwrap();
+        background_and_return(&mut app);
+        app.fast_forward(Duration::from_secs(15)).unwrap();
+        assert!(!app.shows("停止跟踪"));
+        assert_eq!(transport.requests().len(), 5);
+        app.press(&label).unwrap();
+        app.wait_for("停止跟踪").unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for("撤销现有授权").unwrap();
+        assert!(!app.shows(&label) && !app.shows("停止跟踪"));
+        app.press("撤销现有授权").unwrap();
+        app.wait_for(&format!(
+            "Mac 已确认 · 已撤销 · 核对码 {code}。请刷新查看状态"
+        ))
+        .unwrap();
+        app.fast_forward(Duration::from_secs(120)).unwrap();
+        assert!(!app.shows(&label));
+        assert_eq!(transport.requests().len(), 8);
+        let lock = server.lock().unwrap();
+        assert_eq!(lock.1.iter().filter(|nonce| *nonce == id).count(), 2);
+        assert_eq!(lock.0.snapshot()["grants"][0]["state"], "revoked");
+        std::fs::remove_dir(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_tracking_drops_a_late_receipt_on_timeout_refresh_or_background() -> Result<()> {
+        for end in ["timeout", "refresh", "background"] {
+            let dir = std::env::temp_dir().join(random());
+            let (mut app, transport, server, entry) =
+                tracking_screen(&dir, Duration::ZERO, Duration::from_secs(14))?;
+            let label = format!("跟踪网络恢复 · {}", entry.scope.check_code());
+            app.press("刷新申请").unwrap();
+            app.wait_for("允许一次 · 60 秒内开始").unwrap();
+            app.press("允许一次 · 60 秒内开始").unwrap();
+            app.wait_for(&label).unwrap();
+            app.press(&label).unwrap();
+            app.wait_for("正在查询网络恢复 · 前台最多 2 分钟").unwrap();
+            assert_eq!(transport.requests().len(), 3);
+            match end {
+                "timeout" => {
+                    app.fast_forward(Duration::from_secs(10)).unwrap();
+                    app.wait_for("网络恢复查询超时，已停止跟踪。请核实上次决定，勿重复审批。")
+                        .unwrap();
+                }
+                "background" => background_and_return(&mut app),
+                _ => (),
+            }
+            app.press("刷新申请").unwrap();
+            app.wait_for("撤销现有授权").unwrap();
+            app.fast_forward(Duration::from_secs(20)).unwrap();
+            assert_eq!(transport.requests().len(), 4);
+            assert!(app.shows("撤销现有授权") && app.shows("已验证 Mac · 可处理的申请 1"));
+            assert!(!app.shows("停止跟踪") && !app.shows(&label));
+            assert_eq!(
+                server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+                "active"
+            );
+            std::fs::remove_dir(&dir)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_tracking_honors_read_limit_and_stops_on_revoked_pairing() -> Result<()> {
+        let dir = std::env::temp_dir().join(random());
+        let (mut app, transport, server, entry) =
+            tracking_screen(&dir, Duration::ZERO, Duration::ZERO)?;
+        let label = format!("跟踪网络恢复 · {}", entry.scope.check_code());
+        app.press("刷新申请").unwrap();
+        app.wait_for("同一目标 · 5 分钟内最多 3 轮").unwrap();
+        app.press("同一目标 · 5 分钟内最多 3 轮").unwrap();
+        app.wait_for(&label).unwrap();
+        let before = server.lock().unwrap().0.snapshot();
+        app.press(&label).unwrap();
+        app.wait_for("停止跟踪").unwrap();
+        for _ in 1..24 {
+            app.fast_forward(Duration::from_secs(5)).unwrap();
+        }
+        app.wait_for("跟踪结束，尚未确认任务结束。请核实上次决定或在 Mac 检查。")
+            .unwrap();
+        app.fast_forward(Duration::from_secs(15)).unwrap();
+        assert_eq!(transport.requests().len(), 26);
+        assert_eq!(server.lock().unwrap().0.snapshot(), before);
+        app.press(&label).unwrap();
+        app.wait_for("停止跟踪").unwrap();
+        {
+            let mut lock = server.lock().unwrap();
+            let phone = lock.0.phone_id().to_owned();
+            lock.0.revoke_phone(&phone, |_| Ok(()))?;
+        }
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.wait_for("无法核实网络恢复，已停止跟踪。请在 Mac 核对，勿重复审批。")
+            .unwrap();
+        app.fast_forward(Duration::from_secs(120)).unwrap();
+        assert_eq!(transport.requests().len(), 28);
+        assert!(!app.shows("停止跟踪"));
+        std::fs::remove_dir(&dir)?;
         Ok(())
     }
 
@@ -1396,7 +1654,7 @@ pub(super) mod reader {
             Duration::ZERO,
             nsh_engine::Root::of::<WaitingApp>(),
             None,
-            Duration::from_secs(12),
+            (1, Duration::from_secs(12)),
         )?;
         let old = foreground_request(&server)?;
         app.press("刷新申请").unwrap();

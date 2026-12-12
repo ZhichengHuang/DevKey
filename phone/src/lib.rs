@@ -510,7 +510,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     };
     let toggle_wait = move || {
         if waiting.running() {
-            waiting.stop("已停止等待");
+            waiting.stop(if waiting.tracking() {
+                "已停止跟踪，未请求撤销或恢复。请在 Mac 核对当前状态。"
+            } else {
+                "已停止等待"
+            });
             return;
         }
         if busy.get() || !can_wait() {
@@ -539,6 +543,26 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 present(&book.get(), &target.host, &target.code, inbox)
             },
         );
+    };
+    let start_tracking = move |prior: confirmation::Last| {
+        let verify = move |decision: &confirmation::Last| {
+            ensure!(
+                !busy.get()
+                    && can_wait()
+                    && history.network_approval().as_ref() == Some(decision)
+                    && Book::load()? == book.get(),
+                "decision or pairing changed"
+            );
+            saved_site().context("no verified site")
+        };
+        if waiting.running() || busy.get() || !can_wait() {
+            return;
+        }
+        if verify(&prior).is_err() {
+            status.set("无法核实本机决定或配对信息，请在 Mac 检查。".into());
+            return;
+        }
+        waiting.track(prior, verify);
     };
     // Clearing the inbox removes the tapped button immediately. Keep the
     // request and its acknowledgement alive for the lifetime of this screen.
@@ -1151,13 +1175,43 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                 .disabled(move || busy.get())
                                 .on_press(toggle_wait)
                                 .child(text(move || {
-                                    if waiting.running() {
+                                    if waiting.tracking() {
+                                        "停止跟踪"
+                                    } else if waiting.running() {
                                         "停止等待"
                                     } else {
                                         "等待申请 · 前台最多 2 分钟"
                                     }
                                 }))
                         }))
+                        .child(when(
+                            move || {
+                                can_wait()
+                                    && !busy.get()
+                                    && !waiting.running()
+                                    && history.network_approval().is_some()
+                            },
+                            move || {
+                                dynamic(move || {
+                                    let decision = history.network_approval();
+                                    let label = decision
+                                        .as_ref()
+                                        .map(|d| d.track_label())
+                                        .unwrap_or_default();
+                                    button()
+                                        .p_3()
+                                        .rounded(px(12.))
+                                        .items_center()
+                                        .bg(move || theme().secondary)
+                                        .on_press(move || {
+                                            if let Some(prior) = decision.clone() {
+                                                start_tracking(prior);
+                                            }
+                                        })
+                                        .child(text(label))
+                                })
+                            },
+                        ))
                         .child(text(move || status.get()))
                         .child(when(
                             move || !settings.get(),

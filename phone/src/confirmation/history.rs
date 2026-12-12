@@ -107,6 +107,17 @@ impl History {
                 .map(|r| r.decision.clone())
         })
     }
+    pub(crate) fn network_approval(self) -> Option<Last> {
+        self.latest().filter(|item| {
+            item.receipt_preview.is_some()
+                && matches!(
+                    item.action.as_str(),
+                    "once" | devkey_protocol::NETWORK_ROUNDS
+                )
+                && self.contains(item)
+        })
+    }
+
     pub(crate) fn contains(self, prior: &Last) -> bool {
         self.entries.with(|e| {
             e.records
