@@ -25,6 +25,8 @@
 
 scope 固定为 macConnection。name 和 env 使用 Mac 的项目标签。同名项目没有共享权限。app 为真只表示登记的手机尚未撤销，无法证明手机在线、推送已送达或隧道可用。approvalMethod 是 pairedIPhone，newEnvironments 为 localPairingRequired。没有网页审批入口，approvalPage 为 null，profiles 为空，deployApprovals 为 false。这里不查询远程 Cloudflare 部署，也不提供 ShipKey 云端环境身份和令牌互换。
 
+已有 ShipKey 签发站点时，可另行接入[部署审批查询](deploy-status.md)。独立服务 devkey_deploy 只提供 check_deploy，不需要启动本地权限服务。该查询会将审批编号发送给预先配置的 HTTPS 站点。
+
 ### 风险和有效期
 
 风险等级由 DevKey 根据操作影响给出，用来提醒操作者核对后果，不改变权限，也不能替代审批。

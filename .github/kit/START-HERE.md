@@ -35,6 +35,10 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 本版本的 Codex 测试会创建八个临时示例目标，检查六项模拟操作和两项外部模型列表的影响说明。用模拟手机核对代理申请等待、批准、生效、撤销时的可用次数。测试不会从钥匙串获取真实凭据或调用服务商。
 
+## 可选的 ShipKey 部署审批查询
+
+已有 ShipKey 签发站点时，按 source/docs/deploy-status.md 配置 source/devkey/codex/deploy.example.toml。devkey_deploy 只提供 check_deploy，查询会把审批编号发给指定的外部站点。普通 Mac 授权和账号服务无需此配置。Codex 联调测试分别核对独立查询服务与本地权限服务的工具清单，不发起线上部署。需要查看真实状态时，核对完整提交和工作流。已批准或已使用都不表示部署成功。
+
 ## 按能力名申请
 
 可按 source/docs/codex.md 使用 request_capability、add_reason 和 wait_for_approval。申请的目标从 list_capabilities 复制完整 name，等待用最新 ticket，执行用完整 requestId。更正理由后旧签名失效，核对新码并使用新票据。连接断开后无法取回原票据。不要把 ticket 发给他人。
