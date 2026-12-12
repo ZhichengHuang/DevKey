@@ -15,6 +15,12 @@ cp -n wrangler.example.toml wrangler.toml
 npx wrangler@4.173.1 deploy --dry-run --config wrangler.toml
 ```
 
+## 核对限流绑定
+
+预编译包需要模板中的 `[[ratelimits]]` 表。升级旧实例时，先把整个表复制进实际的 wrangler.toml，确认绑定名为 AUTH_LIMIT。请为同一个 Cloudflare 账户下的独立环境选用不同的数字 namespace_id。命名环境需要单独配置绑定。执行 dry-run，检查 DB 和 AUTH_LIMIT 都出现后再发布。缺少绑定时注册与登录会返回 503。
+
+默认在同一边缘节点，注册和登录按站点和 IPv4 地址或 IPv6 /64 前缀共用每分钟 30 次的额度。超限时返回 429，建议等待 60 秒。查询会话与退出账号不消耗该额度。多用户共用出口时请按实际流量调整。边缘计数是近似值，仍需部署 WAF、防滥用措施和其他接口限流。
+
 ## 首次上线
 
 以下操作会使用你自己的 Cloudflare 账户并修改云资源。请先确认账号、域名和数据库归属，在预发布域名演练。每个实例使用独立的数据库。不要将账号域名指向 Mac 的桥接服务。

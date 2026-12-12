@@ -54,6 +54,8 @@ jobs:
           (
             cd "$stage"
             grep -qx 'REGISTRATION = "closed"' wrangler.example.toml
+            grep -qx 'name = "AUTH_LIMIT"' wrangler.example.toml
+            grep -Fqx 'simple = { limit = 30, period = 60 }' wrangler.example.toml
             grep -qx 'workers_dev = false' wrangler.example.toml
             grep -qx 'preview_urls = false' wrangler.example.toml
             if grep -qE 'worker-build|^\[build\]' wrangler.example.toml; then exit 1; fi
@@ -231,6 +233,32 @@ jobs:
           post "$alice" 200
           test "$(jq -r .account_id "$scratch/response")" = "$first"
           echo "Local D1 restore preserved accounts and rejected old sessions."
+          # Run this in a separate local store with a fresh counter. Reduced
+          # capacity makes the test independent of earlier session traffic.
+          stop_worker
+          store="$scratch/quota"
+          sed -i 's/limit = 30, period = 60/limit = 2, period = 60/' wrangler.local.toml
+          wrangler d1 migrations apply "$db" --local --config wrangler.local.toml --persist-to "$store"
+          start_worker open
+          user="$("$proof" --sessions)"
+          session "$user" 0 200
+          owner="$(jq -er .account_id "$scratch/response")"
+          token="$(secret "$user" 0)"
+          post '{}' 400 register
+          session "$user" 1 429
+          grep -Eiq '^retry-after: 60[[:space:]]*$' "$scratch/headers"
+          post '{}' 429 register
+          identify "$token" "$owner" 1
+          post '{}' 200 logout "$token"
+          post '{}' 403 me "$token"
+          stop_worker
+          # Missing rate-limit bindings must not silently allow enrollment.
+          sed -i 's/name = "AUTH_LIMIT"/name = "UNUSED_LIMIT"/' wrangler.local.toml
+          start_worker open
+          post '{}' 503 register
+          post '{}' 503 session
+          post '{}' 403 me
+          echo "Shared auth rate limit, logout and outage handling verified."
       - name: Archive verified standalone Worker
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

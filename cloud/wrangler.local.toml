@@ -13,3 +13,8 @@ binding = "DB"
 database_name = "devkey-accounts-local"
 database_id = "00000000-0000-4000-9000-000000000002"
 migrations_dir = "migrations"
+
+[[ratelimits]]
+name = "AUTH_LIMIT"
+namespace_id = "10762"
+simple = { limit = 30, period = 60 }

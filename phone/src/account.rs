@@ -44,11 +44,63 @@ async fn send(mut req: HttpRequest) -> Result<(u16, String)> {
     let reply = fetch(req.header("Content-Type", "application/json"))
         .await
         .map_err(|_| anyhow::anyhow!("offline"))?;
+    if reply.status() != 200 {
+        // Never display a provider or edge error document in the app.
+        return Ok((reply.status(), String::new()));
+    }
     let body = reply.text();
     ensure!(body.len() <= 1024, "large account response");
     Ok((reply.status(), body))
 }
-async fn start(site: String, enroll: bool) -> Result<(Rc<Session>, u64)> {
+#[derive(Clone, PartialEq)]
+struct Cooldown {
+    site: String,
+    until: u64,
+}
+
+impl Cooldown {
+    fn remaining(&self, site: &str, at: u64) -> u64 {
+        if site == self.site {
+            self.until.saturating_sub(at).min(60)
+        } else {
+            0
+        }
+    }
+}
+
+enum LoginReply {
+    SignedIn(Rc<Session>, u64),
+    Limited(Cooldown),
+}
+
+fn login_reply(
+    site: String,
+    id: String,
+    secret: Zeroizing<String>,
+    status: u16,
+    body: &str,
+    at: u64,
+) -> Result<LoginReply> {
+    if status == 429 {
+        return Ok(LoginReply::Limited(Cooldown {
+            site,
+            until: at.saturating_add(60),
+        }));
+    }
+    ensure!(status == 200, "session refused");
+    let info = validate(body, &id, at)?;
+    Ok(LoginReply::SignedIn(
+        Rc::new(Session {
+            origin: site,
+            id,
+            secret,
+            expires: info.expires,
+        }),
+        info.active_sessions,
+    ))
+}
+
+async fn start(site: String, enroll: bool) -> Result<LoginReply> {
     let mut bytes = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(bytes.as_mut()).map_err(|_| anyhow::anyhow!("no device entropy"))?;
     let secret = Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice()));
@@ -62,17 +114,7 @@ async fn start(site: String, enroll: bool) -> Result<(Rc<Session>, u64)> {
         serde_json::to_vec(&proof)?,
     ))
     .await?;
-    ensure!(status == 200, "session refused");
-    let info = validate(&body, &id, now())?;
-    Ok((
-        Rc::new(Session {
-            origin: site,
-            id,
-            secret,
-            expires: info.expires,
-        }),
-        info.active_sessions,
-    ))
+    login_reply(site, id, secret, status, &body, now())
 }
 impl Session {
     fn request(&self, action: Action, at: u64) -> Result<HttpRequest> {
@@ -113,6 +155,7 @@ pub(super) struct Panel {
     domain: Signal<String>,
     current: Signal<Option<Rc<Session>>>,
     busy: Signal<bool>,
+    cooldown: Signal<Option<Cooldown>>,
     confirm: Signal<bool>,
     info: Signal<String>,
 }
@@ -122,6 +165,7 @@ impl Panel {
             domain: signal(String::new()),
             current: signal(None),
             busy: signal(false),
+            cooldown: signal(None),
             confirm: signal(false),
             info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
         };
@@ -187,11 +231,23 @@ impl Panel {
                 self.info.set("请输入账号域名".into());
                 return;
             };
+            if let Some(limit) = self.cooldown.get() {
+                let remaining = limit.remaining(&site, now());
+                if remaining > 0 {
+                    self.info
+                        .set(format!("本站登录请求过多，请在 {remaining} 秒后重试。"));
+                    return;
+                }
+            }
             self.busy.set(true);
             self.info.set("正在验证本站专用密钥…".into());
             spawn(async move {
                 match start(site, action == Action::Enroll).await {
-                    Ok((session, count)) => {
+                    Ok(LoginReply::Limited(limit)) => {
+                        self.cooldown.set(Some(limit));
+                        self.info.set("本站登录请求过多，请在 60 秒后重试。".into());
+                    }
+                    Ok(LoginReply::SignedIn(session, count)) => {
                         self.active(&session, count);
                         self.current.set(Some(session));
                     }
@@ -281,6 +337,31 @@ mod tests {
             secret: Zeroizing::new("session-secret".into()),
             expires: 100,
         }
+    }
+
+    #[test]
+    fn login_budget_is_site_specific_and_never_accepts_an_error_as_a_session() {
+        let site = "https://accounts.example.org";
+        let reply = |status| {
+            login_reply(
+                site.into(),
+                "alice".into(),
+                Zeroizing::new("private".into()),
+                status,
+                r#"{"account_id":"alice","expires":200,"active_sessions":1}"#,
+                100,
+            )
+        };
+        let LoginReply::Limited(limit) = reply(429).unwrap() else {
+            panic!("expected a cooldown")
+        };
+        assert_eq!(limit.remaining(site, 100), 60);
+        assert_eq!(limit.remaining(site, 159), 1);
+        assert_eq!(limit.remaining(site, 160), 0);
+        assert_eq!(limit.remaining("https://other.example.org", 101), 0);
+        assert!(reply(503).is_err());
+        assert!(reply(403).is_err());
+        assert!(matches!(reply(200), Ok(LoginReply::SignedIn(_, 1))));
     }
 
     #[test]

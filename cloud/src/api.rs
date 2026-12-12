@@ -28,6 +28,22 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
     {
         return Response::error("Not found", 404);
     }
+    // Share a budget across the old registration and new login endpoints.
+    // Session inspection and revocation do not spend the login budget.
+    if matches!(path.as_str(), "/v1/register" | "/v1/session") {
+        let Some(key) = req
+            .headers()
+            .get("CF-Connecting-IP")?
+            .and_then(|ip| limit::key(&origin, &ip))
+        else {
+            return Response::error("Account service unavailable", 503);
+        };
+        if !env.rate_limiter("AUTH_LIMIT")?.limit(key).await?.success {
+            let mut response = Response::error("Too many sign-in attempts", 429)?;
+            response.headers_mut().set("Retry-After", "60")?;
+            return Ok(response);
+        }
+    }
     let size = req
         .headers()
         .get("content-length")?

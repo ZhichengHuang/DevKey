@@ -20,7 +20,7 @@
 - [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从钥匙串获取。默认关闭，不支持通用转发。
-- [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及按账号退出。注册默认关闭，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
+- [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及按账号退出。注册默认关闭，注册和登录共享[边缘限流](cloud/README.md#注册和登录限流)，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
 
 ## 本地验证
 
@@ -64,6 +64,6 @@ cargo build --locked
 
 系统模式支持[受限网络测试](docs/network.md)，也允许对管理员配置的一个 `devkey.test.*` 服务执行固定的 launchctl 操作，不接受任意 shell 命令。服务的二进制、配置、脚本和加载路径都必须由管理员控制。后台服务通过 SMAppService 注册。正式发布前仍需完成签名与公证、升级和卸载实测、实机权限验证和安全审计。macOS 自身要求的系统扩展、隐私及 VPN 授权仍需按系统提示完成。
 
-可直接使用[预编译账号服务包](cloud/README.md#直接使用预编译包)。从源码独立部署注册服务时，在 `cloud/` 内复制 `wrangler.example.toml` 为 `wrangler.toml`，配置独立 D1 数据库、HTTPS 域名及对应的 AUDIENCE，应用 [迁移](cloud/migrations) 并配置 Worker 自定义域名。使用 Rust wasm32-unknown-unknown 目标和 worker-build 构建。公开注册前应先配置限流、账号恢复和滥用防护。不要提交部署凭据、签名证书或个人配置。
+可直接使用[预编译账号服务包](cloud/README.md#直接使用预编译包)。从源码独立部署注册服务时，在 `cloud/` 内复制 `wrangler.example.toml` 为 `wrangler.toml`，配置独立 D1 数据库、HTTPS 域名及对应的 AUDIENCE，配置 AUTH_LIMIT 绑定，应用 [迁移](cloud/migrations) 并配置 Worker 自定义域名。使用 Rust wasm32-unknown-unknown 目标和 worker-build 构建。公开注册前应先配置限流、账号恢复和滥用防护。不要提交部署凭据、签名证书或个人配置。
 
 [交付验证清单](docs/acceptance.md)记录实机验证、部署和 ShipKey 功能迁移的进度。
