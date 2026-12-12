@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use devkey_protocol::Network;
 use devkey_protocol::{Phone, Scope};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
@@ -65,10 +66,11 @@ fn valid_scope(s: &Scope, mac: &str) -> bool {
         && id(&s.session)
         && s.uid > 0
         && label(&s.project)
-        && label(&s.resource)
-        && s.operation == "service.restart"
-        && (s.resource == "preview"
-            || (s.resource.starts_with("devkey.test.") && s.resource.len() > 12))
+        && ((s.operation == "service.restart"
+            && label(&s.resource)
+            && (s.resource == "preview"
+                || (s.resource.starts_with("devkey.test.") && s.resource.len() > 12)))
+            || Network::parse(&s.operation, &s.resource).is_some())
         && !s.reason.trim().is_empty()
         && s.reason.len() <= 240
         && !s.reason.chars().any(|c| {
@@ -93,10 +95,14 @@ fn request(
         let s = &e.scope;
         ensure!(valid_scope(s, mac), "Invalid target");
         ensure!(
+            action != "session" || s.operation == "service.restart",
+            "One-time only"
+        );
+        ensure!(
             match (e.state.as_str(), action) {
                 ("waiting", "once" | "session" | "deny") =>
                     s.deadline > at && s.deadline - at <= 120,
-                ("active", "revoke") => true,
+                ("active" | "applied", "revoke") => true,
                 _ => false,
             },
             "Invalid decision"
@@ -119,14 +125,31 @@ async fn send(url: String, p: &Phone) -> Result<String> {
 }
 fn describe(e: &Entry) -> String {
     let s = &e.scope;
-    let state = if e.state == "active" {
+    let label = if let Some((profile, preview)) = Network::parse(&s.operation, &s.resource) {
+        let mode = if preview {
+            "模拟测试"
+        } else {
+            "修改 Mac 网络"
+        };
+        let change = match profile {
+            Network::Dns { service } => format!("{service} · DNS → 127.0.0.1"),
+            Network::Socks { service, port } => format!("{service} · 启用 SOCKS 127.0.0.1:{port}"),
+            Network::Vpn { uuid } => format!("连接 VPN · {uuid}"),
+        };
+        format!("{mode}\n{change}\n仅限一次 · 5 分钟后尝试恢复")
+    } else {
+        format!("重启测试服务 · {}", s.resource)
+    };
+    let state = if e.state == "applied" {
+        "网络测试中 · 可撤销".into()
+    } else if e.state == "active" {
         format!("已批准 · 剩余 {} 次", e.remaining)
     } else {
         "等待审批".into()
     };
     format!(
-        "{state}\n重启测试服务 · {}\n项目 {} · 用户 {}\nMac {}\n申请 {}\n会话 {}\n申请理由（来自客户端）\n{}",
-        s.resource, s.project, s.uid, s.mac, s.id, s.session, s.reason
+        "{state}\n{label}\n项目 {} · 用户 {}\nMac {}\n申请 {}\n会话 {}\n申请理由（来自客户端）\n{}",
+        s.project, s.uid, s.mac, s.id, s.session, s.reason
     )
 }
 
@@ -149,6 +172,14 @@ pub fn App() -> impl IntoElement {
         let h = host.get();
         let m = mac.get();
         let selected = rows.get().into_iter().next();
+        if action == "session"
+            && selected
+                .as_ref()
+                .is_some_and(|e| e.scope.operation != "service.restart")
+        {
+            status.set("网络测试只允许单次批准".into());
+            return;
+        }
         let Ok(url) = endpoint(&h, &m) else {
             status.set("请填写 HTTPS 域名和 Mac ID".into());
             return;
@@ -169,7 +200,7 @@ pub fn App() -> impl IntoElement {
                         .into_iter()
                         .filter(|g| {
                             valid_scope(&g.scope, &m)
-                                && matches!(g.state.as_str(), "waiting" | "active")
+                                && matches!(g.state.as_str(), "waiting" | "active" | "applied")
                         })
                         .collect();
                     let n = list.len();
@@ -289,7 +320,7 @@ pub fn App() -> impl IntoElement {
                             })
                             .child(text("下一条")),
                     )
-                    .child(action("允许一次 · 60 秒", "once"))
+                    .child(action("允许一次 · 60 秒内开始", "once"))
                     .child(action("允许本次会话 · 30 分钟内最多 10 次", "session"))
                     .child(action("拒绝", "deny"))
                     .child(action("撤销现有授权", "revoke")),

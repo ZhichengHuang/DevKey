@@ -94,3 +94,36 @@ fn missing_pairing() {
     app.press("刷新申请").unwrap();
     app.wait_for("请填写 HTTPS 域名和 Mac ID").unwrap();
 }
+
+#[test]
+fn network_proposals_are_exact_and_single_use() {
+    let mac = random();
+    let t = now();
+    let fake = |decision: bool, _: &[u8]| -> Result<Vec<u8>> {
+        assert!(decision);
+        Ok(vec![1])
+    };
+    let mut entry = Entry {
+        scope: Scope {
+            mac: mac.clone(),
+            project: "App".into(),
+            session: random(),
+            id: random(),
+            uid: 501,
+            operation: "network.socks".into(),
+            resource: "system|Wi-Fi|127.0.0.1:1080|300s".into(),
+            reason: "测试代理".into(),
+            deadline: t + 120,
+        },
+        state: "waiting".into(),
+        remaining: 0,
+    };
+    let description = describe(&entry);
+    assert!(description.contains("修改 Mac 网络") && description.contains("127.0.0.1:1080"));
+    assert!(request(&mac, Some(&entry), "session", t, fake).is_err());
+    assert!(request(&mac, Some(&entry), "once", t, fake).is_ok());
+    entry.state = "applied".into();
+    assert!(request(&mac, Some(&entry), "revoke", t, fake).is_ok());
+    entry.scope.resource = "system|Wi-Fi|proxy.example:1080|300s".into();
+    assert!(request(&mac, Some(&entry), "revoke", t, fake).is_err());
+}

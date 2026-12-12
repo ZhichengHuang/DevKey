@@ -180,3 +180,159 @@ fn every_effect_field_is_signed() {
     }
     assert_eq!(m.snapshot()["grants"][0]["state"], "waiting");
 }
+
+use devkey::network::{Controller, Platform};
+use devkey_protocol::Network;
+use std::{fs, path::PathBuf};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(random());
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Default, Clone)]
+struct Driver(Arc<AtomicBool>, Arc<AtomicBool>);
+impl Platform for Driver {
+    fn active(&mut self, _: &Network) -> anyhow::Result<bool> {
+        anyhow::ensure!(!self.1.load(Ordering::SeqCst), "external change");
+        Ok(self.0.load(Ordering::SeqCst))
+    }
+    fn set(&mut self, _: &Network, on: bool) -> anyhow::Result<()> {
+        self.0.store(on, Ordering::SeqCst);
+        Ok(())
+    }
+}
+fn controller(dir: &Temp, d: &Driver) -> Controller {
+    Controller::open(
+        &dir.0,
+        vec![Network::Dns {
+            service: "Wi-Fi".into(),
+        }],
+        Box::new(d.clone()),
+    )
+    .unwrap()
+}
+fn applied(dir: &Temp, d: &Driver) -> (Manager<Fake>, Scope, u64) {
+    let mut m = Manager::new(config(), Fake::default(), false)
+        .unwrap()
+        .with_network(controller(dir, d));
+    let t = now();
+    let ask = |op| json!({"operation":op,"reason":"network test"});
+    assert!(
+        m.local("a", "mac_request_network", ask("network.vpn"), t)
+            .is_err()
+    );
+    let j = m
+        .local("a", "mac_request_network", ask("network.dns"), t)
+        .unwrap();
+    let s: Scope = serde_json::from_value(j["scope"].clone()).unwrap();
+    assert_eq!(s.resource, "preview|Wi-Fi|127.0.0.1|300s");
+    assert!(m.phone(sign(&s, "session"), t).is_err());
+    m.phone(sign(&s, "once"), t).unwrap();
+    let args = json!({"id":s.id,"callId":"a1"});
+    assert!(m.local("b", "mac_perform", args.clone(), t).is_err());
+    for _ in 0..2 {
+        let result = m.local("a", "mac_perform", args.clone(), t).unwrap();
+        assert_eq!(result["state"], "applied");
+        assert_eq!(result["until"], t + 300);
+    }
+    assert!(
+        m.local("a", "mac_perform", json!({"id":s.id,"callId":"a2"}), t)
+            .is_err()
+    );
+    assert!(d.0.load(Ordering::SeqCst));
+    assert!(dir.0.join("pending-network.json").exists());
+    (m, s, t)
+}
+#[test]
+fn all_exit_paths_restore() {
+    for reason in [
+        "stop",
+        "finish",
+        "revoke",
+        "expiry",
+        "disconnect",
+        "crash",
+        "clock",
+    ] {
+        let dir = Temp::new();
+        let driver = Driver::default();
+        let (mut m, s, t) = applied(&dir, &driver);
+        m.finish("other");
+        assert!(driver.0.load(Ordering::SeqCst));
+        match reason {
+            "stop" => m.stop(),
+            "finish" => {
+                m.local("a", "mac_finish", json!({}), t).unwrap();
+            }
+            "revoke" => {
+                m.phone(sign(&s, "revoke"), t).unwrap();
+            }
+            "expiry" => {
+                m.tick(t + 299);
+                assert!(driver.0.load(Ordering::SeqCst));
+                m.tick(t + 300);
+            }
+            "clock" => m.tick(t - 60),
+            "disconnect" => m.finish("a"),
+            _ => {
+                drop(m);
+                let _fresh = Manager::new(config(), Fake::default(), false)
+                    .unwrap()
+                    .with_network(controller(&dir, &driver));
+            }
+        }
+        assert!(!driver.0.load(Ordering::SeqCst), "{reason}");
+        assert!(!dir.0.join("pending-network.json").exists(), "{reason}");
+    }
+}
+#[test]
+fn conflict_latches_a_stop_and_preserves_recovery_record() {
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let (mut m, _, t) = applied(&dir, &driver);
+    driver.1.store(true, Ordering::SeqCst);
+    assert!(m.local("a", "mac_finish", json!({}), t).is_err());
+    assert_eq!(m.snapshot()["recoveryRequired"], true);
+    assert_eq!(m.snapshot()["stopped"], true);
+    assert!(driver.0.load(Ordering::SeqCst));
+    assert!(dir.0.join("pending-network.json").exists());
+    driver.1.store(false, Ordering::SeqCst);
+    m.stop();
+    assert!(!driver.0.load(Ordering::SeqCst));
+    assert_eq!(m.snapshot()["recoveryRequired"], false);
+    assert_eq!(m.snapshot()["stopped"], true);
+}
+#[test]
+fn one_network_change_at_a_time() {
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let (mut m, _, t) = applied(&dir, &driver);
+    let j = m
+        .local(
+            "b",
+            "mac_request_network",
+            json!({"operation":"network.dns","reason":"second"}),
+            t,
+        )
+        .unwrap();
+    let s: Scope = serde_json::from_value(j["scope"].clone()).unwrap();
+    m.phone(sign(&s, "once"), t).unwrap();
+    assert!(
+        m.local("b", "mac_perform", json!({"id":s.id,"callId":"other"}), t)
+            .is_err()
+    );
+    m.finish("b");
+    assert!(driver.0.load(Ordering::SeqCst));
+    m.finish("a");
+    assert!(!driver.0.load(Ordering::SeqCst));
+}

@@ -28,3 +28,5 @@ target/
 wrangler.toml
 *.bundle
 *.zip
+network.json
+pending-network.json

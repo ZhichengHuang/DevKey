@@ -2,7 +2,7 @@
 
 用 iPhone 确认 Codex 在 Mac 上发起的受限操作。项目参考 [ShipKey](https://github.com/chekusu/shipkey) 的远程授权思路，以 Rust 重写，界面使用 [Native Shell](https://nsh.dev/zh-CN/)。上游 MIT 声明见 [LICENSE](LICENSE)。
 
-**开发预览版**。当前只实现了重启一个预先登记的测试服务。默认模拟执行，不修改网络设置。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，DevKey 与原客户端的协议也不兼容。
+**开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。默认模拟执行，网络操作需单独开启。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，DevKey 与原客户端的协议也不兼容。
 
 ## 组件
 
@@ -40,8 +40,8 @@ cargo build --locked
 
 ## 部署边界
 
-系统模式只允许对管理员配置的一个 `devkey.test.*` 服务执行固定的 launchctl 操作，不接受任意 shell 命令。服务的二进制、配置、脚本和加载路径都必须由管理员控制。仓库内的 plist 仅供审查。正式发布前还需要签名安装器、升级与卸载、实机权限验证和安全审计。macOS 自身要求的系统扩展、隐私及 VPN 授权仍需按系统提示完成。
+系统模式支持[受限网络测试](docs/network.md)，也允许对管理员配置的一个 `devkey.test.*` 服务执行固定的 launchctl 操作，不接受任意 shell 命令。服务的二进制、配置、脚本和加载路径都必须由管理员控制。仓库内的 plist 仅供审查。正式发布前还需要签名安装器、升级与卸载、实机权限验证和安全审计。macOS 自身要求的系统扩展、隐私及 VPN 授权仍需按系统提示完成。
 
 独立部署注册服务时，在 `cloud/` 内复制 `wrangler.example.toml` 为 `wrangler.toml`，配置独立 D1 数据库、HTTPS 域名及对应的 AUDIENCE，应用 [迁移](cloud/migrations) 并配置 Worker 自定义域名。使用 Rust wasm32-unknown-unknown 目标和 worker-build 构建。公开注册前应先配置限流、账号恢复和滥用防护。不要提交部署凭据、签名证书或个人配置。
 
-后续工作包括 VPN、代理和 DNS 的受限操作及回滚、端到端加密中继、设备撤销、账户生命周期管理和 ShipKey 功能兼容性测试。
+[交付验证清单](docs/acceptance.md)记录实机验证、部署和 ShipKey 功能迁移的进度。

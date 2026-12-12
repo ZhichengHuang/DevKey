@@ -49,6 +49,7 @@ fn describe(state: Option<Value>) -> (String, String, String) {
         let status = match g["state"].as_str() {
             Some("waiting") => "等待 iPhone 确认".to_string(),
             Some("active") => format!("已批准 · 剩余 {} 次", g["remaining"]),
+            Some("applied") => "测试中 · 5 分钟后自动恢复".into(),
             Some("denied") => "已拒绝".into(),
             Some("spent") => "次数已用完".into(),
             Some("expired") => "已过期".into(),
@@ -56,12 +57,16 @@ fn describe(state: Option<Value>) -> (String, String, String) {
         };
         let id = g["scope"]["id"].as_str().unwrap_or("");
         entries.push(format!(
-            "{}    {}",
+            "{}    {}    {}\n{}",
             id.chars().take(8).collect::<String>(),
-            status
+            g["scope"]["operation"].as_str().unwrap_or(""),
+            status,
+            g["scope"]["resource"].as_str().unwrap_or("")
         ))
     }
-    let health = if snapshot["stopped"] == true {
+    let health = if snapshot["recoveryRequired"] == true {
+        "恢复失败 · 请检查网络设置"
+    } else if snapshot["stopped"] == true {
         "已紧急停止"
     } else {
         "服务在线"
@@ -73,7 +78,11 @@ fn describe(state: Option<Value>) -> (String, String, String) {
     };
     (
         format!("{health}   /   {}", name("project")),
-        format!("重启测试服务   ·   {}", name("service")),
+        if snapshot["recoveryRequired"] == true {
+            format!("待恢复 · {}", snapshot["pendingNetwork"])
+        } else {
+            format!("测试服务   ·   {}", name("service"))
+        },
         rows,
     )
 }

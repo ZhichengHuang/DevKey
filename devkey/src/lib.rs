@@ -9,6 +9,8 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
+pub mod network;
+use devkey_protocol::{LEASE_SECONDS, Network};
 pub fn random() -> String {
     Uuid::new_v4().to_string()
 }
@@ -97,6 +99,7 @@ pub struct Manager<H> {
     start: Instant,
     wall: u64,
     stopped: bool,
+    network: Option<network::Controller>,
 }
 impl<H: Handler> Manager<H> {
     pub fn new(config: Config, handler: H, system: bool) -> Result<Self> {
@@ -109,7 +112,40 @@ impl<H: Handler> Manager<H> {
             start: Instant::now(),
             wall: now(),
             stopped: false,
+            network: None,
         })
+    }
+    pub fn with_network(mut self, network: network::Controller) -> Self {
+        self.network = Some(network);
+        self.restore_if_idle();
+        self
+    }
+    fn recovery_required(&self) -> bool {
+        self.network.as_ref().and_then(|n| n.pending()).is_some()
+            && !self.grants.values().any(|g| g.state == "applied")
+    }
+    fn restore_if_idle(&mut self) {
+        if !self.recovery_required() {
+            return;
+        }
+        let ok = self.network.as_mut().unwrap().restore().is_ok();
+        let _ = self.handler.record(
+            now(),
+            "-",
+            if ok {
+                "network_restored"
+            } else {
+                "recovery_required"
+            },
+        );
+        if !ok {
+            self.stopped = true;
+            for g in self.grants.values_mut() {
+                if matches!(g.state, "active" | "waiting") {
+                    g.close("revoked")
+                }
+            }
+        }
     }
     pub fn tick(&mut self, at: u64) {
         let elapsed = self.wall.saturating_add(self.start.elapsed().as_secs());
@@ -122,23 +158,28 @@ impl<H: Handler> Manager<H> {
             self.start = Instant::now()
         }
         for g in self.grants.values_mut() {
-            if matches!(g.state, "waiting" | "active") && at >= g.until {
+            if matches!(g.state, "waiting" | "active" | "applied") && at >= g.until {
                 g.close("expired");
                 let _ = self.handler.record(at, &g.scope.id, "expired");
             }
+        }
+        if !self.stopped {
+            self.restore_if_idle();
         }
         self.nonces.retain(|_, t| *t > at);
     }
     pub fn stop(&mut self) {
         if self.stopped {
+            self.restore_if_idle();
             return;
         }
         self.stopped = true;
         for g in self.grants.values_mut() {
-            if matches!(g.state, "waiting" | "active") {
+            if matches!(g.state, "waiting" | "active" | "applied") {
                 g.close("revoked");
             }
         }
+        self.restore_if_idle();
         let _ = self.handler.record(now(), "-", "stop");
     }
     pub fn finish(&mut self, session: &str) {
@@ -150,9 +191,12 @@ impl<H: Handler> Manager<H> {
                 true
             }
         });
+        if !self.stopped {
+            self.restore_if_idle();
+        }
     }
     pub fn snapshot(&self) -> Value {
-        json!({"mac":self.config.mac,"project":self.config.project,"uid":self.config.uid,"service":self.config.service,"stopped":self.stopped,
+        json!({"mac":self.config.mac,"project":self.config.project,"uid":self.config.uid,"service":self.config.service,"stopped":self.stopped,"recoveryRequired":self.recovery_required(),"pendingNetwork":self.network.as_ref().and_then(|n|n.pending()),
  "grants":self.grants.values().collect::<Vec<_>>()})
     }
     pub fn phone(&mut self, p: Phone, at: u64) -> Result<Value> {
@@ -182,9 +226,11 @@ impl<H: Handler> Manager<H> {
         )?;
         let (status, uses, lifetime) = match (g.state, p.action.as_str()) {
             ("waiting", "once") => ("active", 1, 60),
-            ("waiting", "session") => ("active", 10, 1800),
+            ("waiting", "session") if g.scope.operation == "service.restart" => {
+                ("active", 10, 1800)
+            }
             ("waiting", "deny") => ("denied", 0, 0),
-            ("active", "revoke") => ("revoked", 0, 0),
+            ("active" | "applied", "revoke") => ("revoked", 0, 0),
             _ => bail!("decision no longer valid"),
         };
         // Revocation must succeed even with a full disk.
@@ -195,6 +241,11 @@ impl<H: Handler> Manager<H> {
         g.state = status;
         g.remaining = uses;
         g.until = at + lifetime;
+        self.restore_if_idle();
+        ensure!(
+            !self.recovery_required(),
+            "manual network recovery required"
+        );
         Ok(json!({"id":p.id,"state":status}))
     }
     pub fn local(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
@@ -204,6 +255,7 @@ impl<H: Handler> Manager<H> {
         let allowed: &[&str] = match name {
             "mac_list_operations" | "mac_finish" => &[],
             "mac_request" => &["reason"],
+            "mac_request_network" => &["operation", "reason"],
             "mac_status" => &["id"],
             "mac_perform" => &["id", "callId"],
             _ => bail!("unknown tool"),
@@ -214,15 +266,32 @@ impl<H: Handler> Manager<H> {
         );
         match name {
             "mac_list_operations" => {
+                let preview = self.config.service == "preview";
+                let network:Vec<_>=self.network.iter().flat_map(|n|n.targets()).map(|t|json!({"operation":t.operation(),"resource":t.resource(preview),"seconds":LEASE_SECONDS})).collect();
                 return Ok(
-                    json!({"operation":"service.restart","resource":self.config.service,"project":self.config.project,"preview":self.config.service=="preview"}),
+                    json!({"operation":"service.restart","resource":self.config.service,"project":self.config.project,"preview":preview,"network":network}),
                 );
             }
             "mac_finish" => {
                 self.finish(session);
+                ensure!(!self.recovery_required(), "network recovery required");
                 return Ok(json!({"finished":true}));
             }
-            "mac_request" => {
+            "mac_request" | "mac_request_network" => {
+                let (operation, resource) = if name == "mac_request" {
+                    ("service.restart", self.config.service.clone())
+                } else {
+                    let target = self
+                        .network
+                        .iter()
+                        .flat_map(|n| n.targets())
+                        .find(|t| t.operation() == args["operation"])
+                        .context("network operation not registered")?;
+                    (
+                        target.operation(),
+                        target.resource(self.config.service == "preview"),
+                    )
+                };
                 let reason = args["reason"].as_str().unwrap();
                 ensure!(
                     !reason.trim().is_empty()
@@ -232,9 +301,15 @@ impl<H: Handler> Manager<H> {
                     "invalid reason"
                 );
                 if let Some(g) = self.grants.values().find(|g| {
-                    g.scope.session == session && matches!(g.state, "waiting" | "active" | "denied")
+                    g.scope.session == session
+                        && matches!(g.state, "waiting" | "active" | "denied" | "applied")
                 }) {
-                    ensure!(g.scope.reason == reason, "finish existing task first");
+                    ensure!(
+                        g.scope.reason == reason
+                            && g.scope.operation == operation
+                            && g.scope.resource == resource,
+                        "finish existing task first"
+                    );
                     return Ok(json!(g));
                 }
                 ensure!(self.grants.len() < 64, "too many requests");
@@ -245,8 +320,8 @@ impl<H: Handler> Manager<H> {
                     session: session.into(),
                     uid: self.config.uid,
                     project: self.config.project.clone(),
-                    operation: "service.restart".into(),
-                    resource: self.config.service.clone(),
+                    operation: operation.into(),
+                    resource,
                     reason: reason.into(),
                     deadline: at + 120,
                 };
@@ -279,19 +354,43 @@ impl<H: Handler> Manager<H> {
             return Ok(previous.clone());
         }
         ensure!(g.state == "active" && g.remaining > 0, "approval required");
+        let target = if g.scope.operation == "service.restart" {
+            None
+        } else {
+            let (target, preview) = Network::parse(&g.scope.operation, &g.scope.resource)
+                .context("invalid network scope")?;
+            ensure!(
+                preview == (self.config.service == "preview"),
+                "mode mismatch"
+            );
+            let ctrl = self.network.as_ref().context("network disabled")?;
+            ensure!(ctrl.pending().is_none(), "another network test is running");
+            Some(target)
+        };
         // All operations are serialized, including decision changes. Reserve before side effects.
         self.handler.record(at, id, "reserved")?;
         g.remaining -= 1;
         if g.remaining == 0 {
             g.close("spent")
         }
-        let ok = self.handler.restart().is_ok();
+        let ok = if let Some(t) = target {
+            let success = self.network.as_mut().unwrap().apply(&t).is_ok();
+            if success {
+                g.state = "applied";
+                g.until = at + LEASE_SECONDS;
+            }
+            success
+        } else {
+            self.handler.restart().is_ok()
+        };
         let recorded = self
             .handler
             .record(at, id, if ok { "completed" } else { "failed" })
             .is_ok();
-        let result = json!({"ok":ok,"auditRecorded":recorded,"preview":self.config.service=="preview","remaining":g.remaining,"callId":call});
+        let result = json!({"ok":ok,"auditRecorded":recorded,"preview":self.config.service=="preview","remaining":g.remaining,"callId":call,"state":g.state,"until":g.until});
         g.calls.insert(call.into(), result.clone());
+        self.restore_if_idle();
+        ensure!(!self.recovery_required(), "network recovery required");
         Ok(result)
     }
 }

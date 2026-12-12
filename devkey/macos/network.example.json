@@ -1,0 +1,5 @@
+[
+  {"kind":"dns","service":"Wi-Fi"},
+  {"kind":"socks","service":"Wi-Fi","port":1080},
+  {"kind":"vpn","uuid":"00000000-0000-4000-8000-000000000001"}
+]

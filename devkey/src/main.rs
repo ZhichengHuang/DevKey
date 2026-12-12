@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use axum::{Json, Router, extract::DefaultBodyLimit, http::StatusCode, routing::post};
+use devkey::network::{Controller, Mac, Platform, Preview};
 use devkey::{Config, Handler, Manager, Phone, now, random};
 use serde_json::{Value, json};
 use std::{
@@ -144,8 +145,6 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         audit,
         target: system.then(|| format!("system/{}", config.service)),
     };
-    let mut manager = Manager::new(config, executor, system)?;
-    manager.tick(now());
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -154,6 +153,25 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(home.join("server.lock"))?;
     lock.try_lock().context("another server is running")?;
+    // Only the lock holder may inspect or restore an unfinished network test.
+    let policy = home.join("network.json");
+    let journal = home.join("pending-network.json");
+    if journal.try_exists()? {
+        check_owner(&journal)?
+    }
+    let targets = if policy.try_exists()? {
+        check_owner(&policy)?;
+        serde_json::from_slice(&fs::read(&policy)?)?
+    } else {
+        Vec::new()
+    };
+    let driver: Box<dyn Platform> = if system {
+        Box::new(Mac)
+    } else {
+        Box::new(Preview::default())
+    };
+    let network = Controller::open(home, targets, driver)?;
+    let manager = Manager::new(config, executor, system)?.with_network(network);
     let path = home.join("control.sock");
     if path.exists() {
         use std::os::unix::fs::FileTypeExt;
@@ -171,6 +189,15 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         std::os::unix::fs::chown(&path, Some(owner), None)?;
     }
     let shared = Arc::new(Mutex::new(manager));
+    let watchdog = shared.clone();
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            watchdog.lock().await.tick(now());
+        }
+    });
     let slots = Arc::new(Semaphore::new(48));
     loop {
         let (client, _) = socket.accept().await?;
@@ -193,14 +220,14 @@ async fn exchange(peer: &mut BufReader<UnixStream>, body: Value) -> Result<Value
 }
 async fn one(sock: &Path, body: Value) -> Result<Value> {
     let mut peer = BufReader::new(UnixStream::connect(sock).await?);
-    let reply = timeout(Duration::from_secs(10), exchange(&mut peer, body)).await??;
+    let reply = timeout(Duration::from_secs(35), exchange(&mut peer, body)).await??;
     if let Some(e) = reply["error"].as_str() {
         bail!("{e}")
     }
     Ok(reply["result"].clone())
 }
 // No generic RPC forwarding. Only authenticated inbox reads and signed decisions.
-async fn bridge(sock: PathBuf) -> Result<()> {
+async fn bridge(sock: PathBuf, port: u16) -> Result<()> {
     let app = Router::new()
         .route(
             "/devkey/v1",
@@ -215,16 +242,19 @@ async fn bridge(sock: PathBuf) -> Result<()> {
             }),
         )
         .layer(DefaultBodyLimit::max(4096));
-    axum::serve(TcpListener::bind("127.0.0.1:8791").await?, app).await?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    println!("{}", listener.local_addr()?);
+    axum::serve(listener, app).await?;
     Ok(())
 }
 fn tools() -> Vec<Value> {
     [
- ("mac_list_operations","Show the registered test service; no arbitrary commands.",vec![]),
+ ("mac_list_operations","Show the registered test service and opt-in network tests. Check preview before making requests.",vec![]),
  ("mac_request","Ask iPhone to approve restarting the registered service. Reuse the identical reason within a task.",vec!["reason"]),
+ ("mac_request_network","Request one registered network test by operation. One approval, automatic restore after 300 seconds or on finish. Check state and recoveryRequired.",vec!["operation","reason"]),
  ("mac_status","Check a request in this connection.",vec!["id"]),
  ("mac_perform","Use an active approval once. Retry with the same callId.",vec!["id","callId"]),
- ("mac_finish","End this task and remove its approvals.",vec![])
+ ("mac_finish","End this task, restore any temporary network change and remove approvals.",vec![])
  ].into_iter().map(|(name,description,fields)|{
  let mut props=json!({});
  for field in &fields {props[field]=json!({"type":"string"})}
@@ -329,11 +359,17 @@ async fn main() -> Result<()> {
             }
         }
         "serve" => serve(&home, system).await?,
-        "bridge" => bridge(sock).await?,
+        "bridge" => {
+            bridge(
+                sock,
+                args.get(1).map(|p| p.parse()).transpose()?.unwrap_or(8791),
+            )
+            .await?
+        }
         "mcp" => mcp(&sock).await?,
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge | mcp | status | stop"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | status | stop"
         ),
     }
     Ok(())
