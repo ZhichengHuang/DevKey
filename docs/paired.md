@@ -28,6 +28,8 @@ codex --version
 
 ## 第一次，手机批准后主动撤销
 
+本轮通过 Codex CLI 的 mac_wait_for_approval 等待同一编号。建议在申请出现后先等约 20 秒再批准，核对第二个等待窗口内仍是同一个编号，没有第二条相同申请。展示的操作、目标或理由改变时停止。等待不会延长 120 秒的审批期限。
+
 ```sh
 DEVKEY_PAIRED_TEST=revoke cargo test --locked --manifest-path devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
 ```

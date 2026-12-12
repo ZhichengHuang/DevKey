@@ -6,14 +6,28 @@
 
 1. 先按[安装说明](install.md)启用普通用户预览服务，配对 iPhone。合并桌面复制的 MCP 配置，确保服务和 Codex 使用同一版本的辅助程序。系统版和预览版的配对码不同。
 2. 将[项目操作说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md，保留项目已有规则。如果已经接入旧版，请更新该段并重启 Codex 连接。升级前先结束原任务，核实网络已恢复。
-3. 运行 `codex mcp list`，确认 devkey 已启用。在新会话中让 Codex 只调用 mac_list_operations 和 mac_current_task，检查项目和 preview。首次连接应看到 grant 为 null。新工具不需要输入申请编号，不产生审批请求。
+3. 运行 `codex mcp list`，确认 devkey 已启用。在新会话中让 Codex 只调用 mac_list_operations 和 mac_current_task，检查项目和 preview。首次连接应看到 grant 为 null。mac_current_task 不需要输入申请编号，不产生审批请求。
 4. 使用模拟环境先演练一次。手机看到非预期目标时拒绝。旧版工具找不到 mac_current_task 时停止相关操作并检查版本。不要因为找不到旧回执就重新执行。
+
+## 等待手机决定
+
+先在已配对的 iPhone 上[开启前台等待](bridge.md#在前台等待申请)，也可以在创建申请后手动刷新。Codex 只提交一次申请。向用户展示编号和目标，然后按下表调用工具。
+
+| 场景 | 工具与参数 | 应如何继续 |
+| --- | --- | --- |
+| 申请仍为 waiting | `mac_wait_for_approval`，仅传 `{"id":"原申请编号"}` | 单次等待窗口 15 秒。窗口结束仍为 waiting 时，只在原申请期限内用同一 id 继续等待 |
+| 需要立即查看指定申请 | `mac_status`，仅传同一 id | 不等待。已批准或已开始测试时可用于查看撤销状态 |
+| 需要恢复上下文或准备执行 | `mac_current_task`，传 `{}` | 对照当前申请、剩余时间、次数和调用回执。任务或目标不符时停止 |
+
+等待工具与 mac_status 返回相同格式，状态字段为 state。只在等待手机决定时暂停返回。Mac 服务约每半秒检查一次本地状态，间隔内释放授权锁，手机可继续审批或拒绝。它不向手机重复发送消息，也不会开始执行。申请期限从 Mac 创建申请起算，最长 120 秒，等待不会延长。遇到服务忙、失联或紧急停止时，不推测审批成功。单条 MCP 连接按顺序处理调用，需要立即查询时直接使用 mac_status。
+
+如果重发的是**当前连接最近一项申请**，操作、资源和理由完全一致，mac_request、mac_request_network 和 provider_request_models 会在策略仍允许查询时返回已有申请。即使授权已用尽、撤销或过期，也不会因这一重试创建新申请。原始执行回执仍通过 mac_current_task 核对。不要更改理由、通过 mac_finish 重新申请或更换连接来绕过拒绝。结束任务或断开连接后不再保留这项去重记录。不同连接之间不共享权限。
 
 ## 示例一，连续两次重启同一个测试服务
 
 预览环境可给 Codex 以下任务。正式系统模式需要管理员预先启用一个受控的 devkey.test.* 测试服务。默认的 network-only 配置没有重启权限。
 
-> 只在 DevKey 预览模式下模拟两个构建步骤，每步都需要重启同一测试服务。核对项目和服务，申请一次会话授权。第一步的 callId 用 build-1，第二步用 build-2。每步前读取当前任务，已有回执就不要重复执行。权限不足或目标变化立即停止，最后结束任务并报告两步结果。
+> 只在 DevKey 预览模式下模拟两个构建步骤，每步都需要重启同一测试服务。核对项目和服务，只发起一次申请，展示编号，用 mac_wait_for_approval 等待手机决定。第一步的 callId 用 build-1，第二步用 build-2。每步前读取当前任务，已有回执就不要重复执行。权限不足或目标变化立即停止，最后结束任务并报告两步结果。
 
 在手机上检查操作、理由、项目和服务，选择「允许本次会话 · 30 分钟内最多 10 次」。会话上限为 30 分钟或 10 次，以先到者为准。失败的执行尝试也会消耗次数。两次正常重启后应剩余 8 次。相同 callId 的重试只返回原回执。选择单次批准时，完成一步即用尽本次授权。结束时 mac_finish 会清除剩余授权和回执。任务提前结束同样需要清理。
 
@@ -47,9 +61,12 @@ DNS、SOCKS 和 VPN 只允许单次批准。批准后要在 60 秒内执行，�
 在仓库根目录使用稳定版 Rust 和 Codex CLI。自动化测试使用 0.177.3。
 
 ```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey approval_wait
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager identical_request
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager network_retry
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager current_
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview codex_to_bridge_and_back
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
 ```
 
-最后一项使用临时 Codex 配置和签名密钥，通过真实 MCP 连接和加密桥检查单次会话授权、两次模拟重启、重复回执、撤销以及 DNS、SOCKS、VPN 的模拟流程。测试不使用个人会话、模型或生产网络，也不能证明真机审批或真实服务已重启。
+最后一项使用临时 Codex 配置和签名密钥，通过真实 MCP 连接和加密桥检查等待期间的加密审批、撤销后的重复申请、单次会话授权、两次模拟重启、重复回执、撤销以及 DNS、SOCKS、VPN 的模拟流程。测试不使用个人会话、模型或生产网络，也不能证明真机审批或真实服务已重启。

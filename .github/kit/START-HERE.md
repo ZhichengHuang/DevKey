@@ -29,7 +29,7 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 ## 同一任务内避免重复审批
 
-参照 source/docs/codex.md 接入新的 mac_current_task，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。网络操作仍仅限单次执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。
+参照 source/docs/codex.md 接入 mac_current_task 和 mac_wait_for_approval，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。手机决定前可用原申请编号等待，每次最多 15 秒。重复提交操作、目标和理由完全一致的当前申请不会重新触发审批，已撤销或用完的许可仍然失效。网络操作仍仅限单次执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。
 
 ## Mac 和手机
 
