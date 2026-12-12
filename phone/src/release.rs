@@ -516,7 +516,8 @@ pub(super) mod tests {
             digest(key.as_bytes())
         );
         let zip = artifact.to_str().unwrap();
-        for (sha, approve) in [("ab".repeat(20), false), ("cd".repeat(20), true)] {
+        let sha = env::var("DEVKEY_REVIEW_SHA")?;
+        for approve in [true, false] {
             let request = invoke("request", &[&sha, "178", "2", zip], "", true)?;
             let r = Request::parse(&request)?;
             assert_eq!(r.artifact, digest(&fs::read(&artifact)?));
