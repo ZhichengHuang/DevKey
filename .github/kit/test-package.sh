@@ -64,6 +64,16 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq 'tool_timeout_sec = 60' "$file"
   done
   echo 'Verified MCP cancellation, input closure, late signatures and Codex timeouts.'
+  for check in review::foreground_deadline_uses_earlier_clock_and_rejects_invalid_windows \
+      tests::reader::foreground_background_clears_controls_until_explicit_refresh \
+      tests::reader::foreground_background_keeps_sent_decision_and_revocation_available \
+      tests::reader::foreground_cancelled_refresh_cannot_replace_a_newer_inbox \
+      tests::reader::foreground_expiry_during_signing_discards_signature_before_transport \
+      tests::reader::foreground_expiry_requires_reselection_even_for_one_remaining_request \
+      tests::reader::foreground_wait_reads_authenticated_inbox_and_leaves_grant_pending; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  echo 'Verified foreground deadlines, late refresh cancellation and signed decision continuity.'
   # Require the scoped readback and phone UI checks to run, even if a
   # future test filter, ignore marker or rename changes test discovery.
   for check in confirmation::history::tests::bounds_same_code_entries_by_signed_decision_and_site \
