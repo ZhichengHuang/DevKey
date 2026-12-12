@@ -42,6 +42,27 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     echo "Testing $crate"
     cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}"
   done
+  # Only synthetic project data. Check both exit status and the complete
+  # redacted output before accepting the inventory feature in the kit.
+  (
+    set -eu
+    umask 077
+    mkdir "$work/inventory"
+    cd "$work/inventory"
+    printf '%s\n' 'OPENAI_CANARY=' 'OTHER_CANARY=' > .env.example
+    printf '%s\n' 'OPENAI_CANARY=op://example/item/field' 'LOCAL_CANARY=value-canary' > .env.local
+    if "$CARGO_TARGET_DIR/debug/devkey" scan --check --compare .env.example .env.local >result 2>errors; then
+      exit 1
+    fi
+    ! grep -Eq 'CANARY|canary|op://|\.env' result errors || exit 1
+    jq -e '.checkPassed == false and .literalCount == 1 and
+      .difference == {"missingTemplateLines":[2],"extraLocalLines":[2]} and
+      .files[1].rows == [{"kind":"referenceLike","provider":"OpenAI","line":1},
+      {"kind":"literal","provider":"General","line":2}]' result >/dev/null
+    printf '%s\n' 'OTHER_CANARY=' 'OPENAI_CANARY=op://example/item/field' > .env.local
+    "$CARGO_TARGET_DIR/debug/devkey" scan --check --compare .env.example .env.local | jq -e '.checkPassed' >/dev/null
+    echo 'Verified redacted local inventory and template comparison on synthetic files.'
+  )
   # Test the documented client on an isolated empty home. No Mac service,
   # Keychain, real approval or provider is available to this process.
   (
