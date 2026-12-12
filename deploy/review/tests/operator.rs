@@ -2,10 +2,10 @@ use devkey_protocol::deployment::{Decision, Receipt, Request, public_key};
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use std::{
     fs,
-    io::Write,
+    io::{Seek, Write},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     sync::Barrier,
 };
 const SHA: &str = "abcdef0123456789abcdef0123456789abcdef01";
@@ -18,22 +18,18 @@ fn key() -> SigningKey {
     SigningKey::from_slice(&[6; 32]).unwrap()
 }
 fn call(dir: &Path, action: &str, args: &[&str], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_devkey-review"))
+    // Invalid arguments may be rejected before stdin is read. Prepare
+    // the complete fixture first so early exit cannot race a pipe writer.
+    let mut stdin = tempfile::tempfile().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    stdin.rewind().unwrap();
+    Command::new(env!("CARGO_BIN_EXE_devkey-review"))
         .arg(action)
         .arg(dir)
         .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
+        .stdin(stdin)
+        .output()
         .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
 }
 fn ok(out: Output) -> String {
     assert!(
