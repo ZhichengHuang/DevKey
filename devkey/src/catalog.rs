@@ -30,14 +30,15 @@ impl<H: Handler> Manager<H> {
         self.catalog = Some(policy);
         Ok(self)
     }
-    pub(super) fn catalog_targets(&self) -> Vec<Value> {
+    pub(super) fn catalog_targets(&self) -> Vec<(Provider, String)> {
         self.catalog
             .iter()
             .filter(|policy| !self.paused.contains_key(&policy.environment))
             .flat_map(|policy| {
-                policy.providers.iter().map(|p| {
-                    json!({"provider":p,"resource":p.resource(&policy.environment),"external":true})
-                })
+                policy
+                    .providers
+                    .iter()
+                    .map(|p| (*p, p.resource(&policy.environment)))
             })
             .collect()
     }

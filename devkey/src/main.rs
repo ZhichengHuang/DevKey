@@ -486,6 +486,9 @@ async fn grant_status(sock: PathBuf, port: u16) -> Result<()> {
 
 fn tools() -> Vec<Value> {
     [
+ ("get_deployment","Inspect this local DevKey project, preview mode, paired iPhone approval method, stop and recovery flags. No cloud deployment or online device check.",vec![]),
+ ("list_capabilities","List configured targets, request tools, impact tiers, worst cases and temporary uses on this connection. No standing grants. Always verify the task and target with mac_current_task.",vec![]),
+ ("get_status","Summarize pending and usable approvals on this local connection only. Applied network settings have no repeat uses. Check mac_current_task for receipts and network confirmation.",vec![]),
  ("mac_list_operations","Show configured targets and approvalPolicy with effects, use limits and deadlines. External HTTPS reads are real even in preview. Only the phone selects an approval. Check mac_current_task before requesting.",vec![]),
  ("mac_request","Show checkCode and the full request ID. Ask iPhone to approve restarting the registered service. Identical retries of the current task return its original grant, even after it ends. Never retry a terminal result.",vec!["reason"]),
  ("provider_request_models","Request separate iPhone approval to read real provider model IDs. Show checkCode and the full request ID. Only listed externalModelCatalogs are eligible. No credentials, URLs or prompts.",vec!["provider","reason"]),
@@ -506,7 +509,11 @@ fn tools() -> Vec<Value> {
  if name == "mac_wait_for_approval" {
      props["seconds"]=json!({"type":"integer","minimum":0,"maximum":approval_wait::MAX_SECONDS,"default":approval_wait::DEFAULT_SECONDS});
  }
- json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":fields,"additionalProperties":false}})
+ let mut item=json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":fields,"additionalProperties":false}});
+ if devkey::discovery_tool(name) {
+     item["annotations"]=json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
+ }
+ item
  }).collect()
 }
 // Uses the same authority and exact operation as the two MCP tools.
@@ -694,7 +701,11 @@ async fn mcp(sock: &Path) -> Result<()> {
                 } else {
                     reply["result"].to_string()
                 };
-                json!({"isError":failed,"content":[{"type":"text","text":text}]})
+                let mut result = json!({"isError":failed,"content":[{"type":"text","text":text}]});
+                if !failed && params["name"].as_str().is_some_and(devkey::discovery_tool) {
+                    result["structuredContent"] = reply["result"].clone();
+                }
+                result
             }
             _ => {
                 send(&mut out,&json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})).await?;

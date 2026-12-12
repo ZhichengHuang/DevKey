@@ -133,6 +133,9 @@ supports_websockets = false
         tools.keys().collect::<Vec<_>>()
     );
     for name in [
+        "get_deployment",
+        "list_capabilities",
+        "get_status",
         "mac_list_operations",
         "mac_request",
         "mac_request_network",

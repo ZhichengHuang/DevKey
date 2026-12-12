@@ -12,6 +12,8 @@ use uuid::Uuid;
 pub mod alerts;
 pub mod catalog;
 mod clock;
+mod discovery;
+pub use discovery::discovery_tool;
 mod environments;
 pub mod issuer;
 mod receipts;
@@ -695,56 +697,15 @@ impl<H: Handler> Manager<H> {
         Ok(json!(g))
     }
 
-    // Only describe configured targets. No preflight, reads of external
-    // credentials, or creation of a request while discovering capabilities.
-    fn operations(&self) -> Value {
-        let preview = self.config.service == "preview";
-        let restart = self.config.restart_enabled();
-        let catalogs = self.catalog_targets();
-        let mut policies = BTreeMap::new();
-        if restart {
-            policies.insert(
-                "service.restart",
-                json!({
-                    "effect": if preview {"simulation"} else {"serviceRestart"},
-                    "options":approval_options("service.restart")
-                }),
-            );
-        }
-        let mut network = Vec::new();
-        for t in self.network.iter().flat_map(|n| n.targets()) {
-            let op = t.operation();
-            network.push(
-                json!({"operation":op,"resource":t.resource(preview),"seconds":LEASE_SECONDS}),
-            );
-            policies.insert(
-                op,
-                json!({
-                    "effect": if preview {"simulation"} else {"networkChange"},
-                    "restoreAfterSeconds":LEASE_SECONDS, "options":approval_options(op)
-                }),
-            );
-        }
-        if !catalogs.is_empty() {
-            // A preview service may opt in to real read-only HTTPS requests.
-            policies.insert(
-                models::OPERATION,
-                json!({
-                    "effect":"externalHttpsRead", "options":approval_options(models::OPERATION)
-                }),
-            );
-        }
-        json!({
-            "operation":restart.then_some("service.restart"),
-            "resource":restart.then_some(&self.config.service),
-            "project":self.config.project,"preview":preview,"network":network,
-            "externalModelCatalogs":catalogs,
-            "approvalPolicy":{"decisionSeconds":DECISION_SECONDS,"operations":policies}
-        })
-    }
-
     pub fn local(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
         self.tick(at);
+        if discovery_tool(name) {
+            ensure!(
+                args.as_object().is_some_and(|v| v.is_empty()),
+                "expected empty arguments"
+            );
+            return self.discover(session, name, at);
+        }
         ensure!(!self.stopped, "emergency stop active");
         let fields = args.as_object().context("expected object")?;
         let allowed: &[&str] = match name {

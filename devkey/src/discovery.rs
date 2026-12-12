@@ -1,0 +1,220 @@
+//! ShipKey discovery names, scoped to one local connection. These views
+//! never serialize a manager snapshot, a complete grant or gateway credentials.
+use super::*;
+use models::Provider;
+
+pub fn discovery_tool(name: &str) -> bool {
+    matches!(name, "get_deployment" | "get_status" | "list_capabilities")
+}
+
+struct Target {
+    operation: &'static str,
+    resource: String,
+    provider: Option<Provider>,
+}
+
+impl Target {
+    fn name(&self) -> String {
+        match self.provider {
+            Some(p) => format!("{}.{}", self.operation, p.name()),
+            None => self.operation.into(),
+        }
+    }
+
+    fn policy(&self, preview: bool) -> Value {
+        let mut policy = json!({"options":approval_options(self.operation)});
+        let effect = match self.operation {
+            models::OPERATION => "externalHttpsRead",
+            "service.restart" => {
+                if preview {
+                    "simulation"
+                } else {
+                    "serviceRestart"
+                }
+            }
+            _ => {
+                policy["restoreAfterSeconds"] = json!(LEASE_SECONDS);
+                if preview {
+                    "simulation"
+                } else {
+                    "networkChange"
+                }
+            }
+        };
+        policy["effect"] = json!(effect);
+        policy
+    }
+
+    fn describe(&self, preview: bool, task: Option<&Grant>, at: u64) -> Value {
+        let (request, description) = match self.operation {
+            "service.restart" => ("mac_request", "Restart the configured test service"),
+            models::OPERATION => (
+                "provider_request_models",
+                "Read model IDs from one provider",
+            ),
+            _ => ("mac_request_network", "Test one registered network setting"),
+        };
+        let policy = self.policy(preview);
+        let (tier, worst) = match policy["effect"].as_str() {
+            Some("simulation") => (
+                "green",
+                "Simulated changes do not establish actual system behavior.",
+            ),
+            Some("externalHttpsRead") => (
+                "yellow",
+                "A real provider request exposes account-specific model availability.",
+            ),
+            Some("serviceRestart") => (
+                "red",
+                "A restart can interrupt work or lose in-memory state.",
+            ),
+            _ => (
+                "red",
+                "Traffic can be redirected or disconnected. Recovery may require local intervention.",
+            ),
+        };
+        let uses = task
+            .filter(|g| g.scope.operation == self.operation && g.scope.resource == self.resource)
+            .map_or(0, |g| g.usable(at));
+        json!({
+            "name":self.name(), "operation":self.operation, "provider":self.provider,
+            "resource":self.resource, "requestTool":request, "description":description,
+            "mode":if self.operation=="service.restart" {"task"}else{"once"},
+            "tier":tier, "worst":worst,"effect":policy["effect"],"policy":policy,
+            "held":false, "temporaryUses":uses,
+        })
+    }
+}
+
+impl Grant {
+    fn usable(&self, at: u64) -> u8 {
+        if self.state == "active" && at < self.until {
+            self.remaining
+        } else {
+            0
+        }
+    }
+}
+
+impl<H: Handler> Manager<H> {
+    fn targets(&self) -> Vec<Target> {
+        let mut targets = Vec::new();
+        let preview = self.config.service == "preview";
+        if self.config.restart_enabled() {
+            targets.push(Target {
+                operation: "service.restart",
+                resource: self.config.service.clone(),
+                provider: None,
+            });
+        }
+        for t in self.network.iter().flat_map(|n| n.targets()) {
+            targets.push(Target {
+                operation: t.operation(),
+                resource: t.resource(preview),
+                provider: None,
+            });
+        }
+        for (provider, resource) in self.catalog_targets() {
+            targets.push(Target {
+                operation: models::OPERATION,
+                resource,
+                provider: Some(provider),
+            });
+        }
+        targets
+    }
+
+    // Keep both discovery formats on the same allowlist and effect policy.
+    pub(super) fn operations(&self) -> Value {
+        let preview = self.config.service == "preview";
+        let restart = self.config.restart_enabled();
+        let mut policies = BTreeMap::new();
+        let mut network = Vec::new();
+        let mut catalogs = Vec::new();
+        for t in self.targets() {
+            policies.insert(t.operation, t.policy(preview));
+            if let Some(p) = t.provider {
+                catalogs.push(json!({"provider":p,"resource":t.resource,"external":true}));
+            } else if t.operation.starts_with("network.") {
+                network.push(
+                    json!({"operation":t.operation,"resource":t.resource,"seconds":LEASE_SECONDS}),
+                );
+            }
+        }
+        json!({
+            "operation":restart.then_some("service.restart"),
+            "resource":restart.then_some(&self.config.service),
+            "project":self.config.project,"preview":preview,"network":network,
+            "externalModelCatalogs":catalogs,
+            "approvalPolicy":{"decisionSeconds":DECISION_SECONDS,"operations":policies}
+        })
+    }
+
+    pub(super) fn discover(&self, session: &str, name: &str, at: u64) -> Result<Value> {
+        let preview = self.config.service == "preview";
+        if name == "get_deployment" {
+            // The service remains reachable after a stop for local diagnostics.
+            // Never claim that a configured phone or network is online.
+            return Ok(json!({
+                "name":self.config.project, "preview":preview, "scope":"macConnection",
+                "approvalPage":null, "app":!self.phone_revoked,
+                "approvalMethod":"pairedIPhone", "newEnvironments":"localPairingRequired",
+                "profiles":[], "deployApprovals":false, "renewsWithoutOwner":false,
+                "stopped":self.stopped, "phoneRevoked":self.phone_revoked,
+                "recoveryRequired":self.recovery_required(),
+                "decisionSeconds":DECISION_SECONDS
+            }));
+        }
+        ensure!(!self.stopped, "emergency stop active");
+        let task = self
+            .current_tasks
+            .get(session)
+            .map(|id| {
+                self.grants
+                    .get(id)
+                    .filter(|g| g.scope.session == session && g.scope.operation != GATEWAY)
+                    .context("unknown task")
+            })
+            .transpose()?;
+        let targets = self.targets();
+        if name == "list_capabilities" {
+            let capabilities: Vec<_> = targets
+                .iter()
+                .map(|t| t.describe(preview, task, at))
+                .collect();
+            return Ok(
+                json!({"env":self.config.project,"scope":"macConnection","preview":preview,"capabilities":capabilities}),
+            );
+        }
+        ensure!(name == "get_status", "unknown discovery tool");
+        let mut waiting = Vec::new();
+        let mut live = 0;
+        let summary = task.map(|g| {
+            let target = targets
+                .iter()
+                .find(|t| t.operation == g.scope.operation && t.resource == g.scope.resource);
+            let capability = target.map(Target::name);
+            let uses = if target.is_some() { g.usable(at) } else { 0 };
+            live = usize::from(uses > 0);
+            if g.state == "waiting" {
+                waiting.push(
+                    json!({"id":g.scope.id,"capability":capability,"deadline":g.scope.deadline}),
+                );
+            }
+            let left = if matches!(g.state, "waiting" | "active" | "applied") {
+                g.until.saturating_sub(at)
+            } else {
+                0
+            };
+            json!({"id":g.scope.id,"capability":capability,"operation":g.scope.operation,
+                "state":g.state,"temporaryUses":uses,"secondsLeft":left})
+        });
+        // held and approval describe durable environment rights in ShipKey.
+        // A short-lived task or an already applied network change is neither.
+        Ok(json!({
+            "env":self.config.project,"scope":"macConnection","preview":preview,"provedWith":"localUser",
+            "profile":null,"approval":null,"renewsWithoutOwner":false,
+            "capabilities":{"held":[],"changed":[]},"liveGrants":live,"waiting":waiting,"task":summary
+        }))
+    }
+}

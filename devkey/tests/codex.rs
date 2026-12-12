@@ -84,11 +84,27 @@ fn codex_discovers_and_calls_devkey() {
     let post = |p: &Value| encrypted(pin, address, p, 200);
 
     client::run(&mut session, bin, &service, |tool| {
+        let deployment = tool(51000, "get_deployment", json!({}), true);
+        assert_eq!(deployment["name"], "Codex");
+        assert_eq!(deployment["preview"], true);
+        assert_eq!(deployment["approvalMethod"], "pairedIPhone");
+        assert_eq!(deployment["stopped"], false);
+        assert_eq!(deployment["renewsWithoutOwner"], false);
+        let list = tool(51001, "list_capabilities", json!({}), true);
+        let caps = list["capabilities"].as_array().unwrap();
+        assert_eq!(caps.len(), 8);
+        assert_eq!(caps.iter().filter(|v| v["tier"] == "green").count(), 6);
+        assert_eq!(caps.iter().filter(|v| v["tier"] == "yellow").count(), 2);
+        assert!(tool(51002, "get_status", json!({}), true)["task"].is_null());
+        tool(51003, "get_status", json!({"env":"other"}), false);
         let ops = tool(4, "mac_list_operations", json!({}), true);
         assert_eq!(ops["preview"], true);
         let policy = &ops["approvalPolicy"];
         assert_eq!(policy["decisionSeconds"], 120);
         let rules = &policy["operations"];
+        for c in caps {
+            assert_eq!(c["policy"], rules[c["operation"].as_str().unwrap()]);
+        }
         assert_eq!(
             rules["service.restart"]["options"][1],
             json!({"action":"session","maxUses":10,"validSeconds":1800})
@@ -115,6 +131,10 @@ fn codex_discovers_and_calls_devkey() {
             true,
         );
         assert_eq!(g["state"], "waiting");
+        let pending = tool(51004, "get_status", json!({}), true);
+        assert_eq!(pending["waiting"][0]["id"], g["scope"]["id"]);
+        assert_eq!(pending["liveGrants"], 0);
+        assert!(!pending.to_string().contains("Codex integration test"));
         let args = json!({"id":g["scope"]["id"],"callId":"before"});
         tool(6, "mac_perform", args, false);
 
@@ -200,6 +220,10 @@ fn codex_discovers_and_calls_devkey() {
             false,
         );
         assert_eq!(observed["remaining"], 1);
+        let live = tool(51005, "get_status", json!({}), true);
+        assert_eq!(live["task"]["temporaryUses"], 1);
+        assert_eq!(live["liveGrants"], 1);
+        assert_eq!(live["waiting"], json!([]));
         assert!(!journal.exists());
         assert_eq!(
             tool(7, "mac_status", status.clone(), true)["state"],
@@ -208,6 +232,11 @@ fn codex_discovers_and_calls_devkey() {
         let call = json!({"id":scope.id,"callId":"step1"});
         let first = tool(8, "mac_perform", call.clone(), true);
         assert_eq!(first["state"], "applied");
+        let applied = tool(51006, "get_status", json!({}), true);
+        assert_eq!(applied["liveGrants"], 0);
+        assert_eq!(applied["task"]["state"], "applied");
+        assert_eq!(applied["task"]["temporaryUses"], 0);
+        assert!(applied["task"]["secondsLeft"].as_u64().unwrap() > 0);
         assert_eq!(first["preview"], true);
         assert_eq!(first["ok"], true);
         assert!(journal.exists());
@@ -220,6 +249,12 @@ fn codex_discovers_and_calls_devkey() {
         );
         assert_eq!(decide("revoke")["state"], "revoked");
         assert!(!journal.exists());
+        let ended = tool(51007, "get_status", json!({}), true);
+        assert_eq!(ended["task"]["state"], "revoked");
+        assert_eq!(ended["liveGrants"], 0);
+        println!(
+            "Codex discovery: matched eight targets and verified waiting, active, applied and revoked."
+        );
         let revoked = tool(11, "mac_status", status.clone(), true);
         assert_eq!(revoked["state"], "revoked");
         assert_eq!(

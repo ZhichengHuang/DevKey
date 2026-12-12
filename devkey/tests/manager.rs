@@ -1789,3 +1789,179 @@ mod alerts {
         }
     }
 }
+
+mod discovery {
+    use super::*;
+    use serde_json::Value;
+    fn read(m: &mut Manager<Fake>, s: &str, name: &str, t: u64) -> Value {
+        m.local(s, name, json!({}), t).unwrap()
+    }
+    #[test]
+    fn summaries_are_scoped_to_the_connection_and_never_renew_or_execute() {
+        let fake = Fake::default();
+        let (mut m, s, t) = setup(fake.clone());
+        let before = m.snapshot();
+        for name in ["get_deployment", "list_capabilities", "get_status"] {
+            for bad in [
+                Value::Null,
+                json!([]),
+                json!({"session":s.session}),
+                json!({"env":"other"}),
+                json!({"id":s.id}),
+            ] {
+                assert!(m.local("other", name, bad, t).is_err());
+            }
+            let hidden = read(&mut m, "other", name, t).to_string();
+            for field in [
+                &s.id,
+                &s.check_code(),
+                &s.mac,
+                &m.config.reader,
+                &m.config.approver,
+                m.phone_id(),
+            ] {
+                assert!(!hidden.contains(field));
+            }
+        }
+        let pending = read(&mut m, "session", "get_status", t);
+        assert_eq!(
+            pending["waiting"],
+            json!([{"id":s.id,"deadline":s.deadline,"capability":"service.restart"}])
+        );
+        assert!(!pending.to_string().contains(&s.check_code()));
+        assert_eq!(pending["task"]["secondsLeft"], 120);
+        assert_eq!(pending["liveGrants"], 0);
+        assert_eq!(m.snapshot(), before);
+        m.phone(sign(&s, "session"), t).unwrap();
+        let status = read(&mut m, "session", "get_status", t + 17);
+        assert_eq!(status["task"]["temporaryUses"], 10);
+        assert_eq!(status["task"]["secondsLeft"], 1783);
+        assert_eq!(status["liveGrants"], 1);
+        assert_eq!(status["capabilities"]["held"], json!([]));
+        assert_eq!(status["renewsWithoutOwner"], false);
+        assert_eq!(read(&mut m, "other", "get_status", t + 17)["liveGrants"], 0);
+        assert_eq!(
+            read(&mut m, "other", "list_capabilities", t + 17)["capabilities"][0]["temporaryUses"],
+            0
+        );
+        assert_eq!(
+            read(&mut m, "session", "list_capabilities", t + 17)["capabilities"][0]["temporaryUses"],
+            10
+        );
+        let expired = read(&mut m, "session", "get_status", t + 1800);
+        assert_eq!(expired["task"]["state"], "expired");
+        assert_eq!(expired["liveGrants"], 0);
+        assert_eq!(expired["task"]["secondsLeft"], 0);
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+        m.finish("session");
+        assert!(read(&mut m, "session", "get_status", t + 1800)["task"].is_null());
+    }
+
+    #[test]
+    fn stopped_service_exposes_only_deployment_diagnostics() {
+        let mut c = config();
+        c.service = "network-only".into();
+        let mut m = Manager::new(c, Fake::default(), true).unwrap();
+        let t = now();
+        let d = read(&mut m, "a", "get_deployment", t);
+        assert_eq!(d["scope"], "macConnection");
+        assert_eq!(d["preview"], false);
+        assert_eq!(d["app"], true);
+        assert_eq!(d["stopped"], false);
+        assert_eq!(d["deployApprovals"], false);
+        assert!(d["approvalPage"].is_null());
+        assert_eq!(
+            read(&mut m, "a", "list_capabilities", t)["capabilities"],
+            json!([])
+        );
+        let id = m.phone_id().to_owned();
+        m.revoke_phone(&id, |_| Ok(())).unwrap();
+        let d = read(&mut m, "a", "get_deployment", t);
+        assert_eq!(d["stopped"], true);
+        assert_eq!(d["app"], false);
+        assert_eq!(d["phoneRevoked"], true);
+        assert!(!d.to_string().contains(&id));
+        for tool in [
+            "get_status",
+            "list_capabilities",
+            "mac_request",
+            "mac_list_operations",
+        ] {
+            assert!(m.local("a", tool, json!({}), t).is_err());
+        }
+    }
+
+    #[test]
+    fn provider_targets_never_share_permissions_or_expose_gateway_requests() {
+        let (m, g, t) = gateway_setup(Fake::default());
+        let mut m = m
+            .with_catalog(
+                serde_json::from_str(include_str!("../macos/model-catalog.example.json")).unwrap(),
+            )
+            .unwrap();
+        let status = read(&mut m, "agent", "get_status", t);
+        assert!(status["task"].is_null());
+        assert!(!status.to_string().contains(&g.id));
+        let grant = m
+            .local(
+                "models",
+                "provider_request_models",
+                json!({"provider":"openai","reason":"private text"}),
+                t,
+            )
+            .unwrap();
+        let scope: Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
+        m.phone(sign(&scope, devkey_protocol::catalog::ACTION), t)
+            .unwrap();
+        let caps = read(&mut m, "models", "list_capabilities", t);
+        assert!(!caps.to_string().contains("private text"));
+        let caps = caps["capabilities"].as_array().unwrap();
+        assert_eq!(caps.len(), 3);
+        assert_eq!(caps[0]["tier"], "green");
+        for (provider, count) in [("openai", 1), ("anthropic", 0)] {
+            let target = caps.iter().find(|x| x["provider"] == provider).unwrap();
+            assert_eq!(target["name"], format!("gateway.models.{provider}"));
+            assert_eq!(target["tier"], "yellow");
+            assert_eq!(target["temporaryUses"], count);
+            assert_eq!(target["held"], false);
+        }
+        m.pause_environment("demo", t).unwrap();
+        let status = read(&mut m, "models", "get_status", t);
+        assert_eq!(status["task"]["state"], "revoked");
+        assert_eq!(status["liveGrants"], 0);
+        assert!(!status.to_string().contains("private text"));
+        assert_eq!(
+            read(&mut m, "models", "list_capabilities", t)["capabilities"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn live_system_targets_are_red_and_match_mac_policy() {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let mut c = config();
+        c.service = "devkey.test.hello".into();
+        let mut m = Manager::new(c, Fake::default(), true)
+            .unwrap()
+            .with_network(controller(&dir, &d));
+        let t = now();
+        let caps = read(&mut m, "a", "list_capabilities", t);
+        let ops = read(&mut m, "a", "mac_list_operations", t);
+        assert_eq!(caps["capabilities"].as_array().unwrap().len(), 2);
+        for c in caps["capabilities"].as_array().unwrap() {
+            assert_eq!(c["tier"], "red");
+            assert_eq!(
+                c["policy"],
+                ops["approvalPolicy"]["operations"][c["operation"].as_str().unwrap()]
+            );
+            assert_eq!(c["temporaryUses"], 0);
+            assert_ne!(c["effect"], "simulation");
+        }
+        assert!(!d.0.load(Ordering::SeqCst));
+        assert_eq!(m.snapshot()["grants"], json!([]));
+    }
+}

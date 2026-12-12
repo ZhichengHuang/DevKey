@@ -131,11 +131,42 @@ fn codex_to_bridge_and_back() {
             .len(),
         5
     );
+    let listed = mcp.rpc("tools/list", json!({}));
+    for name in ["get_deployment", "get_status", "list_capabilities"] {
+        let item = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
+        assert_eq!(
+            item["annotations"],
+            json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false})
+        );
+        assert_eq!(item["inputSchema"]["additionalProperties"], false);
+        let reply = mcp.rpc("tools/call", json!({"name":name}));
+        assert_eq!(reply["isError"], false);
+        assert_eq!(reply["structuredContent"]["scope"], "macConnection");
+        assert_eq!(
+            serde_json::from_str::<Value>(reply["content"][0]["text"].as_str().unwrap()).unwrap(),
+            reply["structuredContent"]
+        );
+        let rejected = mcp.rpc(
+            "tools/call",
+            json!({"name":name,"arguments":{"session":"other"}}),
+        );
+        assert_eq!(rejected["isError"], true);
+        assert!(rejected.get("structuredContent").is_none());
+    }
     // Disconnect while the server is waiting. Another client cannot
     // observe the request, and the abandoned phone signature must fail.
     let mut abandoned = spawn(&["mcp"]);
     let old = abandoned.tool("mac_request", json!({"reason":"disconnect while waiting"}));
     let scope: Scope = serde_json::from_value(old["scope"].clone()).unwrap();
+    let unrelated = mcp.tool("get_status", json!({}));
+    assert_eq!(unrelated["waiting"], json!([]));
+    assert!(unrelated["task"].is_null());
+    assert!(!unrelated.to_string().contains(&scope.id));
     let wait = json!({"name":"mac_wait_for_approval","arguments":{"id":scope.id}});
     assert_eq!(mcp.rpc("tools/call", wait.clone())["isError"], true);
     writeln!(
