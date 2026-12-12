@@ -1,6 +1,7 @@
 //! An operator utility, never part of the public Worker or Codex toolset.
 mod inspection;
 mod operation;
+mod roster;
 use devkey_site::site::{Accounts, verify_accounts};
 use operation::{Action, Id, Status};
 use serde_json::Value;
@@ -12,7 +13,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "Usage: devkey-accounts status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-site --local|--remote PLAN_ARGS | check-restore --local|--remote --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS (no account ID).";
+const USAGE: &str = "Usage: devkey-accounts status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
 const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0003 and access. Check status before retrying any change.";
 const UNCERTAIN: &str =
     "Change unconfirmed. Check status on the same database before taking further action.";
@@ -122,19 +123,42 @@ fn run(args: &[OsString]) -> Result<()> {
         _ => return Err(USAGE),
     };
     if matches!(name, "check-site" | "check-restore") {
+        let (exact, plan) = match plan {
+            [flag, rest @ ..] if flag == "--roster-stdin" => (true, rest),
+            _ => (false, plan),
+        };
         let (inspection, plan) = inspection::Inspection::parse(name, plan)?;
         let target = verify_accounts(plan)?;
         inspection.plan(target.approved)?;
+        let roster = if exact {
+            if io::stdin().is_terminal() {
+                return Err(
+                    "Redirect a private UTF-8 roster file on stdin. Do not paste it into the terminal.",
+                );
+            }
+            Some(roster::Roster::read(&target.host, io::stdin().lock())?)
+        } else {
+            None
+        };
         show_target(remote, &target);
         check_version()?;
         if verify_accounts(plan)? != target {
             return Err("Deployment plan changed.");
         }
-        let report = execute(&target, remote, &inspection::query())?;
+        let sql = roster
+            .as_ref()
+            .map_or_else(inspection::query, roster::Roster::query);
+        let report = execute(&target, remote, &sql)?;
         if verify_accounts(plan)? != target {
             return Err("Deployment plan changed.");
         }
-        println!("{}", inspection.verify(&report)?);
+        let summary = inspection.verify(&report)?;
+        if let Some(expected) = roster {
+            expected.verify(&report)?;
+            println!("{summary} roster=verified");
+        } else {
+            println!("{summary}");
+        }
         return Ok(());
     }
     let action = Action::parse(name)?;

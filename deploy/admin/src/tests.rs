@@ -246,3 +246,136 @@ fn inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions() {
     assert_eq!(sql.matches("CREATE INDEX ").count(), 2);
     assert!(sql.len() < 8192);
 }
+
+mod roster_checks {
+    use super::*;
+    use crate::roster::Roster;
+    const HOST: &str = "devkey-accounts.example.org";
+    // P-256 base point and twice the base point. Reference IDs computed
+    // independently for the exact HTTPS origin in HOST.
+    const A: &str = "zE7OwLWMbZsic8vPfCpwTjpRqQLhBKwwmSEEOpaBuog";
+    const B: &str = "1bGkLN95k-0L6Jeqk5za68Ln6pVOpkJtxarSLRF3DFA";
+    const KA: &str =
+        "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=";
+    const KB: &str =
+        "BHzyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E=";
+
+    fn manifest() -> String {
+        format!("devkey-roster-v1 https://{HOST} 2\nenabled {A}\ndisabled {B}\n")
+    }
+    fn report(rows: Value) -> Value {
+        json!({"accounts":2,"disabled":1,"roster":rows.to_string()})
+    }
+
+    #[test]
+    fn roster_matches_site_and_public_keys_independent_of_row_order() {
+        let row = report(json!([[B, KB, 1], [A, KA, 0]]));
+        for text in [
+            manifest(),
+            manifest().replace('\n', "\r\n"),
+            manifest().trim_end().into(),
+        ] {
+            Roster::read(HOST, text.as_bytes())
+                .unwrap()
+                .verify(&row)
+                .unwrap();
+        }
+        let empty = format!("devkey-roster-v1 https://{HOST} 0\n");
+        Roster::read(HOST, empty.as_bytes())
+            .unwrap()
+            .verify(&json!({"accounts":0,"disabled":0,"roster":"[]"}))
+            .unwrap();
+    }
+
+    #[test]
+    fn roster_rejects_swapped_status_keys_and_wrong_site_with_equal_totals() {
+        for rows in [
+            json!([[A, KA, 1], [B, KB, 0]]),
+            json!([[A, KB, 0], [B, KA, 1]]),
+            json!([[A, KA, 0], [A, KA, 0]]),
+            json!([[A, KA, 0], [B, "A".repeat(88), 1]]),
+            json!([[A, KA, 0], [B, KB, 2]]),
+            json!([[A, KA, 0]]),
+            json!([[A, KA, 0], [B, KB, 1], [A, KA, 0]]),
+        ] {
+            let error = Roster::read(HOST, manifest().as_bytes())
+                .unwrap()
+                .verify(&report(rows))
+                .unwrap_err();
+            for field in [A, B, KA, KB] {
+                assert!(!error.contains(field));
+            }
+        }
+        let different = "devkey-accounts.example.net";
+        let roster =
+            Roster::read(different, manifest().replace(HOST, different).as_bytes()).unwrap();
+        assert!(
+            roster
+                .verify(&report(json!([[B, KB, 1], [A, KA, 0]])))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn roster_requires_complete_bounded_canonical_input_and_consistent_response() {
+        for text in [
+            String::new(),
+            manifest().replace(A, B),
+            manifest().replace('g', "*"),
+            manifest().replace("enabled", "other"),
+            manifest().replace("enabled ", "enabled  "),
+            manifest().replace(" 2\n", " 02\n"),
+            manifest().replace(" 2\n", " 1\n"),
+            manifest().replace(" 2\n", " 4097\n"),
+            manifest().replace(" 2\n", " 3\n"),
+            manifest().replace("https://", "http://"),
+            manifest().replace(HOST, "another.example.org"),
+            manifest().replace(A, &"B".repeat(43)),
+            manifest() + "\n",
+            "x".repeat(230000),
+        ] {
+            assert!(Roster::read(HOST, text.as_bytes()).is_err());
+        }
+        let good = json!([[A, KA, 0], [B, KB, 1]]).to_string();
+        for row in [
+            json!({}),
+            json!({"accounts":2,"disabled":1,"roster":"malformed"}),
+            json!({"accounts":2,"disabled":1,"roster":null}),
+            json!({"accounts":3,"disabled":1,"roster":good}),
+            json!({"accounts":2,"disabled":0,"roster":good}),
+            report(json!([[A, KA, 0], [B, KB, 1, "extra"]])),
+        ] {
+            assert!(
+                Roster::read(HOST, manifest().as_bytes())
+                    .unwrap()
+                    .verify(&row)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn roster_uses_one_static_query_without_input_or_session_credentials() {
+        let query = Roster::read(HOST, manifest().as_bytes()).unwrap().query();
+        let empty = format!("devkey-roster-v1 https://{HOST} 0");
+        assert_eq!(query, Roster::read(HOST, empty.as_bytes()).unwrap().query());
+        assert!(query.starts_with("SELECT") && query.contains(&inspection::query()));
+        // The standard comparison includes the literal trigger definition
+        // for prune_expired_sessions. Inspect only the additional query here.
+        let query = query.replace(&inspection::query(), "");
+        for banned in [
+            ";",
+            A,
+            B,
+            KA,
+            KB,
+            HOST,
+            "session_hash",
+            "sessions",
+            "devices",
+        ] {
+            assert!(!query.contains(banned));
+        }
+        assert!(!inspection::query().contains("json_group_array"));
+    }
+}

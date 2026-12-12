@@ -170,7 +170,7 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 手动部署时可将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。旧站点升级前先把模板中的 [[ratelimits]] 表合入实际配置，核对 AUTH_LIMIT 绑定和独立 namespace_id。缺少该绑定会导致注册与登录返回 503。默认在单个边缘节点上，同一站点的每个 IPv4 地址或 IPv6 /64 网络每分钟共用 30 次注册和登录额度。超限后手机提示稍后再试，退出账号仍可用。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先清空待注册批准、撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
 
-在上线前按 source/deploy/admin/README.md 运行 check-site，核对迁移、表结构、触发器和五项汇总。恢复到独立隔离库后另用 check-restore，并提供原快照及停用记录核实的三个预期数值。两项检查都不会自动修改数据库、配置或流量。
+在上线前按 source/deploy/admin/README.md 运行 check-site，核对迁移、表结构、触发器和五项汇总。恢复到独立隔离库后另用 check-restore，并提供原快照及停用记录核实的三个预期数值。两项检查都不会自动修改数据库、配置或流量。最多 4096 个账号的小型站点可加 --roster-stdin，通过文件重定向提供独立的私有名单。只有看到 roster=verified 才表示每个账号、注册公钥及停用状态也已核对。详情见 source/deploy/admin/README.md。
 
 小范围试用可先将 D1 迁移至 0003，部署时将 REGISTRATION 设为 approved。新用户在真机「独立部署账号设置」中填入账号域名，点「复制本站账号 ID」。管理员核实身份和完整 ID 后，可按 source/deploy/admin/README.md 编译 devkey-accounts，先在本地演练，再选择线上账号操作。管理命令依赖 Wrangler 4.173.1 和对应的设备计划，支持查询、15 分钟注册批准、取消待用批准和停用。也可按账号包内说明使用 D1 控制台。用户再点「注册并登录」。换机会创建新账号，旧账号停用和 Mac 撤销配对需分别处理。
 

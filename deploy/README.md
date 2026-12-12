@@ -134,6 +134,6 @@ cloudflared tunnel --config tunnel.example.yml ingress rule https://devkey-mac.e
 ## 逐项启用与回退
 
 1. 确认 Cloudflare 账号、区域、DNS、Worker 名、D1 名和数字限流命名空间未与现有服务冲突。模板的服务名和命名空间为固定示例，同一账号下各环境应独立分配。先核对套餐的子域名证书覆盖范围。在测试区域验证 edge-rules.txt，按主机分别配置 Block 规则和限流，停用缓存、跳转、交互挑战与敏感日志。升级时先核对八个账号路径，包括查看和退出其他会话的三条路径。
-2. 仅需要手机审批时可跳过账号服务。若要部署账号服务，将 accounts/wrangler.site.toml 复制为同目录的私有 wrangler.toml，按[账号包说明](../cloud/PACKAGE.md)替换 D1 占位符并核对已有路由，保留唯一一份 routes 配置。先在预发布环境完成备份恢复演练与迁移。先用 closed 验证，试用时可改为 approved 逐个批准账号。
+2. 仅需要手机审批时可跳过账号服务。若要部署账号服务，将 accounts/wrangler.site.toml 复制为同目录的私有 wrangler.toml，按[账号包说明](../cloud/PACKAGE.md)替换 D1 占位符并核对已有路由，保留唯一一份 routes 配置。先在预发布环境完成备份恢复演练与迁移。先用 closed 验证，试用时可改为 approved 逐个批准账号。保存独立的注册和停用记录，便于[逐个核对账号与公钥](admin/README.md#逐个核对账号与公钥)。
 3. 先验证普通用户模式。按[隧道部署说明](../docs/bridge.md#cloudflare-tunnel-部署示例)填入本地管理的隧道编号和私有凭据路径，再重复离线检查。只将预览主机绑定至预览隧道。系统模式须在隔离测试 Mac 上完成签名、公证安装与本地验收后另用独立隧道。不要把凭据、修改后的配置或日志提交到仓库。
 4. 按[真机验收](../docs/acceptance.md)核对设备、网络恢复和账号隔离。若需停止，先在 Mac 主动撤销授权、核对网络恢复，再停止相应隧道并解除该测试主机关联。账号侧关闭注册、停用受影响账号并撤销会话，恢复时先隔离访问。手机丢失还需在 Mac 单独撤销配对。

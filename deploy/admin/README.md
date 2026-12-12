@@ -35,13 +35,14 @@ unzip -n DevKey-accounts.zip -d "$drill/plan/accounts"
 "$site" check "${trial[@]}"
 wrangler d1 migrations apply DB --local --config "$drill/plan/accounts/wrangler.toml"
 "$admin" check-site --local "${trial[@]}"
+printf 'devkey-roster-v1 https://devkey-accounts.example.org 0\n' | "$admin" check-site --local --roster-stdin "${trial[@]}"
 example_id="$(printf '%043d' 0)"
 printf '%s\n' "$example_id" | "$admin" status --local "${trial[@]}"
 printf '%s\n' "$example_id" | "$admin" approve --local "${trial[@]}"
 printf '%s\n' "$example_id" | "$admin" cancel --local "${trial[@]}"
 ```
 
-新库的五个汇总值应全部为 0。后续单账号操作依次应为 unregistered 且 approval=none、approval=pending 并显示剩余秒数、approval=none。相同计划下 Wrangler 默认把本地状态放在 accounts/.wrangler/state。请勿把演练目录或示例 ID 用于真实账号。单独指定过 --persist-to 的实例与此演练使用的本地存储不同。
+新库的五个汇总值应全部为 0。空名单核对应额外显示 roster=verified。后续单账号操作依次应为 unregistered 且 approval=none、approval=pending 并显示剩余秒数、approval=none。相同计划下 Wrangler 默认把本地状态放在 accounts/.wrangler/state。请勿把演练目录或示例 ID 用于真实账号。单独指定过 --persist-to 的实例与此演练使用的本地存储不同。
 
 ## 远程管理
 
@@ -71,7 +72,7 @@ wrangler whoami
 
 ## 站点检查与备份恢复
 
-两个检查都只执行一条汇总查询，不读取标准输入中的账号 ID，不改变注册模式，不操作账号、批准或会话。终端显示所选站点和数据库标识，成功时再显示数量。检查可能扫描整张表，远程 D1 可能按读取行数计费。请使用与数据库版本匹配的管理工具。
+两个检查默认只执行一条汇总查询，不读取标准输入中的账号 ID。可选的[逐个核对账号与公钥](#逐个核对账号与公钥)在同一条查询中增加公开注册数据。两种模式都不改变注册模式、账号、批准或会话。终端显示所选站点和数据库标识，成功时再显示数量。检查可能扫描整张表，远程 D1 可能按读取行数计费。请使用与数据库版本匹配的管理工具。
 
 ### 上线前核对
 
@@ -106,6 +107,32 @@ wrangler whoami
 
 4. 上例应返回 `check-restore verified. accounts=2 disabled=1 sessions=3 unrevoked_sessions=0 approvals=0`。三个数值只接受不带前导零的非负十进制整数。任一预期不符、未撤销记录或残留注册批准都会阻止通过。失败时保持隔离，检查原始记录及备份，切勿调低预期数或删除会话行来通过检查。
 5. 清单数量相同无法证明每个账号、公钥和会话都正确，也不能判断是否仍有旧登录证明可以重放。按[恢复演练](../../cloud/PACKAGE.md#备份恢复演练)从最后一次接受外部写入起等待超过 180 秒，再在隔离环境用新签名测试可用账号、停用账号和旧会话。核实后方可切换流量。新登录会增加会话，之后使用 check-site 复查。
+
+### 逐个核对账号与公钥
+
+汇总只比较数量。两个人的停用状态对调、同名站点导入了其他公钥，数量仍可能正确。对最多 4096 个账号的站点，使用 **--roster-stdin** 比对独立保存的完整名单。管理员可在开通后确认用户实际完成注册，再记录用户在 iPhone 上核实的账号 ID，单独维护停用记录。不要把待用批准或尚未完成注册的申请算作已注册账号。
+
+- 从已核实的登记记录和停用台账准备名单。恢复时以快照内的账号为准，合并备份后应补记的停用。备份之后新注册但未恢复的账号应单独核查。不要从待验数据库直接生成预期名单。
+- 名单是私有管理数据。请在受保护的本机目录保存，仅管理员可读，不要提交到仓库或粘贴到聊天中。文件使用 ASCII 文本，支持 LF 或 CRLF 换行。首行由版本、完整 HTTPS 站点和十进制账号数构成。域名必须与计划完全一致，无末尾斜杠。每个账号一行，状态和 43 字符 ID 间只有一个普通空格。顺序不限，不允许重复、空行、注释或行尾空格。
+- 下面是两个虚构账号的格式示例。实际名单必须替换为本站的域名、数量和已核实的账号。
+
+```text
+devkey-roster-v1 https://devkey-accounts.example.org 2
+enabled zE7OwLWMbZsic8vPfCpwTjpRqQLhBKwwmSEEOpaBuog
+disabled 1bGkLN95k-0L6Jeqk5za68Ln6pVOpkJtxarSLRF3DFA
+```
+
+以下两条命令在上节的本地恢复库执行。假定准备好的私有文件位于 $HOME/private/devkey-roster.txt。仍须使用独立核实的恢复数量。若改用 --remote，先核实 Cloudflare 账号和实际目标库，并确认允许在本机处理该站点的全部公开注册数据。
+
+```sh
+roster="$HOME/private/devkey-roster.txt"
+"$admin" check-site --local --roster-stdin "${restore_args[@]}" < "$roster"
+"$admin" check-restore --local --roster-stdin --expect-accounts 2 --expect-disabled 1 --expect-sessions 3 "${restore_args[@]}" < "$roster"
+```
+
+两项检查都必须正常退出并显示 `roster=verified`。使用该选项时，只能通过重定向或管道提供名单。命令将原有汇总和账号 ID、公开注册公钥、停用状态放在一次只读查询中。使用与 Worker 相同的 P-256 公钥校验和站点专用 ID 算法，在本地逐项核对。预期名单不会进入 SQL。管理命令不打印成员、密钥或数据库原始回复。Wrangler 子进程会在本机处理公开注册数据，需保护日志和终端。该查询不提取会话摘要或设备公钥。
+
+若有任何差异、无效公钥、数据截断、清单不全或超限，核对失败。不要拆成若干小名单分批绕过完整性检查。保持隔离，按管理员记录追查。若站点更大，默认汇总检查仍可使用，但没有逐项核对证据。此功能不能证明手机持有相应私钥、登录通道可达或每条历史会话记录正确。完成恢复检查后再用两部测试手机分别发起全新的登录证明，检查停用和正常账号的结果。
 
 ## 验收边界
 

@@ -51,6 +51,12 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
       tests::restore_requires_closed_plan_and_canonical_expected_totals; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  for check in roster_matches_site_and_public_keys_independent_of_row_order \
+      roster_rejects_swapped_status_keys_and_wrong_site_with_equal_totals \
+      roster_requires_complete_bounded_canonical_input_and_consistent_response \
+      roster_uses_one_static_query_without_input_or_session_credentials; do
+    grep -Fxq "test tests::roster_checks::$check ... ok" "$work/tests.log"
+  done
   python3 -I .github/kit/check-accounts.py
   for check in mcp_input::tests::cancelled_wait_drains_racing_decision_and_requires_separate_ack \
       mcp_input::tests::wait_keeps_partial_host_frames_bounded_across_decisions \

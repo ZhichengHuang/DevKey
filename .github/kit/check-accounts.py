@@ -61,8 +61,8 @@ def check(root, directory):
 
     # Inspect a real SQLite snapshot through the CLI, using a separate
     # branch of the simulated Wrangler transport with query_only enabled.
-    def inspect(action, expected, *counts, remote=False, changed=False):
-        flags = []
+    def inspect(action, expected, *counts, remote=False, changed=False, roster=None):
+        flags = [] if roster is None else ["--roster-stdin"]
         if counts:
             assert len(counts) == 3
             for field, n in zip(["accounts", "disabled", "sessions"], counts):
@@ -78,9 +78,9 @@ def check(root, directory):
         try:
             result = subprocess.run([bins / "devkey-accounts", action,
                                      "--remote" if remote else "--local", *flags, *args],
-                                    cwd=directory, env=settings, stdin=subprocess.DEVNULL,
+                                    cwd=directory, env=settings, input=roster or "",
                                     capture_output=True, text=True, timeout=10)
-            assert all(v not in result.stdout + result.stderr for v in (first, second, "canary"))
+            assert all(v not in result.stdout + result.stderr for v in (first, second, "canary", *sensitive))
             if expected is None:
                 assert result.returncode != 0 and not result.stdout
             else:
@@ -95,7 +95,14 @@ def check(root, directory):
         for i, path in enumerate(sorted((root / "cloud/migrations").glob("*.sql")), 1):
             db.execute("INSERT INTO d1_migrations VALUES (?,?)", (i, path.name))
     empty = "check-site verified. accounts=0 disabled=0 sessions=0 unrevoked_sessions=0 approvals=0"
+    sensitive = []
+    header = "devkey-roster-v1 https://devkey-accounts.example.org "
     inspect("check-site", empty)
+    inspect("check-site", empty+" roster=verified", roster=header+"0\n")
+    inspect("check-site", None, roster="")
+    inspect("check-site", None, roster=header+"1\n")
+    inspect("check-site", None, roster=header+"0\n", changed=True)
+    inspect("check-site", None, roster=header.replace("example.org", "another.org")+"0\n")
     inspect("check-site", None, changed=True)
     inspect("check-restore", None, 0, 0, 0)  # Approved registration is still configured.
 
@@ -199,6 +206,48 @@ def check(root, directory):
     inspect("check-restore", None, 2, 1, 3)
     inspect("check-restore", "check-restore verified. accounts=2 disabled=1 sessions=2 unrevoked_sessions=0 approvals=0",
             2, 1, 2, remote=True)
+    # Use fixed public P-256 points and independently derive the account IDs.
+    import hashlib
+    import base64
+    def account_id(key):
+        raw = b"devkey.account.v1\0https://devkey-accounts.example.org\0" + base64.b64decode(key)
+        return base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+
+    key_a = "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU="
+    key_b = "BHzyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E="
+    a, b = account_id(key_a), account_id(key_b)
+    sensitive = [a, b, key_a, key_b]
+    original = "\n".join(db.iterdump())
+    with db:
+        db.execute("DELETE FROM sessions")
+        db.execute("DELETE FROM accounts")
+        db.executemany("INSERT INTO accounts VALUES (?,?,1,?)", [(a,key_a,0),(b,key_b,1)])
+    roster = header+f"2\ndisabled {b}\nenabled {a}\n"
+    totals = " verified. accounts=2 disabled=1 sessions=0 unrevoked_sessions=0 approvals=0"
+    inspect("check-site", "check-site"+totals+" roster=verified", roster=roster)
+    inspect("check-restore", "check-restore"+totals+" roster=verified", 2, 1, 0, remote=True, roster=roster)
+    inspect("check-restore", None, 2, 1, 0, roster=roster.replace(a,b))
+    inspect("check-restore", None, 2, 1, 1, roster=roster)
+    with db:
+        db.execute("UPDATE accounts SET disabled=1-disabled")
+    inspect("check-restore", "check-restore"+totals, 2, 1, 0)
+    inspect("check-restore", None, 2, 1, 0, roster=roster)
+    with db:
+        db.execute("UPDATE accounts SET disabled=1-disabled")
+        db.execute("UPDATE accounts SET public_key='temp' WHERE disabled=0")
+        db.execute("UPDATE accounts SET public_key=? WHERE disabled=1", (key_a,))
+        db.execute("UPDATE accounts SET public_key=? WHERE disabled=0", (key_b,))
+    inspect("check-site", "check-site"+totals)
+    inspect("check-site", None, roster=roster)
+    inspect("check-restore", None, 2, 1, 0, roster=roster)
+    with db:
+        db.execute("UPDATE accounts SET public_key='private-response-canary' WHERE disabled=1")
+    inspect("check-site", None, roster=roster)
+    db.close()
+    (directory / "state").unlink()
+    db = sqlite3.connect(directory / "state")
+    db.executescript(original)
+    print("Verified site-bound roster, swapped account status, mismatched keys and private output.")
     snapshot = "\n".join(db.iterdump())
     for corrupt in [
         "UPDATE d1_migrations SET name='unexpected' WHERE id=2",
