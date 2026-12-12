@@ -781,6 +781,94 @@ fn local_grant_pipe_and_encrypted_phone_approval() {
     );
     wait_for(|| models.0.try_wait().unwrap().is_some());
     assert!(!models.0.wait().unwrap().success());
+
+    wait_for(|| status()["grants"].as_array().unwrap().is_empty());
+    use std::io::Read;
+    use std::os::unix::{fs::PermissionsExt, net::UnixStream};
+    // Never use a real credential, even when testing the installed Mac app.
+    let file = fs::File::create(home.0.join("descriptor")).unwrap();
+    assert!(
+        !home
+            .command()
+            .args(["models-http", "openai", "no file"])
+            .stdout(file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(fs::metadata(home.0.join("descriptor")).unwrap().len(), 0);
+    for mode in ["bad-ticket", "caller-key", "disconnect", "deny"] {
+        let mut consumer = home.spawn(&["models-http", "openai", "Local HTTP test"]);
+        let start: Value = serde_json::from_str(&consumer.line()).unwrap();
+        let path = PathBuf::from(start["socket"].as_str().unwrap());
+        assert_eq!(path.parent(), Some(home.0.as_path()));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let ticket = start["ticket"].as_str().unwrap();
+        let supplied = if mode == "bad-ticket" {
+            "wrong"
+        } else {
+            ticket
+        };
+        let extra = if mode == "caller-key" {
+            "Authorization: Bearer rejected\r\n"
+        } else {
+            ""
+        };
+        let mut http = UnixStream::connect(&path).unwrap();
+        http.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(http,"GET /v1/models HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\nX-DevKey-Ticket: {supplied}\r\n{extra}\r\n").unwrap();
+        wait_for(|| !path.exists());
+        assert!(UnixStream::connect(&path).is_err());
+        if matches!(mode, "disconnect" | "deny") {
+            wait_for(|| !status()["grants"].as_array().unwrap().is_empty());
+            let grant = status();
+            assert!(!grant.to_string().contains(ticket));
+            let scope: Scope = serde_json::from_value(grant["grants"][0]["scope"].clone()).unwrap();
+            assert_eq!(scope.operation, "gateway.models");
+            assert_eq!(
+                scope.resource,
+                devkey_protocol::catalog::Provider::Openai.resource("demo")
+            );
+            if mode == "disconnect" {
+                drop(http);
+                wait_for(|| status()["grants"].as_array().unwrap().is_empty());
+                support::encrypted(
+                    pin,
+                    addr,
+                    &signed(&approver, "models", &scope.id, &scope.message("models")),
+                    403,
+                );
+            } else {
+                support::encrypted(
+                    pin,
+                    addr,
+                    &signed(&approver, "deny", &scope.id, &scope.message("deny")),
+                    200,
+                );
+                let mut result = String::new();
+                http.read_to_string(&mut result).unwrap();
+                assert!(result.starts_with("HTTP/1.1 502 "));
+                assert!(result.ends_with(r#"{"error":"catalog_unavailable"}"#));
+                assert!(!result.contains(ticket));
+            }
+        } else {
+            let mut result = String::new();
+            http.read_to_string(&mut result).unwrap();
+            assert!(result.starts_with("HTTP/1.1 400 "));
+            assert!(!result.contains(ticket));
+        }
+        wait_for(|| consumer.0.try_wait().unwrap().is_some());
+        assert!(!consumer.0.wait().unwrap().success());
+        wait_for(|| status()["grants"].as_array().unwrap().is_empty());
+        assert!(
+            !fs::read_to_string(home.0.join("audit.jsonl"))
+                .unwrap()
+                .contains(ticket)
+        );
+    }
     assert!(
         !fs::read_to_string(home.0.join("audit.jsonl"))
             .unwrap()

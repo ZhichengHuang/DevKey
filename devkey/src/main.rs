@@ -23,6 +23,7 @@ mod approval_wait;
 mod deploy;
 mod devices;
 mod grant_mcp;
+mod models_http;
 mod notify;
 mod pauses;
 mod storage;
@@ -241,6 +242,15 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
                         if next?.is_empty() { break; }
                         wait.await
                     }
+                }
+            } else if req["kind"] == "tool" && req["name"] == "provider_read_models" {
+                // A Keychain dialog may still be open after the requester
+                // exits. Cancel the continuation and retire this session.
+                // Never allow pipelining during an external read.
+                tokio::select! {
+                    biased;
+                    _ = peer.fill_buf() => break,
+                    result = dispatch(&shared, &session, req) => result,
                 }
             } else {
                 dispatch(&shared, &session, req).await
@@ -567,7 +577,7 @@ fn tools() -> Vec<Value> {
  }).collect()
 }
 // Uses the same authority and exact operation as the two MCP tools.
-async fn models(sock: &Path, provider: &str, reason: &str) -> Result<()> {
+async fn models(sock: &Path, provider: &str, reason: &str) -> Result<Value> {
     async fn tool(peer: &mut BufReader<UnixStream>, name: &str, args: Value) -> Result<Value> {
         let response = exchange(peer, json!({"kind":"tool","name":name,"args":args})).await?;
         if let Some(message) = response["error"].as_str() {
@@ -605,8 +615,7 @@ async fn models(sock: &Path, provider: &str, reason: &str) -> Result<()> {
     }
     let reply = tool(&mut peer, "provider_read_models", args).await?;
     tool(&mut peer, "mac_finish", json!({})).await?;
-    println!("{reply}");
-    Ok(())
+    Ok(reply)
 }
 // A human-run smoke test: keep the bearer token inside this process and
 // close the connection once verified. No external provider is contacted.
@@ -962,7 +971,12 @@ async fn main() -> Result<()> {
         }
         "mcp" => mcp(Mcp::Mac(BufReader::new(UnixStream::connect(&sock).await?))).await?,
         "models" if !system && args.len() == 3 => {
-            timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??
+            let reply =
+                timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??;
+            println!("{reply}");
+        }
+        "models-http" if !system && args.len() == 3 => {
+            models_http::run(&home, &args[1], &args[2]).await?
         }
         "grant-status" if !system && args.len() <= 2 => {
             grant_status(
@@ -1001,7 +1015,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | models PROVIDER REASON | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-network | status | stop | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())
