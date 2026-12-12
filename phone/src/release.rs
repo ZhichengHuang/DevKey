@@ -31,12 +31,18 @@ impl Review {
             opened: nsh_core::time::now(),
         })
     }
-    fn live(&self, at: u64) -> bool {
+    fn remaining(&self, at: u64) -> u64 {
         let tick = nsh_core::time::now();
-        at >= self.seen
-            && self.request.pending_at(at)
-            && tick >= self.opened
-            && tick.duration_since(self.opened).as_secs() < self.request.expires() - self.seen
+        if at < self.seen || tick < self.opened {
+            return 0;
+        }
+        let elapsed = tick.duration_since(self.opened).as_secs();
+        self.request
+            .expires()
+            .saturating_sub(at.max(self.seen.saturating_add(elapsed)))
+    }
+    fn live(&self, at: u64) -> bool {
+        self.remaining(at) > 0
     }
     fn decide(&self, decision: Decision) -> Result<String> {
         ensure!(
@@ -93,6 +99,29 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                 clear();
                 note.set("已离开前台，请重新粘贴并核对。".into());
             });
+        }
+    });
+    let remaining = signal(0u64);
+    let timer = stored(None::<Spawned<()>>);
+    effect(move || {
+        if let Some(task) = timer.replace(None) {
+            task.cancel();
+        }
+        if let Some(review) = row.get() {
+            remaining.set(review.remaining(now()));
+            timer.replace(Some(owner.run(|| {
+                set_interval(std::time::Duration::from_secs(1), move || {
+                    if row.get().as_ref() != Some(&review) {
+                        return;
+                    }
+                    let left = review.remaining(now()).min(remaining.get());
+                    remaining.set(left);
+                    if left == 0 {
+                        clear();
+                        note.set("发布申请已到期，请在发布端核对状态。".into());
+                    }
+                })
+            })));
         }
     });
     let active = move || open.get() && lifecycle() == Lifecycle::Active;
@@ -222,7 +251,8 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                         .child(text(format!("目标域名\n{}\nWorker\n{}",wrap(&r.rule.host),wrap(&r.rule.worker))))
                         .child(text(format!("GitHub\n{}\n{BRANCH}\n{WORKFLOW}\n运行 {} · 第 {} 次",wrap(&r.rule.repository),r.run,r.attempt)))
                         .child(text(format!("提交\n{}\nZIP SHA-256\n{}",wrap(&r.sha),wrap(&r.artifact))))
-                        .child(text(format!("申请\n{}\n到期 Unix 秒 {}",wrap(&r.id),r.expires())))
+                        .child(text(format!("申请\n{}",wrap(&r.id))))
+                        .child(text(move || format!("剩余核对时间 {} 分 {} 秒",remaining.get()/60,remaining.get()%60)))
                         .child(text("批准仅一次，签名后最多 5 分钟有效。拒绝会阻止此规则再次申请同一提交。只交回一个决定，发布端以首次有效决定为准。"))
                         .child(decision(review.clone(),Decision::Approve))
                         .child(decision(review,Decision::Reject))
@@ -395,6 +425,137 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(app.screen().clipboard(), Some(value.as_str()));
         assert!(!app.shows("签名批准此构件"));
+        Ok(())
+    }
+
+    #[test]
+    fn release_countdown_removes_expired_controls() -> Result<()> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<crate::App>());
+        config.clock = nsh_core::time::Clock::manual(std::time::UNIX_EPOCH);
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("离线发布审批").unwrap();
+        app.press("离线发布审批").unwrap();
+        app.wait_for("粘贴发布申请").unwrap();
+        let value = Request {
+            created: now() - 880,
+            ..sample()
+        }
+        .encode()?;
+        app.set_clipboard(Some(value.clone()));
+        app.press("粘贴发布申请").unwrap();
+        app.wait_for("签名批准此构件").unwrap();
+        app.fast_forward(std::time::Duration::from_secs(21))
+            .unwrap();
+        app.wait_for("发布申请已到期，请在发布端核对状态。")
+            .unwrap();
+        assert!(!app.shows("签名批准此构件") && !app.shows("签名拒绝此提交"));
+        assert_eq!(app.screen().clipboard(), Some(value.as_str()));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the locally built devkey-review, a fresh private directory and an accounts ZIP"]
+    fn offline_review_with_cli() -> Result<()> {
+        use anyhow::Context;
+        use std::{
+            env, fs,
+            io::Write,
+            path::PathBuf,
+            process::{Command, Stdio},
+        };
+        let cli = PathBuf::from(env::var_os("DEVKEY_REVIEW_BIN").context("missing binary")?);
+        let artifact = PathBuf::from(env::var_os("DEVKEY_REVIEW_ZIP").context("missing package")?);
+        let dir =
+            PathBuf::from(env::var_os("DEVKEY_REVIEW_DIR").context("missing private directory")?);
+        ensure!(
+            cli.is_absolute()
+                && artifact.is_absolute()
+                && dir.is_absolute()
+                && !dir.try_exists()?,
+            "new private gate required"
+        );
+        let invoke = |action: &str, args: &[&str], value: &str, ok: bool| -> Result<String> {
+            let mut proc = Command::new(&cli)
+                .arg(action)
+                .arg(&dir)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            proc.stdin.take().unwrap().write_all(value.as_bytes())?;
+            let out = proc.wait_with_output()?;
+            ensure!(
+                out.status.success() == ok && (ok || out.stdout.is_empty()),
+                "unexpected {action} outcome"
+            );
+            Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
+        };
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                crate::App,
+            >()))
+            .unwrap();
+        app.wait_for("离线发布审批").unwrap();
+        app.press("离线发布审批").unwrap();
+        app.wait_for("复制专用发布公钥").unwrap();
+        app.press("复制专用发布公钥").unwrap();
+        app.wait_for(&format!(
+            "text:发布公钥已复制，向发布端核对指纹\n{}",
+            wrap(&fingerprint(false)?.1)
+        ))
+        .unwrap();
+        let key = app.screen().clipboard().unwrap();
+        assert_eq!(
+            invoke(
+                "init",
+                &["owner/project", "review.example.org", "staging"],
+                key,
+                true
+            )?,
+            digest(key.as_bytes())
+        );
+        let zip = artifact.to_str().unwrap();
+        for (sha, approve) in [("ab".repeat(20), false), ("cd".repeat(20), true)] {
+            let request = invoke("request", &[&sha, "178", "2", zip], "", true)?;
+            let r = Request::parse(&request)?;
+            assert_eq!(r.artifact, digest(&fs::read(&artifact)?));
+            app.set_clipboard(Some(request));
+            app.press("粘贴发布申请").unwrap();
+            app.wait_for("签名批准此构件").unwrap();
+            app.press(if approve {
+                "签名批准此构件"
+            } else {
+                "签名拒绝此提交"
+            })
+            .unwrap();
+            let kind = if approve { "批准" } else { "拒绝" };
+            app.wait_for(&format!(
+                "text:已复制{kind}签名。请通过可信渠道交给发布端并核实状态。"
+            ))
+            .unwrap();
+            let receipt = app.screen().clipboard().unwrap();
+            let state: serde_json::Value =
+                serde_json::from_str(&invoke("record", &[], receipt, true)?)?;
+            assert_eq!(
+                state["status"],
+                if approve { "approved" } else { "rejected" }
+            );
+            invoke("record", &[], receipt, false)?;
+            let args = [r.id.as_str(), &sha, "178", "2", zip];
+            invoke("export", &args, "", approve)?;
+            invoke("export", &args, "", false)?;
+            let published = dir.join(format!("{}.zip", r.id));
+            if approve {
+                assert_eq!(fs::read(&artifact)?, fs::read(published)?);
+            } else {
+                assert!(!published.try_exists()?);
+                invoke("request", &[&sha, "179", "1", zip], "", false)?;
+            }
+        }
+        println!(
+            "Verified offline iPhone UI and review CLI with test keys, denial, one export and replay refusal."
+        );
         Ok(())
     }
 }
