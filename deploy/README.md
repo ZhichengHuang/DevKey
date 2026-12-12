@@ -1,4 +1,100 @@
-# 为独立站点生成部署模板
+# 为独立站点配置 Cloudflare
+
+只用 iPhone 审批一台 Mac 的预览任务时，准备一个本地管理的 Cloudflare Tunnel 即可。账号 Worker、D1 和系统桥都可单独选装。工具在 macOS 或 Linux 上离线生成并复核配置，不创建隧道、不部署 Worker，也不需要 API Token 或私钥。还没有资源编号时，可先[生成通用模板](#生成通用模板)。
+
+## 按设备生成配置
+
+从可信来源下载开发验证包，在解压后的 DevKey 目录核对 `shasum -a 256 -c SHA256SUMS`。使用稳定版 Rust 构建工具。若在 Git 仓库根目录运行，去掉 `source/` 前缀。请把计划放在仓库外由当前用户控制的目录下。
+
+```sh
+cargo build --locked --offline --manifest-path source/deploy/Cargo.toml --target-dir "$HOME/.cache/devkey-site"
+tool="$HOME/.cache/devkey-site/debug/devkey-site"
+```
+
+### 一台 Mac 的预览桥
+
+先在自己的 Cloudflare 账号核对区域，准备独立的本地管理隧道。若已有未绑定其他服务的专用隧道，直接使用其 UUID。若需新建，下面两条命令会登录 Cloudflare、创建远程隧道并在本机保存凭据。仅在管理该区域的可信电脑上执行，已有有效登录时跳过第一条。先确认隧道名称未使用。
+
+```sh
+cloudflared tunnel login
+cloudflared tunnel create devkey-preview-studio
+```
+
+管理证书 cert.pem 可以管理多个隧道，请与单个隧道的凭据分开保护。仅运行隧道的 Mac 只需相应的 UUID.json。输入隧道 UUID，保留凭据 JSON 在 Mac 上，不要粘贴文件内容。示例使用 `example.com`，请换成自己的区域名。使用 Bash 或 zsh，在同一终端运行。下面的命令不需要管理员权限。
+
+```sh
+zone=example.com
+plan="$HOME/devkey-preview"
+printf '预览隧道 UUID > '
+read -r preview_id
+args=("$zone" "$plan" --preview studio "$preview_id" "$HOME/.cloudflared")
+"$tool" prepare "${args[@]}"
+cat "$plan/hosts.tsv"
+"$tool" check "${args[@]}"
+```
+
+每一步都要先确认成功。得到 `preview-studio/tunnel.yml`，只允许 `devkey-mac-studio.example.com` 的 `/devkey/v2` 进入 127.0.0.1 的 8791 端口。隧道凭据文件应为指定目录中的 `<隧道 UUID>.json`，由运行 cloudflared 的用户私有。工具不读取或复制该文件。核对[加密桥部署要求](../docs/bridge.md#cloudflare-tunnel-部署示例)，再用 cloudflared 做本地路由检查。
+
+```sh
+cfg="$plan/preview-studio/tunnel.yml"
+cloudflared tunnel --config "$cfg" ingress validate
+cloudflared tunnel --config "$cfg" ingress rule "https://devkey-mac-studio.$zone/devkey/v2"
+cloudflared tunnel --config "$cfg" ingress rule "https://devkey-system-studio.$zone/devkey/v2"
+cloudflared tunnel --config "$cfg" ingress rule "https://devkey-mac-studio.$zone/"
+```
+
+只应有第一条匹配 8791，其他两条均应匹配 404。核对 `edge-rules.txt`，按主机验证 WAF、限流、禁用缓存和禁止重定向。确认域名及证书无冲突后再单独绑定隧道。Mac 扫码配对页面要填写 `hosts.tsv` 中对应的主机名。已配对的旧域名不会自动迁移，换域名后须重新核对设备和指纹。
+
+### 绑定预览域名和停用
+
+完成以上检查，确认 Mac 上的 DevKey 预览桥正在运行，先在本机验证配对配置。下面第一条命令会在 Cloudflare 创建 CNAME，第二条会启动对外连接。只在测试域名未被占用、已配置边缘规则且获得区域管理授权时执行。使用本节对应的预览计划。切勿覆盖原有 DNS，若路由命令报错请先停止并核对现有记录。
+
+```sh
+env -u TUNNEL_FORCE_PROVISIONING_DNS cloudflared tunnel route dns "$preview_id" "devkey-mac-studio.$zone"
+cloudflared tunnel --config "$cfg" run "$preview_id"
+```
+
+保持前台运行。从 iPhone 蜂窝网络通过[扫码连接](../docs/bridge.md#扫码连接-mac)确认正确的预览 Mac 和指纹。首次测试先拒绝一次申请，再做一次模拟审批并核对恢复结果。按[已配对设备验收](../docs/paired.md)记录结果。出现异常时在 Mac 主动撤销任务并核实恢复，按 Control-C 停止前台连接。若不再使用，请在 Cloudflare 控制台核实 CNAME 仍指向刚创建的隧道，单独解除该绑定。停止进程不会自动清除 DNS 或撤销手机配对。
+
+### 多台 Mac 和独立注册
+
+已有隧道可沿用上一节的 `zone` 和 `preview_id`。下例为两台 Mac 的预览桥与一个独立账号服务创建新计划。请按实际情况替换第二台 Mac 的凭据目录、Worker 名、D1 名和限流命名空间。若只部署账号服务，可移除两项 `--preview`。新 D1 需先在自己的账号创建，已有实例先备份。
+
+```sh
+plan="$HOME/devkey-team"
+printf '第二台 Mac 的独立预览隧道 UUID > '
+read -r air_id
+printf '独立 D1 数据库 UUID > '
+read -r database_id
+args=("$zone" "$plan"
+  --preview studio "$preview_id" "$HOME/.cloudflared"
+  --preview air "$air_id" "/Users/Example/.cloudflared"
+  --accounts devkey-stage devkey-stage-db "$database_id" 28170)
+"$tool" prepare "${args[@]}"
+cat "$plan/hosts.tsv"
+unzip -n DevKey-accounts.zip -d "$plan/accounts"
+(cd "$plan/accounts" && shasum -a 256 -c SHA256SUMS)
+"$tool" check "${args[@]}"
+(cd "$plan/accounts" && npx wrangler@4.173.1 deploy --dry-run --config wrangler.toml)
+```
+
+此时已有私有 `accounts/wrangler.toml`，不要再用样例覆盖。预演应显示专用数据库、AUTH_LIMIT、账号域名对应的 AUDIENCE 和 closed。使用 [Worker 首次上线流程](../cloud/PACKAGE.md#首次上线)核对账号、迁移与部署，命令中的数据库名必须换成计划中的名称。预演不验证数据库归属。切换至按账号批准注册时须另行复核并部署，初始配置检查会报告这个修改。
+
+| 选项 | 每项参数 | 域名和隔离要求 |
+| --- | --- | --- |
+| `--preview` | Mac 标签、隧道 UUID、绝对凭据目录 | `devkey-mac-<标签>.<区域>`，只用 8791 |
+| `--system` | Mac 标签、另一条隧道 UUID、绝对凭据目录 | `devkey-system-<标签>.<区域>`，只用 8792。仅在隔离 Mac 完成签名、公证、安装和本机验收后单独添加 |
+| `--accounts` | Worker 名、D1 名、D1 UUID、限流命名空间 | 每份计划最多一次。使用 `devkey-accounts.<区域>`，与桥分开。命名空间使用 1 至 4294967295 的十进制数，无前导零 |
+
+每台 Mac 只取对应模式的 `tunnel.yml`。同一计划中每个 UUID 只能出现一次。标签和资源名以小写英文字母开始，仅用小写英文字母、数字和中划线，结尾不能是中划线，最长 48 字符。标签会出现在公开 DNS，避免使用个人信息。凭据目录按目标 Mac 填写，支持字母、数字、内部空格、点、中划线和下划线，不能有相对路径段或尾部斜杠。使用独立的测试区域，按目标主机重复路由检查。每台手机最多保留 8 条连接。
+
+### 检查范围和回退
+
+`prepare` 要求新目录，按目录 0700、文件 0600 写入。参数错误不会生成文件，磁盘或权限错误可能留下不完整目录，此时不要上线。使用另一新目录重做。`check` 按相同的资源清单重新计算配置，检查内容、权限位、归属一致性、链接和多余的桥目录。它不会修复文件。Worker 目录只核对 wrangler.toml，其余内容用包内校验清单另验。检查期间请勿并发修改目录。工具不验证上级目录、ACL、UUID 的实际归属、凭据是否存在或 DNS、TLS 和线上规则。规划文件含设备目录与资源编号，请保留在本地。
+
+变更前保留旧计划。按下方[逐项启用与回退](#逐项启用与回退)处理。回退时先确认授权与网络恢复，再停止相应的隧道。请勿把同一个主机名指向两台 Mac，切勿将系统桥凭据复制到普通预览机。
+
+## 生成通用模板
 
 在解压的 DevKey 验证包根目录运行。需要稳定版 Rust 和 Cargo。将 `example.com` 改为自己管理的 Cloudflare 区域名，输出路径的父目录必须存在。命令仅在本地生成四份模板，不请求账号凭据，不检查域名归属或现有 DNS，不会创建远程资源。
 

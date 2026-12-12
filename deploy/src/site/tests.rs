@@ -1,0 +1,211 @@
+use super::*;
+use std::{
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+};
+
+const ZONE: &str = "Example.Org";
+const A: &str = "a1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2";
+const B: &str = "b1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2";
+const C: &str = "c1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2";
+const ROOT: &str = "/Users/Example User/.cloudflared";
+const PREVIEW: &[&str] = &["--preview", "studio", A, ROOT];
+const SYSTEM: &[&str] = &["--system", "studio", B, ROOT];
+const DB: &[&str] = &[
+    "--accounts",
+    "staging-worker",
+    "staging-database",
+    C,
+    "28170",
+];
+
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new() -> Self {
+        let path = env!("CARGO_PKG_NAME");
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("{path}-{}-{unique}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn independent_sites_select_only_requested_services() {
+    let plan = Plan::build(ZONE, PREVIEW).unwrap();
+    assert_eq!(plan.files.len(), 4);
+    assert_eq!(plan.hosts.len(), 1);
+    let yml = &plan.files["preview-studio/tunnel.yml"];
+    assert!(yml.contains(&format!("credentials-file: '{ROOT}/{A}.json'")));
+    assert!(yml.contains("hostname: devkey-mac-studio.example.org\n    path: ^/devkey/v2$\n    service: http://127.0.0.1:8791\n  - service: http_status:404\n"));
+    for value in plan.files.values() {
+        assert!(
+            !value.contains("system") && !value.contains("accounts") && !value.contains("8792")
+        );
+    }
+    let plan = Plan::build(ZONE, DB).unwrap();
+    assert_eq!(plan.hosts.len(), 1);
+    let config = &plan.files["accounts/wrangler.toml"];
+    for needle in [
+        "name = \"staging-worker\"",
+        "database_name = \"staging-database\"",
+        C,
+        "namespace_id = \"28170\"",
+        "REGISTRATION = \"closed\"",
+        "workers_dev = false",
+        "preview_urls = false",
+        "AUDIENCE = \"https://devkey-accounts.example.org\"",
+        "custom_domain = true",
+        "AUTH_LIMIT",
+    ] {
+        assert!(config.contains(needle), "{needle}");
+    }
+    assert!(!config.contains("REPLACE") && !config.contains("[build]"));
+    assert!(!plan.files["edge-rules.txt"].contains("/devkey/v2"));
+}
+
+#[test]
+fn tunnel_routes_separate_macs_modes_and_accounts() {
+    let air: &[&str] = &[
+        "--preview",
+        "air",
+        "d1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2",
+        "/Users/演示/.cloudflared",
+    ];
+    let p = Plan::build(ZONE, &[DB, PREVIEW, air, SYSTEM].concat()).unwrap();
+    let other = Plan::build("example.org", &[air, SYSTEM, PREVIEW, DB].concat()).unwrap();
+    assert_eq!(p.files, other.files);
+    assert_eq!(p.hosts.len(), 4);
+    let rules = &p.files["edge-rules.txt"];
+    assert_eq!(rules.matches("http.host eq").count(), 4);
+    assert_eq!(rules.matches("http.request.method ne \"POST\"").count(), 4);
+    assert_eq!(rules.matches("http.request.uri.query ne \"\"").count(), 4);
+    assert_eq!(rules.matches("/devkey/v2").count(), 3);
+    for path in ACCOUNT_ROUTES {
+        assert_eq!(rules.matches(&format!("\"{path}\"")).count(), 1);
+    }
+    let system = &p.files["system-studio/tunnel.yml"];
+    assert!(system.contains("devkey-system-studio.example.org"));
+    assert!(system.contains("127.0.0.1:8792") && !system.contains("8791"));
+    assert!(!system.contains(A));
+    assert!(p.files["preview-air/tunnel.yml"].contains("devkey-mac-air.example.org"));
+    for data in [rules, &p.files["hosts.tsv"]] {
+        for private in [A, B, C, ROOT] {
+            assert!(!data.contains(private));
+        }
+    }
+}
+
+#[test]
+fn untrusted_identifiers_and_duplicates_fail_before_writing() {
+    for args in [
+        vec![],
+        vec!["--preview", "air", A],
+        vec!["--unknown"],
+        [DB, DB].concat(),
+        [PREVIEW, PREVIEW].concat(),
+        [PREVIEW, &["--preview", "studio", B, ROOT]].concat(),
+        [DB, &["--preview", "studio", C, ROOT]].concat(),
+    ] {
+        assert!(Plan::build(ZONE, &args).is_err());
+    }
+    assert!(
+        Plan::build(
+            ZONE,
+            &[PREVIEW, &["--system", "studio", &A.to_uppercase(), ROOT]].concat()
+        )
+        .is_err()
+    );
+    for id in [
+        "secret",
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-0000-0000-000000000000",
+        "a1f7c798-bbdc-4a71-9a11-d3c2e1b81bdx",
+    ] {
+        assert!(Plan::build(ZONE, &["--preview", "air", id, ROOT]).is_err());
+    }
+    for name in [
+        "../name",
+        "A",
+        "a-",
+        "a: true",
+        "foo.bar",
+        "a_",
+        "a\nroute",
+        &"z".repeat(49),
+    ] {
+        assert!(Plan::build(ZONE, &["--system", name, A, ROOT]).is_err());
+        assert!(Plan::build(ZONE, &["--accounts", name, "db", C, "22"]).is_err());
+    }
+    for ns in ["", "0", "1.5", "00", "-1", "2\n", "4294967296"] {
+        assert!(Plan::build(ZONE, &["--accounts", "worker", "db", C, ns]).is_err());
+    }
+    for dir in [
+        "~/tunnel",
+        "../a",
+        "/Users/../a",
+        "/a/",
+        "//path",
+        "/path'",
+        "/dir\nkey: value",
+        "/x\t",
+        "/$HOME",
+    ] {
+        assert!(Plan::build(ZONE, &["--preview", "air", A, dir]).is_err());
+    }
+    let tmp = Tmp::new();
+    let dest = tmp.0.join("plan");
+    let result = run(&[
+        "prepare".into(),
+        ZONE.into(),
+        dest.clone().into_os_string(),
+        "--preview".into(),
+        "air".into(),
+        "private-canary".into(),
+        ROOT.into(),
+    ]);
+    assert!(!result.unwrap_err().contains("canary") && !dest.exists());
+}
+
+#[test]
+fn verification_rejects_changed_files_extra_tunnels_and_links() {
+    let tmp = Tmp::new();
+    let dest = tmp.0.join("plan");
+    let p = Plan::build(ZONE, &[DB, PREVIEW].concat()).unwrap();
+    p.save(&dest).unwrap();
+    p.check(&dest).unwrap();
+    assert!(p.save(&dest).is_err());
+    fs::create_dir(dest.join("accounts/build")).unwrap();
+    p.check(&dest).unwrap();
+    let extra = dest.join("system-other");
+    fs::create_dir(&extra).unwrap();
+    assert!(p.check(&dest).is_err());
+    fs::remove_dir(extra).unwrap();
+    let path = dest.join("preview-studio/tunnel.yml");
+    let saved = fs::read_to_string(&path).unwrap();
+    fs::write(&path, saved.replace("8791", "8792")).unwrap();
+    assert!(p.check(&dest).is_err());
+    fs::write(&path, &saved).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(p.check(&dest).is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    p.check(&dest).unwrap();
+    let copy = tmp.0.join("copy");
+    fs::hard_link(&path, &copy).unwrap();
+    assert!(p.check(&dest).is_err());
+    fs::remove_file(&path).unwrap();
+    symlink(&copy, &path).unwrap();
+    assert!(p.check(&dest).is_err());
+    assert_eq!(fs::read_to_string(copy).unwrap(), saved);
+    let link = tmp.0.join("link");
+    symlink(&dest, &link).unwrap();
+    assert!(p.check(&link).is_err());
+}

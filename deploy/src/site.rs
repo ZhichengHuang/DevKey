@@ -1,0 +1,293 @@
+//! Prepare or compare a private deployment plan. No credentials or network I/O.
+use crate::{ACCOUNT_ROUTES, block, valid_zone, worker};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    fs,
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::Path,
+};
+
+pub const USAGE: &str = "devkey-site prepare|check ZONE DIRECTORY [--accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE] [--preview MAC TUNNEL_UUID CREDENTIALS_DIRECTORY] [--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY]";
+type Result<T> = std::result::Result<T, &'static str>;
+const MISMATCH: &str =
+    "Configuration missing, changed or unsafe. Compare the private files with a fresh plan.";
+const WRITE: &str = "Cannot create private files. Use a new directory with an existing parent. Do not deploy a partial plan.";
+
+#[derive(Default)]
+struct Plan {
+    // Generated names only. The CLI cannot choose the relative output paths.
+    files: BTreeMap<String, String>,
+    ids: BTreeSet<String>,
+    hosts: BTreeMap<String, (String, String)>,
+}
+
+fn label(value: &str) -> bool {
+    (1..=48).contains(&value.len())
+        && value.starts_with(|c: char| c.is_ascii_lowercase())
+        && !value.ends_with('-')
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn credentials_directory(dir: &str) -> bool {
+    dir.starts_with('/')
+        && dir.len() <= 960
+        && dir.split('/').skip(1).all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part.trim() == part
+                && part.len() <= 255
+                && part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " ._-".contains(c))
+        })
+}
+
+impl Plan {
+    fn reserve(&mut self, value: &str) -> Result<String> {
+        let id = value.to_ascii_lowercase();
+        if id.len() != 36
+            || !id.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+            || id == "00000000-0000-0000-0000-000000000000"
+            || matches!(
+                id.as_str(),
+                "00000000-0000-4000-8000-000000000001" | "00000000-0000-4000-8000-000000000002"
+            )
+        {
+            return Err("Expected a UUID from Cloudflare, not an example, token or file.");
+        }
+        if !self.ids.insert(id.clone()) {
+            return Err("Each tunnel and database must have a distinct ID.");
+        }
+        Ok(id)
+    }
+
+    fn accounts(
+        &mut self,
+        zone: &str,
+        name: &str,
+        database: &str,
+        id: &str,
+        namespace: &str,
+    ) -> Result<()> {
+        if self.hosts.contains_key("accounts") {
+            return Err("Only one account service is allowed per plan.");
+        }
+        if !label(name)
+            || !label(database)
+            || namespace.starts_with('0')
+            || !namespace.bytes().all(|b| b.is_ascii_digit())
+            || namespace.parse::<u32>().is_err()
+        {
+            return Err(
+                "Invalid Worker name, database name or positive numeric rate limit namespace.",
+            );
+        }
+        let id = self.reserve(id)?;
+        let host = format!("devkey-accounts.{zone}");
+        let config = worker(&host).map_err(|_| "Invalid Worker template.")?;
+        let mut output = String::new();
+        let mut replaced = BTreeSet::new();
+        for line in config.lines() {
+            let field = match line {
+                "name = \"devkey-accounts\"" => Some(("name", name)),
+                "database_name = \"devkey-accounts\"" => Some(("database_name", database)),
+                "database_id = \"REPLACE_WITH_YOUR_D1_ID\"" => Some(("database_id", id.as_str())),
+                "namespace_id = \"10761\"" => Some(("namespace_id", namespace)),
+                _ => None,
+            };
+            if let Some((key, value)) = field {
+                output.push_str(&format!("{key} = \"{value}\""));
+                if !replaced.insert(key) {
+                    return Err("Duplicate Worker setting.");
+                }
+            } else {
+                output.push_str(line);
+            }
+            output.push('\n');
+        }
+        if replaced.len() != 4 {
+            return Err("Worker template has changed.");
+        }
+        self.hosts
+            .insert("accounts".into(), (host, "Worker".into()));
+        self.files.insert("accounts/wrangler.toml".into(), output);
+        Ok(())
+    }
+
+    fn bridge(&mut self, zone: &str, system: bool, mac: &str, id: &str, dir: &str) -> Result<()> {
+        if !label(mac) || !credentials_directory(dir) {
+            return Err("Expected a lowercase Mac label and an absolute credentials directory.");
+        }
+        let (mode, prefix, port) = if system {
+            ("system", "system", 8792)
+        } else {
+            ("preview", "mac", 8791)
+        };
+        let key = format!("{mode}-{mac}");
+        let host = format!("devkey-{prefix}-{mac}.{zone}");
+        if host.len() > 253 || self.hosts.contains_key(&key) {
+            return Err("Duplicate bridge or hostname too long.");
+        }
+        let id = self.reserve(id)?;
+        let origin = format!("http://127.0.0.1:{port}");
+        let yml = format!(
+            "tunnel: {id}\ncredentials-file: '{dir}/{id}.json'\ningress:\n  - hostname: {host}\n    path: ^/devkey/v2$\n    service: {origin}\n  - service: http_status:404\n"
+        );
+        self.hosts.insert(key.clone(), (host, origin));
+        self.files.insert(format!("{key}/tunnel.yml"), yml);
+        Ok(())
+    }
+
+    fn build(zone: &str, mut args: &[&str]) -> Result<Self> {
+        if !valid_zone(zone) || args.is_empty() {
+            return Err(USAGE);
+        }
+        let zone = zone.to_ascii_lowercase();
+        let mut plan = Self::default();
+        while !args.is_empty() {
+            match args {
+                ["--accounts", name, database, id, namespace, rest @ ..] => {
+                    plan.accounts(&zone, name, database, id, namespace)?;
+                    args = rest;
+                }
+                [mode @ ("--preview" | "--system"), mac, id, dir, rest @ ..] => {
+                    plan.bridge(&zone, *mode == "--system", mac, id, dir)?;
+                    args = rest;
+                }
+                _ => return Err(USAGE),
+            }
+        }
+        let mut hosts = String::from("service\thostname\torigin\n");
+        let mut rules = String::from(
+            "Cloudflare WAF · 为每个主机单独创建 Block 规则。另行配置限流和禁用缓存。\n",
+        );
+        for (name, (host, origin)) in &plan.hosts {
+            hosts.push_str(&format!("{name}\t{host}\t{origin}\n"));
+            let paths = if name == "accounts" {
+                ACCOUNT_ROUTES
+            } else {
+                &["/devkey/v2"]
+            };
+            rules.push_str(&format!("\n{name}\n\n{}\n", block(host, paths)));
+        }
+        plan.files.insert("hosts.tsv".into(), hosts);
+        plan.files.insert("edge-rules.txt".into(), rules);
+        plan.files.insert(".gitignore".into(), "*\n".into());
+        Ok(plan)
+    }
+
+    fn save(&self, dest: &Path) -> Result<()> {
+        let mkdir = |p: &Path| {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(p)
+                .map_err(|_| WRITE)
+        };
+        mkdir(dest)?;
+        for name in self.hosts.keys() {
+            mkdir(&dest.join(name))?;
+        }
+        for (file, data) in &self.files {
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(dest.join(file))
+                .and_then(|mut f| f.write_all(data.as_bytes()))
+                .map_err(|_| WRITE)?;
+        }
+        Ok(())
+    }
+
+    fn check(&self, dest: &Path) -> Result<()> {
+        let meta = |p: &Path| fs::symlink_metadata(p).map_err(|_| MISMATCH);
+        let owner = meta(dest)?.uid();
+        for path in std::iter::once(dest.to_owned()).chain(self.hosts.keys().map(|k| dest.join(k)))
+        {
+            let m = meta(&path)?;
+            if !m.is_dir() || m.uid() != owner || m.mode() & 0o7777 != 0o700 {
+                return Err(MISMATCH);
+            }
+        }
+        // The prebuilt Worker and Wrangler state may be added to accounts/.
+        // All other directories are exclusively managed by this command.
+        for dir in std::iter::once("").chain(
+            self.hosts
+                .keys()
+                .map(String::as_str)
+                .filter(|name| *name != "accounts"),
+        ) {
+            for entry in fs::read_dir(dest.join(dir)).map_err(|_| MISMATCH)? {
+                let name = entry.map_err(|_| MISMATCH)?.file_name();
+                let name = name.to_str().ok_or(MISMATCH)?;
+                if dir.is_empty() {
+                    if !self.hosts.contains_key(name) && !self.files.contains_key(name) {
+                        return Err(MISMATCH);
+                    }
+                } else if name != "tunnel.yml" {
+                    return Err(MISMATCH);
+                }
+            }
+        }
+        for (name, data) in &self.files {
+            let path = dest.join(name);
+            let m = meta(&path)?;
+            if !m.is_file()
+                || m.uid() != owner
+                || m.nlink() != 1
+                || m.mode() & 0o7777 != 0o600
+                || m.len() != data.len() as u64
+            {
+                return Err(MISMATCH);
+            }
+            let f = fs::File::open(path).map_err(|_| MISMATCH)?;
+            let opened = f.metadata().map_err(|_| MISMATCH)?;
+            if opened.dev() != m.dev() || opened.ino() != m.ino() {
+                return Err(MISMATCH);
+            }
+            let mut bytes = Vec::new();
+            f.take(m.len() + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| MISMATCH)?;
+            if bytes != data.as_bytes() {
+                return Err(MISMATCH);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn run(args: &[OsString]) -> Result<()> {
+    let [action, zone, dir, options @ ..] = args else {
+        return Err(USAGE);
+    };
+    let options = options
+        .iter()
+        .map(|a| a.to_str().ok_or(USAGE))
+        .collect::<Result<Vec<_>>>()?;
+    let plan = Plan::build(zone.to_str().ok_or(USAGE)?, &options)?;
+    let dest = Path::new(dir);
+    if action == "prepare" {
+        plan.save(dest)?;
+    } else if action != "check" {
+        return Err(USAGE);
+    }
+    plan.check(dest)?;
+    println!(
+        "Verified {} selected service configurations offline. No Cloudflare resources were changed.",
+        plan.hosts.len()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

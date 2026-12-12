@@ -185,6 +185,46 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
       < <(unzip -p "$kit/DevKey-accounts.zip" wrangler.example.toml) \
       | cmp - "$work/site/accounts/wrangler.site.toml"
   echo 'Verified independent site templates against the archived Worker.'
+  # Isolated plans use synthetic resource IDs only. Never read credentials,
+  # start a tunnel or invoke a Cloudflare API in this job.
+  (
+    tool="$CARGO_TARGET_DIR/debug/devkey-site"
+    plan="$work/private"
+    args=(example.org "$plan"
+      --preview studio a1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2 "/Example User/.cloudflared"
+      --system studio b1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2 /Example/.cloudflared
+      --preview air c1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2 /Example/.cloudflared
+      --accounts staging-worker staging-db d1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2 28170)
+    "$tool" prepare "${args[@]}"
+    unzip -nq "$kit/DevKey-accounts.zip" -d "$plan/accounts"
+    "$tool" check "${args[@]}"
+    (cd "$plan/accounts" && sha256sum --check --quiet SHA256SUMS)
+    sed -e 's/^name = "devkey-accounts"/name = "staging-worker"/' \
+        -e 's/^database_name = "devkey-accounts"/database_name = "staging-db"/' \
+        -e 's/REPLACE_WITH_YOUR_D1_ID/d1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2/' \
+        -e 's/^namespace_id = "10761"/namespace_id = "28170"/' \
+        "$work/site/accounts/wrangler.site.toml" | cmp - "$plan/accounts/wrangler.toml"
+    for name in preview-studio preview-air system-studio; do
+      port=8791
+      prefix=mac
+      if [[ "$name" == system-* ]]; then port=8792; prefix=system; fi
+      host="devkey-$prefix-${name#*-}.example.org"
+      file="$plan/$name/tunnel.yml"
+      grep -Fxq "  - hostname: $host" "$file"
+      grep -Fxq '    path: ^/devkey/v2$' "$file"
+      grep -Fxq "    service: http://127.0.0.1:$port" "$file"
+      grep -Fxq '  - service: http_status:404' "$file"
+      test "$(grep -c service: "$file")" -eq 2
+    done
+    # A changed port with identical length and permissions must be caught.
+    sed -i 's/:8791$/:8792/' "$plan/preview-studio/tunnel.yml"
+    if "$tool" check "${args[@]}" >"$work/out" 2>"$work/err"; then
+      exit 1
+    fi
+    test ! -s "$work/out"
+    grep -Fq 'changed or unsafe' "$work/err"
+    echo 'Verified private deployment plans, three isolated bridges and detection of a swapped port.'
+  )
   codex --version
   cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture | tee "$work/codex.log"
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"

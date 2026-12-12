@@ -1,4 +1,5 @@
 //! Offline staging templates only. No credentials, cloud API, tunnels or DNS.
+mod site;
 use std::{
     env, fs,
     io::{self, Write},
@@ -110,6 +111,15 @@ fn generate(zone: &str, dest: &Path) -> io::Result<()> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|s| s == "prepare" || s == "check") {
+        return match site::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("{message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let [zone, dir] = args.as_slice() {
         let zone = zone.to_str().unwrap_or_default();
         return match generate(zone, Path::new(dir)) {
@@ -126,7 +136,10 @@ fn main() -> ExitCode {
             }
         };
     }
-    eprintln!("Usage: devkey-site example.com NEW_OUTPUT_DIRECTORY");
+    eprintln!(
+        "Usage: devkey-site example.com NEW_OUTPUT_DIRECTORY\n{}",
+        site::USAGE
+    );
     ExitCode::FAILURE
 }
 
