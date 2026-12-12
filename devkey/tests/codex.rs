@@ -1,4 +1,5 @@
 //! Optional test with the installed Codex binary. No model turn or API key.
+mod support;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use p256::ecdsa::SigningKey;
 use serde_json::{Value, json};
@@ -11,6 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use support::{encrypted, signed};
 
 struct Session {
     home: PathBuf,
@@ -27,10 +29,11 @@ impl Drop for Session {
 }
 #[test]
 #[ignore = "requires Codex CLI with the app-server stdio transport"]
-fn codex_discovers_devkey() {
+fn codex_discovers_and_calls_devkey() {
     let home = PathBuf::from("/tmp").join(format!("dk-{}", devkey::random()));
     let codex = home.join("codex");
-    let bin = env!("CARGO_BIN_EXE_devkey");
+    let bundled = env::var("DEVKEY_TEST_HELPER").ok();
+    let bin = bundled.as_deref().unwrap_or(env!("CARGO_BIN_EXE_devkey"));
     fs::create_dir(&home).unwrap();
     let mut session = Session {
         home: home.clone(),
@@ -47,11 +50,11 @@ fn codex_discovers_devkey() {
             .env("NO_COLOR", "1");
         cmd
     };
-    let public = || {
-        let sk = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-        B64.encode(sk.verifying_key().to_encoded_point(false).as_bytes())
-    };
-    let keys = format!("{}.{}", public(), public());
+    let reader = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let approver = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let public =
+        |sk: &SigningKey| B64.encode(sk.verifying_key().to_encoded_point(false).as_bytes());
+    let keys = format!("{}.{}", public(&reader), public(&approver));
     assert!(
         command(bin)
             .args(["init", "Codex", &keys])
@@ -59,6 +62,11 @@ fn codex_discovers_devkey() {
             .unwrap()
             .success()
     );
+    fs::write(
+        home.join(".devkey/network.json"),
+        include_str!("../macos/network.example.json"),
+    )
+    .unwrap();
     session
         .children
         .push(command(bin).arg("serve").spawn().unwrap());
@@ -67,6 +75,22 @@ fn codex_discovers_devkey() {
         assert!(Instant::now() < deadline, "DevKey startup failed");
         thread::sleep(Duration::from_millis(25));
     }
+    let bridge = command(bin)
+        .args(["bridge", "0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    session.children.push(bridge);
+    let mut address = String::new();
+    BufReader::new(session.children.last_mut().unwrap().stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    let address = address.trim().parse().unwrap();
+    let pairing = command(bin).arg("pairing").output().unwrap();
+    assert!(pairing.status.success());
+    let pairing = String::from_utf8(pairing.stdout).unwrap();
+    let (mac, pin) = pairing.trim().split_once('.').unwrap();
+    let post = |p: &Value| encrypted(pin, address, p, 200);
     let config = include_str!("../codex/config.example.toml").replace(
         "\"/absolute/path/to/DevKey/devkey/target/debug/devkey\"",
         &json!(bin).to_string(),
@@ -141,4 +165,93 @@ fn codex_discovers_devkey() {
     ] {
         assert!(tools.contains_key(name), "missing {name}");
     }
+
+    let mut rpc = |id: i32, method: &str, params: Value| {
+        writeln!(
+            input,
+            "{}",
+            json!({"method":method,"id":id,"params":params})
+        )
+        .unwrap();
+        read(id)
+    };
+    let start = rpc(
+        3,
+        "thread/start",
+        json!({"ephemeral":true,"cwd":home,"sandbox":"read-only","approvalPolicy":"never"}),
+    );
+    let thread_id = start["thread"]["id"].as_str().unwrap();
+    let mut tool = |id: i32, name: &str, args: Value, ok: bool| {
+        let r = rpc(
+            id,
+            "mcpServer/tool/call",
+            json!({"threadId":thread_id,"server":"devkey","tool":name,"arguments":args}),
+        );
+        assert_eq!(r["isError"].as_bool().unwrap_or(false), !ok, "{r}");
+        if ok {
+            serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap()
+        } else {
+            Value::Null
+        }
+    };
+    let ops = tool(4, "mac_list_operations", json!({}), true);
+    assert_eq!(ops["preview"], true);
+    let g = tool(
+        5,
+        "mac_request_network",
+        json!({"operation":"network.socks","reason":"Codex integration test"}),
+        true,
+    );
+    assert_eq!(g["state"], "waiting");
+    let args = json!({"id":g["scope"]["id"],"callId":"before"});
+    tool(6, "mac_perform", args, false);
+
+    let journal = home.join(".devkey/pending-network.json");
+    assert!(!journal.exists());
+    let scope: devkey::Scope = serde_json::from_value(g["scope"].clone()).unwrap();
+    assert_eq!(scope.mac, mac);
+    assert_eq!(scope.operation, "network.socks");
+    assert!(scope.resource.starts_with("preview|"));
+    let nonce = format!("{}:{}", devkey::now(), devkey::random());
+    let inbox = post(&signed(
+        &reader,
+        "inbox",
+        &nonce,
+        &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+    ));
+    assert_eq!(inbox["grants"][0]["scope"], g["scope"]);
+    let decide = |a: &str| post(&signed(&approver, a, &scope.id, &scope.message(a)));
+    assert_eq!(decide("once")["state"], "active");
+    let status = json!({"id":scope.id});
+    assert_eq!(
+        tool(7, "mac_status", status.clone(), true)["state"],
+        "active"
+    );
+    let call = json!({"id":scope.id,"callId":"step1"});
+    let first = tool(8, "mac_perform", call.clone(), true);
+    assert_eq!(first["state"], "applied");
+    assert_eq!(first["preview"], true);
+    assert_eq!(first["ok"], true);
+    assert!(journal.exists());
+    assert_eq!(tool(9, "mac_perform", call, true), first);
+    tool(
+        10,
+        "mac_perform",
+        json!({"id":scope.id,"callId":"step2"}),
+        false,
+    );
+    assert_eq!(decide("revoke")["state"], "revoked");
+    assert!(!journal.exists());
+    assert_eq!(tool(11, "mac_status", status, true)["state"], "revoked");
+    tool(
+        12,
+        "mac_perform",
+        json!({"id":scope.id,"callId":"step3"}),
+        false,
+    );
+    assert_eq!(tool(13, "mac_finish", json!({}), true)["finished"], true);
+    let audit = fs::read_to_string(home.join(".devkey/audit.jsonl")).unwrap();
+    assert_eq!(audit.matches("network_restored").count(), 1);
+    assert_eq!(audit.matches("reserved").count(), 1);
+    println!("Codex SOCKS preview: denied before approval, applied once, restored on revocation");
 }

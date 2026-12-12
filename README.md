@@ -28,7 +28,7 @@ cargo test --locked --manifest-path cloud/Cargo.toml
 cargo test --locked --manifest-path xtask/Cargo.toml
 ```
 
-测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI，可运行下列独立测试，确认 Codex 实际启动 MCP 子进程并发现工具。测试会创建临时用户目录，不调用模型，也不需要用户的 Codex 会话。
+测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，检查 6 个工具并调用 SOCKS 测试流程。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture

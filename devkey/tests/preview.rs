@@ -1,18 +1,20 @@
 //! Exercise the public CLI, Unix peer check, MCP transport and HTTP bridge in
 //! separate processes. Test keys are ephemeral. No network setting is changed.
+mod support;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use devkey::{Scope, now, random};
-use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use p256::ecdsa::SigningKey;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpStream},
+    io::{BufRead, BufReader, Write},
+    net::SocketAddr,
     path::PathBuf,
     process::{Child, ChildStdout, Command, Stdio},
     thread::sleep,
     time::Duration,
 };
+use support::{raw_post, signed};
 struct Home(PathBuf);
 impl Drop for Home {
     fn drop(&mut self) {
@@ -47,29 +49,6 @@ impl Process {
         let result = self.rpc("tools/call", json!({"name":name,"arguments":args}));
         assert_eq!(result["isError"], false, "{result}");
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
-    }
-}
-fn signed(key: &SigningKey, action: &str, id: &str, message: &str) -> Value {
-    let sig: Signature = key.sign(message.as_bytes());
-    json!({"action":action,"id":id,"signature":B64.encode(sig.to_der())})
-}
-fn raw_post(address: SocketAddr, body: &Value, expected: u16) -> Value {
-    let mut stream = TcpStream::connect(address).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let text = body.to_string();
-    write!(stream,"POST /devkey/v2 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",text.len(),text).unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    assert!(
-        response.starts_with(&format!("HTTP/1.1 {expected} ")),
-        "{response}"
-    );
-    if expected == 200 {
-        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
-    } else {
-        Value::Null
     }
 }
 fn wait_for(check: impl Fn() -> bool) {
@@ -131,19 +110,7 @@ fn codex_to_bridge_and_back() {
         &json!({"id":"x","action":"inbox","signature":"raw"}),
         422,
     );
-    let post = |address: SocketAddr, p: &Value, expected: u16| {
-        let (body, pending) =
-            devkey_protocol::wire::start(pin, &serde_json::to_vec(p).unwrap()).unwrap();
-        let outer = raw_post(address, &serde_json::to_value(body).unwrap(), expected);
-        if expected != 200 {
-            return Value::Null;
-        }
-        assert!(outer.get("grants").is_none());
-        let plain = pending
-            .finish(&serde_json::from_value(outer).unwrap())
-            .unwrap();
-        serde_json::from_slice(&plain).unwrap()
-    };
+    let post = |address, p: &Value, expected| support::encrypted(pin, address, p, expected);
     let mut mcp = spawn(&["mcp"]);
     assert_eq!(
         mcp.rpc("initialize", json!({}))["serverInfo"]["name"],

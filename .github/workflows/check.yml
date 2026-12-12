@@ -38,7 +38,25 @@ jobs:
         run: |
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin
           cargo test --manifest-path xtask/Cargo.toml --locked
-      - name: Verify discovery by the Codex CLI
+      - name: Verify ad hoc Mac bundle and headless UI
+        run: |
+          cargo run --manifest-path xtask/Cargo.toml --locked -- mac
+          cargo test --manifest-path devkey/desktop/Cargo.toml --lib --locked --target aarch64-apple-darwin
+      - name: Launch the archived Mac app in an isolated preview directory
+        run: |
+          ditto -x -k dist/mac-*/DevKey.zip "$RUNNER_TEMP/installed"
+          app="$RUNNER_TEMP/installed/DevKey.app"
+          codesign --verify --strict --deep "$app"
+          test -x "$app/Contents/Helpers/devkey"
+          export DEVKEY_HOME="$(mktemp -d /tmp/devkey-ui.XXXXXXXX)"
+          "$app/Contents/MacOS/DevKey" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 8
+          kill -0 "$pid"
+          test ! -e "$DEVKEY_HOME/control.sock"
+          test ! -e "$DEVKEY_HOME/config.json"
+      - name: Call the archived helper through Codex and revoke a SOCKS preview
         run: |
           tools="$(mktemp -d)"
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \
@@ -47,11 +65,7 @@ jobs:
           echo "f6b0aa9a547a3e51c160103e7bc75d5070842e8986d9b134b52d25ee4b70ba34  $tools/codex.tgz" | shasum -a 256 --check
           tar -xzf "$tools/codex.tgz" -C "$tools" codex-aarch64-apple-darwin
           mv "$tools/codex-aarch64-apple-darwin" "$tools/codex"
-          PATH="$tools:$PATH" cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test codex -- --ignored --nocapture
-      - name: Verify ad hoc Mac bundle and headless UI
-        run: |
-          cargo run --manifest-path xtask/Cargo.toml --locked -- mac
-          cargo test --manifest-path devkey/desktop/Cargo.toml --lib --locked --target aarch64-apple-darwin
+          DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey" PATH="$tools:$PATH" cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test codex -- --ignored --nocapture
       - name: Phone protocol, headless UI and iOS library
         run: |
           cargo test --manifest-path phone/Cargo.toml --lib --locked --target aarch64-apple-darwin
