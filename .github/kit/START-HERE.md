@@ -9,6 +9,7 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat BUILDS
+cargo test --locked --manifest-path source/devkey/Cargo.toml --lib catalog::tests
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test preview
 cargo test --locked --manifest-path source/gateway/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
@@ -37,7 +38,11 @@ xcrun simctl install booted PhonePreview/DevKey.app
 xcrun simctl launch booted dev.devkey.phone
 ```
 
-3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。预览只验证令牌，不接入外部提供商。不要把临时公钥作为外部网关的信任来源。
+3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。该测试令牌只用于本机校验。不要把临时公钥作为外部网关的信任来源。
+
+## 可选的真实外部请求
+
+模型列表读取默认关闭。按 source/docs/catalog.md 单独启用后，普通用户预览服务可以在手机批准后向 OpenAI 或 Anthropic 实际发起一次 HTTPS GET，使用 Mac 钥匙串中的测试密钥。请先在隔离设备通过拒绝路径验收。上面的自动化测试使用临时凭据与回环服务器，不需要真实密钥。不要把服务商密钥放在配置、命令参数或 Codex 对话中。
 
 ## 独立部署和正式验收
 
