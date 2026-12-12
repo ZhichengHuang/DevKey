@@ -147,6 +147,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 模型列表读取默认关闭。按 source/docs/catalog.md 单独启用后，普通用户预览服务可以在手机批准后向 OpenAI 或 Anthropic 实际发起一次 HTTPS GET，使用 Mac 钥匙串中的测试密钥。请先在隔离设备通过拒绝路径验收。上面的自动化测试使用临时凭据与回环服务器，不需要真实密钥。不要把服务商密钥放在配置、命令参数或 Codex 对话中。
 
+管理测试密钥时，先注销预览服务。在可信的 Mac 本地终端按 source/docs/catalog.md 使用 model-key。新增、替换和移除都限定在默认钥匙串中已配置的环境和服务商。旧版用户请先检查原条目是否在其他钥匙串。本地移除后还需在服务商处撤销。Linux 复测只检查非交互调用被拒绝。
+
 本机脚本可以按 source/docs/catalog.md 的 Bash 示例运行 models-http。该命令通过管道提供一次性的套接字路径与随机码。仅支持同用户通过 Unix 套接字读取模型列表，手机仍需单次审批。验证包复测用 curl 连接未启动服务的临时目录，检查失败时没有返回模型或保留监听。
 
 ## 独立部署和正式验收

@@ -63,6 +63,19 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     "$CARGO_TARGET_DIR/debug/devkey" scan --check --compare .env.example .env.local | jq -e '.checkPassed' >/dev/null
     echo 'Verified redacted local inventory and template comparison on synthetic files.'
   )
+  # Model key maintenance must reject automation before creating any state.
+  (
+    export DEVKEY_HOME="$work/no-model-keys"
+    for action in add replace remove; do
+      if "$CARGO_TARGET_DIR/debug/devkey" model-key "$action" demo openai </dev/null >"$work/out" 2>"$work/err"; then
+        exit 1
+      fi
+      test ! -s "$work/out"
+      grep -q 'requires a local macOS terminal' "$work/err"
+      test ! -e "$DEVKEY_HOME"
+    done
+    echo 'Verified noninteractive model-key commands leave no state.'
+  )
   # Test the documented client on an isolated empty home. No Mac service,
   # Keychain, real approval or provider is available to this process.
   (
