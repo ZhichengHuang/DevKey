@@ -14,6 +14,8 @@ pub(super) struct Last {
     action: String,
     digest: String,
     network: bool,
+    // Present only if this verified network entry advertised the extension.
+    receipt_preview: Option<bool>,
 }
 
 impl Last {
@@ -22,7 +24,16 @@ impl Last {
             site.accepts(entry) && entry.scope.id == packet.id && entry.offers(&packet.action),
             "wrong decision"
         );
+        let receipt_preview = entry
+            .network_receipt
+            .then(|| {
+                devkey_protocol::Network::parse(&entry.scope.operation, &entry.scope.resource)
+                    .map(|(_, preview)| preview)
+                    .ok_or_else(|| anyhow::anyhow!("invalid network scope"))
+            })
+            .transpose()?;
         Ok(Self {
+            receipt_preview,
             site,
             id: packet.id.clone(),
             code: entry.scope.check_code(),
@@ -39,9 +50,13 @@ impl Last {
             .split_once('.')
             .ok_or_else(|| anyhow::anyhow!("missing pin"))?;
         let id = format!("{at}:{}:{}", Uuid::new_v4(), self.digest);
-        let text = receipt::message(mac, &id);
+        let (action, text) = if self.receipt_preview.is_some() {
+            (receipt::NETWORK_QUERY, receipt::network_message(mac, &id))
+        } else {
+            (receipt::QUERY, receipt::message(mac, &id))
+        };
         Ok(Phone {
-            action: receipt::QUERY.into(),
+            action: action.into(),
             id,
             signature: B64.encode(enclave::sign(false, text.as_bytes())?),
         })
@@ -52,7 +67,13 @@ impl Last {
     }
 
     pub fn describe(&self, body: &str) -> Result<String> {
-        let reply: receipt::Confirmation = serde_json::from_str(body)?;
+        let (reply, progress) = if let Some(preview) = self.receipt_preview {
+            let result: receipt::NetworkConfirmation = serde_json::from_str(body)?;
+            ensure!(result.preview == preview, "wrong network mode");
+            (result.decision, Some((preview, result.progress)))
+        } else {
+            (serde_json::from_str::<receipt::Confirmation>(body)?, None)
+        };
         ensure!(
             self.site
                 .code
@@ -107,6 +128,9 @@ impl Last {
             "Mac 已收到「{action}」 · 核对码 {}\n申请 {}\n授权状态 · {state}\n执行结果请在 Mac 核实。",
             self.code, self.id
         );
+        if let Some((preview, progress)) = progress {
+            note.push_str(&recovery_note(&reply, preview, progress)?);
+        }
         if let Some(saved) = reply.pause_saved {
             note.push_str(if saved {
                 "\n暂停记录当时已保存。当前状态请刷新。"
@@ -115,10 +139,61 @@ impl Last {
             });
         }
         if reply.recovery_required {
-            note.push_str("\n网络尚未恢复。请在 Mac 上核对设置，暂勿重启。");
+            note.push_str("\nMac 整体状态 · 网络尚未恢复。请在 Mac 上核对设置，暂勿重启。");
         } else if reply.stopped {
             note.push_str("\nMac 已停止授权。");
         }
         Ok(note)
     }
+}
+
+// Progress describes only this decision's task. The global stop or recovery
+// flags can also belong to a later task. Neither establishes live connectivity.
+fn recovery_note(
+    reply: &receipt::Confirmation,
+    preview: bool,
+    progress: receipt::Progress,
+) -> Result<String> {
+    use receipt::Recovery::*;
+    let n = progress.attempt;
+    let state = reply.state.as_str();
+    let max = match reply.action.as_str() {
+        "deny" => 0,
+        "once" => 1,
+        "revoke" | devkey_protocol::NETWORK_ROUNDS => devkey_protocol::MAX_NETWORK_ROUNDS,
+        _ => anyhow::bail!("unexpected network decision"),
+    };
+    ensure!(
+        n <= max && (progress.recovery == Pending) == (state == "applied"),
+        "invalid recovery state"
+    );
+    let mode = if preview {
+        "预览模拟"
+    } else {
+        "系统网络"
+    };
+    if n == 0 {
+        ensure!(
+            progress.recovery == NoRecord && state != "spent",
+            "invalid unused task"
+        );
+        return Ok(format!("\n{mode} · 本申请没有启用尝试记录。"));
+    }
+    ensure!(
+        state != "denied"
+            && (state != "active"
+                || (reply.action == devkey_protocol::NETWORK_ROUNDS
+                    && n < max
+                    && progress.recovery == Restored)),
+        "invalid attempt"
+    );
+    let summary = match progress.recovery {
+        Pending => "尚未记录恢复，请在 Mac 核查。",
+        Restored => "当时已核实恢复。当前连接请在 Mac 核查。",
+        RestoredWithoutLog => "当时已核实恢复，恢复审计写入失败。",
+        NeedsRecovery if reply.recovery_required && reply.stopped => "恢复未确认，需在 Mac 处理。",
+        NoRecord if state == "spent" => "未取得恢复记录，请在 Mac 核查。",
+        _ => anyhow::bail!("inconsistent network receipt"),
+    };
+    Ok(format!("\n{mode} · 第 {n} 次启用尝试\n{summary}"))
 }

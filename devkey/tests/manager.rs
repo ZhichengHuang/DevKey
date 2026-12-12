@@ -2763,3 +2763,152 @@ fn missing_completion_audit_ends_restart_session_and_restores_one_shot_network()
     assert!(!d.0.load(Ordering::SeqCst));
     assert!(!dir.0.join("pending-network.json").exists());
 }
+
+fn network_lookup(mac: &str, digest: &str, at: u64) -> Phone {
+    use devkey_protocol::receipt;
+    let id = format!("{at}:{}:{digest}", random());
+    let sig: Signature = key(1).sign(receipt::network_message(mac, &id).as_bytes());
+    Phone {
+        action: receipt::NETWORK_QUERY.into(),
+        id,
+        signature: B64.encode(sig.to_der()),
+    }
+}
+
+#[test]
+fn network_evidence_is_domain_separated_bounded_and_read_only() {
+    use devkey_protocol::receipt;
+    let (mut restart, first, at) = setup(Fake::default());
+    let packet = sign(&first, "once");
+    let digest = receipt::digest(&packet);
+    restart.phone(packet, at).unwrap();
+    assert!(
+        restart
+            .phone(network_lookup(&first.mac, &digest, at), at)
+            .is_err()
+    );
+
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (mut m, s, t) = applied(&dir, &d);
+    let digest = receipt::digest(&sign(&s, "once"));
+    let query = |at| network_lookup(&s.mac, &digest, at);
+    let mut forged = lookup(&s.mac, &digest, t, 1);
+    forged.action = receipt::NETWORK_QUERY.into();
+    assert!(m.phone(forged, t).is_err());
+    let mut downgrade = query(t);
+    downgrade.action = receipt::QUERY.into();
+    assert!(m.phone(downgrade, t).is_err());
+    assert!(m.phone(query(t - 61), t).is_err());
+    let before = m.snapshot();
+    let q = query(t);
+    let replay = serde_json::from_value(json!(q)).unwrap();
+    let proof = m.phone(q, t).unwrap();
+    assert!(m.phone(replay, t).is_err());
+    assert_eq!(m.snapshot(), before);
+    let legacy = m.phone(lookup(&s.mac, &digest, t, 1), t).unwrap();
+    assert!(legacy.get("progress").is_none());
+    assert_eq!(
+        proof,
+        json!({"decision":legacy,"preview":true,"progress":{"attempt":1,"recovery":"pending"}})
+    );
+    m.local("a", "mac_finish", json!({"id":s.id}), t).unwrap();
+    assert_eq!(
+        m.phone(query(t + 599), t + 599).unwrap()["progress"]["recovery"],
+        "restored"
+    );
+    assert!(m.phone(query(t + 600), t + 600).is_err());
+}
+
+#[test]
+fn network_readback_tracks_wake_expiry_disconnect_and_missing_restore_log() {
+    use devkey_protocol::receipt::digest;
+    for end in ["wake", "expiry", "disconnect", "audit", "stop"] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let h = Fake {
+            lost_event: (end == "audit").then_some("network_restored"),
+            ..Fake::default()
+        };
+        let (mut m, s, t) = applied_with(&dir, &d, h.clone());
+        let at = if end == "expiry" { t + 300 } else { t };
+        let expected = match end {
+            "wake" => {
+                h.slept.store(9, Ordering::SeqCst);
+                "revoked"
+            }
+            "expiry" => "expired",
+            "stop" => {
+                m.stop();
+                "revoked"
+            }
+            _ => {
+                m.finish("a");
+                "finished"
+            }
+        };
+        let q = || network_lookup(&s.mac, &digest(&sign(&s, "once")), at);
+        let proof = m.phone(q(), at).unwrap();
+        assert_eq!(proof["decision"]["state"], expected, "{end}");
+        assert_eq!(proof["progress"]["attempt"], 1);
+        assert_eq!(
+            proof["progress"]["recovery"],
+            if end == "audit" {
+                "restoredWithoutLog"
+            } else {
+                "restored"
+            }
+        );
+        assert!(!d.0.load(Ordering::SeqCst));
+        assert!(!dir.0.join("pending-network.json").exists());
+        m.finish("a");
+        assert_eq!(m.phone(q(), at).unwrap(), proof);
+    }
+}
+
+#[test]
+fn recovery_retry_updates_only_its_own_decisions_even_after_disconnect() {
+    use devkey_protocol::receipt::digest;
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (mut m, s, t) = applied(&dir, &d);
+    m.finish("a");
+    let q = || network_lookup(&s.mac, &digest(&sign(&s, "once")), t);
+    let next = m
+        .local(
+            "b",
+            "mac_request_network",
+            json!({"operation":"network.dns","reason":"second"}),
+            t,
+        )
+        .unwrap();
+    let next: Scope = serde_json::from_value(next["scope"].clone()).unwrap();
+    m.phone(sign(&next, "once"), t).unwrap();
+    m.local("b", "mac_perform", json!({"id":next.id,"callId":"one"}), t)
+        .unwrap();
+    let next_query = |action| network_lookup(&next.mac, &digest(&sign(&next, action)), t);
+    assert_eq!(
+        m.phone(next_query("once"), t).unwrap()["progress"]["recovery"],
+        "pending"
+    );
+    d.1.store(true, Ordering::SeqCst);
+    assert!(m.phone(sign(&next, "revoke"), t).is_err());
+    m.finish("b");
+    let previous = m.phone(q(), t).unwrap();
+    assert_eq!(previous["progress"]["recovery"], "restored");
+    assert_eq!(previous["decision"]["recoveryRequired"], true);
+    for action in ["once", "revoke"] {
+        let proof = m.phone(next_query(action), t).unwrap();
+        assert_eq!(proof["progress"]["recovery"], "needsRecovery");
+        assert_eq!(proof["decision"]["state"], "revoked");
+    }
+    assert!(d.0.load(Ordering::SeqCst));
+    d.1.store(false, Ordering::SeqCst);
+    m.stop();
+    for action in ["once", "revoke"] {
+        let proof = m.phone(next_query(action), t).unwrap();
+        assert_eq!(proof["progress"]["recovery"], "restored");
+        assert_eq!(proof["decision"]["recoveryRequired"], false);
+    }
+    assert!(!d.0.load(Ordering::SeqCst));
+}

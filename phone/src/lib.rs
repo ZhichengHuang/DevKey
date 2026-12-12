@@ -66,6 +66,8 @@ struct Entry {
     reported_code: Option<String>,
     #[serde(default, rename = "networkRounds")]
     network_rounds: bool,
+    #[serde(default, rename = "networkReceipt")]
+    network_receipt: bool,
     #[serde(rename = "reasonRevision", default)]
     reason_revision: usize,
     scope: Scope,

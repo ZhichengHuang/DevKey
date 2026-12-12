@@ -277,7 +277,9 @@ fn codex_to_bridge_and_back() {
             &nonce,
             &format!("devkey.inbox.v1\n{}\n{nonce}", s.mac),
         );
-        assert_eq!(post(addr, &inbox, 200)["grants"][0]["scope"], g["scope"]);
+        let entry = post(addr, &inbox, 200)["grants"][0].clone();
+        assert_eq!(entry["scope"], g["scope"]);
+        assert_eq!(entry["networkReceipt"], true);
         post(addr, &inbox, 403);
         post(
             addr,
@@ -290,6 +292,17 @@ fn codex_to_bridge_and_back() {
             let digest = receipt::digest(&serde_json::from_value(decision.clone()).unwrap());
             let id = format!("{}:{}:{digest}", now(), random());
             signed(&reader, receipt::QUERY, &id, &receipt::message(&s.mac, &id))
+        };
+        let progress = || {
+            use devkey_protocol::receipt;
+            let digest = receipt::digest(&serde_json::from_value(decision.clone()).unwrap());
+            let id = format!("{}:{}:{digest}", now(), random());
+            signed(
+                &reader,
+                receipt::NETWORK_QUERY,
+                &id,
+                &receipt::network_message(&s.mac, &id),
+            )
         };
         assert_eq!(post(addr, &decision, 200)["state"], "active");
         post(addr, &decision, 403);
@@ -309,12 +322,22 @@ fn codex_to_bridge_and_back() {
         assert_eq!(received["action"], "once");
         assert!(received.get("receipts").is_none() && received.get("scope").is_none());
         post(addr, &proof, 403);
+        let detail = progress();
+        assert_eq!(
+            post(addr, &detail, 200),
+            json!({"decision":received,"preview":true,"progress":{"attempt":1,"recovery":"pending"}})
+        );
+        post(addr, &detail, 403);
         if exit == "disconnect" {
             let mut parallel = spawn(&["mcp"]);
             assert!(parallel.tool("mac_current_task", json!({}))["grant"].is_null());
             drop(mcp);
             wait_for(|| !journal.exists());
             assert_eq!(post(addr, &query(), 200)["state"], "finished");
+            assert_eq!(
+                post(addr, &progress(), 200)["progress"]["recovery"],
+                "restored"
+            );
             mcp = spawn(&["mcp"]);
             assert!(mcp.tool("mac_current_task", json!({}))["grant"].is_null());
             continue;
@@ -366,6 +389,7 @@ fn codex_to_bridge_and_back() {
             assert_eq!(state["recoveryRequired"], false);
             post(addr, &decision, 403);
             post(addr, &query(), 403);
+            post(addr, &progress(), 403);
             mcp = spawn(&["mcp"]);
             assert!(mcp.tool("mac_current_task", json!({}))["grant"].is_null());
             continue;
@@ -385,6 +409,10 @@ fn codex_to_bridge_and_back() {
             assert!(!journal.exists());
         }
         assert_eq!(mcp.tool("mac_finish", json!({}))["finished"], true);
+        assert_eq!(
+            post(addr, &progress(), 200)["progress"]["recovery"],
+            "restored"
+        );
         assert_eq!(
             post(addr, &query(), 200)["state"],
             if exit == "revoke" {

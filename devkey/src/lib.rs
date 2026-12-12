@@ -155,6 +155,8 @@ pub struct Grant {
     network_rounds: Option<bool>,
     #[serde(skip)]
     applied_call: Option<String>,
+    #[serde(skip)]
+    progress: Option<receipt::Progress>,
     #[serde(rename = "revokedByPhone")]
     revoked_by_phone: bool,
     until: u64,
@@ -206,6 +208,9 @@ pub struct Manager<H> {
     phone_revoked: bool,
     revocation_saved: bool,
     network: Option<network::Controller>,
+    // Retain the owner across disconnect, removal of the grant and a
+    // failed recovery. Never infer it from another grant or the target.
+    recovery_owner: Option<(String, u8)>,
     issuer: Option<issuer::Issuer>,
     catalog: Option<catalog::Policy>,
     paused: BTreeMap<String, bool>,
@@ -231,6 +236,7 @@ impl<H: Handler> Manager<H> {
             wall: now(),
             stopped: false,
             network: None,
+            recovery_owner: None,
             issuer: None,
             catalog: None,
             paused: BTreeMap::new(),
@@ -265,6 +271,26 @@ impl<H: Handler> Manager<H> {
                 "recovery_required"
             },
         );
+        if let Some((id, attempt)) = &self.recovery_owner {
+            let recovery = if !ok {
+                receipt::Recovery::NeedsRecovery
+            } else if logged.is_err() {
+                receipt::Recovery::RestoredWithoutLog
+            } else {
+                receipt::Recovery::Restored
+            };
+            let progress = receipt::Progress {
+                attempt: *attempt,
+                recovery,
+            };
+            self.recent.update_network(id, progress);
+            if let Some(g) = self.grants.get_mut(id) {
+                g.progress = Some(progress);
+            }
+            if ok {
+                self.recovery_owner = None;
+            }
+        }
         if !ok {
             self.stopped = true;
             for g in self.grants.values_mut() {
@@ -491,9 +517,10 @@ impl<H: Handler> Manager<H> {
         if p.action == devkey_protocol::alerts::ACTION {
             return self.set_alerts(p, at);
         }
-        if p.action == "inbox" || p.action == receipt::QUERY {
+        let network_query = p.action == receipt::NETWORK_QUERY;
+        if p.action == "inbox" || p.action == receipt::QUERY || network_query {
             let (ts, tail) = p.id.split_once(':').context("bad nonce")?;
-            let (nonce, query) = if p.action == receipt::QUERY {
+            let (nonce, query) = if p.action == receipt::QUERY || network_query {
                 let (nonce, digest) = tail.split_once(':').context("bad lookup")?;
                 ensure!(
                     digest.len() == 64
@@ -513,7 +540,9 @@ impl<H: Handler> Manager<H> {
                     && self.nonces.len() < 1024,
                 "stale read"
             );
-            let text = if query.is_some() {
+            let text = if network_query {
+                receipt::network_message(&self.config.mac, &p.id)
+            } else if query.is_some() {
                 receipt::message(&self.config.mac, &p.id)
             } else {
                 format!("devkey.inbox.v1\n{}\n{}", self.config.mac, p.id)
@@ -521,9 +550,16 @@ impl<H: Handler> Manager<H> {
             verify(&self.config.reader, &text, &p.signature)?;
             self.nonces.insert(p.id.clone(), at.saturating_add(125));
             return match query {
-                Some(digest) => Ok(json!(self.confirmation(digest)?)),
+                Some(digest) => self.confirmation(digest, network_query),
                 None => {
                     let mut inbox = self.snapshot();
+                    if let Some(grants) = inbox["grants"].as_array_mut() {
+                        for grant in grants {
+                            if grant.get("networkRounds").is_some() {
+                                grant["networkReceipt"] = json!(true);
+                            }
+                        }
+                    }
                     if let Some(offer) = self.offer() {
                         inbox["alerts"] = json!(offer);
                     }
@@ -548,7 +584,8 @@ impl<H: Handler> Manager<H> {
                 .context("not an environment grant")?
                 .to_owned();
             let mut result = self.pause_environment(&environment, at)?;
-            self.recent.remember(&p, at, Some(result["saved"] == true));
+            self.recent
+                .remember(&p, at, Some(result["saved"] == true), None);
             result["id"] = json!(p.id);
             return Ok(result);
         }
@@ -594,7 +631,7 @@ impl<H: Handler> Manager<H> {
         g.revoked_by_phone = p.action == "revoke";
         g.remaining = uses;
         g.until = at + lifetime;
-        self.recent.remember(&p, at, None);
+        self.recent.remember(&p, at, None, g.progress);
         self.restore_if_idle();
         ensure!(
             !self.recovery_required(),
@@ -673,6 +710,12 @@ impl<H: Handler> Manager<H> {
             remaining: 0,
             network_rounds: operation.starts_with("network.").then_some(true),
             applied_call: None,
+            progress: operation
+                .starts_with("network.")
+                .then_some(receipt::Progress {
+                    attempt: 0,
+                    recovery: receipt::Recovery::NoRecord,
+                }),
             revoked_by_phone: false,
             until: at + DECISION_SECONDS,
             calls: HashMap::new(),
@@ -1019,6 +1062,21 @@ impl<H: Handler> Manager<H> {
                 .apply_checked(&t, || current(g.until))
                 .is_ok()
                 && current(end);
+            let attempt = g.calls.len() as u8 + 1;
+            let pending = self.network.as_ref().and_then(|n| n.pending()).is_some();
+            if pending {
+                self.recovery_owner = Some((id.to_owned(), attempt));
+            }
+            let progress = receipt::Progress {
+                attempt,
+                recovery: if pending {
+                    receipt::Recovery::Pending
+                } else {
+                    receipt::Recovery::NoRecord
+                },
+            };
+            self.recent.update_network(id, progress);
+            g.progress = Some(progress);
             if success {
                 g.state = "applied";
                 g.applied_call = Some(call.into());

@@ -180,6 +180,7 @@ fn network_proposals_are_exact_and_single_use() {
     let mut entry = Entry {
         reported_code: None,
         network_rounds: false,
+        network_receipt: false,
         reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),
@@ -368,6 +369,7 @@ fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
     let mut e = Entry {
         reported_code: None,
         network_rounds: false,
+        network_receipt: false,
         reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),
@@ -567,7 +569,9 @@ pub(super) mod reader {
                     input.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes())
                 })
         } else {
-            input.starts_with(b"devkey.inbox.v1\n") || input.starts_with(b"devkey.receipt.v1\n")
+            input.starts_with(b"devkey.inbox.v1\n")
+                || input.starts_with(b"devkey.receipt.v1\n")
+                || input.starts_with(b"devkey.network-receipt.v1\n")
         });
         let sig: Signature =
             SigningKey::from_slice(&[if decision { 2 } else { 1 }; 32])?.sign(input);
@@ -595,6 +599,14 @@ pub(super) mod reader {
         delay: Duration,
         root: nsh_engine::Root,
     ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+        configured_screen(delay, root, None)
+    }
+
+    fn configured_screen(
+        delay: Duration,
+        root: nsh_engine::Root,
+        controller: Option<devkey::network::Controller>,
+    ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
         let public = |n| {
             B64.encode(
                 SigningKey::from_slice(&[n; 32])
@@ -616,6 +628,11 @@ pub(super) mod reader {
             Preview,
             false,
         )?;
+        let manager = if let Some(controller) = controller {
+            manager.with_network(controller)
+        } else {
+            manager
+        };
         let server = Arc::new(Mutex::new((manager, Vec::<String>::new())));
         let state = server.clone();
         let identity = wire::Identity::load(&[7; 32])?;
@@ -636,13 +653,14 @@ pub(super) mod reader {
                     | "once"
                     | "revoke"
                     | receipt::QUERY
+                    | receipt::NETWORK_QUERY
                     | devkey_protocol::alerts::ACTION
             ));
             let delayed = p.action == "once";
             let mut lock = state.lock().unwrap();
             let (manager, nonces) = &mut *lock;
             nonces.push(p.id.clone());
-            let is_readback = p.action == receipt::QUERY;
+            let is_readback = matches!(p.action.as_str(), receipt::QUERY | receipt::NETWORK_QUERY);
             let result = match manager.phone(p, now()) {
                 Ok(result) => result,
                 Err(e) if is_readback || (delayed && e.to_string() == "invalid signature") => {
@@ -902,6 +920,69 @@ pub(super) mod reader {
     }
 
     #[test]
+    fn encrypted_screen_confirms_simulated_recovery_after_lost_reply_and_disconnect() -> Result<()>
+    {
+        let dir = std::env::temp_dir().join(random());
+        std::fs::create_dir(&dir)?;
+        let network =
+            devkey::network::Controller::recover(&dir, Box::<devkey::network::Preview>::default())?
+                .configure(vec![Network::Vpn { uuid: random() }])?;
+        let (mut app, transport, server) = configured_screen(
+            Duration::from_secs(50),
+            nsh_engine::Root::of::<WaitingApp>(),
+            Some(network),
+        )?;
+        let session = random();
+        let proposal = server.lock().unwrap().0.local(
+            &session,
+            "mac_request_network",
+            json!({"operation":"network.vpn","reason":"controlled VPN test"}),
+            now(),
+        )?;
+        let code = proposal["checkCode"].as_str().unwrap();
+        let id = proposal["scope"]["id"].as_str().unwrap();
+        let label = format!("核实上次决定 · {code}");
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        app.wait_for("处理中…").unwrap();
+        app.fast_forward(Duration::from_secs(46)).unwrap();
+        app.wait_for(&label).unwrap();
+        assert_eq!(transport.requests().len(), 2);
+        let proof = |state: &str, note: &str| {
+            format!(
+                "Mac 已收到「允许一次」 · 核对码 {code}\n申请 {id}\n授权状态 · {state}\n执行结果请在 Mac 核实。\n预览模拟 · 第 1 次启用尝试\n{note}"
+            )
+        };
+        let active = server.lock().unwrap().0.local(
+            &session,
+            "mac_perform",
+            json!({"id":id,"callId":"cycle"}),
+            now(),
+        )?;
+        assert_eq!(active["state"], "applied");
+        app.press(&label).unwrap();
+        app.wait_for(&proof("网络测试中", "尚未记录恢复，请在 Mac 核查。"))
+            .unwrap();
+        assert!(dir.join("pending-network.json").exists());
+        server.lock().unwrap().0.finish(&session);
+        assert!(!dir.join("pending-network.json").exists());
+        app.press(&label).unwrap();
+        app.wait_for(&proof(
+            "会话任务已结束",
+            "当时已核实恢复。当前连接请在 Mac 核查。",
+        ))
+        .unwrap();
+        assert_eq!(transport.requests().len(), 4);
+        let lock = server.lock().unwrap();
+        assert_eq!(lock.0.snapshot()["grants"], json!([]));
+        assert_ne!(lock.1[2], lock.1[3]);
+        assert_eq!(lock.1[2].split(':').nth(2), lock.1[3].split(':').nth(2));
+        std::fs::remove_dir(&dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn lost_confirmation_does_not_repeat_or_block_the_next_read() -> Result<()> {
         let (mut app, network, server) = paired_screen(Duration::from_secs(50))?;
         let proposal = server.lock().unwrap().0.local(
@@ -1078,35 +1159,46 @@ fn phone_approves_limited_vpn_rounds_and_revokes_between_them() -> Result<()> {
     let args = |call| json!({"id":grant["scope"]["id"],"callId":call});
     let verify = |m: &mut Manager<Preview>| -> Result<String> {
         let id = format!("{t}:{}:{digest}", random());
-        let signature = B64.encode(sign(false, receipt::message(&mac, &id).as_bytes())?);
+        let signature = B64.encode(sign(false, receipt::network_message(&mac, &id).as_bytes())?);
         let reply = m.phone(
             Phone {
                 id,
                 signature,
-                action: receipt::QUERY.into(),
+                action: receipt::NETWORK_QUERY.into(),
             },
             t,
         )?;
         prior.describe(&reply.to_string())
     };
-    for n in ["one", "two"] {
+    assert!(verify(&mut m)?.contains("没有启用尝试记录"));
+    for (index, n) in ["one", "two"].into_iter().enumerate() {
         assert_eq!(
             m.local(&session, "mac_perform", args(n), t)?["state"],
             "applied"
         );
         let note = verify(&mut m)?;
         assert!(note.contains("网络测试中") && note.contains("最多 3 轮"));
+        assert!(
+            note.contains(&format!("预览模拟 · 第 {} 次启用尝试", index + 1))
+                && note.contains("尚未记录恢复")
+        );
         assert_eq!(
             m.local(&session, "mac_restore_network", args(n), t)?["state"],
             "active"
         );
+        assert!(verify(&mut m)?.contains("当时已核实恢复"));
     }
     let active = refresh(&mut m)?;
     let entry = &active.grants[0];
     assert!(entry.offers("revoke") && !entry.offers(devkey_protocol::NETWORK_ROUNDS));
     assert!(describe(entry).contains("还可启用 1 次"));
     m.phone(request(&mac, Some(entry), "revoke", t, sign)?, t)?;
-    assert!(verify(&mut m)?.contains("已撤销"));
+    let revoked = verify(&mut m)?;
+    assert!(
+        revoked.contains("已撤销")
+            && revoked.contains("第 2 次启用尝试")
+            && revoked.contains("当时已核实恢复")
+    );
     assert!(m.local(&session, "mac_perform", args("third"), t).is_err());
     std::fs::remove_dir(&dir)?;
     Ok(())

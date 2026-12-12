@@ -32,3 +32,37 @@ pub struct Confirmation {
     pub recovery_required: bool,
     pub pause_saved: Option<bool>,
 }
+
+// Separate read signature and response shape preserve the original receipt
+// protocol, including its strict unknown-field rejection on older phones.
+pub const NETWORK_QUERY: &str = "network-receipt";
+
+pub fn network_message(mac: &str, query_id: &str) -> String {
+    format!("devkey.network-receipt.v1\n{mac}\n{query_id}")
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Recovery {
+    NoRecord,
+    Pending,
+    Restored,
+    RestoredWithoutLog,
+    NeedsRecovery,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Progress {
+    // Number of the last attempted activation, not a count of successes.
+    pub attempt: u8,
+    pub recovery: Recovery,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkConfirmation {
+    pub decision: Confirmation,
+    pub preview: bool,
+    pub progress: Progress,
+}

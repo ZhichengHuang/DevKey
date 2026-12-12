@@ -250,6 +250,7 @@ mod tests {
             grants: vec![Entry {
                 reported_code: None,
                 network_rounds: false,
+                network_receipt: false,
                 reason_revision: 0,
                 state: "waiting".into(),
                 remaining: 0,
@@ -266,6 +267,73 @@ mod tests {
                 },
             }],
         }
+    }
+
+    #[test]
+    fn network_receipt_requires_matching_mode_attempt_and_decision() -> Result<()> {
+        use crate::confirmation::Last;
+        use devkey_protocol::{Phone, receipt};
+        for mode in [Mode::System, Mode::Preview] {
+            let site = site(1, mode);
+            let preview = mode == Mode::Preview;
+            let mut entry = response(&site).grants.remove(0);
+            let p = Phone {
+                action: "once".into(),
+                id: entry.scope.id.clone(),
+                signature: "synthetic".into(),
+            };
+            let legacy = Last::sent(site.clone(), &entry, &p)?;
+            let decision = json!({"mac":entry.scope.mac,"id":p.id,"digest":receipt::digest(&p),"action":"once","state":"finished","stopped":false,"recoveryRequired":false,"pauseSaved":null});
+            assert!(
+                !legacy
+                    .describe(&decision.to_string())?
+                    .contains("已核实恢复")
+            );
+            entry.network_receipt = true;
+            let prior = Last::sent(site, &entry, &p)?;
+            let body = json!({"decision":decision,"preview":preview,"progress":{"attempt":1,"recovery":"restored"}});
+            let message = prior.describe(&body.to_string())?;
+            assert!(message.contains(if preview {
+                "预览模拟"
+            } else {
+                "系统网络"
+            }));
+            assert!(message.contains("当时已核实恢复"));
+            assert!(prior.describe(&decision.to_string()).is_err());
+            assert!(legacy.describe(&body.to_string()).is_err());
+            for (field, value) in [
+                ("/preview", json!(!preview)),
+                ("/decision/state", json!("applied")),
+                ("/decision/id", json!("other")),
+                ("/decision/digest", json!("other")),
+                ("/progress/attempt", json!(0)),
+                ("/progress/attempt", json!(2)),
+                ("/progress/recovery", json!("pending")),
+                ("/progress/recovery", json!("needsRecovery")),
+                ("/progress/recovery", json!("unknown")),
+                (
+                    "/progress",
+                    json!({"attempt":1,"recovery":"restored","extra":"untrusted"}),
+                ),
+            ] {
+                let mut bad = body.clone();
+                *bad.pointer_mut(field).unwrap() = value;
+                assert!(prior.describe(&bad.to_string()).is_err(), "{field}");
+            }
+            let mut failed = body.clone();
+            failed["progress"]["recovery"] = json!("restoredWithoutLog");
+            assert!(
+                prior
+                    .describe(&failed.to_string())?
+                    .contains("审计写入失败")
+            );
+            failed["progress"]["recovery"] = json!("needsRecovery");
+            failed["decision"]["stopped"] = json!(true);
+            failed["decision"]["recoveryRequired"] = json!(true);
+            let warning = prior.describe(&failed.to_string())?;
+            assert!(warning.contains("恢复未确认") && !warning.contains("已核实恢复"));
+        }
+        Ok(())
     }
 
     fn add(book: &Book, s: &Site) -> Book {
