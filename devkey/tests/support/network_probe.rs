@@ -181,6 +181,18 @@ impl Plan<'_> {
                     && state["revokedByPhone"] == false,
                 "receipt does not match live grant"
             );
+            seq += 1;
+            let live = tool(seq, "mac_current_task", json!({}), true);
+            ensure!(
+                live["grant"] == state
+                    && live["preview"] == self.preview
+                    && live["receipts"][&call] == receipt
+                    && live["networkConfirmed"] == true
+                    && live["secondsLeft"]
+                        .as_u64()
+                        .is_some_and(|s| (1..=LEASE_SECONDS).contains(&s)),
+                "test setting or original receipt no longer confirmed"
+            );
             observe(Step::Applied, Some(&scope))?;
             if self.end == End::Revoke {
                 prompt(&scope, "revoke");

@@ -187,10 +187,17 @@ fn codex_to_bridge_and_back() {
         assert_eq!(result["state"], "applied");
         assert!(journal.exists());
         check("busy");
+        let task = mcp.tool("mac_current_task", json!({}));
+        assert_eq!(task["grant"]["scope"], g["scope"]);
+        assert_eq!(task["receipts"]["first"], result);
+        assert_eq!(task["networkConfirmed"], true);
         if exit == "disconnect" {
+            let mut parallel = spawn(&["mcp"]);
+            assert!(parallel.tool("mac_current_task", json!({}))["grant"].is_null());
             drop(mcp);
             wait_for(|| !journal.exists());
             mcp = spawn(&["mcp"]);
+            assert!(mcp.tool("mac_current_task", json!({}))["grant"].is_null());
             continue;
         }
         if matches!(exit, "crash" | "broken_config" | "broken_policy") {
@@ -240,6 +247,7 @@ fn codex_to_bridge_and_back() {
             assert_eq!(state["recoveryRequired"], false);
             post(addr, &decision, 403);
             mcp = spawn(&["mcp"]);
+            assert!(mcp.tool("mac_current_task", json!({}))["grant"].is_null());
             continue;
         }
         if exit == "terminate" {

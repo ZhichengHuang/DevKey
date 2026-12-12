@@ -989,3 +989,130 @@ fn pausing_catalog_does_not_disable_a_different_issuer_environment() {
     assert!(m.pause_environment("demo", t).is_ok());
     assert!(!online_status(&mut m, &token, t));
 }
+
+#[test]
+fn current_task_finds_only_the_latest_local_request_and_never_runs_it() {
+    let handler = Fake::default();
+    let (mut m, scope, t) = setup(handler.clone());
+    let current = |m: &mut Manager<Fake>, session: &str| {
+        m.local(session, "mac_current_task", json!({}), t).unwrap()
+    };
+    let empty = json!({"preview":true, "grant":null, "receipts":{}, "secondsLeft":0, "networkConfirmed":false});
+    assert_eq!(current(&mut m, "other"), empty);
+    assert!(
+        m.local("other", "mac_current_task", json!({"id":scope.id}), t)
+            .is_err()
+    );
+    assert!(
+        m.local("session", "mac_current_task", json!({"session":"other"}), t)
+            .is_err()
+    );
+    let waiting = current(&mut m, "session");
+    assert_eq!(waiting["grant"]["scope"], json!(scope));
+    assert_eq!(waiting["secondsLeft"], 120);
+    assert_eq!(waiting["receipts"], json!({}));
+    m.phone(sign(&scope, "session"), t).unwrap();
+    let args = json!({"id":scope.id,"callId":"build-1"});
+    let first = m.local("session", "mac_perform", args.clone(), t).unwrap();
+    let second = m
+        .local(
+            "session",
+            "mac_perform",
+            json!({"id":scope.id,"callId":"build-2"}),
+            t,
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let reply = current(&mut m, "session");
+        assert_eq!(reply["grant"]["remaining"], 8);
+        assert_eq!(reply["grant"]["until"], t + 1800);
+        assert_eq!(reply["receipts"], json!({"build-1":first,"build-2":second}));
+        assert_eq!(reply["networkConfirmed"], false);
+        assert_eq!(current(&mut m, "other"), empty);
+        assert_eq!(
+            m.local("session", "mac_perform", args.clone(), t).unwrap(),
+            first
+        );
+    }
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 2);
+    m.phone(sign(&scope, "revoke"), t).unwrap();
+    let revoked = current(&mut m, "session");
+    assert_eq!(revoked["grant"]["state"], "revoked");
+    assert_eq!(revoked["secondsLeft"], 0);
+    assert_eq!(revoked["receipts"]["build-1"], first);
+    let next = m
+        .local("session", "mac_request", json!({"reason":"new task"}), t)
+        .unwrap();
+    let fresh = current(&mut m, "session");
+    assert_eq!(fresh["grant"], next);
+    assert_eq!(fresh["receipts"], json!({}));
+    let next_scope: Scope = serde_json::from_value(next["scope"].clone()).unwrap();
+    m.phone(sign(&next_scope, "deny"), t).unwrap();
+    assert_eq!(current(&mut m, "session")["grant"]["state"], "denied");
+    m.finish("session");
+    assert_eq!(current(&mut m, "session"), empty);
+}
+
+#[test]
+fn current_network_requires_the_setting_and_matching_live_record() {
+    for fault in [
+        "off", "unknown", "removed", "replaced", "corrupt", "expired", "wake", "revoke",
+    ] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let handler = Fake::default();
+        let (mut m, s, t) = applied_with(&dir, &d, handler.clone());
+        let journal = dir.0.join("pending-network.json");
+        let current =
+            |m: &mut Manager<Fake>| m.local("a", "mac_current_task", json!({}), t).unwrap();
+        for _ in 0..2 {
+            let reply = current(&mut m);
+            assert_eq!(reply["grant"]["scope"], json!(s));
+            assert_eq!(reply["grant"]["remaining"], 0);
+            assert_eq!(reply["grant"]["until"], t + 300);
+            assert_eq!(reply["networkConfirmed"], true);
+            assert!((1..=300).contains(&reply["secondsLeft"].as_u64().unwrap()));
+            assert_eq!(reply["receipts"]["a1"]["state"], "applied");
+        }
+        match fault {
+            "off" => d.0.store(false, Ordering::SeqCst),
+            "unknown" => d.1.store(true, Ordering::SeqCst),
+            "removed" => fs::remove_file(&journal).unwrap(),
+            "replaced" => fs::write(&journal, r#"{"kind":"dns","service":"Other"}"#).unwrap(),
+            "corrupt" => fs::write(&journal, "{").unwrap(),
+            "expired" => handler.delay.store(301, Ordering::SeqCst),
+            "wake" => handler.slept.store(10, Ordering::SeqCst),
+            "revoke" => {
+                m.phone(sign(&s, "revoke"), t).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let response = current(&mut m);
+        assert_eq!(response["networkConfirmed"], false, "{fault}");
+        assert_eq!(response["receipts"]["a1"]["ok"], true);
+        if matches!(fault, "expired" | "wake" | "revoke") {
+            assert_eq!(response["secondsLeft"], 0);
+            assert!(!d.0.load(Ordering::SeqCst));
+            assert!(!journal.exists());
+        } else {
+            assert_eq!(response["grant"]["state"], "applied");
+            assert_eq!(d.0.load(Ordering::SeqCst), fault != "off");
+            assert_eq!(journal.exists(), fault != "removed");
+        }
+    }
+}
+
+#[test]
+fn current_task_does_not_expose_gateway_authorizations() {
+    let (mut m, scope, t) = gateway_setup(Fake::default());
+    m.phone(sign(&scope, "renewable"), t).unwrap();
+    let token = m
+        .gateway("agent", json!({"action":"collect","id":scope.id}), t)
+        .unwrap();
+    assert!(token["token"].as_str().unwrap().starts_with("sk1."));
+    let result = m.local("agent", "mac_current_task", json!({}), t).unwrap();
+    assert_eq!(
+        result,
+        json!({"preview":true,"grant":null,"receipts":{},"networkConfirmed":false,"secondsLeft":0})
+    );
+}

@@ -318,6 +318,17 @@ impl Controller {
             Err(_) => Readiness::Unknown,
         }
     }
+    // A historical receipt is not a live observation. Check the approved
+    // target and undo record both before and after the bounded OS getter.
+    pub(crate) fn confirm_applied(&mut self, target: &Network) -> bool {
+        let recorded = || matches!(read_journal(&self.dir), Ok(Some(ref disk)) if disk == target);
+        self.targets.contains(target)
+            && self.pending.as_ref() == Some(target)
+            && recorded()
+            && matches!(self.driver.active(target), Ok(true))
+            && recorded()
+    }
+
     pub fn apply(&mut self, target: &Network) -> Result<()> {
         self.apply_checked(target, || true)
     }

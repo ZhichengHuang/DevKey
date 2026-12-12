@@ -160,6 +160,7 @@ fn codex_discovers_and_calls_devkey() {
         assert_eq!(denial["state"], "denied");
         tool(17, "provider_read_models", args, false);
         tool(18, "mac_finish", json!({}), true);
+        assert!(tool(19, "mac_current_task", json!({}), true)["grant"].is_null());
         let audit = fs::read_to_string(service.join("audit.jsonl")).unwrap();
         assert_eq!(audit.matches("network_restored").count(), 1);
         assert_eq!(audit.matches("reserved").count(), 1);
@@ -236,5 +237,72 @@ fn codex_discovers_and_calls_devkey() {
                 seq += 1000;
             }
         }
+
+        // Simulate losing local request state between two build steps.
+        // Only a fresh callId should consume another restart.
+        let approval = tool(
+            seq,
+            "mac_request",
+            json!({"reason":"two preview builds"}),
+            true,
+        );
+        let task = tool(seq + 1, "mac_current_task", json!({}), true);
+        assert_eq!(task["grant"], approval);
+        let scope: devkey::Scope = serde_json::from_value(task["grant"]["scope"].clone()).unwrap();
+        let decide = |a: &str| post(&signed(&approver, a, &scope.id, &scope.message(a)));
+        assert_eq!(decide("session")["state"], "active");
+        let first = json!({"id":scope.id,"callId":"build1"});
+        let receipt = tool(seq + 2, "mac_perform", first.clone(), true);
+        assert_eq!(receipt["remaining"], 9);
+        let recovered = tool(seq + 3, "mac_current_task", json!({}), true);
+        assert_eq!(recovered["receipts"]["build1"], receipt);
+        assert_eq!(recovered["grant"]["remaining"], 9);
+        assert_eq!(tool(seq + 4, "mac_perform", first, true), receipt);
+        let next = tool(
+            seq + 5,
+            "mac_perform",
+            json!({"id":recovered["grant"]["scope"]["id"],"callId":"build2"}),
+            true,
+        );
+        assert_eq!(next["remaining"], 8);
+        assert_eq!(next["until"], receipt["until"]);
+        assert_eq!(decide("revoke")["state"], "revoked");
+        let closed = tool(seq + 6, "mac_current_task", json!({}), true);
+        assert_eq!(closed["grant"]["state"], "revoked");
+        assert_eq!(closed["secondsLeft"], 0);
+        assert_eq!(closed["receipts"]["build2"], next);
+        tool(
+            seq + 7,
+            "mac_perform",
+            json!({"id":scope.id,"callId":"build3"}),
+            false,
+        );
+        tool(seq + 8, "mac_finish", json!({}), true);
+        let empty = tool(seq + 9, "mac_current_task", json!({}), true);
+        assert!(empty["grant"].is_null());
+        assert_eq!(empty["receipts"], json!({}));
+        let events = fs::read_to_string(service.join("audit.jsonl")).unwrap();
+        let scoped = events
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["id"] == scope.id)
+            .map(|event| event["event"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            scoped,
+            [
+                "requested",
+                "session",
+                "reserved",
+                "completed",
+                "reserved",
+                "completed",
+                "revoke",
+                "finished"
+            ]
+        );
+        println!(
+            "Codex preview: one session approval, two restarts, recovered receipt, replay and revocation verified"
+        );
     });
 }

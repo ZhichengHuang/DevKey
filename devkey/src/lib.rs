@@ -121,6 +121,7 @@ pub struct Manager<H> {
     pub config: Config,
     handler: H,
     grants: BTreeMap<String, Grant>,
+    current_tasks: HashMap<String, String>,
     nonces: HashMap<String, u64>,
     start: Instant,
     wall: u64,
@@ -146,6 +147,7 @@ impl<H: Handler> Manager<H> {
             suspended: handler.suspended()?,
             handler,
             grants: BTreeMap::new(),
+            current_tasks: HashMap::new(),
             nonces: HashMap::new(),
             start: Instant::now(),
             wall: now(),
@@ -248,6 +250,7 @@ impl<H: Handler> Manager<H> {
         }
     }
     pub fn finish(&mut self, session: &str) {
+        self.current_tasks.remove(session);
         self.grants.retain(|id, g| {
             if g.scope.session == session {
                 let _ = self.handler.record(now(), id, "finished");
@@ -481,15 +484,65 @@ impl<H: Handler> Manager<H> {
             lease: None,
         };
         let result = json!(g);
+        if operation != GATEWAY {
+            self.current_tasks.insert(session.to_owned(), id.clone());
+        }
         self.grants.insert(id, g);
         Ok(result)
     }
+    // A client may have lost a reply or no longer remember the request ID.
+    // Look up only the latest MCP task on this connection, even if terminal.
+    // Neither the phone inbox nor the HTTP bridge exposes the receipt cache.
+    fn current_task(&mut self, session: &str, mut at: u64) -> Result<Value> {
+        let preview = self.config.service == "preview";
+        let Some(id) = self.current_tasks.get(session).cloned() else {
+            return Ok(json!({"preview":preview,"grant":null,"receipts":{},
+                "networkConfirmed":false,"secondsLeft":0}));
+        };
+        let g = self
+            .grants
+            .get(&id)
+            .filter(|g| g.scope.session == session && g.scope.operation != GATEWAY)
+            .context("unknown task")?;
+        let mut confirmed = false;
+        if g.state == "applied" {
+            let (target, mode) = Network::parse(&g.scope.operation, &g.scope.resource)
+                .context("invalid network task")?;
+            ensure!(mode == preview, "mode mismatch");
+            confirmed = g.calls.len() == 1
+                && g.calls
+                    .values()
+                    .all(|r| r["ok"] == true && r["auditRecorded"] == true)
+                && self
+                    .network
+                    .as_mut()
+                    .is_some_and(|n| n.confirm_applied(&target));
+            // A system getter can block past expiry or across sleep. Re-read
+            // the grant after the normal watchdog checks, never renew it.
+            let observed = self.handler.wall_time();
+            self.tick(observed);
+            at = at.max(observed);
+            ensure!(!self.stopped, "emergency stop active");
+        }
+        let grant = self.grants.get(&id).context("task ended")?;
+        let seconds = if matches!(grant.state, "waiting" | "active" | "applied") {
+            grant.until.saturating_sub(at)
+        } else {
+            0
+        };
+        Ok(
+            json!({"preview":preview,"grant":grant,"receipts":grant.calls,
+            "networkConfirmed":confirmed && grant.state == "applied" && seconds > 0,
+            "secondsLeft":seconds}),
+        )
+    }
+
     pub fn local(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
         self.tick(at);
         ensure!(!self.stopped, "emergency stop active");
         let fields = args.as_object().context("expected object")?;
         let allowed: &[&str] = match name {
-            "mac_list_operations" | "mac_finish" => &[],
+            "mac_list_operations" | "mac_current_task" | "mac_finish" => &[],
             "mac_request" => &["reason"],
             "provider_request_models" => &["provider", "reason"],
             "mac_request_network" => &["operation", "reason"],
@@ -502,6 +555,7 @@ impl<H: Handler> Manager<H> {
             "invalid arguments"
         );
         match name {
+            "mac_current_task" => return self.current_task(session, at),
             "mac_list_operations" => {
                 let preview = self.config.service == "preview";
                 let network:Vec<_>=self.network.iter()

@@ -139,6 +139,7 @@ supports_websockets = false
         "provider_request_models",
         "provider_read_models",
         "mac_status",
+        "mac_current_task",
         "mac_perform",
         "mac_finish",
     ] {

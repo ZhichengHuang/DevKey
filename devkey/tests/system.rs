@@ -434,6 +434,7 @@ mod checks {
             "interrupted",
             "bad-receipt",
             "bad-status",
+            "unconfirmed",
             "read-failed",
             "wake",
             "restore-failed",
@@ -448,6 +449,7 @@ mod checks {
             let mut scope = request(&target, "");
             let until = now() + 300;
             let mut statuses = 0;
+            let mut receipts = json!({});
             let mut calls = Vec::new();
             let mut observations = Vec::new();
             let mut rpc = |_: i32, name: &str, args: Value, _: bool| {
@@ -482,8 +484,15 @@ mod checks {
                     }
                     "mac_perform" => {
                         assert_ne!(fault, "interrupted", "simulated RPC interruption");
-                        json!({"state":"applied","preview":false,"remaining":0,"until":until,
-                            "callId":args["callId"],"ok":true,"auditRecorded":fault!="bad-receipt"})
+                        let receipt = json!({"state":"applied","preview":false,"remaining":0,"until":until,
+                            "callId":args["callId"],"ok":true,"auditRecorded":fault!="bad-receipt"});
+                        receipts[args["callId"].as_str().unwrap()] = receipt.clone();
+                        receipt
+                    }
+                    "mac_current_task" => {
+                        json!({"preview":false,"networkConfirmed":fault!="unconfirmed",
+                        "secondsLeft":295,"receipts":receipts,"grant":{
+                        "state":"applied","scope":scope,"remaining":0,"until":until,"revokedByPhone":false}})
                     }
                     "mac_finish" => json!({"finished":fault!="finish-failed"}),
                     _ => unreachable!(),
@@ -516,6 +525,15 @@ mod checks {
                 "{fault}"
             );
             assert_eq!(result.is_ok(), fault == "deny", "{fault}");
+            if matches!(
+                fault,
+                "wake" | "read-failed" | "restore-failed" | "finish-failed"
+            ) {
+                assert!(observations.contains(&Step::Applied), "{fault}");
+            }
+            if fault == "unconfirmed" {
+                assert!(!observations.contains(&Step::Applied));
+            }
         }
     }
 }
