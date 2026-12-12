@@ -130,6 +130,9 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             shared.identity.public()
         ))),
         Some("status") => Ok(manager.snapshot()),
+        Some("check-network") if req == json!({"kind":"check-network"}) => {
+            Ok(manager.network_report())
+        }
         Some("stop") => {
             manager.stop();
             Ok(manager.snapshot())
@@ -177,24 +180,6 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
             "preview requires a private directory (0700)"
         );
     }
-    check_owner(&home.join("config.json"))?;
-    let config: Config = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
-    config.validate(system)?;
-    let owner = config.uid;
-    ensure!(
-        system || owner == uid(),
-        "preview belongs to a different user"
-    );
-    let audit = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(home.join("audit.jsonl"))?;
-    let executor = Executor {
-        audit,
-        target: (system && config.restart_enabled()).then(|| format!("system/{}", config.service)),
-    };
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -204,23 +189,43 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         .open(home.join("server.lock"))?;
     lock.try_lock().context("another server is running")?;
     // Only the lock holder may inspect or restore an unfinished network test.
-    let policy = home.join("network.json");
-    let journal = home.join("pending-network.json");
-    if journal.try_exists()? {
-        check_owner(&journal)?
+    let driver: Box<dyn Platform> = if system {
+        Box::new(Mac)
+    } else {
+        Box::new(Preview::default())
+    };
+    let network = Controller::recover(home, driver)?;
+    let audit = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(home.join("audit.jsonl"))?;
+    let mut executor = Executor {
+        audit,
+        target: None,
+    };
+    if let Some(event) = network.startup_event() {
+        let _ = executor.record(now(), "-", event);
     }
+    check_owner(&home.join("config.json"))?;
+    let config: Config = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;
+    config.validate(system)?;
+    let owner = config.uid;
+    ensure!(
+        system || owner == uid(),
+        "preview belongs to a different user"
+    );
+    executor.target =
+        (system && config.restart_enabled()).then(|| format!("system/{}", config.service));
+    let policy = home.join("network.json");
     let targets = if policy.try_exists()? {
         check_owner(&policy)?;
         serde_json::from_slice(&fs::read(&policy)?)?
     } else {
         Vec::new()
     };
-    let driver: Box<dyn Platform> = if system {
-        Box::new(Mac)
-    } else {
-        Box::new(Preview::default())
-    };
-    let network = Controller::open(home, targets, driver)?;
+    let network = network.configure(targets)?;
     let manager = Manager::new(config, executor, system)?.with_network(network);
     let identity = identity(home)?;
     let path = home.join("control.sock");
@@ -331,7 +336,7 @@ fn tools() -> Vec<Value> {
     [
  ("mac_list_operations","Show the registered test service and opt-in network tests. Check preview before making requests.",vec![]),
  ("mac_request","Ask iPhone to approve restarting the registered service. Reuse the identical reason within a task.",vec!["reason"]),
- ("mac_request_network","Request one registered network test by operation. One approval, automatic restore after 300 seconds or on finish. Check state and recoveryRequired.",vec!["operation","reason"]),
+ ("mac_request_network","Request one registered network test by operation after an automatic baseline check. One approval, automatic restore after 300 seconds or on finish. Check state and recoveryRequired.",vec!["operation","reason"]),
  ("mac_status","Check a request in this connection.",vec!["id"]),
  ("mac_perform","Use an active approval once. Retry with the same callId.",vec!["id","callId"]),
  ("mac_finish","End this task, restore any temporary network change and remove approvals.",vec![])
@@ -463,9 +468,16 @@ async fn main() -> Result<()> {
                 .as_str()
                 .context("pairing unavailable")?
         ),
+        "check-network" => {
+            ensure!(args.len() == 1, "check-network takes no arguments");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&one(&sock, json!({"kind":cmd})).await?)?
+            );
+        }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | pairing | status | stop"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | bridge [PORT] | mcp | pairing | check-network | status | stop"
         ),
     }
     Ok(())

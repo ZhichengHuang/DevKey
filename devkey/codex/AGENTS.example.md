@@ -6,4 +6,4 @@
 
 只有 active 才能调用 mac_perform。传入当前 id 和标识本次测试步骤的唯一 callId。通信不确定时沿用原 callId，禁止用新 ID 重试不确定的操作。确认 ok 为真后独立检查服务健康。任务结束调用 mac_finish。
 
-网络测试仅限用户明确要求的范围。mac_list_operations 的 network 数组列出可选操作，资源或模式不符就停止。用 mac_request_network 传 operation 和 reason。禁止自行提供目标地址或命令。仅单次批准有效。mac_perform 返回 ok 且 state 为 applied 后才进行测试，preview 为真时仅可报告模拟结果。执行后尽快调用 mac_finish，最长 5 分钟后服务会尝试恢复。恢复失败或状态不明时停止测试并报告，切勿自行覆盖网络设置。相同 callId 的回执代表历史结果，用 mac_status 确认当前状态。
+网络测试仅限用户明确要求的范围。mac_list_operations 的 network 数组列出可选操作，资源或模式不符就停止。用 mac_request_network 传 operation 和 reason。服务会先核对网络设置。已有申请时查询原任务，目标已启用或初始设置无法确认时停止该步骤并报告，不得自行重设、反复申请或绕过预检。禁止自行提供目标地址或命令。仅单次批准有效。mac_perform 返回 ok 且 state 为 applied 后才进行测试，preview 为真时仅可报告模拟结果。执行后尽快调用 mac_finish，最长 5 分钟后服务会尝试恢复。恢复失败或状态不明时停止测试并报告，切勿自行覆盖网络设置。相同 callId 的回执代表历史结果，用 mac_status 确认当前状态。

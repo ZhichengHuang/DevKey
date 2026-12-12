@@ -2,7 +2,7 @@
 
 用 iPhone 确认 Codex 在 Mac 上发起的受限操作。项目参考 [ShipKey](https://github.com/chekusu/shipkey) 的远程授权思路，以 Rust 重写，界面使用 [Native Shell](https://nsh.dev/zh-CN/)。上游 MIT 声明见 [LICENSE](LICENSE)。
 
-**开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。默认模拟执行，网络操作需单独开启。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，DevKey 与原客户端的协议也不兼容。
+**开发预览版**。已支持预先登记的服务重启和限时 DNS、SOCKS、VPN 测试。默认模拟执行，网络操作需单独开启。可在桌面「接入设置」检查网络设置，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。ShipKey 的全部功能尚未移植，DevKey 与原客户端的协议也不兼容。
 
 ## Mac 快速开始
 

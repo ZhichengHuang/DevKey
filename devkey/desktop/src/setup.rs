@@ -128,6 +128,8 @@ pub fn panel(system: Signal<bool>, running: Signal<bool>) -> impl IntoElement {
             .child(
                 view()
                     .flex_row()
+                    .gap_2()
+                    .child(action("检查网络设置", Some(Action::CheckNetwork)))
                     .child(action("停用并注销后台服务", Some(Action::Disable))),
             )
             .child(

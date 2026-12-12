@@ -11,6 +11,7 @@ use std::{
 use uuid::Uuid;
 pub mod network;
 use devkey_protocol::{LEASE_SECONDS, Network};
+use network::Readiness;
 pub fn random() -> String {
     Uuid::new_v4().to_string()
 }
@@ -121,8 +122,12 @@ impl<H: Handler> Manager<H> {
         })
     }
     pub fn with_network(mut self, network: network::Controller) -> Self {
+        // Startup already attempted recovery under the service lock. Do not
+        // repeatedly overwrite an ambiguous state on the watchdog's timer.
+        if network.pending().is_some() {
+            self.stop();
+        }
         self.network = Some(network);
-        self.restore_if_idle();
         self
     }
     fn recovery_required(&self) -> bool {
@@ -203,6 +208,40 @@ impl<H: Handler> Manager<H> {
     pub fn snapshot(&self) -> Value {
         json!({"mac":self.config.mac,"project":self.config.project,"uid":self.config.uid,"service":self.config.service,"stopped":self.stopped,"recoveryRequired":self.recovery_required(),"pendingNetwork":self.network.as_ref().and_then(|n|n.pending()),
  "grants":self.grants.values().collect::<Vec<_>>()})
+    }
+    fn network_readiness(&mut self, target: &Network) -> Readiness {
+        if self.recovery_required() {
+            return Readiness::RecoveryRequired;
+        }
+        if self.stopped {
+            return Readiness::Stopped;
+        }
+        if self.grants.values().any(|g| {
+            g.scope.operation != "service.restart"
+                && matches!(g.state, "waiting" | "active" | "applied")
+        }) {
+            return Readiness::Busy;
+        }
+        self.network
+            .as_mut()
+            .map_or(Readiness::Unknown, |n| n.check(target))
+    }
+    /// A local-only diagnostic. It neither creates a grant nor accepts a target.
+    pub fn network_report(&mut self) -> Value {
+        let targets = self
+            .network
+            .as_ref()
+            .map(|n| n.targets().to_vec())
+            .unwrap_or_default();
+        let checks: Vec<_> = targets
+            .into_iter()
+            .map(|target| {
+                let readiness = self.network_readiness(&target);
+                json!({"target":target,"readiness":readiness})
+            })
+            .collect();
+        json!({"preview":self.config.service=="preview", "stopped":self.stopped,
+            "recoveryRequired":self.recovery_required(), "checks":checks})
     }
     pub fn phone(&mut self, p: Phone, at: u64) -> Result<Value> {
         self.tick(at);
@@ -289,9 +328,9 @@ impl<H: Handler> Manager<H> {
                 return Ok(json!({"finished":true}));
             }
             "mac_request" | "mac_request_network" => {
-                let (operation, resource) = if name == "mac_request" {
+                let (operation, resource, network_target) = if name == "mac_request" {
                     ensure!(self.config.restart_enabled(), "service restart disabled");
-                    ("service.restart", self.config.service.clone())
+                    ("service.restart", self.config.service.clone(), None)
                 } else {
                     let target = self
                         .network
@@ -302,6 +341,7 @@ impl<H: Handler> Manager<H> {
                     (
                         target.operation(),
                         target.resource(self.config.service == "preview"),
+                        Some(target.clone()),
                     )
                 };
                 let reason = args["reason"].as_str().unwrap();
@@ -326,6 +366,14 @@ impl<H: Handler> Manager<H> {
                 }
                 // Bound the entire inbox below one Noise response.
                 ensure!(self.grants.len() < 32, "too many requests");
+                if let Some(target) = network_target {
+                    match self.network_readiness(&target) {
+                        Readiness::Ready => (),
+                        Readiness::Busy => bail!("another network request is pending or active"),
+                        Readiness::AlreadyActive => bail!("network target already active"),
+                        _ => bail!("network baseline unavailable, check settings on the Mac"),
+                    }
+                }
                 let id = random();
                 let scope = Scope {
                     mac: self.config.mac.clone(),

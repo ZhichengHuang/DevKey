@@ -124,10 +124,32 @@ fn codex_to_bridge_and_back() {
         3
     );
     let journal = home.0.join("pending-network.json");
+    let check = |state: &str| {
+        let res = command().arg("check-network").output().unwrap();
+        assert!(res.status.success());
+        let summary: Value = serde_json::from_slice(&res.stdout).unwrap();
+        assert_eq!(summary["preview"], true);
+        let checks = summary["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 3);
+        assert!(checks.iter().all(|check| check["readiness"] == state));
+    };
+    check("ready");
+    assert!(
+        !command()
+            .args(["check-network", "other"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!journal.exists());
     for (op, exit) in [
         ("network.dns", "finish"),
         ("network.socks", "revoke"),
         ("network.vpn", "disconnect"),
+        ("network.socks", "crash"),
+        ("network.dns", "broken_config"),
+        ("network.vpn", "broken_policy"),
         ("network.dns", "terminate"),
     ] {
         let g = mcp.tool(
@@ -156,9 +178,59 @@ fn codex_to_bridge_and_back() {
         assert_eq!(result["preview"], true);
         assert_eq!(result["state"], "applied");
         assert!(journal.exists());
+        check("busy");
         if exit == "disconnect" {
             drop(mcp);
             wait_for(|| !journal.exists());
+            mcp = spawn(&["mcp"]);
+            continue;
+        }
+        if matches!(exit, "crash" | "broken_config" | "broken_policy") {
+            // A second process must not touch the journal while the first owns the lock.
+            let competing = command().arg("serve").output().unwrap();
+            assert!(!competing.status.success());
+            assert!(
+                String::from_utf8_lossy(&competing.stderr).contains("another server is running")
+            );
+            assert!(journal.exists());
+            authority.0.kill().unwrap();
+            assert!(!authority.0.wait().unwrap().success());
+            drop(mcp);
+            assert!(journal.exists());
+            if exit != "crash" {
+                let path = home.0.join(if exit == "broken_config" {
+                    "config.json"
+                } else {
+                    "network.json"
+                });
+                let previous = fs::read(&path).unwrap();
+                fs::write(&path, b"{").unwrap();
+                let rejected = command().arg("serve").output().unwrap();
+                assert!(!rejected.status.success());
+                // Undo comes before rejecting the corrupt replacement configuration.
+                assert!(!journal.exists());
+                fs::write(&path, previous).unwrap();
+            }
+            authority = spawn(&["serve"]);
+            // A socket left by SIGKILL is not proof of readiness.
+            wait_for(|| {
+                command()
+                    .arg("status")
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            });
+            assert!(!journal.exists());
+            let fresh = format!("{}:{}", now(), random());
+            let read = signed(
+                &reader,
+                "inbox",
+                &fresh,
+                &format!("devkey.inbox.v1\n{}\n{fresh}", s.mac),
+            );
+            let state = post(addr, &read, 200);
+            assert_eq!(state["grants"], json!([]));
+            assert_eq!(state["recoveryRequired"], false);
+            post(addr, &decision, 403);
             mcp = spawn(&["mcp"]);
             continue;
         }
@@ -189,5 +261,5 @@ fn codex_to_bridge_and_back() {
     assert!(authority.0.wait().unwrap().success());
     drop(mcp);
     let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
-    assert_eq!(audit.matches("network_restored").count(), 4);
+    assert_eq!(audit.matches("network_restored").count(), 7);
 }

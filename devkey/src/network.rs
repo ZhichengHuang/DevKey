@@ -3,8 +3,8 @@ use anyhow::{Context, Result, bail, ensure};
 use devkey_protocol::Network;
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
-    os::unix::fs::OpenOptionsExt,
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread::sleep,
@@ -15,6 +15,9 @@ pub trait Platform: Send {
     /// Return an error on any state other than the baseline or the exact test setting.
     fn active(&mut self, target: &Network) -> Result<bool>;
     fn set(&mut self, target: &Network, on: bool) -> Result<()>;
+    fn active_for_restore(&mut self, target: &Network) -> Result<bool> {
+        self.active(target)
+    }
 }
 
 #[derive(Default)]
@@ -91,6 +94,21 @@ fn parse_state(target: &Network, body: &str) -> Result<bool> {
     }
     bail!("unexpected network state")
 }
+// Only recovery may wait for an in-flight VPN operation. The initial baseline
+// check still rejects a VPN which was connecting before the user approved.
+fn settled_vpn(
+    mut read: impl FnMut() -> Result<String>,
+    mut wait: impl FnMut() -> bool,
+) -> Result<bool> {
+    loop {
+        match read()?.lines().next() {
+            Some("Disconnected") => return Ok(false),
+            Some("Connected") => return Ok(true),
+            Some("Connecting" | "Disconnecting") if wait() => (),
+            _ => bail!("VPN state not confirmed"),
+        }
+    }
+}
 impl Platform for Mac {
     fn active(&mut self, target: &Network) -> Result<bool> {
         ensure!(target.valid(), "bad target");
@@ -100,6 +118,20 @@ impl Platform for Mac {
             Network::Vpn { uuid } => run(SCUTIL, &["--nc", "status", uuid])?,
         };
         parse_state(target, &body)
+    }
+    fn active_for_restore(&mut self, target: &Network) -> Result<bool> {
+        let Network::Vpn { uuid } = target else {
+            return self.active(target);
+        };
+        ensure!(target.valid(), "bad target");
+        let deadline = Instant::now() + Duration::from_secs(4);
+        settled_vpn(
+            || run(SCUTIL, &["--nc", "status", uuid]),
+            || {
+                sleep(Duration::from_millis(250));
+                Instant::now() < deadline
+            },
+        )
     }
     fn set(&mut self, target: &Network, on: bool) -> Result<()> {
         ensure!(target.valid(), "bad target");
@@ -139,36 +171,81 @@ impl Platform for Mac {
     }
 }
 
+const JOURNAL: &str = "pending-network.json";
+
+fn read_journal(dir: &Path) -> Result<Option<Network>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(JOURNAL))
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0,
+        "unsafe recovery journal"
+    );
+    let mut bytes = Vec::new();
+    file.take(1025).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 1024, "oversized recovery journal");
+    let target: Network = serde_json::from_slice(&bytes)?;
+    ensure!(target.valid(), "invalid recovery journal");
+    Ok(Some(target))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Readiness {
+    Ready,
+    AlreadyActive,
+    Unknown,
+    Busy,
+    RecoveryRequired,
+    Stopped,
+}
+
 pub struct Controller {
     dir: PathBuf,
     driver: Box<dyn Platform>,
     targets: Vec<Network>,
     pending: Option<Network>,
+    startup_event: Option<&'static str>,
 }
 impl Controller {
-    pub fn open(dir: &Path, targets: Vec<Network>, driver: Box<dyn Platform>) -> Result<Self> {
+    /// Called by the exclusive lock holder, before opening any new policy or keys.
+    /// A failed restore leaves the controller available only for inspection and retry.
+    pub fn recover(dir: &Path, driver: Box<dyn Platform>) -> Result<Self> {
+        let mut controller = Self {
+            dir: dir.into(),
+            targets: Vec::new(),
+            driver,
+            pending: read_journal(dir)?,
+            startup_event: None,
+        };
+        if controller.pending.is_some() {
+            controller.startup_event = Some(if controller.restore().is_ok() {
+                "network_restored"
+            } else {
+                "recovery_required"
+            });
+        }
+        Ok(controller)
+    }
+    pub fn startup_event(&self) -> Option<&'static str> {
+        self.startup_event
+    }
+    pub fn configure(mut self, targets: Vec<Network>) -> Result<Self> {
         ensure!(
             targets.len() <= 3
                 && targets.iter().enumerate().all(|(i, t)| t.valid()
                     && targets[..i].iter().all(|p| p.operation() != t.operation())),
             "invalid or duplicate network target"
         );
-        let path = dir.join("pending-network.json");
-        let pending = match fs::read(&path) {
-            Ok(bytes) => {
-                let item: Network = serde_json::from_slice(&bytes)?;
-                ensure!(item.valid(), "invalid recovery journal");
-                Some(item)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        Ok(Self {
-            dir: dir.into(),
-            targets,
-            driver,
-            pending,
-        })
+        self.targets = targets;
+        Ok(self)
     }
     pub fn targets(&self) -> &[Network] {
         &self.targets
@@ -176,22 +253,44 @@ impl Controller {
     pub fn pending(&self) -> Option<&Network> {
         self.pending.as_ref()
     }
+    /// Only inspect an administrator-selected target. Unknown output and failures
+    /// are deliberately indistinguishable to the client. Never leak command output.
+    pub(crate) fn check(&mut self, target: &Network) -> Readiness {
+        if self.pending.is_some() {
+            return Readiness::Busy;
+        }
+        if !self.targets.contains(target) || !matches!(read_journal(&self.dir), Ok(None)) {
+            return Readiness::Unknown;
+        }
+        match self.driver.active(target) {
+            Ok(false) => Readiness::Ready,
+            Ok(true) => Readiness::AlreadyActive,
+            Err(_) => Readiness::Unknown,
+        }
+    }
     pub fn apply(&mut self, target: &Network) -> Result<()> {
         ensure!(
             self.pending.is_none() && self.targets.contains(target),
             "unavailable target"
         );
         ensure!(!self.driver.active(target)?, "already enabled");
-        let path = self.dir.join("pending-network.json");
+        let path = self.dir.join(JOURNAL);
         let tmp = self.dir.join(format!("{}.tmp", crate::random()));
         let mut file = OpenOptions::new()
             .write(true)
             .mode(0o600)
             .create_new(true)
             .open(&tmp)?;
-        file.write_all(&serde_json::to_vec(target)?)?;
-        file.sync_all()?;
-        fs::rename(tmp, path)?;
+        // Link a fully written file without replacing an unexpected recovery record.
+        // A crash between link and unlink may leave an unused private .tmp file.
+        let publish = (|| -> Result<()> {
+            file.write_all(&serde_json::to_vec(target)?)?;
+            file.sync_all()?;
+            fs::hard_link(&tmp, path)?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(tmp);
+        publish.context("publish recovery journal")?;
         self.pending = Some(target.clone());
         File::open(&self.dir)?.sync_all()?;
         // Check again after the durable write. Never take ownership of someone else's change.
@@ -199,15 +298,19 @@ impl Controller {
             self.clear()?;
             bail!("state changed during preparation")
         }
+        ensure!(
+            read_journal(&self.dir)?.as_ref() == Some(target),
+            "journal changed"
+        );
         self.driver.set(target, true)?;
         ensure!(self.driver.active(target)?, "activation not verified");
         Ok(())
     }
     fn clear(&mut self) -> Result<()> {
-        let path = self.dir.join("pending-network.json");
-        match fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => (),
+        let path = self.dir.join(JOURNAL);
+        if let Some(disk) = read_journal(&self.dir)? {
+            ensure!(Some(&disk) == self.pending.as_ref(), "journal changed");
+            fs::remove_file(path)?;
         }
         File::open(&self.dir)?.sync_all()?;
         self.pending = None;
@@ -220,7 +323,7 @@ impl Controller {
         // Do not overwrite changes made by the user or another configuration tool.
         if self
             .driver
-            .active(target)
+            .active_for_restore(target)
             .context("check current setting")?
         {
             self.driver.set(target, false)?;
@@ -268,6 +371,23 @@ mod tests {
         assert!(parse_state(&vpn, "Connected\nExtended Status").unwrap());
         assert!(!parse_state(&vpn, "Disconnected").unwrap());
         assert!(parse_state(&vpn, "Connecting").is_err());
+    }
+    #[test]
+    fn recovery_waits_only_for_known_vpn_transitions() {
+        for (states, result) in [
+            (vec!["Connecting", "Connected\nExtended Status"], true),
+            (vec!["Disconnecting", "Disconnected"], false),
+            (vec!["Connecting", "Disconnecting", "Disconnected"], false),
+        ] {
+            let mut states = states.into_iter();
+            assert_eq!(
+                settled_vpn(|| Ok(states.next().unwrap().into()), || true).unwrap(),
+                result
+            );
+        }
+        assert!(settled_vpn(|| Ok("Connecting".into()), || false).is_err());
+        assert!(settled_vpn(|| Ok("Invalid".into()), || panic!("unexpected wait")).is_err());
+        assert!(settled_vpn(|| bail!("cannot read"), || panic!("unexpected wait")).is_err());
     }
     #[test]
     fn profiles_are_exact_and_canonical() {

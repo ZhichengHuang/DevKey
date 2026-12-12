@@ -29,10 +29,10 @@ fn home(system: bool) -> Option<PathBuf> {
 fn request(system: bool, kind: &str) -> Option<Value> {
     let mut stream = UnixStream::connect(home(system)?.join("control.sock")).ok()?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(if kind == "stop" {
-            45
-        } else {
-            7
+        .set_read_timeout(Some(Duration::from_secs(match kind {
+            "stop" => 45,
+            "check-network" => 20,
+            _ => 7,
         })))
         .ok()?;
     writeln!(stream, "{}", json!({"kind":kind})).ok()?;
@@ -279,6 +279,7 @@ mod tests {
         h.press("接入设置").unwrap();
         h.wait_for("首次配对").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
+        h.wait_for("检查网络设置").unwrap();
         h.press("停用并注销后台服务").unwrap();
         h.wait_for("确认停用并注销").unwrap();
         h.press("返回概览").unwrap();

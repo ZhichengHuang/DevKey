@@ -5,6 +5,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Inspect,
+    CheckNetwork,
     Enable,
     Disable,
     Pairing,
@@ -121,7 +122,57 @@ pub fn initialize(project: &str, keys: &str) -> Result<String> {
     Ok("预览已初始化，点击启用后台服务后复制配对码。".into())
 }
 
+fn describe_checks(state: &serde_json::Value, system: bool) -> Result<String> {
+    if state["preview"] != !system {
+        return Err("服务模式不匹配，请检查连接".into());
+    }
+    if state["recoveryRequired"] == true {
+        return Err("网络尚未恢复，请在 Mac 上核对原始设置".into());
+    }
+    if state["stopped"] != false || state["recoveryRequired"] != false {
+        return Err("授权服务已停止或状态未知".into());
+    }
+    let checks = state["checks"].as_array().ok_or("请更新本机 DevKey 服务")?;
+    if checks.is_empty() {
+        return Ok("未登记网络测试目标，请先核对 network.json 并重启服务。".into());
+    }
+    let mut lines = vec![if system {
+        "系统模式 · 仅检查当前配置".to_owned()
+    } else {
+        "预览模式 · 仅模拟，未读取 Mac 网络设置".to_owned()
+    }];
+    for check in checks {
+        let target = &check["target"];
+        let service = || target["service"].as_str().ok_or("缺少网络服务名");
+        let name = match target["kind"].as_str() {
+            Some("dns") => format!("DNS · {}", service()?),
+            Some("socks") => format!(
+                "SOCKS · {} · 127.0.0.1:{}",
+                service()?,
+                target["port"].as_u64().ok_or("缺少端口")?
+            ),
+            Some("vpn") => format!("VPN · {}", target["uuid"].as_str().ok_or("缺少 VPN 标识")?),
+            _ => return Err("未知网络操作".into()),
+        };
+        let detail = match check["readiness"].as_str() {
+            Some("ready") => "可申请",
+            Some("already_active") => "已经启用，保持原样",
+            Some("busy") => "已有申请或测试",
+            Some("recovery_required") => "等待网络恢复",
+            Some("stopped") => "服务已停止",
+            _ => "无法确认初始设置，暂不可申请",
+        };
+        lines.push(format!("{name} · {detail}"));
+    }
+    Ok(lines.join("\n"))
+}
+
 pub fn run(system: bool, action: Action) -> Result<Output> {
+    if action == Action::CheckNetwork {
+        let state =
+            super::request(system, "check-network").ok_or("无法检查，请确认服务在线并已更新")?;
+        return describe_checks(&state, system).map(Output::Message);
+    }
     if action == Action::Mcp {
         let binary = helper()?;
         return Ok(Output::Copy(snippet(
@@ -307,6 +358,32 @@ mod tests {
                 Ok(())
             }
         }
+    }
+    #[test]
+    fn network_report_distinguishes_preview_conflict_and_recovery() {
+        let mut report = serde_json::json!({"preview":true,"stopped":false,"recoveryRequired":false,
+            "checks":[
+                {"target":{"kind":"dns","service":"Wi-Fi"},"readiness":"already_active"},
+                {"target":{"kind":"socks","service":"LAN","port":1080},"readiness":"ready"},
+                {"target":{"kind":"vpn","uuid":"test"},"readiness":"unknown"}]});
+        let summary = describe_checks(&report, false).unwrap();
+        for detail in [
+            "仅模拟",
+            "已经启用",
+            "127.0.0.1:1080",
+            "可申请",
+            "暂不可申请",
+        ] {
+            assert!(summary.contains(detail));
+        }
+        assert!(describe_checks(&report, true).is_err());
+        report["recoveryRequired"] = true.into();
+        report["stopped"] = true.into();
+        assert!(
+            describe_checks(&report, false)
+                .unwrap_err()
+                .contains("尚未恢复")
+        );
     }
     #[test]
     fn registration_is_explicit_and_idempotent() {
