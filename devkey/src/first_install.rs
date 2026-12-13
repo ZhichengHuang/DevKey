@@ -47,9 +47,9 @@ pub fn pack() -> Result<()> {
     Ok(())
 }
 
-struct Reviewed {
-    candidate: Candidate,
-    report: Value,
+pub(crate) struct Reviewed {
+    pub candidate: Candidate,
+    pub report: Value,
 }
 
 fn decode(input: &[u8], args: &[String]) -> Result<Reviewed> {
@@ -98,7 +98,7 @@ fn decode(input: &[u8], args: &[String]) -> Result<Reviewed> {
     Ok(Reviewed { candidate, report })
 }
 
-pub fn from_input(args: &[String], system: bool) -> Result<()> {
+pub(crate) fn read_package(args: &[String], system: bool) -> Result<Reviewed> {
     if system {
         ensure!(
             cfg!(target_os = "macos") && uid() == 0,
@@ -118,7 +118,11 @@ pub fn from_input(args: &[String], system: bool) -> Result<()> {
         input.len() as u64 == meta.len() && private(&file.metadata()?),
         FILE
     );
-    let reviewed = decode(&input, args)?;
+    decode(&input, args)
+}
+
+pub fn from_input(args: &[String], system: bool) -> Result<()> {
+    let reviewed = read_package(args, system)?;
     if !system {
         println!("{}", serde_json::to_string_pretty(&reviewed.report)?);
         return Ok(());
@@ -131,6 +135,14 @@ pub fn from_input(args: &[String], system: bool) -> Result<()> {
 }
 
 fn confirm(report: &Value) -> Result<()> {
+    ask(
+        report,
+        &format!("INSTALL {}", report["uid"]),
+        "create /Library/DevKey once",
+    )
+}
+
+pub(crate) fn ask(report: &Value, expected: &str, action: &str) -> Result<()> {
     use std::io::IsTerminal;
     let mut tty = OpenOptions::new()
         .read(true)
@@ -142,17 +154,16 @@ fn confirm(report: &Value) -> Result<()> {
         "interactive administrator terminal required"
     );
     writeln!(tty, "{}", serde_json::to_string_pretty(report)?)?;
-    let expected = format!("INSTALL {}", report["uid"]);
     write!(
         tty,
-        "Check the reviewed digests, phone ID, user and operations. To create /Library/DevKey once, type {expected}: "
+        "Check the reviewed digests, phone ID, user and operations. To {action}, type {expected}: "
     )?;
     tty.flush()?;
     let mut answer = String::new();
     BufReader::new(tty.take(64)).read_line(&mut answer)?;
     ensure!(
-        answer.strip_suffix('\n') == Some(expected.as_str()),
-        "installation cancelled"
+        answer.strip_suffix('\n') == Some(expected),
+        "policy operation cancelled"
     );
     Ok(())
 }

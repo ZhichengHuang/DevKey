@@ -369,7 +369,9 @@ pub fn run(system: bool, action: Action) -> Result<Output> {
         if system {
             // Check the actual running bundle again, independent of any
             // earlier inspection. Stop, recovery and removal remain available.
-            install::bundle(true, true)?;
+            // Do not suppress recovery on startup merely because a journal
+            // is present. The authority owns the recovery decision.
+            install::inspect(&home, true, true)?;
         }
         let config = fs::symlink_metadata(home.join("config.json")).map_err(|_| {
             if system {

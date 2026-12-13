@@ -307,3 +307,88 @@ fn private_transfer_matches_review_and_never_installs_in_user_mode() {
         assert!(!String::from_utf8_lossy(&rejected.stderr).contains(&c.reader));
     }
 }
+
+#[test]
+fn network_update_cli_shows_exact_delta_and_rejects_user_installation() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let base = Stage::new();
+    let next = Stage::new();
+    let out = Stage::new();
+    let config = system();
+    let before =
+        br#"[{"kind":"dns","service":"Wi-Fi"},{"kind":"socks","port":1080,"service":"USB LAN"}]"#;
+    let after =
+        br#"[{"kind":"dns","service":"Wi-Fi"},{"kind":"https","port":8443,"service":"USB LAN"}]"#;
+    base.write("network.json", before);
+    next.write("network.json", after);
+    let old = base.report(&config);
+    let new = next.report(&config);
+    let helper = std::env::var_os("DEVKEY_TEST_HELPER")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_devkey").into());
+    let blob = out.0.join("update.policy");
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&blob)
+        .unwrap();
+    assert!(
+        Command::new(&helper)
+            .env_clear()
+            .current_dir(&next.0)
+            .arg("pack-policy")
+            .stdout(file)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let owner = config.uid.to_string();
+    let args = [
+        owner.as_str(),
+        old["sha256"]["config.json"].as_str().unwrap(),
+        old["sha256"]["network.json"].as_str().unwrap(),
+        new["sha256"]["network.json"].as_str().unwrap(),
+    ];
+    let run = |command: &[&str], params: &[&str]| {
+        Command::new(&helper)
+            .env_clear()
+            .current_dir(&base.0)
+            .args(command)
+            .args(params)
+            .stdin(fs::File::open(&blob).unwrap())
+            .output()
+            .unwrap()
+    };
+    let review = ["review-network-update"];
+    let output = run(&review, &args);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let r: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        r,
+        json!({"scope":"networkPolicyUpdate","offline":true,"uid":config.uid,"project":config.project,
+        "mac":config.mac,"phoneId":old["phoneId"],"configSha256":args[1],"previousNetworkSha256":args[2],"nextNetworkSha256":args[3],
+        "added":[new["capabilities"][1]],"removed":[old["capabilities"][1]],"unchanged":[old["capabilities"][0]]})
+    );
+    for cmd in [
+        vec!["update-network-policy"],
+        vec!["--system", "update-network-policy"],
+        vec!["--system", "review-network-update"],
+    ] {
+        let rejected = run(&cmd, &args);
+        assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    }
+    for i in 0..4 {
+        let mut changed = args;
+        changed[i] = if i == 0 { "0" } else { "none" };
+        let rejected = run(&review, &changed);
+        assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    }
+    assert_eq!(fs::read(base.0.join("network.json")).unwrap(), before);
+    assert_eq!(fs::read(next.0.join("network.json")).unwrap(), after);
+    assert_eq!(fs::read_dir(&base.0).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&next.0).unwrap().count(), 2);
+}
