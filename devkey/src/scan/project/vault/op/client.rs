@@ -1,5 +1,5 @@
-//! Bounded, non-interactive subprocess transport for the signed desktop CLI.
-//! No inherited project environment, no shell, no captured create response.
+//! Bounded subprocess transport for the signed desktop CLI.
+//! No inherited project environment, no shell, no captured write responses.
 use super::*;
 use std::{
     os::fd::{AsRawFd, RawFd},
@@ -113,6 +113,18 @@ impl Client for Op<'_> {
     }
 }
 
+impl replace::Editor for Op<'_> {
+    fn read_item(&self, vault: &str, id: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let cmd = self.command(&["item", "get", id, "--vault", vault])?;
+        transport(cmd, None, true, TIMEOUT)
+    }
+    fn edit(&self, vault: &str, id: &str, bytes: &[u8]) -> Result<()> {
+        let cmd = self.command(&["item", "edit", id, "--vault", vault])?;
+        transport(cmd, Some(bytes), false, TIMEOUT)?;
+        Ok(())
+    }
+}
+
 fn nonblocking(fd: RawFd) -> Result<()> {
     // SAFETY: both calls use the live descriptor owned by the child pipe.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -135,7 +147,12 @@ fn pump(
     if let Some(fd) = child.stdout.as_ref() {
         nonblocking(fd.as_raw_fd())?
     }
-    let mut output = Zeroizing::new(Vec::new());
+    // Avoid leaving old allocations behind when reading a sensitive item.
+    let mut output = Zeroizing::new(Vec::with_capacity(if child.stdout.is_some() {
+        MAX_OUTPUT
+    } else {
+        0
+    }));
     let mut buf = Zeroizing::new([0u8; 8192]);
     loop {
         ensure!(start.elapsed() < timeout, CHECK);
@@ -330,6 +347,50 @@ mod process_tests {
         assert_eq!(
             fs::read_to_string(lab.0.join("calls")).unwrap(),
             "UVLUVLCUVLUVL"
+        );
+    }
+
+    #[test]
+    fn replacement_process_receives_only_the_reviewed_template_on_stdin() {
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        let lab = Lab::new();
+        let program = lab.0.join("simulated-op");
+        fs::write(&program, include_str!("replace/fixture.py")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let vault = "cccccccccccccccccccccccccc";
+        let id = "dddddddddddddddddddddddddd";
+        let client = Op {
+            account,
+            home: lab.0.clone(),
+            stub: Some(program),
+        };
+        let config = json!({"project":"demo","vault":"Demo Vault",
+            "providers":{"Test (Provider)":{"fields":["KEY_NAME"]}}});
+        let target =
+            Target::from_config(&config, Backend::Op, "dev", "KEY_NAME", account, vault).unwrap();
+        let mut input = [
+            "REVIEW dddddd 7",
+            "REPLACE KEY_NAME dddddd 7",
+            "SYNTHETIC_NEW_42",
+            "SYNTHETIC_NEW_42",
+        ]
+        .into_iter();
+        let result = replace::execute(
+            &client,
+            &target,
+            id,
+            || true,
+            |_| Ok(Zeroizing::new(input.next().unwrap().as_bytes().to_vec())),
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({"replaced":true,"valuesRead":true,"valueVerified":true,"version":8})
+        );
+        assert_eq!(
+            fs::read_to_string(lab.0.join("calls")).unwrap(),
+            "UVAUVLUVAUVLGUVAUVLGEUVAUVLG"
         );
     }
 

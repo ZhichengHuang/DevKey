@@ -1,9 +1,10 @@
 //! Explicit first-item creation. Mirrors the new-item shape in ShipKey
 //! 5f0f7d6 mergeConcealedFields (MIT, Copyright (c) 2026 chekusu, Inc.).
-//! No editing, raw reads, shell commands, service accounts or automatic retries.
+//! Editing is isolated in replace, with separate review and write confirmations.
 use super::*;
 
 mod client;
+pub(super) mod replace;
 #[cfg(test)]
 mod tests;
 
@@ -74,7 +75,7 @@ trait Client {
 
 // A successful listing is mandatory. Authentication errors are not evidence
 // that an item is missing. Check IDs and names, not just the active account.
-fn inspect(cli: &impl Client, t: &Target, receipt: Option<&str>) -> Result<(String, bool)> {
+fn inventory(cli: &impl Client, t: &Target, archived: bool) -> Result<(String, Vec<Value>)> {
     let identity = cli.metadata(&["whoami"])?;
     let user = identity["user_uuid"].as_str().context(CHECK)?;
     ensure!(
@@ -96,9 +97,13 @@ fn inspect(cli: &impl Client, t: &Target, receipt: Option<&str>) -> Result<(Stri
         }
     }
     ensure!(found, CHECK);
-    let items = cli.metadata(&["item", "list", "--include-archive", "--vault", t.vault_id])?;
+    let items = if archived {
+        cli.metadata(&["item", "list", "--include-archive", "--vault", t.vault_id])?
+    } else {
+        cli.metadata(&["item", "list", "--vault", t.vault_id])?
+    };
     let mut ids = BTreeSet::new();
-    let mut present = false;
+    let mut matching = Vec::new();
     for item in items.as_array().context(CHECK)? {
         let id = item["id"].as_str().context(CHECK)?;
         let title = item["title"].as_str().context(CHECK)?;
@@ -109,23 +114,27 @@ fn inspect(cli: &impl Client, t: &Target, receipt: Option<&str>) -> Result<(Stri
                 && item["vault"]["id"] == t.vault_id,
             CHECK
         );
-        if !title.eq_ignore_ascii_case(&t.item) {
-            continue;
+        if title.eq_ignore_ascii_case(&t.item) {
+            matching.push(item.clone());
         }
-        if let Some(tag) = receipt {
-            ensure!(
-                !present
-                    && title == t.item
-                    && item["category"] == "API_CREDENTIAL"
-                    && item["tags"]
-                        .as_array()
-                        .is_some_and(|v| v.iter().any(|s| s == tag)),
-                UNKNOWN
-            );
-        }
-        present = true;
     }
-    Ok((user.to_string(), present))
+    Ok((user.to_string(), matching))
+}
+
+fn inspect(cli: &impl Client, t: &Target, receipt: Option<&str>) -> Result<(String, bool)> {
+    let (user, matching) = inventory(cli, t, true)?;
+    if let (Some(tag), Some(item)) = (receipt, matching.first()) {
+        ensure!(
+            matching.len() == 1
+                && item["title"] == t.item
+                && item["category"] == "API_CREDENTIAL"
+                && item["tags"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|s| s == tag)),
+            UNKNOWN
+        );
+    }
+    Ok((user, !matching.is_empty()))
 }
 
 fn new_id() -> String {
@@ -164,13 +173,14 @@ struct Field<'a> {
     value: &'a str,
 }
 
+fn valid_secret(secret: &[u8]) -> bool {
+    (1..=512).contains(&secret.len())
+        && secret.iter().all(|b| matches!(b, 0x21..=0x7e))
+        && !secret.starts_with(b"op://")
+}
+
 fn encode(t: &Target, secret: &[u8], tag: &str) -> Result<Zeroizing<Vec<u8>>> {
-    ensure!(
-        (1..=512).contains(&secret.len())
-            && secret.iter().all(|b| matches!(b, 0x21..=0x7e))
-            && !secret.starts_with(b"op://"),
-        CANCEL
-    );
+    ensure!(valid_secret(secret), CANCEL);
     let sid = new_id();
     let fid = new_id();
     let section = Section {

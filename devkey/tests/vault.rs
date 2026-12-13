@@ -919,3 +919,27 @@ fn op_commands_refuse_noninteractive_input_and_do_not_touch_the_project() {
     assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
     assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
 }
+
+#[test]
+fn op_replace_refuses_noninteractive_input_without_reading_a_value() {
+    let p = Project::new();
+    p.configure(&sample());
+    let config = fs::read(p.0.join("shipkey.json")).unwrap();
+    let output = p.run(
+        &[
+            "op-replace",
+            "dev",
+            "KEY_NAME",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "cccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddd",
+        ],
+        b"CANARY",
+        false,
+    );
+    assert!(
+        output.stdout.is_empty() && String::from_utf8_lossy(&output.stderr).contains("terminal")
+    );
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
+    assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
+}
