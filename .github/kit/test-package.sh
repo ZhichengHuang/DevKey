@@ -191,7 +191,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   python3 -I .github/kit/check-policy.py
   cargo build --locked --manifest-path deploy/catalog/Cargo.toml
   python3 -I .github/kit/check-catalog.py
-  python3 -I .github/kit/check-edge.py "$kit/DevKey-edge.zip" . "$(awk '$1=="DevKey-edge.zip"{print $2}' "$kit/BUILDS")"
+  (cd "$kit"; bash source/checks/rebuild-edge-kit.sh "$work/independent")
   for check in realtime_one_text_request_only realtime_response_order_and_identity \
       realtime_no_cross_frame_credentials realtime_frame_limits \
       one_pinned_prompt_and_cost_bound all_utf8_and_frame_boundaries_preserve_text \

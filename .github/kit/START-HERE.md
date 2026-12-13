@@ -225,6 +225,17 @@ DevKey-edge.zip 包含预编译的 Rust Worker，与 DevKey-accounts.zip 分开�
 
 两种读取模型列表的模式互斥。sk1 模式使用单独的签发方和 KV 撤销源。手机模式由 Mac 向网关提交一次签名，服务商密钥保留在云端。先按 source/edge/PHONE.md 独立核实手机审批公钥并登记。管理员可用 source/deploy/catalog/README.md 中的离线工具生成登记、启用及退役语句。手机收到申请时核对网关域名、服务商和核对码，须在申请起 60 秒内完成。失败后重新申请。Mac 本地撤销或换机时还要禁用 D1 对应记录。账号注册不会授予这些权限。
 
+## 从整包源码重编网关
+
+如需在独立的 Linux x86_64 主机核对网关，先验证整包来源、BUILDS 和文件摘要。按 source/edge/README.md 准备 Rust 1.100.1、wasm32-unknown-unknown 和 worker-build 0.9.0。另需 Python 3.11 或更高版本、Bash 和 GNU coreutils。在本目录运行以下命令，使用整包中的源码和新的临时目标目录。
+
+```sh
+work=$(mktemp -d)
+bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
+```
+
+成功时显示 Verified independent Worker rebuild 和网关的完整提交。检查覆盖三个编译输出文件和清单重算后的替换测试，不会部署或调用服务商。若失败，请保留原件和构建目录，不要上线。此步骤无需在日常使用的 Mac 上执行。
+
 ## 独立的文本流测试
 
 第三种模式仅用于单条 OpenAI 用户文本和最多 64 个输出 token，可能收费。只读令牌和手机模型列表签名无法请求生成。请勿复用账号、只读网关、签发公钥、撤销源或服务商密钥。先阅读 source/edge/STREAM.md，配置本地工具后，在独立网关解包目录运行 `node check-stream.cjs`。它使用模拟上游验证授权到期、断流和撤销，不调用真实服务商。客户端必须把缺少 [DONE] 视作中断。当前没有手机计费批准或 Mac 自动签发入口。

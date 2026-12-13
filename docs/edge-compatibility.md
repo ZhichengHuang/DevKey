@@ -82,6 +82,27 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
 
 先按照[独立包校验](../edge/README.md#独立包校验)核对可信仓库、工作流、完整提交号及 ZIP 和内层文件的摘要。再按[源码构建](../edge/README.md#源码构建与上游对照)准备工具。以下示例使用 Linux x86_64、Rust 1.100.1、worker-build 0.9.0、Python 3.10 或更高版本。比较工具只读取文件，不执行任一方的 Worker。它不验证签名，也不能代替来源和归档摘要核验。
 
+从 [32236ef](https://github.com/ZhichengHuang/DevKey/commit/32236eff9a86af5d2f1783e0e360202fccbd4b83) 起，网关打包和第二次独立构建都使用 [rebuild.sh](../edge/rebuild.sh)。脚本新建一个 Cargo 工作区，确保三个本地包的路径位于工作区内，统一依赖缓存的路径前缀，核实 Rust 版本和锁文件。使用新的编译目标目录，保留所有标准段和名称段。原版独立网关 ZIP 可按包内 README.md 的命令用 cmp 逐字节核对。
+
+### 从整包复核
+
+在可信的 Linux x86_64 环境中安装 Bash、GNU coreutils、Python 3.11 或更高版本，按上述源码构建步骤准备 Rust、wasm32-unknown-unknown 和 worker-build。只复编不需要安装 Wrangler 和 Miniflare。初次运行可能下载依赖。请先从可信来源核实仓库、提交、工作流和归档摘要。进入包含 BUILDS 的 DevKey 目录后运行以下命令。
+
+```sh
+(
+  set -eu
+  sha256sum --check --quiet SHA256SUMS
+  work=$(mktemp -d)
+  bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
+)
+```
+
+[整包检查](../checks/rebuild-edge-kit.sh)先读取 BUILDS 的网关提交，核对 ZIP 文件名清单、配置、源码、迁移和各项摘要，再从 source 目录全新构建。它将 index.js、index_bg.wasm 和 package.json 直接和 ZIP 中的对应字节比较，任何一个字节变化都会失败。不会执行 ZIP 内的 JavaScript。检查还在内存中分别改动这三个文件并重算清单，要求三次替换都能被拒绝。GitHub 整包任务执行相同的检查。出现差异时保留构建日志、工具版本和两份产物，不要手改摘要或发布。
+
+这个检查不能证明源码或工具链可信。请独立验证来源，特别是不要从未核验的压缩包里运行脚本。Mac、iPhone 模拟器和账号服务各有自己的构建流程，不在此字节对照范围。
+
+### 旧构件的诊断
+
 在仓库根目录运行。示例指向首个通过云端验证的网关提交。换用其他构件时，请独立核实对应的完整提交和工具版本。将 unpacked 改为已核验的解包目录。
 
 ```sh

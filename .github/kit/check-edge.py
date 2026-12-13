@@ -11,7 +11,10 @@ import tomllib
 import zipfile
 
 
-def check(file, source, revision):
+OUTPUTS = ("build/index.js", "build/index_bg.wasm", "build/package.json")
+
+
+def check(file, source, revision, rebuilt=None):
     source = Path(source)
     assert re.fullmatch("[a-f0-9]{40}", revision)
     expected = {name: (source / "edge" / name).read_bytes() for name in (
@@ -53,7 +56,7 @@ def check(file, source, revision):
         for line in (b'CATALOG_STATE = "disabled"', b'workers_dev = false', b'preview_urls = false'):
             assert expected[name].splitlines().count(line) == 1
     with zipfile.ZipFile(file) as z:
-        files = set(expected) | {"build/index.js", "build/index_bg.wasm", "build/package.json"}
+        files = set(expected) | set(OUTPUTS)
         assert sorted(z.namelist()) == sorted(files | {"SHA256SUMS"})
         for item in z.infolist():
             assert 0 < item.file_size <= 4 * 1024 * 1024
@@ -64,6 +67,41 @@ def check(file, source, revision):
         assert z.read("build/index_bg.wasm").startswith(b"\x00asm\x01\0\0\0")
         manifest = sorted(hashlib.sha256(z.read(name)).hexdigest() + "  " + name for name in files)
         assert sorted(z.read("SHA256SUMS").decode("ascii").splitlines()) == manifest
+        if rebuilt is not None:
+            build = Path(rebuilt) / "build"
+            assert build.is_dir() and not build.is_symlink()
+            for name in OUTPUTS:
+                local = Path(rebuilt) / name
+                assert not local.is_symlink() and local.is_file()
+                assert local.stat().st_size == z.getinfo(name).file_size, name
+                assert local.read_bytes() == z.read(name), name
+
+
+def test_rebuilt(file, source, revision, rebuilt):
+    # A different executable can come with its own perfectly valid manifest.
+    # Verify that only the independent rebuild rejects these substitutions.
+    with zipfile.ZipFile(file) as z:
+        for swapped in OUTPUTS:
+            changed = z.read(swapped)
+            changed = changed[:-1] + bytes([changed[-1] ^ 1])
+            blob = io.BytesIO()
+            with zipfile.ZipFile(blob, "w") as out:
+                manifest = []
+                for entry in z.infolist():
+                    name = entry.filename
+                    if name == "SHA256SUMS":
+                        continue
+                    data = changed if name == swapped else z.read(name)
+                    manifest.append(hashlib.sha256(data).hexdigest() + "  " + name + "\n")
+                    out.writestr(copy.copy(entry), data)
+                out.writestr(copy.copy(z.getinfo("SHA256SUMS")), "".join(manifest))
+            check(blob, source, revision)
+            try:
+                check(blob, source, revision, rebuilt)
+            except AssertionError as exc:
+                assert exc.args == (swapped,)
+                continue
+            raise AssertionError("accepted a different Worker file " + swapped)
 
 
 def negative_checks(file, source, revision):
@@ -104,5 +142,8 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Python assertions required")
     check(*sys.argv[1:])
-    negative_checks(*sys.argv[1:])
+    negative_checks(*sys.argv[1:4])
+    if len(sys.argv) == 5:
+        test_rebuilt(*sys.argv[1:])
+        print("Verified all three rebuilt Worker files and rejected three rehashed substitutions.")
     print("Verified gateway archive, inactive configurations, migration and approval test sources.")

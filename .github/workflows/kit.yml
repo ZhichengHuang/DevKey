@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['integrations/codex/**', 'checks/codex-plugin.py', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
+    paths: ['integrations/codex/**', 'checks/codex-plugin.py', 'checks/rebuild-edge-kit.sh', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
 permissions:
   contents: read
   actions: read
@@ -90,6 +90,17 @@ jobs:
           tar -xzf "$tools/codex.tgz" -C "$tools" codex-x86_64-unknown-linux-musl
           mv "$tools/codex-x86_64-unknown-linux-musl" "$tools/codex"
           echo "$tools" >> "$GITHUB_PATH"
+      - name: Prepare independent Rust Worker rebuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ $(rustc --version) != 'rustc 1.100.1 (20ddd0171 2026-11-25)' ]]; then
+            rustup toolchain install 1.100.1 --profile minimal
+            export RUSTUP_TOOLCHAIN=1.100.1
+            echo 'DEVKEY_EDGE_TOOLCHAIN=1.100.1' >> "$GITHUB_ENV"
+          fi
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked worker-build --version 0.9.0
       - name: Test the unpacked source with Codex before upload
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
