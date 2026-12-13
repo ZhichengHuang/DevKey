@@ -96,28 +96,38 @@ fn select_member<'a>(
     None
 }
 
-async fn recheck(
-    store: &KvStore,
-    route: &Route,
-    token: &str,
-    min_snapshot: u64,
-    min_time: u64,
-) -> std::result::Result<(u64, u64), u16> {
-    let (at, _, now) = within(2500, authorize(store, route, token))
-        .await
-        .ok_or(503u16)??;
-    if at < min_snapshot || now < min_time {
-        return Err(503);
+pub(super) enum Authority<'a> {
+    Snapshot(&'a KvStore, u64),
+    Account(&'a live::Service),
+}
+impl Authority<'_> {
+    async fn recheck(
+        &mut self,
+        route: &Route,
+        token: &str,
+        min_time: u64,
+    ) -> std::result::Result<u64, u16> {
+        match self {
+            Self::Account(service) => service.verify(route, token, min_time).await,
+            Self::Snapshot(store, minimum) => {
+                let (at, _, now) = within(2500, authorize(store, route, token))
+                    .await
+                    .ok_or(503u16)??;
+                if at < *minimum || now < min_time {
+                    return Err(503);
+                }
+                *minimum = at;
+                Ok(now)
+            }
+        }
     }
-    Ok((at, now))
 }
 
 pub(super) async fn fetch(
     env: &Env,
-    revoked: &KvStore,
+    mut authority: Authority<'_>,
     route: &Route,
     token: &str,
-    first: u64,
     admitted: u64,
     registry: bool,
 ) -> Result<Response> {
@@ -156,7 +166,7 @@ pub(super) async fn fetch(
         )),
         _ => return failure(503),
     };
-    let (at, start) = match recheck(revoked, route, token, first, now).await {
+    let start = match authority.recheck(route, token, now).await {
         Ok(t) => t,
         Err(code) => return failure(code),
     };
@@ -175,7 +185,7 @@ pub(super) async fn fetch(
     if !pool.same_revision(&latest) {
         return failure(503);
     }
-    let (_, end) = match recheck(revoked, route, token, at, start).await {
+    let end = match authority.recheck(route, token, start).await {
         Ok(t) => t,
         Err(code) => return failure(code),
     };

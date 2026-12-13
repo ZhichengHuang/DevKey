@@ -199,3 +199,6 @@ pub mod chat;
 pub mod cooldown;
 
 pub mod realtime;
+
+#[cfg(any(test, target_arch = "wasm32"))]
+mod live;

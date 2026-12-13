@@ -18,11 +18,11 @@ bash rebuild.sh "$work/isolated"
 git diff --quiet HEAD -- Cargo.lock
 cp "$work/isolated/edge/build/"{index.js,index_bg.wasm,package.json} "$stage/build/"
 cp -R pool-migrations migrations "$stage/"
-cp check.cjs check-phone.cjs check-cooldown.cjs check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
+cp check.cjs check-phone.cjs check-cooldown.cjs check-live.cjs LIVE.md account-ticket.sql wrangler.status.example.toml wrangler.live.example.toml wrangler.live-registry.example.toml check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
 printf '%s\n' "$revision" > "$stage/REVISION"
 (
   cd "$stage"
-  for config in wrangler{,.phone,.stream,.realtime,.pool,.registry}.example.toml; do
+  for config in wrangler{,.phone,.stream,.realtime,.pool,.registry,.live,.live-registry,.status}.example.toml; do
     grep -qx 'CATALOG_STATE = "disabled"' "$config"
     grep -qx 'workers_dev = false' "$config"
     grep -qx 'preview_urls = false' "$config"
@@ -31,7 +31,7 @@ printf '%s\n' "$revision" > "$stage/REVISION"
   for config in wrangler.{pool,registry}.example.toml; do
     grep -qx 'POOL_COOLDOWN = "off"' "$config"
   done
-  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-cooldown.cjs check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql pool-migrations/0001_pool.sql build/*)
+  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-cooldown.cjs check-live.cjs LIVE.md account-ticket.sql wrangler.status.example.toml wrangler.live.example.toml wrangler.live-registry.example.toml check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql pool-migrations/0001_pool.sql build/*)
   sha256sum "${files[@]}" > SHA256SUMS
   chmod 0644 SHA256SUMS "${files[@]}"
   touch -d "@$(git -C "$OLDPWD" show -s --format=%ct HEAD)" SHA256SUMS "${files[@]}"
@@ -48,6 +48,11 @@ unzip -q "$out/DevKey-edge.zip" -d "$work/install"
   wrangler deploy --dry-run --config wrangler.realtime.example.toml --outdir "$work/dry-realtime"
   wrangler deploy --dry-run --config wrangler.pool.example.toml --outdir "$work/dry-pool"
   wrangler deploy --dry-run --config wrangler.registry.example.toml --outdir "$work/dry-registry"
+  for mode in status live live-registry; do
+    wrangler deploy --dry-run --config "wrangler.$mode.example.toml" --outdir "$work/dry-$mode"
+  done
+  node check-live.cjs | tee "$work/live-cases"
+  grep -Fxq 'Verified 140 live account pool requests, 184 private checks and 36 single forwards.' "$work/live-cases"
   wrangler d1 migrations apply POOL_DB --local --config wrangler.registry.example.toml
   node check-cooldown.cjs | tee "$work/cooldown-cases"
   grep -Fxq 'Verified 66 isolated cooldown requests and 56 single forwards.' "$work/cooldown-cases"

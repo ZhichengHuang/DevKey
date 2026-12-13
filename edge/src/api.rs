@@ -26,8 +26,9 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
         "realtime-text" => return realtime::serve(req, env, ctx).await,
         "chat-stream" => return stream::serve(req, env).await,
         "phone" => return phone::serve(req, env).await,
+        "grant-status" => return live::serve(req, env).await,
         "enabled" => false,
-        "pool-catalog" | "pool-registry" => true,
+        "pool-catalog" | "pool-registry" | "account-pool" | "account-registry" => true,
         _ => return failure(503),
     };
     let host = env.var("GATEWAY_HOST")?.to_string();
@@ -101,6 +102,32 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
         return Response::error("too many requests", 429);
     }
     // Admission never selects a key or provider from untrusted claims.
+    if matches!(mode.as_str(), "account-pool" | "account-registry") {
+        let Some(service) = live::Service::new(env, &route)? else {
+            return failure(503);
+        };
+        let admitted = match service.verify(&route, token, 0).await {
+            Ok(t) => t,
+            Err(code) => return failure(code),
+        };
+        if !env
+            .rate_limiter("CATALOG_LIMIT")?
+            .limit("catalog".into())
+            .await?
+            .success
+        {
+            return Response::error("too many requests", 429);
+        }
+        return pool::fetch(
+            env,
+            pool::Authority::Account(&service),
+            &route,
+            token,
+            admitted,
+            mode == "account-registry",
+        )
+        .await;
+    }
     let store = env.kv("REVOCATIONS")?;
     let (first, snapshot, admitted) = match authorize(&store, &route, token).await {
         Ok(at) => at,
@@ -128,10 +155,9 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     if pooled {
         return pool::fetch(
             env,
-            &store,
+            pool::Authority::Snapshot(&store, first),
             &route,
             token,
-            first,
             now,
             mode == "pool-registry",
         )
@@ -289,6 +315,7 @@ async fn upstream(
     Ok(filter(&body, key))
 }
 
+mod live;
 mod phone;
 mod pool;
 async fn read_page(provider: Provider, env: &Env) -> Result<std::result::Result<Page, Response>> {
