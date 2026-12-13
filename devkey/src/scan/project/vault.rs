@@ -6,9 +6,11 @@ use super::*;
 use serde_json::json;
 use std::io::IsTerminal;
 
+mod destination;
+
 const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
 const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
-const USAGE: &str = "vault plan|refs|check ENV or vault status";
+const USAGE: &str = "vault plan|refs|check ENV, vault status or vault target|audit ENV github|cloudflare DESTINATION";
 const CONFIG: &str = "shipkey.json";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -93,12 +95,14 @@ fn field_name(name: &str) -> bool {
         && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-struct Plan {
+struct Plan<'a> {
+    // Keep the validated field-to-item assignment for target review. It is
+    // never serialized as part of a command's stdout or an error message.
+    assignments: BTreeMap<&'a str, String>,
     bytes: Zeroizing<Vec<u8>>,
-    fields: usize,
     items: usize,
 }
-fn plan(config: &Value, backend: Backend, env: &str) -> Result<Plan> {
+fn plan<'a>(config: &'a Value, backend: Backend, env: &str) -> Result<Plan<'a>> {
     // ShipKey splits the Bitwarden section at its first dot and last dash.
     // A dot in the project or a dash in the environment loses identity.
     let project = config["project"].as_str().context(ERROR)?;
@@ -158,7 +162,7 @@ fn plan(config: &Value, backend: Backend, env: &str) -> Result<Plan> {
     ensure!(bytes.len() <= LIMIT, ERROR);
     Ok(Plan {
         bytes,
-        fields: fields.len(),
+        assignments: fields,
         items: items.len(),
     })
 }
@@ -186,7 +190,7 @@ fn local(action: &str, env: &str) -> Result<()> {
     println!(
         "{}",
         json!({"backend":backend.name(),"inlineReferences":backend==Backend::Op,
-        "items":expected.items,"fields":expected.fields,"created":action=="refs","checked":action=="check",
+        "items":expected.items,"fields":expected.assignments.len(),"created":action=="refs","checked":action=="check",
         "vaultAccessed":false})
     );
     Ok(())
@@ -233,6 +237,9 @@ fn status() -> Result<Label> {
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     match args {
+        [action, env, kind, dest] if matches!(action.as_str(), "target" | "audit") => {
+            destination::run(action == "audit", env, kind, dest)
+        }
         [flag] if flag == "status" => {
             let state = status().map_err(|_| anyhow::anyhow!(STATUS))?;
             ensure!(

@@ -239,3 +239,133 @@ fn status_redacts_identity_and_never_confuses_backends_or_locked_states() {
     large.resize(16385, b' ');
     assert!(status(&large, false).is_empty());
 }
+
+#[test]
+fn github_target_review_matches_aliases_and_environment_bound_references() {
+    let p = Project::new();
+    let mut c = sample();
+    c["targets"]["github"]["example/demo"] = json!({
+        "SECOND_CANARY":"KEY_NAME",
+        "A_CANARY":"A_CANARY",
+        "FINAL_CANARY":"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME"
+    });
+    p.configure(&c);
+    let plan = ["target", "dev", "github", "example/demo"];
+    let audit = ["audit", "dev", "github", "example/demo"];
+    let planned = p.check(&plan);
+    assert_eq!(
+        planned,
+        json!({"target":"github","backend":"1password","requiredNames":3,"sourceFields":2,
+        "renamed":2,"directReferences":1,"checkedNames":false,"sourceIdentityVerified":false,"valuesVerified":false,"changed":false})
+    );
+    let report = |rows: Value, ok: bool| {
+        serde_json::from_slice::<Value>(
+            &p.run(&audit, &serde_json::to_vec(&rows).unwrap(), ok)
+                .stdout,
+        )
+        .unwrap()
+    };
+    let accepted = report(
+        json!([{"name":"a_canary"},{"name":"FINAL_CANARY"},{"name":"Second_canary"},{"name":"OTHER"}]),
+        true,
+    );
+    assert_eq!(accepted["missingPositions"], json!([]));
+    assert_eq!(accepted["matchedNames"], 3);
+    assert_eq!(accepted["additionalNames"], 1);
+    assert_eq!(accepted["valuesVerified"], false);
+    assert_eq!(accepted["sourceIdentityVerified"], false);
+    assert_eq!(accepted["changed"], false);
+    let absent = report(json!([{"name":"SECOND_CANARY"}]), false);
+    assert_eq!(absent["missingPositions"], json!([1, 2]));
+    assert_eq!(absent["matchedNames"], 1);
+    assert_eq!(
+        report(json!([]), false)["missingPositions"],
+        json!([1, 2, 3])
+    );
+    p.refuses(&["target", "prod", "github", "example/demo"]);
+    p.refuses(&["target", "dev", "github", "example/other"]);
+    c["backend"] = json!("bitwarden");
+    p.configure(&c);
+    p.refuses(&plan);
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
+}
+
+#[test]
+fn worker_target_preserves_case_and_array_positions_for_both_backends() {
+    let p = Project::new();
+    for backend in ["bitwarden", "1password"] {
+        let mut c = sample();
+        c["backend"] = json!(backend);
+        c["targets"] = json!({"cloudflare":{"demo-worker":["KEY_NAME","A_CANARY"]}});
+        p.configure(&c);
+        let args = ["audit", "dev", "cloudflare", "demo-worker"];
+        let rows=br#"[{"type":"secret_text","name":"KEY_NAME"},{"type":"secret_text","name":"A_CANARY"}]"#;
+        let result: Value = serde_json::from_slice(&p.run(&args, rows, true).stdout).unwrap();
+        assert_eq!(result["backend"], backend);
+        assert_eq!(result["matchedNames"], 2);
+        let wrong=br#"[{"type":"secret_text","name":"key_name"},{"type":"secret_text","name":"A_CANARY"}]"#;
+        let result: Value = serde_json::from_slice(&p.run(&args, wrong, false).stdout).unwrap();
+        assert_eq!(result["missingPositions"], json!([1]));
+        assert_eq!(result["additionalNames"], 1);
+        for malformed in [
+            r#"[{"name":"KEY_NAME"}]"#,
+            r#"[{"name":"KEY_NAME","type":"plain_text"}]"#,
+            r#"[{"name":"KEY_NAME","type":"secret_text","text":"CANARY"}]"#,
+        ] {
+            assert!(p.run(&args, malformed.as_bytes(), false).stdout.is_empty());
+        }
+    }
+}
+
+#[test]
+fn target_refuses_unknown_sources_duplicate_names_and_wrong_cli_shapes() {
+    let p = Project::new();
+    let mut c = sample();
+    let plan = ["target", "dev", "github", "example/demo"];
+    for mapping in [
+        json!([]),
+        json!({}),
+        json!(["KEY_NAME", "KEY_NAME"]),
+        json!(["MISSING"]),
+        json!({"KEY_NAME":"UNKNOWN"}),
+        json!({"GITHUB_TOKEN":"KEY_NAME"}),
+        json!({"x":"KEY_NAME","X":"A_CANARY"}),
+        json!({"X":"op://Other/Sample Test API/sample-app-dev/KEY_NAME"}),
+        json!({"X":"op://Demo Vault/Other/sample-app-dev/KEY_NAME"}),
+        json!({"X":"op://Demo Vault/Sample Test API/sample-app-dev/UNKNOWN"}),
+        json!(["op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME"]),
+    ] {
+        c["targets"]["github"]["example/demo"] = mapping;
+        p.configure(&c);
+        p.refuses(&plan);
+    }
+    c["targets"]["github"] = json!({"example/demo":["KEY_NAME"],"EXAMPLE/DEMO":["KEY_NAME"]});
+    p.configure(&c);
+    p.refuses(&plan);
+    c["targets"]["github"] = json!({"example/demo":["KEY_NAME"]});
+    p.configure(&c);
+    for input in [
+        r#"[{"name":"KEY_NAME","value":"CANARY"}]"#,
+        r#"[{"name":"KEY_NAME","name":"CANARY"}]"#,
+        r#"[{"name":"key_NAME"},{"name":"KEY_NAME"}]"#,
+        r#"{"name":"KEY_NAME"}"#,
+        r#"[{"type":"secret_text","name":"KEY_NAME"}]"#,
+        r#"[{"name":"KEY_NAME"}][]"#,
+        "",
+        "CANARY",
+        "null",
+    ] {
+        assert!(
+            p.run(
+                &["audit", "dev", "github", "example/demo"],
+                input.as_bytes(),
+                false
+            )
+            .stdout
+            .is_empty()
+        );
+    }
+    p.refuses(&["target", "dev", "github", "-user/demo"]);
+    p.refuses(&["audit", "dev", "github", "example/demo", "CANARY"]);
+    p.refuses(&["target", "dev", "other", "example/demo"]);
+}

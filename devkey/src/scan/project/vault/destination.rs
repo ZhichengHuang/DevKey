@@ -1,0 +1,209 @@
+//! Read-only target checks based on ShipKey 5f0f7d6 commands/sync and status.
+//! MIT, Copyright (c) 2026 chekusu, Inc. See LICENSE.
+//! Never read a value from a vault, spawn a CLI or treat a name match as sync.
+use super::*;
+
+const MAPPING: &str = "Check the selected target in shipkey.json. Use an exact destination, distinct names and configured fields from this environment.";
+const INPUT: &str = "Expected a bounded JSON name list from gh secret list --json name or wrangler secret list --format json. Do not supply values.";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    GitHub,
+    Worker,
+}
+
+impl Target {
+    fn select(kind: &str, dest: &str) -> Result<Self> {
+        match kind {
+            "github" => {
+                let (owner, repo) = dest.split_once('/').context(MAPPING)?;
+                ensure!(
+                    (1..=39).contains(&owner.len())
+                        && owner
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                        && !owner.starts_with('-')
+                        && !owner.ends_with('-')
+                        && !owner.contains("--")
+                        && draft::valid_name(repo)
+                        && repo.len() <= 100,
+                    MAPPING
+                );
+                Ok(Self::GitHub)
+            }
+            "cloudflare" => {
+                ensure!(
+                    (1..=63).contains(&dest.len())
+                        && !dest.starts_with('-')
+                        && !dest.ends_with('-')
+                        && dest.bytes().all(|b| b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || b == b'-'
+                            || b == b'_'),
+                    MAPPING
+                );
+                Ok(Self::Worker)
+            }
+            _ => bail!(MAPPING),
+        }
+    }
+    fn normalize(self, name: &str) -> Result<String> {
+        ensure!(field_name(name), MAPPING);
+        if self == Self::GitHub {
+            let key = name.to_ascii_uppercase();
+            ensure!(!key.starts_with("GITHUB_"), MAPPING);
+            Ok(key)
+        } else {
+            Ok(name.to_owned())
+        }
+    }
+
+    fn inventory(self) -> Result<BTreeSet<String>> {
+        let stdin = std::io::stdin();
+        ensure!(!stdin.is_terminal(), INPUT);
+        let mut buf = Zeroizing::new(Vec::new());
+        stdin
+            .lock()
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut buf)?;
+        ensure!(buf.len() <= LIMIT, INPUT);
+        let json = draft::unique_json(&buf)?;
+        let rows = json.as_array().context(INPUT)?;
+        ensure!(rows.len() <= MAX_ROWS, INPUT);
+        let mut seen = BTreeSet::new();
+        for entry in rows {
+            let obj = entry.as_object().context(INPUT)?;
+            let name = obj.get("name").and_then(Value::as_str).context(INPUT)?;
+            // Never accept an item that could contain a secret value or an
+            // unrelated binding type. Reject duplicates instead of guessing.
+            match self {
+                Self::GitHub => ensure!(obj.len() == 1, INPUT),
+                Self::Worker => ensure!(
+                    obj.len() == 2
+                        && obj.get("type").and_then(Value::as_str) == Some("secret_text"),
+                    INPUT
+                ),
+            }
+            ensure!(seen.insert(self.normalize(name)?), INPUT);
+        }
+        Ok(seen)
+    }
+}
+
+struct Selection {
+    names: Vec<String>,
+    aliases: usize,
+    direct: usize,
+    fields: usize,
+}
+
+fn select(
+    config: &Value,
+    backend: Backend,
+    env: &str,
+    kind: &str,
+    dest: &str,
+    target: Target,
+) -> Result<Selection> {
+    let plan = plan(config, backend, env)?;
+    let targets = config["targets"][kind].as_object().context(MAPPING)?;
+    if target == Target::GitHub {
+        ensure!(
+            targets
+                .keys()
+                .filter(|k| k.eq_ignore_ascii_case(dest))
+                .count()
+                == 1,
+            MAPPING
+        );
+    }
+    let mapping = targets.get(dest).context(MAPPING)?;
+    let mut pairs = Vec::new();
+    match mapping {
+        Value::Array(items) => {
+            for value in items {
+                let name = value.as_str().context(MAPPING)?;
+                pairs.push((name, name));
+            }
+        }
+        Value::Object(items) => {
+            for (name, value) in items {
+                pairs.push((name.as_str(), value.as_str().context(MAPPING)?));
+            }
+            // Positions in a JSON object must not depend on parser features.
+            pairs.sort_unstable_by_key(|(name, _)| *name);
+        }
+        _ => bail!(MAPPING),
+    }
+    ensure!((1..=MAX_ROWS).contains(&pairs.len()), MAPPING);
+    let vault = config["vault"].as_str().context(MAPPING)?;
+    let project = config["project"].as_str().context(MAPPING)?;
+    let mut seen = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    let mut names = Vec::new();
+    let mut aliases = 0;
+    let mut direct = 0;
+    for (name, source) in pairs {
+        let canonical = target.normalize(name)?;
+        ensure!(seen.insert(canonical.clone()), MAPPING);
+        let field = if source.starts_with("op://") {
+            ensure!(backend == Backend::Op && mapping.is_object(), MAPPING);
+            let field = source.rsplit('/').next().context(MAPPING)?;
+            let item = plan.assignments.get(field).context(MAPPING)?;
+            ensure!(
+                source == format!("op://{vault}/{item}/{project}-{env}/{field}"),
+                MAPPING
+            );
+            direct += 1;
+            field
+        } else {
+            // A misspelled source must not silently select a same-named key.
+            ensure!(plan.assignments.contains_key(source), MAPPING);
+            source
+        };
+        aliases += usize::from(name != field);
+        used.insert(field);
+        names.push(canonical);
+    }
+    Ok(Selection {
+        names,
+        aliases,
+        direct,
+        fields: used.len(),
+    })
+}
+
+pub(super) fn run(audit: bool, env: &str, kind: &str, dest: &str) -> Result<()> {
+    let target = Target::select(kind, dest)?;
+    let (config, backend) = active().map_err(|_| anyhow::anyhow!(MAPPING))?;
+    let selected =
+        select(&config, backend, env, kind, dest, target).map_err(|_| anyhow::anyhow!(MAPPING))?;
+    let mut result = json!({"backend":backend.name(),"target":kind,"requiredNames":selected.names.len(),
+        "sourceFields":selected.fields,"renamed":selected.aliases,"directReferences":selected.direct,
+        "checkedNames":audit,"sourceIdentityVerified":false,"valuesVerified":false,"changed":false});
+    if !audit {
+        println!("{result}");
+        return Ok(());
+    }
+    let inventory = target.inventory().map_err(|_| anyhow::anyhow!(INPUT))?;
+    ensure!(
+        active().map_err(|_| anyhow::anyhow!(MAPPING))?.0 == config,
+        "Project configuration changed while reading input."
+    );
+    let missing: Vec<_> = selected
+        .names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| (!inventory.contains(n)).then_some(i + 1))
+        .collect();
+    let matched = selected.names.len() - missing.len();
+    result["matchedNames"] = json!(matched);
+    result["additionalNames"] = json!(inventory.len() - matched);
+    result["missingPositions"] = json!(missing);
+    println!("{result}");
+    ensure!(
+        missing.is_empty(),
+        "Required names absent from the supplied list. Check destination and list completeness."
+    );
+    Ok(())
+}
