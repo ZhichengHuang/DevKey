@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+devkey-catalog-routes = { path = "../../cloud/routes" }
 base64 = "0.22"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["alloc", "zeroize"] }
 serde = { version = "1", features = ["derive"] }

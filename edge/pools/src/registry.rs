@@ -47,7 +47,7 @@ impl Policy {
                 .environment
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            || !matches!(self.provider.as_str(), "openai" | "anthropic")
+            || devkey_catalog_routes::Provider::parse(&self.provider).is_none()
             || !matches!(self.origin.as_str(), "test" | "prod")
             || !hex_digest(&self.registry)
             || self.registry.bytes().all(|b| b == b'0')

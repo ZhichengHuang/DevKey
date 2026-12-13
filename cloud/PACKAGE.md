@@ -106,3 +106,7 @@ simple = { limit = 60, period = 60 }
 6. 暂停服务时先关闭签发和网关，撤销客户端，清理 catalog_grants。恢复备份时先保持隔离，清空申请表，撤销恢复出的客户端和会话，核对账号停用记录并更换签发密钥。至少等待 180 秒再重新登记授权客户端。不要把历史申请或旧签发权限直接恢复上线。
 
 此流程仍需真实 iPhone、Cloudflare、多租户隔离、跨地区撤销与服务商验收。账号服务不托管服务商密钥，也不向 Mac 提供系统权限。
+
+## 云端模型列表的目标
+
+每套签发配置只选一家。GRANT_PROVIDER、网关和状态服务的 PROVIDER、池文档及客户端的 provider 应完全相同。可选 openai、anthropic、deepseek、xai、openrouter 和 gemini。审批与票据固定完整 HTTPS 地址，路径为 `/<provider>/v1/models`，Gemini 使用 `/gemini/v1beta/models`。配置更换时先停签并停用旧入口，等待旧授权失效，重新核验网关、签发公钥和池的专属绑定。客户端和手机均需使用支持该服务商的版本。只支持读取第一页。配置详情见同版本网关包 README.md 和 LIVE.md。

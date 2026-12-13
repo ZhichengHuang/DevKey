@@ -356,11 +356,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "devkey-catalog-routes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "devkey-edge"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "devkey-catalog-routes",
  "devkey-gateway",
  "devkey-pool-rules",
  "devkey-protocol",
@@ -395,6 +403,7 @@ name = "devkey-pool-rules"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "devkey-catalog-routes",
  "ed25519-dalek",
  "serde",
  "serde_json",

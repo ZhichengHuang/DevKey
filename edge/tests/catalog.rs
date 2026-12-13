@@ -166,3 +166,77 @@ fn admission_budget_groups_privacy_addresses_by_route() {
     assert_eq!(r.ingress_key("2001:db8::1"), r.ingress_key("2001:db8::2"));
     assert_ne!(r.ingress_key("2001:db8::1"), r.ingress_key("2001:db8:1::1"));
 }
+
+#[test]
+fn catalog_only_presets_are_fixed_and_separate_from_phone_proofs() {
+    for (name, endpoint) in [
+        ("xai", "https://api.x.ai/v1/models"),
+        ("deepseek", "https://api.deepseek.com/v1/models"),
+        ("openrouter", "https://openrouter.ai/api/v1/models"),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/models",
+        ),
+    ] {
+        let r = route(name);
+        let p = r.provider();
+        assert_eq!(p.endpoint(), endpoint);
+        assert_eq!(p.secret(), format!("{}_API_KEY", name.to_ascii_uppercase()));
+        assert_eq!(serde_json::to_value(p).unwrap(), json!(name));
+        assert!(r.matches(&p.audience(HOST)));
+        assert!(!r.matches(&format!("{}?key=demo", p.audience(HOST))));
+        assert!(p.credential(None, Some("sk1.fixture.test")).is_none());
+        assert!(devkey_edge::phone::resource("demo", p, HOST).is_none());
+    }
+}
+#[test]
+fn catalog_models_validate_qualified_names_and_page_shapes() {
+    use devkey_edge::{body_limit, filter_for};
+    for (p, prefix) in [
+        (Provider::Openrouter, "org/"),
+        (Provider::Gemini, "models/"),
+    ] {
+        let gemini = p == Provider::Gemini;
+        let page = |id: String, n| {
+            serde_json::to_vec(&if gemini {
+                json!({"nextPageToken":KEY,"models":vec![json!({"name":id,"extra":KEY});n]})
+            } else {
+                json!({"data":vec![json!({"id":id,"extra":KEY});n]})
+            })
+            .unwrap()
+        };
+        let id = format!("{prefix}test-v2:preview");
+        let result = filter_for(p, &page(id.clone(), 1), KEY).unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({"data":[{"id":id}]})
+        );
+        assert!(filter_for(p, &page(id.clone(), p.model_limit()), KEY).is_some());
+        assert!(filter_for(p, &page(id, p.model_limit() + 1), KEY).is_none());
+        for part in [
+            "",
+            "..",
+            "sk1.demo",
+            "sk-key",
+            "a/b",
+            "a?b",
+            "a%2Fb",
+            "\nb",
+            "../example",
+            KEY,
+        ] {
+            assert!(filter_for(p, &page(format!("{prefix}{part}"), 1), KEY).is_none());
+        }
+        assert!(filter_for(p, &page("test".to_string(), 1), KEY).is_none());
+        assert!(filter_for(p, &vec![b' '; body_limit(p) + 1], KEY).is_none());
+        assert!(filter_for(Provider::Openai, &page("org/model".into(), 1), KEY).is_none());
+    }
+    for bad in [
+        r#"{"models":[{"name":"org/test"}]}"#,
+        r#"{"models":[["models/test"]]}"#,
+        r#"[[{"name":"models/test"}]]"#,
+        r#"{"models":[{"name":"models/a","name":"models/b"}]}"#,
+    ] {
+        assert!(filter_for(Provider::Gemini, bad.as_bytes(), KEY).is_none());
+    }
+}

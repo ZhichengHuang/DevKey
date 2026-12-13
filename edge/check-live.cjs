@@ -17,7 +17,12 @@ const worker=(bindings,extra)=>new Miniflare(convertV4MiniflareOptions({
 let requests=0,forwards=0,checks=0;
 async function run(provider,registry){
   const site="https://accounts.example.org",host="models.example.org";
-  const aud="https://"+host+"/"+provider+"/v1/models";
+  const gemini=provider==="gemini",anthropic=provider==="anthropic";
+  const aud="https://"+host+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
+  const prefix=gemini?"models/":provider==="openrouter"?"org/":"";
+  const upstream={xai:"https://api.x.ai/v1/models",deepseek:"https://api.deepseek.com/v1/models",
+    openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models",
+    openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models"}[provider];
   const issuer=publicKey(auth),poolSigner=publicKey(signer);
   const base={ACCOUNT_SITE:site,GATEWAY_HOST:host,ENVIRONMENT:"demo",PROVIDER:provider,POOL_ISSUER_ED25519:issuer};
   const status=worker({...base,CATALOG_STATE:"grant-status"},{d1Databases:["ACCOUNT_DB"]});
@@ -61,7 +66,17 @@ async function run(provider,registry){
       outboundService:async req=>{
         forwards++;seen.push(req.url);
         if(interrupt&&action==="during")await interrupt();
-        return new Response('{"data":[{"id":"test-model"}]}',{headers:{"content-type":"application/json"}});
+        const h=req.headers,key=bindings[slot];
+        assert.equal(req.method,"GET");
+        assert.equal(h.get("authorization"),gemini||anthropic?null:"Bearer "+key);
+        assert.equal(h.get("x-api-key"),anthropic?key:null);
+        assert.equal(h.get("x-goog-api-key"),gemini?key:null);
+        assert.equal(h.get("anthropic-version"),anthropic?"2023-06-01":null);
+        assert(!h.has("x-private")&&!JSON.stringify([...h]).includes("sk1."));
+        const id=prefix+(action==="key"?key:"test-model");
+        const page=gemini?{models:[{name:id,extra:key}],nextPageToken:key}:{data:[{id,extra:key}]};
+        const body=action==="malformed"?{data:[["test-model"]]}:page;
+        return new Response(JSON.stringify(body),{headers:{"content-type":"application/json","x-extra":key}});
       }
     });
   }
@@ -86,19 +101,20 @@ async function run(provider,registry){
       const scope=digest(["devkey.pool-registry.v1",host,"demo",provider,"test",issuer,poolSigner,false,deployed].join("\n"));
       await pool.prepare("INSERT INTO pool_history VALUES (?,?,?,'initial',?)").bind(stamp,scope,digest(document),Buffer.from(document).toString("base64url")).run();
     }else await (await edge.getKVNamespace("POOL_STORE")).put("pools",document);
-    async function check(expected,n=0,change={},endpoint=edge){
+    async function check(expected,n=0,change={},endpoint=edge,suffix="",extra={}){
       const claims={v:1,gid:"cg-"+ticket,iat,exp,p:[provider],env:"demo",aud,...change};
       const head="sk1."+encode(claims);
       const token=head+"."+sign(null,Buffer.from(head),auth.privateKey).toString("base64url");
       const before=seen.length,prior=checks;
-      const reply=await endpoint.dispatchFetch(aud,{headers:{"cf-connecting-ip":"192.0.2.3",authorization:"Bearer "+token}});
+      const reply=await endpoint.dispatchFetch(aud+suffix,{headers:{"x-private":"hidden",...extra,"cf-connecting-ip":"192.0.2.3",authorization:"Bearer "+token}});
       const body=await reply.text();
       assert.equal(reply.status,expected,[provider,registry,action,requests,checks,body.slice(0,30)].join("/"));
       assert.equal(seen.length-before,n);
-      if(n)assert.equal(seen.at(-1),"https://api."+provider+".com/v1/models");
+      if(n)assert.equal(seen.at(-1),upstream);
+      assert(!reply.headers.has("x-extra"));
       if(expected===200){
         assert.equal(checks-prior,3);
-        assert.deepEqual(JSON.parse(body),{data:[{id:"test-model"}]});
+        assert.deepEqual(JSON.parse(body),{data:[{id:prefix+"test-model"}]});
       }else assert(!/test-model|synthetic|sk1\.|SELECT|ticket/.test(body));
       requests++;
     }
@@ -109,6 +125,16 @@ async function run(provider,registry){
       const before=checks;
       await check(403,0,change);
       assert.equal(checks,before);
+    }
+    if(extended){
+      const prior=checks;
+      await check(403,0,{p:["openai"]});
+      await check(403,0,{aud:"https://"+host+"/openai/v1/models"});
+      await check(404,0,{},edge,"?key=fake");
+      await check(400,0,{},edge,"",{"x-goog-api-key":"fake"});
+      assert.equal(checks,prior);
+      for(action of ["key","malformed"])await check(502,1);
+      action=null;
     }
     await check(403,0,{gid:"cg-"+rand()});
     await check(403,0,{exp:exp-1});
@@ -147,7 +173,10 @@ async function run(provider,registry){
     assert.equal((await status.dispatchFetch(aud)).status,404);
   }finally{await edge.dispose();await status.dispose()}
 }
+const extended=process.argv[2]==="--providers";
+assert(process.argv.length===(extended?3:2));
 (async()=>{
-  for(const p of ["openai","anthropic"])for(const registry of [false,true])await run(p,registry);
+  const providers=extended?["deepseek","xai","openrouter","gemini"]:["openai","anthropic"];
+  for(const p of providers)for(const registry of [false,true])await run(p,registry);
   console.log("Verified "+requests+" live account pool requests, "+checks+" private checks and "+forwards+" single forwards.");
 })().catch(e=>{console.error(e);process.exitCode=1});

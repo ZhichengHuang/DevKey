@@ -1,4 +1,4 @@
-use super::{MAX_BODY, Page, Provider, Route, filter, valid_key};
+use super::{Page, Provider, Route, body_limit, filter_for, valid_key};
 use futures_util::{
     StreamExt,
     future::{Either, select},
@@ -243,7 +243,8 @@ async fn upstream(
     headers.set("accept", "application/json")?;
     headers.set("accept-encoding", "identity")?;
     match provider {
-        Provider::Openai => {
+        Provider::Gemini => headers.set("x-goog-api-key", key)?,
+        Provider::Openai | Provider::Xai | Provider::Deepseek | Provider::Openrouter => {
             headers.set("authorization", &Zeroizing::new(format!("Bearer {key}")))?
         }
         Provider::Anthropic => {
@@ -295,7 +296,7 @@ async fn upstream(
     }
     let expected = match h.get("content-length")? {
         Some(value) => match value.parse::<usize>() {
-            Ok(n) if n <= MAX_BODY => Some(n),
+            Ok(n) if n <= body_limit(provider) => Some(n),
             _ => return Ok(None),
         },
         None => None,
@@ -304,7 +305,7 @@ async fn upstream(
     let mut chunks = response.stream()?;
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk?;
-        if chunk.len() > MAX_BODY - body.len() {
+        if chunk.len() > body_limit(provider) - body.len() {
             return Ok(None);
         }
         body.extend_from_slice(&chunk);
@@ -312,7 +313,7 @@ async fn upstream(
     if expected.is_some_and(|n| n != body.len()) {
         return Ok(None);
     }
-    Ok(filter(&body, key))
+    Ok(filter_for(provider, &body, key))
 }
 
 mod live;

@@ -2,7 +2,7 @@ name: DevKey gateway
 on:
   push:
     branches: [main]
-    paths: ['edge/**', 'gateway/**', 'protocol/**', '.github/workflows/edge.yml', 'LICENSE']
+    paths: ['cloud/routes/**', 'edge/**', 'gateway/**', 'protocol/**', '.github/workflows/edge.yml', 'LICENSE']
   workflow_dispatch:
 permissions:
   contents: read

@@ -4,45 +4,8 @@ pub use devkey_pool_rules::Pinned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    Openai,
-    Anthropic,
-}
-impl Provider {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Openai => "openai",
-            Self::Anthropic => "anthropic",
-        }
-    }
-    pub fn endpoint(self) -> &'static str {
-        match self {
-            Self::Openai => "https://api.openai.com/v1/models",
-            Self::Anthropic => "https://api.anthropic.com/v1/models",
-        }
-    }
-    pub fn secret(self) -> &'static str {
-        match self {
-            Self::Openai => "OPENAI_API_KEY",
-            Self::Anthropic => "ANTHROPIC_API_KEY",
-        }
-    }
-    pub fn credential<'a>(self, auth: Option<&'a str>, api: Option<&'a str>) -> Option<&'a str> {
-        let token = match (self, auth, api) {
-            (_, Some(v), None) => v.strip_prefix("Bearer ")?,
-            (Self::Anthropic, None, Some(v)) => v,
-            _ => return None,
-        };
-        (token.len() <= devkey_gateway::MAX_TOKEN
-            && token.starts_with("sk1.")
-            && token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-        .then_some(token)
-    }
-}
+pub use devkey_catalog_routes::Provider;
+const _: () = assert!(devkey_catalog_routes::MAX_TOKEN == devkey_gateway::MAX_TOKEN);
 
 pub struct Route {
     provider: Provider,
@@ -85,13 +48,9 @@ impl Route {
         {
             return None;
         }
-        let provider = match provider {
-            "openai" => Provider::Openai,
-            "anthropic" => Provider::Anthropic,
-            _ => return None,
-        };
+        let provider = Provider::parse(provider)?;
         let audience = format!("https://{host}");
-        let path = format!("{audience}/{}/v1/models", provider.name());
+        let path = provider.audience(host);
         let expected = origin.unwrap_or(Pool::Prod);
         let audience = if origin.is_some() { &path } else { &audience };
         let rules = json!([{"key":issuer,"gidPrefix":"cg-","audience":audience,
@@ -136,7 +95,7 @@ impl Route {
 
 pub const MAX_BODY: usize = 512 * 1024;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 pub struct Page {
     data: Vec<Model>,
 }
@@ -153,27 +112,98 @@ pub fn valid_key(key: &str) -> bool {
 }
 /// Never return a provider header, raw body, error message or pagination link.
 pub fn filter(bytes: &[u8], key: &str) -> Option<Page> {
-    if bytes.len() > MAX_BODY || !valid_key(key) {
+    filter_for(Provider::Openai, bytes, key)
+}
+
+pub fn body_limit(provider: Provider) -> usize {
+    // Router entries include pricing, architecture and other ignored metadata.
+    if provider == Provider::Openrouter {
+        8 * 1024 * 1024
+    } else {
+        MAX_BODY
+    }
+}
+
+// Serde structs also accept positional arrays. Require maps on the wire and
+// stop parsing overlong lists before a large JSON array can expand in Wasm.
+struct Object<T>(T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+        struct Map<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Map<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(a)).map(Object)
+            }
+        }
+        d.deserialize_map(Map(std::marker::PhantomData))
+    }
+}
+fn bounded<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    use serde::de::{Error, SeqAccess, Visitor};
+    struct Items<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Items<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("bounded model list")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(Object(item)) = a.next_element::<Object<T>>()? {
+                if out.len() >= Provider::Openrouter.model_limit() {
+                    return Err(A::Error::custom("oversized list"));
+                }
+                out.push(item)
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_seq(Items(std::marker::PhantomData))
+}
+
+#[derive(Deserialize)]
+struct StandardPage {
+    #[serde(deserialize_with = "bounded")]
+    data: Vec<Model>,
+}
+#[derive(Deserialize)]
+struct GeminiPage {
+    #[serde(deserialize_with = "bounded")]
+    models: Vec<GeminiModel>,
+}
+#[derive(Deserialize)]
+struct GeminiModel {
+    name: String,
+}
+
+pub fn filter_for(provider: Provider, bytes: &[u8], key: &str) -> Option<Page> {
+    if bytes.len() > body_limit(provider) || !valid_key(key) {
         return None;
     }
-    let page: Page = serde_json::from_slice(bytes).ok()?;
-    if page.data.len() > 512
-        || page.data.iter().any(|m| {
-            let id = &m.id;
-            id.is_empty()
-                || id.len() > 128
-                || !id.as_bytes()[0].is_ascii_alphanumeric()
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".:_-".contains(&b))
-                || id.contains(key)
-                || id.starts_with("sk-")
-                || id.starts_with("sk1.")
-        })
+    let data = if provider == Provider::Gemini {
+        let Object(page): Object<GeminiPage> = serde_json::from_slice(bytes).ok()?;
+        page.models
+            .into_iter()
+            .map(|m| Model { id: m.name })
+            .collect()
+    } else {
+        let Object(page): Object<StandardPage> = serde_json::from_slice(bytes).ok()?;
+        page.data
+    };
+    if data.len() > provider.model_limit()
+        || data
+            .iter()
+            .any(|m| !provider.valid_model(&m.id) || m.id.contains(key))
     {
         return None;
     }
-    Some(page)
+    Some(Page { data })
 }
 
 #[cfg(target_arch = "wasm32")]

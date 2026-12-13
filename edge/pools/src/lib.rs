@@ -181,7 +181,7 @@ fn document(input: &[u8], public: &str, now: u64, floor: u64) -> Option<Document
     let mut routes = BTreeSet::new();
     let mut bindings = BTreeSet::new();
     for pool in &doc.pools {
-        if !matches!(pool.provider.as_str(), "openai" | "anthropic")
+        if devkey_catalog_routes::Provider::parse(&pool.provider).is_none()
             || !matches!(pool.origin.as_str(), "test" | "prod")
             || !routes.insert((&pool.provider, &pool.origin))
             || !(1..=64).contains(&pool.members.len())

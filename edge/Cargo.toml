@@ -8,6 +8,7 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+devkey-catalog-routes = { path = "../cloud/routes" }
 chrono = { version = "0.4.46", default-features = false, features = ["alloc"] }
 devkey-pool-rules = { path = "pools" }
 devkey-protocol = { path = "../protocol" }

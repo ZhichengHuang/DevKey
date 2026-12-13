@@ -13,8 +13,8 @@ root=$(cd .. && pwd -P)
 case "$(realpath -m "$1")/" in "$root"/*) exit 1 ;; esac
 mkdir "$1"
 work=$(cd "$1" && pwd -P)
-for crate in edge gateway protocol; do
-  mkdir "$work/$crate"
+for crate in edge gateway protocol cloud/routes; do
+  mkdir -p "$work/$crate"
   cp "../$crate/Cargo.toml" "$work/$crate/"
   cp -R "../$crate/src" "$work/$crate/"
 done
@@ -23,9 +23,9 @@ cp pools/Cargo.toml "$work/edge/pools/"
 cp -R pools/src "$work/edge/pools/"
 cp Cargo.lock "$work/edge/"
 cp Cargo.lock "$work/"
-# Make both local path dependencies relative to the workspace root for Cargo's
+# Make all local path dependencies relative to the workspace root for Cargo's
 # crate identity calculation. They must not introduce workspace dev dependencies.
-printf '%s\n' '[workspace]' 'members=["edge"]' 'exclude=["gateway","protocol","edge/pools"]' 'resolver="3"' >"$work/Cargo.toml"
+printf '%s\n' '[workspace]' 'members=["edge"]' 'exclude=["gateway","protocol","edge/pools","cloud/routes"]' 'resolver="3"' >"$work/Cargo.toml"
 cd "$work/edge"
 export CARGO_TARGET_DIR="$work/target"
 home=${CARGO_HOME:-$HOME/.cargo}

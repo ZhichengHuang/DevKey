@@ -7,6 +7,7 @@ pub fn resource(environment: &str, provider: crate::Provider, host: &str) -> Opt
     let target = match provider {
         crate::Provider::Openai => catalog::Provider::Openai,
         crate::Provider::Anthropic => catalog::Provider::Anthropic,
+        _ => return None,
     };
     catalog::cloud_resource(environment, target, host)
 }

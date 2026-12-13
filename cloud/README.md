@@ -102,3 +102,7 @@ node cloud/check-grants.cjs /path/to/unpacked/accounts /path/to/unpacked/edge
 ```
 
 本地测试使用临时 P-256 和 Ed25519 密钥。50 次请求覆盖跨账号访问、会话替换、决定篡改、并发领取、重复申请、拒绝、设备撤销、退出、停用和到期。另核对默认关闭，并可接入打包的 Rust 网关和模拟服务商，验证一次实际 sk1 读取和后续撤销。未自动维护网关撤销数据。
+
+## 云端模型列表的目标
+
+每套签发配置只选一家。GRANT_PROVIDER、网关和状态服务的 PROVIDER、池文档及客户端的 provider 应完全相同。可选 openai、anthropic、deepseek、xai、openrouter 和 gemini。审批与票据固定完整 HTTPS 地址，路径为 `/<provider>/v1/models`，Gemini 使用 `/gemini/v1beta/models`。配置更换时先停签并停用旧入口，等待旧授权失效，重新核验网关、签发公钥和池的专属绑定。客户端和手机均需使用支持该服务商的版本。只支持读取第一页。配置详情见同版本网关包 README.md 和 LIVE.md。

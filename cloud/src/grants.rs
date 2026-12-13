@@ -2,6 +2,7 @@
 //! the phone decision. All identifiers below are public, never bearer tokens.
 use super::{STANDARD, URL_SAFE_NO_PAD as B64, identity};
 use base64::Engine;
+pub use devkey_catalog_routes::Provider;
 use ed25519_dalek::{Signer, SigningKey};
 use p256::ecdsa::{Signature, signature::Verifier};
 use serde::{Deserialize, Serialize};
@@ -51,7 +52,7 @@ impl Target {
         site(origin)
             && host(&self.gateway)
             && origin != format!("https://{}", self.gateway)
-            && matches!(self.provider.as_str(), "openai" | "anthropic")
+            && Provider::parse(&self.provider).is_some()
             && (1..=48).contains(&self.environment.len())
             && self
                 .environment
@@ -67,7 +68,9 @@ impl Target {
                 .is_some_and(|k| !k.is_weak())
     }
     pub fn audience(&self) -> String {
-        format!("https://{}/{}/v1/models", self.gateway, self.provider)
+        Provider::parse(&self.provider)
+            .map(|p| p.audience(&self.gateway))
+            .unwrap_or_default()
     }
     pub fn resource(&self, origin: &str) -> String {
         digest(
@@ -300,5 +303,33 @@ mod tests {
         r.claim.target.provider = "anthropic".into();
         assert!(!r.valid(ORIGIN, 1010));
         assert_ne!(r.claim.code(ORIGIN), code);
+    }
+
+    #[test]
+    fn catalog_routes_have_distinct_scoped_approvals() {
+        let (mut c, k) = fixture();
+        let mut resources = std::collections::BTreeSet::new();
+        for name in [
+            "openai",
+            "anthropic",
+            "deepseek",
+            "xai",
+            "gemini",
+            "openrouter",
+        ] {
+            c.target.provider = name.into();
+            let version = if name == "gemini" { "v1beta" } else { "v1" };
+            assert!(resources.insert(c.target.resource(ORIGIN)));
+            assert_eq!(
+                c.target.audience(),
+                format!("https://models.example.com/{name}/{version}/models")
+            );
+            assert!(token(ORIGIN, &c, &k, 1000, 1060).is_some());
+        }
+        for name in ["Gemini", "xai/../openai", "other", "openrouter?key", ""] {
+            c.target.provider = name.into();
+            assert!(c.target.audience().is_empty());
+            assert!(token(ORIGIN, &c, &k, 1000, 1060).is_none());
+        }
     }
 }
