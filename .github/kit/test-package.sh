@@ -36,7 +36,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway xtask deploy deploy/admin deploy/catalog deploy/review; do
+  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/catalog deploy/review; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
@@ -192,7 +192,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo build --locked --manifest-path deploy/catalog/Cargo.toml
   python3 -I .github/kit/check-catalog.py
   python3 -I .github/kit/check-edge.py "$kit/DevKey-edge.zip" . "$(awk '$1=="DevKey-edge.zip"{print $2}' "$kit/BUILDS")"
-  for check in catalog::tests::phone_gateway_cannot_downgrade_or_extend_a_read \
+  for check in one_pinned_prompt_and_cost_bound all_utf8_and_frame_boundaries_preserve_text \
+      split_credentials_are_withheld_before_release no_success_on_bad_or_truncated_sse \
+      catalog::tests::phone_gateway_cannot_downgrade_or_extend_a_read \
       catalog::tests::cloud_posts_only_one_signature_and_rejects_swapped_responses \
       tests::cloud_catalog_phone_signs_only_the_reviewed_gateway_and_deadline \
       tests::phone_catalog_mac_approval_and_optional_worker; do

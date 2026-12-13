@@ -6,7 +6,7 @@
 
 ## 下载整套开发验证包
 
-打开 [DevKey preview kit](https://github.com/ZhichengHuang/DevKey/actions/workflows/kit.yml)，在最近一次成功运行的 Artifacts 中下载 ZIP。解开外层归档，运行 `shasum -a 256 -c SHA256SUMS`，再解开 DevKey-preview-kit.zip，查看 START-HERE.md。包含普通用户版 Mac 应用、iPhone 模拟器应用与截图、独立账号服务、只读网关、源码和测试指引。模拟器包无法安装到真机。不同运行的组件来源见包内 BUILDS。构件保留七天，[维护者可重新生成](docs/acceptance.md#重新生成验证包)。
+打开 [DevKey preview kit](https://github.com/ZhichengHuang/DevKey/actions/workflows/kit.yml)，在最近一次成功运行的 Artifacts 中下载 ZIP。解开外层归档，运行 `shasum -a 256 -c SHA256SUMS`，再解开 DevKey-preview-kit.zip，查看 START-HERE.md。包含普通用户版 Mac 应用、iPhone 模拟器应用与截图、独立账号服务、网关、源码和测试指引。模拟器包无法安装到真机。不同运行的组件来源见包内 BUILDS。构件保留七天，[维护者可重新生成](docs/acceptance.md#重新生成验证包)。
 
 ## Mac 快速开始
 
@@ -42,6 +42,7 @@
 - [iPhone 离线发布审批](deploy/review/README.md)可核对账号 Worker 的发布目标、GitHub 提交和构件摘要，签名后仅允许发布端导出一次指定 ZIP。审批使用独立密钥，手动传递申请与签名。发布端可选[核对 GitHub 公开构建](deploy/review/README.md#在发布机核对-github-来源)，申请与导出各核对一次。未接入 GitHub OIDC 或云端发布。
 - [部署审批查询](docs/deploy-status.md)为已有 ShipKey 站点提供独立的只读 MCP 服务。Codex 可按链接或编号查看指定仓库的 GitHub 部署审批。默认不启用，不会签发部署令牌。
 - [手机批准云端读取](edge/PHONE.md)让 Codex 通过 Mac 申请一次模型列表，由独立 Worker 使用服务商密钥。手机核对网关和目标后签名，D1 限制一个编号只能提交一次。默认停用，管理员可用 [离线登记工具](deploy/catalog/README.md) 核对身份和目标。
+- [受限 OpenAI 文本流](edge/STREAM.md)使用单独的 sk1 签发方和完整路径受众，每批输出前复查授权。可能收费，默认关闭。只读授权无法请求生成。已与上游做[15 组流式对照](docs/edge-compatibility.md#15-组文本流对照)。
 - [独立 Cloudflare 只读网关](edge/README.md)验证 ShipKey sk1 和 KV 撤销快照后，向预先绑定的 OpenAI 或 Anthropic 查询第一页模型 ID。默认关闭，独立签发方和密钥需单独配置。已在 workerd 中用原版签发、撤销函数与模拟服务商验证。迁移前请核对[32 组双网关对照和接口差异](docs/edge-compatibility.md)。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [Git 提交前检查](docs/scan.md#检查-git-跟踪和忽略状态) 会标出已跟踪或未被忽略且可能含明文的环境文件，只显示编号和状态。
