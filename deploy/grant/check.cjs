@@ -105,6 +105,13 @@ async function run(scenario){
     return execFileSync(cli,[operation,site,owner,enrollment.device,...args],{encoding:"utf8",
       input:JSON.stringify(enrollment),timeout:5000}).trim();
   }
+  // Finish each Worker response before the next request or any phone
+  // interaction. Never keep an undrained workerd stream across a poll.
+  async function receive(url,init) {
+    const response=await runtime.dispatchFetch(url,init);
+    return {status:response.status,type:response.headers.get("content-type"),
+      body:Buffer.from(await response.arrayBuffer())};
+  }
   const server=createServer(async(req,res)=>{
     try{
       const url="https://"+req.url.slice(1);
@@ -113,7 +120,7 @@ async function run(scenario){
       if(url===audience){
         assert.equal(req.method,"GET");assert(req.headers.authorization?.startsWith("Bearer sk1."));
         sequence.push("read");
-        const read=()=>runtime.dispatchFetch(url,{headers:{...headers,authorization:req.headers.authorization}});
+        const read=()=>receive(url,{headers:{...headers,authorization:req.headers.authorization}});
         if(scenario==="sessions"){
           // Another user's global sign-out and an unrelated session ending
           // must not retire this owner's approving session.
@@ -148,7 +155,7 @@ async function run(scenario){
           const claims=JSON.parse(Buffer.from(req.headers.authorization.split(".")[1],"base64url"));
           assert(record.current<claims.exp,"token expired before the revocation check");
           assert.equal(retired.status,403);
-          assert(!/sample-v1|sk1[.]|synthetic/.test(await retired.text()));
+          assert(!/sample-v1|sk1[.]|synthetic/.test(retired.body.toString("utf8")));
           deniedAfterRevocation=true;
         }
       }else{
@@ -169,7 +176,7 @@ async function run(scenario){
             assert.equal(row.device,enrollment.device);
           }else await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,claim.device,public_key).run();
         }
-        reply=await runtime.dispatchFetch(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
+        reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
         if(path==="collect"&&sequence.length===2){
           const claim=await phonePost("grants/next",{});
           assert.deepEqual(claim.target,target);
@@ -195,9 +202,17 @@ async function run(scenario){
         }
       }
       assert.equal(reply.status,inFlight&&url===audience?403:200);
-      res.writeHead(reply.status,{"content-type":reply.headers.get("content-type"),"cache-control":"no-store"});
-      res.end(Buffer.from(await reply.arrayBuffer()));
-    }catch(e){failed=true;console.error("isolated bridge failed",e.code||e.name);res.writeHead(500);res.end()}
+      if(reply.status===403)assert.equal(reply.body.toString("utf8"),"denied");
+      else assert.equal(reply.type?.split(";")[0],"application/json");
+      assert(reply.body.length>0);
+      res.writeHead(reply.status,{"content-type":reply.type||"text/plain","cache-control":"no-store","content-length":reply.body.length});
+      res.end(reply.body);
+    }catch(e){
+      failed=true;
+      console.error("isolated bridge failed",scenario,sequence.join(","),e.code||e.name,e.cause?.code||"",e.stack?.match(/check[.]cjs:(\d+)/)?.[1]||"");
+      if(res.headersSent)res.destroy();
+      else {res.writeHead(500);res.end()}
+    }
   });
   try{
     db=await runtime.getD1Database("DB","account");
@@ -233,4 +248,4 @@ async function run(scenario){
     else console.log("Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.");
   }finally{server.close();await runtime.dispose()}
 }
-(async()=>{for(const scenario of live?["ticket","sessions","deny","logout","device","account","in-flight"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{for(const scenario of live?["in-flight","ticket","sessions","deny","logout","device","account"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});
