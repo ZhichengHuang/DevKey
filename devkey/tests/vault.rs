@@ -1205,3 +1205,29 @@ fn reference_plan_is_private_scope_bound_and_never_invokes_a_vault() {
     assert_eq!(fs::read(&file).unwrap(), data);
     assert_eq!(fs::read_dir(&project.0).unwrap().count(), 2);
 }
+
+#[test]
+fn multi_field_item_edits_require_a_local_terminal_without_disclosing_input() {
+    let p = Project::new();
+    p.configure(&json!({"project":"demo","vault":"Demo Vault","providers":{"Test Provider":{"fields":["KEY_NAME","PEER"]}}}));
+    for action in ["op-add-field", "op-update-field"] {
+        for preserve in [false, true] {
+            let mut args = vec![
+                action,
+                "dev",
+                "KEY_NAME",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "cccccccccccccccccccccccccc",
+                "dddddddddddddddddddddddddd",
+            ];
+            if preserve {
+                args.extend(["--preserve", "staging"]);
+            }
+            let out = p.run(&args, b"CANARY", false);
+            assert!(
+                out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("terminal")
+            );
+            assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
+        }
+    }
+}

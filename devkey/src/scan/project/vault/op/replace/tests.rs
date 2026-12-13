@@ -247,3 +247,188 @@ fn replacement_rejects_extra_content_unknown_types_and_wrong_scope() {
     let duplicate = valid.replacen("\"version\":7", "\"version\":6,\"version\":7", 1);
     assert!(serde_json::from_str::<Template>(&duplicate).is_err());
 }
+
+fn fields_config() -> Value {
+    json!({"project":"demo","vault":"Demo Vault","providers":{"Test Provider":{"fields":["KEY_NAME","PEER"]},"Other":{"fields":["UNRELATED"]}}})
+}
+fn two_sections() -> Value {
+    let mut data = item(7, OLD);
+    let other = json!({"id":"ttttttttttttt","label":"demo-staging"});
+    data["sections"].as_array_mut().unwrap().push(other.clone());
+    data["fields"].as_array_mut().unwrap().push(json!({"id":"ppppppppppppp","type":"CONCEALED","label":"KEY_NAME","section":other,"value":"SYNTHETIC_STAGE"}));
+    data
+}
+
+#[test]
+fn multiple_fields_requires_exact_declared_sections_and_provider_assignments() {
+    let t = target();
+    let cfg = fields_config();
+    let preserve = ["--preserve".into(), "staging".into()];
+    let scope = fields::Scope::new(&cfg, &t, "dev", false, &preserve).unwrap();
+    let raw = two_sections();
+    let valid: Template = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(scope.validate(&valid, &t, ID, 7).unwrap(), Some(1));
+    assert!(valid.index(&t, ID, 7).is_err());
+    let wrong = fields::Scope::new(&cfg, &t, "dev", false, &[]).unwrap();
+    assert!(wrong.validate(&valid, &t, ID, 7).is_err());
+    assert!(
+        scope
+            .validate(&serde_json::from_value(item(7, OLD)).unwrap(), &t, ID, 7)
+            .is_err()
+    );
+    for extra in [
+        vec!["--preserve"],
+        vec!["--preserve", "dev"],
+        vec!["--preserve", "prod", "prod"],
+        vec!["--preserve", "prod/other"],
+        vec!["--all", "prod"],
+    ] {
+        let extra: Vec<String> = extra.into_iter().map(String::from).collect();
+        assert!(fields::Scope::new(&cfg, &t, "dev", true, &extra).is_err());
+    }
+    for (key, value) in [
+        ("/fields/2/label", json!("UNRELATED")),
+        ("/fields/2/label", json!("UNKNOWN")),
+        ("/fields/2/id", raw["fields"][1]["id"].clone()),
+        ("/fields/2/id", raw["sections"][0]["id"].clone()),
+        ("/fields/2/section/label", json!("demo-dev")),
+        ("/fields/2/type", json!("STRING")),
+        ("/fields/2/value", json!("")),
+        ("/sections/1/id", raw["sections"][0]["id"].clone()),
+        ("/sections/1/label", json!("demo-dev")),
+        ("/sections/1/label", json!("other-staging")),
+        ("/fields/0/purpose", json!("PASSWORD")),
+        ("/fields/0/label", json!(null)),
+        ("/favorite", Value::Null),
+        ("/tags", Value::Null),
+    ] {
+        let mut data = raw.clone();
+        *data.pointer_mut(key).unwrap() = value;
+        if let Ok(tmpl) = serde_json::from_value(data) {
+            assert!(scope.validate(&tmpl, &t, ID, 7).is_err(), "{key}");
+        }
+    }
+    for i in 0..3 {
+        let mut data = raw.clone();
+        let mut dupe = raw["fields"][i].clone();
+        if i != 0 {
+            dupe["id"] = json!("zzzzzzzzzzzzz");
+        }
+        data["fields"].as_array_mut().unwrap().push(dupe);
+        assert!(
+            scope
+                .validate(&serde_json::from_value(data).unwrap(), &t, ID, 7)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn multiple_fields_keeps_add_and_update_separate_and_requires_fresh_consent() {
+    let _lock = SERIAL.lock().unwrap();
+    let t = target();
+    let cfg = fields_config();
+    for (field, add, answers, reads) in [
+        ("KEY_NAME", true, vec![ANSWERS[0]], 1),
+        ("PEER", false, vec![ANSWERS[0]], 1),
+        ("KEY_NAME", false, vec![""], 0),
+        ("KEY_NAME", false, vec![ANSWERS[0], ANSWERS[1]], 1),
+        (
+            "KEY_NAME",
+            false,
+            vec![ANSWERS[0], "UPDATE KEY_NAME dddddd 7", OLD, OLD],
+            1,
+        ),
+        (
+            "PEER",
+            true,
+            vec![ANSWERS[0], "ADD PEER dddddd 7", NEW, OLD],
+            1,
+        ),
+    ] {
+        let t = Target { field, ..target() };
+        let scope = fields::Scope::new(&cfg, &t, "dev", add, &[]).unwrap();
+        let fake = Fake::default();
+        let mut answers = answers.into_iter();
+        let error = fields::execute(
+            &fake,
+            &t,
+            ID,
+            &scope,
+            || true,
+            |msg| {
+                assert!(!msg.contains(NEW) && !msg.contains(OLD));
+                Ok(Zeroizing::new(answers.next().unwrap().as_bytes().to_vec()))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), fields::REFUSED);
+        assert_eq!((fake.reads.get(), fake.edits.get()), (reads, 0));
+    }
+    let scope = fields::Scope::new(&cfg, &t, "dev", false, &[]).unwrap();
+    let fake = Fake::default();
+    let mut answers = [ANSWERS[0], "UPDATE KEY_NAME dddddd 7", NEW, NEW].into_iter();
+    let result = fields::execute(
+        &fake,
+        &t,
+        ID,
+        &scope,
+        || true,
+        |_| Ok(Zeroizing::new(answers.next().unwrap().as_bytes().to_vec())),
+    )
+    .unwrap();
+    assert_eq!(result["updated"], true);
+    assert_eq!(fake.edits.get(), 1);
+}
+
+#[test]
+fn multiple_fields_new_reference_must_match_exact_target_and_peers_must_survive() {
+    let t = Target {
+        field: "PEER",
+        ..target()
+    };
+    let scope = fields::Scope::new(
+        &fields_config(),
+        &t,
+        "dev",
+        true,
+        &["--preserve".into(), "staging".into()],
+    )
+    .unwrap();
+    for mode in [
+        "ok",
+        "newRef",
+        "otherRef",
+        "peerRef",
+        "tag",
+        "reorder",
+        "peerValue",
+        "wrongId",
+    ] {
+        let mut record: Template = serde_json::from_value(two_sections()).unwrap();
+        assert!(scope.validate(&record, &t, ID, 7).unwrap().is_none());
+        scope
+            .append(&mut record, &t, Secret(Zeroizing::new(NEW.to_owned())))
+            .unwrap();
+        let mut out: Template =
+            serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+        out.version += 1;
+        match mode {
+            "newRef" => {
+                out.fields[3].reference = Some("op://Demo Vault/Test Provider/demo-dev/PEER".into())
+            }
+            "otherRef" => {
+                out.fields[3].reference =
+                    Some("op://Demo Vault/Test Provider/demo-staging/PEER".into())
+            }
+            "peerRef" => out.fields[1].reference = Some("unexpected".into()),
+            "tag" => out.tags = None,
+            "reorder" => out.fields.swap(1, 2),
+            "peerValue" => out.fields[2].value = None,
+            "wrongId" => out.fields[3].id = "zzzzzzzzzzzzz".into(),
+            _ => (),
+        }
+        let result = scope.verify(record, out, &t, 8, true);
+        assert_eq!(result.is_ok(), matches!(mode, "ok" | "newRef"));
+    }
+}

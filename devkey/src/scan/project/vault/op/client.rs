@@ -351,6 +351,95 @@ mod process_tests {
     }
 
     #[test]
+    fn multiple_fields_process_preserves_other_sections_and_refuses_uncertain_results() {
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        for mode in [
+            "update", "add", "section", "drift", "changed", "corrupt", "lost",
+        ] {
+            let lab = Lab::new();
+            let program = lab.0.join("simulated-op");
+            fs::write(&program, include_str!("replace/fields_fixture.py")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(lab.0.join("scenario"), mode).unwrap();
+            let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let vault = "cccccccccccccccccccccccccc";
+            let id = "dddddddddddddddddddddddddd";
+            let client = Op {
+                account,
+                home: lab.0.clone(),
+                stub: Some(program),
+            };
+            let config = json!({"project":"demo","vault":"Demo Vault","providers":{"Test (Provider)":{"fields":["KEY_NAME","PEER"]}}});
+            let t = Target::from_config(&config, Backend::Op, "dev", "KEY_NAME", account, vault)
+                .unwrap();
+            let add = matches!(mode, "add" | "section");
+            let scope = replace::fields::Scope::new(
+                &config,
+                &t,
+                "dev",
+                add,
+                &["--preserve".into(), "staging".into()],
+            )
+            .unwrap();
+            let mut answers = [
+                "REVIEW dddddd 7",
+                if add {
+                    "ADD KEY_NAME dddddd 7"
+                } else {
+                    "UPDATE KEY_NAME dddddd 7"
+                },
+                "SYNTHETIC_NEW_42",
+                "SYNTHETIC_NEW_42",
+            ]
+            .into_iter();
+            let result = replace::fields::execute(
+                &client,
+                &t,
+                id,
+                &scope,
+                || true,
+                |msg| {
+                    assert!(!msg.contains("SYNTHETIC"));
+                    if msg.contains("REVIEW dddddd") {
+                        assert!(msg.contains("demo-staging"));
+                    }
+                    Ok(Zeroizing::new(answers.next().unwrap().as_bytes().to_vec()))
+                },
+            );
+            let calls = fs::read_to_string(lab.0.join("calls")).unwrap();
+            match mode {
+                "drift" => {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains("before submission")
+                    );
+                    assert_eq!(calls, "UVAUVLUVAUVLGUVAUVLG");
+                }
+                "lost" | "changed" | "corrupt" => {
+                    assert!(result.unwrap_err().to_string().contains("uncertain"));
+                    assert_eq!(
+                        calls,
+                        if mode == "lost" {
+                            "UVAUVLUVAUVLGUVAUVLGE"
+                        } else {
+                            "UVAUVLUVAUVLGUVAUVLGEUVAUVLG"
+                        }
+                    );
+                }
+                _ => {
+                    assert_eq!(
+                        result.unwrap(),
+                        json!({"added":add,"updated":!add,"preservedFields":if mode=="section"{1}else{2},"valuesRead":true,"valueVerified":true,"version":8})
+                    );
+                    assert_eq!(calls, "UVAUVLUVAUVLGUVAUVLGEUVAUVLG");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn replacement_process_receives_only_the_reviewed_template_on_stdin() {
         let _lease = super::super::tests::SERIAL.lock().unwrap();
         let lab = Lab::new();
