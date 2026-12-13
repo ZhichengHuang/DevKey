@@ -54,11 +54,22 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     [[ "$DEVKEY_REVIEW_SHA" =~ ^[0-9a-f]{40}$ ]]
     cargo test --locked --offline --manifest-path phone/Cargo.toml --lib offline_review_with_cli \
       -- --ignored --nocapture | tee -a "$work/tests.log"
+    # Run a second review with the same archived inputs. Only test code
+    # supplies the challenge signer and the in-memory provider.
+    DEVKEY_TEST_STAGE_PHONE=$(cargo test --offline --locked --manifest-path phone/Cargo.toml \
+      --lib --no-run --message-format=json | jq -er 'select(.executable != null)|.executable')
+    export DEVKEY_TEST_STAGE_PHONE
+    cargo test --offline --locked --manifest-path deploy/review/Cargo.toml --bin devkey-review \
+      phone_stages_only_reviewed_bytes_after_durable_consumption -- --ignored --nocapture | tee -a "$work/tests.log"
     set -- "$DEVKEY_REVIEW_DIR"/*.zip
     test "$#" = 1
     cmp "$1" "$DEVKEY_REVIEW_ZIP"
   )
   for check in release::tests::offline_review_with_cli \
+      release::tests::staging_uses_distinct_consent_and_binds_every_cloud_resource \
+      oidc::tests::phone_stages_only_reviewed_bytes_after_durable_consumption \
+      cloudflare::tests::issuer_never_signs_worker_requests_and_only_versions_can_be_written \
+      cloudflare::tests::single_worker_only_no_fallback_and_cleanup_on_every_known_issue \
       release::tests::release_page_signs_only_the_reviewed_artifact_offline \
       release::tests::release_countdown_removes_expired_controls \
       release::tests::release_background_and_late_signature_leave_no_decision \
@@ -72,6 +83,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       concurrent_processes_accept_one_decision_and_publish_one_exact_copy; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  echo 'Verified phone consent, OIDC proof, exact Worker modules, cleanup and no replay with a simulated provider.'
   echo 'Verified one reviewed accounts ZIP, expiry, rollback and concurrent export refusal.'
   for check in github::tests::verified_package_uses_two_matching_run_snapshots_and_the_inner_digest \
       github::tests::changed_run_fork_rerun_and_non_main_sources_are_refused \

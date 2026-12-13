@@ -280,6 +280,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 可选的 iPhone 离线发布审批见 source/deploy/review/README.md。第一段命令会检查发布工具的并发、到期、撤销和构件校验。要用当前包的账号 ZIP 和无界面手机测试签名，请执行该文档的首段联调命令。它仅管理导出的副本，不会直接上线或签发云端凭据。若要在发布端对照 GitHub 公开构建，请按同一文档的 init-github 流程建立单独的目录，并从账号构建页面下载原始构件。验证包内的账号 ZIP 是内部文件，不能代替原始构件。需要另核验导出工作流身份时，请参照 source/deploy/review/OIDC.md 从 init-oidc 开始。手动工作流仅作为模板提供。
 
+仅限隔离测试的 Cloudflare 候选版本流程见 source/deploy/review/OIDC.md 的 init-stage。上传和导出不能共用批准。stage-worker 会申请临时权限，向已有 Worker 上传一个关闭注册的版本，再尝试撤销临时令牌。不会切换流量。请先通过模拟测试并核实账号、脚本、预览入口和隔离数据库。
+
 手动部署时可将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。旧站点升级前先把模板中的 [[ratelimits]] 表合入实际配置，核对 AUTH_LIMIT 绑定和独立 namespace_id。缺少该绑定会导致注册与登录返回 503。默认在单个边缘节点上，同一站点的每个 IPv4 地址或 IPv6 /64 网络每分钟共用 30 次注册和登录额度。超限后手机提示稍后再试，退出账号仍可用。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先清空待注册批准、撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
 
 在上线前按 source/deploy/admin/README.md 运行 check-site，核对迁移、表结构、触发器和五项汇总。恢复到独立隔离库后另用 check-restore，并提供原快照及停用记录核实的三个预期数值。两项检查都不会自动修改数据库、配置或流量。最多 4096 个账号的小型站点可加 --roster-stdin，通过文件重定向提供独立的私有名单。只有看到 roster=verified 才表示每个账号、注册公钥及停用状态也已核对。详情见 source/deploy/admin/README.md。

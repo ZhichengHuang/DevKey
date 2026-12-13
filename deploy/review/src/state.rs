@@ -3,7 +3,7 @@
 use crate::{github::Origin, oidc};
 use anyhow::{Context, Result, ensure};
 use devkey_protocol::deployment::{
-    APPROVED, BRANCH, Decision, Receipt, Request, Rule, WORKFLOW, decode_key, digest,
+    APPROVED, BRANCH, Decision, Receipt, Request, Rule, Stage, WORKFLOW, decode_key, digest,
 };
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ pub struct Gate {
     pub github_repository_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receiver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<Stage>,
     public: String,
     repository: String,
     host: String,
@@ -54,6 +56,7 @@ impl Gate {
             version: 1,
             github_repository_id: None,
             receiver: None,
+            stage: None,
             public,
             repository: repository.into(),
             host: host.into(),
@@ -83,8 +86,27 @@ impl Gate {
         self.validate(self.last)?;
         Ok(self)
     }
+    pub fn require_stage(mut self, scope: Stage) -> Result<Self> {
+        ensure!(
+            self.version == 3 && self.rows.is_empty(),
+            "requires a fresh OIDC gate"
+        );
+        scope.validate()?;
+        self.version = 4;
+        self.stage = Some(scope);
+        Ok(self)
+    }
+    pub fn stage(&self) -> Option<&Stage> {
+        self.stage.as_ref()
+    }
+    fn present(&self, request: &Request) -> Result<String> {
+        match &self.stage {
+            Some(scope) => scope.encode(request),
+            None => request.encode(),
+        }
+    }
     pub fn oidc(&self) -> bool {
-        self.version == 3
+        matches!(self.version, 3 | 4)
     }
     pub fn rule(&self) -> Rule {
         Rule {
@@ -102,12 +124,16 @@ impl Gate {
                     self.github_repository_id,
                     self.receiver.as_ref()
                 ),
-                (1, None, None) | (2, Some(1..), None) | (3, Some(1..), Some(_))
-            ) && self.last <= at
+                (1, None, None) | (2, Some(1..), None) | (3 | 4, Some(1..), Some(_))
+            ) && (self.version == 4) == self.stage.is_some()
+                && self.last <= at
                 && self.rows.len() <= 4096,
             "unsupported gate, state limit or clock rollback"
         );
         self.rule().validate()?;
+        if let Some(scope) = &self.stage {
+            scope.validate()?;
+        }
         if let Some(receiver) = &self.receiver {
             ensure!(receiver != &self.host, "dedicated callback host required");
             Rule {
@@ -141,7 +167,10 @@ impl Gate {
             receipt.id == request.id && receipt.at <= at && request.rule == self.rule(),
             "wrong request or clock"
         );
-        let msg = request.message(receipt.decision, receipt.at)?;
+        let msg = match &self.stage {
+            Some(scope) => scope.message(request, receipt.decision, receipt.at)?,
+            None => request.message(receipt.decision, receipt.at)?,
+        };
         self.key()?
             .verify(msg.as_bytes(), &Signature::from_der(&receipt.signature)?)?;
         Ok(receipt)
@@ -208,7 +237,7 @@ impl Gate {
             "source mismatch"
         );
         ensure!(self.rows.len() < 4096, "history full");
-        let value = request.encode()?;
+        let value = self.present(&request)?;
         ensure!(
             request.created == self.last && request.rule == self.rule(),
             "invalid request"
@@ -229,7 +258,7 @@ impl Gate {
         }
         ensure!(waiting < 5, "too many open requests");
         self.rows.push(Row {
-            request: value.clone(),
+            request: request.encode()?,
             origin,
             signed: None,
             used: None,
@@ -273,7 +302,7 @@ impl Gate {
         let hash = digest(
             format!(
                 "{}\n{}\n{}",
-                row.request,
+                self.present(&checked.request)?,
                 row.signed.as_ref().context("no decision")?,
                 serde_json::to_string(origin)?
             )
@@ -339,7 +368,7 @@ impl Gate {
             if matches!(checked.status, "pending" | "approved") {
                 let mut value = self.view(&checked.request.id)?;
                 if checked.status == "pending" {
-                    value["request"] = json!(&row.request);
+                    value["request"] = json!(self.present(&checked.request)?);
                 }
                 open.push(value);
             }
@@ -365,6 +394,11 @@ impl Gate {
             view["offlineReviewOnly"] = json!(false);
             view["oidc"] =
                 json!({"receiver":receiver,"workflow":oidc::WORKFLOW,"exportRun":row.export_run});
+        }
+        if let Some(scope) = &self.stage {
+            view["stage"] = json!(scope);
+            view["action"] = json!("stage-accounts-version");
+            view["tokenName"] = json!(format!("devkey-stage-{id}"));
         }
         Ok(view)
     }

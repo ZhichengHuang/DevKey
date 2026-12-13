@@ -292,3 +292,147 @@ fn export_acknowledges_only_a_durable_copy_and_respects_concurrent_cancel() -> R
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the packaged accounts ZIP and Native Shell test executable"]
+fn phone_stages_only_reviewed_bytes_after_durable_consumption() -> Result<()> {
+    use crate::cloudflare::tests::{Mock, scope};
+    use std::{
+        fs,
+        io::{Cursor, Read},
+        os::unix::fs::PermissionsExt,
+    };
+    let issuer = Issuer::new();
+    let bytes = fs::read(std::env::var("DEVKEY_REVIEW_ZIP")?)?;
+    let sha = std::env::var("DEVKEY_REVIEW_SHA")?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))?;
+    let mut modules = vec![];
+    for name in ["index.js", "index_bg.wasm"] {
+        let mut part = vec![];
+        zip.by_name(&format!("build/{name}"))?
+            .read_to_end(&mut part)?;
+        modules.push(part);
+    }
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    fs::write(dir.join("lock"), [])?;
+    fs::set_permissions(dir.join("lock"), fs::Permissions::from_mode(0o600))?;
+    let key = SigningKey::from_slice(&[19; 32])?;
+    let public = public_key(key.verifying_key().to_encoded_point(false).as_bytes())?;
+    let at = now()?;
+    let mut gate = Gate::new("owner/project", "accounts.example.org", "test", public, at)?
+        .require_github(71)?
+        .require_oidc(RECEIVER)?
+        .require_stage(scope())?;
+    let (_, mut r, mut b, _) = approved(at)?;
+    r.rule = gate.rule();
+    r.sha = sha.clone();
+    r.artifact = digest(&bytes);
+    b.sha = sha;
+    b.artifact = r.artifact.clone();
+    let wire = gate.add(r.clone(), b.origin.clone())?;
+    assert_eq!(gate.open_reviews()?[0]["request"], wire);
+    let sig: Signature = key.sign(r.message(Decision::Approve, at)?.as_bytes());
+    assert!(
+        gate.record(
+            Receipt {
+                id: r.id.clone(),
+                decision: Decision::Approve,
+                at,
+                signature: sig.to_der().as_bytes().to_vec()
+            }
+            .encode()?
+        )
+        .is_err()
+    );
+    let result = Command::new(std::env::var("DEVKEY_TEST_STAGE_PHONE")?)
+        .env("DEVKEY_TEST_STAGE_MESSAGE", wire)
+        .args([
+            "--exact",
+            "release::tests::stage_fixture_with_private_cli",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()?;
+    ensure!(result.status.success(), "Native Shell test failed");
+    let receipt = std::str::from_utf8(&result.stdout)?
+        .lines()
+        .find_map(|line| line.strip_prefix("TEST_STAGE_RECEIPT="))
+        .context("missing signature")?;
+    gate.last = now()?;
+    gate.record(receipt.to_owned())?;
+    let mut altered = serde_json::to_value(&gate)?;
+    altered["stage"]["namespace"] = json!("9932");
+    assert!(
+        serde_json::from_value::<Gate>(altered)?
+            .view(&r.id)
+            .is_err()
+    );
+    crate::save(&dir, &gate)?;
+    let archive = dir.join("input.zip");
+    fs::write(&archive, b"zip")?;
+    let mut args = vec![
+        "export-oidc".to_owned(),
+        dir.to_str().unwrap().into(),
+        r.id.clone(),
+        r.run.to_string(),
+        archive.to_str().unwrap().into(),
+    ];
+    let refused = |args: &[String]| {
+        crate::execute_with::<Mock>(
+            args,
+            |_, _, _, _| unreachable!(),
+            |_| unreachable!(),
+            |_| unreachable!(),
+        )
+        .is_err()
+    };
+    assert!(refused(&args));
+    args[0] = "stage-worker".into();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    client.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    let api = Mock {
+        dir: Some(dir.clone()),
+        modules,
+        ..Default::default()
+    };
+    let trace = api.trace.clone();
+    crate::execute_with(
+        &args,
+        |_, _, _, _| Ok((b, bytes)),
+        |target| {
+            let (socket, _) = listener.accept()?;
+            let c = Challenge::new(target, now()?)?;
+            let jwt = issuer.sign(HEADER, &claims(&c).to_string());
+            let proof = verify(
+                c,
+                jwt.as_bytes(),
+                &serde_json::to_vec(&issuer.keys)?,
+                now()?,
+            )?;
+            Ok(Exchange { socket, proof })
+        },
+        |s| {
+            assert_eq!(s, &scope());
+            Ok(api)
+        },
+    )?;
+    assert_eq!(
+        trace.borrow().as_slice(),
+        [
+            "groups", "issue", "read", "read", "upload", "read", "delete"
+        ]
+    );
+    let mut reply = String::new();
+    client.read_to_string(&mut reply)?;
+    assert!(reply.starts_with("HTTP/1.1 204 "));
+    assert!(refused(&args));
+    assert!(!dir.join(format!("{}.zip", r.id)).exists());
+    assert_eq!(
+        crate::cloudflare::status(&dir, &r.id)?["cleanup"],
+        "confirmed"
+    );
+    Ok(())
+}

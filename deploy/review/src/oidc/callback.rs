@@ -118,7 +118,7 @@ impl Exchange {
         Ok(Self { proof, socket })
     }
 
-    // Only acknowledge a completed, durable local export. A broken
+    // Only acknowledge a completed export or verified stage with cleanup. A broken
     // connection does not roll back a consumed approval.
     pub fn complete(mut self) {
         let _ = self.socket.write_all(

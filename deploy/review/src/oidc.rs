@@ -66,6 +66,9 @@ pub struct Proof {
     expires: u64,
 }
 impl Proof {
+    pub fn deadline(&self) -> u64 {
+        self.expires
+    }
     pub fn run(&self, target: &Target, at: u64) -> Result<u64> {
         ensure!(
             &self.target == target && (self.checked..self.expires).contains(&at),

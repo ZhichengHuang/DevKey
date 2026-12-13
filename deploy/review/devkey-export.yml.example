@@ -37,6 +37,6 @@ jobs:
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN
           [[ "$token" =~ ^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$ ]]
           status=$(printf 'Authorization: Bearer %s\n' "$token" |
-            curl --disable --silent --fail --proto '=https' --max-time 65 --header @- --data '' --output /dev/null --write-out '%{http_code}' "https://$RECEIVER/v1/devkey/export")
+            curl --disable --silent --fail --proto '=https' --max-time 150 --header @- --data '' --output /dev/null --write-out '%{http_code}' "https://$RECEIVER/v1/devkey/export")
           unset token
           [[ "$status" == 204 ]]

@@ -227,6 +227,9 @@ pub fn keys() -> Result<Vec<u8>> {
 }
 
 fn client() -> Agent {
+    api_client(true)
+}
+pub(crate) fn api_client(status_error: bool) -> Agent {
     #[cfg(target_os = "macos")]
     let provider = ureq::tls::TlsProvider::NativeTls;
     #[cfg(not(target_os = "macos"))]
@@ -238,6 +241,7 @@ fn client() -> Agent {
                 .root_certs(RootCerts::PlatformVerifier)
                 .build(),
         )
+        .http_status_as_error(status_error)
         .https_only(true)
         .max_redirects(0)
         .max_response_header_size(32768)

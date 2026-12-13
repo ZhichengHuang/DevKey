@@ -1,12 +1,12 @@
-//! Single-operator accounts artifact review. Does not deploy,
-//! execute archive contents or issue credentials. Only export-oidc listens
-//! for a single loopback callback after verifying local approval.
+//! Single-operator accounts review. Only a v4 stage-worker gate can
+//! request an expiring Worker credential. Never execute archive contents.
+mod cloudflare;
 mod github;
 mod oidc;
 mod package;
 mod state;
 use anyhow::{Context, Result, bail, ensure};
-use devkey_protocol::deployment::{Request, digest};
+use devkey_protocol::deployment::{Request, Stage, digest};
 use state::{Build, Gate};
 use std::{
     env,
@@ -21,6 +21,9 @@ use tempfile::NamedTempFile;
 const HELP: &str = "devkey-review init DIR OWNER/REPO HOST WORKER < public-key
 devkey-review init-github DIR OWNER/REPO REPO_ID HOST WORKER < public-key
 devkey-review init-oidc DIR OWNER/REPO REPO_ID HOST WORKER RECEIVER < public-key
+devkey-review init-stage DIR OWNER/REPO REPO_ID HOST WORKER RECEIVER ACCOUNT SCRIPT_TAG DB_UUID NAMESPACE < public-key
+devkey-review stage-worker DIR ID RUN ACTIONS_ZIP < private-pipe
+devkey-review stage-status DIR ID
 devkey-review check-oidc-keys
 devkey-review export-oidc DIR ID RUN ACTIONS_ZIP
 devkey-review check-github|request-github DIR RUN ACTIONS_ZIP
@@ -95,6 +98,7 @@ fn init(
     worker: &str,
     github: Option<u64>,
     receiver: Option<&str>,
+    stage: Option<Stage>,
 ) -> Result<()> {
     ensure!(
         dir.parent().context("parent")?.canonicalize()? == dir.parent().context("parent")?,
@@ -106,6 +110,9 @@ fn init(
     }
     if let Some(host) = receiver {
         gate = gate.require_oidc(host)?;
+    }
+    if let Some(scope) = stage {
+        gate = gate.require_stage(scope)?;
     }
     fs::DirBuilder::new().mode(0o700).create(dir)?;
     private(&fs::symlink_metadata(dir)?, true)?;
@@ -165,6 +172,14 @@ fn execute(
     verify: impl FnOnce(&devkey_protocol::deployment::Rule, u64, u64, &[u8]) -> Result<(Build, Vec<u8>)>,
     wait: impl FnOnce(oidc::Target) -> Result<oidc::Exchange>,
 ) -> Result<()> {
+    execute_with(args, verify, wait, cloudflare::Client::connect)
+}
+fn execute_with<C: cloudflare::Api>(
+    args: &[String],
+    verify: impl FnOnce(&devkey_protocol::deployment::Rule, u64, u64, &[u8]) -> Result<(Build, Vec<u8>)>,
+    wait: impl FnOnce(oidc::Target) -> Result<oidc::Exchange>,
+    connect: impl FnOnce(&Stage) -> Result<C>,
+) -> Result<()> {
     if args == ["check-oidc-keys"] {
         let count = oidc::probe().context(GithubFailure)?;
         println!("Verified GitHub Actions JWKS transport and {count} supported public keys.");
@@ -183,13 +198,52 @@ fn execute(
         "expected absolute gate path"
     );
     if let ("init", [repo, host, worker]) = (action.as_str(), rest) {
-        return init(dir, repo, host, worker, None, None);
+        return init(dir, repo, host, worker, None, None, None);
     }
     if let ("init-github", [repo, id, host, worker]) = (action.as_str(), rest) {
-        return init(dir, repo, host, worker, Some(number(id)?), None);
+        return init(dir, repo, host, worker, Some(number(id)?), None, None);
     }
     if let ("init-oidc", [repo, id, host, worker, receiver]) = (action.as_str(), rest) {
-        return init(dir, repo, host, worker, Some(number(id)?), Some(receiver));
+        return init(
+            dir,
+            repo,
+            host,
+            worker,
+            Some(number(id)?),
+            Some(receiver),
+            None,
+        );
+    }
+    if let (
+        "init-stage",
+        [
+            repo,
+            id,
+            host,
+            worker,
+            receiver,
+            account,
+            script,
+            database,
+            namespace,
+        ],
+    ) = (action.as_str(), rest)
+    {
+        let scope = Stage {
+            account: account.clone(),
+            script: script.clone(),
+            database: database.clone(),
+            namespace: namespace.clone(),
+        };
+        return init(
+            dir,
+            repo,
+            host,
+            worker,
+            Some(number(id)?),
+            Some(receiver),
+            Some(scope),
+        );
     }
     ensure!(dir.canonicalize()? == dir, "use the canonical gate path");
     private(&fs::symlink_metadata(dir)?, true)?;
@@ -200,10 +254,12 @@ fn execute(
         None
     };
     let mut verified_rule = None;
+    let mut client = None;
+    let staging = action == "stage-worker";
     let mut exchange = None;
     let package = match (action.as_str(), rest) {
         ("check-github" | "request-github", [run, path])
-        | ("export-github" | "export-oidc", [_, run, path]) => {
+        | ("export-github" | "export-oidc" | "stage-worker", [_, run, path]) => {
             // Snapshot trusted settings before contacting GitHub, then
             // recheck them under the lock. No network I/O inside the lock.
             let mut snapshot = load(dir)?;
@@ -213,17 +269,21 @@ fn execute(
             let rule = snapshot.rule();
             let archive = read(Path::new(path), false)?;
             let run = number(run)?;
-            if action == "export-oidc" {
+            if action == "export-oidc" || staging {
+                ensure!(staging == snapshot.stage().is_some(), "wrong action");
                 let at = now()?;
                 ensure!(at >= snapshot.last, "clock rollback");
                 snapshot.last = at;
                 let target = snapshot.target(&rest[0], run, &digest(&archive))?;
+                if let Some(scope) = snapshot.stage() {
+                    client = Some(connect(scope)?);
+                }
                 exchange = Some(wait(target)?);
             } else if action == "export-github" {
                 ensure!(!snapshot.oidc(), "OIDC required");
             }
             let verified = verify(&rule, repo_id, run, &archive).context(GithubFailure)?;
-            verified_rule = Some(rule);
+            verified_rule = Some((rule, snapshot.stage().cloned()));
             Some(verified)
         }
         ("request", args) | ("export", [_, args @ ..]) => Some(build(args)?),
@@ -245,9 +305,9 @@ fn execute(
     if let Some((b, _)) = &package {
         ensure!(
             gate.github_repository_id == b.origin.as_ref().map(|v| v.repository_id)
-                && verified_rule
-                    .as_ref()
-                    .is_none_or(|rule| rule == &gate.rule()),
+                && verified_rule.as_ref().is_none_or(
+                    |(rule, stage)| rule == &gate.rule() && stage.as_ref() == gate.stage()
+                ),
             "gate changed"
         );
         if action == "check-github" {
@@ -300,7 +360,38 @@ fn execute(
             println!("{}", gate.view(id)?);
             return Ok(());
         }
+        ("stage-status", [id], None, None) => {
+            let mut view = gate.view(id)?;
+            ensure!(gate.stage().is_some(), "wrong gate");
+            view["result"] = cloudflare::status(dir, id)?;
+            println!("{view}");
+            return Ok(());
+        }
+        ("stage-worker", [id, _, _], None, Some((b, bytes))) => {
+            let session = exchange.context("no proof")?;
+            let scope = gate.stage().context("wrong gate")?.clone();
+            let api = client.context("missing client")?;
+            let rule = gate.rule();
+            let plan = cloudflare::Plan::new(&rule, &scope, id, &b, &bytes)?;
+            gate.last = now()?;
+            let deadline = session.proof.deadline();
+            ensure!(
+                gate.last >= at && deadline >= gate.last + 45,
+                "insufficient time"
+            );
+            gate.consume_with(id, &b, Some(&session.proof))?;
+            save(dir, &gate)?;
+            drop(lock);
+            // No provider request, even a read, until the burn is durable.
+            let result = plan
+                .upload(dir, api, gate.last, deadline)
+                .context(StageFailure)?;
+            session.complete();
+            println!("{}", serde_json::to_string(&result)?);
+            return Ok(());
+        }
         ("export" | "export-github" | "export-oidc", [id, ..], None, Some((b, bytes))) => {
+            ensure!(gate.stage().is_none(), "stage approvals cannot export");
             // The destination is derived only after matching a canonical ID.
             // Burn the approval durably BEFORE publishing any artifact. An
             // I/O failure may lose an export but cannot authorize a retry.
@@ -337,6 +428,13 @@ fn execute(
     Ok(())
 }
 #[derive(Debug)]
+struct StageFailure;
+impl std::fmt::Display for StageFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Approval spent. Inspect stage-status and Cloudflare audit records. Check the named token and versions before starting a new review.")
+    }
+}
+#[derive(Debug)]
 struct GithubFailure;
 impl std::fmt::Display for GithubFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -348,6 +446,8 @@ fn main() {
         // Never echo untrusted input, signatures or local paths.
         if error.to_string() == HELP {
             eprintln!("{HELP}");
+        } else if error.is::<StageFailure>() {
+            eprintln!("{StageFailure}");
         } else if error.is::<GithubFailure>() {
             eprintln!("{GithubFailure}");
         } else {

@@ -89,4 +89,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not init.stderr and len(init.stdout.strip()) == 64
     assert json.loads((gate / "state.json").read_text())["version"] == 3
     assert subprocess.check_output([reviewer, "open", gate], timeout=10).strip() == b"[]"
+    stage = gate.with_name("stage")
+    args = [reviewer, "init-stage", stage, "owner/project", "71", "accounts.example.org",
+            "test", "receiver.example.org", "ab"*16, "cd"*16,
+            "c3c269e9-a564-400c-895e-30d23c758747", "9921"]
+    bad = subprocess.run(args[:-1]+["0"], input=pub, capture_output=True, timeout=10)
+    assert bad.returncode and not stage.exists()
+    created = subprocess.run(args, input=pub, capture_output=True, check=True, timeout=10)
+    assert not created.stderr and created.stdout == init.stdout
+    config = json.loads((stage / "state.json").read_text())
+    assert config["version"] == 4 and config["stage"]["script"] == "cd"*16
+    assert subprocess.check_output([reviewer, "open", stage], timeout=10).strip() == b"[]"
+print("Verified the archived review binary creates an inactive Worker stage offline.")
 print("Verified the archived review binary creates an inactive OIDC gate offline.")
