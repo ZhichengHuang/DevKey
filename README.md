@@ -46,7 +46,7 @@
 - [实时文本 WebSocket](edge/REALTIME.md)每条连接只接受一次 OpenAI 文本生成，逐条复核授权，空闲时也检查撤销。使用独立签发方和专用模型，可能收费，默认关闭。见[11 组上游对照](docs/edge-compatibility.md#11-组实时连接对照)。
 - [从整包源码重编网关](docs/edge-compatibility.md#从整包复核)可在独立的 Linux 主机核对 ZIP 里的 Wasm、JavaScript 和包描述文件，不需要线上服务凭据。
 - [iPhone 批准云端模型读取](deploy/grant/README.md) 支持独立站点登记 Mac 客户端、核对申请、签发和领取短期 sk1。Rust 客户端只输出模型 ID。可选[逐次核对账号授权](edge/LIVE.md)，退出批准会话或停用设备后会阻止下一次检查。默认关闭，限隔离测试池，不授予 Mac 管理权限。
-- [独立 Cloudflare 只读网关](edge/README.md)验证 ShipKey sk1 和 KV 撤销快照后，向预先绑定的 OpenAI 或 Anthropic 查询第一页模型 ID。默认关闭，独立签发方和密钥需单独配置。已在 workerd 中用原版签发、撤销函数与模拟服务商验证。迁移前请核对[32 组双网关对照和接口差异](docs/edge-compatibility.md)。
+- [独立 Cloudflare 只读网关](edge/README.md)验证 ShipKey sk1 和 KV 撤销快照后，向预先绑定的一家服务商查询第一页模型 ID，支持 OpenAI、Anthropic、xAI、DeepSeek、OpenRouter 和 Gemini。默认关闭，独立签发方和密钥需单独配置。已在 workerd 中用原版签发、撤销函数与模拟服务商验证。迁移前请核对[96 组双网关对照和接口差异](docs/edge-compatibility.md)。
 - [离线密钥池检查](deploy/pools/README.md)支持 ShipKey v1 配置验签和候选顺序预演，区分生产池与测试池。pin 可核对[只读密钥池 Worker](edge/POOL.md)的专用绑定名与部署摘要。只读实例按授权选择一个成员，遇错不重试，默认停用。 [D1 热更新](edge/REGISTRY.md)允许管理员在独立部署中轮换已审核的成员，支持并发发布冲突检查和永久停用。两种密钥池均可选用[单实例冷却](edge/POOL.md#可选的成员冷却)，仅影响后续已授权请求。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [Git 提交前检查](docs/scan.md#检查-git-跟踪和忽略状态) 会标出已跟踪或未被忽略且可能含明文的环境文件，只显示编号和状态。

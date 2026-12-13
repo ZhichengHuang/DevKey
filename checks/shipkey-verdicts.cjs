@@ -39,7 +39,7 @@ async function main(){
   const root=resolve(__dirname,"..");
   const temp=mkdtempSync(join(tmpdir(),"devkey-verdicts-"));
   try{
-    for(const dir of ["edge","edge/pools","gateway","protocol"]){
+    for(const dir of ["edge","edge/pools","cloud/routes","gateway","protocol"]){
       const dest=join(temp,dir);
       mkdirSync(dest,{recursive:true});
       for(const name of ["Cargo.toml","src"])cpSync(join(root,dir,name),join(dest,name),{recursive:true});

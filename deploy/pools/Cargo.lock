@@ -92,10 +92,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "devkey-catalog-routes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "devkey-pool-rules"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "devkey-catalog-routes",
  "ed25519-dalek",
  "serde",
  "serde_json",

@@ -31,9 +31,6 @@ const point=phone.publicKey.export({format:"der",type:"spki"}).subarray(-65);
 const pub=point.toString("base64");
 const site="https://accounts.example.org";
 const owner=hash("devkey.account.v1\0",site,"\0",point);
-const target={gateway:"catalog.example.org",environment:"demo",provider:"openai",issuer:issuer.publicKey.export({format:"jwk"}).x};
-const audience="https://"+target.gateway+"/openai/v1/models";
-const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
 const signature=s=>sign("sha256",Buffer.from(s),phone.privateKey).toString("base64");
 const limit=namespace_id=>({namespace_id,simple:{limit:60,period:60}});
 function compile(dir,args){
@@ -50,12 +47,23 @@ const worker=(root,bindings,settings)=>({
   modulesRoot:resolve(root,"build"),compatibilityDate:"2026-03-01",bindings,...settings
 });
 async function run(scenario){
+  const provider=scenario.startsWith("provider-")?scenario.slice(9):"openai";
+  const gemini=provider==="gemini",anthropic=provider==="anthropic";
+  const upstream={
+    openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
+    deepseek:"https://api.deepseek.com/v1/models",xai:"https://api.x.ai/v1/models",
+    gemini:"https://generativelanguage.googleapis.com/v1beta/models",openrouter:"https://openrouter.ai/api/v1/models"
+  }[provider];
+  const slot="DEVKEY_"+provider.toUpperCase()+"_TEST_SLOT_1";
+  const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
+  const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
+  const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
   const approve=scenario!=="deny";
   const inFlight=scenario==="in-flight";
   const shared={ACCOUNT_SITE:site,GATEWAY_HOST:target.gateway,ENVIRONMENT:target.environment,
     PROVIDER:target.provider,POOL_ISSUER_ED25519:target.issuer};
-  const doc=b64(JSON.stringify({v:1,at:Date.now()-100,pools:{demo:{provider:"openai",origin:"test",
-    members:[{id:"only",kind:"plan",secret:"DEVKEY_OPENAI_TEST_SLOT_1"}]}}}));
+  const doc=b64(JSON.stringify({v:1,at:Date.now()-100,pools:{demo:{provider,origin:"test",
+    members:[{id:"only",kind:"plan",secret:slot}]}}}));
   const envelope=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),signer.privateKey))});
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
     GRANT_ENVIRONMENT:target.environment,GRANT_PROVIDER:target.provider,GRANT_PUBLIC_KEY:target.issuer,
@@ -65,15 +73,21 @@ async function run(scenario){
   let calls=0,code,enrollment,gid,failed=false,deniedAfterRevocation=false;
   const gateway=worker(edge,{...shared,CATALOG_STATE:live?"account-pool":"pool-catalog",
     POOL_SIGNER_ED25519:signer.publicKey.export({format:"jwk"}).x,
-    POOL_ALLOW_PAID:"false",POOL_ORIGIN:"test",DEVKEY_OPENAI_TEST_SLOT_1:"only_synthetic_secret",
+    POOL_ALLOW_PAID:"false",POOL_ORIGIN:"test",[slot]:"only_synthetic_secret",
     POOL_DOCUMENT_SHA256:createHash("sha256").update(envelope).digest("hex")},
     {name:"gateway",routes:["catalog.example.org/*"],kvNamespaces:live?["POOL_STORE"]:["REVOCATIONS","POOL_STORE"],
       serviceBindings:live?{GRANT_STATUS:"status"}:{},ratelimits:{INGRESS_LIMIT:limit("10103"),CATALOG_LIMIT:limit("10104")},
       outboundService:async req=>{
-        assert.equal(req.url,"https://api.openai.com/v1/models");
-        assert(req.headers.get("authorization")==="Bearer only_synthetic_secret");calls++;
+        assert.equal(req.url,upstream);
+        const secret="only_synthetic_secret";
+        assert.equal(req.headers.get("authorization"),gemini||anthropic?null:"Bearer "+secret);
+        assert.equal(req.headers.get("x-api-key"),anthropic?secret:null);
+        assert.equal(req.headers.get("x-goog-api-key"),gemini?secret:null);
+        calls++;
         if(inFlight)assert.equal((await phonePost("logout",{})).signed_out,true);
-        return new Response('{"data":[{"id":"sample-v1","extra":"ignored"}]}',{headers:{"content-type":"application/json"}});
+        const id=provider==="openrouter"?"org/sample-v1:free":"sample-v1";
+        const page=gemini?{models:[{name:"models/"+id}],nextPageToken:secret}:{data:[{id,extra:secret}]};
+        return new Response(JSON.stringify(page),{headers:{"content-type":"application/json"}});
       }});
   const workers=[account,gateway];
   if(live)workers.push(worker(edge,{...shared,CATALOG_STATE:"grant-status"},
@@ -130,7 +144,7 @@ async function run(scenario){
         reply=await read();
         assert.equal(reply.status,inFlight?403:200);
         if(live){
-          if(scenario==="logout")assert.equal((await phonePost("logout",{})).signed_out,true);
+          if(scenario==="logout"||scenario.startsWith("provider-"))assert.equal((await phonePost("logout",{})).signed_out,true);
           if(scenario==="sessions"){
             const other=await otherSession(false);
             await phonePost("revoke-session",{session_id},false,other);
@@ -153,6 +167,7 @@ async function run(scenario){
           const retired=await read();
           const record=await db.prepare("SELECT unixepoch() AS current").first();
           const claims=JSON.parse(Buffer.from(req.headers.authorization.split(".")[1],"base64url"));
+          assert.deepEqual(claims.p,[provider]);assert.equal(claims.aud,audience);
           assert(record.current<claims.exp,"token expired before the revocation check");
           assert.equal(retired.status,403);
           assert(!/sample-v1|sk1[.]|synthetic/.test(retired.body.toString("utf8")));
@@ -248,4 +263,5 @@ async function run(scenario){
     else console.log("Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.");
   }finally{server.close();await runtime.dispose()}
 }
-(async()=>{for(const scenario of live?["in-flight","ticket","sessions","deny","logout","device","account"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{for(const scenario of live?["in-flight","ticket","sessions","deny","logout","device","account",
+    "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

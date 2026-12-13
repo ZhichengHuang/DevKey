@@ -12,7 +12,7 @@ bin="${CARGO_TARGET_DIR:-deploy/pools/target}/release/devkey-pools"
 "$bin" verify "$PUBLIC_KEY" openai test "$MINIMUM_AT_MS" < "$SIGNED_FILE"
 ```
 
-- 服务商可以选 openai 或 anthropic，来源选 test 或 prod，必须有匹配的池。不自动改用其他池或单一密钥。实际服务端应从可信签发方策略取得来源。命令行选项只控制本机报告。
+- 服务商可以选 openai、anthropic、xai、deepseek、openrouter 或 gemini，来源选 test 或 prod，必须有匹配的池。不自动改用其他池或单一密钥。实际服务端应从可信签发方策略取得来源。命令行选项只控制本机报告。
 - 成功返回 provider、origin、at、members、paused、expired。暂停和过期分别计数，可能重叠。失败退出码为 1，只打印固定提示，不回显输入。报告不含成员名、账号、密钥绑定名或授权编号。
 - 先按原始 `shipkey-pools:v1.` 域前缀与 doc 字符串严格验签，再解析正文。配置时间必须达到提供的下限、不得在未来且距今不足 24 小时。工具不会保存时间，请妥善维护已核实的最新版本及公钥。它无法检测同毫秒内的不同合法签名或签发密钥泄露。
 - 信封最大 128 KiB。正文版本为 1。每组服务商及来源最多一池，每池 1 至 64 名成员，整个文档不能复用同一绑定名。拒绝重复键、未知字段、位置数组、非法日期和非赠送成员的到期日。只接收规范字段，不接受原版可忽略的 note、terms、credit、limit 和 window 等扩展。若配置不兼容，须由受信签发方重新生成，请勿编辑签名信封。
@@ -62,7 +62,7 @@ node checks/shipkey-pools.cjs /path/to/trusted/shipkey "$bin"
 node checks/shipkey-pools.cjs /path/to/trusted/shipkey "$bin" /path/to/unpacked/edge
 ```
 
-同一轮先复核原有 96 个离线顺序，再生成四份独立的临时签名信封，用 CLI 输出的摘要固定到实例。16 次模拟调用同时核对原版排序、Rust 预演和发送至本地模拟服务商的请求头。Worker 每次最多转发一次，不会执行离线报告给出的整条候选序列。
+同一轮先复核原有 96 个离线顺序，再为六家服务商各生成 prod 与 test 两份独立的临时签名信封，用 CLI 输出的摘要固定到实例。48 次模拟调用同时核对原版排序、Rust 预演和发送至本地模拟服务商的请求头。Worker 每次最多转发一次，不会执行离线报告给出的整条候选序列。
 
 ## D1 配置发布与永久停用
 

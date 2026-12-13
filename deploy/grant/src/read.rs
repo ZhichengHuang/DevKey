@@ -1,5 +1,5 @@
 use super::*;
-use devkey_cloud::grants::{Claim, LIFETIME, Pickup, REVIEW, Receipt, Request};
+use devkey_cloud::grants::{Claim, LIFETIME, Pickup, Provider, REVIEW, Receipt, Request};
 use ed25519_dalek::{Signature as EdSignature, VerifyingKey};
 use p256::ecdsa::{Signature, signature::Signer};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -137,22 +137,23 @@ struct Page {
 struct Model {
     id: String,
 }
-fn models(body: &[u8]) -> Result<String> {
+fn models(provider: Provider, body: &[u8]) -> Result<String> {
+    // The response is bounded by Transport. Require objects, then let the
+    // typed decoder reject duplicate keys as well as unknown fields.
+    let shape: serde_json::Value = serde_json::from_slice(body).map_err(|_| LOST)?;
+    let items = shape.get("data").and_then(|v| v.as_array()).ok_or(LOST)?;
+    if items.len() > provider.model_limit() || !items.iter().all(|v| v.is_object()) {
+        return Err(LOST);
+    }
+    drop(shape);
     let p: Page = serde_json::from_slice(body).map_err(|_| LOST)?;
-    if p.data.len() > 512 {
+    if p.data.len() > provider.model_limit() {
         return Err(LOST);
     }
     let mut ids = Vec::new();
     for m in p.data {
         let s = m.id;
-        if !(1..=128).contains(&s.len())
-            || !s.as_bytes()[0].is_ascii_alphanumeric()
-            || s.starts_with("sk-")
-            || s.starts_with("sk1.")
-            || !s
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".:_-".contains(&b))
-        {
+        if !provider.valid_model(&s) {
             return Err(LOST);
         }
         ids.push(s);
@@ -215,7 +216,7 @@ pub(super) fn execute(p: &Profile, key: &SigningKey, http: Transport) -> Result<
             verify(&token, &c, now()?)?;
             let page = http.call(&c.target.audience(), None, Some(&token))?;
             verify(&token, &c, now()?)?;
-            return models(&page);
+            return models(Provider::parse(&c.target.provider).ok_or(DENIED)?, &page);
         }
         let receipt: Receipt = decode(&result)?;
         if receipt.ticket != c.ticket || receipt.state != "pending" {
@@ -265,7 +266,7 @@ mod tests {
     #[test]
     fn grant_client_never_echoes_provider_fields() {
         assert_eq!(
-            models(br#"{"data":[{"id":"safe.v2"}]}"#).unwrap(),
+            models(Provider::Openai, br#"{"data":[{"id":"safe.v2"}]}"#).unwrap(),
             r#"["safe.v2"]"#
         );
         for value in [
@@ -273,8 +274,43 @@ mod tests {
             r#"{"data":[{"id":"sk1.secret"}]}"#,
             r#"{"data":[{"id":"x","extra":"private"}]}"#,
             r#"{"data":[{"id":"x y"}]}"#,
+            r#"[[{"id":"x"}]]"#,
+            r#"{"data":[["x"]]}"#,
+            r#"{"data":[{"id":"x","id":"y"}]}"#,
+            r#"{"data":[],"data":[]}"#,
         ] {
-            assert!(models(value.as_bytes()).is_err());
+            assert!(models(Provider::Openai, value.as_bytes()).is_err());
+        }
+    }
+    #[test]
+    fn grant_client_limits_qualified_models_to_reviewed_provider() {
+        let page = br#"{"data":[{"id":"org/test:free"}]}"#;
+        assert_eq!(
+            models(Provider::Openrouter, page).unwrap(),
+            r#"["org/test:free"]"#
+        );
+        for provider in [
+            Provider::Openai,
+            Provider::Anthropic,
+            Provider::Xai,
+            Provider::Deepseek,
+            Provider::Gemini,
+        ] {
+            assert!(models(provider, page).is_err());
+        }
+        assert!(models(Provider::Gemini, br#"{"data":[{"id":"models/test"}]}"#).is_ok());
+        for id in [
+            "org/../test",
+            "org/sk-secret",
+            "plain",
+            "org/",
+            "/test",
+            "a/b/c",
+            "models/..",
+        ] {
+            let page = serde_json::to_vec(&serde_json::json!({"data":[{"id":id}]})).unwrap();
+            assert!(models(Provider::Openrouter, &page).is_err());
+            assert!(models(Provider::Gemini, &page).is_err());
         }
     }
     #[test]
@@ -368,7 +404,12 @@ mod tests {
         match std::env::var("DEVKEY_GRANT_TEST_CASE").as_deref() {
             Ok("deny") => assert_eq!(ids.unwrap_err(), DENIED),
             Ok("in-flight") => assert_eq!(ids.unwrap_err(), LOST),
-            Ok("logout" | "account" | "device" | "snapshot" | "sessions" | "ticket") => {
+            Ok("provider-gemini") => assert_eq!(ids.unwrap(), r#"["models/sample-v1"]"#),
+            Ok("provider-openrouter") => assert_eq!(ids.unwrap(), r#"["org/sample-v1:free"]"#),
+            Ok(
+                "provider-xai" | "provider-deepseek" | "provider-anthropic" | "logout" | "account"
+                | "device" | "snapshot" | "sessions" | "ticket",
+            ) => {
                 assert_eq!(ids.unwrap(), r#"["sample-v1"]"#)
             }
             _ => panic!("unknown test case"),

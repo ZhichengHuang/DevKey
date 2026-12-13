@@ -1,6 +1,7 @@
 """Exercise only offline subcommands, against disposable keys and SQLite."""
 import base64
 import json
+import hashlib
 import os
 from pathlib import Path
 import sqlite3
@@ -36,7 +37,30 @@ with tempfile.TemporaryDirectory() as scratch:
     profile = dict(site=site, owner=owner, target=dict(gateway="catalog.example.org",
                    provider="openai", environment="demo", issuer=public))
     run("init", root / "invalid", data=dict(profile, canary=True), fail=True)
+    for provider, endpoint in {
+        "openai": "https://api.openai.com/v1/models",
+        "anthropic": "https://api.anthropic.com/v1/models",
+        "xai": "https://api.x.ai/v1/models",
+        "deepseek": "https://api.deepseek.com/v1/models",
+        "openrouter": "https://openrouter.ai/api/v1/models",
+        "gemini": "https://generativelanguage.googleapis.com/v1beta/models",
+    }.items():
+        value = dict(profile, target=dict(profile["target"], provider=provider))
+        report = json.loads(run("inspect", data=value))
+        version = "v1beta" if provider == "gemini" else "v1"
+        audience = f"https://catalog.example.org/{provider}/{version}/models"
+        data = "\0".join(["devkey.cloud.catalog.test.v1", site, audience, "demo", public])
+        resource = base64.urlsafe_b64encode(hashlib.sha256(data.encode()).digest()).decode().rstrip("=")
+        assert report == dict(site=site, owner=owner, issuer=public, provider=provider,
+                              environment="demo", origin="test", audience=audience, method="GET",
+                              upstream=endpoint, resource=resource, maxSeconds=60,
+                              maxModels=2048 if provider == "openrouter" else 512)
+    for bad in [dict(provider="openai/../canary"), dict(provider="Gemini"), dict(canary="test"),
+                dict(gateway="accounts.example.org"), dict(gateway="canary.example.org/path")]:
+        run("inspect", data=dict(profile, target={**profile["target"], **bad}), fail=True)
+    run("inspect", data=dict(profile, canary="private"), fail=True)
     enrollment = json.loads(run("init", client, data=profile))
+    assert run("inspect", client) == run("inspect", data=profile)
     run("init", client, data=profile, fail=True)
     assert json.loads(run("public", client)) == enrollment
     key = client / "client.key"
@@ -93,11 +117,14 @@ with tempfile.TemporaryDirectory() as scratch:
         mode = stat.S_IMODE(path.stat().st_mode)
         path.chmod(mode | 0o040)
         run("public", client, fail=True)
+        run("inspect", client, fail=path != key)
         path.chmod(mode)
     os.link(key, root / "link")
     run("public", client, fail=True)
     (root / "link").unlink()
     key.rename(root / "original")
+    assert run("inspect", client) == run("inspect", data=profile)
+    print("Verified offline routing inspection for six providers without device key access.")
     key.symlink_to(root / "original")
     run("public", client, fail=True)
 print("Verified private grant files, pinned enrollment, disabled account and irreversible device revocation.")

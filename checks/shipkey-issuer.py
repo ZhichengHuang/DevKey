@@ -42,13 +42,32 @@ source = source.replace(marker, marker + extra)
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     (root / "token.mts").write_text(token)
-    for provider in ("openai", "anthropic"):
-        program = source
-        if provider == "anthropic":
-            program = (program.replace("anthropic", "OTHER_PROVIDER").replace("openai", "anthropic")
-                       .replace("OTHER_PROVIDER", "openai").replace("OPENAI", "ANTHROPIC")
-                       .replace('get("authorization"),"Bearer synthetic_service_credential"',
-                                'get("x-api-key"),"synthetic_service_credential"'))
+    endpoints = {
+        "openai": "https://api.openai.com/v1/models",
+        "anthropic": "https://api.anthropic.com/v1/models",
+        "xai": "https://api.x.ai/v1/models",
+        "deepseek": "https://api.deepseek.com/v1/models",
+        "openrouter": "https://openrouter.ai/api/v1/models",
+        "gemini": "https://generativelanguage.googleapis.com/v1beta/models",
+    }
+    for provider, endpoint in endpoints.items():
+        # Modify only the pinned test fixture. Keep the real issuer, token
+        # parser, gateway and the cross-provider negative case in the loop.
+        program = (source.replace("https://api.openai.com/v1/models", "UPSTREAM_URL")
+                   .replace("anthropic", "OTHER_PROVIDER").replace("openai", provider)
+                   .replace("OTHER_PROVIDER", "openai" if provider == "anthropic" else "anthropic")
+                   .replace("OPENAI", provider.upper()).replace("UPSTREAM_URL", endpoint))
+        if provider in ("anthropic","gemini"):
+            header = "x-api-key" if provider == "anthropic" else "x-goog-api-key"
+            program = program.replace('get("authorization"),"Bearer synthetic_service_credential"',
+                                      f'get("{header}"),"synthetic_service_credential"')
+        if provider == "gemini":
+            program = (program.replace("/gemini/v1/models", "/gemini/v1beta/models")
+                       .replace('{"data":[{"id":"example"}]}','{"models":[{"name":"models/example"}]}')
+                       .replace('{data:[{id:"example"}]}','{data:[{id:"models/example"}]}'))
+        if provider == "openrouter":
+            program = (program.replace('{"id":"example"}', '{"id":"org/example:free"}')
+                       .replace('{id:"example"}', '{id:"org/example:free"}'))
         test = root / "run.cjs"
         test.write_text(program)
         subprocess.run(["node", test, accounts, edge], check=True, timeout=90)

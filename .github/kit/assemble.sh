@@ -94,8 +94,8 @@ collect() {
   exit 1
 }
 collect check DevKey-macOS-arm64-preview DevKey.zip DevKey-Mac.zip devkey protocol gateway xtask LICENSE
-collect phone DevKey-iOS-simulator DevKey-Simulator.zip DevKey-Simulator.zip phone protocol xtask LICENSE cloud/src cloud/Cargo.toml cloud/Cargo.lock
-collect edge DevKey-edge DevKey-edge.zip DevKey-edge.zip edge protocol gateway LICENSE
+collect phone DevKey-iOS-simulator DevKey-Simulator.zip DevKey-Simulator.zip phone protocol xtask LICENSE cloud/routes cloud/src cloud/Cargo.toml cloud/Cargo.lock
+collect edge DevKey-edge DevKey-edge.zip DevKey-edge.zip edge protocol gateway cloud/routes LICENSE
 collect accounts DevKey-accounts DevKey-accounts.zip DevKey-accounts.zip cloud LICENSE
 
 cat "$kit/BUILDS"

@@ -254,7 +254,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 第六种模式可让受信管理员通过独立 D1 轮换已审核的签名密钥池。按 source/edge/REGISTRY.md 运行 `node check-registry.cjs`，按 source/deploy/pools/README.md 验证离线发布命令。只使用 pool-migrations，绝不能指向账号、手机或另一部署的 D1。保持默认关闭。发布记录需在库外留存，停用后请新建部署。
 
-第七和第八种模式分别在静态测试池和热更新测试池中逐次检查本站授权。请按 source/edge/LIVE.md 准备不对外开放的状态服务、GRANT_STATUS 服务绑定和账号库附加索引。先在网关包运行 `node check-live.cjs`。这些模式只适用于专用测试池。对指定票据执行单笔撤销的步骤见 source/deploy/grant/README.md。撤销提交后，下一次主库检查会阻止放行，已发往服务商的请求可能产生费用。
+第七和第八种模式分别在静态测试池和热更新测试池中逐次检查本站授权。请按 source/edge/LIVE.md 准备不对外开放的状态服务、GRANT_STATUS 服务绑定和账号库附加索引。先在网关包运行 `node check-live.cjs` 和 `node check-live.cjs --providers`。可选 OpenAI、Anthropic、xAI、DeepSeek、OpenRouter 或 Gemini，每套只选一家。审批路径和配置见 source/deploy/grant/README.md。这些模式只适用于专用测试池。对指定票据执行单笔撤销的步骤见 source/deploy/grant/README.md。撤销提交后，下一次主库检查会阻止放行，已发往服务商的请求可能产生费用。
 
 两种密钥池模式可选开启单实例成员冷却。请先在已校验的独立网关解包目录运行 `node check-cooldown.cjs`，详见 source/edge/POOL.md。默认 POOL_COOLDOWN 为 off，启用后会在下一次独立请求中跳过暂时不可用的成员。不会自动重试当前请求。多个运行实例不共享此状态，请保留额度控制。
 

@@ -11,6 +11,18 @@
 - [账号站点签发](../deploy/grant/README.md)可用于单独部署的测试模型池。客户端以 P-256 申请，iPhone 另行签署决定，账号站点以 Ed25519 签发完整路径的 sk1。领取只有一次，授权最长 60 秒。请勿把此签发公钥用于其他模式。
 - 使用上游兼容 KV 快照时，发行方和撤销快照必须独立配置。模型列表请求不会向 iPhone 新发一条 Mac 权限申请。现有 Mac 测试签发器不能作为线上信任源。
 
+## 四家新增服务商的 64 组对照
+
+先按下方复测要求准备固定提交的 ShipKey 源码及验证过的 DevKey 网关解压目录。使用同一原版签名函数和两份独立 workerd 实例执行以下命令。
+
+```bash
+node checks/shipkey-edge.cjs /path/to/trusted/shipkey /path/to/unpacked/edge --providers
+```
+
+xAI、DeepSeek、OpenRouter、Gemini 各 16 组。8 组转发的方法、完整 URL 和上游认证头一致，32 组共同拒绝。额外拒绝的 24 组为每家各 6 组，覆盖 x-api-key、错误环境、缺失签发时间、超过本地时限、查询参数和额外子路径。模拟上游返回合成样本，Gemini 的原始 models 数组按 name 提取，客户端收到统一的 data 数组及 id。OpenRouter 保留组织前缀与冒号后缀。只比较测试样本中列明的行为。
+
+仅允许[固定接口](../edge/README.md#接口)。新增的四家服务商在入口都使用 Bearer。Gemini 的上游头由网关注入，入口不接受 x-goog-api-key 或 URL 中的令牌。账号模式在受众中绑定完整路径，旧单密钥模式只绑定站点。两者须分开配置独立签发方。手机直接签名的单次读取、Mac 钥匙串直连和 OpenAI 文本流仍有各自的服务商限制。
+
 ## 32 组直接对照
 
 [复测程序](../checks/shipkey-edge.cjs)把[上游网关 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/gateway/src)和 DevKey 的已构建 WebAssembly 分别加载到独立 workerd 实例。原版配置了当前服务商、GET、/v1/models 前缀、相同的受众、授权编号前缀、300 秒签名规则和 120 秒 KV 快照限制。每对实例使用相同的临时公钥、授权令牌、虚构服务商密钥和 KV 数据。令牌由原版 signGatewayToken 签发。
@@ -71,7 +83,7 @@ node checks/shipkey-edge.cjs /path/to/trusted/shipkey /path/to/unpacked/edge --r
 | --- | --- |
 | 原版 signPoolDocument、signGatewayToken 和 rankMembers 与 DevKey Worker | 140 次请求中 84 次各转发一次，模拟服务商收到的认证身份与预期一致，其余 56 次在上游调用前拒绝 |
 | 配置变更、撤销中断和错误回复 | 转发后删除或替换信封、撤销授权、撤销快照回退、令牌到期或服务商密钥回显均不释放模型 ID。遇重定向、401 和 429 不重试 |
-| 原版排序、Rust 预演和 Worker 实际请求头 | 用管理工具 pin 输出的四份摘要配置两个服务商的生产及测试实例，16 次调用选择一致。此前的 96 组离线排序另计 |
+| 原版排序、Rust 预演和 Worker 实际请求头 | 用管理工具 pin 输出的十二份摘要配置六个服务商的生产及测试实例，48 次调用选择一致。此前的 96 组离线排序另计 |
 
 按[管理工具说明](../deploy/pools/README.md#对照与限制)准备 CLI。以下命令仅连接本地模拟服务商。第一条从已核验的网关解压目录运行，第二条从 DevKey 源码根目录运行。
 
@@ -203,12 +215,12 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
 python3 -I checks/shipkey-issuer.py /path/to/trusted/shipkey "$ACCOUNTS_DIR" "$EDGE_DIR"
 ```
 
-原版 5f0f7d6 的 verifyGrantToken 分别对 OpenAI 和 Anthropic 执行 7 项核对。正常令牌可验证，来源由密钥规则指定。只给域名的受众、错误编号前缀、另一把公钥、到期和签名后更改环境均被拒绝。服务商规则不相交时原版返回空权限列表。在 DevKey 网关中，两种配置都只访问一次对应的模拟服务商，写入撤销快照后再次请求返回 403。对照只涵盖原版验签函数，完整路径需配置为受众，仍须在网关单独限制方法和 URL。
+原版 5f0f7d6 的 verifyGrantToken 对六家服务商各执行 7 项核对，共 42 项。正常令牌可验证，来源由密钥规则指定。只给域名的受众、错误编号前缀、另一把公钥、到期和签名后更改环境均被拒绝。服务商规则不相交时原版返回空权限列表。在 DevKey 网关中，六种配置都只访问一次对应的模拟服务商，写入撤销快照后再次请求返回 403。对照只涵盖原版验签函数，完整路径需配置为受众，仍须在网关单独限制方法和 URL。
 
 ### 账号会话与撤销
 
 [上游发布器](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer/src/revoked-store.ts)会在撤销和定时任务中更新共享存储，并再次读取数据库处理并发变化。原版 sk1 和 KV 协议仍适用于配置了快照的网关。DevKey 的[账号实时检查](../edge/LIVE.md)为本站测试池提供另一条部署路径，使用 Cloudflare 的私有服务绑定。在准入、转发前、交付前分别核实签发记录和批准会话。无需向状态服务提交可用令牌，也不会在查询失败时切换信任源。
 
-两个服务商和两种池组合共运行 140 次隔离请求，产生 184 次私有状态检查和 36 次模拟服务商请求。包含各组的转发中途撤销，此时已发出的请求仍计入 36 次。另按[签发客户端指南](../deploy/grant/README.md#在本地复测)执行 --live，使用同一隔离 workerd 中三个独立的 Worker、四份账号迁移和新增索引。测试核实其他账号退出不影响持有人，撤销同一用户的另一个会话也不会撤销批准会话，定向退出批准会话后仍在有效期内的 sk1 无法继续读取。
+OpenAI、Anthropic 和两种池组合共运行 140 次隔离请求，产生 184 次私有状态检查和 36 次模拟服务商请求。包含各组的转发中途撤销，此时已发出的请求仍计入 36 次。额外四家执行 `node check-live.cjs --providers`，两种池合计 328 次请求、400 次私有检查、88 次模拟转发，另核查错误受众、混合凭据、回显密钥和无效页面。另按[签发客户端指南](../deploy/grant/README.md#在本地复测)执行 --live，使用同一隔离 workerd 中三个独立的 Worker、四份账号迁移和新增索引。测试核实其他账号退出不影响持有人，撤销同一用户的另一个会话也不会撤销批准会话，定向退出批准会话后仍在有效期内的 sk1 无法继续读取。
 
 当前只支持直接绑定本站测试授权的模型读取。没有验证第三方网关对这类私有查询的支持，原版快照模式的传播和刷新仍需独立管理。

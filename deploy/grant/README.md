@@ -2,6 +2,21 @@
 
 一个站点、一个隔离测试网关、一个环境和一个服务商。DevKey 的 Rust 客户端签名申请，iPhone 登录本站后人工核对和签名，账号 Worker 在客户端领取时签发短期 sk1。网关持有服务商密钥，客户端仅输出第一页模型 ID。**此功能默认关闭，仍在开发预览阶段**。它不会批准 macOS 管理操作，也无法签发部署、文本生成或付费池权限。服务商仍可能计费。请用独立的测试用户、站点和密钥。
 
+## 选择服务商
+
+请在部署前选定一行。保持账号服务的 GRANT_PROVIDER、网关及私有状态服务的 PROVIDER、测试池文档和客户端配置中的 provider 一致。每个测试部署只绑定一个目标。客户端和 iPhone 都要核对表中的完整路径及独立网关域名。网关固定的上游地址见[接口表](../../edge/README.md#接口)。
+
+| provider | 审批路径 | 终端输出示例 |
+| --- | --- | --- |
+| openai | /openai/v1/models | `["sample-v1"]` |
+| anthropic | /anthropic/v1/models | `["sample-v1"]` |
+| xai | /xai/v1/models | `["sample-v1"]` |
+| deepseek | /deepseek/v1/models | `["sample-v1"]` |
+| openrouter | /openrouter/v1/models | `["org/sample-v1:free"]` |
+| gemini | /gemini/v1beta/models | `["models/sample-v1"]` |
+
+例如选择 Gemini 时，把下方客户端示例的 provider 改为 gemini。为独立测试池创建专用绑定 DEVKEY_GEMINI_TEST_SLOT_1，密钥只存网关。页面中的模型名来自不受信任的上游，不能拼接到指令或文件路径。切换服务商时先关闭旧入口与旧签发，等待旧授权失效并重新验证配置。请勿复用旧密钥与授权。Mac 本机钥匙串直连及独立单次手机签名协议仍限 OpenAI、Anthropic。
+
 ## 在本地复测
 
 从仓库根目录以普通用户运行。需要 Rust 稳定版和 Python 3。以下检查不需要 Cloudflare 或 Apple 账号。
@@ -57,9 +72,13 @@ wrangler secret put GRANT_SEED --config "$config" < "$HOME/devkey-catalog-issuer
 ```bash
 umask 077
 dir="$HOME/devkey-catalog-client"
+"$grant" inspect < profile.json
 "$grant" init "$dir" < profile.json > enrollment.json
+"$grant" inspect "$dir"
 "$grant" public "$dir"
 ```
+
+两次 inspect 在本地分别检查输入和已保存的配置，不读取客户端私钥、不发出网络请求。核对账号、签发公钥、环境、审批地址 audience、网关预期访问地址 upstream 和资源摘要 resource。两次输出应一致。该摘要只识别预期配置，不能证明服务器已按此部署或设备已登记。账号和公钥也请勿公开。
 
 客户端本地新建 0700 目录和 0600 文件。client.key 是未加密的 P-256 私钥，尚未接入钥匙串。同一用户的进程可能读取它，预览测试应使用隔离账号，避免将私钥放入开发工作区。只向管理员提交 enrollment.json，另行核对本站账号身份及 public 打印的完整设备指纹。
 

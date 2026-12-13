@@ -33,8 +33,15 @@ async function checkWorker(api,key,privateKey,at){
     return JSON.parse(r.stdout);
   };
   let forwards=0,pins=0;
-  for(const provider of ["openai","anthropic"])for(const origin of ["prod","test"]){
-    const host="demo-"+provider+"-"+origin+".example.com",url="https://"+host+"/"+provider+"/v1/models";
+  const endpoints={
+    openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
+    xai:"https://api.x.ai/v1/models",deepseek:"https://api.deepseek.com/v1/models",
+    openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models"
+  };
+  for(const provider of Object.keys(endpoints))for(const origin of ["prod","test"]){
+    const gemini=provider==="gemini",anthropic=provider==="anthropic";
+    const id=gemini?"models/demo":provider==="openrouter"?"org/demo:free":"demo";
+    const host="demo-"+provider+"-"+origin+".example.com",url="https://"+host+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
     const members=[1,2,3,4].map(n=>({kind:"plan",id:"m-"+n,weight:n,
       secret:("DEVKEY_"+provider+"_"+origin+"_SLOT_"+n).toUpperCase()}));
     const raw=await api.signPoolDocument({lab:{provider,origin,members}},privateKey,at);
@@ -53,8 +60,8 @@ async function checkWorker(api,key,privateKey,at){
       ratelimits:{INGRESS_LIMIT:{namespace_id:"10771",simple:{limit:60,period:60}},
         CATALOG_LIMIT:{namespace_id:"10770",simple:{limit:30,period:60}}},
       outboundService:async req=>{
-        calls.push([req.url,req.headers.get("authorization"),req.headers.get("x-api-key")]);
-        return new Response('{"data":[{"id":"demo"}]}',{headers:{"content-type":"application/json"}});
+        calls.push([req.url,req.headers.get("authorization"),req.headers.get("x-api-key"),req.headers.get("x-goog-api-key")]);
+        return new Response(JSON.stringify(gemini?{models:[{name:id}]}:{data:[{id}]}),{headers:{"content-type":"application/json"}});
       }
     }));
     try{
@@ -70,15 +77,15 @@ async function checkWorker(api,key,privateKey,at){
         const grant=await issuer.signGatewayToken(signing,{v:1,gid,p:[provider],aud:url,env:"demo",exp:now+90,iat:now-1,kid:signing.kid});
         const reply=await mf.dispatchFetch(url,{headers:{authorization:"Bearer "+grant,"cf-connecting-ip":"192.0.2.1"}});
         assert.equal(reply.status,200);
-        assert.deepEqual(await reply.json(),{data:[{id:"demo"}]});
-        assert.deepEqual(calls.splice(0),[["https://api."+provider+".com/v1/models",provider==="openai"?"Bearer "+bindings[name]:null,
-            provider==="anthropic"?bindings[name]:null]]);
+        assert.deepEqual(await reply.json(),{data:[{id}]});
+        assert.deepEqual(calls.splice(0),[[endpoints[provider],gemini||anthropic?null:"Bearer "+bindings[name],
+            anthropic?bindings[name]:null,gemini?bindings[name]:null]]);
         forwards++;
       }
     }finally{await mf.dispose()}
   }
-  assert.equal(pins,4);assert.equal(forwards,16);
-  console.log("Verified 4 CLI pins and 16 matching ShipKey, Rust CLI and packaged Worker choices.");
+  assert.equal(pins,12);assert.equal(forwards,48);
+  console.log("Verified 12 CLI pins and 48 matching ShipKey, Rust CLI and packaged Worker choices.");
 }
 function checkedIssuer(){
   const raw=readFileSync(resolve(source,"packages/issuer/src/crypto.ts"));

@@ -32,11 +32,18 @@ const signer = checked(resolve(source, "packages/issuer/src/crypto.ts"),
 
 const host="catalog.example.com", aud="https://"+host;
 const revoked="cg-00000000000000001234";
-const page={data:[{id:"synthetic-model"}]};
+const endpoints={
+  openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
+  xai:"https://api.x.ai/v1/models",deepseek:"https://api.deepseek.com/v1/models",
+  openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models"
+};
+const path=p=>p==="gemini"?"/v1beta/models":"/v1/models";
+const model=p=>({gemini:"models/synthetic-model",openrouter:"org/synthetic-model:free"})[p]??"synthetic-model";
+const page=(p,raw)=>raw&&p==="gemini"?{models:[{name:model(p)}]}:{data:[{id:model(p)}]};
 const results={allowed:0,denied:0,stricter:0};
 
 function instance(provider, issuer, original, calls) {
-  const secrets={OPENAI_API_KEY:"synthetic_key_openai",ANTHROPIC_API_KEY:"synthetic_key_anthropic"};
+  const secrets=Object.fromEntries(Object.keys(endpoints).map(p=>[p.toUpperCase()+"_API_KEY","synthetic_key_"+p]));
   const rules=[{key:issuer,gidPrefix:"cg-",maxSeconds:300,providers:[provider],audience:aud}];
   return new Miniflare(convertV4MiniflareOptions({
     host:"127.0.0.1", cf:false, compatibilityDate:"2026-03-01",
@@ -46,7 +53,7 @@ function instance(provider, issuer, original, calls) {
       {type:"CompiledWasm",path:resolve(build,"index_bg.wasm")}
     ],
     bindings:original ? {...secrets, GRANT_PUBLIC_KEYS:JSON.stringify(rules),
-      PROVIDERS:JSON.stringify({[provider]:{allow:[{methods:["GET"],path:"/v1/models"}]}}),
+      PROVIDERS:JSON.stringify({[provider]:{allow:[{methods:["GET"],path:path(provider)}]}}),
       REVOCATION_STORE_MAX_AGE_SECONDS:"120"} : {...secrets,
       CATALOG_STATE:"enabled", GATEWAY_HOST:host, ENVIRONMENT:"demo", PROVIDER:provider, ISSUER_ED25519:issuer},
     kvNamespaces:["REVOCATIONS"],
@@ -54,8 +61,8 @@ function instance(provider, issuer, original, calls) {
       INGRESS_LIMIT:{namespace_id:"10763",simple:{limit:60,period:60}}},
     outboundService:async req=>{
       calls.push([req.method, req.url, req.headers.get("authorization"), req.headers.get("x-api-key"),
-        req.headers.get("anthropic-version")]);
-      return new Response(JSON.stringify(page),{headers:{"content-type":"application/json"}});
+        req.headers.get("anthropic-version"),req.headers.get("x-goog-api-key")]);
+      return new Response(JSON.stringify(page(provider,true)),{headers:{"content-type":"application/json"}});
     }
   }));
 }
@@ -69,7 +76,7 @@ async function compare(api, key, provider) {
     for(const worker of workers) {
       await (await worker.getKVNamespace("REVOCATIONS")).put("revoked",snapshot);
     }
-    const url=aud+"/"+provider+"/v1/models";
+    const url=aud+"/"+provider+path(provider);
     const now=Math.floor(Date.now()/1000);
     async function check(kind, change={}, method="GET", suffix="", header="authorization") {
       const grant=await api.signGatewayToken(key,{v:1,gid:"cg-11111111111111111111",env:"demo",
@@ -82,7 +89,7 @@ async function compare(api, key, provider) {
         const allow=kind==="allowed" || (kind==="stricter" && i===0);
         assert.equal(reply.status===200,allow,JSON.stringify({provider,i,kind,status:reply.status,change,suffix}));
         assert.equal(from[i].length,Number(allow));
-        if(allow) assert.deepEqual(await reply.json(),page);
+        if(allow) assert.deepEqual(await reply.json(),page(provider,i===0));
         else {
           assert([400,401,403,404].includes(reply.status));
           await reply.text();
@@ -90,10 +97,11 @@ async function compare(api, key, provider) {
       }
       if(kind==="allowed") {
         assert.deepEqual(from[0],from[1]);
-        assert.deepEqual(from[1][0],["GET","https://api."+provider+".com/v1/models",
-          provider==="openai" ? "Bearer synthetic_key_openai" : null,
+        assert.deepEqual(from[1][0],["GET",endpoints[provider],
+          ["anthropic","gemini"].includes(provider)?null:"Bearer synthetic_key_"+provider,
           provider==="anthropic" ? "synthetic_key_anthropic" : null,
-          provider==="anthropic" ? "2023-06-01" : null]);
+          provider==="anthropic" ? "2023-06-01" : null,
+          provider==="gemini" ? "synthetic_key_gemini" : null]);
       }
       from.forEach(list=>list.length=0);
       results[kind]++;
@@ -356,6 +364,12 @@ async function main() {
   if(process.argv[4]==="--realtime")return compareRealtime(api,key,false);
   if(process.argv[4]==="--realtime-default-cache")return compareRealtime(api,key,true);
   if(process.argv[4]==="--stream")return compareStream(api,key);
+  if(process.argv[4]==="--providers"){
+    for(const p of ["xai","deepseek","openrouter","gemini"])await compare(api,key,p);
+    assert.deepEqual(results,{allowed:8,denied:32,stricter:24});
+    console.log("Verified 64 additional ShipKey provider comparisons: 8 matching forwards, 32 shared denials, 24 extra DevKey refusals.");
+    return;
+  }
   assert.equal(process.argv[4],undefined,"unknown mode");
   for(const provider of ["openai","anthropic"]) await compare(api,key,provider);
   assert.deepEqual(results,{allowed:5,denied:16,stricter:11});

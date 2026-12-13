@@ -159,10 +159,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "devkey-catalog-routes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "devkey-cloud"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "devkey-catalog-routes",
  "ed25519-dalek",
  "p256",
  "serde",

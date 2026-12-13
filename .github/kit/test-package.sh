@@ -100,7 +100,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq "test tests::roster_checks::$check ... ok" "$work/tests.log"
   done
   python3 -I .github/kit/check-accounts.py
-  for check in grants::tests::cloud_client_signature_and_pickup_cannot_cross_sites \
+  for check in grants::tests::catalog_routes_have_distinct_scoped_approvals \
+      catalog_only_presets_are_fixed_and_separate_from_phone_proofs \
+      catalog_models_validate_qualified_names_and_page_shapes \
+      read::tests::grant_client_limits_qualified_models_to_reviewed_provider \
+      grants::tests::cloud_client_signature_and_pickup_cannot_cross_sites \
       grants::tests::cloud_catalog_token_is_strictly_scoped_and_time_bounded \
       account::grants::tests::catalog_review_signs_exact_site_session_and_confirmation \
       account::grants::tests::catalog_review_drops_wrong_owner_background_expiry_and_swapped_ack \
@@ -221,6 +225,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     cp -R edge/pool-migrations "$work/independent/edge/"
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs") | tee "$work/live-status.log"
     grep -Fxq 'Verified 140 live account pool requests, 184 private checks and 36 single forwards.' "$work/live-status.log"
+    (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs" --providers) | tee "$work/provider-status.log"
+    grep -Fxq 'Verified 328 live account pool requests, 400 private checks and 88 single forwards.' "$work/provider-status.log"
     for check in live::tests::live_bindings_are_test_only_and_site_specific \
         live::tests::live_checks_require_exact_signed_scope_deadline_and_fresh_challenge; do
       grep -Fxq "test $check ... ok" "$work/tests.log"
@@ -228,7 +234,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'Verified 50 isolated account and catalog grant requests.' "$work/grants.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"
-    for scenario in ticket sessions deny logout device account in-flight; do
+    for scenario in ticket sessions deny logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini; do
       grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"
     done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grant-client.log"

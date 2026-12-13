@@ -20,7 +20,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use issuer-key DIR | init DIR | public DIR | read DIR | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID. See deploy/grant/README.md.";
+const USAGE: &str = "Use issuer-key DIR | inspect [DIR] | init DIR | public DIR | read DIR | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +30,22 @@ struct Profile {
     target: Target,
 }
 impl Profile {
+    /// Inspect public routing inputs only, without loading the device key.
+    fn inspect(bytes: &[u8]) -> Result<String> {
+        let p: Self = decode(bytes)?;
+        if !p.valid() {
+            return Err(INVALID);
+        }
+        let provider = grants::Provider::parse(&p.target.provider).ok_or(INVALID)?;
+        let report = serde_json::json!({
+            "site":p.site, "owner":p.owner, "issuer":p.target.issuer,
+            "provider":provider.name(), "environment":p.target.environment, "origin":"test",
+            "method":"GET", "audience":p.target.audience(), "upstream":provider.endpoint(),
+            "resource":p.target.resource(&p.site), "maxSeconds":grants::LIFETIME,
+            "maxModels":provider.model_limit(),
+        });
+        serde_json::to_string(&report).map_err(|_| INVALID)
+    }
     fn valid(&self) -> bool {
         grants::id(&self.owner) && self.target.valid(&self.site)
     }
@@ -172,6 +188,13 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [mode] if mode == "inspect" => Profile::inspect(&bounded(io::stdin().lock())?),
+        [mode, path] if mode == "inspect" => {
+            let dir = Path::new(path);
+            directory(dir, false)?;
+            Profile::inspect(&load(&dir.join("client.json"))?)
+        }
+
         [mode, site, owner, device, gid] if mode == "retire" => {
             let e: Enrollment = decode(&bounded(io::stdin().lock())?)?;
             e.retire(site, owner, device, gid)
