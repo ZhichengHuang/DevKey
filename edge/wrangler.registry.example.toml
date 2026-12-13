@@ -1,0 +1,37 @@
+name = "devkey-pool-registry"
+main = "build/index.js"
+compatibility_date = "2026-03-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+CATALOG_STATE = "disabled"
+GATEWAY_HOST = "registry.example.com"
+ENVIRONMENT = "demo"
+PROVIDER = "openai"
+POOL_ORIGIN = "test"
+POOL_ALLOW_PAID = "false"
+POOL_ISSUER_ED25519 = "REPLACE_WITH_VERIFIED_GRANT_PUBLIC_KEY"
+POOL_SIGNER_ED25519 = "REPLACE_WITH_VERIFIED_POOL_PUBLIC_KEY"
+POOL_REGISTRY_ID = "REPLACE_WITH_RANDOM_32_BYTES_HEX"
+POOL_MINIMUM_AT_MS = "REPLACE_WITH_VERIFIED_FLOOR"
+
+[[kv_namespaces]]
+binding = "REVOCATIONS"
+id = "REPLACE_WITH_ISOLATED_REVOCATIONS_ID"
+
+[[d1_databases]]
+binding = "POOL_DB"
+database_name = "devkey-pool-registry"
+database_id = "REPLACE_WITH_ISOLATED_POOL_DATABASE_ID"
+migrations_dir = "pool-migrations"
+
+[[ratelimits]]
+name = "CATALOG_LIMIT"
+namespace_id = "10772"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "INGRESS_LIMIT"
+namespace_id = "10773"
+simple = { limit = 60, period = 60 }

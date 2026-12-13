@@ -97,3 +97,80 @@ fn pool_catalog_checks_paid_and_utc_cutover() {
     assert!(pool.candidates("cg-1", NOW + 1).is_none());
     assert!(pool.candidates("bad\nid", NOW + 3).is_none());
 }
+
+fn policy() -> devkey_pool_rules::registry::Policy {
+    devkey_pool_rules::registry::Policy {
+        host: "registry.example.com".into(),
+        environment: "demo".into(),
+        issuer: B64.encode(SigningKey::from_bytes(&[12; 32]).verifying_key().as_bytes()),
+        signer: B64.encode(SigningKey::from_bytes(&[13; 32]).verifying_key().as_bytes()),
+        provider: "openai".into(),
+        origin: "test".into(),
+        paid: false,
+        registry: "ae".repeat(32),
+        minimum_at: NOW,
+    }
+}
+
+#[test]
+fn registry_scope_separates_deployments_and_authorities() {
+    let original = policy().scope().unwrap();
+    for field in 0..8 {
+        let mut p = policy();
+        match field {
+            0 => p.host = "other.example.com".into(),
+            1 => p.environment = "other".into(),
+            2 => p.provider = "anthropic".into(),
+            3 => p.origin = "prod".into(),
+            4 => p.issuer = B64.encode(SigningKey::from_bytes(&[6; 32]).verifying_key().as_bytes()),
+            5 => p.signer = B64.encode(SigningKey::from_bytes(&[6; 32]).verifying_key().as_bytes()),
+            6 => p.paid = true,
+            _ => p.registry = "af".repeat(32),
+        }
+        assert_ne!(p.scope().unwrap(), original);
+    }
+    for field in 0..7 {
+        let mut p = policy();
+        match field {
+            0 => p.host = "host.\ninvalid".into(),
+            1 => p.environment = "a\nb".into(),
+            2 => p.issuer = p.signer.clone(),
+            3 => p.signer = B64.encode([0u8; 32]),
+            4 => p.registry = "00".repeat(32),
+            5 => p.registry = "F".repeat(64),
+            _ => p.minimum_at = 0,
+        }
+        assert!(p.scope().is_none());
+    }
+}
+
+#[test]
+fn registry_head_binds_signed_time_digest_and_restore_floor() {
+    use devkey_pool_rules::registry::Head;
+    let (bytes, _, digest) = sign(&members(), NOW);
+    let mut p = policy();
+    let scope = p.scope().unwrap();
+    let row = || Head {
+        stamp: NOW.to_string(),
+        digest: digest.clone(),
+        payload: B64.encode(&bytes),
+        scope: scope.clone(),
+    };
+    let pool = row().verified(&p, NOW).unwrap();
+    assert!(pool.same_revision(&row().verified(&p, NOW + DAY - 1).unwrap()));
+    assert!(row().verified(&p, NOW + DAY).is_none());
+    assert!(row().verified(&p, NOW - 1).is_none());
+    for field in 0..4 {
+        let mut bad = row();
+        match field {
+            0 => bad.stamp = (NOW + 1).to_string(),
+            1 => bad.digest = "b".repeat(64),
+            2 => bad.payload = "a".repeat(65537),
+            _ => bad.scope = "0".repeat(64),
+        }
+        assert!(bad.verified(&p, NOW + 1).is_none());
+    }
+    p.minimum_at += 1;
+    assert_eq!(p.scope().unwrap(), scope);
+    assert!(row().verified(&p, NOW + 1).is_none());
+}

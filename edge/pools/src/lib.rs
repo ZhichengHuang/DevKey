@@ -1,5 +1,6 @@
 //! Validation of the ShipKey v1 signed pool document. This module
 //! handles symbolic binding names only. It never grants access to a member.
+pub mod registry;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{
@@ -342,6 +343,12 @@ pub struct Pinned {
 }
 
 impl Pinned {
+    pub fn timestamp(&self) -> u64 {
+        self.at
+    }
+    pub fn same_revision(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
     pub fn load(
         input: &[u8],
         public: &str,

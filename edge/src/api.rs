@@ -21,12 +21,13 @@ async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
 }
 
 async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
-    let pooled = match env.var("CATALOG_STATE")?.to_string().as_str() {
+    let mode = env.var("CATALOG_STATE")?.to_string();
+    let pooled = match mode.as_str() {
         "realtime-text" => return realtime::serve(req, env, ctx).await,
         "chat-stream" => return stream::serve(req, env).await,
         "phone" => return phone::serve(req, env).await,
         "enabled" => false,
-        "pool-catalog" => true,
+        "pool-catalog" | "pool-registry" => true,
         _ => return failure(503),
     };
     let host = env.var("GATEWAY_HOST")?.to_string();
@@ -125,7 +126,16 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     }
     drop(snapshot);
     if pooled {
-        return pool::fetch(env, &store, &route, token, first, now).await;
+        return pool::fetch(
+            env,
+            &store,
+            &route,
+            token,
+            first,
+            now,
+            mode == "pool-registry",
+        )
+        .await;
     }
     let provider = route.provider;
     let page = match read_page(provider, env).await? {

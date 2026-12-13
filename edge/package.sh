@@ -17,18 +17,18 @@ cargo test --locked
 bash rebuild.sh "$work/isolated"
 git diff --quiet HEAD -- Cargo.lock
 cp "$work/isolated/edge/build/"{index.js,index_bg.wasm,package.json} "$stage/build/"
-cp -R migrations "$stage/"
-cp check.cjs check-phone.cjs check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
+cp -R pool-migrations migrations "$stage/"
+cp check.cjs check-phone.cjs check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
 printf '%s\n' "$revision" > "$stage/REVISION"
 (
   cd "$stage"
-  for config in wrangler{,.phone,.stream,.realtime,.pool}.example.toml; do
+  for config in wrangler{,.phone,.stream,.realtime,.pool,.registry}.example.toml; do
     grep -qx 'CATALOG_STATE = "disabled"' "$config"
     grep -qx 'workers_dev = false' "$config"
     grep -qx 'preview_urls = false' "$config"
   done
   grep -qx 'POOL_ALLOW_PAID = "false"' wrangler.pool.example.toml
-  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql build/*)
+  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql pool-migrations/0001_pool.sql build/*)
   sha256sum "${files[@]}" > SHA256SUMS
   chmod 0644 SHA256SUMS "${files[@]}"
   touch -d "@$(git -C "$OLDPWD" show -s --format=%ct HEAD)" SHA256SUMS "${files[@]}"
@@ -44,6 +44,10 @@ unzip -q "$out/DevKey-edge.zip" -d "$work/install"
   wrangler deploy --dry-run --config wrangler.stream.example.toml --outdir "$work/dry-stream"
   wrangler deploy --dry-run --config wrangler.realtime.example.toml --outdir "$work/dry-realtime"
   wrangler deploy --dry-run --config wrangler.pool.example.toml --outdir "$work/dry-pool"
+  wrangler deploy --dry-run --config wrangler.registry.example.toml --outdir "$work/dry-registry"
+  wrangler d1 migrations apply POOL_DB --local --config wrangler.registry.example.toml
+  node check-registry.cjs | tee "$work/registry-cases"
+  grep -Fxq 'Verified 52 isolated registry requests and 24 single forwards.' "$work/registry-cases"
   node check-pool.cjs | tee "$work/pool-cases"
   grep -Fxq 'Verified 140 isolated pool requests and 84 single forwards.' "$work/pool-cases"
   node check-realtime.cjs | tee "$work/ws-cases"

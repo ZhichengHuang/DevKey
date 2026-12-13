@@ -152,6 +152,8 @@ async function run(provider,origin,variant){
     }
   }finally{await mf.dispose()}
 }
+module.exports={auth,signer,publicKey,digest,encode,now,envelope,async reference(root){return source=await trusted(root)}};
+if(require.main===module)
 (async()=>{
   if(process.argv[2])source=await trusted(process.argv[2]);
   for(const provider of ["openai","anthropic"])for(const origin of ["test","prod"])await run(provider,origin,"normal");

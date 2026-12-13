@@ -6,8 +6,56 @@ use super::{
 use crate::Pinned;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 
-async fn envelope(kv: &KvStore) -> Option<Vec<u8>> {
-    within(2500, kv.get("pools").bytes()).await?.ok()?
+use devkey_pool_rules::registry::{Head, Policy};
+
+async fn current(env: &Env, route: &Route, registry: bool) -> Result<Option<Pinned>> {
+    let paid = match env.var("POOL_ALLOW_PAID")?.to_string().as_str() {
+        "false" => false,
+        "true" => true,
+        _ => return Ok(None),
+    };
+    let origin = match route.expected {
+        devkey_gateway::Pool::Prod => "prod",
+        devkey_gateway::Pool::Test => "test",
+    };
+    let signer = env.var("POOL_SIGNER_ED25519")?.to_string();
+    if registry {
+        let floor = env.var("POOL_MINIMUM_AT_MS")?.to_string();
+        let Ok(minimum_at) = floor.parse::<u64>() else {
+            return Ok(None);
+        };
+        if minimum_at.to_string() != floor {
+            return Ok(None);
+        }
+        let policy = Policy {
+            host: env.var("GATEWAY_HOST")?.to_string(),
+            environment: route.environment.clone(),
+            provider: route.provider.name().into(),
+            origin: origin.into(),
+            issuer: env.var("POOL_ISSUER_ED25519")?.to_string(),
+            signer,
+            paid,
+            registry: env.var("POOL_REGISTRY_ID")?.to_string(),
+            minimum_at,
+        };
+        // Primary read. Never skip an invalid, retired or mismatched head.
+        let row=env.d1("POOL_DB")?.prepare(
+            "SELECT scope,CAST(stamp AS TEXT) AS stamp,digest,payload FROM pool_history ORDER BY stamp DESC LIMIT 1"
+        ).first::<Head>(None).await?;
+        return Ok(row.and_then(|h| h.verified(&policy, clock())));
+    }
+    let Some(data) = env.kv("POOL_STORE")?.get("pools").bytes().await? else {
+        return Ok(None);
+    };
+    Ok(Pinned::load(
+        &data,
+        &signer,
+        &env.var("POOL_DOCUMENT_SHA256")?.to_string(),
+        route.provider.name(),
+        origin,
+        clock(),
+        paid,
+    ))
 }
 
 // Read only after successful sk1 authorization. Use the signed gid solely
@@ -62,35 +110,15 @@ pub(super) async fn fetch(
     token: &str,
     first: u64,
     admitted: u64,
+    registry: bool,
 ) -> Result<Response> {
-    let kv = env.kv("POOL_STORE")?;
-    let Some(data) = envelope(&kv).await else {
+    let Some(Ok(Some(pool))) = within(2500, current(env, route, registry)).await else {
         return failure(503);
-    };
-    let paid = match env.var("POOL_ALLOW_PAID")?.to_string().as_str() {
-        "false" => false,
-        "true" => true,
-        _ => return failure(503),
-    };
-    let origin = match route.expected {
-        devkey_gateway::Pool::Prod => "prod",
-        devkey_gateway::Pool::Test => "test",
     };
     let now = clock();
     if now < admitted {
         return failure(503);
     }
-    let Some(pool) = Pinned::load(
-        &data,
-        &env.var("POOL_SIGNER_ED25519")?.to_string(),
-        &env.var("POOL_DOCUMENT_SHA256")?.to_string(),
-        route.provider.name(),
-        origin,
-        now,
-        paid,
-    ) else {
-        return failure(503);
-    };
     let Some(gid) = verified_gid(token) else {
         return failure(403);
     };
@@ -107,10 +135,10 @@ pub(super) async fn fetch(
     };
     // A successful upstream response is insufficient. Re-read both stores
     // and re-evaluate the UTC credit date before releasing model IDs.
-    let Some(current) = envelope(&kv).await else {
+    let Some(Ok(Some(latest))) = within(2500, current(env, route, registry)).await else {
         return failure(503);
     };
-    if !pool.unchanged(&current) {
+    if !pool.same_revision(&latest) {
         return failure(503);
     }
     let (_, end) = match recheck(revoked, route, token, at, start).await {
