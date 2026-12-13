@@ -296,7 +296,14 @@ fn export_acknowledges_only_a_durable_copy_and_respects_concurrent_cancel() -> R
 #[test]
 #[ignore = "requires the packaged accounts ZIP and Native Shell test executable"]
 fn phone_stages_only_reviewed_bytes_after_durable_consumption() -> Result<()> {
-    use crate::cloudflare::tests::{Mock, scope};
+    stage_roundtrip(false)?;
+    stage_roundtrip(true)
+}
+fn stage_roundtrip(interrupt: bool) -> Result<()> {
+    use crate::cloudflare::{
+        recovery,
+        tests::{CHILD, Mock, scope},
+    };
     use std::{
         fs,
         io::{Cursor, Read},
@@ -389,6 +396,9 @@ fn phone_stages_only_reviewed_bytes_after_durable_consumption() -> Result<()> {
         .is_err()
     };
     assert!(refused(&args));
+    let mut audit = args[..3].to_vec();
+    audit[0] = "stage-audit".into();
+    assert!(refused(&audit)); // no access before the approval is spent
     args[0] = "stage-worker".into();
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let mut client = TcpStream::connect(listener.local_addr()?)?;
@@ -396,10 +406,11 @@ fn phone_stages_only_reviewed_bytes_after_durable_consumption() -> Result<()> {
     let api = Mock {
         dir: Some(dir.clone()),
         modules,
+        fault: if interrupt { "delete" } else { "" },
         ..Default::default()
     };
     let trace = api.trace.clone();
-    crate::execute_with(
+    let result = crate::execute_with(
         &args,
         |_, _, _, _| Ok((b, bytes)),
         |target| {
@@ -418,7 +429,7 @@ fn phone_stages_only_reviewed_bytes_after_durable_consumption() -> Result<()> {
             assert_eq!(s, &scope());
             Ok(api)
         },
-    )?;
+    );
     assert_eq!(
         trace.borrow().as_slice(),
         [
@@ -427,7 +438,51 @@ fn phone_stages_only_reviewed_bytes_after_durable_consumption() -> Result<()> {
     );
     let mut reply = String::new();
     client.read_to_string(&mut reply)?;
-    assert!(reply.starts_with("HTTP/1.1 204 "));
+    if interrupt {
+        assert!(result.is_err() && reply.is_empty());
+        let state = fs::read(dir.join("state.json"))?;
+        let guard = recovery::lock(&dir, &r.id)?;
+        assert!(refused(&audit));
+        drop(guard);
+        assert_eq!(
+            recovery::pending(&dir, crate::load(&dir)?.staged()?)?[0]["result"]["upload"],
+            "verified"
+        );
+        trace.borrow_mut().clear();
+        let run = |args: &[String]| {
+            crate::execute_with(
+                args,
+                |_, _, _, _| unreachable!(),
+                |_| unreachable!(),
+                |_| {
+                    Ok(Mock {
+                        dir: Some(dir.clone()),
+                        trace: trace.clone(),
+                        fault: "repair",
+                        ..Default::default()
+                    })
+                },
+            )
+        };
+        run(&audit)?;
+        assert_eq!(trace.borrow().as_slice(), ["list", "groups", "detail"]);
+        audit[0] = "stage-revoke".into();
+        audit.push(CHILD.to_owned());
+        trace.borrow_mut().clear();
+        run(&audit)?;
+        assert_eq!(
+            trace.borrow().as_slice(),
+            ["list", "groups", "detail", "delete"]
+        );
+        assert!(refused(&audit));
+        let gate = crate::load(&dir)?;
+        assert_eq!(recovery::pending(&dir, gate.staged()?)?, json!([]));
+        let previous: Gate = serde_json::from_slice(&state)?;
+        assert_eq!(gate.view(&r.id)?, previous.view(&r.id)?);
+    } else {
+        result?;
+        assert!(reply.starts_with("HTTP/1.1 204 "));
+    }
     assert!(refused(&args));
     assert!(!dir.join(format!("{}.zip", r.id)).exists());
     assert_eq!(

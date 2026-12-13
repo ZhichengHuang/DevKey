@@ -68,6 +68,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   for check in release::tests::offline_review_with_cli \
       release::tests::staging_uses_distinct_consent_and_binds_every_cloud_resource \
       oidc::tests::phone_stages_only_reviewed_bytes_after_durable_consumption \
+      cloudflare::recovery::tests::lost_issue_recovers_by_exact_identity_without_repeating_upload \
+      cloudflare::recovery::tests::incomplete_inventory_and_ambiguous_or_changed_tokens_never_delete \
+      cloudflare::recovery::tests::unconfirmed_delete_stays_pending_and_never_changes_upload \
       cloudflare::tests::issuer_never_signs_worker_requests_and_only_versions_can_be_written \
       cloudflare::tests::single_worker_only_no_fallback_and_cleanup_on_every_known_issue \
       release::tests::release_page_signs_only_the_reviewed_artifact_offline \
@@ -84,6 +87,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   echo 'Verified phone consent, OIDC proof, exact Worker modules, cleanup and no replay with a simulated provider.'
+  echo 'Verified interrupted token recovery, read-only audit, revalidation, locking and unchanged approval with simulated Cloudflare.'
   echo 'Verified one reviewed accounts ZIP, expiry, rollback and concurrent export refusal.'
   for check in github::tests::verified_package_uses_two_matching_run_snapshots_and_the_inner_digest \
       github::tests::changed_run_fork_rerun_and_non_main_sources_are_refused \

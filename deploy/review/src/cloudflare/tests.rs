@@ -1,7 +1,7 @@
 use super::*;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 const GROUP_ID: &str = "0123456789abcdef0123456789abcdef";
-const CHILD: &str = "1234567890abcdef1234567890abcdef";
+pub(crate) const CHILD: &str = "1234567890abcdef1234567890abcdef";
 const SECRET: &str = "cfat_SyntheticSecretNeverPersist";
 const VERSION: &str = "eaf07f55-98e5-46c5-97d8-e903e14b03ab";
 const ID: &str = "ca-abababababababababababab";
@@ -39,9 +39,29 @@ impl Api for Mock {
         if let Some(dir) = &self.dir {
             assert_eq!(crate::load(dir)?.view(ID)?["status"], "used");
             assert!(!dir.join(format!("{ID}.zip")).exists());
+            assert!(recovery::lock(dir, ID).is_err());
         }
         let mut trace = self.trace.borrow_mut();
         match op {
+            Call::List(page) => {
+                assert_eq!(self.fault, "repair");
+                assert_eq!(page, 1);
+                trace.push("list");
+                Ok(
+                    json!({"result_info":{"page":1,"per_page":50,"count":1,"total_count":1,"total_pages":1},
+                    "result":[{"id":CHILD,"name":format!("devkey-stage-{ID}")}]}),
+                )
+            }
+            Call::Details(id) => {
+                assert_eq!(self.fault, "repair");
+                assert_eq!(id, CHILD);
+                trace.push("detail");
+                let disk = status(self.dir.as_ref().unwrap(), ID)?;
+                Ok(
+                    json!({"id":id,"name":disk["tokenName"],"expires_on":disk["expiresOn"],"issued_on":timestamp(now()?)?,
+                    "policies":[{"effect":"allow","permission_groups":[{"id":GROUP_ID}],"resources":resource(&scope())}]}),
+                )
+            }
             Call::Groups => {
                 trace.push("groups");
                 let group = json!({"name":GROUP,"id":GROUP_ID});
@@ -250,6 +270,13 @@ fn issuer_never_signs_worker_requests_and_only_versions_can_be_written() -> Resu
     let client = Client::new(&scope(), issuer)?;
     for (op, method, tail, key) in [
         (Call::Groups, "GET", "tokens/permission_groups", issuer),
+        (Call::List(2), "GET", "tokens?per_page=50&page=2", issuer),
+        (
+            Call::Details(CHILD),
+            "GET",
+            "tokens/1234567890abcdef1234567890abcdef",
+            issuer,
+        ),
         (Call::Issue(b"{}"), "POST", "tokens", issuer),
         (
             Call::Read(SECRET, "services/test"),

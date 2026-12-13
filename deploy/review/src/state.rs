@@ -39,6 +39,11 @@ struct Row {
     export_run: Option<u64>,
     cancelled: Option<u64>,
 }
+pub(crate) struct SpentStage {
+    pub id: String,
+    pub used: u64,
+    pub expires: u64,
+}
 struct Check {
     request: Request,
     status: &'static str,
@@ -357,6 +362,31 @@ impl Gate {
         self.rows[i].export_run = run;
         self.rows[i].used = Some(self.last);
         Ok(())
+    }
+    fn spent_stage(&self, row: &Row) -> Result<SpentStage> {
+        ensure!(self.stage.is_some(), "stage directory required");
+        let checked = self.check(row, self.last)?;
+        ensure!(
+            checked.status == "used" && row.export_run.is_some(),
+            "unspent approval"
+        );
+        let origin = row.origin.as_ref().context("missing origin")?;
+        Ok(SpentStage {
+            id: checked.request.id,
+            used: row.used.context("not used")?,
+            expires: checked.expires.min(origin.expires),
+        })
+    }
+    pub fn spent(&self, id: &str) -> Result<SpentStage> {
+        self.spent_stage(&self.rows[self.index(id)?])
+    }
+    pub fn staged(&self) -> Result<Vec<SpentStage>> {
+        ensure!(self.stage.is_some(), "stage directory required");
+        self.rows
+            .iter()
+            .filter(|row| row.used.is_some())
+            .map(|row| self.spent_stage(row))
+            .collect()
     }
     pub fn open_reviews(&self) -> Result<Vec<Value>> {
         let mut open = Vec::new();

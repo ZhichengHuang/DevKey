@@ -100,5 +100,13 @@ with tempfile.TemporaryDirectory() as tmp:
     config = json.loads((stage / "state.json").read_text())
     assert config["version"] == 4 and config["stage"]["script"] == "cd"*16
     assert subprocess.check_output([reviewer, "open", stage], timeout=10).strip() == b"[]"
+    assert subprocess.check_output([reviewer, "stage-pending", stage], timeout=10).strip() == b"[]"
+    review = "ca-" + "ab"*12
+    for target, command in [(gate, ["stage-pending"]), (stage, ["stage-audit", review]),
+                            (stage, ["stage-revoke", review, "cd"*16])]:
+        refused = subprocess.run([reviewer, command[0], target, *command[1:]], timeout=10,
+                                 input=b"", capture_output=True)
+        assert refused.returncode and not refused.stdout
+print("Verified the archived review binary checks pending cleanup and refuses untracked tokens.")
 print("Verified the archived review binary creates an inactive Worker stage offline.")
 print("Verified the archived review binary creates an inactive OIDC gate offline.")

@@ -1,6 +1,7 @@
 //! Single-operator accounts review. Only a v4 stage-worker gate can
 //! request an expiring Worker credential. Never execute archive contents.
 mod cloudflare;
+use cloudflare::recovery;
 mod github;
 mod oidc;
 mod package;
@@ -24,6 +25,9 @@ devkey-review init-oidc DIR OWNER/REPO REPO_ID HOST WORKER RECEIVER < public-key
 devkey-review init-stage DIR OWNER/REPO REPO_ID HOST WORKER RECEIVER ACCOUNT SCRIPT_TAG DB_UUID NAMESPACE < public-key
 devkey-review stage-worker DIR ID RUN ACTIONS_ZIP < private-pipe
 devkey-review stage-status DIR ID
+devkey-review stage-pending DIR
+devkey-review stage-audit DIR ID < private-pipe
+devkey-review stage-revoke DIR ID TOKEN_ID < private-pipe
 devkey-review check-oidc-keys
 devkey-review export-oidc DIR ID RUN ACTIONS_ZIP
 devkey-review check-github|request-github DIR RUN ACTIONS_ZIP
@@ -253,6 +257,8 @@ fn execute_with<C: cloudflare::Api>(
     } else {
         None
     };
+    let mut connector = Some(connect);
+    let mut connect = |scope: &Stage| connector.take().context("client already opened")?(scope);
     let mut verified_rule = None;
     let mut client = None;
     let staging = action == "stage-worker";
@@ -326,6 +332,27 @@ fn execute_with<C: cloudflare::Api>(
         gate.last = at;
         save(dir, &gate)?;
     }
+    if let ("stage-pending", []) = (action.as_str(), rest) {
+        let reviews = gate.staged()?;
+        drop(lock);
+        println!("{}", recovery::pending(dir, reviews)?);
+        return Ok(());
+    }
+    if matches!(action.as_str(), "stage-audit" | "stage-revoke") {
+        let (id, token) = match (action.as_str(), rest) {
+            ("stage-audit", [id]) => (id, None),
+            ("stage-revoke", [id, token]) => (id, Some(token.as_str())),
+            _ => bail!(HELP),
+        };
+        let scope = gate.stage().context("wrong gate")?;
+        let spent = gate.spent(id)?;
+        let _guard = recovery::lock(dir, id)?;
+        drop(lock);
+        let result = recovery::inspect(dir, scope, &spent, token, || connect(scope))
+            .context(RecoveryFailure)?;
+        println!("{result}");
+        return Ok(());
+    }
     let id = match (action.as_str(), rest, receipt, package) {
         ("request" | "request-github", _, None, Some((b, _))) => {
             let mut nonce = [0u8; 16];
@@ -380,6 +407,7 @@ fn execute_with<C: cloudflare::Api>(
                 "insufficient time"
             );
             gate.consume_with(id, &b, Some(&session.proof))?;
+            let _guard = recovery::lock(dir, id)?;
             save(dir, &gate)?;
             drop(lock);
             // No provider request, even a read, until the burn is durable.
@@ -428,6 +456,13 @@ fn execute_with<C: cloudflare::Api>(
     Ok(())
 }
 #[derive(Debug)]
+struct RecoveryFailure;
+impl std::fmt::Display for RecoveryFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cleanup not confirmed. Check stage-status and provider audit logs. Verify the exact token identity, expiry, role and permissions. Do not retry the upload.")
+    }
+}
+#[derive(Debug)]
 struct StageFailure;
 impl std::fmt::Display for StageFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -446,6 +481,8 @@ fn main() {
         // Never echo untrusted input, signatures or local paths.
         if error.to_string() == HELP {
             eprintln!("{HELP}");
+        } else if error.is::<RecoveryFailure>() {
+            eprintln!("{RecoveryFailure}");
         } else if error.is::<StageFailure>() {
             eprintln!("{StageFailure}");
         } else if error.is::<GithubFailure>() {

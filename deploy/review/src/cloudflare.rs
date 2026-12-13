@@ -15,6 +15,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zeroize::Zeroizing;
 use zip::ZipArchive;
 
+pub(super) mod recovery;
 const GROUP: &str = "Individual Workers Editor";
 fn credential(v: &str) -> bool {
     (20..=256).contains(&v.len())
@@ -37,6 +38,8 @@ fn timestamp(t: u64) -> Result<String> {
 }
 pub(super) enum Call<'a> {
     Groups,
+    List(u8),
+    Details(&'a str),
     Issue(&'a [u8]),
     Delete(&'a str),
     Read(&'a str, &'a str),
@@ -94,6 +97,13 @@ impl Client {
         let issuer = self.issuer.as_str();
         let (method, path, key, body) = match op {
             Call::Groups => ("GET", "tokens/permission_groups".into(), issuer, &[][..]),
+            Call::List(page) => (
+                "GET",
+                format!("tokens?per_page=50&page={page}"),
+                issuer,
+                &[][..],
+            ),
+            Call::Details(id) => ("GET", format!("tokens/{id}"), issuer, &[][..]),
             Call::Issue(bytes) => {
                 builder = builder.header("Content-Type", "application/json");
                 ("POST", "tokens".into(), issuer, bytes)
@@ -126,11 +136,12 @@ impl Client {
 impl Api for Client {
     fn call(&mut self, op: Call<'_>) -> Result<Value> {
         let deleting = matches!(op, Call::Delete(_));
-        let groups = matches!(op, Call::Groups);
+        let check_time = matches!(op, Call::Groups | Call::List(_) | Call::Details(_));
+        let listing = matches!(op, Call::List(_));
         let mut res = github::api_client(false).run(self.request(op)?)?;
         // Check the provider clock before issuing. Never let a missing or
         // stale Date header on a mint response suppress child cleanup.
-        if groups {
+        if check_time {
             let date = httpdate::parse_http_date(
                 res.headers()
                     .get("date")
@@ -163,6 +174,9 @@ impl Api for Client {
             res.status().is_success() && reply["success"] == true && !reply["result"].is_null(),
             "provider refused"
         );
+        if listing {
+            return Ok(reply);
+        }
         Ok(reply["result"].take())
     }
 }
@@ -176,6 +190,8 @@ pub(super) struct Report {
     version: Option<String>,
     upload: Upload,
     cleanup: Cleanup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovered_at: Option<u64>,
 }
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -207,10 +223,13 @@ impl Report {
     }
 }
 pub(super) fn status(dir: &Path, id: &str) -> Result<Value> {
+    Ok(serde_json::to_value(read_report(dir, id)?)?)
+}
+fn read_report(dir: &Path, id: &str) -> Result<Option<Report>> {
     ensure!(valid_id(id), "bad id");
     let path = dir.join(format!("{id}.stage.json"));
     if !path.try_exists()? {
-        return Ok(Value::Null);
+        return Ok(None);
     }
     let r: Report = serde_json::from_slice(&crate::read(&path, true)?)?;
     ensure!(
@@ -220,7 +239,37 @@ pub(super) fn status(dir: &Path, id: &str) -> Result<Value> {
             && OffsetDateTime::parse(&r.expires_on, &Rfc3339).is_ok(),
         "invalid report"
     );
-    Ok(serde_json::to_value(r)?)
+    Ok(Some(r))
+}
+
+fn editor(api: &mut impl Api) -> Result<String> {
+    let groups = api.call(Call::Groups)?;
+    let mut matches = groups
+        .as_array()
+        .context("groups")?
+        .iter()
+        .filter(|g| g["name"] == GROUP);
+    let group = matches
+        .next()
+        .and_then(|g| g["id"].as_str())
+        .filter(|id| hex(id))
+        .context("missing individual role")?;
+    ensure!(matches.next().is_none(), "ambiguous role");
+    Ok(group.to_owned())
+}
+fn resource(scope: &Stage) -> Value {
+    json!({(format!("com.cloudflare.api.account.{}",scope.account)):{
+        (format!("com.cloudflare.edge.worker.script.{}",scope.script)):"*"
+    }})
+}
+fn exact_policy(policies: &Value, group: &str, resources: &Value) -> bool {
+    let p = &policies[0];
+    policies.as_array().is_some_and(|a| a.len() == 1)
+        && p["effect"] == "allow"
+        && p["permission_groups"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1 && a[0]["id"] == group)
+        && p["resources"] == *resources
 }
 
 pub(super) struct Plan<'a> {
@@ -296,21 +345,8 @@ impl<'a> Plan<'a> {
         started: u64,
         deadline: u64,
     ) -> Result<Report> {
-        let groups = api.call(Call::Groups)?;
-        let mut matches = groups
-            .as_array()
-            .context("groups")?
-            .iter()
-            .filter(|g| g["name"] == GROUP);
-        let group = matches
-            .next()
-            .and_then(|g| g["id"].as_str())
-            .filter(|id| hex(id))
-            .context("missing individual role")?;
-        ensure!(matches.next().is_none(), "ambiguous role");
-        let resources = json!({(format!("com.cloudflare.api.account.{}",self.scope.account)):{
-            (format!("com.cloudflare.edge.worker.script.{}",self.scope.script)):"*"
-        }});
+        let group = editor(&mut api)?;
+        let resources = resource(self.scope);
         let id = self.id;
         let start = api.clock()?;
         let until = deadline.min(start + 120);
@@ -322,6 +358,7 @@ impl<'a> Plan<'a> {
             version: None,
             upload: Upload::NotAttempted,
             cleanup: Cleanup::Unknown,
+            recovered_at: None,
         };
         let body = serde_json::to_vec(
             &json!({"name":report.token_name,"expires_on":report.expires_on,
@@ -347,14 +384,8 @@ impl<'a> Plan<'a> {
             report.save(dir, id, false)?;
             ensure!(credential(&key), "missing child");
             if let Some(policies) = issued.get("policies") {
-                let p = &policies[0];
                 ensure!(
-                    policies.as_array().is_some_and(|a| a.len() == 1)
-                        && p["effect"] == "allow"
-                        && p["permission_groups"]
-                            .as_array()
-                            .is_some_and(|a| a.len() == 1 && a[0]["id"] == group)
-                        && p["resources"] == resources,
+                    exact_policy(policies, &group, &resources),
                     "issued scope mismatch"
                 );
             }
