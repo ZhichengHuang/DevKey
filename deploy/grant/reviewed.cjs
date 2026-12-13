@@ -15,7 +15,7 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
     openai:"https://api.openai.com/v1/chat/completions",xai:"https://api.x.ai/v1/chat/completions",
     openrouter:"https://openrouter.ai/api/v1/chat/completions",deepseek:"https://api.deepseek.com/v1/chat/completions"
   };
-  const cases=[...Object.keys(endpoints),"race","deny","off","no-access","disable","logout","expired","in-flight","truncated","revoked","device","account","retire","wrong-key"];
+  const cases=[...Object.keys(endpoints),"race","deny","off","no-access","disable","logout","expired","in-flight","truncated","revoked","device","account","retire","withdraw","withdraw-race","wrong-key","no-store","reused-key","no-cleanup"];
   for(const scenario of cases) {
     const provider=endpoints[scenario]?scenario:"openai",model=provider==="openrouter"?"org/example-text":"example-text";
     const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
@@ -23,18 +23,21 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
     const field=provider==="openai"?"max_completion_tokens":"max_tokens";
     const prompt="只回复 OK";
     const wire={[field]:32,messages:[{content:prompt,role:"user"}],model,stream:true};
-    const success=Boolean(endpoints[scenario])||scenario==="race";
-    const billed=success||scenario==="in-flight"||scenario==="truncated";
-    const early=["no-access","off"].includes(scenario);
-    let db,kv,code,calls=0,requests=0,enrollment,gid,problem;
+    let success=Boolean(endpoints[scenario])||scenario==="race";
+    let billed=success||scenario==="in-flight"||scenario==="truncated";
+    const early=["no-access","off","no-store","reused-key","no-cleanup"].includes(scenario);
+    const storage=scenario==="reused-key"?issuer.privateKey.export({format:"jwk"}).d:b64(randomBytes(32));
+    let query,db,kv,code,calls=0,requests=0,enrollment,gid,problem;
     const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":"paid-once",
+      REVIEW_CLEANUP:scenario==="no-cleanup"?"off":"expired-only",
+      ...(scenario==="no-store"?{}:{REVIEW_STORE_KEY:storage}),
       REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,REVIEW_PROVIDER:provider,
       REVIEW_MODEL:model,REVIEW_PUBLIC_KEY:target.issuer,REVIEW_SEED:scenario==="wrong-key"?b64(randomBytes(32)):issuer.privateKey.export({format:"jwk"}).d},
       {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts"},
         ratelimits:{AUTH_LIMIT:limit("20101"),REVIEW_LIMIT:limit("20102")},serviceBindings:{REVIEW_GATEWAY_SERVICE:"gateway"},
         outboundService:()=>{throw Error("unexpected account egress")}});
     const gateway=worker(edge,{GATEWAY_HOST:target.gateway,ENVIRONMENT:"demo",CHAT_MODEL:model,
-      CATALOG_STATE:"review-chat-"+(provider==="openai"?"stream":provider),REVIEW_ISSUER_ED25519:target.issuer,
+      REVIEW_CLEANUP:"expired-only",CATALOG_STATE:"review-chat-"+(provider==="openai"?"stream":provider),REVIEW_ISSUER_ED25519:target.issuer,
       ["REVIEW_STREAM_"+provider.toUpperCase()+"_API_KEY"]:"only_synthetic_secret"},
       {name:"gateway",routes:["catalog.example.org/*"],d1Databases:{REVIEW_SPENT:"spent"},kvNamespaces:["REVOCATIONS"],
         ratelimits:{CHAT_LIMIT:limit("20103"),INGRESS_LIMIT:limit("20104")},
@@ -89,8 +92,29 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
           const resource=hash(["devkey.stream.resource.v1",site,audience,"demo",target.issuer,JSON.stringify(wire)].join("\0"));
           const msg=["devkey.stream.request.v1",site,owner,c.device,c.ticket,c.issued,resource].join("\n");
           const short=hash("devkey.cloud.check.v1\0",msg);code=short.slice(0,6)+"-"+short.slice(6,12);
-          reply=await post(path,data,false,scenario==="off"?404:early?403:200);
-          if(!early)await post(path,data,false,403);
+          reply=await post(path,data,false,scenario==="off"?404:scenario==="no-store"?503:early?403:200);
+          const row=await db.prepare("SELECT resource,details FROM review_requests").first();
+          if(early)assert.equal(row,null);
+          else{
+            assert.match(row.details,/^dk1\.[A-Za-z0-9_-]{1419}$/);
+            assert(!row.details.includes(prompt)&&!row.details.includes(model));
+            assert.notEqual(row.resource,resource);
+            await post(path,data,false,403);
+            if(scenario==="openai"){
+              // Reject a legacy row, altered ciphertext, and a swapped lookup.
+              const edit=async(value,digest)=>db.prepare("UPDATE review_requests SET details=?, resource=?")
+                .bind(value,digest).run();
+              for(const [value,digest] of [[JSON.stringify(c.generation),resource],
+                [row.details.slice(0,90)+(row.details[90]==="A"?"B":"A")+row.details.slice(91),row.resource],
+                [row.details,resource]]){
+                await edit(value,digest);
+                const rejected=await post("streams/next",{},true,403);
+                assert(!rejected.body.includes(prompt));
+              }
+              await edit(row.details,row.resource);
+              console.log("Verified encrypted D1 review and rejection of plaintext, tampered and swapped rows.");
+            }
+          }
         }else if(requests===2){
           reply=await post(path,data,false,200);assert.equal(JSON.parse(reply.body).state,"pending");
           if(scenario==="account"){
@@ -118,6 +142,28 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
           assert.equal((await db.prepare("SELECT details FROM review_requests").first()).details,null);
           await post(path,{...data,claim:altered},false,403);
           await post(path,{...data,secret:b64(Buffer.alloc(32,23))},false,403);
+          query={ticket:c.ticket,issued:c.issued,device:c.device,withdraw:false};
+          const status=async (q)=>JSON.parse((await post("streams/status",q,true,200)).body);
+          const initial=await status(query);
+          assert.deepEqual(initial,{ticket:c.ticket,state:scenario==="deny"?"denied":"approved"});
+          await post("streams/status",{...query,withdraw:true,device:b64(randomBytes(32))},true,403);
+          await post("streams/status",{...query,withdraw:true,issued:c.issued-1},true,403);
+          await post("streams/status",{...query,withdraw:true},false,403);
+          if(scenario==="withdraw"||scenario==="withdraw-race"){
+            const other=randomBytes(32),digest=hash("devkey.session.secret.v1\0",site,"\0",other);
+            const msg=["devkey.session.v1",site,"login",pub,digest,timestamp].join("\n");
+            await post("session",{timestamp,session_hash:digest,enroll:false,public_key:pub,signature:signature(msg)},false,200);
+            await post("streams/status",{...query,withdraw:true},true,403,b64(other));
+            const pressed=spawnSync(ui,["account::grants::tests::paid_withdrawal_with_worker","--exact","--ignored","--nocapture"],
+              {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim)}});
+            assert.equal(pressed.status,0,"phone withdrawal fixture failed");
+            const q=JSON.parse(pressed.stdout.match(/TEST_WITHDRAW=(.+)/)[1]);
+            assert.deepEqual(q,{...query,withdraw:true});query=q;
+            if(scenario==="withdraw"){
+              assert.deepEqual(await status(query),{ticket:c.ticket,state:"withdrawn"});
+              assert.deepEqual(await status(query),{ticket:c.ticket,state:"denied"});
+            }
+          }
           if(scenario==="device")assert.equal((await db.prepare(sql("revoke")).first()).device,c.device);
           if(scenario==="account")await db.prepare("UPDATE accounts SET disabled=1 WHERE id=?").bind(owner).run();
           if(scenario==="retire")assert.equal((await db.prepare(sql("retire-text",c.ticket)).first()).ticket,c.ticket);
@@ -128,12 +174,25 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
           if(success)await exerciseGateway(false);
         }else{
           assert.equal(requests,3);
-          if(scenario==="race"){
+          if(scenario==="withdraw-race"){
+            const [pickup,withdrawal]=await Promise.all([post(path,data,false),post("streams/status",query,true,200)]);
+            reply=pickup;
+            const ack=JSON.parse(withdrawal.body);
+            assert.equal(ack.ticket,c.ticket);
+            assert(["spent","withdrawn"].includes(ack.state));
+            success=billed=ack.state==="spent";
+            if(success)assert.equal(reply.status,200);
+            else assert(reply.status===403||JSON.parse(reply.body).state==="denied");
+            assert.equal(JSON.parse((await post("streams/status",query,true,200)).body).state,success?"spent":"denied");
+          }else if(scenario==="race"){
             const replies=await Promise.all([post(path,data,false),post(path,data,false)]);
             assert.deepEqual(replies.map(r=>r.status).sort(),[200,403]);reply=replies.find(r=>r.status===200);
-          }else reply=await post(path,data,false,success||["deny","retire"].includes(scenario)?200:403);
-          if(!["deny","retire"].includes(scenario))await post(path,data,false,403);
-          if(success)await exerciseGateway(true);
+          }else reply=await post(path,data,false,success||["deny","retire","withdraw"].includes(scenario)?200:403);
+          if(success||!["deny","retire","withdraw","withdraw-race"].includes(scenario))await post(path,data,false,403);
+          if(success){
+            await exerciseGateway(true);
+            assert.deepEqual(JSON.parse((await post("streams/status",{...query,withdraw:true},true,200)).body),{ticket:c.ticket,state:"spent"});
+          }
           else assert(!reply.body.includes("OK"));
         }
         res.writeHead(reply.status,{"content-type":"application/json","content-length":Buffer.byteLength(reply.body)});
@@ -148,7 +207,9 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
         for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
       }
       const spent=await runtime.getD1Database("REVIEW_SPENT","gateway");
-      await spent.prepare(readFileSync(resolve(edge,"review-spent.sql"),"utf8")).run();
+      for(const statement of readFileSync(resolve(edge,"review-spent.sql"),"utf8").replace(/^--.*$/gm,"").trim().split(/\n(?=CREATE )/)){
+        await spent.prepare(statement).run();
+      }
       kv=await runtime.getKVNamespace("REVOCATIONS","gateway");
       await kv.put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
       const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
@@ -162,10 +223,67 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
       const [exitCode]=await once(child,"close");
       if(problem)throw problem;
       assert.equal(exitCode,0,"Rust transport failed "+scenario+" after "+requests);
+      if(scenario==="withdraw-race")assert.equal(output.includes("Withdrawal won."),!success);
       assert.equal(requests,early?1:3);assert.equal(calls,Number(billed),scenario);
       assert.equal((await spent.prepare("SELECT count(*) AS n FROM review_spent").first()).n,Number(billed));
       assert(output.includes("Verified reviewed client."));if(!early)assert(output.includes("核对码 "+code));
       assert(!output.includes(prompt)&&!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));
+      const inspect=async (role,db,valid,restored=false)=>{
+        const sql=execFileSync(cli,["cleanup-query",role],{encoding:"utf8",timeout:5000}).trim();
+        const result=await db.prepare(sql).all();
+        const checked=spawnSync(cli,["check-cleanup",role,...(restored?["--restored"]:[])],
+          {input:JSON.stringify([result]),encoding:"utf8",timeout:5000});
+        assert.equal(checked.status,valid?0:1,"review snapshot "+role);
+        assert.equal(Boolean(checked.stdout),valid);
+        assert(!checked.stdout.includes(owner)&&!checked.stderr.includes(prompt));
+      };
+      await inspect("account",db,true);
+      await inspect("gateway",spent,true);
+      if(scenario==="off"||scenario==="openai"||scenario==="no-cleanup"){
+        // Use D1 time rather than the caller's scheduledTime. An active spent
+        // ticket must outlive a sweep even if the trigger is a day ahead.
+        await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,"stale","test").run();
+        await db.prepare("INSERT INTO review_access VALUES(?,?,1)").bind(owner,"stale").run();
+        await db.prepare("INSERT INTO review_requests(owner,device,ticket,resource,issued,expires,state,details) VALUES(?,?,?, ?,unixepoch()-181,unixepoch()-1,'pending','expired')")
+          .bind(owner,"stale",b64(randomBytes(32)),b64(randomBytes(32))).run();
+        await spent.prepare("INSERT INTO review_spent VALUES(?,unixepoch()-1)").bind(b64(randomBytes(32))).run();
+        await inspect("account",db,false);
+        await inspect("gateway",spent,false,true);
+        const count=async db=>(await db.prepare("SELECT count(*) AS n FROM "+(db===spent?"review_spent":"review_requests")).first()).n;
+        const before=scenario==="openai"?2:1;
+        for(const name of ["account","gateway"]){
+          const w=await runtime.getWorker(name),table=name==="account"?db:spent;
+          await w.scheduled({cron:"0 * * * *",scheduledTime:Date.now()});
+          assert.equal(await count(table),before);
+          for(let i=0;i<2;i++){
+            await w.scheduled({cron:"* * * * *",scheduledTime:Date.now()+86400000});
+            const disabled=name==="account"&&scenario==="no-cleanup";
+            assert.equal(await count(table),before-Number(!disabled),name+" sweep");
+          }
+        }
+        assert.equal((await db.prepare("SELECT enabled FROM review_access WHERE device='stale'").first()).enabled,1);
+        await inspect("account",db,scenario!=="no-cleanup");
+        await inspect("account",db,false,true);
+        await inspect("gateway",spent,scenario!=="openai",true);
+        if(scenario==="off"){
+          await db.prepare("UPDATE review_access SET enabled=0").run();
+          await inspect("account",db,true,true);
+          await spent.prepare("INSERT INTO review_spent VALUES(?,unixepoch()-121)").bind(b64(randomBytes(32))).run();
+          await inspect("gateway",spent,false);
+          // 501 expired tickets plus the overdue ticket. Never drop the
+          // entire queue in one invocation, even with a day-ahead trigger.
+          await spent.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<501) INSERT INTO review_spent SELECT printf('%043d',i),unixepoch()-121 FROM n").run();
+          const cron=await runtime.getWorker("gateway");
+          await cron.scheduled({cron:"* * * * *",scheduledTime:Date.now()+86400000});
+          assert.equal(await count(spent),2);
+          await cron.scheduled({cron:"* * * * *",scheduledTime:Date.now()});
+          assert.equal(await count(spent),0);
+          await db.prepare("DROP INDEX review_requests_expiry").run();
+          await inspect("account",db,false);
+          console.log("Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.");
+        }
+        console.log("Verified expiry sweep: "+scenario);
+      }
       console.log("Verified one-shot review: "+scenario);
     }finally{server.close();await runtime.dispose()}
   }

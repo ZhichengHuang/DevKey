@@ -31,7 +31,10 @@ def config(role):
     path = Path(f"deploy/grant/wrangler.review-{role}.example.toml")
     conf = tomllib.loads(path.read_text())
     assert conf["workers_dev"] is conf["preview_urls"] is False
-    assert not {"routes","route","triggers"}.intersection(conf)
+    assert not {"routes","route"}.intersection(conf)
+    assert conf["triggers"] == {"crons":["* * * * *"]}
+    assert conf["vars"]["REVIEW_CLEANUP"] == "expired-only"
+    assert "REVIEW_STORE_KEY" not in conf["vars"]
     assert conf["main"] == "build/index.js"
     assert not any(k.endswith(("_SEED","_API_KEY")) for k in conf["vars"])
     assert len(conf["d1_databases"]) == 1
@@ -59,6 +62,62 @@ assert a["REVIEW_PUBLIC_KEY"].startswith("REPLACE_WITH_")
 print("Verified default-off private gateway and separate account bindings.")
 
 
+def cleanup(role, database, success, recovery=False):
+    sql = run("cleanup-query", role)
+    assert sql.startswith("SELECT ") and sql.count(";") == 1
+    result = database.execute(sql)
+    values = dict(zip([c[0] for c in result.description], result.fetchone(), strict=True))
+    assert result.fetchone() is None
+    assert set(values) == {"role","total","expired","overdue","malformed","enabled","indexed_ok"}
+    args = ["check-cleanup", role]
+    if recovery:
+        args.append("--restored")
+    run(*args, data=[{"success": True, "results": [values]}], fail=not success)
+
+
+# Rehearse the two upgrade snippets against pre-index local tables. A
+# future ticket must survive this patch, and a revoked device stays revoked.
+upgrade = Path("deploy/grant/REVIEWED.md").read_text().split("```sql\n")
+assert len(upgrade) == 3
+account_patch, gateway_patch = (block.split("```", 1)[0] for block in upgrade[1:])
+for role, schema, patch in [
+    ("account", "cloud/review-schema.sql", account_patch),
+    ("gateway", "edge/review-spent.sql", gateway_patch),
+]:
+    db = sqlite3.connect(":memory:")
+    db.execute("PRAGMA foreign_keys=ON")
+    if role == "account":
+        for migration in sorted(Path("cloud/migrations").glob("*.sql")):
+            db.executescript(migration.read_text())
+        db.execute("INSERT INTO accounts VALUES(?, 'test', 1, 0)", (owner,))
+    db.executescript(Path(schema).read_text().split("CREATE INDEX", 1)[0])
+    cleanup(role, db, False)
+    for index, expires in enumerate([-121, 120]):
+        ticket = str(index) * 43
+        if role == "account":
+            db.execute("INSERT INTO devices VALUES(?,?,?,1)", (owner, ticket, ticket))
+            db.execute("INSERT INTO review_access VALUES(?,?,0)", (owner, ticket))
+            db.execute("INSERT INTO review_requests VALUES(?,?,?,?,unixepoch()+?-180,unixepoch()+?,'pending','canary',NULL,NULL)",
+                       (owner,ticket,ticket,"r"*43,expires,expires))
+        else:
+            db.execute("INSERT INTO review_spent VALUES(?,unixepoch()+?)", (ticket, expires))
+    db.executescript(patch)
+    db.executescript(patch)
+    cleanup(role, db, role == "gateway")
+    cleanup(role, db, False, recovery=True)
+    table = "review_requests" if role == "account" else "review_spent"
+    assert db.execute("SELECT ticket FROM "+table).fetchall() == [("1"*43,)]
+    if role == "account":
+        assert db.execute("SELECT sum(revoked) FROM devices").fetchone() == (2,)
+        db.execute("UPDATE review_requests SET issued=1,expires=181")
+    else:
+        db.execute("UPDATE review_spent SET expires=181")
+    db.executescript(patch)
+    cleanup(role, db, True, recovery=True)
+    db.close()
+print("Verified both documented review upgrades, replay retention and closed recovery.")
+
+
 with tempfile.TemporaryDirectory() as scratch:
     root = Path(scratch).resolve()
     issuer, client = root / "issuer", root / "mac"
@@ -67,6 +126,15 @@ with tempfile.TemporaryDirectory() as scratch:
     assert len(public) == len(secret) == 43 and secret != public
     run("issuer-key", issuer, fail=True)
     assert (issuer / "issuer.seed").read_text() == secret
+    storage = root / "storage"
+    output = run("storage-key", storage)
+    stored = (storage / "review.key").read_text()
+    assert len(stored) == 43 and stored != secret and stored not in output
+    assert stat.S_IMODE(storage.stat().st_mode) == 0o700
+    assert stat.S_IMODE((storage / "review.key").stat().st_mode) == 0o600
+    run("storage-key", storage, fail=True)
+    assert (storage / "review.key").read_text() == stored
+    print("Verified private review key creation without disclosure or overwrite.")
     profile = dict(site=site, owner=owner, target=dict(gateway="catalog.example.org",
                    provider="openai", environment="demo", issuer=public))
     run("init", root / "invalid", data=dict(profile, canary=True), fail=True)

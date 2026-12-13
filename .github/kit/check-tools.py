@@ -41,3 +41,17 @@ for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini"]:
     assert chat["method"] == "POST" and chat["mayBill"] and chat["maxTokens"] == 64
     assert chat["model"] == model and chat["issuer"] == issuer
 print("Verified six catalog and four stream targets offline with both CLI binaries.")
+
+
+for role in ("account", "gateway"):
+    grant = root / "devkey-grant"
+    query = subprocess.run([grant,"cleanup-query",role], capture_output=True, check=True, timeout=10)
+    assert query.stdout.startswith(b"SELECT ") and query.stdout.strip().endswith(b";")
+    assert query.stdout.count(b";") == 1 and not query.stderr
+    report = dict(role=role, total=0, expired=0, overdue=0, malformed=0, enabled=0, indexed_ok=1)
+    for overdue in [0,1]:
+        report.update(total=overdue, expired=overdue, overdue=overdue)
+        checked = subprocess.run([grant,"check-cleanup",role,"--restored"], capture_output=True,
+                                 input=json.dumps([dict(success=True, results=[report])]).encode(), timeout=10)
+        assert checked.returncode == overdue and bool(checked.stdout) == (overdue == 0)
+print("Verified both offline cleanup queries and recovery checks.")

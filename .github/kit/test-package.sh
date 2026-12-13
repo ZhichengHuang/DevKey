@@ -101,6 +101,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   python3 -I .github/kit/check-accounts.py
   for check in grants::tests::reviewed_request_binds_prompt_budget_and_purpose \
+      cleanup::tests::cleanup_rejects_mismatched_and_inconsistent_reports \
+      inbox::tests::sealed_review_binds_site_row_target_and_key \
+      inbox::tests::review_storage_hides_length_and_plain_hash \
+      account::grants::tests::paid_status_clears_prompt_and_never_confirms_a_spent_or_swapped_ticket \
       chat::reviewed_ticket_requires_the_exact_canonical_body \
       account::grants::tests::paid_review_requires_matching_inbox_and_visible_terms \
       read::tests::paid_client_rejects_tokens_swaps_and_extra_fields \
@@ -247,7 +251,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq 'Verified 50 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
-    for scenario in openai xai deepseek openrouter race deny off no-access disable logout expired in-flight truncated revoked device account retire wrong-key; do
+    grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
+    grep -Fxq 'Verified encrypted D1 review and rejection of plaintext, tampered and swapped rows.' "$work/paid-review.log"
+    for scenario in openai off no-cleanup; do
+      grep -Fxq "Verified expiry sweep: $scenario" "$work/paid-review.log"
+    done
+    for scenario in openai xai deepseek openrouter race deny off no-access disable logout expired in-flight truncated revoked device account retire wrong-key no-store reused-key no-cleanup withdraw withdraw-race; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"

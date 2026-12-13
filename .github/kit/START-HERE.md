@@ -250,7 +250,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## iPhone 批准一次计费生成
 
-按 source/deploy/grant/REVIEWED.md 先离线使用 devkey-grant inspect-text，随后在两个隔离 Worker 中复测。默认关闭，独立计费许可只适用于指定设备。手机核对原文、模型和输出上限后确认。待审原文在账号 D1 明文存储，需要清理。单次调用即使断线也可能产生费用。独立账号 ZIP 不含附加表，须从完整包取得 source/cloud/review-schema.sql。
+按 source/deploy/grant/REVIEWED.md 先离线使用 devkey-grant inspect-text，随后在两个隔离 Worker 中复测。默认关闭，独立计费许可只适用于指定设备。手机核对原文、模型和输出上限后确认。原审批会话可在 Mac 领取前撤回。账号 Worker 会看到原文，待审正文加密后写入账号 D1。请按指南配置独立存储密钥、两端定时任务与只读恢复检查。旧表升级需先清除过期明文并补充索引。单次调用即使断线也可能产生费用。独立账号 ZIP 不含附加表，须从完整包取得 source/cloud/review-schema.sql。
 
 ## 实时文本连接测试
 

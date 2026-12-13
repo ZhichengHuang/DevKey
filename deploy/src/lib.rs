@@ -178,6 +178,7 @@ mod tests {
             "/v1/streams/next",
             "/v1/streams/decide",
             "/v1/streams/collect",
+            "/v1/streams/status",
         ]);
         assert!(expected.is_disjoint(&reviewed) && optional.is_disjoint(&reviewed));
         assert_eq!(

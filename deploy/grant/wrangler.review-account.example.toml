@@ -6,7 +6,12 @@ compatibility_date = "2026-03-01"
 workers_dev = false
 preview_urls = false
 
+# Cleanup continues when billing is disabled. Install the optional schema first.
+[triggers]
+crons = ["* * * * *"]
+
 [vars]
+REVIEW_CLEANUP = "expired-only"
 AUDIENCE = "https://accounts.example.org"
 REGISTRATION = "closed"
 REVIEW_STATE = "disabled"

@@ -522,16 +522,21 @@ mod tests {
                 }),
             );
             match scenario {
-                "openai" | "xai" | "openrouter" | "deepseek" | "race" => {
+                "withdraw-race" if result.is_err() => {
+                    assert!(matches!(result.unwrap_err(), DENIED | LOST));
+                    println!("Withdrawal won.");
+                }
+                "openai" | "xai" | "openrouter" | "deepseek" | "race" | "withdraw-race" => {
                     let got: serde_json::Value = decode(result.unwrap().as_bytes()).unwrap();
                     assert_eq!(
                         got,
                         serde_json::json!({"model":model,"text":"OK","finishReason":"stop"})
                     );
                 }
-                "deny" | "retire" => assert_eq!(result.unwrap_err(), DENIED),
-                "off" | "account" | "device" | "wrong-key" | "no-access" | "disable" | "logout"
-                | "in-flight" | "truncated" | "expired" | "revoked" => {
+                "deny" | "retire" | "withdraw" => assert_eq!(result.unwrap_err(), DENIED),
+                "no-store" | "reused-key" | "no-cleanup" | "off" | "account" | "device"
+                | "wrong-key" | "no-access" | "disable" | "logout" | "in-flight" | "truncated"
+                | "expired" | "revoked" => {
                     assert_eq!(result.unwrap_err(), LOST)
                 }
                 _ => panic!("unknown case"),
