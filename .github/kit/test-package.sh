@@ -36,7 +36,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/catalog deploy/review; do
+  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/catalog deploy/pools deploy/review; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
@@ -192,7 +192,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo build --locked --manifest-path deploy/catalog/Cargo.toml
   python3 -I .github/kit/check-catalog.py
   (cd "$kit"; bash source/checks/rebuild-edge-kit.sh "$work/independent")
-  for check in realtime_one_text_request_only realtime_response_order_and_identity \
+  for check in pool_signature_origin_and_freshness pool_order_and_redaction \
+      pool_rejects_ambiguous_or_cross_origin_configuration pool_cli_verifies_without_reading_secret_bindings \
+      realtime_one_text_request_only realtime_response_order_and_identity \
       realtime_no_cross_frame_credentials realtime_frame_limits \
       one_pinned_prompt_and_cost_bound all_utf8_and_frame_boundaries_preserve_text \
       split_credentials_are_withheld_before_release no_success_on_bad_or_truncated_sse \

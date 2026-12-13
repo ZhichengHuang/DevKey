@@ -41,6 +41,8 @@ jobs:
           export CARGO_TARGET_DIR="$RUNNER_TEMP/cli"
           cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey
           python3 -I .github/kit/check-policy.py
+          cargo fmt --manifest-path deploy/pools/Cargo.toml --check
+          cargo test --locked --manifest-path deploy/pools/Cargo.toml
           cargo fmt --manifest-path deploy/catalog/Cargo.toml --check
           cargo build --locked --manifest-path deploy/catalog/Cargo.toml
           python3 -I .github/kit/check-catalog.py

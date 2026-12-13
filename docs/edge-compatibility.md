@@ -101,6 +101,10 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
 
 这个检查不能证明源码或工具链可信。请独立验证来源，特别是不要从未核验的压缩包里运行脚本。Mac、iPhone 模拟器和账号服务各有自己的构建流程，不在此字节对照范围。
 
+### 新构建的复测
+
+[32236ef 的 GitHub 任务](https://github.com/ZhichengHuang/DevKey/actions/runs/49083003953)中两次独立构建和另一台 Linux 主机的独立重编结果逐字节一致。Wasm SHA-256 为 `8aae0e6394233d858be1c51f178050e6a557106767b7b343972cca80467d0779`。本机使用相同的 Git 提交执行 package.sh，得到的 DevKey-edge.zip 与 GitHub 构件内的网关 ZIP 逐字节一致，SHA-256 为 `18a22da4265634141c2c367f6ff8ee8904918d10b42c5eaab8bf888a4b9e21b4`。其他提交或工具链应重新核对。
+
 ### 旧构件的诊断
 
 在仓库根目录运行。示例指向首个通过云端验证的网关提交。换用其他构件时，请独立核实对应的完整提交和工具版本。将 unpacked 改为已核验的解包目录。
