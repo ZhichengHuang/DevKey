@@ -297,6 +297,8 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/codex-doctor.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/bridge-check.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/sync-selection.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in push_aliases_also_work_in_reference_inspection_and_template_selection \
       push_conflicting_values_references_and_unconfigured_rows_block_staging \
       push_plan_prioritizes_environment_files_and_never_opens_excluded_sources \
@@ -421,6 +423,12 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   grep -Fxq 'Codex network preflight: wrong target rejected, clean baseline without a request, current task preserved.' "$work/codex.log"
+  for check in bridge_check::tests::bridge_check_is_single_use_short_lived_session_bound_and_bounded \
+      bridge_check::tests::bridge_check_only_targets_loopback_or_explicit_pairing_host \
+      services::bridge::tests::bridge_check_messages_bind_route_mode_exit_and_signed_read_age; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  grep -Fxq 'Phone bridge check: encrypted loopback verified, forged inbox and echo refused, signed read observed, stop detected.' "$work/codex.log"
   for check in binding::doctor::tests::doctor_requires_the_exact_bound_entry_ignoring_other_user_tables \
       binding::doctor::tests::doctor_skips_unsafe_config_files_and_never_follows_links \
       services::codex::tests::doctor_messages_reject_wrong_mode_injected_text_and_invalid_exit_status \

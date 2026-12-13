@@ -92,3 +92,22 @@ python3 -I checks/destination.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devke
 ```sh
 python3 -I checks/destination.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey" "$(command -v wrangler)" "$(command -v gh)"
 ```
+
+## 与 ShipKey 同步范围对照
+
+[对照程序](../checks/sync-selection.py)调用 [ShipKey 5f0f7d6 的 readDestinationSecrets](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/sync.ts)，用只返回字段名的虚构客户端代替密钥库，核对 Rust 助手生成的目标报告和缺项位置。覆盖 dev、prod、staging，GitHub 和 Cloudflare，1Password 和 Bitwarden。
+
+| 样本 | DevKey 行为 |
+| --- | --- |
+| 42 组完整来源 | 核对目标字段数、来源去重数、别名、直接引用数、完整清单和逐一缺项的位置。包含对调别名和一对多映射 |
+| 42 组上游报告至少一项失败 | 整个目标拒绝生成报告，即使还存在其他有效来源 |
+| 12 组来源拼错但目标名本身是有效字段 | ShipKey 会退回同名字段，DevKey 拒绝。这时请明确更正右侧来源名 |
+| 12 组其他项目或环境的直接引用 | 上游会交给 1Password 读取，DevKey 拒绝。请核实项目和环境，避免误用生产配置 |
+
+默认回归只用本地合成样本。若需重做上游对照，准备可信且依赖已就绪的固定版本检出目录。最后一条命令会在本机执行该目录中的上游代码。两种验证均不执行远程同步，不能证明值相同或已送达。
+
+```sh
+helper="${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"
+python3 -I checks/sync-selection.py "$helper"
+python3 -I checks/sync-selection.py "$helper" "$(command -v bun)" /path/to/trusted/shipkey
+```
