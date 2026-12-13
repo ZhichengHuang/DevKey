@@ -16,7 +16,7 @@
 
 需要锁屏提醒时，先[准备开发者密钥和签名 iPhone](docs/alerts.md)，再从 Mac「接入设置 → iPhone 审批提醒」[启动桌面提醒](docs/alerts.md#从-mac-桌面启动)。保持应用运行，在手机端开启提醒即可，无需保留终端。提醒默认关闭，通知内容固定，审批仍需手动刷新并核对。实际送达尚待验证。
 
-新版「复制 Codex 配置」会[绑定所选的本机服务](docs/codex.md#绑定本机授权服务)。重新连接时若项目、配对公钥或目标策略发生变化，Codex 会在加载工具前停止。原有 mcp 配置仍可使用，建议重新复制。升级后可用 [codex-check 核对 Codex 实际配置](docs/codex.md#核对-codex-实际配置)。
+在「接入设置 → 接入 Codex」中，预览模式点「复制 Codex 配置」，系统模式用[已审查的策略摘要](docs/install.md#用已审查的摘要生成配置)点「核对策略并复制配置」。日常可直接点 [Codex 接入自检](docs/codex.md#日常接入自检)，普通用户即可检查配置文件和本机服务。重新连接时若项目、配对公钥或目标策略发生变化，Codex 会在加载工具前停止。原有 mcp 配置仍可使用，建议重新复制。升级后可用 [codex-check 核对 Codex 实际配置](docs/codex.md#核对-codex-实际配置)。
 
 接入后可先让 Codex [只读检查当前权限](docs/codex.md#只读检查)。get_deployment 核对项目和服务状态，list_capabilities 按目标显示风险和审批上限，get_status 查询当前连接的申请及剩余次数。以上查询沿用 ShipKey 工具名，作用范围为本机 DevKey 服务。
 

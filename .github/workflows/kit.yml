@@ -46,6 +46,7 @@ jobs:
           python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
+          python3 -I checks/codex-doctor.py "$CARGO_TARGET_DIR/debug/devkey"
   assemble:
     needs: review-mac
     if: github.ref == 'refs/heads/main'

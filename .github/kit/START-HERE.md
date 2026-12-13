@@ -37,7 +37,7 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 ## 先做只读检查
 
-启用预览后台服务后，使用「接入设置 → 复制 Codex 配置」，或用包内辅助程序运行 codex-config。将生成的配置合并到 ~/.codex/config.toml。检查 args 中的 mcp-bound 和校验值，勿直接覆盖其他配置。重启 Codex 连接。若项目、配对手机、桥接公钥、目标策略或工具定义改变，先在 Mac 核实预期变更，再重新复制。绑定检查只防误连，不能代替权限审批或软件签名。详见 source/docs/codex.md。
+启用预览后台服务后，使用「接入设置 → 接入 Codex → 复制 Codex 配置」，或用包内辅助程序运行 codex-config。将生成的配置合并到 ~/.codex/config.toml。检查 args 中的 mcp-bound 和校验值，勿直接覆盖其他配置。合并后点「Codex 接入自检」或运行包内辅助程序的 codex-doctor。自检只读用户级文件及授权服务，不写配置。实际使用的项目还要按 source/docs/codex.md 核对。重启 Codex 连接。若项目、配对手机、桥接公钥、目标策略或工具定义改变，先在 Mac 核实预期变更，再重新复制。绑定检查只防误连，不能代替权限审批或软件签名。详见 source/docs/codex.md。
 
 从还没有 mac_check_network 的版本升级时，工具定义变化会使旧绑定失效。更新 Mac 服务与辅助程序后请重新核对配置。在计划使用 Codex 的项目目录中，以下命令可用同一台 Mac 上的预览服务验证 Codex CLI 0.177.3 实际读取的标准配置。按自己的安装位置调整可信辅助程序的路径。不要分享原始 JSON。
 

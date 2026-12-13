@@ -11,16 +11,16 @@
 
 ### 绑定本机授权服务
 
-Mac 桌面「接入设置 → 复制 Codex 配置」读取所选服务的配置摘要，生成绑定到该服务的 `[mcp_servers.devkey]`。请先确认概览里的项目与模式。桌面和服务需要一起更新。如果是手动运行的预览服务，也可以在仓库根目录另开一个普通用户终端执行
+Mac 桌面「接入设置 → 接入 Codex」中，预览模式点「复制 Codex 配置」，系统模式按[系统策略核对流程](install.md#用已审查的摘要生成配置)点「核对策略并复制配置」。应用读取所选服务的配置摘要，生成绑定到该服务的 `[mcp_servers.devkey]`。请先确认概览里的项目与模式。桌面和服务需要一起更新。如果是手动运行的预览服务，也可以在仓库根目录另开一个普通用户终端执行
 
 ```sh
 ./devkey/target/debug/devkey codex-config
 ```
 
-该命令只输出配置，不改写文件。手动指定预览目录时请使用与服务相同的绝对路径 DEVKEY_HOME，输出会包含对应 env 项。使用桌面时沿用默认目录。已完成正式安装与准入的系统模式，在 Mac 上用普通用户执行
+该命令只输出配置，不改写文件。手动指定预览目录时请使用与服务相同的绝对路径 DEVKEY_HOME，输出会包含对应 env 项。使用桌面时沿用默认目录。已完成正式安装与准入的系统模式，在 Mac 上用普通用户按[安装文档](install.md#用已审查的摘要生成配置)设置两个摘要变量后执行
 
 ```sh
-"/Applications/DevKey.app/Contents/Helpers/devkey" --system codex-config
+"/Applications/DevKey.app/Contents/Helpers/devkey" --system codex-config --reviewed "${DEVKEY_CONFIG_SHA256:?}" "${DEVKEY_NETWORK_SHA256:?}"
 ```
 
 确认 command 是所用辅助程序的绝对路径。预览的 args 为 `["mcp-bound", "校验值"]`，系统模式为 `["--system", "mcp-bound", "校验值"]`。请使用实际输出。将整段合并到 ~/.codex/config.toml，替换旧的 devkey 表，保留其他配置。不要直接重定向覆盖文件。重新启动 Codex 会话，调用 get_deployment 核对 bindingChecked 为 true，项目和 preview 与预期相符。仅看到工具注册成功还不够。
@@ -30,6 +30,38 @@ Mac 桌面「接入设置 → 复制 Codex 配置」读取所选服务的配置�
 - 遇到配置不匹配，先核实预期项目、模式、服务版本、手机指纹和允许的操作。若更改符合预期，重新生成并替换配置。请勿自动接受新值或改用旧命令跳过提示。旧版服务不支持生成或核对校验值。旧版辅助程序也无法启动 mcp-bound。
 - 原有 `mcp` 入口保留兼容。新版辅助程序会核对对端用户和服务模式，但不锁定项目或策略。此时 bindingChecked 为 false，更早版本可能无此字段。建议升级到绑定配置后再申请操作。devkey_grants 和 devkey_deploy 沿用各自的配置。
 - 校验值不是密钥，不会授予权限。配置中可能包含本机路径，不宜提交到公开仓库。绑定用于防止误连，不能防止同一用户下的恶意程序替换预览服务或改写 Codex 配置，不验证软件签名、工作区路径、真实网络服务、钥匙串内容或手机在线状态。它也不能替代手机审批。
+
+### 日常接入自检
+
+遇到 DevKey 工具没出现或开发脚本仍反复要求管理员密码时，在 Mac 切到实际使用的模式，打开「接入设置 → 接入 Codex → Codex 接入自检」。普通用户可随时执行，无需重新输入审核摘要、重新启用服务或请求手机批准。也可用同一版本的包内辅助程序。预览模式按实际安装位置调整路径。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+"$helper" codex-doctor
+```
+
+已安装正式服务后检查系统模式用下列命令。
+
+```sh
+"/Applications/DevKey.app/Contents/Helpers/devkey" --system codex-doctor
+```
+
+报告固定包含 version、source、preview 和 status。只有 matched 返回零。来源 userToml 表示本次读取了用户级文件，无法确认已经运行的 Codex 会话加载了哪个配置。Mac 桌面应用和终端可能使用不同的 CODEX_HOME，若有差异请在实际启动 Codex 的环境中重测。
+
+| status | 下一步 |
+| --- | --- |
+| matched | 当前模式下的用户配置和服务绑定相符。继续核对实际会话的 get_deployment、bindingChecked 和目标能力。 |
+| missing、disabled | 未找到文件、devkey 表或该项已停用。先核对配置目录和项目要求。 |
+| unreadable、unsafe、changed、invalidToml | 检查权限、链接、大小和 TOML 语法。编辑完成后重试，不要放宽权限。 |
+| helperMismatch、modeMismatch、unbound | 核对应用安装位置、预览或系统模式及 mcp-bound 参数。 |
+| optionsMismatch | 核对超时、环境变量、运行目录与工具限制。自检只支持标准配置和可选的 enabled = true。请保留有意设置的限制，人工核对。 |
+| serviceUnavailable、serviceMismatch | 检查服务注册、系统设置批准情况、程序版本和模式，不要反复安装。 |
+| bindingChanged | 先核对 Mac、手机、项目、策略和版本，再决定是否更新绑定。 |
+| stopped、phoneRevoked、recoveryRequired | 先核查停止原因、手机撤销或网络恢复情况。不要靠重新配对或修改配置绕过提示。 |
+
+命令检查绝对路径 CODEX_HOME 下的 config.toml，未设置时使用 ~/.codex/config.toml。要求目录与文件归当前用户，组和其他人不可写，目录和文件本身不能是链接，文件须是单链接普通文件且不超过 256 KiB。自检在本机读取并解析整份 TOML，只比较 mcp_servers.devkey，不执行文件中列出的命令，不打印原始配置或错误行。服务状态取自同一条已核对用户身份的本地连接。它不检查项目级覆盖、命令行参数、程序签名、网络目标是否就绪或手机在线状态。它也不会复核系统策略的文件摘要。
+
+如果自检通过仍遇到 sudo，请先确认脚本是否直接在调用 sudo 或系统工具。让 Codex 用已登记的 DevKey 操作，在[同一目标多轮测试](network.md#同一目标反复启用和恢复)中复用 iPhone 明确批准的范围。脚本中的任意管理员命令、VPN 首次安装和系统隐私弹窗仍由 macOS 管理。
 
 ### 核对 Codex 实际配置
 

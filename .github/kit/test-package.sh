@@ -296,6 +296,7 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/codex-doctor.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in push_aliases_also_work_in_reference_inspection_and_template_selection \
       push_conflicting_values_references_and_unconfigured_rows_block_staging \
       push_plan_prioritizes_environment_files_and_never_opens_excluded_sources \
@@ -420,6 +421,14 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   grep -Fxq 'Codex network preflight: wrong target rejected, clean baseline without a request, current task preserved.' "$work/codex.log"
+  for check in binding::doctor::tests::doctor_requires_the_exact_bound_entry_ignoring_other_user_tables \
+      binding::doctor::tests::doctor_skips_unsafe_config_files_and_never_follows_links \
+      services::codex::tests::doctor_messages_reject_wrong_mode_injected_text_and_invalid_exit_status \
+      services::codex::tests::reviewed_system_copy_rejects_preview_bad_digests_and_extra_clipboard_data \
+      tests::window; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  grep -Fxq 'Codex doctor: user TOML matched, six profile errors and missing profile refused, stop detected, files unchanged.' "$work/codex.log"
   grep -Fxq 'Codex profile check: real CLI entry matched, stale binding and extra environment refused, stop reported.' "$work/codex.log"
   echo 'Verified selected Codex profile and per-target preflight before any phone request.'
   grep -Fxq 'Codex full wait: 50 seconds elapsed, same pending request and unchanged deadline verified.' "$work/codex.log"
