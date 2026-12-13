@@ -1,0 +1,90 @@
+# 核对 GitHub Actions 与 Cloudflare Workers 的字段名称
+
+用于发布前核对 ShipKey 配置。先用 `vault target` 在本机检查一个目标的字段来源，再把官方 CLI 返回的**名称清单**传给 `vault audit`。两个命令都只读，不访问密钥库、不连接外部服务、不执行项目脚本，也不会创建、更新或删除远程配置。与 [vault refs](vault.md) 不同，这里无需生成任何文件。
+
+**名称存在不能证明值已同步。** 清单不包含来源身份。输入来自哪个账号、仓库或 Worker，以及清单是否完整，需要在官方 CLI 端核实。结果不能用于自动授权、确认发布或替代审批。
+
+## 用临时项目试跑
+
+使用普通用户终端和已核实的 DevKey 辅助程序。整个例子不需要账号，字段名和目标均为虚构。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  cat >shipkey.json <<'JSON'
+{
+  "project": "demo",
+  "vault": "Sample Vault",
+  "providers": {"Example": {"fields": ["DEMO_ONE", "DEMO_TWO"]}},
+  "targets": {
+    "github": {"owner/repository": {"ALIAS_ONE": "DEMO_ONE", "DEMO_TWO": "DEMO_TWO"}},
+    "cloudflare": {"demo-worker": ["DEMO_TWO", "DEMO_ONE"]}
+  }
+}
+JSON
+  "$helper" vault target dev github owner/repository
+  printf '%s\n' '[{"name":"alias_one"},{"name":"DEMO_TWO"}]' |
+    "$helper" vault audit dev github owner/repository
+  printf '%s\n' '[{"name":"DEMO_TWO","type":"secret_text"},{"name":"DEMO_ONE","type":"secret_text"}]' |
+    "$helper" vault audit dev cloudflare demo-worker
+)
+```
+
+GitHub 的 renamed 应为 1，两个目标的 matchedNames 都应为 2。若 Workers 清单里只有 DEMO_ONE，检查会输出 missingPositions 为 [1] 并以非零退出。位置从 1 开始。数组按配置顺序编号，对象按目标字段名的 ASCII 升序编号，区分大小写排序。输出不包含密钥名、原值、来源引用或目标地址。
+
+## 使用自己的清单
+
+先按[密钥库映射规则](vault.md#兼容范围与复测)审查项目中的正式 shipkey.json。确认官方 CLI 来源、当前账号和网络环境，避免在不可信项目中运行会加载本地配置的命令。将示例的 dev 和目标名称分别换成已审查的来源环境与目标。不要将密码、密钥值、条目内容、会话令牌或整个密钥库导出传给 DevKey。
+
+### GitHub Actions 仓库级配置
+
+```sh
+set -eo pipefail
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+repo=owner/repository
+"$helper" vault target dev github "$repo"
+gh secret list --repo "$repo" --app actions --json name |
+  "$helper" vault audit dev github "$repo"
+```
+
+仅支持仓库级名称，不含组织、环境、Dependabot 或 Codespaces。名称比较忽略大小写。以 GITHUB_ 开头的目标字段和仅大小写不同的重复项都会被拒绝。
+
+### Cloudflare Workers
+
+```sh
+set -eo pipefail
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+worker=demo-worker
+"$helper" vault target dev cloudflare "$worker"
+wrangler secret list --name "$worker" --format json |
+  "$helper" vault audit dev cloudflare "$worker"
+```
+
+名称比较区分大小写。仅接受包含 name 与 type 的 secret_text 记录。不要提供含明文值的普通变量、Pages 配置或其他类型的绑定。dev 仅选择密钥库来源环境，不会切换 Wrangler 的账号或 Worker。
+
+## 判读与限制
+
+- 数组按原名称解析，对象以键为目标名称，值为配置中的来源字段。1Password 对象还支持与已配置的密钥库、条目、项目、环境和字段完全一致的 op:// 引用。Bitwarden 不支持内联地址。
+- 目标名称必须与配置完全一致。拒绝空列表、重复目标名称、未配置的字段、跨环境引用和含糊的仓库选择。与 [ShipKey 的同步逻辑](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/sync.ts)相比，DevKey 不会在来源名拼错后改用同名字段，也不会解析任意外部引用。
+- requiredNames 表示目标需要的名称数。sourceFields 为去重后的来源字段数。directReferences 统计直接引用。additionalNames 仅表示输入中另有其他名称，不会删除或修改。
+- audit 只接收一个 JSON 数组，最多 1024 条和 128 KiB。缺项时返回非零及完整缺项位置。空输入、无法解析、重复名称、未知字段或上游返回了其他结构时，检查失败且不输出部分报告。请同时核对上游退出码、分页和权限范围。上游自己的错误信息可能含账号信息。
+- sourceIdentityVerified、valuesVerified 和 changed 在两个命令中始终为 false。此版本不执行远程同步，没有依据判定远程值是否过期。
+
+## 复测
+
+在可信源码根目录用普通用户运行。默认只使用虚构清单。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test vault
+cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey
+python3 -I checks/destination.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"
+```
+
+[复测程序](../checks/destination.py)还支持传入两个已核实的 CLI 路径。在隔离目录以虚构账号配置连接回环测试服务，要求安装 Node.js 和支持 -addext 的 OpenSSL。GitHub 测试临时证书仅供该测试子进程使用，不改系统信任设置。已在 Linux 使用 Wrangler 4.173.1 和 GitHub CLI 2.46.0 验证。未对真实站点执行。
+
+```sh
+python3 -I checks/destination.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey" "$(command -v wrangler)" "$(command -v gh)"
+```
