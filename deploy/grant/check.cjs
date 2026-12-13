@@ -1,17 +1,32 @@
 // A test-only loopback adapter connects the actual Rust transport to two
-// unpacked Workers. It provisions synthetic keys and never calls the Internet.
+// unpacked Workers. The optional live mode runs the gateway and private D1
+// verifier as separate workerd services, plus a non-iOS Native Shell test.
+// Only synthetic keys and a loopback provider are used.
 const assert=require("node:assert/strict");
 const {Miniflare,Response,convertV4MiniflareOptions}=require("miniflare");
 const {resolve}=require("node:path");
 const {readFileSync,readdirSync}=require("node:fs");
 const {generateKeyPairSync,randomBytes,sign,createHash}=require("node:crypto");
 const {createServer}=require("node:http");
-const {spawn}=require("node:child_process");
+const {spawn,spawnSync,execFileSync}=require("node:child_process");
 const {once}=require("node:events");
 const b64=bytes=>Buffer.from(bytes).toString("base64url");
 const hash=(...parts)=>{const h=createHash("sha256");for(const p of parts)h.update(p);return b64(h.digest())};
 const issuer=generateKeyPairSync("ed25519"),signer=generateKeyPairSync("ed25519");
-const phone=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+const [accounts,edge,mode]=process.argv.slice(2);
+const live=mode==="--live";
+assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --live");
+// Match only the non-iOS fixture in phone/src/lib.rs.
+function testPhone(){
+  const crypto=require("node:crypto"),ec=crypto.createECDH("prime256v1"),d=Buffer.alloc(32,8);
+  ec.setPrivateKey(d);
+  const pt=ec.getPublicKey();
+  const privateKey=crypto.createPrivateKey({format:"jwk",key:{
+    kty:"EC",crv:"P-256",x:b64(pt.subarray(1,33)),y:b64(pt.subarray(33)),d:b64(d)
+  }});
+  return {privateKey,publicKey:crypto.createPublicKey(privateKey)};
+}
+const phone=live?testPhone():generateKeyPairSync("ec",{namedCurve:"prime256v1"});
 const point=phone.publicKey.export({format:"der",type:"spki"}).subarray(-65);
 const pub=point.toString("base64");
 const site="https://accounts.example.org";
@@ -21,43 +36,75 @@ const audience="https://"+target.gateway+"/openai/v1/models";
 const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
 const signature=s=>sign("sha256",Buffer.from(s),phone.privateKey).toString("base64");
 const limit=namespace_id=>({namespace_id,simple:{limit:60,period:60}});
-const worker=(root,bindings,settings)=>new Miniflare(convertV4MiniflareOptions({
+function compile(dir,args){
+  const output=execFileSync("cargo",[...args,"--offline","--locked","--manifest-path",resolve(__dirname,dir,"Cargo.toml"),
+    "--message-format=json"],{encoding:"utf8",timeout:240000,maxBuffer:16*1024*1024});
+  const files=output.trim().split("\n").map(line=>JSON.parse(line).executable).filter(Boolean);
+  assert.equal(files.length,1);
+  return files[0];
+}
+const ui=live&&compile("../../phone",["test","--lib","--no-run"]);
+const cli=live&&compile(".",["build"]);
+const worker=(root,bindings,settings)=>({
   modules:[{type:"ESModule",path:resolve(root,"build/index.js")},{type:"CompiledWasm",path:resolve(root,"build/index_bg.wasm")}],
-  modulesRoot:resolve(root,"build"),host:"127.0.0.1",cf:false,compatibilityDate:"2026-03-01",bindings,...settings
-}));
-async function run(){
-  const [accounts,edge]=process.argv.slice(2);
-  assert(accounts&&edge,"pass the two verified Worker directories");
+  modulesRoot:resolve(root,"build"),compatibilityDate:"2026-03-01",bindings,...settings
+});
+async function run(scenario){
+  const approve=scenario!=="deny";
+  const inFlight=scenario==="in-flight";
+  const shared={ACCOUNT_SITE:site,GATEWAY_HOST:target.gateway,ENVIRONMENT:target.environment,
+    PROVIDER:target.provider,POOL_ISSUER_ED25519:target.issuer};
   const doc=b64(JSON.stringify({v:1,at:Date.now()-100,pools:{demo:{provider:"openai",origin:"test",
     members:[{id:"only",kind:"plan",secret:"DEVKEY_OPENAI_TEST_SLOT_1"}]}}}));
   const envelope=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),signer.privateKey))});
-  const a=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
+  const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
     GRANT_ENVIRONMENT:target.environment,GRANT_PROVIDER:target.provider,GRANT_PUBLIC_KEY:target.issuer,
     GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d},
-    {d1Databases:["DB"],ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102")},
+    {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts-test"},ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102")},
       outboundService:()=>{throw Error("unexpected network call")}});
-  let calls=0,code;
-  const g=worker(edge,{CATALOG_STATE:"pool-catalog",GATEWAY_HOST:target.gateway,ENVIRONMENT:"demo",PROVIDER:"openai",
-    POOL_ISSUER_ED25519:target.issuer,POOL_SIGNER_ED25519:signer.publicKey.export({format:"jwk"}).x,
+  let calls=0,code,enrollment,gid,failed=false,deniedAfterRevocation=false;
+  const gateway=worker(edge,{...shared,CATALOG_STATE:live?"account-pool":"pool-catalog",
+    POOL_SIGNER_ED25519:signer.publicKey.export({format:"jwk"}).x,
     POOL_ALLOW_PAID:"false",POOL_ORIGIN:"test",DEVKEY_OPENAI_TEST_SLOT_1:"only_synthetic_secret",
     POOL_DOCUMENT_SHA256:createHash("sha256").update(envelope).digest("hex")},
-    {kvNamespaces:["REVOCATIONS","POOL_STORE"],ratelimits:{INGRESS_LIMIT:limit("10103"),CATALOG_LIMIT:limit("10104")},
+    {name:"gateway",routes:["catalog.example.org/*"],kvNamespaces:live?["POOL_STORE"]:["REVOCATIONS","POOL_STORE"],
+      serviceBindings:live?{GRANT_STATUS:"status"}:{},ratelimits:{INGRESS_LIMIT:limit("10103"),CATALOG_LIMIT:limit("10104")},
       outboundService:async req=>{
         assert.equal(req.url,"https://api.openai.com/v1/models");
         assert(req.headers.get("authorization")==="Bearer only_synthetic_secret");calls++;
+        if(inFlight)assert.equal((await phonePost("logout",{})).signed_out,true);
         return new Response('{"data":[{"id":"sample-v1","extra":"ignored"}]}',{headers:{"content-type":"application/json"}});
       }});
-  const raw=randomBytes(32),secret=b64(raw),timestamp=Math.floor(Date.now()/1000);
+  const workers=[account,gateway];
+  if(live)workers.push(worker(edge,{...shared,CATALOG_STATE:"grant-status"},
+    {name:"status",d1Databases:{ACCOUNT_DB:"accounts-test"},outboundService:()=>{throw Error("unexpected status egress")}}));
+  const runtime=new Miniflare(convertV4MiniflareOptions({workers,host:"127.0.0.1",cf:false}));
+  const raw=live?Buffer.alloc(32,2):randomBytes(32),secret=b64(raw),timestamp=Math.floor(Date.now()/1000);
   const session_hash=hash("devkey.session.secret.v1\0",site,"\0",raw);
   const session_id=b64(Buffer.from(hash("devkey.session.label.v1\0",site,"\0",Buffer.from(session_hash,"base64url")),"base64url").subarray(0,16));
-  const phonePost=async(path,value,login=false)=>{
+  const phonePost=async(path,value,login=false,session=secret)=>{
     const headers={"content-type":"application/json","cf-connecting-ip":"192.0.2.17"};
-    if(!login)headers.authorization="Bearer "+secret;
-    const response=await a.dispatchFetch(site+"/v1/"+path,{method:"POST",headers,body:JSON.stringify(value)});
+    if(!login)headers.authorization="Bearer "+session;
+    const response=await runtime.dispatchFetch(site+"/v1/"+path,{method:"POST",headers,body:JSON.stringify(value)});
     assert.equal(response.status,200,path);return response.json();
   };
+  async function otherSession(otherUser){
+    const pair=otherUser?generateKeyPairSync("ec",{namedCurve:"prime256v1"}):phone;
+    const public_key=pair.publicKey.export({format:"der",type:"spki"}).subarray(-65).toString("base64");
+    const raw=randomBytes(32), session_hash=hash("devkey.session.secret.v1\0",site,"\0",raw);
+    const timestamp=Math.floor(Date.now()/1000);
+    const message=["devkey.session.v1",site,otherUser?"enroll":"login",public_key,session_hash,timestamp].join("\n");
+    const proof=sign("sha256",Buffer.from(message),pair.privateKey).toString("base64");
+    const created=await phonePost("session",{public_key,session_hash,timestamp,enroll:otherUser,signature:proof},true);
+    assert.equal(created.account_id===owner,!otherUser);
+    return b64(raw);
+  }
   let db;
   const sequence=[];
+  function deviceSql(operation,...args){
+    return execFileSync(cli,[operation,site,owner,enrollment.device,...args],{encoding:"utf8",
+      input:JSON.stringify(enrollment),timeout:5000}).trim();
+  }
   const server=createServer(async(req,res)=>{
     try{
       const url="https://"+req.url.slice(1);
@@ -66,7 +113,44 @@ async function run(){
       if(url===audience){
         assert.equal(req.method,"GET");assert(req.headers.authorization?.startsWith("Bearer sk1."));
         sequence.push("read");
-        reply=await g.dispatchFetch(url,{headers:{...headers,authorization:req.headers.authorization}});
+        const read=()=>runtime.dispatchFetch(url,{headers:{...headers,authorization:req.headers.authorization}});
+        if(scenario==="sessions"){
+          // Another user's global sign-out and an unrelated session ending
+          // must not retire this owner's approving session.
+          assert.equal((await phonePost("logout-all",{},false,await otherSession(true))).signed_out,true);
+          assert.equal((await phonePost("logout",{},false,await otherSession(false))).signed_out,true);
+        }
+        reply=await read();
+        assert.equal(reply.status,inFlight?403:200);
+        if(live){
+          if(scenario==="logout")assert.equal((await phonePost("logout",{})).signed_out,true);
+          if(scenario==="sessions"){
+            const other=await otherSession(false);
+            await phonePost("revoke-session",{session_id},false,other);
+            assert.equal((await db.prepare("SELECT revoked FROM sessions WHERE session_hash=?").bind(session_hash).first()).revoked,1);
+            assert.equal((await phonePost("logout",{},false,other)).signed_out,true);
+          }
+          if(scenario==="ticket"){
+            const sql=deviceSql("retire",gid);
+            const row=await db.prepare(sql).first();
+            assert.equal(row.grant_id,gid);
+            assert.equal(await db.prepare(sql).first(),null);
+            assert.equal((await db.prepare("SELECT revoked FROM devices WHERE owner=?").bind(owner).first()).revoked,0);
+            assert.equal((await db.prepare("SELECT revoked FROM sessions WHERE session_hash=?").bind(session_hash).first()).revoked,0);
+          }
+          if(scenario==="device"){
+            const row=await db.prepare(deviceSql("revoke")).first();
+            assert.equal(row.device,enrollment.device);
+          }
+          if(scenario==="account")await db.prepare("UPDATE accounts SET disabled=1 WHERE id=?").bind(owner).run();
+          const retired=await read();
+          const record=await db.prepare("SELECT unixepoch() AS current").first();
+          const claims=JSON.parse(Buffer.from(req.headers.authorization.split(".")[1],"base64url"));
+          assert(record.current<claims.exp,"token expired before the revocation check");
+          assert.equal(retired.status,403);
+          assert(!/sample-v1|sk1[.]|synthetic/.test(await retired.text()));
+          deniedAfterRevocation=true;
+        }
       }else{
         assert.equal(req.method,"POST");
         assert.equal(req.headers["content-type"],"application/json");assert(!req.headers.authorization);
@@ -78,51 +162,75 @@ async function run(){
         if(path==="request"){
           const {claim,public_key}=JSON.parse(body);
           assert.equal(claim.owner,owner);
-          await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,claim.device,public_key).run();
+          enrollment={site,owner,device:claim.device,public_key};
+          gid="cg-"+claim.ticket;
+          if(live){
+            const row=await db.prepare(deviceSql("enroll")).first();
+            assert.equal(row.device,enrollment.device);
+          }else await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,claim.device,public_key).run();
         }
-        reply=await a.dispatchFetch(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
+        reply=await runtime.dispatchFetch(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
         if(path==="collect"&&sequence.length===2){
           const claim=await phonePost("grants/next",{});
           assert.deepEqual(claim.target,target);
           const message=["devkey.cloud.catalog.request.v1",site,owner,claim.device,claim.ticket,claim.issued,resource].join("\n");
           const short=hash("devkey.cloud.check.v1\0",message);
           code=short.slice(0,6)+"-"+short.slice(6,12);
-          const proof=signature(["devkey.cloud.catalog.decision.v1","approve",session_id,message].join("\n"));
-          const ack=await phonePost("grants/decide",{claim,approve:true,signature:proof,session_id});
-          assert.equal(ack.state,"approved");
+          let decision;
+          if(live){
+            const result=spawnSync(ui,["account::grants::tests::catalog_worker_decision","--exact","--ignored","--nocapture"],
+              {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim),
+                DEVKEY_TEST_CATALOG_DECISION:approve?"approve":"deny"}});
+            assert.equal(result.status,0,"phone fixture failed");
+            decision=JSON.parse(result.stdout.match(/TEST_CATALOG_DECISION=(.+)/)[1]);
+            assert.deepEqual(decision.claim,claim);
+            assert.equal(decision.session_id,session_id);
+            assert.equal(decision.approve,approve);
+          }else{
+            const proof=signature(["devkey.cloud.catalog.decision.v1","approve",session_id,message].join("\n"));
+            decision={claim,approve:true,signature:proof,session_id};
+          }
+          const ack=await phonePost("grants/decide",decision);
+          assert.equal(ack.state,approve?"approved":"denied");
         }
       }
-      assert.equal(reply.status,200);
-      res.writeHead(200,{"content-type":reply.headers.get("content-type"),"cache-control":"no-store"});
+      assert.equal(reply.status,inFlight&&url===audience?403:200);
+      res.writeHead(reply.status,{"content-type":reply.headers.get("content-type"),"cache-control":"no-store"});
       res.end(Buffer.from(await reply.arrayBuffer()));
-    }catch(e){console.error("isolated bridge failed",e.code||e.name);res.writeHead(500);res.end()}
+    }catch(e){failed=true;console.error("isolated bridge failed",e.code||e.name);res.writeHead(500);res.end()}
   });
   try{
-    db=await a.getD1Database("DB");
+    db=await runtime.getD1Database("DB","account");
     for(const name of readdirSync(resolve(accounts,"migrations")).sort()){
       const sql=readFileSync(resolve(accounts,"migrations",name),"utf8").replace(/^--.*$/gm,"");
       for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
     }
+    if(live)await db.prepare(readFileSync(resolve(edge,"account-ticket.sql"),"utf8")).run();
     const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
     const user=await phonePost("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},true);
     assert.equal(user.account_id,owner);
-    await (await g.getKVNamespace("POOL_STORE")).put("pools",envelope);
-    await (await g.getKVNamespace("REVOCATIONS")).put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
+    await (await runtime.getKVNamespace("POOL_STORE","gateway")).put("pools",envelope);
+    if(!live)await (await runtime.getKVNamespace("REVOCATIONS","gateway")).put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
     server.listen(0,"127.0.0.1");await once(server,"listening");
     const child=spawn("cargo",["test","--manifest-path",resolve(__dirname,"Cargo.toml"),"--offline","--locked",
       "grant_client_with_packaged_workers","--","--ignored","--nocapture"],{
-      env:{...process.env,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
+      env:{...process.env,DEVKEY_GRANT_TEST_CASE:scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
         DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:100000});
     let output="";
     for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
     const [exitCode]=await once(child,"close");
     assert.equal(exitCode,0,"Rust transport test failed after "+sequence.join(","));
-    assert.deepEqual(sequence,["request","collect","collect","read"]);
-    assert.equal(calls,1);
+    assert.deepEqual(sequence,approve?["request","collect","collect","read"]:["request","collect","collect"]);
+    assert.equal(failed,false);
+    assert.equal(deniedAfterRevocation,live&&approve);
+    assert.equal(calls,Number(approve));
+    const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
+    assert.equal(row.state,approve&&scenario!=="ticket"?"collected":"denied");
     assert(output.includes("Verified Rust client through both packaged Workers."));
     assert(output.includes("核对码 "+code));
     assert(!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));
-    console.log("Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.");
-  }finally{server.close();await Promise.all([a.dispose(),g.dispose()])}
+    if(live) console.log("Verified Native Shell and Rust live grant case: "+scenario);
+    else console.log("Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.");
+  }finally{server.close();await runtime.dispose()}
 }
-run().catch(e=>{console.error(e);process.exitCode=1});
+(async()=>{for(const scenario of live?["ticket","sessions","deny","logout","device","account","in-flight"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

@@ -106,6 +106,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       account::grants::tests::catalog_review_drops_wrong_owner_background_expiry_and_swapped_ack \
       read::tests::grant_client_rejects_mismatched_identity_audience_and_expiry \
       read::tests::grant_client_never_echoes_provider_fields \
+      read::tests::retirement_pins_the_full_catalog_ticket_and_enrollment \
       read::tests::enrollment_requires_independently_pinned_owning_site_and_key; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
@@ -216,8 +217,20 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   )
   (
     export NODE_PATH="${NODE_PATH:-$RUNNER_TEMP/worker-tools/node_modules}"
+    cp edge/account-ticket.sql "$work/independent/edge/"
+    cp -R edge/pool-migrations "$work/independent/edge/"
+    (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs") | tee "$work/live-status.log"
+    grep -Fxq 'Verified 140 live account pool requests, 184 private checks and 36 single forwards.' "$work/live-status.log"
+    for check in live::tests::live_bindings_are_test_only_and_site_specific \
+        live::tests::live_checks_require_exact_signed_scope_deadline_and_fresh_challenge; do
+      grep -Fxq "test $check ... ok" "$work/tests.log"
+    done
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'Verified 50 isolated account and catalog grant requests.' "$work/grants.log"
+    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"
+    for scenario in ticket sessions deny logout device account in-flight; do
+      grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"
+    done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grant-client.log"
     grep -Fxq 'Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.' "$work/grant-client.log"
   )

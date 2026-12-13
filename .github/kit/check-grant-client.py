@@ -61,6 +61,24 @@ with tempfile.TemporaryDirectory() as scratch:
     assert db.execute(sql).fetchall() == []
     db.execute("UPDATE accounts SET disabled=0")
     assert db.execute(sql).fetchall() == [(device,)]
+    ticket = base64.urlsafe_b64encode(b"t"*32).decode().rstrip("=")
+    gid = "cg-" + ticket
+    run("retire", *args, gid+"'", data=enrollment, fail=True)
+    retire = run("retire", *args, gid, data=enrollment)
+    assert db.execute(retire).fetchall() == []
+    for state in ("pending","approved","collected","denied"):
+        db.execute("DELETE FROM catalog_grants")
+        db.execute("INSERT INTO catalog_grants VALUES(?,?,?,?,unixepoch()-10,unixepoch()+170,?,?,unixepoch()+45)",
+                   (owner,device,ticket,"r"*43,state,"s"*43))
+        assert db.execute(retire).fetchall() == ([] if state=="denied" else [(gid,)])
+        assert db.execute(retire).fetchall() == []
+        if state != "denied":
+            assert db.execute("SELECT state,approval_session,approved_until FROM catalog_grants").fetchall() == [("denied",None,None)]
+    db.execute("UPDATE catalog_grants SET state='pending',ticket=?", (owner,))
+    assert db.execute(retire).fetchall() == []  # Newer request on the same device.
+    db.execute("UPDATE catalog_grants SET issued=1,expires=181,ticket=?", (ticket,))
+    assert db.execute(retire).fetchall() == []
+    assert db.execute("SELECT revoked FROM devices").fetchall() == [(0,)]
     assert db.execute(revoke).fetchall() == [(device,)]
     assert db.execute(revoke).fetchall() == []
     try:

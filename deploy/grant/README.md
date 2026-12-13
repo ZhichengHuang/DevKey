@@ -22,9 +22,10 @@ npm install --prefix "$tools" --no-audit --no-fund miniflare@5.20261208.1
 export NODE_PATH="$tools/node_modules"
 node cloud/check-grants.cjs "$ACCOUNTS_DIR" "$EDGE_DIR"
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR"
+node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --live
 ```
 
-第一项覆盖 50 次请求，含拒绝、换设备、停用、退出、并发领取和网关撤销。第二项通过仅测试编译启用的回环适配器运行 Rust 客户端，核对手机显示码并模拟签名，验证等待、领取和一次读取。正式客户端只用 HTTPS，禁用代理和重定向。以上测试不覆盖公网 TLS、真机生物识别或线上传播延迟。
+第一项覆盖 50 次请求，含拒绝、换设备、停用、退出、并发领取和网关撤销。第二项通过仅测试编译启用的回环适配器运行 Rust 客户端，核对手机显示码并模拟签名，验证等待、领取和一次读取。第三项把同一份网关程序分开用作公网网关与私有状态服务，用真实的本地 workerd Service Binding 接通两个实例，并将状态服务指向账号 Worker 的本地 D1。Native Shell 无窗口测试取得实际申请，核对界面上的核对码、用户、客户端、公钥及目标，二次确认后将测试签名交给账号服务。手机界面的网络和成功回执仍由测试夹具模拟，脚本另行检查 D1 和真实 Worker 应答。覆盖单笔撤销、签名拒绝、退出、撤销客户端、停用、从另一会话定向撤销、服务商处理期间退出。复测使用开发测试密钥，切勿在部署中登记这些密钥。正式客户端只用 HTTPS，禁用代理和重定向。以上测试不覆盖公网 TLS、真机生物识别或线上传播延迟。
 
 ## 站点管理员准备
 
@@ -38,7 +39,7 @@ grant="${CARGO_TARGET_DIR:-$PWD/deploy/grant/target}/release/devkey-grant"
 "$grant" issuer-key "$HOME/devkey-catalog-issuer"
 ```
 
-3. 按[独立静态池](../../edge/POOL.md)或[热更新池](../../edge/REGISTRY.md)准备专用网关。配置 test 来源及 POOL_ALLOW_PAID=false。**只能**把上一步公钥用于本站 GRANT_PUBLIC_KEY 和此网关 POOL_ISSUER_ED25519。池配置签名公钥另设。必须独立维护 REVOCATIONS，快照超过 120 秒读取失败。当前未提供自动发布服务。
+3. 推荐从[账号实时检查](../../edge/LIVE.md)开始，核对私有服务绑定和账号库附加索引，再按[独立静态池](../../edge/POOL.md)或[热更新池](../../edge/REGISTRY.md)准备专用网关。配置 test 来源及 POOL_ALLOW_PAID=false。**只能**把上一步公钥用于本站 GRANT_PUBLIC_KEY 和此网关 POOL_ISSUER_ED25519。池配置签名公钥另设。选择 account-pool 或 account-registry 时由私有状态服务逐次查询 D1，按 LIVE.md 的配置替换账号包指南中的 KV 撤销步骤。选择原有 pool-catalog 或 pool-registry 时需独立维护 REVOCATIONS，快照超过 120 秒读取失败。当前未提供 KV 自动发布服务。
 4. 依照[账号包的签发配置](../../cloud/PACKAGE.md#可选的云端模型列表签发)核实账号、域名、路由、独立限流和 Worker 名称。确认目标并获准变更后才可执行下方远程写入。先保持 GRANT_STATE 关闭，最后在受控测试环境切换至 catalog-test。config 指向私有账号 Worker 配置。
 
 ```bash
@@ -75,10 +76,22 @@ wrangler d1 execute "$db" --local --config "$config" --file enroll.sql
 
 - 每设备每账号一次只接受一个申请，180 秒后才可重新申请，即使已结束。客户端每 5 秒查询一次。超时、断线和回复丢失时应先核查状态，不自动重发。退出客户端不会撤销申请。
 - 每份批准只能领取一次。令牌本身可在批准后最多 60 秒内重复用于该地址，还受申请与登录会话到期时间限制。客户端只发一次读取。领取前退出批准会话、停用账号或撤销设备可阻断签发。
-- 管理员可用下方语句演练撤销。原设备不能直接重新登记，重新启用需新建客户端密钥并重新核验。已领取的令牌须在网关撤销快照中发布终端显示的完整 cg- 编号。KV 传播有延迟，紧急时先关闭网关。
+- 管理员可用下方语句演练撤销。原设备不能直接重新登记，重新启用需新建客户端密钥并重新核验。账号实时检查模式下，退出批准会话、撤销设备或停用账号在 D1 提交后会阻止下一次检查。已发往服务商的请求可能计费，已经交付的数据无法收回。仅使用 KV 的网关仍须在撤销快照中发布终端显示的完整 cg- 编号，存在传播延迟。紧急时先关闭网关。
 - 备份恢复时先关闭流量、清空 catalog_grants、撤销全部历史设备及会话并更换签发密钥。执行[恢复检查](../admin/README.md#恢复后放行前核对)，隔离超过 180 秒后再重新登记和放行。
 
 ```bash
 "$grant" revoke "$site" "$owner" "$device" < enrollment.json > revoke.sql
 wrangler d1 execute "$db" --local --config "$config" --file revoke.sql
 ```
+
+
+### 仅撤销一笔申请
+
+需要保留设备和登录会话时，管理员可对指定的有效申请生成一次条件更新。核对本站身份和设备登记后，另从发起终端核对完整的授权编号（cg- 后跟 43 个字符），将其作为 gid。与登记相同，工具只向标准输出写 SQL，不会连接数据库。请私下检查语句并先在对应的本地库演练。
+
+```bash
+"$grant" retire "$site" "$owner" "$device" "$gid" < enrollment.json > retire.sql
+wrangler d1 execute "$db" --local --config "$config" --file retire.sql
+```
+
+只接受返回唯一一行且 grant_id 与核对的 gid 完全一致。若没有返回，请重新核查站点、客户端、票据、过期和终态，切勿扩大更新范围。命令将等待中、已批准或已领取的申请置为拒绝，清除批准关联，保留原始 180 秒占用窗口。设备、账号及会话继续有效。撤销不会自动撤回已放行的数据或取消服务商费用。仅在账号实时检查模式下，已领取的授权会在 D1 变更后由下一次查询阻断。KV 模式还须发布撤销编号。线上库必须由管理员另行核对与变更。

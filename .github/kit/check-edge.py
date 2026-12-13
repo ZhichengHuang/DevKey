@@ -18,6 +18,8 @@ def check(file, source, revision, rebuilt=None):
     source = Path(source)
     assert re.fullmatch("[a-f0-9]{40}", revision)
     expected = {name: (source / "edge" / name).read_bytes() for name in (
+        "check-live.cjs", "LIVE.md", "account-ticket.sql", "wrangler.live.example.toml",
+        "wrangler.live-registry.example.toml", "wrangler.status.example.toml",
         "README.md", "PHONE.md", "STREAM.md", "check.cjs", "check-phone.cjs", "check-stream.cjs",
         "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "REALTIME.md", "check-realtime.cjs",
         "wrangler.example.toml", "wrangler.phone.example.toml", "migrations/0001_phone.sql",
@@ -28,7 +30,8 @@ def check(file, source, revision, rebuilt=None):
     expected["REVISION"] = (revision + "\n").encode()
     namespaces = set()
     hosts = set()
-    for name in ("wrangler.example.toml", "wrangler.phone.example.toml", "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "wrangler.pool.example.toml", "wrangler.registry.example.toml"):
+    for name in ("wrangler.example.toml", "wrangler.phone.example.toml", "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "wrangler.pool.example.toml", "wrangler.registry.example.toml",
+                 "wrangler.live.example.toml", "wrangler.live-registry.example.toml", "wrangler.status.example.toml"):
         config = tomllib.loads(expected[name].decode("utf-8"))
         assert config["main"] == "build/index.js" and "routes" not in config and "route" not in config
         assert config["workers_dev"] is config["preview_urls"] is False
@@ -67,8 +70,36 @@ def check(file, source, revision, rebuilt=None):
             else:
                 assert "d1_databases" not in config
                 assert {k["binding"] for k in kv} == {"REVOCATIONS", "POOL_STORE"}
+        if name in {"wrangler.status.example.toml", "wrangler.live.example.toml", "wrangler.live-registry.example.toml"}:
+            public = {"main", "name", "compatibility_date", "workers_dev", "preview_urls", "vars"}
+            common = {"CATALOG_STATE", "ACCOUNT_SITE", "GATEWAY_HOST", "ENVIRONMENT", "PROVIDER", "POOL_ISSUER_ED25519"}
+            assert variables["ACCOUNT_SITE"] == "https://accounts.example.com"
+            assert variables["POOL_ISSUER_ED25519"] == "REPLACE_WITH_VERIFIED_GRANT_PUBLIC_KEY"
+            if name == "wrangler.status.example.toml":
+                assert set(config) == public | {"d1_databases"} and set(variables) == common
+                assert config["name"] == "devkey-private-status"
+                assert config["d1_databases"] == [{"binding": "ACCOUNT_DB", "database_name": "devkey-accounts",
+                    "database_id": "REPLACE_WITH_VERIFIED_ACCOUNT_DATABASE_ID"}]
+                assert variables["GATEWAY_HOST"] == "live.example.com"
+            else:
+                registry = name == "wrangler.live-registry.example.toml"
+                assert variables["GATEWAY_HOST"] not in hosts
+                assert set(config) == public | {"services", "ratelimits", "d1_databases" if registry else "kv_namespaces"}
+                assert config["services"] == [{"binding": "GRANT_STATUS", "service": "devkey-private-status"}]
+                assert {r["name"] for r in config["ratelimits"]} == {"CATALOG_LIMIT", "INGRESS_LIMIT"}
+                pins = {"POOL_SIGNER_ED25519"} | ({"POOL_REGISTRY_ID","POOL_MINIMUM_AT_MS"} if registry else {"POOL_DOCUMENT_SHA256"})
+                assert set(variables) == common | pins | {"POOL_COOLDOWN","POOL_ALLOW_PAID","POOL_ORIGIN"}
+                assert variables["POOL_COOLDOWN"] == "off" and variables["POOL_ORIGIN"] == "test"
+                assert variables["POOL_ALLOW_PAID"] == "false"
+                assert all(variables[k].startswith("REPLACE_WITH_") for k in pins)
+                assert len({variables[k] for k in pins | {"POOL_ISSUER_ED25519"}}) == len(pins)+1
+                if registry:
+                    assert config["d1_databases"] == [{"binding": "POOL_DB", "database_name": "devkey-live-registry",
+                        "database_id": "REPLACE_WITH_ISOLATED_POOL_DATABASE_ID", "migrations_dir": "pool-migrations"}]
+                else:
+                    assert config["kv_namespaces"] == [{"binding":"POOL_STORE", "id":"REPLACE_WITH_ISOLATED_POOL_ID"}]
         hosts.add(variables["GATEWAY_HOST"])
-        for counter in config["ratelimits"]:
+        for counter in config.get("ratelimits", []):
             namespace = counter["namespace_id"]
             assert namespace not in namespaces
             namespaces.add(namespace)
@@ -133,12 +164,18 @@ def test_rebuilt(file, source, revision, rebuilt):
 
 def negative_checks(file, source, revision):
     with zipfile.ZipFile(file) as z:
-        for bad in ("omit", "extra", "duplicate", "cooldown", "registry", "migration", "pool", "realtime", "sql", "wasm", "mode", "manifest", "revision"):
+        for bad in ("status","binding","live-index","omit", "extra", "duplicate", "cooldown", "registry", "migration", "pool", "realtime", "sql", "wasm", "mode", "manifest", "revision"):
             blob = io.BytesIO()
             with zipfile.ZipFile(blob, "w") as out:
                 for original in z.infolist():
                     item = copy.copy(original)
                     data = z.read(original)
+                    if bad == "status" and item.filename == "wrangler.status.example.toml":
+                        data = data.replace(b"workers_dev = false", b"workers_dev = true")
+                    if bad == "binding" and item.filename == "wrangler.live-registry.example.toml":
+                        data = data.replace(b"devkey-private-status", b"another-worker")
+                    if bad == "live-index" and item.filename == "account-ticket.sql":
+                        data = data.replace(b"(ticket)", b"(owner)")
                     if bad == "omit" and item.filename == "PHONE.md":
                         continue
                     if bad == "cooldown" and item.filename in {"wrangler.pool.example.toml", "wrangler.registry.example.toml"}:

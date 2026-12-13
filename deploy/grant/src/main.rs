@@ -20,7 +20,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use issuer-key DIR | init DIR | public DIR | read DIR | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE. See deploy/grant/README.md.";
+const USAGE: &str = "Use issuer-key DIR | init DIR | public DIR | read DIR | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -52,7 +52,7 @@ impl Enrollment {
             public_key,
         })
     }
-    fn statement(&self, site: &str, owner: &str, device: &str, enroll: bool) -> Result<String> {
+    fn verify(&self, site: &str, owner: &str, device: &str) -> Result<()> {
         if !grants::site(site)
             || !grants::id(owner)
             || !grants::id(device)
@@ -64,6 +64,24 @@ impl Enrollment {
         {
             return Err(INVALID);
         }
+        Ok(())
+    }
+
+    fn retire(&self, site: &str, owner: &str, device: &str, gid: &str) -> Result<String> {
+        self.verify(site, owner, device)?;
+        let ticket = gid
+            .strip_prefix("cg-")
+            .filter(|v| grants::id(v))
+            .ok_or(INVALID)?;
+        // Affect one reviewed ticket, never a later request, a sibling
+        // device, or the account session. Keep the terminal row for replay protection.
+        let key = &self.public_key;
+        Ok(format!(
+            "UPDATE catalog_grants SET state='denied',approval_session=NULL,approved_until=NULL WHERE owner='{owner}' AND device='{device}' AND ticket='{ticket}' AND state IN ('pending','approved','collected') AND issued<=unixepoch() AND expires>unixepoch() AND EXISTS (SELECT 1 FROM devices WHERE owner='{owner}' AND device='{device}' AND public_key='{key}') RETURNING 'cg-'||ticket AS grant_id;"
+        ))
+    }
+    fn statement(&self, site: &str, owner: &str, device: &str, enroll: bool) -> Result<String> {
+        self.verify(site, owner, device)?;
         // owner and device are canonical Base64URL. The public key was
         // validated as standard base64 and an uncompressed P-256 point.
         let key = &self.public_key;
@@ -154,6 +172,10 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [mode, site, owner, device, gid] if mode == "retire" => {
+            let e: Enrollment = decode(&bounded(io::stdin().lock())?)?;
+            e.retire(site, owner, device, gid)
+        }
         [mode, site, owner, device] if matches!(mode.as_str(), "enroll" | "revoke") => {
             let e: Enrollment = decode(&bounded(io::stdin().lock())?)?;
             e.statement(site, owner, device, mode == "enroll")

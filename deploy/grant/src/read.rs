@@ -314,6 +314,38 @@ mod tests {
     }
 
     #[test]
+    fn retirement_pins_the_full_catalog_ticket_and_enrollment() {
+        let p = Profile {
+            site: "https://accounts.example.org".into(),
+            owner: B64.encode([2; 32]),
+            target: target().0,
+        };
+        let e = Enrollment::new(&p, &SigningKey::random(&mut OsRng)).unwrap();
+        let ticket = B64.encode([1; 32]);
+        let gid = format!("cg-{ticket}");
+        let retire = |id: &str| e.retire(&p.site, &p.owner, &e.device, id);
+        let sql = retire(&gid).unwrap();
+        assert!(sql.starts_with("UPDATE catalog_grants SET state='denied'"));
+        assert!(sql.contains(&format!("ticket='{ticket}'")));
+        assert!(!sql.contains("UPDATE sessions") && !sql.contains("UPDATE devices"));
+        for bad in [
+            "cg-",
+            ticket.as_str(),
+            &format!("pg-{ticket}"),
+            &format!("{gid}="),
+            &format!("{gid}'"),
+        ] {
+            assert!(retire(bad).is_err());
+        }
+        assert!(e.retire(&p.site, &e.device, &e.device, &gid).is_err());
+        assert!(e.retire(&p.site, &p.owner, &ticket, &gid).is_err());
+        assert!(
+            e.retire("https://other.example.org", &p.owner, &e.device, &gid)
+                .is_err()
+        );
+    }
+
+    #[test]
     #[ignore = "requires two unpacked Workers and the isolated test bridge"]
     fn grant_client_with_packaged_workers() {
         let endpoint = std::env::var("DEVKEY_GRANT_TEST_ENDPOINT").unwrap();
@@ -332,9 +364,15 @@ mod tests {
             Transport {
                 loopback: Some(addr),
             },
-        )
-        .unwrap();
-        assert_eq!(ids, r#"["sample-v1"]"#);
+        );
+        match std::env::var("DEVKEY_GRANT_TEST_CASE").as_deref() {
+            Ok("deny") => assert_eq!(ids.unwrap_err(), DENIED),
+            Ok("in-flight") => assert_eq!(ids.unwrap_err(), LOST),
+            Ok("logout" | "account" | "device" | "snapshot" | "sessions" | "ticket") => {
+                assert_eq!(ids.unwrap(), r#"["sample-v1"]"#)
+            }
+            _ => panic!("unknown test case"),
+        }
         println!("Verified Rust client through both packaged Workers.");
     }
 }

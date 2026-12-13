@@ -254,6 +254,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 第六种模式可让受信管理员通过独立 D1 轮换已审核的签名密钥池。按 source/edge/REGISTRY.md 运行 `node check-registry.cjs`，按 source/deploy/pools/README.md 验证离线发布命令。只使用 pool-migrations，绝不能指向账号、手机或另一部署的 D1。保持默认关闭。发布记录需在库外留存，停用后请新建部署。
 
+第七和第八种模式分别在静态测试池和热更新测试池中逐次检查本站授权。请按 source/edge/LIVE.md 准备不对外开放的状态服务、GRANT_STATUS 服务绑定和账号库附加索引。先在网关包运行 `node check-live.cjs`。这些模式只适用于专用测试池。对指定票据执行单笔撤销的步骤见 source/deploy/grant/README.md。撤销提交后，下一次主库检查会阻止放行，已发往服务商的请求可能产生费用。
+
 两种密钥池模式可选开启单实例成员冷却。请先在已校验的独立网关解包目录运行 `node check-cooldown.cjs`，详见 source/edge/POOL.md。默认 POOL_COOLDOWN 为 off，启用后会在下一次独立请求中跳过暂时不可用的成员。不会自动重试当前请求。多个运行实例不共享此状态，请保留额度控制。
 
 ## 可选的真实外部请求
@@ -274,7 +276,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 在上线前按 source/deploy/admin/README.md 运行 check-site，核对迁移、表结构、触发器和五项汇总。恢复到独立隔离库后另用 check-restore，并提供原快照及停用记录核实的三个预期数值。两项检查都不会自动修改数据库、配置或流量。最多 4096 个账号的小型站点可加 --roster-stdin，通过文件重定向提供独立的私有名单。只有看到 roster=verified 才表示每个账号、注册公钥及停用状态也已核对。详情见 source/deploy/admin/README.md。
 
-可选的云端模型申请见 source/deploy/grant/README.md。独立的 Rust 命令需要从源码编译。先在隔离环境复测账号与网关，再登记设备。手机在独立部署账号设置中核对请求，批准后仅允许指定测试池的模型列表读取。签发默认关闭，需要专用密钥和撤销源。此处的手机批准无法操作 Mac 系统。
+可选的云端模型申请见 source/deploy/grant/README.md。独立的 Rust 命令需要从源码编译。先在隔离环境复测账号与网关，再登记设备。手机在独立部署账号设置中核对请求，批准后仅允许指定测试池的模型列表读取。签发默认关闭。使用专用密钥并选择一种撤销方式。实时检查见 source/edge/LIVE.md，需要额外账号库索引和私有状态服务绑定。原 KV 模式需另行维护撤销快照。用 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --live 在 source 目录复测时，按签发指南先准备 Rust 和 Node 依赖。此处的手机批准无法操作 Mac 系统。
 
 小范围试用可先将 D1 迁移至 0004，部署时将 REGISTRATION 设为 approved。新用户在真机「独立部署账号设置」中填入账号域名，点「复制本站账号 ID」。管理员核实身份和完整 ID 后，可按 source/deploy/admin/README.md 编译 devkey-accounts，先在本地演练，再选择线上账号操作。管理命令依赖 Wrangler 4.173.1 和对应的设备计划，支持查询、15 分钟注册批准、取消待用批准和停用。也可按账号包内说明使用 D1 控制台。用户再点「注册并登录」。换机会创建新账号，旧账号停用和 Mac 撤销配对需分别处理。
 
