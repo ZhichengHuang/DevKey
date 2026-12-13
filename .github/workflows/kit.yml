@@ -46,6 +46,9 @@ jobs:
           cargo fmt --manifest-path deploy/catalog/Cargo.toml --check
           cargo build --locked --manifest-path deploy/catalog/Cargo.toml
           python3 -I .github/kit/check-catalog.py
+          cargo fmt --manifest-path deploy/stream/Cargo.toml --check
+          cargo test --locked --manifest-path deploy/stream/Cargo.toml
+          cargo build --locked --manifest-path deploy/stream/Cargo.toml
           cargo fmt --manifest-path deploy/grant/Cargo.toml --check
           cargo test --locked --manifest-path deploy/grant/Cargo.toml
           cargo build --locked --manifest-path deploy/grant/Cargo.toml
@@ -71,6 +74,18 @@ jobs:
           tar -xzf "$tools/codex.tgz" -C "$tools" codex-aarch64-apple-darwin
           mv "$tools/codex-aarch64-apple-darwin" "$tools/codex"
           PATH="$tools:$PATH" python3 -I checks/codex-plugin.py "$RUNNER_TEMP/cli/debug/devkey"
+      - name: Verify the unpacked ad hoc arm64 CLI preview
+        run: bash .github/kit/mac-tools.sh
+      - name: Archive the separate Mac CLI preview
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: DevKey-Tools-macOS-arm64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/verified-tools/DevKey-Tools.zip
+            ${{ runner.temp }}/verified-tools/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
   assemble:
     needs: review-mac
     if: github.ref == 'refs/heads/main'

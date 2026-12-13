@@ -240,9 +240,13 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 成功时显示 Verified independent Worker rebuild 和网关的完整提交。检查覆盖三个编译输出文件和清单重算后的替换测试，不会部署或调用服务商。若失败，请保留原件和构建目录，不要上线。此步骤无需在日常使用的 Mac 上执行。
 
+## Apple Silicon 命令行工具包
+
+同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant 和 devkey-stream。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。两者使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
+
 ## 独立的文本流测试
 
-第三种模式仅用于单条 OpenAI 用户文本和最多 64 个输出 token，可能收费。只读令牌和手机模型列表签名无法请求生成。请勿复用账号、只读网关、签发公钥、撤销源或服务商密钥。先阅读 source/edge/STREAM.md，配置本地工具后，在独立网关解包目录运行 `node check-stream.cjs`。它使用模拟上游验证授权到期、断流和撤销，不调用真实服务商。客户端必须把缺少 [DONE] 视作中断。当前没有手机计费批准或 Mac 自动签发入口。
+文本流可选 OpenAI、xAI、DeepSeek 或 OpenRouter，每个实例只启用一个固定目标，限单条用户文本和最多 64 个输出 token，可能收费。只读令牌和手机模型列表签名无法请求生成。请勿复用账号、只读网关、签发公钥、撤销源或服务商密钥。先阅读 source/edge/STREAM.md，配置本地工具后，在独立网关解包目录运行 `node check-stream.cjs` 和 `node check-stream.cjs --providers`。源码内的 Rust 客户端和离线核对步骤详见 source/deploy/stream/README.md。测试使用模拟上游验证授权到期、断流和撤销，不调用真实服务商。客户端必须把缺少 [DONE] 视作中断。当前没有手机计费批准或 Mac 自动签发入口。
 
 ## 实时文本连接测试
 

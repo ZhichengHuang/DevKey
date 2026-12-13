@@ -36,7 +36,9 @@ xAI、DeepSeek、OpenRouter、Gemini 各 16 组。8 组转发的方法、完整 
 
 其中 450 秒案例体现上游验签时的时间宽限。DevKey 严格限制 exp 与 iat 的差值并要求时钟同步。路径和查询限制也有意收紧。对照时两边都只会访问本地虚构服务商。测试通过不代表真实的 Cloudflare 路由、全局限流、服务商账号或 KV 多地传播已验收。
 
-## 15 组文本流对照
+## 60 组文本流对照
+
+OpenAI、xAI、DeepSeek、OpenRouter 各运行下表的 15 组。OpenAI 发送 max_completion_tokens，其余三家发送 max_tokens。OpenRouter 使用组织和模型组合名称，上游路径包含 /api 前缀。每个实例分别固定一种模式、专用密钥、模型和完整受众。四家合计 8 组转发一致、20 组共同拒绝、28 组 DevKey 额外拒绝、4 组中途撤销行为不同。[Rust 客户端](../deploy/stream/README.md)另有 32 组测试，限定单值受众且输出前等待完整结束标记。
 
 用 [独立流式模式](../edge/STREAM.md) 和相同版本的上游 Worker，分别在隔离的 workerd 中运行。两者都只连接本地模拟服务商，使用上游签发的临时 sk1。为原版配置只允许 POST 到 /v1/chat/completions 前缀，受众为整个网关 HTTPS 接口地址，签名上限 120 秒。两者均接收同一组请求和凭据，测试中的 KV 使用独立副本。
 
@@ -53,6 +55,7 @@ xAI、DeepSeek、OpenRouter、Gemini 各 16 组。8 组转发的方法、完整 
 
 ```sh
 node checks/shipkey-edge.cjs /path/to/trusted/shipkey /path/to/unpacked/edge --stream
+node checks/shipkey-edge.cjs /path/to/trusted/shipkey /path/to/unpacked/edge --stream-providers
 ```
 
 ## 11 组实时连接对照

@@ -36,7 +36,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/catalog deploy/pools deploy/review deploy/grant; do
+  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/catalog deploy/pools deploy/review deploy/grant deploy/stream; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
@@ -221,6 +221,14 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   )
   (
     export NODE_PATH="${NODE_PATH:-$RUNNER_TEMP/worker-tools/node_modules}"
+    for check in paid_routes_pin_provider_path_secret_and_token_field \
+        compatible_stream_hides_reasoning_and_allows_one_usage_trailer_after_finish \
+        tests::only_exact_single_target_grants_are_sent \
+        tests::interrupted_streams_and_credential_echoes_never_release_text; do
+      grep -Fxq "test $check ... ok" "$work/tests.log"
+    done
+    node deploy/stream/check.cjs "$work/independent/edge" | tee "$work/stream-client.log"
+    grep -Fxq 'Verified 32 Rust stream client cases with four isolated gateway targets and 20 simulated forwards.' "$work/stream-client.log"
     cp edge/account-ticket.sql "$work/independent/edge/"
     cp -R edge/pool-migrations "$work/independent/edge/"
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs") | tee "$work/live-status.log"

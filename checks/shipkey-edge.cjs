@@ -125,11 +125,14 @@ async function compare(api, key, provider) {
   }
 }
 // Keep streaming totals separate from the original model-list baseline.
-async function compareStream(api,key){
-  const site="https://stream.example.com", url=site+"/openai/v1/chat/completions";
-  const model="example-text", secret="synthetic_stream_secret", id="cg-11111111111111111111";
-  const input={model,stream:true,max_completion_tokens:32,messages:[{role:"user",content:"测试"}]};
-  const rules=[{key:key.x,gidPrefix:"cg-",maxSeconds:120,providers:["openai"],audience:url}];
+async function compareStream(api,key,provider="openai"){
+  const origin={openai:"https://api.openai.com",xai:"https://api.x.ai",deepseek:"https://api.deepseek.com",openrouter:"https://openrouter.ai/api"}[provider];
+  const openai=provider==="openai", limit=openai?"max_completion_tokens":"max_tokens";
+  const binding=provider.toUpperCase()+"_API_KEY";
+  const site="https://stream.example.com", url=site+"/"+provider+"/v1/chat/completions";
+  const model=provider==="openrouter"?"org/example-text":"example-text", secret="synthetic_stream_secret", id="cg-11111111111111111111";
+  const input={model,stream:true,[limit]:32,messages:[{role:"user",content:"测试"}]};
+  const rules=[{key:key.x,gidPrefix:"cg-",maxSeconds:120,providers:[provider],audience:url}];
   const workers=[],calls=[[],[]],release=[];
   const counts={matching:0,shared:0,stricter:0,interrupted:0};
   const delta=(content,finish_reason=null)=>"data: "+JSON.stringify({
@@ -147,10 +150,10 @@ async function compareStream(api,key){
           {type:"ESModule",path:resolve(build,"index.js")},
           {type:"CompiledWasm",path:resolve(build,"index_bg.wasm")}
         ],
-        bindings:original?{OPENAI_API_KEY:secret,GRANT_PUBLIC_KEYS:JSON.stringify(rules),
-          PROVIDERS:JSON.stringify({openai:{allow:[{methods:["POST"],path:"/v1/chat/completions"}]}}),
+        bindings:original?{[binding]:secret,GRANT_PUBLIC_KEYS:JSON.stringify(rules),
+          PROVIDERS:JSON.stringify({[provider]:{allow:[{methods:["POST"],path:"/v1/chat/completions"}]}}),
           REVOCATION_STORE_MAX_AGE_SECONDS:"120"}:{GATEWAY_HOST:"stream.example.com",ENVIRONMENT:"demo",
-          CATALOG_STATE:"chat-stream",CHAT_MODEL:model,STREAM_ISSUER_ED25519:key.x,STREAM_OPENAI_API_KEY:secret},
+          CATALOG_STATE:openai?"chat-stream":"chat-"+provider,CHAT_MODEL:model,STREAM_ISSUER_ED25519:key.x,["STREAM_"+binding]:secret},
         kvNamespaces:["REVOCATIONS"],
         ratelimits:{CHAT_LIMIT:{namespace_id:"10766",simple:{limit:30,period:60}},
           INGRESS_LIMIT:{namespace_id:"10767",simple:{limit:60,period:60}}},
@@ -170,7 +173,7 @@ async function compareStream(api,key){
       pause=kind==="interrupted";
       const now=Math.floor(Date.now()/1000);
       const token=await api.signGatewayToken(key,{v:1,gid:id,env:"demo",iat:now-1,exp:now+90,
-        p:["openai"],aud:url,kid:key.kid,...claims});
+        p:[provider],aud:url,kid:key.kid,...claims});
       for(const [i,worker] of workers.entries()){
         const expected=kind==="matching" || pause || (kind==="stricter" && i===0);
         const result=await worker.dispatchFetch(url+suffix,{method:"POST",body:JSON.stringify({...input,...params}),
@@ -204,22 +207,22 @@ async function compareStream(api,key){
       }
       if(kind==="matching" || pause) {
         assert.deepEqual(calls[0],calls[1]);
-        assert.deepEqual(calls[1][0],["POST","https://api.openai.com/v1/chat/completions","Bearer "+secret,{...input,...params}]);
+        assert.deepEqual(calls[1][0],["POST",origin+"/v1/chat/completions","Bearer "+secret,{...input,...params}]);
       }
       calls.forEach(c=>c.length=0);
       counts[kind]++;
     }
     await compareOne("matching");
-    await compareOne("matching",{aud:[site,url]},{max_completion_tokens:64});
+    await compareOne("matching",{aud:[site,url]},{[limit]:64});
     for(const change of [{aud:site},{gid:revoked},{gid:"other-00000000000000"},{p:["anthropic"]},{exp:Math.floor(Date.now()/1000)-2}])
       await compareOne("shared",change);
-    for(const change of [{model:"different"},{max_completion_tokens:65},{tools:[]},{stream:false},
+    for(const change of [{model:"different"},{[limit]:65},{tools:[]},{stream:false},
                          {messages:[{role:"system",content:"different"}]}])await compareOne("stricter",{},change);
     await compareOne("stricter",{env:"other"});
     await compareOne("stricter",{},{},"?debug=yes");
     await compareOne("interrupted");
     assert.deepEqual(counts,{matching:2,shared:5,stricter:7,interrupted:1});
-    console.log("Verified 15 ShipKey stream comparisons: 2 matching forwards, 5 shared denials, 7 stricter requests and 1 mid-stream revocation difference.");
+    if(openai)console.log("Verified 15 ShipKey stream comparisons: 2 matching forwards, 5 shared denials, 7 stricter requests and 1 mid-stream revocation difference.");
   }finally{
     await Promise.all(workers.map(w=>w.dispose()));
   }
@@ -363,6 +366,11 @@ async function main() {
   const key=await api.importSigningKey(privateKey.export({type:"pkcs8",format:"der"}).toString("base64"));
   if(process.argv[4]==="--realtime")return compareRealtime(api,key,false);
   if(process.argv[4]==="--realtime-default-cache")return compareRealtime(api,key,true);
+  if(process.argv[4]==="--stream-providers"){
+    for(const provider of ["xai","deepseek","openrouter"])await compareStream(api,key,provider);
+    console.log("Verified 45 additional ShipKey stream comparisons: 6 matching forwards, 15 shared denials, 21 stricter requests and 3 mid-stream revocation differences.");
+    return;
+  }
   if(process.argv[4]==="--stream")return compareStream(api,key);
   if(process.argv[4]==="--providers"){
     for(const p of ["xai","deepseek","openrouter","gemini"])await compare(api,key,p);
