@@ -94,6 +94,7 @@ async function run(provider,variant){
       assert(!(await r.text()).includes(key));
     }
     if(["disabled","missing"].includes(variant))return await send({expected:503});
+    if(variant==="limited")await require("./check-window.cjs").sameMinute();
     const answer=await (await send()).text();
     assert(answer.includes("你好🙂")&&answer.endsWith(done)&&!answer.includes(key));
     if(variant==="limited")return await send({expected:429});

@@ -18,7 +18,7 @@ bash rebuild.sh "$work/isolated"
 git diff --quiet HEAD -- Cargo.lock
 cp "$work/isolated/edge/build/"{index.js,index_bg.wasm,package.json} "$stage/build/"
 cp -R pool-migrations migrations "$stage/"
-cp check.cjs check-phone.cjs check-cooldown.cjs check-live.cjs LIVE.md review-spent.sql account-ticket.sql wrangler.status.example.toml wrangler.live.example.toml wrangler.live-registry.example.toml check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
+cp check.cjs check-window.cjs check-phone.cjs check-cooldown.cjs check-live.cjs LIVE.md review-spent.sql account-ticket.sql wrangler.status.example.toml wrangler.live.example.toml wrangler.live-registry.example.toml check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
 printf '%s\n' "$revision" > "$stage/REVISION"
 (
   cd "$stage"
@@ -31,7 +31,7 @@ printf '%s\n' "$revision" > "$stage/REVISION"
   for config in wrangler.{pool,registry}.example.toml; do
     grep -qx 'POOL_COOLDOWN = "off"' "$config"
   done
-  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-cooldown.cjs check-live.cjs LIVE.md review-spent.sql account-ticket.sql wrangler.status.example.toml wrangler.live.example.toml wrangler.live-registry.example.toml check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql pool-migrations/0001_pool.sql build/*)
+  files=(LICENSE README.md PHONE.md REVISION check.cjs check-window.cjs check-phone.cjs check-cooldown.cjs check-live.cjs LIVE.md review-spent.sql account-ticket.sql wrangler.status.example.toml wrangler.live.example.toml wrangler.live-registry.example.toml check-registry.cjs REGISTRY.md wrangler.registry.example.toml check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql pool-migrations/0001_pool.sql build/*)
   sha256sum "${files[@]}" > SHA256SUMS
   chmod 0644 SHA256SUMS "${files[@]}"
   touch -d "@$(git -C "$OLDPWD" show -s --format=%ct HEAD)" SHA256SUMS "${files[@]}"
@@ -62,6 +62,7 @@ unzip -q "$out/DevKey-edge.zip" -d "$work/install"
   grep -Fxq 'Verified 52 isolated registry requests and 24 single forwards.' "$work/registry-cases"
   node check-pool.cjs | tee "$work/pool-cases"
   grep -Fxq 'Verified 140 isolated pool requests and 84 single forwards.' "$work/pool-cases"
+  node check-window.cjs
   node check-realtime.cjs | tee "$work/ws-cases"
   grep -Fxq 'Verified 48 isolated realtime WebSocket handshakes.' "$work/ws-cases"
   node check-stream.cjs | tee "$work/stream-cases"
