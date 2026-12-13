@@ -25,6 +25,7 @@ mod binding;
 mod codex_config;
 mod deploy;
 mod devices;
+mod first_install;
 mod grant_mcp;
 #[path = "../install.rs"]
 mod install;
@@ -919,9 +920,18 @@ async fn main() -> Result<()> {
     }
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     ensure!(
-        (uid() == 0) == (system && matches!(cmd, "serve" | "replace-phone")),
-        "root is required and allowed only for system serve or offline system replace-phone"
+        (uid() == 0) == (system && matches!(cmd, "serve" | "replace-phone" | "install-policy")),
+        "root is required and allowed only for system serve, first install-policy or offline system replace-phone"
     );
+    match cmd {
+        "pack-policy" if !system && args.len() == 1 => return first_install::pack(),
+        "verify-policy" if !system => return first_install::from_input(&args[1..], false),
+        "install-policy" if system => return first_install::from_input(&args[1..], true),
+        "install-policy" | "pack-policy" | "verify-policy" => {
+            bail!("check policy command arguments and system mode")
+        }
+        _ => (),
+    }
     if cmd == "review-policy" {
         ensure!(
             !system && args.len() == 1,
@@ -1159,7 +1169,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | review-policy (offline system candidates in current directory) | vault plan|refs|check ENV | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault plan|refs|check ENV | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

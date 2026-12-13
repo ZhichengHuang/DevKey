@@ -5,7 +5,7 @@ use crate::{MAX, storage, uid};
 use anyhow::{Result, anyhow, ensure};
 use devkey::{Config, system_capabilities};
 use devkey_protocol::{Network, phone_keys};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
@@ -29,7 +29,12 @@ pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-pub fn review() -> Result<()> {
+pub(crate) struct Candidate {
+    pub config: Vec<u8>,
+    pub network: Option<Vec<u8>>,
+}
+
+pub fn stage() -> Result<Candidate> {
     let dir = fs::metadata(".")?;
     ensure!(
         dir.uid() == uid() && dir.mode() & 0o7777 == 0o700,
@@ -44,37 +49,53 @@ pub fn review() -> Result<()> {
         }
     }
 
-    let data = input("config.json")?;
-    let config: Config =
-        serde_json::from_slice(&data).map_err(|_| anyhow!("invalid config.json layout"))?;
-    config.validate(true).map_err(|_| {
-        anyhow!("check config.json: Mac ID, project, system service and distinct phone keys")
-    })?;
-    ensure!(
-        config.uid == uid(),
-        "config.json UID must match the intended user running this review"
-    );
-    let (_, phone_id) = phone_keys(&config.reader, &config.approver)?;
-    let mut hashes = json!({"config.json":digest(&data)});
-    let network: Vec<Network> = if has_network {
-        let bytes = input("network.json")?;
-        hashes["network.json"] = json!(digest(&bytes));
-        serde_json::from_slice(&bytes).map_err(|_| anyhow!("invalid network.json layout"))?
-    } else {
-        vec![]
+    let candidate = Candidate {
+        config: input("config.json")?,
+        network: has_network.then(|| input("network.json")).transpose()?,
     };
-    let capabilities = system_capabilities(&config, &network)?;
-    ensure!(
+    Ok(candidate)
+}
+
+impl Candidate {
+    pub fn report(&self, owner: u32) -> Result<Value> {
+        let data = &self.config;
+        let config: Config =
+            serde_json::from_slice(data).map_err(|_| anyhow!("invalid config.json layout"))?;
+        config.validate(true).map_err(|_| {
+            anyhow!("check config.json: Mac ID, project, system service and distinct phone keys")
+        })?;
+        ensure!(
+            config.uid == owner,
+            "config.json UID must match the intended user"
+        );
+        let (_, phone_id) = phone_keys(&config.reader, &config.approver)?;
+        let mut hashes = json!({"config.json":digest(data)});
+        let network: Vec<Network> = if let Some(bytes) = &self.network {
+            hashes["network.json"] = json!(digest(bytes));
+            serde_json::from_slice(bytes).map_err(|_| anyhow!("invalid network.json layout"))?
+        } else {
+            vec![]
+        };
+        let capabilities = system_capabilities(&config, &network)?;
+        ensure!(
         !network.iter().any(
             |n| matches!(n, Network::Vpn { uuid } if uuid=="00000000-0000-4000-8000-000000000001")
         ),
         "replace the preview VPN placeholder in network.json or remove that target"
     );
-    let report = json!({
-        "scope":"systemCandidate", "offline":true,
-        "uid":config.uid, "project":config.project, "mac":config.mac,
-        "phoneId":phone_id, "sha256":hashes, "capabilities":capabilities
-    });
-    println!("{}", serde_json::to_string_pretty(&report)?);
+        let report = json!({
+            "scope":"systemCandidate", "offline":true,
+            "uid":config.uid, "project":config.project, "mac":config.mac,
+            "phoneId":phone_id, "sha256":hashes, "capabilities":capabilities
+        });
+        Ok(report)
+    }
+}
+
+pub fn review() -> Result<()> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&stage()?.report(uid())?)?
+    );
     Ok(())
 }

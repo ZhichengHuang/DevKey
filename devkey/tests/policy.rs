@@ -220,3 +220,90 @@ fn policy_review_rejects_unsafe_files_and_never_processes_pending_recovery() {
     );
     assert_eq!(fs::read_dir(&stage.0).unwrap().count(), 3);
 }
+
+#[test]
+fn private_transfer_matches_review_and_never_installs_in_user_mode() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let stage = Stage::new();
+    let output = Stage::new();
+    let c = system();
+    let cmd = |name: &str| {
+        let mut cmd = Command::new(
+            std::env::var_os("DEVKEY_TEST_HELPER")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_devkey").into()),
+        );
+        cmd.env_clear().current_dir(&stage.0).arg(name);
+        cmd
+    };
+    for network in [false, true] {
+        if network {
+            stage.write("network.json", br#"[{"kind":"dns","service":"Wi-Fi"}]"#);
+        }
+        let review = stage.report(&c);
+        let path = output
+            .0
+            .join(if network { "with.policy" } else { "no.policy" });
+        let file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        assert!(
+            cmd("pack-policy")
+                .stdout(file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let refused = cmd("pack-policy").output().unwrap();
+        assert!(!refused.status.success() && refused.stdout.is_empty());
+        let owner = c.uid.to_string();
+        let args = [
+            owner.as_str(),
+            review["sha256"]["config.json"].as_str().unwrap(),
+            review["sha256"]["network.json"].as_str().unwrap_or("none"),
+        ];
+        let run = || {
+            cmd("verify-policy")
+                .args(args)
+                .stdin(fs::File::open(&path).unwrap())
+                .output()
+                .unwrap()
+        };
+        let out = run();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            review
+        );
+        assert!(
+            !cmd("--system")
+                .arg("install-policy")
+                .args(args)
+                .stdin(fs::File::open(&path).unwrap())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            !cmd("install-policy")
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!run().status.success());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.push(b' ');
+        fs::write(&path, bytes).unwrap();
+        let rejected = run();
+        assert!(!rejected.status.success() && rejected.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&rejected.stderr).contains(&c.reader));
+    }
+}
