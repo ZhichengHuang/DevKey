@@ -213,3 +213,69 @@ impl Receipt {
         Ok(row)
     }
 }
+
+/// Separate consent for one inactive version of a closed accounts Worker.
+/// No account-wide role, inherited bindings, migrations, deployment or DNS.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stage {
+    pub account: String,
+    pub script: String,
+    pub database: String,
+    pub namespace: String,
+}
+impl Stage {
+    pub fn validate(&self) -> Result<()> {
+        let db = uuid::Uuid::parse_str(&self.database)?;
+        let ns: u32 = self.namespace.parse()?;
+        ensure!(
+            hex(&self.account, 32)
+                && hex(&self.script, 32)
+                && self.account != self.script
+                && !db.is_nil()
+                && db.to_string() == self.database
+                && ns > 0
+                && ns.to_string() == self.namespace,
+            "invalid staging scope"
+        );
+        Ok(())
+    }
+    pub fn encode(&self, req: &Request) -> Result<String> {
+        self.validate()?;
+        ensure!(req.attempt == 1, "first build required");
+        let value = format!(
+            "dk-stage-1:{}:{}:{}:{}:{}",
+            self.account,
+            self.script,
+            self.database,
+            self.namespace,
+            req.encode()?
+        );
+        ensure!(value.len() <= LIMIT, "oversized request");
+        Ok(value)
+    }
+    pub fn parse(text: &str) -> Result<(Self, Request)> {
+        ensure!(text.len() <= LIMIT, "oversized request");
+        let parts = text.splitn(6, ':').collect::<Vec<_>>();
+        let ["dk-stage-1", account, script, database, namespace, value] = parts.as_slice() else {
+            bail!("unexpected format")
+        };
+        let stage = Self {
+            account: account.to_string(),
+            script: script.to_string(),
+            database: database.to_string(),
+            namespace: namespace.to_string(),
+        };
+        let req = Request::parse(value)?;
+        ensure!(stage.encode(&req)? == text, "unexpected scope");
+        Ok((stage, req))
+    }
+    pub fn message(&self, request: &Request, decision: Decision, at: u64) -> Result<String> {
+        ensure!(request.pending_at(at), "invalid decision time");
+        Ok(format!(
+            "devkey.deployment.v1\nstage-accounts-version\n{BRANCH}\n{WORKFLOW}\nindividual-workers-editor-120s\nclosed-no-traffic\n{}\n{}\n{at}",
+            self.encode(request)?,
+            decision.action()
+        ))
+    }
+}

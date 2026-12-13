@@ -2,13 +2,16 @@
 //! accept a signing payload from the pasteboard without rebuilding it.
 use super::{enclave, now};
 use anyhow::{Result, ensure};
-use devkey_protocol::deployment::{APPROVED, BRANCH, Decision, Receipt, Request, WORKFLOW, digest};
+use devkey_protocol::deployment::{
+    APPROVED, BRANCH, Decision, Receipt, Request, Stage, WORKFLOW, digest,
+};
 use nsh_base::{button, theme};
 use nsh_core::{platform::Lifecycle, prelude::*, time::Instant};
 
 #[derive(Clone, PartialEq)]
 struct Review {
     request: Request,
+    stage: Option<Stage>,
     seen: u64,
     opened: Instant,
 }
@@ -19,7 +22,13 @@ fn fingerprint(create: bool) -> Result<(String, String)> {
 }
 impl Review {
     fn load(text: &str) -> Result<Self> {
-        let request = Request::parse(text.strip_suffix('\n').unwrap_or(text))?;
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let (request, stage) = if text.starts_with("dk-stage-1:") {
+            let (stage, request) = Stage::parse(text)?;
+            (request, Some(stage))
+        } else {
+            (Request::parse(text)?, None)
+        };
         let seen = now();
         ensure!(
             request.pending_at(seen) && request.rule.reviewer == fingerprint(false)?.1,
@@ -27,6 +36,7 @@ impl Review {
         );
         Ok(Self {
             request,
+            stage,
             seen,
             opened: nsh_core::time::now(),
         })
@@ -51,7 +61,10 @@ impl Review {
         );
         let at = now();
         ensure!(self.live(at), "stale request");
-        let message = self.request.message(decision, at)?;
+        let message = match &self.stage {
+            Some(stage) => stage.message(&self.request, decision, at)?,
+            None => self.request.message(decision, at)?,
+        };
         let start = nsh_core::time::now();
         let signature = enclave::release_sign(message.as_bytes())?;
         let after = now();
@@ -87,10 +100,12 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
     let owner = Owner::current();
     let row = signal(None::<Review>);
     let busy = signal(false);
+    let confirming = signal(false);
     let epoch = signal(0u64);
     let note = signal(String::new());
     let clear = move || {
         row.set(None);
+        confirming.set(false);
         epoch.set(epoch.get().wrapping_add(1));
     };
     effect(move || {
@@ -173,6 +188,7 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
     };
     let decision = move |review: Review, action: Decision| {
         let approve = action == Decision::Approve;
+        let stage = review.stage.is_some();
         button()
             .p_3()
             .items_center()
@@ -190,6 +206,10 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                     return;
                 }
                 busy.set(true);
+                if approve && stage && !confirming.get() {
+                    busy.set(false);
+                    return;
+                }
                 let signed = review.decide(action);
                 let same = active() && row.get().as_ref() == Some(&review);
                 clear();
@@ -221,7 +241,9 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                 }
             })
             .child(
-                text(if approve {
+                text(if approve && stage {
+                    "签名允许上传候选版本"
+                } else if approve {
                     "签名批准此构件"
                 } else {
                     "签名拒绝此提交"
@@ -241,12 +263,21 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                 if !busy.get(){clear();open.set(false);}
             }).child(text("返回 DevKey")))
             .child(text("账号服务发布").text_size(px(24.)).font_weight(FontWeight::SEMIBOLD))
-            .child(text("离线核对 DevKey-accounts.zip。申请来源未经认证，请独立核对站点、GitHub 运行和摘要。签名不会部署服务。"))
+            .child(text("离线核对 DevKey-accounts.zip。请独立核对来源、权限、目标和摘要。普通导出只生成副本，候选版本审批会授权上传到 Cloudflare。"))
             .child(text(move || note.get()))
             .child(dynamic(move ||{
                 let mut body=view().gap_3();
                 if let Some(review)=row.get(){
                     let r=&review.request;
+                    if let Some(scope)=&review.stage{
+                        body=body
+                            .child(text("上传 Cloudflare 候选版本").font_weight(FontWeight::SEMIBOLD))
+                            .child(text("允许发布机申请单个 Worker 的编辑权限，最长 120 秒。权限可修改该服务及密钥。DevKey 仅上传一次，不切流量，不改域名或迁移数据。"))
+                            .child(text(format!("Cloudflare 账号\n{}\n脚本 ID\n{}",wrap(&scope.account),wrap(&scope.script))))
+                            .child(text(format!("D1 数据库\n{}\n限流命名空间 {}\n关闭注册，每分钟 30 次。",wrap(&scope.database),scope.namespace)));
+                    }else{
+                        body=body.child(text("仅导出本地 ZIP"));
+                    }
                     body=body
                         .child(text(format!("目标域名\n{}\nWorker\n{}",wrap(&r.rule.host),wrap(&r.rule.worker))))
                         .child(text(format!("GitHub\n{}\n{BRANCH}\n{WORKFLOW}\n运行 {} · 第 {} 次",wrap(&r.rule.repository),r.run,r.attempt)))
@@ -254,8 +285,16 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                         .child(text(format!("申请\n{}",wrap(&r.id))))
                         .child(text(move || format!("剩余核对时间 {} 分 {} 秒",remaining.get()/60,remaining.get()%60)))
                         .child(text("批准仅一次，签名后最多 5 分钟有效。拒绝会阻止此规则再次申请同一提交。只交回一个决定，发布端以首次有效决定为准。"))
-                        .child(decision(review.clone(),Decision::Approve))
-                        .child(decision(review,Decision::Reject))
+                        ;
+                    if review.stage.is_some() && !confirming.get(){
+                        let expected=review.clone();
+                        body=body.child(button().p_3().disabled(move ||busy.get()).on_press(move ||{
+                            if active() && !busy.get() && row.get().as_ref()==Some(&expected){confirming.set(true)}
+                        }).child(text("已核对账号和脚本，继续")));
+                    }else{
+                        body=body.child(decision(review.clone(),Decision::Approve));
+                    }
+                    body=body.child(decision(review,Decision::Reject))
                         .child(button().p_3().disabled(move ||busy.get()).on_press(move ||{if !busy.get(){clear();}}).child(text("取消核对")));
                 }else{
                     body=body.child(button().p_3().rounded(px(10.)).bg(move || theme().secondary)
@@ -284,7 +323,10 @@ pub(super) mod tests {
         static EXPIRE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
     pub fn release_sign(input: &[u8]) -> Result<Vec<u8>> {
-        assert!(input.starts_with(b"devkey.deployment.v1\nreview-accounts-zip\n"));
+        assert!(
+            input.starts_with(b"devkey.deployment.v1\nreview-accounts-zip\n")
+                || input.starts_with(b"devkey.deployment.v1\nstage-accounts-version\n")
+        );
         if EXPIRE.replace(false) {
             let clock = nsh_core::time::current();
             assert!(clock.is_manual());
@@ -364,6 +406,112 @@ pub(super) mod tests {
         app.press("返回 DevKey").unwrap();
         app.wait_for("刷新申请").unwrap();
         assert!(net.requests().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn staging_uses_distinct_consent_and_binds_every_cloud_resource() -> Result<()> {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                crate::App,
+            >()))
+            .unwrap();
+        app.wait_for("离线发布审批").unwrap();
+        app.press("离线发布审批").unwrap();
+        app.wait_for("粘贴发布申请").unwrap();
+        let req = Request {
+            attempt: 1,
+            ..sample()
+        };
+        let stage = Stage {
+            account: "ab".repeat(16),
+            script: "cd".repeat(16),
+            database: "10203040-1020-3040-1020-304050607080".into(),
+            namespace: "9921".into(),
+        };
+        let wire = stage.encode(&req)?;
+        assert!(Request::parse(&wire).is_err());
+        assert!(Stage::parse(&wire.replace("9921", "09921")).is_err());
+        assert!(Stage::parse(&wire.replace(&stage.script, "*")).is_err());
+        app.set_clipboard(Some(wire.clone()));
+        app.press("粘贴发布申请").unwrap();
+        app.wait_for("上传 Cloudflare 候选版本").unwrap();
+        app.wait_for(&format!(
+            "text:Cloudflare 账号\n{}\n脚本 ID\n{}",
+            wrap(&stage.account),
+            wrap(&stage.script)
+        ))
+        .unwrap();
+        assert!(!app.shows("签名批准此构件") && !app.shows("签名允许上传候选版本"));
+        app.press("已核对账号和脚本，继续").unwrap();
+        app.wait_for("签名允许上传候选版本").unwrap();
+        assert_eq!(app.screen().clipboard(), Some(wire.as_str()));
+        app.press("签名允许上传候选版本").unwrap();
+        app.wait_for("text:已复制批准签名。请通过可信渠道交给发布端并核实状态。")
+            .unwrap();
+        let receipt = Receipt::parse(app.screen().clipboard().unwrap())?;
+        let sig = Signature::from_der(&receipt.signature)?;
+        let valid = |msg: String| key().verifying_key().verify(msg.as_bytes(), &sig).is_ok();
+        assert!(valid(stage.message(&req, Decision::Approve, receipt.at)?));
+        assert!(!valid(req.message(Decision::Approve, receipt.at)?));
+        for field in 0..4 {
+            let mut other = stage.clone();
+            match field {
+                0 => other.account = "ef".repeat(16),
+                1 => other.script = "ee".repeat(16),
+                2 => other.database.replace_range(0..1, "9"),
+                _ => other.namespace = "9922".into(),
+            }
+            assert!(!valid(other.message(
+                &req,
+                Decision::Approve,
+                receipt.at
+            )?));
+        }
+        app.set_clipboard(Some(wire));
+        app.press("粘贴发布申请").unwrap();
+        app.wait_for("已核对账号和脚本，继续").unwrap();
+        assert!(!app.shows("签名允许上传候选版本"));
+        app.press("签名拒绝此提交").unwrap();
+        app.wait_for("text:已复制拒绝签名。请通过可信渠道交给发布端并核实状态。")
+            .unwrap();
+        let no = Receipt::parse(app.screen().clipboard().unwrap())?;
+        assert_eq!(no.decision, Decision::Reject);
+        key().verifying_key().verify(
+            stage.message(&req, no.decision, no.at)?.as_bytes(),
+            &Signature::from_der(&no.signature)?,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "isolated stage command regression with a disposable key"]
+    fn stage_fixture_with_private_cli() -> Result<()> {
+        let message = std::env::var("DEVKEY_TEST_STAGE_MESSAGE")?;
+        let (stage, request) = Stage::parse(&message)?;
+        ensure!(
+            request.rule.host == "accounts.example.org"
+                && request.rule.repository == "owner/project"
+                && stage.account == "ab".repeat(16),
+            "not an isolated test request"
+        );
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                crate::App,
+            >()))
+            .unwrap();
+        app.wait_for("离线发布审批").unwrap();
+        app.press("离线发布审批").unwrap();
+        app.wait_for("粘贴发布申请").unwrap();
+        app.set_clipboard(Some(message));
+        app.press("粘贴发布申请").unwrap();
+        app.wait_for("已核对账号和脚本，继续").unwrap();
+        app.press("已核对账号和脚本，继续").unwrap();
+        app.wait_for("签名允许上传候选版本").unwrap();
+        app.press("签名允许上传候选版本").unwrap();
+        app.wait_for("text:已复制批准签名。请通过可信渠道交给发布端并核实状态。")
+            .unwrap();
+        println!("TEST_STAGE_RECEIPT={}", app.screen().clipboard().unwrap());
         Ok(())
     }
 
