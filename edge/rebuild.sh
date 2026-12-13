@@ -18,11 +18,14 @@ for crate in edge gateway protocol; do
   cp "../$crate/Cargo.toml" "$work/$crate/"
   cp -R "../$crate/src" "$work/$crate/"
 done
+mkdir "$work/edge/pools"
+cp pools/Cargo.toml "$work/edge/pools/"
+cp -R pools/src "$work/edge/pools/"
 cp Cargo.lock "$work/edge/"
 cp Cargo.lock "$work/"
 # Make both local path dependencies relative to the workspace root for Cargo's
 # crate identity calculation. They must not introduce workspace dev dependencies.
-printf '%s\n' '[workspace]' 'members=["edge"]' 'exclude=["gateway","protocol"]' 'resolver="3"' >"$work/Cargo.toml"
+printf '%s\n' '[workspace]' 'members=["edge"]' 'exclude=["gateway","protocol","edge/pools"]' 'resolver="3"' >"$work/Cargo.toml"
 cd "$work/edge"
 export CARGO_TARGET_DIR="$work/target"
 home=${CARGO_HOME:-$HOME/.cargo}

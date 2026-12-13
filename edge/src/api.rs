@@ -21,19 +21,37 @@ async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
 }
 
 async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
-    match env.var("CATALOG_STATE")?.to_string().as_str() {
+    let pooled = match env.var("CATALOG_STATE")?.to_string().as_str() {
         "realtime-text" => return realtime::serve(req, env, ctx).await,
         "chat-stream" => return stream::serve(req, env).await,
         "phone" => return phone::serve(req, env).await,
-        "enabled" => {}
+        "enabled" => false,
+        "pool-catalog" => true,
         _ => return failure(503),
-    }
-    let Some(route) = Route::new(
-        &env.var("GATEWAY_HOST")?.to_string(),
-        &env.var("ENVIRONMENT")?.to_string(),
-        &env.var("PROVIDER")?.to_string(),
-        &env.var("ISSUER_ED25519")?.to_string(),
-    ) else {
+    };
+    let host = env.var("GATEWAY_HOST")?.to_string();
+    let environment = env.var("ENVIRONMENT")?.to_string();
+    let provider = env.var("PROVIDER")?.to_string();
+    let route = if pooled {
+        let origin = match env.var("POOL_ORIGIN")?.to_string().as_str() {
+            "prod" => devkey_gateway::Pool::Prod,
+            "test" => devkey_gateway::Pool::Test,
+            _ => return failure(503),
+        };
+        let issuer = env.var("POOL_ISSUER_ED25519")?.to_string();
+        if issuer == env.var("POOL_SIGNER_ED25519")?.to_string() {
+            return failure(503);
+        }
+        Route::pooled(&host, &environment, &provider, &issuer, origin)
+    } else {
+        Route::new(
+            &host,
+            &environment,
+            &provider,
+            &env.var("ISSUER_ED25519")?.to_string(),
+        )
+    };
+    let Some(route) = route else {
         return Response::error("unavailable", 503);
     };
     if req.method() != Method::Get || !route.matches(req.url()?.as_str()) {
@@ -106,6 +124,9 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
         return failure(status(error));
     }
     drop(snapshot);
+    if pooled {
+        return pool::fetch(env, &store, &route, token, first, now).await;
+    }
     let provider = route.provider;
     let page = match read_page(provider, env).await? {
         Ok(page) => page,
@@ -215,14 +236,18 @@ async fn upstream(provider: Provider, key: &str, signal: &AbortSignal) -> Result
 }
 
 mod phone;
+mod pool;
 async fn read_page(provider: Provider, env: &Env) -> Result<std::result::Result<Page, Response>> {
     let key = Zeroizing::new(env.secret(provider.secret())?.to_string());
-    if !valid_key(&key) {
+    fetch_key(provider, &key).await
+}
+async fn fetch_key(provider: Provider, key: &str) -> Result<std::result::Result<Page, Response>> {
+    if !valid_key(key) {
         return Ok(Err(failure(503)?));
     }
     let controller = AbortController::default();
     let signal = controller.signal();
-    let fetch = Box::pin(upstream(provider, &key, &signal));
+    let fetch = Box::pin(upstream(provider, key, &signal));
     let timer = Box::pin(Delay::from(Duration::from_secs(12)));
     let page = match select(fetch, timer).await {
         Either::Left((Ok(Some(page)), _)) => page,

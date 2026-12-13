@@ -12,29 +12,23 @@ out="${1:-$work/out}"
 [[ "$out" = /* ]]
 mkdir "$out"
 mkdir -p "$stage/build" "$work/install"
-cargo fmt --check
+cargo fmt --all --check
 cargo test --locked
 bash rebuild.sh "$work/isolated"
 git diff --quiet HEAD -- Cargo.lock
 cp "$work/isolated/edge/build/"{index.js,index_bg.wasm,package.json} "$stage/build/"
 cp -R migrations "$stage/"
-cp check.cjs check-phone.cjs check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
+cp check.cjs check-phone.cjs check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
 printf '%s\n' "$revision" > "$stage/REVISION"
 (
   cd "$stage"
-  grep -qx 'CATALOG_STATE = "disabled"' wrangler.example.toml
-  grep -qx 'workers_dev = false' wrangler.example.toml
-  grep -qx 'preview_urls = false' wrangler.example.toml
-  grep -qx 'CATALOG_STATE = "disabled"' wrangler.phone.example.toml
-  grep -qx 'workers_dev = false' wrangler.phone.example.toml
-  grep -qx 'preview_urls = false' wrangler.phone.example.toml
-  grep -qx 'CATALOG_STATE = "disabled"' wrangler.stream.example.toml
-  grep -qx 'workers_dev = false' wrangler.stream.example.toml
-  grep -qx 'preview_urls = false' wrangler.stream.example.toml
-  grep -qx 'CATALOG_STATE = "disabled"' wrangler.realtime.example.toml
-  grep -qx 'workers_dev = false' wrangler.realtime.example.toml
-  grep -qx 'preview_urls = false' wrangler.realtime.example.toml
-  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql build/*)
+  for config in wrangler{,.phone,.stream,.realtime,.pool}.example.toml; do
+    grep -qx 'CATALOG_STATE = "disabled"' "$config"
+    grep -qx 'workers_dev = false' "$config"
+    grep -qx 'preview_urls = false' "$config"
+  done
+  grep -qx 'POOL_ALLOW_PAID = "false"' wrangler.pool.example.toml
+  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-pool.cjs POOL.md wrangler.pool.example.toml check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql build/*)
   sha256sum "${files[@]}" > SHA256SUMS
   chmod 0644 SHA256SUMS "${files[@]}"
   touch -d "@$(git -C "$OLDPWD" show -s --format=%ct HEAD)" SHA256SUMS "${files[@]}"
@@ -49,6 +43,9 @@ unzip -q "$out/DevKey-edge.zip" -d "$work/install"
   wrangler deploy --dry-run --config wrangler.phone.example.toml --outdir "$work/dry-phone"
   wrangler deploy --dry-run --config wrangler.stream.example.toml --outdir "$work/dry-stream"
   wrangler deploy --dry-run --config wrangler.realtime.example.toml --outdir "$work/dry-realtime"
+  wrangler deploy --dry-run --config wrangler.pool.example.toml --outdir "$work/dry-pool"
+  node check-pool.cjs | tee "$work/pool-cases"
+  grep -Fxq 'Verified 140 isolated pool requests and 84 single forwards.' "$work/pool-cases"
   node check-realtime.cjs | tee "$work/ws-cases"
   grep -Fxq 'Verified 48 isolated realtime WebSocket handshakes.' "$work/ws-cases"
   node check-stream.cjs | tee "$work/stream-cases"

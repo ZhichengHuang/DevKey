@@ -1,5 +1,6 @@
 //! Mutually exclusive routes. Model reads and paid text streams require separate authority.
 use devkey_gateway::{Gateway, Pool};
+pub use devkey_pool_rules::Pinned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -48,10 +49,29 @@ pub struct Route {
     path: String,
     environment: String,
     gateway: Gateway,
+    expected: Pool,
 }
 impl Route {
     /// The trusted audience is never derived from a request header.
     pub fn new(host: &str, environment: &str, provider: &str, issuer: &str) -> Option<Self> {
+        Self::catalog(host, environment, provider, issuer, None)
+    }
+    pub fn pooled(
+        host: &str,
+        environment: &str,
+        provider: &str,
+        issuer: &str,
+        origin: Pool,
+    ) -> Option<Self> {
+        Self::catalog(host, environment, provider, issuer, Some(origin))
+    }
+    fn catalog(
+        host: &str,
+        environment: &str,
+        provider: &str,
+        issuer: &str,
+        origin: Option<Pool>,
+    ) -> Option<Self> {
         if host.len() > 253
             || !host.contains('.')
             || host.split('.').any(|label| {
@@ -71,14 +91,18 @@ impl Route {
             _ => return None,
         };
         let audience = format!("https://{host}");
+        let path = format!("{audience}/{}/v1/models", provider.name());
+        let expected = origin.unwrap_or(Pool::Prod);
+        let audience = if origin.is_some() { &path } else { &audience };
         let rules = json!([{"key":issuer,"gidPrefix":"cg-","audience":audience,
-            "providers":[provider],"environments":[environment],"maxSeconds":300,"origin":"prod"}]);
+            "providers":[provider],"environments":[environment],"maxSeconds":300,"origin":match expected{Pool::Prod=>"prod",Pool::Test=>"test"}}]);
         let gateway = Gateway::from_policy(&serde_json::to_vec(&rules).ok()?).ok()?;
         Some(Self {
             provider,
             environment: environment.to_owned(),
             gateway,
-            path: format!("{audience}/{}/v1/models", provider.name()),
+            path,
+            expected,
         })
     }
     pub fn provider(&self) -> Provider {
@@ -104,8 +128,8 @@ impl Route {
             snapshot,
             now,
         )? {
-            Pool::Prod => Ok(()),
-            Pool::Test => Err(devkey_gateway::Error::Denied),
+            actual if actual == self.expected => Ok(()),
+            _ => Err(devkey_gateway::Error::Denied),
         }
     }
 }

@@ -8,6 +8,7 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+devkey-pool-rules = { path = "pools" }
 devkey-protocol = { path = "../protocol" }
 p256 = { version="0.13", default-features=false, features=["ecdsa"] }
 base64 = "0.22"

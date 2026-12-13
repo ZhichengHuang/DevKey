@@ -361,6 +361,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "devkey-gateway",
+ "devkey-pool-rules",
  "devkey-protocol",
  "ed25519-dalek",
  "futures-channel",
@@ -385,6 +386,17 @@ dependencies = [
  "sha2 0.10.9",
  "ureq",
  "zeroize",
+]
+
+[[package]]
+name = "devkey-pool-rules"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

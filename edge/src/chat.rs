@@ -22,6 +22,7 @@ pub(crate) fn paid_route(host: &str, environment: &str, issuer: &str, path: &str
     let rules = json!([{"key":issuer,"gidPrefix":"cg-","audience":path,
         "providers":["openai"],"environments":[environment],"maxSeconds":120,"origin":"prod"}]);
     Some(Route {
+        expected: devkey_gateway::Pool::Prod,
         provider: Provider::Openai,
         environment: environment.into(),
         path,
