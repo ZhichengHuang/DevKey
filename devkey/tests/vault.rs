@@ -369,3 +369,202 @@ fn target_refuses_unknown_sources_duplicate_names_and_wrong_cli_shapes() {
     p.refuses(&["audit", "dev", "github", "example/demo", "CANARY"]);
     p.refuses(&["target", "dev", "other", "example/demo"]);
 }
+
+#[test]
+fn inventory_matches_exact_shipkey_scope_and_refuses_ambiguous_items() {
+    let p = Project::new();
+    let args = ["inventory", "dev"];
+    let mut config = sample();
+    for (backend, title) in [
+        ("1password", "Sample Test API"),
+        ("bitwarden", "Sample (Test) [API]"),
+    ] {
+        config["backend"] = json!(backend);
+        p.configure(&config);
+        let row = |item: &str, field: &str| json!({"vault":"Demo Vault","provider":item,"project":"sample-app","env":"dev","field":field});
+        let a = row(title, "A_CANARY");
+        let b = row(title, "KEY_NAME");
+        let run = |rows: Value, ok: bool| -> Value {
+            serde_json::from_slice(&p.run(&args, &serde_json::to_vec(&rows).unwrap(), ok).stdout)
+                .unwrap()
+        };
+        assert_eq!(
+            run(json!([b, row(title, "OTHER"), a]), true),
+            json!({"backend":backend,"matchedFields":2,"requiredFields":2,
+            "sourceVerified":false,"valuesVerified":false,"changed":false,"missingPositions":[],"ambiguousPositions":[],"wrongItemPositions":[],"additionalEntries":1})
+        );
+        let report = run(json!([row("Wrong", "KEY_NAME")]), false);
+        assert_eq!(report["missingPositions"], json!([1]));
+        assert_eq!(report["wrongItemPositions"], json!([2]));
+        assert_eq!(
+            run(json!([a, row("Other", "A_CANARY"), b]), false)["ambiguousPositions"],
+            json!([1])
+        );
+        assert_eq!(run(json!([]), false)["missingPositions"], json!([1, 2]));
+        for prop in ["vault", "env", "project", "value", "unknown"] {
+            let mut bad = a.clone();
+            bad[prop] = json!("CANARY");
+            assert!(
+                p.run(&args, &serde_json::to_vec(&[&b, &bad]).unwrap(), false)
+                    .stdout
+                    .is_empty()
+            );
+        }
+        for invalid in [
+            json!([a, a]),
+            json!([row("CANARY/illegal", "KEY_NAME")]),
+            json!([{"ref":a,"value":"CANARY"}]),
+            json!([null]),
+            json!([row(title, "op://CANARY")]),
+        ] {
+            assert!(
+                p.run(&args, &serde_json::to_vec(&invalid).unwrap(), false)
+                    .stdout
+                    .is_empty()
+            );
+        }
+    }
+    for input in [br#"[{"vault":"CANARY","vault":"Demo Vault","provider":"item","project":"sample-app","env":"dev","field":"KEY_NAME"}]"#.as_slice(), &vec![b' ';131073],b""] {
+        assert!(p.run(&args,input,false).stdout.is_empty());
+    }
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
+}
+
+#[test]
+fn inspect_reports_only_positions_and_flags_cross_environment_references() {
+    let p = Project::new();
+    p.configure(&sample());
+    let path = p.0.join(".env.dev.local");
+    let args = ["inspect", "dev", ".env.dev.local"];
+    let data = "# Test\r\nexport KEY_NAME='op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME' # comment\r\nA_CANARY=\"op://Demo Vault/Sample Test API/sample-app-dev/A_CANARY\"\r\n";
+    fs::write(&path, data).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        p.check(&args),
+        json!({"backend":"1password","matchedReferences":2,"absentPositions":[],"changed":false,"valuesVerified":false,"vaultAccessed":false,"lines":[{"line":2,"state":"reference"},{"line":3,"state":"reference"}]})
+    );
+    p.refuses(&["inspect", "prod", ".env.dev.local"]);
+    for (from, to) in [
+        ("sample-app-dev", "sample-app-prod"),
+        ("Demo Vault", "Other"),
+        ("Sample Test API", "Other"),
+        ("/A_CANARY", "/KEY_NAME"),
+    ] {
+        fs::write(&path, data.replace(from, to)).unwrap();
+        let r: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+        assert_eq!(r["lines"][1]["state"], "wrongReference");
+    }
+    let raw = "A_CANARY='CANARY\nCANARY'\nUNRELATED=CANARY\n";
+    fs::write(&path, raw).unwrap();
+    let report: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+    assert_eq!(report["absentPositions"], json!([2]));
+    assert_eq!(
+        report["lines"],
+        json!([{"line":1,"state":"literal"},{"line":3,"state":"unconfigured"}])
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    fs::write(&path, "A_CANARY=\n").unwrap();
+    let report: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+    assert_eq!(report["lines"][0]["state"], "empty");
+    fs::write(&path, format!("{data}KEY_NAME=\n")).unwrap();
+    p.refuses(&args);
+    fs::write(&path, data).unwrap();
+    let mut bw = sample();
+    bw["backend"] = json!("bitwarden");
+    p.configure(&bw);
+    let report: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+    assert_eq!(report["matchedReferences"], 0);
+    assert_eq!(report["lines"][0]["state"], "wrongReference");
+}
+
+#[test]
+fn selection_limits_both_backends_to_reviewed_blank_template_and_preserves_originals() {
+    let p = Project::new();
+    let mut config = sample();
+    let input = p.0.join(".dev.vars.dev.example");
+    let template = "# CANARY\nexport KEY_NAME=''\n";
+    let create = ["select", "dev", ".dev.vars.dev.example"];
+    let verify = ["select-check", "dev", ".dev.vars.dev.example"];
+    for (backend, suffix) in [("1password", "refs"), ("bitwarden", "fields.json")] {
+        config["backend"] = json!(backend);
+        p.configure(&config);
+        fs::write(&input, template).unwrap();
+        fs::set_permissions(&input, fs::Permissions::from_mode(0o600)).unwrap();
+        let dest = p.0.join(format!(".devkey-dev.selected.{suffix}"));
+        let full = p.0.join(format!(".devkey-dev.{suffix}"));
+        fs::write(&full, "CANARY").unwrap();
+        assert_eq!(
+            p.check(&create),
+            json!({"backend":backend,"selected":1,"omitted":1,"items":1,"created":true,"checked":false,"vaultAccessed":false})
+        );
+        assert_eq!(p.check(&verify)["checked"], true);
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let data = fs::read_to_string(&dest).unwrap();
+        assert!(!data.contains("CANARY"));
+        if backend == "1password" {
+            assert_eq!(
+                data,
+                "KEY_NAME=\"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME\"\n"
+            );
+        } else {
+            let rows: Value = serde_json::from_str(&data).unwrap();
+            assert_eq!(
+                rows["fields"],
+                json!([{"item":"Sample (Test) [API]","field":"KEY_NAME","customField":"sample-app-dev.KEY_NAME"}])
+            );
+        }
+        p.refuses(&create);
+        assert_eq!(fs::read_to_string(&input).unwrap(), template);
+        fs::write(&input, "A_CANARY=\n").unwrap();
+        p.refuses(&verify);
+        p.refuses(&create);
+        assert_eq!(fs::read_to_string(&dest).unwrap(), data);
+        assert_eq!(fs::read_to_string(&full).unwrap(), "CANARY");
+        fs::write(&input, template).unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o644)).unwrap();
+        p.refuses(&verify);
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&dest, "CANARY").unwrap();
+        p.refuses(&verify);
+    }
+}
+
+#[test]
+fn selection_refuses_unreviewed_fields_values_and_links() {
+    let p = Project::new();
+    p.configure(&sample());
+    let args = ["select", "dev", ".env.example"];
+    let file = p.0.join(".env.example");
+    let output = p.0.join(".devkey-dev.selected.refs");
+    for invalid in [
+        "",
+        "KEY_NAME=CANARY",
+        "KEY_NAME=op://demo/a/b",
+        "UNKNOWN=",
+        "KEY_NAME=\nKEY_NAME=\n",
+        "KEY_NAME='CANARY\nSECRET='",
+    ] {
+        fs::write(&file, invalid).unwrap();
+        p.refuses(&args);
+        assert!(!output.exists());
+    }
+    fs::write(&file, "KEY_NAME=\n").unwrap();
+    for bad in [
+        ".env.prod.example",
+        ".env",
+        "../.env.example",
+        ".env.dev.template.extra",
+    ] {
+        p.refuses(&["select", "dev", bad]);
+    }
+    symlink(&file, p.0.join(".env.template")).unwrap();
+    p.refuses(&["select", "dev", ".env.template"]);
+    symlink(&file, &output).unwrap();
+    p.refuses(&args);
+    p.refuses(&["select-check", "dev", ".env.example"]);
+    assert!(output.is_symlink());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "KEY_NAME=\n");
+}

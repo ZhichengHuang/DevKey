@@ -94,11 +94,15 @@ fn classify(value: &str) -> Kind {
     if let Some(path) = value.strip_prefix("op://") {
         let mut fields = 0;
         for field in path.split('/') {
+            // The vault and item components emitted by vault refs/select
+            // can contain interior ASCII spaces. Never allow trailing text
+            // after the section or field to look like a reference.
             if field.is_empty()
+                || field.trim() != field
                 || matches!(field, "." | "..")
-                || !field
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                || !field.bytes().all(|c| {
+                    c.is_ascii_alphanumeric() || b"._-".contains(&c) || (fields < 2 && c == b' ')
+                })
             {
                 return Kind::Literal;
             }
@@ -186,6 +190,15 @@ fn split_value(tail: &str) -> Option<(&str, usize)> {
 
 type Keys<'a> = HashMap<&'a str, usize>;
 fn parse(bytes: &[u8]) -> std::result::Result<(Vec<Row>, Keys<'_>), usize> {
+    parse_with(bytes, |_, _, _| {})
+}
+
+// Pass borrowed slices to the local reference checker. Never retain values
+// in Row, serialized reports or an error, even for unsupported references.
+fn parse_with<'a>(
+    bytes: &'a [u8],
+    mut visit: impl FnMut(usize, &'a str, &'a str),
+) -> std::result::Result<(Vec<Row>, Keys<'a>), usize> {
     let text = std::str::from_utf8(bytes).map_err(|_| 0usize)?;
     let mut input = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.contains('\0')
@@ -227,6 +240,7 @@ fn parse(bytes: &[u8]) -> std::result::Result<(Vec<Row>, Keys<'_>), usize> {
             let (value, len) = split_value(&input[pos..]).ok_or(number)?;
             let stop = pos + len;
             end = stop + input[stop..].find('\n').unwrap_or(input.len() - stop);
+            visit(number, name, value);
             let previous = *keys.entry(name).or_insert(number);
             rows.push(Row {
                 line: number,

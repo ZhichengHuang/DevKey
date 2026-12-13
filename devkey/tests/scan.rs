@@ -181,6 +181,9 @@ fn errors_are_bounded_redacted_and_all_or_nothing() {
         "X=op://a/b/c/..",
         "X=op://a//c",
         "X=op://a/b/c/d/e",
+        "X=op://a /b/c",
+        "X='op://a/b/c/d unexpected'",
+        "X='op://a/ b/c/d'",
         "X=\x24{CANARY}",
         "X=\x24(touch CANARY)",
     ] {
@@ -569,4 +572,19 @@ fn git_inventory_rejects_truncation_ambiguity_and_unreported_files() {
     assert_eq!(report["git"]["unmatchedPaths"], 1);
     assert!(!String::from_utf8_lossy(&extra.stdout).contains("CANARY"));
     dir.fail(&["--project", "--git", "--draft", "demo"]);
+}
+
+#[test]
+fn scanner_accepts_spaced_vault_and_item_titles_from_private_selection() {
+    let dir = Project::new();
+    fs::write(
+        dir.0.join(".env"),
+        r#"KEY="op://Demo Vault/Custom Team Demo API/example-devkey-dev/KEY""#,
+    )
+    .unwrap();
+    let out = dir.run(&["--check", ".env"]);
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Demo"));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["files"][0]["rows"][0]["kind"], "referenceLike");
 }

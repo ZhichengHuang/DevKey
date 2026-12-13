@@ -1,16 +1,17 @@
 //! Local adapter for ShipKey 5f0f7d6 packages/core/src/backends.
 //! MIT, Copyright (c) 2026 chekusu, Inc. See LICENSE.
-//! Operates on reference metadata only. Neither launch a project-selected
+//! Inspect local files and reference metadata. Neither launch a project-selected
 //! executable nor obtain passwords, vault sessions or item contents.
 use super::*;
 use serde_json::json;
 use std::io::IsTerminal;
 
 mod destination;
+mod review;
 
 const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
 const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
-const USAGE: &str = "vault plan|refs|check ENV, vault status or vault target|audit ENV github|cloudflare DESTINATION";
+const USAGE: &str = "vault plan|refs|check|inventory ENV | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
 const CONFIG: &str = "shipkey.json";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -116,7 +117,7 @@ fn plan<'a>(config: &'a Value, backend: Backend, env: &str) -> Result<Plan<'a>> 
             && (backend != Backend::Bw || !project.contains('.')),
         ERROR
     );
-    let section = format!("{project}-{env}");
+
     let mut items = BTreeSet::new();
     let mut fields = BTreeMap::new();
     let mut normalized = BTreeSet::new();
@@ -137,10 +138,26 @@ fn plan<'a>(config: &'a Value, backend: Backend, env: &str) -> Result<Plan<'a>> 
         }
     }
     ensure!(!fields.is_empty(), ERROR);
+    let bytes = render(vault, project, env, backend, &fields)?;
+    Ok(Plan {
+        bytes,
+        assignments: fields,
+        items: items.len(),
+    })
+}
+
+fn render(
+    vault: &str,
+    project: &str,
+    env: &str,
+    backend: Backend,
+    fields: &BTreeMap<&str, String>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let section = format!("{project}-{env}");
     let mut bytes = Zeroizing::new(Vec::new());
     match backend {
         Backend::Op => {
-            for (field, title) in &fields {
+            for (field, title) in fields {
                 writeln!(
                     &mut *bytes,
                     "{field}=\"op://{vault}/{title}/{section}/{field}\""
@@ -160,11 +177,7 @@ fn plan<'a>(config: &'a Value, backend: Backend, env: &str) -> Result<Plan<'a>> 
         }
     }
     ensure!(bytes.len() <= LIMIT, ERROR);
-    Ok(Plan {
-        bytes,
-        assignments: fields,
-        items: items.len(),
-    })
+    Ok(bytes)
 }
 
 fn local(action: &str, env: &str) -> Result<()> {
@@ -237,6 +250,10 @@ fn status() -> Result<Label> {
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     match args {
+        [action, env] if action == "inventory" => review::inventory(env),
+        [action, env, file] if matches!(action.as_str(), "inspect" | "select" | "select-check") => {
+            review::file(action, env, file)
+        }
         [action, env, kind, dest] if matches!(action.as_str(), "target" | "audit") => {
             destination::run(action == "audit", env, kind, dest)
         }
