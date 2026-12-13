@@ -1,0 +1,222 @@
+use super::{MAX_BODY, Page, Provider, Route, filter, valid_key};
+use futures_util::{
+    StreamExt,
+    future::{Either, select},
+};
+use std::time::Duration;
+use worker::*;
+use zeroize::Zeroizing;
+
+#[event(fetch)]
+async fn main(req: Request, env: Env, _: Context) -> Result<Response> {
+    let mut reply = match serve(req, &env).await {
+        Ok(reply) => reply,
+        Err(_) => Response::error("unavailable", 503)?,
+    };
+    reply.headers_mut().set("Cache-Control", "no-store")?;
+    reply
+        .headers_mut()
+        .set("X-Content-Type-Options", "nosniff")?;
+    Ok(reply)
+}
+
+async fn serve(req: Request, env: &Env) -> Result<Response> {
+    if env.var("CATALOG_STATE")?.to_string() != "enabled" {
+        return Response::error("unavailable", 503);
+    }
+    let Some(route) = Route::new(
+        &env.var("GATEWAY_HOST")?.to_string(),
+        &env.var("ENVIRONMENT")?.to_string(),
+        &env.var("PROVIDER")?.to_string(),
+        &env.var("ISSUER_ED25519")?.to_string(),
+    ) else {
+        return Response::error("unavailable", 503);
+    };
+    if req.method() != Method::Get || !route.matches(req.url()?.as_str()) {
+        return Response::error("not found", 404);
+    }
+    let h = req.headers();
+    for name in [
+        "cookie",
+        "origin",
+        "upgrade",
+        "content-encoding",
+        "transfer-encoding",
+        "proxy-authorization",
+        "x-goog-api-key",
+        "xi-api-key",
+        "x-browser-use-api-key",
+        "api-key",
+        "x-http-method-override",
+        "x-method-override",
+        "x-http-method",
+    ] {
+        if h.has(name)? {
+            return Response::error("invalid request", 400);
+        }
+    }
+    if h.get("content-length")?.is_some_and(|n| n != "0") {
+        return Response::error("invalid request", 400);
+    }
+    let auth = Zeroizing::new(h.get("authorization")?);
+    let api = Zeroizing::new(h.get("x-api-key")?);
+    let Some(token) = route.provider.credential(auth.as_deref(), api.as_deref()) else {
+        return Response::error("denied", 403);
+    };
+    let Some(address) = h
+        .get("cf-connecting-ip")?
+        .and_then(|ip| route.ingress_key(&ip))
+    else {
+        return failure(503);
+    };
+    if !env
+        .rate_limiter("INGRESS_LIMIT")?
+        .limit(address)
+        .await?
+        .success
+    {
+        return Response::error("too many requests", 429);
+    }
+    // Admission never selects a key or provider from untrusted claims.
+    let store = env.kv("REVOCATIONS")?;
+    let (first, snapshot, admitted) = match authorize(&store, &route, token).await {
+        Ok(at) => at,
+        Err(status) => return failure(status),
+    };
+    if !env
+        .rate_limiter("CATALOG_LIMIT")?
+        .limit("catalog".into())
+        .await?
+        .success
+    {
+        return Response::error("too many requests", 429);
+    }
+    // The asynchronous quota call can straddle a token or snapshot deadline.
+    let now = Date::now().as_millis();
+    if now < admitted {
+        return failure(503);
+    }
+    if now != admitted
+        && let Err(error) = route.check(token, Some(&snapshot), now)
+    {
+        return failure(status(error));
+    }
+    drop(snapshot);
+    let provider = route.provider;
+    let key = Zeroizing::new(env.secret(provider.secret())?.to_string());
+    if !valid_key(&key) {
+        return failure(503);
+    }
+    let controller = AbortController::default();
+    let signal = controller.signal();
+    let fetch = Box::pin(upstream(provider, &key, &signal));
+    let timer = Box::pin(Delay::from(Duration::from_secs(12)));
+    let page = match select(fetch, timer).await {
+        Either::Left((Ok(Some(page)), _)) => page,
+        _ => {
+            controller.abort();
+            return Response::error("provider unavailable", 502);
+        }
+    };
+    // Don't release IDs on expiry, revocation, loss of the store or a
+    // snapshot moving backwards within this one request.
+    match authorize(&store, &route, token).await {
+        Ok((at, _, end)) if at >= first && end >= now => Response::from_json(&page),
+        Ok(_) => failure(503),
+        Err(status) => failure(status),
+    }
+}
+
+fn failure(status: u16) -> Result<Response> {
+    Response::error(
+        if status == 403 {
+            "denied"
+        } else {
+            "unavailable"
+        },
+        status,
+    )
+}
+
+fn status(error: devkey_gateway::Error) -> u16 {
+    match error {
+        devkey_gateway::Error::Denied => 403,
+        _ => 503,
+    }
+}
+
+async fn authorize(
+    store: &KvStore,
+    route: &Route,
+    token: &str,
+) -> std::result::Result<(u64, Vec<u8>, u64), u16> {
+    #[derive(serde::Deserialize)]
+    struct Time {
+        at: u64,
+    }
+    let bytes = store
+        .get("revoked")
+        .bytes()
+        .await
+        .map_err(|_| 503u16)?
+        .ok_or(503u16)?;
+    let now = Date::now().as_millis();
+    route.check(token, Some(&bytes), now).map_err(status)?;
+    serde_json::from_slice::<Time>(&bytes)
+        .map(|t| (t.at, bytes, now))
+        .map_err(|_| 503u16)
+}
+
+async fn upstream(provider: Provider, key: &str, signal: &AbortSignal) -> Result<Option<Page>> {
+    let headers = Headers::new();
+    headers.set("accept", "application/json")?;
+    headers.set("accept-encoding", "identity")?;
+    match provider {
+        Provider::Openai => {
+            headers.set("authorization", &Zeroizing::new(format!("Bearer {key}")))?
+        }
+        Provider::Anthropic => {
+            headers.set("x-api-key", key)?;
+            headers.set("anthropic-version", "2023-06-01")?;
+        }
+    }
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get)
+        .with_headers(headers)
+        .with_redirect(RequestRedirect::Manual)
+        .with_cache(CacheMode::NoStore);
+    let request = Request::new_with_init(provider.endpoint(), &init)?;
+    let mut response = Fetch::Request(request).send_with_signal(signal).await?;
+    let h = response.headers();
+    if response.status_code() != 200
+        || h.has("content-encoding")?
+        || !h.get("content-type")?.is_some_and(|v| {
+            !v.contains(',')
+                && v.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+        })
+    {
+        return Ok(None);
+    }
+    let expected = match h.get("content-length")? {
+        Some(value) => match value.parse::<usize>() {
+            Ok(n) if n <= MAX_BODY => Some(n),
+            _ => return Ok(None),
+        },
+        None => None,
+    };
+    let mut body = Zeroizing::new(Vec::new());
+    let mut chunks = response.stream()?;
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk?;
+        if chunk.len() > MAX_BODY - body.len() {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if expected.is_some_and(|n| n != body.len()) {
+        return Ok(None);
+    }
+    Ok(filter(&body, key))
+}
