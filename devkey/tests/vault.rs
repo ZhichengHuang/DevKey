@@ -391,7 +391,7 @@ fn inventory_matches_exact_shipkey_scope_and_refuses_ambiguous_items() {
         assert_eq!(
             run(json!([b, row(title, "OTHER"), a]), true),
             json!({"backend":backend,"matchedFields":2,"requiredFields":2,
-            "sourceVerified":false,"valuesVerified":false,"changed":false,"missingPositions":[],"ambiguousPositions":[],"wrongItemPositions":[],"additionalEntries":1})
+            "vaultNameCompared":true,"sourceVerified":false,"valuesVerified":false,"changed":false,"missingPositions":[],"ambiguousPositions":[],"wrongItemPositions":[],"additionalEntries":1})
         );
         let report = run(json!([row("Wrong", "KEY_NAME")]), false);
         assert_eq!(report["missingPositions"], json!([1]));
@@ -567,4 +567,57 @@ fn selection_refuses_unreviewed_fields_values_and_links() {
     p.refuses(&["select-check", "dev", ".env.example"]);
     assert!(output.is_symlink());
     assert_eq!(fs::read_to_string(&file).unwrap(), "KEY_NAME=\n");
+}
+
+#[test]
+fn shipkey_list_requires_complete_groups_scope_and_explicit_text_mode() {
+    let p = Project::new();
+    p.configure(&sample());
+    let args = ["inventory", "dev", "--shipkey-list"];
+    let text =
+        "Found 2 keys:\n\n  Sample Test API (sample-app.dev)\n    · A_CANARY\n    · KEY_NAME\n";
+    let report: Value =
+        serde_json::from_slice(&p.run(&args, text.as_bytes(), true).stdout).unwrap();
+    assert_eq!(report["matchedFields"], 2);
+    for field in [
+        "sourceVerified",
+        "valuesVerified",
+        "vaultNameCompared",
+        "changed",
+    ] {
+        assert_eq!(report[field], false);
+    }
+    assert!(p.run(&args[..2], text.as_bytes(), false).stdout.is_empty());
+    let empty = p.run(&args, b"No keys found for sample-app.dev.\n", false);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&empty.stdout).unwrap()["missingPositions"],
+        json!([1, 2])
+    );
+    let grouped = text.replace(
+        "    · KEY_NAME",
+        "  Another (sample-app.dev)\n    · KEY_NAME",
+    );
+    let wrong = p.run(&args, grouped.as_bytes(), false);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&wrong.stdout).unwrap()["wrongItemPositions"],
+        json!([2])
+    );
+    for bad in [
+        text.trim_end().to_owned(),
+        text.replace("2 keys", "1 keys"),
+        text.replace("2 keys", "3 keys"),
+        text.replace(".dev)", ".prod)"),
+        text.replace("sample-app.", "other."),
+        text.replace("KEY_NAME", "KEY_NAME=CANARY"),
+        text.replace("KEY_NAME", "A_CANARY"),
+        text.replace("  Sample Test API (sample-app.dev)\n", ""),
+        grouped.replace("Another", "Sample Test API"),
+        format!("{text}  Extra (sample-app.dev)\n"),
+        format!("{text}\n"),
+        "No keys found for sample-app.prod.\n".to_owned(),
+        "[]".to_owned(),
+        text.replace("    · ", "    - "),
+    ] {
+        assert!(p.run(&args, bad.as_bytes(), false).stdout.is_empty());
+    }
 }

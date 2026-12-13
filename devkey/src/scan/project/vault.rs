@@ -11,7 +11,7 @@ mod review;
 
 const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
 const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
-const USAGE: &str = "vault plan|refs|check|inventory ENV | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
+const USAGE: &str = "vault plan|refs|check ENV | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
 const CONFIG: &str = "shipkey.json";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -250,7 +250,10 @@ fn status() -> Result<Label> {
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     match args {
-        [action, env] if action == "inventory" => review::inventory(env),
+        [action, env] if action == "inventory" => review::inventory(env, false),
+        [action, env, flag] if action == "inventory" && flag == "--shipkey-list" => {
+            review::inventory(env, true)
+        }
         [action, env, file] if matches!(action.as_str(), "inspect" | "select" | "select-check") => {
             review::file(action, env, file)
         }

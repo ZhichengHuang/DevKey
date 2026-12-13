@@ -6,7 +6,54 @@ use super::*;
 const LIST: &str = "Expected a single-scope ShipKey SecretRef JSON array with names only. Check the selected project, vault, environment and item names.";
 const FILE: &str = "Check the active configuration and a local file for the requested environment. Selection requires a template with at least one field and no values and private output. Existing files are never replaced.";
 
-fn compare_list(env: &str) -> Result<(Value, bool)> {
+// Strictly accept only the grouped stdout from ShipKey 5f0f7d6 list -e ENV.
+// It lacks a vault name. Keep the weaker source explicit in the report,
+// never infer an authenticated vault from the local configuration.
+fn grouped<'a>(buf: &'a [u8], project: &str, env: &str) -> Result<Vec<(&'a str, &'a str)>> {
+    let text = std::str::from_utf8(buf).ok().context(LIST)?;
+    let scope = format!("{project}.{env}");
+    if text == format!("No keys found for {scope}.\n") {
+        return Ok(vec![]);
+    }
+    ensure!(text.ends_with('\n') && !text.contains('\r'), LIST);
+    let mut lines = text.lines();
+    let header = lines.next().context(LIST)?;
+    let count = header
+        .strip_prefix("Found ")
+        .and_then(|v| v.strip_suffix(" keys:"))
+        .and_then(|v| v.parse::<usize>().ok())
+        .context(LIST)?;
+    ensure!(
+        (1..=MAX_ROWS).contains(&count)
+            && header == format!("Found {count} keys:")
+            && lines.next() == Some(""),
+        LIST
+    );
+    let suffix = format!(" ({scope})");
+    let mut output = Vec::new();
+    let mut items = BTreeSet::new();
+    let mut title = None;
+    let mut need_field = false;
+    for line in lines {
+        if let Some(name) = line.strip_prefix("    · ") {
+            ensure!(output.len() < count, LIST);
+            output.push((title.context(LIST)?, name));
+            need_field = false;
+        } else {
+            let item = line
+                .strip_prefix("  ")
+                .and_then(|v| v.strip_suffix(&suffix))
+                .context(LIST)?;
+            ensure!(!need_field && items.insert(item), LIST);
+            title = Some(item);
+            need_field = true;
+        }
+    }
+    ensure!(!need_field && output.len() == count, LIST);
+    Ok(output)
+}
+
+fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
     let (config, backend) = active()?;
     let plan = plan(&config, backend, env)?;
     let stdin = std::io::stdin();
@@ -17,22 +64,36 @@ fn compare_list(env: &str) -> Result<(Value, bool)> {
         .take((LIMIT + 1) as u64)
         .read_to_end(&mut buf)?;
     ensure!(buf.len() <= LIMIT, LIST);
-    let input = draft::unique_json(&buf)?;
-    let rows = input.as_array().context(LIST)?;
-    ensure!(rows.len() <= MAX_ROWS, LIST);
+    let input;
+    let pairs = if from_cli {
+        grouped(&buf, config["project"].as_str().context(LIST)?, env)?
+    } else {
+        input = draft::unique_json(&buf)?;
+        let rows = input.as_array().context(LIST)?;
+        ensure!(rows.len() <= MAX_ROWS, LIST);
+        let mut pairs = Vec::new();
+        for row in rows {
+            ensure!(
+                row.as_object().is_some_and(|m| m.len() == 5)
+                    && row["vault"] == config["vault"]
+                    && row["project"] == config["project"]
+                    && row["env"] == env,
+                LIST
+            );
+            pairs.push((
+                row["provider"].as_str().context(LIST)?,
+                row["field"].as_str().context(LIST)?,
+            ));
+        }
+        pairs
+    };
     let mut names = BTreeMap::<&str, BTreeSet<&str>>::new();
     let mut additional = 0;
-    for row in rows {
-        let field = row["field"].as_str().context(LIST)?;
-        let item = row["provider"].as_str().context(LIST)?;
+    for (item, field) in pairs {
         // Use actual stored titles. In particular, do not merge two distinct
         // Bitwarden items by stripping brackets, or treat an alias as proof.
         ensure!(
-            row.as_object().is_some_and(|m| m.len() == 5)
-                && row["vault"] == config["vault"]
-                && row["project"] == config["project"]
-                && row["env"] == env
-                && field_name(field)
+            field_name(field)
                 && item_title(item, backend)? == item
                 && names.entry(field).or_default().insert(item),
             LIST
@@ -56,13 +117,15 @@ fn compare_list(env: &str) -> Result<(Value, bool)> {
         json!({"backend":backend.name(),"requiredFields":plan.assignments.len(),
         "matchedFields":matched,"missingPositions":missing,"wrongItemPositions":wrong,
         "ambiguousPositions":ambiguous,"additionalEntries":additional,
-        "sourceVerified":false,"valuesVerified":false,"changed":false}),
+        "vaultNameCompared":!from_cli,"sourceVerified":false,"valuesVerified":false,"changed":false}),
         matched == plan.assignments.len(),
     ))
 }
 
-pub(super) fn inventory(env: &str) -> Result<()> {
-    let (report, ok) = compare_list(env).map_err(|_| anyhow::anyhow!(LIST))?;
+pub(super) fn inventory(env: &str, from_cli: bool) -> Result<()> {
+    let (report, ok) = compare_list(env,from_cli).map_err(|_| if from_cli {
+        anyhow::anyhow!("Expected only the complete ShipKey list output for the configured project and environment. Verify the vault and account independently.")
+    }else{anyhow::anyhow!(LIST)})?;
     println!("{report}");
     ensure!(ok, "Check missing, misplaced or ambiguous vault entries.");
     Ok(())
