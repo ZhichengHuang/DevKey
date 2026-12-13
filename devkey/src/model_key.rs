@@ -125,6 +125,9 @@ pub(super) fn run(home: &Path, args: &[String]) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) use mac::prompt as hidden_prompt;
+
+#[cfg(target_os = "macos")]
 mod mac {
     use super::{edit::Change, *};
     use devkey::catalog::KEYCHAIN_SERVICE;

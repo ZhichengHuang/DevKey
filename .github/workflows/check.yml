@@ -51,6 +51,19 @@ jobs:
         run: |
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin
           cargo test --manifest-path xtask/Cargo.toml --locked
+      - name: Check the 1Password signature requirement without installing or executing the client
+        run: |
+          set -euo pipefail
+          lab="$(mktemp -d)"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            --output "$lab/op.pkg" https://cache.agilebits.com/dist/1P/op2/pkg/v2.43.0/op_apple_universal_v2.43.0.pkg
+          echo "9172c0295b6e940e9c99732d85e3460fc9ceb420f31cb3be77aa2c33356dcb4e  $lab/op.pkg" | shasum -a 256 --check
+          /usr/sbin/pkgutil --expand-full "$lab/op.pkg" "$lab/expanded"
+          export DEVKEY_TEST_OP_PACKAGE_BIN="$(find "$lab/expanded" -type f -name op)"
+          test -f "$DEVKEY_TEST_OP_PACKAGE_BIN"
+          cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin \
+            --bin devkey signed_op_package_identity_and_unrelated_binary_refusal -- --ignored | tee "$lab/log"
+          grep -Fq 'signed_op_package_identity_and_unrelated_binary_refusal ... ok' "$lab/log"
       - name: Verify ad hoc Mac bundle and headless UI
         run: |
           cargo run --manifest-path xtask/Cargo.toml --locked -- mac

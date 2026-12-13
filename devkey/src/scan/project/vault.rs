@@ -1,17 +1,19 @@
 //! Local adapter for ShipKey 5f0f7d6 packages/core/src/backends.
 //! MIT, Copyright (c) 2026 chekusu, Inc. See LICENSE.
-//! Inspect local files and reference metadata. Neither launch a project-selected
-//! executable nor obtain passwords, vault sessions or item contents.
+//! Inspect local files and reference metadata. Only the explicit interactive
+//! op-create command can submit a new item. Never run project-selected tools.
 use super::*;
 use serde_json::json;
 use std::io::IsTerminal;
 
 mod destination;
+#[cfg(any(test, target_os = "macos"))]
+mod op;
 mod review;
 
 const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
 const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
-const USAGE: &str = "vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
+const USAGE: &str = "vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
 const CONFIG: &str = "shipkey.json";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -250,6 +252,23 @@ fn status() -> Result<Label> {
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     match args {
+        [action, env, field, account, vault]
+            if matches!(action.as_str(), "op-check" | "op-create") =>
+        {
+            ensure!(
+                std::io::stdin().is_terminal()
+                    && std::io::stdout().is_terminal()
+                    && std::io::stderr().is_terminal(),
+                "A local interactive macOS terminal is required."
+            );
+            #[cfg(target_os = "macos")]
+            return op::run(action == "op-create", env, field, account, vault);
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (env, field, account, vault);
+                bail!("Requires macOS and the signed 1Password CLI")
+            }
+        }
         [action, env, field, rest @ ..] if action == "rotation" => {
             destination::rotation(env, field, rest)
         }

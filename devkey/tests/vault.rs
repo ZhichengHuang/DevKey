@@ -893,3 +893,29 @@ fn rotation_concurrent_progress_never_accepts_the_same_receipt_twice() {
     assert_eq!(p.rotate(&[], b"", true)["recorded"], json!(["saved"]));
     assert_eq!(fs::read_dir(&p.0).unwrap().count(), 2);
 }
+
+#[test]
+fn op_commands_refuse_noninteractive_input_and_do_not_touch_the_project() {
+    let p = Project::new();
+    p.configure(&sample());
+    let config = fs::read(p.0.join("shipkey.json")).unwrap();
+    for mode in ["op-check", "op-create"] {
+        let output = p.run(
+            &[
+                mode,
+                "dev",
+                "KEY_NAME",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ],
+            b"CANARY",
+            false,
+        );
+        assert!(
+            output.stdout.is_empty()
+                && String::from_utf8_lossy(&output.stderr).contains("terminal")
+        );
+    }
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
+    assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
+}
