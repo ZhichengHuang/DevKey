@@ -14,9 +14,9 @@ mkdir "$out"
 mkdir -p "$stage/build" "$work/install"
 cargo fmt --check
 cargo test --locked
-worker-build --release --no-opt
+bash rebuild.sh "$work/isolated"
 git diff --quiet HEAD -- Cargo.lock
-cp build/{index.js,index_bg.wasm,package.json} "$stage/build/"
+cp "$work/isolated/edge/build/"{index.js,index_bg.wasm,package.json} "$stage/build/"
 cp -R migrations "$stage/"
 cp check.cjs check-phone.cjs check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
 printf '%s\n' "$revision" > "$stage/REVISION"

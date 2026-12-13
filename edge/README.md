@@ -48,13 +48,31 @@ node check-realtime.cjs &&
 
 ## 源码构建与上游对照
 
-在干净的 Linux 仓库 edge 目录，先按上节准备 Node 工具并导出 PATH 和 NODE_PATH。需要稳定版 Rust、rustfmt、zip 和 unzip。脚本会生成独立包，在临时目录解包后复测，打印 ZIP 摘要和输出路径。脚本不部署。
+在干净的 Linux 仓库 edge 目录，先按上节准备 Node 工具并导出 PATH 和 NODE_PATH。需要 Linux x86_64、Rust 1.100.1、rustfmt、Info-ZIP 3.0、unzip 和 GNU coreutils。脚本会生成独立包，在临时目录解包后复测，打印 ZIP 摘要和输出路径。脚本不部署。
 
 ```sh
+rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+export RUSTUP_TOOLCHAIN=1.100.1
 rustup target add wasm32-unknown-unknown
 cargo install --locked worker-build --version 0.9.0
 bash package.sh
 ```
+
+打包在仓库外的新临时目录构建，不会更新源码旁的 build/。请用本次解压的独立包测试和部署。要单独复编，在已核实的同一版本源码的 edge 目录执行以下命令。可使用整包中的 source/edge，无需 Git 元数据。unpacked 指向经过核验的独立包解压目录。
+
+```sh
+(
+  set -eu
+  unpacked=/absolute/path/to/unpacked/edge
+  work=$(mktemp -d)
+  bash rebuild.sh "$work/compare"
+  for file in index.js index_bg.wasm package.json; do
+    cmp "$unpacked/build/$file" "$work/compare/edge/build/$file"
+  done
+)
+```
+
+rebuild.sh 将三个 Rust 包的源码和清单复制到新的临时工作区，以 edge/Cargo.lock 约束依赖，将 Cargo 缓存前缀统一为 /cargo。使用未自定义 Cargo 配置的构建环境，CARGO_HOME 必须是无空白和等号的绝对路径。每次使用新的目标目录。GitHub 归档前也会用第二次全新编译逐字节比较三个文件。若比较失败，请保留两个摘要和工具版本排查，不应直接发布。完整 ZIP 比较另需相同提交、相同打包工具和元数据，GitHub 外层传输包不在比较范围。
 
 可选的直接对照需要可信的 ShipKey 源码，固定到 [5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)。在已构建的 edge 目录或独立包目录运行。测试程序先检查 crypto.ts 和 revoked-store.ts 的 SHA-256，再用其中的 signGatewayToken 和 publishRevoked 生成临时签名和撤销记录。这个过程不启动真实签发服务。
 
