@@ -4,6 +4,8 @@ DevKey 可以从已审查的 ShipKey 配置为每个环境生成一份 1Password
 
 本文中的映射命令只做本地检查。另有三条 Mac 交互式命令会访问官方 1Password CLI。op-check 检查目标，[op-create](op-create.md) 在确认后可向测试库新增一个带隐藏字段的条目。[op-replace](op-replace.md) 在两次确认后可替换指定单字段条目的值，需读取整个指定条目。请先阅读限制和结果不明时的处理方法。
 
+需要在多份环境文件中选择有效来源时，先用 [push-plan 检查覆盖和冲突](push.md)，再用 push-stage 生成独立的引用或字段清单。
+
 仅需部分字段时，可[按空白模板选择字段](vault-review.md#按模板选择字段)。也可[逐行核对本地引用](vault-review.md#逐行核对本地引用)或[读取已有的 ShipKey 清单](vault-review.md#核对已有的-shipkey-清单)。
 
 ## 先试用虚构项目

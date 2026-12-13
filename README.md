@@ -45,6 +45,7 @@
 - [Git 提交前检查](docs/scan.md#检查-git-跟踪和忽略状态) 会标出已跟踪或未被忽略且可能含明文的环境文件，只显示编号和状态。
 - [本地环境配置检查](docs/scan.md) 可在普通用户终端运行 `devkey scan --compare .env.example .env`。按行定位缺项、重复项和可能的明文值。项目根目录执行 `devkey scan --project` 可检查子项目、GitHub Actions 引用、Wrangler 配置和相关依赖。默认只读且不输出变量名、原值及密钥库地址。可单独[生成含字段名的配置草稿](docs/scan.md#生成配置草稿)。
 - [1Password 与 Bitwarden](docs/vault.md) 可从正式 shipkey.json 生成分环境的引用文件或字段清单，检查本地文件是否匹配，并脱敏显示官方 CLI 报告的状态。支持[按模板选择字段、逐行检查引用及核对 ShipKey 清单](docs/vault-review.md)。这些映射和检查命令不从密钥库取回或同步实际值。
+- [多份环境文件的来源检查](docs/push.md)可用 `devkey vault push-plan dev .env .env.development.local` 定位覆盖和冲突。支持生成独立的引用或字段清单，保留原文件，不会自动上传原值。
 - [Mac 上的 1Password 首次写入](docs/op-create.md)支持检查账号与库，再由操作者在终端确认并输入一个新值。只创建一条新记录，同名即停止。[替换已有单字段条目](docs/op-replace.md)需指定条目 ID，并分别确认读取完整条目和覆盖目标字段。仅使用虚构客户端验证了写入流程，尚未在真实账号上验收。
 - [密钥轮换进度](docs/rotation.md) 可按字段找出 GitHub 和 Workers 中受影响的名称，记录分发进度、测试与撤销结果，支持中断后继续。实际密钥操作由使用者完成。
 - [GitHub Actions 和 Workers 目标检查](docs/destinations.md) 支持来源字段重命名，按名称清单定位缺项。不会修改目标或验证远程密钥值。

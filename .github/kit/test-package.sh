@@ -295,6 +295,14 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   done
   python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in push_aliases_also_work_in_reference_inspection_and_template_selection \
+      push_conflicting_values_references_and_unconfigured_rows_block_staging \
+      push_plan_prioritizes_environment_files_and_never_opens_excluded_sources \
+      push_rejects_unsafe_inputs_ambiguous_files_and_linked_output \
+      push_stages_private_mappings_without_literals_comments_or_source_changes; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   for check in op_replace_refuses_noninteractive_input_without_reading_a_value \
       scan::project::vault::op::client::process_tests::replacement_process_receives_only_the_reviewed_template_on_stdin \
       scan::project::vault::op::replace::tests::replacement_never_retries_or_reports_success_without_exact_readback \

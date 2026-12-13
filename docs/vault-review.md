@@ -43,7 +43,7 @@ ENV
 | `vault select dev .env.dev.example` | 只新建 .devkey-dev.selected.refs 或 .devkey-dev.selected.fields.json。文件权限为 0600。若已存在则拒绝，不覆盖全量版本。 |
 | `vault select-check dev .env.dev.example` | 重新计算所选字段，核对生成文件的权限和逐字节内容。更改字段、目标位置或生成文件会使检查失败。模板顺序和注释不影响结果。 |
 
-- 支持 .env 和 .dev.vars，后面可跟 .local、.环境名或 .环境名.local。模板还需以 .example 或 .template 结尾。例如 .dev.vars.dev.template。文件名中的明确环境必须与命令一致。通用文件可用于不同环境，需要自行确认选择。
+- 支持 .env 和 .dev.vars，后面可跟 .local、.环境名或 .环境名.local。模板还需以 .example 或 .template 结尾。例如 .dev.vars.dev.template。文件名中的明确环境必须与命令一致。dev 和 prod 分别兼容 development 和 production 文件名。通用文件可用于不同环境，需要自行确认选择。多个文件的来源优先级见[多份环境文件检查](push.md)。
 - 模板须至少包含一个赋值，所有值必须为空，字段必须已配置且不能重复。命令不会将本地值、模板注释或未选字段复制到生成文件。不得把生成文件提交到仓库。
 - 仅 1Password 的 refs 可交给可信的官方客户端解析。Bitwarden 文件是人工核对用的清单。再次执行 select-check 后仍应在使用前核对文件、目录和权限。不要在 shell 中 source 文件。生成较小的文件只会减少这份文件中的引用，不会收窄账号本身的权限或清除进程已有的环境变量。
 - 选择变动后，人工把旧版移至安全位置再生成。若需回退，请一并恢复对应的模板和正式配置，重新核对。检查不会修改原有 .env、.dev.vars、.envrc 或其他生成文件。

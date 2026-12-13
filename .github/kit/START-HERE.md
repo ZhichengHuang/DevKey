@@ -68,6 +68,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 在 source/docs/vault.md 中用临时项目先试用 `vault plan dev`、`vault refs dev` 和 `vault check dev`。命令读取当前目录的正式 shipkey.json，忽略草稿。1Password 输出私有引用文件，Bitwarden 输出自定义字段清单。请勿公开这些文件。检查成功只确认本地映射一致，不确认字段已存入密钥库。官方 CLI 登录状态的脱敏检查另见同一文档，切勿粘贴会话令牌。
 
 
+需要比较多份 .env 或 .dev.vars 时，按 source/docs/push.md 使用虚构示例试跑 push-plan、push-stage 和 push-check。遇到冲突会停止生成。原始配置保留在本地，检查成功也不代表远端值已保存。
+
 只给一次任务准备少量字段时，按 source/docs/vault-review.md 中的临时示例使用 vault select 和 select-check。vault inspect 会在本机读取指定环境文件的内容。vault inventory 可检查已有的 ShipKey 名称清单。上游实际 list 命令会访问已登录的客户端，示例使用虚构数据。不要提供条目内容或值。
 
 ## 轮换演练
