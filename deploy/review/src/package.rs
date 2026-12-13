@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use devkey_protocol::deployment::digest;
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
-const FILES: [&str; 11] = [
+const FILES: [&str; 12] = [
     "SHA256SUMS",
     "LICENSE",
     "REVISION",
@@ -16,6 +16,7 @@ const FILES: [&str; 11] = [
     "migrations/0001_accounts.sql",
     "migrations/0002_sessions.sql",
     "migrations/0003_registration_approvals.sql",
+    "migrations/0004_catalog_grants.sql",
 ];
 
 pub(super) fn check(data: &[u8], sha: &str) -> Result<()> {

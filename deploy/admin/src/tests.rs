@@ -139,7 +139,7 @@ fn verify_requires_matching_write_receipt_and_fresh_account_state() {
 }
 
 fn totals() -> Value {
-    json!({"migrations":1,"definitions":9,"triggers":3,"inconsistent":0,
+    json!({"migrations":1,"grant_access":0,"definitions":10,"triggers":3,"inconsistent":0,
         "accounts":4,"disabled":1,"sessions":8,"unrevoked":0,"approvals":0})
 }
 
@@ -204,6 +204,7 @@ fn restore_distinguishes_missing_rows_and_remaining_session_or_approval() {
         ("sessions", 7),
         ("unrevoked", 1),
         ("approvals", 1),
+        ("grant_access", 1),
     ] {
         let mut changed = row.clone();
         changed[field] = json!(value);
@@ -241,7 +242,7 @@ fn inspection_refuses_incomplete_inconsistent_or_untrusted_results() {
 fn inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions() {
     let sql = inspection::query();
     assert!(sql.starts_with("SELECT") && !sql.contains(';'));
-    assert_eq!(sql.matches("CREATE TABLE ").count(), 4);
+    assert_eq!(sql.matches("CREATE TABLE ").count(), 5);
     assert_eq!(sql.matches("CREATE TRIGGER ").count(), 3);
     assert_eq!(sql.matches("CREATE INDEX ").count(), 2);
     assert!(sql.len() < 8192);

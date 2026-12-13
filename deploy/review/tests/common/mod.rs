@@ -19,6 +19,7 @@ pub fn package(revision: &str, replacement: &str, extra: bool) -> Vec<u8> {
         "migrations/0001_accounts.sql",
         "migrations/0002_sessions.sql",
         "migrations/0003_registration_approvals.sql",
+        "migrations/0004_catalog_grants.sql",
     ] {
         let text = match name {
             "REVISION" => format!("{revision}\n"),

@@ -202,6 +202,17 @@ def check(root, directory):
     inspect("check-restore", None, 2, 1, 2)  # Expired approvals must also be gone.
     with db:
         db.execute("DELETE FROM registration_approvals")
+    with db:
+        db.execute("INSERT INTO devices SELECT id,?, 'test-key',0 FROM accounts WHERE disabled=0", ("D"*43,))
+    inspect("check-restore", None, 2, 1, 2)  # No historical client may be active.
+    with db:
+        db.execute("UPDATE devices SET revoked=1")
+        db.execute("INSERT INTO catalog_grants SELECT owner,device,?,?,1,181,'denied',NULL,NULL FROM devices",
+                   ("T"*43, "R"*43))
+    inspect("check-restore", None, 2, 1, 2)  # Even terminal tickets must be purged.
+    with db:
+        db.execute("DELETE FROM catalog_grants")
+        db.execute("DELETE FROM devices")
     inspect("check-restore", None, 2, 0, 2)
     inspect("check-restore", None, 2, 1, 3)
     inspect("check-restore", "check-restore verified. accounts=2 disabled=1 sessions=2 unrevoked_sessions=0 approvals=0",
@@ -256,6 +267,8 @@ def check(root, directory):
         "UPDATE sessions SET revoked=0 WHERE owner=(SELECT id FROM accounts WHERE disabled=1)",
         "CREATE TRIGGER unplanned AFTER INSERT ON accounts BEGIN SELECT 1; END",
         "DROP INDEX sessions_expiry",
+        "DROP TABLE catalog_grants",
+        "CREATE TRIGGER altered AFTER INSERT ON catalog_grants BEGIN SELECT 1; END",
     ]:
         with db:
             db.execute("PRAGMA foreign_keys=OFF")

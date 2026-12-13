@@ -51,3 +51,6 @@ shipkey.draft.json
 # Local rotation progress, never contains credential values
 .devkey-rotation.json
 .devkey-rotation-*.json
+
+# Private client and issuer state
+issuer.seed

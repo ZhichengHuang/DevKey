@@ -60,7 +60,7 @@ impl Inspection {
     }
 
     pub fn verify(&self, row: &Value) -> Result<String> {
-        if row["migrations"] != 1 || row["definitions"] != 9 || row["triggers"] != 3 {
+        if row["migrations"] != 1 || row["definitions"] != 10 || row["triggers"] != 3 {
             return Err(
                 "Schema mismatch. Check migration history and exact table, index and trigger definitions against the packaged migrations.",
             );
@@ -76,6 +76,7 @@ impl Inspection {
         let sessions = number("sessions")?;
         let unrevoked = number("unrevoked")?;
         let approvals = number("approvals")?;
+        let grants = number("grant_access")?;
         if (accounts == 0 && sessions > 0)
             || unrevoked > sessions
             || disabled > accounts
@@ -95,9 +96,9 @@ impl Inspection {
                         "Restored account, disabled or session totals do not match. Reconcile records while isolated.",
                     );
                 }
-                if unrevoked != 0 || approvals != 0 {
+                if grants != 0 || unrevoked != 0 || approvals != 0 {
                     return Err(
-                        "Restore incomplete. Verify all sessions are revoked and all registration approvals removed, including expired entries.",
+                        "Restore incomplete. Verify all sessions are revoked and all registration approvals removed, including expired entries. Clear grants and revoke client devices.",
                     );
                 }
                 "check-restore"
@@ -113,10 +114,11 @@ impl Inspection {
 // at the start of a line. Preserve trigger bodies, including internal ';'.
 // Never interpolate CLI arguments, database values or plan files into SQL.
 fn definitions() -> Vec<String> {
-    const SCHEMA: [&str; 3] = [
+    const SCHEMA: [&str; 4] = [
         include_str!("../../../cloud/migrations/0001_accounts.sql"),
         include_str!("../../../cloud/migrations/0002_sessions.sql"),
         include_str!("../../../cloud/migrations/0003_registration_approvals.sql"),
+        include_str!("../../../cloud/migrations/0004_catalog_grants.sql"),
     ];
     SCHEMA
         .iter()
@@ -159,7 +161,7 @@ fn schema_list(triggers_only: bool) -> String {
         .join(",")
 }
 
-const TRIGGER_FILTER: &str = "type='trigger' AND lower(tbl_name) IN ('accounts','devices','sessions','registration_approvals')";
+const TRIGGER_FILTER: &str = "type='trigger' AND lower(tbl_name) IN ('accounts','devices','sessions','registration_approvals','catalog_grants')";
 
 // Recheck in the conditional write itself, so a trigger replaced during
 // operator confirmation cannot silently change an account action.
@@ -174,8 +176,8 @@ pub fn query() -> String {
     let schema = schema_list(false);
     format!(
         "SELECT
-      (SELECT CASE WHEN COUNT(*)=3 THEN group_concat(name,'|') END FROM (SELECT name FROM d1_migrations ORDER BY id)) =
-       '0001_accounts.sql|0002_sessions.sql|0003_registration_approvals.sql' AS migrations,
+      (SELECT CASE WHEN COUNT(*)=4 THEN group_concat(name,'|') END FROM (SELECT name FROM d1_migrations ORDER BY id)) =
+       '0001_accounts.sql|0002_sessions.sql|0003_registration_approvals.sql|0004_catalog_grants.sql' AS migrations,
       (SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','index','trigger')
        AND replace(sql,char(13)||char(10),char(10)) IN ({schema})) AS definitions,
       (SELECT COUNT(*) FROM sqlite_master WHERE {TRIGGER_FILTER}) AS triggers,
@@ -184,7 +186,10 @@ pub fn query() -> String {
       (SELECT COUNT(*) FROM sessions) AS sessions,
       (SELECT COUNT(*) FROM sessions WHERE revoked=0) AS unrevoked,
       (SELECT COUNT(*) FROM registration_approvals) AS approvals,
-      (EXISTS(SELECT 1 FROM sessions s LEFT JOIN accounts a ON s.owner=a.id
+      ((SELECT COUNT(*) FROM catalog_grants)+(SELECT COUNT(*) FROM devices WHERE revoked=0)) AS grant_access,
+      (EXISTS(SELECT 1 FROM catalog_grants g LEFT JOIN devices d ON g.owner=d.owner AND g.device=d.device
+          WHERE d.owner IS NULL OR g.expires<>g.issued+180)
+       OR EXISTS(SELECT 1 FROM sessions s LEFT JOIN accounts a ON s.owner=a.id
           WHERE a.id IS NULL OR (a.disabled=1 AND s.revoked=0) OR s.revoked NOT IN (0,1)
           OR typeof(s.issued)!='integer' OR typeof(s.expires)!='integer'
           OR s.expires<=s.issued OR s.expires>s.issued+900)

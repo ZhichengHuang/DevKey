@@ -1,0 +1,18 @@
+[package]
+name = "devkey-grant"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+devkey-cloud = { path = "../../cloud" }
+base64 = "0.22"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["alloc", "zeroize"] }
+libc = "0.2"
+p256 = { version = "0.13", features = ["ecdsa"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+zeroize = "1"

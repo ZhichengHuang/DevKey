@@ -36,7 +36,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/catalog deploy/pools deploy/review; do
+  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/catalog deploy/pools deploy/review deploy/grant; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
@@ -100,6 +100,17 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq "test tests::roster_checks::$check ... ok" "$work/tests.log"
   done
   python3 -I .github/kit/check-accounts.py
+  for check in grants::tests::cloud_client_signature_and_pickup_cannot_cross_sites \
+      grants::tests::cloud_catalog_token_is_strictly_scoped_and_time_bounded \
+      account::grants::tests::catalog_review_signs_exact_site_session_and_confirmation \
+      account::grants::tests::catalog_review_drops_wrong_owner_background_expiry_and_swapped_ack \
+      read::tests::grant_client_rejects_mismatched_identity_audience_and_expiry \
+      read::tests::grant_client_never_echoes_provider_fields \
+      read::tests::enrollment_requires_independently_pinned_owning_site_and_key; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  cargo build --locked --offline --manifest-path deploy/grant/Cargo.toml
+  python3 -I .github/kit/check-grant-client.py
   for check in mcp_input::tests::cancelled_wait_drains_racing_decision_and_requires_separate_ack \
       mcp_input::tests::wait_keeps_partial_host_frames_bounded_across_decisions \
       mcp_input::tests::wait_rejects_ambiguous_ids_and_excess_backlog \
@@ -194,6 +205,22 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo build --locked --offline --manifest-path deploy/pools/Cargo.toml
   python3 -I .github/kit/check-registry.py
   (cd "$kit"; bash source/checks/rebuild-edge-kit.sh "$work/independent")
+  # Execute only locally rebuilt Workers. Never execute scripts from component ZIPs.
+  cp -R cloud "$work/account-worker"
+  (
+    cd "$work/account-worker"
+    if [[ -n "${DEVKEY_EDGE_TOOLCHAIN:-}" ]]; then export RUSTUP_TOOLCHAIN="$DEVKEY_EDGE_TOOLCHAIN"; fi
+    export CARGO_TARGET_DIR="$work/independent/target"
+    worker-build --release --no-opt
+    cmp Cargo.lock "$kit/source/cloud/Cargo.lock"
+  )
+  (
+    export NODE_PATH="${NODE_PATH:-$RUNNER_TEMP/worker-tools/node_modules}"
+    node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
+    grep -Fxq 'Verified 50 isolated account and catalog grant requests.' "$work/grants.log"
+    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grant-client.log"
+    grep -Fxq 'Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.' "$work/grant-client.log"
+  )
   for check in cooldown::tests::cooldown_never_shortens_and_is_bounded pool_verdict_status_and_quota_boundaries \
       pool_verdict_retry_dates_and_precedence pool_cooldown_separates_slot_scope_and_revision \
       registry_cli_pins_policy_and_emits_only_checked_sql registry_scope_separates_deployments_and_authorities \

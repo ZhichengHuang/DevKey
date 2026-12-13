@@ -1,0 +1,84 @@
+# iPhone 批准云端模型列表读取
+
+一个站点、一个隔离测试网关、一个环境和一个服务商。DevKey 的 Rust 客户端签名申请，iPhone 登录本站后人工核对和签名，账号 Worker 在客户端领取时签发短期 sk1。网关持有服务商密钥，客户端仅输出第一页模型 ID。**此功能默认关闭，仍在开发预览阶段**。它不会批准 macOS 管理操作，也无法签发部署、文本生成或付费池权限。服务商仍可能计费。请用独立的测试用户、站点和密钥。
+
+## 在本地复测
+
+从仓库根目录以普通用户运行。需要 Rust 稳定版和 Python 3。以下检查不需要 Cloudflare 或 Apple 账号。
+
+```bash
+export CARGO_TARGET_DIR="$(mktemp -d)"
+cargo test --locked --manifest-path deploy/grant/Cargo.toml
+cargo build --locked --manifest-path deploy/grant/Cargo.toml
+python3 -I .github/kit/check-grant-client.py
+cargo test --locked --manifest-path phone/Cargo.toml --lib catalog_review
+```
+
+有已验证来源的两个 Worker 解压目录时，可在隔离环境用 Node 24 复测。两个脚本都会执行指定目录的 Worker，仅使用临时身份和模拟服务商。请先核实来源和校验和。CI 会从预览包源码重编两个 Worker 后再联调。
+
+```bash
+tools="$(mktemp -d)"
+npm install --prefix "$tools" --no-audit --no-fund miniflare@5.20261208.1
+export NODE_PATH="$tools/node_modules"
+node cloud/check-grants.cjs "$ACCOUNTS_DIR" "$EDGE_DIR"
+node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR"
+```
+
+第一项覆盖 50 次请求，含拒绝、换设备、停用、退出、并发领取和网关撤销。第二项通过仅测试编译启用的回环适配器运行 Rust 客户端，核对手机显示码并模拟签名，验证等待、领取和一次读取。正式客户端只用 HTTPS，禁用代理和重定向。以上测试不覆盖公网 TLS、真机生物识别或线上传播延迟。
+
+## 站点管理员准备
+
+1. 先按[账号包](../../cloud/PACKAGE.md)完成隔离部署、备份、0004 迁移、注册与登录验收。核对原 devices 表，撤销所有未经授权的绑定。先在管理员可信终端构建工具。请用绝对路径，目录不能经过符号链接，密钥请放在仓库和自动同步目录之外。
+2. 在管理员专用账号下生成签发密钥，输出为公钥。新目录的 issuer.seed 为未加密的私钥，仅供账号 Worker 的 GRANT_SEED 使用。不要发送给用户、交给 Codex 或写入日志。使用加密存储、独立权限及密钥轮换程序。
+
+```bash
+umask 077
+cargo build --locked --release --manifest-path deploy/grant/Cargo.toml
+grant="${CARGO_TARGET_DIR:-$PWD/deploy/grant/target}/release/devkey-grant"
+"$grant" issuer-key "$HOME/devkey-catalog-issuer"
+```
+
+3. 按[独立静态池](../../edge/POOL.md)或[热更新池](../../edge/REGISTRY.md)准备专用网关。配置 test 来源及 POOL_ALLOW_PAID=false。**只能**把上一步公钥用于本站 GRANT_PUBLIC_KEY 和此网关 POOL_ISSUER_ED25519。池配置签名公钥另设。必须独立维护 REVOCATIONS，快照超过 120 秒读取失败。当前未提供自动发布服务。
+4. 依照[账号包的签发配置](../../cloud/PACKAGE.md#可选的云端模型列表签发)核实账号、域名、路由、独立限流和 Worker 名称。确认目标并获准变更后才可执行下方远程写入。先保持 GRANT_STATE 关闭，最后在受控测试环境切换至 catalog-test。config 指向私有账号 Worker 配置。
+
+```bash
+wrangler secret put GRANT_SEED --config "$config" < "$HOME/devkey-catalog-issuer/issuer.seed"
+```
+
+## 登记客户端
+
+在用户自己的 Mac 以普通用户按上面的命令编译并设置 grant 变量，**跳过 issuer-key**。手机「独立部署账号设置」复制本站账号 ID。通过可信来源核实站点、环境、网关、服务商及签发公钥，把下方占位符全部换成真实公开值，保存为 profile.json。站点不含末尾斜杠、路径和端口。账号 ID 与签发公钥都是 43 字符无填充 Base64URL。
+
+```json
+{"site":"https://accounts.example.org","owner":"ACCOUNT_ID","target":{"gateway":"catalog.example.org","provider":"openai","environment":"demo","issuer":"ISSUER_PUBLIC_KEY"}}
+```
+
+```bash
+umask 077
+dir="$HOME/devkey-catalog-client"
+"$grant" init "$dir" < profile.json > enrollment.json
+"$grant" public "$dir"
+```
+
+客户端本地新建 0700 目录和 0600 文件。client.key 是未加密的 P-256 私钥，尚未接入钥匙串。同一用户的进程可能读取它，预览测试应使用隔离账号，避免将私钥放入开发工作区。只向管理员提交 enrollment.json，另行核对本站账号身份及 public 打印的完整设备指纹。
+
+管理员从可信渠道独立确认 site、owner 和 device 三个值，在自己的受控终端自行生成语句。不要运行用户提供的 SQL。先核对数据库和语句，再在对应的本地 D1 演练，检查只返回指定的一行 device。无返回或冲突都要停止核对。线上 D1 操作需要另行确认对应站点和写入权限。
+
+```bash
+"$grant" enroll "$site" "$owner" "$device" < enrollment.json > enroll.sql
+wrangler d1 execute "$db" --local --config "$config" --file enroll.sql
+```
+
+## 读取和撤销
+
+在 Mac 运行 `"$grant" read "$dir"`，保持终端开启。手机前台登录本站，打开「查看云端模型申请」。核实站点、设备、环境、完整路径及两端核对码，确认后用生物识别签名。陌生请求直接拒绝。当前没有云端申请推送。终端标准输出仅含模型 ID 数组，标准错误含核对信息，请勿公开日志。
+
+- 每设备每账号一次只接受一个申请，180 秒后才可重新申请，即使已结束。客户端每 5 秒查询一次。超时、断线和回复丢失时应先核查状态，不自动重发。退出客户端不会撤销申请。
+- 每份批准只能领取一次。令牌本身可在批准后最多 60 秒内重复用于该地址，还受申请与登录会话到期时间限制。客户端只发一次读取。领取前退出批准会话、停用账号或撤销设备可阻断签发。
+- 管理员可用下方语句演练撤销。原设备不能直接重新登记，重新启用需新建客户端密钥并重新核验。已领取的令牌须在网关撤销快照中发布终端显示的完整 cg- 编号。KV 传播有延迟，紧急时先关闭网关。
+- 备份恢复时先关闭流量、清空 catalog_grants、撤销全部历史设备及会话并更换签发密钥。执行[恢复检查](../admin/README.md#恢复后放行前核对)，隔离超过 180 秒后再重新登记和放行。
+
+```bash
+"$grant" revoke "$site" "$owner" "$device" < enrollment.json > revoke.sql
+wrangler d1 execute "$db" --local --config "$config" --file revoke.sql
+```

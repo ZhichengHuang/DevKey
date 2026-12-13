@@ -46,6 +46,10 @@ jobs:
           cargo fmt --manifest-path deploy/catalog/Cargo.toml --check
           cargo build --locked --manifest-path deploy/catalog/Cargo.toml
           python3 -I .github/kit/check-catalog.py
+          cargo fmt --manifest-path deploy/grant/Cargo.toml --check
+          cargo test --locked --manifest-path deploy/grant/Cargo.toml
+          cargo build --locked --manifest-path deploy/grant/Cargo.toml
+          python3 -I .github/kit/check-grant-client.py
           python3 -I checks/git-exposure.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/vault-selection.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
@@ -92,6 +96,11 @@ jobs:
           tar -xzf "$tools/codex.tgz" -C "$tools" codex-x86_64-unknown-linux-musl
           mv "$tools/codex-x86_64-unknown-linux-musl" "$tools/codex"
           echo "$tools" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Install the isolated Worker test runtime
+        run: npm install --prefix "$RUNNER_TEMP/worker-tools" --no-audit --no-fund miniflare@5.20261208.1
       - name: Prepare independent Rust Worker rebuild
         shell: bash
         run: |
