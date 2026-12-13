@@ -194,6 +194,11 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
       first_install::tests::first_install_is_confirmed_private_and_preserves_existing_state \
       first_install::tests::first_install_rejects_links_unsafe_parent_and_last_moment_conflicts \
       first_install::tests::concurrent_first_install_publishes_one_complete_pair \
+      network_update::tests::network_update_adds_replaces_and_restores_absence_without_changing_identity \
+      network_update::tests::network_update_rejects_cancellation_stale_review_busy_service_and_identity_drift \
+      network_update::tests::network_update_never_creates_a_lock_or_replaces_an_unsafe_policy \
+      network_update::tests::network_update_rechecks_under_lock_after_confirmation_before_any_commit \
+      network_update_cli_shows_exact_delta_and_rejects_user_installation \
       policy_review_matches_system_discovery_without_recovery_or_installation \
       policy_review_rejects_unsafe_files_and_never_processes_pending_recovery \
       policy_review_rejects_wrong_user_service_phone_and_malformed_targets; do
@@ -298,6 +303,7 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/codex-doctor.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/bridge-check.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/network-update.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/sync-selection.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in push_aliases_also_work_in_reference_inspection_and_template_selection \
       push_conflicting_values_references_and_unconfigured_rows_block_staging \

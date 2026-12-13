@@ -208,6 +208,73 @@ export DEVKEY_NETWORK_SHA256='替换为 network.json 摘要或 none'
 
 「未发现阻塞项」仅代表检查当时没有发现上述问题。还需独立确认其他模式、其他用户、手动进程、自定义端口、外部隧道、签名和备份。服务离线时检查无法验证历史记录的完整性。
 
+### 单独更新系统网络目标
+
+**只有修改允许测试的目标时才需要管理员。** 例如将测试用 HTTPS 代理端口从 8080 改成 8888，或增加一个已配置的 VPN。日常申请继续由已登记的手机审批。更新不会启动服务、修改实际网络设置或授予 Codex 权限。只能更改 network.json，不能更改项目、用户、Mac ID、手机密钥或重启服务的范围。换机请走[独立流程](devices.md#系统模式)。
+
+#### 先用普通用户审查差异
+
+从上次独立核验的本地备份准备 previous 目录。在另一个 proposed 目录中保留逐字节相同的 config.json，只修改 network.json。不要重新运行 init。两个目录都要符合[候选文件要求](#准备候选文件)，不能直接使用线上服务目录。备份与当前安装不符时停止。下列命令还会生成可用于反向审查的旧策略包。仅在本机私下保管这些文件。
+
+```sh
+helper='/Applications/DevKey.app/Contents/Helpers/devkey'
+previous='/absolute/path/to/previous'
+proposed='/absolute/path/to/proposed'
+transfer_dir="$(mktemp -d)" && (
+  set -euC
+  umask 077
+  cd "${previous:?}"
+  "$helper" review-policy
+  "$helper" pack-policy > "$transfer_dir/old.policy"
+  cd "${proposed:?}"
+  "$helper" review-policy
+  "$helper" pack-policy > "$transfer_dir/new.policy"
+  printf '交接目录 %s\n' "$transfer_dir"
+)
+```
+
+分别核对两份清单、手机指纹、用户、启用的操作及独立保存的文件摘要。只有文件不存在时对应的值才是 none。内容为空数组的文件仍有摘要。以下参数必须用实际核实的值替换。同一终端运行。
+
+```sh
+policy_uid='替换为目标普通用户的十进制 UID'
+config_sha='替换为相同的 config.json 的 SHA-256'
+old_sha='替换为当前 network.json 的 SHA-256 或 none'
+new_sha='替换为新 network.json 的 SHA-256 或 none'
+(
+  set -eu
+  cd "${previous:?}"
+  "$helper" review-network-update "$policy_uid" "$config_sha" "$old_sha" "$new_sha" < "${transfer_dir:?}/new.policy"
+  cd "${proposed:?}"
+  "$helper" review-network-update "$policy_uid" "$config_sha" "$new_sha" "$old_sha" < "${transfer_dir:?}/old.policy"
+)
+```
+
+第一份报告是正向变更，第二份是回滚。核对 added、removed 和 unchanged 的完整操作及目标，改端口会同时出现一个移除项和一个新增项。可重启的测试服务只能出现在 unchanged 中。比较使用当前版本的规则，无法判断旧程序的实现是否相同。仅改变格式或顺序时可能没有权限差异，摘要仍会改变。两个摘要完全相同时拒绝提交。报告含私有配置，切勿上传。
+
+#### 管理员离线确认
+
+仅限完成签名、公证和安装位置验证的完整正式版。先按[升级与卸载检查](#升级与卸载检查)结束所有任务并确认网络恢复，停用并注销后台服务，等待进程退出，关闭外部隧道和手动启动的桥。管理员独立核实 /Library、应用、服务目录及 ACL 不允许普通用户替换或写入，且有可用的原始策略备份。不要在预览包、生产网络或无法恢复的设备上尝试。
+
+- 仅适用于已经启动过且正常停用的系统服务，须有原有的单链接 0600 服务锁。禁止手动创建锁、删除控制套接字、删除恢复日志或清理撤销记录来绕过检查。
+- 要求已安装的 config.json 和存在的 network.json 均为 root 所有的单链接 0600 普通文件。若手机已撤销、撤销历史不一致或有遗留记录，先按[设备管理](devices.md)和[恢复说明](network.md)处理。
+- 使用前述四个核实过的参数。若管理员为另一用户，应独立接收并核实旧、新候选文件和私有交接包，按[首次安装](#首次安装已审查的策略)中的归属和权限要求保存。命令只从重定向的文件读取新策略包。sudo 可能要求本机身份验证，不要交给 Codex 或通过聊天发送。
+
+```sh
+sudo /Applications/DevKey.app/Contents/Helpers/devkey --system update-network-policy "${policy_uid:?}" "${config_sha:?}" "${old_sha:?}" "${new_sha:?}" < "${transfer_dir:?}/new.policy"
+```
+
+程序锁定服务目录内原有的 server.lock，根据**实际已安装文件**重算差异。确认终端清单与正向审查结果一致后才输入提示中的确认语，例如 NETWORK 501。留空回车取消。确认后再次核对锁、旧策略、设备历史、套接字和恢复记录。在管理员独占维护的前提下，新文件写入私有临时文件并同步回读，再同目录重命名。新摘要指定 none 且新包确实没有 network.json 时会移除该文件。写入后同步目录并回读。如果报错提示 network policy already changed，或进程意外退出，请保持停服，由管理员核实磁盘文件再决定下一步。切勿盲目重试。临时文件名以 .DevKey-network- 开头。
+
+回到桌面「检查安装文件」，重新启用同版本服务。系统模式启用前也会重新核对应用和策略文件属性。使用新摘要[核对并生成 Codex 配置](#用已审查的摘要生成配置)，核实 list_capabilities 的准确范围和连接指纹，再按[真机检查](system-network.md)从拒绝和恢复开始测试。旧授权不可复用。
+
+回滚也需要先结束任务、恢复网络、注销服务并再次审查。只在磁盘仍是已核实的新版策略、原配置与配对未变化且旧策略仍受信任时，按反向审查结果执行下方命令。随后用旧摘要重新核对。不要还原整个服务目录或覆盖撤销历史。
+
+```sh
+sudo /Applications/DevKey.app/Contents/Helpers/devkey --system update-network-policy "${policy_uid:?}" "${config_sha:?}" "${new_sha:?}" "${old_sha:?}" < "${transfer_dir:?}/old.policy"
+```
+
+[隔离测试](../checks/network-update.py)覆盖两种服务配置、五种网络操作、文件缺失、空数组、重排和反向变更，核对 180 组清单、20 组相同摘要及 10 组身份变更拒绝。Rust 测试仅在临时目录模拟确认和文件替换。真实 sudo、系统服务、管理员终端、APFS 持久性及变更后设备审批仍须在测试 Mac 验收。
+
 ### 替换或移除应用
 
 - 确认两个任务均已关闭、系统已处理注销，旧进程已退出。保留原签名版本和配置备份，在相同路径替换应用。重新启用并验证服务、密钥和 Codex 配置。遇到问题先停用新版，再恢复兼容的旧版。按[备份与回滚](devices.md#备份与回滚)保留最新的两份撤销清单和数量下限。使用过[网关环境暂停](environments.md)的预览目录还需保留两份暂停清单，启用后逐项核对。请检查 config.json 和撤销文件均为 0600、所有者正确的单链接普通文件。不要降级到不支持这些保护的版本或明文桥。
