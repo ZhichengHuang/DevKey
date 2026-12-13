@@ -108,10 +108,26 @@ pub async fn run(sock: &Path, system: bool) -> Result<()> {
         inspect(&mut peer, system).await? == pin,
         "Codex binding differs from the running service. Verify the project, pairing, policy and version on the Mac before updating the profile."
     );
+    let d = health(&mut peer, system).await?;
+    let blocked =
+        d["stopped"] == true || d["phoneRevoked"] == true || d["recoveryRequired"] == true;
+    println!(
+        "{}",
+        json!({"profileMatched":true,"preview":!system,"stopped":d["stopped"],
+        "phoneRevoked":d["phoneRevoked"],"recoveryRequired":d["recoveryRequired"]})
+    );
+    ensure!(
+        !blocked,
+        "Profile matches, but DevKey is blocked. Verify the Mac before continuing."
+    );
+    Ok(())
+}
+
+pub(super) async fn health(peer: &mut BufReader<UnixStream>, system: bool) -> Result<Value> {
     let reply = timeout(
         Duration::from_secs(6),
         exchange(
-            &mut peer,
+            peer,
             json!({"kind":"tool","name":"get_deployment","args":{}}),
         ),
     )
@@ -127,18 +143,7 @@ pub async fn run(sock: &Path, system: bool) -> Result<()> {
                 .all(|k| d[k].is_boolean()),
         MISMATCH
     );
-    let blocked =
-        d["stopped"] == true || d["phoneRevoked"] == true || d["recoveryRequired"] == true;
-    println!(
-        "{}",
-        json!({"profileMatched":true,"preview":!system,"stopped":d["stopped"],
-        "phoneRevoked":d["phoneRevoked"],"recoveryRequired":d["recoveryRequired"]})
-    );
-    ensure!(
-        !blocked,
-        "Profile matches, but DevKey is blocked. Verify the Mac before continuing."
-    );
-    Ok(())
+    Ok(reply["result"].clone())
 }
 
 #[cfg(test)]

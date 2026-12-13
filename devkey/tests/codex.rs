@@ -237,6 +237,53 @@ fn codex_discovers_and_calls_devkey() {
             );
         };
         report(false);
+        let user_profile = home.join("codex/config.toml");
+        let original = fs::read_to_string(&user_profile).unwrap();
+        let doctor = |expected: &str, alternate: Option<&std::path::Path>| {
+            let mut cmd = command(bin);
+            if let Some(dir) = alternate {
+                cmd.env("CODEX_HOME", dir);
+            }
+            let output = cmd.arg("codex-doctor").output().unwrap();
+            assert_eq!(output.status.success(), expected == "matched");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                json!({"version":1,"source":"userToml","preview":true,"status":expected})
+            );
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE_CANARY"));
+            assert_eq!(fs::read_to_string(&user_profile).unwrap(), original);
+        };
+        doctor("matched", None);
+        let alternate = home.join("alternate");
+        fs::create_dir(&alternate).unwrap();
+        doctor("missing", Some(&alternate));
+        let profile_pin =
+            serde_json::from_slice::<Value>(&get.stdout).unwrap()["transport"]["args"][1]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        let path = alternate.join("config.toml");
+        for (text, expected) in [
+            (
+                original.replace(&profile_pin, &"f".repeat(64)),
+                "bindingChanged",
+            ),
+            (
+                format!("{original}disabled_tools = ['PRIVATE_CANARY']"),
+                "optionsMismatch",
+            ),
+            (format!("{original}enabled = false"), "disabled"),
+            (format!("{original}broken = PRIVATE_CANARY"), "invalidToml"),
+            (original.replace("mcp-bound", "mcp"), "unbound"),
+            (
+                original.replace("command = ", r##"command = "/PRIVATE_CANARY" #"##),
+                "helperMismatch",
+            ),
+        ] {
+            fs::write(&path, &text).unwrap();
+            doctor(expected, Some(&alternate));
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
         let mut changed: Value = serde_json::from_slice(&get.stdout).unwrap();
         changed["transport"]["args"][1] = json!("f".repeat(64));
         let failed = check_entry(changed.to_string().as_bytes());
@@ -1052,6 +1099,10 @@ fn codex_discovers_and_calls_devkey() {
         );
         assert!(command(bin).arg("stop").output().unwrap().status.success());
         report(true);
+        doctor("stopped", None);
+        println!(
+            "Codex doctor: user TOML matched, six profile errors and missing profile refused, stop detected, files unchanged."
+        );
         println!(
             "Codex profile check: real CLI entry matched, stale binding and extra environment refused, stop reported."
         );

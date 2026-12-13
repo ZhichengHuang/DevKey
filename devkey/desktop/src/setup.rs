@@ -15,11 +15,16 @@ pub fn panel(
     let project = signal(String::new());
     let keys = signal(String::new());
     let confirm = signal(None::<(Action, String, String)>);
+    let config_hash = signal(String::new());
+    let network_hash = signal(String::new());
+    let codex_feedback = signal(false);
     let fingerprint = signal(String::new());
     let (tx, rx) = mpsc::channel::<Result<Output, String>>();
     set_interval(Duration::from_millis(120), move || {
         while let Ok(result) = rx.try_recv() {
-            running.set(false);
+            if !matches!(result, Ok(Output::Copy(..))) {
+                running.set(false);
+            }
             match result {
                 Ok(Output::Message(note)) | Err(note) => message.set(note),
                 Ok(Output::Environments(names)) => {
@@ -55,6 +60,7 @@ pub fn panel(
                             }
                             .into(),
                         );
+                        running.set(false);
                     });
                 }
             }
@@ -65,6 +71,13 @@ pub fn panel(
             return;
         }
         qr.set(None);
+        codex_feedback.set(matches!(
+            action,
+            Some(Action::ReviewedCopy | Action::Doctor | Action::Mcp)
+        ));
+        let hashes = action
+            .filter(|a| *a == Action::ReviewedCopy)
+            .map(|_| (config_hash.get(), network_hash.get()));
         let bridge = bridge_host.get();
         let system = system.get();
         let id = if let Some(Action::Pause(index)) = action {
@@ -120,6 +133,10 @@ pub fn panel(
         message.set("正在处理…".into());
         std::thread::spawn(move || {
             let result = match (action, init) {
+                (Some(Action::ReviewedCopy), _) => {
+                    let (config, network) = hashes.unwrap_or_default();
+                    services::reviewed_copy(system, config.trim(), network.trim())
+                }
                 (Some(Action::Pause(_)), _) if !system => services::pause(&id),
                 (Some(Action::Environments | Action::Pause(_)), _) if system => {
                     Err("仅适用于预览网关".into())
@@ -205,6 +222,25 @@ pub fn panel(
     let env_action = action.clone();
     let init = action.clone();
     let replace = action.clone();
+    let preview_copy = action.clone();
+    let reviewed_copy = action.clone();
+    let digest_input = move |state: Signal<String>, hint: &'static str| {
+        input()
+            .value(move || state.get())
+            .placeholder(hint)
+            .on_change(move |v: &str| {
+                if !running.get() {
+                    state.set(v.to_owned());
+                    codex_feedback.set(false);
+                }
+            })
+            .px_3()
+            .py_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(move || theme().input)
+            .text_color(move || theme().foreground)
+    };
     scroll().flex_1().child(
         view()
             .gap_3()
@@ -294,13 +330,20 @@ pub fn panel(
                         .child(button().p_2().on_press(move || qr.set(None)).child(text("隐藏二维码")))
                 },
             ))
-            .child(
-                view()
-                    .flex_row()
-                    .gap_2()
-                    .child(action("复制配对码", Some(Action::Pairing)))
-                    .child(action("复制 Codex 配置", Some(Action::Mcp))),
-            )
+            .child(view().flex_row().child(action("复制配对码", Some(Action::Pairing))))
+            .child(text("接入 Codex").text_size(px(17.)))
+            .child(when(move ||system.get(),move ||{
+                view().gap_2()
+                    .child(text("首次接入或策略变更时，使用独立核对的 review-policy 摘要。日常自检无需填写。").text_color(move ||theme().muted_foreground))
+                    .child(text("config.json · SHA-256"))
+                    .child(digest_input(config_hash,"64 位小写十六进制摘要"))
+                    .child(text("network.json · SHA-256"))
+                    .child(digest_input(network_hash,"64 位摘要，未安装网络策略填 none"))
+                    .child(view().flex_row().child(reviewed_copy("核对策略并复制配置",Some(Action::ReviewedCopy))))
+            }).otherwise(move ||view().flex_row().child(preview_copy("复制 Codex 配置",Some(Action::Mcp)))))
+            .child(text("自检只读用户的 config.toml 和当前授权服务，不改配置，不申请权限。").text_color(move ||theme().muted_foreground))
+            .child(view().flex_row().child(action("Codex 接入自检",Some(Action::Doctor))))
+            .child(when(move ||codex_feedback.get(),move ||text(move ||message.get()).text_color(move ||theme().muted_foreground)))
             .child(
                 view()
                     .flex_row()

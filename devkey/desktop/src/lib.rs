@@ -350,12 +350,21 @@ mod tests {
         h.wait_for("推送环境 · production  /  点击切换").unwrap();
         h.press("切到系统服务").unwrap();
         h.press("接入设置").unwrap();
+        h.wait_for("Codex 接入自检").unwrap();
+        h.wait_for("config.json · SHA-256").unwrap();
+        h.wait_for("network.json · SHA-256").unwrap();
+        h.press("核对策略并复制配置").unwrap();
+        h.wait_for("请填写审查记录中的两个小写 SHA-256。未安装网络策略时第二项填 none。")
+            .unwrap();
         h.wait_for("推送环境 · development  /  点击切换").unwrap();
         h.press("切到预览").unwrap();
         h.press("接入设置").unwrap();
         h.wait_for("推送环境 · production  /  点击切换").unwrap();
         h.wait_for("创建网络测试示例").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
+        h.press("Codex 接入自检").unwrap();
+        h.wait_for("请使用已安装的 DevKey.app 及包内辅助程序。")
+            .unwrap();
         h.wait_for("显示配对二维码").unwrap();
         h.wait_for("检查安装文件").unwrap();
         h.press("检查安装文件").unwrap();

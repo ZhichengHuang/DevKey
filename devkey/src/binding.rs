@@ -2,6 +2,7 @@
 //! Binding prevents accidental profile drift. It is not a secret or an
 //! authorization check. All decisions still go through the authority.
 pub mod check;
+pub mod doctor;
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -81,10 +82,18 @@ impl Loaded {
                 && ["stopped", "phoneRevoked", "recoveryRequired"]
                     .iter()
                     .all(|k| status[k] == false)
-                && status.get("pendingNetwork") == Some(&Value::Null),
-            "service unavailable or network task outstanding"
+                && status.get("pendingNetwork") == Some(&Value::Null)
+                && status["grants"]
+                    .as_array()
+                    .is_some_and(|grants| grants.iter().all(|grant| matches!(
+                        grant["state"].as_str(),
+                        Some("revoked" | "denied" | "spent" | "expired")
+                    ) && grant["remaining"] == 0)),
+            "service unavailable or task outstanding"
         );
-        Ok(json!({"configSha256":self.config,"networkSha256":self.network,"profile":binding}))
+        Ok(
+            json!({"idleChecked":true,"configSha256":self.config,"networkSha256":self.network,"profile":binding}),
+        )
     }
 
     async fn checked_pin(&self, peer: &mut BufReader<UnixStream>) -> Result<String> {
@@ -104,7 +113,7 @@ impl Loaded {
             reply.get("error").is_none()
                 && profile["contract"] == contract()
                 && result
-                    == &json!({"configSha256":self.config,"networkSha256":self.network,"profile":profile}),
+                    == &json!({"idleChecked":true,"configSha256":self.config,"networkSha256":self.network,"profile":profile}),
             ERROR
         );
         Ok(pin.to_owned())
@@ -235,7 +244,7 @@ mod reviewed_tests {
     async fn reviewed_binding_requires_exact_startup_bytes_and_idle_system_authority() {
         let config = policy::digest(b"example config");
         let network = policy::digest(b"[]");
-        let idle = json!({"stopped":false,"recoveryRequired":false,"phoneRevoked":false,"pendingNetwork":null});
+        let idle = json!({"stopped":false,"recoveryRequired":false,"phoneRevoked":false,"pendingNetwork":null,"grants":[]});
         let binding = json!({"version":1,"preview":false,"uid":uid(),"contract":contract(),"binding":"f".repeat(64)});
         for selected in [None, Some(network.clone())] {
             let args = [
@@ -247,11 +256,24 @@ mod reviewed_tests {
             assert!(Loaded::parse(true, &args[..2]).is_err());
             let loaded = Loaded::parse(true, &args).unwrap().unwrap();
             assert_eq!(loaded.network, selected);
+            for state in [
+                "waiting", "active", "applied", "unknown", "denied", "spent", "expired", "revoked",
+            ] {
+                let mut busy = idle.clone();
+                busy["grants"] = json!([{"state":state,"remaining":0}]);
+                assert_eq!(
+                    loaded.reply(&binding, &busy).is_ok(),
+                    matches!(state, "denied" | "spent" | "expired" | "revoked")
+                );
+                busy["grants"][0]["remaining"] = json!(1);
+                assert!(loaded.reply(&binding, &busy).is_err());
+            }
             for key in [
                 "stopped",
                 "recoveryRequired",
                 "phoneRevoked",
                 "pendingNetwork",
+                "grants",
             ] {
                 let mut blocked = idle.clone();
                 blocked[key] = json!(true);
@@ -261,11 +283,17 @@ mod reviewed_tests {
             }
             for fault in [
                 "valid", "changed", "presence", "network", "uid", "contract", "error", "preview",
-                "missing",
+                "missing", "legacy",
             ] {
                 let mut reply = json!({"result":loaded.reply(&binding,&idle).unwrap()});
                 match fault {
                     "valid" => (),
+                    "legacy" => {
+                        reply["result"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("idleChecked");
+                    }
                     "changed" => {
                         reply["result"]["configSha256"] = json!(policy::digest(b"example config\n"))
                     }

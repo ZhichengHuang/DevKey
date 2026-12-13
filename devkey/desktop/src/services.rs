@@ -1,11 +1,13 @@
 #![cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 //! Only the app can request registration. macOS owns the consent prompt.
 use std::{env, fs, path::PathBuf, process::Command};
+mod codex;
 #[path = "../../codex_config.rs"]
 mod codex_config;
 #[path = "../../install.rs"]
 mod install;
 mod maintenance;
+pub(super) use codex::copy as reviewed_copy;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -24,6 +26,8 @@ pub enum Action {
     Pairing,
     Qr,
     Mcp,
+    ReviewedCopy,
+    Doctor,
 }
 #[derive(Copy, Clone, PartialEq, Debug)]
 enum State {
@@ -310,16 +314,22 @@ pub fn run(system: bool, action: Action) -> Result<Output> {
             super::request(system, "check-network").ok_or("无法检查，请确认服务在线并已更新")?;
         return describe_checks(&state, system).map(Output::Message);
     }
+    if action == Action::Doctor {
+        return codex::doctor(system);
+    }
+    if action == Action::ReviewedCopy || (system && action == Action::Mcp) {
+        return Err("请先核对系统策略摘要".into());
+    }
     if action == Action::Mcp {
         let binary = helper()?;
-        let state = super::request(system, "codex-binding")
+        let state = super::request(false, "codex-binding")
             .ok_or("请先启用同版本的本机授权服务，再复制 Codex 配置")?;
-        let message = if system {
-            "已复制系统服务绑定配置。合并后重启 Codex，核对项目和系统模式。"
-        } else {
-            "已复制预览服务绑定配置。合并后重启 Codex，核对项目和预览模式。"
-        };
-        return snippet(&binary, system, &state).map(|value| Output::Copy(value, message));
+        return snippet(&binary, false, &state).map(|value| {
+            Output::Copy(
+                value,
+                "已复制预览服务绑定配置。合并后重启 Codex，核对项目和预览模式。",
+            )
+        });
     }
     if action == Action::Pairing {
         let value = super::request(system, "pairing").ok_or("服务未就绪，请先启用")?;
