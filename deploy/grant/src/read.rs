@@ -521,7 +521,7 @@ mod tests {
                     max_tokens: 32,
                 }),
             );
-            match scenario {
+            match scenario.strip_prefix("live-").unwrap_or(scenario) {
                 "withdraw-race" if result.is_err() => {
                     assert!(matches!(result.unwrap_err(), DENIED | LOST));
                     println!("Withdrawal won.");
@@ -536,7 +536,9 @@ mod tests {
                 "deny" | "retire" | "withdraw" => assert_eq!(result.unwrap_err(), DENIED),
                 "no-store" | "reused-key" | "no-cleanup" | "off" | "account" | "device"
                 | "wrong-key" | "no-access" | "disable" | "logout" | "in-flight" | "truncated"
-                | "expired" | "revoked" => {
+                | "expired" | "revoked" | "empty" | "missing" | "paused" | "block"
+                | "pause-flight" | "block-flight" | "version-flight" | "wrong-model" | "dual"
+                | "typo" | "future" | "midstream" => {
                     assert_eq!(result.unwrap_err(), LOST)
                 }
                 _ => panic!("unknown case"),

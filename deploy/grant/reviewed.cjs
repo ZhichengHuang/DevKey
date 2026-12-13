@@ -16,18 +16,22 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
     openrouter:"https://openrouter.ai/api/v1/chat/completions",deepseek:"https://api.deepseek.com/v1/chat/completions"
   };
   const cases=[...Object.keys(endpoints),"race","deny","off","no-access","disable","logout","expired","in-flight","truncated","revoked","device","account","retire","withdraw","withdraw-race","wrong-key","no-store","reused-key","no-cleanup"];
+  cases.push("live-openai","live-openrouter","live-xai","live-deepseek","live-empty","live-missing","live-paused",
+    "live-block","live-pause-flight","live-block-flight","live-version-flight","live-wrong-model","live-dual","live-typo","live-future","live-midstream");
   for(const scenario of cases) {
-    const provider=endpoints[scenario]?scenario:"openai",model=provider==="openrouter"?"org/example-text":"example-text";
+    const live=scenario.startsWith("live-"),route=scenario.replace(/^live-/,"");
+    const useKV=!live||["live-dual","live-typo"].includes(scenario);
+    const provider=endpoints[route]?route:"openai",model=provider==="openrouter"?"org/example-text":"example-text";
     const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
     const audience="https://"+target.gateway+"/"+provider+"/v1/chat/completions";
     const field=provider==="openai"?"max_completion_tokens":"max_tokens";
     const prompt="只回复 OK";
     const wire={[field]:32,messages:[{content:prompt,role:"user"}],model,stream:true};
-    let success=Boolean(endpoints[scenario])||scenario==="race";
-    let billed=success||scenario==="in-flight"||scenario==="truncated";
+    let success=Boolean(endpoints[route])||scenario==="race";
+    let billed=success||scenario==="live-midstream"||scenario.endsWith("-flight")||scenario==="in-flight"||scenario==="truncated";
     const early=["no-access","off","no-store","reused-key","no-cleanup"].includes(scenario);
     const storage=scenario==="reused-key"?issuer.privateKey.export({format:"jwk"}).d:b64(randomBytes(32));
-    let query,db,kv,code,calls=0,requests=0,enrollment,gid,problem;
+    let query,db,kv,spent,release,code,calls=0,requests=0,enrollment,gid,problem;
     const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":"paid-once",
       REVIEW_CLEANUP:scenario==="no-cleanup"?"off":"expired-only",
       ...(scenario==="no-store"?{}:{REVIEW_STORE_KEY:storage}),
@@ -37,9 +41,10 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
         ratelimits:{AUTH_LIMIT:limit("20101"),REVIEW_LIMIT:limit("20102")},serviceBindings:{REVIEW_GATEWAY_SERVICE:"gateway"},
         outboundService:()=>{throw Error("unexpected account egress")}});
     const gateway=worker(edge,{GATEWAY_HOST:target.gateway,ENVIRONMENT:"demo",CHAT_MODEL:model,
+      ...(live?{REVIEW_REVOCATION:scenario==="live-typo"?"d1-typo":"d1-live"}:{}),
       REVIEW_CLEANUP:"expired-only",CATALOG_STATE:"review-chat-"+(provider==="openai"?"stream":provider),REVIEW_ISSUER_ED25519:target.issuer,
       ["REVIEW_STREAM_"+provider.toUpperCase()+"_API_KEY"]:"only_synthetic_secret"},
-      {name:"gateway",routes:["catalog.example.org/*"],d1Databases:{REVIEW_SPENT:"spent"},kvNamespaces:["REVOCATIONS"],
+      {name:"gateway",routes:["catalog.example.org/*"],d1Databases:{REVIEW_SPENT:"spent"},kvNamespaces:useKV?["REVOCATIONS"]:[],
         ratelimits:{CHAT_LIMIT:limit("20103"),INGRESS_LIMIT:limit("20104")},
         outboundService:async req=>{
           calls++;
@@ -47,7 +52,16 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
           assert.equal(req.headers.get("authorization"),"Bearer only_synthetic_secret");
           assert.deepEqual(await req.json(),wire);
           if(scenario==="in-flight")await post("logout",{},true,200);
+          if(scenario==="live-pause-flight")assert.equal((await control("pause")).enabled,0);
+          if(scenario==="live-block-flight")assert.equal((await control("block",query.ticket)).ticket,query.ticket);
+          if(scenario==="live-version-flight")await spent.prepare("UPDATE review_control SET version=lower(hex(randomblob(16)))").run();
           const delta=(content,finish_reason=null)=>"data: "+JSON.stringify({choices:[{index:0,delta:{content},finish_reason}]})+"\n\n";
+          if(scenario==="live-midstream"){
+            return new Response(new ReadableStream({start(controller){
+              controller.enqueue(Buffer.from(delta("first🙂")));
+              release=()=>{controller.enqueue(Buffer.from(delta("late","stop")+"data: [DONE]\n\n"));controller.close()};
+            }}),{headers:{"content-type":"text/event-stream"}});
+          }
           return new Response(delta("O")+delta("K","stop")+(scenario==="truncated"?"":"data: [DONE]\n\n"),
             {headers:{"content-type":"text/event-stream"}});
         }});
@@ -64,6 +78,8 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
       return {status:response.status,body};
     };
     const sql=(op,...args)=>execFileSync(cli,[op,site,owner,enrollment.device,...args],{encoding:"utf8",input:JSON.stringify(enrollment),timeout:5000}).trim();
+    const control=(...args)=>spent.prepare(execFileSync(cli,["control-text",model,...args],
+      {encoding:"utf8",input:JSON.stringify({site,owner,target}),timeout:5000}).trim()).first();
     async function exerciseGateway(replay){
       // Only the test issuer can construct this internal request.
       const now=Math.floor(Date.now()/1000);
@@ -72,6 +88,24 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
       const bearer=prefix+"."+b64(sign(null,Buffer.from(prefix),issuer.privateKey));
       const response=await runtime.dispatchFetch(audience,{method:"POST",body:JSON.stringify(replay?wire:{...wire,[field]:31}),
         headers:{"content-type":"application/json",authorization:"Bearer "+bearer}});
+      if(scenario==="live-midstream"){
+        // Consume a synthetically signed ticket with the gateway directly.
+        // Do not send the second chunk until the first one actually arrives.
+        assert.equal(response.status,200);
+        const reader=response.body.getReader(),first=await reader.read();
+        assert(!first.done&&Buffer.from(first.value).toString().includes("first🙂"));
+        assert.equal((await control("block",query.ticket)).ticket,query.ticket);
+        release();
+        let tail="";
+        for(;;){
+          const next=await reader.read();
+          if(next.done)break;
+          tail+=Buffer.from(next.value).toString();
+        }
+        assert(tail.includes("gateway_error")&&!/late|DONE|only_synthetic_secret|stop/.test(tail));
+        console.log("Verified live D1 revocation after the first gateway stream chunk.");
+        return;
+      }
       await response.text();assert.equal(response.status,403,replay?"gateway replay":"different body");
     }
     const server=createServer(async(req,res)=>{
@@ -171,6 +205,13 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
           if(scenario==="logout")await post("logout",{},true,200);
           if(scenario==="expired")await db.prepare("UPDATE review_requests SET approved_until=unixepoch()").run();
           if(scenario==="revoked")await kv.put("revoked",JSON.stringify({at:Date.now()-10,revoked:[gid]}));
+          if(scenario==="live-block")assert.equal((await control("block",c.ticket)).ticket,c.ticket);
+          if(scenario==="live-paused"){
+            const paused=await control("pause");
+            assert.equal(paused.enabled,0);assert(paused.resume_after>=paused.now+180);
+            assert.equal(await control("resume",paused.version),null);
+          }
+          if(scenario==="live-midstream")await exerciseGateway(true);
           if(success)await exerciseGateway(false);
         }else{
           assert.equal(requests,3);
@@ -206,12 +247,32 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
         const sql=readFileSync(file,"utf8").replace(/^--.*$/gm,"");
         for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
       }
-      const spent=await runtime.getD1Database("REVIEW_SPENT","gateway");
+      spent=await runtime.getD1Database("REVIEW_SPENT","gateway");
       for(const statement of readFileSync(resolve(edge,"review-spent.sql"),"utf8").replace(/^--.*$/gm,"").trim().split(/\n(?=CREATE )/)){
         await spent.prepare(statement).run();
       }
-      kv=await runtime.getKVNamespace("REVOCATIONS","gateway");
-      await kv.put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
+      if(useKV){
+        kv=await runtime.getKVNamespace("REVOCATIONS","gateway");
+        await kv.put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
+      }
+      if(live&&scenario!=="live-empty"){
+        const initial=await control("init");
+        assert.equal(initial.enabled,0);
+        const active=await control("resume",initial.version);
+        assert.equal(active.enabled,1);assert.notEqual(active.version,initial.version);
+        assert.equal(await control("resume",initial.version),null);
+        if(scenario==="live-missing")await spent.prepare("DROP TABLE review_blocks").run();
+        if(scenario==="live-wrong-model")await spent.prepare("UPDATE review_control SET model='other'").run();
+        if(scenario==="live-future")await spent.prepare("UPDATE review_control SET since=unixepoch()+120").run();
+        if(scenario==="live-openai"){
+          const other=b64(randomBytes(32));assert.equal((await control("block",other)).ticket,other);
+          await spent.prepare("INSERT INTO review_blocks VALUES(?,unixepoch()-1)").bind(b64(randomBytes(32))).run();
+          const cron=await runtime.getWorker("gateway");
+          await cron.scheduled({cron:"* * * * *",scheduledTime:Date.now()+86400000});
+          assert.equal((await control("status")).blocks,1);
+          assert.equal((await spent.prepare("SELECT ticket FROM review_blocks").first()).ticket,other);
+        }
+      }
       const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
       await post("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},false,200);
       server.listen(0,"127.0.0.1");await once(server,"listening");

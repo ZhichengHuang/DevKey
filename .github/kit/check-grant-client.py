@@ -47,7 +47,9 @@ assert account["services"] == [{"binding":"REVIEW_GATEWAY_SERVICE","service":gat
 assert account["name"] != gateway["name"]
 assert account["d1_databases"][0]["binding"] == "DB"
 assert gateway["d1_databases"][0]["binding"] == "REVIEW_SPENT"
-assert gateway["kv_namespaces"][0]["binding"] == "REVOCATIONS"
+assert "kv_namespaces" not in gateway
+assert gateway["vars"]["REVIEW_REVOCATION"] == "d1-live"
+assert "REVIEW_REVOCATION" not in account["vars"]
 assert {r["name"] for r in account["ratelimits"]} == {"REVIEW_LIMIT","AUTH_LIMIT"}
 assert {r["name"] for r in gateway["ratelimits"]} == {"INGRESS_LIMIT","CHAT_LIMIT"}
 assert len({r["namespace_id"] for c in (account, gateway) for r in c["ratelimits"]}) == 4
@@ -137,6 +139,63 @@ with tempfile.TemporaryDirectory() as scratch:
     print("Verified private review key creation without disclosure or overwrite.")
     profile = dict(site=site, owner=owner, target=dict(gateway="catalog.example.org",
                    provider="openai", environment="demo", issuer=public))
+    control = sqlite3.connect(":memory:")
+    schema = Path("edge/review-spent.sql").read_text()
+    old, new = schema.split("CREATE TABLE review_control (")
+    upgrade = run("control-upgrade")
+    assert upgrade == "SELECT ticket,expires FROM review_spent WHERE 0;\nCREATE TABLE review_control (" + new.rstrip()
+    control.executescript(old)
+    control.execute("INSERT INTO review_spent VALUES(?,unixepoch()+60)", (public,))
+    control.executescript(upgrade)
+    assert control.execute("SELECT ticket FROM review_spent").fetchall() == [(public,)]
+    print("Verified live control migration preserves the existing replay ledger.")
+    def gateway_control(*args, model="example-text", value=profile):
+        sql = run("control-text", model, *args, data=value)
+        assert owner not in sql and site not in sql and secret not in sql
+        return control.execute(sql).fetchone()
+    def check_status(restored, success):
+        row = control.execute(run("control-text", "example-text", "status", data=profile))
+        data = [dict(success=True, results=[dict(zip([f[0] for f in row.description], r)) for r in row])]
+        run("check-control", *(["--restored"] if restored else []), data=data, fail=not success)
+    assert gateway_control("status") is None
+    check_status(False, False)
+    initial = gateway_control("init")
+    assert initial[1:4] == (0, 0, 0)
+    check_status(True, True)
+    for op in ("status", "pause", "resume", "block"):
+        args = {"resume": [initial[0]], "block": [public]}.get(op, [])
+        assert gateway_control(op, *args, model="unrelated") is None
+        for change in (dict(environment="other"), dict(gateway="other.example.org"), dict(provider="xai")):
+            other = dict(profile, target={**profile["target"], **change})
+            assert gateway_control(op, *args, value=other) is None
+    for args in [("canary'", "init"), ("example-text","block", "canary'"),
+                 ("example-text", "resume", "a"*31+"'"), ("example-text", "reset")]:
+        run("control-text", *args, data=profile, fail=True)
+    run("control-text","example-text","init",data=dict(profile,target=dict(profile["target"],environment="canary'")),fail=True)
+    assert gateway_control("resume", initial[0])[1] == 1
+    assert gateway_control("resume", initial[0]) is None
+    paused = gateway_control("pause")
+    assert paused[1] == 0 and paused[3] == paused[4]+180
+    check_status(False, True)
+    check_status(True, False)
+    assert gateway_control("resume", paused[0]) is None
+    control.execute("UPDATE review_control SET resume_after=unixepoch()-1")
+    assert gateway_control("resume", initial[0]) is None
+    assert gateway_control("resume", paused[0])[1] == 1
+    ticket = base64.urlsafe_b64encode(b"t"*32).decode().rstrip("=")
+    assert gateway_control("block", ticket)[0] == ticket
+    control.execute("UPDATE review_blocks SET expires=unixepoch()+500")
+    assert gateway_control("block", ticket)[1] >= gateway_control("status")[4]+490
+    assert gateway_control("status")[-2:] == (1,0)
+    check_status(False, True)
+    check_status(True, False)
+    control.execute("UPDATE review_blocks SET expires=unixepoch()-121")
+    check_status(False, False)
+    control.execute("UPDATE review_blocks SET expires=unixepoch()+60")
+    control.execute("DROP INDEX review_blocks_expiry")
+    check_status(False, False)
+    control.close()
+    print("Verified scoped live gateway controls, stale resume refusal and ticket retention.")
     run("init", root / "invalid", data=dict(profile, canary=True), fail=True)
     for provider, endpoint in {
         "openai": "https://api.openai.com/v1/models",

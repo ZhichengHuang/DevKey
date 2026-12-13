@@ -18,14 +18,14 @@ python3 -I .github/kit/check-grant-client.py
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --reviewed
 ```
 
-预期 23 条 Verified one-shot review。使用本地 workerd、D1、KV、真实服务绑定和 Rust 客户端的测试回环通道，服务商、用户身份、手机网络与生物识别均为模拟。Native Shell 在无窗口环境中操作审批页面，测试签名交给实际账号 Worker 验证。含四个目标、并发领取、篡改正文或预算、重复提交、异账号、审批期间及处理期间撤销、错误签发密钥、断流、原审批会话单笔撤回、并发领取和撤回、密钥缺失或复用、篡改存储、定时清理与恢复检查。不得把测试夹具中的密钥用于部署。
+预期 39 条 Verified one-shot review，其中 16 条使用网关 D1 实时撤销或检验错误配置。使用本地 workerd、D1、KV、真实服务绑定和 Rust 客户端的测试回环通道，服务商、用户身份、手机网络与生物识别均为模拟。Native Shell 在无窗口环境中操作审批页面，测试签名交给实际账号 Worker 验证。含四个目标、并发领取、篡改正文或预算、重复提交、异账号、审批期间及处理期间撤销、错误签发密钥、断流、原审批会话单笔撤回、并发领取和撤回、密钥缺失或复用、篡改存储、定时清理与恢复检查。不得把测试夹具中的密钥用于部署。
 
 ## 为隔离测试站点准备两套 Worker
 
-1. 备份并核对 [独立账号服务](../../cloud/PACKAGE.md)。准备两个独立 D1 数据库和独立 KV，先在本地副本演练。账号库应用普通 0001 至 0004 迁移后，另行执行 [review-schema.sql](../../cloud/review-schema.sql)。网关专用库只执行 [review-spent.sql](../../edge/review-spent.sql)。额外表不能通过普通账号升级自动安装。网关不能绑定账号库。
-2. 将 [账号模板](wrangler.review-account.example.toml) 和 [网关模板](wrangler.review-gateway.example.toml) 分别复制到相应构建目录作为新配置，勿覆盖现有站点。使用独立 Worker 名、D1、KV 和限流编号。已有账号站点应保留原有身份及迁移记录，只合并新增配置。设定 REVIEW_GATEWAY_SERVICE 的 service 为私有网关名。网关关闭 workers.dev、预览和所有公网路由。GATEWAY_HOST 用于匹配签名，无需开公网 DNS。账号域名可规划为 accounts.datamatrix.cc，签名主机可规划为 review.datamatrix.cc，示例未实际部署。
+1. 备份并核对 [独立账号服务](../../cloud/PACKAGE.md)。准备两个独立 D1 数据库，先在本地副本演练。账号库应用普通 0001 至 0004 迁移后，另行执行 [review-schema.sql](../../cloud/review-schema.sql)。网关专用库只执行 [review-spent.sql](../../edge/review-spent.sql)。额外表不能通过普通账号升级自动安装。网关不能绑定账号库。
+2. 将 [账号模板](wrangler.review-account.example.toml) 和 [网关模板](wrangler.review-gateway.example.toml) 分别复制到相应构建目录作为新配置，勿覆盖现有站点。使用独立 Worker 名、D1 和限流编号。已有账号站点应保留原有身份及迁移记录，只合并新增配置。设定 REVIEW_GATEWAY_SERVICE 的 service 为私有网关名。网关关闭 workers.dev、预览和所有公网路由。GATEWAY_HOST 用于匹配签名，无需开公网 DNS。账号域名可规划为 accounts.datamatrix.cc，签名主机可规划为 review.datamatrix.cc，示例未实际部署。
 3. 参照[管理员准备](README.md#站点管理员准备)，在可信终端用 `devkey-grant issuer-key "$HOME/devkey-review-issuer"` 新建独立签发密钥。仅将 issuer.seed 经 Wrangler Secret 输入账号 Worker 的 REVIEW_SEED。公钥写入 REVIEW_PUBLIC_KEY 和 REVIEW_ISSUER_ED25519。禁止复用读权限、池、直接流式模式或任何其他站点的签发密钥。模型、环境、签名主机在两份配置中逐项相同。仅向网关提供对应的服务商 Secret。另用 `devkey-grant storage-key "$HOME/devkey-review-storage"` 生成独立的 256 位存储密钥。新建目录权限 0700，review.key 文件权限 0600，文件内容为未加密的 Base64URL。请存放在管理员专用加密卷上，避开仓库、同步目录和共享终端。只通过 Wrangler Secret 的标准输入将其提供给账号 Worker 的 REVIEW_STORE_KEY。切勿将此密钥复制给客户端、网关或数据库。严禁复用签发密钥。
-4. 维护独立的 REVOCATIONS。按 [快照格式](../../edge/README.md)从可信撤销记录刷新 revoked，更新间隔不超过一分钟，撤销时立即重发。快照缺失、失效或超过 120 秒时拒绝。此预览不提供生产级自动发布器，不要用定时空快照代替真实记录。未准备好时保持关闭。
+4. 新模板在私有网关使用 REVIEW_REVOCATION 为 d1-live。按下节核实控制记录，无需 KV 或定时发布空快照。只要网关未初始化、处于暂停、控制表不可用、版本变化或目标不符，当前请求均不能继续。请勿在这个模式绑定 REVOCATIONS。旧模式兼容与切换见下节。
 5. 先保持 disabled，在两份构建目录分别运行 `wrangler deploy --dry-run --config wrangler.toml`。下面的数据库命令只影响 Wrangler 的本地副本。变量指向已核对的配置、数据库名和完整源码目录。实际部署必须在目标环境重新执行并验证迁移，先上线关闭状态的私有网关，再配置账号服务和私有绑定。只给账号站点开放正常登录和 POST `/v1/streams/request`、`/v1/streams/next`、`/v1/streams/decide`、`/v1/streams/collect`、`/v1/streams/status` 五个路径。关闭重定向、缓存和内容日志。使用受控注册和 HTTPS。
 6. 两个专用模板均须保留 REVIEW_CLEANUP 为 expired-only 及每分钟一次的 Cron。先完成附加表安装。通过 Cloudflare 触发记录确认两端分别有成功执行，并核对下方状态检查。即使计费关闭也应保留清理，直至确认旧申请和票据已过期且清空。核对登记及限额后才将私有网关 CATALOG_STATE 改为下表模式，最后将账号 REVIEW_STATE 改为 paid-once。启用前先演练停用与恢复。
 
@@ -43,6 +43,68 @@ wrangler d1 execute "$spent" --local --config "$private" --file "$source/edge/re
 | openrouter | review-chat-openrouter | REVIEW_STREAM_OPENROUTER_API_KEY |
 
 环境为小写字母、数字或连字符，首尾不得为连字符，最多 48 字符。模型格式、上游地址、OpenRouter 限制见 [STREAM.md](../../edge/STREAM.md)。所有占位域名、密钥及 example-text 均需替换。模板保留关闭注册，新账号需要先按站点注册流程获准。
+
+## 私有网关实时撤销
+
+仅适用于上述四种 review-chat 模式。每个网关数据库只绑定一个完整 POST 地址、环境、签发公钥和模型。账号站点必须独占该签发密钥。管理动作作用于同一实例的**所有账号**，与 profile.json 的 owner 无关。日常禁用单个设备或某个账号请操作账号库。管理工具不会连接 Cloudflare，仅根据已验证的公开配置生成单条 SQL。拥有网关库写权限即能改变控制状态，须限制管理员和 API 令牌权限。
+
+### 初始化与恢复
+
+管理员按下节格式独立核实 profile.json，先执行 inspect-text。保持两端计费开关关闭，用同一公开配置生成下列文件，逐条检查。以下命令使用本地 D1，私有配置 private、工具 grant 和模型名须替换为实际值。正式操作请独立核对 Cloudflare 账号与目标数据库，切勿把本地结果当作远端状态。
+
+```bash
+umask 077
+model=example-text
+"$grant" inspect-text "$model" 32 < profile.json
+"$grant" control-text "$model" init < profile.json > init.sql
+"$grant" control-text "$model" status < profile.json > status.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --file init.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --file status.sql
+```
+
+init 只用于空控制表，已初始化时拒绝覆盖。status 应只返回一行。首次 enabled 为 0，resume_after 为 0。blocks 是保留的封禁条数，overdue 是到期超过 120 秒仍未清除的条数。overdue 应为 0。复制刚核实的 32 位小写十六进制 version 到变量 version。在预算、目标、限流、审批与恢复检查全部通过后，才单独批准恢复操作。
+
+```bash
+"$grant" control-text "$model" resume "$version" < profile.json > resume.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --file resume.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --file status.sql
+```
+
+两次输出都必须为一行，enabled 为 1，版本已变化，since 为生效时间。旧版本、时钟回退、恢复过早和范围不符不会更新。不要自动重试或用手工改表的方式跳过等待。最后再打开已核实的两个 Worker 计费开关。核对新审批能完成一次，重放和拒绝不会触发第二次上游访问。
+
+### 封禁一笔或暂停整个实例
+
+以下为两项独立操作，只执行需要的一项。把 Mac 显示的 43 字符申请编号填入 ticket。不要输入获取凭据、签名令牌或核对码。
+
+```bash
+"$grant" control-text "$model" block "$ticket" < profile.json > block.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --file block.sql
+```
+
+block 按完整编号封禁，覆盖其剩余审批期。核实返回的 ticket 和 expires，重复执行只会延长或保留封禁。即使还没核销也可提前封禁。该回执只能证明网关写入了封禁记录，不能证明账号库存在该申请或服务商未计费。账号库使用 retire-text 单独撤回。每分钟清理至多 500 条到期封禁，清理延迟将继续阻止相应编号。
+
+```bash
+"$grant" control-text "$model" pause < profile.json > pause.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --file pause.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --file status.sql
+```
+
+pause 更换版本并冻结整个实例，确认 enabled 为 0。核销与权限判断使用同一条数据库语句。转发前、获得响应后和每批文本交付前会再次检查。已发出的调用与已交付的数据无法追回。每次检查都有 D1 读取成本，请测试跨区延迟。不要配置只读副本或缓存这些查询。
+
+暂停网关不会阻止账号服务接收申请。立即停止两端入口并关闭相关开关。最后一笔申请后至少隔离 180 秒，核对没有待领取申请，且数据库 now 已到达 resume_after。暂停期间收到的申请也必须到期。按上节用最新版本恢复，重复暂停会重新计时。灾难恢复时保持服务断开，先暂停恢复的库，检查备份是否回退，轮换凭据并使用新的隔离库和签发公钥重新初始化。不能沿用恢复前的版本号。
+
+### 从旧 KV 部署切换
+
+未设置 REVIEW_REVOCATION 的旧网关继续要求独立 REVOCATIONS。按[快照格式](../../edge/README.md)从可信撤销记录每分钟刷新 revoked，撤销时立即重发。缺失、无效或超过 120 秒拒绝，禁止用定时空快照代替。仅在独立私有网关使用 d1-live。未知值或同时绑定两种来源都会拒绝。
+
+切换前关闭两端和所有流量，继续维护旧快照，等待全部申请和票据过期，验证清理。备份后使用下列命令在旧网关库的隔离副本演练升级。control-upgrade 生成一条检查已用票据表结构的空查询，以及 review-spent.sql 中从 CREATE TABLE review_control 到文件末尾的新增语句。该补丁仅供旧库执行一次，保留原票据。执行前后核对 review_spent 的记录数与过期情况，若出现错误保持停用并排查已有表和索引。
+
+```bash
+"$grant" control-upgrade > control-upgrade.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --file control-upgrade.sql
+```
+
+将撤销的环境保持暂停，重新核对长期禁用账号、设备和密钥。只有旧权限都已失效才切换，不能将旧 KV 当成已自动迁移。按上节初始化，移除网关 KV 绑定并设置新变量，先以 disabled 发布。若需回退同样先隔离并等到新旧票据均过期，重建可信撤销源，禁止直接复用旧快照。
 
 ## 登记和申请
 
@@ -121,9 +183,20 @@ wrangler d1 execute REVIEW_SPENT --local --config "$private" --json --file gatew
 
 备份恢复期间在两条 check-cleanup 命令末尾加 `--restored`。此模式额外要求两端申请与消费表为空、所有计费登记均已停用。此项补充普通账号恢复检查。它不会核实云端资源身份、修改配置或开放流量。
 
+使用 d1-live 时，另外核对私有网关控制表。用同一份经核验的公开配置生成 status.sql 并审阅，保留管道错误检查。
+
+```bash
+set -o pipefail
+"$grant" control-text "$model" status < profile.json > status.sql
+wrangler d1 execute REVIEW_SPENT --local --config "$private" --json --file status.sql |
+  "$grant" check-control
+```
+
+缺行、索引缺失、封禁清理积压或时间与状态不一致时检查失败。灾难恢复时在 check-control 后加 `--restored`，额外要求控制表处于关闭状态、等待时间归零且封禁记录已自然清空。即使检查成功，仍须分别核对两个 check-cleanup 报告、库的身份、审批入口和实际隔离时间。新建的未启用空库也能通过状态检查。
+
 ## 撤回、退出与恢复
 
 - 管理员用 `"$grant" retire-text "$site" "$owner" "$device" "$ticket" < enrollment.json` 生成撤回语句。ticket 是 Mac 显示的完整 43 字符申请编号。仅对待审、已批准但未提交的申请生效。执行后确认返回相同编号。没有返回时请核实状态，不能认定已撤回。
 - 对设备使用 `"$grant" disable-text "$site" "$owner" "$device" < enrollment.json` 生成停用计费权限的语句。确认返回对应设备。重新启用需要新设备密钥和重新登记。撤销整个设备另用 revoke。退出审批会话、禁用或撤销设备在账号服务下一次检查生效。系统在提交前及返还结果前核查，已交给服务商的操作无法追回。
 - 定期核对两端清理结果及备份过期策略。切勿提前删除未到期的防重放记录。检查日志、时钟和费用。
-- 暂停或恢复时先关闭两端开关及流量，撤销会话、设备、签发与服务商凭据。清空申请并禁用所有计费登记。核对使用记录，至少隔离 180 秒，轮换密钥，重新确认预算、授权与撤销快照，再从关闭状态重新验收。普通账号恢复流程不验证这两套附加表。
+- 暂停或恢复时先关闭两端开关及流量，撤销会话、设备、签发与服务商凭据。清空申请并禁用所有计费登记。核对使用记录，至少隔离 180 秒，轮换密钥，重新确认预算、授权与当前撤销来源，再从关闭状态重新验收。普通账号恢复流程不验证这两套附加表。

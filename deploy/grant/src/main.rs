@@ -1,6 +1,7 @@
 //! Operator-assisted enrollment and one bounded read or a separately reviewed paid request. Never print tokens,
 //! client secrets, private keys, raw diagnostics or unfiltered provider data.
 mod cleanup;
+mod control;
 mod read;
 use base64::{
     Engine,
@@ -21,7 +22,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | read DIR | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | read DIR | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +49,7 @@ impl Profile {
         serde_json::to_string(&report).map_err(|_| INVALID)
     }
     // Offline plan. No file access, signer, prompt, ticket or transport.
-    fn inspect_text(&self, model: &str, limit: &str) -> Result<String> {
+    fn text_plan(&self, model: &str, limit: &str) -> Result<grants::Claim> {
         let generation = grants::Generation {
             model: model.into(),
             max_tokens: limit.parse().map_err(|_| INVALID)?,
@@ -60,11 +61,16 @@ impl Profile {
             issued: 1,
             target: self.target.clone(),
             ticket: B64.encode([0; 32]),
-            generation: Some(generation.clone()),
+            generation: Some(generation),
         };
         if !check.valid(&self.site, 1) {
             return Err(INVALID);
         }
+        Ok(check)
+    }
+    fn inspect_text(&self, model: &str, limit: &str) -> Result<String> {
+        let check = self.text_plan(model, limit)?;
+        let generation = check.generation.as_ref().ok_or(INVALID)?;
         serde_json::to_string(&serde_json::json!({
             "site":self.site,"owner":self.owner,"issuer":self.target.issuer,
             "provider":self.target.provider,"environment":self.target.environment,
@@ -239,6 +245,7 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [mode] if mode == "control-upgrade" => control::upgrade(),
         [mode, role] if mode == "cleanup-query" => Ok(cleanup::query(role)?.into()),
         [mode, role, options @ ..]
             if mode == "check-cleanup" && (options.is_empty() || options == ["--restored"]) =>
@@ -252,6 +259,15 @@ fn run() -> Result<String> {
             Profile::inspect(&load(&dir.join("client.json"))?)
         }
 
+        [mode, options @ ..]
+            if mode == "check-control" && (options.is_empty() || options == ["--restored"]) =>
+        {
+            control::check(&bounded(io::stdin().lock())?, !options.is_empty())
+        }
+        [mode, model, actions @ ..] if mode == "control-text" => {
+            let profile: Profile = decode(&bounded(io::stdin().lock())?)?;
+            control::statement(&profile, model, actions)
+        }
         [mode, model, limit] if mode == "inspect-text" => {
             let profile: Profile = decode(&bounded(io::stdin().lock())?)?;
             profile.inspect_text(model, limit)

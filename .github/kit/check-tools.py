@@ -28,10 +28,16 @@ for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini"]:
     if name in ("gemini", "anthropic"):
         continue
     model = "org/example-text" if name == "openrouter" else "example-text"
-    plan = inspect("grant", model, "32", command="inspect-text", data={
+    profile = {
         "site": "https://accounts.example.org", "owner": "A"*43,
         "target": dict(gateway="private.example.org", environment="demo", provider=name, issuer=issuer),
-    })
+    }
+    plan = inspect("grant", model, "32", command="inspect-text", data=profile)
+    for action in (["init"], ["pause"], ["resume", "a"*32], ["block", "B"*42+"A"], ["status"]):
+        query = subprocess.run([root / "devkey-grant", "control-text", model, *action], capture_output=True,
+                               timeout=10, check=True, input=json.dumps(profile).encode())
+        assert not query.stderr and query.stdout.count(b";") == 1
+        assert all(v.encode() in query.stdout for v in [issuer, model, plan["audience"]])
     assert plan["audience"] == f"https://private.example.org/{name}/v1/chat/completions"
     assert plan["mayBill"] and plan["promptStoredForReview"] and plan["method"] == "POST"
     assert plan["maxUses"] == 1 and plan["maxTokens"] == 32 and plan["model"] == model
@@ -55,3 +61,15 @@ for role in ("account", "gateway"):
                                  input=json.dumps([dict(success=True, results=[report])]).encode(), timeout=10)
         assert checked.returncode == overdue and bool(checked.stdout) == (overdue == 0)
 print("Verified both offline cleanup queries and recovery checks.")
+
+migration = subprocess.run([grant, "control-upgrade"], capture_output=True, check=True, timeout=10)
+assert not migration.stderr
+assert migration.stdout.startswith(b"SELECT ticket,expires FROM review_spent WHERE 0;")
+assert b"CREATE TABLE review_control" in migration.stdout and b"DROP" not in migration.stdout
+for enabled in (0, 1):
+    status = dict(version="a"*32, enabled=enabled, since=enabled, resume_after=0, now=20,
+                  indexed_ok=1, blocks=0, overdue=0)
+    checked = subprocess.run([grant, "check-control", "--restored"], capture_output=True, timeout=10,
+                             input=json.dumps([dict(success=True, results=[status])]).encode())
+    assert checked.returncode == enabled and bool(checked.stdout) == (enabled == 0)
+print("Verified four private gateway control plans, upgrade and recovery guard.")

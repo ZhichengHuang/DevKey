@@ -11,6 +11,9 @@ crons = ["* * * * *"]
 
 [vars]
 REVIEW_CLEANUP = "expired-only"
+# Private primary D1 only. Initialize and verify control-text before enabling.
+# To retain legacy snapshots instead, remove this setting and bind REVOCATIONS.
+REVIEW_REVOCATION = "d1-live"
 CATALOG_STATE = "disabled"
 GATEWAY_HOST = "review.example.org"
 ENVIRONMENT = "demo"
@@ -21,10 +24,6 @@ REVIEW_ISSUER_ED25519 = "REPLACE_WITH_FRESH_ED25519_PUBLIC_KEY"
 binding = "REVIEW_SPENT"
 database_name = "devkey-review-spent"
 database_id = "REPLACE_WITH_PRIVATE_D1_ID"
-
-[[kv_namespaces]]
-binding = "REVOCATIONS"
-id = "REPLACE_WITH_ISOLATED_KV_ID"
 
 [[ratelimits]]
 name = "INGRESS_LIMIT"
