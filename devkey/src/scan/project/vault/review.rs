@@ -147,25 +147,15 @@ fn local(action: &str, env: &str, file: &str) -> Result<(Value, bool)> {
     let project = config["project"].as_str().context(FILE)?;
     let selecting = action != "inspect";
     ensure!(allowed_name(file) && template(file) == selecting, FILE);
-    let base = if file.starts_with(".env") {
-        ".env"
-    } else {
-        ".dev.vars"
-    };
-    let suffix = &file[base.len()..];
-    // Refuse a prod/dev mixup, including when selecting only a few names.
-    let scoped = if selecting {
-        suffix
-            .strip_suffix(".example")
-            .or_else(|| suffix.strip_suffix(".template"))
+    let source = if selecting {
+        file.strip_suffix(".example")
+            .or_else(|| file.strip_suffix(".template"))
             .context(FILE)?
     } else {
-        suffix
+        file
     };
     ensure!(
-        matches!(scoped, "" | ".local")
-            || scoped == format!(".{env}")
-            || scoped == format!(".{env}.local"),
+        !template(source) && push::scope(source, env)? != push::Scope::Other,
         FILE
     );
     let input = load(file)?;

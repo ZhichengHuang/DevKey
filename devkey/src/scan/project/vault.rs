@@ -9,11 +9,12 @@ use std::io::IsTerminal;
 mod destination;
 #[cfg(any(test, target_os = "macos"))]
 mod op;
+mod push;
 mod review;
 
 const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
 const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
-const USAGE: &str = "vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
+const USAGE: &str = "vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
 const CONFIG: &str = "shipkey.json";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -286,6 +287,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
         [action, env, field, rest @ ..] if action == "rotation" => {
             destination::rotation(env, field, rest)
+        }
+        [action, env, files @ ..]
+            if matches!(action.as_str(), "push-plan" | "push-stage" | "push-check") =>
+        {
+            push::run(action, env, files)
         }
         [action, env] if action == "inventory" => review::inventory(env, false),
         [action, env, flag] if action == "inventory" && flag == "--shipkey-list" => {

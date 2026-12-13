@@ -943,3 +943,213 @@ fn op_replace_refuses_noninteractive_input_without_reading_a_value() {
     assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
     assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
 }
+
+impl Project {
+    fn private_source(&self, name: &str, source: &str) {
+        let path = self.0.join(name);
+        fs::write(&path, source).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn blocked_push(&self, args: &[&str]) -> Value {
+        let output = self.run(args, b"", false);
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["ready"], false);
+        assert_eq!(value["created"], false);
+        value
+    }
+}
+
+#[test]
+fn push_plan_prioritizes_environment_files_and_never_opens_excluded_sources() {
+    let p = Project::new();
+    p.configure(&sample());
+    p.private_source(".env", "KEY_NAME=CANARY-OLD\nA_CANARY=CANARY-SECOND\n");
+    p.private_source(".dev.vars.development.local","# CANARY\nexport KEY_NAME='op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME'\r\nA_CANARY=\r\n");
+    symlink("missing", p.0.join(".env.production.local")).unwrap();
+    let report = p.check(&[
+        "push-plan",
+        "dev",
+        ".env",
+        ".dev.vars.development.local",
+        ".env.production.local",
+        ".env.example",
+        ".dev.vars.prod",
+    ]);
+    assert_eq!(report["selected"], 2);
+    assert_eq!(report["otherEnvironmentFiles"], json!([3, 5]));
+    assert_eq!(report["templateFiles"], json!([4]));
+    assert_eq!(report["literalSources"], json!([{"file":1,"line":2}]));
+    assert_eq!(report["referenceSources"], json!([{"file":2,"line":2}]));
+    assert_eq!(report["shadowed"], json!([{"file":1,"line":1}]));
+    assert_eq!(report["empty"], json!([{"file":2,"line":3}]));
+    assert_eq!(report["vaultAccessed"], false);
+    assert_eq!(report["created"], false);
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 4);
+    p.refuses(&["push-plan", "prod", ".env.production.local"]);
+    let reverse = p.check(&["push-plan", "dev", ".dev.vars.development.local", ".env"]);
+    assert_eq!(reverse["referenceSources"], json!([{"file":1,"line":2}]));
+    assert_eq!(reverse["literalSources"], json!([{"file":2,"line":2}]));
+}
+
+#[test]
+fn push_conflicting_values_references_and_unconfigured_rows_block_staging() {
+    let p = Project::new();
+    p.configure(&sample());
+    p.private_source(".env", "KEY_NAME=CANARY-OLD\n");
+    p.private_source(".dev.vars", "KEY_NAME=CANARY-SECOND\n");
+    let report = p.blocked_push(&["push-stage", "dev", ".env", ".dev.vars"]);
+    assert_eq!(
+        report["conflicts"],
+        json!([[{"file":1,"line":1},{"file":2,"line":1}]])
+    );
+    p.private_source(".env.dev", "KEY_NAME=CANARY-NEW\n");
+    let selected = p.check(&["push-plan", "dev", ".env", ".dev.vars", ".env.dev"]);
+    assert_eq!(selected["shadowed"].as_array().unwrap().len(), 2);
+    p.private_source(
+        ".dev.vars.dev",
+        "KEY_NAME=op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME\n",
+    );
+    let report = p.blocked_push(&["push-stage", "dev", ".env.dev", ".dev.vars.dev"]);
+    assert_eq!(report["conflicts"].as_array().unwrap().len(), 1);
+    for bad in [
+        "op://bad",
+        "op://Demo Vault/Sample Test API/sample-app-prod/KEY_NAME",
+        "op://Demo Vault/Other/sample-app-dev/KEY_NAME",
+    ] {
+        p.private_source(".env", &format!("KEY_NAME={bad}\nUNKNOWN_CANARY=bad\n"));
+        let r = p.blocked_push(&["push-stage", "dev", ".env", ".env.dev"]);
+        assert_eq!(r["invalidReferences"], json!([{"file":1,"line":1}]));
+        assert_eq!(r["unconfigured"], json!([{"file":1,"line":2}]));
+    }
+    p.blocked_push(&["push-stage", "dev", ".env.production", ".env.template"]);
+    assert!(!p.0.join(".devkey-dev.push.refs").exists());
+}
+
+#[test]
+fn push_stages_private_mappings_without_literals_comments_or_source_changes() {
+    for bw in [false, true] {
+        let p = Project::new();
+        let mut c = sample();
+        if bw {
+            c["backend"] = json!("bitwarden");
+        }
+        p.configure(&c);
+        let file = ".env.production.local";
+        let data = "# DO_NOT_INCLUDE\nKEY_NAME='CANARY-LINE-ONE\nSECOND'\n";
+        p.private_source(file, data);
+        p.private_source(".dev.vars.prod", data);
+        let args = ["push-stage", "prod", file, ".dev.vars.prod"];
+        let r = p.check(&args);
+        assert_eq!(r["sameValues"], json!([{"file":1,"line":2}]));
+        assert_eq!(r["literalSources"], json!([{"file":2,"line":2}]));
+        assert_eq!(r["created"], true);
+        assert_eq!(r["valuesVerified"], false);
+        assert_eq!(r["sourceFilesWritten"], false);
+        let dest = p.0.join(if bw {
+            ".devkey-prod.push.fields.json"
+        } else {
+            ".devkey-prod.push.refs"
+        });
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let out = fs::read_to_string(&dest).unwrap();
+        for value in ["DO_NOT_INCLUDE", "CANARY", "SECOND"] {
+            assert!(!out.contains(value));
+        }
+        if bw {
+            let value: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(
+                value["fields"],
+                json!([{"field":"KEY_NAME","item":"Sample (Test) [API]","customField":"sample-app-prod.KEY_NAME"}])
+            );
+        } else {
+            assert_eq!(
+                out,
+                "KEY_NAME=\"op://Demo Vault/Sample Test API/sample-app-prod/KEY_NAME\"\n"
+            );
+        }
+        p.refuses(&args);
+        assert_eq!(p.check(&["push-check", "prod", file])["checked"], true);
+        assert_eq!(fs::read_to_string(p.0.join(file)).unwrap(), data);
+        assert_eq!(
+            fs::read_to_string(p.0.join(".dev.vars.prod")).unwrap(),
+            data
+        );
+        p.private_source(file, "KEY_NAME=CANARY-CHANGED\n");
+        assert_eq!(
+            p.check(&["push-check", "prod", file])["valuesVerified"],
+            false
+        );
+        p.private_source(file, "A_CANARY=CANARY-DIFFERENT\n");
+        p.refuses(&["push-check", "prod", file]);
+        assert_eq!(fs::read_to_string(&dest).unwrap(), out);
+        fs::set_permissions(dest, fs::Permissions::from_mode(0o644)).unwrap();
+        p.refuses(&["push-check", "prod", ".dev.vars.prod"]);
+    }
+}
+
+#[test]
+fn push_rejects_unsafe_inputs_ambiguous_files_and_linked_output() {
+    let p = Project::new();
+    p.configure(&sample());
+    let file = p.0.join(".env");
+    let dest = p.0.join(".devkey-dev.push.refs");
+    for value in [
+        "KEY_NAME=1\nKEY_NAME=2",
+        "KEY_NAME='CANARY",
+        "KEY_NAME=CANARY\0",
+    ] {
+        p.private_source(".env", value);
+        p.refuses(&["push-stage", "dev", ".env"]);
+    }
+    p.private_source(".env", "KEY_NAME=CANARY\n");
+    p.refuses(&["push-plan", "dev", ".env", ".env"]);
+    for env in ["local", "development", "production", "example", "template"] {
+        p.refuses(&["push-plan", env, ".env"]);
+    }
+    for bad in [
+        "../.env",
+        ".env.dev..local",
+        ".env.dev.more",
+        ".env.local.local",
+        "bad",
+    ] {
+        p.refuses(&["push-plan", "dev", bad]);
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    p.refuses(&["push-stage", "dev", ".env"]);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::hard_link(&file, p.0.join("copy")).unwrap();
+    p.refuses(&["push-stage", "dev", ".env"]);
+    fs::remove_file(p.0.join("copy")).unwrap();
+    symlink(&file, p.0.join(".dev.vars")).unwrap();
+    p.refuses(&["push-stage", "dev", ".dev.vars"]);
+    assert!(!dest.exists());
+    symlink(&file, &dest).unwrap();
+    p.refuses(&["push-stage", "dev", ".env"]);
+    p.refuses(&["push-check", "dev", ".env"]);
+    assert_eq!(fs::read_to_string(file).unwrap(), "KEY_NAME=CANARY\n");
+}
+
+#[test]
+fn push_aliases_also_work_in_reference_inspection_and_template_selection() {
+    let p = Project::new();
+    p.configure(&sample());
+    p.private_source(".env.production.local.example", "KEY_NAME=\n");
+    p.check(&["select", "prod", ".env.production.local.example"]);
+    p.refuses(&["select", "dev", ".env.production.local.example"]);
+    p.private_source(".dev.vars.development","KEY_NAME=op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME\nA_CANARY=op://Demo Vault/Sample Test API/sample-app-dev/A_CANARY\n");
+    assert_eq!(
+        p.check(&["inspect", "dev", ".dev.vars.development"])["matchedReferences"],
+        2
+    );
+    p.refuses(&["inspect", "prod", ".dev.vars.development"]);
+    let mut c = sample();
+    c["backend"] = json!("bitwarden");
+    p.configure(&c);
+    let r = p.blocked_push(&["push-stage", "dev", ".dev.vars.development"]);
+    assert_eq!(r["invalidReferences"].as_array().unwrap().len(), 2);
+}
