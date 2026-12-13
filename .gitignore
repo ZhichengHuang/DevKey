@@ -40,3 +40,6 @@ pending-network.json
 /cloud/build/
 /cloud/.dev.vars
 /model-catalog.json
+
+# Private output of the opt-in project review
+shipkey.draft.json

@@ -97,3 +97,16 @@ cargo test --manifest-path devkey/Cargo.toml --locked --bin devkey scan::
 ```
 
 项目模式参考 [ShipKey 项目扫描](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/scanner)。草稿合并参考 [ShipKey mergeConfigs](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/config.ts)，保留已有权限提示，未实现目标自动推断、密钥库迁移、同步和回滚。当前命令不能验证引用可读取或替换应用运行时的环境变量。不要因为扫描成功就删除原有配置。
+
+### 对照 ShipKey 的项目样本
+
+在仓库根目录以普通用户执行。第二行在临时目录构造虚构项目，不需要真实项目配置、账号、网络或上游运行时。
+
+```sh
+cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey
+python3 -I checks/shipkey-project.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"
+```
+
+[复测程序](../checks/shipkey-project.py)记录了 ShipKey 5f0f7d6 的预期结果。生成基准时，用上游的 scanWorkflows、scanWrangler、scanPackageJsons、parseDotenv、groupByProvider、inferPermissions 和 mergeConfigs 处理同一批虚构输入。三个配置格式分别搭配八条命令，共 24 组。对照六个字段的归属、21 种权限名称的集合，以及原有的目标、轮换规则、密钥库、后端和自定义字段。复测另行检查每条命令的来源、草稿权限和重复生成拒绝。
+
+对照忽略提示的排列顺序、相同权限的多次出现、服务商指南和网址。上游可按权限名称去重，项目报告保留不同来源。上述输入从已有配置保留部署目标，不测试新目标推断、密钥库可用性或云端权限是否实际生效。
