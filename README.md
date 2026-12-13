@@ -43,6 +43,7 @@
 - [部署审批查询](docs/deploy-status.md)为已有 ShipKey 站点提供独立的只读 MCP 服务。Codex 可按链接或编号查看指定仓库的 GitHub 部署审批。默认不启用，不会签发部署令牌。
 - [手机批准云端读取](edge/PHONE.md)让 Codex 通过 Mac 申请一次模型列表，由独立 Worker 使用服务商密钥。手机核对网关和目标后签名，D1 限制一个编号只能提交一次。默认停用，管理员可用 [离线登记工具](deploy/catalog/README.md) 核对身份和目标。
 - [Apple Silicon 命令行工具预览](.github/kit/MAC-TOOLS.md)在同一预览包工作流中单独提供。包含 devkey-grant 与 devkey-stream，均为临时签名。
+- [iPhone 批准一次计费生成](deploy/grant/REVIEWED.md)支持四家服务商。Mac 使用 devkey-grant 离线核对并申请，手机确认原文、模型和输出上限。私有网关核验正文并拒绝重复提交。默认停用，待审正文会暂存于账号库。
 - [受限文本流](edge/STREAM.md)使用单独的 sk1 签发方和完整路径受众，每批输出前复查授权。可能收费，默认关闭。只读授权无法请求生成。[Rust 客户端](deploy/stream/README.md)支持 OpenAI、xAI、DeepSeek 和 OpenRouter，已与上游做[60 组流式对照](docs/edge-compatibility.md#60-组文本流对照)。
 - [实时文本 WebSocket](edge/REALTIME.md)每条连接只接受一次 OpenAI 文本生成，逐条复核授权，空闲时也检查撤销。使用独立签发方和专用模型，可能收费，默认关闭。见[11 组上游对照](docs/edge-compatibility.md#11-组实时连接对照)。
 - [从整包源码重编网关](docs/edge-compatibility.md#从整包复核)可在独立的 Linux 主机核对 ZIP 里的 Wasm、JavaScript 和包描述文件，不需要线上服务凭据。

@@ -14,8 +14,8 @@ const b64=bytes=>Buffer.from(bytes).toString("base64url");
 const hash=(...parts)=>{const h=createHash("sha256");for(const p of parts)h.update(p);return b64(h.digest())};
 const issuer=generateKeyPairSync("ed25519"),signer=generateKeyPairSync("ed25519");
 const [accounts,edge,mode]=process.argv.slice(2);
-const live=mode==="--live";
-assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --live");
+const live=mode==="--live"||mode==="--reviewed";
+assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --live or --reviewed");
 // Match only the non-iOS fixture in phone/src/lib.rs.
 function testPhone(){
   const crypto=require("node:crypto"),ec=crypto.createECDH("prime256v1"),d=Buffer.alloc(32,8);
@@ -263,5 +263,8 @@ async function run(scenario){
     else console.log("Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.");
   }finally{server.close();await runtime.dispose()}
 }
-(async()=>{for(const scenario of live?["in-flight","ticket","sessions","deny","logout","device","account",
+if(mode==="--reviewed"){
+  require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
+    .catch(e=>{console.error(e);process.exitCode=1});
+}else (async()=>{for(const scenario of live?["in-flight","ticket","sessions","deny","logout","device","account",
     "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

@@ -170,7 +170,11 @@ dependencies = [
 name = "devkey-catalog-routes"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
+ "serde_json",
+ "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -180,6 +184,7 @@ dependencies = [
  "base64 0.22.1",
  "devkey-catalog-routes",
  "ed25519-dalek",
+ "futures-util",
  "p256",
  "serde",
  "serde_json",

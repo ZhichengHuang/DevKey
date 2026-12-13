@@ -246,7 +246,11 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## 独立的文本流测试
 
-文本流可选 OpenAI、xAI、DeepSeek 或 OpenRouter，每个实例只启用一个固定目标，限单条用户文本和最多 64 个输出 token，可能收费。只读令牌和手机模型列表签名无法请求生成。请勿复用账号、只读网关、签发公钥、撤销源或服务商密钥。先阅读 source/edge/STREAM.md，配置本地工具后，在独立网关解包目录运行 `node check-stream.cjs` 和 `node check-stream.cjs --providers`。源码内的 Rust 客户端和离线核对步骤详见 source/deploy/stream/README.md。测试使用模拟上游验证授权到期、断流和撤销，不调用真实服务商。客户端必须把缺少 [DONE] 视作中断。当前没有手机计费批准或 Mac 自动签发入口。
+文本流可选 OpenAI、xAI、DeepSeek 或 OpenRouter，每个实例只启用一个固定目标，限单条用户文本和最多 64 个输出 token，可能收费。只读令牌和手机模型列表签名无法请求生成。请勿复用账号、只读网关、签发公钥、撤销源或服务商密钥。先阅读 source/edge/STREAM.md，配置本地工具后，在独立网关解包目录运行 `node check-stream.cjs` 和 `node check-stream.cjs --providers`。源码内的 Rust 客户端和离线核对步骤详见 source/deploy/stream/README.md。测试使用模拟上游验证授权到期、断流和撤销，不调用真实服务商。客户端必须把缺少 [DONE] 视作中断。直接流式模式需要单独的授权。
+
+## iPhone 批准一次计费生成
+
+按 source/deploy/grant/REVIEWED.md 先离线使用 devkey-grant inspect-text，随后在两个隔离 Worker 中复测。默认关闭，独立计费许可只适用于指定设备。手机核对原文、模型和输出上限后确认。待审原文在账号 D1 明文存储，需要清理。单次调用即使断线也可能产生费用。独立账号 ZIP 不含附加表，须从完整包取得 source/cloud/review-schema.sql。
 
 ## 实时文本连接测试
 

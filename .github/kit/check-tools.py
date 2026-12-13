@@ -8,8 +8,8 @@ root = Path(sys.argv[1]).resolve()
 issuer = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"  # RFC 8032 test vector
 
 
-def inspect(tool, *args, data=None):
-    result = subprocess.run([root / ("devkey-" + tool), "inspect", *args],
+def inspect(tool, *args, data=None, command="inspect"):
+    result = subprocess.run([root / ("devkey-" + tool), command, *args],
                             capture_output=True, timeout=10, check=True,
                             input=json.dumps(data).encode())
     assert not result.stderr
@@ -28,6 +28,13 @@ for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini"]:
     if name in ("gemini", "anthropic"):
         continue
     model = "org/example-text" if name == "openrouter" else "example-text"
+    plan = inspect("grant", model, "32", command="inspect-text", data={
+        "site": "https://accounts.example.org", "owner": "A"*43,
+        "target": dict(gateway="private.example.org", environment="demo", provider=name, issuer=issuer),
+    })
+    assert plan["audience"] == f"https://private.example.org/{name}/v1/chat/completions"
+    assert plan["mayBill"] and plan["promptStoredForReview"] and plan["method"] == "POST"
+    assert plan["maxUses"] == 1 and plan["maxTokens"] == 32 and plan["model"] == model
     mode = "chat-stream" if name == "openai" else "chat-" + name
     chat = inspect("stream", "stream.example.org", "demo", mode, model, issuer)
     assert chat["audience"] == f"https://stream.example.org/{name}/v1/chat/completions"

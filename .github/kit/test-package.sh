@@ -100,7 +100,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq "test tests::roster_checks::$check ... ok" "$work/tests.log"
   done
   python3 -I .github/kit/check-accounts.py
-  for check in grants::tests::catalog_routes_have_distinct_scoped_approvals \
+  for check in grants::tests::reviewed_request_binds_prompt_budget_and_purpose \
+      chat::reviewed_ticket_requires_the_exact_canonical_body \
+      account::grants::tests::paid_review_requires_matching_inbox_and_visible_terms \
+      read::tests::paid_client_rejects_tokens_swaps_and_extra_fields \
+      grants::tests::catalog_routes_have_distinct_scoped_approvals \
       catalog_only_presets_are_fixed_and_separate_from_phone_proofs \
       catalog_models_validate_qualified_names_and_page_shapes \
       read::tests::grant_client_limits_qualified_models_to_reviewed_provider \
@@ -241,6 +245,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     done
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'Verified 50 isolated account and catalog grant requests.' "$work/grants.log"
+    cp edge/review-spent.sql "$work/independent/edge/"
+    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
+    for scenario in openai xai deepseek openrouter race deny off no-access disable logout expired in-flight truncated revoked device account retire wrong-key; do
+      grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
+    done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"
     for scenario in ticket sessions deny logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini; do
       grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"

@@ -7,6 +7,7 @@ stage=$(mktemp -d "$RUNNER_TEMP/mac-tools.XXXXXXXX")
 out="$RUNNER_TEMP/verified-tools"
 mkdir "$out"
 cp .github/kit/MAC-TOOLS.md "$stage/README.md"
+cp deploy/grant/REVIEWED.md "$stage/"
 cp deploy/grant/README.md "$stage/GRANT.md"
 cp deploy/stream/README.md "$stage/STREAM.md"
 cp LICENSE "$stage/"
@@ -17,7 +18,7 @@ for tool in devkey-grant devkey-stream; do
 done
 (
   cd "$stage"
-  files=(devkey-grant devkey-stream LICENSE REVISION README.md GRANT.md STREAM.md)
+  files=(devkey-grant devkey-stream LICENSE REVISION README.md GRANT.md REVIEWED.md STREAM.md)
   shasum -a 256 "${files[@]}" > SHA256SUMS
   zip -q -X "$out/DevKey-Tools.zip" SHA256SUMS "${files[@]}"
 )

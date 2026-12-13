@@ -1,0 +1,172 @@
+// The Rust client can only contact the account service. The private gateway
+// is a separate workerd service, connected by an actual service binding.
+// All provider egress is intercepted. No real phone, key or charge is used.
+const assert=require("node:assert/strict");
+const {Miniflare,Response,convertV4MiniflareOptions}=require("miniflare");
+const {resolve}=require("node:path");
+const {readFileSync,readdirSync}=require("node:fs");
+const {createServer}=require("node:http");
+const {sign,generateKeyPairSync,randomBytes}=require("node:crypto");
+const {spawn,spawnSync,execFileSync}=require("node:child_process");
+const {once}=require("node:events");
+module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile}){
+  const test=compile(".",["test","--no-run"]);
+  const endpoints={
+    openai:"https://api.openai.com/v1/chat/completions",xai:"https://api.x.ai/v1/chat/completions",
+    openrouter:"https://openrouter.ai/api/v1/chat/completions",deepseek:"https://api.deepseek.com/v1/chat/completions"
+  };
+  const cases=[...Object.keys(endpoints),"race","deny","off","no-access","disable","logout","expired","in-flight","truncated","revoked","device","account","retire","wrong-key"];
+  for(const scenario of cases) {
+    const provider=endpoints[scenario]?scenario:"openai",model=provider==="openrouter"?"org/example-text":"example-text";
+    const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
+    const audience="https://"+target.gateway+"/"+provider+"/v1/chat/completions";
+    const field=provider==="openai"?"max_completion_tokens":"max_tokens";
+    const prompt="只回复 OK";
+    const wire={[field]:32,messages:[{content:prompt,role:"user"}],model,stream:true};
+    const success=Boolean(endpoints[scenario])||scenario==="race";
+    const billed=success||scenario==="in-flight"||scenario==="truncated";
+    const early=["no-access","off"].includes(scenario);
+    let db,kv,code,calls=0,requests=0,enrollment,gid,problem;
+    const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":"paid-once",
+      REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,REVIEW_PROVIDER:provider,
+      REVIEW_MODEL:model,REVIEW_PUBLIC_KEY:target.issuer,REVIEW_SEED:scenario==="wrong-key"?b64(randomBytes(32)):issuer.privateKey.export({format:"jwk"}).d},
+      {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts"},
+        ratelimits:{AUTH_LIMIT:limit("20101"),REVIEW_LIMIT:limit("20102")},serviceBindings:{REVIEW_GATEWAY_SERVICE:"gateway"},
+        outboundService:()=>{throw Error("unexpected account egress")}});
+    const gateway=worker(edge,{GATEWAY_HOST:target.gateway,ENVIRONMENT:"demo",CHAT_MODEL:model,
+      CATALOG_STATE:"review-chat-"+(provider==="openai"?"stream":provider),REVIEW_ISSUER_ED25519:target.issuer,
+      ["REVIEW_STREAM_"+provider.toUpperCase()+"_API_KEY"]:"only_synthetic_secret"},
+      {name:"gateway",routes:["catalog.example.org/*"],d1Databases:{REVIEW_SPENT:"spent"},kvNamespaces:["REVOCATIONS"],
+        ratelimits:{CHAT_LIMIT:limit("20103"),INGRESS_LIMIT:limit("20104")},
+        outboundService:async req=>{
+          calls++;
+          assert.equal(req.url,endpoints[provider]);assert.equal(req.method,"POST");
+          assert.equal(req.headers.get("authorization"),"Bearer only_synthetic_secret");
+          assert.deepEqual(await req.json(),wire);
+          if(scenario==="in-flight")await post("logout",{},true,200);
+          const delta=(content,finish_reason=null)=>"data: "+JSON.stringify({choices:[{index:0,delta:{content},finish_reason}]})+"\n\n";
+          return new Response(delta("O")+delta("K","stop")+(scenario==="truncated"?"":"data: [DONE]\n\n"),
+            {headers:{"content-type":"text/event-stream"}});
+        }});
+    const runtime=new Miniflare(convertV4MiniflareOptions({workers:[account,gateway],host:"127.0.0.1",cf:false}));
+    const raw=Buffer.alloc(32,2),secret=b64(raw),timestamp=Math.floor(Date.now()/1000);
+    const session_hash=hash("devkey.session.secret.v1\0",site,"\0",raw);
+    const post=async(path,value,auth,status,bearer=secret)=>{
+      const headers={"content-type":"application/json","cf-connecting-ip":"192.0.2.18"};
+      if(auth)headers.authorization="Bearer "+bearer;
+      const response=await runtime.dispatchFetch(site+"/v1/"+path,{method:"POST",headers,body:JSON.stringify(value)});
+      const body=await response.text();
+      assert(!/sk1[.]|only_synthetic_secret/.test(body)&&!body.includes(secret));
+      if(status)assert.equal(response.status,status,scenario+" "+path+" status "+response.status);
+      return {status:response.status,body};
+    };
+    const sql=(op,...args)=>execFileSync(cli,[op,site,owner,enrollment.device,...args],{encoding:"utf8",input:JSON.stringify(enrollment),timeout:5000}).trim();
+    async function exerciseGateway(replay){
+      // Only the test issuer can construct this internal request.
+      const now=Math.floor(Date.now()/1000);
+      const payload={v:1,gid,env:"demo",p:[provider],aud:audience,iat:now,exp:now+55};
+      const prefix="sk1."+b64(JSON.stringify(payload));
+      const bearer=prefix+"."+b64(sign(null,Buffer.from(prefix),issuer.privateKey));
+      const response=await runtime.dispatchFetch(audience,{method:"POST",body:JSON.stringify(replay?wire:{...wire,[field]:31}),
+        headers:{"content-type":"application/json",authorization:"Bearer "+bearer}});
+      await response.text();assert.equal(response.status,403,replay?"gateway replay":"different body");
+    }
+    const server=createServer(async(req,res)=>{
+      try{
+        requests++;
+        assert.equal(req.method,"POST");assert(!req.headers.authorization);
+        const path=requests===1?"streams/request":"streams/collect";
+        assert.equal("https://"+req.url.slice(1),site+"/v1/"+path);
+        const chunks=[];for await(const chunk of req)chunks.push(chunk);
+        const data=JSON.parse(Buffer.concat(chunks)),c=data.claim;
+        assert.deepEqual(c.generation,{text:prompt,model,max_tokens:32});assert.deepEqual(c.target,target);
+        assert.equal(c.owner,owner);let reply;
+        if(requests===1){
+          enrollment={site,owner,device:c.device,public_key:data.public_key};
+          assert.equal((await db.prepare(sql("enroll")).first()).device,c.device);
+          if(scenario!=="no-access")assert.equal((await db.prepare(sql("enable-text")).first()).device,c.device);
+          gid="rg-"+c.ticket+"."+hash("devkey.reviewed.body.v1\0",JSON.stringify(wire));
+          const resource=hash(["devkey.stream.resource.v1",site,audience,"demo",target.issuer,JSON.stringify(wire)].join("\0"));
+          const msg=["devkey.stream.request.v1",site,owner,c.device,c.ticket,c.issued,resource].join("\n");
+          const short=hash("devkey.cloud.check.v1\0",msg);code=short.slice(0,6)+"-"+short.slice(6,12);
+          reply=await post(path,data,false,scenario==="off"?404:early?403:200);
+          if(!early)await post(path,data,false,403);
+        }else if(requests===2){
+          reply=await post(path,data,false,200);assert.equal(JSON.parse(reply.body).state,"pending");
+          if(scenario==="account"){
+            const pair=generateKeyPairSync("ec",{namedCurve:"prime256v1"}),other=randomBytes(32);
+            const public_key=pair.publicKey.export({format:"der",type:"spki"}).subarray(-65).toString("base64");
+            const digest=hash("devkey.session.secret.v1\0",site,"\0",other);
+            const message=["devkey.session.v1",site,"enroll",public_key,digest,timestamp].join("\n");
+            const proof=sign("sha256",Buffer.from(message),pair.privateKey).toString("base64");
+            await post("session",{timestamp,session_hash:digest,enroll:true,public_key,signature:proof},false,200);
+            const denied=await post("streams/next",{},true,403,b64(other));
+            assert(!denied.body.includes(prompt));
+          }
+          const claim=JSON.parse((await post("streams/next",{},true,200)).body);assert.deepEqual(claim,c);
+          const result=spawnSync(ui,["account::grants::tests::catalog_worker_decision","--exact","--ignored","--nocapture"],
+            {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim),
+              DEVKEY_TEST_CATALOG_DECISION:scenario==="deny"?"deny":"approve"}});
+          assert.equal(result.status,0,"phone fixture failed");
+          const decision=JSON.parse(result.stdout.match(/TEST_CATALOG_DECISION=(.+)/)[1]);
+          const altered={...claim,generation:{...claim.generation,text:"NO"}};
+          await post("streams/decide",{...decision,claim:altered},true,403);
+          await post("streams/decide",{...decision,approve:!decision.approve},true,403);
+          const ack=JSON.parse((await post("streams/decide",decision,true,200)).body);
+          assert.equal(ack.state,scenario==="deny"?"denied":"approved");
+          await post("streams/decide",decision,true,403);
+          assert.equal((await db.prepare("SELECT details FROM review_requests").first()).details,null);
+          await post(path,{...data,claim:altered},false,403);
+          await post(path,{...data,secret:b64(Buffer.alloc(32,23))},false,403);
+          if(scenario==="device")assert.equal((await db.prepare(sql("revoke")).first()).device,c.device);
+          if(scenario==="account")await db.prepare("UPDATE accounts SET disabled=1 WHERE id=?").bind(owner).run();
+          if(scenario==="retire")assert.equal((await db.prepare(sql("retire-text",c.ticket)).first()).ticket,c.ticket);
+          if(scenario==="disable")assert.equal((await db.prepare(sql("disable-text")).first()).device,c.device);
+          if(scenario==="logout")await post("logout",{},true,200);
+          if(scenario==="expired")await db.prepare("UPDATE review_requests SET approved_until=unixepoch()").run();
+          if(scenario==="revoked")await kv.put("revoked",JSON.stringify({at:Date.now()-10,revoked:[gid]}));
+          if(success)await exerciseGateway(false);
+        }else{
+          assert.equal(requests,3);
+          if(scenario==="race"){
+            const replies=await Promise.all([post(path,data,false),post(path,data,false)]);
+            assert.deepEqual(replies.map(r=>r.status).sort(),[200,403]);reply=replies.find(r=>r.status===200);
+          }else reply=await post(path,data,false,success||["deny","retire"].includes(scenario)?200:403);
+          if(!["deny","retire"].includes(scenario))await post(path,data,false,403);
+          if(success)await exerciseGateway(true);
+          else assert(!reply.body.includes("OK"));
+        }
+        res.writeHead(reply.status,{"content-type":"application/json","content-length":Buffer.byteLength(reply.body)});
+        res.end(reply.body);
+      }catch(e){problem=e;res.writeHead(500);res.end()}
+    });
+    try{
+      db=await runtime.getD1Database("DB","account");
+      const migrations=readdirSync(resolve(accounts,"migrations")).sort().map(name=>resolve(accounts,"migrations",name));
+      for(const file of [...migrations,resolve(__dirname,"../../cloud/review-schema.sql")]){
+        const sql=readFileSync(file,"utf8").replace(/^--.*$/gm,"");
+        for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
+      }
+      const spent=await runtime.getD1Database("REVIEW_SPENT","gateway");
+      await spent.prepare(readFileSync(resolve(edge,"review-spent.sql"),"utf8")).run();
+      kv=await runtime.getKVNamespace("REVOCATIONS","gateway");
+      await kv.put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
+      const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
+      await post("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},false,200);
+      server.listen(0,"127.0.0.1");await once(server,"listening");
+      const child=spawn(test,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
+        env:{...process.env,DEVKEY_GRANT_TEST_CASE:"paid-"+scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
+          DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:60000});
+      let output="";
+      for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
+      const [exitCode]=await once(child,"close");
+      if(problem)throw problem;
+      assert.equal(exitCode,0,"Rust transport failed "+scenario+" after "+requests);
+      assert.equal(requests,early?1:3);assert.equal(calls,Number(billed),scenario);
+      assert.equal((await spent.prepare("SELECT count(*) AS n FROM review_spent").first()).n,Number(billed));
+      assert(output.includes("Verified reviewed client."));if(!early)assert(output.includes("核对码 "+code));
+      assert(!output.includes(prompt)&&!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));
+      console.log("Verified one-shot review: "+scenario);
+    }finally{server.close();await runtime.dispose()}
+  }
+};

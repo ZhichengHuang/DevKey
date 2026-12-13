@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import tomllib
 
 binary = Path(os.environ["CARGO_TARGET_DIR"]).resolve() / "debug/devkey-grant"
 site = "https://accounts.example.org"
@@ -24,6 +25,38 @@ def run(*args, data=None, fail=False):
     else:
         assert not proc.stderr
     return proc.stdout.strip()
+
+
+def config(role):
+    path = Path(f"deploy/grant/wrangler.review-{role}.example.toml")
+    conf = tomllib.loads(path.read_text())
+    assert conf["workers_dev"] is conf["preview_urls"] is False
+    assert not {"routes","route","triggers"}.intersection(conf)
+    assert conf["main"] == "build/index.js"
+    assert not any(k.endswith(("_SEED","_API_KEY")) for k in conf["vars"])
+    assert len(conf["d1_databases"]) == 1
+    assert conf["d1_databases"][0]["database_id"].startswith("REPLACE_WITH_")
+    return conf
+
+
+account, gateway = config("account"), config("gateway")
+assert account["services"] == [{"binding":"REVIEW_GATEWAY_SERVICE","service":gateway["name"]}]
+assert account["name"] != gateway["name"]
+assert account["d1_databases"][0]["binding"] == "DB"
+assert gateway["d1_databases"][0]["binding"] == "REVIEW_SPENT"
+assert gateway["kv_namespaces"][0]["binding"] == "REVOCATIONS"
+assert {r["name"] for r in account["ratelimits"]} == {"REVIEW_LIMIT","AUTH_LIMIT"}
+assert {r["name"] for r in gateway["ratelimits"]} == {"INGRESS_LIMIT","CHAT_LIMIT"}
+assert len({r["namespace_id"] for c in (account, gateway) for r in c["ratelimits"]}) == 4
+a, g = account["vars"], gateway["vars"]
+assert a["REVIEW_STATE"] == g["CATALOG_STATE"] == "disabled"
+assert a["REGISTRATION"] == "closed"
+assert a["REVIEW_GATEWAY"] == g["GATEWAY_HOST"]
+assert a["REVIEW_MODEL"] == g["CHAT_MODEL"]
+assert a["REVIEW_ENVIRONMENT"] == g["ENVIRONMENT"]
+assert a["REVIEW_PUBLIC_KEY"] == g["REVIEW_ISSUER_ED25519"]
+assert a["REVIEW_PUBLIC_KEY"].startswith("REPLACE_WITH_")
+print("Verified default-off private gateway and separate account bindings.")
 
 
 with tempfile.TemporaryDirectory() as scratch:
@@ -69,7 +102,7 @@ with tempfile.TemporaryDirectory() as scratch:
         assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600)
     device = enrollment["device"]
     args = (site, owner, device)
-    for sub in ("enroll", "revoke"):
+    for sub in ("enroll", "revoke", "enable-text", "disable-text"):
         for bad in (("https://other.example.org", owner, device),
                     (site, device, device), (site, owner, owner)):
             run(sub, *bad, data=enrollment, fail=True)
@@ -86,6 +119,38 @@ with tempfile.TemporaryDirectory() as scratch:
     db.execute("UPDATE accounts SET disabled=0")
     assert db.execute(sql).fetchall() == [(device,)]
     ticket = base64.urlsafe_b64encode(b"t"*32).decode().rstrip("=")
+    db.executescript(Path("cloud/review-schema.sql").read_text())
+    for model, n in (("org/example", "32"), ("model", "0"), ("model", "65")):
+        run("inspect-text", model, n, data=profile, fail=True)
+    plan = json.loads(run("inspect-text", "example", "32", data=profile))
+    assert plan["maxUses"] == 1 and plan["mayBill"] and plan["maxTokens"] == 32
+    run("request-text", client, "example", "65", data="canary", fail=True)
+    enable = run("enable-text", *args, data=enrollment)
+    disable = run("disable-text", *args, data=enrollment)
+    db.execute("UPDATE accounts SET disabled=1")
+    assert db.execute(enable).fetchall() == []
+    db.execute("UPDATE accounts SET disabled=0")
+    assert db.execute(enable).fetchall() == [(device,)]
+    run("retire-text", *args, "cg-"+ticket, data=enrollment, fail=True)
+    cancel = run("retire-text", *args, ticket, data=enrollment)
+    for state in ("pending", "approved", "spent", "denied"):
+        db.execute("DELETE FROM review_requests")
+        db.execute("INSERT INTO review_requests VALUES(?,?,?,?,unixepoch()-10,unixepoch()+170,?,?,?,unixepoch()+50)",
+                   (owner,device,ticket,"r"*43,state,"canary","s"*43))
+        assert db.execute(cancel).fetchall() == ([(ticket,)] if state in ("pending","approved") else [])
+        assert db.execute(cancel).fetchall() == []
+        if state in ("pending","approved"):
+            assert db.execute("SELECT state,details,approval_session,approved_until FROM review_requests").fetchall() == [("denied",None,None,None)]
+    assert db.execute(disable).fetchall() == [(device,)]
+    assert db.execute(disable).fetchall() == []
+    try:
+        db.execute(enable)
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("reactivated paid enrollment")
+    assert db.execute("SELECT enabled FROM review_access").fetchall() == [(0,)]
+    print("Verified separate paid enrollment, ticket cancellation and one-way disable.")
     gid = "cg-" + ticket
     run("retire", *args, gid+"'", data=enrollment, fail=True)
     retire = run("retire", *args, gid, data=enrollment)

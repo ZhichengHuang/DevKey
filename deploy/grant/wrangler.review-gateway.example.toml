@@ -1,0 +1,32 @@
+# Private service binding only. Do not attach routes or public hostnames.
+name = "devkey-review-private"
+main = "build/index.js"
+compatibility_date = "2026-03-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+CATALOG_STATE = "disabled"
+GATEWAY_HOST = "review.example.org"
+ENVIRONMENT = "demo"
+CHAT_MODEL = "example-text"
+REVIEW_ISSUER_ED25519 = "REPLACE_WITH_FRESH_ED25519_PUBLIC_KEY"
+
+[[d1_databases]]
+binding = "REVIEW_SPENT"
+database_name = "devkey-review-spent"
+database_id = "REPLACE_WITH_PRIVATE_D1_ID"
+
+[[kv_namespaces]]
+binding = "REVOCATIONS"
+id = "REPLACE_WITH_ISOLATED_KV_ID"
+
+[[ratelimits]]
+name = "INGRESS_LIMIT"
+namespace_id = "10833"
+simple = { limit = 15, period = 60 }
+
+[[ratelimits]]
+name = "CHAT_LIMIT"
+namespace_id = "10834"
+simple = { limit = 3, period = 60 }

@@ -18,7 +18,7 @@ def check(file, source, revision, rebuilt=None):
     source = Path(source)
     assert re.fullmatch("[a-f0-9]{40}", revision)
     expected = {name: (source / "edge" / name).read_bytes() for name in (
-        "check-live.cjs", "LIVE.md", "account-ticket.sql", "wrangler.live.example.toml",
+        "check-live.cjs", "LIVE.md", "review-spent.sql", "account-ticket.sql", "wrangler.live.example.toml",
         "wrangler.live-registry.example.toml", "wrangler.status.example.toml",
         "README.md", "PHONE.md", "STREAM.md", "check.cjs", "check-phone.cjs", "check-stream.cjs",
         "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "REALTIME.md", "check-realtime.cjs",

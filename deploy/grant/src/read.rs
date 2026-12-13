@@ -25,13 +25,14 @@ impl Transport {
         body: Option<&[u8]>,
         token: Option<&str>,
     ) -> Result<Zeroizing<Vec<u8>>> {
+        let reviewing = url.ends_with("/v1/streams/collect");
         let cfg = Agent::config_builder()
             .https_only(true)
             .proxy(None)
             .max_redirects(0)
             .max_response_header_size(16384)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(18)));
+            .timeout_global(Some(Duration::from_secs(if reviewing { 45 } else { 18 })));
         #[cfg(test)]
         let (url, cfg) = match self.loopback {
             Some(a) if a.ip().is_loopback() => (
@@ -74,7 +75,13 @@ impl Transport {
         {
             return Err(LOST);
         }
-        let limit = if token.is_some() { 512 * 1024 } else { 4096 };
+        let limit = if token.is_some() {
+            512 * 1024
+        } else if reviewing {
+            256 * 1024
+        } else {
+            4096
+        };
         Ok(Zeroizing::new(
             res.body_mut()
                 .with_config()
@@ -160,7 +167,47 @@ fn models(provider: Provider, body: &[u8]) -> Result<String> {
     }
     serde_json::to_string(&ids).map_err(|_| LOST)
 }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Answer {
+    model: String,
+    text: String,
+    finish_reason: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delivery {
+    ticket: String,
+    answer: Answer,
+}
+fn answer(c: &Claim, bytes: &[u8]) -> Result<String> {
+    let shape: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| LOST)?;
+    if !shape["answer"].is_object() {
+        return Err(LOST);
+    }
+    let d: Delivery = decode(bytes).map_err(|_| LOST)?;
+    let a = d.answer;
+    if d.ticket != c.ticket
+        || a.model != c.generation.as_ref().ok_or(LOST)?.model
+        || !matches!(a.finish_reason.as_str(), "stop" | "length")
+        || a.text.contains("sk1.")
+        || a.text.contains("sk-")
+    {
+        return Err(LOST);
+    }
+    serde_json::to_string(&a).map_err(|_| LOST)
+}
 pub(super) fn execute(p: &Profile, key: &SigningKey, http: Transport) -> Result<String> {
+    execute_scope(p, key, http, None)
+}
+pub(super) fn execute_scope(
+    p: &Profile,
+    key: &SigningKey,
+    http: Transport,
+    generation: Option<grants::Generation>,
+) -> Result<String> {
+    let paid = generation.is_some();
+    let kind = if paid { "streams" } else { "grants" };
     if !p.valid() {
         return Err(INVALID);
     }
@@ -170,19 +217,28 @@ pub(super) fn execute(p: &Profile, key: &SigningKey, http: Transport) -> Result<
     let c = Claim {
         owner: p.owner.clone(),
         device: client.device,
-        ticket: grants::ticket(&p.site, &secret).ok_or(INVALID)?,
+        ticket: if paid {
+            grants::stream_ticket(&p.site, &secret)
+        } else {
+            grants::ticket(&p.site, &secret)
+        }
+        .ok_or(INVALID)?,
         issued: now()?.saturating_sub(1),
+        generation,
         target: p.target.clone(),
     };
+    if !c.valid(&p.site, now()?) {
+        return Err(INVALID);
+    }
     let sig: Signature = key.sign(c.message(&p.site).as_bytes());
     let request = Request {
         claim: c.clone(),
         public_key: client.public_key,
         signature: STANDARD.encode(sig.to_der()),
     };
-    let encoded = serde_json::to_vec(&request).map_err(|_| INVALID)?;
+    let encoded = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| INVALID)?);
     let reply = http.call(
-        &format!("{}/v1/grants/request", p.site),
+        &format!("{}/v1/{kind}/request", p.site),
         Some(&encoded),
         None,
     )?;
@@ -190,39 +246,58 @@ pub(super) fn execute(p: &Profile, key: &SigningKey, http: Transport) -> Result<
     if receipt.ticket != c.ticket || receipt.state != "pending" {
         return Err(DENIED);
     }
-    eprintln!(
-        "{}\n{} · {}\n核对码 {}\n客户端 {}\n授权编号 cg-{}\n请在 iPhone 查看云端模型申请。",
-        p.site,
-        c.target.audience(),
-        c.target.environment,
-        c.code(&p.site),
-        c.device,
-        c.ticket
-    );
+    if let Some(g) = &c.generation {
+        eprintln!(
+            "{}\n{} · {}\n模型 {} · 最多 {} tokens\n核对码 {}\n客户端 {}\n申请 {}\n请在 iPhone 查看计费生成申请。即使未收到结果也可能计费，请勿自动重试。",
+            p.site,
+            c.audience(),
+            c.target.environment,
+            g.model,
+            g.max_tokens,
+            c.code(&p.site),
+            c.device,
+            c.ticket
+        );
+    } else {
+        eprintln!(
+            "{}\n{} · {}\n核对码 {}\n客户端 {}\n授权编号 cg-{}\n请在 iPhone 查看云端模型申请。",
+            p.site,
+            c.target.audience(),
+            c.target.environment,
+            c.code(&p.site),
+            c.device,
+            c.ticket
+        );
+    }
     let pickup = Pickup {
         claim: c.clone(),
         secret: secret.to_string(),
     };
     let data = Zeroizing::new(serde_json::to_vec(&pickup).map_err(|_| INVALID)?);
-    let url = format!("{}/v1/grants/collect", p.site);
+    let url = format!("{}/v1/{kind}/collect", p.site);
     while started.elapsed().as_secs() < REVIEW && c.valid(&p.site, now()?) {
         let result = http.call(&url, Some(&data), None)?;
-        if result.first() == Some(&b'"') {
+        if started.elapsed().as_secs() >= REVIEW || !c.valid(&p.site, now()?) {
+            return Err(LOST);
+        }
+        if !paid && result.first() == Some(&b'"') {
             let token =
                 Zeroizing::new(serde_json::from_slice::<String>(&result).map_err(|_| DENIED)?);
-            if started.elapsed().as_secs() >= REVIEW {
-                return Err(DENIED);
-            }
             verify(&token, &c, now()?)?;
             let page = http.call(&c.target.audience(), None, Some(&token))?;
             verify(&token, &c, now()?)?;
             return models(Provider::parse(&c.target.provider).ok_or(DENIED)?, &page);
         }
-        let receipt: Receipt = decode(&result)?;
-        if receipt.ticket != c.ticket || receipt.state != "pending" {
-            return Err(DENIED);
+        match decode::<Receipt>(&result) {
+            Ok(receipt) if receipt.ticket == c.ticket && receipt.state == "pending" => {}
+            Err(_) if paid => return answer(&c, &result),
+            _ => return Err(DENIED),
         }
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(if cfg!(test) {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_secs(5)
+        });
     }
     Err(DENIED)
 }
@@ -250,6 +325,7 @@ mod tests {
             device: B64.encode([4; 32]),
             ticket: B64.encode([5; 32]),
             target,
+            generation: None,
             issued: 100,
         };
         let t = grants::token("https://account.example.com", &c, &k, 110, 150).unwrap();
@@ -263,6 +339,38 @@ mod tests {
         c.ticket = B64.encode([7; 32]);
         assert!(verify(&t, &c, 120).is_err());
     }
+    #[test]
+    fn paid_client_rejects_tokens_swaps_and_extra_fields() {
+        let c = Claim {
+            owner: B64.encode([1; 32]),
+            device: B64.encode([2; 32]),
+            issued: 20,
+            ticket: B64.encode([3; 32]),
+            target: target().0,
+            generation: Some(grants::Generation {
+                model: "sample".into(),
+                max_tokens: 16,
+                text: "hello".into(),
+            }),
+        };
+        let ok = serde_json::json!({"ticket":c.ticket,"answer":{"model":"sample","finishReason":"length","text":"OK"}});
+        let input = ok.to_string();
+        assert!(answer(&c, input.as_bytes()).is_ok());
+        for bad in [
+            input.replace("sample", "other"),
+            input.replace("length", "error"),
+            input.replace("OK", "sk1.secret"),
+            input.replace("OK", "sk-secret"),
+            input.replace(&c.ticket, &c.device),
+            input.replace(r#""text":"OK""#, r#""text":"OK","extra":1"#),
+            input.replace(r#""text":"OK""#, r#""text":"OK","text":"OK""#),
+            serde_json::json!({"ticket":c.ticket,"answer":["sample","OK","stop"]}).to_string(),
+            r#""sk1.secret""#.into(),
+        ] {
+            assert!(answer(&c, bad.as_bytes()).is_err())
+        }
+    }
+
     #[test]
     fn grant_client_never_echoes_provider_fields() {
         assert_eq!(
@@ -394,6 +502,43 @@ mod tests {
         )
         .unwrap();
         let key = SigningKey::random(&mut OsRng);
+        let case = std::env::var("DEVKEY_GRANT_TEST_CASE").unwrap();
+        if let Some(scenario) = case.strip_prefix("paid-") {
+            let model = if profile.target.provider == "openrouter" {
+                "org/example-text"
+            } else {
+                "example-text"
+            };
+            let result = execute_scope(
+                &profile,
+                &key,
+                Transport {
+                    loopback: Some(addr),
+                },
+                Some(grants::Generation {
+                    model: model.into(),
+                    text: "只回复 OK".into(),
+                    max_tokens: 32,
+                }),
+            );
+            match scenario {
+                "openai" | "xai" | "openrouter" | "deepseek" | "race" => {
+                    let got: serde_json::Value = decode(result.unwrap().as_bytes()).unwrap();
+                    assert_eq!(
+                        got,
+                        serde_json::json!({"model":model,"text":"OK","finishReason":"stop"})
+                    );
+                }
+                "deny" | "retire" => assert_eq!(result.unwrap_err(), DENIED),
+                "off" | "account" | "device" | "wrong-key" | "no-access" | "disable" | "logout"
+                | "in-flight" | "truncated" | "expired" | "revoked" => {
+                    assert_eq!(result.unwrap_err(), LOST)
+                }
+                _ => panic!("unknown case"),
+            }
+            println!("Verified reviewed client.");
+            return;
+        }
         let ids = execute(
             &profile,
             &key,

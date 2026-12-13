@@ -1,4 +1,4 @@
-//! Operator-assisted enrollment and one bounded read. Never print tokens,
+//! Operator-assisted enrollment and one bounded read or a separately reviewed paid request. Never print tokens,
 //! client secrets, private keys, raw diagnostics or unfiltered provider data.
 mod read;
 use base64::{
@@ -20,7 +20,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use issuer-key DIR | inspect [DIR] | init DIR | public DIR | read DIR | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID. See deploy/grant/README.md.";
+const USAGE: &str = "Use issuer-key DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | read DIR | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +45,32 @@ impl Profile {
             "maxModels":provider.model_limit(),
         });
         serde_json::to_string(&report).map_err(|_| INVALID)
+    }
+    // Offline plan. No file access, signer, prompt, ticket or transport.
+    fn inspect_text(&self, model: &str, limit: &str) -> Result<String> {
+        let generation = grants::Generation {
+            model: model.into(),
+            max_tokens: limit.parse().map_err(|_| INVALID)?,
+            text: "example".into(),
+        };
+        let check = grants::Claim {
+            owner: self.owner.clone(),
+            device: B64.encode([0; 32]),
+            issued: 1,
+            target: self.target.clone(),
+            ticket: B64.encode([0; 32]),
+            generation: Some(generation.clone()),
+        };
+        if !check.valid(&self.site, 1) {
+            return Err(INVALID);
+        }
+        serde_json::to_string(&serde_json::json!({
+            "site":self.site,"owner":self.owner,"issuer":self.target.issuer,
+            "provider":self.target.provider,"environment":self.target.environment,
+            "method":"POST","audience":check.audience(),"model":model,"maxTokens":generation.max_tokens,
+            "reviewSeconds":grants::REVIEW,"maxSeconds":grants::LIFETIME,
+            "maxUses":1,"mayBill":true,"promptStoredForReview":true
+        })).map_err(|_|INVALID)
     }
     fn valid(&self) -> bool {
         grants::id(&self.owner) && self.target.valid(&self.site)
@@ -95,6 +121,30 @@ impl Enrollment {
         Ok(format!(
             "UPDATE catalog_grants SET state='denied',approval_session=NULL,approved_until=NULL WHERE owner='{owner}' AND device='{device}' AND ticket='{ticket}' AND state IN ('pending','approved','collected') AND issued<=unixepoch() AND expires>unixepoch() AND EXISTS (SELECT 1 FROM devices WHERE owner='{owner}' AND device='{device}' AND public_key='{key}') RETURNING 'cg-'||ticket AS grant_id;"
         ))
+    }
+    fn retire_text(&self, site: &str, owner: &str, device: &str, ticket: &str) -> Result<String> {
+        self.verify(site, owner, device)?;
+        if !grants::id(ticket) {
+            return Err(INVALID);
+        }
+        let key = &self.public_key;
+        Ok(format!(
+            "UPDATE review_requests SET state='denied',details=NULL,approval_session=NULL,approved_until=NULL WHERE owner='{owner}' AND device='{device}' AND ticket='{ticket}' AND state IN ('pending','approved') AND issued<=unixepoch() AND expires>unixepoch() AND EXISTS (SELECT 1 FROM devices WHERE owner='{owner}' AND device='{device}' AND public_key='{key}') RETURNING ticket;"
+        ))
+    }
+    fn text_access(&self, site: &str, owner: &str, device: &str, enable: bool) -> Result<String> {
+        self.verify(site, owner, device)?;
+        let key = &self.public_key;
+        if enable {
+            // An opted-out device cannot resume an old approval. Require a fresh enrollment.
+            Ok(format!(
+                "INSERT INTO review_access(owner,device,enabled) SELECT d.owner,d.device,1 FROM devices d JOIN accounts a ON a.id=d.owner WHERE d.owner='{owner}' AND d.device='{device}' AND d.public_key='{key}' AND d.revoked=0 AND a.disabled=0 RETURNING device;"
+            ))
+        } else {
+            Ok(format!(
+                "UPDATE review_access SET enabled=0 WHERE owner='{owner}' AND device='{device}' AND enabled=1 AND EXISTS(SELECT 1 FROM devices WHERE owner='{owner}' AND device='{device}' AND public_key='{key}') RETURNING device;"
+            ))
+        }
     }
     fn statement(&self, site: &str, owner: &str, device: &str, enroll: bool) -> Result<String> {
         self.verify(site, owner, device)?;
@@ -195,9 +245,21 @@ fn run() -> Result<String> {
             Profile::inspect(&load(&dir.join("client.json"))?)
         }
 
+        [mode, model, limit] if mode == "inspect-text" => {
+            let profile: Profile = decode(&bounded(io::stdin().lock())?)?;
+            profile.inspect_text(model, limit)
+        }
+        [mode, site, owner, device, ticket] if mode == "retire-text" => {
+            let e: Enrollment = decode(&bounded(io::stdin().lock())?)?;
+            e.retire_text(site, owner, device, ticket)
+        }
         [mode, site, owner, device, gid] if mode == "retire" => {
             let e: Enrollment = decode(&bounded(io::stdin().lock())?)?;
             e.retire(site, owner, device, gid)
+        }
+        [mode, site, owner, device] if matches!(mode.as_str(), "enable-text" | "disable-text") => {
+            let e: Enrollment = decode(&bounded(io::stdin().lock())?)?;
+            e.text_access(site, owner, device, mode == "enable-text")
         }
         [mode, site, owner, device] if matches!(mode.as_str(), "enroll" | "revoke") => {
             let e: Enrollment = decode(&bounded(io::stdin().lock())?)?;
@@ -211,7 +273,10 @@ fn run() -> Result<String> {
             save(&dir.join("issuer.seed"), seed.as_bytes())?;
             Ok(B64.encode(key.verifying_key().as_bytes()))
         }
-        [mode, path] if matches!(mode.as_str(), "init" | "public" | "read") => {
+        [mode, path, tail @ ..]
+            if (tail.is_empty() && matches!(mode.as_str(), "init" | "public" | "read"))
+                || (mode == "request-text" && tail.len() == 2) =>
+        {
             let dir = Path::new(path);
             let init = mode == "init";
             directory(dir, init)?;
@@ -237,7 +302,17 @@ fn run() -> Result<String> {
                 }
                 (p, SigningKey::from_slice(&bytes).map_err(|_| INVALID)?)
             };
-            if mode == "read" {
+            if mode == "request-text" {
+                let input = bounded(io::stdin().lock())?;
+                let text = std::str::from_utf8(&input).map_err(|_| INVALID)?;
+                let text = text.strip_suffix('\n').unwrap_or(text);
+                let generation = grants::Generation {
+                    model: tail[0].clone(),
+                    max_tokens: tail[1].parse().map_err(|_| INVALID)?,
+                    text: text.to_string(),
+                };
+                read::execute_scope(&profile, &key, read::Transport::default(), Some(generation))
+            } else if mode == "read" {
                 read::execute(&profile, &key, read::Transport::default())
             } else {
                 serde_json::to_string(&Enrollment::new(&profile, &key)?).map_err(|_| INVALID)
