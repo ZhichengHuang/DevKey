@@ -218,3 +218,138 @@ fn refuses_links_non_regular_files_and_implicit_or_outside_inputs() {
     d.fail(&[".dev.vars"]);
     d.fail(&[".env"]);
 }
+
+#[test]
+fn project_combines_workflows_wrangler_and_dependencies_without_disclosing_inputs() {
+    let p = Project::new();
+    fs::create_dir_all(p.0.join(".github/workflows")).unwrap();
+    fs::create_dir_all(p.0.join("CANARY/node_modules/pkg")).unwrap();
+    fs::write(p.0.join("CANARY/node_modules/pkg/.env"), "INVALID").unwrap();
+    fs::write(
+        p.0.join("CANARY/.env.example"),
+        "AWS_CANARY=\nSTRIPE_CANARY=op://CANARY/x/y\n",
+    )
+    .unwrap();
+    fs::write(p.0.join("CANARY/package.json"),r#"{"devDependencies":{"stripe":"CANARY","@aws-sdk/client-s3":"CANARY","@supabase/supabase-js":"CANARY"},"scripts":{"test":"exit 1"}}"#).unwrap();
+    fs::write(
+        p.0.join("wrangler.toml"),
+        "name='CANARY'\n[[env.dev.d1_databases]]\nbinding='CANARY'\n",
+    )
+    .unwrap();
+    fs::write(
+        p.0.join("CANARY/wrangler.jsonc"),
+        r#"{
+        // "ai": {}
+        "routes": ["https://CANARY/*", /* CANARY */ ],
+        "kv_namespaces": [{"binding":"CANARY\"//",}],
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        p.0.join(".github/workflows/CANARY.yml"),
+        r#"
+on: push
+jobs:
+  test:
+    env:
+      ONE: ${{ secrets.CLOUDFLARE_CANARY || secrets['cloudflare_canary'] }}
+      TWO: ${{ secrets.github_token }}
+      # ${{ secrets.SUPABASE_CANARY }}
+    steps:
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          command: |
+            pages deploy CANARY
+            r2 bucket list
+      - uses: other/action@v1
+        with:
+          command: deploy
+"#,
+    )
+    .unwrap();
+    let out = p.run(&["--check", "--project"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("CANARY") && out.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["envFiles"][0]["template"], true);
+    assert_eq!(report["workflowReferences"], json!({"Cloudflare":2}));
+    assert_eq!(report["providers"], json!(["AWS", "Cloudflare", "Stripe"]));
+    assert_eq!(report["wranglerFiles"], 2);
+    assert_eq!(report["packageFiles"], 1);
+    assert_eq!(report["workflowFiles"], 1);
+    let hints = report["hints"].as_array().unwrap();
+    assert_eq!(hints.len(), 9, "{hints:?}");
+    for (permission, source) in [
+        ("S3", "package.json"),
+        ("Secret key (full API access)", "package.json"),
+        ("Workers Scripts: Edit", "wrangler.toml"),
+        ("D1: Edit", "wrangler.toml"),
+        ("Workers Scripts: Edit", "wrangler.jsonc"),
+        ("Workers KV Storage: Edit", "wrangler.jsonc"),
+        ("Zone > Workers Routes: Edit", "wrangler.jsonc"),
+        ("Cloudflare Pages: Edit", "workflow"),
+        ("R2 Storage: Edit", "workflow"),
+    ] {
+        assert!(
+            hints
+                .iter()
+                .any(|v| v["source"] == source && v["permission"] == permission)
+        );
+    }
+}
+
+#[test]
+fn project_flags_unresolved_and_duplicate_inputs_without_reading_outside_project() {
+    let p = Project::new();
+    let outside = Project::new();
+    fs::write(outside.0.join(".env"), "AWS_CANARY=CANARY").unwrap();
+    symlink(&outside.0, p.0.join("other")).unwrap();
+    fs::write(p.0.join(".env"), "CANARY=\nCANARY=CANARY\n").unwrap();
+    p.fail(&["--project"]);
+    fs::write(p.0.join("Cargo.toml"), "").unwrap();
+    fs::create_dir_all(p.0.join(".github/workflows")).unwrap();
+    fs::write(p.0.join(".github/workflows/test.yaml"),"jobs:\n  test:\n    secrets: inherit\n    if: secrets.OPENAI_CANARY != ''\n    env:\n      A: ${{ secrets[matrix.key] }}\n      B: ${{ 'secrets.STRIPE_CANARY' }}").unwrap();
+    let out = p.run(&["--check", "--project"]);
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("CANARY"));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["providers"], json!(["General", "OpenAI"]));
+    assert_eq!(v["workflowReferences"], json!({"OpenAI":1}));
+    assert_eq!(v["unresolvedWorkflowReferences"], 2);
+    assert_eq!(v["duplicateCount"], 1);
+    assert_eq!(v["literalCount"], 1);
+    assert_eq!(v["checkPassed"], false);
+    assert_eq!(p.run(&["--project"]).stdout, out.stdout);
+    symlink(outside.0.join(".env"), p.0.join(".env.link")).unwrap();
+    p.fail(&["--project"]);
+    p.fail(&["--project", "CANARY"]);
+}
+
+#[test]
+fn project_invalid_configuration_and_links_fail_without_partial_report() {
+    let p = Project::new();
+    fs::create_dir_all(p.0.join(".github/workflows")).unwrap();
+    fs::write(p.0.join("Cargo.toml"), "").unwrap();
+    fs::write(p.0.join(".env"), "A=CANARY").unwrap();
+    for (name, text) in [
+        ("package.json", "{\"CANARY\":"),
+        ("wrangler.toml", "[CANARY"),
+        ("wrangler.jsonc", "{} /*CANARY"),
+        ("wrangler.jsonc", "{,}"),
+        ("wrangler.json", "{\"CANARY\":1,}"),
+        (".github/workflows/CANARY.yml", "x: [CANARY"),
+        (".github/workflows/CANARY.yml", "a: &x [CANARY]\nb: *x"),
+    ] {
+        let file = p.0.join(name);
+        fs::write(&file, text).unwrap();
+        p.fail(&["--project"]);
+        fs::remove_file(&file).unwrap();
+        symlink("../CANARY", &file).unwrap();
+        p.fail(&["--project"]);
+        fs::remove_file(file).unwrap();
+    }
+    for i in 0..128 {
+        fs::write(p.0.join(format!(".env.{i}")), "A=").unwrap();
+    }
+    p.fail(&["--project"]);
+}

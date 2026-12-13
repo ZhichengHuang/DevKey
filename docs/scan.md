@@ -1,6 +1,6 @@
 # 本地检查项目的环境配置
 
-在准备把开发密钥迁入密钥库时，用 `devkey scan` 对照模板定位缺少、重复和可能仍保存明文的行。直接在 Mac 普通用户终端运行，无需配对、启动 Mac 服务或注册账号。命令只读取当前目录中明确指定的文件，不联系服务商、钥匙串或云端，不运行项目代码，也不会修改文件或生成 shipkey.json。
+在准备把开发密钥迁入密钥库时，用 `devkey scan` 对照模板定位缺少、重复和可能仍保存明文的行。直接在 Mac 普通用户终端运行，无需配对、启动 Mac 服务或注册账号。默认只读取当前目录中明确指定的文件。选择 --project 后会在项目内查找下文列出的配置文件，不联系服务商、钥匙串或云端，不运行项目代码，也不会修改文件或生成 shipkey.json。
 
 ## 先用示例试跑
 
@@ -36,6 +36,22 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 默认输出一份 JSON，检查顺利完成即返回 0。需要严格检查时把 --check 放在第一个文件或 --compare 之前。若 checkPassed 为 false，仍输出完整报告并返回非零。读取失败或语法不支持时整体失败，标准输出不返回部分结果。错误中的文件序号从 1 开始，行号 0 表示文件级编码或换行问题。
 - 仅允许当前用户拥有的单链接普通文件，每份最多 128 KiB、1024 个赋值项，变量名最长 256 字节。支持 UTF-8、开头的 BOM、LF 和 CRLF、export、单引号、双引号与跨行引号。未加引号时，空白后的 # 开始注释。不会求值变量替换、命令替换或插值。不能用于完整 shell 脚本。
 
+## 检查项目及部署权限
+
+进入自己有权审查的项目根目录，确认不会包含无关项目。项目根目录须有 .git、Cargo.toml、package.json、pyproject.toml、go.mod 或支持的 Wrangler 配置之一。使用普通用户终端运行，不能叠加路径或 --compare。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+"$helper" scan --project
+"$helper" scan --check --project
+```
+
+- envFiles 按目录内文件名排序、深度优先编号。项目检查覆盖子项目中的 .env 和 .dev.vars 文件及其受支持变体。若需确认具体文件，进入子目录对明确指定的文件重新运行普通扫描。
+- workflowReferences 按服务商统计根目录 .github/workflows 下 YAML 文件中的引用次数。识别表达式中的 secrets.NAME 和单引号常量索引，忽略 GITHUB_ 前缀。重复引用分别计数。动态索引、继承和部分无法解析的引用进入 unresolvedWorkflowReferences。它不会访问 GitHub，无法判断变量是否已配置。表达式匹配是启发式的，复杂表达式请人工核对。
+- hints 汇总服务商、可能涉及的权限和来源，按三项去重。程序从 package.json 的 dependencies 和 devDependencies 推断 AWS、Supabase 和 Stripe 相关权限，从 wrangler.toml、wrangler.json、wrangler.jsonc 的顶层和 env 绑定以及 Wrangler Action 命令推断 Cloudflare 相关权限。只列出从环境变量或工作流引用中识别到的服务商。跨子项目聚合可能多报，特别是列出只读资源也可能提示 Edit。请按具体操作逐项收窄。程序不会申请、授予或更改这些权限。
+- --check 要求至少一个环境变量或已识别的工作流引用，所有环境配置文件都含赋值，没有重复定义、literal 和已发现的未解析引用。权限提示本身不会导致失败。结果不能证明不存在其他敏感信息、工作流有效或满足最小权限。
+- 跳过隐藏目录（根目录的工作流除外）、依赖缓存、vendor、dist、build、target 和 coverage 等目录，不跟随链接。仅扫描同一文件系统和当前用户的目录。最多 16 层、32768 个目录项、128 份输入、合计 4 MiB 和 8192 个环境变量行。每份文件仍受上文限制。候选文件为链接、格式不支持、YAML 别名或超过限额时整次失败。解析器可能在内存中保留临时副本。命令不执行脚本、不写 shipkey.json。
+
 ## 读懂报告
 
 | 字段 | 怎样使用 |
@@ -64,4 +80,4 @@ cargo test --manifest-path devkey/Cargo.toml --locked --test scan
 cargo test --manifest-path devkey/Cargo.toml --locked --bin devkey scan::
 ```
 
-后续仍需实现项目级发现、工作流与部署配置解析、密钥库迁移、同步和回滚。当前命令不能验证引用可读取或替换应用运行时的环境变量。不要因为扫描成功就删除原有配置。
+项目模式参考 [ShipKey 项目扫描](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/scanner)。后续仍需实现配置生成和合并、密钥库迁移、同步和回滚。当前命令不能验证引用可读取或替换应用运行时的环境变量。不要因为扫描成功就删除原有配置。

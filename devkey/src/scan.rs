@@ -10,6 +10,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod project;
 mod providers;
 
 const LIMIT: usize = 128 * 1024;
@@ -314,6 +315,10 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let flag = |v: &[String], s: &str| v.first().is_some_and(|a| a == s);
     let check = flag(args, "--check");
     let args = &args[usize::from(check)..];
+    if flag(args, "--project") {
+        ensure!(args.len() == 1, "scan [--check] --project takes no paths");
+        return project::run(check);
+    }
     let compare = flag(args, "--compare");
     let report = inventory(&args[usize::from(compare)..], compare)?;
     let mut out = std::io::stdout().lock();
