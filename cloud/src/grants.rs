@@ -1,8 +1,8 @@
-//! Account-backed, test-only read grants. No Mac or paid route can accept
-//! the phone decision. All identifiers below are public, never bearer tokens.
+//! Account-backed read grants and separately signed one-shot paid decisions.
+//! The reviewed bearer stays within the private service binding.
 use super::{STANDARD, URL_SAFE_NO_PAD as B64, identity};
 use base64::Engine;
-pub use devkey_catalog_routes::Provider;
+pub use devkey_catalog_routes::{Provider, stream::Generation};
 use ed25519_dalek::{Signer, SigningKey};
 use p256::ecdsa::{Signature, signature::Verifier};
 use serde::{Deserialize, Serialize};
@@ -95,10 +95,28 @@ pub struct Claim {
     pub ticket: String,
     pub issued: u64,
     pub target: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<Generation>,
 }
 impl Claim {
     pub fn valid(&self, origin: &str, now: u64) -> bool {
         self.target.valid(origin)
+            && self.generation.as_ref().is_none_or(|g| {
+                let t = &self.target;
+                t.gateway.len() <= 128
+                    && t.gateway
+                        .split('.')
+                        .all(|part| part.as_bytes()[0].is_ascii_alphanumeric())
+                    && t.environment.len() <= 48
+                    && t.environment.as_bytes()[0].is_ascii_alphanumeric()
+                    && !t.environment.ends_with('-')
+                    && t.environment
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    && Provider::parse(&t.provider)
+                        .and_then(|p| g.wire(p))
+                        .is_some()
+            })
             && id(&self.owner)
             && id(&self.device)
             && id(&self.ticket)
@@ -107,7 +125,43 @@ impl Claim {
             && self.issued <= now
             && now - self.issued < REVIEW
     }
+    pub fn audience(&self) -> String {
+        if self.generation.is_some() {
+            format!(
+                "https://{}/{}/v1/chat/completions",
+                self.target.gateway, self.target.provider
+            )
+        } else {
+            self.target.audience()
+        }
+    }
+    pub fn stream_resource(&self, origin: &str) -> Option<String> {
+        let wire = self
+            .generation
+            .as_ref()?
+            .wire(Provider::parse(&self.target.provider)?)?;
+        Some(digest(
+            "devkey.stream.resource.v1",
+            &[
+                origin,
+                &self.audience(),
+                &self.target.environment,
+                &self.target.issuer,
+                &wire,
+            ],
+        ))
+    }
     pub fn message(&self, origin: &str) -> String {
+        if self.generation.is_some() {
+            return format!(
+                "devkey.stream.request.v1\n{origin}\n{}\n{}\n{}\n{}\n{}",
+                self.owner,
+                self.device,
+                self.ticket,
+                self.issued,
+                self.stream_resource(origin).unwrap_or_default()
+            );
+        }
         format!(
             "devkey.cloud.catalog.request.v1\n{origin}\n{}\n{}\n{}\n{}\n{}",
             self.owner,
@@ -166,6 +220,18 @@ pub struct Decision {
 }
 impl Decision {
     pub fn message(&self, origin: &str) -> String {
+        if self.claim.generation.is_some() {
+            let intent = if self.approve {
+                "approve-paid-once"
+            } else {
+                "deny"
+            };
+            return format!(
+                "devkey.stream.decision.v1\n{intent}\n{}\n{}",
+                self.session_id,
+                self.claim.message(origin)
+            );
+        }
         let intent = if self.approve { "approve" } else { "deny" };
         format!(
             "devkey.cloud.catalog.decision.v1\n{intent}\n{}\n{}",
@@ -213,7 +279,8 @@ pub fn token(
     now: u64,
     until: u64,
 ) -> Option<Zeroizing<String>> {
-    if !claim.valid(origin, now)
+    if claim.generation.is_some()
+        || !claim.valid(origin, now)
         || claim.target.issuer != B64.encode(key.verifying_key().as_bytes())
         || until <= now
         || until - now > LIFETIME
@@ -245,6 +312,7 @@ mod tests {
                 device: B64.encode([3; 32]),
                 ticket: B64.encode([4; 32]),
                 issued: 1000,
+                generation: None,
                 target: Target {
                     gateway: "models.example.com".into(),
                     environment: "demo".into(),
@@ -306,6 +374,51 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_request_binds_prompt_budget_and_purpose() {
+        let (mut c, k) = fixture();
+        let secret = B64.encode([1; 32]);
+        c.ticket = stream_ticket(ORIGIN, &secret).unwrap();
+        assert_ne!(ticket(ORIGIN, &secret).unwrap(), c.ticket);
+        assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1061).is_none());
+        c.generation = Some(Generation {
+            model: "example-text".into(),
+            text: "只回复 OK".into(),
+            max_tokens: 32,
+        });
+        assert!(token(ORIGIN, &c, &k, 1001, 1061).is_none());
+        assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1062).is_none());
+        let (bearer, wire) = stream_dispatch(ORIGIN, &c, &k, 1001, 1061).unwrap();
+        assert!(wire.contains("max_completion_tokens"));
+        let original = c.code(ORIGIN);
+        for bad in [
+            "",
+            " x",
+            "x ",
+            "two\nlines",
+            "x\u{202e}",
+            "x\u{200d}",
+            "sk1.exposed",
+            "xxsk-secret",
+            &"a".repeat(241),
+        ] {
+            c.generation.as_mut().unwrap().text = bad.into();
+            assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1061).is_none());
+        }
+        c.generation.as_mut().unwrap().text = "只回复 NO".into();
+        assert_ne!(c.code(ORIGIN), original);
+        assert_ne!(
+            stream_dispatch(ORIGIN, &c, &k, 1001, 1061).unwrap().0,
+            bearer
+        );
+        c.generation.as_mut().unwrap().text = "只回复 OK".into();
+        for limit in [0, 1, 64, 65] {
+            c.generation.as_mut().unwrap().max_tokens = limit;
+            assert_ne!(c.code(ORIGIN), original);
+            assert_eq!(c.valid(ORIGIN, 1001), matches!(limit, 1 | 64));
+        }
+    }
+
+    #[test]
     fn catalog_routes_have_distinct_scoped_approvals() {
         let (mut c, k) = fixture();
         let mut resources = std::collections::BTreeSet::new();
@@ -332,4 +445,41 @@ mod tests {
             assert!(token(ORIGIN, &c, &k, 1000, 1060).is_none());
         }
     }
+}
+
+pub fn stream_ticket(origin: &str, secret: &str) -> Option<String> {
+    id(secret).then(|| digest("devkey.stream.pickup.v1", &[origin, secret]))
+}
+
+/// Never expose this signed bearer to the client. It covers exactly one
+/// canonical request, one ticket, one environment and one private endpoint.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn stream_dispatch(
+    origin: &str,
+    c: &Claim,
+    key: &SigningKey,
+    now: u64,
+    until: u64,
+) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
+    if !c.valid(origin, now)
+        || c.target.issuer != B64.encode(key.verifying_key().as_bytes())
+        || until <= now
+        || until - now > LIFETIME
+        || until > c.issued + REVIEW
+    {
+        return None;
+    }
+    let body = Zeroizing::new(
+        c.generation
+            .as_ref()?
+            .wire(Provider::parse(&c.target.provider)?)?,
+    );
+    let gid = devkey_catalog_routes::stream::grant_id(&c.ticket, &body)?;
+    let claims = serde_json::json!({"v":1,"gid":gid,"env":c.target.environment,"p":[c.target.provider],"aud":c.audience(),"iat":now,"exp":until});
+    let input = format!("sk1.{}", B64.encode(serde_json::to_vec(&claims).ok()?));
+    let sig = key.sign(input.as_bytes());
+    Some((
+        Zeroizing::new(format!("{input}.{}", B64.encode(sig.to_bytes()))),
+        body,
+    ))
 }

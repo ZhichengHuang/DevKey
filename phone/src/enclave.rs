@@ -151,14 +151,14 @@ pub fn login(
     Ok(proof)
 }
 
-// Only authorize the narrow catalog domain after checking this site's key.
-pub fn catalog_decision(origin: &str, d: &mut devkey_cloud::grants::Decision) -> Result<()> {
+// Validate the site key and sign only the reviewed grant domain.
+pub fn account_grant_decision(origin: &str, d: &mut devkey_cloud::grants::Decision) -> Result<()> {
     let (key, public) = account_key(origin, false)?;
     anyhow::ensure!(
         devkey_cloud::enrollment_id(origin, &public).as_ref() == Some(&d.claim.owner)
             && d.claim.valid(origin, super::now())
             && devkey_cloud::sessions::valid_id(&d.session_id),
-        "invalid catalog review"
+        "invalid account grant review"
     );
     let der = key
         .create_signature(

@@ -57,16 +57,32 @@ async fn input(
     chat::request_for(target, &bytes, model).map(Zeroizing::new)
 }
 
-pub(super) async fn serve(mut req: Request, env: &Env, target: chat::Target) -> Result<Response> {
+pub(super) async fn serve(
+    mut req: Request,
+    env: &Env,
+    target: chat::Target,
+    reviewed: bool,
+) -> Result<Response> {
     let model = env.var("CHAT_MODEL")?.to_string();
     if !target.valid_model(&model) {
         return failure(503);
     }
-    let Some(route) = target.route(
-        &env.var("GATEWAY_HOST")?.to_string(),
-        &env.var("ENVIRONMENT")?.to_string(),
-        &env.var("STREAM_ISSUER_ED25519")?.to_string(),
-    ) else {
+    let host = env.var("GATEWAY_HOST")?.to_string();
+    let environment = env.var("ENVIRONMENT")?.to_string();
+    let route = if reviewed {
+        target.reviewed(
+            &host,
+            &environment,
+            &env.var("REVIEW_ISSUER_ED25519")?.to_string(),
+        )
+    } else {
+        target.route(
+            &host,
+            &environment,
+            &env.var("STREAM_ISSUER_ED25519")?.to_string(),
+        )
+    };
+    let Some(route) = route else {
         return failure(503);
     };
     if req.method() != Method::Post || !route.matches(req.url()?.as_str()) {
@@ -106,11 +122,18 @@ pub(super) async fn serve(mut req: Request, env: &Env, target: chat::Target) -> 
     let Some(token) = route.provider.credential(auth.as_deref(), None) else {
         return failure(403);
     };
-    let Some(address) = h
-        .get("cf-connecting-ip")?
-        .and_then(|ip| route.ingress_key(&ip))
-    else {
-        return failure(503);
+    let address = if reviewed {
+        // Service bindings need no client-supplied address. This is an
+        // aggregate admission limit on the dedicated private instance.
+        "private-review".to_string()
+    } else {
+        let Some(address) = h
+            .get("cf-connecting-ip")?
+            .and_then(|ip| route.ingress_key(&ip))
+        else {
+            return failure(503);
+        };
+        address
     };
     if !env
         .rate_limiter("INGRESS_LIMIT")?
@@ -140,7 +163,12 @@ pub(super) async fn serve(mut req: Request, env: &Env, target: chat::Target) -> 
     {
         return Response::error("too many requests", 429);
     }
-    let key = Zeroizing::new(env.secret(target.secret())?.to_string());
+    let binding = if reviewed {
+        format!("REVIEW_{}", target.secret())
+    } else {
+        target.secret().to_owned()
+    };
+    let key = Zeroizing::new(env.secret(&binding)?.to_string());
     if !valid_key(&key) || model.contains(key.as_str()) {
         return failure(503);
     }
@@ -161,6 +189,20 @@ pub(super) async fn serve(mut req: Request, env: &Env, target: chat::Target) -> 
     let outgoing = Request::new_with_init(target.endpoint(), &init)?;
     if let Err(code) = lease.check().await {
         return failure(code);
+    }
+    if reviewed {
+        let Some((ticket, expires)) = crate::chat::reviewed_ticket(token, &body) else {
+            return failure(403);
+        };
+        let spent=env.d1("REVIEW_SPENT")?.prepare(
+          "INSERT INTO review_spent(ticket,expires) SELECT ?1,?2 WHERE ?2>unixepoch() AND ?2<=unixepoch()+60 ON CONFLICT(ticket) DO NOTHING RETURNING ticket"
+        ).bind(&[ticket.as_str().into(),(expires as f64).into()])?.first::<String>(Some("ticket")).await?;
+        if spent.as_ref() != Some(&ticket) {
+            return failure(403);
+        }
+        if let Err(code) = lease.check().await {
+            return failure(code);
+        }
     }
     let controller = AbortController::default();
     let signal = controller.signal();

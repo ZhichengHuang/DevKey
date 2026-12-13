@@ -106,3 +106,7 @@ node cloud/check-grants.cjs /path/to/unpacked/accounts /path/to/unpacked/edge
 ## 云端模型列表的目标
 
 每套签发配置只选一家。GRANT_PROVIDER、网关和状态服务的 PROVIDER、池文档及客户端的 provider 应完全相同。可选 openai、anthropic、deepseek、xai、openrouter 和 gemini。审批与票据固定完整 HTTPS 地址，路径为 `/<provider>/v1/models`，Gemini 使用 `/gemini/v1beta/models`。配置更换时先停签并停用旧入口，等待旧授权失效，重新核验网关、签发公钥和池的专属绑定。客户端和手机均需使用支持该服务商的版本。只支持读取第一页。配置详情见同版本网关包 README.md 和 LIVE.md。
+
+## iPhone 单次计费生成
+
+私有网关及 [独立授权流程](../deploy/grant/REVIEWED.md) 默认停用。普通迁移不创建 [计费审批表](review-schema.sql)。开发预览仅允许受控测试文字，待审正文在 D1 明文存储，需要单独安排过期清理与备份留存。签名覆盖原文、模型、输出上限和站点。客户端只接收核验后的完整结果。不得重试未收到结果的申请，服务商可能已计费。

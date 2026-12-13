@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 pub const PATH: &str = "/openai/v1/chat/completions";
 pub const ORIGIN: &str = "https://api.openai.com/v1/chat/completions";
 pub const MAX_INPUT: usize = 8192;
-pub const MAX_STREAM: usize = 256 * 1024;
+pub use devkey_catalog_routes::stream::{MAX_STREAM, answer, model_part as valid_model};
 const MAX_LINE: usize = 16384;
 const MAX_EVENTS: u16 = 128;
 
@@ -60,13 +60,12 @@ impl Target {
         paid_route(host, environment, issuer, provider, &path)
     }
     pub fn valid_model(self, model: &str) -> bool {
-        if self != Self::Openrouter {
-            return valid_model(model);
-        }
-        model.len() <= 128
-            && model.split_once('/').is_some_and(|(org, name)| {
-                org != "openrouter" && valid_model(org) && valid_model(name)
-            })
+        devkey_catalog_routes::stream::model_valid(self.provider(), model)
+    }
+    pub fn reviewed(self, host: &str, environment: &str, issuer: &str) -> Option<Route> {
+        let provider = self.provider();
+        let path = format!("/{}/v1/chat/completions", provider.name());
+        scoped_route(host, environment, issuer, provider, &path, "rg-")
     }
 }
 
@@ -80,13 +79,23 @@ pub(crate) fn paid_route(
     provider: Provider,
     path: &str,
 ) -> Option<Route> {
+    scoped_route(host, environment, issuer, provider, path, "cg-")
+}
+fn scoped_route(
+    host: &str,
+    environment: &str,
+    issuer: &str,
+    provider: Provider,
+    path: &str,
+    prefix: &str,
+) -> Option<Route> {
     if !devkey_protocol::grant::valid_host(host) || !devkey_protocol::grant::name(environment) {
         return None;
     }
     // Audience must explicitly include the paid operation, not just the site.
     let path = format!("https://{host}{path}");
-    let rules = json!([{"key":issuer,"gidPrefix":"cg-","audience":path,
-        "providers":[provider],"environments":[environment],"maxSeconds":120,"origin":"prod"}]);
+    let rules = json!([{"key":issuer,"gidPrefix":prefix,"audience":path,
+        "providers":[provider],"environments":[environment],"maxSeconds":if prefix=="rg-"{60}else{120},"origin":"prod"}]);
     Some(Route {
         expected: devkey_gateway::Pool::Prod,
         provider,
@@ -112,15 +121,6 @@ struct Message {
     content: String,
 }
 
-pub fn valid_model(model: &str) -> bool {
-    (1..=80).contains(&model.len())
-        && model.as_bytes()[0].is_ascii_lowercase()
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
-        && !model.starts_with("sk-")
-        && !model.starts_with("sk1.")
-}
 pub fn request(bytes: &[u8], model: &str) -> Option<String> {
     request_for(Target::Openai, bytes, model)
 }
@@ -350,5 +350,57 @@ impl TextGuard {
         }
         let tail = self.suffix.split_off(self.suffix.len() - hold);
         Some(std::mem::replace(&mut self.suffix, tail))
+    }
+}
+
+/// Call only after Lease has verified the token and selected the reviewed
+/// route. A broad credential cannot be used for a reviewed request.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn reviewed_ticket(token: &str, body: &str) -> Option<(String, u64)> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    #[derive(Deserialize)]
+    struct Scope {
+        gid: String,
+        exp: u64,
+        p: [String; 1],
+        aud: String,
+    }
+    let raw = B64.decode(token.split('.').nth(1)?).ok()?;
+    let s: Scope = serde_json::from_slice(&raw).ok()?;
+    if s.p[0].is_empty() || s.aud.is_empty() {
+        return None;
+    }
+    let (ticket, _) = s.gid.strip_prefix("rg-")?.split_once('.')?;
+    (devkey_catalog_routes::stream::grant_id(ticket, body)? == s.gid)
+        .then(|| (ticket.to_string(), s.exp))
+}
+
+#[test]
+fn reviewed_ticket_requires_the_exact_canonical_body() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    let ticket = B64.encode([7; 32]);
+    for (target, model) in [
+        (Target::Openai, "sample"),
+        (Target::Deepseek, "sample"),
+        (Target::Xai, "sample"),
+        (Target::Openrouter, "org/sample"),
+    ] {
+        let g = devkey_catalog_routes::stream::Generation {
+            model: model.into(),
+            text: "只回复 OK".into(),
+            max_tokens: 24,
+        };
+        let raw = g.wire(target.provider()).unwrap();
+        let canonical = request_for(target, raw.as_bytes(), model).unwrap();
+        assert_eq!(raw, canonical);
+        let gid = devkey_catalog_routes::stream::grant_id(&ticket, &raw).unwrap();
+        let payload = json!({"gid":gid,"exp":110,"aud":"example","p":[target.provider().name()]});
+        let token = format!("sk1.{}.test", B64.encode(payload.to_string()));
+        assert_eq!(
+            reviewed_ticket(&token, &canonical),
+            Some((ticket.clone(), 110))
+        );
+        assert!(reviewed_ticket(&token, &canonical.replace("OK", "NO")).is_none());
+        assert!(reviewed_ticket(&token, &canonical.replace("24", "25")).is_none());
     }
 }

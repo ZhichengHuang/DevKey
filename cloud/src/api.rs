@@ -1,4 +1,5 @@
 mod catalog;
+mod reviewed;
 use super::*;
 use worker::*;
 
@@ -20,6 +21,9 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
         return Response::error("Wrong deployment", 403);
     }
     let path = req.path();
+    if path.starts_with("/v1/streams/") {
+        return reviewed::handle(req, &env, &origin, &path).await;
+    }
     if path.starts_with("/v1/grants/") {
         return catalog::handle(req, &env, &origin, &path).await;
     }

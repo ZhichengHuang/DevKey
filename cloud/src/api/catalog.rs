@@ -15,13 +15,13 @@ struct Pending {
     ticket: String,
     issued: u64,
 }
-fn receipt(claim: &Claim, state: &str) -> Result<Response> {
+pub(super) fn receipt(claim: &Claim, state: &str) -> Result<Response> {
     Response::from_json(&Receipt {
         ticket: claim.ticket.clone(),
         state: state.into(),
     })
 }
-fn timestamp() -> u64 {
+pub(super) fn timestamp() -> u64 {
     Date::now().as_millis() / 1000
 }
 
@@ -41,51 +41,18 @@ pub(super) async fn handle(
     {
         return Response::error("Not found", 404);
     }
-    let headers = req.headers();
-    for h in [
-        "origin",
-        "cookie",
-        "proxy-authorization",
-        "content-encoding",
-        "transfer-encoding",
-        "upgrade",
-        "x-http-method-override",
-    ] {
-        if headers.has(h)? {
-            return denied();
-        }
-    }
-    let size = headers
-        .get("content-length")?
-        .and_then(|n| n.parse::<usize>().ok());
-    if !matches!(size, Some(1..=2048))
-        || headers.get("content-type")?.as_deref() != Some("application/json")
+    let (size, hash) = match admit(
+        &req,
+        env,
+        origin,
+        matches!(path, NEXT | DECIDE),
+        2048,
+        "GRANT_LIMIT",
+    )
+    .await?
     {
-        return denied();
-    }
-    let Some(ip) = headers
-        .get("cf-connecting-ip")?
-        .and_then(|v| limit::key(origin, &v))
-    else {
-        return denied();
-    };
-    if !env.rate_limiter("GRANT_LIMIT")?.limit(ip).await?.success {
-        return Response::error("Rate limited", 429);
-    }
-    let hash = if matches!(path, NEXT | DECIDE) {
-        let raw = Zeroizing::new(headers.get("authorization")?.unwrap_or_default());
-        let Some(hash) = raw
-            .strip_prefix("Bearer ")
-            .and_then(|s| session_hash(origin, s))
-        else {
-            return denied();
-        };
-        hash
-    } else {
-        if headers.has("authorization")? {
-            return denied();
-        }
-        String::new()
+        Ok(v) => v,
+        Err(r) => return Ok(r),
     };
     let target = Target {
         gateway: env.var("GRANT_GATEWAY")?.to_string(),
@@ -98,7 +65,7 @@ pub(super) async fn handle(
     }
     let resource = target.resource(origin);
     let body = Zeroizing::new(req.bytes().await?);
-    if Some(body.len()) != size {
+    if body.len() != size {
         return denied();
     }
     // Serde also accepts positional structs. Reject arrays on the wire.
@@ -106,7 +73,7 @@ pub(super) async fn handle(
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return denied();
         };
-        if !v["claim"]["target"].is_object() {
+        if v["claim"].get("generation").is_some() || !v["claim"]["target"].is_object() {
             return denied();
         }
     }
@@ -154,6 +121,7 @@ pub(super) async fn handle(
                 device: p.device,
                 ticket: p.ticket,
                 issued: p.issued,
+                generation: None,
                 target,
             };
             if !claim.valid(origin, timestamp()) {
@@ -249,4 +217,61 @@ pub(super) async fn handle(
         }
         _ => denied(),
     }
+}
+
+pub(super) async fn admit(
+    req: &Request,
+    env: &Env,
+    origin: &str,
+    session: bool,
+    limit_size: usize,
+    rate: &str,
+) -> Result<std::result::Result<(usize, String), Response>> {
+    let headers = req.headers();
+    for h in [
+        "origin",
+        "cookie",
+        "proxy-authorization",
+        "content-encoding",
+        "transfer-encoding",
+        "upgrade",
+        "x-http-method-override",
+    ] {
+        if headers.has(h)? {
+            return Ok(Err(denied()?));
+        }
+    }
+    let size = headers
+        .get("content-length")?
+        .and_then(|n| n.parse::<usize>().ok());
+    if !size.is_some_and(|n| (1..=limit_size).contains(&n))
+        || headers.get("content-type")?.as_deref() != Some("application/json")
+    {
+        return Ok(Err(denied()?));
+    }
+    let Some(ip) = headers
+        .get("cf-connecting-ip")?
+        .and_then(|v| limit::key(origin, &v))
+    else {
+        return Ok(Err(denied()?));
+    };
+    if !env.rate_limiter(rate)?.limit(ip).await?.success {
+        return Ok(Err(Response::error("Rate limited", 429)?));
+    }
+    let hash = if session {
+        let raw = Zeroizing::new(headers.get("authorization")?.unwrap_or_default());
+        let Some(hash) = raw
+            .strip_prefix("Bearer ")
+            .and_then(|s| session_hash(origin, s))
+        else {
+            return Ok(Err(denied()?));
+        };
+        hash
+    } else {
+        if headers.has("authorization")? {
+            return Ok(Err(denied()?));
+        }
+        String::new()
+    };
+    Ok(Ok((size.unwrap_or_default(), hash)))
 }

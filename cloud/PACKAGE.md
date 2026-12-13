@@ -110,3 +110,9 @@ simple = { limit = 60, period = 60 }
 ## 云端模型列表的目标
 
 每套签发配置只选一家。GRANT_PROVIDER、网关和状态服务的 PROVIDER、池文档及客户端的 provider 应完全相同。可选 openai、anthropic、deepseek、xai、openrouter 和 gemini。审批与票据固定完整 HTTPS 地址，路径为 `/<provider>/v1/models`，Gemini 使用 `/gemini/v1beta/models`。配置更换时先停签并停用旧入口，等待旧授权失效，重新核验网关、签发公钥和池的专属绑定。客户端和手机均需使用支持该服务商的版本。只支持读取第一页。配置详情见同版本网关包 README.md 和 LIVE.md。
+
+## 可选的单次计费文本审批
+
+预编译 Worker 支持独立关闭的 /v1/streams/ 路径。常规四份迁移、账号注册和只读设备登记都不会启用它。只允许在隔离测试环境中与专用私有网关联调。启用前须核对整套预览包中的 source/cloud/review-schema.sql、source/deploy/grant/REVIEWED.md 及账号组件来源。可选表不在本独立压缩包内，常规恢复演练也不负责恢复计费权限。
+
+申请正文会暂存为 D1 明文，决定后清除该字段。无人处理时过期不会自动删除，运营方须安排清理并检查备份留存。不要提交任何敏感信息。恢复前关闭 REVIEW_STATE 和对应网关，清空 review_requests，禁用 review_access，撤销会话及设备，轮换独立签发密钥和服务商密钥。禁止直接恢复计费能力。

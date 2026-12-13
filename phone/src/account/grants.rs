@@ -13,9 +13,17 @@ pub(super) struct Review {
     opened: Instant,
 }
 impl Review {
-    fn load(session: &Session, body: &str, at: u64) -> Result<Self> {
+    fn load(session: &Session, body: &str, at: u64, paid: bool) -> Result<Self> {
         let shape: serde_json::Value = serde_json::from_str(body)?;
         ensure!(shape["target"].is_object(), "invalid request");
+        ensure!(
+            if paid {
+                shape["generation"].is_object()
+            } else {
+                shape.get("generation").is_none()
+            },
+            "wrong approval scope"
+        );
         let claim: Claim = serde_json::from_str(body)?;
         ensure!(
             claim.owner == session.id && session.expires > at && claim.valid(&session.origin, at),
@@ -55,7 +63,7 @@ impl Review {
             session_id: session_id(&s.origin, &hash).context("session")?,
             signature: String::new(),
         };
-        enclave::catalog_decision(&s.origin, &mut d)?;
+        enclave::account_grant_decision(&s.origin, &mut d)?;
         ensure!(
             self.remaining(now()) > 0 && s.expires > now(),
             "decision expired"
@@ -64,14 +72,19 @@ impl Review {
     }
 }
 impl Session {
-    fn grant_request(&self, decision: Option<&Decision>) -> Result<HttpRequest> {
+    fn grant_request(&self, paid: bool, decision: Option<&Decision>) -> Result<HttpRequest> {
         ensure!(now() < self.expires, "expired");
+        let kind = if paid { "streams" } else { "grants" };
+        ensure!(
+            decision.is_none_or(|d| d.claim.generation.is_some() == paid),
+            "mixed scope"
+        );
         let (path, body) = match decision {
             Some(d) => ("decide", serde_json::to_vec(d)?),
             None => ("next", b"{}".to_vec()),
         };
         Ok(
-            HttpRequest::post(format!("{}/v1/grants/{path}", self.origin), body)
+            HttpRequest::post(format!("{}/v1/{kind}/{path}", self.origin), body)
                 .header("Authorization", format!("Bearer {}", self.secret.as_str())),
         )
     }
@@ -82,17 +95,25 @@ impl Panel {
             return;
         }
         self.inventory.set(None);
-        if action == Action::NextGrant {
+        if matches!(action, Action::NextGrant | Action::NextStream) {
+            let paid = action == Action::NextStream;
             self.dismiss_grant();
             self.confirm.set(None);
             let epoch = self.epoch.get();
-            self.info.set("正在查询本站模型申请…".into());
+            self.info.set(
+                if paid {
+                    "正在查询计费生成申请…"
+                } else {
+                    "正在查询本站模型申请…"
+                }
+                .into(),
+            );
             self.busy.set(true);
             self.launch(async move {
                 let next = async {
-                    let (status, body) = send(s.grant_request(None)?).await?;
+                    let (status, body) = send(s.grant_request(paid, None)?).await?;
                     ensure!(status == 200, "no pending catalog read");
-                    Review::load(&s, &body, now())
+                    Review::load(&s, &body, now(), paid)
                 }
                 .await;
                 self.busy.set(false);
@@ -105,9 +126,14 @@ impl Panel {
                             .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
                         self.grant.set(Some(r));
                     }
-                    Err(_) => self
-                        .info
-                        .set("没有可查看的申请，请检查登录、站点和客户端登记。".into()),
+                    Err(_) => self.info.set(
+                        if paid {
+                            "没有计费申请，请核对本站登录和计费权限。"
+                        } else {
+                            "没有可查看的申请，请检查登录、站点和客户端登记。"
+                        }
+                        .into(),
+                    ),
                 }
             });
             return;
@@ -138,7 +164,8 @@ impl Panel {
         self.info.set("正在提交本站签名…".into());
         self.launch(async move {
             let accepted = async {
-                let (status, body) = send(s.grant_request(Some(&d))?).await?;
+                let (status, body) =
+                    send(s.grant_request(d.claim.generation.is_some(), Some(&d))?).await?;
                 ensure!(
                     status == 200 && body.trim_start().starts_with('{'),
                     "unknown result"
@@ -155,6 +182,10 @@ impl Panel {
             self.busy.set(false);
             if self.epoch.get() == epoch {
                 let note = match (accepted.is_ok(), approve) {
+                    (true, true) if d.claim.generation.is_some() => {
+                        "已批准一次计费生成，请在发起端核对结果。"
+                    }
+                    (true, false) if d.claim.generation.is_some() => "已拒绝计费生成。",
                     (true, true) => "已批准模型列表读取，领取和使用结果请在发起端核对。",
                     (true, false) => "已拒绝此模型申请。",
                     (false, _) => "未确认决定。请在发起端核查，不会自动重试。",
@@ -185,6 +216,10 @@ impl Panel {
         };
         update();
         set_interval(Duration::from_secs(1), update);
+        let paid = move || {
+            self.grant
+                .with(|r| r.as_ref().is_some_and(|r| r.claim.generation.is_some()))
+        };
         let choose = move |approve: bool| {
             let action = Action::Decide(approve);
             button()
@@ -198,6 +233,8 @@ impl Panel {
                 .on_press(move || self.perform(action))
                 .child(text(move || {
                     match (approve, self.confirm.get() == Some(action)) {
+                        (true, false) if paid() => "已核对，批准一次计费生成",
+                        (true, true) if paid() => "确认签名并允许计费",
                         (true, false) => "已核对，批准读取",
                         (true, true) => "确认签名批准",
                         (false, false) => "拒绝申请",
@@ -210,9 +247,13 @@ impl Panel {
                 let Some(r)=self.grant.get() else{return String::new()};
                 let Some(s)=self.current.get() else{return String::new()};
                 let c=&r.claim;
+                if let Some(g)=&c.generation{
+                    return format!("计费生成 · 仅一次\n核对码 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.code(&s.origin),c.audience(),c.target.environment,g.model,g.max_tokens,c.owner,c.device,c.target.issuer,seconds.get())
+                }
                 format!("模型列表 · 测试池\n核对码 {}\n{}\n环境 {}\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.code(&s.origin),c.target.audience(),c.target.environment,c.owner,c.device,c.target.issuer,seconds.get())
             }))
-            .child(text("仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"))
+            .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()).map(|g|format!("待发送的用户文本（仅供核对）\n{}",g.text)).unwrap_or_default())))
+            .child(text(move||if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
             .child(choose(false)).child(choose(true))
     }
 }
@@ -241,6 +282,7 @@ mod tests {
             device: URL_SAFE_NO_PAD.encode([4; 32]),
             ticket: URL_SAFE_NO_PAD.encode([7; 32]),
             issued: now() - 2,
+            generation: None,
             target: Target {
                 provider: "openai".into(),
                 gateway: "catalog.example.org".into(),
@@ -268,10 +310,15 @@ mod tests {
             state: ack.into(),
         })
         .unwrap();
+        let kind = if c.generation.is_some() {
+            "streams"
+        } else {
+            "grants"
+        };
         let network = Arc::new(
             StubNetwork::new([
-                (format!("POST {SITE}/v1/grants/next"), pending),
-                (format!("POST {SITE}/v1/grants/decide"), result),
+                (format!("POST {SITE}/v1/{kind}/next"), pending),
+                (format!("POST {SITE}/v1/{kind}/decide"), result),
             ])
             .with_clock(cfg.clock.clone()),
         );
@@ -279,36 +326,64 @@ mod tests {
         let mut app = Headless::start(cfg).unwrap();
         app.first_render().unwrap();
         app.pause_clock().unwrap();
-        app.press("查看云端模型申请").unwrap();
+        app.press(if c.generation.is_some() {
+            "查看计费生成申请"
+        } else {
+            "查看云端模型申请"
+        })
+        .unwrap();
         (app, network)
     }
     fn review_and_sign(c: Claim, approve: bool) -> Decision {
         let (mut app, net) = start(&c, if approve { "approved" } else { "denied" }, &c.ticket);
-        app.wait_for("已核对，批准读取").unwrap();
+        let paid = c.generation.is_some();
+        let first = if paid {
+            "已核对，批准一次计费生成"
+        } else {
+            "已核对，批准读取"
+        };
+        let confirm = if paid {
+            "确认签名并允许计费"
+        } else {
+            "确认签名批准"
+        };
+        app.wait_for(first).unwrap();
         let displayed = app.screen().texts().join("\n");
         for field in [
             c.code(SITE),
             c.device.clone(),
             c.owner.clone(),
-            c.target.audience(),
+            c.audience(),
             c.target.issuer.clone(),
         ] {
             assert!(displayed.contains(&field));
         }
-        app.press("已核对，批准读取").unwrap();
-        app.wait_for("确认签名批准").unwrap();
+        if let Some(g) = &c.generation {
+            assert!(
+                displayed.contains(&g.text)
+                    && displayed.contains(&g.model)
+                    && displayed.contains(&format!("{} token", g.max_tokens))
+            );
+            assert!(!app.shows("已核对，批准读取"));
+        }
+        app.press(first).unwrap();
+        app.wait_for(confirm).unwrap();
         if !approve {
             app.press("拒绝申请").unwrap();
             app.wait_for("确认签名拒绝").unwrap();
         }
         assert_eq!(net.requests().len(), 1);
         app.press(if approve {
-            "确认签名批准"
+            confirm
         } else {
             "确认签名拒绝"
         })
         .unwrap();
-        app.wait_for(if approve {
+        app.wait_for(if paid && approve {
+            "已批准一次计费生成，请在发起端核对结果。"
+        } else if paid {
+            "已拒绝计费生成。"
+        } else if approve {
             "已批准模型列表读取，领取和使用结果请在发起端核对。"
         } else {
             "已拒绝此模型申请。"
@@ -409,6 +484,23 @@ mod tests {
                 net.requests().len(),
                 if action == "swapped" { 2 } else { 1 }
             );
+        }
+    }
+
+    #[test]
+    fn paid_review_requires_matching_inbox_and_visible_terms() {
+        let mut c = claim();
+        let s = session();
+        assert!(Review::load(&s, &serde_json::to_string(&c).unwrap(), now(), true).is_err());
+        c.generation = Some(devkey_cloud::grants::Generation {
+            model: "demo-model".into(),
+            text: "只回复 OK".into(),
+            max_tokens: 32,
+        });
+        assert!(Review::load(&s, &serde_json::to_string(&c).unwrap(), now(), false).is_err());
+        for approve in [true, false] {
+            let d = review_and_sign(c.clone(), approve);
+            assert!(s.grant_request(false, Some(&d)).is_err());
         }
     }
 }

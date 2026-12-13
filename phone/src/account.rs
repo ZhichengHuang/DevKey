@@ -23,6 +23,7 @@ struct Session {
 #[derive(Copy, Clone, PartialEq)]
 enum Action {
     NextGrant,
+    NextStream,
     Decide(bool),
     CopyId,
     Enroll,
@@ -62,7 +63,7 @@ async fn send(mut req: HttpRequest) -> Result<(u16, String)> {
         return Ok((reply.status(), String::new()));
     }
     let body = reply.text();
-    ensure!(body.len() <= 1024, "large account response");
+    ensure!(body.len() <= 2048, "large account response");
     Ok((reply.status(), body))
 }
 #[derive(Clone, PartialEq)]
@@ -249,7 +250,10 @@ impl Panel {
         if self.busy.get() {
             return;
         }
-        if matches!(action, Action::NextGrant | Action::Decide(_)) {
+        if matches!(
+            action,
+            Action::NextGrant | Action::NextStream | Action::Decide(_)
+        ) {
             if let Some(session) = self.current.get() {
                 self.review_grant(session, action);
             }
@@ -368,6 +372,7 @@ impl Panel {
                             .gap_2()
                             .child(control("刷新会话", Action::Refresh))
                             .child(control("查看云端模型申请",Action::NextGrant))
+                            .child(control("查看计费生成申请",Action::NextStream))
                             .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
                             .child(control("查看其他会话", Action::Review))
                             .child(when(

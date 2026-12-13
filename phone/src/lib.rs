@@ -35,11 +35,14 @@ mod enclave {
             .ok_or_else(|| anyhow::anyhow!("invalid test key"))
     }
     #[cfg(not(test))]
-    pub fn catalog_decision(_: &str, _: &mut devkey_cloud::grants::Decision) -> anyhow::Result<()> {
+    pub fn account_grant_decision(
+        _: &str,
+        _: &mut devkey_cloud::grants::Decision,
+    ) -> anyhow::Result<()> {
         anyhow::bail!("Requires iPhone")
     }
     #[cfg(test)]
-    pub fn catalog_decision(
+    pub fn account_grant_decision(
         site: &str,
         d: &mut devkey_cloud::grants::Decision,
     ) -> anyhow::Result<()> {
