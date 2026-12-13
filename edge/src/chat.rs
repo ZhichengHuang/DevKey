@@ -10,20 +10,86 @@ pub const MAX_STREAM: usize = 256 * 1024;
 const MAX_LINE: usize = 16384;
 const MAX_EVENTS: u16 = 128;
 
-pub fn route(host: &str, environment: &str, issuer: &str) -> Option<Route> {
-    paid_route(host, environment, issuer, PATH)
+/// Every paid mode has its own fixed endpoint and dedicated secret. The request
+/// and the grant cannot select the target. Retain chat-stream for older deployments.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Target {
+    #[default]
+    Openai,
+    Xai,
+    Deepseek,
+    Openrouter,
 }
-pub(crate) fn paid_route(host: &str, environment: &str, issuer: &str, path: &str) -> Option<Route> {
+impl Target {
+    pub fn from_mode(mode: &str) -> Option<Self> {
+        match mode {
+            "chat-stream" => Some(Self::Openai),
+            "chat-xai" => Some(Self::Xai),
+            "chat-deepseek" => Some(Self::Deepseek),
+            "chat-openrouter" => Some(Self::Openrouter),
+            _ => None,
+        }
+    }
+    fn provider(self) -> Provider {
+        match self {
+            Self::Openai => Provider::Openai,
+            Self::Xai => Provider::Xai,
+            Self::Deepseek => Provider::Deepseek,
+            Self::Openrouter => Provider::Openrouter,
+        }
+    }
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            Self::Openai => ORIGIN,
+            Self::Xai => "https://api.x.ai/v1/chat/completions",
+            Self::Deepseek => "https://api.deepseek.com/v1/chat/completions",
+            Self::Openrouter => "https://openrouter.ai/api/v1/chat/completions",
+        }
+    }
+    pub fn secret(self) -> &'static str {
+        match self {
+            Self::Openai => "STREAM_OPENAI_API_KEY",
+            Self::Xai => "STREAM_XAI_API_KEY",
+            Self::Deepseek => "STREAM_DEEPSEEK_API_KEY",
+            Self::Openrouter => "STREAM_OPENROUTER_API_KEY",
+        }
+    }
+    pub fn route(self, host: &str, environment: &str, issuer: &str) -> Option<Route> {
+        let provider = self.provider();
+        let path = format!("/{}/v1/chat/completions", provider.name());
+        paid_route(host, environment, issuer, provider, &path)
+    }
+    pub fn valid_model(self, model: &str) -> bool {
+        if self != Self::Openrouter {
+            return valid_model(model);
+        }
+        model.len() <= 128
+            && model.split_once('/').is_some_and(|(org, name)| {
+                org != "openrouter" && valid_model(org) && valid_model(name)
+            })
+    }
+}
+
+pub fn route(host: &str, environment: &str, issuer: &str) -> Option<Route> {
+    Target::Openai.route(host, environment, issuer)
+}
+pub(crate) fn paid_route(
+    host: &str,
+    environment: &str,
+    issuer: &str,
+    provider: Provider,
+    path: &str,
+) -> Option<Route> {
     if !devkey_protocol::grant::valid_host(host) || !devkey_protocol::grant::name(environment) {
         return None;
     }
     // Audience must explicitly include the paid operation, not just the site.
     let path = format!("https://{host}{path}");
     let rules = json!([{"key":issuer,"gidPrefix":"cg-","audience":path,
-        "providers":["openai"],"environments":[environment],"maxSeconds":120,"origin":"prod"}]);
+        "providers":[provider],"environments":[environment],"maxSeconds":120,"origin":"prod"}]);
     Some(Route {
         expected: devkey_gateway::Pool::Prod,
-        provider: Provider::Openai,
+        provider,
         environment: environment.into(),
         path,
         gateway: Gateway::from_policy(&serde_json::to_vec(&rules).ok()?).ok()?,
@@ -35,6 +101,7 @@ pub(crate) fn paid_route(host: &str, environment: &str, issuer: &str, path: &str
 struct Chat {
     model: String,
     stream: bool,
+    #[serde(alias = "max_tokens")]
     max_completion_tokens: u8,
     messages: [Message; 1],
 }
@@ -55,7 +122,10 @@ pub fn valid_model(model: &str) -> bool {
         && !model.starts_with("sk1.")
 }
 pub fn request(bytes: &[u8], model: &str) -> Option<String> {
-    if bytes.len() > MAX_INPUT || !valid_model(model) {
+    request_for(Target::Openai, bytes, model)
+}
+pub fn request_for(target: Target, bytes: &[u8], model: &str) -> Option<String> {
+    if bytes.len() > MAX_INPUT || !target.valid_model(model) {
         return None;
     }
     // serde also supports positional struct arrays. Only allow JSON objects.
@@ -63,6 +133,12 @@ pub fn request(bytes: &[u8], model: &str) -> Option<String> {
     if !shape.is_object() || !shape.get("messages")?.as_array()?.first()?.is_object() {
         return None;
     }
+    let limit_field = if target == Target::Openai {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    shape.get(limit_field)?;
     let chat: Chat = serde_json::from_slice(bytes).ok()?;
     let msg = &chat.messages[0];
     if chat.model != model
@@ -75,13 +151,19 @@ pub fn request(bytes: &[u8], model: &str) -> Option<String> {
     {
         return None;
     }
-    serde_json::to_string(&chat).ok()
+    // Rebuild from validated fields. No routing preferences or tools can be forwarded.
+    Some(
+        json!({"model":model,"stream":true,(limit_field):chat.max_completion_tokens,
+        "messages":chat.messages})
+        .to_string(),
+    )
 }
 
 #[derive(Deserialize)]
 struct Chunk {
     error: Option<Value>,
-    choices: [Choice; 1],
+    choices: Vec<Choice>,
+    usage: Option<Value>,
 }
 #[derive(Deserialize)]
 struct Choice {
@@ -102,6 +184,8 @@ struct Delta {
 /// finish_reason until [DONE] to distinguish a broken connection from success.
 #[derive(Default)]
 pub struct Decoder {
+    target: Target,
+    usage_seen: bool,
     line: Vec<u8>,
     data: Option<Vec<u8>>,
     guard: TextGuard,
@@ -118,6 +202,12 @@ fn emit(out: &mut String, model: &str, delta: Value, finish: Option<&str>) {
     out.push_str("\n\n");
 }
 impl Decoder {
+    pub fn new(target: Target) -> Self {
+        Self {
+            target,
+            ..Self::default()
+        }
+    }
     pub fn done(&self) -> bool {
         self.done
     }
@@ -137,16 +227,34 @@ impl Decoder {
             self.done = true;
             return Some(());
         }
-        if self.finish.is_some() {
+        let shape: Value = serde_json::from_slice(data).ok()?;
+        let choices = shape.get("choices")?.as_array()?;
+        if choices.len() > 1 {
             return None;
         }
-        let Chunk {
-            choices: [choice],
-            error,
-        } = serde_json::from_slice(data).ok()?;
+        let chunk: Chunk = serde_json::from_slice(data).ok()?;
+        if chunk.error.is_some() {
+            return None;
+        }
+        if self.finish.is_some() {
+            // Some providers add one usage-only chunk before [DONE]. Drop it,
+            // but never accept more output, missing choices, or a second trailer.
+            if self.target == Target::Openai
+                || self.usage_seen
+                || !choices.is_empty()
+                || !chunk.usage.as_ref().is_some_and(Value::is_object)
+            {
+                return None;
+            }
+            self.usage_seen = true;
+            return Some(());
+        }
+        if !choices.first()?.get("delta")?.is_object() {
+            return None;
+        }
+        let choice = chunk.choices.into_iter().next()?;
         let delta = choice.delta;
-        if error.is_some()
-            || choice.index != 0
+        if choice.index != 0
             || delta.tool_calls.is_some()
             || delta.function_call.is_some()
             || delta.refusal.is_some()
@@ -178,7 +286,7 @@ impl Decoder {
         self.total = self.total.checked_add(bytes.len())?;
         if self.total > MAX_STREAM
             || !crate::valid_key(key)
-            || !valid_model(model)
+            || !self.target.valid_model(model)
             || model.contains(key)
         {
             return None;

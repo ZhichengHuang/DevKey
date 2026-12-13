@@ -36,7 +36,12 @@ impl Stream {
         }
     }
 }
-async fn input(req: &mut Request, n: usize, model: &str) -> Option<Zeroizing<String>> {
+async fn input(
+    req: &mut Request,
+    n: usize,
+    model: &str,
+    target: chat::Target,
+) -> Option<Zeroizing<String>> {
     let mut bytes = Zeroizing::new(Vec::new());
     let mut reader = req.stream().ok()?;
     while let Some(chunk) = reader.next().await {
@@ -49,15 +54,15 @@ async fn input(req: &mut Request, n: usize, model: &str) -> Option<Zeroizing<Str
     if bytes.len() != n {
         return None;
     }
-    chat::request(&bytes, model).map(Zeroizing::new)
+    chat::request_for(target, &bytes, model).map(Zeroizing::new)
 }
 
-pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
+pub(super) async fn serve(mut req: Request, env: &Env, target: chat::Target) -> Result<Response> {
     let model = env.var("CHAT_MODEL")?.to_string();
-    if !chat::valid_model(&model) {
+    if !target.valid_model(&model) {
         return failure(503);
     }
-    let Some(route) = chat::route(
+    let Some(route) = target.route(
         &env.var("GATEWAY_HOST")?.to_string(),
         &env.var("ENVIRONMENT")?.to_string(),
         &env.var("STREAM_ISSUER_ED25519")?.to_string(),
@@ -119,7 +124,11 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
         Ok(l) => l,
         Err(status) => return failure(status),
     };
-    let Some(Some(body)) = within(lease.remaining().min(4000), input(&mut req, n, &model)).await
+    let Some(Some(body)) = within(
+        lease.remaining().min(4000),
+        input(&mut req, n, &model, target),
+    )
+    .await
     else {
         return Response::error("invalid request", 400);
     };
@@ -131,7 +140,7 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
     {
         return Response::error("too many requests", 429);
     }
-    let key = Zeroizing::new(env.secret("STREAM_OPENAI_API_KEY")?.to_string());
+    let key = Zeroizing::new(env.secret(target.secret())?.to_string());
     if !valid_key(&key) || model.contains(key.as_str()) {
         return failure(503);
     }
@@ -149,7 +158,7 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
         .with_redirect(RequestRedirect::Manual)
         .with_cache(CacheMode::NoStore)
         .with_body(Some(body.as_str().into()));
-    let outgoing = Request::new_with_init(chat::ORIGIN, &init)?;
+    let outgoing = Request::new_with_init(target.endpoint(), &init)?;
     if let Err(code) = lease.check().await {
         return failure(code);
     }
@@ -186,7 +195,7 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
         lease,
         upstream: response.stream()?,
         _cancel: cancel,
-        decoder: chat::Decoder::default(),
+        decoder: chat::Decoder::new(target),
         key,
         model,
         batches: 0,

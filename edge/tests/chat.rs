@@ -142,3 +142,137 @@ fn no_success_on_bad_or_truncated_sse() {
     }
     assert!(d.feed(delta("x", None).as_bytes(), KEY, MODEL).is_none())
 }
+
+#[test]
+fn paid_routes_pin_provider_path_secret_and_token_field() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use ed25519_dalek::SigningKey;
+    let issuer = B64.encode(SigningKey::from_bytes(&[7; 32]).verifying_key().as_bytes());
+    for (mode, p, origin) in [
+        ("chat-stream", "openai", ORIGIN),
+        ("chat-xai", "xai", "https://api.x.ai/v1/chat/completions"),
+        (
+            "chat-deepseek",
+            "deepseek",
+            "https://api.deepseek.com/v1/chat/completions",
+        ),
+        (
+            "chat-openrouter",
+            "openrouter",
+            "https://openrouter.ai/api/v1/chat/completions",
+        ),
+    ] {
+        let t = Target::from_mode(mode).unwrap();
+        assert_eq!(t.endpoint(), origin);
+        assert_eq!(t.secret(), format!("STREAM_{}_API_KEY", p.to_uppercase()));
+        let r = t.route("stream.example.com", "demo", &issuer).unwrap();
+        assert_eq!(r.provider().name(), p);
+        assert!(r.matches(&format!(
+            "https://stream.example.com/{p}/v1/chat/completions"
+        )));
+        assert!(!r.matches(&format!("https://stream.example.com/{p}/v1/models")));
+        let model = if p == "openrouter" {
+            "org/model-v2"
+        } else {
+            MODEL
+        };
+        let (field, other) = if p == "openai" {
+            ("max_completion_tokens", "max_tokens")
+        } else {
+            ("max_tokens", "max_completion_tokens")
+        };
+        let body = json!({"model":model,"stream":true,(field):64,"messages":[{"role":"user","content":"test"}]});
+        let encode = |body: &serde_json::Value| request_for(t, body.to_string().as_bytes(), model);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&encode(&body).unwrap()).unwrap(),
+            body
+        );
+        for (name, value) in [
+            (field, json!(0)),
+            (field, json!(65)),
+            (field, json!(-1)),
+            (other, json!(null)),
+            (other, json!(32)),
+            ("provider", json!({"order":["other"]})),
+            ("models", json!(["fallback"])),
+            ("tools", json!([])),
+        ] {
+            let mut bad = body.clone();
+            bad[name] = value;
+            assert!(encode(&bad).is_none());
+        }
+        let mut wrong = body.clone();
+        wrong.as_object_mut().unwrap().remove(field);
+        wrong[other] = json!(1);
+        assert!(encode(&wrong).is_none());
+    }
+    for bad in [
+        "chat-gemini",
+        "disabled",
+        "chat-OpenAI",
+        "chat-xai/",
+        "account-pool",
+    ] {
+        assert!(Target::from_mode(bad).is_none());
+    }
+    for bad in [
+        "openrouter/auto",
+        "org/test:free",
+        "org/test:online",
+        "../x",
+        "org/../other",
+        "org/sk-key",
+        "/x",
+        "org//m",
+        "x",
+        "org/test?q",
+    ] {
+        assert!(!Target::Openrouter.valid_model(bad));
+    }
+}
+
+#[test]
+fn compatible_stream_hides_reasoning_and_allows_one_usage_trailer_after_finish() {
+    let trailer = format!(
+        "data: {}\n\n",
+        json!({"choices":[],"usage":{"private":KEY}})
+    );
+    let reasoning = format!(
+        "data: {}\n\n",
+        json!({"choices":[{"index":0,"delta":{"reasoning_content":KEY}}]})
+    );
+    let end = delta("visible", Some("stop"));
+    let done = "data: [DONE]\n\n";
+    for t in [Target::Xai, Target::Openrouter, Target::Deepseek] {
+        let model = if t == Target::Openrouter {
+            "org/test"
+        } else {
+            MODEL
+        };
+        let mut d = Decoder::new(t);
+        for event in [&reasoning, &end, &trailer] {
+            let emitted = String::from_utf8(d.feed(event.as_bytes(), KEY, model).unwrap()).unwrap();
+            assert!(
+                !emitted.contains(KEY) && !emitted.contains("stop") && !emitted.contains("usage")
+            );
+            assert!(!d.done());
+        }
+        let text = String::from_utf8(d.feed(done.as_bytes(), KEY, model).unwrap()).unwrap();
+        assert!(text.contains("stop") && text.ends_with(done) && d.done());
+        for bad in [
+            trailer.clone(),
+            format!("{end}{trailer}{trailer}"),
+            format!("{end}{trailer}{end}"),
+            format!("{end}data: {{\"choices\":[],\"usage\":{{}},\"error\":{{}}}}\n\n"),
+            format!("{end}data: {{\"choices\":[]}}\n\n"),
+            "data: {\"choices\":[{\"index\":0,\"delta\":[\"x\"]}]}\n\n".to_string(),
+        ] {
+            assert!(Decoder::new(t).feed(bad.as_bytes(), KEY, model).is_none());
+        }
+    }
+    assert!(
+        Decoder::default()
+            .feed(format!("{end}{trailer}").as_bytes(), KEY, MODEL)
+            .is_none()
+    );
+}

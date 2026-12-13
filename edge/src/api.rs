@@ -22,9 +22,11 @@ async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
 
 async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     let mode = env.var("CATALOG_STATE")?.to_string();
+    if let Some(target) = crate::chat::Target::from_mode(&mode) {
+        return stream::serve(req, env, target).await;
+    }
     let pooled = match mode.as_str() {
         "realtime-text" => return realtime::serve(req, env, ctx).await,
-        "chat-stream" => return stream::serve(req, env).await,
         "phone" => return phone::serve(req, env).await,
         "grant-status" => return live::serve(req, env).await,
         "enabled" => false,

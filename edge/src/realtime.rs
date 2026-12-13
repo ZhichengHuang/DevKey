@@ -12,6 +12,7 @@ pub fn route(host: &str, env: &str, issuer: &str, model: &str) -> Option<Route> 
         host,
         env,
         issuer,
+        crate::Provider::Openai,
         &format!("/openai/v1/realtime?model={model}"),
     )
 }
