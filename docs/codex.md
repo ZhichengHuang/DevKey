@@ -5,7 +5,7 @@
 ## 接入
 
 1. 先按[安装说明](install.md)启用普通用户预览服务，配对 iPhone。合并桌面复制的 MCP 配置，确保服务和 Codex 使用同一版本的辅助程序。系统版和预览版的配对码不同。
-2. 将[项目操作说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md，保留项目已有规则。如果已经接入旧版，请更新该段并重启 Codex 连接。升级前先结束原任务，核实网络已恢复。
+2. 可按需[安装本地 Codex 插件](codex-plugin.md)，也可以将[项目操作说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md，保留项目已有规则。如果已经接入旧版，请更新该段并重启 Codex 连接。升级前先结束原任务，核实网络已恢复。
 3. 运行 `codex mcp list`，确认 devkey 已启用。在新会话中先执行下方[只读检查](#只读检查)，核对项目、模式和已有任务。首次连接应看到 get_status 的 task 和 mac_current_task 的 grant 均为 null。
 4. 使用模拟环境先演练一次。手机看到非预期目标时拒绝。旧版工具找不到 mac_current_task 时停止相关操作并检查版本。不要因为找不到旧回执就重新执行。
 

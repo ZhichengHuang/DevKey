@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
+    paths: ['integrations/codex/**', 'checks/codex-plugin.py', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
 permissions:
   contents: read
   actions: read
@@ -51,6 +51,17 @@ jobs:
           python3 -I checks/bridge-check.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/network-update.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/sync-selection.py "$CARGO_TARGET_DIR/debug/devkey"
+      - name: Check Codex plugin installation and removal with an isolated preview
+        run: |
+          set -euo pipefail
+          tools="$(mktemp -d)"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            --output "$tools/codex.tgz" \
+            https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-aarch64-apple-darwin.tar.gz
+          echo "f6b0aa9a547a3e51c160103e7bc75d5070842e8986d9b134b52d25ee4b70ba34  $tools/codex.tgz" | shasum -a 256 --check
+          tar -xzf "$tools/codex.tgz" -C "$tools" codex-aarch64-apple-darwin
+          mv "$tools/codex-aarch64-apple-darwin" "$tools/codex"
+          PATH="$tools:$PATH" python3 -I checks/codex-plugin.py "$RUNNER_TEMP/cli/debug/devkey"
   assemble:
     needs: review-mac
     if: github.ref == 'refs/heads/main'

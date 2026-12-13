@@ -1,0 +1,12 @@
+{
+  "name": "devkey-local",
+  "interface": { "displayName": "DevKey" },
+  "plugins": [
+    {
+      "name": "devkey",
+      "source": { "source": "local", "path": "./plugins/devkey" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -302,6 +302,7 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/reference.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/codex-plugin.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/codex-doctor.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/bridge-check.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/network-update.py "$CARGO_TARGET_DIR/debug/devkey"

@@ -47,6 +47,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 退出码应为 0，profileMatched 和 preview 为 true，另外三项均为 false。旧绑定、额外环境变量、工具筛选和停止状态均会导致检查失败。保留已有安全限制，在 Mac 核实差异。检查不会启动配置中的程序或改变设置。
 
+多个项目可选用 source/docs/codex-plugin.md 中的本地插件。插件只提供操作说明，需另行绑定。安装时保留已核实的 source 目录。
+
 在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，确认 get_deployment 中的 bindingChecked 为 true。旧的 mcp 入口未绑定，仅建议用于只读诊断。预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
 
 确认是新网络任务且连接空闲时，从同一条登记记录复制 operation 和完整 resource 给 mac_check_network。核对项目、模式和目标一致。只有 readiness 为 ready 才可按用户原意申请。current_task 需查原任务，busy 不应干预其他连接。已启用或状态不明时停止。该检查不申请权限，不证明流量正常。详见 source/docs/codex.md。
