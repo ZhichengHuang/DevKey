@@ -94,6 +94,17 @@ fn endpoint(status: u16, headers: &str, body: &str) -> (SocketAddr, thread::Join
         let mut request = String::new();
         let mut reader = BufReader::new(&mut stream);
         while reader.read_line(&mut request).unwrap() != 0 && !request.ends_with("\r\n\r\n") {}
+        if let Some(n) = request.lines().find_map(|l| {
+            l.to_lowercase()
+                .strip_prefix("content-length: ")?
+                .parse::<usize>()
+                .ok()
+        }) {
+            use std::io::Read;
+            let mut body = vec![0; n];
+            reader.read_exact(&mut body).unwrap();
+            request.push_str(std::str::from_utf8(&body).unwrap());
+        }
         let _ = stream.write_all(reply.as_bytes());
         request
     });
@@ -276,5 +287,133 @@ fn explicit_opt_in_and_exact_providers() {
                 .with_catalog(serde_json::from_value(bad).unwrap())
                 .is_err()
         );
+    }
+}
+
+fn gateway_policy() -> Value {
+    json!({"allowExternalRead":true,"environment":"demo","providers":["openai"],"phoneGateway":"catalog.example.com"})
+}
+fn cloud_pending(t: u64) -> (Manager<Audit>, Scope, Value) {
+    let m = service();
+    let p: Policy = serde_json::from_value(gateway_policy()).unwrap();
+    assert!(p.model_account("demo", Provider::Openai).is_err());
+    let registration = p.registration(&m.config).unwrap();
+    let mut m = m.with_catalog(p).unwrap();
+    let args = json!({"provider":"openai","reason":"private local reason"});
+    let proposal = m
+        .local("private-session", "provider_request_models", args, t)
+        .unwrap();
+    let s: Scope = serde_json::from_value(proposal["scope"].clone()).unwrap();
+    assert_eq!(registration["resource"], s.resource);
+    assert_eq!(registration["approver"], m.config.approver);
+    assert_eq!(
+        registration["binding"],
+        wire::binding(&s.mac, s.uid, &s.project)
+    );
+    assert_eq!(s.deadline, t + 60);
+    assert!(wire::parse(&s.resource).is_none());
+    (m, s, registration)
+}
+
+#[test]
+fn phone_gateway_cannot_downgrade_or_extend_a_read() {
+    for bad in [
+        Value::Null,
+        json!(""),
+        json!("https://catalog.example.com"),
+        json!("catalog.example.com:443"),
+        json!("catalog.example.com/"),
+    ] {
+        let mut cfg = gateway_policy();
+        cfg["phoneGateway"] = bad;
+        assert!(serde_json::from_value::<Policy>(cfg).is_ok_and(|p| p.valid()) == false);
+    }
+    let mut cfg = gateway_policy();
+    cfg["providers"] = json!(["openai", "anthropic"]);
+    assert!(!serde_json::from_value::<Policy>(cfg).unwrap().valid());
+    for revoke in [true, false] {
+        let t = now();
+        let (mut m, s, _) = cloud_pending(t);
+        assert!(m.catalog_resource(Provider::Anthropic).is_err());
+        let mut altered = s.clone();
+        altered.resource = altered
+            .resource
+            .replace("catalog.example.com", "other.example.com");
+        assert!(m.phone(sign(&altered, "models"), t).is_err());
+        m.phone(sign(&s, "models"), t + 55).unwrap();
+        assert_eq!(m.grants[&s.id].until, t + 60);
+        if revoke {
+            m.phone(sign(&s, "revoke"), t + 56).unwrap();
+        }
+        assert!(
+            m.reserve_catalog(&s.session, &s.id, t + if revoke { 57 } else { 60 })
+                .is_err()
+        );
+        assert!(m.grants[&s.id].cloud_signature.is_none());
+    }
+}
+struct Gateway(SocketAddr);
+impl Transport for Gateway {
+    fn credential(&self, _: &str) -> Option<Zeroizing<Vec<u8>>> {
+        panic!("no Keychain fallback")
+    }
+    fn fetch(&self, _: Provider, _: Zeroizing<Vec<u8>>) -> Option<Vec<String>> {
+        panic!("no direct access")
+    }
+    fn cloud(&self, host: &str, id: &str, proof: Zeroizing<Vec<u8>>) -> Option<Vec<String>> {
+        assert_eq!(host, "catalog.example.com");
+        http::cloud(host, id, proof, Some(self.0))
+    }
+}
+
+#[tokio::test]
+async fn cloud_posts_only_one_signature_and_rejects_swapped_responses() {
+    for valid in [true, false] {
+        let t = now();
+        let (mut m, s, registration) = cloud_pending(t);
+        let packet = sign(&s, "models");
+        let sig = packet.signature.clone();
+        let r = m.phone(packet, t).unwrap();
+        assert!(!r.to_string().contains(&sig));
+        assert!(!m.snapshot().to_string().contains(&sig));
+        let state = Arc::new(Mutex::new(m));
+        let response_id = if valid { s.id.clone() } else { random() };
+        let body = json!({"request_id":response_id,"data":[{"id":"model-alpha"}]}).to_string();
+        let (addr, server) = endpoint(200, "Content-Type: application/json", &body);
+        let run = |session: &str| {
+            let state = state.clone();
+            let session = session.to_owned();
+            let args = json!({"id":s.id});
+            async move {
+                execute(
+                    &state,
+                    &session,
+                    &args,
+                    Arc::new(Gateway(addr)),
+                    SLOTS.try_acquire().unwrap(),
+                )
+                .await
+            }
+        };
+        assert!(run("other").await.is_err());
+        let result = run(&s.session).await;
+        if valid {
+            assert_eq!(result.unwrap()["models"], json!(["model-alpha"]));
+        } else {
+            assert!(result.is_err());
+        }
+        assert!(run(&s.session).await.is_err());
+        let request = server.join().unwrap();
+        let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("POST /v1/phone-models HTTP/1.1"));
+        assert!(!headers.to_ascii_lowercase().contains("authorization"));
+        for private in [&s.reason, &s.session, &s.mac, &s.project] {
+            assert!(!body.contains(private));
+        }
+        let proof: wire::Proof = serde_json::from_str(body).unwrap();
+        assert_eq!(proof.signature, sig);
+        assert_eq!(proof.claim.binding, registration["binding"]);
+        assert_eq!(proof.claim.message(&s.resource), s.message("models"));
+        assert!(state.lock().await.grants[&s.id].cloud_signature.is_none());
     }
 }

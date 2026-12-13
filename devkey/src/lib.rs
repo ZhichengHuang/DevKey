@@ -173,6 +173,8 @@ pub struct Grant {
     calls: HashMap<String, Value>,
     #[serde(skip)]
     lease: Option<issuer::Lease>,
+    #[serde(skip)]
+    cloud_signature: Option<zeroize::Zeroizing<String>>,
 }
 impl Grant {
     // Remaining uses strictly decrease at reservation, including failures.
@@ -203,6 +205,7 @@ impl Grant {
         self.state = status;
         self.remaining = 0;
         self.lease = None;
+        self.cloud_signature = None;
     }
 }
 pub trait Handler: Send {
@@ -719,6 +722,11 @@ impl<H: Handler> Manager<H> {
         g.revoked_by_phone = p.action == "revoke";
         g.remaining = uses;
         g.until = at + lifetime;
+        if g.scope.operation == models::OPERATION && models::cloud(&g.scope.resource).is_some() {
+            g.until = g.until.min(g.scope.deadline);
+            g.cloud_signature = (status == "active" && p.action == models::ACTION)
+                .then(|| zeroize::Zeroizing::new(p.signature.clone()));
+        }
         self.recent.remember(&p, at, None, g.progress);
         self.restore_if_idle();
         ensure!(
@@ -775,6 +783,12 @@ impl<H: Handler> Manager<H> {
             }
         }
         let id = random();
+        let deadline = at
+            + if operation == models::OPERATION && models::cloud(&resource).is_some() {
+                models::SECONDS
+            } else {
+                DECISION_SECONDS
+            };
         let scope = Scope {
             mac: self.config.mac.clone(),
             id: id.clone(),
@@ -784,7 +798,7 @@ impl<H: Handler> Manager<H> {
             operation: operation.into(),
             resource,
             reason: reason.into(),
-            deadline: at + DECISION_SECONDS,
+            deadline,
         };
         self.handler.record(at, &id, "requested")?;
         self.finished_tasks.remove(session);
@@ -807,9 +821,10 @@ impl<H: Handler> Manager<H> {
                 }),
             revoked_by_phone: false,
             local_revocation: None,
-            until: at + DECISION_SECONDS,
+            until: deadline,
             calls: HashMap::new(),
             lease: None,
+            cloud_signature: None,
         };
         let result = json!(g);
         if operation != GATEWAY {

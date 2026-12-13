@@ -1852,3 +1852,175 @@ fn phone_approves_limited_vpn_rounds_and_revokes_between_them() -> Result<()> {
     std::fs::remove_dir(&dir)?;
     Ok(())
 }
+
+#[test]
+fn cloud_catalog_phone_signs_only_the_reviewed_gateway_and_deadline() -> Result<()> {
+    let mac = random();
+    let at = now();
+    let key = SigningKey::from_slice(&[18; 32])?;
+    let sign = |decision: bool, input: &[u8]| {
+        assert!(decision);
+        let sig: Signature = key.sign(input);
+        Ok(sig.to_der().as_bytes().to_vec())
+    };
+    let mut e = Entry {
+        reported_code: None,
+        network_rounds: false,
+        network_receipt: false,
+        reason_revision: 0,
+        scope: Scope {
+            mac: mac.clone(),
+            id: random(),
+            session: random(),
+            project: "PrivateProject".into(),
+            uid: 501,
+            operation: catalog::OPERATION.into(),
+            resource: catalog::cloud_resource(
+                "demo",
+                catalog::Provider::Openai,
+                "catalog.example.com",
+            )
+            .unwrap(),
+            reason: "private application reason".into(),
+            deadline: at + 60,
+        },
+        state: "waiting".into(),
+        remaining: 0,
+    };
+    assert!(e.matches_scope(&mac));
+    let label = describe(&e);
+    for text in ["允许", "钥匙串"] {
+        assert!(!label.contains(text));
+    }
+    for text in [
+        "云端读取一次",
+        "https://catalog.example.com/v1/phone-models",
+        "GET https://api.openai.com/v1/models",
+        "环境 demo",
+        "60 秒",
+        "签名",
+    ] {
+        assert!(label.contains(text))
+    }
+    for action in ["issue", "renewable", "once", "session", "revoke"] {
+        assert!(request(&mac, Some(&e), action, at, sign).is_err());
+    }
+    let packet = request(&mac, Some(&e), catalog::ACTION, at, sign)?;
+    let proof = catalog::Claim::from_scope(&e.scope).unwrap();
+    let msg = proof.message(&e.scope.resource);
+    assert!(msg.starts_with("devkey.edge.models.v1\n"));
+    assert_eq!(msg, e.scope.message(catalog::ACTION));
+    for v in [
+        &e.scope.mac,
+        &e.scope.session,
+        &e.scope.reason,
+        &e.scope.project,
+    ] {
+        assert!(!msg.contains(v))
+    }
+    use p256::ecdsa::signature::Verifier;
+    let sig = Signature::from_der(&B64.decode(packet.signature)?)?;
+    key.verifying_key().verify(msg.as_bytes(), &sig)?;
+    let original = e.scope.clone();
+    for field in 0..6 {
+        e.scope = original.clone();
+        match field {
+            0 => e.scope.resource = catalog::Provider::Openai.resource("demo"),
+            1 => {
+                e.scope.resource = e
+                    .scope
+                    .resource
+                    .replace("catalog.example.com", "other.example.com")
+            }
+            2 => e.scope.reason.push('x'),
+            3 => e.scope.uid += 1,
+            4 => e.scope.session = random(),
+            _ => e.scope.deadline += 1,
+        }
+        assert!(
+            key.verifying_key()
+                .verify(e.scope.message(catalog::ACTION).as_bytes(), &sig)
+                .is_err()
+        );
+    }
+    assert!(request(&mac, Some(&e), catalog::ACTION, at, sign).is_err());
+    e.scope = original;
+    assert!(request(&mac, Some(&e), catalog::ACTION, at + 60, sign).is_err());
+    for bad in [
+        "https://catalog.example.com",
+        "catalog.example.com:443",
+        "catalog.example.com/",
+        "catalog.example.com?key=x",
+        "catalog.example.com@other.example.com",
+    ] {
+        assert!(catalog::cloud_resource("demo", catalog::Provider::Openai, bad).is_none());
+    }
+    Ok(())
+}
+
+// Optional offline interop step for a freshly unpacked, trusted gateway package.
+// Only generated test identities and synthetic requests enter the child process.
+#[test]
+fn phone_catalog_mac_approval_and_optional_worker() -> Result<()> {
+    let mac = random();
+    let sign_key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let reader_key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let sign = |decide: bool, input: &[u8]| {
+        let signature: Signature = if decide { &sign_key } else { &reader_key }.sign(input);
+        Ok(signature.to_der().as_bytes().to_vec())
+    };
+    let config = Config {
+        mac: mac.clone(),
+        project: "TestProject".into(),
+        uid: 501,
+        service: "preview".into(),
+        reader: B64.encode(
+            reader_key
+                .verifying_key()
+                .to_encoded_point(false)
+                .as_bytes(),
+        ),
+        approver: B64.encode(sign_key.verifying_key().to_encoded_point(false).as_bytes()),
+    };
+    let policy: devkey::catalog::Policy = serde_json::from_value(json!({
+        "allowExternalRead":true,"environment":"demo","providers":["openai"],"phoneGateway":"catalog.example.com"
+    }))?;
+    let registration = policy.registration(&config)?;
+    let mut manager = Manager::new(config, Preview, false)?.with_catalog(policy)?;
+    let t = now();
+    let proposal = manager.local(
+        &random(),
+        "provider_request_models",
+        json!({"provider":"openai","reason":"Synthetic test only"}),
+        t,
+    )?;
+    let inbox: Inbox =
+        serde_json::from_value(manager.phone(request(&mac, None, "inbox", t, sign)?, t)?)?;
+    let e = &inbox.grants[0];
+    assert_eq!(proposal["checkCode"], e.scope.check_code());
+    let packet = request(&mac, Some(e), catalog::ACTION, t, sign)?;
+    let proof = catalog::Proof {
+        claim: catalog::Claim::from_scope(&e.scope).unwrap(),
+        signature: packet.signature.clone(),
+    };
+    let reply = manager.phone(packet, t)?;
+    assert_eq!(reply["state"], "active");
+    assert_eq!(registration["binding"], proof.claim.binding);
+    if let Some(dir) = std::env::var_os("DEVKEY_EDGE_TEST_DIR") {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        assert!(std::path::Path::new(&dir).is_absolute());
+        let mut child = Command::new("node")
+            .args(["check-phone.cjs", "--fixture"])
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(&serde_json::to_vec(
+            &json!({"registration":registration,"proof":proof}),
+        )?)?;
+        assert!(child.wait()?.success());
+    }
+    Ok(())
+}

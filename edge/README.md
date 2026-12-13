@@ -1,6 +1,6 @@
 # DevKey 只读网关 · Cloudflare Worker
 
-开发预览。每个 Worker 只绑定一个独立签发方、一把 Ed25519 公钥、一个环境和一个服务商。只返回模型 ID。默认关闭，不公开 workers.dev 或预览地址。启用后，持有有效授权的客户端可重复读取，服务商会收到真实 HTTPS 请求和专用 API 凭据。不要接入生产密钥。
+开发预览，提供两个互斥模式。使用 Mac 和 iPhone 时请按 [手机签名与 D1 单次读取](PHONE.md) 操作。下文为兼容 sk1 的模式。每个 Worker 只绑定一个独立签发方、一把 Ed25519 公钥、一个环境和一个服务商。只返回模型 ID。默认关闭，不公开 workers.dev 或预览地址。启用后，持有有效授权的客户端可重复读取，服务商会收到真实 HTTPS 请求和专用 API 凭据。不要接入生产密钥。
 
 此 Worker 使用 Rust 实现，复用 DevKey 的 sk1 校验器。它不签发授权，不接受账号 Worker 的会话，不提供手机配对或 Mac 管理权限。需要独立管理的兼容签发方和专用撤销源。**请勿信任 DevKey 本地预览服务的公钥。** sk1 没有独立的测试池标志。把测试公钥配置到这里会把它提升为受信签发方。
 
@@ -34,7 +34,9 @@ npm install --prefix "$tools" --no-audit --no-fund wrangler@4.173.1 miniflare@5.
 export NODE_PATH="$tools/node_modules"
 export PATH="$NODE_PATH/.bin:$PATH"
 export WRANGLER_SEND_METRICS=false
-node check.cjs &&
+node check-phone.cjs &&
+  wrangler deploy --dry-run --config wrangler.phone.example.toml --outdir "$tools/dry-phone" &&
+  node check.cjs &&
   wrangler deploy --dry-run --config wrangler.example.toml --outdir "$tools/dry"
 ```
 

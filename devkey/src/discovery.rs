@@ -27,6 +27,10 @@ impl Target {
     fn policy(&self, preview: bool) -> Value {
         let mut policy = json!({"options":approval_options(self.operation)});
         let effect = match self.operation {
+            models::OPERATION if models::cloud(&self.resource).is_some() => {
+                policy["deadlineFromRequestSeconds"] = json!(models::SECONDS);
+                "phoneGatewayRead"
+            }
             models::OPERATION => "externalHttpsRead",
             "service.restart" => {
                 if preview {
@@ -64,6 +68,10 @@ impl Target {
             Some("simulation") => (
                 "green",
                 "Simulated changes do not establish actual system behavior.",
+            ),
+            Some("phoneGatewayRead") => (
+                "yellow",
+                "The configured gateway receives the signed request proof and can see account-specific model availability.",
             ),
             Some("externalHttpsRead") => (
                 "yellow",

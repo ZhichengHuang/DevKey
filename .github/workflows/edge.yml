@@ -2,7 +2,7 @@ name: DevKey read-only gateway
 on:
   push:
     branches: [main]
-    paths: ['edge/**', 'gateway/**', '.github/workflows/edge.yml', 'LICENSE']
+    paths: ['edge/**', 'gateway/**', 'protocol/**', '.github/workflows/edge.yml', 'LICENSE']
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,6 +38,13 @@ jobs:
         run: |
           set -euo pipefail
           bash package.sh "$RUNNER_TEMP/verified"
+      - name: Verify Mac and phone Rust approval against packaged Wasm
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/phone-test"
+          unzip -q "$RUNNER_TEMP/verified/DevKey-edge.zip" -d "$RUNNER_TEMP/phone-test"
+          DEVKEY_EDGE_TEST_DIR="$RUNNER_TEMP/phone-test" cargo test --locked --manifest-path ../phone/Cargo.toml --lib phone_catalog_mac_approval_and_optional_worker -- --nocapture | tee "$RUNNER_TEMP/interop"
+          grep -Fxq 'Verified Rust phone approval in the unpacked Worker.' "$RUNNER_TEMP/interop"
       - name: Archive only the verified files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

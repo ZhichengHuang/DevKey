@@ -43,13 +43,22 @@ impl Scope {
             grant::OPERATION => grant::parse(&self.resource)
                 .or_else(|| grant::parse_verification(&self.resource))
                 .map(|(env, _, _)| env),
-            catalog::OPERATION => catalog::parse(&self.resource).map(|(_, env)| env),
+            catalog::OPERATION => catalog::parse_any(&self.resource).map(|(_, env)| env),
             _ => None,
         }
     }
 
-    // Only ASCII labels, decimal integers, base64 and random UUIDs. No JSON reserialization.
     pub fn message(&self, decision: &str) -> String {
+        if decision == catalog::ACTION
+            && let Some(claim) = catalog::Claim::from_scope(self)
+        {
+            return claim.message(&self.resource);
+        }
+        self.local_message(decision)
+    }
+
+    // Only ASCII labels, decimal integers, base64 and random UUIDs. No JSON reserialization.
+    fn local_message(&self, decision: &str) -> String {
         format!(
             "devkey.mac.v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             decision,
@@ -164,6 +173,7 @@ impl Network {
 }
 
 pub mod alerts;
+#[cfg(not(target_family = "wasm"))]
 pub mod wire;
 
 /// Stable fingerprints of canonical, uncompressed P-256 public keys. Key
@@ -205,5 +215,6 @@ pub fn phone_keys(reader: &str, approver: &str) -> anyhow::Result<([String; 2], 
 pub mod catalog;
 pub mod deployment;
 pub mod grant;
+#[cfg(not(target_family = "wasm"))]
 pub mod pairing;
 pub mod receipt;

@@ -220,7 +220,7 @@ fn valid_scope(s: &Scope, mac: &str) -> bool {
             || (s.operation == grant::OPERATION
                 && (grant::parse(&s.resource).is_some()
                     || grant::parse_verification(&s.resource).is_some()))
-            || (s.operation == catalog::OPERATION && catalog::parse(&s.resource).is_some())
+            || (s.operation == catalog::OPERATION && catalog::parse_any(&s.resource).is_some())
             || Network::parse(&s.operation, &s.resource).is_some())
         && devkey_protocol::valid_reason(&s.reason)
 }
@@ -242,7 +242,15 @@ fn request(
         ensure!(e.offers(action), "Invalid decision");
         if e.state == "waiting" {
             ensure!(
-                s.deadline > at && s.deadline - at <= 120,
+                s.deadline > at
+                    && s.deadline - at
+                        <= if s.operation == catalog::OPERATION
+                            && catalog::cloud(&s.resource).is_some()
+                        {
+                            catalog::SECONDS
+                        } else {
+                            120
+                        },
                 "Invalid deadline"
             );
         }
@@ -275,7 +283,16 @@ async fn send(url: String, pin: &str, p: &Phone) -> Result<String> {
 fn describe(e: &Entry) -> String {
     let s = &e.scope;
     let gateway = s.operation == grant::OPERATION;
-    let label = if s.operation == catalog::OPERATION {
+    let label = if s.operation == catalog::OPERATION
+        && let Some((provider, env, host)) = catalog::cloud(&s.resource)
+    {
+        format!(
+            "真实外部请求 · 云端读取一次\n网关 https://{host}{}\n服务 {} · 环境 {env}\nGET {}\n网关将收到签名、绑定摘要、申请摘要、编号和期限，使用云端服务商密钥。申请起 60 秒内有效。撤销不能收回已发出的请求。",
+            catalog::CLOUD_PATH,
+            provider.name(),
+            provider.endpoint()
+        )
+    } else if s.operation == catalog::OPERATION {
         let Some((provider, env)) = catalog::parse(&s.resource) else {
             return "无效的模型列表请求".into();
         };
@@ -764,6 +781,12 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     };
     let allowed =
         move |kind: &'static str| rows.with(|list| list.first().is_some_and(|e| e.offers(kind)));
+    let is_cloud = move || {
+        rows.with(|list| {
+            list.first()
+                .is_some_and(|e| catalog::cloud(&e.scope.resource).is_some())
+        })
+    };
     let action = move |label: &'static str, kind: &'static str| {
         let primary = matches!(kind, "inbox" | "once" | "issue" | grant::VERIFY);
         button()
@@ -1052,7 +1075,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 },
             ))
             .child(when(
-                move || allowed(catalog::ACTION),
+                move || allowed(catalog::ACTION) && is_cloud(),
+                move || action("允许云端读取一次", catalog::ACTION),
+            ))
+            .child(when(
+                move || allowed(catalog::ACTION) && !is_cloud(),
                 move || action("允许读取一次 · 60 秒内有效", catalog::ACTION),
             ))
             .child(when(

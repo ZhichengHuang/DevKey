@@ -1,0 +1,27 @@
+name = "devkey-phone-catalog"
+main = "build/index.js"
+compatibility_date = "2026-03-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+CATALOG_STATE = "disabled"
+GATEWAY_HOST = "catalog.example.com"
+ENVIRONMENT = "demo"
+PROVIDER = "openai"
+
+[[d1_databases]]
+binding = "PHONE_DB"
+database_name = "devkey-phone-catalog"
+database_id = "REPLACE_WITH_ISOLATED_D1_ID"
+migrations_dir = "migrations"
+
+[[ratelimits]]
+name = "CATALOG_LIMIT"
+namespace_id = "10764"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "INGRESS_LIMIT"
+namespace_id = "10765"
+simple = { limit = 60, period = 60 }

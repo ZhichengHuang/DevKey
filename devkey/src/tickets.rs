@@ -35,7 +35,8 @@ impl Grant {
     fn ticket_reply(&self) -> Result<Value> {
         let ticket = &self.ticket.as_ref().context("no ticket")?.current;
         let capability = if self.scope.operation == models::OPERATION {
-            let (provider, _) = models::parse(&self.scope.resource).context("invalid provider")?;
+            let (provider, _) =
+                models::parse_any(&self.scope.resource).context("invalid provider")?;
             format!("{}.{}", models::OPERATION, provider.name())
         } else {
             self.scope.operation.clone()

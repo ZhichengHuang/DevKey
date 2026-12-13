@@ -691,8 +691,11 @@ async fn models(sock: &Path, provider: &str, reason: &str) -> Result<Value> {
     let scope = grant["scope"]["resource"]
         .as_str()
         .context("missing resource")?;
-    let (target, env) = devkey_protocol::catalog::parse(scope).context("invalid catalog")?;
+    let (target, env) = devkey_protocol::catalog::parse_any(scope).context("invalid catalog")?;
     ensure!(target.name() == provider, "wrong provider");
+    if let Some((_, _, host)) = devkey_protocol::catalog::cloud(scope) {
+        eprintln!("经云端网关 https://{host} 验证本次手机签名，须在申请起 60 秒内完成。");
+    }
     eprintln!(
         "真实外部请求 GET {}，环境 {env}。请在 iPhone 核对申请 {id}，核对码 {}。",
         target.endpoint(),
@@ -1164,6 +1167,19 @@ async fn main() -> Result<()> {
         "codex-check" if args.len() == 1 => binding::check::run(&sock, system).await?,
         "codex-config" => print!("{}", binding::profile(&sock, system, &args[1..]).await?),
         "mcp" | "mcp-bound" => mcp(binding::server(&sock, system, &args).await?).await?,
+        "catalog-binding" if !system && args.len() == 1 => {
+            let _lock = server_lock(&home, false)?;
+            let config = devices::config(&home, false)?;
+            ensure!(
+                matches!(
+                    devices::status(&home, &config)?,
+                    devices::Revocation::Active
+                ),
+                "phone revoked"
+            );
+            let policy = model_key::policy(&home)?.context("missing model-catalog.json")?;
+            println!("{}", policy.registration(&config)?);
+        }
         "models" if !system && args.len() == 3 => {
             let reply =
                 timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??;
@@ -1209,7 +1225,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--local-port PORT | --https HOST] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--local-port PORT | --https HOST] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

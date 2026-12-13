@@ -4,8 +4,8 @@ set -euo pipefail
 export TZ=UTC LC_ALL=C WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true
 revision=$(git rev-parse HEAD)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-git diff --quiet HEAD -- . ../gateway ../LICENSE
-test -z "$(git ls-files --others --exclude-standard -- . ../gateway)"
+git diff --quiet HEAD -- . ../gateway ../protocol ../LICENSE
+test -z "$(git ls-files --others --exclude-standard -- . ../gateway ../protocol)"
 work=$(mktemp -d)
 stage="$work/stage"
 out="${1:-$work/out}"
@@ -17,14 +17,18 @@ cargo test --locked
 worker-build --release --no-opt
 git diff --quiet HEAD -- Cargo.lock
 cp build/{index.js,index_bg.wasm,package.json} "$stage/build/"
-cp check.cjs wrangler.example.toml README.md ../LICENSE "$stage/"
+cp -R migrations "$stage/"
+cp check.cjs check-phone.cjs wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
 printf '%s\n' "$revision" > "$stage/REVISION"
 (
   cd "$stage"
   grep -qx 'CATALOG_STATE = "disabled"' wrangler.example.toml
   grep -qx 'workers_dev = false' wrangler.example.toml
   grep -qx 'preview_urls = false' wrangler.example.toml
-  files=(LICENSE README.md REVISION check.cjs wrangler.example.toml build/*)
+  grep -qx 'CATALOG_STATE = "disabled"' wrangler.phone.example.toml
+  grep -qx 'workers_dev = false' wrangler.phone.example.toml
+  grep -qx 'preview_urls = false' wrangler.phone.example.toml
+  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql build/*)
   sha256sum "${files[@]}" > SHA256SUMS
   chmod 0644 SHA256SUMS "${files[@]}"
   touch -d "@$(git -C "$OLDPWD" show -s --format=%ct HEAD)" SHA256SUMS "${files[@]}"
@@ -36,6 +40,9 @@ unzip -q "$out/DevKey-edge.zip" -d "$work/install"
   cd "$work/install"
   sha256sum --check SHA256SUMS
   wrangler deploy --dry-run --config wrangler.example.toml --outdir "$work/dry"
+  wrangler deploy --dry-run --config wrangler.phone.example.toml --outdir "$work/dry-phone"
+  node check-phone.cjs | tee "$work/phone-cases"
+  grep -Fxq 'Verified 58 isolated phone gateway requests with P-256 and D1.' "$work/phone-cases"
   node check.cjs | tee "$work/cases"
   grep -Fxq 'Verified 100 isolated Worker requests with synthetic signatures and revocations.' "$work/cases"
   sha256sum --check SHA256SUMS

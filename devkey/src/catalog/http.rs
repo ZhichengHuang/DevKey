@@ -3,6 +3,8 @@ use ureq::{Agent, http::HeaderValue};
 
 #[derive(Deserialize)]
 struct Page {
+    #[serde(default)]
+    request_id: Option<String>,
     data: Vec<Model>,
 }
 #[derive(Deserialize)]
@@ -51,7 +53,51 @@ pub(super) fn fetch(
         Provider::Openai => request,
         Provider::Anthropic => request.header("anthropic-version", "2023-06-01"),
     };
-    let mut reply = request.call().ok()?;
+    parse_reply(request.call().ok()?, Some(key), None)
+}
+
+pub(super) fn cloud(
+    host: &str,
+    id: &str,
+    proof: Zeroizing<Vec<u8>>,
+    #[cfg(test)] local: Option<std::net::SocketAddr>,
+) -> Option<Vec<String>> {
+    if !devkey_protocol::grant::valid_host(host) {
+        return None;
+    }
+    let endpoint = format!("https://{host}{}", wire::CLOUD_PATH);
+    let config = Agent::config_builder()
+        .proxy(None)
+        .https_only(true)
+        .max_redirects(0)
+        .max_response_header_size(16384)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(18)));
+    #[cfg(test)]
+    let (endpoint, config) = match local {
+        Some(a) if a.ip().is_loopback() => (
+            format!("http://{a}{}", wire::CLOUD_PATH),
+            config.https_only(false),
+        ),
+        Some(_) => return None,
+        None => (endpoint, config),
+    };
+    let reply = Agent::new_with_config(config.build())
+        .post(&endpoint)
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .header("accept-encoding", "identity")
+        .header("cache-control", "no-store")
+        .send(proof.as_slice())
+        .ok()?;
+    parse_reply(reply, None, Some(id))
+}
+
+fn parse_reply(
+    mut reply: ureq::http::Response<ureq::Body>,
+    key: Option<&str>,
+    expected: Option<&str>,
+) -> Option<Vec<String>> {
     if reply.status() != 200
         || reply.headers().contains_key("content-encoding")
         || !reply
@@ -75,7 +121,7 @@ pub(super) fn fetch(
             .ok()?,
     );
     let page: Page = serde_json::from_slice(&body).ok()?;
-    if page.data.len() > 512 {
+    if page.data.len() > 512 || (expected.is_some() && page.request_id.as_deref() != expected) {
         return None;
     }
     let mut models = Vec::with_capacity(page.data.len());
@@ -86,7 +132,7 @@ pub(super) fn fetch(
             || !id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b".:_-".contains(&b))
-            || id.contains(key)
+            || key.is_some_and(|k| id.contains(k))
             || id.starts_with("sk-")
             || id.starts_with("sk1.")
         {

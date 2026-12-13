@@ -8,16 +8,18 @@ license = "MIT"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+devkey-protocol = { path = "../protocol" }
+p256 = { version="0.13", default-features=false, features=["ecdsa"] }
+base64 = "0.22"
 devkey-gateway = { path = "../gateway" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-worker = "0.9"
+worker = { version = "0.9", features = ["d1"] }
 futures-util = "0.3"
 zeroize = "1"
 
 [dev-dependencies]
-base64 = "0.22"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["alloc", "zeroize"] }

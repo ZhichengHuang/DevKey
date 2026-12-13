@@ -1,6 +1,6 @@
 # iPhone 单次授权读取服务商模型列表
 
-下文为 Mac 单次审批流程。另有[独立 Cloudflare 网关](../edge/README.md)，采用独立签发方的短期授权及 KV 快照，不复用 Mac 钥匙串或本机测试令牌。
+需要让密钥只留在 Cloudflare 时，按 [手机批准云端读取](../edge/PHONE.md) 配置 phoneGateway。此模式会向所选网关发送签名、两个摘要、编号和截止时间，从发起申请到取回结果共 60 秒，不会回退到钥匙串。下文为不配置 phoneGateway 的 Mac 直连流程。另有[独立 Cloudflare 网关](../edge/README.md)，采用独立签发方的短期授权及 KV 快照，不复用 Mac 钥匙串或本机测试令牌。
 
 默认关闭。单独启用后，Mac 普通用户服务可在手机批准后访问下列两个只读接口之一。**这是实际外部 HTTPS 请求，即使 Mac 服务的 preview 为 true 也一样。** 该标志只描述系统网络更改和服务重启是否为模拟。此功能不启动模型推理，不发送提示词、项目名、申请理由、手机签名或网关令牌。服务商会收到 API 凭据及请求的网络元数据。
 
@@ -115,7 +115,7 @@ unset descriptor socket
 
 ## 在 Codex 中使用
 
-`mac_list_operations` 返回的 externalModelCatalogs 列出允许的真实请求。仅在用户明确要求时，用 `provider_request_models` 提交 provider 和不含敏感信息的 reason。用 `mac_status` 查询同一连接下的申请。手机 120 秒内决定，批准后 60 秒内使用 `provider_read_models`，参数只有 id。调用完成使用 `mac_finish` 结束任务。不要调用 mac_perform 来执行模型列表读取。
+`mac_list_operations` 返回的 externalModelCatalogs 列出允许的真实请求。仅在用户明确要求时，用 `provider_request_models` 提交 provider 和不含敏感信息的 reason。用 `mac_status` 查询同一连接下的申请。直连时手机 120 秒内决定，批准后 60 秒内使用 `provider_read_models`，参数只有 id。调用完成使用 `mac_finish` 结束任务。不要调用 mac_perform 来执行模型列表读取。
 
 ## 安全与限制
 

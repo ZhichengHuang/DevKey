@@ -21,8 +21,10 @@ async fn main(req: Request, env: Env, _: Context) -> Result<Response> {
 }
 
 async fn serve(req: Request, env: &Env) -> Result<Response> {
-    if env.var("CATALOG_STATE")?.to_string() != "enabled" {
-        return Response::error("unavailable", 503);
+    match env.var("CATALOG_STATE")?.to_string().as_str() {
+        "phone" => return phone::serve(req, env).await,
+        "enabled" => {}
+        _ => return failure(503),
     }
     let Some(route) = Route::new(
         &env.var("GATEWAY_HOST")?.to_string(),
@@ -103,20 +105,9 @@ async fn serve(req: Request, env: &Env) -> Result<Response> {
     }
     drop(snapshot);
     let provider = route.provider;
-    let key = Zeroizing::new(env.secret(provider.secret())?.to_string());
-    if !valid_key(&key) {
-        return failure(503);
-    }
-    let controller = AbortController::default();
-    let signal = controller.signal();
-    let fetch = Box::pin(upstream(provider, &key, &signal));
-    let timer = Box::pin(Delay::from(Duration::from_secs(12)));
-    let page = match select(fetch, timer).await {
-        Either::Left((Ok(Some(page)), _)) => page,
-        _ => {
-            controller.abort();
-            return Response::error("provider unavailable", 502);
-        }
+    let page = match read_page(provider, env).await? {
+        Ok(page) => page,
+        Err(error) => return Ok(error),
     };
     // Don't release IDs on expiry, revocation, loss of the store or a
     // snapshot moving backwards within this one request.
@@ -219,4 +210,24 @@ async fn upstream(provider: Provider, key: &str, signal: &AbortSignal) -> Result
         return Ok(None);
     }
     Ok(filter(&body, key))
+}
+
+mod phone;
+async fn read_page(provider: Provider, env: &Env) -> Result<std::result::Result<Page, Response>> {
+    let key = Zeroizing::new(env.secret(provider.secret())?.to_string());
+    if !valid_key(&key) {
+        return Ok(Err(failure(503)?));
+    }
+    let controller = AbortController::default();
+    let signal = controller.signal();
+    let fetch = Box::pin(upstream(provider, &key, &signal));
+    let timer = Box::pin(Delay::from(Duration::from_secs(12)));
+    let page = match select(fetch, timer).await {
+        Either::Left((Ok(Some(page)), _)) => page,
+        _ => {
+            controller.abort();
+            return Ok(Err(Response::error("provider unavailable", 502)?));
+        }
+    };
+    Ok(Ok(page))
 }

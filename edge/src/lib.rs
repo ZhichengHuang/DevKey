@@ -86,18 +86,7 @@ impl Route {
     }
     /// Use only an edge-supplied address. Group mapped IPv4 and IPv6 privacy addresses.
     pub fn ingress_key(&self, address: &str) -> Option<String> {
-        use sha2::{Digest, Sha256};
-        use std::net::IpAddr;
-        let ip = address.parse::<IpAddr>().ok()?.to_canonical();
-        let mut digest = Sha256::new();
-        digest.update(b"devkey.edge.ingress.v1");
-        digest.update(self.path.as_bytes());
-        digest.update([0]);
-        match ip {
-            IpAddr::V4(v) => digest.update(v.octets()),
-            IpAddr::V6(v) => digest.update(&v.octets()[..8]),
-        }
-        Some(format!("{:x}", digest.finalize()))
+        ingress_key(&self.path, address)
     }
     pub fn matches(&self, url: &str) -> bool {
         self.path == url
@@ -165,3 +154,19 @@ pub fn filter(bytes: &[u8], key: &str) -> Option<Page> {
 
 #[cfg(target_arch = "wasm32")]
 mod api;
+
+pub mod phone;
+fn ingress_key(path: &str, address: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::net::IpAddr;
+    let ip = address.parse::<IpAddr>().ok()?.to_canonical();
+    let mut digest = Sha256::new();
+    digest.update(b"devkey.edge.ingress.v1");
+    digest.update(path.as_bytes());
+    digest.update([0]);
+    match ip {
+        IpAddr::V4(v) => digest.update(v.octets()),
+        IpAddr::V6(v) => digest.update(&v.octets()[..8]),
+    }
+    Some(format!("{:x}", digest.finalize()))
+}
