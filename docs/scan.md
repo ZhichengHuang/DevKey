@@ -52,6 +52,38 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - --check 要求至少一个环境变量或已识别的工作流引用，所有环境配置文件都含赋值，没有重复定义、literal 和已发现的未解析引用。权限提示本身不会导致失败。结果不能证明不存在其他敏感信息、工作流有效或满足最小权限。
 - 跳过隐藏目录（根目录的工作流除外）、依赖缓存、vendor、dist、build、target 和 coverage 等目录，不跟随链接。仅扫描同一文件系统和当前用户的目录。最多 16 层、32768 个目录项、128 份输入、合计 4 MiB 和 8192 个环境变量行。每份文件仍受上文限制。候选文件为链接、格式不支持、YAML 别名或超过限额时整次失败。解析器可能在内存中保留临时副本。命令不执行脚本、不写 shipkey.json。
 
+## 检查 Git 跟踪和忽略状态
+
+提交前，在**自己信任的 Git 工作区根目录**运行下面的命令。把脚本路径换成验证包或已核实源码中的绝对路径。使用与辅助程序相同版本的[检查脚本](../devkey/check-git.sh)。无需管理员权限、GitHub 登录或网络。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+script=/absolute/path/to/DevKey/source/devkey/check-git.sh
+bash "$script" "$helper"
+```
+
+脚本在普通用户终端调用本机 Git，将三份路径清单通过管道交给 Rust 命令 `scan --project --git`。Git 会读取用户和仓库配置，请检查 Git 来源和操作目录。DevKey 沿用项目扫描的文件范围，不启动 Git、不暂存文件，也不会改写忽略规则。不要直接在终端运行等待二进制输入的 --git 命令。
+
+输出中的 git.files 使用 fileIndex 对应 envFiles 里的 index。文件编号只在本次报告内有效。检查前后保持工作区不变。
+
+| state | 含义 | 处理建议 |
+| --- | --- | --- |
+| tracked | 仍在 Git 索引中，即使后来加了忽略规则 | 暂停提交并核查是否曾经公开。若凭据已经暴露，应在服务商处撤销并更换。单改 .gitignore 无法清除历史。 |
+| not_ignored | 未跟踪，也未被当前忽略规则排除 | 在提交前确认用途与忽略规则，避免误加。 |
+| ignored | 当前 Git 报告为已忽略 | 仍需检查文件访问权限、备份和既有提交。 |
+
+- 仅对非模板中含 literal 且属于前两种状态的文件标记 exposedLiteral。exposedFiles 是此类文件数。端口号等普通值也会被标记。模板即使未标记风险也需检查。脚本末尾可加 `--check` 启用完整项目检查。忽略文件中的 literal 仍会导致严格检查失败。
+- 只比较工作区文件和当时的路径清单。不会读取索引内的文件内容、历史提交、远程仓库或密钥库。sourceVerified 固定为 false。错误仓库、并发变化或伪造输入都可能影响结果。Git 操作不具备整体快照保证。
+- 输入由三组 NUL 分隔的路径组成，依次对应已跟踪、未忽略和已忽略文件，每组以空记录结尾。最多 4 MiB、32768 条、每条 4096 字节。重复路径、未识别的文件名、输入不完整或扫描到的文件在清单中缺失会中止检查。unmatchedPaths 表示 Git 列出但未扫描的路径数，例如已删除的跟踪文件或跳过的目录。非零时严格检查失败。请核对仓库范围、子模块和文件名大小写。
+- 在一次临时 Git 仓库对照中，用 [ShipKey 5f0f7d6 的 buildStatus](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/status.ts) 比较 60 项虚构输入，56 项一致。其余 4 项中，ShipKey 将 `op://bad` 视为引用，DevKey 因其结构不完整额外提醒。两边的模板命名、扫描范围和引用识别规则仍有差异，不保证任意项目都相同。
+
+在可信源码根目录可用[离线测试](../checks/git-exposure.py)重放这些预期结果。测试会创建一个临时仓库，核对文件状态、脱敏、严格检查及 Git 索引保持不变。无需安装 ShipKey。
+
+```sh
+cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey
+python3 -I checks/git-exposure.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"
+```
+
 ## 生成配置草稿
 
 先使用只读的 --project 核对范围。确实要把字段名写入配置时，使用下面的命令，将 demo 换成项目标识。限 1 至 128 个英文字母、数字、点、下划线或中划线，不接受单独的点或双点。项目根目录不能向组或其他用户开放写入权限。

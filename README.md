@@ -10,7 +10,7 @@
 
 ## Mac 快速开始
 
-先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、[显示连接二维码](docs/bridge.md#扫码连接-mac)、复制手机配对码和 Codex MCP 配置。初次使用可在初始化后、启用服务前点「创建网络测试示例」，免手写预览配置。启用前可离线[检查安装文件](docs/install.md#检查安装文件)，查看服务文件和恢复记录是否存在。在 Mac 概览可以[单独撤销一项申请](docs/devices.md#在-mac-撤销单项申请)，网络测试会尝试恢复，恢复失败时服务会停止。维护前可逐个模式运行[升级与卸载检查](docs/install.md#升级与卸载检查)。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式安装前可用普通用户运行 [review-policy](docs/install.md#安装前核对系统权限)，离线核对手机指纹、候选网络目标和审批上限。正式系统模式另需管理员审核策略以及 [Developer ID 签名、公证和安装前验证](docs/release.md)。
+先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、[显示连接二维码](docs/bridge.md#扫码连接-mac)、复制手机配对码和 Codex MCP 配置。初次使用可在初始化后、启用服务前点「创建网络测试示例」，免手写预览配置。启用前可离线[检查安装文件](docs/install.md#检查安装文件)，查看服务文件和恢复记录是否存在。在 Mac 概览可以[单独撤销一项申请](docs/devices.md#在-mac-撤销单项申请)，网络测试会尝试恢复，恢复失败时服务会停止。维护前可逐个模式运行[升级与卸载检查](docs/install.md#升级与卸载检查)。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式安装前可用普通用户运行 [review-policy](docs/install.md#安装前核对系统权限)，离线核对手机指纹、候选网络目标和审批上限。完成 [Developer ID 签名、公证和安装前验证](docs/release.md)后，管理员可以[一次安装已审核的策略](docs/install.md#首次安装已审查的策略)。启用后台服务仍需 macOS 单独批准。
 
 手机批准网络测试后，可[在前台跟踪网络恢复](docs/bridge.md#在前台跟踪网络恢复)，连续查看同一任务的轮次与恢复结果，最长两分钟。断网或切到后台会停止，查询不会重复批准。
 
@@ -42,6 +42,7 @@
 - [iPhone 离线发布审批](deploy/review/README.md)可核对账号 Worker 的发布目标、GitHub 提交和构件摘要，签名后仅允许发布端导出一次指定 ZIP。审批使用独立密钥，手动传递申请与签名。发布端可选[核对 GitHub 公开构建](deploy/review/README.md#在发布机核对-github-来源)，申请与导出各核对一次。未接入 GitHub OIDC 或云端发布。
 - [部署审批查询](docs/deploy-status.md)为已有 ShipKey 站点提供独立的只读 MCP 服务。Codex 可按链接或编号查看指定仓库的 GitHub 部署审批。默认不启用，不会签发部署令牌。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
+- [Git 提交前检查](docs/scan.md#检查-git-跟踪和忽略状态) 会标出已跟踪或未被忽略且可能含明文的环境文件，只显示编号和状态。
 - [本地环境配置检查](docs/scan.md) 可在普通用户终端运行 `devkey scan --compare .env.example .env`。按行定位缺项、重复项和可能的明文值。项目根目录执行 `devkey scan --project` 可检查子项目、GitHub Actions 引用、Wrangler 配置和相关依赖。默认只读且不输出变量名、原值及密钥库地址。可单独[生成含字段名的配置草稿](docs/scan.md#生成配置草稿)。
 - [1Password 与 Bitwarden](docs/vault.md) 可从正式 shipkey.json 生成分环境的引用文件或字段清单，检查本地文件是否匹配，并脱敏显示官方 CLI 报告的状态。尚不读取或同步实际密钥。
 - [GitHub Actions 和 Workers 目标检查](docs/destinations.md) 支持来源字段重命名，按名称清单定位缺项。不会修改目标或验证远程密钥值。

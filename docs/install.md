@@ -103,20 +103,55 @@ stage="$(mktemp -d)" && (
 
 1. 按[正式版发布流程](release.md)检查最终下载包，用 mac-verify 核对可信 Team ID、公证票据和系统信任结果，再把应用安装到受管理员控制的 /Applications/DevKey.app，核对应用及内部文件均归 root 所有，普通用户无法写入或替换。检查目标网络服务、VPN 与测试代理确实受信任。
 2. 按[安装前核对系统权限](#安装前核对系统权限)生成候选文件，核对手机指纹和权限清单。默认 service 为 network-only。只有确实需要重启管理员预置的测试服务，才在 init 的公钥参数后额外传入一个 devkey.test.* 标签。
-3. 管理员独立审查 config.json 和 [network.json](network.md)。在管理员控制的私有目录准备已审核的副本，核对摘要与清单一致。不要用 sudo 从其他用户可替换的目录直接安装。若 /Library/DevKey 已存在，先执行下面的升级流程，禁止直接覆盖。以下为首次安装示例。仅在确定需要网络操作时安装 network.json。
-
-```sh
-sudo /usr/bin/install -d -o root -g wheel -m 0755 /Library/DevKey
-sudo /usr/bin/install -o root -g wheel -m 0600 config.json /Library/DevKey/config.json
-sudo /usr/bin/install -o root -g wheel -m 0600 network.json /Library/DevKey/network.json
-sudo /usr/bin/shasum -a 256 /Library/DevKey/config.json /Library/DevKey/network.json
-```
-
-   未安装 network.json 时跳过对应安装行，并从 shasum 参数中移除该路径。确认已安装的文件摘要与本次 review-policy 输出逐项相同。结果不符时不要启用服务。
-
+3. 管理员独立审查 config.json 和 [network.json](network.md)，再按[首次安装已审查的策略](#首次安装已审查的策略)写入。若 /Library/DevKey 已存在，请走下方升级流程。不要直接覆盖或为了重新安装而移动原目录。
 4. 在 DevKey 中切到系统服务，再进入「接入设置」[检查安装文件](#检查安装文件)。确认包含系统服务文件，核对策略和网络状态后点击启用。管理员在 macOS 系统设置中核准授权服务，返回 DevKey 再次启用以注册当前用户的手机桥。系统桥转发到 8792。重新复制配对码，按下方「用已审查的摘要生成配置」取得 Codex 配置，检查 command 指向稳定安装位置，args 是 `["--system", "mcp-bound", "校验值"]`。使用复制的实际校验值。重连 Codex 后，确认 get_deployment 中的 preview 为 false 且 bindingChecked 为 true。
 5. 程序不会放宽 sudo、隐私或系统扩展授权。网络与 VPN 操作范围见[限制](network.md)。常驻进程中只有授权服务使用系统身份，桌面、Codex、桥接器均为普通用户进程。系统模式[离线更换手机](devices.md#系统模式)由管理员在本机单独执行。
 6. 完成安装后，按[系统网络实机验收](system-network.md)从拒绝场景开始，用普通用户核验 Codex 申请、手机审批和 macOS 网络设置恢复。
+
+### 首次安装已审查的策略
+
+以下是第 3 步。前两条命令可用预览版离线练习。实际写入只使用经核验的完整正式版。沿用上文的 helper 和 stage，普通用户在候选目录之外创建私有文件。transfer 必须是绝对路径。
+
+```sh
+transfer_dir="$(mktemp -d)" && transfer="$transfer_dir/DevKey.policy" && (
+  set -euC
+  umask 077
+  cd "${stage:?}"
+  "$helper" pack-policy > "$transfer"
+)
+```
+
+包内含原始文件、手机公钥、项目及网络目标，没有加密或签名。仅在本机私下交接。若管理员是另一位用户，请将副本存入管理员控制的 0700 目录，文件归管理员所有，权限为 0600，只有一个硬链接。管理员在自己的终端设置 helper 和 transfer 为已验证的应用与副本路径。无论是否同一用户，都需独立确认使用 Codex 的用户编号、手机指纹和操作范围。从已审查的原始文件核对两个 SHA-256 摘要，请勿只信任随包提供的摘要。
+
+```sh
+policy_uid='替换为目标用户的十进制 uid'
+DEVKEY_CONFIG_SHA256='替换为 config.json 的 64 位小写摘要'
+DEVKEY_NETWORK_SHA256='替换为 network.json 的 64 位小写摘要或 none'
+"$helper" verify-policy "$policy_uid" "$DEVKEY_CONFIG_SHA256" "$DEVKEY_NETWORK_SHA256" < "${transfer:?}"
+```
+
+只有缺少 network.json 才用 `none`，空数组也要核对摘要。报告应与 review-policy 完全一致。仅接受文件重定向，不可使用管道。任何检查失败都应停止。
+
+确认应用、/Library 及其访问控制列表不允许普通用户替换文件，且不存在 /Library/DevKey。管理员在交互终端执行一次下方命令。
+
+```sh
+sudo /Applications/DevKey.app/Contents/Helpers/devkey --system install-policy "$policy_uid" "$DEVKEY_CONFIG_SHA256" "$DEVKEY_NETWORK_SHA256" < "${transfer:?}"
+```
+
+sudo 可能要求系统身份验证。再次核对终端显示的完整清单，输入屏幕指定的确认语，例如目标 uid 为 501 时输入 `INSTALL 501`。回车留空即可取消。不要将管理员密码交给 DevKey 或 Codex。此步骤不保存密码，不改 sudoers，也不会批准或启动后台服务。
+
+安装程序只读取已经打开的文件，先比对摘要，再解析和检查策略。确认后在 /Library 下新建临时目录，写入、同步并回读文件，最后一次性创建 /Library/DevKey，拒绝覆盖已有目录或链接。目录权限为 0755，文件归 root 所有且权限为 0600。意外中断可能留下 .DevKey-install- 开头的临时目录。若提示 `policy published but parent sync failed`，策略已经写入，请先由管理员核实文件和摘要，切勿盲目重试。
+
+成功后返回[第 4 步](#系统模式的准入条件)完成系统设置授权。确认服务加载了相同的策略后，安全移除不再需要的临时副本，保留独立审查记录。
+
+### 真机首次安装验收
+
+只在可重置且从未安装过系统策略的测试 Mac 上操作。先完成签名、公证、应用位置和实际权限核验，使用专用测试手机。没有破坏原安装或真实网络设置的测试前提时，请保留为未验收。
+
+1. 普通用户完成上述离线核对。另用错误的摘要运行 verify-policy，确认拒绝且没有输出报告。让管理员用自己的私有副本重做核对，确认目标 uid 并未变成管理员账号。
+2. 管理员使用正确参数运行首次安装，看到清单后回车取消。确认没有创建 /Library/DevKey、注册服务或触发手机申请。若系统没有把标准输入保留为普通文件，命令会拒绝。记录 macOS 与 sudo 版本，不要改动系统安全配置。
+3. 再次执行并确认。核对实际文件、所有者、权限和摘要，检查系统设置中尚未注册新服务。用相同参数再次请求首次安装，确认拒绝且文件未变。记录系统身份验证次数及 DevKey 确认次数，两者分开统计。
+4. 按系统模式第 4 步启用并核对服务。使用错误摘要运行下方命令应拒绝生成配置，正确摘要才输出绑定配置。换回普通用户验证 Codex 绑定、手机拒绝与[真实网络恢复](system-network.md)。不要把安装时的确认算作任何一次网络操作的授权。
 
 ### 用已审查的摘要生成配置
 

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -61,6 +62,53 @@ def check(helper, stage):
         return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in stage.iterdir()}
 
     cfg, net = stage / "config.json", stage / "network.json"
+
+    def roundtrip(report):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "DevKey.policy"
+            with path.open("xb") as out:
+                path.chmod(0o600)
+                subprocess.run([helper, "pack-policy"], stdout=out, cwd=stage, env={},
+                               stdin=subprocess.DEVNULL, timeout=5, check=True)
+            raw = cfg.read_bytes()
+            expected = b"DevKeyPolicy/1\n" + len(raw).to_bytes(4, "big") + raw
+            if net.exists():
+                expected += net.read_bytes()
+            assert path.read_bytes() == expected
+            assert path.stat().st_mode & 0o7777 == 0o600
+            digests = hashes()
+            args = [helper, "verify-policy", str(os.geteuid()), digests[cfg.name],
+                    digests.get(net.name, "none")]
+            with path.open("rb") as inp:
+                result = subprocess.run(args, env={}, stdin=inp, capture_output=True,
+                                        cwd=directory, timeout=5, check=True)
+            assert not result.stderr and json.loads(result.stdout) == report
+            assert hashes() == digests and path.read_bytes() == expected
+            assert list(Path(directory).iterdir()) == [path]
+
+    if sys.platform == "darwin":
+        # Exercise the real Mac-only candidate generator under the CI user.
+        # This prints a candidate to stdout. Never request an installation.
+        keys = config["reader"] + "." + config["approver"]
+        candidate = subprocess.run([helper, "--system", "init", "Example", keys],
+                                   env={}, cwd=stage, stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=5)
+        assert candidate.returncode == 0 and not candidate.stderr
+        saved = json.loads(candidate.stdout)
+        assert saved["service"] == "network-only" and saved["uid"] == os.geteuid()
+        config["mac"] = saved["mac"]
+        write(cfg, candidate.stdout)
+        report = run()
+        assert report["phoneId"] == fingerprint(reader, approver)
+        assert report["capabilities"] == [] and report["sha256"] == hashes()
+        roundtrip(report)
+        write(net, b'[{"kind":"https","service":"Wi-Fi","port":8080}]\n')
+        report = run()
+        assert len(report["capabilities"]) == 1
+        assert report["capabilities"][0]["resource"] == "system|Wi-Fi|127.0.0.1:8080|300s"
+        roundtrip(report)
+        print("Verified macOS system init and private transfer with and without an HTTPS target.")
+
     for mask in range(64):
         restart = bool(mask & 32)
         config["service"] = "devkey.test.build" if restart else "network-only"
@@ -78,6 +126,7 @@ def check(helper, stage):
         report = run()
         assert report["phoneId"] == fingerprint(reader, approver)
         assert original == report["sha256"] == hashes()
+        roundtrip(report)
         assert len(report["capabilities"]) == len(expected)
         for item, (op, resource, effect, action, uses, seconds) in zip(report["capabilities"], expected):
             assert (item["operation"], item["resource"], item["effect"]) == (op, resource, effect)
@@ -102,6 +151,7 @@ def check(helper, stage):
         write(net, bad)
         run(ok=False)
     net.unlink()
+    roundtrip(run())
     os.mkfifo(net, 0o600)
     run(ok=False)
     assert net.is_fifo() and set(stage.iterdir()) == {cfg, net}
@@ -113,3 +163,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         check((Path(os.environ["CARGO_TARGET_DIR"]) / "debug/devkey").resolve(), Path(directory))
     print("Verified 64 offline system policy combinations, fingerprints, limits and file digests.")
+    print("Verified 65 private policy transfers including absent versus empty network policy.")

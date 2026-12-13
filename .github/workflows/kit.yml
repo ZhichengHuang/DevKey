@@ -35,6 +35,13 @@ jobs:
               failed_publication_cannot_rearm_or_overwrite; do
             grep -Fxq "test $check ... ok" "$RUNNER_TEMP/review.log"
           done
+      - name: Check offline policy generation and Git worktree inspection on Apple Silicon
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/cli"
+          cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey
+          python3 -I .github/kit/check-policy.py
+          python3 -I checks/git-exposure.py "$CARGO_TARGET_DIR/debug/devkey"
   assemble:
     needs: review-mac
     if: github.ref == 'refs/heads/main'

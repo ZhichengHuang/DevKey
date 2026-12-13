@@ -189,7 +189,12 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   python3 -I .github/kit/check-policy.py
-  for check in policy_review_matches_system_discovery_without_recovery_or_installation \
+  for check in private_transfer_matches_review_and_never_installs_in_user_mode \
+      first_install::tests::transfer_rejects_invalid_uid_hash_framing_and_preview_placeholders \
+      first_install::tests::first_install_is_confirmed_private_and_preserves_existing_state \
+      first_install::tests::first_install_rejects_links_unsafe_parent_and_last_moment_conflicts \
+      first_install::tests::concurrent_first_install_publishes_one_complete_pair \
+      policy_review_matches_system_discovery_without_recovery_or_installation \
       policy_review_rejects_unsafe_files_and_never_processes_pending_recovery \
       policy_review_rejects_wrong_user_service_phone_and_malformed_targets; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
@@ -261,6 +266,9 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     echo 'Verified redacted local inventory and template comparison on synthetic files.'
   )
   grep -Fxq 'test binding::reviewed_tests::reviewed_binding_requires_exact_startup_bytes_and_idle_system_authority ... ok' "$work/tests.log"
+  grep -Fxq 'test git_exposure_matches_real_tracked_ignored_and_visible_files_without_paths ... ok' "$work/tests.log"
+  grep -Fxq 'test git_inventory_rejects_truncation_ambiguity_and_unreported_files ... ok' "$work/tests.log"
+  python3 -I checks/git-exposure.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/shipkey-project.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in onepassword_references_match_shipkey_and_never_read_environment_files \
       bitwarden_preserves_item_and_custom_field_identity_with_no_inline_secret \

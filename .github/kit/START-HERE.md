@@ -57,6 +57,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 在自己有权检查的项目根目录，可用普通用户身份运行包内辅助程序的 `scan --project`，只读汇总子项目环境配置、GitHub Actions 引用、Wrangler 绑定及依赖权限提示。请勿依据提示自动授权。只有显式选择 `scan --project --draft demo` 才会创建含字段名的私有配置草稿，请将 demo 换为真实项目标识，避免把草稿提交到仓库。旧配置和已有草稿不会被覆盖。详见 source/docs/scan.md。
 
+在自己信任的 Git 工作区根目录，可按 source/docs/scan.md 运行 source/devkey/check-git.sh，核对已跟踪、未忽略和已忽略的环境文件。只读检查当前工作区，不检查提交历史。
+
 可在普通用户终端按 source/docs/scan.md 的临时示例试用 scan --compare，无需配对或启动服务。它按行号对比手动指定的模板和本地配置，不输出变量名或原值。--check 要求所有值均为空或像密钥库引用，普通配置也会触发非零退出。请勿上传含敏感信息的输入文件。命令不会替换、迁移或验证密钥。
 
 ## 验证 1Password 与 Bitwarden 映射
@@ -143,7 +145,7 @@ xcrun simctl launch booted dev.devkey.phone
 
 3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。按 source/docs/apple.md 配置本机环境后，先在 source 目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check`，确认开发身份、有效期和目标设备，再用 ios 模式生成 IPA。本包没有开发描述文件、证书或可安装到真机的 IPA。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。独立校验只限测试池，生产网关不得信任临时测试公钥。
 
-准备系统策略时，先按 source/docs/install.md 的「安装前核对系统权限」在私有目录运行 `review-policy`。它不需要管理员密码，不会启动服务或操作网络。核对手机指纹、目标、审批上限及文件摘要。上面的 policy 测试使用临时公钥和模拟目标。正式安装后，普通用户应按同一文档的「用已审查的摘要生成配置」运行 --system codex-config --reviewed，确认实际加载的策略与审核记录一致。该步骤需要已签名并完成安装的系统版。
+准备系统策略时，先按 source/docs/install.md 的「安装前核对系统权限」在私有目录运行 `review-policy`。它不需要管理员密码，不会启动服务或操作网络。核对手机指纹、目标、审批上限及文件摘要。也可按「首次安装已审查的策略」使用 pack-policy 和 verify-policy 离线核对私有副本。上面的 policy 测试使用临时公钥和模拟目标。请勿对预览包使用 sudo。install-policy 仅供管理员在已核验的正式版中首次安装，系统服务另外批准。正式安装后，普通用户应按同一文档的「用已审查的摘要生成配置」运行 --system codex-config --reviewed，确认实际加载的策略与审核记录一致。该步骤需要已签名并完成安装的系统版。
 
 正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。
 
