@@ -2,7 +2,7 @@
 
 DevKey 可以从已审查的 ShipKey 配置为每个环境生成一份 1Password 引用文件或 Bitwarden 字段清单，随后核对它有没有变化。只有普通用户终端可以使用这些命令。它们不通过 MCP、iPhone 或 root 服务运行，不读取密钥值，也不执行项目指定的程序。无需管理员密码。
 
-本文中的映射命令只做本地检查。另有两条[Mac 交互式命令](op-create.md)会访问官方 1Password CLI。op-check 检查目标，op-create 在确认后可向测试库新增一个带隐藏字段的条目。请先阅读限制和结果不明时的处理方法。
+本文中的映射命令只做本地检查。另有三条 Mac 交互式命令会访问官方 1Password CLI。op-check 检查目标，[op-create](op-create.md) 在确认后可向测试库新增一个带隐藏字段的条目。[op-replace](op-replace.md) 在两次确认后可替换指定单字段条目的值，需读取整个指定条目。请先阅读限制和结果不明时的处理方法。
 
 仅需部分字段时，可[按空白模板选择字段](vault-review.md#按模板选择字段)。也可[逐行核对本地引用](vault-review.md#逐行核对本地引用)或[读取已有的 ShipKey 清单](vault-review.md#核对已有的-shipkey-清单)。
 

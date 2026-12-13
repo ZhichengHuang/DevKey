@@ -295,7 +295,13 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   done
   python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
-  for check in op_commands_refuse_noninteractive_input_and_do_not_touch_the_project \
+  for check in op_replace_refuses_noninteractive_input_without_reading_a_value \
+      scan::project::vault::op::client::process_tests::replacement_process_receives_only_the_reviewed_template_on_stdin \
+      scan::project::vault::op::replace::tests::replacement_never_retries_or_reports_success_without_exact_readback \
+      scan::project::vault::op::replace::tests::replacement_reads_only_after_consent_and_requires_distinct_matching_values \
+      scan::project::vault::op::replace::tests::replacement_rejects_archived_duplicates_identity_changes_and_stale_snapshots \
+      scan::project::vault::op::replace::tests::replacement_rejects_extra_content_unknown_types_and_wrong_scope \
+      op_commands_refuse_noninteractive_input_and_do_not_touch_the_project \
       scan::project::vault::op::client::process_tests::op_process_receives_one_concealed_field_on_stdin_and_returns_only_metadata \
       scan::project::vault::op::client::tests::fixed_arguments_do_not_inherit_environment_or_pass_secret_values \
       scan::project::vault::op::client::tests::transport_only_accepts_metadata_and_drops_all_create_output \

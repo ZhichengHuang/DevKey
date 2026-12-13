@@ -44,8 +44,8 @@
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [Git 提交前检查](docs/scan.md#检查-git-跟踪和忽略状态) 会标出已跟踪或未被忽略且可能含明文的环境文件，只显示编号和状态。
 - [本地环境配置检查](docs/scan.md) 可在普通用户终端运行 `devkey scan --compare .env.example .env`。按行定位缺项、重复项和可能的明文值。项目根目录执行 `devkey scan --project` 可检查子项目、GitHub Actions 引用、Wrangler 配置和相关依赖。默认只读且不输出变量名、原值及密钥库地址。可单独[生成含字段名的配置草稿](docs/scan.md#生成配置草稿)。
-- [1Password 与 Bitwarden](docs/vault.md) 可从正式 shipkey.json 生成分环境的引用文件或字段清单，检查本地文件是否匹配，并脱敏显示官方 CLI 报告的状态。支持[按模板选择字段、逐行检查引用及核对 ShipKey 清单](docs/vault-review.md)。不从密钥库取回或同步实际值。
-- [Mac 上的 1Password 首次写入](docs/op-create.md)支持检查账号与库，再由操作者在终端确认并输入一个新值。只创建一条新记录，同名即停止。仅使用虚构客户端验证了写入流程，尚未在真实账号上验收。
+- [1Password 与 Bitwarden](docs/vault.md) 可从正式 shipkey.json 生成分环境的引用文件或字段清单，检查本地文件是否匹配，并脱敏显示官方 CLI 报告的状态。支持[按模板选择字段、逐行检查引用及核对 ShipKey 清单](docs/vault-review.md)。这些映射和检查命令不从密钥库取回或同步实际值。
+- [Mac 上的 1Password 首次写入](docs/op-create.md)支持检查账号与库，再由操作者在终端确认并输入一个新值。只创建一条新记录，同名即停止。[替换已有单字段条目](docs/op-replace.md)需指定条目 ID，并分别确认读取完整条目和覆盖目标字段。仅使用虚构客户端验证了写入流程，尚未在真实账号上验收。
 - [密钥轮换进度](docs/rotation.md) 可按字段找出 GitHub 和 Workers 中受影响的名称，记录分发进度、测试与撤销结果，支持中断后继续。实际密钥操作由使用者完成。
 - [GitHub Actions 和 Workers 目标检查](docs/destinations.md) 支持来源字段重命名，按名称清单定位缺项。不会修改目标或验证远程密钥值。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从默认钥匙串获取。可[在 Mac 终端离线新增、替换和移除测试密钥](docs/catalog.md#在-mac-管理模型密钥)。读取支持 CLI、Codex 和[单次本机 HTTP 请求](docs/catalog.md#让本机-http-客户端读取一次)。默认关闭，不支持通用转发。
