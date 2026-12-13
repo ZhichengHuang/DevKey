@@ -20,6 +20,11 @@ fn sample(id: libc::clockid_t) -> Result<Duration> {
     Ok(Duration::new(ts.tv_sec.try_into()?, ts.tv_nsec.try_into()?))
 }
 
+/// Monotonic elapsed time including sleep, for ephemeral diagnostics.
+pub fn continuous_time() -> Result<Duration> {
+    sample(CLOCKS.0)
+}
+
 pub(crate) fn suspended() -> Result<Duration> {
     // Bracket the awake sample so scheduling delays between the two
     // reads cannot be mistaken for a wake event.

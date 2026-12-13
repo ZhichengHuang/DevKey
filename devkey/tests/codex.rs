@@ -107,12 +107,74 @@ fn codex_discovers_and_calls_devkey() {
     BufReader::new(session.children.last_mut().unwrap().stdout.take().unwrap())
         .read_line(&mut address)
         .unwrap();
-    let address = address.trim().parse().unwrap();
+    let address: std::net::SocketAddr = address.trim().parse().unwrap();
     let pairing = command(bin).arg("pairing").output().unwrap();
     assert!(pairing.status.success());
     let pairing = String::from_utf8(pairing.stdout).unwrap();
     let (mac, pin) = pairing.trim().split_once('.').unwrap();
     let post = |p: &Value| encrypted(pin, address, p, 200);
+    let check_bridge = |port: u16, status: &str, read: bool| {
+        let result = command(bin)
+            .args(["bridge-check", "--local-port", &port.to_string()])
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.success(), status == "verified", "{result:?}");
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let age = &report["lastInboxSeconds"];
+        assert!(if read {
+            age.as_u64().is_some_and(|v| v <= 300)
+        } else {
+            age.is_null()
+        });
+        assert_eq!(
+            report,
+            json!({"version":1,"preview":true,"route":"local","status":status,"lastInboxSeconds":age})
+        );
+    };
+    check_bridge(address.port(), "verified", false);
+    let wrong = signed(
+        &approver,
+        "inbox",
+        &format!("{}:{}", devkey::now(), devkey::random()),
+        "forged",
+    );
+    encrypted(pin, address, &wrong, 403);
+    check_bridge(address.port(), "verified", false);
+    let fake = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = fake.local_addr().unwrap().port();
+    let worker = thread::spawn(move || {
+        let (mut conn, _) = fake.accept().unwrap();
+        let mut headers = BufReader::new(&conn);
+        let mut length = 0;
+        for line in (&mut headers).lines() {
+            let line = line.unwrap().to_ascii_lowercase();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(size) = line.strip_prefix("content-length: ") {
+                length = size.parse::<usize>().unwrap();
+            }
+        }
+        assert!((1..=4096).contains(&length));
+        let mut bytes = vec![0; length];
+        std::io::Read::read_exact(&mut headers, &mut bytes).unwrap();
+        let challenge: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(challenge.as_object().unwrap().len(), 1);
+        assert!(challenge["noise"].is_string());
+        // A 200 echo with valid headers and a syntactically valid packet must fail.
+        write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").unwrap();
+        conn.write_all(&bytes).unwrap();
+    });
+    check_bridge(port, "unverified", false);
+    worker.join().unwrap();
+    // Even with the actual public key, an outsider cannot arm a check.
+    let (packet, _) = devkey_protocol::wire::start(
+        pin,
+        format!("devkey.bridge.check.v1\n{}", devkey::random()).as_bytes(),
+    )
+    .unwrap();
+    support::raw_post(address, &serde_json::to_value(packet).unwrap(), 403);
 
     let profile = include_str!("../codex/grant.example.toml").replace(
         r#""/absolute/path/to/DevKey/devkey/target/debug/devkey""#,
@@ -160,6 +222,7 @@ fn codex_discovers_and_calls_devkey() {
                 &nonce,
                 &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
             ));
+            check_bridge(address.port(), "verified", true);
             assert!(!inbox.to_string().contains("dk1-"));
             let s: devkey::Scope =
                 serde_json::from_value(inbox["grants"][0]["scope"].clone()).unwrap();
@@ -1100,6 +1163,10 @@ fn codex_discovers_and_calls_devkey() {
         assert!(command(bin).arg("stop").output().unwrap().status.success());
         report(true);
         doctor("stopped", None);
+        check_bridge(address.port(), "stopped", false);
+        println!(
+            "Phone bridge check: encrypted loopback verified, forged inbox and echo refused, signed read observed, stop detected."
+        );
         println!(
             "Codex doctor: user TOML matched, six profile errors and missing profile refused, stop detected, files unchanged."
         );

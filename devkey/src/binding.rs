@@ -22,7 +22,7 @@ pub fn describe(manager: &Manager<Executor>, identity: &Identity) -> Value {
         "binding":manager.codex_binding(&identity.public(),&contract)})
 }
 
-async fn connect(sock: &Path, system: bool) -> Result<BufReader<UnixStream>> {
+pub(super) async fn connect(sock: &Path, system: bool) -> Result<BufReader<UnixStream>> {
     let peer = UnixStream::connect(sock).await.context(
         "DevKey service unavailable. Check the selected mode and start its background service.",
     )?;

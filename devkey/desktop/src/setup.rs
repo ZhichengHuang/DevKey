@@ -17,6 +17,7 @@ pub fn panel(
     let confirm = signal(None::<(Action, String, String)>);
     let config_hash = signal(String::new());
     let network_hash = signal(String::new());
+    let bridge_feedback = signal(false);
     let codex_feedback = signal(false);
     let fingerprint = signal(String::new());
     let (tx, rx) = mpsc::channel::<Result<Output, String>>();
@@ -70,7 +71,12 @@ pub fn panel(
         if running.get() {
             return;
         }
+        let pair = qr.get();
         qr.set(None);
+        bridge_feedback.set(matches!(
+            action,
+            Some(Action::CheckBridge | Action::CheckHttps | Action::Qr)
+        ));
         codex_feedback.set(matches!(
             action,
             Some(Action::ReviewedCopy | Action::Doctor | Action::Mcp)
@@ -146,6 +152,16 @@ pub fn panel(
                     services::replace_preview(&id, &new_keys)
                 }
                 (Some(Action::ReplacePhone), _) => Err("系统模式需要管理员重新审核".into()),
+                (Some(Action::CheckBridge), _) => services::check_bridge(system, None),
+                (Some(Action::CheckHttps), _) => match pair {
+                    Some(p)
+                        if p.system() == system
+                            && p.host() == bridge.trim().to_ascii_lowercase() =>
+                    {
+                        services::check_bridge(system, Some(&p))
+                    }
+                    _ => Err("域名或模式已变更，请重新核对二维码。".into()),
+                },
                 (Some(Action::Qr), _) => (|| {
                     let raw = super::request(system, "pairing").ok_or("请先启用授权服务")?;
                     let state = super::request(system, "status").ok_or("无法确认授权服务状态")?;
@@ -218,6 +234,7 @@ pub fn panel(
             },
         )
     };
+    let https_check = action.clone();
     let show_qr = action.clone();
     let env_action = action.clone();
     let init = action.clone();
@@ -305,12 +322,15 @@ pub fn panel(
             )
             .child(reminders.panel(system.get(),running))
             .child(text("扫码连接 iPhone").text_size(px(17.)))
+            .child(view().flex_row().child(action("检查本机手机桥",Some(Action::CheckBridge))))
+            .child(text("本机检查仅访问回环地址。显示二维码后，可单独检查 HTTPS 域名。").text_color(move ||theme().muted_foreground))
             .child(
                 input()
                     .value(move || bridge_host.get())
                     .placeholder("桥接域名，如 mac.example.com")
                     .on_change(move |s: &str| {
                         qr.set(None);
+                        bridge_feedback.set(false);
                         bridge_host.set(s.to_owned());
                     })
                     .px_3()
@@ -327,10 +347,13 @@ pub fn panel(
                     view()
                         .gap_2()
                         .child(crate::qr::display(qr.get().unwrap()))
+                        .child(text("仅在确认域名归你管理后点击。Mac 将向该域名发送一次加密检查请求。"))
+                        .child(view().flex_row().child(https_check("检查二维码中的 HTTPS 域名",Some(Action::CheckHttps))))
                         .child(button().p_2().on_press(move || qr.set(None)).child(text("隐藏二维码")))
                 },
             ))
             .child(view().flex_row().child(action("复制配对码", Some(Action::Pairing))))
+            .child(when(move ||bridge_feedback.get(),move ||text(move ||message.get()).text_color(move ||theme().muted_foreground)))
             .child(text("接入 Codex").text_size(px(17.)))
             .child(when(move ||system.get(),move ||{
                 view().gap_2()

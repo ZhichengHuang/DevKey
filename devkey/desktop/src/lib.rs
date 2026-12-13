@@ -362,6 +362,9 @@ mod tests {
         h.wait_for("推送环境 · production  /  点击切换").unwrap();
         h.wait_for("创建网络测试示例").unwrap();
         h.wait_for("复制 Codex 配置").unwrap();
+        h.press("检查本机手机桥").unwrap();
+        h.wait_for("请使用已安装的 DevKey.app 及包内辅助程序。")
+            .unwrap();
         h.press("Codex 接入自检").unwrap();
         h.wait_for("请使用已安装的 DevKey.app 及包内辅助程序。")
             .unwrap();

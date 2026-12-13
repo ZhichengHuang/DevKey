@@ -1,7 +1,9 @@
 #![cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 //! Only the app can request registration. macOS owns the consent prompt.
 use std::{env, fs, path::PathBuf, process::Command};
+mod bridge;
 mod codex;
+pub(super) use bridge::check as check_bridge;
 #[path = "../../codex_config.rs"]
 mod codex_config;
 #[path = "../../install.rs"]
@@ -28,6 +30,8 @@ pub enum Action {
     Mcp,
     ReviewedCopy,
     Doctor,
+    CheckBridge,
+    CheckHttps,
 }
 #[derive(Copy, Clone, PartialEq, Debug)]
 enum State {

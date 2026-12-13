@@ -7,7 +7,7 @@ const DIGEST: &str = "请填写审查记录中的两个小写 SHA-256。未安�
 const FAILED: &str = "未能核对系统策略。请检查摘要、服务版本、手机状态和未结束的任务。";
 const DIAGNOSTIC: &str = "无法完成自检。请检查当前模式、应用版本与辅助程序。";
 
-fn command(binary: &Path, system: bool) -> Command {
+pub(super) fn command(binary: &Path, system: bool) -> Command {
     let mut cmd = Command::new(binary);
     cmd.current_dir("/")
         .env_clear()

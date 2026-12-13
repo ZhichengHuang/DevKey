@@ -21,6 +21,7 @@ use tokio::{
 
 mod approval_wait;
 mod binding;
+mod bridge_check;
 #[path = "../codex_config.rs"]
 mod codex_config;
 mod deploy;
@@ -105,6 +106,7 @@ struct Server {
     home: PathBuf,
     authority: Arc<Mutex<Manager<Executor>>>,
     identity: Identity,
+    checks: Mutex<bridge_check::Checks>,
 }
 type Shared = Arc<Server>;
 
@@ -158,10 +160,33 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
         state
     };
     match req["kind"].as_str() {
+        Some("bridge-check") if req == json!({"kind":"bridge-check"}) => {
+            let status = manager.snapshot();
+            shared.checks.lock().await.begin(
+                session,
+                &shared.identity,
+                &status,
+                devkey::continuous_time()?,
+            )
+        }
         Some("phone") => {
             let packet: Envelope = serde_json::from_value(req["body"].clone())?;
             let (data, reply) = shared.identity.open(&packet)?;
-            let response = manager.phone(serde_json::from_slice(&data)?, now())?;
+            // A check never reaches the phone parser or the grant manager.
+            if let Some(nonce) = data.strip_prefix(bridge_check::PREFIX) {
+                shared
+                    .checks
+                    .lock()
+                    .await
+                    .consume(session, nonce, devkey::continuous_time()?)?;
+                return Ok(serde_json::to_value(reply.seal(bridge_check::ACK)?)?);
+            }
+            let phone: devkey::Phone = serde_json::from_slice(&data)?;
+            let inbox = phone.action == "inbox";
+            let response = manager.phone(phone, now())?;
+            if inbox {
+                shared.checks.lock().await.last_read = devkey::continuous_time().ok();
+            }
             Ok(serde_json::to_value(
                 reply.seal(&serde_json::to_vec(&response)?)?,
             )?)
@@ -324,6 +349,7 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
         Ok(())
     }
     .await;
+    shared.checks.lock().await.close(&session);
     shared.authority.lock().await.finish(&session);
     result
 }
@@ -466,6 +492,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         home: home.into(),
         authority: Arc::new(Mutex::new(manager)),
         identity,
+        checks: Mutex::default(),
     });
     let watchdog = shared.clone();
     tokio::spawn(async move {
@@ -525,7 +552,7 @@ async fn one(sock: &Path, body: Value) -> Result<Value> {
     }
     Ok(reply["result"].clone())
 }
-// No generic RPC forwarding. Only authenticated inbox and confirmation reads and signed decisions.
+// No generic RPC forwarding. Only sealed phone traffic and locally armed, single-use checks.
 async fn bridge(sock: PathBuf, port: u16) -> Result<()> {
     // Reserve most local socket slots for Codex and the emergency controls.
     let requests = Arc::new(Semaphore::new(6));
@@ -1098,6 +1125,7 @@ async fn main() -> Result<()> {
         "notify" => notify::run(&sock, &args[1..], None).await?,
         "notify-attached" => notify::run(&sock, &args[1..], Some(system)).await?,
         "serve" => serve(&home, system).await?,
+        "bridge-check" => bridge_check::run(&sock, system, &args[1..]).await?,
         "bridge" => {
             bridge(
                 sock,
@@ -1170,7 +1198,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--local-port PORT | --https HOST] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

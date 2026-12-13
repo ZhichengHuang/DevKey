@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub mod alerts;
 pub mod catalog;
 mod clock;
+pub use clock::continuous_time;
 mod discovery;
 pub use discovery::{discovery_tool, system_capabilities};
 mod environments;
