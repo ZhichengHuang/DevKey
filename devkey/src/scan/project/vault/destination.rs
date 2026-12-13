@@ -3,6 +3,9 @@
 //! Never read a value from a vault, spawn a CLI or treat a name match as sync.
 use super::*;
 
+mod rotation;
+pub(super) use rotation::run as rotation;
+
 const MAPPING: &str = "Check the selected target in shipkey.json. Use an exact destination, distinct names and configured fields from this environment.";
 const INPUT: &str = "Expected a bounded JSON name list from gh secret list --json name or wrangler secret list --format json. Do not supply values.";
 
@@ -92,6 +95,7 @@ impl Target {
 
 struct Selection {
     names: Vec<String>,
+    sources: Vec<String>,
     aliases: usize,
     direct: usize,
     fields: usize,
@@ -101,11 +105,11 @@ fn select(
     config: &Value,
     backend: Backend,
     env: &str,
+    plan: &Plan<'_>,
     kind: &str,
     dest: &str,
     target: Target,
 ) -> Result<Selection> {
-    let plan = plan(config, backend, env)?;
     let targets = config["targets"][kind].as_object().context(MAPPING)?;
     if target == Target::GitHub {
         ensure!(
@@ -141,6 +145,7 @@ fn select(
     let mut seen = BTreeSet::new();
     let mut used = BTreeSet::new();
     let mut names = Vec::new();
+    let mut sources = Vec::new();
     let mut aliases = 0;
     let mut direct = 0;
     for (name, source) in pairs {
@@ -163,10 +168,12 @@ fn select(
         };
         aliases += usize::from(name != field);
         used.insert(field);
+        sources.push(field.to_owned());
         names.push(canonical);
     }
     Ok(Selection {
         names,
+        sources,
         aliases,
         direct,
         fields: used.len(),
@@ -176,8 +183,9 @@ fn select(
 pub(super) fn run(audit: bool, env: &str, kind: &str, dest: &str) -> Result<()> {
     let target = Target::select(kind, dest)?;
     let (config, backend) = active().map_err(|_| anyhow::anyhow!(MAPPING))?;
-    let selected =
-        select(&config, backend, env, kind, dest, target).map_err(|_| anyhow::anyhow!(MAPPING))?;
+    let plan = plan(&config, backend, env).map_err(|_| anyhow::anyhow!(MAPPING))?;
+    let selected = select(&config, backend, env, &plan, kind, dest, target)
+        .map_err(|_| anyhow::anyhow!(MAPPING))?;
     let mut result = json!({"backend":backend.name(),"target":kind,"requiredNames":selected.names.len(),
         "sourceFields":selected.fields,"renamed":selected.aliases,"directReferences":selected.direct,
         "checkedNames":audit,"sourceIdentityVerified":false,"valuesVerified":false,"changed":false});

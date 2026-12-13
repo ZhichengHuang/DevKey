@@ -621,3 +621,275 @@ fn shipkey_list_requires_complete_groups_scope_and_explicit_text_mode() {
         assert!(p.run(&args, bad.as_bytes(), false).stdout.is_empty());
     }
 }
+
+fn rotation_config() -> Value {
+    let mut config = sample();
+    config["rotation"] = json!({"KEY_NAME":{"rotator":"manual","options":{"guide_url":"https://example.invalid/CANARY"}}});
+    config["targets"] = json!({
+       "github":{"owner/a":["A_CANARY"],"owner/b":{"ALIAS":"KEY_NAME","B":"A_CANARY","COPY":"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME"}},
+       "cloudflare":{"test-worker":["A_CANARY","KEY_NAME"]}
+    });
+    config
+}
+const ROTATION: &str = ".devkey-rotation.json";
+const GITHUB: &[u8] = br#"[{"name":"alias"},{"name":"COPY"}]"#;
+const WORKER: &[u8] = br#"[{"name":"KEY_NAME","type":"secret_text"}]"#;
+impl Project {
+    fn rotate(&self, extra: &[&str], input: &[u8], ok: bool) -> Value {
+        let mut args = vec!["rotation", "dev", "KEY_NAME"];
+        args.extend_from_slice(extra);
+        let out = self.run(&args, input, ok);
+        if !ok {
+            assert!(out.stdout.is_empty());
+            return Value::Null;
+        }
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["operatorReported"], true);
+        assert_eq!(report["remoteChangedByDevKey"], false);
+        assert_eq!(report["valuesVerified"], false);
+        report
+    }
+}
+
+#[test]
+fn rotation_resumes_partial_alias_updates_and_requires_test_before_retirement() {
+    let p = Project::new();
+    let config = rotation_config();
+    p.configure(&config);
+    let path = p.0.join(ROTATION);
+    let plan = p.rotate(&[], b"", true);
+    assert_eq!(
+        plan["targets"],
+        json!([
+            {"kind":"github","step":"target-1","destinationPosition":2,"namePositions":[1,3],"recorded":false},
+            {"kind":"cloudflare","step":"target-2","destinationPosition":1,"namePositions":[2],"recorded":false}
+        ])
+    );
+    assert!(!path.exists());
+    let start = p.rotate(&["start"], b"", true);
+    assert_eq!(start["next"], json!(["saved"]));
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    let id = start["run"].as_str().unwrap();
+    let record = |step: &str, bytes: &[u8], ok| p.rotate(&["record", id, step], bytes, ok);
+    p.rotate(&["start"], b"", false);
+    p.rotate(&["record", "wrong", "saved"], b"", false);
+    record("target-1", GITHUB, false);
+    assert_eq!(
+        record("saved", b"", true)["next"],
+        json!(["target-1", "target-2"])
+    );
+    record("saved", b"", false);
+    record("retired", b"", false);
+    record(
+        "target-2",
+        br#"[{"name":"key_name","type":"secret_text"}]"#,
+        false,
+    );
+    record("target-2", GITHUB, false);
+    let partial = record("target-2", WORKER, true);
+    assert_eq!(partial["next"], json!(["target-1"]));
+    let saved = fs::read_to_string(&path).unwrap();
+    for invalid in [
+        "CANARY",
+        "KEY_NAME",
+        "op://",
+        "alias",
+        "test-worker",
+        "Demo Vault",
+        "example.invalid",
+        "owner/",
+    ] {
+        assert!(!saved.contains(invalid));
+    }
+    record("target-1", br#"[{"name":"ALIAS"}]"#, false);
+    record(
+        "target-1",
+        br#"[{"name":"ALIAS","value":"CANARY"},{"name":"COPY"}]"#,
+        false,
+    );
+    record("tested", b"", false);
+    record("target-2", WORKER, false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    assert_eq!(p.rotate(&[], b"", true), partial);
+    assert_eq!(record("target-1", GITHUB, true)["next"], json!(["tested"]));
+    record("retired", b"", false);
+    assert_eq!(record("tested", b"", true)["next"], json!(["retired"]));
+    assert_eq!(record("retired", b"", true)["checklistComplete"], true);
+    record("retired", b"", false);
+    p.rotate(&["start"], b"", false);
+    assert_eq!(
+        fs::read(p.0.join("shipkey.json")).unwrap(),
+        serde_json::to_vec(&config).unwrap()
+    );
+}
+
+#[test]
+fn rotation_cloudflare_distinguishes_immediate_invalidation_and_manual_override() {
+    let p = Project::new();
+    let mut c = sample();
+    c["backend"] = json!("bitwarden");
+    c["targets"] = json!({});
+    c["rotation"] = json!({"KEY_NAME":{"rotator":"cloudflare","admin_field":"A_CANARY","options":{"account_id":"a".repeat(32)}}});
+    p.configure(&c);
+    let manual = p.rotate(&["--manual"], b"", true);
+    assert_eq!(manual["oldValueInvalidatedOnRoll"], false);
+    let start = p.rotate(&["start"], b"", true);
+    assert_eq!(start["next"], json!(["rolled-and-saved"]));
+    for flag in ["accountScope", "adminField", "oldValueInvalidatedOnRoll"] {
+        assert_eq!(start[flag], true);
+    }
+    let id = start["run"].as_str().unwrap();
+    p.rotate(&["--manual"], b"", false);
+    p.rotate(&["record", id, "saved"], b"", false);
+    let result = p.rotate(&["record", id, "rolled-and-saved"], b"", true);
+    assert_eq!(result["next"], json!(["tested"]));
+    assert_eq!(
+        p.rotate(&["record", id, "tested"], b"", true)["next"],
+        json!([])
+    );
+    p.rotate(&["record", id, "retired"], b"", false);
+}
+
+#[test]
+fn rotation_rejects_mixed_scopes_unsafe_journals_and_configuration_drift() {
+    let p = Project::new();
+    let c = rotation_config();
+    let path = p.0.join(ROTATION);
+    for spec in [
+        json!({"rotator":"manual","options":{"guide_url":"file:///CANARY"}}),
+        json!({"rotator":"cloudflare","options":{"admin_token":"CANARY"}}),
+        json!({"rotator":"cloudflare","options":{"account_id":"CANARY"}}),
+        json!({"rotator":"cloudflare","admin_field":"KEY_NAME"}),
+        json!({"rotator":"cloudflare","admin_field":"UNKNOWN"}),
+        json!({"rotator":"CANARY"}),
+    ] {
+        let mut bad = c.clone();
+        bad["rotation"]["KEY_NAME"] = spec;
+        p.configure(&bad);
+        p.rotate(&["start"], b"", false);
+    }
+    for targets in [
+        json!({"unknown":{"demo":["KEY_NAME"]}}),
+        json!({"github":{"owner/demo":{"KEY_NAME":"WRONG"}}}),
+        json!({"github":{"owner/demo":{"KEY_NAME":"op://Demo Vault/Sample Test API/sample-app-prod/KEY_NAME"}}}),
+        json!({"github":{"owner/demo":{"KEY_NAME":"op://Demo Vault/Other/sample-app-dev/KEY_NAME"}}}),
+        json!({"github":{"owner/demo":["KEY_NAME"],"Owner/Demo":["A_CANARY"]}}),
+    ] {
+        let mut bad = c.clone();
+        bad["targets"] = targets;
+        p.configure(&bad);
+        p.rotate(&["start"], b"", false);
+    }
+    assert!(!path.exists());
+    p.configure(&c);
+    symlink("absent", &path).unwrap();
+    p.rotate(&["start"], b"", false);
+    assert!(path.is_symlink());
+    fs::remove_file(&path).unwrap();
+    let start = p.rotate(&["start"], b"", true);
+    let before = fs::read(&path).unwrap();
+    let other = Project::new();
+    other.configure(&c);
+    fs::copy(&path, other.0.join(ROTATION)).unwrap();
+    other.rotate(&[], b"", false);
+    p.refuses(&["rotation", "dev", "A_CANARY", "--manual"]);
+    let mut drift = c.clone();
+    drift["targets"]["cloudflare"] = json!({});
+    p.configure(&drift);
+    p.rotate(
+        &["record", start["run"].as_str().unwrap(), "saved"],
+        b"",
+        false,
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    p.configure(&c);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    p.rotate(&[], b"", false);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut j: Value = serde_json::from_slice(&before).unwrap();
+    j["journal"]["steps"] = json!(["retired"]);
+    fs::write(&path, serde_json::to_vec(&j).unwrap()).unwrap();
+    p.rotate(&[], b"", false);
+    p.rotate(&["start"], b"", false);
+}
+
+#[test]
+fn rotation_archives_only_completed_receipts_and_never_replays_an_old_run() {
+    let p = Project::new();
+    let mut c = sample();
+    c["targets"] = json!({});
+    p.configure(&c);
+    p.rotate(&[], b"", false);
+    let start = p.rotate(&["--manual", "start"], b"", true);
+    let id = start["run"].as_str().unwrap();
+    let archive = ["--manual", "archive", id];
+    let record = |step| p.rotate(&["--manual", "record", id, step], b"", true);
+    p.rotate(&archive, b"", false);
+    record("saved");
+    record("tested");
+    p.rotate(&archive, b"", false);
+    record("retired");
+    let data = fs::read(p.0.join(ROTATION)).unwrap();
+    let path = p.0.join(format!(".devkey-rotation-{id}.json"));
+    fs::write(&path, "CANARY").unwrap();
+    p.rotate(&archive, b"", false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "CANARY");
+    assert_eq!(fs::read(p.0.join(ROTATION)).unwrap(), data);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(p.rotate(&archive, b"", true)["archived"], true);
+    assert!(!p.0.join(ROTATION).exists());
+    assert_eq!(fs::read(path).unwrap(), data);
+    let new = p.rotate(&["--manual", "start"], b"", true);
+    assert_ne!(new["run"], id);
+    p.rotate(&["--manual", "record", id, "saved"], b"", false);
+    p.rotate(&archive, b"", false);
+    assert_eq!(p.rotate(&["--manual"], b"", true), new);
+}
+
+#[test]
+fn rotation_concurrent_progress_never_accepts_the_same_receipt_twice() {
+    let p = Project::new();
+    p.configure(&rotation_config());
+    let start = p.rotate(&["start"], b"", true);
+    let id = start["run"].as_str().unwrap();
+    let launch = || {
+        Command::new(
+            std::env::var_os("DEVKEY_TEST_HELPER")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_devkey").into()),
+        )
+        .env_clear()
+        .current_dir(&p.0)
+        .args([
+            "vault", "rotation", "dev", "KEY_NAME", "record", id, "saved",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+    };
+    let lock = fs::File::open(&p.0).unwrap();
+    lock.try_lock().unwrap();
+    assert!(!launch().wait().unwrap().success());
+    drop(lock);
+    let children = (0..6).map(|_| launch()).collect::<Vec<_>>();
+    let mut successes = 0;
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        if output.status.success() {
+            successes += 1;
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap()["recorded"],
+                json!(["saved"])
+            );
+        } else {
+            assert!(output.stdout.is_empty())
+        }
+    }
+    assert_eq!(successes, 1);
+    assert_eq!(p.rotate(&[], b"", true)["recorded"], json!(["saved"]));
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 2);
+}
