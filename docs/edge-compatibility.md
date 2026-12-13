@@ -79,7 +79,7 @@ node check-pool.cjs /path/to/trusted/shipkey
 node checks/shipkey-pools.cjs /path/to/trusted/shipkey /path/to/devkey-pools /path/to/unpacked/edge
 ```
 
-只比较相同条件下的首选成员。当前 Worker 默认不选 paid，配置变更需要重新核实部署摘要，静态模式更新摘要需要重新部署。两种模式均未支持自动冷却或失败后切换成员。两侧签发策略、可用额度、实际账户、KV 跨地区一致性与服务商费用均未通过该测试验证。
+只比较相同条件下的首选成员。当前 Worker 默认不选 paid，配置变更需要重新核实部署摘要，静态模式更新摘要需要重新部署。两种模式均不在同一次请求内换成员重试。两侧签发策略、可用额度、实际账户、KV 跨地区一致性与服务商费用均未通过该测试验证。
 
 ## D1 轮换
 
@@ -88,6 +88,26 @@ node checks/shipkey-pools.cjs /path/to/trusted/shipkey /path/to/devkey-pools /pa
 ```sh
 node check-registry.cjs /path/to/trusted/shipkey /path/to/devkey-pools
 ```
+
+## 后续请求跳过冷却成员
+
+静态和 D1 模式均可按 [POOL.md](../edge/POOL.md#可选的成员冷却) 开启单实例冷却。在已核验的网关解包目录运行下列命令。使用 Node 24 和本地 Miniflare。
+
+```sh
+node check-cooldown.cjs /path/to/trusted/shipkey
+```
+
+原版 readVerdict、coolDown 和 rankMembers 负责预测排序。只允许与 DevKey 相同的非付费成员，按测试场景在 D1 版本变化时清空对照状态。共 66 次请求，56 次各转发一次，没有自动重放。另核对其中 56 次的原版选择与预期，包括没有可用成员时的拒绝。两个 56 的统计口径不同，原版对照跳过冷却开关关闭、无效和已撤销请求。并发场景里，较晚的密钥拒绝会使前一个未返回的成功响应也无法释放。
+
+要逐项核对冷却时长，在 DevKey 源码根目录先运行 `cargo test --locked --manifest-path edge/Cargo.toml` 准备依赖，再运行下列命令。脚本会校验原版文件摘要，使用原版 readVerdict 生成模拟数据，在临时目录复制 Rust 网关及依赖源码，使用锁文件离线编译单项集成测试。运行结束清理临时目录。无需服务商凭据。
+
+```sh
+node checks/shipkey-verdicts.cjs /path/to/trusted/shipkey
+```
+
+240 个样本的冷却时长或无冷却判定一致。包含三个固定时间点上 8 个状态码与 8 种错误正文的组合，以及 48 组 Retry-After 和重置时间用例。这里核对的是冷却判定，不包含 HTTP 实际请求。
+
+DevKey 限制错误正文前缀和等待时间，日期解析只接受规定格式，且冷却按部署、整份签名配置与槽位隔离。原版按池名和成员名保存状态。配置轮换、限时读取或边界输入可能产生不同结果，未实现跨实例共享。没有接入真实服务商或测试计费行为。
 
 ## 复测命令
 

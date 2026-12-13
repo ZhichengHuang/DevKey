@@ -53,7 +53,7 @@ cargo test --locked --manifest-path deploy/pools/Cargo.toml
 node checks/shipkey-pools.cjs /path/to/trusted/shipkey "$bin"
 ```
 
-第二条需要 Node 24 和已核实的 [ShipKey 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)。脚本先校验 pools.ts 与 token.ts 摘要，再用原版签名、验签、选池、冷却和排序函数，配合临时密钥和虚构配置，对照四个服务商与来源组合、96 个候选顺序及四次命令拒绝。测试不包含真实配额、自动冷却、KV 存储、在线热更新或计费。
+第二条需要 Node 24 和已核实的 [ShipKey 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)。脚本先校验 pools.ts 与 token.ts 摘要，再用原版签名、验签、选池、冷却和排序函数，配合临时密钥和虚构配置，对照四个服务商与来源组合、96 个候选顺序及四次命令拒绝。该离线测试不包含真实配额、自动冷却、KV 存储、在线热更新或计费。两种 Worker 的实际冷却检查请看[网关对照说明](../../docs/edge-compatibility.md#后续请求跳过冷却成员)。
 
 
 可再传入经核实的独立网关解压目录，在本地 workerd 中对照真实打包后的 Wasm。按 [edge/README.md](../../edge/README.md#独立包校验) 准备 NODE_PATH 和 Node 24 后在源码根目录执行。

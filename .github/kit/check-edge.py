@@ -21,7 +21,7 @@ def check(file, source, revision, rebuilt=None):
         "README.md", "PHONE.md", "STREAM.md", "check.cjs", "check-phone.cjs", "check-stream.cjs",
         "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "REALTIME.md", "check-realtime.cjs",
         "wrangler.example.toml", "wrangler.phone.example.toml", "migrations/0001_phone.sql",
-        "wrangler.pool.example.toml", "POOL.md", "check-pool.cjs",
+        "wrangler.pool.example.toml", "POOL.md", "check-pool.cjs", "check-cooldown.cjs",
         "wrangler.registry.example.toml", "check-registry.cjs", "REGISTRY.md", "pool-migrations/0001_pool.sql",
     )}
     expected["LICENSE"] = (source / "LICENSE").read_bytes()
@@ -46,10 +46,11 @@ def check(file, source, revision, rebuilt=None):
             registry = name == "wrangler.registry.example.toml"
             assert variables["GATEWAY_HOST"] not in hosts
             assert variables["POOL_ORIGIN"] == "test" and variables["POOL_ALLOW_PAID"] == "false"
+            assert variables["POOL_COOLDOWN"] == "off"
             pins = {"POOL_ISSUER_ED25519", "POOL_SIGNER_ED25519"}
             pins.update({"POOL_REGISTRY_ID", "POOL_MINIMUM_AT_MS"} if registry else {"POOL_DOCUMENT_SHA256"})
             assert set(variables) == pins | {"CATALOG_STATE", "GATEWAY_HOST", "ENVIRONMENT",
-                                             "PROVIDER", "POOL_ORIGIN", "POOL_ALLOW_PAID"}
+                                             "PROVIDER", "POOL_ORIGIN", "POOL_ALLOW_PAID", "POOL_COOLDOWN"}
             assert len({variables[p] for p in pins}) == len(pins)
             assert all(variables[p].startswith("REPLACE_WITH_") for p in pins)
             assert {r["name"] for r in config["ratelimits"]} == {"INGRESS_LIMIT", "CATALOG_LIMIT"}
@@ -132,7 +133,7 @@ def test_rebuilt(file, source, revision, rebuilt):
 
 def negative_checks(file, source, revision):
     with zipfile.ZipFile(file) as z:
-        for bad in ("omit", "extra", "duplicate", "registry", "migration", "pool", "realtime", "sql", "wasm", "mode", "manifest", "revision"):
+        for bad in ("omit", "extra", "duplicate", "cooldown", "registry", "migration", "pool", "realtime", "sql", "wasm", "mode", "manifest", "revision"):
             blob = io.BytesIO()
             with zipfile.ZipFile(blob, "w") as out:
                 for original in z.infolist():
@@ -140,6 +141,8 @@ def negative_checks(file, source, revision):
                     data = z.read(original)
                     if bad == "omit" and item.filename == "PHONE.md":
                         continue
+                    if bad == "cooldown" and item.filename in {"wrangler.pool.example.toml", "wrangler.registry.example.toml"}:
+                        data = data.replace(b'POOL_COOLDOWN = "off"', b'POOL_COOLDOWN = "isolate"')
                     if bad == "registry" and item.filename == "wrangler.registry.example.toml":
                         data = data.replace(b"disabled", b"pool-registry")
                     if bad == "migration" and item.filename == "pool-migrations/0001_pool.sql":

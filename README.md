@@ -46,7 +46,7 @@
 - [实时文本 WebSocket](edge/REALTIME.md)每条连接只接受一次 OpenAI 文本生成，逐条复核授权，空闲时也检查撤销。使用独立签发方和专用模型，可能收费，默认关闭。见[11 组上游对照](docs/edge-compatibility.md#11-组实时连接对照)。
 - [从整包源码重编网关](docs/edge-compatibility.md#从整包复核)可在独立的 Linux 主机核对 ZIP 里的 Wasm、JavaScript 和包描述文件，不需要线上服务凭据。
 - [独立 Cloudflare 只读网关](edge/README.md)验证 ShipKey sk1 和 KV 撤销快照后，向预先绑定的 OpenAI 或 Anthropic 查询第一页模型 ID。默认关闭，独立签发方和密钥需单独配置。已在 workerd 中用原版签发、撤销函数与模拟服务商验证。迁移前请核对[32 组双网关对照和接口差异](docs/edge-compatibility.md)。
-- [离线密钥池检查](deploy/pools/README.md)支持 ShipKey v1 配置验签和候选顺序预演，区分生产池与测试池。pin 可核对[只读密钥池 Worker](edge/POOL.md)的专用绑定名与部署摘要。只读实例按授权选择一个成员，遇错不重试，默认停用。 [D1 热更新](edge/REGISTRY.md)允许管理员在独立部署中轮换已审核的成员，支持并发发布冲突检查和永久停用。
+- [离线密钥池检查](deploy/pools/README.md)支持 ShipKey v1 配置验签和候选顺序预演，区分生产池与测试池。pin 可核对[只读密钥池 Worker](edge/POOL.md)的专用绑定名与部署摘要。只读实例按授权选择一个成员，遇错不重试，默认停用。 [D1 热更新](edge/REGISTRY.md)允许管理员在独立部署中轮换已审核的成员，支持并发发布冲突检查和永久停用。两种密钥池均可选用[单实例冷却](edge/POOL.md#可选的成员冷却)，仅影响后续已授权请求。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [Git 提交前检查](docs/scan.md#检查-git-跟踪和忽略状态) 会标出已跟踪或未被忽略且可能含明文的环境文件，只显示编号和状态。
 - [本地环境配置检查](docs/scan.md) 可在普通用户终端运行 `devkey scan --compare .env.example .env`。按行定位缺项、重复项和可能的明文值。项目根目录执行 `devkey scan --project` 可检查子项目、GitHub Actions 引用、Wrangler 配置和相关依赖。默认只读且不输出变量名、原值及密钥库地址。可单独[生成含字段名的配置草稿](docs/scan.md#生成配置草稿)。

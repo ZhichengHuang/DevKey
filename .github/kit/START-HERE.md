@@ -254,6 +254,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 第六种模式可让受信管理员通过独立 D1 轮换已审核的签名密钥池。按 source/edge/REGISTRY.md 运行 `node check-registry.cjs`，按 source/deploy/pools/README.md 验证离线发布命令。只使用 pool-migrations，绝不能指向账号、手机或另一部署的 D1。保持默认关闭。发布记录需在库外留存，停用后请新建部署。
 
+两种密钥池模式可选开启单实例成员冷却。请先在已校验的独立网关解包目录运行 `node check-cooldown.cjs`，详见 source/edge/POOL.md。默认 POOL_COOLDOWN 为 off，启用后会在下一次独立请求中跳过暂时不可用的成员。不会自动重试当前请求。多个运行实例不共享此状态，请保留额度控制。
+
 ## 可选的真实外部请求
 
 模型列表读取默认关闭。未配置 phoneGateway 时，按 source/docs/catalog.md 单独启用后，普通用户预览服务可以在手机批准后向 OpenAI 或 Anthropic 实际发起一次 HTTPS GET，使用 Mac 钥匙串中的测试密钥。请先在隔离设备通过拒绝路径验收。上面的自动化测试使用临时凭据与回环服务器，不需要真实密钥。不要把服务商密钥放在配置、命令参数或 Codex 对话中。
