@@ -73,6 +73,10 @@ wrangler secret list --name "$worker" --format json |
 - audit 只接收一个 JSON 数组，最多 1024 条和 128 KiB。缺项时返回非零及完整缺项位置。空输入、无法解析、重复名称、未知字段或上游返回了其他结构时，检查失败且不输出部分报告。请同时核对上游退出码、分页和权限范围。上游自己的错误信息可能含账号信息。
 - sourceIdentityVerified、valuesVerified 和 changed 在两个命令中始终为 false。此版本不执行远程同步，没有依据判定远程值是否过期。
 
+## 分批处理单个字段
+
+只更换一个字段时，可用 [vault rotation](rotation.md) 检查受影响的目标，按步骤记录进度。目标步骤只核对本次受影响的名称。完整性检查仍可使用本页的 vault audit。
+
 ## 复测
 
 在可信源码根目录用普通用户运行。默认只使用虚构清单。

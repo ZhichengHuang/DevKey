@@ -68,6 +68,10 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 只给一次任务准备少量字段时，按 source/docs/vault-review.md 中的临时示例使用 vault select 和 select-check。vault inspect 会在本机读取指定环境文件的内容。vault inventory 可检查已有的 ShipKey 名称清单。上游实际 list 命令会访问已登录的客户端，示例使用虚构数据。不要提供条目内容或值。
 
+## 轮换演练
+
+按 source/docs/rotation.md 的「离线试跑」使用虚构配置，模拟两个 GitHub 别名和一个 Worker 绑定。遇到名称缺失时，确认已完成的步骤仍保留。vault rotation 只在本机保存进度，不能证明实际值已经同步，不会调用服务商或撤销旧密钥。
+
 ## 核对 GitHub Actions 和 Workers 名称
 
 先按 source/docs/destinations.md 的临时项目示例运行 `vault target` 和 `vault audit`。示例仅使用虚构数据，无需登录。后者读取名称清单，按位置报告缺项，不检查或更改实际值。请勿将密钥值、账号会话或条目导出传给命令。

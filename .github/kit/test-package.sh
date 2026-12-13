@@ -286,6 +286,14 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   python3 -I checks/vault-selection.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in rotation_resumes_partial_alias_updates_and_requires_test_before_retirement \
+      rotation_cloudflare_distinguishes_immediate_invalidation_and_manual_override \
+      rotation_rejects_mixed_scopes_unsafe_journals_and_configuration_drift \
+      rotation_archives_only_completed_receipts_and_never_replays_an_old_run \
+      rotation_concurrent_progress_never_accepts_the_same_receipt_twice; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in github_target_review_matches_aliases_and_environment_bound_references \
       worker_target_preserves_case_and_array_positions_for_both_backends \
       target_refuses_unknown_sources_duplicate_names_and_wrong_cli_shapes; do
