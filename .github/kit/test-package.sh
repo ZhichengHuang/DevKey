@@ -260,6 +260,8 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     "$CARGO_TARGET_DIR/debug/devkey" scan --check --compare .env.example .env.local | jq -e '.checkPassed' >/dev/null
     echo 'Verified redacted local inventory and template comparison on synthetic files.'
   )
+  grep -Fxq 'test binding::reviewed_tests::reviewed_binding_requires_exact_startup_bytes_and_idle_system_authority ... ok' "$work/tests.log"
+  python3 -I checks/shipkey-project.py "$CARGO_TARGET_DIR/debug/devkey"
   # Model key maintenance must reject automation before creating any state.
   (
     export DEVKEY_HOME="$work/no-model-keys"
