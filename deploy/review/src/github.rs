@@ -1,5 +1,5 @@
 //! Public GitHub.com metadata only. The archive stays on the operator's
-//! machine. No token, release command, arbitrary URL or redirect is accepted.
+//! machine. Never send credentials or follow redirects.
 use crate::{LIMIT, now, package, state::Build};
 use anyhow::{Context, Result, ensure};
 use devkey_protocol::deployment::{Rule, WORKFLOW, digest};
@@ -20,8 +20,8 @@ pub struct Origin {
     pub repository_id: u64,
     workflow_id: u64,
     artifact_id: u64,
-    archive_sha256: String,
-    expires: u64,
+    pub archive_sha256: String,
+    pub expires: u64,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -184,7 +184,14 @@ fn unpack(archive: &[u8], sha: &str) -> Result<Vec<u8>> {
 fn fetch(agent: &Agent, url: &str) -> Result<Vec<u8>> {
     let mut response = agent
         .get(url)
-        .header("accept", "application/vnd.github+json")
+        .header(
+            "accept",
+            if url == JWKS {
+                "application/json"
+            } else {
+                "application/vnd.github+json"
+            },
+        )
         .header("user-agent", "DevKey-review/0.1")
         .header("cache-control", "no-cache, no-store")
         .header("accept-encoding", "identity")
@@ -213,12 +220,18 @@ fn fetch(agent: &Agent, url: &str) -> Result<Vec<u8>> {
         .read_to_vec()?)
 }
 
-pub fn verify(rule: &Rule, repo_id: u64, id: u64, raw: &[u8]) -> Result<(Build, Vec<u8>)> {
+const JWKS: &str = "https://token.actions.githubusercontent.com/.well-known/jwks";
+
+pub fn keys() -> Result<Vec<u8>> {
+    fetch(&client(), JWKS)
+}
+
+fn client() -> Agent {
     #[cfg(target_os = "macos")]
     let provider = ureq::tls::TlsProvider::NativeTls;
     #[cfg(not(target_os = "macos"))]
     let provider = ureq::tls::TlsProvider::Rustls;
-    let agent = Agent::config_builder()
+    Agent::config_builder()
         .tls_config(
             TlsConfig::builder()
                 .provider(provider)
@@ -231,7 +244,11 @@ pub fn verify(rule: &Rule, repo_id: u64, id: u64, raw: &[u8]) -> Result<(Build, 
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_global(Some(Duration::from_secs(12)))
         .build()
-        .new_agent();
+        .new_agent()
+}
+
+pub fn verify(rule: &Rule, repo_id: u64, id: u64, raw: &[u8]) -> Result<(Build, Vec<u8>)> {
+    let agent = client();
     from_api(rule, repo_id, id, raw, |url| fetch(&agent, url))
 }
 

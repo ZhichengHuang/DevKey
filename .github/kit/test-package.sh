@@ -80,9 +80,15 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       github::tests::incomplete_or_unavailable_api_never_counts_as_a_match \
       github::tests::pinned_gate_cannot_downgrade_or_export_a_different_origin \
       github::tests::bounded_metadata_get_refuses_stale_redirected_encoded_and_large_replies \
+      oidc::callback::tests::callback_rejects_ambiguous_auth_routes_and_bodies \
+      oidc::tests::oidc_rejects_wrong_keys_claims_and_replayed_challenges \
+      oidc::tests::loopback_proof_requires_live_approval_and_exact_export \
+      oidc::tests::export_acknowledges_only_a_durable_copy_and_respects_concurrent_cancel \
+      oidc_gate_requires_a_separate_receiver_and_forbids_legacy_exports \
       mode_and_repository_pin_are_fixed_without_contacting_github; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  python3 -I .github/kit/check-oidc.py
   echo 'Verified GitHub origin fixtures, snapshot consistency and refusal of offline downgrade.'
   # Run the account operator binary only with a private SQLite test double.
   cargo build --locked --offline --manifest-path deploy/Cargo.toml

@@ -1,6 +1,8 @@
 //! Single-operator accounts artifact review. Does not deploy,
-//! start a listener, execute archive contents or issue credentials.
+//! execute archive contents or issue credentials. Only export-oidc listens
+//! for a single loopback callback after verifying local approval.
 mod github;
+mod oidc;
 mod package;
 mod state;
 use anyhow::{Context, Result, bail, ensure};
@@ -18,6 +20,9 @@ use tempfile::NamedTempFile;
 
 const HELP: &str = "devkey-review init DIR OWNER/REPO HOST WORKER < public-key
 devkey-review init-github DIR OWNER/REPO REPO_ID HOST WORKER < public-key
+devkey-review init-oidc DIR OWNER/REPO REPO_ID HOST WORKER RECEIVER < public-key
+devkey-review check-oidc-keys
+devkey-review export-oidc DIR ID RUN ACTIONS_ZIP
 devkey-review check-github|request-github DIR RUN ACTIONS_ZIP
 devkey-review export-github DIR ID RUN ACTIONS_ZIP
 devkey-review request DIR SHA RUN ATTEMPT ZIP
@@ -83,7 +88,14 @@ fn save(dir: &Path, gate: &Gate) -> Result<()> {
     File::open(dir)?.sync_all()?;
     Ok(())
 }
-fn init(dir: &Path, repo: &str, host: &str, worker: &str, github: Option<u64>) -> Result<()> {
+fn init(
+    dir: &Path,
+    repo: &str,
+    host: &str,
+    worker: &str,
+    github: Option<u64>,
+    receiver: Option<&str>,
+) -> Result<()> {
     ensure!(
         dir.parent().context("parent")?.canonicalize()? == dir.parent().context("parent")?,
         "use canonical parent"
@@ -91,6 +103,9 @@ fn init(dir: &Path, repo: &str, host: &str, worker: &str, github: Option<u64>) -
     let mut gate = Gate::new(repo, host, worker, input()?, now()?)?;
     if let Some(id) = github {
         gate = gate.require_github(id)?;
+    }
+    if let Some(host) = receiver {
+        gate = gate.require_oidc(host)?;
     }
     fs::DirBuilder::new().mode(0o700).create(dir)?;
     private(&fs::symlink_metadata(dir)?, true)?;
@@ -143,7 +158,19 @@ fn run() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("invalid arguments"))
         })
         .collect::<Result<Vec<_>>>()?;
-    let [action, root, rest @ ..] = args.as_slice() else {
+    execute(&args, github::verify, oidc::Exchange::wait)
+}
+fn execute(
+    args: &[String],
+    verify: impl FnOnce(&devkey_protocol::deployment::Rule, u64, u64, &[u8]) -> Result<(Build, Vec<u8>)>,
+    wait: impl FnOnce(oidc::Target) -> Result<oidc::Exchange>,
+) -> Result<()> {
+    if args == ["check-oidc-keys"] {
+        let count = oidc::probe().context(GithubFailure)?;
+        println!("Verified GitHub Actions JWKS transport and {count} supported public keys.");
+        return Ok(());
+    }
+    let [action, root, rest @ ..] = args else {
         bail!(HELP)
     };
     let dir = Path::new(root);
@@ -156,10 +183,13 @@ fn run() -> Result<()> {
         "expected absolute gate path"
     );
     if let ("init", [repo, host, worker]) = (action.as_str(), rest) {
-        return init(dir, repo, host, worker, None);
+        return init(dir, repo, host, worker, None, None);
     }
     if let ("init-github", [repo, id, host, worker]) = (action.as_str(), rest) {
-        return init(dir, repo, host, worker, Some(number(id)?));
+        return init(dir, repo, host, worker, Some(number(id)?), None);
+    }
+    if let ("init-oidc", [repo, id, host, worker, receiver]) = (action.as_str(), rest) {
+        return init(dir, repo, host, worker, Some(number(id)?), Some(receiver));
     }
     ensure!(dir.canonicalize()? == dir, "use the canonical gate path");
     private(&fs::symlink_metadata(dir)?, true)?;
@@ -170,18 +200,29 @@ fn run() -> Result<()> {
         None
     };
     let mut verified_rule = None;
+    let mut exchange = None;
     let package = match (action.as_str(), rest) {
-        ("check-github" | "request-github", [run, path]) | ("export-github", [_, run, path]) => {
+        ("check-github" | "request-github", [run, path])
+        | ("export-github" | "export-oidc", [_, run, path]) => {
             // Snapshot trusted settings before contacting GitHub, then
             // recheck them under the lock. No network I/O inside the lock.
-            let snapshot = load(dir)?;
+            let mut snapshot = load(dir)?;
             let repo_id = snapshot
                 .github_repository_id
                 .context("requires a GitHub gate")?;
             let rule = snapshot.rule();
             let archive = read(Path::new(path), false)?;
-            let verified =
-                github::verify(&rule, repo_id, number(run)?, &archive).context(GithubFailure)?;
+            let run = number(run)?;
+            if action == "export-oidc" {
+                let at = now()?;
+                ensure!(at >= snapshot.last, "clock rollback");
+                snapshot.last = at;
+                let target = snapshot.target(&rest[0], run, &digest(&archive))?;
+                exchange = Some(wait(target)?);
+            } else if action == "export-github" {
+                ensure!(!snapshot.oidc(), "OIDC required");
+            }
+            let verified = verify(&rule, repo_id, run, &archive).context(GithubFailure)?;
             verified_rule = Some(rule);
             Some(verified)
         }
@@ -259,13 +300,17 @@ fn run() -> Result<()> {
             println!("{}", gate.view(id)?);
             return Ok(());
         }
-        ("export" | "export-github", [id, ..], None, Some((b, bytes))) => {
+        ("export" | "export-github" | "export-oidc", [id, ..], None, Some((b, bytes))) => {
             // The destination is derived only after matching a canonical ID.
             // Burn the approval durably BEFORE publishing any artifact. An
             // I/O failure may lose an export but cannot authorize a retry.
             gate.last = now()?;
             ensure!(gate.last >= at, "clock rollback");
-            gate.consume(id, &b)?;
+            if let Some(session) = &exchange {
+                gate.consume_with(id, &b, Some(&session.proof))?;
+            } else {
+                gate.consume(id, &b)?;
+            }
             let target = dir.join(format!("{id}.zip"));
             ensure!(!target.try_exists()?, "output already exists");
             save(dir, &gate)?;
@@ -278,6 +323,10 @@ fn run() -> Result<()> {
                 Ok(())
             };
             publish().context("approval spent, verify output manually")?;
+            drop(lock);
+            if let Some(session) = exchange {
+                session.complete();
+            }
             println!("{}", gate.view(id)?);
             return Ok(());
         }

@@ -327,3 +327,40 @@ fn mode_and_repository_pin_are_fixed_without_contacting_github() {
     assert_eq!(ok(call(&sibling, "open", &[], "")), "[]");
     assert_eq!(t.status(), "pending");
 }
+
+#[test]
+fn oidc_gate_requires_a_separate_receiver_and_forbids_legacy_exports() {
+    let t = Trial::start();
+    let gate = t.dir.with_file_name("identity");
+    let p = public_key(key().verifying_key().to_encoded_point(false).as_bytes()).unwrap();
+    let init = |host: &str| {
+        call(
+            &gate,
+            "init-oidc",
+            &["owner/example", "41", "example.test", "staging", host],
+            &p,
+        )
+    };
+    for host in [
+        "example.test",
+        "bad/path",
+        "https://example.test",
+        "127.0.0.1",
+        "localhost",
+    ] {
+        refused(init(host));
+        assert!(!gate.exists());
+    }
+    ok(init("receiver.example.test"));
+    let state = gate.join("state.json");
+    let before = fs::read(&state).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&before).unwrap()["version"],
+        3
+    );
+    refused(call(&gate, "export-github", &[&t.id, "52", &t.zip], ""));
+    refused(call(&gate, "export", &[&t.id, SHA, "52", "1", &t.zip], ""));
+    refused(call(&gate, "export-oidc", &[&t.id, "52", &t.zip], ""));
+    assert_eq!(fs::read(&state).unwrap(), before);
+    assert_eq!(ok(call(&gate, "open", &[], "")), "[]");
+}

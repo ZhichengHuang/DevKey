@@ -5,18 +5,19 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant devkey-stream; do
+for name in devkey-grant devkey-stream devkey-review; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-两份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+三份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
 - devkey-grant 用于隔离测试池的模型列表申请。请参照 GRANT.md，使用当前目录的绝对路径设置 grant 变量。先执行 `./devkey-grant inspect < profile.json` 离线核对。不要把私钥、授权或用户配置放在本目录。
 - 单次计费生成使用独立的 devkey-grant inspect-text 和 request-text，部署和撤回见 REVIEWED.md。请只用非敏感的测试短句。账号服务可见原文，写入数据库前会加密，服务商可能收费。原审批会话可以在客户端领取前撤回。管理员可按 REVIEWED.md 使用 control-text 生成私有网关初始化、状态、单笔封禁、暂停和按版本恢复的 SQL。旧网关升级用 control-upgrade，状态检查用 check-control，清理核对用 cleanup-query 和 check-cleanup。
 - devkey-stream 用于独立计费网关，步骤见 STREAM.md。请先用 inspect 核对目标，无需签发或使用真实票据。只有另获授权的 send-approved 才能发送请求。此工具不包含签发服务、密钥或默认账号。
+- devkey-review 用于手机批准后导出指定的账号包副本，见 REVIEW.md。选用 GitHub Actions 身份验证时请按 OIDC.md 另建目录。模板 devkey-export.yml.example 默认未启用。仅 export-oidc 会在已批准后临时监听本机回环端口。
 - 各工具的使用说明保留源码版相对链接。可在完整包 source 目录查看对应文档，或按 REVISION 打开 https://github.com/ZhichengHuang/DevKey 中同一提交。委托第三方管理网关时请另行核实其数据及费用政策。
 
-升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载只需删除这两个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
+升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，再删除三个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。

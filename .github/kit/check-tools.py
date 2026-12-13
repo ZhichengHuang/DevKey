@@ -1,5 +1,7 @@
 """Run trusted local builds only. No network, credentials or profile files."""
+import base64
 import json
+import tempfile
 from pathlib import Path
 import subprocess
 import sys
@@ -73,3 +75,18 @@ for enabled in (0, 1):
                              input=json.dumps([dict(success=True, results=[status])]).encode())
     assert checked.returncode == enabled and bool(checked.stdout) == (enabled == 0)
 print("Verified four private gateway control plans, upgrade and recovery guard.")
+
+# Public NIST P-256 generator, never used for a real review.
+point = bytes.fromhex("046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+                      "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+with tempfile.TemporaryDirectory() as tmp:
+    gate = Path(tmp).resolve() / "gate"
+    reviewer = root / "devkey-review"
+    pub = b"dk-review-1." + base64.urlsafe_b64encode(point).rstrip(b"=")
+    init = subprocess.run([reviewer, "init-oidc", gate, "owner/project", "71",
+                           "accounts.example.org", "stage", "receiver.example.org"],
+                          input=pub, capture_output=True, check=True, timeout=10)
+    assert not init.stderr and len(init.stdout.strip()) == 64
+    assert json.loads((gate / "state.json").read_text())["version"] == 3
+    assert subprocess.check_output([reviewer, "open", gate], timeout=10).strip() == b"[]"
+print("Verified the archived review binary creates an inactive OIDC gate offline.")

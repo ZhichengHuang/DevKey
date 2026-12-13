@@ -1,0 +1,42 @@
+# Opt in only after reviewing the same commit as the accounts artifact.
+# Install as .github/workflows/devkey-export.yml. No checkout or cloud secrets.
+name: DevKey reviewed export
+on:
+  workflow_dispatch:
+    inputs:
+      challenge:
+        description: One-time 64-character code displayed by the release machine
+        type: string
+        required: true
+permissions: {}
+jobs:
+  confirm:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    environment: devkey-export
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+    steps:
+      - name: Prove the selected export to the release machine
+        shell: bash
+        env:
+          CHALLENGE: ${{ inputs.challenge }}
+          RECEIVER: ${{ vars.DEVKEY_EXPORT_HOST }}
+        run: |
+          set +x
+          set -euo pipefail
+          [[ "$CHALLENGE" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$RECEIVER" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,63}$ ]]
+          [[ "$ACTIONS_ID_TOKEN_REQUEST_URL" == https://* && "$ACTIONS_ID_TOKEN_REQUEST_URL" == *\?* ]]
+          audience="urn%3Adevkey%3Aaccounts-export%3Av1%3A$CHALLENGE"
+          # Keep both bearers off the command line, disk and logs.
+          token=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+            curl --disable --silent --fail --proto '=https' --max-time 10 --header @- "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$audience" |
+            jq -er '.value | select(type == "string")')
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          [[ "$token" =~ ^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+$ ]]
+          status=$(printf 'Authorization: Bearer %s\n' "$token" |
+            curl --disable --silent --fail --proto '=https' --max-time 65 --header @- --data '' --output /dev/null --write-out '%{http_code}' "https://$RECEIVER/v1/devkey/export")
+          unset token
+          [[ "$status" == 204 ]]

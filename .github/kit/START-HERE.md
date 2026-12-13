@@ -242,7 +242,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## Apple Silicon 命令行工具包
 
-同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant 和 devkey-stream。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。两者使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
+同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream 和 devkey-review。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。三者使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
 
 ## 独立的文本流测试
 
@@ -278,7 +278,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 若需使用自己的域名，在验证包根目录按 source/deploy/README.md 生成站点模板。Rust 工具会为账号服务、Mac 预览桥与可选系统桥生成分开的配置和边缘规则草案，拒绝覆盖旧目录。只做手机配对审批时无须启用账号注册。已有隧道 UUID 时可用 prepare 只生成指定 Mac 的预览桥，多台 Mac 须使用独立隧道。启用前用相同参数运行 check，再用 cloudflared 检查跨主机和跨模式请求。工具只做离线检查，不读取隧道凭据或发布服务。
 
-可选的 iPhone 离线发布审批见 source/deploy/review/README.md。第一段命令会检查发布工具的并发、到期、撤销和构件校验。要用当前包的账号 ZIP 和无界面手机测试签名，请执行该文档的首段联调命令。它仅管理导出的副本，不会直接上线或签发云端凭据。若要在发布端对照 GitHub 公开构建，请按同一文档的 init-github 流程建立单独的目录，并从账号构建页面下载原始构件。验证包内的账号 ZIP 是内部文件，不能代替原始构件。
+可选的 iPhone 离线发布审批见 source/deploy/review/README.md。第一段命令会检查发布工具的并发、到期、撤销和构件校验。要用当前包的账号 ZIP 和无界面手机测试签名，请执行该文档的首段联调命令。它仅管理导出的副本，不会直接上线或签发云端凭据。若要在发布端对照 GitHub 公开构建，请按同一文档的 init-github 流程建立单独的目录，并从账号构建页面下载原始构件。验证包内的账号 ZIP 是内部文件，不能代替原始构件。需要另核验导出工作流身份时，请参照 source/deploy/review/OIDC.md 从 init-oidc 开始。手动工作流仅作为模板提供。
 
 手动部署时可将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。旧站点升级前先把模板中的 [[ratelimits]] 表合入实际配置，核对 AUTH_LIMIT 绑定和独立 namespace_id。缺少该绑定会导致注册与登录返回 503。默认在单个边缘节点上，同一站点的每个 IPv4 地址或 IPv6 /64 网络每分钟共用 30 次注册和登录额度。超限后手机提示稍后再试，退出账号仍可用。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先清空待注册批准、撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
 

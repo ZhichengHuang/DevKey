@@ -1,6 +1,6 @@
 //! One private, fixed rule. The trusted operator owns the directory and
 //! clock. A signature never authorizes a release against another rule.
-use crate::github::Origin;
+use crate::{github::Origin, oidc};
 use anyhow::{Context, Result, ensure};
 use devkey_protocol::deployment::{
     APPROVED, BRANCH, Decision, Receipt, Request, Rule, WORKFLOW, decode_key, digest,
@@ -16,6 +16,8 @@ pub struct Gate {
     version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_repository_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receiver: Option<String>,
     public: String,
     repository: String,
     host: String,
@@ -31,6 +33,8 @@ struct Row {
     origin: Option<Origin>,
     signed: Option<String>,
     used: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    export_run: Option<u64>,
     cancelled: Option<u64>,
 }
 struct Check {
@@ -49,6 +53,7 @@ impl Gate {
         let gate = Self {
             version: 1,
             github_repository_id: None,
+            receiver: None,
             public,
             repository: repository.into(),
             host: host.into(),
@@ -68,6 +73,19 @@ impl Gate {
         self.github_repository_id = Some(id);
         Ok(self)
     }
+    pub fn require_oidc(mut self, receiver: &str) -> Result<Self> {
+        ensure!(
+            self.version == 2 && self.rows.is_empty(),
+            "requires a new GitHub gate"
+        );
+        self.version = 3;
+        self.receiver = Some(receiver.into());
+        self.validate(self.last)?;
+        Ok(self)
+    }
+    pub fn oidc(&self) -> bool {
+        self.version == 3
+    }
     pub fn rule(&self) -> Rule {
         Rule {
             repository: self.repository.clone(),
@@ -79,13 +97,25 @@ impl Gate {
     pub fn validate(&self, at: u64) -> Result<()> {
         ensure!(
             matches!(
-                (self.version, self.github_repository_id),
-                (1, None) | (2, Some(1..))
+                (
+                    self.version,
+                    self.github_repository_id,
+                    self.receiver.as_ref()
+                ),
+                (1, None, None) | (2, Some(1..), None) | (3, Some(1..), Some(_))
             ) && self.last <= at
                 && self.rows.len() <= 4096,
             "unsupported gate, state limit or clock rollback"
         );
         self.rule().validate()?;
+        if let Some(receiver) = &self.receiver {
+            ensure!(receiver != &self.host, "dedicated callback host required");
+            Rule {
+                host: receiver.clone(),
+                ..self.rule()
+            }
+            .validate()?;
+        }
         self.key()?;
         let mut ids = std::collections::HashSet::new();
         for row in &self.rows {
@@ -94,6 +124,8 @@ impl Gate {
                 request.rule == self.rule()
                     && request.created <= self.last
                     && self.github_repository_id == row.origin.as_ref().map(|v| v.repository_id)
+                    && row.export_run.is_some() == (self.oidc() && row.used.is_some())
+                    && row.export_run.is_none_or(|id| id > 0 && id != request.run)
                     && ids.insert(request.id),
                 "inconsistent history"
             );
@@ -201,6 +233,7 @@ impl Gate {
             origin,
             signed: None,
             used: None,
+            export_run: None,
             cancelled: None,
         });
         Ok(value)
@@ -225,7 +258,56 @@ impl Gate {
         self.rows[i].cancelled = Some(self.last);
         Ok(())
     }
+    pub fn target(&self, id: &str, run: u64, archive_hash: &str) -> Result<oidc::Target> {
+        let row = &self.rows[self.index(id)?];
+        let checked = self.check(row, self.last)?;
+        let origin = row.origin.as_ref().context("no origin")?;
+        ensure!(
+            self.oidc()
+                && checked.status == "approved"
+                && checked.request.run == run
+                && origin.archive_sha256 == archive_hash
+                && origin.valid_at(self.last),
+            "no live approval"
+        );
+        let hash = digest(
+            format!(
+                "{}\n{}\n{}",
+                row.request,
+                row.signed.as_ref().context("no decision")?,
+                serde_json::to_string(origin)?
+            )
+            .as_bytes(),
+        );
+        Ok(oidc::Target {
+            repository: self.repository.clone(),
+            repository_id: origin.repository_id,
+            receiver: self.receiver.clone().context("missing receiver")?,
+            sha: checked.request.sha,
+            build_run: run,
+            review_hash: hash,
+            expires: checked.expires.min(origin.expires),
+        })
+    }
     pub fn consume(&mut self, id: &str, expected: &Build) -> Result<()> {
+        self.consume_with(id, expected, None)
+    }
+    pub fn consume_with(
+        &mut self,
+        id: &str,
+        expected: &Build,
+        proof: Option<&oidc::Proof>,
+    ) -> Result<()> {
+        ensure!(self.oidc() == proof.is_some(), "wrong export mode");
+        let run = if let Some(proof) = proof {
+            let origin = expected.origin.as_ref().context("no source")?;
+            Some(proof.run(
+                &self.target(id, expected.run, &origin.archive_sha256)?,
+                self.last,
+            )?)
+        } else {
+            None
+        };
         let i = self.index(id)?;
         let checked = self.check(&self.rows[i], self.last)?;
         let r = checked.request;
@@ -243,6 +325,7 @@ impl Gate {
                     .is_none_or(|v| v.valid_at(self.last)),
             "no matching live approval"
         );
+        self.rows[i].export_run = run;
         self.rows[i].used = Some(self.last);
         Ok(())
     }
@@ -277,6 +360,11 @@ impl Gate {
         "created":r.created,"consumed":row.used,"cancelled":row.cancelled,"offlineReviewOnly":true});
         if let Some(source) = &row.origin {
             view["githubAtRequest"] = json!(source);
+        }
+        if let Some(receiver) = &self.receiver {
+            view["offlineReviewOnly"] = json!(false);
+            view["oidc"] =
+                json!({"receiver":receiver,"workflow":oidc::WORKFLOW,"exportRun":row.export_run});
         }
         Ok(view)
     }
