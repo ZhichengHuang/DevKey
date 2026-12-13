@@ -43,6 +43,7 @@
 - [部署审批查询](docs/deploy-status.md)为已有 ShipKey 站点提供独立的只读 MCP 服务。Codex 可按链接或编号查看指定仓库的 GitHub 部署审批。默认不启用，不会签发部署令牌。
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [本地环境配置检查](docs/scan.md) 可在普通用户终端运行 `devkey scan --compare .env.example .env`。按行定位缺项、重复项和可能的明文值。项目根目录执行 `devkey scan --project` 可检查子项目、GitHub Actions 引用、Wrangler 配置和相关依赖。默认只读且不输出变量名、原值及密钥库地址。可单独[生成含字段名的配置草稿](docs/scan.md#生成配置草稿)。
+- [1Password 与 Bitwarden](docs/vault.md) 可从正式 shipkey.json 生成分环境的引用文件或字段清单，检查本地文件是否匹配，并脱敏显示官方 CLI 报告的状态。尚不读取或同步实际密钥。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从默认钥匙串获取。可[在 Mac 终端离线新增、替换和移除测试密钥](docs/catalog.md#在-mac-管理模型密钥)。读取支持 CLI、Codex 和[单次本机 HTTP 请求](docs/catalog.md#让本机-http-客户端读取一次)。默认关闭，不支持通用转发。
 - [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及在 iPhone [管理其他会话](cloud/README.md#管理其他会话)。注册默认关闭，可用 [Rust 账号管理命令](deploy/admin/README.md)查询、限时批准、取消批准及停用单个账号，或[检查站点和备份恢复结果](deploy/admin/README.md#站点检查与备份恢复)。还可以依照独立名单[逐个核对账号、停用状态及公钥](deploy/admin/README.md#逐个核对账号与公钥)。也可[在 D1 中逐个批准](cloud/PACKAGE.md#按账号批准注册)。iPhone 可离线复制本站账号 ID。注册和登录共享[边缘限流](cloud/README.md#注册和登录限流)，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
 
