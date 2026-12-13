@@ -105,6 +105,7 @@ async function test(provider, variant) {
                                       502:"provider unavailable",503:"unavailable"})[status]);
       checked++;
     }
+    if(variant==="limited"||variant==="ingress")await require("./check-window.cjs").sameMinute();
     if (variant!=="normal") {
       await publish(kv,[]);
       if (variant==="ingress") {

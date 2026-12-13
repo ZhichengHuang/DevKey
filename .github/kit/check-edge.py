@@ -20,7 +20,7 @@ def check(file, source, revision, rebuilt=None):
     expected = {name: (source / "edge" / name).read_bytes() for name in (
         "check-live.cjs", "LIVE.md", "review-spent.sql", "account-ticket.sql", "wrangler.live.example.toml",
         "wrangler.live-registry.example.toml", "wrangler.status.example.toml",
-        "README.md", "PHONE.md", "STREAM.md", "check.cjs", "check-phone.cjs", "check-stream.cjs",
+        "README.md", "PHONE.md", "STREAM.md", "check.cjs", "check-window.cjs", "check-phone.cjs", "check-stream.cjs",
         "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "REALTIME.md", "check-realtime.cjs",
         "wrangler.example.toml", "wrangler.phone.example.toml", "migrations/0001_phone.sql",
         "wrangler.pool.example.toml", "POOL.md", "check-pool.cjs", "check-cooldown.cjs",

@@ -128,6 +128,7 @@ async function run(provider,origin,variant){
       }
       checked++;
     }
+    if(variant==="limited")await require("./check-window.cjs").sameMinute();
     if(["paid-on","credit","limited"].includes(variant)){
       await attempt(200,true);
       if(variant==="limited")await attempt(429);

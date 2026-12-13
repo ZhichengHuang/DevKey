@@ -105,6 +105,7 @@ async function run(variant) {
       }
     }
     if(variant==="missing"||variant==="disabled")return await open({expected:503});
+    if(variant==="limited")await require("./check-window.cjs").sameMinute();
     const client=await submitted();
     upstream.send(delta("你好🙂"));
     assert.deepEqual(JSON.parse((await client.next()).message),{type:"response.output_text.delta",delta:"你好🙂"});
