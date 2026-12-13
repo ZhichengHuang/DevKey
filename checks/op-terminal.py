@@ -14,8 +14,11 @@ def verify(helper, project):
     config.write_bytes(sample)
     # Always invalid: the all-terminal case must stop before client discovery.
     migration = ("op-reference", "op-undo-reference")
-    for action in ("op-check", "op-create", "op-replace", *migration):
+    fields = ("op-add-field", "op-update-field")
+    for action in ("op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action == "op-replace" else []
+        if action in fields:
+            extra = ["invalid", "--preserve", "staging"]
         if action in migration:
             extra = ["invalid", str(project)]
         source = [".env.dev"] if action in migration else []
@@ -38,6 +41,8 @@ def verify(helper, project):
                     output = result.stderr
                 if mask != 7:
                     assert b"interactive macOS terminal" in output
+                elif sys.platform == "darwin" and action in fields:
+                    assert b"Field change stopped before submission" in output
                 elif sys.platform == "darwin" and action in migration:
                     assert b"Reference migration stopped" in output
                 elif sys.platform == "darwin" and action == "op-replace":
@@ -60,3 +65,4 @@ if __name__ == "__main__":
         verify(Path(sys.argv[1]).resolve(strict=True), Path(folder))
     print("Verified 21 partial terminal refusals and three invalid-scope refusals without an account.")
     print("Verified 14 partial terminal refusals and two invalid-scope refusals for reference migration.")
+    print("Verified 14 partial terminal refusals and two invalid-scope refusals for multi-field edits.")

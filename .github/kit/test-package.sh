@@ -306,6 +306,13 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   python3 -I checks/bridge-check.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/network-update.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/sync-selection.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in multi_field_item_edits_require_a_local_terminal_without_disclosing_input \
+      scan::project::vault::op::client::process_tests::multiple_fields_process_preserves_other_sections_and_refuses_uncertain_results \
+      scan::project::vault::op::replace::tests::multiple_fields_requires_exact_declared_sections_and_provider_assignments \
+      scan::project::vault::op::replace::tests::multiple_fields_keeps_add_and_update_separate_and_requires_fresh_consent \
+      scan::project::vault::op::replace::tests::multiple_fields_new_reference_must_match_exact_target_and_peers_must_survive; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   for check in reference_plan_is_private_scope_bound_and_never_invokes_a_vault \
       scan::project::vault::reference::tests::reference_preserves_all_other_bytes_and_borrows_only_the_literal \
       scan::project::vault::reference::tests::reference_rejects_ambiguous_literals_references_and_duplicate_keys \
