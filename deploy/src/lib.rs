@@ -149,9 +149,10 @@ mod tests {
         let expected: BTreeSet<_> = ACCOUNT_ROUTES.iter().copied().collect();
         assert_eq!(ACCOUNT_ROUTES.len(), expected.len());
         // The dispatcher prefix is never an ingress path. Only an explicit
-        // opt-in operator configuration may add the four exact catalog URLs.
+        // opt-in operator configuration may add either group of exact URLs.
         let mut dispatch = paths(include_str!("../../cloud/src/api.rs"));
         assert!(dispatch.remove("/v1/grants/"));
+        assert!(dispatch.remove("/v1/streams/"));
         assert_eq!(dispatch, expected);
         let guide = include_str!("../../cloud/PACKAGE.md");
         assert_eq!(paths(guide), expected);
@@ -171,6 +172,20 @@ mod tests {
             .filter(|s| s.starts_with("/v1/grants/"))
             .collect();
         assert_eq!(documented, optional);
+
+        let reviewed = BTreeSet::from([
+            "/v1/streams/request",
+            "/v1/streams/next",
+            "/v1/streams/decide",
+            "/v1/streams/collect",
+        ]);
+        assert!(expected.is_disjoint(&reviewed) && optional.is_disjoint(&reviewed));
+        assert_eq!(
+            paths(include_str!("../../cloud/src/api/reviewed.rs")),
+            reviewed
+        );
+        assert!(guide.contains("source/deploy/grant/REVIEWED.md"));
+        assert_eq!(paths(include_str!("../grant/REVIEWED.md")), reviewed);
     }
     #[test]
     fn staging_preserves_closed_worker_and_separates_ingress_without_overwrite() {
@@ -206,6 +221,8 @@ mod tests {
         let rules = read("edge-rules.txt");
         assert_eq!(rules.matches("http.host eq").count(), 3);
         assert!(!rules.contains("/v1/grants"));
+        assert!(!rules.contains("/v1/streams"));
+        assert!(!worker.contains("REVIEW_") && !worker.contains("GRANT_"));
         for path in ACCOUNT_ROUTES {
             assert_eq!(rules.matches(&format!("\"{path}\"")).count(), 1);
         }

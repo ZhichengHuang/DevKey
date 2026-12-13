@@ -26,7 +26,7 @@ node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --reviewed
 2. 将 [账号模板](wrangler.review-account.example.toml) 和 [网关模板](wrangler.review-gateway.example.toml) 分别复制到相应构建目录作为新配置，勿覆盖现有站点。使用独立 Worker 名、D1、KV 和限流编号。已有账号站点应保留原有身份及迁移记录，只合并新增配置。设定 REVIEW_GATEWAY_SERVICE 的 service 为私有网关名。网关关闭 workers.dev、预览和所有公网路由。GATEWAY_HOST 用于匹配签名，无需开公网 DNS。账号域名可规划为 accounts.datamatrix.cc，签名主机可规划为 review.datamatrix.cc，示例未实际部署。
 3. 参照[管理员准备](README.md#站点管理员准备)，在可信终端用 `devkey-grant issuer-key "$HOME/devkey-review-issuer"` 新建独立签发密钥。仅将 issuer.seed 经 Wrangler Secret 输入账号 Worker 的 REVIEW_SEED。公钥写入 REVIEW_PUBLIC_KEY 和 REVIEW_ISSUER_ED25519。禁止复用读权限、池、直接流式模式或任何其他站点的签发密钥。模型、环境、签名主机在两份配置中逐项相同。仅向网关提供对应的服务商 Secret。
 4. 维护独立的 REVOCATIONS。按 [快照格式](../../edge/README.md)从可信撤销记录刷新 revoked，更新间隔不超过一分钟，撤销时立即重发。快照缺失、失效或超过 120 秒时拒绝。此预览不提供生产级自动发布器，不要用定时空快照代替真实记录。未准备好时保持关闭。
-5. 先保持 disabled，在两份构建目录分别运行 `wrangler deploy --dry-run --config wrangler.toml`。下面的数据库命令只影响 Wrangler 的本地副本。变量指向已核对的配置、数据库名和完整源码目录。实际部署必须在目标环境重新执行并验证迁移，先上线关闭状态的私有网关，再配置账号服务和私有绑定。只给账号站点开放正常登录和 POST /v1/streams/request、next、decide、collect 四个路径。关闭重定向、缓存和内容日志。使用受控注册和 HTTPS。
+5. 先保持 disabled，在两份构建目录分别运行 `wrangler deploy --dry-run --config wrangler.toml`。下面的数据库命令只影响 Wrangler 的本地副本。变量指向已核对的配置、数据库名和完整源码目录。实际部署必须在目标环境重新执行并验证迁移，先上线关闭状态的私有网关，再配置账号服务和私有绑定。只给账号站点开放正常登录和 POST `/v1/streams/request`、`/v1/streams/next`、`/v1/streams/decide`、`/v1/streams/collect` 四个路径。关闭重定向、缓存和内容日志。使用受控注册和 HTTPS。
 6. 核对登记及限额后才将私有网关 CATALOG_STATE 改为下表模式，最后将账号 REVIEW_STATE 改为 paid-once。启用前先演练停用与恢复。
 
 ```bash
