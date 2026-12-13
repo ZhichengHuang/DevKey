@@ -109,4 +109,4 @@ node cloud/check-grants.cjs /path/to/unpacked/accounts /path/to/unpacked/edge
 
 ## iPhone 单次计费生成
 
-私有网关及 [独立授权流程](../deploy/grant/REVIEWED.md) 默认停用。普通迁移不创建 [计费审批表](review-schema.sql)。开发预览仅允许受控测试文字，待审正文在 D1 明文存储，需要单独安排过期清理与备份留存。签名覆盖原文、模型、输出上限和站点。客户端只接收核验后的完整结果。不得重试未收到结果的申请，服务商可能已计费。
+私有网关及 [独立授权流程](../deploy/grant/REVIEWED.md) 默认停用。普通迁移不创建 [计费审批表](review-schema.sql)。开发预览仅允许受控测试文字，账号 Worker 能看到待审正文，用独立的 REVIEW_STORE_KEY 加密后写入 D1。原审批会话可以撤回未领取的批准。仅专用模板带过期清理任务，须核查触发记录及备份留存。签名覆盖原文、模型、输出上限和站点。客户端只接收核验后的完整结果。不得重试未收到结果的申请，服务商可能已计费。

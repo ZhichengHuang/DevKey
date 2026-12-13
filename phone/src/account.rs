@@ -24,6 +24,8 @@ struct Session {
 enum Action {
     NextGrant,
     NextStream,
+    CheckPaid,
+    WithdrawPaid,
     Decide(bool),
     CopyId,
     Enroll,
@@ -178,6 +180,7 @@ pub(super) struct Panel {
     inventory: Signal<Option<Inventory>>,
     info: Signal<String>,
     grant: Signal<Option<grants::Review>>,
+    last_paid: Signal<Option<devkey_cloud::grants::ReviewStatus>>,
     epoch: Signal<u64>,
 }
 impl Panel {
@@ -191,6 +194,7 @@ impl Panel {
             confirm: signal(None),
             inventory: signal(None),
             grant: signal(None),
+            last_paid: signal(None),
             epoch: signal(0),
             info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
         };
@@ -200,6 +204,12 @@ impl Panel {
             }
         });
         set_interval(Duration::from_secs(5), move || {
+            if panel
+                .last_paid
+                .with(|q| q.as_ref().is_some_and(|q| !q.current(now())))
+            {
+                panel.dismiss_grant();
+            }
             if !panel.busy.get()
                 && panel
                     .current
@@ -248,6 +258,12 @@ impl Panel {
     }
     fn perform(self, action: Action) {
         if self.busy.get() {
+            return;
+        }
+        if matches!(action, Action::CheckPaid | Action::WithdrawPaid) {
+            if let Some(session) = self.current.get() {
+                self.paid_status(session, action);
+            }
             return;
         }
         if matches!(
@@ -345,7 +361,9 @@ impl Panel {
                 .on_press(move || self.perform(action))
                 .child(
                     text(move || {
-                        if action == Action::Others && self.confirm.get() == Some(action) {
+                        if action == Action::WithdrawPaid && self.confirm.get() == Some(action) {
+                            "确认撤回这笔批准"
+                        } else if action == Action::Others && self.confirm.get() == Some(action) {
                             "确认退出其他会话"
                         } else if action == Action::LogoutAll && self.confirm.get() == Some(action)
                         {
@@ -374,6 +392,12 @@ impl Panel {
                             .child(control("查看云端模型申请",Action::NextGrant))
                             .child(control("查看计费生成申请",Action::NextStream))
                             .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
+                            .child(when(move||self.last_paid.with(Option::is_some),move||{
+                                view().gap_2()
+                                  .child(text(move||self.last_paid.with(|q|q.as_ref().map(|q|format!("计费申请 {}\n仅领取前可撤回。关闭页面将清除本机回执。",q.ticket)).unwrap_or_default())))
+                                  .child(control("查询领取状态",Action::CheckPaid))
+                                  .child(control("撤回本次批准",Action::WithdrawPaid))
+                            }))
                             .child(control("查看其他会话", Action::Review))
                             .child(when(
                                 move || self.inventory.with(Option::is_some),

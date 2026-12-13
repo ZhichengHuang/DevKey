@@ -248,6 +248,27 @@ impl Decision {
     }
 }
 
+/// Volatile negative authority for a phone's own decision. No prompt,
+/// pickup secret, reusable grant or client signing key is required.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewStatus {
+    pub ticket: String,
+    pub device: String,
+    pub issued: u64,
+    pub withdraw: bool,
+}
+impl ReviewStatus {
+    pub fn current(&self, now: u64) -> bool {
+        id(&self.ticket)
+            && id(&self.device)
+            && self.issued > 0
+            && self.issued < 9007199254740991
+            && self.issued <= now
+            && now - self.issued < REVIEW
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pickup {

@@ -352,3 +352,29 @@ mod stream;
 
 mod lease;
 mod realtime;
+
+fn sweeping(env: &Env) -> bool {
+    env.var("REVIEW_CLEANUP")
+        .is_ok_and(|v| v.to_string() == "expired-only")
+}
+
+// Keep cleanup independent of new traffic, signing keys and the paid switch.
+// D1 time, never an event or request timestamp, controls replay retention.
+#[event(scheduled)]
+async fn expire_reviews(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    if event.cron() != "* * * * *" || !sweeping(&env) {
+        return;
+    }
+    let sweep = async {
+        env.d1("REVIEW_SPENT")?
+            .prepare(
+                "DELETE FROM review_spent WHERE expires<=unixepoch() AND ticket IN
+          (SELECT ticket FROM review_spent WHERE expires<=unixepoch() ORDER BY expires LIMIT 500)",
+            )
+            .run()
+            .await
+    };
+    if !sweep.await.is_ok_and(|result| result.success()) {
+        worker::wasm_bindgen::throw_str("review cleanup failed")
+    }
+}

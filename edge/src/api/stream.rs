@@ -63,6 +63,9 @@ pub(super) async fn serve(
     target: chat::Target,
     reviewed: bool,
 ) -> Result<Response> {
+    if reviewed && !sweeping(env) {
+        return failure(503);
+    }
     let model = env.var("CHAT_MODEL")?.to_string();
     if !target.valid_model(&model) {
         return failure(503);

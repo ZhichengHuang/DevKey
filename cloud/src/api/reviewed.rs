@@ -4,7 +4,8 @@ use super::{
     catalog::{admit, receipt, timestamp},
     *,
 };
-use crate::grants::{self, Claim, Decision, Generation, Pickup, Target};
+use crate::grants::{self, Claim, Decision, Pickup, Target};
+use crate::inbox::Inbox;
 use devkey_catalog_routes::stream;
 use futures_util::StreamExt;
 use zeroize::Zeroizing;
@@ -12,6 +13,7 @@ use zeroize::Zeroizing;
 const REQUEST: &str = "/v1/streams/request";
 const NEXT: &str = "/v1/streams/next";
 const DECIDE: &str = "/v1/streams/decide";
+const STATUS: &str = "/v1/streams/status";
 const COLLECT: &str = "/v1/streams/collect";
 #[derive(Deserialize)]
 struct Pending {
@@ -22,12 +24,12 @@ struct Pending {
     details: String,
 }
 
-fn scope(c: &Claim, origin: &str, target: &Target, model: &str) -> Option<String> {
+fn scope(c: &Claim, origin: &str, target: &Target, model: &str, inbox: &Inbox) -> Option<String> {
     if &c.target != target || !c.valid(origin, timestamp()) || c.generation.as_ref()?.model != model
     {
         return None;
     }
-    c.stream_resource(origin)
+    inbox.resource(origin, c)
 }
 pub(super) async fn handle(
     mut req: Request,
@@ -35,7 +37,7 @@ pub(super) async fn handle(
     origin: &str,
     path: &str,
 ) -> Result<Response> {
-    if !matches!(path, REQUEST | NEXT | DECIDE | COLLECT)
+    if !matches!(path, REQUEST | NEXT | DECIDE | COLLECT | STATUS)
         || req.method() != Method::Post
         || req.url()?.as_str() != format!("{origin}{path}")
         || env
@@ -49,7 +51,7 @@ pub(super) async fn handle(
         &req,
         env,
         origin,
-        matches!(path, NEXT | DECIDE),
+        matches!(path, NEXT | DECIDE | STATUS),
         4096,
         "REVIEW_LIMIT",
     )
@@ -58,6 +60,15 @@ pub(super) async fn handle(
         Ok(v) => v,
         Err(r) => return Ok(r),
     };
+    let body = Zeroizing::new(req.bytes().await?);
+    if size != body.len() {
+        return denied();
+    }
+    // Status and withdrawal still work if a signing or encryption
+    // credential is unavailable. Only the deciding session can use them.
+    if path == STATUS {
+        return status(env, &body, &hash).await;
+    }
     let target = Target {
         gateway: env.var("REVIEW_GATEWAY")?.to_string(),
         environment: env.var("REVIEW_ENVIRONMENT")?.to_string(),
@@ -73,10 +84,25 @@ pub(super) async fn handle(
     {
         return denied();
     }
-    let body = Zeroizing::new(req.bytes().await?);
-    if size != body.len() {
+    // Storage and signing are separate authorities. Do not accept the
+    // original plaintext configuration after an upgrade.
+    let storage = Zeroizing::new(env.secret("REVIEW_STORE_KEY")?.to_string());
+    let seed = Zeroizing::new(env.secret("REVIEW_SEED")?.to_string());
+    if !sweeping(env)
+        || storage == seed
+        || storage.as_str() == target.issuer
+        || env
+            .secret("GRANT_SEED")
+            .is_ok_and(|k| Zeroizing::new(k.to_string()) == storage)
+        || env
+            .var("GRANT_PUBLIC_KEY")
+            .is_ok_and(|k| k.to_string() == storage.as_str())
+    {
         return denied();
     }
+    let Some(inbox) = Inbox::new(&storage) else {
+        return denied();
+    };
     if path != NEXT {
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return denied();
@@ -92,13 +118,15 @@ pub(super) async fn handle(
                 return denied();
             };
             let c = &r.claim;
-            let Some(resource) = scope(c, origin, &target, &model) else {
+            let Some(resource) = scope(c, origin, &target, &model, &inbox) else {
                 return denied();
             };
             if !r.valid(origin, timestamp()) {
                 return denied();
             }
-            let details = Zeroizing::new(serde_json::to_string(&c.generation)?);
+            let Some(details) = inbox.seal(origin, c) else {
+                return denied();
+            };
             let added=db.prepare("INSERT INTO review_requests(owner,device,ticket,resource,issued,expires,state,details)
               SELECT d.owner,d.device,?3,?4,?5,?5+180,'pending',?7 FROM devices d JOIN accounts a ON a.id=d.owner
               JOIN review_access x ON x.owner=d.owner AND x.device=d.device
@@ -124,16 +152,19 @@ pub(super) async fn handle(
               WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
               AND a.disabled=0 AND d.revoked=0 AND x.enabled=1 AND g.state='pending' AND g.issued<=unixepoch()
               AND g.expires>unixepoch() ORDER BY g.issued,g.device LIMIT 1").bind(&[hash.as_str().into()])?.first::<Pending>(None).await? else{return denied()};
-            let generation = serde_json::from_str::<Generation>(&p.details)?;
-            let c = Claim {
+            let mut c = Claim {
                 owner: p.owner,
                 device: p.device,
                 ticket: p.ticket,
                 issued: p.issued,
                 target: target.clone(),
-                generation: Some(generation),
+                generation: None,
             };
-            let Some(resource) = scope(&c, origin, &target, &model) else {
+            let Some(generation) = inbox.open(origin, &c, &p.details) else {
+                return denied();
+            };
+            c.generation = Some(generation);
+            let Some(resource) = scope(&c, origin, &target, &model, &inbox) else {
                 return denied();
             };
             if !current(&db, &c, &resource, "pending").await? {
@@ -146,7 +177,7 @@ pub(super) async fn handle(
                 return denied();
             };
             let c = &d.claim;
-            let Some(resource) = scope(c, origin, &target, &model) else {
+            let Some(resource) = scope(c, origin, &target, &model, &inbox) else {
                 return denied();
             };
             let Some(label) = sessions::session_id(origin, &hash) else {
@@ -184,7 +215,7 @@ pub(super) async fn handle(
                 return denied();
             };
             let c = &p.claim;
-            let Some(resource) = scope(c, origin, &target, &model) else {
+            let Some(resource) = scope(c, origin, &target, &model, &inbox) else {
                 return denied();
             };
             if grants::stream_ticket(origin, &p.secret).as_ref() != Some(&c.ticket) {
@@ -195,10 +226,12 @@ pub(super) async fn handle(
                     return receipt(c, state);
                 }
             }
-            let seed = Zeroizing::new(env.secret("REVIEW_SEED")?.to_string());
             let Some(key) = grants::key(&seed) else {
                 return denied();
             };
+            if URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()) != target.issuer {
+                return denied();
+            }
             let gateway = env.service("REVIEW_GATEWAY_SERVICE")?;
             let Some(until)=db.prepare("UPDATE review_requests SET state='spent' WHERE owner=?1 AND device=?2 AND ticket=?3
               AND resource=?4 AND issued=?5 AND state='approved' AND issued<=unixepoch() AND expires>unixepoch()
@@ -269,4 +302,63 @@ async fn current(db: &D1Database, c: &Claim, resource: &str, state: &str) -> Res
       .bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),resource.into(),(c.issued as f64).into(),state.into()])?
       .first::<String>(Some("ticket")).await?;
     Ok(found.as_ref() == Some(&c.ticket))
+}
+
+pub(super) fn sweeping(env: &Env) -> bool {
+    env.var("REVIEW_CLEANUP")
+        .is_ok_and(|v| v.to_string() == "expired-only")
+}
+
+async fn status(env: &Env, body: &[u8], hash: &str) -> Result<Response> {
+    let Ok(q) = serde_json::from_slice::<grants::ReviewStatus>(body) else {
+        return denied();
+    };
+    if body.first() != Some(&b'{') || !q.current(timestamp()) {
+        return denied();
+    }
+    let db = env.d1("DB")?;
+    let args = [
+        q.ticket.as_str().into(),
+        q.device.as_str().into(),
+        (q.issued as f64).into(),
+        hash.into(),
+    ];
+    if q.withdraw {
+        // Same row and exclusive 'approved' transition as collect. No second
+        // call may cancel or revive a spent request.
+        let updated = db
+            .prepare(
+                "UPDATE review_requests SET state='denied',details=NULL,approved_until=NULL
+          WHERE ticket=?1 AND device=?2 AND issued=?3 AND approval_session=?4 AND state='approved'
+          AND issued<=unixepoch() AND expires>unixepoch() AND approved_until>unixepoch()
+          AND EXISTS (SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.owner
+          WHERE s.owner=review_requests.owner AND s.session_hash=?4 AND s.revoked=0 AND a.disabled=0
+          AND s.issued<=unixepoch() AND s.expires>unixepoch()) RETURNING ticket",
+            )
+            .bind(&args)?
+            .first::<String>(Some("ticket"))
+            .await?;
+        if updated.as_ref() == Some(&q.ticket) {
+            return Response::from_json(&grants::Receipt {
+                ticket: q.ticket,
+                state: "withdrawn".into(),
+            });
+        }
+    }
+    let Some(state)=db.prepare("SELECT CASE WHEN g.state='spent' THEN 'spent'
+        WHEN g.state='denied' THEN 'denied'
+        WHEN d.revoked=0 AND x.enabled=1 AND g.approved_until>unixepoch() THEN 'approved'
+        ELSE 'inactive' END AS status FROM review_requests g
+        JOIN sessions s ON s.owner=g.owner AND s.session_hash=g.approval_session
+        JOIN accounts a ON a.id=g.owner
+        JOIN devices d ON d.owner=g.owner AND d.device=g.device
+        JOIN review_access x ON x.owner=g.owner AND x.device=g.device
+        WHERE g.ticket=?1 AND g.device=?2 AND g.issued=?3 AND g.approval_session=?4
+        AND g.issued<=unixepoch() AND g.expires>unixepoch() AND g.state IN ('approved','denied','spent')
+        AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch() AND a.disabled=0")
+        .bind(&args)?.first::<String>(Some("status")).await? else{return denied()};
+    Response::from_json(&grants::Receipt {
+        ticket: q.ticket,
+        state,
+    })
 }

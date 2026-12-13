@@ -403,6 +403,7 @@ dependencies = [
  "cfg-if",
  "cipher",
  "cpufeatures 0.3.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -415,6 +416,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -774,9 +776,12 @@ name = "devkey-cloud"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chacha20poly1305",
  "devkey-catalog-routes",
  "ed25519-dalek",
  "futures-util",
+ "getrandom 0.2.17",
+ "hmac 0.12.1",
  "p256 0.13.2",
  "serde",
  "serde_json",
@@ -1259,8 +1264,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]

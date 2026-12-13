@@ -55,4 +55,4 @@ OpenRouter 需要明确的 `组织/模型`，例如测试占位符 `org/example-
 
 另建一套无公网路由的 Worker，仅由账号服务的 REVIEW_GATEWAY_SERVICE 绑定访问。不要复用现有流式实例。保留 workers_dev 与 preview_urls 关闭。按所选行在模式前加 review-，如 review-chat-stream。改用 REVIEW_ISSUER_ED25519 和上表 Secret 名加 REVIEW_ 前缀，分别使用新的密钥。保留两个限流绑定与独立的 REVOCATIONS。另建 D1 绑定 REVIEW_SPENT 并执行 review-spent.sql。先以 disabled 校验，最后才开启。
 
-只接受有效期不超过 60 秒的 rg- 授权，内含票据和规范请求体摘要。网关在转发前将票据原子写入专用 D1，同票据无法再次提交。断线、返回错误或撤销不会退还票据，也不能撤销服务商已收取的费用。只在过期后清理使用记录。恢复前关闭双方实例，轮换签发密钥和服务商凭据，核查已用记录。完整配置和验收见配套整包 source/deploy/grant/REVIEWED.md。
+只接受有效期不超过 60 秒的 rg- 授权，内含票据和规范请求体摘要。网关在转发前将票据原子写入专用 D1，同票据无法再次提交。断线、返回错误或撤销不会退还票据，也不能撤销服务商已收取的费用。使用配套模板的 REVIEW_CLEANUP=expired-only 及每分钟 Cron，检查 D1 过期索引。每次最多清理 500 条过期票据，关闭计费后仍执行。网关时钟以专用 D1 查询时为准。旧部署升级前请按配套指南关闭两端并补齐索引，勿提前删除有效票据。恢复前关闭双方实例，轮换签发密钥和服务商凭据，核查已用记录。完整配置和验收见配套整包 source/deploy/grant/REVIEWED.md。
