@@ -1,3 +1,4 @@
+mod registry;
 use devkey_pools::{MAX_INPUT, Pinned, inspect};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,12 +12,13 @@ fn run() -> Option<()> {
         .skip(1)
         .map(|s| s.into_string().ok())
         .collect::<Option<Vec<_>>>()?;
-    let [mode, key, provider, origin, floor] = args.as_slice() else {
-        return None;
+    let registry = match args.as_slice() {
+        [mode] if mode == "scope" => true,
+        [mode, _, _] if mode == "retire" => true,
+        [mode, _, _, _] if mode == "activate" => true,
+        [mode, _, _, _, _] if matches!(mode.as_str(), "verify" | "preview" | "pin") => false,
+        _ => return None,
     };
-    if !matches!(mode.as_str(), "verify" | "preview" | "pin") {
-        return None;
-    }
     let mut bytes = Vec::new();
     io::stdin()
         .take((MAX_INPUT + 4097 + 1) as u64)
@@ -25,18 +27,25 @@ fn run() -> Option<()> {
     if bytes.len() > MAX_INPUT + 4097 {
         return None;
     }
-    let (input, scenario) = if mode == "preview" {
-        let (line, rest) = std::str::from_utf8(&bytes).ok()?.split_once('\n')?;
-        (line.as_bytes(), Some(rest.as_bytes()))
-    } else {
-        (bytes.as_slice(), None)
-    };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_millis()
         .try_into()
         .ok()?;
+    if registry {
+        let output = registry::statement(&args, &bytes, now)?;
+        return writeln!(io::stdout(), "{output}").ok();
+    }
+    let [mode, key, provider, origin, floor] = args.as_slice() else {
+        return None;
+    };
+    let (input, scenario) = if mode == "preview" {
+        let (line, rest) = std::str::from_utf8(&bytes).ok()?.split_once('\n')?;
+        (line.as_bytes(), Some(rest.as_bytes()))
+    } else {
+        (bytes.as_slice(), None)
+    };
     let report = inspect(
         input,
         key,
@@ -59,7 +68,7 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "Pool check refused. Expected verify|preview|pin PUBLIC_KEY PROVIDER ORIGIN MINIMUM_AT_MS and signed input on stdin."
+            "Pool check refused. See deploy/pools/README.md for verify, preview, pin, scope, activate and retire."
         );
         ExitCode::FAILURE
     }

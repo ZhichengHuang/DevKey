@@ -221,7 +221,7 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## 手机签名与独立网关
 
-DevKey-edge.zip 包含预编译的 Rust Worker，与 DevKey-accounts.zip 分开部署，两者没有共享授权。先校验整包，进入单独的空目录解压网关，核对 REVISION 和 BUILDS 中该组件的提交。按包内 README.md 和 PHONE.md 运行本地测试，检查五份配置均默认关闭。请勿将手机授权表放在账号数据库中。
+DevKey-edge.zip 包含预编译的 Rust Worker，与 DevKey-accounts.zip 分开部署，两者没有共享授权。先校验整包，进入单独的空目录解压网关，核对 REVISION 和 BUILDS 中该组件的提交。按包内 README.md 和 PHONE.md 运行本地测试，检查六份配置均默认关闭。请勿将手机授权表放在账号数据库中。
 
 两种读取模型列表的模式互斥。sk1 模式使用单独的签发方和 KV 撤销源。手机模式由 Mac 向网关提交一次签名，服务商密钥保留在云端。先按 source/edge/PHONE.md 独立核实手机审批公钥并登记。管理员可用 source/deploy/catalog/README.md 中的离线工具生成登记、启用及退役语句。手机收到申请时核对网关域名、服务商和核对码，须在申请起 60 秒内完成。失败后重新申请。Mac 本地撤销或换机时还要禁用 D1 对应记录。账号注册不会授予这些权限。
 
@@ -251,6 +251,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 ## 只读模型列表密钥池
 
 第五种模式使用独立签名的 ShipKey v1 密钥池。先按 source/edge/POOL.md 在独立网关解包目录运行 `node check-pool.cjs`。140 次本地请求使用模拟服务商。真实部署需要专用站点、授权签发方、配置签发方、两个专用 KV 和受控服务商密钥。部署前核对 pin 输出与受信记录，不能复用其他网关密钥。每次授权请求最多发出一次上游请求，禁止客户端自动重试。切换到此模式不会使手机签名或账号会话获得密钥池权限。
+
+第六种模式可让受信管理员通过独立 D1 轮换已审核的签名密钥池。按 source/edge/REGISTRY.md 运行 `node check-registry.cjs`，按 source/deploy/pools/README.md 验证离线发布命令。只使用 pool-migrations，绝不能指向账号、手机或另一部署的 D1。保持默认关闭。发布记录需在库外留存，停用后请新建部署。
 
 ## 可选的真实外部请求
 

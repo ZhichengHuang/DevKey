@@ -191,8 +191,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   python3 -I .github/kit/check-policy.py
   cargo build --locked --manifest-path deploy/catalog/Cargo.toml
   python3 -I .github/kit/check-catalog.py
+  cargo build --locked --offline --manifest-path deploy/pools/Cargo.toml
+  python3 -I .github/kit/check-registry.py
   (cd "$kit"; bash source/checks/rebuild-edge-kit.sh "$work/independent")
-  for check in pool_catalog_requires_trusted_route_and_exact_envelope pool_catalog_restricts_every_binding_even_if_paused \
+  for check in registry_cli_pins_policy_and_emits_only_checked_sql registry_scope_separates_deployments_and_authorities \
+      registry_head_binds_signed_time_digest_and_restore_floor pool_catalog_requires_trusted_route_and_exact_envelope pool_catalog_restricts_every_binding_even_if_paused \
       pool_catalog_checks_paid_and_utc_cutover pool_cli_pin_covers_exact_bytes_and_reserved_slots \
       pool_signature_origin_and_freshness pool_order_and_redaction \
       pool_rejects_ambiguous_or_cross_origin_configuration pool_cli_verifies_without_reading_secret_bindings \

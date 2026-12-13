@@ -277,3 +277,90 @@ fn pool_cli_pin_covers_exact_bytes_and_reserved_slots() {
     let r = pin(&signed(body));
     assert!(!r.status.success() && r.stdout.is_empty());
 }
+
+#[test]
+fn registry_cli_pins_policy_and_emits_only_checked_sql() {
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 1000;
+    let issuer = B64.encode(SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes());
+    let config = json!({"host":"registry.example.com","environment":"demo","provider":"openai",
+        "origin":"test","issuer":issuer,"signer":public(),"registry":"ab".repeat(32),"paid":false,"minimumAt":now});
+    let profile = config.to_string();
+    let raw = signed(
+        json!({"v":1,"at":now,"pools":{"a":{"provider":"openai","origin":"test","members":[
+        {"id":"one","kind":"plan","secret":"DEVKEY_OPENAI_TEST_SLOT_1"}]}}}),
+    ) + "\n";
+    let hash = format!("{:x}", Sha256::digest(&raw));
+    let input = format!("{profile}\n{raw}");
+    let run = |args: &[&str], text: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_devkey-pools"))
+            .env_clear()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        let r = child.wait_with_output().unwrap();
+        if r.status.success() {
+            assert!(r.stderr.is_empty());
+            let s = String::from_utf8(r.stdout).unwrap();
+            assert_eq!(s.lines().count(), 1);
+            return Some(s.trim().to_string());
+        }
+        assert!(r.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&r.stderr).contains("SLOT_"));
+        None
+    };
+    let scope = run(&["scope"], &profile).unwrap();
+    let args = ["activate", &scope, "initial", &hash];
+    let sql = run(&args, &input).unwrap();
+    assert_eq!(
+        sql,
+        format!(
+            "INSERT INTO pool_history(stamp,scope,digest,prior,payload) VALUES ({now},'{scope}','{hash}','initial','{}');",
+            B64.encode(&raw)
+        )
+    );
+    let retire = run(&["retire", &scope, &hash], &profile).unwrap();
+    assert!(retire.ends_with(&format!("'{scope}','','{hash}','');")));
+    for bad in [
+        run(&args, input.trim_end()),
+        run(&args, &input.replace("demo", "different")),
+        run(
+            &args,
+            &input.replace(&now.to_string(), &(now + 1).to_string()),
+        ),
+        run(&["activate", &scope, "initial", &"e".repeat(64)], &input),
+        run(&["activate", &scope, &hash, &hash], &input),
+        run(
+            &["activate", &scope, "'); DROP TABLE pool_history; --", &hash],
+            &input,
+        ),
+        run(&["retire", &scope, "initial"], &profile),
+        run(&["retire", &scope, "';"], &profile),
+        run(&["retire", &hash, &hash], &profile),
+        run(&["scope"], &profile.replace("demo", "demo\\n")),
+        run(&["scope"], &profile.replace(&issuer, &public())),
+        run(&["scope"], &profile.replace("{", "{\"extra\":1,")),
+        run(&["scope"], &profile.replace("{", "{\"paid\":true,")),
+        run(&["scope"], &format!("{profile}{}", " ".repeat(4096))),
+    ] {
+        assert!(bad.is_none());
+    }
+}

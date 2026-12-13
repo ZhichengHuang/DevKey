@@ -63,3 +63,45 @@ node checks/shipkey-pools.cjs /path/to/trusted/shipkey "$bin" /path/to/unpacked/
 ```
 
 同一轮先复核原有 96 个离线顺序，再生成四份独立的临时签名信封，用 CLI 输出的摘要固定到实例。16 次模拟调用同时核对原版排序、Rust 预演和发送至本地模拟服务商的请求头。Worker 每次最多转发一次，不会执行离线报告给出的整条候选序列。
+
+## D1 配置发布与永久停用
+
+仅用于 [D1 热更新模式](../../edge/REGISTRY.md)。以下命令只生成文件，不访问 Cloudflare。管理员用受信配置创建一行私有 JSON，保存为 profile.json。字段对应 Worker 上的部署配置。issuer 与 signer 为不同的专用 Ed25519 公钥，registry 为独立部署随机标识。示例中的占位符必须替换。minimumAt 使用真实已核验的时间下限，JSON 中为整数，Worker 中为相同数字的字符串。
+
+```json
+{"host":"registry.example.com","environment":"demo","provider":"openai","origin":"test","issuer":"GRANT_PUBLIC_KEY","signer":"POOL_PUBLIC_KEY","paid":false,"registry":"RANDOM_64_LOWERCASE_HEX","minimumAt":1790000000000}
+```
+
+```sh
+umask 077
+"$bin" scope < profile.json
+```
+
+首次记录输出，交叉核查实际部署参数，将可信指纹作为 SCOPE。它涵盖除 minimumAt 外所有字段，允许独立提高恢复下限。把前一条已确认的摘要作为 PREVIOUS，只有空库才用 initial。NEW_DIGEST 由独立审批流程确认，使用 pin 和 shasum 核对后再发布。不要把待审核的输入直接当成可信来源。
+
+```sh
+set -eu
+set -o pipefail
+set -C
+umask 077
+{ printf '%s\n' "$(cat profile.json)" && cat "$SIGNED_FILE"; } |
+  "$bin" activate "$SCOPE" "$PREVIOUS" "$NEW_DIGEST" > activate.sql
+```
+
+标准输入为单行配置、一个 LF、完整原始签名信封。profile 最大 4096 字节，信封最大 49152 字节。SQL 内含可还原的信封和内部成员资料，按私有配置保管，避免进入项目或 CI 日志。发布前核对数据库、scope 和摘要。仅执行已批准的单条语句。可先在隔离副本上验证。
+
+```sh
+wrangler d1 execute POOL_DB --local --config "$PRIVATE_CONFIG" --file activate.sql
+```
+
+本地执行不会传播到真实实例。向真实 D1 发布时，先核实 Cloudflare 账号和目标数据库，再将命令中的 --local 改为 --remote。切勿复用示例数据库 ID。提交后查回最新记录，保留时间、scope 和摘要的独立审计副本。如果请求超时，先查回，禁止自动重试。旧摘要、重复版本、回退或已停用的历史会被拒绝。
+
+确定永久退役此历史时，令 CURRENT 为当前最新已核实的非空摘要。以下命令只生成终止记录。执行前检查目标，按同一流程审核和提交 retire.sql。停用不要求签名信封仍在有效期内。
+
+```sh
+umask 077
+set -C
+"$bin" retire "$SCOPE" "$CURRENT" < profile.json > retire.sql
+```
+
+三条命令都不检查数据库现状和真实服务商凭据。D1 触发器负责检查前一版本和单调时间。拥有完整数据库管理权限的人可改表，恢复时须遵循 REGISTRY.md 的新部署要求。

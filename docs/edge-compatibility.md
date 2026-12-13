@@ -79,7 +79,15 @@ node check-pool.cjs /path/to/trusted/shipkey
 node checks/shipkey-pools.cjs /path/to/trusted/shipkey /path/to/devkey-pools /path/to/unpacked/edge
 ```
 
-只比较相同条件下的首选成员。当前 Worker 默认不选 paid，配置变更需要重新核实部署摘要，不支持动态热更新、自动冷却或失败后切换成员。两侧签发策略、可用额度、实际账户、KV 跨地区一致性与服务商费用均未通过该测试验证。
+只比较相同条件下的首选成员。当前 Worker 默认不选 paid，配置变更需要重新核实部署摘要，静态模式更新摘要需要重新部署。两种模式均未支持自动冷却或失败后切换成员。两侧签发策略、可用额度、实际账户、KV 跨地区一致性与服务商费用均未通过该测试验证。
+
+## D1 轮换
+
+[独立热更新模式](../edge/REGISTRY.md)用 Rust 管理工具核对受信部署和签名摘要，生成只追加的 D1 SQL。在解压网关目录执行以下命令。脚本用原版签发函数生成 v1 与 sk1，再由 Rust CLI 生成发布和停用语句，交给本地 D1 和打包的 Worker。52 次请求中有 24 次向模拟服务商各转发一次。并发发布只接受一个后继，轮换、撤销和停用后会阻止释放在途响应。此项是 DevKey 管理流程的验证。原版的发布控制面和 Cloudflare 实际跨地区行为未参与。
+
+```sh
+node check-registry.cjs /path/to/trusted/shipkey /path/to/devkey-pools
+```
 
 ## 复测命令
 
