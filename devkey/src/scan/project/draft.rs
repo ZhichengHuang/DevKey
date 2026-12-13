@@ -2,13 +2,12 @@
 //! MIT, Copyright (c) 2026 chekusu, Inc. See LICENSE.
 use super::*;
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 
 const CONFIG: &str = "shipkey.json";
 const OUTPUT: &str = "shipkey.draft.json";
 const ERROR: &str = "Cannot prepare draft. Check the project name, existing shipkey.json, unresolved references and duplicate fields. Keep the original and inspect any previous draft.";
 
-fn valid_name(s: &str) -> bool {
+pub(super) fn valid_name(s: &str) -> bool {
     (1..=128).contains(&s.len())
         && !matches!(s, "." | "..")
         && s.bytes()
@@ -24,7 +23,7 @@ fn members(v: &Value) -> usize {
         _ => 0,
     }
 }
-fn existing(bytes: &[u8]) -> Result<Value> {
+pub(super) fn unique_json(bytes: &[u8]) -> Result<Value> {
     let mut quoted = false;
     let mut escape = false;
     let mut count = 0;
@@ -41,9 +40,14 @@ fn existing(bytes: &[u8]) -> Result<Value> {
         }
     }
     let v: Value = serde_json::from_slice(bytes).ok().context(ERROR)?;
+    ensure!(count == members(&v), ERROR);
+    Ok(v)
+}
+
+pub(super) fn existing(bytes: &[u8]) -> Result<Value> {
+    let v = unique_json(bytes)?;
     ensure!(
-        count == members(&v)
-            && v["vault"].as_str().is_some_and(|s| !s.is_empty())
+        v["vault"].as_str().is_some_and(|s| !s.is_empty())
             && v.get("backend").is_none_or(Value::is_string)
             && v.get("rotation").is_none_or(Value::is_object),
         ERROR
@@ -131,24 +135,7 @@ fn prepare(p: &Project, name: &str) -> Result<()> {
     let v = merge(p, name, config)?;
     let mut buf = Zeroizing::new(serde_json::to_vec_pretty(&v)?);
     buf.push(b'\n');
-    ensure!(buf.len() <= LIMIT, ERROR);
-    let tmp = format!(".devkey-{}.tmp", devkey::random());
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    let result = (|| -> Result<()> {
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        file.write_all(&buf)?;
-        file.sync_all()?;
-        fs::hard_link(&tmp, OUTPUT)?;
-        Ok(())
-    })();
-    fs::remove_file(tmp)?;
-    result?;
-    File::open(".")?.sync_all()?;
-    Ok(())
+    publish_private(OUTPUT, &buf)
 }
 
 pub(super) fn publish(p: &Project, name: &str) -> Result<()> {

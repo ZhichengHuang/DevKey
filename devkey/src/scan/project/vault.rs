@@ -1,0 +1,249 @@
+//! Local adapter for ShipKey 5f0f7d6 packages/core/src/backends.
+//! MIT, Copyright (c) 2026 chekusu, Inc. See LICENSE.
+//! Operates on reference metadata only. Neither launch a project-selected
+//! executable nor obtain passwords, vault sessions or item contents.
+use super::*;
+use serde_json::json;
+use std::io::IsTerminal;
+
+const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
+const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
+const USAGE: &str = "vault plan|refs|check ENV or vault status";
+const CONFIG: &str = "shipkey.json";
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Backend {
+    Op,
+    Bw,
+}
+impl Backend {
+    fn read(config: &Value) -> Result<Self> {
+        match config
+            .get("backend")
+            .and_then(Value::as_str)
+            .unwrap_or("1password")
+        {
+            "1password" => Ok(Self::Op),
+            "bitwarden" => Ok(Self::Bw),
+            _ => bail!(ERROR),
+        }
+    }
+    fn name(self) -> Label {
+        match self {
+            Self::Op => "1password",
+            Self::Bw => "bitwarden",
+        }
+    }
+    fn path(self, env: &str) -> String {
+        match self {
+            Self::Op => format!(".devkey-{env}.refs"),
+            Self::Bw => format!(".devkey-{env}.fields.json"),
+        }
+    }
+}
+
+fn active() -> Result<(Value, Backend)> {
+    let dir = fs::metadata(".")?;
+    ensure!(dir.uid() == crate::uid() && dir.mode() & 0o022 == 0, ERROR);
+    let input = load(CONFIG)?;
+    ensure!(input.mode & 0o022 == 0, ERROR);
+    let config = draft::existing(&input.bytes)?;
+    let backend = Backend::read(&config)?;
+    ensure!(
+        config["project"].as_str().is_some_and(draft::valid_name),
+        ERROR
+    );
+    Ok((config, backend))
+}
+
+fn component(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.trim() == s
+        && !matches!(s, "." | "..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+}
+
+fn item_title(name: &str, backend: Backend) -> Result<String> {
+    ensure!(!name.chars().any(char::is_control), ERROR);
+    let item = match backend {
+        Backend::Op => name
+            .replace(['(', ')', '[', ']', '{', '}'], "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        Backend::Bw => name.to_owned(),
+    };
+    ensure!(
+        component(&item)
+            || (backend == Backend::Bw
+                && (1..=128).contains(&item.len())
+                && item.trim() == item
+                && item
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" ._-()[]{}".contains(&b))),
+        ERROR
+    );
+    Ok(item)
+}
+
+fn field_name(name: &str) -> bool {
+    (1..=256).contains(&name.len())
+        && !name.as_bytes()[0].is_ascii_digit()
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+struct Plan {
+    bytes: Zeroizing<Vec<u8>>,
+    fields: usize,
+    items: usize,
+}
+fn plan(config: &Value, backend: Backend, env: &str) -> Result<Plan> {
+    // ShipKey splits the Bitwarden section at its first dot and last dash.
+    // A dot in the project or a dash in the environment loses identity.
+    let project = config["project"].as_str().context(ERROR)?;
+    let vault = config["vault"].as_str().context(ERROR)?;
+    ensure!(
+        component(vault)
+            && (1..=32).contains(&env.len())
+            && env
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && (backend != Backend::Bw || !project.contains('.')),
+        ERROR
+    );
+    let section = format!("{project}-{env}");
+    let mut items = BTreeSet::new();
+    let mut fields = BTreeMap::new();
+    let mut normalized = BTreeSet::new();
+    for (provider, entry) in config["providers"].as_object().context(ERROR)? {
+        let title = item_title(provider, backend)?;
+        ensure!(items.insert(title.to_ascii_lowercase()), ERROR);
+        let names = entry["fields"].as_array().context(ERROR)?;
+        ensure!(!names.is_empty(), ERROR);
+        for field in names {
+            let key = field.as_str().context(ERROR)?;
+            ensure!(
+                field_name(key)
+                    && normalized.insert(key.to_ascii_uppercase())
+                    && fields.len() < MAX_ROWS,
+                ERROR
+            );
+            fields.insert(key, title.clone());
+        }
+    }
+    ensure!(!fields.is_empty(), ERROR);
+    let mut bytes = Zeroizing::new(Vec::new());
+    match backend {
+        Backend::Op => {
+            for (field, title) in &fields {
+                writeln!(
+                    &mut *bytes,
+                    "{field}=\"op://{vault}/{title}/{section}/{field}\""
+                )?;
+            }
+        }
+        Backend::Bw => {
+            // Unlike 1Password there is no upstream inline reference syntax.
+            let rows: Vec<_> = fields.iter().map(|(key,item)| {
+                json!({"field":key,"item":item,"customField":format!("{section}.{key}")})
+            }).collect();
+            serde_json::to_writer_pretty(
+                &mut *bytes,
+                &json!({"version":1,"backend":"bitwarden","folder":vault,"fields":rows}),
+            )?;
+            bytes.push(b'\n');
+        }
+    }
+    ensure!(bytes.len() <= LIMIT, ERROR);
+    Ok(Plan {
+        bytes,
+        fields: fields.len(),
+        items: items.len(),
+    })
+}
+
+fn local(action: &str, env: &str) -> Result<()> {
+    let (config, backend) = active()?;
+    let expected = plan(&config, backend, env)?;
+    let path = backend.path(env);
+    match action {
+        "plan" => (),
+        "refs" => {
+            let (current, _) = active()?;
+            ensure!(current == config, ERROR);
+            publish_private(&path, &expected.bytes)?;
+        }
+        "check" => {
+            let input = load(&path)?;
+            ensure!(
+                input.bytes == expected.bytes && input.mode == 0o600 && active()?.0 == config,
+                ERROR
+            );
+        }
+        _ => bail!(USAGE),
+    }
+    println!(
+        "{}",
+        json!({"backend":backend.name(),"inlineReferences":backend==Backend::Op,
+        "items":expected.items,"fields":expected.fields,"created":action=="refs","checked":action=="check",
+        "vaultAccessed":false})
+    );
+    Ok(())
+}
+
+fn reported(backend: Backend, input: &[u8]) -> Result<Label> {
+    let value = draft::unique_json(input)?;
+    let present = |key: &str| value[key].as_str().is_some_and(|v| !v.trim().is_empty());
+    match backend {
+        Backend::Bw if value.get("account_uuid").is_none() && value.get("user_uuid").is_none() => {
+            match value["status"].as_str() {
+                Some("unlocked") => Ok("unlocked"),
+                Some("locked") => Ok("locked"),
+                Some("unauthenticated") => Ok("unauthenticated"),
+                _ => bail!(STATUS),
+            }
+        }
+        Backend::Op
+            if value.get("status").is_none()
+                && present("account_uuid")
+                && present("user_uuid")
+                && present("url") =>
+        {
+            Ok("signedIn")
+        }
+        _ => bail!(STATUS),
+    }
+}
+
+fn status() -> Result<Label> {
+    let (_, backend) = active()?;
+    let stdin = std::io::stdin();
+    ensure!(!stdin.is_terminal(), STATUS);
+    let mut buf = Zeroizing::new(Vec::new());
+    stdin.lock().take(16385).read_to_end(&mut buf)?;
+    ensure!(buf.len() <= 16384, STATUS);
+    let state = reported(backend, &buf)?;
+    println!(
+        "{}",
+        json!({"backend":backend.name(),"reported":state,"verifiedFields":false})
+    );
+    Ok(state)
+}
+
+pub(crate) fn run(args: &[String]) -> Result<()> {
+    match args {
+        [flag] if flag == "status" => {
+            let state = status().map_err(|_| anyhow::anyhow!(STATUS))?;
+            ensure!(
+                matches!(state, "unlocked" | "signedIn"),
+                "CLI reports that the vault is locked or signed out."
+            );
+            Ok(())
+        }
+        [action, env] if matches!(action.as_str(), "plan" | "refs" | "check") => {
+            local(action, env).map_err(|_| anyhow::anyhow!(ERROR))
+        }
+        _ => bail!(USAGE),
+    }
+}

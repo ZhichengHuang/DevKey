@@ -11,6 +11,7 @@ use std::{
 use zeroize::Zeroizing;
 
 mod project;
+pub(super) use project::vault::run as vault;
 mod providers;
 
 const LIMIT: usize = 128 * 1024;
@@ -37,7 +38,7 @@ fn template(name: &str) -> bool {
 
 struct Input {
     bytes: Zeroizing<Vec<u8>>,
-    shared_read: bool,
+    mode: u32,
 }
 fn load(name: &str) -> std::io::Result<Input> {
     use std::io::{Error, ErrorKind};
@@ -75,7 +76,7 @@ fn load(name: &str) -> std::io::Result<Input> {
     }
     Ok(Input {
         bytes: buf,
-        shared_read: before.7 & 0o044 != 0,
+        mode: before.7 & 0o7777,
     })
 }
 
@@ -276,7 +277,7 @@ fn inventory(names: &[String], compare: bool) -> Result<Report> {
         files.push(Inventory {
             index: i + 1,
             template: template(&names[i]),
-            shared_read: buf.shared_read,
+            shared_read: buf.mode & 0o044 != 0,
             rows,
         });
         keys.push(names_seen);

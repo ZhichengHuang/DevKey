@@ -13,6 +13,29 @@ use std::{
 
 mod draft;
 mod signals;
+pub(in crate::scan) mod vault;
+
+fn publish_private(output: &str, buf: &[u8]) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    ensure!(buf.len() <= LIMIT, INVALID);
+    let tmp = format!(".devkey-{}.tmp", devkey::random());
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = (|| -> Result<()> {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(buf)?;
+        file.sync_all()?;
+        fs::hard_link(&tmp, output)?;
+        Ok(())
+    })();
+    fs::remove_file(tmp)?;
+    result?;
+    File::open(".")?.sync_all()?;
+    Ok(())
+}
 
 const INVALID: &str = "Project input unavailable, unsafe, changed, unsupported or over budget";
 const SKIP: &[&str] = &[
@@ -99,7 +122,7 @@ impl Project {
             self.env_files.push(Inventory {
                 index: self.env_files.len() + 1,
                 template: template(name),
-                shared_read: buf.shared_read,
+                shared_read: buf.mode & 0o044 != 0,
                 rows,
             });
         }
@@ -226,7 +249,7 @@ impl Project {
                     workflow,
                     Input {
                         bytes,
-                        shared_read: m.mode() & 0o044 != 0,
+                        mode: m.mode() & 0o7777,
                     },
                 )?;
             } else if (depth == 0 && name == ".github") || (github && name == "workflows") {
