@@ -194,3 +194,13 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
 ### 文本流版本的复测
 
 [5972048 的 GitHub 构件](https://github.com/ZhichengHuang/DevKey/actions/runs/49079700837)与独立临时目录重编结果的 index.js 和 package.json 相同。GitHub 的 index_bg.wasm SHA-256 为 `41c50ef92763f63a78c29a974b7796af0cc6762d037d66ad030b61c601f8c8f2`，临时目录的为 `d74be3a9cbc88529609189396e4361b7d41ae0b6e0245d206721eb8cd6dc3245`。Wasm 标准段 3、9、10、11 和一个自定义段有差异，逐字节检查未通过。验证包使用 GitHub 构件。两份模块各自执行了 42 次使用上游签发令牌的流式请求和 15 组双网关流式对照。功能样本一致不等于模块已证明等价。
+
+### 从 DevKey 账号服务签发，到 ShipKey 验签
+
+在受信的源码根目录用 Node 24、Python 3 和 miniflare@5.20261208.1 复测。先按[签发客户端](../deploy/grant/README.md#在本地复测)安装运行时并导出 NODE_PATH，核实两个 Worker 目录来源。测试会执行两份编译产物及 SHA-256 固定的上游 token.ts。使用临时密钥、回环 D1、KV 和模拟服务商。
+
+```bash
+python3 -I checks/shipkey-issuer.py /path/to/trusted/shipkey "$ACCOUNTS_DIR" "$EDGE_DIR"
+```
+
+原版 5f0f7d6 的 verifyGrantToken 分别对 OpenAI 和 Anthropic 执行 7 项核对。正常令牌可验证，来源由密钥规则指定。只给域名的受众、错误编号前缀、另一把公钥、到期和签名后更改环境均被拒绝。服务商规则不相交时原版返回空权限列表。在 DevKey 网关中，两种配置都只访问一次对应的模拟服务商，写入撤销快照后再次请求返回 403。对照只涵盖原版验签函数，完整路径需配置为受众，仍须在网关单独限制方法和 URL。
