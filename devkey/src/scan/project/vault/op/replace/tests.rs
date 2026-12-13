@@ -3,12 +3,12 @@ use super::*;
 use std::cell::Cell;
 
 const VAULT: &str = "cccccccccccccccccccccccccc";
-const ID: &str = "dddddddddddddddddddddddddd";
+pub(super) const ID: &str = "dddddddddddddddddddddddddd";
 const NEW: &str = "SYNTHETIC_NEW_42";
-const OLD: &str = "SYNTHETIC_OLD_42";
+pub(super) const OLD: &str = "SYNTHETIC_OLD_42";
 const ANSWERS: [&str; 4] = ["REVIEW dddddd 7", "REPLACE KEY_NAME dddddd 7", NEW, NEW];
 
-fn target() -> Target<'static> {
+pub(super) fn target() -> Target<'static> {
     Target {
         account: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
         vault_id: VAULT,
@@ -29,10 +29,10 @@ fn item(version: u64, secret: &str) -> Value {
 }
 
 #[derive(Default)]
-struct Fake {
-    mode: &'static str,
-    reads: Cell<usize>,
-    edits: Cell<usize>,
+pub(super) struct Fake {
+    pub(super) mode: &'static str,
+    pub(super) reads: Cell<usize>,
+    pub(super) edits: Cell<usize>,
 }
 
 impl Client for Fake {

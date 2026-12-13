@@ -10,11 +10,12 @@ mod destination;
 #[cfg(any(test, target_os = "macos"))]
 mod op;
 mod push;
+mod reference;
 mod review;
 
 const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
 const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
-const USAGE: &str = "vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
+const USAGE: &str = "vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
 const CONFIG: &str = "shipkey.json";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -263,6 +264,24 @@ fn interactive() -> Result<()> {
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     match args {
+        [action, env, field, file] if action == "reference-plan" => {
+            reference::review(env, field, file)
+        }
+        [action, env, field, file, account, vault, item, recovery]
+            if matches!(action.as_str(), "op-reference" | "op-undo-reference") =>
+        {
+            interactive()?;
+            #[cfg(target_os = "macos")]
+            return op::replace::migration::run(
+                action == "op-undo-reference",
+                [env, field, file, account, vault, item, recovery],
+            );
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (env, field, file, account, vault, item, recovery);
+                bail!("Requires macOS and the signed 1Password CLI")
+            }
+        }
         [action, env, field, account, vault, item] if action == "op-replace" => {
             interactive()?;
             #[cfg(target_os = "macos")]

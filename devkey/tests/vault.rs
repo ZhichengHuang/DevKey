@@ -1153,3 +1153,55 @@ fn push_aliases_also_work_in_reference_inspection_and_template_selection() {
     let r = p.blocked_push(&["push-stage", "dev", ".dev.vars.development"]);
     assert_eq!(r["invalidReferences"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn reference_plan_is_private_scope_bound_and_never_invokes_a_vault() {
+    let project = Project::new();
+    let mut config = json!({"project":"demo","vault":"Demo Vault","providers":{"Test Provider":{"fields":["KEY_NAME"]}}});
+    project.configure(&config);
+    let name = ".env.development.local";
+    let data = b"# header\r\nexport KEY_NAME='CANARY_VALUE' # test\r\nOTHER=local";
+    let file = project.0.join(name);
+    fs::write(&file, data).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let invoke = |env: &str, field: &str, file: &str, ok: bool| {
+        let out = project.run(&["reference-plan", env, field, file], b"", ok);
+        if ok {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+                json!({"line":2,"otherLiterals":1,"changed":false,"vaultChecked":false,"sharedFile":false})
+            );
+        } else {
+            assert!(out.stdout.is_empty());
+        }
+    };
+    invoke("dev", "KEY_NAME", name, true);
+    for (env, key, path) in [
+        ("prod", "KEY_NAME", name),
+        ("dev", "unknown", name),
+        ("dev", "KEY_NAME", "../.env"),
+        ("development", "KEY_NAME", name),
+    ] {
+        invoke(env, key, path, false);
+    }
+    for action in ["op-reference", "op-undo-reference"] {
+        let out = project.run(
+            &[
+                action, "dev", "KEY_NAME", name, "invalid", "invalid", "invalid", ".",
+            ],
+            b"",
+            false,
+        );
+        assert!(
+            out.stdout.is_empty()
+                && String::from_utf8(out.stderr)
+                    .unwrap()
+                    .contains("interactive macOS terminal")
+        );
+    }
+    config["backend"] = json!("bitwarden");
+    project.configure(&config);
+    invoke("dev", "KEY_NAME", name, false);
+    assert_eq!(fs::read(&file).unwrap(), data);
+    assert_eq!(fs::read_dir(&project.0).unwrap().count(), 2);
+}
