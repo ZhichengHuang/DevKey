@@ -1,0 +1,100 @@
+"""Recheck SecretRef placement and template selection without reading a user vault."""
+import json
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+
+FIXTURE = Path(__file__).with_name("fixtures") / "vault.tsv"
+ROWS = [s.split("\t") for s in FIXTURE.read_text().splitlines()]
+
+
+def expected(backend, env):
+    return [dict(vault="Demo Vault", provider=op.split("/")[3] if backend == "1password" else title,
+                 project="example-devkey", env=env, field=field) for title, field, op, _ in ROWS]
+
+
+def verify(helper, root, backend, env, inventory):
+    def write(name, data):
+        p = root / name
+        p.write_text(data)
+        p.chmod(0o600)
+        return p
+
+    def run(*args, data=None, success=True):
+        payload = data if isinstance(data, bytes) else (b"" if data is None else json.dumps(data).encode())
+        result = subprocess.run([helper, *args], input=payload,
+                                env={}, cwd=root, capture_output=True, timeout=10)
+        assert result.returncode == (0 if success else 1), args[:2]
+        assert not any(word in result.stdout + result.stderr
+                       for word in (b"op://", b"example-devkey", b"Demo Vault", b"DEMO_", b"CANARY"))
+        return json.loads(result.stdout)
+
+    config = dict(project="example-devkey", vault="Demo Vault", backend=backend,
+                  providers={name: dict(fields=[field]) for name, field, _, _ in ROWS})
+    source = write("shipkey.json", json.dumps(config))
+    assert inventory == expected(backend, env)
+    result = run("vault", "inventory", env, data=inventory[::-1])
+    assert result["matchedFields"] == result["requiredFields"] == len(ROWS)
+    assert not result["sourceVerified"] and not result["changed"] and not result["valuesVerified"]
+    assert result["vaultNameCompared"]
+    grouped = f"Found {len(inventory)} keys:\n\n" + "".join(
+        f'  {row["provider"]} (example-devkey.{env})\n    · {row["field"]}\n'
+        for row in inventory)
+    text = run("vault", "inventory", env, "--shipkey-list", data=grouped.encode())
+    assert text == dict(result, vaultNameCompared=False)
+    # The last item has an intentionally different title on the two backends.
+    different = inventory[:-1] + [dict(inventory[-1], provider="Not This Item")]
+    bad = run("vault", "inventory", env, data=different, success=False)
+    ordered = sorted(r["field"] for r in inventory)
+    assert bad["wrongItemPositions"] == [ordered.index(inventory[-1]["field"]) + 1]
+    assert bad["matchedFields"] == len(ROWS) - 1
+
+    chosen = inventory[1::2]
+    name = f".env.{env}.example"
+    template = write(name, "# CANARY\r\n" + "".join(f'export {r["field"]}=""\r\n' for r in chosen))
+    data = template.read_bytes()
+    selected = run("vault", "select", env, name)
+    assert selected["items"] == selected["selected"] == selected["omitted"] == 26
+    assert selected["created"] and not selected["vaultAccessed"]
+    assert run("vault", "select-check", env, name)["checked"]
+    suffix = "refs" if backend == "1password" else "fields.json"
+    dest = root / f".devkey-{env}.selected.{suffix}"
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+    assert "CANARY" not in dest.read_text()
+    if backend == "1password":
+        refs = {field: op.replace("-dev/", f"-{env}/") for _, field, op, _ in ROWS}
+
+        def render(entries):
+            return "".join(f'{r["field"]}="{refs[r["field"]]}"\n'
+                           for r in sorted(entries, key=lambda r: r["field"]))
+
+        assert dest.read_text() == render(chosen)
+        local = write(f".env.{env}", render(inventory))
+        assert run("scan", "--check", local.name)["checkPassed"]
+        report = run("vault", "inspect", env, local.name)
+        assert report["matchedReferences"] == len(ROWS)
+        assert report["lines"] == [dict(line=i+1, state="reference") for i in range(len(ROWS))]
+        local.write_text(render(inventory).replace(f"-{env}/", "-wrong/"))
+        report = run("vault", "inspect", env, local.name, success=False)
+        assert not report["matchedReferences"] and all(r["state"] == "wrongReference" for r in report["lines"])
+    else:
+        result = json.loads(dest.read_text())
+        assert result == dict(version=1, backend=backend, folder="Demo Vault", fields=sorted([
+            dict(item=title, field=field, customField=bw.replace("-dev.", f"-{env}."))
+            for title, field, _, bw in ROWS[1::2]], key=lambda r: r["field"]))
+    assert source.read_text() == json.dumps(config) and template.read_bytes() == data
+    assert not (root / f".devkey-{env}.{suffix}").exists()
+
+
+if __name__ == "__main__":
+    if not __debug__ or len(sys.argv) != 2:
+        sys.exit("Run python3 -I checks/vault-selection.py /absolute/path/to/devkey")
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    assert len(ROWS) == 52
+    for kind in ("1password", "bitwarden"):
+        for stage in ("dev", "test_2", "prod"):
+            with tempfile.TemporaryDirectory() as d:
+                verify(binary, Path(d), kind, stage, expected(kind, stage))
+    print("Verified 312 scoped SecretRefs, six grouped reports, 156 selected fields and 156 cross-environment refusals.")

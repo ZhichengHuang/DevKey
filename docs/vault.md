@@ -2,6 +2,8 @@
 
 DevKey 可以从已审查的 ShipKey 配置为每个环境生成一份 1Password 引用文件或 Bitwarden 字段清单，随后核对它有没有变化。只有普通用户终端可以使用这些命令。它们不通过 MCP、iPhone 或 root 服务运行，不读取密钥值，也不执行项目指定的程序。无需管理员密码。
 
+仅需部分字段时，可[按空白模板选择字段](vault-review.md#按模板选择字段)。也可[逐行核对本地引用](vault-review.md#逐行核对本地引用)或[读取已有的 ShipKey 清单](vault-review.md#核对已有的-shipkey-清单)。
+
 ## 先试用虚构项目
 
 使用包含 vault 命令的 DevKey 辅助程序。这里的 demo 是虚构项目，整个例子不需要账号，不联系任何服务。

@@ -277,6 +277,15 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   python3 -I checks/vault.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in scanner_accepts_spaced_vault_and_item_titles_from_private_selection \
+      inventory_matches_exact_shipkey_scope_and_refuses_ambiguous_items \
+      inspect_reports_only_positions_and_flags_cross_environment_references \
+      selection_limits_both_backends_to_reviewed_blank_template_and_preserves_originals \
+      selection_refuses_unreviewed_fields_values_and_links \
+      shipkey_list_requires_complete_groups_scope_and_explicit_text_mode; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  python3 -I checks/vault-selection.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in github_target_review_matches_aliases_and_environment_bound_references \
       worker_target_preserves_case_and_array_positions_for_both_backends \
       target_refuses_unknown_sources_duplicate_names_and_wrong_cli_shapes; do

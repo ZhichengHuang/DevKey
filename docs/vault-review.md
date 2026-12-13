@@ -1,0 +1,94 @@
+# 只给当前任务准备需要的字段
+
+假设项目配置了两个字段，测试只用其中一个。用空白模板选择它，生成一份只包含这一项的 1Password 引用文件或 Bitwarden 字段清单。还可以单独核对本机环境文件或比对 ShipKey 的清单。三项操作相互独立，都由 Mac 普通用户在可信项目根目录执行。无需 sudo、手机配对或启动系统服务。
+
+## 用虚构配置试跑
+
+下面的例子不会连接密钥库、修改已有文件或运行项目代码。按本机安装位置调整 helper。第一个检查会读取示例中的两个引用，选择步骤只写入 DEMO_ONE 的引用。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  cat >shipkey.json <<'JSON'
+{
+  "project": "sample-app",
+  "vault": "Demo Vault",
+  "providers": {"Sample (Test)": {"fields": ["DEMO_ONE", "DEMO_TWO"]}}
+}
+JSON
+  cat >.env.dev <<'ENV'
+DEMO_ONE="op://Demo Vault/Sample Test/sample-app-dev/DEMO_ONE"
+DEMO_TWO="op://Demo Vault/Sample Test/sample-app-dev/DEMO_TWO"
+ENV
+  "$helper" vault inspect dev .env.dev
+  printf '%s\n' 'DEMO_ONE=' >.env.dev.example
+  "$helper" vault select dev .env.dev.example
+  "$helper" vault select-check dev .env.dev.example
+  printf '%s\n' 'Found 2 keys:' '' '  Sample Test (sample-app.dev)' \
+    '    · DEMO_TWO' '    · DEMO_ONE' | "$helper" vault inventory dev --shipkey-list
+)
+```
+
+依次应看到 matchedReferences 为 2，selected 与 omitted 各为 1，checked 为 true，matchedFields 为 2。最后一条使用模拟的 ShipKey 输出，vaultNameCompared 为 false。
+
+## 按模板选择字段
+
+先按[配置和忽略规则](vault.md#正式项目操作)检查 shipkey.json 与 .gitignore。环境由命令明确指定。检查模板来源和每个字段的用途，尤其是能改变程序路径或调试行为的变量。模板能影响选中的字段，不能把来自陌生仓库的模板当作授权。
+
+| 命令 | 作用 |
+| --- | --- |
+| `vault select dev .env.dev.example` | 只新建 .devkey-dev.selected.refs 或 .devkey-dev.selected.fields.json。文件权限为 0600。若已存在则拒绝，不覆盖全量版本。 |
+| `vault select-check dev .env.dev.example` | 重新计算所选字段，核对生成文件的权限和逐字节内容。更改字段、目标位置或生成文件会使检查失败。模板顺序和注释不影响结果。 |
+
+- 支持 .env 和 .dev.vars，后面可跟 .local、.环境名或 .环境名.local。模板还需以 .example 或 .template 结尾。例如 .dev.vars.dev.template。文件名中的明确环境必须与命令一致。通用文件可用于不同环境，需要自行确认选择。
+- 模板须至少包含一个赋值，所有值必须为空，字段必须已配置且不能重复。命令不会将本地值、模板注释或未选字段复制到生成文件。不得把生成文件提交到仓库。
+- 仅 1Password 的 refs 可交给可信的官方客户端解析。Bitwarden 文件是人工核对用的清单。再次执行 select-check 后仍应在使用前核对文件、目录和权限。不要在 shell 中 source 文件。生成较小的文件只会减少这份文件中的引用，不会收窄账号本身的权限或清除进程已有的环境变量。
+- 选择变动后，人工把旧版移至安全位置再生成。若需回退，请一并恢复对应的模板和正式配置，重新核对。检查不会修改原有 .env、.dev.vars、.envrc 或其他生成文件。
+
+## 逐行核对本地引用
+
+`vault inspect dev .env.dev` 读取指定的非模板文件，比对每项赋值与 shipkey.json 的预期位置。文件范围同上。与 [scan](scan.md) 的形式检查不同，inspect 还会验证引用中的密钥库、条目、项目、环境和字段名是否完全一致。它会在本地内存里接触输入中已有的明文，不解析引用、不取回密钥。请勿将输入、实际引用或密钥粘贴到聊天中。
+
+| state | 处理建议 |
+| --- | --- |
+| reference | 与预期 1Password 引用一致。远端值是否存在或可用仍需单独确认。 |
+| wrongReference | 检查服务商、环境和字段。Bitwarden 无内联引用，op:// 在该后端不会被接受。 |
+| empty | 已配置但赋值为空。 |
+| literal | 可能有直接赋值，普通常量也会被标记。 |
+| unconfigured | 该行变量名不在当前配置中。 |
+
+输出只用赋值起始行号定位。absentPositions 表示未出现在文件中的配置项，在所有已配置字段中按名称 ASCII 升序从 1 编号。只有完整的 1Password 引用文件且每项都匹配才返回零。局部选择请用 select-check。Bitwarden 的 inspect 只提供诊断。重复变量、语法错误或输入不安全时拒绝整份文件。文件须归当前用户、单链接且组和其他用户不可写。
+
+## 核对已有的 ShipKey 清单
+
+如果已有可信的 ShipKey CLI 及有权限查看的项目，可以直接将[上游 list](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/list.ts) 的标准输出送入核对命令。运行前在官方客户端确认账号、项目、后端和密钥库。ShipKey 会通过已登录客户端读取条目，可能触发客户端自己的授权。DevKey 只接收名称。请勿将完整条目、值、密码或会话凭据通过管道传入。
+
+```sh
+set -eo pipefail
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+shipkey list -e dev | "$helper" vault inventory dev --shipkey-list
+```
+
+- 仅接受指定项目和环境的原始分组文本，包括总数、空行、分组标题和中点。不要使用 --all、重定向错误输出或加工缩进。条数不符、重复分组、环境不符或输入截断时拒绝。文本没有密钥库名称，vaultNameCompared 为 false。
+- 已有[后端 list()](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/core/src/backends/types.ts) 返回值时，省略 --shipkey-list。只接受一份 SecretRef JSON 数组，每项恰好包含 vault、provider、project、env、field 五个字符串。这时 vaultNameCompared 为 true。额外的 value、SecretEntry 对象、混合环境及重复条目均会被拒绝。两种格式均限 128 KiB、1024 条。provider 使用实际条目名，1Password 按整理后的标题匹配，Bitwarden 保留括号。
+- missingPositions 表示未找到，wrongItemPositions 表示只存在于错误条目，ambiguousPositions 表示同一配置字段出现在多个条目。这三种情况都会返回非零。位置编号与 inspect 相同。additionalEntries 只是清单中未配置的条目数量，不会触发删除。报告不输出字段名或引用。
+- 两种输入都无法证明来源、完整性、密钥可读性、值正确性或同步状态。sourceVerified 和 valuesVerified 均为 false。检查不能用作授权依据或替代实际凭据验证，务必同时检查管道两端的退出码。
+
+## 兼容性验证
+
+用 ShipKey 5f0f7d6 原版 list() 和 list -e 命令，配合仅返回虚构名称的 op 与 bw 测试程序，覆盖 52 个条目、三个环境及两个后端。共核对 312 个 SecretRef 和六份分组输出。[离线复测](../checks/vault-selection.py)使用相同的[基准数据](../checks/fixtures/vault.tsv)，另外检查 156 个选中字段及 156 个错误环境引用。这里未使用真实登录或访问真实密钥库。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test vault --test scan
+cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey
+python3 -I checks/vault-selection.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"
+```
+
+如需直接对照上游，可在隔离的测试环境使用[可选对照脚本](../checks/shipkey-list.py)。请提供可信的 Bun、已安装锁定依赖的独立 ShipKey 5f0f7d6 源码目录和本地构建的辅助程序。脚本会执行上游代码。它会比对主要源码与锁文件，不能证明依赖或整个目录的可信性。上游测试子进程只使用临时 HOME 和仅含虚构 op、bw 命令的 PATH，禁止 Bun 自动安装或加载环境文件。无需登录任何服务。
+
+```sh
+python3 -I checks/shipkey-list.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey" /absolute/path/to/bun /absolute/path/to/shipkey
+```
