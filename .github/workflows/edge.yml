@@ -1,4 +1,4 @@
-name: DevKey read-only gateway
+name: DevKey gateway
 on:
   push:
     branches: [main]

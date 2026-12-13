@@ -22,6 +22,7 @@ async fn main(req: Request, env: Env, _: Context) -> Result<Response> {
 
 async fn serve(req: Request, env: &Env) -> Result<Response> {
     match env.var("CATALOG_STATE")?.to_string().as_str() {
+        "chat-stream" => return stream::serve(req, env).await,
         "phone" => return phone::serve(req, env).await,
         "enabled" => {}
         _ => return failure(503),
@@ -231,3 +232,5 @@ async fn read_page(provider: Provider, env: &Env) -> Result<std::result::Result<
     };
     Ok(Ok(page))
 }
+
+mod stream;

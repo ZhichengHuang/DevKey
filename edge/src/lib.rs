@@ -1,4 +1,4 @@
-//! Independent read-only gateway. One issuer, environment and provider per instance.
+//! Mutually exclusive routes. Model reads and paid text streams require separate authority.
 use devkey_gateway::{Gateway, Pool};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -170,3 +170,5 @@ fn ingress_key(path: &str, address: &str) -> Option<String> {
     }
     Some(format!("{:x}", digest.finalize()))
 }
+
+pub mod chat;
