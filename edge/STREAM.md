@@ -53,6 +53,8 @@ OpenRouter 需要明确的 `组织/模型`，例如测试占位符 `org/example-
 
 ## 手机审批的一次性私有实例
 
-另建一套无公网路由的 Worker，仅由账号服务的 REVIEW_GATEWAY_SERVICE 绑定访问。不要复用现有流式实例。保留 workers_dev 与 preview_urls 关闭。按所选行在模式前加 review-，如 review-chat-stream。改用 REVIEW_ISSUER_ED25519 和上表 Secret 名加 REVIEW_ 前缀，分别使用新的密钥。保留两个限流绑定与独立的 REVOCATIONS。另建 D1 绑定 REVIEW_SPENT 并执行 review-spent.sql。先以 disabled 校验，最后才开启。
+另建一套无公网路由的 Worker，仅由账号服务的 REVIEW_GATEWAY_SERVICE 绑定访问。不要复用现有流式实例。保留 workers_dev 与 preview_urls 关闭。按所选行在模式前加 review-，如 review-chat-stream。改用 REVIEW_ISSUER_ED25519 和上表 Secret 名加 REVIEW_ 前缀，分别使用新的密钥。保留两个限流绑定，另建 D1 绑定 REVIEW_SPENT 并执行 review-spent.sql。先以 disabled 校验，最后才开启。
+
+撤销来源二选一。新实例可在 vars 配置 REVIEW_REVOCATION 为 d1-live，移除 REVOCATIONS 绑定。先按整包 source/deploy/grant/REVIEWED.md 初始化并核验 review_control。每个库只允许一个签发公钥、环境、完整服务商地址和模型。缺少控制行、暂停、票据封禁、未知模式或同时绑定 KV 时拒绝。每次准入、核销、转发和流式交付都查询专用 D1。每分钟最多清理 500 条到期封禁，清理迟延会继续阻止对应票据。旧实例未设置该变量时仍要求独立 REVOCATIONS 和有效快照。直接流式模式不适用 d1-live。
 
 只接受有效期不超过 60 秒的 rg- 授权，内含票据和规范请求体摘要。网关在转发前将票据原子写入专用 D1，同票据无法再次提交。断线、返回错误或撤销不会退还票据，也不能撤销服务商已收取的费用。使用配套模板的 REVIEW_CLEANUP=expired-only 及每分钟 Cron，检查 D1 过期索引。每次最多清理 500 条过期票据，关闭计费后仍执行。网关时钟以专用 D1 查询时为准。旧部署升级前请按配套指南关闭两端并补齐索引，勿提前删除有效票据。恢复前关闭双方实例，轮换签发密钥和服务商凭据，核查已用记录。完整配置和验收见配套整包 source/deploy/grant/REVIEWED.md。

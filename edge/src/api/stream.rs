@@ -146,7 +146,12 @@ pub(super) async fn serve(
     {
         return Response::error("too many requests", 429);
     }
-    let mut lease = match Lease::admit(env, route, token, 30000).await {
+    let admitted = if reviewed {
+        Lease::reviewed(env, route, token, &model).await
+    } else {
+        Lease::admit(env, route, token, 30000).await
+    };
+    let mut lease = match admitted {
         Ok(l) => l,
         Err(status) => return failure(status),
     };
@@ -194,14 +199,8 @@ pub(super) async fn serve(
         return failure(code);
     }
     if reviewed {
-        let Some((ticket, expires)) = crate::chat::reviewed_ticket(token, &body) else {
-            return failure(403);
-        };
-        let spent=env.d1("REVIEW_SPENT")?.prepare(
-          "INSERT INTO review_spent(ticket,expires) SELECT ?1,?2 WHERE ?2>unixepoch() AND ?2<=unixepoch()+60 ON CONFLICT(ticket) DO NOTHING RETURNING ticket"
-        ).bind(&[ticket.as_str().into(),(expires as f64).into()])?.first::<String>(Some("ticket")).await?;
-        if spent.as_ref() != Some(&ticket) {
-            return failure(403);
+        if let Err(code) = lease.spend(env, &body).await {
+            return failure(code);
         }
         if let Err(code) = lease.check().await {
             return failure(code);

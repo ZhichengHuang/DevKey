@@ -350,6 +350,7 @@ async fn fetch_key(
 
 mod stream;
 
+mod control;
 mod lease;
 mod realtime;
 
@@ -366,13 +367,22 @@ async fn expire_reviews(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) 
         return;
     }
     let sweep = async {
-        env.d1("REVIEW_SPENT")?
-            .prepare(
-                "DELETE FROM review_spent WHERE expires<=unixepoch() AND ticket IN
+        let db = env.d1("REVIEW_SPENT")?;
+        if matches!(control::live(&env), Ok(true)) {
+            let result=db.prepare(
+                "DELETE FROM review_blocks WHERE expires<=unixepoch() AND ticket IN
+              (SELECT ticket FROM review_blocks WHERE expires<=unixepoch() ORDER BY expires LIMIT 500)"
+            ).run().await?;
+            if !result.success() {
+                return Ok::<_, worker::Error>(result);
+            }
+        }
+        db.prepare(
+            "DELETE FROM review_spent WHERE expires<=unixepoch() AND ticket IN
           (SELECT ticket FROM review_spent WHERE expires<=unixepoch() ORDER BY expires LIMIT 500)",
-            )
-            .run()
-            .await
+        )
+        .run()
+        .await
     };
     if !sweep.await.is_ok_and(|result| result.success()) {
         worker::wasm_bindgen::throw_str("review cleanup failed")
