@@ -282,47 +282,91 @@ mod tests {
         app.press("查看云端模型申请").unwrap();
         (app, network)
     }
+    fn review_and_sign(c: Claim, approve: bool) -> Decision {
+        let (mut app, net) = start(&c, if approve { "approved" } else { "denied" }, &c.ticket);
+        app.wait_for("已核对，批准读取").unwrap();
+        let displayed = app.screen().texts().join("\n");
+        for field in [
+            c.code(SITE),
+            c.device.clone(),
+            c.owner.clone(),
+            c.target.audience(),
+            c.target.issuer.clone(),
+        ] {
+            assert!(displayed.contains(&field));
+        }
+        app.press("已核对，批准读取").unwrap();
+        app.wait_for("确认签名批准").unwrap();
+        if !approve {
+            app.press("拒绝申请").unwrap();
+            app.wait_for("确认签名拒绝").unwrap();
+        }
+        assert_eq!(net.requests().len(), 1);
+        app.press(if approve {
+            "确认签名批准"
+        } else {
+            "确认签名拒绝"
+        })
+        .unwrap();
+        app.wait_for(if approve {
+            "已批准模型列表读取，领取和使用结果请在发起端核对。"
+        } else {
+            "已拒绝此模型申请。"
+        })
+        .unwrap();
+        let req = net.requests();
+        assert_eq!(req.len(), 2);
+        assert!(
+            req.iter()
+                .all(|r| !r.follow_redirects && r.cache == HttpCache::NoStore)
+        );
+        let HttpBody::Bytes(bytes) = &req[1].body else {
+            panic!("missing decision")
+        };
+        let d: Decision = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(d.claim, c);
+        assert_eq!(d.approve, approve);
+        let key = p256::ecdsa::SigningKey::from_slice(&[8; 32]).unwrap();
+        let public = B64.encode(key.verifying_key().to_encoded_point(false).as_bytes());
+        let label = session_id(SITE, &session_hash(SITE, &session().secret).unwrap()).unwrap();
+        assert!(d.valid(SITE, &public, &label, now()));
+        d
+    }
+
+    // Only the non-iOS unit test backend signs with this public fixture.
+    // The test runner passes the actual local D1 inbox and checks the
+    // resulting decision with the issuer Worker after the stub UI closes.
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    #[ignore = "requires the isolated grant client and Worker harness"]
+    fn catalog_worker_decision() {
+        let c: Claim =
+            serde_json::from_str(&std::env::var("DEVKEY_TEST_CATALOG_INBOX").unwrap()).unwrap();
+        assert_eq!(c.owner, session().id);
+        assert_eq!(c.target.gateway, "catalog.example.org");
+        assert_eq!(c.target.environment, "demo");
+        let approve = match std::env::var("DEVKEY_TEST_CATALOG_DECISION")
+            .unwrap()
+            .as_str()
+        {
+            "approve" => true,
+            "deny" => false,
+            _ => panic!("unknown test case"),
+        };
+        let d = review_and_sign(c, approve);
+        println!(
+            "TEST_CATALOG_DECISION={}",
+            serde_json::to_string(&d).unwrap()
+        );
+    }
+
     #[test]
     fn catalog_review_signs_exact_site_session_and_confirmation() {
         for approve in [false, true] {
-            let c = claim();
-            let (mut app, net) = start(&c, if approve { "approved" } else { "denied" }, &c.ticket);
-            app.wait_for("已核对，批准读取").unwrap();
-            app.press("已核对，批准读取").unwrap();
-            app.wait_for("确认签名批准").unwrap();
-            if !approve {
-                app.press("拒绝申请").unwrap();
-                app.wait_for("确认签名拒绝").unwrap();
-            }
-            assert_eq!(net.requests().len(), 1);
-            app.press(if approve {
-                "确认签名批准"
-            } else {
-                "确认签名拒绝"
-            })
-            .unwrap();
-            app.wait_for(if approve {
-                "已批准模型列表读取，领取和使用结果请在发起端核对。"
-            } else {
-                "已拒绝此模型申请。"
-            })
-            .unwrap();
-            let req = net.requests();
-            assert_eq!(req.len(), 2);
-            assert!(
-                req.iter()
-                    .all(|r| !r.follow_redirects && r.cache == HttpCache::NoStore)
-            );
-            let HttpBody::Bytes(bytes) = &req[1].body else {
-                panic!("missing decision")
-            };
-            let mut d: Decision = serde_json::from_slice(bytes).unwrap();
-            assert_eq!(d.claim, c);
-            assert_eq!(d.approve, approve);
+            let mut d = review_and_sign(claim(), approve);
             let key = p256::ecdsa::SigningKey::from_slice(&[8; 32]).unwrap();
             let public = B64.encode(key.verifying_key().to_encoded_point(false).as_bytes());
             let label = session_id(SITE, &session_hash(SITE, &session().secret).unwrap()).unwrap();
-            assert!(d.valid(SITE, &public, &label, now()));
             d.approve = !approve;
             assert!(!d.valid(SITE, &public, &label, now()));
         }
