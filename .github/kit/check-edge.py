@@ -16,28 +16,37 @@ def check(file, source, revision):
     assert re.fullmatch("[a-f0-9]{40}", revision)
     expected = {name: (source / "edge" / name).read_bytes() for name in (
         "README.md", "PHONE.md", "STREAM.md", "check.cjs", "check-phone.cjs", "check-stream.cjs",
-        "wrangler.stream.example.toml",
+        "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "REALTIME.md", "check-realtime.cjs",
         "wrangler.example.toml", "wrangler.phone.example.toml", "migrations/0001_phone.sql",
     )}
     expected["LICENSE"] = (source / "LICENSE").read_bytes()
     expected["REVISION"] = (revision + "\n").encode()
     namespaces = set()
     hosts = set()
-    for name in ("wrangler.example.toml", "wrangler.phone.example.toml", "wrangler.stream.example.toml"):
+    for name in ("wrangler.example.toml", "wrangler.phone.example.toml", "wrangler.stream.example.toml", "wrangler.realtime.example.toml"):
         config = tomllib.loads(expected[name].decode("utf-8"))
         assert config["main"] == "build/index.js" and "routes" not in config and "route" not in config
         assert config["workers_dev"] is config["preview_urls"] is False
         variables = config["vars"]
         assert variables["CATALOG_STATE"] == "disabled"
         assert not any(k.endswith("_API_KEY") for k in variables)
-        if name != "wrangler.stream.example.toml":
-            hosts.add(variables["GATEWAY_HOST"])
+        if name in {"wrangler.stream.example.toml", "wrangler.realtime.example.toml"}:
+            assert variables["GATEWAY_HOST"] not in hosts
+            assert len(config["ratelimits"]) == 2
+            assert {k["binding"] for k in config["kv_namespaces"]} == {"REVOCATIONS"}
+            assert set(variables) == {"GATEWAY_HOST", "ENVIRONMENT", "CATALOG_STATE"} | (
+                {"STREAM_ISSUER_ED25519", "CHAT_MODEL"} if name == "wrangler.stream.example.toml"
+                else {"REALTIME_ISSUER_ED25519", "REALTIME_MODEL"})
+        hosts.add(variables["GATEWAY_HOST"])
         for counter in config["ratelimits"]:
             namespace = counter["namespace_id"]
             assert namespace not in namespaces
             namespaces.add(namespace)
+        if name == "wrangler.realtime.example.toml":
+            assert variables["REALTIME_ISSUER_ED25519"].startswith("REPLACE_WITH_")
+            assert variables["REALTIME_MODEL"] == "example-realtime"
+            assert {r["name"] for r in config["ratelimits"]} == {"INGRESS_LIMIT", "REALTIME_LIMIT"}
         if name == "wrangler.stream.example.toml":
-            assert variables["GATEWAY_HOST"] not in hosts
             assert variables["STREAM_ISSUER_ED25519"].startswith("REPLACE_WITH_")
             assert "ISSUER_ED25519" not in variables and variables["CHAT_MODEL"] == "example-text"
             assert {r["name"] for r in config["ratelimits"]} == {"INGRESS_LIMIT", "CHAT_LIMIT"}
@@ -59,7 +68,7 @@ def check(file, source, revision):
 
 def negative_checks(file, source, revision):
     with zipfile.ZipFile(file) as z:
-        for bad in ("omit", "extra", "duplicate", "sql", "wasm", "mode", "manifest", "revision"):
+        for bad in ("omit", "extra", "duplicate", "realtime", "sql", "wasm", "mode", "manifest", "revision"):
             blob = io.BytesIO()
             with zipfile.ZipFile(blob, "w") as out:
                 for original in z.infolist():
@@ -67,6 +76,8 @@ def negative_checks(file, source, revision):
                     data = z.read(original)
                     if bad == "omit" and item.filename == "PHONE.md":
                         continue
+                    if bad == "realtime" and item.filename == "wrangler.realtime.example.toml":
+                        data = data.replace(b"disabled", b"realtime-text")
                     if bad == "sql" and item.filename.endswith(".sql"):
                         data += b"\n"
                     if bad == "manifest" and item.filename == "SHA256SUMS":

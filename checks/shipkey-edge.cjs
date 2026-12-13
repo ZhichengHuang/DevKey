@@ -5,7 +5,7 @@ const { createHash, generateKeyPairSync } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const { stripTypeScriptTypes } = require("node:module");
 const { resolve } = require("node:path");
-const { Miniflare, convertV4MiniflareOptions, Response } = require("miniflare");
+const { Miniflare, convertV4MiniflareOptions, Response, WebSocketPair } = require("miniflare");
 const [source, packageDir] = process.argv.slice(2);
 assert(source && packageDir, "expected trusted ShipKey checkout and unpacked DevKey edge directory");
 const build = resolve(packageDir, "build");
@@ -217,11 +217,146 @@ async function compareStream(api,key){
   }
 }
 
+function listen(ws) {
+  const queue=[], pending=[];
+  function record(value) {
+    if (pending.length) pending.shift()(value);
+    else queue.push(value);
+  }
+  ws.addEventListener("message", event=>record({data:event.data}));
+  ws.addEventListener("close", event=>record({closed:event.code}));
+  ws.addEventListener("error", ()=>record({error:true}));
+  ws.accept();
+  return {
+    send:body=>ws.send(JSON.stringify(body)),
+    close:()=>ws.close(1000,"finished"),
+    read:(ms=7000)=>new Promise((resolve,reject)=>{
+      if(queue.length)return resolve(queue.shift());
+      const timeout=setTimeout(()=>reject(new Error("missing peer event")),ms);
+      pending.push(event=>{clearTimeout(timeout);resolve(event)});
+    })
+  };
+}
+async function compareRealtime(api,key,defaultCache){
+  const host="realtime.example.com", site="https://"+host, model="example-realtime";
+  const url=site+"/openai/v1/realtime?model="+model;
+  const gid="cg-11111111111111111111", secret="synthetic_realtime_key";
+  const rules=[{key:key.x,gidPrefix:"cg-",maxSeconds:120,providers:["openai"],audience:url}];
+  const workers=[],peers=[],calls=[[],[]];
+  const publish=(kv,list)=>kv.put("revoked",JSON.stringify({at:Date.now()-500,revoked:list}));
+  const counts={text:0,denied:0,stricter:0,restricted:0,revoked:0};
+  try{
+    for(const i of [0,1]){
+      const original=i===0;
+      workers.push(new Miniflare(convertV4MiniflareOptions({
+        host:"127.0.0.1",cf:false,compatibilityDate:"2026-03-01",
+        modulesRoot:original?gateway:build,
+        modules:original?modules:[
+          {type:"ESModule",path:resolve(build,"index.js")},
+          {type:"CompiledWasm",path:resolve(build,"index_bg.wasm")}
+        ],
+        bindings:original?{OPENAI_API_KEY:secret,GRANT_PUBLIC_KEYS:JSON.stringify(rules),
+          PROVIDERS:JSON.stringify({openai:{allow:[{methods:["GET"],path:"/v1/realtime"}]}}),
+          WS_RECHECK_SECONDS:"1",REVOCATION_STORE_MAX_AGE_SECONDS:"120",
+          ...(defaultCache?{}:{REVOCATION_MAX_STALE_SECONDS:"2"})}:{
+          GATEWAY_HOST:host,ENVIRONMENT:"demo",CATALOG_STATE:"realtime-text",
+          REALTIME_MODEL:model,REALTIME_ISSUER_ED25519:key.x,REALTIME_OPENAI_API_KEY:secret},
+        kvNamespaces:["REVOCATIONS"],
+        ratelimits:{REALTIME_LIMIT:{namespace_id:"10768",simple:{limit:30,period:60}},
+          INGRESS_LIMIT:{namespace_id:"10769",simple:{limit:60,period:60}}},
+        outboundService:async req=>{
+          calls[i].push([req.method,req.url,req.headers.get("authorization"),req.headers.get("upgrade")]);
+          const pair=new WebSocketPair();
+          peers[i]=listen(pair[1]);
+          return new Response(null,{status:101,webSocket:pair[0]});
+        }
+      })));
+    }
+    const stores=await Promise.all(workers.map(w=>w.getKVNamespace("REVOCATIONS")));
+    for(const store of stores)await publish(store,[revoked]);
+    async function check(kind,change={},suffix=""){
+      const now=Math.floor(Date.now()/1000);
+      const token=await api.signGatewayToken(key,{v:1,gid,env:"demo",iat:now-1,exp:now+90,
+        p:["openai"],aud:url,kid:key.kid,...change});
+      for(const [i,worker] of workers.entries()){
+        const reply=await worker.dispatchFetch(url+suffix,{headers:{"cf-connecting-ip":"192.0.2.1",
+          authorization:"Bearer "+token,upgrade:"websocket"}});
+        const allow=kind!=="denied" && !(i===1 && kind==="stricter");
+        assert.equal(reply.status===101,allow,JSON.stringify({i,kind,change,suffix,status:reply.status}));
+        assert.equal(calls[i].length,Number(allow));
+        if(!allow){
+          assert([400,401,403,404].includes(reply.status));
+          await reply.text();
+          continue;
+        }
+        const peer=peers[i],client=listen(reply.webSocket);
+        if(kind==="stricter"){client.close();continue}
+        assert.deepEqual(calls[i][0],["GET","https://api.openai.com/v1/realtime?model="+model,"Bearer "+secret,"websocket"]);
+        peer.send({type:"session.created",session:{model}});
+        assert.equal(JSON.parse((await client.read()).data).session.model,model);
+        if(kind==="revoked"){
+          const started=performance.now();
+          await publish(stores[i],[gid,revoked]);
+          const limit=i===0 && defaultCache ? 75000 : 7000;
+          const ends=await Promise.all([client.read(limit),peer.read(limit)]);
+          for(const event of ends)assert.equal(event.closed,i===0?1008:4003);
+          console.log(i===0?"ShipKey":"DevKey","idle close in local workerd (ms)",Math.round(performance.now()-started));
+          continue;
+        }
+        if(kind==="restricted"){
+          const event={type:"session.update",session:{instructions:"test only"}};
+          client.send(event);
+          if(i===0){
+            assert.deepEqual(JSON.parse((await peer.read()).data),event);
+            client.close();
+          }else{
+            for(const side of [peer,client])assert.equal((await side.read()).closed,4008);
+          }
+          continue;
+        }
+        const input=[{type:"message",role:"user",content:[{type:"input_text",text:"测试"}]}];
+        const request={type:"response.create",response:{output_modalities:["text"],max_output_tokens:32,input}};
+        client.send(request);
+        const sent=JSON.parse((await peer.read()).data);
+        assert.deepEqual(sent,i===0?request:{...request,response:{...request.response,conversation:"none",tools:[],tool_choice:"none"}});
+        peer.send({type:"response.created",response:{id:"r",status:"in_progress"}});
+        assert.equal(JSON.parse((await client.read()).data).type,"response.created");
+        peer.send({type:"response.output_text.delta",response_id:"r",delta:"测试🙂"});
+        assert.equal(JSON.parse((await client.read()).data).delta,"测试🙂");
+        peer.send({type:"response.output_text.done",response_id:"r",text:"测试🙂"});
+        peer.send({type:"response.done",response:{id:"r",status:"completed"}});
+        if(i===0)assert.equal(JSON.parse((await client.read()).data).type,"response.output_text.done");
+        assert.equal(JSON.parse((await client.read()).data).response.status,"completed");
+        if(i===0)client.close();
+        else assert.equal((await client.read()).closed,1000);
+        assert.equal((await peer.read()).closed,1000);
+      }
+      calls.forEach(list=>list.length=0);
+      counts[kind]++;
+    }
+    await check("text");
+    await check("text",{aud:[url,"https://unused.invalid"]});
+    for(const change of [{aud:site},{gid:revoked},{gid:"other-00000000000000"},{p:["anthropic"]},{exp:Math.floor(Date.now()/1000)-2}])
+      await check("denied",change);
+    await check("stricter",{env:"other"});
+    await check("stricter",{},"&debug=yes");
+    await check("restricted");
+    await check("revoked");
+    assert.deepEqual(counts,{text:2,denied:5,stricter:2,restricted:1,revoked:1});
+    console.log("Verified 11 ShipKey WebSocket comparisons: 2 text exchanges, 5 shared denials, 2 stricter handshakes, 1 restricted event and 1 idle revocation.");
+  }finally{
+    await Promise.all(workers.map(w=>w.dispose()));
+  }
+}
+
 async function main() {
   const api=await import("data:text/javascript;base64,"+Buffer.from(signer).toString("base64"));
   const {privateKey}=generateKeyPairSync("ed25519");
   const key=await api.importSigningKey(privateKey.export({type:"pkcs8",format:"der"}).toString("base64"));
+  if(process.argv[4]==="--realtime")return compareRealtime(api,key,false);
+  if(process.argv[4]==="--realtime-default-cache")return compareRealtime(api,key,true);
   if(process.argv[4]==="--stream")return compareStream(api,key);
+  assert.equal(process.argv[4],undefined,"unknown mode");
   for(const provider of ["openai","anthropic"]) await compare(api,key,provider);
   assert.deepEqual(results,{allowed:5,denied:16,stricter:11});
   console.log("Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16 shared denials, 11 extra DevKey refusals.");
