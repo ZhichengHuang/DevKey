@@ -316,8 +316,11 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let check = flag(args, "--check");
     let args = &args[usize::from(check)..];
     if flag(args, "--project") {
-        ensure!(args.len() == 1, "scan [--check] --project takes no paths");
-        return project::run(check);
+        return match &args[1..] {
+            [] => project::run(check, None),
+            [flag, name] if flag == "--draft" && !check => project::run(false, Some(name)),
+            _ => bail!("scan [--check] --project or scan --project --draft PROJECT"),
+        };
     }
     let compare = flag(args, "--compare");
     let report = inventory(&args[usize::from(compare)..], compare)?;

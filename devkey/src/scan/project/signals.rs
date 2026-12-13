@@ -217,6 +217,9 @@ impl Project {
             {
                 continue;
             }
+            if let Some(fields) = self.draft_fields.as_mut() {
+                fields.insert(name.to_string());
+            }
             let label = providers::guess(name);
             self.providers.insert(label);
             *self.workflow_references.entry(label).or_default() += 1;

@@ -11,6 +11,7 @@ use std::{
     fs::File,
 };
 
+mod draft;
 mod signals;
 
 const INVALID: &str = "Project input unavailable, unsafe, changed, unsupported or over budget";
@@ -39,6 +40,8 @@ type Label = &'static str;
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Project {
+    #[serde(skip)]
+    draft_fields: Option<BTreeSet<String>>,
     env_files: Vec<Inventory>,
     workflow_files: usize,
     package_files: usize,
@@ -82,7 +85,10 @@ impl Project {
             self.wrangler_files += 1;
             self.wrangler(name, text)?;
         } else {
-            let (rows, _) = parse(&buf.bytes).ok().context(INVALID)?;
+            let (rows, keys) = parse(&buf.bytes).ok().context(INVALID)?;
+            if let Some(fields) = self.draft_fields.as_mut() {
+                fields.extend(keys.into_keys().map(str::to_owned));
+            }
             self.rows += rows.len();
             ensure!(self.rows <= 8192, INVALID);
             for row in &rows {
@@ -246,9 +252,12 @@ impl Project {
     }
 }
 
-pub(super) fn run(check: bool) -> Result<()> {
+pub(super) fn run(check: bool, draft: Option<&str>) -> Result<()> {
     let root = File::open(".")?;
-    let mut p = Project::default();
+    let mut p = Project {
+        draft_fields: draft.map(|_| BTreeSet::new()),
+        ..Default::default()
+    };
     p.walk(&root, 0, false, false, root.metadata()?.dev())
         .map_err(|_| anyhow::anyhow!(INVALID))?;
     p.hints.retain(|h| p.providers.contains(h.provider));
@@ -257,6 +266,9 @@ pub(super) fn run(check: bool) -> Result<()> {
         && p.unresolved_workflow_references == 0
         && p.env_files.iter().all(|f| !f.rows.is_empty())
         && (p.rows > 0 || !p.workflow_references.is_empty());
+    if let Some(name) = draft {
+        return draft::publish(&p, name);
+    }
     let mut out = std::io::stdout().lock();
     serde_json::to_writer(&mut out, &p)?;
     writeln!(out)?;

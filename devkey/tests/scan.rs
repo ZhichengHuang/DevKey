@@ -353,3 +353,108 @@ fn project_invalid_configuration_and_links_fail_without_partial_report() {
     }
     p.fail(&["--project"]);
 }
+
+#[test]
+fn draft_preserves_existing_placements_and_never_publishes_env_values() {
+    let p = Project::new();
+    let config = json!({"project":"demo","vault":"private","backend":"bitwarden",
+        "rotation":{"CUSTOM":{"rotator":"custom"}},"extra":{"nested":["a:b",{"x":true}]},
+        "providers":{"Custom":{"fields":["OPENAI_CANARY"],"guide":"keep"},
+                     "AWS":{"fields":["AWS_OLD"],"permissions":[{"permission":"manual","source":"prior"}]}},
+        "targets":{"github":{"a/b":["AWS_OLD"]},"cloudflare":{"demo":{"renamed":"ref"}}}});
+    let original = serde_json::to_vec(&config).unwrap();
+    fs::write(p.0.join("shipkey.json"), &original).unwrap();
+    fs::write(
+        p.0.join("package.json"),
+        r#"{"dependencies":{"@aws-sdk/client-s3":"1"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        p.0.join(".env"),
+        "OPENAI_CANARY=secret-value\nAWS_NEW=op://private/a/b\nAWS_OLD=\n",
+    )
+    .unwrap();
+    fs::create_dir_all(p.0.join(".github/workflows")).unwrap();
+    fs::write(
+        p.0.join(".github/workflows/build.yml"),
+        "env:\n  A: ${{ secrets.STRIPE_CANARY }}",
+    )
+    .unwrap();
+    let draft = p.0.join("shipkey.draft.json");
+    p.fail(&["--project", "--draft", "wrong"]);
+    assert!(!draft.exists());
+    let args = ["--project", "--draft", "demo"];
+    let out = p.run(&args);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"draftCreated":true,"activeConfigChanged":false})
+    );
+    let mut expected = config;
+    expected["providers"]["AWS"]["fields"] = json!(["AWS_OLD", "AWS_NEW"]);
+    expected["providers"]["Stripe"] = json!({"fields":["STRIPE_CANARY"]});
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&draft).unwrap()).unwrap(),
+        expected
+    );
+    assert_eq!(
+        fs::metadata(&draft).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    p.fail(&args);
+    assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), original);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&draft).unwrap()).unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn draft_requires_unambiguous_config_and_separate_opt_in() {
+    let p = Project::new();
+    fs::write(p.0.join("wrangler.json"), r#"{"name":"demo","ai":{}}"#).unwrap();
+    fs::write(p.0.join(".dev.vars"), "CLOUDFLARE_CANARY=secret-value\n").unwrap();
+    let args = ["--project", "--draft", "demo"];
+    let active = p.0.join("shipkey.json");
+    let draft = p.0.join("shipkey.draft.json");
+    for invalid in [
+        r#"{"project":"demo","vault":"v","x":{"CANARY":true,"CANARY":2}}"#,
+        r#"{"project":"demo","vault":"v","targets":{"github":{"CANARY":42}}}"#,
+        r#"{"project":"demo","vault":"v","providers":{"x":{"fields":"CANARY"}}}"#,
+        "null",
+        "{",
+    ] {
+        fs::write(&active, invalid).unwrap();
+        p.fail(&args);
+        assert_eq!(fs::read_to_string(&active).unwrap(), invalid);
+        assert!(!draft.exists());
+    }
+    fs::remove_file(&active).unwrap();
+    symlink("CANARY", &active).unwrap();
+    p.fail(&args);
+    fs::remove_file(&active).unwrap();
+    symlink("CANARY", &draft).unwrap();
+    p.fail(&args);
+    fs::remove_file(&draft).unwrap();
+    p.fail(&["--check", "--project", "--draft", "demo"]);
+    p.fail(&["--project", "--draft", "../CANARY"]);
+    assert!(p.run(&["--project"]).status.success());
+    assert!(!draft.exists());
+    let out = p.run(&args);
+    assert!(out.status.success(), "{out:?}");
+    let config: Value = serde_json::from_slice(&fs::read(&draft).unwrap()).unwrap();
+    assert_eq!(config["project"], "demo");
+    assert_eq!(config["vault"], "shipkey");
+    assert_eq!(
+        config["providers"]["Cloudflare"]["fields"],
+        json!(["CLOUDFLARE_CANARY"])
+    );
+    assert_eq!(
+        config["providers"]["Cloudflare"]["permissions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(!active.exists());
+}

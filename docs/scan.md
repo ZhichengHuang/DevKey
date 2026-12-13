@@ -1,6 +1,6 @@
 # 本地检查项目的环境配置
 
-在准备把开发密钥迁入密钥库时，用 `devkey scan` 对照模板定位缺少、重复和可能仍保存明文的行。直接在 Mac 普通用户终端运行，无需配对、启动 Mac 服务或注册账号。默认只读取当前目录中明确指定的文件。选择 --project 后会在项目内查找下文列出的配置文件，不联系服务商、钥匙串或云端，不运行项目代码，也不会修改文件或生成 shipkey.json。
+在准备把开发密钥迁入密钥库时，用 `devkey scan` 对照模板定位缺少、重复和可能仍保存明文的行。直接在 Mac 普通用户终端运行，无需配对、启动 Mac 服务或注册账号。默认只读取当前目录中明确指定的文件。选择 --project 后会在项目内查找下文列出的配置文件，不联系服务商、钥匙串或云端，不运行项目代码，不会改写现有文件。只有显式使用 --draft 才新建草稿。
 
 ## 先用示例试跑
 
@@ -52,6 +52,22 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - --check 要求至少一个环境变量或已识别的工作流引用，所有环境配置文件都含赋值，没有重复定义、literal 和已发现的未解析引用。权限提示本身不会导致失败。结果不能证明不存在其他敏感信息、工作流有效或满足最小权限。
 - 跳过隐藏目录（根目录的工作流除外）、依赖缓存、vendor、dist、build、target 和 coverage 等目录，不跟随链接。仅扫描同一文件系统和当前用户的目录。最多 16 层、32768 个目录项、128 份输入、合计 4 MiB 和 8192 个环境变量行。每份文件仍受上文限制。候选文件为链接、格式不支持、YAML 别名或超过限额时整次失败。解析器可能在内存中保留临时副本。命令不执行脚本、不写 shipkey.json。
 
+## 生成配置草稿
+
+先使用只读的 --project 核对范围。确实要把字段名写入配置时，使用下面的命令，将 demo 换成项目标识。限 1 至 128 个英文字母、数字、点、下划线或中划线，不接受单独的点或双点。项目根目录不能向组或其他用户开放写入权限。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+"$helper" scan --project --draft demo
+```
+
+命令在当前目录新建权限为 0600 的 **shipkey.draft.json**，不会替换已有文件或链接。请在本机私下检查草稿，避免将其提交到仓库。与普通报告不同，草稿会包含变量名和原配置中已有的自定义内容。新发现的环境变量只写字段名，原值和 op:// 地址不从环境文件复制。终端成功时只显示 draftCreated 和 activeConfigChanged。
+
+- 没有 shipkey.json 时使用指定项目名和默认 vault 值 shipkey。
+- 已有 shipkey.json 时，参数必须匹配其中的 project。已有字段即使移动到了其他服务商也保留原归属。已有的 vault、backend、服务商权限、targets、自定义字段和 rotation 保留。新发现的字段按推断的服务商追加。草稿不会自动推断远程收件方。发布前需分别复核目标、字段与权限，特别是普通配置和命名相似的变量。
+- 发现重复的环境定义、无法解析的工作流引用、重复 JSON 键、文件不安全或已有草稿时拒绝写入。原配置和输出大小均限制为 128 KiB。草稿允许从含 literal 的文件提取字段名，不接受 --check。命令不会启用草稿、连接密钥库、同步、部署或改写原有环境文件。
+- 重新生成时，请先把检查过的旧草稿移到安全位置。不要直接将草稿当作经审查的权限清单。
+
 ## 读懂报告
 
 | 字段 | 怎样使用 |
@@ -80,4 +96,4 @@ cargo test --manifest-path devkey/Cargo.toml --locked --test scan
 cargo test --manifest-path devkey/Cargo.toml --locked --bin devkey scan::
 ```
 
-项目模式参考 [ShipKey 项目扫描](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/scanner)。后续仍需实现配置生成和合并、密钥库迁移、同步和回滚。当前命令不能验证引用可读取或替换应用运行时的环境变量。不要因为扫描成功就删除原有配置。
+项目模式参考 [ShipKey 项目扫描](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/scanner)。草稿合并参考 [ShipKey mergeConfigs](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/config.ts)，保留已有权限提示，未实现目标自动推断、密钥库迁移、同步和回滚。当前命令不能验证引用可读取或替换应用运行时的环境变量。不要因为扫描成功就删除原有配置。
