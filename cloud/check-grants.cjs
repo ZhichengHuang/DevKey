@@ -1,0 +1,166 @@
+// Node 24. Exercise the compiled account Worker with ephemeral P-256,
+// a real local D1 and optional read-only Rust gateway. All networking is local.
+const {createHash,generateKeyPairSync,randomBytes,sign,verify}=require("node:crypto");
+const {readFileSync,readdirSync}=require("node:fs");
+const {resolve}=require("node:path");
+const {Miniflare,Response,convertV4MiniflareOptions}=require("miniflare");
+const assert=require("node:assert/strict");
+const b64=x=>Buffer.from(x).toString("base64url");
+const hash=(...parts)=>b64(createHash("sha256").update(parts.join("\0")).digest());
+const now=()=>Math.floor(Date.now()/1000);
+const issuer=generateKeyPairSync("ed25519"),poolKey=generateKeyPairSync("ed25519");
+const issuerPublic=issuer.publicKey.export({format:"jwk"}).x;
+const site="https://accounts.example.com",gateway="registry.example.com";
+const target={gateway,environment:"demo",provider:"openai",issuer:issuerPublic};
+const aud="https://"+gateway+"/openai/v1/models";
+const resource=hash("devkey.cloud.catalog.test.v1",site,aud,"demo",issuerPublic);
+const options=(root,bindings,extra)=>convertV4MiniflareOptions({
+  modules:[{type:"ESModule",path:resolve(root,"build/index.js")},{type:"CompiledWasm",path:resolve(root,"build/index_bg.wasm")}],
+  modulesRoot:resolve(root,"build"),compatibilityDate:"2026-03-01",host:"127.0.0.1",cf:false,bindings,...extra
+});
+const limit=namespace_id=>({namespace_id,simple:{limit:60,period:60}});
+function user(){
+  const k=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+  const raw=k.publicKey.export({format:"der",type:"spki"}).subarray(-65);
+  const pub=raw.toString("base64");
+  const id=b64(createHash("sha256").update("devkey.account.v1\0"+site+"\0").update(raw).digest());
+  const device=hash("devkey.cloud.client.v1",site,pub);
+  return {pub,id,device,sign:text=>sign("sha256",Buffer.from(text),k.privateKey).toString("base64")};
+}
+function session(u){
+  const raw=randomBytes(32),secret=b64(raw),timestamp=now();
+  const session_hash=b64(createHash("sha256").update("devkey.session.secret.v1\0"+site+"\0").update(raw).digest());
+  const label=b64(createHash("sha256").update("devkey.session.label.v1\0"+site+"\0").update(Buffer.from(session_hash,"base64url")).digest().subarray(0,16));
+  const msg=["devkey.session.v1",site,"enroll",u.pub,session_hash,timestamp].join("\n");
+  return {secret,label,proof:{public_key:u.pub,enroll:true,session_hash,timestamp,signature:u.sign(msg)}};
+}
+function request(owner,client){
+  const secret=b64(randomBytes(32)),ticket=hash("devkey.cloud.pickup.v1",site,secret),issued=now()-1;
+  const claim={owner:owner.id,device:client.device,ticket,issued,target};
+  const message=["devkey.cloud.catalog.request.v1",site,owner.id,client.device,ticket,issued,resource].join("\n");
+  const proof={claim,public_key:client.pub,signature:client.sign(message)};
+  function decide(user,session,approve=true){
+    const text=["devkey.cloud.catalog.decision.v1",approve?"approve":"deny",session.label,message].join("\n");
+    return {claim,session_id:session.label,approve,signature:user.sign(text)};
+  }
+  return {claim,proof,pickup:{claim,secret},decide};
+}
+async function read(token,ticket,root){
+  const doc=b64(JSON.stringify({v:1,at:Date.now()-1000,pools:{lab:{provider:"openai",origin:"test",
+    members:[{id:"example",kind:"plan",secret:"DEVKEY_OPENAI_TEST_SLOT_1"}]}}}));
+  const raw=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),poolKey.privateKey))});
+  const calls=[];
+  const edge=new Miniflare(options(root,{CATALOG_STATE:"pool-catalog",GATEWAY_HOST:gateway,ENVIRONMENT:"demo",PROVIDER:"openai",
+    POOL_ORIGIN:"test",POOL_ALLOW_PAID:"false",POOL_ISSUER_ED25519:issuerPublic,POOL_SIGNER_ED25519:poolKey.publicKey.export({format:"jwk"}).x,
+    POOL_DOCUMENT_SHA256:createHash("sha256").update(raw).digest("hex"),DEVKEY_OPENAI_TEST_SLOT_1:"synthetic_service_credential"},
+    {kvNamespaces:["POOL_STORE","REVOCATIONS"],ratelimits:{INGRESS_LIMIT:limit("11121"),CATALOG_LIMIT:limit("11122")},
+      outboundService:async req=>{calls.push(req);return new Response('{"data":[{"id":"example"}]}',{headers:{"content-type":"application/json"}})}}));
+  try{
+    await (await edge.getKVNamespace("POOL_STORE")).put("pools",raw);
+    const rev=await edge.getKVNamespace("REVOCATIONS");
+    const fetch=()=>edge.dispatchFetch(aud,{headers:{authorization:"Bearer "+token,"cf-connecting-ip":"192.0.2.1"}});
+    await rev.put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
+    const res=await fetch();assert.equal(res.status,200);
+    assert.deepEqual(await res.json(),{data:[{id:"example"}]});
+    await rev.put("revoked",JSON.stringify({at:Date.now()-10,revoked:["cg-"+ticket]}));
+    assert.equal((await fetch()).status,403);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].url,"https://api.openai.com/v1/models");
+    assert.equal(calls[0].headers.get("authorization"),"Bearer synthetic_service_credential");
+    console.log("Verified cloud sk1 issuance, one isolated model read and gateway revocation.");
+  }finally{await edge.dispose()}
+}
+async function run(){
+  const root=resolve(process.argv[2]||".");
+  const bindings={AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:gateway,GRANT_PROVIDER:"openai",
+    GRANT_ENVIRONMENT:"demo",GRANT_PUBLIC_KEY:issuerPublic,GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d};
+  const opts={d1Databases:["DB"],ratelimits:{AUTH_LIMIT:limit("11111"),GRANT_LIMIT:limit("11112")},
+    outboundService:()=>{throw Error("unexpected outbound request")}};
+  const closed=new Miniflare(options(root,{AUDIENCE:site,REGISTRATION:"closed"},opts));
+  try{
+    const reply=await closed.dispatchFetch(site+"/v1/grants/next",{method:"POST",body:"{}"});
+    assert.equal(reply.status,404);
+    assert.equal(reply.headers.get("cache-control"),"no-store");
+  }finally{await closed.dispose()}
+  const mf=new Miniflare(options(root,bindings,opts));
+  let count=0;
+  try{
+    const db=await mf.getD1Database("DB");
+    for(const name of readdirSync(resolve(root,"migrations")).sort()){
+      const sql=readFileSync(resolve(root,"migrations",name),"utf8").replace(/^--.*$/gm,"");
+      for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
+    }
+    const alice=user(),bob=user(),sa=session(alice),sb=session(bob),sa2=session(alice);
+    const client=user(),other=user();
+    const add=(owner,agent)=>db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner.id,agent.device,agent.pub).run();
+    async function call(path,data,session,status=200){
+      const headers={"content-type":"application/json","cf-connecting-ip":"192.0.2.1"};
+      if(session)headers.authorization="Bearer "+session.secret;
+      const url=site+"/v1/"+(path==="session"||path==="logout"?path:"grants/"+path);
+      const reply=await mf.dispatchFetch(url,{method:"POST",headers,body:JSON.stringify(data)});
+      count++;
+      assert.equal(reply.headers.get("cache-control"),"no-store");
+      const body=await reply.text();
+      if(status)assert.equal(reply.status,status,path+" HTTP "+reply.status+" at "+count);
+      for(const key of [sa.secret,sb.secret,sa2.secret,bindings.GRANT_SEED,data.secret,data.signature].filter(Boolean))assert(!body.includes(key));
+      if(reply.status!==200){assert(!body.includes("sk1.")&&!body.includes("ticket"));return reply.status}
+      return JSON.parse(body);
+    }
+    for(const [u,s] of [[alice,sa],[bob,sb],[alice,sa2]])assert.equal((await call("session",s.proof)).account_id,u.id);
+    const a=request(alice,client),b=request(bob,other);
+    await call("request",a.proof,null,403);
+    await add(alice,client);await add(bob,other);
+    await call("request",request(bob,client).proof,null,403);
+    await call("request",{...a.proof,claim:{...a.claim,issued:now()-500}},null,403);
+    await call("request",a.proof,sa,403);
+    assert.equal((await call("request",a.proof)).state,"pending");
+    await call("request",a.proof,null,403);
+    await call("request",request(alice,client).proof,null,403);
+    await call("next",{},sb,403);
+    await call("next",{owner:alice.id},sa,403);
+    await call("request",b.proof);
+    assert.deepEqual(await call("next",{},sa),a.claim);
+    assert.deepEqual(await call("next",{},sb),b.claim);
+    await call("collect",{...a.pickup,secret:b.pickup.secret},null,403);
+    assert.equal((await call("collect",a.pickup)).state,"pending");
+    const decision=a.decide(alice,sa);
+    await call("decide",decision,sb,403);
+    await call("decide",decision,sa2,403);
+    await call("decide",a.decide(bob,sa),sa,403);
+    await call("decide",{...decision,approve:false},sa,403);
+    await call("decide",{...decision,claim:b.claim},sa,403);
+    await call("decide",{...decision,claim:{...a.claim,target:{...target,provider:"anthropic"}}},sa,403);
+    assert.equal((await call("decide",decision,sa)).state,"approved");
+    await call("decide",a.decide(alice,sa,false),sa,403);
+    await call("next",{},sa,403);
+    const results=await Promise.all([1,2].map(()=>call("collect",a.pickup,null,0)));
+    assert.equal(results.filter(v=>v===403).length,1);
+    const token=results.find(v=>typeof v==="string");
+    const parts=token.split(".");
+    assert.equal(parts.length,3);assert.equal(parts[0],"sk1");
+    assert(verify(null,Buffer.from(parts.slice(0,2).join(".")),issuer.publicKey,Buffer.from(parts[2],"base64url")));
+    const claims=JSON.parse(Buffer.from(parts[1],"base64url"));
+    assert.deepEqual(claims,{v:1,gid:"cg-"+a.claim.ticket,env:"demo",aud,p:["openai"],iat:claims.iat,exp:claims.exp});
+    assert(claims.exp>claims.iat&&claims.exp<=claims.iat+60&&claims.exp<=a.claim.issued+180);
+    await call("collect",a.pickup,null,403);
+    await call("request",a.proof,null,403);
+    assert.equal((await call("decide",b.decide(bob,sb,false),sb)).state,"denied");
+    assert.equal((await call("collect",b.pickup)).state,"denied");
+    await call("decide",b.decide(bob,sb),sb,403);
+    for(const kind of ["client","session","account","expiry"]){
+      const c=user(),u=user(),s=session(u),r=request(u,c);
+      await call("session",s.proof);await add(u,c);
+      await call("request",r.proof);
+      await call("decide",r.decide(u,s),s);
+      if(kind==="session")await call("logout",{},s);
+      else await db.prepare(({client:"UPDATE devices SET revoked=1 WHERE owner=?",account:"UPDATE accounts SET disabled=1 WHERE id=?",
+        expiry:"UPDATE catalog_grants SET approved_until=unixepoch() WHERE owner=?"})[kind]).bind(u.id).run();
+      await call("collect",r.pickup,null,403);
+    }
+    const rows=JSON.stringify((await db.prepare("SELECT * FROM catalog_grants").all()).results);
+    assert(!rows.includes("sk1.")&&!rows.includes(a.pickup.secret)&&!rows.includes(sa.secret));
+    if(process.argv[3])await read(token,a.claim.ticket,resolve(process.argv[3]));
+    console.log("Verified "+count+" isolated account and catalog grant requests.");
+  }finally{await mf.dispose()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,0 +1,370 @@
+//! Catalog approvals stay separate from Mac permissions and login proofs.
+use super::*;
+use devkey_cloud::{
+    grants::{Claim, Decision, REVIEW, Receipt},
+    sessions::session_id,
+};
+use nsh_core::{platform::Lifecycle, time::Instant};
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Review {
+    claim: Claim,
+    seen: u64,
+    opened: Instant,
+}
+impl Review {
+    fn load(session: &Session, body: &str, at: u64) -> Result<Self> {
+        let shape: serde_json::Value = serde_json::from_str(body)?;
+        ensure!(shape["target"].is_object(), "invalid request");
+        let claim: Claim = serde_json::from_str(body)?;
+        ensure!(
+            claim.owner == session.id && session.expires > at && claim.valid(&session.origin, at),
+            "unavailable"
+        );
+        Ok(Self {
+            claim,
+            seen: at,
+            opened: nsh_core::time::now(),
+        })
+    }
+    fn remaining(&self, at: u64) -> u64 {
+        let current = nsh_core::time::now();
+        if current < self.opened || at < self.seen {
+            return 0;
+        }
+        (self.claim.issued + REVIEW).saturating_sub(
+            at.max(
+                self.seen
+                    .saturating_add(current.duration_since(self.opened).as_secs()),
+            ),
+        )
+    }
+    fn decision(&self, s: &Session, approve: bool) -> Result<Decision> {
+        let at = now();
+        ensure!(
+            s.expires > at
+                && self.remaining(at) > 0
+                && self.claim.valid(&s.origin, at)
+                && self.claim.owner == s.id,
+            "review expired"
+        );
+        let hash = session_hash(&s.origin, &s.secret).context("session")?;
+        let mut d = Decision {
+            claim: self.claim.clone(),
+            approve,
+            session_id: session_id(&s.origin, &hash).context("session")?,
+            signature: String::new(),
+        };
+        enclave::catalog_decision(&s.origin, &mut d)?;
+        ensure!(
+            self.remaining(now()) > 0 && s.expires > now(),
+            "decision expired"
+        );
+        Ok(d)
+    }
+}
+impl Session {
+    fn grant_request(&self, decision: Option<&Decision>) -> Result<HttpRequest> {
+        ensure!(now() < self.expires, "expired");
+        let (path, body) = match decision {
+            Some(d) => ("decide", serde_json::to_vec(d)?),
+            None => ("next", b"{}".to_vec()),
+        };
+        Ok(
+            HttpRequest::post(format!("{}/v1/grants/{path}", self.origin), body)
+                .header("Authorization", format!("Bearer {}", self.secret.as_str())),
+        )
+    }
+}
+impl Panel {
+    pub(in crate::account) fn review_grant(self, s: Rc<Session>, action: Action) {
+        if self.busy.get() || lifecycle() != Lifecycle::Active || s.expires <= now() {
+            return;
+        }
+        self.inventory.set(None);
+        if action == Action::NextGrant {
+            self.dismiss_grant();
+            self.confirm.set(None);
+            let epoch = self.epoch.get();
+            self.info.set("正在查询本站模型申请…".into());
+            self.busy.set(true);
+            self.launch(async move {
+                let next = async {
+                    let (status, body) = send(s.grant_request(None)?).await?;
+                    ensure!(status == 200, "no pending catalog read");
+                    Review::load(&s, &body, now())
+                }
+                .await;
+                self.busy.set(false);
+                if self.epoch.get() != epoch || lifecycle() != Lifecycle::Active {
+                    return;
+                }
+                match next {
+                    Ok(r) => {
+                        self.info
+                            .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
+                        self.grant.set(Some(r));
+                    }
+                    Err(_) => self
+                        .info
+                        .set("没有可查看的申请，请检查登录、站点和客户端登记。".into()),
+                }
+            });
+            return;
+        }
+        let Action::Decide(approve) = action else {
+            return;
+        };
+        let Some(r) = self.grant.get() else { return };
+        if r.remaining(now()) == 0 {
+            self.dismiss_grant();
+            self.info.set("申请已过期，请重新查询。".into());
+            return;
+        }
+        if self.confirm.get() != Some(action) {
+            self.confirm.set(Some(action));
+            return;
+        }
+        self.dismiss_grant();
+        let epoch = self.epoch.get();
+        let Ok(d) = r.decision(&s, approve) else {
+            self.info.set("未签名或已过期，请重新核对申请。".into());
+            return;
+        };
+        if self.epoch.get() != epoch || lifecycle() != Lifecycle::Active {
+            return;
+        }
+        self.busy.set(true);
+        self.info.set("正在提交本站签名…".into());
+        self.launch(async move {
+            let accepted = async {
+                let (status, body) = send(s.grant_request(Some(&d))?).await?;
+                ensure!(
+                    status == 200 && body.trim_start().starts_with('{'),
+                    "unknown result"
+                );
+                let ack: Receipt = serde_json::from_str(&body)?;
+                ensure!(
+                    ack.ticket == r.claim.ticket
+                        && ack.state == if approve { "approved" } else { "denied" },
+                    "unexpected receipt"
+                );
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            self.busy.set(false);
+            if self.epoch.get() == epoch {
+                let note = match (accepted.is_ok(), approve) {
+                    (true, true) => "已批准模型列表读取，领取和使用结果请在发起端核对。",
+                    (true, false) => "已拒绝此模型申请。",
+                    (false, _) => "未确认决定。请在发起端核查，不会自动重试。",
+                };
+                self.info.set(note.into());
+            }
+        });
+    }
+    pub(crate) fn dismiss_grant(self) {
+        self.epoch.update(|n| *n = n.wrapping_add(1));
+        if self.grant.with(Option::is_some) {
+            self.grant.set(None);
+            self.confirm.set(None);
+            self.info.set("已关闭模型申请，请重新查询。".into());
+        }
+    }
+    pub(super) fn grant_card(self) -> impl IntoElement {
+        let seconds = signal(0u64);
+        let update = move || {
+            if let Some(r) = self.grant.get() {
+                let remaining = r.remaining(now());
+                seconds.set(remaining);
+                if remaining == 0 {
+                    self.dismiss_grant();
+                    self.info.set("申请已过期，请重新查询。".into());
+                }
+            }
+        };
+        update();
+        set_interval(Duration::from_secs(1), update);
+        let choose = move |approve: bool| {
+            let action = Action::Decide(approve);
+            button()
+                .p_3()
+                .items_center()
+                .rounded(px(10.))
+                .bg(move || theme().background)
+                .disabled(move || {
+                    self.busy.get() || seconds.get() == 0 || lifecycle() != Lifecycle::Active
+                })
+                .on_press(move || self.perform(action))
+                .child(text(move || {
+                    match (approve, self.confirm.get() == Some(action)) {
+                        (true, false) => "已核对，批准读取",
+                        (true, true) => "确认签名批准",
+                        (false, false) => "拒绝申请",
+                        (false, true) => "确认签名拒绝",
+                    }
+                }))
+        };
+        view().gap_2().p_3().rounded(px(12.)).bg(move||theme().secondary)
+            .child(text(move||{
+                let Some(r)=self.grant.get() else{return String::new()};
+                let Some(s)=self.current.get() else{return String::new()};
+                let c=&r.claim;
+                format!("模型列表 · 测试池\n核对码 {}\n{}\n环境 {}\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.code(&s.origin),c.target.audience(),c.target.environment,c.owner,c.device,c.target.issuer,seconds.get())
+            }))
+            .child(text("仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"))
+            .child(choose(false)).child(choose(true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::B64;
+    use devkey_cloud::grants::Target;
+    use nsh_core::platform::{HttpBody, HttpCache};
+    use nsh_testing::{Headless, StubNetwork, StubResponse};
+    use std::sync::Arc;
+    const SITE: &str = "https://accounts.example.org";
+    fn session() -> Session {
+        Session {
+            origin: SITE.into(),
+            id: enclave::enrollment_id(SITE).unwrap(),
+            secret: Zeroizing::new(URL_SAFE_NO_PAD.encode([2; 32])),
+            expires: now() + 600,
+        }
+    }
+    fn claim() -> Claim {
+        let signing = devkey_cloud::grants::key(&URL_SAFE_NO_PAD.encode([20; 32])).unwrap();
+        Claim {
+            owner: session().id,
+            device: URL_SAFE_NO_PAD.encode([4; 32]),
+            ticket: URL_SAFE_NO_PAD.encode([7; 32]),
+            issued: now() - 2,
+            target: Target {
+                provider: "openai".into(),
+                gateway: "catalog.example.org".into(),
+                environment: "demo".into(),
+                issuer: URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes()),
+            },
+        }
+    }
+    #[component]
+    fn GrantScreen() -> impl IntoElement {
+        let panel = Panel::new();
+        panel.current.set(Some(Rc::new(session())));
+        panel.view()
+    }
+    fn start(c: &Claim, ack: &str, ticket: &str) -> (Headless, Arc<StubNetwork>) {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<GrantScreen>());
+        cfg.clock = nsh_core::time::Clock::manual(std::time::UNIX_EPOCH);
+        let mut pending = StubResponse::default();
+        pending.status = 200;
+        pending.body = serde_json::to_vec(c).unwrap();
+        let mut result = StubResponse::default();
+        result.status = 200;
+        result.body = serde_json::to_vec(&Receipt {
+            ticket: ticket.into(),
+            state: ack.into(),
+        })
+        .unwrap();
+        let network = Arc::new(
+            StubNetwork::new([
+                (format!("POST {SITE}/v1/grants/next"), pending),
+                (format!("POST {SITE}/v1/grants/decide"), result),
+            ])
+            .with_clock(cfg.clock.clone()),
+        );
+        cfg.network = Some(network.clone());
+        let mut app = Headless::start(cfg).unwrap();
+        app.first_render().unwrap();
+        app.pause_clock().unwrap();
+        app.press("查看云端模型申请").unwrap();
+        (app, network)
+    }
+    #[test]
+    fn catalog_review_signs_exact_site_session_and_confirmation() {
+        for approve in [false, true] {
+            let c = claim();
+            let (mut app, net) = start(&c, if approve { "approved" } else { "denied" }, &c.ticket);
+            app.wait_for("已核对，批准读取").unwrap();
+            app.press("已核对，批准读取").unwrap();
+            app.wait_for("确认签名批准").unwrap();
+            if !approve {
+                app.press("拒绝申请").unwrap();
+                app.wait_for("确认签名拒绝").unwrap();
+            }
+            assert_eq!(net.requests().len(), 1);
+            app.press(if approve {
+                "确认签名批准"
+            } else {
+                "确认签名拒绝"
+            })
+            .unwrap();
+            app.wait_for(if approve {
+                "已批准模型列表读取，领取和使用结果请在发起端核对。"
+            } else {
+                "已拒绝此模型申请。"
+            })
+            .unwrap();
+            let req = net.requests();
+            assert_eq!(req.len(), 2);
+            assert!(
+                req.iter()
+                    .all(|r| !r.follow_redirects && r.cache == HttpCache::NoStore)
+            );
+            let HttpBody::Bytes(bytes) = &req[1].body else {
+                panic!("missing decision")
+            };
+            let mut d: Decision = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(d.claim, c);
+            assert_eq!(d.approve, approve);
+            let key = p256::ecdsa::SigningKey::from_slice(&[8; 32]).unwrap();
+            let public = B64.encode(key.verifying_key().to_encoded_point(false).as_bytes());
+            let label = session_id(SITE, &session_hash(SITE, &session().secret).unwrap()).unwrap();
+            assert!(d.valid(SITE, &public, &label, now()));
+            d.approve = !approve;
+            assert!(!d.valid(SITE, &public, &label, now()));
+        }
+    }
+    #[test]
+    fn catalog_review_drops_wrong_owner_background_expiry_and_swapped_ack() {
+        let mut wrong = claim();
+        wrong.owner = URL_SAFE_NO_PAD.encode([13; 32]);
+        let (mut app, net) = start(&wrong, "approved", &wrong.ticket);
+        app.wait_for("没有可查看的申请，请检查登录、站点和客户端登记。")
+            .unwrap();
+        assert!(!app.shows("已核对，批准读取"));
+        assert_eq!(net.requests().len(), 1);
+        for action in ["background", "expiry", "swapped"] {
+            let c = claim();
+            let (mut app, net) = start(&c, "approved", &URL_SAFE_NO_PAD.encode([6; 32]));
+            app.wait_for("已核对，批准读取").unwrap();
+            app.press("已核对，批准读取").unwrap();
+            app.wait_for("确认签名批准").unwrap();
+            match action {
+                "background" => {
+                    app.set_environment("leave", |env| env.lifecycle = Lifecycle::Background)
+                        .unwrap();
+                    app.set_environment("return", |env| env.lifecycle = Lifecycle::Active)
+                        .unwrap();
+                    app.wait_for("已关闭模型申请，请重新查询。").unwrap();
+                }
+                "expiry" => {
+                    app.fast_forward(Duration::from_secs(REVIEW + 1)).unwrap();
+                    app.wait_for("申请已过期，请重新查询。").unwrap();
+                }
+                _ => {
+                    app.press("确认签名批准").unwrap();
+                    app.wait_for("未确认决定。请在发起端核查，不会自动重试。")
+                        .unwrap();
+                }
+            }
+            assert!(!app.shows("确认签名批准"));
+            assert_eq!(
+                net.requests().len(),
+                if action == "swapped" { 2 } else { 1 }
+            );
+        }
+    }
+}

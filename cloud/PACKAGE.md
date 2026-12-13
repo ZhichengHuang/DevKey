@@ -1,6 +1,6 @@
 # DevKey 账号服务预编译包
 
-这是为独立部署者准备的 Cloudflare Worker 和三份 D1 迁移。只需要 Node.js 24、npm 与 Wrangler。Worker 已从 Rust 编译为 WebAssembly，模板已去掉构建步骤。此包不含 Mac 服务、手机应用、Cloudflare 凭据或用户数据。账号登录不授予 Mac 权限。
+这是为独立部署者准备的 Cloudflare Worker 和四份 D1 迁移。只需要 Node.js 24、npm 与 Wrangler。Worker 已从 Rust 编译为 WebAssembly，模板已去掉构建步骤。此包不含 Mac 服务、手机应用、Cloudflare 凭据或用户数据。账号登录不授予 Mac 权限。
 
 ## 验证与预演
 
@@ -34,12 +34,12 @@ npx wrangler@4.173.1 d1 migrations apply devkey-accounts --remote --config wrang
 npx wrangler@4.173.1 deploy --config wrangler.toml
 ```
 
-4. 核对 HTTPS 和自定义域名。向 `/v1/session` 发送空 JSON 对象的 POST 请求，预期为 400 并带 Cache-Control: no-store。活动路径只有 `/v1/register`、`/v1/session`、`/v1/me`、`/v1/sessions`、`/v1/revoke-session`、`/v1/logout-others`、`/v1/logout`、`/v1/logout-all`。为这些路径禁用重定向和缓存，限制请求频率，不记录请求体、Authorization 头或完整转储。
+4. 核对 HTTPS 和自定义域名。向 `/v1/session` 发送空 JSON 对象的 POST 请求，预期为 400 并带 Cache-Control: no-store。默认活动路径只有 `/v1/register`、`/v1/session`、`/v1/me`、`/v1/sessions`、`/v1/revoke-session`、`/v1/logout-others`、`/v1/logout`、`/v1/logout-all`。为这些路径禁用重定向和缓存，限制请求频率，不记录请求体、Authorization 头或完整转储。
 5. 小范围试用建议按下文设置 REGISTRATION 为 approved 并重新部署。用不同 iPhone 注册测试账号，核实独立会话、退出、停用。改回 closed 并重新部署后检查新账号无法注册、旧账号仍可登录。会话最长 15 分钟。尚未提供账号找回和跨设备同步，真机验收和生产限流演练尚未完成。
 
 ## 验证会话管理
 
-已迁移至 0003 的站点无需新增迁移。先升级 Worker，确保上述八条路径均可访问，再升级手机。旧版本 Worker 会对新增路径返回 404。
+先应用新增的 0004_catalog_grants.sql 迁移。先升级 Worker，确保上述八条路径均可访问，再升级手机。旧版本 Worker 会对新增路径返回 404。
 
 在 15 分钟内彻底关闭应用后重新登录同一账号，点「查看其他会话」。一次登录对应一个短码，同一台手机可能有多次登录。手机显示当前会话、最新六个其他会话及总数。单独退出前核对短码并再次确认。「退出其他会话」也需确认，会包含执行时所有未显示或刚新增的会话。两种操作均保留当前登录，「退出所有会话」会同时退出当前登录。验证第二个账号不受影响。若列表已变化或请求超时，请重新查询，客户端不会自动重试。账号退出不会撤销 Mac 配对。
 
@@ -70,12 +70,39 @@ WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE id='ACCOUNT_ID');
 
 ## 备份恢复演练
 
-先用不含真实用户数据的隔离实例演练。仓库的账号工作流使用本地 D1 导出和导入，检查两个账号、三个会话、一条待注册批准、三份迁移、三个触发器和外键。真实 D1 备份、权限、恢复时长和流量切换还需在部署账户独立验证。
+先用不含真实用户数据的隔离实例演练。仓库的账号工作流使用本地 D1 导出和导入，检查两个账号、三个会话、一条待注册批准、四份迁移、三个触发器和外键。真实 D1 备份、权限、恢复时长和流量切换还需在部署账户独立验证。
 
 1. 限制备份访问，记录备份时刻和摘要，将备份后的账号停用及撤销记录单独妥善保存。不要把导出 SQL 或校验日志放入发布包。
-2. 恢复前停止对外访问，包括注册、登录和已有会话请求，确认没有继续写入的客户端。恢复到隔离的空数据库。保持原数据库可回退。核对站点来源、迁移历史、账号与公钥，对旧备份补齐至 0003，确认 disable_sessions、prune_expired_sessions 和 consume_registration_approval 三个触发器存在，运行 `PRAGMA foreign_key_check` 应返回零行。
+2. 恢复前停止对外访问，包括注册、登录和已有会话请求，确认没有继续写入的客户端。恢复到隔离的空数据库。保持原数据库可回退。核对站点来源、迁移历史、账号与公钥，对旧备份补齐至 0004，确认 disable_sessions、prune_expired_sessions 和 consume_registration_approval 三个触发器存在，运行 `PRAGMA foreign_key_check` 应返回零行。
 3. 重放备份后新增的停用记录，无法确定状态的账户先隔离。在恢复库上执行 `UPDATE sessions SET revoked=1`。核对 `SELECT COUNT(*) FROM sessions WHERE revoked=0` 结果为 0。保留会话摘要，勿用删除行代替撤销。执行 `DELETE FROM registration_approvals` 并确认该表为空，避免旧批准重新生效。
 4. 若快照丢失了近期使用过的登录证明，单靠撤销库内会话无法阻止其在有效期内再次提交。签名时间允许正负 90 秒偏差，从最后一次接受外部写入起等待超过 180 秒并确认系统时间可靠，再恢复流量。该时间按允许的最长未来偏差和过去偏差相加计算。
 5. 在关闭注册状态下，用测试账号确认旧会话全部拒绝，停用账号无法登录，未停用账号能以新签名登录且 ID 不变。验证通过后再切换流量。失败时保持隔离，并检查恢复库及原库的停用状态和会话。
 
 可在 REVISION 对应的仓库版本中查阅 cloud/README.md、docs/devices.md 和 docs/acceptance.md。
+
+## 可选的云端模型列表签发
+
+默认关闭。未配置 GRANT_STATE 时，四条额外路径均返回 404。只为一个独立的测试密钥池配置，不能用于 Mac 管理、文本生成、流式访问或付费池。账号登录本身不能签发。每个部署都要使用单独的 Ed25519 签发密钥、账号数据库、客户端身份、限流编号、撤销源和网关。服务商仍可能按请求收费。
+
+1. 先备份 D1，应用 0004_catalog_grants.sql。启用前检查 devices 表，撤销所有未明确批准的旧记录。每个客户端用独立的 P-256 私钥，管理员离线核对本站账号、设备指纹和公钥，确认后才能登记。按同一提交的 deploy/grant/README.md 生成并核对登记语句。禁止执行客户端直接提供的 SQL。审批入口为 iPhone 的「独立部署账号设置 → 查看云端模型申请」，只显示此账号最早一条有效申请。
+2. 配置单独的网关，按网关包 POOL.md 或 REGISTRY.md 设置 POOL_ORIGIN 为 test、POOL_ALLOW_PAID 为 false，固定环境与服务商。把 GRANT_PUBLIC_KEY 作为唯一 POOL_ISSUER_ED25519，确保池签发公钥另行管理。准备独立的 REVOCATIONS 发布服务。超过 120 秒未更新的快照会导致读取失败。禁止把这把签发公钥配置到任何其他用途。
+3. 私下生成 32 字节随机 Ed25519 种子与对应公钥，两者均为无填充 Base64URL。只把种子通过 Wrangler Secret 的交互输入设置为 GRANT_SEED，禁止写入配置、项目、终端参数或日志。请先验证独立域名、限流、WAF 和密钥归属。将下面的变量合并进私有 wrangler.toml 的现有 vars 表，新增限流表放在 vars 表外。替换占位符并在测试环境预检，最后才把 GRANT_STATE 切换为 catalog-test。账号预览包不会自行启用签发。
+
+```toml
+GRANT_STATE = "disabled"
+GRANT_GATEWAY = "catalog.example.com"
+GRANT_PROVIDER = "openai"
+GRANT_ENVIRONMENT = "demo"
+GRANT_PUBLIC_KEY = "REPLACE_WITH_VERIFIED_PUBLIC_KEY"
+
+[[ratelimits]]
+name = "GRANT_LIMIT"
+namespace_id = "10780"
+simple = { limit = 60, period = 60 }
+```
+
+4. 额外放行 HTTPS POST 到 /v1/grants/request、/v1/grants/next、/v1/grants/decide、/v1/grants/collect。只接受带确切长度的 application/json，不接受浏览器 Origin、Cookie 或查询参数。请求体及回复都可能包含敏感信息，禁止缓存、重定向和记录内容。请求按来源地址独立限流。每台客户端一次只允许一份申请，核对期 180 秒，终态也占用该窗口。客户端时间必须与服务端同步。手机上的批准或拒绝都需要本站生物识别签名。
+5. 每次批准只能领取一次 sk1，但在批准后最长 60 秒内可重复访问对应服务商的模型列表。令牌绑定完整读取地址、环境和服务商。发起端不得自动重试不确定的领取。领取前撤销设备、停用账号或退出批准会话可阻止签发。领取后退出登录或关闭签发不会使已签发令牌立即失效。需在网关撤销列表发布 cg- 加完整 ticket，紧急情况下先关闭网关。KV 存在传播延迟。
+6. 暂停服务时先关闭签发和网关，撤销客户端，清理 catalog_grants。恢复备份时先保持隔离，清空申请表，撤销恢复出的客户端和会话，核对账号停用记录并更换签发密钥。至少等待 180 秒再重新登记授权客户端。不要把历史申请或旧签发权限直接恢复上线。
+
+此流程仍需真实 iPhone、Cloudflare、多租户隔离、跨地区撤销与服务商验收。账号服务不托管服务商密钥，也不向 Mac 提供系统权限。

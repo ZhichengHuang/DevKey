@@ -1,0 +1,252 @@
+//! Optional issuer for a single read-only pool. D1 selects the owner from
+//! a live session for both review and decision. No bearer token is stored.
+use super::*;
+use crate::grants::{self, Claim, Decision, Pickup, Receipt, Target};
+use zeroize::Zeroizing;
+const REQUEST: &str = "/v1/grants/request";
+const NEXT: &str = "/v1/grants/next";
+const DECIDE: &str = "/v1/grants/decide";
+const PICKUP: &str = "/v1/grants/collect";
+
+#[derive(Deserialize)]
+struct Pending {
+    owner: String,
+    device: String,
+    ticket: String,
+    issued: u64,
+}
+fn receipt(claim: &Claim, state: &str) -> Result<Response> {
+    Response::from_json(&Receipt {
+        ticket: claim.ticket.clone(),
+        state: state.into(),
+    })
+}
+fn timestamp() -> u64 {
+    Date::now().as_millis() / 1000
+}
+
+pub(super) async fn handle(
+    mut req: Request,
+    env: &Env,
+    origin: &str,
+    path: &str,
+) -> Result<Response> {
+    if !matches!(path, REQUEST | NEXT | DECIDE | PICKUP)
+        || req.method() != Method::Post
+        || req.url()?.as_str() != format!("{origin}{path}")
+        || env
+            .var("GRANT_STATE")
+            .ok()
+            .is_none_or(|s| s.to_string() != "catalog-test")
+    {
+        return Response::error("Not found", 404);
+    }
+    let headers = req.headers();
+    for h in [
+        "origin",
+        "cookie",
+        "proxy-authorization",
+        "content-encoding",
+        "transfer-encoding",
+        "upgrade",
+        "x-http-method-override",
+    ] {
+        if headers.has(h)? {
+            return denied();
+        }
+    }
+    let size = headers
+        .get("content-length")?
+        .and_then(|n| n.parse::<usize>().ok());
+    if !matches!(size, Some(1..=2048))
+        || headers.get("content-type")?.as_deref() != Some("application/json")
+    {
+        return denied();
+    }
+    let Some(ip) = headers
+        .get("cf-connecting-ip")?
+        .and_then(|v| limit::key(origin, &v))
+    else {
+        return denied();
+    };
+    if !env.rate_limiter("GRANT_LIMIT")?.limit(ip).await?.success {
+        return Response::error("Rate limited", 429);
+    }
+    let hash = if matches!(path, NEXT | DECIDE) {
+        let raw = Zeroizing::new(headers.get("authorization")?.unwrap_or_default());
+        let Some(hash) = raw
+            .strip_prefix("Bearer ")
+            .and_then(|s| session_hash(origin, s))
+        else {
+            return denied();
+        };
+        hash
+    } else {
+        if headers.has("authorization")? {
+            return denied();
+        }
+        String::new()
+    };
+    let target = Target {
+        gateway: env.var("GRANT_GATEWAY")?.to_string(),
+        provider: env.var("GRANT_PROVIDER")?.to_string(),
+        environment: env.var("GRANT_ENVIRONMENT")?.to_string(),
+        issuer: env.var("GRANT_PUBLIC_KEY")?.to_string(),
+    };
+    if !target.valid(origin) {
+        return Response::error("Issuer unavailable", 503);
+    }
+    let resource = target.resource(origin);
+    let body = Zeroizing::new(req.bytes().await?);
+    if Some(body.len()) != size {
+        return denied();
+    }
+    // Serde also accepts positional structs. Reject arrays on the wire.
+    if path != NEXT {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+            return denied();
+        };
+        if !v["claim"]["target"].is_object() {
+            return denied();
+        }
+    }
+    let db = env.d1("DB")?;
+    match path {
+        REQUEST => {
+            let Ok(proof) = serde_json::from_slice::<grants::Request>(&body) else {
+                return denied();
+            };
+            let c = &proof.claim;
+            if c.target != target || !proof.valid(origin, timestamp()) {
+                return denied();
+            }
+            let added=db.prepare(
+                "INSERT INTO catalog_grants(owner,device,ticket,resource,issued,expires,state)
+                 SELECT d.owner,d.device,?3,?4,?5,?5+180,'pending'
+                 FROM devices d JOIN accounts a ON a.id=d.owner
+                 WHERE d.owner=?1 AND d.device=?2 AND d.public_key=?6 AND d.revoked=0 AND a.disabled=0
+                 AND a.public_key<>d.public_key AND unixepoch() BETWEEN ?5 AND ?5+30
+                 ON CONFLICT(owner,device) DO UPDATE SET ticket=excluded.ticket,resource=excluded.resource,
+                    issued=excluded.issued,expires=excluded.expires,state='pending',approval_session=NULL,approved_until=NULL
+                 WHERE catalog_grants.expires<=unixepoch() RETURNING ticket"
+            ).bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),
+                resource.as_str().into(),(c.issued as f64).into(),proof.public_key.as_str().into()])?
+              .first::<String>(Some("ticket")).await?;
+            if added.as_ref() != Some(&c.ticket) {
+                return denied();
+            }
+            receipt(c, "pending")
+        }
+        NEXT => {
+            if *body != b"{}" {
+                return denied();
+            }
+            let row=db.prepare(
+                "SELECT g.owner,g.device,g.ticket,g.issued FROM sessions s JOIN accounts a ON s.owner=a.id
+                 JOIN catalog_grants g ON g.owner=s.owner JOIN devices d ON d.owner=g.owner AND d.device=g.device
+                 WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
+                 AND a.disabled=0 AND d.revoked=0 AND g.state='pending' AND g.resource=?2
+                 AND g.issued<=unixepoch() AND g.expires>unixepoch() ORDER BY g.issued,g.device LIMIT 1"
+            ).bind(&[hash.as_str().into(),resource.as_str().into()])?.first::<Pending>(None).await?;
+            let Some(p) = row else { return denied() };
+            let claim = Claim {
+                owner: p.owner,
+                device: p.device,
+                ticket: p.ticket,
+                issued: p.issued,
+                target,
+            };
+            if !claim.valid(origin, timestamp()) {
+                return denied();
+            }
+            Response::from_json(&claim)
+        }
+        DECIDE => {
+            let Ok(d) = serde_json::from_slice::<Decision>(&body) else {
+                return denied();
+            };
+            let c = &d.claim;
+            if c.target != target || !c.valid(origin, timestamp()) {
+                return denied();
+            }
+            let Some(session_id) = sessions::session_id(origin, &hash) else {
+                return denied();
+            };
+            let Some(public)=db.prepare(
+                "SELECT a.public_key FROM accounts a JOIN sessions s ON a.id=s.owner
+                 WHERE s.session_hash=?1 AND s.owner=?2 AND s.revoked=0 AND s.expires>unixepoch() AND a.disabled=0"
+            ).bind(&[hash.as_str().into(),c.owner.as_str().into()])?.first::<String>(Some("public_key")).await? else{return denied()};
+            if !d.valid(origin, &public, &session_id, timestamp()) {
+                return denied();
+            }
+            let state = if d.approve { "approved" } else { "denied" };
+            let saved=db.prepare(
+                "UPDATE catalog_grants SET state=?6,approval_session=?7,
+                    approved_until=MIN(expires,unixepoch()+60,(SELECT expires FROM sessions WHERE session_hash=?7))
+                 WHERE owner=?1 AND device=?2 AND ticket=?3 AND resource=?4 AND issued=?5
+                 AND state='pending' AND issued<=unixepoch() AND expires>unixepoch()
+                 AND EXISTS(SELECT 1 FROM devices d JOIN accounts a ON a.id=d.owner JOIN sessions s ON s.owner=d.owner
+                    WHERE d.owner=?1 AND d.device=?2 AND d.revoked=0 AND a.public_key=?8 AND a.disabled=0
+                    AND s.session_hash=?7 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch())
+                 RETURNING ticket"
+            ).bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),resource.as_str().into(),
+                (c.issued as f64).into(),state.into(),hash.as_str().into(),public.as_str().into()])?
+                .first::<String>(Some("ticket")).await?;
+            if saved.as_ref() != Some(&c.ticket) {
+                return denied();
+            }
+            receipt(c, state)
+        }
+        PICKUP => {
+            let Ok(p) = serde_json::from_slice::<Pickup>(&body) else {
+                return denied();
+            };
+            let c = &p.claim;
+            if c.target != target
+                || !c.valid(origin, timestamp())
+                || grants::ticket(origin, &p.secret).as_ref() != Some(&c.ticket)
+            {
+                return denied();
+            }
+            let args = [
+                c.owner.as_str().into(),
+                c.device.as_str().into(),
+                c.ticket.as_str().into(),
+                resource.as_str().into(),
+                (c.issued as f64).into(),
+            ];
+            let Some(state)=db.prepare(
+                "SELECT g.state FROM catalog_grants g JOIN devices d ON d.owner=g.owner AND d.device=g.device
+                 JOIN accounts a ON a.id=g.owner WHERE g.owner=?1 AND g.device=?2 AND g.ticket=?3 AND g.resource=?4 AND g.issued=?5
+                 AND d.revoked=0 AND a.disabled=0 AND g.issued<=unixepoch() AND g.expires>unixepoch()"
+            ).bind(&args)?.first::<String>(Some("state")).await? else{return denied()};
+            match state.as_str() {
+                "pending" | "denied" => return receipt(c, &state),
+                "approved" => {}
+                _ => return denied(),
+            }
+            let seed = Zeroizing::new(env.secret("GRANT_SEED")?.to_string());
+            let Some(key) = grants::key(&seed) else {
+                return denied();
+            };
+            if URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()) != target.issuer {
+                return denied();
+            }
+            // Only the sole winner of this transition may mint the token.
+            let Some(until)=db.prepare(
+                "UPDATE catalog_grants SET state='collected'
+                 WHERE owner=?1 AND device=?2 AND ticket=?3 AND resource=?4 AND issued=?5 AND state='approved'
+                 AND issued<=unixepoch() AND expires>unixepoch() AND approved_until>unixepoch()
+                 AND EXISTS(SELECT 1 FROM devices d JOIN accounts a ON a.id=d.owner JOIN sessions s ON s.owner=d.owner
+                   WHERE d.owner=?1 AND d.device=?2 AND d.revoked=0 AND a.disabled=0 AND s.revoked=0
+                   AND s.session_hash=catalog_grants.approval_session AND s.issued<=unixepoch() AND s.expires>unixepoch())
+                 RETURNING approved_until"
+            ).bind(&args)?.first::<u64>(Some("approved_until")).await? else{return denied()};
+            let Some(token) = grants::token(origin, c, &key, timestamp(), until) else {
+                return denied();
+            };
+            Response::from_json(&token.as_str())
+        }
+        _ => denied(),
+    }
+}

@@ -17,6 +17,7 @@ pub struct Registration {
 pub fn message(origin: &str, public_key: &str, timestamp: u64) -> String {
     format!("devkey.register.v1\n{origin}\n{public_key}\n{timestamp}")
 }
+pub mod grants;
 pub mod sessions;
 pub const SESSION_SECONDS: u64 = 900;
 

@@ -763,11 +763,13 @@ name = "devkey-cloud"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "ed25519-dalek",
  "p256 0.13.2",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "worker",
+ "zeroize",
 ]
 
 [[package]]

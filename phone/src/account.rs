@@ -1,5 +1,6 @@
 //! Volatile self-hosted account sessions. No token or signing material is
 //! available to the Mac approval bridge or its pairing UI.
+mod grants;
 mod manage;
 use super::{enclave, now, origin};
 use anyhow::{Context, Result, ensure};
@@ -21,6 +22,8 @@ struct Session {
 
 #[derive(Copy, Clone, PartialEq)]
 enum Action {
+    NextGrant,
+    Decide(bool),
     CopyId,
     Enroll,
     Login,
@@ -173,6 +176,8 @@ pub(super) struct Panel {
     confirm: Signal<Option<Action>>,
     inventory: Signal<Option<Inventory>>,
     info: Signal<String>,
+    grant: Signal<Option<grants::Review>>,
+    epoch: Signal<u64>,
 }
 impl Panel {
     pub(super) fn new() -> Self {
@@ -184,8 +189,15 @@ impl Panel {
             cooldown: signal(None),
             confirm: signal(None),
             inventory: signal(None),
+            grant: signal(None),
+            epoch: signal(0),
             info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
         };
+        effect(move || {
+            if lifecycle() == nsh_core::platform::Lifecycle::Background {
+                untracked(move || panel.dismiss_grant());
+            }
+        });
         set_interval(Duration::from_secs(5), move || {
             if !panel.busy.get()
                 && panel
@@ -198,6 +210,7 @@ impl Panel {
         panel
     }
     fn clear(self, note: &str) {
+        self.dismiss_grant();
         self.current.set(None);
         self.confirm.set(None);
         self.inventory.set(None);
@@ -236,6 +249,13 @@ impl Panel {
         if self.busy.get() {
             return;
         }
+        if matches!(action, Action::NextGrant | Action::Decide(_)) {
+            if let Some(session) = self.current.get() {
+                self.review_grant(session, action);
+            }
+            return;
+        }
+        self.dismiss_grant();
         if matches!(action, Action::Review | Action::Revoke(_) | Action::Others) {
             if let Some(session) = self.current.get() {
                 self.manage(session, action);
@@ -347,6 +367,8 @@ impl Panel {
                         view()
                             .gap_2()
                             .child(control("刷新会话", Action::Refresh))
+                            .child(control("查看云端模型申请",Action::NextGrant))
+                            .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
                             .child(control("查看其他会话", Action::Review))
                             .child(when(
                                 move || self.inventory.with(Option::is_some),

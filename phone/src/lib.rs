@@ -34,6 +34,22 @@ mod enclave {
         devkey_cloud::enrollment_id(site, &B64.encode(point.as_bytes()))
             .ok_or_else(|| anyhow::anyhow!("invalid test key"))
     }
+    #[cfg(not(test))]
+    pub fn catalog_decision(_: &str, _: &mut devkey_cloud::grants::Decision) -> anyhow::Result<()> {
+        anyhow::bail!("Requires iPhone")
+    }
+    #[cfg(test)]
+    pub fn catalog_decision(
+        site: &str,
+        d: &mut devkey_cloud::grants::Decision,
+    ) -> anyhow::Result<()> {
+        use super::{B64, Engine};
+        use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+        anyhow::ensure!(enrollment_id(site)? == d.claim.owner, "wrong test account");
+        let sig: Signature = SigningKey::from_slice(&[8; 32])?.sign(d.message(site).as_bytes());
+        d.signature = B64.encode(sig.to_der());
+        Ok(())
+    }
     pub fn login(_: &str, _: u64, _: String, _: bool) -> anyhow::Result<devkey_cloud::Login> {
         anyhow::bail!("Requires iPhone")
     }
@@ -1272,6 +1288,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                 .p_3()
                                 .on_press(move || {
                                     waiting.stop("已停止等待");
+                                    panel.dismiss_grant();
                                     accounts.set(!accounts.get());
                                 })
                                 .child(

@@ -151,6 +151,29 @@ pub fn login(
     Ok(proof)
 }
 
+// Only authorize the narrow catalog domain after checking this site's key.
+pub fn catalog_decision(origin: &str, d: &mut devkey_cloud::grants::Decision) -> Result<()> {
+    let (key, public) = account_key(origin, false)?;
+    anyhow::ensure!(
+        devkey_cloud::enrollment_id(origin, &public).as_ref() == Some(&d.claim.owner)
+            && d.claim.valid(origin, super::now())
+            && devkey_cloud::sessions::valid_id(&d.session_id),
+        "invalid catalog review"
+    );
+    let der = key
+        .create_signature(
+            Algorithm::ECDSASignatureMessageX962SHA256,
+            d.message(origin).as_bytes(),
+        )
+        .map_err(|_| anyhow!("catalog signature cancelled"))?;
+    d.signature = B64.encode(der);
+    anyhow::ensure!(
+        d.valid(origin, &public, &d.session_id, super::now()),
+        "invalid catalog signature"
+    );
+    Ok(())
+}
+
 // A release reviewer must be enrolled separately from the Mac and login keys.
 const RELEASE: &str = "dev.devkey.accounts-review.v1";
 

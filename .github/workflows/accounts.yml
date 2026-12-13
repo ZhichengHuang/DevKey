@@ -31,7 +31,7 @@ jobs:
           rustup default stable
           rustup target add wasm32-unknown-unknown
           cargo install --locked worker-build --version 0.9.0
-          npm install --prefix "$RUNNER_TEMP/worker-tools" --no-audit --no-fund wrangler@4.173.1
+          npm install --prefix "$RUNNER_TEMP/worker-tools" --no-audit --no-fund wrangler@4.173.1 miniflare@5.20261208.1
           echo "$RUNNER_TEMP/worker-tools/node_modules/.bin" >> "$GITHUB_PATH"
           cargo test --locked
           cargo build --locked --example local-proof
@@ -71,6 +71,13 @@ jobs:
             wrangler deploy --dry-run --config wrangler.example.toml --outdir "$RUNNER_TEMP/worker-check"
           )
           sed '/^\[build\]$/d; /^command = "worker-build /d' wrangler.local.toml > "$unpack/wrangler.local.toml"
+      - name: Check optional account-bound catalog issuance in local workerd
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/worker-tools/node_modules"
+          node check-grants.cjs "$RUNNER_TEMP/devkey-install" | tee "$RUNNER_TEMP/grants"
+          grep -Fxq 'Verified 50 isolated account and catalog grant requests.' "$RUNNER_TEMP/grants"
       - name: Verify isolated D1 registration, signed sessions and account boundaries
         shell: bash
         run: |
@@ -220,7 +227,7 @@ jobs:
             (SELECT COUNT(*) FROM registration_approvals) AS pending,
             (SELECT COUNT(*) FROM d1_migrations) AS migrations,
             (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('disable_sessions','prune_expired_sessions','consume_registration_approval')) AS triggers" |
-            jq -e '.[0].results[0] | .owners==2 and .live==3 and .migrations==3 and .triggers==3 and .pending==1'
+            jq -e '.[0].results[0] | .owners==2 and .live==3 and .migrations==4 and .triggers==3 and .pending==1'
           # Reconcile a disablement recorded after the snapshot. Keep traffic off
           # until the restore has invalidated every previous session.
           restored_db --command "UPDATE accounts SET disabled=1 WHERE id='$second'" | jq -e '.[0].success'
