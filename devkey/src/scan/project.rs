@@ -12,6 +12,7 @@ use std::{
 };
 
 mod draft;
+mod git;
 mod signals;
 pub(in crate::scan) mod vault;
 
@@ -66,6 +67,8 @@ struct Project {
     #[serde(skip)]
     draft_fields: Option<BTreeSet<String>>,
     env_files: Vec<Inventory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git: Option<git::Review>,
     workflow_files: usize,
     package_files: usize,
     wrangler_files: usize,
@@ -92,7 +95,7 @@ struct Hint {
 }
 
 impl Project {
-    fn inspect(&mut self, name: &str, workflow: bool, buf: Input) -> Result<()> {
+    fn inspect(&mut self, prefix: &str, name: &str, workflow: bool, buf: Input) -> Result<()> {
         self.bytes += buf.bytes.len();
         ensure!(self.bytes <= 4 * 1024 * 1024, INVALID);
         let text = std::str::from_utf8(&buf.bytes).ok().context(INVALID)?;
@@ -119,12 +122,16 @@ impl Project {
                 self.literal_count += usize::from(row.kind == Kind::Literal);
                 self.duplicate_count += usize::from(row.duplicate_of.is_some());
             }
-            self.env_files.push(Inventory {
+            let entry = Inventory {
                 index: self.env_files.len() + 1,
                 template: template(name),
                 shared_read: buf.mode & 0o044 != 0,
                 rows,
-            });
+            };
+            if let Some(git) = &mut self.git {
+                git.record(&format!("{prefix}{name}"), &entry)?;
+            }
+            self.env_files.push(entry);
         }
         Ok(())
     }
@@ -132,6 +139,7 @@ impl Project {
     fn walk(
         &mut self,
         dir: &File,
+        prefix: &str,
         depth: usize,
         github: bool,
         workflows: bool,
@@ -195,7 +203,14 @@ impl Project {
                 let child =
                     File::from(openat(dir, name, FLAGS | OFlags::DIRECTORY, Mode::empty())?);
                 ensure!(child.metadata()?.ino() == stat.st_ino, INVALID);
-                self.walk(&child, depth + 1, gh, github && name == "workflows", device)?;
+                self.walk(
+                    &child,
+                    &format!("{prefix}{name}/"),
+                    depth + 1,
+                    gh,
+                    github && name == "workflows",
+                    device,
+                )?;
                 let after = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
                 ensure!(
                     after.st_dev == stat.st_dev && after.st_ino == stat.st_ino,
@@ -245,6 +260,7 @@ impl Project {
                     INVALID
                 );
                 self.inspect(
+                    prefix,
                     name,
                     workflow,
                     Input {
@@ -275,16 +291,18 @@ impl Project {
     }
 }
 
-pub(super) fn run(check: bool, draft: Option<&str>) -> Result<()> {
+pub(super) fn run(check: bool, draft: Option<&str>, git: bool) -> Result<()> {
     let root = File::open(".")?;
     let mut p = Project {
+        git: git.then(git::Review::read).transpose()?,
         draft_fields: draft.map(|_| BTreeSet::new()),
         ..Default::default()
     };
-    p.walk(&root, 0, false, false, root.metadata()?.dev())
+    p.walk(&root, "", 0, false, false, root.metadata()?.dev())
         .map_err(|_| anyhow::anyhow!(INVALID))?;
     p.hints.retain(|h| p.providers.contains(h.provider));
-    p.check_passed = p.literal_count == 0
+    p.check_passed = p.git.as_ref().is_none_or(git::Review::complete)
+        && p.literal_count == 0
         && p.duplicate_count == 0
         && p.unresolved_workflow_references == 0
         && p.env_files.iter().all(|f| !f.rows.is_empty())

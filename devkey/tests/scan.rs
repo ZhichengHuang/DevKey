@@ -10,6 +10,10 @@ use std::{
     process::{Command, Output},
 };
 
+fn helper() -> std::ffi::OsString {
+    std::env::var_os("DEVKEY_TEST_HELPER").unwrap_or_else(|| env!("CARGO_BIN_EXE_devkey").into())
+}
+
 struct Project(PathBuf);
 impl Project {
     fn new() -> Self {
@@ -18,7 +22,7 @@ impl Project {
         Self(path)
     }
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_devkey"))
+        Command::new(helper())
             .env_clear()
             .current_dir(&self.0)
             .arg("scan")
@@ -457,4 +461,112 @@ fn draft_requires_unambiguous_config_and_separate_opt_in() {
         2
     );
     assert!(!active.exists());
+}
+
+#[test]
+fn git_exposure_matches_real_tracked_ignored_and_visible_files_without_paths() {
+    let dir = Project::new();
+    let cmd = |program: &str| {
+        let mut c = Command::new(program);
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &dir.0)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&dir.0);
+        c
+    };
+    assert!(cmd("git").args(["init", "-q"]).status().unwrap().success());
+    let run = |args: &[&str]| {
+        cmd("bash")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/check-git.sh"))
+            .arg(helper())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    fs::write(dir.0.join(".env"), "CANARY_NAME=CANARY_VALUE").unwrap();
+    assert!(
+        cmd("git")
+            .args(["add", "--", ".env"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(dir.0.join(".gitignore"), ".env\n.dev.vars\n").unwrap();
+    fs::write(dir.0.join(".dev.vars"), "KEY=CANARY_VALUE").unwrap();
+    fs::write(dir.0.join(".env.example"), "KEY=CANARY_VALUE").unwrap();
+    let nested = dir.0.join("CANARY path\nfolder");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join(".env"), "KEY=CANARY_VALUE").unwrap();
+    fs::write(nested.join(".env.CANARY"), "KEY=CANARY_VALUE").unwrap();
+    fs::write(nested.join(".dev.vars.prod"), "KEY=op://CANARY/app/KEY").unwrap();
+    let result = run(&[]);
+    assert!(result.status.success() && result.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("CANARY"));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        report["git"],
+        json!({
+            "sourceVerified":false,"unmatchedPaths":0,"exposedFiles":2,
+            "files":[
+                {"fileIndex":1,"state":"ignored","exposedLiteral":false},
+                {"fileIndex":2,"state":"tracked","exposedLiteral":true},
+                {"fileIndex":3,"state":"not_ignored","exposedLiteral":false},
+                {"fileIndex":4,"state":"not_ignored","exposedLiteral":false},
+                {"fileIndex":5,"state":"ignored","exposedLiteral":false},
+                {"fileIndex":6,"state":"not_ignored","exposedLiteral":true}
+            ]
+        })
+    );
+    let strict = run(&["--check"]);
+    assert!(!strict.status.success() && strict.stdout == result.stdout);
+    assert_eq!(
+        fs::read(dir.0.join(".env")).unwrap(),
+        b"CANARY_NAME=CANARY_VALUE"
+    );
+    assert!(!dir.0.join("shipkey.draft.json").exists());
+}
+
+#[test]
+fn git_inventory_rejects_truncation_ambiguity_and_unreported_files() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = Project::new();
+    fs::write(dir.0.join("Cargo.toml"), "").unwrap();
+    fs::write(dir.0.join(".env"), "KEY=op://CANARY/app/KEY").unwrap();
+    let run = |input: &[u8]| {
+        let mut child = Command::new(helper())
+            .env_clear()
+            .current_dir(&dir.0)
+            .args(["scan", "--check", "--project", "--git"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for raw in [
+        b"".as_slice(),
+        b"\0\0\0",
+        b".env\0\0\0",
+        b".env\0\0\0\0\0",
+        b".env\0\0.env\0\0\0",
+        b".env\0../.env\0\0\0\0",
+        b".env\0CANARY\0\0\0\0",
+        b".env\0\0\0\xff/.env\0\0",
+    ] {
+        let failed = run(raw);
+        assert!(!failed.status.success() && failed.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&failed.stderr).contains("CANARY"));
+    }
+    let clean = run(b"\0\0.env\0\0");
+    assert!(clean.status.success());
+    let extra = run(b"CANARY/.env\0\0\0.env\0\0");
+    assert!(!extra.status.success());
+    let report: Value = serde_json::from_slice(&extra.stdout).unwrap();
+    assert_eq!(report["git"]["unmatchedPaths"], 1);
+    assert!(!String::from_utf8_lossy(&extra.stdout).contains("CANARY"));
+    dir.fail(&["--project", "--git", "--draft", "demo"]);
 }

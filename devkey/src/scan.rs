@@ -318,9 +318,10 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let args = &args[usize::from(check)..];
     if flag(args, "--project") {
         return match &args[1..] {
-            [] => project::run(check, None),
-            [flag, name] if flag == "--draft" && !check => project::run(false, Some(name)),
-            _ => bail!("scan [--check] --project or scan --project --draft PROJECT"),
+            [] => project::run(check, None, false),
+            [flag] if flag == "--git" => project::run(check, None, true),
+            [flag, name] if flag == "--draft" && !check => project::run(false, Some(name), false),
+            _ => bail!("scan [--check] --project [--git] or scan --project --draft PROJECT"),
         };
     }
     let compare = flag(args, "--compare");

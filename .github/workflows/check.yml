@@ -84,6 +84,10 @@ jobs:
         run: |
           export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test policy
+      - name: Check Git exposure with an isolated repository and the archived Mac helper
+        run: |
+          export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
+          cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test scan git_
       - name: Verify isolated vault mapping and redaction with the archived Mac helper
         run: |
           export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
