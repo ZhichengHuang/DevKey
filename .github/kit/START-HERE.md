@@ -64,6 +64,11 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 在 source/docs/vault.md 中用临时项目先试用 `vault plan dev`、`vault refs dev` 和 `vault check dev`。命令读取当前目录的正式 shipkey.json，忽略草稿。1Password 输出私有引用文件，Bitwarden 输出自定义字段清单。请勿公开这些文件。检查成功只确认本地映射一致，不确认字段已存入密钥库。官方 CLI 登录状态的脱敏检查另见同一文档，切勿粘贴会话令牌。
 
 
+## 核对 GitHub Actions 和 Workers 名称
+
+先按 source/docs/destinations.md 的临时项目示例运行 `vault target` 和 `vault audit`。示例仅使用虚构数据，无需登录。后者读取名称清单，按位置报告缺项，不检查或更改实际值。请勿将密钥值、账号会话或条目导出传给命令。
+
+
 ## 一次审批下反复测试网络
 
 新版 iPhone 支持为同一个网络目标批准最多 3 轮启用与恢复，从批准起共用 5 分钟。只需检查多次连接时优先选择单次。按 source/docs/network.md 在隔离预览账户登记目标，再参考 source/docs/codex.md 的示例三。每轮之间的 mac_restore_network 要求当前申请编号和当前轮次的调用编号。若轮次间恢复回复丢失，只在原连接读取 mac_current_task，按 source/docs/network.md 核实 lastRoundRestore 和 baselineConfirmed。恢复回执、实时设置或剩余授权有一项不明就停止。最后用原申请编号调用 mac_finish 恢复并结束。按 source/docs/codex.md 核对结束回执。回复丢失时只能在原连接、未开始新任务前用同一 id 重查。勿重发旧版空参数调用。

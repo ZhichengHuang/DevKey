@@ -269,6 +269,12 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   python3 -I checks/vault.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in github_target_review_matches_aliases_and_environment_bound_references \
+      worker_target_preserves_case_and_array_positions_for_both_backends \
+      target_refuses_unknown_sources_duplicate_names_and_wrong_cli_shapes; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  python3 -I checks/destination.py "$CARGO_TARGET_DIR/debug/devkey"
   # Model key maintenance must reject automation before creating any state.
   (
     export DEVKEY_HOME="$work/no-model-keys"
