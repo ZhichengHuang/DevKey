@@ -300,11 +300,21 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   done
   python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/reference.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/codex-doctor.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/bridge-check.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/network-update.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/sync-selection.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in reference_plan_is_private_scope_bound_and_never_invokes_a_vault \
+      scan::project::vault::reference::tests::reference_preserves_all_other_bytes_and_borrows_only_the_literal \
+      scan::project::vault::reference::tests::reference_rejects_ambiguous_literals_references_and_duplicate_keys \
+      scan::project::vault::op::replace::migration::checks::op_reference_exact_swap_and_undo_preserve_original_inode_without_vault_writes \
+      scan::project::vault::op::replace::migration::checks::op_reference_refuses_stale_item_mismatched_secret_and_cancelled_confirmations \
+      scan::project::vault::op::replace::migration::checks::op_reference_refuses_changes_during_confirmation_and_after_migration \
+      scan::project::vault::op::replace::migration::checks::op_reference_rejects_unsafe_paths_busy_lock_existing_output_and_linked_input; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   for check in push_aliases_also_work_in_reference_inspection_and_template_selection \
       push_conflicting_values_references_and_unconfigured_rows_block_staging \
       push_plan_prioritizes_environment_files_and_never_opens_excluded_sources \

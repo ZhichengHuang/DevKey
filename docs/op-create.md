@@ -59,7 +59,7 @@ lab="$(mktemp -d)" && cd "$lab" &&
 
 ## 开发复测
 
-在仓库根目录用普通用户运行。Rust 测试使用临时的虚构客户端，生产版本不接受替换路径。[终端测试](../checks/op-terminal.py)用无效 ID 和虚构项目检查三条命令各自的八种输入输出组合，在客户端发现之前停止。最后一条为可选对照，需本地可信的 Bun 和已准备依赖的 ShipKey 源码 5f0f7d6。它仅调用原版标题和新建条目函数，不运行密钥库客户端。
+在仓库根目录用普通用户运行。Rust 测试使用临时的虚构客户端，生产版本不接受替换路径。[终端测试](../checks/op-terminal.py)用无效 ID 和虚构项目检查五条命令各自的八种输入输出组合，在客户端发现之前停止。最后一条为可选对照，需本地可信的 Bun 和已准备依赖的 ShipKey 源码 5f0f7d6。它仅调用原版标题和新建条目函数，不运行密钥库客户端。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey vault::op::

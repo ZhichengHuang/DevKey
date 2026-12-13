@@ -2,7 +2,7 @@
 
 DevKey 可以从已审查的 ShipKey 配置为每个环境生成一份 1Password 引用文件或 Bitwarden 字段清单，随后核对它有没有变化。只有普通用户终端可以使用这些命令。它们不通过 MCP、iPhone 或 root 服务运行，不读取密钥值，也不执行项目指定的程序。无需管理员密码。
 
-本文中的映射命令只做本地检查。另有三条 Mac 交互式命令会访问官方 1Password CLI。op-check 检查目标，[op-create](op-create.md) 在确认后可向测试库新增一个带隐藏字段的条目。[op-replace](op-replace.md) 在两次确认后可替换指定单字段条目的值，需读取整个指定条目。请先阅读限制和结果不明时的处理方法。
+本文中的映射命令只做本地检查。另有五条 Mac 交互式命令会访问官方 1Password CLI。op-check 检查目标，[op-create](op-create.md) 在确认后可向测试库新增一个带隐藏字段的条目。[op-replace](op-replace.md) 在两次确认后可替换指定单字段条目的值，需读取整个指定条目。[op-reference 和 op-undo-reference](reference.md)读取整个指定条目，在核对后交换本地文件与私有恢复目录内的文件。请先阅读限制和结果不明时的处理方法。
 
 需要在多份环境文件中选择有效来源时，先用 [push-plan 检查覆盖和冲突](push.md)，再用 push-stage 生成独立的引用或字段清单。
 

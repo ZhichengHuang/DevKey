@@ -13,13 +13,17 @@ def verify(helper, project):
     config = project / "shipkey.json"
     config.write_bytes(sample)
     # Always invalid: the all-terminal case must stop before client discovery.
-    for action in ("op-check", "op-create", "op-replace"):
+    migration = ("op-reference", "op-undo-reference")
+    for action in ("op-check", "op-create", "op-replace", *migration):
         extra = ["invalid"] if action == "op-replace" else []
+        if action in migration:
+            extra = ["invalid", str(project)]
+        source = [".env.dev"] if action in migration else []
         for mask in range(8):
             master, slave = pty.openpty()
             try:
                 result = subprocess.run(
-                    [helper, "vault", action, "dev", "KEY_NAME", "invalid", "invalid", *extra],
+                    [helper, "vault", action, "dev", "KEY_NAME", *source, "invalid", "invalid", *extra],
                     stdin=slave if mask & 1 else subprocess.DEVNULL,
                     stdout=slave if mask & 2 else subprocess.PIPE,
                     stderr=slave if mask & 4 else subprocess.PIPE,
@@ -34,6 +38,8 @@ def verify(helper, project):
                     output = result.stderr
                 if mask != 7:
                     assert b"interactive macOS terminal" in output
+                elif sys.platform == "darwin" and action in migration:
+                    assert b"Reference migration stopped" in output
                 elif sys.platform == "darwin" and action == "op-replace":
                     assert b"Replacement stopped before submission" in output
                 elif sys.platform == "darwin":
@@ -53,3 +59,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         verify(Path(sys.argv[1]).resolve(strict=True), Path(folder))
     print("Verified 21 partial terminal refusals and three invalid-scope refusals without an account.")
+    print("Verified 14 partial terminal refusals and two invalid-scope refusals for reference migration.")
