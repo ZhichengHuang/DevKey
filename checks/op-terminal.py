@@ -1,0 +1,52 @@
+"""Reject each partial terminal, then check Mac-only dispatch with invalid IDs."""
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess
+import sys
+import tempfile
+
+
+def verify(helper, project):
+    sample = b'{"project":"demo","vault":"Demo Vault","providers":{"Test":{"fields":["KEY_NAME"]}}}'
+    config = project / "shipkey.json"
+    config.write_bytes(sample)
+    # Always invalid: the all-terminal case must stop before client discovery.
+    for action in ("op-check", "op-create"):
+        for mask in range(8):
+            master, slave = pty.openpty()
+            try:
+                result = subprocess.run(
+                    [helper, "vault", action, "dev", "KEY_NAME", "invalid", "invalid"],
+                    stdin=slave if mask & 1 else subprocess.DEVNULL,
+                    stdout=slave if mask & 2 else subprocess.PIPE,
+                    stderr=slave if mask & 4 else subprocess.PIPE,
+                    cwd=project, env={"HOME": str(project)}, timeout=10,
+                )
+                assert result.returncode > 0 and not result.stdout
+                if mask & 4:
+                    assert select.select([master], [], [], 2)[0]
+                    os.set_blocking(master, False)
+                    output = os.read(master, 4096)
+                else:
+                    output = result.stderr
+                if mask != 7:
+                    assert b"interactive macOS terminal" in output
+                elif sys.platform == "darwin":
+                    assert b"Check the active 1Password configuration" in output
+                else:
+                    assert b"Requires macOS" in output
+                assert b"KEY_NAME" not in output and b"Demo Vault" not in output
+                assert list(project.iterdir()) == [config] and config.read_bytes() == sample
+            finally:
+                os.close(slave)
+                os.close(master)
+
+
+if __name__ == "__main__":
+    if not __debug__ or os.geteuid() == 0 or len(sys.argv) != 2:
+        sys.exit("Run as a regular user: python3 -I checks/op-terminal.py HELPER")
+    with tempfile.TemporaryDirectory() as folder:
+        verify(Path(sys.argv[1]).resolve(strict=True), Path(folder))
+    print("Verified 14 partial terminal refusals and two invalid-scope refusals without an account.")

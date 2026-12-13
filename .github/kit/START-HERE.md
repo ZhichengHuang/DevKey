@@ -63,6 +63,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 ## 验证 1Password 与 Bitwarden 映射
 
+可选的 Mac 1Password 新增命令会访问真实账号，单独见 source/docs/op-create.md。仅限专用测试库和无实际用途的虚构值。出现结果不明时先用官方应用核查，避免重复提交。下列离线检查不需要该步骤。
+
 在 source/docs/vault.md 中用临时项目先试用 `vault plan dev`、`vault refs dev` 和 `vault check dev`。命令读取当前目录的正式 shipkey.json，忽略草稿。1Password 输出私有引用文件，Bitwarden 输出自定义字段清单。请勿公开这些文件。检查成功只确认本地映射一致，不确认字段已存入密钥库。官方 CLI 登录状态的脱敏检查另见同一文档，切勿粘贴会话令牌。
 
 

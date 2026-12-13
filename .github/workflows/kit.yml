@@ -44,6 +44,7 @@ jobs:
           python3 -I checks/git-exposure.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/vault-selection.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
+          python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
   assemble:
     needs: review-mac
     if: github.ref == 'refs/heads/main'

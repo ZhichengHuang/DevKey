@@ -294,6 +294,15 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in op_commands_refuse_noninteractive_input_and_do_not_touch_the_project \
+      scan::project::vault::op::client::process_tests::op_process_receives_one_concealed_field_on_stdin_and_returns_only_metadata \
+      scan::project::vault::op::client::tests::fixed_arguments_do_not_inherit_environment_or_pass_secret_values \
+      scan::project::vault::op::client::tests::transport_only_accepts_metadata_and_drops_all_create_output \
+      scan::project::vault::op::tests::op_creation_is_confirmed_scoped_and_never_retries_an_uncertain_result \
+      scan::project::vault::op::tests::op_rejects_invalid_scope_inputs_and_cancellation_without_submission; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   for check in github_target_review_matches_aliases_and_environment_bound_references \
       worker_target_preserves_case_and_array_positions_for_both_backends \
       target_refuses_unknown_sources_duplicate_names_and_wrong_cli_shapes; do
