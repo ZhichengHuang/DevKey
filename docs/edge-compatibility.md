@@ -38,3 +38,37 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
 ```
 
 另可在解包目录执行 `node check.cjs /path/to/trusted/shipkey`，使用原版签名及撤销发布函数对 DevKey 执行 100 次请求。它覆盖期间撤销、到期、上游回显和限流等情形。两套测试的输入和计数口径不同。
+
+## 独立重编检查
+
+先按照[独立包校验](../edge/README.md#独立包校验)核对可信仓库、工作流、完整提交号及 ZIP 和内层文件的摘要。再按[源码构建](../edge/README.md#源码构建与上游对照)准备工具。以下示例使用 Linux x86_64、Rust 1.100.1、worker-build 0.9.0、Python 3.10 或更高版本。比较工具只读取文件，不执行任一方的 Worker。它不验证签名，也不能代替来源和归档摘要核验。
+
+在仓库根目录运行。示例指向首个通过云端验证的网关提交。换用其他构件时，请独立核实对应的完整提交和工具版本。将 unpacked 改为已核验的解包目录。
+
+```sh
+(
+  set -eu -o pipefail
+  rev=a5f2f0cc5ae1f76d3f67002d01146beb4d0c3d6c
+  unpacked=/path/to/unpacked/edge
+  test "$(cat "$unpacked/REVISION")" = "$rev"
+  work=$(mktemp -d)
+  git archive "$rev" edge gateway LICENSE | tar -xf - -C "$work"
+  (
+    cd "$work/edge"
+    export CARGO_TARGET_DIR="$work/target"
+    export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/home/runner/.cargo"
+    cargo metadata --format-version 1 --locked >/dev/null
+    worker-build --release --no-opt
+  )
+  python3 -I checks/edge-rebuild.py --self-test
+  python3 -I checks/edge-rebuild.py "$unpacked" "$work/edge"
+)
+```
+
+编译器会将 Cargo 注册表路径写入模块。上面的路径映射使本机注册表路径与 GitHub 运行器一致，不修改源文件或已生成的二进制。比较脚本要求 index.js 和 package.json 逐字节一致，逐段检查整个 Wasm 文件。只有 name 自定义段中 devkey_edge 和 devkey_gateway 的同位置、同名且一一对应的 16 位十六进制构建标识允许不同。代码、数据、其他段或其余名称变化均失败。请同时查看脚本输出的两份 Wasm 摘要，核对属于完全一致还是仅有标识差异。后者不能表述为二进制完全相同。
+
+### 比较未通过时
+
+构建目录和工具链会影响 Rust 的标识与链接顺序。对 a5f2f0c 使用两份全新目录，第一次重编与 GitHub 构件只在 name 段的 95 处标识不同。第二次重编有四个格式化函数的排列顺序发生变化，标准段 3、9、10 也不同，比较器拒绝通过。相同目录重复构建的结果不能保证跨目录重编时得到同一摘要。
+
+如果脚本报告标准段差异，请保留两份文件和摘要，独立复查工具链、锁文件、构建参数和来源。不要通过删除段、修改二进制或更改校验值强制通过。隔离功能测试和字节比较分别记录，需要完全一致的场合应暂停发布。
