@@ -62,6 +62,25 @@ node checks/shipkey-edge.cjs /path/to/trusted/shipkey /path/to/unpacked/edge --r
 
 要保留原版撤销列表的默认缓存时间，把命令末尾改成 `--realtime-default-cache`。此时仍将原版连接复查间隔设置为 1 秒，以便单独观察缓存的影响。一次本地复测中，写入撤销记录后，原版约 61 秒才关闭连接。不能仅用连接复查间隔估算撤销传播速度。脚本会分别打印从写入开始至两端关闭的毫秒数。
 
+## 签名密钥池的选取规则
+
+[只读密钥池](../edge/POOL.md)使用 ShipKey v1 的签名信封和独立的 sk1 签发方。测试中的上游函数来自同一个固定版本。Worker 只使用固定环境、服务商、来源和独立的池配置签发公钥，且整份信封必须与管理员审查过的摘要相同。现有的单密钥模型列表实例没有自动切换到池模式。
+
+| 检查范围 | 本地结果 |
+| --- | --- |
+| 原版 signPoolDocument、signGatewayToken 和 rankMembers 与 DevKey Worker | 140 次请求中 84 次各转发一次，模拟服务商收到的认证身份与预期一致，其余 56 次在上游调用前拒绝 |
+| 配置变更、撤销中断和错误回复 | 转发后删除或替换信封、撤销授权、撤销快照回退、令牌到期或服务商密钥回显均不释放模型 ID。遇重定向、401 和 429 不重试 |
+| 原版排序、Rust 预演和 Worker 实际请求头 | 用管理工具 pin 输出的四份摘要配置两个服务商的生产及测试实例，16 次调用选择一致。此前的 96 组离线排序另计 |
+
+按[管理工具说明](../deploy/pools/README.md#对照与限制)准备 CLI。以下命令仅连接本地模拟服务商。第一条从已核验的网关解压目录运行，第二条从 DevKey 源码根目录运行。
+
+```sh
+node check-pool.cjs /path/to/trusted/shipkey
+node checks/shipkey-pools.cjs /path/to/trusted/shipkey /path/to/devkey-pools /path/to/unpacked/edge
+```
+
+只比较相同条件下的首选成员。当前 Worker 默认不选 paid，配置变更需要重新核实部署摘要，不支持动态热更新、自动冷却或失败后切换成员。两侧签发策略、可用额度、实际账户、KV 跨地区一致性与服务商费用均未通过该测试验证。
+
 ## 复测命令
 
 先核实本地 ShipKey 提交和 DevKey-edge.zip 来源，按[独立包校验](../edge/README.md#独立包校验)准备 Node 24 与 NODE_PATH。回到 DevKey 仓库根目录执行。最后一个参数是解压后包含 build 子目录的目录。

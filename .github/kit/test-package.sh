@@ -192,7 +192,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo build --locked --manifest-path deploy/catalog/Cargo.toml
   python3 -I .github/kit/check-catalog.py
   (cd "$kit"; bash source/checks/rebuild-edge-kit.sh "$work/independent")
-  for check in pool_signature_origin_and_freshness pool_order_and_redaction \
+  for check in pool_catalog_requires_trusted_route_and_exact_envelope pool_catalog_restricts_every_binding_even_if_paused \
+      pool_catalog_checks_paid_and_utc_cutover pool_cli_pin_covers_exact_bytes_and_reserved_slots \
+      pool_signature_origin_and_freshness pool_order_and_redaction \
       pool_rejects_ambiguous_or_cross_origin_configuration pool_cli_verifies_without_reading_secret_bindings \
       realtime_one_text_request_only realtime_response_order_and_identity \
       realtime_no_cross_frame_credentials realtime_frame_limits \

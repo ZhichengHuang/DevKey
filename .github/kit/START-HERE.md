@@ -221,13 +221,13 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## 手机签名与独立网关
 
-DevKey-edge.zip 包含预编译的 Rust Worker，与 DevKey-accounts.zip 分开部署，两者没有共享授权。先校验整包，进入单独的空目录解压网关，核对 REVISION 和 BUILDS 中该组件的提交。按包内 README.md 和 PHONE.md 运行本地测试，检查四份配置均默认关闭。请勿将手机授权表放在账号数据库中。
+DevKey-edge.zip 包含预编译的 Rust Worker，与 DevKey-accounts.zip 分开部署，两者没有共享授权。先校验整包，进入单独的空目录解压网关，核对 REVISION 和 BUILDS 中该组件的提交。按包内 README.md 和 PHONE.md 运行本地测试，检查五份配置均默认关闭。请勿将手机授权表放在账号数据库中。
 
 两种读取模型列表的模式互斥。sk1 模式使用单独的签发方和 KV 撤销源。手机模式由 Mac 向网关提交一次签名，服务商密钥保留在云端。先按 source/edge/PHONE.md 独立核实手机审批公钥并登记。管理员可用 source/deploy/catalog/README.md 中的离线工具生成登记、启用及退役语句。手机收到申请时核对网关域名、服务商和核对码，须在申请起 60 秒内完成。失败后重新申请。Mac 本地撤销或换机时还要禁用 D1 对应记录。账号注册不会授予这些权限。
 
 ## 迁移签名密钥池
 
-如需核验 ShipKey v1 配置，进入 source 目录按 deploy/pools/README.md 构建 devkey-pools。verify 检查公钥、版本时间、服务商和来源，preview 用模拟的可用和冷却位置预演顺序。不要输入 API 密钥或实际授权令牌。此工具不影响四种线上网关配置。
+如需核验 ShipKey v1 配置，进入 source 目录按 deploy/pools/README.md 构建 devkey-pools。verify 检查公钥、版本时间、服务商和来源，preview 用模拟的可用和冷却位置预演顺序。不要输入 API 密钥或实际授权令牌。pin 会额外核对目标 Worker 的绑定名，输出签名信封的 SHA-256。工具不会上传文件或改变任何实例。
 
 ## 从整包源码重编网关
 
@@ -247,6 +247,10 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 ## 实时文本连接测试
 
 第四种模式使用专用 WebSocket，每次只提交一条用户文本，输出最多 64 个 token。请按 source/edge/REALTIME.md 在独立网关解包目录运行 `node check-realtime.cjs`。它只连接本地模拟服务商。真实部署可能计费，必须使用独立主机、签发方、KV 和密钥。只读、手机和文本流授权均不能直接使用。缺少完成事件或正常关闭时丢弃输出。暂不支持音频、工具、会话修改或通用消息转发。
+
+## 只读模型列表密钥池
+
+第五种模式使用独立签名的 ShipKey v1 密钥池。先按 source/edge/POOL.md 在独立网关解包目录运行 `node check-pool.cjs`。140 次本地请求使用模拟服务商。真实部署需要专用站点、授权签发方、配置签发方、两个专用 KV 和受控服务商密钥。部署前核对 pin 输出与受信记录，不能复用其他网关密钥。每次授权请求最多发出一次上游请求，禁止客户端自动重试。切换到此模式不会使手机签名或账号会话获得密钥池权限。
 
 ## 可选的真实外部请求
 

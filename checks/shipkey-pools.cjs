@@ -6,7 +6,7 @@ const {readFileSync}=require("node:fs");
 const {stripTypeScriptTypes}=require("node:module");
 const {spawnSync}=require("node:child_process");
 const {resolve}=require("node:path");
-const [source,binary]=process.argv.slice(2);
+const [source,binary,edge]=process.argv.slice(2);
 assert(source && binary,"expected trusted ShipKey checkout and devkey-pools binary");
 const dir=resolve(source,"packages/gateway/src");
 const moduleUrl=code=>"data:text/javascript;base64,"+Buffer.from(code).toString("base64");
@@ -17,6 +17,75 @@ function checked(file,hash){
 }
 const token=checked("token.ts","4f99f0aeaa53eda384ed981c150853d5575fe828abf5cd660fbb78eda61c4a77");
 const pool=checked("pools.ts","b3b57625964795374f2e33815872cf32c2e3a201ea4a868771a5b102a3c3e851");
+async function checkWorker(api,key,privateKey,at){
+  const {Miniflare,Response,convertV4MiniflareOptions}=require("miniflare");
+  const crypto=checkedIssuer();
+  const issuer=await import(moduleUrl(crypto));
+  const pair=await webcrypto.subtle.generateKey("Ed25519",true,["sign","verify"]);
+  const signing=await issuer.importSigningKey(Buffer.from(await webcrypto.subtle.exportKey("pkcs8",pair.privateKey)).toString("base64"));
+  const build=resolve(edge,"build");
+  const invoke=(mode,provider,origin,envelope,ctx)=>{
+    const input=envelope+(ctx?"\n"+JSON.stringify(ctx):"");
+    const r=spawnSync(resolve(binary),[mode,key,provider,origin,String(at)],{input,encoding:"utf8",timeout:5000,env:{}});
+    assert.equal(r.status,0);
+    assert.equal(r.stderr,"");
+    assert(!r.stdout.includes("SLOT_"));
+    return JSON.parse(r.stdout);
+  };
+  let forwards=0,pins=0;
+  for(const provider of ["openai","anthropic"])for(const origin of ["prod","test"]){
+    const host="demo-"+provider+"-"+origin+".example.com",url="https://"+host+"/"+provider+"/v1/models";
+    const members=[1,2,3,4].map(n=>({kind:"plan",id:"m-"+n,weight:n,
+      secret:("DEVKEY_"+provider+"_"+origin+"_SLOT_"+n).toUpperCase()}));
+    const raw=await api.signPoolDocument({lab:{provider,origin,members}},privateKey,at);
+    const pin=invoke("pin",provider,origin,raw);
+    assert.equal(pin.POOL_DOCUMENT_SHA256,createHash("sha256").update(raw).digest("hex"));
+    pins++;
+    const bindings={GATEWAY_HOST:host,ENVIRONMENT:"demo",PROVIDER:provider,CATALOG_STATE:"pool-catalog",
+      POOL_ORIGIN:origin,POOL_ISSUER_ED25519:signing.x,POOL_SIGNER_ED25519:key,
+      POOL_DOCUMENT_SHA256:pin.POOL_DOCUMENT_SHA256,POOL_ALLOW_PAID:"false"};
+    const available=[1,2,4], calls=[];
+    for(const n of available)bindings[members[n-1].secret]="synthetic_demo_key_"+n;
+    const mf=new Miniflare(convertV4MiniflareOptions({
+      modules:[{type:"ESModule",path:resolve(build,"index.js")},{type:"CompiledWasm",path:resolve(build,"index_bg.wasm")}],
+      modulesRoot:build,compatibilityDate:"2026-03-01",host:"127.0.0.1",cf:false,bindings,
+      kvNamespaces:["POOL_STORE","REVOCATIONS"],
+      ratelimits:{INGRESS_LIMIT:{namespace_id:"10771",simple:{limit:60,period:60}},
+        CATALOG_LIMIT:{namespace_id:"10770",simple:{limit:30,period:60}}},
+      outboundService:async req=>{
+        calls.push([req.url,req.headers.get("authorization"),req.headers.get("x-api-key")]);
+        return new Response('{"data":[{"id":"demo"}]}',{headers:{"content-type":"application/json"}});
+      }
+    }));
+    try{
+      await (await mf.getKVNamespace("POOL_STORE")).put("pools",raw);
+      await (await mf.getKVNamespace("REVOCATIONS")).put("revoked",JSON.stringify({revoked:[],at:Date.now()-500}));
+      for(let i=0;i<4;i++){
+        const gid="cg-demo-"+i,now=Math.floor(Date.now()/1000);
+        const ctx={gid,available,cooling:[]};
+        const report=invoke("preview",provider,origin,raw,ctx);
+        const ranked=await api.rankMembers("lab",{members},gid,s=>!!bindings[s],at);
+        const name=members[report.order[0].position-1].secret;
+        assert.equal(name,ranked[0].secret);
+        const grant=await issuer.signGatewayToken(signing,{v:1,gid,p:[provider],aud:url,env:"demo",exp:now+90,iat:now-1,kid:signing.kid});
+        const reply=await mf.dispatchFetch(url,{headers:{authorization:"Bearer "+grant,"cf-connecting-ip":"192.0.2.1"}});
+        assert.equal(reply.status,200);
+        assert.deepEqual(await reply.json(),{data:[{id:"demo"}]});
+        assert.deepEqual(calls.splice(0),[["https://api."+provider+".com/v1/models",provider==="openai"?"Bearer "+bindings[name]:null,
+            provider==="anthropic"?bindings[name]:null]]);
+        forwards++;
+      }
+    }finally{await mf.dispose()}
+  }
+  assert.equal(pins,4);assert.equal(forwards,16);
+  console.log("Verified 4 CLI pins and 16 matching ShipKey, Rust CLI and packaged Worker choices.");
+}
+function checkedIssuer(){
+  const raw=readFileSync(resolve(source,"packages/issuer/src/crypto.ts"));
+  assert.equal(createHash("sha256").update(raw).digest("hex"),"65ae1adb1dcbac694259566581fce35da7413d9647dd5cf83333dbc60a930bfb");
+  return stripTypeScriptTypes(raw.toString());
+}
+
 async function main(){
   const api=await import(moduleUrl(pool.replace('"./token"',JSON.stringify(moduleUrl(token)))));
   const keys=await webcrypto.subtle.generateKey("Ed25519",true,["sign","verify"]);
@@ -76,6 +145,7 @@ async function main(){
   run("anthropic","prod",null,JSON.stringify(bad),at,true);
   run("anthropic","prod",{gid:"demo-0",available:[0],cooling:[]},envelope,at,true);
   assert.equal(runs,96);
+  if(edge)await checkWorker(api,key,keys.privateKey,Date.now()-1000);
   console.log("Verified 4 ShipKey pool scopes, 96 matching member orders and 4 CLI refusals.");
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

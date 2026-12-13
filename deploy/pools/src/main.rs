@@ -1,4 +1,5 @@
-use devkey_pools::{MAX_INPUT, inspect};
+use devkey_pools::{MAX_INPUT, Pinned, inspect};
+use sha2::{Digest, Sha256};
 use std::{
     env,
     io::{self, Read, Write},
@@ -13,7 +14,7 @@ fn run() -> Option<()> {
     let [mode, key, provider, origin, floor] = args.as_slice() else {
         return None;
     };
-    if !matches!(mode.as_str(), "verify" | "preview") {
+    if !matches!(mode.as_str(), "verify" | "preview" | "pin") {
         return None;
     }
     let mut bytes = Vec::new();
@@ -45,14 +46,20 @@ fn run() -> Option<()> {
         floor.parse().ok()?,
         scenario,
     )?;
-    writeln!(io::stdout(), "{}", serde_json::to_string(&report).ok()?).ok()
+    let mut report = serde_json::to_value(report).ok()?;
+    if mode == "pin" {
+        let pin = format!("{:x}", Sha256::digest(input));
+        Pinned::load(input, key, &pin, provider, origin, now, false)?;
+        report["POOL_DOCUMENT_SHA256"] = serde_json::Value::String(pin);
+    }
+    writeln!(io::stdout(), "{report}").ok()
 }
 fn main() -> ExitCode {
     if run().is_some() {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "Pool check refused. Expected verify|preview PUBLIC_KEY PROVIDER ORIGIN MINIMUM_AT_MS and signed input on stdin."
+            "Pool check refused. Expected verify|preview|pin PUBLIC_KEY PROVIDER ORIGIN MINIMUM_AT_MS and signed input on stdin."
         );
         ExitCode::FAILURE
     }

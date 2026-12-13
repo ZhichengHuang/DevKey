@@ -21,12 +21,13 @@ def check(file, source, revision, rebuilt=None):
         "README.md", "PHONE.md", "STREAM.md", "check.cjs", "check-phone.cjs", "check-stream.cjs",
         "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "REALTIME.md", "check-realtime.cjs",
         "wrangler.example.toml", "wrangler.phone.example.toml", "migrations/0001_phone.sql",
+        "wrangler.pool.example.toml", "POOL.md", "check-pool.cjs",
     )}
     expected["LICENSE"] = (source / "LICENSE").read_bytes()
     expected["REVISION"] = (revision + "\n").encode()
     namespaces = set()
     hosts = set()
-    for name in ("wrangler.example.toml", "wrangler.phone.example.toml", "wrangler.stream.example.toml", "wrangler.realtime.example.toml"):
+    for name in ("wrangler.example.toml", "wrangler.phone.example.toml", "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "wrangler.pool.example.toml"):
         config = tomllib.loads(expected[name].decode("utf-8"))
         assert config["main"] == "build/index.js" and "routes" not in config and "route" not in config
         assert config["workers_dev"] is config["preview_urls"] is False
@@ -40,6 +41,19 @@ def check(file, source, revision, rebuilt=None):
             assert set(variables) == {"GATEWAY_HOST", "ENVIRONMENT", "CATALOG_STATE"} | (
                 {"STREAM_ISSUER_ED25519", "CHAT_MODEL"} if name == "wrangler.stream.example.toml"
                 else {"REALTIME_ISSUER_ED25519", "REALTIME_MODEL"})
+        if name == "wrangler.pool.example.toml":
+            assert variables["GATEWAY_HOST"] not in hosts
+            assert variables["POOL_ORIGIN"] == "test" and variables["POOL_ALLOW_PAID"] == "false"
+            pins = {"POOL_ISSUER_ED25519", "POOL_SIGNER_ED25519", "POOL_DOCUMENT_SHA256"}
+            assert set(variables) == pins | {"CATALOG_STATE", "GATEWAY_HOST", "ENVIRONMENT",
+                                             "PROVIDER", "POOL_ORIGIN", "POOL_ALLOW_PAID"}
+            assert len({variables[p] for p in pins}) == 3
+            assert all(variables[p].startswith("REPLACE_WITH_") for p in pins)
+            assert {r["name"] for r in config["ratelimits"]} == {"INGRESS_LIMIT", "CATALOG_LIMIT"}
+            kv = config["kv_namespaces"]
+            assert len(kv) == len({k["id"] for k in kv}) == 2
+            assert all(k["id"].startswith("REPLACE_WITH_") for k in kv)
+            assert {k["binding"] for k in kv} == {"REVOCATIONS", "POOL_STORE"}
         hosts.add(variables["GATEWAY_HOST"])
         for counter in config["ratelimits"]:
             namespace = counter["namespace_id"]
@@ -106,7 +120,7 @@ def test_rebuilt(file, source, revision, rebuilt):
 
 def negative_checks(file, source, revision):
     with zipfile.ZipFile(file) as z:
-        for bad in ("omit", "extra", "duplicate", "realtime", "sql", "wasm", "mode", "manifest", "revision"):
+        for bad in ("omit", "extra", "duplicate", "pool", "realtime", "sql", "wasm", "mode", "manifest", "revision"):
             blob = io.BytesIO()
             with zipfile.ZipFile(blob, "w") as out:
                 for original in z.infolist():
@@ -114,6 +128,8 @@ def negative_checks(file, source, revision):
                     data = z.read(original)
                     if bad == "omit" and item.filename == "PHONE.md":
                         continue
+                    if bad == "pool" and item.filename == "wrangler.pool.example.toml":
+                        data = data.replace(b'POOL_ALLOW_PAID = "false"', b'POOL_ALLOW_PAID = "true"')
                     if bad == "realtime" and item.filename == "wrangler.realtime.example.toml":
                         data = data.replace(b"disabled", b"realtime-text")
                     if bad == "sql" and item.filename.endswith(".sql"):

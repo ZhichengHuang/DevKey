@@ -220,3 +220,60 @@ fn pool_cli_verifies_without_reading_secret_bindings() {
         assert!(!invalid.status.success() && invalid.stdout.is_empty());
     }
 }
+
+#[test]
+fn pool_cli_pin_covers_exact_bytes_and_reserved_slots() {
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 1000;
+    let mut body = sample();
+    body["at"] = json!(now);
+    let pin = |input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_devkey-pools"))
+            .env_clear()
+            .args(["pin", &public(), "openai", "test", &now.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(!pin(&signed(body.clone())).status.success());
+    for (i, m) in body["pools"]["a"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        m["secret"] = json!(format!("DEVKEY_OPENAI_TEST_SLOT_{}", i + 1));
+    }
+    let doc = signed(body.clone());
+    for input in [doc.clone(), format!("{doc}\n")] {
+        let r = pin(&input);
+        assert!(r.status.success() && r.stderr.is_empty());
+        let j: Value = serde_json::from_slice(&r.stdout).unwrap();
+        assert_eq!(
+            j["POOL_DOCUMENT_SHA256"],
+            format!("{:x}", Sha256::digest(input))
+        );
+        assert!(!j.to_string().contains("SLOT_"));
+    }
+    body["pools"]["a"]["members"][4]["secret"] = json!("DEVKEY_OPENAI_PROD_SLOT_5");
+    let r = pin(&signed(body));
+    assert!(!r.status.success() && r.stdout.is_empty());
+}
