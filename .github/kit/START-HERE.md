@@ -1,6 +1,6 @@
 # DevKey 开发验证包
 
-适用 Apple Silicon Mac 和 macOS 14 及以上。先在新目录解压 GitHub Actions 的外层构件，核对内部 ZIP 的摘要，再解压进入 DevKey 目录。这里包含公开源码、Mac 普通用户预览、iPhone 模拟器应用、启动及配对核对截图、独立账号服务。BUILDS 记录每个组件的原始提交、工作流和外层构件摘要。各组件可来自不同提交，组包时已比较对应的构建输入。
+适用 Apple Silicon Mac 和 macOS 14 及以上。先在新目录解压 GitHub Actions 的外层构件，核对内部 ZIP 的摘要，再解压进入 DevKey 目录。这里包含公开源码、Mac 普通用户预览、iPhone 模拟器应用、启动及配对核对截图、独立账号服务及只读网关。BUILDS 记录每个组件的原始提交、工作流和外层构件摘要。各组件可来自不同提交，组包时已比较对应的构建输入。
 
 上传前，GitHub 在 Linux 下重新解压验证包，与对应的 Git 提交逐文件核对源码，再运行 Rust 回归和 Codex CLI 模拟联调。查看组包工作流的 Test the unpacked source with Codex before upload 步骤，或参照 source/docs/acceptance.md 在 Linux 复测。下面的命令适用于本地开发验收。
 
@@ -219,9 +219,15 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 按 source/docs/environments.md 在 Mac 接入设置中读取已配置环境，或在配对 iPhone 的相关申请上确认暂停。暂停覆盖这台 Mac 预览服务下该环境的所有测试令牌与模型列表授权。检查是否已经保存，恢复需要停服并在 Mac 本机操作。自动化测试包括临时密钥审批、重启后仍暂停、恢复后旧令牌失效。
 
+## 手机签名与独立网关
+
+DevKey-edge.zip 包含预编译的 Rust Worker，与 DevKey-accounts.zip 分开部署，两者没有共享授权。先校验整包，进入单独的空目录解压网关，核对 REVISION 和 BUILDS 中该组件的提交。按包内 README.md 和 PHONE.md 运行本地测试，检查两份配置均默认关闭。请勿将手机授权表放在账号数据库中。
+
+有两种互斥的方式。sk1 模式使用单独的签发方和 KV 撤销源。手机模式由 Mac 向网关提交一次签名，服务商密钥保留在云端。先按 source/edge/PHONE.md 独立核实手机审批公钥并登记。管理员可用 source/deploy/catalog/README.md 中的离线工具生成登记、启用及退役语句。手机收到申请时核对网关域名、服务商和核对码，须在申请起 60 秒内完成。失败后重新申请。Mac 本地撤销或换机时还要禁用 D1 对应记录。账号注册不会授予这些权限。
+
 ## 可选的真实外部请求
 
-模型列表读取默认关闭。按 source/docs/catalog.md 单独启用后，普通用户预览服务可以在手机批准后向 OpenAI 或 Anthropic 实际发起一次 HTTPS GET，使用 Mac 钥匙串中的测试密钥。请先在隔离设备通过拒绝路径验收。上面的自动化测试使用临时凭据与回环服务器，不需要真实密钥。不要把服务商密钥放在配置、命令参数或 Codex 对话中。
+模型列表读取默认关闭。未配置 phoneGateway 时，按 source/docs/catalog.md 单独启用后，普通用户预览服务可以在手机批准后向 OpenAI 或 Anthropic 实际发起一次 HTTPS GET，使用 Mac 钥匙串中的测试密钥。请先在隔离设备通过拒绝路径验收。上面的自动化测试使用临时凭据与回环服务器，不需要真实密钥。不要把服务商密钥放在配置、命令参数或 Codex 对话中。
 
 管理测试密钥时，先注销预览服务。在可信的 Mac 本地终端按 source/docs/catalog.md 使用 model-key。新增、替换和移除都限定在默认钥匙串中已配置的环境和服务商。旧版用户请先检查原条目是否在其他钥匙串。本地移除后还需在服务商处撤销。Linux 复测只检查非交互调用被拒绝。
 

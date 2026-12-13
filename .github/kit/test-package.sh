@@ -33,10 +33,10 @@ echo "Verified the unpacked source tree at $GITHUB_SHA"
 # Keep builds outside the unzipped tree. An ordinary cargo test skips the
 # optional Codex CLI test, which we require separately for the kit.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
-unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
+unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway xtask deploy deploy/admin deploy/review; do
+  for crate in devkey devkey/desktop phone cloud gateway xtask deploy deploy/admin deploy/catalog deploy/review; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
@@ -189,6 +189,15 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   python3 -I .github/kit/check-policy.py
+  cargo build --locked --manifest-path deploy/catalog/Cargo.toml
+  python3 -I .github/kit/check-catalog.py
+  python3 -I .github/kit/check-edge.py "$kit/DevKey-edge.zip" . "$(awk '$1=="DevKey-edge.zip"{print $2}' "$kit/BUILDS")"
+  for check in catalog::tests::phone_gateway_cannot_downgrade_or_extend_a_read \
+      catalog::tests::cloud_posts_only_one_signature_and_rejects_swapped_responses \
+      tests::cloud_catalog_phone_signs_only_the_reviewed_gateway_and_deadline \
+      tests::phone_catalog_mac_approval_and_optional_worker; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   for check in private_transfer_matches_review_and_never_installs_in_user_mode \
       first_install::tests::transfer_rejects_invalid_uid_hash_framing_and_preview_placeholders \
       first_install::tests::first_install_is_confirmed_private_and_preserves_existing_state \

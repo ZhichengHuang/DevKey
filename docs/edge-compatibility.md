@@ -52,7 +52,7 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
   unpacked=/path/to/unpacked/edge
   test "$(cat "$unpacked/REVISION")" = "$rev"
   work=$(mktemp -d)
-  git archive "$rev" edge gateway LICENSE | tar -xf - -C "$work"
+  git archive "$rev" edge gateway protocol LICENSE | tar -xf - -C "$work"
   (
     cd "$work/edge"
     export CARGO_TARGET_DIR="$work/target"
@@ -72,3 +72,9 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
 构建目录和工具链会影响 Rust 的标识与链接顺序。对 a5f2f0c 使用两份全新目录，第一次重编与 GitHub 构件只在 name 段的 95 处标识不同。第二次重编有四个格式化函数的排列顺序发生变化，标准段 3、9、10 也不同，比较器拒绝通过。相同目录重复构建的结果不能保证跨目录重编时得到同一摘要。
 
 如果脚本报告标准段差异，请保留两份文件和摘要，独立复查工具链、锁文件、构建参数和来源。不要通过删除段、修改二进制或更改校验值强制通过。隔离功能测试和字节比较分别记录，需要完全一致的场合应暂停发布。
+
+### 手机签名版本的复测
+
+[3b819ea 的 GitHub 构件](https://github.com/ZhichengHuang/DevKey/actions/runs/49076857580)与独立临时目录重编结果未通过逐字节对照。GitHub 的 index_bg.wasm 摘要为 `405727d22919dfa41e843a406a4347ed22aa0240337464d7acf38e1b68c01824`，本次重编结果为 `9a86aac58b1d1ff22872bc0fd245e0ae5f3283d1206304382e336afe79ed29b2`。两者的 index.js 和 package.json 相同，Wasm 标准段 3、7、9、10、11 以及一个自定义段有差异。尚未证实模块等价。
+
+两个构件各自通过了 58 次本地 D1 手机模式请求、100 次上游签发与撤销请求和 32 组双网关对照。另外分别运行了[双用户登记演练](../deploy/catalog/README.md#离线复测)，另一台手机无法代签，退役一个绑定不影响另一个。测试使用临时身份和模拟服务商。验证包保留经过工作流检查的原始 ZIP，未用本地重编结果替换。

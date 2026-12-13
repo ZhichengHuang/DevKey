@@ -62,6 +62,9 @@ collect() {
         done
         if cmp -s "$kit/DevKey-Simulator.png" "$kit/DevKey-Pairing.png"; then exit 1; fi
         ;;
+      edge)
+        python3 -I .github/kit/check-edge.py "$kit/$dest" "$kit/source" "$sha"
+        ;;
       accounts)
         test "$(unzip -p "$kit/$dest" REVISION)" = "$sha"
         # Reject missing, extra, duplicate or modified migrations. The
@@ -92,6 +95,7 @@ collect() {
 }
 collect check DevKey-macOS-arm64-preview DevKey.zip DevKey-Mac.zip devkey protocol gateway xtask LICENSE
 collect phone DevKey-iOS-simulator DevKey-Simulator.zip DevKey-Simulator.zip phone protocol xtask LICENSE cloud/src cloud/Cargo.toml cloud/Cargo.lock
+collect edge DevKey-edge DevKey-edge.zip DevKey-edge.zip edge protocol gateway LICENSE
 collect accounts DevKey-accounts DevKey-accounts.zip DevKey-accounts.zip cloud LICENSE
 
 cat "$kit/BUILDS"
@@ -99,7 +103,7 @@ cat "$kit/BUILDS"
   cd "$kit"
   find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 )
-# Preserve all three prebuilt payloads byte-for-byte. Normalize only the
+# Preserve all four prebuilt payloads byte-for-byte. Normalize only the
 # outer wrapper so two independent assemblers can compare its digest.
 epoch="$(git show -s --format=%ct "$GITHUB_SHA")"
 (
