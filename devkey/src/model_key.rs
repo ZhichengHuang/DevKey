@@ -137,7 +137,7 @@ mod mac {
     };
     use zeroize::Zeroizing;
 
-    pub(super) fn prompt(message: &str) -> Result<Zeroizing<Vec<u8>>> {
+    pub(crate) fn prompt(message: &str) -> Result<Zeroizing<Vec<u8>>> {
         // Darwin readpassphrase(3) opens /dev/tty, disables echo and restores
         // terminal state on interrupted reads. Never fall back to stdin.
         unsafe extern "C" {
