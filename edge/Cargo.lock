@@ -360,6 +360,7 @@ name = "devkey-edge"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "devkey-gateway",
  "devkey-pool-rules",
  "devkey-protocol",

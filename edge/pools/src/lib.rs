@@ -343,6 +343,9 @@ pub struct Pinned {
 }
 
 impl Pinned {
+    pub fn revision(&self) -> [u8; 32] {
+        self.digest
+    }
     pub fn timestamp(&self) -> u64 {
         self.at
     }

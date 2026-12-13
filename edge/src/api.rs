@@ -191,7 +191,28 @@ async fn authorize(
         .map_err(|_| 503u16)
 }
 
-async fn upstream(provider: Provider, key: &str, signal: &AbortSignal) -> Result<Option<Page>> {
+// Never forward a provider diagnostic. Inspect a bounded, uncompressed prefix
+// only when a reviewed pool explicitly enabled isolate-local health.
+async fn error_prefix(response: &mut Response) -> Result<Zeroizing<Vec<u8>>> {
+    let mut body = Zeroizing::new(Vec::new());
+    let mut chunks = response.stream()?;
+    while let Some(chunk) = chunks.next().await {
+        let chunk = Zeroizing::new(chunk?);
+        let n = chunk.len().min(4096 - body.len());
+        body.extend_from_slice(&chunk[..n]);
+        if body.len() == 4096 {
+            break;
+        }
+    }
+    Ok(body)
+}
+
+async fn upstream(
+    provider: Provider,
+    key: &str,
+    signal: &AbortSignal,
+    tag: Option<crate::cooldown::Tag>,
+) -> Result<Option<Page>> {
     let headers = Headers::new();
     headers.set("accept", "application/json")?;
     headers.set("accept-encoding", "identity")?;
@@ -211,9 +232,32 @@ async fn upstream(provider: Provider, key: &str, signal: &AbortSignal) -> Result
         .with_cache(CacheMode::NoStore);
     let request = Request::new_with_init(provider.endpoint(), &init)?;
     let mut response = Fetch::Request(request).send_with_signal(signal).await?;
+    let status = response.status_code();
+    if status != 200 {
+        if let Some(tag) = tag
+            && matches!(status, 400 | 401 | 402 | 403 | 429)
+        {
+            let now = lease::clock();
+            let body = if matches!(status, 400 | 403 | 429)
+                && !response.headers().has("content-encoding")?
+            {
+                lease::within(750, error_prefix(&mut response))
+                    .await
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
+            } else {
+                Zeroizing::new(Vec::new())
+            };
+            if let Some(delay) =
+                crate::cooldown::seconds(status, response.headers().entries(), &body, now)
+            {
+                tag.record(now, delay);
+            }
+        }
+        return Ok(None);
+    }
     let h = response.headers();
-    if response.status_code() != 200
-        || h.has("content-encoding")?
+    if h.has("content-encoding")?
         || !h.get("content-type")?.is_some_and(|v| {
             !v.contains(',')
                 && v.split(';')
@@ -249,15 +293,19 @@ mod phone;
 mod pool;
 async fn read_page(provider: Provider, env: &Env) -> Result<std::result::Result<Page, Response>> {
     let key = Zeroizing::new(env.secret(provider.secret())?.to_string());
-    fetch_key(provider, &key).await
+    fetch_key(provider, &key, None).await
 }
-async fn fetch_key(provider: Provider, key: &str) -> Result<std::result::Result<Page, Response>> {
+async fn fetch_key(
+    provider: Provider,
+    key: &str,
+    tag: Option<crate::cooldown::Tag>,
+) -> Result<std::result::Result<Page, Response>> {
     if !valid_key(key) {
         return Ok(Err(failure(503)?));
     }
     let controller = AbortController::default();
     let signal = controller.signal();
-    let fetch = Box::pin(upstream(provider, key, &signal));
+    let fetch = Box::pin(upstream(provider, key, &signal, tag));
     let timer = Box::pin(Delay::from(Duration::from_secs(12)));
     let page = match select(fetch, timer).await {
         Either::Left((Ok(Some(page)), _)) => page,

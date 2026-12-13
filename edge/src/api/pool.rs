@@ -3,7 +3,7 @@ use super::{
     lease::{clock, within},
     *,
 };
-use crate::Pinned;
+use crate::{Pinned, cooldown::Scope};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 
 use devkey_pool_rules::registry::{Head, Policy};
@@ -39,9 +39,14 @@ async fn current(env: &Env, route: &Route, registry: bool) -> Result<Option<Pinn
             minimum_at,
         };
         // Primary read. Never skip an invalid, retired or mismatched head.
-        let row=env.d1("POOL_DB")?.prepare(
-            "SELECT scope,CAST(stamp AS TEXT) AS stamp,digest,payload FROM pool_history ORDER BY stamp DESC LIMIT 1"
-        ).first::<Head>(None).await?;
+        let row = env
+            .d1("POOL_DB")?
+            .prepare(
+                "SELECT scope, CAST(stamp AS TEXT) AS stamp, digest, payload \
+             FROM pool_history ORDER BY pool_history.stamp DESC LIMIT 1",
+            )
+            .first::<Head>(None)
+            .await?;
         return Ok(row.and_then(|h| h.verified(&policy, clock())));
     }
     let Some(data) = env.kv("POOL_STORE")?.get("pools").bytes().await? else {
@@ -74,8 +79,12 @@ fn select_member<'a>(
     pool: &'a Pinned,
     gid: &str,
     now: u64,
+    health: Option<&Scope>,
 ) -> Option<(&'a str, Zeroizing<String>)> {
     for name in pool.candidates(gid, now)? {
+        if health.is_some_and(|scope| scope.slot(name).cooling(now)) {
+            continue;
+        }
         if let Ok(secret) = env.secret(name) {
             let key = Zeroizing::new(secret.to_string());
             if !valid_key(&key) {
@@ -122,14 +131,39 @@ pub(super) async fn fetch(
     let Some(gid) = verified_gid(token) else {
         return failure(403);
     };
+    let health = match env
+        .var("POOL_COOLDOWN")
+        .ok()
+        .map(|v| v.to_string())
+        .as_deref()
+    {
+        None | Some("off") => None,
+        Some("isolate") => Some(Scope::new(
+            pool.revision(),
+            &[
+                &route.path,
+                &route.environment,
+                &env.var("POOL_ISSUER_ED25519")?.to_string(),
+                &env.var("POOL_SIGNER_ED25519")?.to_string(),
+                &env.var("POOL_ORIGIN")?.to_string(),
+                &env.var("POOL_ALLOW_PAID")?.to_string(),
+                &if registry {
+                    env.var("POOL_REGISTRY_ID")?.to_string()
+                } else {
+                    "static".into()
+                },
+            ],
+        )),
+        _ => return failure(503),
+    };
     let (at, start) = match recheck(revoked, route, token, first, now).await {
         Ok(t) => t,
         Err(code) => return failure(code),
     };
-    let Some((name, key)) = select_member(env, &pool, &gid, start) else {
+    let Some((name, key)) = select_member(env, &pool, &gid, start, health.as_ref()) else {
         return failure(503);
     };
-    let page = match fetch_key(route.provider, &key).await? {
+    let page = match fetch_key(route.provider, &key, health.as_ref().map(|s| s.slot(name))).await? {
         Ok(page) => page,
         Err(error) => return Ok(error),
     };
@@ -145,7 +179,7 @@ pub(super) async fn fetch(
         Ok(t) => t,
         Err(code) => return failure(code),
     };
-    let Some((still, active)) = select_member(env, &pool, &gid, end) else {
+    let Some((still, active)) = select_member(env, &pool, &gid, end, health.as_ref()) else {
         return failure(503);
     };
     if name != still || active.as_str() != key.as_str() {

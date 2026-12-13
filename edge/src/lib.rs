@@ -196,5 +196,6 @@ fn ingress_key(path: &str, address: &str) -> Option<String> {
 }
 
 pub mod chat;
+pub mod cooldown;
 
 pub mod realtime;
