@@ -262,6 +262,13 @@ unset DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
   )
   grep -Fxq 'test binding::reviewed_tests::reviewed_binding_requires_exact_startup_bytes_and_idle_system_authority ... ok' "$work/tests.log"
   python3 -I checks/shipkey-project.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in onepassword_references_match_shipkey_and_never_read_environment_files \
+      bitwarden_preserves_item_and_custom_field_identity_with_no_inline_secret \
+      vault_rejects_ambiguous_placements_unsafe_names_links_and_drafts \
+      status_redacts_identity_and_never_confuses_backends_or_locked_states; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  python3 -I checks/vault.py "$CARGO_TARGET_DIR/debug/devkey"
   # Model key maintenance must reject automation before creating any state.
   (
     export DEVKEY_HOME="$work/no-model-keys"

@@ -19,6 +19,7 @@ cargo test --locked --manifest-path source/devkey/desktop/Cargo.toml --lib
 cargo test --locked --manifest-path source/devkey/Cargo.toml --bin devkey
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test paired
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test policy
+cargo test --locked --manifest-path source/devkey/Cargo.toml --test vault
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test system
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test preview
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test interrupted -- --nocapture
@@ -57,6 +58,11 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 在自己有权检查的项目根目录，可用普通用户身份运行包内辅助程序的 `scan --project`，只读汇总子项目环境配置、GitHub Actions 引用、Wrangler 绑定及依赖权限提示。请勿依据提示自动授权。只有显式选择 `scan --project --draft demo` 才会创建含字段名的私有配置草稿，请将 demo 换为真实项目标识，避免把草稿提交到仓库。旧配置和已有草稿不会被覆盖。详见 source/docs/scan.md。
 
 可在普通用户终端按 source/docs/scan.md 的临时示例试用 scan --compare，无需配对或启动服务。它按行号对比手动指定的模板和本地配置，不输出变量名或原值。--check 要求所有值均为空或像密钥库引用，普通配置也会触发非零退出。请勿上传含敏感信息的输入文件。命令不会替换、迁移或验证密钥。
+
+## 验证 1Password 与 Bitwarden 映射
+
+在 source/docs/vault.md 中用临时项目先试用 `vault plan dev`、`vault refs dev` 和 `vault check dev`。命令读取当前目录的正式 shipkey.json，忽略草稿。1Password 输出私有引用文件，Bitwarden 输出自定义字段清单。请勿公开这些文件。检查成功只确认本地映射一致，不确认字段已存入密钥库。官方 CLI 登录状态的脱敏检查另见同一文档，切勿粘贴会话令牌。
+
 
 ## 一次审批下反复测试网络
 
