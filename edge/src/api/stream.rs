@@ -1,73 +1,8 @@
 //! Explicit, separate paid route. The stream owns the upstream abort handle.
 //! Pull only as the client reads and re-check the grant before each release.
+use super::lease::{Lease, within};
 use super::*;
 use crate::chat;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use std::future::Future;
-
-fn clock() -> u64 {
-    Date::now().as_millis()
-}
-async fn within<T>(ms: u64, task: impl Future<Output = T>) -> Option<T> {
-    if ms == 0 {
-        return None;
-    }
-    match select(
-        Box::pin(task),
-        Box::pin(Delay::from(Duration::from_millis(ms))),
-    )
-    .await
-    {
-        Either::Left((value, _)) => Some(value),
-        Either::Right(_) => None,
-    }
-}
-// Only use this to shorten waits, and only after authorize() verified sk1.
-fn expiry(token: &str) -> Option<u64> {
-    #[derive(serde::Deserialize)]
-    struct Exp {
-        exp: u64,
-    }
-    let body = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
-    serde_json::from_slice::<Exp>(&body)
-        .ok()?
-        .exp
-        .checked_mul(1000)
-}
-
-struct Lease {
-    store: KvStore,
-    route: Route,
-    token: Zeroizing<String>,
-    last_time: u64,
-    last_snapshot: u64,
-    end: u64,
-}
-impl Lease {
-    fn remaining(&self) -> u64 {
-        let t = clock();
-        if t < self.last_time {
-            0
-        } else {
-            self.end.saturating_sub(t)
-        }
-    }
-    async fn check(&mut self) -> std::result::Result<(), u16> {
-        if self.remaining() == 0 {
-            return Err(403);
-        }
-        let (snapshot, _, time) = authorize(&self.store, &self.route, &self.token).await?;
-        if snapshot < self.last_snapshot || time < self.last_time {
-            return Err(503);
-        }
-        if time >= self.end {
-            return Err(403);
-        }
-        self.last_time = time;
-        self.last_snapshot = snapshot;
-        Ok(())
-    }
-}
 struct Cancel(Option<AbortController>);
 impl Drop for Cancel {
     fn drop(&mut self) {
@@ -180,21 +115,9 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
     {
         return Response::error("too many requests", 429);
     }
-    let store = env.kv("REVOCATIONS")?;
-    let (first, _, admitted) = match authorize(&store, &route, token).await {
-        Ok(value) => value,
-        Err(code) => return failure(code),
-    };
-    let Some(end) = expiry(token) else {
-        return failure(403);
-    };
-    let mut lease = Lease {
-        store,
-        route,
-        token: Zeroizing::new(token.to_owned()),
-        last_time: admitted,
-        last_snapshot: first,
-        end: end.min(admitted + 30000),
+    let mut lease = match Lease::admit(env, route, token, 30000).await {
+        Ok(l) => l,
+        Err(status) => return failure(status),
     };
     let Some(Some(body)) = within(lease.remaining().min(4000), input(&mut req, n, &model)).await
     else {

@@ -18,7 +18,7 @@ worker-build --release --no-opt
 git diff --quiet HEAD -- Cargo.lock
 cp build/{index.js,index_bg.wasm,package.json} "$stage/build/"
 cp -R migrations "$stage/"
-cp check.cjs check-phone.cjs check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
+cp check.cjs check-phone.cjs check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml README.md PHONE.md ../LICENSE "$stage/"
 printf '%s\n' "$revision" > "$stage/REVISION"
 (
   cd "$stage"
@@ -31,7 +31,10 @@ printf '%s\n' "$revision" > "$stage/REVISION"
   grep -qx 'CATALOG_STATE = "disabled"' wrangler.stream.example.toml
   grep -qx 'workers_dev = false' wrangler.stream.example.toml
   grep -qx 'preview_urls = false' wrangler.stream.example.toml
-  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql build/*)
+  grep -qx 'CATALOG_STATE = "disabled"' wrangler.realtime.example.toml
+  grep -qx 'workers_dev = false' wrangler.realtime.example.toml
+  grep -qx 'preview_urls = false' wrangler.realtime.example.toml
+  files=(LICENSE README.md PHONE.md REVISION check.cjs check-phone.cjs check-realtime.cjs REALTIME.md wrangler.realtime.example.toml check-stream.cjs wrangler.stream.example.toml STREAM.md wrangler.example.toml wrangler.phone.example.toml migrations/0001_phone.sql build/*)
   sha256sum "${files[@]}" > SHA256SUMS
   chmod 0644 SHA256SUMS "${files[@]}"
   touch -d "@$(git -C "$OLDPWD" show -s --format=%ct HEAD)" SHA256SUMS "${files[@]}"
@@ -45,6 +48,9 @@ unzip -q "$out/DevKey-edge.zip" -d "$work/install"
   wrangler deploy --dry-run --config wrangler.example.toml --outdir "$work/dry"
   wrangler deploy --dry-run --config wrangler.phone.example.toml --outdir "$work/dry-phone"
   wrangler deploy --dry-run --config wrangler.stream.example.toml --outdir "$work/dry-stream"
+  wrangler deploy --dry-run --config wrangler.realtime.example.toml --outdir "$work/dry-realtime"
+  node check-realtime.cjs | tee "$work/ws-cases"
+  grep -Fxq 'Verified 48 isolated realtime WebSocket handshakes.' "$work/ws-cases"
   node check-stream.cjs | tee "$work/stream-cases"
   grep -Fxq 'Verified 42 isolated streaming requests with scoped sk1 and mid-stream revocation.' "$work/stream-cases"
   node check-phone.cjs | tee "$work/phone-cases"

@@ -11,11 +11,14 @@ const MAX_LINE: usize = 16384;
 const MAX_EVENTS: u16 = 128;
 
 pub fn route(host: &str, environment: &str, issuer: &str) -> Option<Route> {
+    paid_route(host, environment, issuer, PATH)
+}
+pub(crate) fn paid_route(host: &str, environment: &str, issuer: &str, path: &str) -> Option<Route> {
     if !devkey_protocol::grant::valid_host(host) || !devkey_protocol::grant::name(environment) {
         return None;
     }
     // Audience must explicitly include the paid operation, not just the site.
-    let path = format!("https://{host}{PATH}");
+    let path = format!("https://{host}{path}");
     let rules = json!([{"key":issuer,"gidPrefix":"cg-","audience":path,
         "providers":["openai"],"environments":[environment],"maxSeconds":120,"origin":"prod"}]);
     Some(Route {
@@ -100,7 +103,7 @@ struct Delta {
 pub struct Decoder {
     line: Vec<u8>,
     data: Option<Vec<u8>>,
-    suffix: String,
+    guard: TextGuard,
     total: usize,
     events: u16,
     finish: Option<String>,
@@ -117,27 +120,6 @@ impl Decoder {
     pub fn done(&self) -> bool {
         self.done
     }
-    // Hold any suffix that could be the start of a reflected credential.
-    // Scan decoded content across SSE boundaries, not raw JSON or TCP chunks.
-    fn text(&mut self, content: &str, key: &str) -> Option<String> {
-        self.suffix.push_str(content);
-        let mut hold = 0;
-        for needle in [key, "sk-", "sk1."] {
-            if self.suffix.contains(needle) {
-                return None;
-            }
-            let n = self.suffix.len().min(needle.len().saturating_sub(1));
-            if let Some(k) = (1..=n)
-                .rev()
-                .find(|&k| self.suffix.as_bytes().ends_with(&needle.as_bytes()[..k]))
-            {
-                hold = hold.max(k);
-            }
-        }
-        let tail = self.suffix.split_off(self.suffix.len() - hold);
-        Some(std::mem::replace(&mut self.suffix, tail))
-    }
-
     fn event(&mut self, data: &[u8], key: &str, model: &str, out: &mut String) -> Option<()> {
         self.events += 1;
         if self.events > MAX_EVENTS {
@@ -145,9 +127,9 @@ impl Decoder {
         }
         if data == b"[DONE]" {
             let end = self.finish.as_deref()?;
-            if !self.suffix.is_empty() {
-                emit(out, model, json!({"content":self.suffix}), None);
-                self.suffix.clear();
+            if !self.guard.suffix.is_empty() {
+                emit(out, model, json!({"content":self.guard.suffix}), None);
+                self.guard.suffix.clear();
             }
             emit(out, model, json!({}), Some(end));
             out.push_str("data: [DONE]\n\n");
@@ -177,7 +159,7 @@ impl Decoder {
             emit(out, model, json!({"role":"assistant"}), None);
         }
         if let Some(value) = delta.content {
-            let safe = self.text(&value, key)?;
+            let safe = self.guard.text(&value, key)?;
             if !safe.is_empty() {
                 emit(out, model, json!({"content":safe}), None)
             }
@@ -232,5 +214,32 @@ impl Decoder {
             }
         }
         Some(out.into_bytes())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TextGuard {
+    pub(crate) suffix: String,
+}
+impl TextGuard {
+    // Hold any suffix that could be the start of a reflected credential.
+    // Scan decoded content across SSE boundaries, not raw JSON or TCP chunks.
+    pub(crate) fn text(&mut self, content: &str, key: &str) -> Option<String> {
+        self.suffix.push_str(content);
+        let mut hold = 0;
+        for needle in [key, "sk-", "sk1."] {
+            if self.suffix.contains(needle) {
+                return None;
+            }
+            let n = self.suffix.len().min(needle.len().saturating_sub(1));
+            if let Some(k) = (1..=n)
+                .rev()
+                .find(|&k| self.suffix.as_bytes().ends_with(&needle.as_bytes()[..k]))
+            {
+                hold = hold.max(k);
+            }
+        }
+        let tail = self.suffix.split_off(self.suffix.len() - hold);
+        Some(std::mem::replace(&mut self.suffix, tail))
     }
 }

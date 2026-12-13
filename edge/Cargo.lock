@@ -363,6 +363,7 @@ dependencies = [
  "devkey-gateway",
  "devkey-protocol",
  "ed25519-dalek",
+ "futures-channel",
  "futures-util",
  "p256 0.13.2",
  "serde",

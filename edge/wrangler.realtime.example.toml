@@ -1,0 +1,26 @@
+name = "devkey-realtime-text"
+main = "build/index.js"
+compatibility_date = "2026-03-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+CATALOG_STATE = "disabled"
+GATEWAY_HOST = "realtime.example.com"
+ENVIRONMENT = "demo"
+REALTIME_MODEL = "example-realtime"
+REALTIME_ISSUER_ED25519 = "REPLACE_WITH_VERIFIED_ED25519_PUBLIC_KEY"
+
+[[kv_namespaces]]
+binding = "REVOCATIONS"
+id = "REPLACE_WITH_ISOLATED_KV_ID"
+
+[[ratelimits]]
+name = "REALTIME_LIMIT"
+namespace_id = "10768"
+simple = { limit = 3, period = 60 }
+
+[[ratelimits]]
+name = "INGRESS_LIMIT"
+namespace_id = "10769"
+simple = { limit = 15, period = 60 }

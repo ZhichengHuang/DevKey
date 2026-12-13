@@ -8,8 +8,8 @@ use worker::*;
 use zeroize::Zeroizing;
 
 #[event(fetch)]
-async fn main(req: Request, env: Env, _: Context) -> Result<Response> {
-    let mut reply = match serve(req, &env).await {
+async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    let mut reply = match serve(req, &env, &ctx).await {
         Ok(reply) => reply,
         Err(_) => Response::error("unavailable", 503)?,
     };
@@ -20,8 +20,9 @@ async fn main(req: Request, env: Env, _: Context) -> Result<Response> {
     Ok(reply)
 }
 
-async fn serve(req: Request, env: &Env) -> Result<Response> {
+async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     match env.var("CATALOG_STATE")?.to_string().as_str() {
+        "realtime-text" => return realtime::serve(req, env, ctx).await,
         "chat-stream" => return stream::serve(req, env).await,
         "phone" => return phone::serve(req, env).await,
         "enabled" => {}
@@ -234,3 +235,6 @@ async fn read_page(provider: Provider, env: &Env) -> Result<std::result::Result<
 }
 
 mod stream;
+
+mod lease;
+mod realtime;
