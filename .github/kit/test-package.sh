@@ -63,6 +63,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::requires_successful_local_receipt_in_exact_mode \
       tests::private_reads_refuse_links_permissions_and_oversize \
       tests::planned_online_checks_stop_on_plan_changes_and_do_not_forward_credentials \
+      tunnel_login::tests::only_confirmed_absence_in_the_login_domain_counts \
+      services::tunnel_login::tests::file_check_is_mode_specific_and_never_follows_links \
+      services::maintenance::tests::maintenance_never_clears_unknown_or_manually_started_services \
       pair::tests::terminal_cells_decode_to_exact_iphone_link \
       pair::tests::refuses_changed_identity_failed_route_and_noncanonical_output \
       verify::tests::https_checks_pin_host_route_mode_and_receipt_schema \
@@ -553,6 +556,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo build --locked --offline --manifest-path deploy/tunnel/Cargo.toml
   python3 -I checks/tunnel.py "$CARGO_TARGET_DIR/debug"
   python3 -I checks/pair-terminal.py
+  python3 -I checks/tunnel-login.py "$CARGO_TARGET_DIR/debug/devkey"
   DEVKEY_TUNNEL_TEST_HELPER="$CARGO_TARGET_DIR/debug/devkey" \
     cargo test --offline --locked --manifest-path deploy/tunnel/Cargo.toml \
     -- --ignored --exact tests::encrypted_preview_gate_follows_actual_service_and_bridge_state | tee "$work/tunnel.log"

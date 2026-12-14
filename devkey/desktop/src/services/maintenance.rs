@@ -1,6 +1,6 @@
 //! Advisory, per-mode inspection. Never send a stop, register a service,
 //! edit policy or use a previous preflight result to authorize removal.
-use super::{Backend, Job, Result, State};
+use super::{Backend, Job, Result, State, tunnel_login::Login};
 use serde_json::Value;
 use std::{
     fs,
@@ -122,6 +122,8 @@ pub(super) fn check(
     b: &impl Backend,
     system: bool,
     home: &Path,
+    reminder_active: bool,
+    login: Login,
     probe: impl FnOnce(u16) -> bool,
 ) -> Result<String> {
     let authority = b.state(Job::Authority)?;
@@ -133,6 +135,8 @@ pub(super) fn check(
         no_journal: absent(home, "pending-network.json"),
         no_socket: absent(home, "control.sock"),
         no_listener: probe(bridge_port(system)),
+        login,
+        reminder_active,
     };
     Ok(report(system, evidence, state.as_ref()))
 }
@@ -144,6 +148,8 @@ struct Evidence {
     no_journal: bool,
     no_socket: bool,
     no_listener: bool,
+    login: Login,
+    reminder_active: bool,
 }
 
 fn report(system: bool, observed: Evidence, state: Option<&Value>) -> String {
@@ -182,6 +188,20 @@ fn report(system: bool, observed: Evidence, state: Option<&Value>) -> String {
             "无法确认手机桥端口 {} 已释放。",
             bridge_port(system)
         ));
+    }
+    if observed.reminder_active {
+        reasons.push("本模式的桌面提醒仍在运行。请在「iPhone 审批提醒」中停止后复查。".into());
+    }
+    if !observed.login.clear() {
+        if observed.login.loaded == Some(true) {
+            reasons.push("隧道登录项仍处于加载状态，可能自动重启。请核对来源并单独停用。".into());
+        }
+        if observed.login.file == Some(true) {
+            reasons.push("隧道登录项文件仍在。停用后请核对文件并移出登录目录。".into());
+        }
+        if observed.login.loaded.is_none() || observed.login.file.is_none() {
+            reasons.push("无法确认隧道登录项已移除。请在当前登录用户的图形会话中复查。".into());
+        }
     }
     if reasons.is_empty() {
         format!("{mode}模式 · 未发现阻塞项。仍需核对其他模式、手动进程、隧道和备份。")
@@ -293,9 +313,31 @@ mod tests {
             no_journal: true,
             no_socket: true,
             no_listener: true,
+            login: Login {
+                file: Some(false),
+                loaded: Some(false),
+            },
+            reminder_active: false,
         };
         assert!(report(false, off, None).contains("未发现阻塞项"));
+        for file in [Some(true), Some(false), None] {
+            for loaded in [Some(true), Some(false), None] {
+                let login = Login { file, loaded };
+                let note = report(false, Evidence { login, ..off }, None);
+                assert_eq!(note.contains("暂勿升级"), !login.clear());
+                assert_eq!(note.contains("仍处于加载状态"), loaded == Some(true));
+                assert_eq!(note.contains("文件仍在"), file == Some(true));
+                assert_eq!(
+                    note.contains("无法确认隧道"),
+                    loaded.is_none() || file.is_none()
+                );
+            }
+        }
         for blocked in [
+            Evidence {
+                reminder_active: true,
+                ..off
+            },
             Evidence {
                 authority: State::Approval,
                 ..off

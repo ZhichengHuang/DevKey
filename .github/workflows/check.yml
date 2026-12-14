@@ -89,6 +89,8 @@ jobs:
           kill -0 "$pid"
           test ! -e "$DEVKEY_HOME/control.sock"
           test ! -e "$DEVKEY_HOME/config.json"
+      - name: Check both optional tunnel login items with the archived helper
+        run: python3 -I checks/tunnel-login.py "$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
       - name: Verify reminder shutdown and encrypted enrollment with the archived helper
         run: |
           export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"

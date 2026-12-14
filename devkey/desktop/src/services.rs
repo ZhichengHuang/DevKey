@@ -9,6 +9,8 @@ mod codex_config;
 #[path = "../../install.rs"]
 mod install;
 mod maintenance;
+#[path = "../../tunnel_login.rs"]
+mod tunnel_login;
 pub(super) use codex::copy as reviewed_copy;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -289,7 +291,7 @@ pub fn pause(env: &str) -> Result<Output> {
     pause_message(env, &state).map(Output::Message)
 }
 
-pub fn run(system: bool, action: Action) -> Result<Output> {
+pub fn run(system: bool, action: Action, reminder_active: bool) -> Result<Output> {
     if action == Action::Environments && !system {
         let state = super::request(false, "status").ok_or("请先启用预览服务")?;
         return read_environments(&state).map(Output::Environments);
@@ -384,13 +386,13 @@ pub fn run(system: bool, action: Action) -> Result<Output> {
             return Err("配置文件无效".into());
         }
     }
-    platform::manage(system, action).map(Output::Message)
+    platform::manage(system, action, reminder_active).map(Output::Message)
 }
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
-    pub fn manage(_: bool, _: Action) -> Result<String> {
+    pub fn manage(_: bool, _: Action, _: bool) -> Result<String> {
         Err("后台服务需要 macOS".into())
     }
 }
@@ -464,13 +466,20 @@ mod platform {
             Ok(())
         }
     }
-    pub fn manage(system: bool, action: Action) -> Result<String> {
+    pub fn manage(system: bool, action: Action, reminder_active: bool) -> Result<String> {
         autoreleasepool(|_| {
             let backend = Services { system };
             match action {
                 Action::Maintenance => {
                     let home = super::super::home(system).ok_or("无法定位服务")?;
-                    maintenance::check(&backend, system, &home, maintenance::port_clear)
+                    maintenance::check(
+                        &backend,
+                        system,
+                        &home,
+                        reminder_active,
+                        tunnel_login::inspect(system),
+                        maintenance::port_clear,
+                    )
                 }
                 Action::Enable => change(&backend, true),
                 Action::Disable => change(&backend, false),
@@ -573,15 +582,28 @@ mod tests {
         let journal = home.join("pending-network.json");
         symlink("absent", &journal).unwrap();
         let bridge = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let msg = maintenance::check(&m, false, &home, |port| {
-            assert_eq!(port, 8791);
-            maintenance::port_clear(bridge.local_addr().unwrap().port())
-        })
+        let msg = maintenance::check(
+            &m,
+            false,
+            &home,
+            true,
+            tunnel_login::Login {
+                file: Some(true),
+                loaded: Some(true),
+            },
+            |port| {
+                assert_eq!(port, 8791);
+                maintenance::port_clear(bridge.local_addr().unwrap().port())
+            },
+        )
         .unwrap();
         reply.join().unwrap();
         assert!(m.log.borrow().is_empty());
         assert!(!msg.contains("private"));
         for expected in [
+            "桌面提醒仍在运行",
+            "隧道登录项仍处于加载状态",
+            "隧道登录项文件仍在",
             "等待审批 1",
             "已批准 1",
             "网络测试 1",
@@ -627,7 +649,9 @@ mod tests {
     }
     #[test]
     fn examples_are_never_forwarded_in_system_mode() {
-        assert!(matches!(run(true,Action::PreviewExamples),Err(note) if note.contains("系统模式")));
+        assert!(
+            matches!(run(true,Action::PreviewExamples,false),Err(note) if note.contains("系统模式"))
+        );
     }
     #[test]
     fn network_report_distinguishes_preview_conflict_and_recovery() {

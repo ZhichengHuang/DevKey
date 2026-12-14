@@ -164,6 +164,8 @@ retired="$(mktemp -d "$HOME/devkey-retired.XXXXXXXX")"
 "$guard" check-agent "$job" "${args[@]}" && mv -n "$job" "$retired/"
 ```
 
+使用新版 Mac 应用可在「接入设置 → 升级与卸载检查」复查登录项，或按[只读核对隧道登录项](../../docs/install.md#只读核对隧道登录项)用应用内的辅助程序检查。工具只核对当前用户及模式，无法确认前台连接器已停止或域名已停用。
+
 升级前保留旧工具和计划。新工具重新执行 check、probe、前台和登录验收。回退时先停用新任务，再按原版本检查。彻底下线还要在 Cloudflare 核实并解除对应 DNS、撤销专用隧道和凭据、在 Mac 撤销手机配对。最后清理私有副本。
 
 系统模式需要独立专用计划、UUID、凭据目录和域名。把示例的 `--preview` 换成 `--system`，使用 `system-test` 等不同标签和 `dev.devkey.tunnel.system`，改用系统应用与 `--system bridge-check`，确认指向 system.sock，8792 仅用于本机回环检查。不要给连接器 sudo 或系统守护权限。Apple 签名、公证、登录项授权、重启、真实网络切换和蜂窝网验收必须在目标设备完成。

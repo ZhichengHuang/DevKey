@@ -128,7 +128,7 @@ mod tests {
         ] {
             assert!(reviewed_text(binary, bad.as_bytes()).is_err());
         }
-        assert!(super::super::run(true, Action::Mcp).is_err());
+        assert!(super::super::run(true, Action::Mcp, false).is_err());
         assert!(copy(false, &pin, "none").is_err());
         assert!(copy(true, "", &pin).is_err());
         assert!(copy(true, &pin, "NONE").is_err());

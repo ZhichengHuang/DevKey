@@ -86,6 +86,7 @@ pub fn panel(
             .map(|_| (config_hash.get(), network_hash.get()));
         let bridge = bridge_host.get();
         let system = system.get();
+        let reminder_active = reminders.active(system);
         let id = if let Some(Action::Pause(index)) = action {
             let Some(env) = environments.get().get(index).cloned() else {
                 return;
@@ -168,7 +169,7 @@ pub fn panel(
                     crate::qr::build(system, &bridge, raw.as_str().ok_or("无效配对码")?, &state)
                         .map(Output::Pair)
                 })(),
-                (Some(action), _) => services::run(system, action),
+                (Some(action), _) => services::run(system, action, reminder_active),
                 (None, Some((project, pair))) if !system => {
                     services::initialize(project.trim(), pair.trim()).map(Output::Message)
                 }

@@ -191,6 +191,9 @@ impl Reminders {
     pub fn new() -> Self {
         Self([Control::new(), Control::new()])
     }
+    pub fn active(self, system: bool) -> bool {
+        self.0[system as usize].active.get()
+    }
     pub fn stop(self, system: bool) {
         let c = self.0[system as usize];
         if c.active.get() {
