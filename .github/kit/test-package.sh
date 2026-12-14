@@ -48,6 +48,13 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       preflight::tests::checks_each_target_independently_without_disclosing_device_data \
       preflight::tests::toolchain_versions_match_build_inputs \
       blocked_preflight_is_machine_readable_private_and_never_builds \
+      ios_install_rejects_external_inputs_and_noninteractive_use_before_building \
+      ios::install::tests::core_device_requires_unique_paired_udid_and_unambiguous_identifier \
+      ios::install::tests::only_development_team_and_explicit_phone_are_eligible \
+      ios::install::tests::install_never_runs_on_cancel_expiry_or_changed_selection \
+      ios::install::tests::install_needs_one_exact_receipt_and_does_not_retry_or_echo_failures \
+      ios::install::tests::command_pins_core_device_and_uses_one_app_argument \
+      ios::install::tests::core_device_reports_are_private_ephemeral_and_never_silently_replaced \
       private_bridge::tests::socket_restart_preserves_live_and_unrelated_files \
       private_bridge::tests::private_directories_must_be_owned_unlinked_and_restrictive \
       private_bridge::tests::private_probe_rejects_ambiguous_or_encoded_http_replies \

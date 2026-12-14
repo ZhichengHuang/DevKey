@@ -71,7 +71,7 @@ xcrun simctl openurl booted "devkey-pair://mac/v1/preview/mac.example.org/000000
 
 #### 本机签名预检
 
-在同一终端替换示例值。最后两个变量可选，建议在首次安装和换机时都设置。设备号只在本机使用，避免把它写进共享脚本、提交或问题报告。
+在同一终端替换示例值。仅执行 ios-check 或 ios 时最后两个变量可选。使用 ios-install 时五项都要填写。设备号只在本机使用，避免把它写进共享脚本、提交或问题报告。
 
 ```sh
 export DEVKEY_IOS_ID='com.example.devkey.phone'
@@ -96,7 +96,30 @@ cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check
 
 GitHub 的 Mac 测试用临时签名的 macOS 测试程序验证 codesign、ditto 和解包后的权限比对。其他自动化测试用构造的描述文件字段验证拒绝条件。公开构建不使用个人开发者证书或真实设备列表。
 
+#### 从终端安装到指定 iPhone
+
+想让工具完成编译、开发签名、检查和安装时，选择 `ios-install`。只需要生成 IPA 时直接使用下方的 `ios`。两个命令都从当前可信源码重新构建，任选一个即可。
+
+**安装可能覆盖这部手机上的同 Bundle ID 应用。** 在独立的测试设备上使用专用的测试标识。升级前先结束所有未完成的任务并确认网络已恢复，记下原配对指纹。保持本机账户、源码和 dist 目录私密。使用 Apple Silicon Mac 的普通用户交互终端，连接并解锁手机，先按上文配置五个环境变量。此流程需要 Xcode 提供的 devicectl 和它支持的真机系统。若工具不可用，请改用下方的 Xcode 手动安装。
+
+在源码根目录执行。整包用户进入 DevKey/source 目录。第一条只检查环境。确认 passed 为 true 后再执行第二条。
+
+```sh
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight iphone
+cargo run --locked --manifest-path xtask/Cargo.toml -- ios-install
+```
+
+1. Rust 工具要求 Apple Development 身份、明确的团队和包含指定手机的描述文件。它在 xcdevice 核实该设备是可用的实体 iPhone，再用 devicectl 核对同一 UDID 仅匹配一台已配对设备。不会按名称或列表位置选择，不接收外部安装包、管道输入或免确认参数。
+2. 生成并核验开发 IPA 后，终端显示 Bundle ID 和目标设备标识末六位。请在 Xcode 的 Devices and Simulators 核对完整的 Identifier、所属团队与要替换的应用。确认无误后 120 秒内输入 `INSTALL` 并回车。其他输入取消。不要在确认期间切换 Xcode、手机或描述文件。
+3. 确认后工具复查签名身份、团队、描述文件、有效期、设备标识、应用签名和可执行文件的 SHA-256。检查均通过才用 devicectl 安装本次从 IPA 解包并复核的应用。只尝试一次。成功需要 Xcode 命令正常返回并在 JSON 回执中恰好列出一个符合预期的 Bundle ID。
+4. **未确认结果时先查手机和 Xcode 的 Installed Apps。** 超时、断线或 Xcode 回执格式变化时，应用可能已经安装。不要直接重复执行或删除旧应用。确认尚未安装后再排查签名和连接。若命令在提交前取消，已生成的开发包仍会留在本地。devicectl 报告在读取后清理，意外中断时请按私密数据对待 dist 目录。
+5. 安装完成后在手机手动打开 DevKey，检查能否复制配对公钥。升级时先对照原指纹，按[更换手机](devices.md)处理任何不符。按[真机联调](paired.md)验证拒绝、批准、撤销和恢复。此命令不会自动启动应用、创建配对、开通推送或修改 Mac 网络。
+
+自动化使用构造的开发身份、设备列表和回执检查拒绝路径。Mac 托管运行器只核对 devicectl 的帮助参数。仍需在实际开发者账户、Xcode 和 iPhone 上验证安装、覆盖升级与中断恢复。
+
 #### 打包与安装
+
+以下方式只在 Mac 生成 IPA，之后由你在 Xcode 手动安装。
 
 ```sh
 cargo run --locked --manifest-path xtask/Cargo.toml -- ios
