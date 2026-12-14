@@ -1,3 +1,4 @@
+mod approval;
 use super::*;
 use serde_json::json;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -5,7 +6,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 #[test]
 fn requires_successful_local_receipt_in_exact_mode() {
     for system in [true, false] {
-        let mut valid = json!({"preview":!system,"route":"local","version":1,"status":"verified","lastInboxSeconds":null});
+        let mut valid = json!({"preview":!system,"route":"private","version":1,"status":"verified","lastInboxSeconds":null});
         let bytes = serde_json::to_vec(&valid).unwrap();
         assert!(receipt(&bytes, true, system).is_ok());
         assert!(receipt(&bytes, true, !system).is_err());
@@ -15,6 +16,7 @@ fn requires_successful_local_receipt_in_exact_mode() {
         for (key, value) in [
             ("version", json!(2)),
             ("route", json!("https")),
+            ("route", json!("local")),
             ("status", json!("stopped")),
             ("status", json!("recoveryRequired")),
             ("status", json!("unverified")),
@@ -34,6 +36,7 @@ fn requires_successful_local_receipt_in_exact_mode() {
 fn fixed_connector_has_no_inherited_tunnel_or_proxy_options() {
     let b = Bridge {
         system: true,
+        socket: Some("/private/.devkey-bridge/system.sock".into()),
         uuid: "u".into(),
         credentials: "/private/sample".into(),
         config: "/private/only this.yml".into(),
@@ -110,13 +113,14 @@ fn encrypted_preview_gate_follows_actual_service_and_bridge_state() {
     fs::create_dir(&home).unwrap();
     let mut fixture = Fixture(home.clone(), Vec::new());
     fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
-    // Two public test points. No private phone key is used.
-    let keys = concat!(
-        "BJTQnbNkre7U4D55d73FcaY9eq1yY/y9CYnRKAW4me/gXoGyMlYHUHyEEfmL3vR3YKEBdT1zSYlKlZK56hXPYqk=.",
-        "BCpGZSYgcrqsQ1h4aVTUCvQ+eUeVUfDbYPp3JqTl4ByWg627LBWTDUs5KeZPBc3j12HL7CjjxouAwACBjK9n5rQ="
-    );
+    let phone = approval::Phone::new();
     let call = |args: &[&str]| command(&helper, &home).args(args).output().unwrap();
-    assert!(call(&["init", "TunnelTest", keys]).status.success());
+    assert!(
+        call(&["init", "TunnelTest", &phone.public()])
+            .status
+            .success()
+    );
+    assert!(call(&["preview-network-examples"]).status.success());
     assert_eq!(local(&helper, &home, false), Err(BRIDGE));
     fixture.1.push(
         command(&helper, &home)
@@ -150,6 +154,22 @@ fn encrypted_preview_gate_follows_actual_service_and_bridge_state() {
     assert!(before.status.success());
     local(&helper, &home, false).unwrap();
     assert_eq!(before.stdout, call(&["status"]).stdout);
+    let pair = call(&["pairing"]);
+    assert!(pair.status.success());
+    fixture.1.push(
+        command(&helper, &home)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    phone.exercise(
+        &home,
+        std::str::from_utf8(&pair.stdout).unwrap(),
+        &mut fixture.1[2],
+    );
+    local(&helper, &home, false).unwrap();
     assert!(call(&["stop"]).status.success());
     assert_eq!(local(&helper, &home, false), Err(BRIDGE));
 }

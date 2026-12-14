@@ -2,6 +2,12 @@
 
 `devkey-tunnel` 让 Mac 登录用户选择前台运行或登录后自动启动一条本机管理的 Cloudflare Tunnel。适用于 Apple Silicon Mac。预览与系统桥必须分别配置，连接器始终以普通登录用户运行。只在已授权的专用测试域名启用。不要把工具交给 Codex、后台模型或其他不受信任的调用方。
 
+## 从 TCP 计划升级
+
+从 2860d96 升级时，先用原版本停用登录项和前台 cloudflared，确认原域名已不能访问本机。只更新磁盘上的程序不会改变已运行的进程。保留旧工具、计划和凭据供核查。升级两个 Mac 工具及 DevKey.app，并重新启动对应的手机桥。用新的计划目录重新生成配置和登录项。若原域名与专用隧道的归属和用途完全一致，可以复用原有隧道与 DNS，不必重复创建。
+
+新版受管工具要求 `--private-home "$HOME"`。它拒绝旧的 TCP 计划和其他用户的路径。私有入口仅使用固定的 `~/.devkey-bridge/preview.sock` 或 `~/.devkey-bridge/system.sock`。切勿把 control.sock 或其他服务填入 cloudflared。旧登录项含旧参数，不能直接配合新工具使用。
+
 ## 准备
 
 1. 按 [Mac 安装](../../docs/install.md)完成预览初始化。预览应用固定为 `$HOME/Applications/DevKey.app`。系统桥仅用于已按正式流程核对签名、公证、系统策略和恢复的 `/Applications/DevKey.app`。先在 Mac 开启对应的授权服务和手机桥，确认安装检查及本机加密检查通过。
@@ -27,9 +33,9 @@ guard="$tools/devkey-tunnel"
 zone=example.org
 printf '预览隧道 UUID > '
 read -r id
-plan="$HOME/devkey-bridge-preview"
+plan="$HOME/devkey-private-bridge-preview"
 credentials="$HOME/.devkey-preview-tunnel"
-args=("$zone" "$plan" --preview studio "$id" "$credentials" --subdomain mac-test)
+args=("$zone" "$plan" --preview studio "$id" "$credentials" --subdomain mac-test --private-home "$HOME")
 "$site" prepare "${args[@]}"
 "$guard" check "${args[@]}"
 "$guard" probe "${args[@]}"
@@ -38,12 +44,12 @@ args=("$zone" "$plan" --preview studio "$id" "$credentials" --subdomain mac-test
 | 命令 | 检查内容和影响 |
 | --- | --- |
 | check | 离线重建计划，核对 YAML、地址、权限与凭据中的 TunnelID。仅读取指定本地文件，不访问 Cloudflare |
-| probe | 加查应用安装、恢复记录、cloudflared 入口规则和回环加密回执，不启动公网连接 |
+| probe | 加查应用安装、恢复记录、cloudflared 入口规则和私有套接字加密回执，不启动公网连接 |
 | run | 重做 probe，成功后在前台运行指定隧道。禁用进程自动更新，指标仅绑定回环，子进程不继承 TUNNEL_TOKEN、代理、DEVKEY_HOME 等环境变量 |
 | agent | 在独立暂存目录新建登录项文件，不覆盖、不加载、不改 DNS |
 | check-agent | 按相同的程序路径和参数重建并核对文件字节，不能证明登录项已加载 |
 
-路径需为规范绝对路径，计划和凭据目录归登录用户、权限 0700，配置及凭据文件权限 0600。避免符号链接、硬链接和共享可写目录。目录检查允许标准 macOS 管理员组可写的 /Applications 与 Homebrew 安装树。另请核对 ACL、软件来源与目录写入权限。不要并发修改配置。工具对凭据做大小和字段检查，在内存中解析后清理读取缓冲区，不打印或复制密钥。离线检查无法验证凭据是否有效、远端路由或实际授权。
+请先核对 tunnel.yml 的 service 行指向本机对应模式的 unix 路径。hosts.tsv 只显示 unix 和文件名，省略了用户目录。套接字绝对路径需少于 104 字节。路径需为规范绝对路径，计划和凭据目录归登录用户、权限 0700，配置及凭据文件权限 0600。避免符号链接、硬链接和共享可写目录。目录检查允许标准 macOS 管理员组可写的 /Applications 与 Homebrew 安装树。另请核对 ACL、软件来源与目录写入权限。不要并发修改配置。工具对凭据做大小和字段检查，在内存中解析后清理读取缓冲区，不打印或复制密钥。离线检查无法验证凭据是否有效、远端路由或实际授权。
 
 ## 前台验证
 
@@ -55,7 +61,13 @@ args=("$zone" "$plan" --preview studio "$id" "$credentials" --subdomain mac-test
 
 在另一终端用 `"$HOME/Applications/DevKey.app/Contents/Helpers/devkey" bridge-check --https mac-test.example.org` 检查自己选定的域名。然后在 iPhone 蜂窝网络核对指纹并刷新，测试拒绝、批准、撤回及恢复。按 Control-C 停止前台进程。工具隐藏 cloudflared 原始日志，排错先运行 probe，再按[桥检查](../../docs/bridge.md#手机收不到申请时)区分本地和公网故障。
 
-**检查仅在启动时执行。** 连接器运行后不会持续监控端口归属。关闭、升级或卸载手机桥前务必先停止外部通道，避免其他程序接管回环端口。紧急停止能撤销本机授权，不能撤销域名、隧道或登录项。应单独停用外部入口。
+**手机桥停止后，私有路由不会转发到重新占用 8791 或 8792 的进程。** cloudflared 进程和域名仍可在线，期间请求可能得到网关错误。手机桥重启后会重新监听同一私有地址。用下列命令确认状态，再通过 HTTPS 与真机复查。不要把网关错误当作已注销外部通道的证据。
+
+```sh
+"$HOME/Applications/DevKey.app/Contents/Helpers/devkey" bridge-check --private
+```
+
+成功时 status 为 verified，route 为 private。检查仅在工具启动时进行，不能防御已经控制相同登录用户的程序。回环端口保留给本机检查和旧版手动接入。紧急停止会撤销本机授权，不会撤销域名、隧道或登录项。关闭、升级或卸载手机桥前仍应先停止外部入口。
 
 ## 可选的登录项
 
@@ -116,4 +128,4 @@ retired="$(mktemp -d "$HOME/devkey-retired.XXXXXXXX")"
 
 升级前保留旧工具和计划。新工具重新执行 check、probe、前台和登录验收。回退时先停用新任务，再按原版本检查。彻底下线还要在 Cloudflare 核实并解除对应 DNS、撤销专用隧道和凭据、在 Mac 撤销手机配对。最后清理私有副本。
 
-系统模式需要独立专用计划、UUID、凭据目录和域名。把示例的 `--preview` 换成 `--system`，使用 `system-test` 等不同标签和 `dev.devkey.tunnel.system`，改用系统应用与 `--system bridge-check`，只转发 8792。不要给连接器 sudo 或系统守护权限。Apple 签名、公证、登录项授权、重启、真实网络切换和蜂窝网验收必须在目标设备完成。
+系统模式需要独立专用计划、UUID、凭据目录和域名。把示例的 `--preview` 换成 `--system`，使用 `system-test` 等不同标签和 `dev.devkey.tunnel.system`，改用系统应用与 `--system bridge-check`，确认指向 system.sock，8792 仅用于本机回环检查。不要给连接器 sudo 或系统守护权限。Apple 签名、公证、登录项授权、重启、真实网络切换和蜂窝网验收必须在目标设备完成。

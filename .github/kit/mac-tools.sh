@@ -11,6 +11,7 @@ cp deploy/README.md "$stage/SITE.md"
 cp deploy/tunnel/README.md "$stage/TUNNEL.md"
 cargo fmt --manifest-path deploy/tunnel/Cargo.toml --check
 cargo test --locked --manifest-path deploy/tunnel/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
+python3 -I checks/private-bridge.py "$RUNNER_TEMP/cli/debug/devkey"
 DEVKEY_TUNNEL_TEST_HELPER="$RUNNER_TEMP/cli/debug/devkey" \
   cargo test --locked --manifest-path deploy/tunnel/Cargo.toml --target-dir "$RUNNER_TEMP/cli" \
   -- --ignored --exact tests::encrypted_preview_gate_follows_actual_service_and_bridge_state

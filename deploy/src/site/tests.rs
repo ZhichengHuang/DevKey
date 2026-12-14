@@ -348,3 +348,73 @@ fn dedicated_connector_rejects_mixed_plans_and_rechecks_the_route() {
         assert!(verify_bridge(&args).is_err());
     }
 }
+
+#[test]
+fn socket_origins_are_exact_private_and_separate_from_the_control_socket() {
+    let home = "/Users/Example User";
+    let private: &[&str] = &["--private-home", home];
+    let opts = [
+        PREVIEW,
+        &["--subdomain", "mac-test"],
+        private,
+        SYSTEM,
+        private,
+        DB,
+    ]
+    .concat();
+    let plan = Plan::build(ZONE, &opts).unwrap();
+    for mode in ["preview", "system"] {
+        let config = &plan.files[&format!("{mode}-studio/tunnel.yml")];
+        assert!(config.contains(&format!(
+            "    service: 'unix:{home}/.devkey-bridge/{mode}.sock'\n"
+        )));
+        assert!(!config.contains("127.0.0.1") && !config.contains("control.sock"));
+        assert_eq!(config.matches("service:").count(), 2);
+        assert!(config.ends_with("  - service: http_status:404\n"));
+        assert!(plan.files["hosts.tsv"].contains(&format!("unix:{mode}.sock\n")));
+    }
+    for name in ["hosts.tsv", "edge-rules.txt", "accounts/wrangler.toml"] {
+        assert!(!plan.files[name].contains(home));
+    }
+    let dir = Tmp::new();
+    let dest = dir.0.join("plan");
+    let args = [PREVIEW, private].concat();
+    Plan::build(ZONE, &args).unwrap().save(&dest).unwrap();
+    let mut cli = vec![OsString::from(ZONE), dest.into_os_string()];
+    cli.extend(args.iter().map(OsString::from));
+    let parsed = verify_bridge(&cli).unwrap();
+    assert_eq!(
+        parsed.socket,
+        Some(Path::new(home).join(".devkey-bridge/preview.sock"))
+    );
+    cli.truncate(cli.len() - 2);
+    assert!(verify_bridge(&cli).is_err());
+}
+
+#[test]
+fn private_socket_option_cannot_choose_an_arbitrary_file_or_escape_yaml() {
+    for home in [
+        "",
+        ".",
+        "/",
+        "/a/../b",
+        "/a//b",
+        "/Users/Test/",
+        "/a'\nservice: http://host",
+        "/a#b",
+        "/a:b",
+        "/user\0name",
+        &format!("/{}", "x".repeat(90)),
+    ] {
+        assert!(Plan::build(ZONE, &[SYSTEM, &["--private-home", home]].concat()).is_err());
+    }
+    let opt: &[&str] = &["--private-home", "/Users/Test"];
+    for args in [
+        [DB, opt].concat(),
+        [opt, PREVIEW].concat(),
+        [PREVIEW, opt, opt].concat(),
+        [PREVIEW, opt, &["--subdomain", "mac-test"]].concat(),
+    ] {
+        assert!(Plan::build(ZONE, &args).is_err());
+    }
+}

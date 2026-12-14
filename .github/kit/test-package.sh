@@ -47,6 +47,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       preflight::tests::checks_each_target_independently_without_disclosing_device_data \
       preflight::tests::toolchain_versions_match_build_inputs \
       blocked_preflight_is_machine_readable_private_and_never_builds \
+      private_bridge::tests::socket_restart_preserves_live_and_unrelated_files \
+      private_bridge::tests::private_directories_must_be_owned_unlinked_and_restrictive \
+      private_bridge::tests::private_probe_rejects_ambiguous_or_encoded_http_replies \
+      site::tests::private_socket_option_cannot_choose_an_arbitrary_file_or_escape_yaml \
+      site::tests::socket_origins_are_exact_private_and_separate_from_the_control_socket \
       tests::requires_successful_local_receipt_in_exact_mode \
       tests::private_reads_refuse_links_permissions_and_oversize \
       tests::fixed_connector_has_no_inherited_tunnel_or_proxy_options \
@@ -439,6 +444,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   python3 -I checks/codex-plugin.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/codex-doctor.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/bridge-check.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/private-bridge.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/network-update.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/sync-selection.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in multi_field_item_edits_require_a_local_terminal_without_disclosing_input \

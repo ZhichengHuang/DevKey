@@ -40,11 +40,18 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
     config.write_text(json.dumps(sample))
     config.chmod(0o600)
     for mode, port in (("preview", 8791), ("system", 8792)):
+        legacy = ["example.org", root / ("Legacy " + mode), "--" + mode, "studio", uuid, creds]
+        call(tools / "devkey-site", "prepare", *legacy)
+        call(program, "check", *legacy, ok=False)
+        wrong = ["example.org", root / ("Other " + mode), "--" + mode, "studio", uuid, creds,
+                 "--private-home", "/Users/Other"]
+        call(tools / "devkey-site", "prepare", *wrong)
+        call(program, "check", *wrong, ok=False)
         plan = root / ("Plan & " + mode)
-        args = ["example.org", plan, "--" + mode, "studio", uuid, creds, "--subdomain", mode + "-test"]
+        args = ["example.org", plan, "--" + mode, "studio", uuid, creds, "--subdomain", mode + "-test", "--private-home", root]
         call(tools / "devkey-site", "prepare", *args)
         call(program, "check", *args)
-        call(program, "check", *args[:-1], "changed", ok=False)
+        call(program, "check", *args[:-3], "changed", *args[-2:], ok=False)
         label = "dev.devkey.tunnel." + mode
         plist = root / (label + ".plist")
         call(program, "agent", root / "arbitrary.plist", *args, ok=False)
@@ -78,8 +85,10 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
         config.chmod(0o600)
         route = plan / (mode + "-studio") / "tunnel.yml"
         raw = route.read_text()
-        assert f"127.0.0.1:{port}" in raw
-        route.write_text(raw.replace(str(port), "8090"))
+        origin = f"'unix:{root}/.devkey-bridge/{mode}.sock'"
+        assert origin in raw and "127.0.0.1" not in raw
+        assert str(root) not in (plan / "hosts.tsv").read_text()
+        route.write_text(raw.replace(origin, f"http://127.0.0.1:{port}"))
         call(program, "check", *args, ok=False)
         call(program, "check-agent", plist, *args, ok=False)
         route.write_text(raw)

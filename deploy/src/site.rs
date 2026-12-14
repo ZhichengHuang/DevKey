@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const USAGE: &str = "devkey-site prepare|check ZONE DIRECTORY [--accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [--subdomain LABEL]] [--registration approved] [--preview MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL]] [--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL]]";
+pub const USAGE: &str = "devkey-site prepare|check ZONE DIRECTORY [--accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [--subdomain LABEL]] [--registration approved] [--preview MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] [--private-home HOME]] [--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] [--private-home HOME]]";
 type Result<T> = std::result::Result<T, &'static str>;
 const MISMATCH: &str =
     "Configuration missing, changed or unsafe. Compare the private files with a fresh plan.";
@@ -32,6 +32,7 @@ struct Plan {
     ids: BTreeSet<String>,
     database: Option<(String, String)>,
     hosts: BTreeMap<String, (String, String)>,
+    sockets: BTreeMap<String, PathBuf>,
 }
 
 fn label(value: &str) -> bool {
@@ -153,7 +154,15 @@ impl Plan {
         Ok(())
     }
 
-    fn bridge(&mut self, host: String, system: bool, mac: &str, id: &str, dir: &str) -> Result<()> {
+    fn bridge(
+        &mut self,
+        host: String,
+        system: bool,
+        mac: &str,
+        id: &str,
+        dir: &str,
+        home: Option<&str>,
+    ) -> Result<()> {
         if !label(mac) || !credentials_directory(dir) {
             return Err("Expected a lowercase Mac label and an absolute credentials directory.");
         }
@@ -167,11 +176,22 @@ impl Plan {
             return Err("Duplicate bridge.");
         }
         let id = self.reserve(id)?;
-        let origin = format!("http://127.0.0.1:{port}");
+        let (origin, summary) = if let Some(home) = home {
+            let socket = format!("{home}/.devkey-bridge/{mode}.sock");
+            if !credentials_directory(home) || socket.len() >= 104 {
+                return Err("Use a private absolute home path short enough for a Mac socket.");
+            }
+            self.sockets.insert(key.clone(), PathBuf::from(&socket));
+            // Omit personal paths from hosts.tsv and the firewall summary.
+            (format!("'unix:{socket}'"), format!("unix:{mode}.sock"))
+        } else {
+            let url = format!("http://127.0.0.1:{port}");
+            (url.clone(), url)
+        };
         let yml = format!(
             "tunnel: {id}\ncredentials-file: '{dir}/{id}.json'\ningress:\n  - hostname: {host}\n    path: ^/devkey/v2$\n    service: {origin}\n  - service: http_status:404\n"
         );
-        self.hosts.insert(key.clone(), (host, origin));
+        self.hosts.insert(key.clone(), (host, summary));
         self.files.insert(format!("{key}/tunnel.yml"), yml);
         Ok(())
     }
@@ -199,7 +219,13 @@ impl Plan {
                     let system = *mode == "--system";
                     let prefix = if system { "system" } else { "mac" };
                     let host = service_host(&zone, &format!("devkey-{prefix}-{mac}"), &mut args)?;
-                    plan.bridge(host, system, mac, id, dir)?;
+                    let home = if let ["--private-home", home, rest @ ..] = args {
+                        args = rest;
+                        Some(*home)
+                    } else {
+                        None
+                    };
+                    plan.bridge(host, system, mac, id, dir, home)?;
                 }
                 _ => return Err(USAGE),
             }
@@ -332,6 +358,7 @@ fn parse(args: &[OsString]) -> Result<(Plan, &Path)> {
 #[derive(Debug, PartialEq)]
 pub struct Bridge {
     pub system: bool,
+    pub socket: Option<PathBuf>,
     pub uuid: String,
     pub credentials: PathBuf,
     pub config: PathBuf,
@@ -352,6 +379,7 @@ pub fn verify_bridge(args: &[OsString]) -> Result<Bridge> {
     let uuid = id.to_str().ok_or(USAGE)?.to_ascii_lowercase();
     Ok(Bridge {
         system,
+        socket: plan.sockets.get(&key).cloned(),
         config: dest.join(key).join("tunnel.yml"),
         credentials: Path::new(dir).join(format!("{uuid}.json")),
         uuid,

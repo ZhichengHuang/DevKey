@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 mod agent;
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "devkey-tunnel check|probe|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL]";
+const USAGE: &str = "devkey-tunnel check|probe|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
 const UNSAFE: &str =
     "Use absolute, unlinked paths with private files and trusted parent directories.";
 const CREDENTIAL: &str = "Expected a private local tunnel credential for the selected UUID.";
@@ -116,6 +116,17 @@ fn check(args: &[OsString]) -> Result<Bridge> {
         return Err(UNSAFE);
     }
     let bridge = verify_bridge(args)?;
+    let home = PathBuf::from(env::var_os("HOME").ok_or(UNSAFE)?);
+    let expected = home.join(".devkey-bridge").join(if bridge.system {
+        "system.sock"
+    } else {
+        "preview.sock"
+    });
+    if bridge.socket.as_ref() != Some(&expected) {
+        return Err(
+            "Rebuild a dedicated plan with --private-home set to your login home. TCP plans are not supported by this connector.",
+        );
+    }
     let dir = trusted(bridge.credentials.parent().ok_or(UNSAFE)?, uid)?;
     if !dir.is_dir() || dir.uid() != uid || dir.mode() & 0o7777 != 0o700 {
         return Err(UNSAFE);
@@ -181,7 +192,10 @@ fn local(helper: &Path, home: &Path, system: bool) -> Result<()> {
     if system {
         cmd.arg("--system");
     }
-    let out = cmd.arg("bridge-check").output().map_err(|_| BRIDGE)?;
+    let out = cmd
+        .args(["bridge-check", "--private"])
+        .output()
+        .map_err(|_| BRIDGE)?;
     receipt(&out.stdout, out.status.success(), system)
 }
 
@@ -190,7 +204,7 @@ fn receipt(bytes: &[u8], success: bool, system: bool) -> Result<()> {
     if !success
         || r.version != 1
         || r.preview == system
-        || r.route != "local"
+        || r.route != "private"
         || r.status != "verified"
     {
         return Err(BRIDGE);
@@ -255,7 +269,7 @@ fn run(action: &str, args: &[OsString]) -> Result<()> {
     local(helper, &home, bridge.system)?;
     check(args)?;
     if action == "probe" {
-        println!("Local routing and encrypted bridge verified. No tunnel started.");
+        println!("Private Unix routing and encrypted bridge verified. No tunnel started.");
         return Ok(());
     }
     let _ = connector(&bin, &home, &bridge)
