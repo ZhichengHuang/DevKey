@@ -100,12 +100,20 @@ impl Book {
 
     // Call only on an authenticated inbox, never on pasted material alone.
     pub fn verified(&self, host: &str, code: &str, inbox: &Inbox) -> Result<Self> {
+        ensure!(inbox.warning().is_none(), "Mac unavailable");
+        let site = self.check_reply(host, code, inbox)?;
+        let mut updated = self.clone();
+        updated.0.retain(|s| s.code != code);
+        updated.0.insert(0, site);
+        Ok(updated)
+    }
+
+    // A read-only overview can report a stopped service after checking its
+    // identity and mode. It must never commit or change a saved connection.
+    pub fn check_reply(&self, host: &str, code: &str, inbox: &Inbox) -> Result<Site> {
         self.check(host, code)?;
         let (_, id, _) = connection(host, code)?;
-        ensure!(
-            inbox.mac == id && inbox.warning().is_none(),
-            "Mac unavailable"
-        );
+        ensure!(inbox.mac == id, "Mac unavailable");
         let mode = match inbox.service.as_str() {
             "preview" => Mode::Preview,
             "network-only" => Mode::System,
@@ -132,10 +140,7 @@ impl Book {
                     || entry.scope.resource == inbox.service)),
             "inconsistent request"
         );
-        let mut updated = self.clone();
-        updated.0.retain(|s| s.code != code);
-        updated.0.insert(0, site);
-        Ok(updated)
+        Ok(site)
     }
 
     pub fn without(&self, host: &str, code: &str) -> Result<Self> {

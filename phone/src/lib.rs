@@ -12,6 +12,7 @@ mod account;
 mod alerts;
 mod confirmation;
 use devkey_protocol::receipt;
+mod overview;
 mod release;
 mod review;
 mod scan;
@@ -113,6 +114,17 @@ impl Entry {
                 .reported_code
                 .as_ref()
                 .is_none_or(|code| *code == self.scope.check_code())
+    }
+
+    fn valid_deadline(&self, at: u64) -> bool {
+        let s = &self.scope;
+        let maximum = if s.operation == catalog::OPERATION && catalog::cloud(&s.resource).is_some()
+        {
+            catalog::SECONDS
+        } else {
+            120
+        };
+        s.deadline > at && s.deadline - at <= maximum
     }
 
     fn offers(&self, kind: &str) -> bool {
@@ -260,18 +272,7 @@ fn request(
         ensure!(e.matches_scope(mac), "Invalid target");
         ensure!(e.offers(action), "Invalid decision");
         if e.state == "waiting" {
-            ensure!(
-                s.deadline > at
-                    && s.deadline - at
-                        <= if s.operation == catalog::OPERATION
-                            && catalog::cloud(&s.resource).is_some()
-                        {
-                            catalog::SECONDS
-                        } else {
-                            120
-                        },
-                "Invalid deadline"
-            );
+            ensure!(e.valid_deadline(at), "Invalid deadline");
         }
         (s.id.clone(), s.message(action))
     };
@@ -451,7 +452,17 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             && mac.get().is_empty()
             && rows.with(Vec::is_empty)
     });
+    let overview = overview::Overview::new(book, move || {
+        settings.get()
+            && !adding.get()
+            && !accounts.get()
+            && !release_open.get()
+            && !busy.get()
+            && !forget_pending.get()
+            && !unavailable
+    });
     let reset = move || {
+        overview.clear();
         scan.clear();
         history.clear();
         waiting.stop("已停止等待");
@@ -940,7 +951,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                             book.with(|b| {
                                 b.all()
                                     .get(index)
-                                    .map(sites::Site::label)
+                                    .map(|site| overview.label(site))
                                     .unwrap_or_default()
                             })
                         }))
@@ -1024,6 +1035,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     .font_weight(FontWeight::SEMIBOLD)
                 },
             ))
+            .child(overview.panel())
             .child(list)
             .child(
                 when(

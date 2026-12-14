@@ -38,7 +38,7 @@
 
 - [Mac 服务与 Codex MCP](devkey/src) 通过 Unix socket 校验本地用户，把授权绑定到连接、申请编号、机器、用户、项目和服务。项目是配置标签。同一用户的其他进程也可提交申请，审批时请核实操作。
 - [桌面控制台](devkey/desktop) 用于首次配对、管理后台任务、查看状态、切换预览和系统视图、紧急停止。执行日志保存在本机。
-- [iPhone 客户端](phone) 支持[保存和切换最多 8 条 Mac 连接](docs/bridge.md#在-iphone-切换多台-mac)、手动配对、刷新申请、[在前台等待新申请](docs/bridge.md#在前台等待申请)、单次批准、会话批准、拒绝和撤销。使用 Secure Enclave，审批密钥要求当前设备的生物识别。Mac 端可[核对、撤销或更换配对手机](docs/devices.md)。系统换机需管理员在 Mac 本地离线核对新旧指纹。真机验证尚未完成。
+- [iPhone 客户端](phone) 支持[保存和切换最多 8 条 Mac 连接](docs/bridge.md#在-iphone-切换多台-mac)、[汇总各连接的申请和核对码](docs/bridge.md#汇总多台-mac-的申请)、手动配对、刷新申请、[在前台等待新申请](docs/bridge.md#在前台等待申请)、单次批准、会话批准、拒绝和撤销。使用 Secure Enclave，审批密钥要求当前设备的生物识别。Mac 端可[核对、撤销或更换配对手机](docs/devices.md)。系统换机需管理员在 Mac 本地离线核对新旧指纹。真机验证尚未完成。
 - [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
 - [Codex 测试网关授权](docs/grant-mcp.md)提供可选的 request_grant。iPhone 单独批准一次本机校验，Mac 完成签发、验签与注销，Codex 只拿到结果和会话票据。
 - [iPhone 离线发布审批](deploy/review/README.md)可核对账号 Worker 的发布目标、GitHub 提交和构件摘要，签名后仅允许发布端导出一次指定 ZIP。审批使用独立密钥，手动传递申请与签名。发布端可选[核对 GitHub 公开构建](deploy/review/README.md#在发布机核对-github-来源)，申请与导出各核对一次。可选用 [GitHub Actions OIDC](deploy/review/OIDC.md) 核验同一提交的手动导出任务。这些导出模式均不签发云凭据。

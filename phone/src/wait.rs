@@ -26,7 +26,7 @@ pub(super) async fn read(site: Site) -> Result<Inbox> {
     Ok(serde_json::from_str(&body)?)
 }
 
-fn interruption() -> Option<&'static str> {
+pub(super) fn interruption() -> Option<&'static str> {
     if lifecycle() != Lifecycle::Active {
         return Some(INACTIVE);
     }

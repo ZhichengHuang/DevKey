@@ -203,6 +203,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   for check in review::foreground_deadline_uses_earlier_clock_and_rejects_invalid_windows \
       tests::reader::foreground_background_clears_controls_until_explicit_refresh \
       tests::reader::foreground_background_keeps_sent_decision_and_revocation_available \
+      overview::tests::only_bound_consistent_replies_contribute_counts_and_limited_codes \
+      tests::reader::overview::interruption_cancels_remaining_reads_and_never_resumes \
+      tests::reader::overview::pairing_change_during_read_discards_the_snapshot_and_stops \
+      tests::reader::overview::stopped_macs_are_not_counted_as_empty_or_pending \
+      tests::reader::overview::summary_never_grants_and_selected_mac_needs_a_fresh_read \
+      tests::reader::overview::timeout_is_partial_late_results_are_discarded_and_snapshot_expires \
       tests::reader::foreground_cancelled_refresh_cannot_replace_a_newer_inbox \
       tests::reader::foreground_expiry_during_signing_discards_signature_before_transport \
       tests::reader::foreground_expiry_requires_reselection_even_for_one_remaining_request \

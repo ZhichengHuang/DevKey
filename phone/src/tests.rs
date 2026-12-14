@@ -538,6 +538,8 @@ pub(super) mod reader {
         time::Duration,
     };
 
+    mod overview;
+
     const MAC: &str = "00000000-0000-4000-8000-000000000001";
     thread_local! {
         static DELAY_SIGNATURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -628,6 +630,21 @@ pub(super) mod reader {
         controller: Option<devkey::network::Controller>,
         delayed_read: (usize, Duration),
     ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+        let (server, route) = mock_mac(MAC, 7, controller, delay, delayed_read)?;
+        let (app, network) = start_screen(
+            root,
+            [("POST https://watch.example.org/devkey/v2".into(), route)],
+        )?;
+        Ok((app, network, server))
+    }
+
+    fn mock_mac(
+        id: &str,
+        seed: u8,
+        controller: Option<devkey::network::Controller>,
+        delay: Duration,
+        delayed_read: (usize, Duration),
+    ) -> Result<(Server, StubRoute)> {
         let public = |n| {
             B64.encode(
                 SigningKey::from_slice(&[n; 32])
@@ -639,7 +656,7 @@ pub(super) mod reader {
         };
         let manager = Manager::new(
             Config {
-                mac: MAC.into(),
+                mac: id.into(),
                 uid: 501,
                 project: "Demo".into(),
                 service: "preview".into(),
@@ -656,7 +673,7 @@ pub(super) mod reader {
         };
         let server = Arc::new(Mutex::new((manager, Vec::<String>::new())));
         let state = server.clone();
-        let identity = wire::Identity::load(&[7; 32])?;
+        let identity = wire::Identity::load(&[seed; 32])?;
         let handler: StubHandler = Arc::new(move |req, reply| {
             assert!(!req.follow_redirects);
             assert_eq!(req.cache, HttpCache::NoStore);
@@ -706,21 +723,22 @@ pub(super) mod reader {
                     .unwrap();
             reply.send(res);
         });
+        Ok((server, StubRoute::Handler(handler)))
+    }
+
+    fn start_screen(
+        root: nsh_engine::Root,
+        routes: impl IntoIterator<Item = (String, StubRoute)>,
+    ) -> Result<(Headless, Arc<StubNetwork>)> {
         let mut config =
             nsh_engine::EngineConfig::new(root.url_schemes([devkey_protocol::pairing::SCHEME]));
         config.clock = nsh_core::time::Clock::manual(UNIX_EPOCH);
-        let network = Arc::new(
-            StubNetwork::new([(
-                "POST https://watch.example.org/devkey/v2".to_owned(),
-                StubRoute::Handler(handler),
-            )])
-            .with_clock(config.clock.clone()),
-        );
+        let network = Arc::new(StubNetwork::new(routes).with_clock(config.clock.clone()));
         config.network = Some(network.clone());
         let mut app = Headless::start(config).unwrap();
         app.first_render().unwrap();
         app.pause_clock().unwrap();
-        Ok((app, network, server))
+        Ok((app, network))
     }
 
     #[test]

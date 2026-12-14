@@ -1,6 +1,6 @@
 # ShipKey 迁移进度
 
-核对日期为 2026 年 12 月 15 日（北京时间）。本次检查覆盖 [DevKey 基础服务 d0fbe0d](https://github.com/ZhichengHuang/DevKey/tree/d0fbe0d) 和本地 Codex 插件 0.3.0。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 9c0b38d](https://github.com/chekusu/shipkey-ios/tree/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
+核对日期为 2026 年 12 月 15 日（北京时间）。本次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.3.0。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
@@ -9,7 +9,7 @@
 | 想做的事 | 当前可以验证 | 仍缺或尚未验收 |
 | --- | --- | --- |
 | 在 Mac 上用 Codex 申请权限 | [绑定本机服务](codex.md)、查看影响与风险、申请、改理由、等待、取消等待、拒绝、撤销、查回执 | 上游环境级授权、跨连接票据、长期能力、远程 MCP 身份和授权配置 |
-| 在手机上核对请求 | [Mac 配对和加密通道](bridge.md)、申请列表、倒计时、签名决定、撤销、跟踪恢复、[个人 APNs 提醒](alerts.md) | 真机签名和安装、Face ID、跨公网审批、锁屏推送送达。缺浏览器 Passkey、多人推送中继与多台审批设备的统一管理 |
+| 在手机上核对请求 | [Mac 配对和加密通道](bridge.md)、[多连接申请汇总](bridge.md#汇总多台-mac-的申请)、申请列表、倒计时、签名决定、撤销、跟踪恢复、[个人 APNs 提醒](alerts.md) | 真机签名和安装、Face ID、跨公网审批、锁屏推送送达。缺浏览器 Passkey、多人推送中继与多台审批设备的统一管理 |
 | 给 Agent 发短期凭据 | [本机测试池](grants.md)签发、领取、续期、撤销和环境暂停。[独立账号服务](../deploy/grant/README.md)可向指定测试模型池签发短期 sk1 | 完整环境注册码、动态授权配置、多受众 JWT、按需签发各类 Cloudflare 和 Tailscale 凭据、跨节点撤销和密钥轮换 |
 | 用网关调用外部服务 | [独立 Worker](../edge/README.md)按限定路由验签、检查撤销、限流、隐藏上游密钥。部分模式支持签名密钥池和在线状态检查 | 通用 SDK 转发、完整流式和 WebSocket 接口、多服务商同时路由、生产密钥池轮换与故障演练 |
 | 从手机审批一次发布 | [离线审批](../deploy/review/README.md)指定账号服务 ZIP、[GitHub OIDC 核对与候选 Worker 上传](../deploy/review/OIDC.md)、临时令牌回收。签名和云端操作用隔离环境验证 | 真实 GitHub OIDC 与 Cloudflare 权限全程联调、通用在线部署签发、生产切流、Hayabuild 与更多部署资源策略 |
@@ -35,7 +35,7 @@
 | --- | --- |
 | [授权、部署、设备配对、节点初始化四类 HTTPS 链接](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/ApprovalLink.swift) | [扫码核对 Mac](bridge.md#扫码连接-mac)可打开 DevKey 专用配对页，支持保存最多 8 条连接。原版四类链接不能直接导入。发布审批另走离线流程 |
 | [系统 Passkey 和本机审批密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | [iOS 签名代码](../phone/src/enclave.rs)使用 Secure Enclave 和当前生物识别集合。缺少系统 Passkey 选择、第三方密码管理器作为签名来源，以及原版签发服务的挑战验证。真机生物识别待测 |
-| [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 能在已配对 Mac 间切换，核实最近决定和恢复结果。账号服务有独立的模型授权流程。缺少跨站统一收件箱、完整历史、产品令牌审批和节点邀请安装 |
+| [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 支持[汇总最多 8 条 Mac 连接的申请](bridge.md#汇总多台-mac-的申请)，按连接查看数量和核对码，进入单条连接刷新后审批、核实最近决定和恢复结果。汇总不包含模型账号与离线发布。尚缺跨类型统一收件箱、完整历史、产品令牌审批和节点邀请安装 |
 | [登记、解除和移除其他设备](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/DeviceClient.swift) | [Mac 端撤销和换机](devices.md)已有流程。同一服务还不能用多部审批手机统一管理。注销账号会话不会解除 Mac 配对 |
 | [连接密钥库、断开和规划服务商密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/Views/VaultView.swift) | Mac 有本地字段管理和轮换计划，尚无手机端连接密钥库并自动同步网关的流程。[上游说明](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/README.md)也将自动创建服务商密钥的 Agent 列为未完成，不能凭界面推断端到端可用 |
 
