@@ -70,6 +70,8 @@ bash .github/kit/test-package.sh
 
 下表使用 [ShipKey 中文说明](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/README.zh.md)和对应提交的源码作基线。DevKey 的 macOS 服务重启与网络测试是独立功能。上游 iPhone 应用和 Agent 插件各有自己的仓库，仍需单独核对版本与兼容性。
 
+[按使用场景、MCP 工具、密钥命令和网关路由查看迁移范围](shipkey-migration.md)。
+
 ### Agent 请求与审批
 
 按上游 [MCP 工具定义](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer/src/mcp-tools.ts)逐项对照 [DevKey 工具](../devkey/src/main.rs)。下表列出相近的用户操作。前三项沿用上游名称并接受空对象，返回本机数据。八个工具名分布于[三个服务](codex.md#按用途选择服务)，票据仅在各自当前连接内有效。两套服务的身份、权限范围及其他工具仍有差异，现有 ShipKey 客户端无法直接切换到 DevKey。

@@ -2,7 +2,7 @@
 
 用 iPhone 确认 Codex 在 Mac 上发起的受限操作。项目参考 [ShipKey](https://github.com/chekusu/shipkey) 的远程授权思路，以 Rust 重写，界面使用 [Native Shell](https://nsh.dev/zh-CN/)。上游 MIT 声明见 [LICENSE](LICENSE)。
 
-**开发预览版**。已支持预先登记的服务重启和限时 DNS、[HTTP、HTTPS、SOCKS 代理](docs/network.md#选择代理开关)及 VPN 测试。系统设置默认模拟执行，网络操作需单独开启。独立启用的[模型列表](docs/catalog.md)会访问真实服务商，即使在预览模式下也会发送请求。可在桌面「接入设置」检查网络设置，或由 Codex [只读检查单个网络目标](docs/codex.md#申请前检查网络目标)，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。[ShipKey 功能迁移](docs/acceptance.md#shipkey-迁移)尚未完成，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
+**开发预览版**。已支持预先登记的服务重启和限时 DNS、[HTTP、HTTPS、SOCKS 代理](docs/network.md#选择代理开关)及 VPN 测试。系统设置默认模拟执行，网络操作需单独开启。独立启用的[模型列表](docs/catalog.md)会访问真实服务商，即使在预览模式下也会发送请求。可在桌面「接入设置」检查网络设置，或由 Codex [只读检查单个网络目标](docs/codex.md#申请前检查网络目标)，服务也会在发送网络审批前自动检查。详见[网络测试与恢复](docs/network.md)。请勿在生产 Mac 上安装为特权服务。[ShipKey 功能迁移](docs/shipkey-migration.md)尚未完成，Mac 审批协议独立于 ShipKey。网关支持在普通用户预览中[用手机审批、签发和续期测试令牌](docs/grants.md)。
 
 ## 下载整套开发验证包
 
