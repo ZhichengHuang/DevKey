@@ -36,7 +36,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/catalog deploy/pools deploy/review deploy/grant deploy/stream; do
+  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/tunnel deploy/catalog deploy/pools deploy/review deploy/grant deploy/stream; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
@@ -47,6 +47,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       preflight::tests::checks_each_target_independently_without_disclosing_device_data \
       preflight::tests::toolchain_versions_match_build_inputs \
       blocked_preflight_is_machine_readable_private_and_never_builds \
+      tests::requires_successful_local_receipt_in_exact_mode \
+      tests::private_reads_refuse_links_permissions_and_oversize \
+      tests::fixed_connector_has_no_inherited_tunnel_or_proxy_options \
+      site::tests::dedicated_connector_rejects_mixed_plans_and_rechecks_the_route \
       site::tests::selected_hosts_bind_the_tunnel_worker_firewall_and_admin_check \
       site::tests::reject_ambiguous_hosts_and_out_of_zone_routes_before_writing; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
@@ -518,6 +522,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       < <(unzip -p "$kit/DevKey-accounts.zip" wrangler.example.toml) \
       | cmp - "$work/site/accounts/wrangler.site.toml"
   echo 'Verified independent site templates against the archived Worker.'
+  cargo build --locked --offline --manifest-path deploy/tunnel/Cargo.toml
+  python3 -I checks/tunnel.py "$CARGO_TARGET_DIR/debug"
+  DEVKEY_TUNNEL_TEST_HELPER="$CARGO_TARGET_DIR/debug/devkey" \
+    cargo test --offline --locked --manifest-path deploy/tunnel/Cargo.toml \
+    -- --ignored --exact tests::encrypted_preview_gate_follows_actual_service_and_bridge_state | tee "$work/tunnel.log"
+  grep -Fxq 'test tests::encrypted_preview_gate_follows_actual_service_and_bridge_state ... ok' "$work/tunnel.log"
   # Isolated plans use synthetic resource IDs only. Never read credentials,
   # start a tunnel or invoke a Cloudflare API in this job.
   (

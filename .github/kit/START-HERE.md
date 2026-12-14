@@ -253,7 +253,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## Apple Silicon 命令行工具包
 
-同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream、devkey-review、devkey-site 和 devkey-accounts。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。三者使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
+同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts 和 devkey-tunnel。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。六个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
 
 ## 独立的文本流测试
 

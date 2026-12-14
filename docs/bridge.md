@@ -201,6 +201,8 @@ Mac 和手机各自使用[同一算法](../protocol/src/lib.rs)，对 `Scope::me
 
 ## Cloudflare Tunnel 部署示例
 
+Apple Silicon Mac 可用 [devkey-tunnel](../deploy/tunnel/README.md) 检查单桥计划、启动前验证本机加密回执、前台运行及按需生成用户登录项。不会自动绑定 DNS 或安装服务。工具只在启动时检查，关闭 Mac 桥之前先停用隧道。
+
 在自己控制的 Cloudflare 账户和域名下，使用独立的命名隧道，配置一条主机和路径均匹配的规则，将其余请求交给 404 规则。以下为预览模式下本地管理的 cloudflared 配置片段，系统模式需改用 8792 和对应的配对码。请替换域名、隧道 UUID 和凭据路径。凭据文件放在仓库外。
 
 ```yaml

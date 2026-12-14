@@ -317,3 +317,34 @@ fn reject_ambiguous_hosts_and_out_of_zone_routes_before_writing() {
         }
     }
 }
+
+#[test]
+fn dedicated_connector_rejects_mixed_plans_and_rechecks_the_route() {
+    for opts in [
+        PREVIEW.to_vec(),
+        SYSTEM.to_vec(),
+        DB.to_vec(),
+        [PREVIEW, SYSTEM].concat(),
+        [PREVIEW, DB].concat(),
+    ] {
+        let tmp = Tmp::new();
+        let dir = tmp.0.join("plan");
+        let plan = Plan::build(ZONE, &opts).unwrap();
+        plan.save(&dir).unwrap();
+        let mut args = vec![OsString::from(ZONE), dir.into_os_string()];
+        args.extend(opts.iter().map(OsString::from));
+        if opts != PREVIEW && opts != SYSTEM {
+            assert!(verify_bridge(&args).is_err());
+            continue;
+        }
+        let bridge = verify_bridge(&args).unwrap();
+        assert_eq!(bridge.system, opts == SYSTEM);
+        assert_eq!(bridge.uuid, opts[2]);
+        assert_eq!(
+            bridge.credentials,
+            Path::new(ROOT).join(format!("{}.json", opts[2]))
+        );
+        fs::write(bridge.config, "tunnel: tampered").unwrap();
+        assert!(verify_bridge(&args).is_err());
+    }
+}

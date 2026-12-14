@@ -327,6 +327,37 @@ fn parse(args: &[OsString]) -> Result<(Plan, &Path)> {
     ))
 }
 
+/// A connector may use only a dedicated single-bridge plan. Routing inputs
+/// come from the caller, never from parsing an arbitrary YAML document.
+#[derive(Debug, PartialEq)]
+pub struct Bridge {
+    pub system: bool,
+    pub uuid: String,
+    pub credentials: PathBuf,
+    pub config: PathBuf,
+}
+
+pub fn verify_bridge(args: &[OsString]) -> Result<Bridge> {
+    let [_, _, mode, mac, id, dir, ..] = args else {
+        return Err(USAGE);
+    };
+    let (plan, dest) = parse(args)?;
+    if plan.hosts.len() != 1 || (mode != "--preview" && mode != "--system") {
+        return Err("Use a dedicated plan with exactly one bridge.");
+    }
+    plan.check(dest)?;
+    let system = mode == "--system";
+    let prefix = if system { "system" } else { "preview" };
+    let key = format!("{prefix}-{}", mac.to_str().ok_or(USAGE)?);
+    let uuid = id.to_str().ok_or(USAGE)?.to_ascii_lowercase();
+    Ok(Bridge {
+        system,
+        config: dest.join(key).join("tunnel.yml"),
+        credentials: Path::new(dir).join(format!("{uuid}.json")),
+        uuid,
+    })
+}
+
 /// Rebuild the entire plan from operator-supplied inputs. Never select the
 /// database from an arbitrary configuration file.
 pub fn verify_accounts(args: &[OsString]) -> Result<Accounts> {

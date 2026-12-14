@@ -8,6 +8,13 @@ out="$RUNNER_TEMP/verified-tools"
 mkdir "$out"
 cp .github/kit/MAC-TOOLS.md "$stage/README.md"
 cp deploy/README.md "$stage/SITE.md"
+cp deploy/tunnel/README.md "$stage/TUNNEL.md"
+cargo fmt --manifest-path deploy/tunnel/Cargo.toml --check
+cargo test --locked --manifest-path deploy/tunnel/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
+DEVKEY_TUNNEL_TEST_HELPER="$RUNNER_TEMP/cli/debug/devkey" \
+  cargo test --locked --manifest-path deploy/tunnel/Cargo.toml --target-dir "$RUNNER_TEMP/cli" \
+  -- --ignored --exact tests::encrypted_preview_gate_follows_actual_service_and_bridge_state
+cargo build --locked --manifest-path deploy/tunnel/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
 cp deploy/admin/README.md "$stage/ACCOUNTS.md"
 cargo build --locked --manifest-path deploy/admin/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
 cargo build --locked --offline --manifest-path deploy/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
@@ -19,13 +26,13 @@ cargo build --locked --manifest-path deploy/review/Cargo.toml --target-dir "$RUN
 cp deploy/stream/README.md "$stage/STREAM.md"
 cp LICENSE "$stage/"
 printf '%s\n' "$GITHUB_SHA" > "$stage/REVISION"
-for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts; do
+for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel; do
   install -m 0755 "$RUNNER_TEMP/cli/debug/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done
 (
   cd "$stage"
-  files=(devkey-grant devkey-stream devkey-review devkey-site devkey-accounts LICENSE REVISION README.md SITE.md ACCOUNTS.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
+  files=(devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
   shasum -a 256 "${files[@]}" > SHA256SUMS
   zip -q -X "$out/DevKey-Tools.zip" SHA256SUMS "${files[@]}"
 )
@@ -33,7 +40,7 @@ done
 check=$(mktemp -d "$RUNNER_TEMP/check-tools.XXXXXXXX")
 unzip -q "$out/DevKey-Tools.zip" -d "$check"
 (cd "$check" && shasum -a 256 -c SHA256SUMS)
-for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts; do
+for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel; do
   test -x "$check/$tool"
   test "$(lipo -archs "$check/$tool")" = arm64
   codesign --verify --strict "$check/$tool"
@@ -41,5 +48,6 @@ for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts
   grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/$tool.sign"
   grep -Fx "Identifier=dev.devkey.preview.$tool" "$RUNNER_TEMP/$tool.sign"
 done
+python3 -I checks/tunnel.py "$check"
 python3 -I .github/kit/check-tools.py "$check"
 (cd "$out" && shasum -a 256 -c SHA256SUMS)

@@ -45,7 +45,7 @@
 - [在隔离的 Cloudflare Worker 上传候选版本](deploy/review/OIDC.md#上传单个-worker-的候选版本)需另建规则并重新审批。手机核对账号、脚本 ID、D1 和限流配置，发布机核实 GitHub Actions 身份后才申请最长 120 秒的单脚本权限。只上传关闭注册的账号版本，回读后撤销临时令牌，不切换流量。[中断恢复](deploy/review/OIDC.md#找回未回收的临时令牌)可离线列出待查申请、只读比对账号中的令牌，再按明确 ID 单笔撤销。已做模拟联调，真实云端待验收。
 - [部署审批查询](docs/deploy-status.md)为已有 ShipKey 站点提供独立的只读 MCP 服务。Codex 可按链接或编号查看指定仓库的 GitHub 部署审批。默认不启用，不会签发部署令牌。
 - [手机批准云端读取](edge/PHONE.md)让 Codex 通过 Mac 申请一次模型列表，由独立 Worker 使用服务商密钥。手机核对网关和目标后签名，D1 限制一个编号只能提交一次。默认停用，管理员可用 [离线登记工具](deploy/catalog/README.md) 核对身份和目标。
-- [Apple Silicon 命令行工具预览](.github/kit/MAC-TOOLS.md)在同一预览包工作流中单独提供。包含 devkey-site、devkey-accounts、devkey-review、devkey-grant 和 devkey-stream，均为临时签名。可[为各项服务指定独立子域名](deploy/README.md#使用指定测试域名)，先做本地演练。
+- [Apple Silicon 命令行工具预览](.github/kit/MAC-TOOLS.md)在同一预览包工作流中单独提供。包含 devkey-site、[devkey-tunnel](deploy/tunnel/README.md)、devkey-accounts、devkey-review、devkey-grant 和 devkey-stream，均为临时签名。可[为各项服务指定独立子域名](deploy/README.md#使用指定测试域名)，先做本地演练。
 - [iPhone 批准一次计费生成](deploy/grant/REVIEWED.md)支持四家服务商。Mac 使用 devkey-grant 离线核对并申请，手机确认原文、模型和输出上限。私有网关核验正文并拒绝重复提交。新实例可用 [D1 实时撤销](deploy/grant/REVIEWED.md#私有网关实时撤销)封禁单笔或暂停整个实例，免维护 KV 快照。默认停用，待审正文加密存储，过期自动清理。原审批会话可以在领取前查询或撤回批准。
 - [受限文本流](edge/STREAM.md)使用单独的 sk1 签发方和完整路径受众，每批输出前复查授权。可能收费，默认关闭。只读授权无法请求生成。[Rust 客户端](deploy/stream/README.md)支持 OpenAI、xAI、DeepSeek 和 OpenRouter，已与上游做[60 组流式对照](docs/edge-compatibility.md#60-组文本流对照)。
 - [实时文本 WebSocket](edge/REALTIME.md)每条连接只接受一次 OpenAI 文本生成，逐条复核授权，空闲时也检查撤销。使用独立签发方和专用模型，可能收费，默认关闭。见[11 组上游对照](docs/edge-compatibility.md#11-组实时连接对照)。
@@ -79,6 +79,7 @@ cargo test --locked --manifest-path gateway/Cargo.toml
 cargo test --locked --manifest-path xtask/Cargo.toml
 cargo test --locked --offline --manifest-path deploy/Cargo.toml
 cargo test --locked --manifest-path deploy/admin/Cargo.toml
+cargo test --locked --manifest-path deploy/tunnel/Cargo.toml
 ```
 
 测试使用隔离的模拟执行器，不需要管理员权限或 iPhone。若已安装 Codex CLI（CI 使用 0.177.3），可运行下列独立测试。它使用临时用户目录，通过 Codex app-server 的一次性线程启动 MCP 子进程，分别检查 Mac 权限服务的 18 个工具、测试网关的 7 个工具和部署查询的 1 个工具。覆盖一次本机网关校验、一次审批下的两次模拟重启与回执找回、三轮模拟 HTTPS 代理切换与旧恢复请求拒绝、外部模型列表的拒绝路径和 DNS、HTTP、HTTPS、SOCKS、VPN 各五种模拟场景，共 25 项，涵盖拒绝、执行后结束、执行中撤销、连续三轮和轮次间撤销。审批由临时密钥模拟，通过加密 HTTP 桥送达。测试检查未批准时拒绝执行、相同调用不重复执行、撤销后恢复模拟配置。全程不调用模型，不使用个人 Codex 会话。

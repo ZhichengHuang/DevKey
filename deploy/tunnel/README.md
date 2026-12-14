@@ -1,0 +1,119 @@
+# Mac 登录用户的 Cloudflare Tunnel
+
+`devkey-tunnel` 让 Mac 登录用户选择前台运行或登录后自动启动一条本机管理的 Cloudflare Tunnel。适用于 Apple Silicon Mac。预览与系统桥必须分别配置，连接器始终以普通登录用户运行。只在已授权的专用测试域名启用。不要把工具交给 Codex、后台模型或其他不受信任的调用方。
+
+## 准备
+
+1. 按 [Mac 安装](../../docs/install.md)完成预览初始化。预览应用固定为 `$HOME/Applications/DevKey.app`。系统桥仅用于已按正式流程核对签名、公证、系统策略和恢复的 `/Applications/DevKey.app`。先在 Mac 开启对应的授权服务和手机桥，确认安装检查及本机加密检查通过。
+2. 从可信来源用 Apple Silicon Homebrew 安装 cloudflared，检查 `/opt/homebrew/bin/cloudflared` 指向 Homebrew Cellar 中的 cloudflared。核实来源、签名和更新。工具仅核对路径和基本权限，不能替代软件来源验证。不要关闭 Gatekeeper。
+3. 参考[独立站点部署](../README.md)创建**本机管理的命名隧道**，核实 UUID 和域名归属。运行目录仅存放该隧道的 UUID.json，不需要账号管理证书或 API Token。使用专属目录和私有权限，不要把文件提交到 Git。远程管理的 Token 隧道不适用。首次运行前应核对 WAF、限流、证书、DNS 与禁用缓存设置。
+4. 核对工具包的外层及内层校验，选择稳定的私有目录保存两个工具。也可在仓库根目录以普通用户从源码构建以下程序。
+
+```sh
+cargo build --locked --manifest-path deploy/Cargo.toml --target-dir "$HOME/.cache/devkey-bridge"
+cargo build --locked --manifest-path deploy/tunnel/Cargo.toml --target-dir "$HOME/.cache/devkey-bridge"
+tools="$HOME/.cache/devkey-bridge/debug"
+```
+
+使用独立 Mac 工具包时，在解压后的工具目录设置 `tools="$(pwd -P)"` 即可跳过构建。登录项记录可执行文件的绝对路径，安装后不要移动。示例使用 Bash 或 zsh，请在同一终端逐步核对结果，任何步骤失败先停止。
+
+## 单桥检查
+
+以专用预览隧道和测试子域名为例。先将 zone 换成自己的区域，id 使用 Cloudflare 提供的 UUID。凭据目录需已存在，示例对应 `$HOME/.devkey-preview-tunnel/隧道UUID.json`。此目录不应存放管理证书。计划目录必须是新路径。已生成时保留原参数并跳过 prepare。单个登录项只接受独立的一条桥，不能混入其他 Mac、系统桥或账号 Worker。
+
+```sh
+site="$tools/devkey-site"
+guard="$tools/devkey-tunnel"
+zone=example.org
+printf '预览隧道 UUID > '
+read -r id
+plan="$HOME/devkey-bridge-preview"
+credentials="$HOME/.devkey-preview-tunnel"
+args=("$zone" "$plan" --preview studio "$id" "$credentials" --subdomain mac-test)
+"$site" prepare "${args[@]}"
+"$guard" check "${args[@]}"
+"$guard" probe "${args[@]}"
+```
+
+| 命令 | 检查内容和影响 |
+| --- | --- |
+| check | 离线重建计划，核对 YAML、地址、权限与凭据中的 TunnelID。仅读取指定本地文件，不访问 Cloudflare |
+| probe | 加查应用安装、恢复记录、cloudflared 入口规则和回环加密回执，不启动公网连接 |
+| run | 重做 probe，成功后在前台运行指定隧道。禁用进程自动更新，指标仅绑定回环，子进程不继承 TUNNEL_TOKEN、代理、DEVKEY_HOME 等环境变量 |
+| agent | 在独立暂存目录新建登录项文件，不覆盖、不加载、不改 DNS |
+| check-agent | 按相同的程序路径和参数重建并核对文件字节，不能证明登录项已加载 |
+
+路径需为规范绝对路径，计划和凭据目录归登录用户、权限 0700，配置及凭据文件权限 0600。避免符号链接、硬链接和共享可写目录。目录检查允许标准 macOS 管理员组可写的 /Applications 与 Homebrew 安装树。另请核对 ACL、软件来源与目录写入权限。不要并发修改配置。工具对凭据做大小和字段检查，在内存中解析后清理读取缓冲区，不打印或复制密钥。离线检查无法验证凭据是否有效、远端路由或实际授权。
+
+## 前台验证
+
+先按[绑定和停用](../README.md#绑定预览域名和停用)核对自己的专用主机名，使用 `hosts.tsv` 的实际名称。首次测试不要与其他隧道进程同时运行。确认可以开启外部访问后执行以下命令。
+
+```sh
+"$guard" run "${args[@]}"
+```
+
+在另一终端用 `"$HOME/Applications/DevKey.app/Contents/Helpers/devkey" bridge-check --https mac-test.example.org` 检查自己选定的域名。然后在 iPhone 蜂窝网络核对指纹并刷新，测试拒绝、批准、撤回及恢复。按 Control-C 停止前台进程。工具隐藏 cloudflared 原始日志，排错先运行 probe，再按[桥检查](../../docs/bridge.md#手机收不到申请时)区分本地和公网故障。
+
+**检查仅在启动时执行。** 连接器运行后不会持续监控端口归属。关闭、升级或卸载手机桥前务必先停止外部通道，避免其他程序接管回环端口。紧急停止能撤销本机授权，不能撤销域名、隧道或登录项。应单独停用外部入口。
+
+## 可选的登录项
+
+仅在前台验收通过并停止后选择。先创建私有暂存目录，核对生成内容。plist 中仅涉及本地路径、主机参数和资源编号。请勿公开。它调用固定工具的 run 子命令，无 shell 或账号凭据。预览和系统模式各限一个登录项。
+
+```sh
+stage="$(mktemp -d "$HOME/devkey-login.XXXXXXXX")"
+label=dev.devkey.tunnel.preview
+file="$stage/$label.plist"
+"$guard" agent "$file" "${args[@]}"
+plutil -lint "$file"
+"$guard" check-agent "$file" "${args[@]}"
+plutil -p "$file"
+```
+
+下一组命令会让当前用户登录时自动开启外部连接。先确认同名任务未加载，目标文件不存在。不要替换他人的登录项。以下函数使用独占创建，遇到已存在的文件或链接就停止。若系统提示审批，请核对程序与登录项后由本人决定。
+
+```sh
+jobs="$HOME/Library/LaunchAgents"
+job="$jobs/$label.plist"
+domain="gui/$(id -u)"
+launchctl print "$domain/$label"
+```
+
+首次添加前上一条命令应显示找不到该服务。若服务已存在，先核实来源，按下文处理原版本。仅在确认创建新服务时运行。
+
+```sh
+install_devkey_login_item() {
+  "$guard" check-agent "$file" "${args[@]}" || return 1
+  "$guard" probe "${args[@]}" || return 1
+  mkdir -p "$jobs" || return 1
+  [ ! -e "$job" ] && [ ! -L "$job" ] && [ ! -L "$jobs" ] || return 1
+  ln "$file" "$job" || return 1
+  unlink "$file" || return 1
+  "$guard" check-agent "$job" "${args[@]}" || return 1
+  launchctl bootstrap "$domain" "$job"
+}
+install_devkey_login_item
+```
+
+暂存区和目标应位于同一文件系统。验证成功后重新登录，查看 `launchctl print "$domain/$label"`，用加密 HTTPS 检查及 iPhone 刷新确认。任务仅在当前用户的图形登录会话有效。登录时启动，若进程已退出，按 90 秒周期再试，启动节流 60 秒。Mac 睡眠、退出登录、系统限制或手机桥未就绪都会影响可用性。
+
+## 停止、升级和卸载
+
+先在 Mac 撤回任务并核实网络恢复。检查加载的程序和参数属于本安装。下面的 bootout 仅停止本次任务。要防止下次登录重启，在核实文件后将它移出登录目录。若配置、凭据或工具已损坏，仍可直接停用已核实的任务，手动核实文件身份后再移走。不要只删除程序。
+
+```sh
+launchctl bootout "$domain/$label"
+launchctl print "$domain/$label"
+```
+
+确认任务不再加载且外部桥已无法连接，再执行以下操作。只移动能通过核对的原文件。
+
+```sh
+retired="$(mktemp -d "$HOME/devkey-retired.XXXXXXXX")"
+"$guard" check-agent "$job" "${args[@]}" && mv -n "$job" "$retired/"
+```
+
+升级前保留旧工具和计划。新工具重新执行 check、probe、前台和登录验收。回退时先停用新任务，再按原版本检查。彻底下线还要在 Cloudflare 核实并解除对应 DNS、撤销专用隧道和凭据、在 Mac 撤销手机配对。最后清理私有副本。
+
+系统模式需要独立专用计划、UUID、凭据目录和域名。把示例的 `--preview` 换成 `--system`，使用 `system-test` 等不同标签和 `dev.devkey.tunnel.system`，改用系统应用与 `--system bridge-check`，只转发 8792。不要给连接器 sudo 或系统守护权限。Apple 签名、公证、登录项授权、重启、真实网络切换和蜂窝网验收必须在目标设备完成。
