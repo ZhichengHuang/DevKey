@@ -6,6 +6,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
+devkey-protocol = { path = "../../protocol" }
+qrcodegen = "=1.8.0"
 devkey-site = { path = ".." }
 libc = "0.2"
 plist = "1"
@@ -15,6 +17,6 @@ zeroize = "1"
 
 [dev-dependencies]
 base64 = "0.22"
-devkey-protocol = { path = "../../protocol" }
+rqrr = { version = "=0.11.0", default-features = false }
 p256 = { version = "0.13", features = ["ecdsa"] }
 uuid = { version = "1", features = ["v4"] }

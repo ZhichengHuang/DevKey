@@ -1,6 +1,6 @@
 # ShipKey 迁移进度
 
-核对日期为 2026 年 12 月 15 日（北京时间）。本次检查覆盖 [DevKey 基础服务 d0fbe0d](https://github.com/ZhichengHuang/DevKey/tree/d0fbe0d) 和本地 Codex 插件 0.2.0。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 9c0b38d](https://github.com/chekusu/shipkey-ios/tree/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
+核对日期为 2026 年 12 月 15 日（北京时间）。本次检查覆盖 [DevKey 基础服务 d0fbe0d](https://github.com/ZhichengHuang/DevKey/tree/d0fbe0d) 和本地 Codex 插件 0.3.0。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 9c0b38d](https://github.com/chekusu/shipkey-ios/tree/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
@@ -41,14 +41,14 @@
 
 ## Agent 插件的 7 个快捷命令
 
-这 7 个入口来自 [Claude Code 插件命令目录](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843/plugins/shipkey/commands)。[DevKey 的 Codex 插件](codex-plugin.md)提供两个本地快捷入口和一个综合入口。这里的名称按用途对照，原版斜杠命令不能直接在 Codex 中使用。
+这 7 个入口来自 [Claude Code 插件命令目录](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843/plugins/shipkey/commands)。[DevKey 的 Codex 插件](codex-plugin.md)提供三个本地快捷入口和一个综合入口。这里的名称按用途对照，原版斜杠命令不能直接在 Codex 中使用。
 
 | 原版命令 | DevKey 当前做到哪一步 |
 | --- | --- |
 | keys | `$devkey:keys` 只读核对当前连接的目标、等待状态与可用次数。不能领取并复用原版环境令牌 |
 | approve-link | 可以按核对码选择待办，尚不能把原版链接、编号或日志转换为手机审批二维码 |
 | app | 有[安装预检和指定设备开发安装](apple.md#从终端安装到指定-iphone)，缺手机分发入口和通用链接可用性检查 |
-| pair | Mac 可生成本机桥的配对码，尚无插件内的签发站点配对流程 |
+| pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
 | gateway | 有自托管模板和限定场景的连通检查，缺少自动发现签发方及网关、按授权列出服务地址 |
 | need | `$devkey:need` 显式申请一项已登记的操作，获批后停止。修改理由、执行和恢复另用综合入口。尚不能给整个云环境追加长期能力 |
 | cloud-setup | 有本机 Codex 插件、独立服务部署说明，缺少针对各类云容器的自动初始化和续期 |

@@ -25,6 +25,7 @@ def call(program, *args, ok=True):
     if not ok:
         assert not result.stdout and result.stderr
     checks += 1
+    return result.stderr
 
 
 with tempfile.TemporaryDirectory(dir=Path.home()) as base:
@@ -42,7 +43,7 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
         legacy = ["example.org", root / ("Legacy " + mode), "--" + mode, "studio", uuid, creds]
         call(tools / "devkey-site", "prepare", *legacy)
         call(program, "check", *legacy, ok=False)
-        for action in ("verify-https", "wait-inbox"):
+        for action in ("verify-https", "wait-inbox", "pair"):
             call(program, action, *legacy, ok=False)
         wrong = ["example.org", root / ("Other " + mode), "--" + mode, "studio", uuid, creds,
                  "--private-home", "/Users/Other"]
@@ -53,8 +54,9 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
         call(tools / "devkey-site", "prepare", *args)
         call(program, "check", *args)
         call(program, "check", *args[:-3], "changed", *args[-2:], ok=False)
+        assert b"private interactive Mac terminal" in call(program, "pair", *args, ok=False)
         # Reject additional destinations and mismatches before a helper or network call.
-        for action in ("verify-https", "wait-inbox"):
+        for action in ("verify-https", "wait-inbox", "pair"):
             call(program, action, *args, "--https", "other.example.org", ok=False)
             call(program, action, *args[:-3], "changed", *args[-2:], ok=False)
         label = "dev.devkey.tunnel." + mode
@@ -96,7 +98,7 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
         route.write_text(raw.replace(origin, f"http://127.0.0.1:{port}"))
         call(program, "check", *args, ok=False)
         call(program, "check-agent", plist, *args, ok=False)
-        for action in ("verify-https", "wait-inbox"):
+        for action in ("verify-https", "wait-inbox", "pair"):
             call(program, action, *args, ok=False)
         route.write_text(raw)
         call(program, "check-agent", plist, *args)

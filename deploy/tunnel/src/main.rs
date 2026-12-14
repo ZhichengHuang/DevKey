@@ -17,9 +17,10 @@ use std::{
 use zeroize::Zeroizing;
 
 mod agent;
+mod pair;
 mod verify;
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "devkey-tunnel check|probe|verify-https|wait-inbox|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
+const USAGE: &str = "devkey-tunnel check|probe|verify-https|pair|wait-inbox|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
 const UNSAFE: &str =
     "Use absolute, unlinked paths with private files and trusted parent directories.";
 const CREDENTIAL: &str = "Expected a private local tunnel credential for the selected UUID.";
@@ -184,7 +185,7 @@ fn run(action: &str, args: &[OsString]) -> Result<()> {
     }
     if !matches!(
         action,
-        "check" | "probe" | "verify-https" | "wait-inbox" | "run"
+        "check" | "probe" | "pair" | "verify-https" | "wait-inbox" | "run"
     ) {
         return Err(USAGE);
     }
@@ -192,6 +193,9 @@ fn run(action: &str, args: &[OsString]) -> Result<()> {
     if action == "check" {
         println!("Verified private plan and local tunnel credential ID offline.");
         return Ok(());
+    }
+    if action == "pair" {
+        pair::terminal()?;
     }
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err("Live checks and run require Apple Silicon macOS.");
@@ -241,6 +245,14 @@ fn run(action: &str, args: &[OsString]) -> Result<()> {
         }
         Ok(())
     };
+    if action == "pair" {
+        let hint = pair::verified(
+            || pair::read(helper, &home, &bridge),
+            || probe.online(false, recheck).map(|_| ()),
+        )?;
+        recheck()?;
+        return pair::display(&hint);
+    }
     if matches!(action, "verify-https" | "wait-inbox") {
         // Contact only the host from the revalidated plan. An online check
         // must never fall through to connector startup, even on failure.

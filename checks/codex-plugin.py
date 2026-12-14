@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKET = ROOT / "integrations/codex"
 PLUGIN = MARKET / "plugins/devkey"
 ID = "devkey@devkey-local"
-SKILLS = {f"devkey:{name}": Path(f"skills/{name}/SKILL.md") for name in ("devkey", "keys", "need")}
-POLICY = Path("skills/need/agents/openai.yaml")
+SKILLS = {f"devkey:{name}": Path(f"skills/{name}/SKILL.md") for name in ("devkey", "keys", "need", "pair")}
+POLICIES = [Path(f"skills/{name}/agents/openai.yaml") for name in ("need", "pair")]
 OFFLINE = '''model_provider = "devkey-test"
 [model_providers.devkey-test]
 name = "No model requests"
@@ -132,7 +132,7 @@ def verify_selection(home, env, config, installed):
                           for part in item["content"] if part.get("type") == "input_text"]
                 assert prompt in blocks
                 menu = "\n".join(b for b in blocks if b.startswith("<skills_instructions>"))
-                assert "devkey:need" not in menu
+                assert "devkey:need" not in menu and "devkey:pair" not in menu
                 assert ("devkey:keys" in menu) == installed
                 chosen = [b for b in blocks if b.startswith("<skill>")]
                 if installed and name:
@@ -195,11 +195,12 @@ def verify_request(call, home):
 
 def verify(home, helper):
     source = files(PLUGIN)
-    assert set(source) == {Path(".codex-plugin/plugin.json"), POLICY, *SKILLS.values()}
+    assert set(source) == {Path(".codex-plugin/plugin.json"), *POLICIES, *SKILLS.values()}
     manifest = json.loads(source[Path(".codex-plugin/plugin.json")])
     assert set(manifest) == {"name", "version", "description", "license", "homepage", "skills", "interface"}
     assert manifest["skills"] == "./skills/"
-    assert source[POLICY] == b"policy:\n  allow_implicit_invocation: false\n"
+    for policy in POLICIES:
+        assert source[policy] == b"policy:\n  allow_implicit_invocation: false\n"
     assert source[SKILLS["devkey:devkey"]].endswith((ROOT / "devkey/codex/AGENTS.example.md").read_bytes())
     codex = home / "codex"
     codex.mkdir(mode=0o700)
@@ -279,4 +280,4 @@ if __name__ == "__main__":
         sys.exit("Run as a regular user: python3 -I checks/codex-plugin.py HELPER")
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="dk-plugin-") as folder:
         verify(Path(folder).resolve(), Path(sys.argv[1]).resolve(strict=True))
-    print("Verified three Codex skills, explicit need selection, HTTPS request without execution and removal.")
+    print("Verified four Codex skills, explicit need and pair selection, HTTPS request without execution and removal.")

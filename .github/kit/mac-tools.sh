@@ -51,5 +51,6 @@ for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts
   grep -Fx "Identifier=dev.devkey.preview.$tool" "$RUNNER_TEMP/$tool.sign"
 done
 python3 -I checks/tunnel.py "$check"
+CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I checks/pair-terminal.py
 python3 -I .github/kit/check-tools.py "$check"
 (cd "$out" && shasum -a 256 -c SHA256SUMS)

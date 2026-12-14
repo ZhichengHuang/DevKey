@@ -172,6 +172,10 @@ fn encrypted_preview_gate_follows_actual_service_and_bridge_state() {
         credentials: home.join("unused"),
         config: home.join("unused"),
     };
+    let hint = pair::read(&helper, &home, &plan).unwrap();
+    assert_eq!(hint.code(), code.trim());
+    assert_eq!(hint.host(), plan.host);
+    assert!(!hint.system());
     let probe = verify::Probe::new(&helper, &home, &plan);
     std::thread::scope(|scope| {
         let observe = scope.spawn(|| probe.wait_inbox());
