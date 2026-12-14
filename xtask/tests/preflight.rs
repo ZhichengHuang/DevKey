@@ -1,0 +1,51 @@
+// Exercise the public command without credentials or a connected phone.
+use serde_json::Value;
+use std::process::Command;
+
+#[test]
+fn blocked_preflight_is_machine_readable_private_and_never_builds() {
+    let exe = env!("CARGO_BIN_EXE_devkey-xtask");
+    for mode in ["iphone", "release"] {
+        let out = Command::new(exe)
+            .args(["preflight", mode])
+            .env("DEVKEY_IOS_UDID", "not-a-device-private-test")
+            .env(
+                "DEVKEY_IOS_PROFILE",
+                "/Users/private-test/Documents/test.mobileprovision",
+            )
+            .env("DEVKEY_IOS_IDENTITY", "Apple Development: private-test")
+            .env(
+                "DEVKEY_MAC_IDENTITY",
+                "Developer ID Application: private-test",
+            )
+            .env_remove("DEVKEY_APPLE_TEAM_ID")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stderr.is_empty());
+        let raw = String::from_utf8(out.stdout).unwrap();
+        assert!(!raw.contains("private-test"));
+        let data: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(data["schema"], 1);
+        assert_eq!(data["target"], mode);
+        assert_eq!(data["passed"], false);
+        assert!(data.get("next").is_none());
+        assert!(
+            data["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["passed"] == false && v["action"].is_string())
+        );
+    }
+    for args in [
+        &["preflight", "mac-notarize"][..],
+        &["preflight", "preview", "private-test"],
+        &["preflight"],
+    ] {
+        let out = Command::new(exe).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private-test"));
+    }
+}

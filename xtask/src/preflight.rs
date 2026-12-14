@@ -1,0 +1,256 @@
+//! Read-only Apple build and device checks. Never serialize environment
+//! values, subprocess output, device names, signing labels or local paths.
+use crate::{distribution, ios};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+fn probe(bin: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    // Only the local signing checks need information about the developer.
+    for (key, _) in env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"DEVKEY_") {
+            cmd.env_remove(key);
+        }
+    }
+    let out = cmd
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() || out.stdout.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    Some(String::from_utf8(out.stdout).ok()?.trim().into())
+}
+
+fn installed(target: &str) -> bool {
+    let Some(path) = probe("rustc", &["--print", "target-libdir", "--target", target]) else {
+        return false;
+    };
+    Path::new(&path).is_absolute()
+        && fs::read_dir(path).is_ok_and(|items| {
+            items.flatten().any(|file| {
+                let name = file.file_name();
+                let s = name.to_string_lossy();
+                s.starts_with("libstd-") && s.ends_with(".rlib") && file.path().is_file()
+            })
+        })
+}
+
+fn modern_macos(s: &str) -> bool {
+    let mut parts = s.split('.');
+    let Some(major) = parts.next().and_then(|v| v.parse::<u16>().ok()) else {
+        return false;
+    };
+    major >= 14
+        && parts.next().is_some_and(|p| p.parse::<u16>().is_ok())
+        && parts.all(|p| p.parse::<u16>().is_ok())
+}
+fn nsh(s: &str) -> bool {
+    let mut words = s.split_ascii_whitespace();
+    words.next() == Some("nsh") && words.next() == Some("0.9.0")
+}
+fn udid(s: &str) -> bool {
+    (s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        || (s.len() == 25
+            && s.as_bytes()[8] == b'-'
+            && s.bytes()
+                .enumerate()
+                .all(|(i, b)| i == 8 || b.is_ascii_hexdigit()))
+}
+fn connected(raw: &str, expected: &str) -> bool {
+    if !udid(expected) {
+        return false;
+    }
+    let Ok(Value::Array(devices)) = serde_json::from_str(raw) else {
+        return false;
+    };
+    let mut matches = devices.iter().filter(|d| {
+        d["identifier"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(expected))
+    });
+    let Some(device) = matches.next() else {
+        return false;
+    };
+    matches.next().is_none()
+        && device["available"] == true
+        && device["simulator"] == false
+        && device["platform"] == "com.apple.platform.iphoneos"
+        && device["modelCode"]
+            .as_str()
+            .is_some_and(|model| model.starts_with("iPhone"))
+        && device["error"].is_null()
+}
+fn simulator(raw: &str) -> bool {
+    let Ok(data) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    data["devices"].as_object().is_some_and(|sets| {
+        sets.iter().any(|(runtime, devices)| {
+            runtime.starts_with("com.apple.CoreSimulator.SimRuntime.iOS-")
+                && devices.as_array().is_some_and(|items| {
+                    items.iter().any(|d| {
+                        d["isAvailable"] == true
+                            && d["deviceTypeIdentifier"].as_str().is_some_and(|t| {
+                                t.starts_with("com.apple.CoreSimulator.SimDeviceType.iPhone-")
+                            })
+                    })
+                })
+        })
+    })
+}
+
+fn developer_id() -> bool {
+    let Ok(team) = distribution::expected_team() else {
+        return false;
+    };
+    let Ok(name) = distribution::identity(&team) else {
+        return false;
+    };
+    probe(
+        "/usr/bin/security",
+        &["find-identity", "-v", "-p", "codesigning"],
+    )
+    .is_some_and(|identities| ios::select_identity(&identities, &name).is_ok())
+}
+
+fn report(target: &str, apple: bool, mut test: impl FnMut(&str) -> bool) -> Result<Value> {
+    ensure!(
+        matches!(target, "preview" | "release" | "simulator" | "iphone"),
+        "expected preview, simulator, iphone or release"
+    );
+    let mut checks = Vec::new();
+    let mut add = |id: &str, ok: bool, fix: &str| {
+        let mut entry = json!({"check":id,"passed":ok});
+        if !ok {
+            entry["action"] = json!(fix);
+        }
+        checks.push(entry);
+    };
+    add(
+        "apple-silicon",
+        apple,
+        "请在 Apple Silicon Mac 的原生 arm64 终端运行。",
+    );
+    if apple {
+        let mut check = |id: &str, fix: &str| add(id, test(id), fix);
+        check("macos", "需要 macOS 14 或以上版本。");
+        check(
+            "xcode",
+            "在 Xcode 中选择完整的开发工具，完成首次启动并核对 xcodebuild -version。",
+        );
+        check("sdk", "检查所选 Xcode 是否安装了目标平台的 SDK。");
+        check(
+            "rust-target",
+            "按 docs/apple.md 为当前 Rust 工具链安装目标平台的标准库。",
+        );
+        if matches!(target, "simulator" | "iphone") {
+            check("native-shell", "核对 PATH 中的 nsh，需 0.9.0 版。");
+        }
+        match target {
+            "simulator" => check(
+                "iphone-simulator",
+                "在 Xcode 安装 iOS 模拟器运行时，并创建可用的 iPhone 模拟器。",
+            ),
+            "iphone" => {
+                check("team", "核对 DEVKEY_APPLE_TEAM_ID。");
+                check(
+                    "udid",
+                    "从 Xcode 复制真机 Identifier 并在本机设置 DEVKEY_IOS_UDID。",
+                );
+                check(
+                    "development",
+                    "核对 DEVKEY_IOS_ID、DEVKEY_IOS_IDENTITY 和 DEVKEY_IOS_PROFILE，运行 ios-check 查看详细原因。",
+                );
+                check(
+                    "connected",
+                    "连接并解锁指定的 iPhone，检查信任关系和开发者模式，在 Xcode 设备窗口核实设备可用。",
+                );
+            }
+            "release" => {
+                check("team", "核对 DEVKEY_APPLE_TEAM_ID。");
+                check(
+                    "developer-id",
+                    "在本机钥匙串核对唯一有效的 Developer ID Application 身份和私钥，设置 DEVKEY_MAC_IDENTITY。",
+                );
+                check(
+                    "notary-tools",
+                    "核对当前 Xcode 能找到 notarytool 和 stapler。",
+                );
+            }
+            _ => (),
+        }
+    }
+    let passed = checks.iter().all(|entry| entry["passed"] == true);
+    let mut value = json!({"schema":1,"target":target,"passed":passed,"checks":checks,
+        "scope":"仅检查本机构建条件。没有执行签名、公证、安装、配对或网络变更。"});
+    if passed {
+        value["next"] = json!(match target {
+            "preview" => "mac",
+            "release" => "mac-release",
+            "simulator" => "ios-simulator",
+            "iphone" => "ios",
+            _ => unreachable!(),
+        });
+    }
+    Ok(value)
+}
+
+pub fn check(target: &str) -> Result<Value> {
+    let (sdk, triple) = match target {
+        "simulator" => ("iphonesimulator", "aarch64-apple-ios-sim"),
+        "iphone" => ("iphoneos", "aarch64-apple-ios"),
+        _ => ("macosx", crate::TARGET),
+    };
+    let xcrun = |args: &[&str]| probe("/usr/bin/xcrun", args);
+    let device = env::var("DEVKEY_IOS_UDID").unwrap_or_default();
+    report(
+        target,
+        cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        |id| match id {
+            "macos" => {
+                probe("/usr/bin/sw_vers", &["-productVersion"]).is_some_and(|s| modern_macos(&s))
+            }
+            "xcode" => {
+                probe("/usr/bin/xcodebuild", &["-version"]).is_some_and(|s| s.starts_with("Xcode "))
+            }
+            "sdk" => {
+                xcrun(&["--sdk", sdk, "--show-sdk-path"]).is_some_and(|p| Path::new(&p).is_dir())
+            }
+            "rust-target" => installed(triple),
+            "native-shell" => probe("nsh", &["--version"]).is_some_and(|s| nsh(&s)),
+            "iphone-simulator" => xcrun(&["simctl", "list", "devices", "available", "-j"])
+                .is_some_and(|s| simulator(&s)),
+            "team" => distribution::expected_team().is_ok(),
+            "udid" => udid(&device),
+            "development" => {
+                distribution::expected_team().is_ok()
+                    && udid(&device)
+                    && Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .parent()
+                        .and_then(|p| p.canonicalize().ok())
+                        .is_some_and(|p| ios::Device::development_ready(&p))
+            }
+            "connected" => {
+                udid(&device)
+                    && xcrun(&["xcdevice", "list", "--timeout", "5"])
+                        .is_some_and(|s| connected(&s, &device))
+            }
+            "developer-id" => developer_id(),
+            "notary-tools" => ["notarytool", "stapler"]
+                .iter()
+                .all(|bin| xcrun(&["--find", bin]).is_some_and(|p| Path::new(&p).is_file())),
+            _ => false,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests;

@@ -75,7 +75,7 @@ impl Settings {
 // Apple's security find-identity and codesign use SHA-1 as an identity
 // selector. Trust and validity are checked by the platform. After signing
 // we also compare the complete DER leaf with the profile certificate.
-fn select_identity(list: &str, label: &str) -> Result<String> {
+pub(crate) fn select_identity(list: &str, label: &str) -> Result<String> {
     let mut matches = list.lines().filter_map(|line| {
         let (before, name) = line.trim().split_once('"')?;
         let hash = before.split_whitespace().last()?;
@@ -246,7 +246,7 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn check(root: &Path) -> Result<Self> {
+    fn load(root: &Path) -> Result<Self> {
         let settings = Settings::read()?;
         settings.development()?;
         let path =
@@ -276,6 +276,25 @@ impl Device {
             &identity,
             SystemTime::now(),
         )?;
+        Ok(Self {
+            settings,
+            profile,
+            identity,
+            plan,
+        })
+    }
+    // Preflight reports only a boolean, without exporting local profile data.
+    pub(crate) fn development_ready(root: &Path) -> bool {
+        Self::load(root).is_ok_and(|device| {
+            device.plan.kind == "development"
+                && device.settings.team.is_some()
+                && device.settings.device.is_some()
+        })
+    }
+    pub fn check(root: &Path) -> Result<Self> {
+        let device = Self::load(root)?;
+        let plan = &device.plan;
+        let settings = &device.settings;
         println!(
             "iOS {} preflight passed. Expires {}. {}",
             plan.kind,
@@ -290,12 +309,7 @@ impl Device {
             "APNs entitlement: {}",
             settings.push.as_deref().unwrap_or("disabled")
         );
-        Ok(Self {
-            settings,
-            profile,
-            identity,
-            plan,
-        })
+        Ok(device)
     }
 }
 

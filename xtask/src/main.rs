@@ -1,6 +1,7 @@
 //! Apple builds. Only mac-notarize submits to Apple. No installer, key export or root operations.
 mod distribution;
 mod ios;
+mod preflight;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -134,6 +135,18 @@ fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let mode = args.next().unwrap_or_default();
     let mode = mode.to_str().context("invalid mode")?;
+    if mode == "preflight" {
+        let target = args
+            .next()
+            .context("expected preview, simulator, iphone or release")?;
+        ensure!(args.next().is_none(), "unexpected arguments");
+        let report = preflight::check(target.to_str().context("invalid target")?)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if report["passed"] != true {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     let input = match mode {
         "mac" | "mac-release" | "ios" | "ios-check" | "ios-simulator" => None,
         "mac-preview-check"
@@ -144,7 +157,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected mac, mac-release, ios-check, ios, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
+            "expected preflight TARGET, mac, mac-release, ios-check, ios, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");
