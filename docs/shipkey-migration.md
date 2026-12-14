@@ -1,6 +1,6 @@
 # ShipKey 迁移进度
 
-核对日期为 2026 年 12 月 14 日。上游基线是 [ShipKey 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)，核对时与其 main 一致。对照 [DevKey 676519f](https://github.com/ZhichengHuang/DevKey/tree/676519f)。iOS 客户端和插件按上游主仓公开说明对照，未逐屏核对独立仓库。
+核对日期为 2026 年 12 月 15 日（北京时间）。对照 [DevKey d0fbe0d](https://github.com/ZhichengHuang/DevKey/tree/d0fbe0d) 与 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 9c0b38d](https://github.com/chekusu/shipkey-ios/tree/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
@@ -28,6 +28,32 @@
 | [devkey_deploy](deploy-status.md) | check_deploy | 只查询预先指定的 ShipKey 签发站点和 GitHub 仓库，尚未与实际签发站点联调。此工具本身不能批准、签发或上线 |
 
 可在源码根目录用 Codex CLI 0.177.3 执行 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture`。核对三段工具清单和测试结果。完整差异见[迁移验收表](acceptance.md#shipkey-迁移)。
+
+## iPhone 上还能做哪些事
+
+| ShipKey iOS 的入口 | DevKey 对应进度 |
+| --- | --- |
+| [授权、部署、设备配对、节点初始化四类 HTTPS 链接](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/ApprovalLink.swift) | [扫码核对 Mac](bridge.md#扫码连接-mac)可打开 DevKey 专用配对页，支持保存最多 8 条连接。原版四类链接不能直接导入。发布审批另走离线流程 |
+| [系统 Passkey 和本机审批密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | [iOS 签名代码](../phone/src/enclave.rs)使用 Secure Enclave 和当前生物识别集合。缺少系统 Passkey 选择、第三方密码管理器作为签名来源，以及原版签发服务的挑战验证。真机生物识别待测 |
+| [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 能在已配对 Mac 间切换，核实最近决定和恢复结果。账号服务有独立的模型授权流程。缺少跨站统一收件箱、完整历史、产品令牌审批和节点邀请安装 |
+| [登记、解除和移除其他设备](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/DeviceClient.swift) | [Mac 端撤销和换机](devices.md)已有流程。同一服务还不能用多部审批手机统一管理。注销账号会话不会解除 Mac 配对 |
+| [连接密钥库、断开和规划服务商密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/Views/VaultView.swift) | Mac 有本地字段管理和轮换计划，尚无手机端连接密钥库并自动同步网关的流程。[上游说明](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/README.md)也将自动创建服务商密钥的 Agent 列为未完成，不能凭界面推断端到端可用 |
+
+## Agent 插件的 7 个快捷命令
+
+这 7 个入口来自 [Claude Code 插件命令目录](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843/plugins/shipkey/commands)。[DevKey 的 Codex 插件](codex-plugin.md)提供本机操作说明，下面列出能完成的相似任务。没有注册这些原版快捷命令。
+
+| 原版命令 | DevKey 当前做到哪一步 |
+| --- | --- |
+| keys | 可以核对当前连接的授权与回执，不能自动领取并复用原版环境令牌 |
+| approve-link | 可以按核对码选择待办，尚不能把原版链接、编号或日志转换为手机审批二维码 |
+| app | 有[安装预检和指定设备开发安装](apple.md#从终端安装到指定-iphone)，缺手机分发入口和通用链接可用性检查 |
+| pair | Mac 可生成本机桥的配对码，尚无插件内的签发站点配对流程 |
+| gateway | 有自托管模板和限定场景的连通检查，缺少自动发现签发方及网关、按授权列出服务地址 |
+| need | 可为已登记的具体操作申请权限和补充理由，尚不能给整个云环境追加长期能力 |
+| cloud-setup | 有本机 Codex 插件、独立服务部署说明，缺少针对各类云容器的自动初始化和续期 |
+
+另见[插件执行脚本](https://github.com/chekusu/shipkey-agent-plugin/blob/b877c61e9cc47b3305494831db7303a4023a4843/plugins/shipkey/skills/shipkey/shipkey-agent.mjs)。它还包括为子进程准备临时授权环境、设置远程 MCP 和提交密钥池变更等命令。DevKey 的密钥池检查、请求签名和本地 Codex 配置只覆盖其中部分步骤。
 
 ## 8 个密钥管理命令的实际范围
 
