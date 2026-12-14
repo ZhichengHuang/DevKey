@@ -23,7 +23,7 @@ matching_runs() {
 
 # A pending run can justify waiting. Only the success query can select bytes.
 match_build() {
-  local workflow="$1" prefix="$2" run sha item
+  local workflow="$1" prefix="$2" run sha item grace=0
   shift 2
   while true; do
     matching_runs "$workflow" pending "$@" > "$work/pending"
@@ -36,8 +36,18 @@ match_build() {
       printf '%s %s %s\n' "$run" "$sha" "$item" > "$work/selected"
       return 0
     done < "$work/runs"
-    if [[ ! -s "$work/pending" || $((SECONDS + 30)) -gt $match_deadline ]]; then
+    # The active run can disappear before the filtered success list or
+    # artifact index is updated. Retry only after observing a matching run.
+    if [[ -s "$work/pending" ]]; then
+      grace=2
+    elif (( grace > 0 )); then
+      grace=$((grace - 1))
+    else
       echo "::error::No matching verified artifact. Run $workflow.yml on main, then repeat this job."
+      exit 1
+    fi
+    if (( SECONDS + 30 > match_deadline )); then
+      echo "::error::Timed out waiting for a verified artifact. Run $workflow.yml on main, then repeat this job."
       exit 1
     fi
     echo "Waiting for a matching $workflow.yml build. Checking again in 30 seconds."

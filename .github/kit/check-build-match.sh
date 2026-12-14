@@ -10,20 +10,32 @@ digest="sha256:$(printf '%064d' 1)"
 base=$(mktemp -d)
 sleep() {
   test "$1" = 30
-  test "$scenario" = delayed
-  test ! -e "$work/waited"
-  touch "$work/waited"
+  case "$scenario" in
+    delayed) test "$polls" = 0 ;;
+    lag|never) test "$polls" -lt 3 ;;
+    *) return 1 ;;
+  esac
+  polls=$((polls + 1))
+  echo "$polls" > "$work/waited"
 }
 gh() {
   case "$2" in
     */runs/22/artifacts)
+      if [[ "$scenario" == never || "$scenario" == lag && "$polls" == 2 ]]; then
+        echo '{"artifacts":[]}'
+        return
+      fi
       jq -nc --arg name "Example-$head" --arg digest "$digest" --arg scenario "$scenario" '
         {artifacts:[{id:33,name:$name,digest:$digest,expired:($scenario=="expired")}]}
         | if $scenario=="duplicate" then .artifacts += .artifacts else . end'
       ;;
     */workflows/check.yml/runs\?*)
       local state=completed result=success branch=main repo=$GITHUB_REPOSITORY
-      if [[ "$scenario" = delayed && ! -e "$work/waited" || "$scenario" = timeout ]]; then
+      if [[ "$scenario" == lag && "$polls" == 1 && "$2" == *status=success* ]]; then
+        echo '{"workflow_runs":[]}'
+        return
+      fi
+      if [[ "$scenario" =~ ^(delayed|lag|never)$ && "$polls" == 0 || "$scenario" = timeout ]]; then
         state=queued
         result=null
       elif [[ "$scenario" = failure ]]; then result=failure
@@ -39,7 +51,7 @@ gh() {
     *) return 2 ;;
   esac
 }
-for scenario in completed delayed timeout failure fork branch expired duplicate error; do
+for scenario in completed delayed lag never timeout failure fork branch expired duplicate error; do
   work="$base/$scenario"
   mkdir "$work"
   # Execute in a fresh shell so testing the exit status cannot disable errexit.
@@ -48,18 +60,21 @@ for scenario in completed delayed timeout failure fork branch expired duplicate 
   set +e
   bash -euo pipefail -c '
     source .github/kit/match-build.sh
+    polls=0
     if [[ "$scenario" == timeout ]]; then match_deadline=$SECONDS; fi
     match_build check Example devkey' > "$work/log"
   code=$?
   set -e
   case "$scenario" in
-    completed|delayed)
+    completed|delayed|lag)
       test "$code" = 0
       read -r run sha artifact hash < "$work/selected"
       test "$run $sha $artifact $hash" = "22 $head 33 $digest"
-      if [[ "$scenario" = delayed ]]; then test -f "$work/waited"; fi
+      if [[ "$scenario" = delayed ]]; then test "$(cat "$work/waited")" = 1; fi
+      if [[ "$scenario" = lag ]]; then test "$(cat "$work/waited")" = 3; fi
       ;;
     *) test "$code" != 0; test ! -e "$work/selected" ;;
   esac
+  if [[ "$scenario" = never ]]; then test "$(cat "$work/waited")" = 3; fi
 done
 echo 'Verified build matching, bounded queue handling and refusal of unverified artifacts.'
