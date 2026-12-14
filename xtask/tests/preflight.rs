@@ -49,3 +49,28 @@ fn blocked_preflight_is_machine_readable_private_and_never_builds() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("private-test"));
     }
 }
+
+#[test]
+fn ios_install_rejects_external_inputs_and_noninteractive_use_before_building() {
+    let exe = env!("CARGO_BIN_EXE_devkey-xtask");
+    for args in [
+        &["ios-install"][..],
+        &["ios-install", "private-test.ipa"],
+        &["ios-install", "--yes"],
+    ] {
+        let out = Command::new(exe)
+            .args(args)
+            .env("DEVKEY_IOS_UDID", "private-test")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(!error.contains("private-test"));
+        assert!(
+            error.contains("unexpected arguments")
+                || error.contains("interactive Mac terminal")
+                || error.contains("require a Mac")
+        );
+    }
+}

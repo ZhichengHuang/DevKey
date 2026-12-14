@@ -56,7 +56,7 @@ fn nsh(s: &str) -> bool {
     let mut words = s.split_ascii_whitespace();
     words.next() == Some("nsh") && words.next() == Some("0.9.0")
 }
-fn udid(s: &str) -> bool {
+pub(crate) fn udid(s: &str) -> bool {
     (s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         || (s.len() == 25
             && s.as_bytes()[8] == b'-'
@@ -64,7 +64,7 @@ fn udid(s: &str) -> bool {
                 .enumerate()
                 .all(|(i, b)| i == 8 || b.is_ascii_hexdigit()))
 }
-fn connected(raw: &str, expected: &str) -> bool {
+pub(crate) fn connected(raw: &str, expected: &str) -> bool {
     if !udid(expected) {
         return false;
     }

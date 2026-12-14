@@ -1,4 +1,4 @@
-//! Apple builds. Only mac-notarize submits to Apple. No installer, key export or root operations.
+//! Apple builds. Only mac-notarize submits to Apple. Only ios-install writes to a phone. No key export or root operations.
 mod distribution;
 mod ios;
 mod preflight;
@@ -148,7 +148,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let input = match mode {
-        "mac" | "mac-release" | "ios" | "ios-check" | "ios-simulator" => None,
+        "mac" | "mac-release" | "ios" | "ios-check" | "ios-install" | "ios-simulator" => None,
         "mac-preview-check"
         | "mac-candidate-check"
         | "mac-verify"
@@ -157,7 +157,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected preflight TARGET, mac, mac-release, ios-check, ios, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
+            "expected preflight TARGET, mac, mac-release, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");
@@ -183,7 +183,10 @@ fn main() -> Result<()> {
         .parent()
         .unwrap()
         .canonicalize()?;
-    let device = matches!(mode, "ios" | "ios-check")
+    if mode == "ios-install" {
+        ios::install::ready()?;
+    }
+    let device = matches!(mode, "ios" | "ios-check" | "ios-install")
         .then(|| ios::Device::check(&root))
         .transpose()?;
     if mode == "ios-check" {
@@ -203,7 +206,12 @@ fn main() -> Result<()> {
         "mac-notarize" | "mac-finalize" => {
             distribution::finalize(input.as_deref().unwrap(), &dir, mode == "mac-notarize")
         }
-        _ => ios::package(&root, &dir, device),
+        "ios-install" => ios::install::build_and_install(
+            &root,
+            &dir,
+            device.context("missing development signing")?,
+        ),
+        _ => ios::package(&root, &dir, device.as_ref()),
     }
 }
 

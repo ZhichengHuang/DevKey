@@ -1,5 +1,6 @@
 //! Device signing stays local. The provisioning profile is a ceiling on
 //! privileges, not the set of entitlements to copy into the executable.
+pub(crate) mod install;
 use crate::{distribution, run};
 use anyhow::{Context, Result, bail, ensure};
 use plist::{Dictionary, Value};
@@ -35,6 +36,7 @@ fn optional(key: &str) -> Result<Option<String>> {
     }
 }
 
+#[derive(PartialEq)]
 struct Settings {
     id: String,
     identity: String,
@@ -110,6 +112,7 @@ fn strings<'a>(dict: &'a Dictionary, field: &str) -> Result<Vec<&'a str>> {
         .collect()
 }
 
+#[derive(PartialEq)]
 struct Plan {
     kind: &'static str,
     expires: SystemTime,
@@ -238,6 +241,7 @@ fn plan(
     })
 }
 
+#[derive(PartialEq)]
 pub struct Device {
     settings: Settings,
     profile: Vec<u8>,
@@ -420,7 +424,7 @@ fn sign_and_archive(dir: &Path, identity: &str, rights: &Value) -> Result<PathBu
     Ok(restored)
 }
 
-pub fn package(root: &Path, dir: &Path, device: Option<Device>) -> Result<()> {
+pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<()> {
     let mut cmd = Command::new("nsh");
     for name in [
         "DEVKEY_IOS_UDID",
