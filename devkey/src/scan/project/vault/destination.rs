@@ -3,7 +3,10 @@
 //! Never read a value from a vault, spawn a CLI or treat a name match as sync.
 use super::*;
 
+mod status;
+pub(super) use status::run as project_status;
 mod rotation;
+const LIMIT_TARGETS: usize = 128;
 pub(super) use rotation::run as rotation;
 
 const MAPPING: &str = "Check the selected target in shipkey.json. Use an exact destination, distinct names and configured fields from this environment.";
@@ -71,6 +74,10 @@ impl Target {
             .read_to_end(&mut buf)?;
         ensure!(buf.len() <= LIMIT, INPUT);
         let json = draft::unique_json(&buf)?;
+        self.parse_inventory(&json)
+    }
+
+    fn parse_inventory(self, json: &Value) -> Result<BTreeSet<String>> {
         let rows = json.as_array().context(INPUT)?;
         ensure!(rows.len() <= MAX_ROWS, INPUT);
         let mut seen = BTreeSet::new();
@@ -178,6 +185,57 @@ fn select(
         direct,
         fields: used.len(),
     })
+}
+
+struct Configured<'a> {
+    kind: &'static str,
+    target: Target,
+    dest: &'a str,
+    index: usize,
+    selection: Selection,
+}
+
+fn configured<'a>(
+    config: &'a Value,
+    backend: Backend,
+    env: &str,
+    plan: &Plan<'_>,
+) -> Result<Vec<Configured<'a>>> {
+    let mut result = Vec::new();
+    if let Some(groups) = config.get("targets") {
+        ensure!(
+            groups.as_object().is_some_and(|m| m
+                .keys()
+                .all(|k| matches!(k.as_str(), "github" | "cloudflare"))),
+            MAPPING
+        );
+        let mut total = 0;
+        for kind in ["github", "cloudflare"] {
+            let Some(group) = groups.get(kind) else {
+                continue;
+            };
+            let mut destinations = group
+                .as_object()
+                .context(MAPPING)?
+                .keys()
+                .collect::<Vec<_>>();
+            total += destinations.len();
+            ensure!(total <= LIMIT_TARGETS, MAPPING);
+            destinations.sort_unstable();
+            for (i, dest) in destinations.into_iter().enumerate() {
+                let target = Target::select(kind, dest)?;
+                let selection = select(config, backend, env, plan, kind, dest, target)?;
+                result.push(Configured {
+                    kind,
+                    target,
+                    dest,
+                    index: i + 1,
+                    selection,
+                });
+            }
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn run(audit: bool, env: &str, kind: &str, dest: &str) -> Result<()> {

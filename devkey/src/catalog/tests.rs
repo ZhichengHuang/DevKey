@@ -326,7 +326,7 @@ fn phone_gateway_cannot_downgrade_or_extend_a_read() {
     ] {
         let mut cfg = gateway_policy();
         cfg["phoneGateway"] = bad;
-        assert!(serde_json::from_value::<Policy>(cfg).is_ok_and(|p| p.valid()) == false);
+        assert!(!serde_json::from_value::<Policy>(cfg).is_ok_and(|p| p.valid()));
     }
     let mut cfg = gateway_policy();
     cfg["providers"] = json!(["openai", "anthropic"]);

@@ -69,24 +69,48 @@ fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
         grouped(&buf, config["project"].as_str().context(LIST)?, env)?
     } else {
         input = draft::unique_json(&buf)?;
-        let rows = input.as_array().context(LIST)?;
-        ensure!(rows.len() <= MAX_ROWS, LIST);
-        let mut pairs = Vec::new();
-        for row in rows {
-            ensure!(
-                row.as_object().is_some_and(|m| m.len() == 5)
-                    && row["vault"] == config["vault"]
-                    && row["project"] == config["project"]
-                    && row["env"] == env,
-                LIST
-            );
-            pairs.push((
-                row["provider"].as_str().context(LIST)?,
-                row["field"].as_str().context(LIST)?,
-            ));
-        }
-        pairs
+        json_pairs(&input, &config, env)?
     };
+    let inventory = compare(pairs, backend, &plan, !from_cli)?;
+    ensure!(active()?.0 == config, LIST);
+    Ok((inventory.report, inventory.unmatched.is_empty()))
+}
+
+pub(super) fn json_pairs<'a>(
+    input: &'a Value,
+    config: &Value,
+    env: &str,
+) -> Result<Vec<(&'a str, &'a str)>> {
+    let rows = input.as_array().context(LIST)?;
+    ensure!(rows.len() <= MAX_ROWS, LIST);
+    let mut pairs = Vec::new();
+    for row in rows {
+        ensure!(
+            row.as_object().is_some_and(|m| m.len() == 5)
+                && row["vault"] == config["vault"]
+                && row["project"] == config["project"]
+                && row["env"] == env,
+            LIST
+        );
+        pairs.push((
+            row["provider"].as_str().context(LIST)?,
+            row["field"].as_str().context(LIST)?,
+        ));
+    }
+    Ok(pairs)
+}
+
+pub(super) struct Inventory {
+    pub report: Value,
+    pub unmatched: BTreeSet<usize>,
+}
+
+pub(super) fn compare(
+    pairs: Vec<(&str, &str)>,
+    backend: Backend,
+    plan: &Plan<'_>,
+    vault_compared: bool,
+) -> Result<Inventory> {
     let mut names = BTreeMap::<&str, BTreeSet<&str>>::new();
     let mut additional = 0;
     for (item, field) in pairs {
@@ -112,14 +136,19 @@ fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
             _ => matched += 1,
         }
     }
-    ensure!(active()?.0 == config, LIST);
-    Ok((
-        json!({"backend":backend.name(),"requiredFields":plan.assignments.len(),
+    let unmatched = missing
+        .iter()
+        .chain(&wrong)
+        .chain(&ambiguous)
+        .copied()
+        .collect();
+    Ok(Inventory {
+        unmatched,
+        report: json!({"backend":backend.name(),"requiredFields":plan.assignments.len(),
         "matchedFields":matched,"missingPositions":missing,"wrongItemPositions":wrong,
         "ambiguousPositions":ambiguous,"additionalEntries":additional,
-        "vaultNameCompared":!from_cli,"sourceVerified":false,"valuesVerified":false,"changed":false}),
-        matched == plan.assignments.len(),
-    ))
+        "vaultNameCompared":vault_compared,"sourceVerified":false,"valuesVerified":false,"changed":false}),
+    })
 }
 
 pub(super) fn inventory(env: &str, from_cli: bool) -> Result<()> {

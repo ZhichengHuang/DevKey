@@ -1231,3 +1231,163 @@ fn multi_field_item_edits_require_a_local_terminal_without_disclosing_input() {
         }
     }
 }
+
+fn status_case() -> (Value, Value) {
+    let mut config = sample();
+    config["targets"] = json!({
+        "github":{"example/two":["KEY_NAME"],"example/one":{
+            "SECOND":"A_CANARY","FIRST":"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME",
+            "ALT":"KEY_NAME"}},
+        "cloudflare":{"worker-canary":["KEY_NAME","A_CANARY"]}
+    });
+    let fields: Vec<_> = ["KEY_NAME","A_CANARY"].iter().map(|field|
+        json!({"vault":"Demo Vault","project":"sample-app","env":"dev","provider":"Sample Test API","field":field})).collect();
+    (
+        config,
+        json!({"vault":"Demo Vault","project":"sample-app","env":"dev","backend":"1password","fields":fields,
+        "targets":{"github":{"example/one":[{"name":"second"},{"name":"first"},{"name":"alt"}],"example/two":[{"name":"KEY_NAME"}]},
+            "cloudflare":{"worker-canary":[{"name":"KEY_NAME","type":"secret_text"},{"name":"A_CANARY","type":"secret_text"}]}}}),
+    )
+}
+
+const PROJECT_STATUS: &[&str] = &["project-status", "dev"];
+
+fn project_report(p: &Project, input: &Value, ok: bool) -> Value {
+    serde_json::from_slice(
+        &p.run(PROJECT_STATUS, &serde_json::to_vec(input).unwrap(), ok)
+            .stdout,
+    )
+    .unwrap()
+}
+
+#[test]
+fn project_status_follows_aliases_and_attributes_vault_and_destination_gaps_separately() {
+    let p = Project::new();
+    let (config, mut input) = status_case();
+    p.configure(&config);
+    let full = project_report(&p, &input, true);
+    assert_eq!(full["allRequiredNamesMatched"], true);
+    assert_eq!(full["valuesVerified"], false);
+    assert_eq!(full["sourceIdentityVerified"], false);
+    assert_eq!(full["changed"], false);
+    assert_eq!(
+        full["destinations"][0]["sourceFieldPositions"],
+        json!([2, 2, 1])
+    );
+    assert_eq!(full["destinations"][1]["destinationPosition"], 2);
+    assert_eq!(full["destinations"][2]["target"], "cloudflare");
+    input["fields"][0]["provider"] = json!("Different");
+    input["targets"]["cloudflare"]["worker-canary"][1]["name"] = json!("a_canary");
+    let gaps = project_report(&p, &input, false);
+    assert_eq!(gaps["knownGaps"], true);
+    assert_eq!(gaps["allListsSupplied"], true);
+    assert_eq!(gaps["inventory"]["wrongItemPositions"], json!([2]));
+    assert_eq!(
+        gaps["destinations"][0]["unmatchedSourcePositions"],
+        json!([1, 2])
+    );
+    assert_eq!(
+        gaps["destinations"][1]["unmatchedSourcePositions"],
+        json!([1])
+    );
+    assert_eq!(gaps["destinations"][2]["missingPositions"], json!([2]));
+    assert_eq!(gaps["destinations"][2]["additionalNames"], 1);
+    let other = status_case().1["fields"][0].clone();
+    input["fields"].as_array_mut().unwrap().push(other);
+    assert_eq!(
+        project_report(&p, &input, false)["inventory"]["ambiguousPositions"],
+        json!([2])
+    );
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
+}
+
+#[test]
+fn project_status_distinguishes_unknown_from_empty_on_both_sides() {
+    let p = Project::new();
+    let (config, mut input) = status_case();
+    p.configure(&config);
+    input["fields"] = Value::Null;
+    input["targets"]["github"]
+        .as_object_mut()
+        .unwrap()
+        .remove("example/one");
+    let unknown = project_report(&p, &input, false);
+    assert_eq!(unknown["knownGaps"], false);
+    assert_eq!(unknown["allListsSupplied"], false);
+    assert!(unknown["inventory"].is_null());
+    assert!(unknown["destinations"][0]["missingPositions"].is_null());
+    assert!(unknown["destinations"][1]["unmatchedSourcePositions"].is_null());
+    input["fields"] = json!([]);
+    input["targets"]["github"]["example/one"] = json!([]);
+    let empty = project_report(&p, &input, false);
+    assert_eq!(empty["knownGaps"], true);
+    assert_eq!(empty["allListsSupplied"], true);
+    assert_eq!(empty["inventory"]["missingPositions"], json!([1, 2]));
+    assert_eq!(
+        empty["destinations"][0]["missingPositions"],
+        json!([1, 2, 3])
+    );
+}
+
+#[test]
+fn project_status_rejects_bad_scope_unexpected_fields_and_ambiguous_names_without_output() {
+    let p = Project::new();
+    let (mut config, input) = status_case();
+    p.configure(&config);
+    for (key, value) in [
+        ("env", "prod"),
+        ("project", "other"),
+        ("backend", "bitwarden"),
+        ("vault", "wrong"),
+        ("value", "CANARY"),
+    ] {
+        let mut bad = input.clone();
+        bad[key] = json!(value);
+        assert!(
+            p.run(PROJECT_STATUS, bad.to_string().as_bytes(), false)
+                .stdout
+                .is_empty()
+        );
+    }
+    for (pointer, value) in [
+        ("/fields/1/env", json!("prod")),
+        ("/fields/0", json!({"value":"CANARY"})),
+        (
+            "/targets/github/example~1two",
+            json!([{"name":"key_name"},{"name":"KEY_NAME"}]),
+        ),
+        (
+            "/targets/cloudflare/worker-canary",
+            json!([{"name":"A_CANARY","type":"secret_text","value":"CANARY"}]),
+        ),
+        ("/targets/github", json!({"example/extra":[]})),
+    ] {
+        let mut bad = input.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert!(
+            p.run(PROJECT_STATUS, bad.to_string().as_bytes(), false)
+                .stdout
+                .is_empty()
+        );
+    }
+    let duplicate = input.to_string().replacen('{', r#"{"env":"dev","#, 1);
+    assert!(
+        p.run(PROJECT_STATUS, duplicate.as_bytes(), false)
+            .stdout
+            .is_empty()
+    );
+    let large = format!("{input}{}", " ".repeat(128 * 1024));
+    assert!(
+        p.run(PROJECT_STATUS, large.as_bytes(), false)
+            .stdout
+            .is_empty()
+    );
+    config["targets"]["github"]["example/one"]["FIRST"] =
+        json!("op://Demo Vault/Sample Test API/sample-app-prod/KEY_NAME");
+    p.configure(&config);
+    assert!(
+        p.run(PROJECT_STATUS, input.to_string().as_bytes(), false)
+            .stdout
+            .is_empty()
+    );
+}

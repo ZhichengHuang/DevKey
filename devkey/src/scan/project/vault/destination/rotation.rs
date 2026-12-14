@@ -11,7 +11,6 @@ const JOURNAL: &str = ".devkey-rotation.json";
 const INVALID_ROTATION: &str = "Check the field, environment, rotation config and every target mapping. Use --manual for a separate manual replacement.";
 const STALE: &str = "Check the private rotation record, project, mode and configuration. Preserve any existing record. No automatic recovery or remote changes.";
 const STEP: &str = "Unexpected or repeated rotation step. Recheck the run and remaining steps. For target steps supply a complete name inventory.";
-const LIMIT_TARGETS: usize = 128;
 
 struct Destination {
     kind: Target,
@@ -81,48 +80,23 @@ fn scope(config: &Value, backend: Backend, env: &str, field: &str, manual: bool)
     let plan = plan(config, backend, env)?;
     let (immediate, admin, account) = spec(config, &plan, field, manual)?;
     let mut targets = Vec::new();
-    if let Some(groups) = config.get("targets") {
-        ensure!(
-            groups.as_object().is_some_and(|m| m
-                .keys()
-                .all(|k| matches!(k.as_str(), "github" | "cloudflare"))),
-            INVALID_ROTATION
-        );
-        let mut total = 0;
-        for kind in ["github", "cloudflare"] {
-            let Some(group) = groups.get(kind) else {
-                continue;
-            };
-            let mut destinations = group
-                .as_object()
-                .context(INVALID_ROTATION)?
-                .keys()
-                .collect::<Vec<_>>();
-            total += destinations.len();
-            ensure!(total <= LIMIT_TARGETS, INVALID_ROTATION);
-            destinations.sort_unstable();
-            for (i, dest) in destinations.into_iter().enumerate() {
-                let target = Target::select(kind, dest)?;
-                let selection = select(config, backend, env, &plan, kind, dest, target)?;
-                let mut positions = Vec::new();
-                let mut names = Vec::new();
-                for (pos, (source, name)) in
-                    selection.sources.iter().zip(selection.names).enumerate()
-                {
-                    if source == field {
-                        positions.push(pos + 1);
-                        names.push(name)
-                    }
-                }
-                if !names.is_empty() {
-                    targets.push(Destination {
-                        kind: target,
-                        index: i + 1,
-                        positions,
-                        names,
-                    })
-                }
+    for entry in configured(config, backend, env, &plan)? {
+        let selection = entry.selection;
+        let mut positions = Vec::new();
+        let mut names = Vec::new();
+        for (pos, (source, name)) in selection.sources.iter().zip(selection.names).enumerate() {
+            if source == field {
+                positions.push(pos + 1);
+                names.push(name)
             }
+        }
+        if !names.is_empty() {
+            targets.push(Destination {
+                kind: entry.target,
+                index: entry.index,
+                positions,
+                names,
+            })
         }
     }
     let dir = fs::metadata(".")?;
