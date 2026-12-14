@@ -134,8 +134,11 @@ jobs:
           }
           wrangler d1 migrations apply "$db" --local --config wrangler.local.toml --persist-to "$scratch/d1"
           start_worker open
-          a="$("$proof" --sessions)"
-          b="$("$proof" --sessions)"
+          coproc RESTORE_PAIR { "$proof" --restore-pair; }
+          pair_pid=$RESTORE_PAIR_PID
+          exec {pair_out}<&"${RESTORE_PAIR[0]}" {pair_in}>&"${RESTORE_PAIR[1]}"
+          read -r -t 15 a <&"$pair_out"
+          read -r -t 15 b <&"$pair_out"
           alice="$(jq -c .registration <<<"$a")"
           bob="$(jq -c .registration <<<"$b")"
           session "$a" 1 403
@@ -243,8 +246,22 @@ jobs:
           post '{}' 403 me "$b1"
           post '{}' 403 me "$(secret "$b" 3)"
           post '{}' 403 me "$(secret "$a" 4)"
-          post "$bob" 403
-          post "$alice" 200
+          # Session checks above require the original proofs. Re-sign only the
+          # registration checks so a slow D1 restore cannot mask a disabled user.
+          age=$(( $(date +%s) - $(jq -er .timestamp <<<"$alice") ))
+          if (( age > 90 )); then
+            post "$alice" 403
+            echo "Expired pre-restore registration proof rejected."
+          fi
+          printf 'refresh\n' >&"$pair_in"
+          read -r -t 15 fresh_a <&"$pair_out"
+          read -r -t 15 fresh_b <&"$pair_out"
+          wait "$pair_pid"
+          exec {pair_in}>&- {pair_out}<&-
+          test "$(jq -er .public_key <<<"$alice")" = "$(jq -er .public_key <<<"$fresh_a")"
+          test "$(jq -er .public_key <<<"$bob")" = "$(jq -er .public_key <<<"$fresh_b")"
+          post "$fresh_b" 403
+          post "$fresh_a" 200
           test "$(jq -r .account_id "$scratch/response")" = "$first"
           echo "Local D1 restore preserved accounts and rejected old sessions."
           stop_worker

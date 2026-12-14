@@ -1,4 +1,4 @@
-//! Mint a single ephemeral proof for the local Wrangler integration test.
+//! Mint ephemeral proofs for the local Wrangler integration test.
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -9,8 +9,30 @@ use rand_core::RngCore;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
+    let mode = std::env::args().nth(1);
+    if mode.as_deref() == Some("--restore-pair") {
+        // A restore can take longer than a proof's lifetime. Keep both keys in
+        // this process, then sign new proofs for the same two local accounts.
+        let a = SigningKey::random(&mut rand_core::OsRng);
+        let b = SigningKey::random(&mut rand_core::OsRng);
+        emit(&a, true);
+        emit(&b, true);
+        let mut command = String::new();
+        std::io::stdin().read_line(&mut command).unwrap();
+        if command == "refresh\n" {
+            emit(&a, false);
+            emit(&b, false);
+        }
+        return;
+    }
+    emit(
+        &SigningKey::random(&mut rand_core::OsRng),
+        mode.as_deref() == Some("--sessions"),
+    );
+}
+
+fn emit(key: &SigningKey, sessions: bool) {
     let origin = "https://127.0.0.1:8989";
-    let key = SigningKey::random(&mut rand_core::OsRng);
     let public_key = STANDARD.encode(key.verifying_key().to_encoded_point(false).as_bytes());
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -22,7 +44,7 @@ fn main() {
         timestamp,
         signature: STANDARD.encode(sig.to_der()),
     };
-    if std::env::args().nth(1).as_deref() == Some("--sessions") {
+    if sessions {
         // Local test harness only. No long-term secret is written to disk.
         let session = |enroll| {
             let mut bytes = [0; 32];
