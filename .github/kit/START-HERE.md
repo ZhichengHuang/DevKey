@@ -164,6 +164,8 @@ codesign --verify --strict --deep MacPreview/DevKey.app
 cargo run --manifest-path source/xtask/Cargo.toml --locked -- mac-preview-check MacPreview/DevKey.app
 ```
 
+   如果另行取得签名、公证并装订的正式版，请按 source/docs/release.md 验证。先用 mac-verify 取得可信下载副本的 bundle-sha256，再用 mac-installed-check 检查安装路径和权限。指定 DEVKEY_BUNDLE_SHA256 并确认 reviewed-digest matched 才能核实安装内容与下载副本一致。此处的 DevKey-Mac.zip 仅供预览，无法通过正式版检查。
+
 2. 先在 Xcode Simulator 里启动一台空白 iPhone 模拟器，再运行以下命令。也可以直接查看首次启动截图 DevKey-Simulator.png 和模拟链接核对截图 DevKey-Pairing.png，后者只用了示例域名和公开测试密钥。模拟器应用无法安装到真机，不能用于 Face ID 或 Secure Enclave 验收。
 
 ```sh

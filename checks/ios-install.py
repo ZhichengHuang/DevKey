@@ -38,7 +38,13 @@ def build(checkout, tmp):
         mock.write_text("#!" + sys.executable + " -I\n" + FAKE)
         mock.chmod(0o700)
     # Use the production signing and install modules, substituting only external tool paths.
-    for name in ["ios.rs", "ios/install.rs", "preflight.rs", "distribution.rs"]:
+    for name in [
+        "ios.rs",
+        "ios/install.rs",
+        "preflight.rs",
+        "distribution.rs",
+        "distribution/installed.rs",
+    ]:
         file = source / name
         file.parent.mkdir(exist_ok=True)
         text = (checkout / "xtask/src" / name).read_text()
