@@ -7,6 +7,10 @@ stage=$(mktemp -d "$RUNNER_TEMP/mac-tools.XXXXXXXX")
 out="$RUNNER_TEMP/verified-tools"
 mkdir "$out"
 cp .github/kit/MAC-TOOLS.md "$stage/README.md"
+cp deploy/README.md "$stage/SITE.md"
+cp deploy/admin/README.md "$stage/ACCOUNTS.md"
+cargo build --locked --manifest-path deploy/admin/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
+cargo build --locked --offline --manifest-path deploy/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
 cp deploy/grant/REVIEWED.md "$stage/"
 cp deploy/grant/README.md "$stage/GRANT.md"
 cp deploy/review/README.md "$stage/REVIEW.md"
@@ -15,13 +19,13 @@ cargo build --locked --manifest-path deploy/review/Cargo.toml --target-dir "$RUN
 cp deploy/stream/README.md "$stage/STREAM.md"
 cp LICENSE "$stage/"
 printf '%s\n' "$GITHUB_SHA" > "$stage/REVISION"
-for tool in devkey-grant devkey-stream devkey-review; do
+for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts; do
   install -m 0755 "$RUNNER_TEMP/cli/debug/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done
 (
   cd "$stage"
-  files=(devkey-grant devkey-stream devkey-review LICENSE REVISION README.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
+  files=(devkey-grant devkey-stream devkey-review devkey-site devkey-accounts LICENSE REVISION README.md SITE.md ACCOUNTS.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
   shasum -a 256 "${files[@]}" > SHA256SUMS
   zip -q -X "$out/DevKey-Tools.zip" SHA256SUMS "${files[@]}"
 )
@@ -29,7 +33,7 @@ done
 check=$(mktemp -d "$RUNNER_TEMP/check-tools.XXXXXXXX")
 unzip -q "$out/DevKey-Tools.zip" -d "$check"
 (cd "$check" && shasum -a 256 -c SHA256SUMS)
-for tool in devkey-grant devkey-stream devkey-review; do
+for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts; do
   test -x "$check/$tool"
   test "$(lipo -archs "$check/$tool")" = arm64
   codesign --verify --strict "$check/$tool"

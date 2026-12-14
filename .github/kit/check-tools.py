@@ -110,3 +110,39 @@ with tempfile.TemporaryDirectory() as tmp:
 print("Verified the archived review binary checks pending cleanup and refuses untracked tokens.")
 print("Verified the archived review binary creates an inactive Worker stage offline.")
 print("Verified the archived review binary creates an inactive OIDC gate offline.")
+
+# No real credentials, account or DNS. The synthetic path is never opened.
+with tempfile.TemporaryDirectory() as tmp:
+    plan = Path(tmp) / "plan"
+    def site(action, host):
+        return subprocess.run([
+            root / "devkey-site", action, "example.org", plan,
+            "--preview", "studio", "a1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2", "/Example/.cloudflared",
+            "--subdomain", "mac-test",
+            "--accounts", "test-worker", "test-d1", "b1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2", "19101",
+            "--subdomain", host
+        ], capture_output=True, timeout=10)
+    assert site("prepare", "mac-test").returncode and not plan.exists()
+    assert site("prepare", "accounts-test").returncode == 0
+    assert site("check", "accounts-test").returncode == 0
+    assert site("check", "wrong").returncode
+    assert "hostname: mac-test.example.org" in (plan / "preview-studio/tunnel.yml").read_text()
+    config = (plan / "accounts/wrangler.toml").read_text()
+    assert 'AUDIENCE = "https://accounts-test.example.org"' in config and 'REGISTRATION = "closed"' in config
+    # No Wrangler is on PATH. Both refusals must happen before any process
+    # or network request, including a read for the wrong site.
+    admin = root / "devkey-accounts"
+    args = ["example.org", plan,
+            "--preview", "studio", "a1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2", "/Example/.cloudflared",
+            "--subdomain", "mac-test",
+            "--accounts", "test-worker", "test-d1", "b1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2", "19101",
+            "--subdomain", "accounts-test"]
+    for action, data, message in [
+            (["check-site", "--local", "--roster-stdin"], b"devkey-roster-v1 https://wrong.example.org 0\n", b"Invalid roster"),
+            (["approve", "--local"], b"", b"Approval requires"),
+            (["approve", "--remote"], b"", b"Remote changes require")]:
+        result = subprocess.run([admin, *action, *args], input=data, capture_output=True,
+                                env={"PATH": str(plan)}, timeout=10)
+        assert result.returncode and not result.stdout and message in result.stderr
+print("Verified the archived account tool refuses wrong rosters, closed registration and unattended remote approvals.")
+print("Verified the archived site tool separates bridge and account subdomains offline.")

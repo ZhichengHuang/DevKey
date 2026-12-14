@@ -42,6 +42,16 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     echo "Testing $crate"
     cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}" | tee -a "$work/tests.log"
   done
+  for check in preflight::tests::require_one_available_physical_iphone_with_exact_identifier \
+      preflight::tests::simulator_requires_available_iphone_type_and_ios_runtime \
+      preflight::tests::checks_each_target_independently_without_disclosing_device_data \
+      preflight::tests::toolchain_versions_match_build_inputs \
+      blocked_preflight_is_machine_readable_private_and_never_builds \
+      site::tests::selected_hosts_bind_the_tunnel_worker_firewall_and_admin_check \
+      site::tests::reject_ambiguous_hosts_and_out_of_zone_routes_before_writing; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  echo 'Verified Apple preflight targets, redacted reports and separate custom subdomains.'
   # Use the archived accounts ZIP as data. The phone UI runs headlessly
   # with a test-only key. No production identity or deployment is available.
   cargo build --locked --offline --manifest-path deploy/review/Cargo.toml
@@ -539,6 +549,17 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grep -Fxq '  - service: http_status:404' "$file"
       test "$(grep -c service: "$file")" -eq 2
     done
+    custom="$work/explicit-hosts"
+    names=(example.org "$custom"
+      --preview studio a1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2 /Example/.cloudflared --subdomain mac-test
+      --accounts staging-worker staging-db d1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2 28170 --subdomain accounts-test)
+    "$tool" prepare "${names[@]}"
+    unzip -nq "$kit/DevKey-accounts.zip" -d "$custom/accounts"
+    "$tool" check "${names[@]}"
+    sed 's/devkey-accounts.example.org/accounts-test.example.org/g' "$plan/accounts/wrangler.toml" | cmp - "$custom/accounts/wrangler.toml"
+    grep -Fxq '  - hostname: mac-test.example.org' "$custom/preview-studio/tunnel.yml"
+    grep -Fq 'http.host eq "accounts-test.example.org"' "$custom/edge-rules.txt"
+    echo 'Verified site-specific Worker, WAF and bridge names against the archived account service.'
     # A changed port with identical length and permissions must be caught.
     sed -i 's/:8791$/:8792/' "$plan/preview-studio/tunnel.yml"
     if "$tool" check "${args[@]}" >"$work/out" 2>"$work/err"; then

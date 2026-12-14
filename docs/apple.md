@@ -9,6 +9,28 @@ cargo test --locked --manifest-path xtask/Cargo.toml
 cargo run --locked --manifest-path xtask/Cargo.toml -- mac
 ```
 
+## 按测试目标预检
+
+预检适用于 Mac 本地源码构建。若使用完整预览包，请进入 DevKey/source。使用可信的 Xcode、Rust 和 PATH 中的工具。下面四条命令彼此独立，按目标选择一条。首次运行时 Cargo 会下载依赖并编译检查工具。若连 Rust 或 Xcode 基础工具都未装好，请先完成本文开头的准备。
+
+```sh
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight preview
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight simulator
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight iphone
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight release
+```
+
+| 目标 | 除 Mac、Xcode、SDK 和 Rust 目标库之外的检查 | 通过后可选择的构建命令 |
+| --- | --- | --- |
+| preview | 无需 Apple 证书、手机或 Native Shell CLI | mac |
+| simulator | Native Shell 0.9.0 及可用的 iPhone 模拟器。不要求已启动 | ios-simulator |
+| iphone | Native Shell 0.9.0、开发签名、有效描述文件、团队及目标设备。用 Xcode 的 xcdevice 核实同一台真机可用 | ios |
+| release | 核对团队、唯一有效的 Developer ID Application 身份、notarytool 和 stapler | mac-release |
+
+- 命令输出 JSON。退出码 0 且 passed 为 true 时，next 给出后续命令名。退出码 2 表示有缺项，按各检查的 action 处理。命令不会自动启动下一步。返回 1 或 Cargo 自身报错时请先核对参数及工具链。
+- 真机测试请按下文「iPhone 真机」设置全部五项环境变量，使用 Apple Development 身份并连接解锁手机。已有 ios-check 仍支持不指定设备的检查和分发签名。预检通过不代表已安装或 Face ID 可用。release 使用[正式发行指南](release.md)中的 DEVKEY_APPLE_TEAM_ID 和 DEVKEY_MAC_IDENTITY，仅检查公证工具的可用性，不登录公证服务，也不验证凭据或票据。
+- 预检不签名，不安装或启动服务，不更改网络。报告仅列检查项、布尔结果、固定操作提示与构建命令名，不输出身份、路径、设备编号、设备名或原始工具输出。若分享诊断，只分享 JSON。不要分享环境变量、钥匙串内容、描述文件或终端历史。
+
 ## Mac 预览
 
 mac 模式生成仅供本机测试的 ad hoc 签名 DevKey.app 和 DevKey.zip。每次构建写入新的 dist 子目录，失败时目录内可能有未签名的中间文件，仅使用成功退出时打印的路径。打包程序检查 plist、ARM64 架构、内嵌 CLI 和主应用签名。它不会安装守护进程，也不申请管理员权限。

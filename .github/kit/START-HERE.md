@@ -4,6 +4,17 @@
 
 上传前，GitHub 在 Linux 下重新解压验证包，与对应的 Git 提交逐文件核对源码，再运行 Rust 回归和 Codex CLI 模拟联调。查看组包工作流的 Test the unpacked source with Codex before upload 步骤，或参照 source/docs/acceptance.md 在 Linux 复测。下面的命令适用于本地开发验收。
 
+## 在 Mac 上选择测试范围
+
+使用稳定版 Rust。从本目录运行以下命令，按目标将 preview 替换为 simulator、iphone 或 release。运行首条命令会核对文件完整性，需先确认全部通过。预检缺项时退出码为 2，按 action 处理。详细说明见 source/docs/apple.md。真机与正式发行需要在自己的 Mac 上另备签名身份，不能用本包中的模拟器应用或 Mac 预览代替。
+
+```sh
+shasum -a 256 -c SHA256SUMS
+cargo run --quiet --locked --manifest-path source/xtask/Cargo.toml -- preflight preview
+```
+
+若要对接自己的 Cloudflare 测试域名，请看 source/deploy/README.md 的「使用指定测试域名」。先用 devkey-site 生成并核对本地文件，再检查独立的 Cloudflare 账号和 DNS。预览桥与账号域名必须分开，首次测试可仅启用预览桥。
+
 ## 从不修改网络的验证开始
 
 在包含本说明的目录执行。若摘要不符请停止。测试需要稳定版 Rust 和 Xcode 命令行工具，第一次编译需要下载依赖。使用临时目录和模拟手机签名，无需管理员密码或 Apple 证书。
@@ -242,7 +253,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## Apple Silicon 命令行工具包
 
-同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream 和 devkey-review。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。三者使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
+同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream、devkey-review、devkey-site 和 devkey-accounts。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。三者使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
 
 ## 独立的文本流测试
 

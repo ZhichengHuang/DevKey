@@ -13,6 +13,31 @@ cargo build --locked --offline --manifest-path source/deploy/Cargo.toml --target
 tool="$HOME/.cache/devkey-site/debug/devkey-site"
 ```
 
+### 使用指定测试域名
+
+默认主机名见下表。如已有测试域名规划，可在相应的 `--preview`、`--system` 或 `--accounts` 参数组后紧跟 `--subdomain 标签`。每个标签只影响前一个服务，必须在指定区域下，不能填完整域名、协议、通配符、国际化编码或路径。标签长度为 1 至 48 字符，以小写字母开头，仅含小写字母、数字和中划线，不以中划线结尾。每个服务必须占用不同的主机名，包含自动生成的默认名称。未指定标签时沿用原规则。
+
+下面演示一个 Mac 预览桥和一个独立账号服务。先按下文分别准备专用的隧道和 D1。若只测试 Mac 与手机配对，可省略数据库输入和整个 `--accounts` 参数组。使用已有可信工具包时，先在工具目录运行 `tool="$(pwd -P)/devkey-site"`，然后进入完整验证包的 DevKey 目录。示例中的区域名、Worker 名、数据库名和限流命名空间均需按实际情况核对。
+
+```sh
+zone=example.org
+plan="$HOME/devkey-isolated"
+printf '预览隧道 UUID > '
+read -r preview_id
+printf '隔离 D1 UUID > '
+read -r database_id
+args=("$zone" "$plan"
+  --preview studio "$preview_id" "$HOME/.cloudflared" --subdomain mac-test
+  --accounts devkey-accounts-test devkey-d1-test "$database_id" 28170 --subdomain accounts-test)
+"$tool" prepare "${args[@]}"
+"$tool" check "${args[@]}"
+cat "$plan/hosts.tsv"
+```
+
+核对 mac-test.example.org 仅指向预览桥，accounts-test.example.org 仅用于账号 Worker。工具会同步生成隧道配置、Worker 自定义域名与 AUDIENCE、主机清单及访问规则。系统桥需要独立隧道，建议另用 system-test。切换域名必须重新核实 DNS 归属、证书、配对、客户端站点、批准名单来源和其他外部配置。已部署实例应先备份，请勿原地改写旧计划。
+
+后续每次 check 和 devkey-accounts 管理操作都要带上原来的子域名参数。下文使用默认主机名的 cloudflared、路由和注册示例，应先按 hosts.tsv 改为实际值。**不要把原默认域名直接用于已改名的计划。** 先验证规则和隔离数据库，再考虑上线。生成和核对计划都不会访问 Cloudflare 或查询域名是否已占用。
+
 ### 一台 Mac 的预览桥
 
 先在自己的 Cloudflare 账号核对区域，准备独立的本地管理隧道。若已有未绑定其他服务的专用隧道，直接使用其 UUID。若需新建，下面两条命令会登录 Cloudflare、创建远程隧道并在本机保存凭据。仅在管理该区域的可信电脑上执行，已有有效登录时跳过第一条。先确认隧道名称未使用。

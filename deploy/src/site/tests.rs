@@ -242,3 +242,78 @@ fn registration_is_an_explicit_part_of_the_verified_d1_plan() {
     fs::write(f, fs::read_to_string(f).unwrap().replace(C, B)).unwrap();
     assert!(verify_accounts(&args).is_err());
 }
+
+#[test]
+fn selected_hosts_bind_the_tunnel_worker_firewall_and_admin_check() {
+    let tmp = Tmp::new();
+    let dest = tmp.0.join("private");
+    let options = [
+        PREVIEW,
+        &["--subdomain", "mac-test"],
+        SYSTEM,
+        &["--subdomain", "system-test"],
+        DB,
+        &["--subdomain", "accounts-test"],
+    ]
+    .concat();
+    let plan = Plan::build(ZONE, &options).unwrap();
+    assert!(plan.files["preview-studio/tunnel.yml"].contains(
+        "hostname: mac-test.example.org\n    path: ^/devkey/v2$\n    service: http://127.0.0.1:8791"
+    ));
+    assert!(plan.files["system-studio/tunnel.yml"].contains("hostname: system-test.example.org\n    path: ^/devkey/v2$\n    service: http://127.0.0.1:8792"));
+    let config = &plan.files["accounts/wrangler.toml"];
+    assert!(config.contains("AUDIENCE = \"https://accounts-test.example.org\""));
+    assert!(config.contains("pattern = \"accounts-test.example.org\""));
+    assert!(config.contains("REGISTRATION = \"closed\""));
+    for host in ["mac-test", "system-test", "accounts-test"] {
+        let fqdn = format!("{host}.example.org");
+        assert_eq!(plan.files["hosts.tsv"].matches(&fqdn).count(), 1);
+        assert_eq!(plan.files["edge-rules.txt"].matches(&fqdn).count(), 1);
+    }
+    plan.save(&dest).unwrap();
+    let mut args: Vec<OsString> = vec![ZONE.into(), dest.into_os_string()];
+    args.extend(options.iter().map(OsString::from));
+    let verified = verify_accounts(&args).unwrap();
+    assert_eq!(verified.host, "accounts-test.example.org");
+    assert_eq!(verified.uuid, C);
+    assert!(!verified.approved);
+    *args.last_mut().unwrap() = "wrong-test".into();
+    assert!(verify_accounts(&args).is_err());
+    args.truncate(args.len() - 2);
+    assert!(verify_accounts(&args).is_err());
+}
+
+#[test]
+fn reject_ambiguous_hosts_and_out_of_zone_routes_before_writing() {
+    let custom: &[&str] = &["--subdomain", "mac-test"];
+    for options in [
+        [custom, PREVIEW].concat(),
+        [DB, custom, custom].concat(),
+        [DB, custom, PREVIEW, custom].concat(),
+        [SYSTEM, custom, PREVIEW, custom].concat(),
+        [PREVIEW, &["--subdomain", "devkey-accounts"], DB].concat(),
+        [DB, &["--subdomain", "devkey-system-studio"], SYSTEM].concat(),
+        [SYSTEM, &["--subdomain"]].concat(),
+    ] {
+        assert!(Plan::build(ZONE, &options).is_err());
+    }
+    for label in [
+        "",
+        "*",
+        "../bad",
+        "a.b",
+        "user@host",
+        "UPPER",
+        "https://evil",
+        "mac:8080",
+        "mac-",
+        "xn--target",
+        "a\npath",
+        "mac.*",
+        &"a".repeat(49),
+    ] {
+        for args in [DB, PREVIEW, SYSTEM] {
+            assert!(Plan::build(ZONE, &[args, &["--subdomain", label]].concat()).is_err());
+        }
+    }
+}

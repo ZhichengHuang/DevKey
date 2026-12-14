@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const USAGE: &str = "devkey-site prepare|check ZONE DIRECTORY [--accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE] [--registration approved] [--preview MAC TUNNEL_UUID CREDENTIALS_DIRECTORY] [--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY]";
+pub const USAGE: &str = "devkey-site prepare|check ZONE DIRECTORY [--accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [--subdomain LABEL]] [--registration approved] [--preview MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL]] [--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL]]";
 type Result<T> = std::result::Result<T, &'static str>;
 const MISMATCH: &str =
     "Configuration missing, changed or unsafe. Compare the private files with a fresh plan.";
@@ -41,6 +41,25 @@ fn label(value: &str) -> bool {
         && value
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+// A custom label applies only to the immediately preceding service.
+// It can never change the zone, output path, bridge mode or local port.
+fn service_host(zone: &str, default: &str, args: &mut &[&str]) -> Result<String> {
+    let prefix = if let ["--subdomain", name, rest @ ..] = *args {
+        if !label(name) || name.starts_with("xn--") {
+            return Err("Expected one lowercase subdomain label.");
+        }
+        *args = rest;
+        *name
+    } else {
+        default
+    };
+    let host = format!("{prefix}.{zone}");
+    if host.len() > 253 {
+        return Err("Hostname too long.");
+    }
+    Ok(host)
 }
 
 fn credentials_directory(dir: &str) -> bool {
@@ -83,7 +102,7 @@ impl Plan {
 
     fn accounts(
         &mut self,
-        zone: &str,
+        host: String,
         name: &str,
         database: &str,
         id: &str,
@@ -103,7 +122,6 @@ impl Plan {
             );
         }
         let id = self.reserve(id)?;
-        let host = format!("devkey-accounts.{zone}");
         let config = worker(&host).map_err(|_| "Invalid Worker template.")?;
         let mut output = String::new();
         let mut replaced = BTreeSet::new();
@@ -135,19 +153,18 @@ impl Plan {
         Ok(())
     }
 
-    fn bridge(&mut self, zone: &str, system: bool, mac: &str, id: &str, dir: &str) -> Result<()> {
+    fn bridge(&mut self, host: String, system: bool, mac: &str, id: &str, dir: &str) -> Result<()> {
         if !label(mac) || !credentials_directory(dir) {
             return Err("Expected a lowercase Mac label and an absolute credentials directory.");
         }
-        let (mode, prefix, port) = if system {
-            ("system", "system", 8792)
+        let (mode, port) = if system {
+            ("system", 8792)
         } else {
-            ("preview", "mac", 8791)
+            ("preview", 8791)
         };
         let key = format!("{mode}-{mac}");
-        let host = format!("devkey-{prefix}-{mac}.{zone}");
-        if host.len() > 253 || self.hosts.contains_key(&key) {
-            return Err("Duplicate bridge or hostname too long.");
+        if self.hosts.contains_key(&key) {
+            return Err("Duplicate bridge.");
         }
         let id = self.reserve(id)?;
         let origin = format!("http://127.0.0.1:{port}");
@@ -173,12 +190,16 @@ impl Plan {
                     args = rest;
                 }
                 ["--accounts", name, database, id, namespace, rest @ ..] => {
-                    plan.accounts(&zone, name, database, id, namespace)?;
                     args = rest;
+                    let host = service_host(&zone, "devkey-accounts", &mut args)?;
+                    plan.accounts(host, name, database, id, namespace)?;
                 }
                 [mode @ ("--preview" | "--system"), mac, id, dir, rest @ ..] => {
-                    plan.bridge(&zone, *mode == "--system", mac, id, dir)?;
                     args = rest;
+                    let system = *mode == "--system";
+                    let prefix = if system { "system" } else { "mac" };
+                    let host = service_host(&zone, &format!("devkey-{prefix}-{mac}"), &mut args)?;
+                    plan.bridge(host, system, mac, id, dir)?;
                 }
                 _ => return Err(USAGE),
             }
@@ -192,7 +213,11 @@ impl Plan {
         let mut rules = String::from(
             "Cloudflare WAF · 为每个主机单独创建 Block 规则。另行配置限流和禁用缓存。\n",
         );
+        let mut unique = BTreeSet::new();
         for (name, (host, origin)) in &plan.hosts {
+            if !unique.insert(host) {
+                return Err("Each service needs its own hostname.");
+            }
             hosts.push_str(&format!("{name}\t{host}\t{origin}\n"));
             let paths = if name == "accounts" {
                 ACCOUNT_ROUTES
