@@ -5,6 +5,7 @@ set -euo pipefail
 export LC_ALL=C
 : "${GITHUB_SHA:?}" "${RUNNER_TEMP:?}"
 test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+bash .github/kit/check-build-match.sh
 out="$RUNNER_TEMP/output"
 work="$(mktemp -d "$RUNNER_TEMP/regression.XXXXXXXX")"
 kit="$work/unpacked/DevKey"
