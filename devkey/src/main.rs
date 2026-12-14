@@ -39,6 +39,7 @@ mod network_update;
 mod notify;
 mod pauses;
 mod policy;
+mod private_bridge;
 mod scan;
 mod storage;
 const SYSTEM: &str = "/Library/DevKey";
@@ -554,8 +555,14 @@ async fn one(sock: &Path, body: Value) -> Result<Value> {
     Ok(reply["result"].clone())
 }
 // No generic RPC forwarding. Only sealed phone traffic and locally armed, single-use checks.
-async fn bridge(sock: PathBuf, port: u16) -> Result<()> {
+async fn bridge(sock: PathBuf, port: u16, system: bool) -> Result<()> {
     // Reserve most local socket slots for Codex and the emergency controls.
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    let private = if port == if system { 8792 } else { 8791 } {
+        Some(private_bridge::bind(system).await?)
+    } else {
+        None
+    };
     let requests = Arc::new(Semaphore::new(6));
     let app = Router::new()
         .route(
@@ -564,19 +571,31 @@ async fn bridge(sock: PathBuf, port: u16) -> Result<()> {
                 let _permit = requests
                     .try_acquire()
                     .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
-                match one(&sock, json!({"kind":"phone","body":p})).await {
-                    Ok(value) => Ok((
+                let relay = async {
+                    let mut peer = binding::connect(&sock, system).await?;
+                    let reply = exchange(&mut peer, json!({"kind":"phone","body":p})).await?;
+                    ensure!(reply.get("error").is_none(), "phone request refused");
+                    Ok::<Envelope, anyhow::Error>(serde_json::from_value(reply["result"].clone())?)
+                };
+                match timeout(Duration::from_secs(35), relay).await {
+                    Ok(Ok(value)) => Ok((
                         [(axum::http::header::CACHE_CONTROL, "no-store")],
                         Json(value),
                     )),
-                    Err(_) => Err(StatusCode::FORBIDDEN),
+                    _ => Err(StatusCode::FORBIDDEN),
                 }
             }),
         )
         .layer(DefaultBodyLimit::max(4096));
-    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     println!("{}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    if let Some(private) = private {
+        tokio::select! {
+            result = axum::serve(listener, app.clone()) => result?,
+            result = axum::serve(private, app) => result?,
+        }
+    } else {
+        axum::serve(listener, app).await?;
+    }
     Ok(())
 }
 // Separate opt-in listener. Never mount the status route on the phone
@@ -1147,6 +1166,7 @@ async fn main() -> Result<()> {
                     .map(|p| p.parse())
                     .transpose()?
                     .unwrap_or(if system { 8792 } else { 8791 }),
+                system,
             )
             .await?
         }
@@ -1225,7 +1245,7 @@ async fn main() -> Result<()> {
         }
         "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--local-port PORT | --https HOST] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--private | --local-port PORT | --https HOST] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault inventory ENV [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

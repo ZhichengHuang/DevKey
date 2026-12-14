@@ -462,6 +462,7 @@ dependencies = [
  "ed25519-dalek",
  "h2",
  "http",
+ "httparse",
  "libc",
  "p256 0.13.2",
  "rustix",

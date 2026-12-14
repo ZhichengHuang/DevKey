@@ -41,9 +41,14 @@ cargo test --locked --manifest-path phone/Cargo.toml --lib unsolicited_pairing
 ```sh
 devkey bridge-check
 devkey --system bridge-check
+devkey bridge-check --private
 devkey bridge-check --local-port 18791
 devkey --system bridge-check --https mac.example.org
 ```
+
+默认端口的手机桥还在当前登录用户的 `~/.devkey-bridge` 下提供独立的 HTTP Unix 套接字，预览为 `preview.sock`，系统为 `system.sock`。只有 0700 的本人目录和 0600 的本模式套接字可用。绝对路径需短于 104 字节。自定义端口不会创建该入口。不要把这里的文件与授权服务的 control.sock 混用，绝对不能将控制套接字接入隧道。
+
+`bridge-check --private` 使用和回环检查相同的一次性加密挑战，成功时 route 为 private。该检查不会回退至 TCP。两种入口使用同一 HTTP 处理器、请求大小与并发限制。手机桥重启时仅回收属于自己、已无监听者且未被替换的旧套接字。若目录过宽、文件类型不符、出现链接或同名服务仍在运行，先暂停外部入口并核实原文件，不要自动删除。
 
 标准输出的 JSON 只有版本、预览模式、路径类型、状态和 lastInboxSeconds。只有 verified 返回退出码 0。命令行参数错误或运行环境无效时也可能直接报错。
 

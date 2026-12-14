@@ -78,12 +78,14 @@ fn fresh(start: Duration, at: Duration) -> bool {
 
 enum Destination<'a> {
     Local(u16),
+    Private,
     Https(&'a str),
 }
 impl<'a> Destination<'a> {
     fn parse(system: bool, args: &'a [String]) -> Result<Self> {
         match args {
             [] => Ok(Self::Local(if system { 8792 } else { 8791 })),
+            [flag] if flag == "--private" => Ok(Self::Private),
             [flag, p] if flag == "--local-port" => {
                 let port: u16 = p.parse()?;
                 ensure!(
@@ -93,12 +95,13 @@ impl<'a> Destination<'a> {
                 Ok(Self::Local(port))
             }
             [flag, host] if flag == "--https" => Ok(Self::Https(host)),
-            _ => bail!("bridge-check [--local-port PORT | --https HOST]"),
+            _ => bail!("bridge-check [--private | --local-port PORT | --https HOST]"),
         }
     }
 
     fn url(&self, code: &str, system: bool) -> Result<String> {
         Ok(match self {
+            Self::Private => bail!("private socket has no URL"),
             Self::Local(p) => format!("http://127.0.0.1:{p}/devkey/v2"),
             Self::Https(host) => {
                 let pair = Pairing::new(host, code, system)?;
@@ -171,14 +174,18 @@ async fn inspect(
     wire::pin(pin)?;
     let nonce = v["nonce"].as_str().context("nonce")?;
     ensure!(uuid::Uuid::parse_str(nonce)?.to_string() == nonce, "nonce");
-    let Ok(url) = target.url(code, system) else {
-        return Ok(("invalidHost", None));
-    };
-    let pin = pin.to_owned();
-    let nonce = nonce.to_owned();
     // Keep the private socket open until the check completes. Closing it
     // invalidates an unused nonce, including on cancellations and timeouts.
-    let ok = tokio::task::spawn_blocking(move || round_trip(&url, &pin, &nonce).is_ok()).await?;
+    let ok = if matches!(target, Destination::Private) {
+        private_bridge::verify(system, pin, nonce).await.is_ok()
+    } else {
+        let Ok(url) = target.url(code, system) else {
+            return Ok(("invalidHost", None));
+        };
+        let pin = pin.to_owned();
+        let nonce = nonce.to_owned();
+        tokio::task::spawn_blocking(move || round_trip(&url, &pin, &nonce).is_ok()).await?
+    };
     drop(peer);
     Ok((
         if ok { "verified" } else { "unverified" },
@@ -190,6 +197,7 @@ pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<()> {
     let target = Destination::parse(system, args)?;
     let route = match target {
         Destination::Local(_) => "local",
+        Destination::Private => "private",
         Destination::Https(_) => "https",
     };
     let (status, age) = match timeout(Duration::from_secs(12), inspect(sock, system, &target)).await
