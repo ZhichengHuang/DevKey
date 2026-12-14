@@ -9,7 +9,27 @@ const {createServer}=require("node:http");
 const {sign,generateKeyPairSync,randomBytes}=require("node:crypto");
 const {spawn,spawnSync,execFileSync}=require("node:child_process");
 const {once}=require("node:events");
+// Base64url tickets can contain "OK". Compare the complete response
+// contract so a ticket cannot be mistaken for generated text and even a
+// non-OK answer or an extra field fails the test.
+function assertDenied(reply,ticket){
+  if(reply.status===403){
+    assert.equal(reply.body,"Account or session unavailable");
+    return;
+  }
+  assert.equal(reply.status,200);
+  assert.deepEqual(JSON.parse(reply.body),{ticket,state:"denied"});
+}
+
 module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile}){
+  const ticket="OK"+"A".repeat(41);
+  const denied=fields=>({status:200,body:JSON.stringify({ticket,state:"denied",...fields})});
+  assertDenied(denied({}),ticket);
+  for(const fields of [{answer:"OK"},{answer:"other"},{ticket:"wrong"},{state:"approved"}]){
+    assert.throws(()=>assertDenied(denied(fields),ticket),assert.AssertionError);
+  }
+  assert.throws(()=>assertDenied({status:403,body:"unexpected output"},ticket),assert.AssertionError);
+  console.log("Verified exact denial receipts with an OK-bearing ticket and rejected extra output.");
   const test=compile(".",["test","--no-run"]);
   const endpoints={
     openai:"https://api.openai.com/v1/chat/completions",xai:"https://api.x.ai/v1/chat/completions",
@@ -234,7 +254,7 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
             await exerciseGateway(true);
             assert.deepEqual(JSON.parse((await post("streams/status",{...query,withdraw:true},true,200)).body),{ticket:c.ticket,state:"spent"});
           }
-          else assert(!reply.body.includes("OK"));
+          else assertDenied(reply,c.ticket);
         }
         res.writeHead(reply.status,{"content-type":"application/json","content-length":Buffer.byteLength(reply.body)});
         res.end(reply.body);
