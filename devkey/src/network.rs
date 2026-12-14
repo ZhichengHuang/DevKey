@@ -298,11 +298,18 @@ pub struct StartupRecovery {
     pub event: &'static str,
 }
 
+struct Pending {
+    target: Network,
+    // A live process knows if it has not yet called the setter. After a
+    // restart a published journal must cover a possibly partial write.
+    attempted: bool,
+}
+
 pub struct Controller {
     dir: PathBuf,
     driver: Box<dyn Platform>,
     targets: Vec<Network>,
-    pending: Option<Network>,
+    pending: Option<Pending>,
     startup: Option<StartupRecovery>,
 }
 impl Controller {
@@ -313,10 +320,13 @@ impl Controller {
             dir: dir.into(),
             targets: Vec::new(),
             driver,
-            pending: read_journal(dir)?,
+            pending: read_journal(dir)?.map(|target| Pending {
+                target,
+                attempted: true,
+            }),
             startup: None,
         };
-        if let Some(target) = &controller.pending {
+        if let Some(target) = controller.pending() {
             let operation = target.operation();
             let event = match controller.restore_pending() {
                 Ok(true) => "network_restored",
@@ -342,7 +352,10 @@ impl Controller {
         &self.targets
     }
     pub fn pending(&self) -> Option<&Network> {
-        self.pending.as_ref()
+        self.pending.as_ref().map(|p| &p.target)
+    }
+    pub(crate) fn activation_attempted(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.attempted)
     }
     /// Only inspect an administrator-selected target. Unknown output and failures
     /// are deliberately indistinguishable to the client. Never leak command output.
@@ -374,7 +387,10 @@ impl Controller {
     pub(crate) fn confirm_applied(&mut self, target: &Network) -> bool {
         let recorded = || matches!(read_journal(&self.dir), Ok(Some(ref disk)) if disk == target);
         self.targets.contains(target)
-            && self.pending.as_ref() == Some(target)
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.attempted && &p.target == target)
             && recorded()
             && matches!(self.driver.active(target), Ok(true))
             && recorded()
@@ -405,18 +421,22 @@ impl Controller {
         let publish = (|| -> Result<()> {
             file.write_all(&serde_json::to_vec(target)?)?;
             file.sync_all()?;
+            // A state query can block. A crash during this last observation
+            // must not leave an undo record for an unrelated activation.
+            ensure!(
+                !self.driver.active(target)?,
+                "state changed during preparation"
+            );
             fs::hard_link(&tmp, path)?;
             Ok(())
         })();
         let _ = fs::remove_file(tmp);
         publish.context("publish recovery journal")?;
-        self.pending = Some(target.clone());
+        self.pending = Some(Pending {
+            target: target.clone(),
+            attempted: false,
+        });
         File::open(&self.dir)?.sync_all()?;
-        // Check again after the durable write. Never take ownership of someone else's change.
-        if !matches!(self.driver.active(target), Ok(false)) {
-            self.clear()?;
-            bail!("state changed during preparation")
-        }
         ensure!(
             read_journal(&self.dir)?.as_ref() == Some(target),
             "journal changed"
@@ -425,14 +445,19 @@ impl Controller {
             self.clear()?;
             bail!("approval no longer current")
         }
+        // Even a failed setter can have partially applied a change.
+        self.pending
+            .as_mut()
+            .context("missing recovery state")?
+            .attempted = true;
         self.driver.set(target, true)?;
-        ensure!(self.driver.active(target)?, "activation not verified");
+        ensure!(self.confirm_applied(target), "activation not verified");
         Ok(())
     }
     fn clear(&mut self) -> Result<()> {
         let path = self.dir.join(JOURNAL);
         if let Some(disk) = read_journal(&self.dir)? {
-            ensure!(Some(&disk) == self.pending.as_ref(), "journal changed");
+            ensure!(Some(&disk) == self.pending(), "journal changed");
             fs::remove_file(path)?;
         }
         File::open(&self.dir)?.sync_all()?;
@@ -445,9 +470,16 @@ impl Controller {
     // True only when the setter ran, the baseline was confirmed and the
     // recovery record was cleared. Failure at any stage stays unconfirmed.
     fn restore_pending(&mut self) -> Result<bool> {
-        let Some(target) = self.pending.as_ref() else {
+        let Some(pending) = self.pending.as_ref() else {
             return Ok(false);
         };
+        if !pending.attempted {
+            // Publication, sync or the last approval check failed. Only
+            // clean up our journal, never change someone else's setting.
+            self.clear()?;
+            return Ok(false);
+        }
+        let target = &pending.target;
         let changed = self
             .driver
             .active_for_restore(target)

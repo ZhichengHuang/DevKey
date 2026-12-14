@@ -365,7 +365,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       policy_review_rejects_wrong_user_service_phone_and_malformed_targets; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
-  for check in interrupted_network_recovery failed_startup_undo_keeps_the_service_stopped_until_inspection \
+  for check in interrupted_network_recovery \
+      activation_cannot_report_success_when_its_recovery_record_is_lost \
+      retry_after_aborted_preparation_clears_only_the_record \
+      failed_startup_undo_keeps_the_service_stopped_until_inspection \
       install_tests::startup_audit_failure_is_reported_without_restoring_twice \
       recovery::tests::startup_note_is_historical_and_separate_from_current_recovery \
       recovery::tests::startup_note_rejects_unknown_or_mixed_mode_reports \

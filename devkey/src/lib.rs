@@ -293,19 +293,25 @@ impl<H: Handler> Manager<H> {
         if !self.recovery_required() {
             return false;
         }
-        let ok = self.network.as_mut().unwrap().restore().is_ok();
+        let network = self.network.as_mut().unwrap();
+        let attempted = network.activation_attempted();
+        let ok = network.restore().is_ok();
         let logged = self.handler.record(
             now(),
             "-",
-            if ok {
+            if !ok {
+                "recovery_required"
+            } else if attempted {
                 "network_restored"
             } else {
-                "recovery_required"
+                "network_preparation_cleared"
             },
         );
         if let Some((id, attempt)) = &self.recovery_owner {
             let recovery = if !ok {
                 receipt::Recovery::NeedsRecovery
+            } else if !attempted {
+                receipt::Recovery::NoRecord
             } else if logged.is_err() {
                 receipt::Recovery::RestoredWithoutLog
             } else {

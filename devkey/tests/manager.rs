@@ -784,7 +784,15 @@ fn expiry_or_sleep_inside_network_work_never_leaves_an_active_test() {
     }
     impl Platform for Delayed {
         fn active(&mut self, _: &Network) -> anyhow::Result<bool> {
-            if self.journal.exists() && !self.active {
+            // Sleep or expiry while the staged record is still private.
+            let preparing = fs::read_dir(self.journal.parent().unwrap())?.any(|e| {
+                e.unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "tmp")
+            });
+            if preparing && !self.active {
+                assert!(!self.journal.exists());
                 match self.point {
                     "before" => self.handler.slept.store(3, Ordering::SeqCst),
                     "expired" => self.handler.delay.store(61, Ordering::SeqCst),
@@ -3742,4 +3750,176 @@ fn network_preflight_cannot_publish_ready_if_recovery_appears_during_read() {
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), "unexpected");
     assert_eq!(m.snapshot()["grants"], json!([]));
+}
+
+#[test]
+fn activation_cannot_report_success_when_its_recovery_record_is_lost() {
+    struct Unstable {
+        driver: Driver,
+        path: PathBuf,
+        fault: &'static str,
+        writes: Arc<AtomicUsize>,
+    }
+    impl Platform for Unstable {
+        fn active(&mut self, target: &Network) -> anyhow::Result<bool> {
+            let state = self.driver.active(target)?;
+            if state && self.fault == "readback" && self.path.exists() {
+                fs::remove_file(&self.path)?;
+            }
+            Ok(state)
+        }
+        fn set(&mut self, target: &Network, on: bool) -> anyhow::Result<()> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            self.driver.set(target, on)?;
+            if on {
+                match self.fault {
+                    "removed" => fs::remove_file(&self.path)?,
+                    "replaced" => fs::write(&self.path, r#"{"kind":"dns","service":"Other"}"#)?,
+                    "corrupt" => fs::write(&self.path, "invalid")?,
+                    _ => (),
+                }
+            }
+            Ok(())
+        }
+    }
+    for action in ["once", "network-rounds"] {
+        for fault in ["removed", "replaced", "corrupt", "readback"] {
+            let dir = Temp::new();
+            let driver = Driver::default();
+            let writes = Arc::new(AtomicUsize::new(0));
+            let path = dir.0.join("pending-network.json");
+            let network = Controller::recover(
+                &dir.0,
+                Box::new(Unstable {
+                    driver: driver.clone(),
+                    path: path.clone(),
+                    fault,
+                    writes: writes.clone(),
+                }),
+            )
+            .unwrap()
+            .configure(vec![Network::Dns {
+                service: "Wi-Fi".into(),
+            }])
+            .unwrap();
+            let mut m = Manager::new(config(), Fake::default(), false)
+                .unwrap()
+                .with_network(network);
+            let t = now();
+            let p = m
+                .local(
+                    "a",
+                    "mac_request_network",
+                    json!({"operation":"network.dns","reason":"verify"}),
+                    t,
+                )
+                .unwrap();
+            let scope: Scope = serde_json::from_value(p["scope"].clone()).unwrap();
+            m.phone(sign(&scope, action), t).unwrap();
+            let args = json!({"id":scope.id,"callId":"first"});
+            let result = m.local("a", "mac_perform", args.clone(), t);
+            assert!(!driver.0.load(Ordering::SeqCst), "{action} {fault}");
+            assert_eq!(writes.load(Ordering::SeqCst), 2);
+            if matches!(fault, "corrupt" | "replaced") {
+                assert!(result.is_err());
+                assert_eq!(m.snapshot()["recoveryRequired"], true);
+                assert_eq!(m.snapshot()["stopped"], true);
+                assert_eq!(
+                    fs::read_to_string(&path).unwrap(),
+                    if fault == "corrupt" {
+                        "invalid"
+                    } else {
+                        r#"{"kind":"dns","service":"Other"}"#
+                    }
+                );
+            } else {
+                let receipt = result.unwrap();
+                assert_eq!(receipt["ok"], false);
+                assert_eq!(receipt["remaining"], 0);
+                assert_eq!(receipt["state"], "spent");
+                assert_eq!(m.local("a", "mac_perform", args, t).unwrap(), receipt);
+                assert!(!path.exists());
+            }
+            assert_eq!(writes.load(Ordering::SeqCst), 2);
+        }
+    }
+}
+
+#[test]
+fn retry_after_aborted_preparation_clears_only_the_record() {
+    use devkey_protocol::receipt::digest;
+    struct Interrupted {
+        driver: Driver,
+        journal: PathBuf,
+        cleared: Arc<AtomicBool>,
+    }
+    impl Handler for Interrupted {
+        fn wall_time(&self) -> u64 {
+            if self.journal.exists() && !self.driver.0.swap(true, Ordering::SeqCst) {
+                // External change plus an unusable record at the last expiry check.
+                fs::write(&self.journal, "unexpected").unwrap();
+                return now() + 301;
+            }
+            now()
+        }
+        fn record(&mut self, _: u64, _: &str, event: &str) -> anyhow::Result<()> {
+            assert_ne!(event, "network_restored");
+            if event == "network_preparation_cleared" {
+                self.cleared.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        fn restart(&mut self) -> anyhow::Result<()> {
+            panic!()
+        }
+    }
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let journal = dir.0.join("pending-network.json");
+    let cleared = Arc::new(AtomicBool::new(false));
+    let handler = Interrupted {
+        driver: driver.clone(),
+        journal: journal.clone(),
+        cleared: cleared.clone(),
+    };
+    let mut m = Manager::new(config(), handler, false)
+        .unwrap()
+        .with_network(controller(&dir, &driver));
+    let t = now();
+    let p = m
+        .local(
+            "a",
+            "mac_request_network",
+            json!({"operation":"network.dns","reason":"verify"}),
+            t,
+        )
+        .unwrap();
+    let s: Scope = serde_json::from_value(p["scope"].clone()).unwrap();
+    let query = || network_lookup(&s.mac, &digest(&sign(&s, "network-rounds")), t);
+    m.phone(sign(&s, "network-rounds"), t).unwrap();
+    assert!(
+        m.local("a", "mac_perform", json!({"id":s.id,"callId":"first"}), t)
+            .is_err()
+    );
+    m.finish("a");
+    assert!(driver.0.load(Ordering::SeqCst));
+    assert_eq!(fs::read_to_string(&journal).unwrap(), "unexpected");
+    assert_eq!(
+        m.phone(query(), t).unwrap()["progress"]["recovery"],
+        "needsRecovery"
+    );
+    assert!(!cleared.load(Ordering::SeqCst));
+    // Simulate resolution by the operator, then retry explicit cleanup.
+    fs::write(&journal, br#"{"kind":"dns","service":"Wi-Fi"}"#).unwrap();
+    m.stop();
+    assert!(driver.0.load(Ordering::SeqCst));
+    assert!(!journal.exists());
+    assert!(cleared.load(Ordering::SeqCst));
+    let proof = m.phone(query(), t).unwrap();
+    assert_eq!(proof["decision"]["state"], "spent");
+    assert_eq!(proof["decision"]["recoveryRequired"], false);
+    assert_eq!(
+        proof["progress"],
+        json!({"attempt":1,"recovery":"noRecord"})
+    );
 }

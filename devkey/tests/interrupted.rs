@@ -34,12 +34,15 @@ struct Disk {
     dir: PathBuf,
     target: Network,
     cut: String,
+    reads: usize,
 }
 impl Disk {
     fn interrupt(&self, point: &str) -> Result<()> {
         if self.cut == point {
-            let t: Network = serde_json::from_slice(&fs::read(self.dir.join(JOURNAL))?)?;
-            assert_eq!(t, self.target);
+            if point != "preflight" {
+                let t: Network = serde_json::from_slice(&fs::read(self.dir.join(JOURNAL))?)?;
+                assert_eq!(t, self.target);
+            }
             fs::write(self.dir.join("cut"), point)?;
             // SAFETY: raise signals only the isolated child that calls it.
             unsafe {
@@ -53,6 +56,13 @@ impl Disk {
 impl Platform for Disk {
     fn active(&mut self, t: &Network) -> Result<bool> {
         ensure!(t == &self.target);
+        self.reads += 1;
+        if self.cut == "preflight" && self.reads == 2 {
+            // An unrelated application enables the same setting while
+            // DevKey is still observing. No setter has been called yet.
+            fs::write(self.dir.join("setting"), "1")?;
+            self.interrupt("preflight")?;
+        }
         let v = fs::read_to_string(self.dir.join("setting"))?;
         ensure!(v == "0" || v == "1", "another app changed the setting");
         Ok(v == "1")
@@ -106,6 +116,7 @@ fn child(dir: &Path) -> Result<()> {
         dir: dir.into(),
         target: t.clone(),
         cut: cut.clone(),
+        reads: 0,
     };
     let retry = dir.join(JOURNAL).try_exists()?;
     let mut c = Controller::recover(dir, Box::new(fake()))?.configure(vec![t.clone()])?;
@@ -142,6 +153,7 @@ fn interrupted_network_recovery() -> Result<()> {
     }
     for (i, t) in targets().iter().enumerate() {
         for point in [
+            "preflight",
             "before-on",
             "after-on",
             "active",
@@ -161,13 +173,6 @@ fn interrupted_network_recovery() -> Result<()> {
             } else {
                 point
             };
-            interrupt_at(dir, i, cut)?;
-            let record = fs::read(&journal)?;
-            assert_eq!(serde_json::from_slice::<Network>(&record)?, *t);
-            if let Some(second) = point.strip_prefix("retry-") {
-                interrupt_at(dir, i, second)?;
-                assert_eq!(fs::read(&journal)?, record);
-            }
             let restart = || {
                 Controller::recover(
                     dir,
@@ -175,9 +180,31 @@ fn interrupted_network_recovery() -> Result<()> {
                         dir: dir.clone(),
                         target: t.clone(),
                         cut: String::new(),
+                        reads: 0,
                     }),
                 )
             };
+            interrupt_at(dir, i, cut)?;
+            if point == "preflight" {
+                let restarted = restart()?;
+                assert_eq!(
+                    fs::read_to_string(&state)?,
+                    "1",
+                    "external setting was disabled"
+                );
+                assert_eq!(fs::read_to_string(&changes)?, "");
+                assert!(restarted.startup_recovery().is_none());
+                assert!(restarted.pending().is_none());
+                assert!(!journal.try_exists()?);
+                println!("{} at {point}: verified", t.operation());
+                continue;
+            }
+            let record = fs::read(&journal)?;
+            assert_eq!(serde_json::from_slice::<Network>(&record)?, *t);
+            if let Some(second) = point.strip_prefix("retry-") {
+                interrupt_at(dir, i, second)?;
+                assert_eq!(fs::read(&journal)?, record);
+            }
             if point == "conflict" {
                 fs::write(&state, "other")?;
                 for _ in 0..2 {
