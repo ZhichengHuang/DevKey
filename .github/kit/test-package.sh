@@ -47,6 +47,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       preflight::tests::simulator_requires_available_iphone_type_and_ios_runtime \
       preflight::tests::checks_each_target_independently_without_disclosing_device_data \
       preflight::tests::toolchain_versions_match_build_inputs \
+      distribution::installed::tests::bundle_digest_pins_exact_release_bytes_and_ignores_copy_metadata \
+      distribution::installed::tests::installed_custody_requires_root_and_limits_admin_writes_to_applications \
+      distribution::installed::tests::no_follow_open_rejects_stale_file_identity_and_links \
+      distribution::installed::tests::verification_rejects_replacement_during_assessment_and_other_install_paths \
+      installed_check_never_accepts_an_alternate_app_or_exposes_invalid_inputs \
       blocked_preflight_is_machine_readable_private_and_never_builds \
       ios_install_rejects_external_inputs_and_noninteractive_use_before_building \
       ios::install::tests::core_device_requires_unique_paired_udid_and_unambiguous_identifier \

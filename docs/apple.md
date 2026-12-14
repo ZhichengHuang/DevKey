@@ -146,7 +146,7 @@ Apple Distribution 配合含设备名单的描述文件时显示 `ad hoc`。商�
 
 ## 正式分发前
 
-从 [Mac 正式版发布流程](release.md)开始。mac-release 需要 DEVKEY_APPLE_TEAM_ID 和本机 Developer ID Application 身份，生成 DevKey-candidate.zip。只有 mac-notarize 会把应用提交至 Apple。已被接受的原始候选应用可通过 mac-finalize 单独装订。完成后用 mac-verify 在另一台 Mac 上检查正式应用签名、票据与 Gatekeeper。
+从 [Mac 正式版发布流程](release.md)开始。mac-release 需要 DEVKEY_APPLE_TEAM_ID 和本机 Developer ID Application 身份，生成 DevKey-candidate.zip。只有 mac-notarize 会把应用提交至 Apple。已被接受的原始候选应用可通过 mac-finalize 单独装订。完成后用 mac-verify 在另一台 Mac 上检查正式应用签名、票据与 Gatekeeper。安装后用 [mac-installed-check](release.md#5-核对已安装的正式版) 比对同一版本的内容摘要、安装目录及扩展 ACL。
 
 iOS 正式分发另需 Apple Distribution 身份、匹配的描述文件、TestFlight 测试和隐私披露。
 

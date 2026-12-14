@@ -90,7 +90,7 @@ fn trusted_installation(uid: u32) -> Result<()> {
     let check = Command::new(env!("CARGO"))
         .args(["run", "--locked", "--manifest-path"])
         .arg(manifest)
-        .args(["--", "mac-verify", APP])
+        .args(["--", "mac-installed-check"])
         .status()?;
     ensure!(check.success(), "installed release verification failed");
     check_bundle_owner(Path::new(APP))

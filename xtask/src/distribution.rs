@@ -1,5 +1,6 @@
 //! Check the release input before using any Apple service. Only the explicit
 //! mac-notarize command submits a fresh archive to the notary service.
+pub mod installed;
 use crate::{run, services};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -45,8 +46,17 @@ pub fn identity(team: &str) -> Result<String> {
 
 // Only regular, private-to-the-publisher package contents. No arbitrary
 // plugins, extra launch jobs, external links or leftover configuration.
-fn inventory(root: &Path, relative: &Path, expected: &mut BTreeSet<PathBuf>) -> Result<()> {
-    let path = root.join(relative);
+fn inventory(
+    root: &Path,
+    relative: &Path,
+    expected: &mut BTreeSet<PathBuf>,
+    visit: &mut impl FnMut(&Path, &Path, &fs::Metadata) -> Result<()>,
+) -> Result<()> {
+    let path = if relative.as_os_str().is_empty() {
+        root.to_owned()
+    } else {
+        root.join(relative)
+    };
     let meta = fs::symlink_metadata(&path)?;
     ensure!(
         meta.mode() & 0o6022 == 0,
@@ -62,8 +72,9 @@ fn inventory(root: &Path, relative: &Path, expected: &mut BTreeSet<PathBuf>) -> 
             "unexpected directory {}",
             relative.display()
         );
+        visit(relative, &path, &meta)?;
         for entry in fs::read_dir(path)? {
-            inventory(root, &relative.join(entry?.file_name()), expected)?;
+            inventory(root, &relative.join(entry?.file_name()), expected, visit)?;
         }
     } else {
         ensure!(
@@ -71,6 +82,7 @@ fn inventory(root: &Path, relative: &Path, expected: &mut BTreeSet<PathBuf>) -> 
             "unexpected, empty or linked file {}",
             relative.display()
         );
+        visit(relative, &path, &meta)?;
         if relative == Path::new(HELPER) || relative == Path::new(MAIN) {
             ensure!(
                 meta.mode() & 0o111 != 0,
@@ -92,6 +104,15 @@ fn inventory(root: &Path, relative: &Path, expected: &mut BTreeSet<PathBuf>) -> 
 }
 
 pub fn layout(app: &Path, release: bool, stapled: bool) -> Result<()> {
+    inspect(app, release, stapled, |_, _, _| Ok(()))
+}
+
+fn inspect(
+    app: &Path,
+    release: bool,
+    stapled: bool,
+    mut visit: impl FnMut(&Path, &Path, &fs::Metadata) -> Result<()>,
+) -> Result<()> {
     ensure!(
         app.file_name().is_some_and(|s| s == "DevKey.app") && fs::symlink_metadata(app)?.is_dir(),
         "expected a DevKey.app directory, not a symlink"
@@ -123,7 +144,7 @@ pub fn layout(app: &Path, release: bool, stapled: bool) -> Result<()> {
     if stapled && release {
         required.insert(TICKET.into());
     }
-    inventory(app, Path::new(""), &mut required)?;
+    inventory(app, Path::new(""), &mut required, &mut visit)?;
     required.remove(Path::new(TICKET));
     ensure!(required.is_empty(), "missing bundle files: {required:?}");
     for (path, expected) in fixed {
@@ -189,6 +210,10 @@ fn signature(info: &str, identifier: &str, team: Option<&str>) -> Result<()> {
 
 pub fn check(app: &Path, team: Option<&str>, stapled: bool) -> Result<()> {
     layout(app, team.is_some(), stapled)?;
+    signatures(app, team, stapled)
+}
+
+fn signatures(app: &Path, team: Option<&str>, stapled: bool) -> Result<()> {
     let app = app.canonicalize()?;
     for (target, identifier) in [(app.join(HELPER), HELPER_ID), (app.clone(), APP_ID)] {
         let mut cmd = Command::new(CODESIGN);
@@ -333,7 +358,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    fn fixture(release: bool, test: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    pub(super) fn fixture(release: bool, test: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
         let dir = env::temp_dir().join(format!(
             "devkey-sign-{}-{:?}",
             std::process::id(),

@@ -148,7 +148,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let input = match mode {
-        "mac" | "mac-release" | "ios" | "ios-check" | "ios-install" | "ios-simulator" => None,
+        "mac"
+        | "mac-release"
+        | "mac-installed-check"
+        | "ios"
+        | "ios-check"
+        | "ios-install"
+        | "ios-simulator" => None,
         "mac-preview-check"
         | "mac-candidate-check"
         | "mac-verify"
@@ -157,7 +163,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected preflight TARGET, mac, mac-release, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
+            "expected preflight TARGET, mac, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");
@@ -165,13 +171,25 @@ fn main() -> Result<()> {
         cfg!(target_os = "macos"),
         "Apple builds require a Mac with Xcode"
     );
+    if mode == "mac-installed-check" {
+        return distribution::installed::check(&distribution::expected_team()?);
+    }
     if let Some(app) = input.as_deref() {
         match mode {
-            "mac-preview-check" | "mac-candidate-check" | "mac-verify" => {
+            "mac-verify" => {
+                let digest =
+                    distribution::installed::downloaded(app, &distribution::expected_team()?)?;
+                println!(
+                    "{mode} passed for {}\nbundle-sha256 {digest}",
+                    app.display()
+                );
+                return Ok(());
+            }
+            "mac-preview-check" | "mac-candidate-check" => {
                 let team = (mode != "mac-preview-check")
                     .then(distribution::expected_team)
                     .transpose()?;
-                distribution::check(app, team.as_deref(), mode == "mac-verify")?;
+                distribution::check(app, team.as_deref(), false)?;
                 println!("{mode} passed for {}", app.display());
                 return Ok(());
             }

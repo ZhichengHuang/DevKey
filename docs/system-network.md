@@ -14,8 +14,15 @@
 ```sh
 export DEVKEY_CONFIG_SHA256='替换为已审查的 config.json 摘要'
 export DEVKEY_NETWORK_SHA256='替换为已审查的 network.json 摘要'
+export DEVKEY_BUNDLE_SHA256='替换为独立核实的正式应用 bundle-sha256'
 export DEVKEY_APPLE_TEAM_ID='A1B2C3D4E5'
 helper='/Applications/DevKey.app/Contents/Helpers/devkey'
+cargo run --locked --manifest-path xtask/Cargo.toml -- mac-installed-check
+```
+
+先确认[已安装应用的内容及权限](release.md#5-核对已安装的正式版)核对成功，且输出 `reviewed-digest matched`，再运行其余命令。验收脚本也会在开始时调用同一检查。
+
+```sh
 codex --version
 "$helper" --system codex-config --reviewed "$DEVKEY_CONFIG_SHA256" "$DEVKEY_NETWORK_SHA256"
 "$helper" --system status

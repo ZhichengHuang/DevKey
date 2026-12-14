@@ -74,3 +74,38 @@ fn ios_install_rejects_external_inputs_and_noninteractive_use_before_building() 
         );
     }
 }
+
+#[test]
+fn installed_check_never_accepts_an_alternate_app_or_exposes_invalid_inputs() {
+    let exe = env!("CARGO_BIN_EXE_devkey-xtask");
+    for (args, team) in [
+        (
+            &["mac-installed-check", "/tmp/private-test/DevKey.app"][..],
+            "TESTTEAM01",
+        ),
+        (
+            &["mac-installed-check", "--skip-signature"][..],
+            "TESTTEAM01",
+        ),
+        (&["mac-installed-check"][..], "private-test"),
+        (&["mac-installed-check"][..], "TESTTEAM01"),
+    ] {
+        let out = Command::new(exe)
+            .args(args)
+            .env("DEVKEY_APPLE_TEAM_ID", team)
+            .env("DEVKEY_BUNDLE_SHA256", "private-test")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(!error.contains("private-test"));
+        if args.len() > 1 {
+            assert!(error.contains("unexpected arguments"));
+        } else if cfg!(target_os = "macos") {
+            assert!(error.contains("team ID") || error.contains("DEVKEY_BUNDLE_SHA256"));
+        } else {
+            assert!(error.contains("require a Mac"));
+        }
+    }
+}
