@@ -392,3 +392,103 @@ fn network_update_cli_shows_exact_delta_and_rejects_user_installation() {
     assert_eq!(fs::read_dir(&base.0).unwrap().count(), 2);
     assert_eq!(fs::read_dir(&next.0).unwrap().count(), 2);
 }
+
+#[test]
+fn candidate_network_cli_is_read_only_and_rejects_unreviewed_inputs() {
+    use std::process::Stdio;
+    let helper = std::env::var_os("DEVKEY_TEST_HELPER")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_devkey").into());
+    let config = system();
+    let owner = config.uid.to_string();
+    let invalid = "0".repeat(64);
+    let absent = format!("DevKey-CANARY-{}", random());
+    let https = json!([{"kind":"https","service":absent,"port":56789}]).to_string();
+    for data in [None, Some("[]"), Some(https.as_str())] {
+        let stage = Stage::new();
+        let out = Stage::new();
+        if let Some(data) = data {
+            stage.write("network.json", data.as_bytes());
+        }
+        let review = stage.report(&config);
+        let digests = &review["sha256"];
+        let c = digests["config.json"].as_str().unwrap();
+        let n = digests["network.json"].as_str().unwrap_or("none");
+        let path = out.0.join("test.policy");
+        out.write("test.policy", b"");
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let command = || {
+            let mut cmd = Command::new(&helper);
+            cmd.env_clear().current_dir(&stage.0);
+            cmd
+        };
+        assert!(
+            command()
+                .arg("pack-policy")
+                .stdout(file)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let original = fs::read(&path).unwrap();
+        let input = || Stdio::from(fs::File::open(&path).unwrap());
+        let run = |args: &[&str], stdin: Stdio| {
+            let result = command().args(args).stdin(stdin).output().unwrap();
+            assert!(!result.status.success());
+            let err = String::from_utf8(result.stderr).unwrap();
+            assert!(
+                !err.is_empty()
+                    && !err.contains("CANARY")
+                    && !err.contains(&config.reader)
+                    && !err.contains(&config.approver)
+                    && !err.contains("panicked")
+            );
+            result.stdout
+        };
+        let op = "check-policy-network";
+        let args = [op, owner.as_str(), c, n];
+        for rejected in [
+            vec!["--system", op, &owner, c, n],
+            vec![op, &owner, c, n, "--apply"],
+            vec![op, "0", c, n],
+            vec![op, &owner, &invalid, n],
+            vec![op, &owner, c, &invalid],
+        ] {
+            assert!(run(&rejected, input()).is_empty());
+        }
+        assert!(run(&args, Stdio::piped()).is_empty());
+        let report = run(&args, input());
+        if cfg!(target_os = "macos") {
+            let expected = if data == Some(https.as_str()) {
+                json!([{"operation":"network.https","state":"unknown"}])
+            } else {
+                json!([])
+            };
+            assert_eq!(
+                serde_json::from_slice::<Value>(&report).unwrap(),
+                json!({"version":1,"scope":"candidateNetwork","readOnly":true,
+                     "allAtBaseline":false,"targets":expected})
+            );
+        } else {
+            assert!(report.is_empty());
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(run(&args, input()).is_empty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(&out.0).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(&stage.0).unwrap().count(),
+            1 + usize::from(data.is_some())
+        );
+        assert_eq!(
+            fs::read(stage.0.join("config.json")).unwrap(),
+            serde_json::to_vec(&config).unwrap()
+        );
+        if let Some(data) = data {
+            assert_eq!(
+                fs::read(stage.0.join("network.json")).unwrap(),
+                data.as_bytes()
+            );
+        }
+    }
+}

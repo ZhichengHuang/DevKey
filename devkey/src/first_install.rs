@@ -50,6 +50,30 @@ pub fn pack() -> Result<()> {
 pub(crate) struct Reviewed {
     pub candidate: Candidate,
     pub report: Value,
+    owner: u32,
+    targets: Vec<devkey_protocol::Network>,
+}
+
+impl Reviewed {
+    pub(crate) fn new(candidate: Candidate, owner: u32) -> Result<Self> {
+        let (report, targets) = candidate.report_and_targets(owner)?;
+        Ok(Self {
+            candidate,
+            report,
+            owner,
+            targets,
+        })
+    }
+
+    // Only expose targets decoded from the same bytes as the reviewed
+    // report. The installation and offline review paths never observe them.
+    pub(crate) fn network_targets(&self, operator: u32) -> Result<&[devkey_protocol::Network]> {
+        ensure!(
+            operator != 0 && self.owner == operator,
+            "run as the intended login user"
+        );
+        Ok(&self.targets)
+    }
 }
 
 fn decode(input: &[u8], args: &[String]) -> Result<Reviewed> {
@@ -94,8 +118,7 @@ fn decode(input: &[u8], args: &[String]) -> Result<Reviewed> {
         config: config_bytes.to_vec(),
         network,
     };
-    let report = candidate.report(id)?;
-    Ok(Reviewed { candidate, report })
+    Reviewed::new(candidate, id)
 }
 
 pub(crate) fn read_package(args: &[String], system: bool) -> Result<Reviewed> {
@@ -325,6 +348,27 @@ mod tests {
                 .to_string()
                 .contains("CANARY")
         );
+    }
+
+    #[test]
+    fn only_the_target_user_can_observe_the_exact_reviewed_network() {
+        let network = include_str!("../macos/network.example.json")
+            .replace("00000000-0000-4000-8000-000000000001", &random());
+        let (bytes, args) = packet(Some(network.as_bytes()));
+        let reviewed = decode(&bytes, &args).unwrap();
+        for other in [0, 502] {
+            assert!(reviewed.network_targets(other).is_err());
+        }
+        let expected: Vec<devkey_protocol::Network> = serde_json::from_str(&network).unwrap();
+        assert_eq!(reviewed.network_targets(501).unwrap(), expected);
+        for invalid in [
+            br#"[{"kind":"dns","service":"Wi-Fi"},{"kind":"dns","service":"Other"}]"#.as_slice(),
+            br#"[{"kind":"http","service":"-setwebproxystate","port":8080}]"#,
+            br#"[{"kind":"https","service":"USB LAN","port":80}]"#,
+        ] {
+            let (bytes, args) = packet(Some(invalid));
+            assert!(decode(&bytes, &args).is_err());
+        }
     }
 
     #[test]

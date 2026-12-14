@@ -58,6 +58,10 @@ pub fn stage() -> Result<Candidate> {
 
 impl Candidate {
     pub fn report(&self, owner: u32) -> Result<Value> {
+        Ok(self.report_and_targets(owner)?.0)
+    }
+
+    pub(crate) fn report_and_targets(&self, owner: u32) -> Result<(Value, Vec<Network>)> {
         let data = &self.config;
         let config: Config =
             serde_json::from_slice(data).map_err(|_| anyhow!("invalid config.json layout"))?;
@@ -88,7 +92,7 @@ impl Candidate {
             "uid":config.uid, "project":config.project, "mac":config.mac,
             "phoneId":phone_id, "sha256":hashes, "capabilities":capabilities
         });
-        Ok(report)
+        Ok((report, network))
     }
 }
 

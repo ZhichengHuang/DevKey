@@ -252,10 +252,7 @@ mod tests {
                 config: self.data.clone(),
                 network: network.map(Vec::from),
             };
-            Reviewed {
-                report: candidate.report(501).unwrap(),
-                candidate,
-            }
+            Reviewed::new(candidate, 501).unwrap()
         }
         fn check(&self, expected: Option<&[u8]>) {
             let read = |s| storage::private_file(&self.home.join(s), MAX).unwrap();

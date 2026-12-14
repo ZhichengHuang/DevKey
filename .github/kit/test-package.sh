@@ -63,6 +63,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::requires_successful_local_receipt_in_exact_mode \
       tests::private_reads_refuse_links_permissions_and_oversize \
       tests::planned_online_checks_stop_on_plan_changes_and_do_not_forward_credentials \
+      first_install::tests::only_the_target_user_can_observe_the_exact_reviewed_network \
+      policy_network::tests::every_target_must_match_and_observation_details_stay_private \
+      candidate_network_cli_is_read_only_and_rejects_unreviewed_inputs \
       tunnel_login::tests::only_confirmed_absence_in_the_login_domain_counts \
       services::tunnel_login::tests::file_check_is_mode_specific_and_never_follows_links \
       services::maintenance::tests::maintenance_never_clears_unknown_or_manually_started_services \

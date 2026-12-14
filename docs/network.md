@@ -10,7 +10,7 @@
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview -- --nocapture
 ```
 
-手机联调时，按[首页](../README.md)完成 init，启用预览服务前在 Mac「接入设置 → 首次配对」点「创建网络测试示例」。也可从终端运行 `devkey preview-network-examples`。这两个入口在预览目录下新建 network.json，内容与 [network.example.json](../devkey/macos/network.example.json) 一致，默认目录是 ~/.devkey。样例 UUID 是占位符。在预览模式下不会调用 macOS 网络工具。用可信的 HTTPS 通道将单个 POST 路由转到 Mac 的本地桥。手机输入域名和 [Mac 配对码](bridge.md)，首次手动刷新并核验 Mac。之后可在 Codex 发起申请前[在前台等待](bridge.md#在前台等待申请)，或在申请后手动刷新。
+手机联调时，按[首页](../README.md)完成 init，启用预览服务前在 Mac「接入设置 → 首次配对」点「创建网络测试示例」。也可从终端运行 `devkey preview-network-examples`。这两个入口在预览目录下新建 network.json，内容与 [network.example.json](../devkey/macos/network.example.json) 一致，默认目录是 ~/.devkey。样例 UUID 是占位符。预览服务模拟网络操作，不会调用 macOS 网络工具。用可信的 HTTPS 通道将单个 POST 路由转到 Mac 的本地桥。手机输入域名和 [Mac 配对码](bridge.md)，首次手动刷新并核验 Mac。之后可在 Codex 发起申请前[在前台等待](bridge.md#在前台等待申请)，或在申请后手动刷新。
 
 | 操作 | 管理员预先指定 | 开始前必须满足 | 恢复行为 |
 | --- | --- | --- | --- |
@@ -49,6 +49,8 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 地址、端口或认证状态不匹配时不要继续，遇到系统忽略、清空停用代理的配置或输出格式无法识别时也一样。旧版本无法解析新操作与恢复文件。升级时先配齐两端再添加新目标，降级前先完成恢复并从策略中去掉新目标。不要删除恢复文件来强行降级。
 
 ## 检查当前设置
+
+系统策略尚未安装时，可以用 [check-policy-network](install.md#安装前核对网络初始状态) 在目标 Mac 上只读检查候选包。该命令显式读取真实设置，独立于预览服务。
 
 服务上线后，在 Mac「接入设置」点击「检查网络设置」，或运行 `devkey check-network`。已安装系统服务的测试人员使用 `devkey --system check-network`。检查只读取已登记的目标，不接受参数，不会发起审批。预览模式只读取模拟状态。系统模式会检查目标的 macOS 设置，不测试流量能否通过、代理身份、VPN 登录或 DNS 解析结果。
 
