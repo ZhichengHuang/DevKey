@@ -213,3 +213,139 @@ fn stopped_macs_are_not_counted_as_empty_or_pending() -> Result<()> {
     assert_eq!(wire.requests().len(), 4);
     Ok(())
 }
+
+const KEEP: &str = "切换连接时保留最近决定";
+const CLEAR: &str = "关闭并清空所有连接的查询入口";
+
+fn select_mac(app: &mut Headless, second: bool) {
+    let label = if second {
+        format!("预览服务 · second.example.org\n{OTHER}")
+    } else {
+        format!("预览服务 · watch.example.org\n{MAC}")
+    };
+    app.press(&label).unwrap();
+    app.wait_for("刷新申请").unwrap();
+}
+
+fn denied(app: &mut Headless, server: &Server) -> Result<Entry> {
+    let e = foreground_request(server)?;
+    app.press("刷新申请").unwrap();
+    app.wait_for(&describe(&e)).unwrap();
+    app.press("拒绝").unwrap();
+    app.wait_for(&format!("核实上次决定 · {}", e.scope.check_code()))
+        .unwrap();
+    server.lock().unwrap().0.finish(&e.scope.session);
+    Ok(e)
+}
+
+fn lookup(e: &Entry) -> String {
+    format!(
+        "核实 · {} · 拒绝\nservice.restart\n申请 {}",
+        e.scope.check_code(),
+        e.scope.id
+    )
+}
+
+#[test]
+fn retained_history_only_queries_the_reselected_mac_after_explicit_choice() -> Result<()> {
+    let (mut app, wire, a, b) = two(0)?;
+    select_mac(&mut app, false);
+    let first = denied(&mut app, &a)?;
+    app.press("最近决定 · 1").unwrap();
+    app.press(KEEP).unwrap();
+    app.wait_for(CLEAR).unwrap();
+    app.press("连接设置").unwrap();
+    select_mac(&mut app, true);
+    assert!(!app.shows("最近决定 · 1"));
+    let second = denied(&mut app, &b)?;
+    assert_eq!(wire.requests().len(), 4);
+    for (index, (is_b, own, other)) in [(false, &first, &second), (true, &second, &first)]
+        .into_iter()
+        .enumerate()
+    {
+        app.press("连接设置").unwrap();
+        select_mac(&mut app, is_b);
+        app.wait_for("最近决定 · 1").unwrap();
+        assert!(!app.shows(&format!("核实上次决定 · {}", own.scope.check_code())));
+        app.press("最近决定 · 1").unwrap();
+        app.wait_for(&lookup(own)).unwrap();
+        assert!(!app.shows(&lookup(other)) && !app.shows("拒绝"));
+        assert_eq!(wire.requests().len(), 4 + index);
+        app.press(&lookup(own)).unwrap();
+        app.wait_for(&format!(
+            "Mac 已收到「拒绝」 · 核对码 {}\n申请 {}\n授权状态 · 已拒绝\n执行结果请在 Mac 核实。",
+            own.scope.check_code(),
+            own.scope.id
+        ))
+        .unwrap();
+        assert_eq!(wire.requests().len(), 5 + index);
+    }
+    for server in [a, b] {
+        let lock = server.lock().unwrap();
+        assert_eq!(lock.1.len(), 3);
+        assert_eq!(lock.1[2].split(':').count(), 3);
+        assert_eq!(lock.0.snapshot()["grants"], json!([]));
+    }
+    app.press("最近决定 · 1").unwrap();
+    app.press(CLEAR).unwrap();
+    assert!(!app.shows("最近决定 · 1"));
+    app.press("连接设置").unwrap();
+    app.wait_for(KEEP).unwrap();
+    select_mac(&mut app, false);
+    assert!(!app.shows("最近决定 · 1"));
+    assert_eq!(wire.requests().len(), 6);
+    Ok(())
+}
+
+#[test]
+fn retained_history_never_extends_deadline_or_survives_lost_pairing() -> Result<()> {
+    for reason in ["expiry", "changed", "disabled", "default"] {
+        let (mut app, wire, a, _) = two(0)?;
+        if reason != "default" {
+            app.press(KEEP).unwrap();
+        }
+        select_mac(&mut app, false);
+        let first = denied(&mut app, &a)?;
+        app.press("连接设置").unwrap();
+        select_mac(&mut app, true);
+        assert!(!app.shows("最近决定 · 1"));
+        app.press("连接设置").unwrap();
+        match reason {
+            "expiry" => app.fast_forward(Duration::from_secs(600)).unwrap(),
+            "changed" => app.press("test-remove-pairing").unwrap(),
+            "disabled" => app.press(CLEAR).unwrap(),
+            _ => (),
+        }
+        select_mac(&mut app, false);
+        assert!(
+            !app.shows("最近决定 · 1") && !app.shows(&lookup(&first)),
+            "{reason}"
+        );
+        if reason == "changed" {
+            app.wait_for("无法核实已保存的连接，已清空查询入口。请解锁设备并重新打开应用。")
+                .unwrap();
+        }
+        assert_eq!(wire.requests().len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_history_for_another_mac_survives_removal_of_its_neighbor() -> Result<()> {
+    let (mut app, wire, a, b) = two(0)?;
+    app.press(KEEP).unwrap();
+    select_mac(&mut app, false);
+    let first = denied(&mut app, &a)?;
+    app.press("连接设置").unwrap();
+    select_mac(&mut app, true);
+    let second = denied(&mut app, &b)?;
+    app.press("连接设置").unwrap();
+    app.press("移除当前连接").unwrap();
+    app.press("确认移除当前连接").unwrap();
+    app.wait_for("最近决定 · 1").unwrap();
+    app.press("最近决定 · 1").unwrap();
+    app.wait_for(&lookup(&first)).unwrap();
+    assert!(!app.shows(&lookup(&second)));
+    assert_eq!(wire.requests().len(), 4);
+    Ok(())
+}

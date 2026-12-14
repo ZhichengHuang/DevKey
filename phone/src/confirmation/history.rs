@@ -1,6 +1,7 @@
-//! Recent signed decisions, held only in the current connection's screen.
+//! Signed decision lookups stay in memory. Only the selected connection is visible.
 //! The complete signed decision is never retained or replayed.
 use super::Last;
+use crate::sites::{Book, LIMIT, Site};
 use nsh_base::{button, theme};
 use nsh_core::{prelude::*, time::Instant};
 use std::time::Duration;
@@ -64,9 +65,53 @@ impl Entries {
     }
 }
 
+// Entries outside the current view are inaccessible to lookup and tracking.
+// Only a full match including host, Mac ID, bridge key and mode can restore a list.
+#[derive(Default)]
+struct Inactive(Vec<Entries>);
+
+impl Inactive {
+    fn prune(&mut self, wall: u64, instant: Instant) {
+        self.0.retain_mut(|group| {
+            group.prune(wall, instant);
+            !group.records.is_empty()
+        });
+    }
+
+    fn park(&mut self, mut group: Entries) {
+        let Some(first) = group.records.first() else {
+            return;
+        };
+        let site = &first.decision.site;
+        if !site.verified_mode() || group.records.iter().any(|r| &r.decision.site != site) {
+            return;
+        }
+        group.shortcut = false;
+        self.0.retain(|e| &e.records[0].decision.site != site);
+        self.0.insert(0, group);
+        self.0.truncate(LIMIT);
+    }
+
+    fn retain_saved(&mut self, book: &Book) {
+        self.0
+            .retain(|e| book.all().contains(&e.records[0].decision.site));
+    }
+
+    fn take(&mut self, site: &Site, wall: u64, instant: Instant) -> Entries {
+        self.prune(wall, instant);
+        self.0
+            .iter()
+            .position(|e| &e.records[0].decision.site == site)
+            .map(|i| self.0.remove(i))
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct History {
     entries: Signal<Entries>,
+    keep: Signal<bool>,
+    inactive: Stored<Inactive>,
     open: Signal<bool>,
 }
 
@@ -74,6 +119,8 @@ impl History {
     pub(crate) fn new(status: Signal<String>) -> Self {
         let history = Self {
             entries: signal(Entries::default()),
+            keep: signal(false),
+            inactive: stored(Inactive::default()),
             open: signal(false),
         };
         set_interval(Duration::from_secs(5), move || history.prune(status));
@@ -82,7 +129,9 @@ impl History {
     fn prune(self, status: Signal<String>) {
         let mut data = self.entries.get();
         let before = data.records.len();
-        data.prune(crate::now(), nsh_core::time::now());
+        let (wall, instant) = (crate::now(), nsh_core::time::now());
+        self.inactive.with(|groups| groups.prune(wall, instant));
+        data.prune(wall, instant);
         if data.records.len() != before {
             if data.records.is_empty() && self.browsing() {
                 self.close();
@@ -125,9 +174,91 @@ impl History {
                 .any(|r| r.decision == *prior && r.valid(crate::now(), nsh_core::time::now()))
         })
     }
-    pub(crate) fn clear(self) {
-        self.open.set(false);
+    pub(crate) fn leave(self) {
+        self.close();
+        let entries = self.entries.get();
         self.entries.set(Entries::default());
+        if self.keep.get() {
+            self.inactive.with(|groups| groups.park(entries));
+        }
+    }
+
+    pub(crate) fn retain_saved(self, book: &Book) {
+        if book.all().is_empty() {
+            self.clear();
+        } else {
+            self.inactive.with(|groups| groups.retain_saved(book));
+        }
+    }
+
+    // False means the saved book could not be confirmed. The caller must
+    // warn the user instead of presenting the selection as verified.
+    pub(crate) fn resume(self, book: &Book, site: &Site) -> bool {
+        if !self.keep.get() {
+            return true;
+        }
+        if !book.all().contains(site) || !Book::load().is_ok_and(|saved| &saved == book) {
+            self.clear();
+            return false;
+        }
+        let entries = self.inactive.with(|inactive| {
+            inactive.retain_saved(book);
+            inactive.take(site, crate::now(), nsh_core::time::now())
+        });
+        self.entries.set(entries);
+        true
+    }
+
+    pub(crate) fn clear(self) {
+        self.keep.set(false);
+        self.inactive.replace(Inactive::default());
+        self.close();
+        self.entries.set(Entries::default());
+    }
+
+    pub(crate) fn retention(self, busy: Signal<bool>, status: Signal<String>) -> impl IntoElement {
+        view()
+            .gap_2()
+            .child(
+                button()
+                    .p_2()
+                    .rounded(px(10.))
+                    .bg(move || theme().secondary)
+                    .disabled(move || busy.get())
+                    .on_press(move || {
+                        if busy.get() {
+                            return;
+                        }
+                        if self.keep.get() {
+                            self.clear();
+                            status.set(
+                                "已关闭保留并清空所有连接的查询入口，Mac 上的权限未改变。".into(),
+                            );
+                        } else {
+                            self.keep.set(true);
+                            status.set(
+                                "已开启临时保留。切回原连接后请在最近决定中选择记录核实。".into(),
+                            );
+                        }
+                    })
+                    .child(text(move || {
+                        if self.keep.get() {
+                            "关闭并清空所有连接的查询入口"
+                        } else {
+                            "切换连接时保留最近决定"
+                        }
+                    })),
+            )
+            .child(
+                text(move || {
+                    if self.keep.get() {
+                        "已开启 · 各连接独立保留最近 8 条，最多 10 分钟。退出应用进程后清空。"
+                    } else {
+                        "默认关闭。开启后仅在内存中保留每个连接的查询入口，不保存签名或申请理由。"
+                    }
+                })
+                .text_color(move || theme().muted_foreground),
+            )
     }
     pub(crate) fn browsing(self) -> bool {
         self.open.get()
@@ -214,17 +345,21 @@ impl History {
             view()
                 .gap_2()
                 .child(
-                    text("仅显示本次连接最近签署的决定。签署不代表送达，点选后向 Mac 核实。")
+                    text("仅显示当前连接最近签署的决定。签署不代表送达，点选后向 Mac 核实。")
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(dynamic(list))
-                .child(
-                    button()
-                        .p_2()
-                        .disabled(move || busy.get())
-                        .on_press(clear)
-                        .child(text("清空本机查询入口")),
-                )
+                .child(self.retention(busy, status))
+                .child(when(
+                    move || !self.keep.get(),
+                    move || {
+                        button()
+                            .p_2()
+                            .disabled(move || busy.get())
+                            .on_press(clear)
+                            .child(text("清空本机查询入口"))
+                    },
+                ))
         };
         when(
             move || self.entries.with(|e| !e.records.is_empty()),
@@ -304,5 +439,43 @@ mod tests {
         e.prune(702, start);
         assert_eq!(e.records.len(), 1);
         assert!(!e.shortcut);
+    }
+
+    #[test]
+    fn retained_history_requires_every_binding_field_and_prunes_forgotten_sites() {
+        let start = Instant::now();
+        let mut inactive = Inactive::default();
+        let first = decision(1);
+        let mut group = Entries::default();
+        group.remember(first.clone(), 100, start);
+        inactive.park(group.clone());
+        for field in ["host", "mac", "key", "mode"] {
+            let mut altered = serde_json::to_value(&first.site).unwrap();
+            let (mac, key) = first.site.code.split_once('.').unwrap();
+            match field {
+                "host" => altered["host"] = "another.example.org".into(),
+                "mac" => altered["code"] = format!("{}.{key}", uuid::Uuid::new_v4()).into(),
+                "key" => {
+                    altered["code"] =
+                        format!("{mac}.{}", wire::Identity::load(&[9; 32]).unwrap().public()).into()
+                }
+                "mode" => altered["mode"] = "system".into(),
+                _ => unreachable!(),
+            }
+            let site = serde_json::from_value(altered).unwrap();
+            assert!(inactive.take(&site, 101, start).records.is_empty());
+        }
+        let restored = inactive.take(&first.site, 699, start + Duration::from_secs(599));
+        assert!(!restored.shortcut && restored.records[0].decision == first);
+        inactive.park(restored);
+        assert!(
+            inactive
+                .take(&first.site, 699, start + Duration::from_secs(600))
+                .records
+                .is_empty()
+        );
+        inactive.park(group);
+        inactive.retain_saved(&Book::default());
+        assert!(inactive.take(&first.site, 101, start).records.is_empty());
     }
 }

@@ -438,6 +438,8 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         .to_owned(),
     );
     let review = review::Window::watch(rows, choosing, pause_confirm, busy, status);
+    const HISTORY_UNAVAILABLE: &str =
+        "无法核实已保存的连接，已清空查询入口。请解锁设备并重新打开应用。";
     let history = confirmation::History::new(status);
     let waiting = wait::Wait::new(status);
     let scan = scan::Scan::listen(book, status, move || {
@@ -464,7 +466,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let reset = move || {
         overview.clear();
         scan.clear();
-        history.clear();
+        history.leave();
         waiting.stop("已停止等待");
         rows.set(vec![]);
         choosing.set(false);
@@ -473,21 +475,31 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     };
     let select = move |entry: Option<sites::Site>| {
         if busy.get() {
-            return;
+            return false;
         }
         reset();
         adding.set(entry.is_none());
         settings.set(entry.is_none());
         if let Some(site) = entry {
             return_to.set(None);
+            let confirmed = history.resume(&book.get(), &site);
             host.set(site.host);
             mac.set(site.code);
-            status.set("已选择连接，请刷新申请，核对 Mac 和服务模式".into());
+            status.set(
+                if confirmed {
+                    "已选择连接，请刷新申请，核对 Mac 和服务模式"
+                } else {
+                    HISTORY_UNAVAILABLE
+                }
+                .into(),
+            );
+            confirmed
         } else {
             return_to.set(book.with(|b| b.selected(&host.get(), &mac.get()).cloned()));
             host.set(String::new());
             mac.set(String::new());
             status.set("填写新连接并刷新申请，验证成功后保存".into());
+            true
         }
     };
     // Manual refresh and foreground waiting use identical verification.
@@ -516,10 +528,17 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             return Ok(Some("服务模式或申请与当前连接不符，请在 Mac 核对".into()));
         };
         if original.commit(&verified).is_err() {
+            history.clear();
             return Ok(Some("未能确认钥匙串保存结果，请重新打开应用核对".into()));
         }
         scan.clear();
         return_to.set(None);
+        if adding.get()
+            && let Some(site) = verified.selected(h, code)
+            && !history.resume(&verified, site)
+        {
+            return Ok(Some(HISTORY_UNAVAILABLE.into()));
+        }
         book.set(verified);
         adding.set(false);
         settings.set(false);
@@ -675,11 +694,13 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 .is_some_and(|(site, e)| site.accepts(e))
         {
             reset();
+            history.clear();
             status.set("请重新验证当前 Mac".into());
             return;
         }
         if !Book::load().is_ok_and(|saved| saved == original) {
             reset();
+            history.clear();
             status.set("无法核实钥匙串记录，请解锁并重新打开应用".into());
             return;
         }
@@ -972,13 +993,16 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 return;
             };
             if old.commit(&next).is_err() {
+                history.clear();
                 status.set("移除未确认，请重新打开应用核对".into());
                 return;
             }
             let next_site = next.all().first().cloned();
+            history.retain_saved(&next);
             book.set(next);
-            select(next_site);
-            status.set("已移除此连接，Mac 上的授权不变".into());
+            if select(next_site) {
+                status.set("已移除此连接，Mac 上的授权不变".into());
+            }
         };
         let manage = move || {
             let warning = "移除前请先关闭提醒。移除只清除本机记录，撤销手机权限请在 Mac 上操作。";
@@ -991,9 +1015,15 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                             .p_3()
                             .rounded(px(10.))
                             .bg(move || theme().secondary)
-                            .on_press(move || select(None))
+                            .on_press(move || {
+                                select(None);
+                            })
                             .child(text("添加连接"))
                     },
+                ))
+                .child(when(
+                    move || !forget_pending.get(),
+                    move || history.retention(busy, status),
                 ))
                 .child(text(move || format!("当前连接 · {}", selected_label())))
                 .child(when(
@@ -1193,6 +1223,13 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                                     select(return_to.get());
                                                 } else {
                                                     settings.set(!settings.get());
+                                                    if !settings.get()
+                                                        && let Some(site) = saved_site()
+                                                        && !history.resume(&book.get(), &site)
+                                                    {
+                                                        status.set(HISTORY_UNAVAILABLE.into());
+                                                        return;
+                                                    }
                                                     status.set("请选择连接并刷新申请".into());
                                                 }
                                             })
