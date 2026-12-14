@@ -62,6 +62,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       site::tests::socket_origins_are_exact_private_and_separate_from_the_control_socket \
       tests::requires_successful_local_receipt_in_exact_mode \
       tests::private_reads_refuse_links_permissions_and_oversize \
+      tests::planned_online_checks_stop_on_plan_changes_and_do_not_forward_credentials \
+      verify::tests::https_checks_pin_host_route_mode_and_receipt_schema \
+      verify::tests::new_signed_read_excludes_old_null_ambiguous_and_late_samples \
+      verify::tests::clock_divergence_or_sleep_stops_observation \
+      site::tests::dedicated_bridge_host_matches_the_verified_custom_route \
       tests::fixed_connector_has_no_inherited_tunnel_or_proxy_options \
       site::tests::dedicated_connector_rejects_mixed_plans_and_rechecks_the_route \
       site::tests::selected_hosts_bind_the_tunnel_worker_firewall_and_admin_check \

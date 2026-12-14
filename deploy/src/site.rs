@@ -357,6 +357,7 @@ fn parse(args: &[OsString]) -> Result<(Plan, &Path)> {
 /// come from the caller, never from parsing an arbitrary YAML document.
 #[derive(Debug, PartialEq)]
 pub struct Bridge {
+    pub host: String,
     pub system: bool,
     pub socket: Option<PathBuf>,
     pub uuid: String,
@@ -378,6 +379,7 @@ pub fn verify_bridge(args: &[OsString]) -> Result<Bridge> {
     let key = format!("{prefix}-{}", mac.to_str().ok_or(USAGE)?);
     let uuid = id.to_str().ok_or(USAGE)?.to_ascii_lowercase();
     Ok(Bridge {
+        host: plan.hosts.get(&key).ok_or(MISMATCH)?.0.clone(),
         system,
         socket: plan.sockets.get(&key).cloned(),
         config: dest.join(key).join("tunnel.yml"),

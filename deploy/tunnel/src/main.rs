@@ -17,8 +17,9 @@ use std::{
 use zeroize::Zeroizing;
 
 mod agent;
+mod verify;
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "devkey-tunnel check|probe|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
+const USAGE: &str = "devkey-tunnel check|probe|verify-https|wait-inbox|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
 const UNSAFE: &str =
     "Use absolute, unlinked paths with private files and trusted parent directories.";
 const CREDENTIAL: &str = "Expected a private local tunnel credential for the selected UUID.";
@@ -176,48 +177,15 @@ fn connector(program: &Path, home: &Path, bridge: &Bridge) -> Command {
     cmd
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Receipt<'a> {
-    version: u8,
-    preview: bool,
-    route: &'a str,
-    status: &'a str,
-    #[serde(rename = "lastInboxSeconds")]
-    _last_inbox_seconds: Option<u64>,
-}
-
-fn local(helper: &Path, home: &Path, system: bool) -> Result<()> {
-    let mut cmd = command(helper, home);
-    if system {
-        cmd.arg("--system");
-    }
-    let out = cmd
-        .args(["bridge-check", "--private"])
-        .output()
-        .map_err(|_| BRIDGE)?;
-    receipt(&out.stdout, out.status.success(), system)
-}
-
-fn receipt(bytes: &[u8], success: bool, system: bool) -> Result<()> {
-    let r: Receipt<'_> = serde_json::from_slice(bytes).map_err(|_| BRIDGE)?;
-    if !success
-        || r.version != 1
-        || r.preview == system
-        || r.route != "private"
-        || r.status != "verified"
-    {
-        return Err(BRIDGE);
-    }
-    Ok(())
-}
-
 fn run(action: &str, args: &[OsString]) -> Result<()> {
     if action == "agent" || action == "check-agent" {
         let (file, rest) = args.split_first().ok_or(USAGE)?;
         return agent::file(Path::new(file), rest, action == "agent");
     }
-    if !matches!(action, "check" | "probe" | "run") {
+    if !matches!(
+        action,
+        "check" | "probe" | "verify-https" | "wait-inbox" | "run"
+    ) {
         return Err(USAGE);
     }
     let bridge = check(args)?;
@@ -226,7 +194,7 @@ fn run(action: &str, args: &[OsString]) -> Result<()> {
         return Ok(());
     }
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Err("Probe and run require Apple Silicon macOS.");
+        return Err("Live checks and run require Apple Silicon macOS.");
     }
     let uid = user()?;
     let home = PathBuf::from(env::var_os("HOME").ok_or(UNSAFE)?);
@@ -266,8 +234,22 @@ fn run(action: &str, args: &[OsString]) -> Result<()> {
     {
         return Err("Cloudflared could not validate local routing.");
     }
-    local(helper, &home, bridge.system)?;
-    check(args)?;
+    let probe = verify::Probe::new(helper, &home, &bridge);
+    let recheck = || {
+        if check(args)? != bridge {
+            return Err("The verified bridge plan changed.");
+        }
+        Ok(())
+    };
+    if matches!(action, "verify-https" | "wait-inbox") {
+        // Contact only the host from the revalidated plan. An online check
+        // must never fall through to connector startup, even on failure.
+        let result = probe.online(action == "wait-inbox", recheck)?;
+        println!("{result}");
+        return Ok(());
+    }
+    probe.private()?;
+    recheck()?;
     if action == "probe" {
         println!("Private Unix routing and encrypted bridge verified. No tunnel started.");
         return Ok(());

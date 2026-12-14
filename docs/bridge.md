@@ -60,6 +60,8 @@ devkey --system bridge-check --https mac.example.org
 | invalidHost | 按配对格式填写小写域名，去掉协议、用户名、路径和端口 |
 | stopped / phoneRevoked / recoveryRequired | 已停止、手机已撤销或需先恢复网络。此时不会发出检查请求 |
 
+使用已启动的独立单桥计划时，另可在 Mac 运行 [devkey-tunnel verify-https 或 wait-inbox](../deploy/tunnel/README.md#核实域名和手机刷新)。工具按计划核对目标，后一条还会在 HTTPS 检查后等待新的手机签名刷新。
+
 lastInboxSeconds 是检查开始时，距服务本次启动后最近一次接受有效签名收件箱请求的整秒数，包括睡眠时间。未观测到、服务受限或无法读取时为 null。记录仅保存在内存中，服务重启后清空。这个数字无法证明手机收到了回复、已完成审批或已收到推送。Mac 自测不计作手机刷新。
 
 [实现](../devkey/src/bridge_check.rs)通过校验本地 Unix 对端身份的连接登记随机挑战。最多 8 个并发，每条连接一个，15 秒过期。另一条连接转发正确的加密挑战时，服务消耗挑战并返回固定加密回执。关闭登记连接也会清理未用挑战。回执绑定本次 Noise 握手。外部不能通过 HTTP 登记挑战、查询诊断状态或执行管理操作。正常收件箱和审批仍要求手机签名。服务自身的超时及网络恢复机制照常运行。

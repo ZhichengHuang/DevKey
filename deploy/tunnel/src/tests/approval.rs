@@ -68,6 +68,19 @@ impl Phone {
             |key: &SigningKey| B64.encode(key.verifying_key().to_encoded_point(false).as_bytes());
         format!("{}.{}", public(&self.reader), public(&self.approver))
     }
+    pub(super) fn refresh(&self, home: &Path, pair: &str) {
+        let (mac, pin) = pair.trim().split_once('.').unwrap();
+        let id = nonce();
+        let inbox = signed(
+            &self.reader,
+            "inbox",
+            &id,
+            &format!("devkey.inbox.v1\n{mac}\n{id}"),
+        );
+        let socket = home.join(".devkey-bridge/preview.sock");
+        let response = post(&socket, pin, &inbox, 200);
+        assert_eq!(response["grants"], json!([]));
+    }
     pub(super) fn exercise(&self, home: &Path, pair: &str, mcp: &mut Child) {
         let (mac, pin) = pair.trim().split_once('.').unwrap();
         let socket = home.join(".devkey-bridge/preview.sock");

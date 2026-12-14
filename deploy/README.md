@@ -87,7 +87,7 @@ cloudflared tunnel --config "$cfg" run "$preview_id"
 
 上面的 TCP 示例适用于手动调试。旧计划在本机桥停止后仍会指向同一端口，停桥前先停隧道。使用登录项时应改用私有套接字。每个桥参数组可在最后添加 `--private-home "$HOME"`，排在可选的 `--subdomain 标签` 之后。该值是目标 Mac 登录用户的绝对主目录，适用与凭据目录相同的路径限制。工具将模式和文件名固定为 .devkey-bridge/preview.sock 或 .devkey-bridge/system.sock，完整套接字路径必须少于 104 字节。hosts.tsv 不含主目录，完整路径仅在相应的私有 tunnel.yml 中。账号服务不支持这个选项。
 
-在目标 Mac 可用 [devkey-tunnel](tunnel/README.md) 核对私有凭据、单桥规则和加密回执，再按需开启前台连接或生成登录项。只支持包含 --private-home 的独立单桥计划，不能沿用旧 TCP 登录项。先完成前台与手机验收，再决定是否加载。卸载和升级前先停用登录项，确认外部入口已关闭。
+在目标 Mac 可用 [devkey-tunnel](tunnel/README.md) 核对私有凭据、单桥规则和加密回执，再按需开启前台连接或生成登录项。只支持包含 --private-home 的独立单桥计划，不能沿用旧 TCP 登录项。前台运行后可用 [verify-https 和 wait-inbox](tunnel/README.md#核实域名和手机刷新) 分别检查计划域名的加密回执及新的手机签名刷新。先完成前台与手机验收，再决定是否加载。卸载和升级前先停用登录项，确认外部入口已关闭。
 
 ### 多台 Mac 和独立注册
 

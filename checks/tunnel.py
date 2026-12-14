@@ -1,6 +1,5 @@
 """Check the unpacked connector with private synthetic plans. No login or network."""
 import json
-import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -43,6 +42,8 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
         legacy = ["example.org", root / ("Legacy " + mode), "--" + mode, "studio", uuid, creds]
         call(tools / "devkey-site", "prepare", *legacy)
         call(program, "check", *legacy, ok=False)
+        for action in ("verify-https", "wait-inbox"):
+            call(program, action, *legacy, ok=False)
         wrong = ["example.org", root / ("Other " + mode), "--" + mode, "studio", uuid, creds,
                  "--private-home", "/Users/Other"]
         call(tools / "devkey-site", "prepare", *wrong)
@@ -52,6 +53,10 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
         call(tools / "devkey-site", "prepare", *args)
         call(program, "check", *args)
         call(program, "check", *args[:-3], "changed", *args[-2:], ok=False)
+        # Reject additional destinations and mismatches before a helper or network call.
+        for action in ("verify-https", "wait-inbox"):
+            call(program, action, *args, "--https", "other.example.org", ok=False)
+            call(program, action, *args[:-3], "changed", *args[-2:], ok=False)
         label = "dev.devkey.tunnel." + mode
         plist = root / (label + ".plist")
         call(program, "agent", root / "arbitrary.plist", *args, ok=False)
@@ -91,6 +96,8 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
         route.write_text(raw.replace(origin, f"http://127.0.0.1:{port}"))
         call(program, "check", *args, ok=False)
         call(program, "check-agent", plist, *args, ok=False)
+        for action in ("verify-https", "wait-inbox"):
+            call(program, action, *args, ok=False)
         route.write_text(raw)
         call(program, "check-agent", plist, *args)
 

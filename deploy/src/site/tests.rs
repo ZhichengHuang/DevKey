@@ -341,6 +341,14 @@ fn dedicated_connector_rejects_mixed_plans_and_rechecks_the_route() {
         assert_eq!(bridge.system, opts == SYSTEM);
         assert_eq!(bridge.uuid, opts[2]);
         assert_eq!(
+            bridge.host,
+            if bridge.system {
+                "devkey-system-studio.example.org"
+            } else {
+                "devkey-mac-studio.example.org"
+            }
+        );
+        assert_eq!(
             bridge.credentials,
             Path::new(ROOT).join(format!("{}.json", opts[2]))
         );
@@ -416,5 +424,31 @@ fn private_socket_option_cannot_choose_an_arbitrary_file_or_escape_yaml() {
         [PREVIEW, opt, &["--subdomain", "mac-test"]].concat(),
     ] {
         assert!(Plan::build(ZONE, &args).is_err());
+    }
+}
+
+#[test]
+fn dedicated_bridge_host_matches_the_verified_custom_route() {
+    for mode in [PREVIEW, SYSTEM] {
+        let tmp = Tmp::new();
+        let dir = tmp.0.join("plan");
+        let opts = [
+            mode,
+            &["--subdomain", "phone-test", "--private-home", "/Users/Test"],
+        ]
+        .concat();
+        Plan::build(ZONE, &opts).unwrap().save(&dir).unwrap();
+        let mut args = vec![OsString::from(ZONE), dir.into_os_string()];
+        args.extend(opts.iter().map(OsString::from));
+        let bridge = verify_bridge(&args).unwrap();
+        assert_eq!(bridge.host, "phone-test.example.org");
+        let mut alternate = args.clone();
+        alternate[7] = "other".into();
+        assert!(verify_bridge(&alternate).is_err());
+        let yaml = fs::read_to_string(&bridge.config).unwrap();
+        let changed = yaml.replace(&bridge.host, "other.example.org");
+        assert_ne!(changed, yaml);
+        fs::write(&bridge.config, changed).unwrap();
+        assert!(verify_bridge(&args).is_err());
     }
 }
