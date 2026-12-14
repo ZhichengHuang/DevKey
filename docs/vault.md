@@ -68,7 +68,7 @@ bw status | "$helper" vault status
 
 这条管道无法证明输入来自可信进程。结果仅供本机诊断，不能作为权限判断。verifiedFields 始终为 false。未验证实际字段是否存在、客户端是否有权读取、账号是否匹配指定密钥库或远程目标是否已同步。
 
-若配置含 GitHub 或 Workers 目标，可继续[核对目标名称与缺项](destinations.md)。
+可用 [vault project-status](project-status.md) 一次核对整个项目的来源和目标名称。若配置含 GitHub 或 Workers 目标，可继续[核对目标名称与缺项](destinations.md)。
 
 要确认某个字段变更会影响哪些目标，可先查看[轮换范围和进度记录](rotation.md)。
 
