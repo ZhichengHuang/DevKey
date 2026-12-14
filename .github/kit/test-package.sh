@@ -420,6 +420,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       status_redacts_identity_and_never_confuses_backends_or_locked_states; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  for check in project_status_follows_aliases_and_attributes_vault_and_destination_gaps_separately \
+      project_status_distinguishes_unknown_from_empty_on_both_sides \
+      project_status_rejects_bad_scope_unexpected_fields_and_ambiguous_names_without_output; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
+  python3 -I checks/project-status.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/vault.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in scanner_accepts_spaced_vault_and_item_titles_from_private_selection \
       inventory_matches_exact_shipkey_scope_and_refuses_ambiguous_items \
