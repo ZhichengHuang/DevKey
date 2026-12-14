@@ -68,6 +68,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       site::tests::reject_ambiguous_hosts_and_out_of_zone_routes_before_writing; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  python3 -I checks/ios-install.py
   echo 'Verified Apple preflight targets, redacted reports and separate custom subdomains.'
   # Use the archived accounts ZIP as data. The phone UI runs headlessly
   # with a test-only key. No production identity or deployment is available.

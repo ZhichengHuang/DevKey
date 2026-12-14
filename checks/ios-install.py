@@ -1,0 +1,210 @@
+"""Offline integration regression for the iPhone install coordinator. No Apple tools or devices."""
+
+import datetime
+import json
+import os
+from pathlib import Path
+import plistlib
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+
+UDID = "00008110-0a11223344556677"
+CORE = "01020304-df01-4e17-94e3-000123456789"
+BUNDLE = "org.example.devkey"
+TEAM = "TEAM000001"
+LABEL = "Apple Development: PRIVATE_TEST_ACCOUNT"
+LEAF = b"public fixture, not a signing certificate"
+FAKE = (Path(__file__).resolve().parent / "fixtures/iphone-tools.py").read_text()
+
+
+def build(checkout, tmp):
+    # The fixture only runs on Linux. No production entry point is exposed:
+    # this crate uses an isolated target directory and fixed synthetic inputs.
+    shutil.copyfile(checkout / "LICENSE", tmp / "LICENSE")
+    tmp = tmp / "xtask"
+    tmp.mkdir()
+    shutil.copyfile(checkout / "xtask" / "Info.plist", tmp / "Info.plist")
+    tools = tmp / "fakes"
+    tools.mkdir()
+    source = tmp / "src"
+    source.mkdir()
+    for f in ["Cargo.lock", "Cargo.toml"]:
+        shutil.copyfile(checkout / "xtask" / f, tmp / f)
+    for command in ["security", "xcrun", "codesign", "lipo", "ditto", "nsh"]:
+        mock = tools / command
+        mock.write_text("#!" + sys.executable + " -I\n" + FAKE)
+        mock.chmod(0o700)
+    # Use the production signing and install modules, substituting only external tool paths.
+    for name in ["ios.rs", "ios/install.rs", "preflight.rs", "distribution.rs"]:
+        file = source / name
+        file.parent.mkdir(exist_ok=True)
+        text = (checkout / "xtask/src" / name).read_text()
+        for exe in ["security", "xcrun", "codesign", "lipo", "ditto"]:
+            text = text.replace('"/usr/bin/' + exe + '"', json.dumps(str(tools / exe)))
+        if name in ("ios.rs", "ios/install.rs"):
+            assert '"/usr/bin/' not in text or (
+                "/usr/bin/id" in text and text.count('"/usr/bin/') == 1
+            )
+        file.write_text(text)
+    (source / "main.rs").write_text(r"""
+#![allow(dead_code)]
+mod distribution;
+mod preflight;
+mod ios;
+use anyhow::{Result,ensure};
+use std::{path::Path,process::Command};
+const TARGET:&str="aarch64-apple-darwin";
+fn services(_:bool) -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    std::iter::empty()
+}
+fn run(cmd: &mut Command) -> Result<()> {
+    ensure!(cmd.status()?.success(),"mock returned failure");
+    Ok(())
+}
+fn main()->Result<()> {
+    let root=Path::new("project").canonicalize()?;
+    let out=Path::new("build").canonicalize()?;
+    ios::install::build_and_install(&root,&out,ios::Device::check(&root)?)
+}
+""")
+    # This is a synthetic fixture binary. Never reuse or overwrite the real xtask target.
+    target = tmp / "target"
+    subprocess.run(
+        ["cargo", "build", "--quiet", "--locked", "--offline", "--target-dir", target],
+        cwd=tmp,
+        check=True,
+    )
+    return target / "debug" / "devkey-xtask", tools
+
+
+def check(exe, tools, tmp, name):
+    base = tmp / name
+    (base / "project" / "phone").mkdir(parents=True)
+    (base / "build").mkdir()
+    profile = base / "stub.mobileprovision"
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    profile.write_bytes(
+        plistlib.dumps(
+            dict(
+                Platform=["iOS"],
+                CreationDate=now - datetime.timedelta(days=1),
+                ExpirationDate=now + datetime.timedelta(days=1),
+                TeamIdentifier=[TEAM],
+                ApplicationIdentifierPrefix=[TEAM],
+                ProvisionedDevices=[UDID],
+                DeveloperCertificates=[LEAF],
+                Entitlements={
+                    "com.apple.developer.team-identifier": TEAM,
+                    "application-identifier": TEAM + "." + BUNDLE,
+                    "get-task-allow": True,
+                    "keychain-access-groups": [TEAM + ".*"],
+                },
+            )
+        )
+    )
+    env = dict(
+        PATH=str(tools),
+        HOME=str(base),
+        TRIAL=str(base),
+        BUNDLE=BUNDLE,
+        TARGET=UDID,
+        LABEL=LABEL,
+        CORE=CORE,
+        DEVKEY_IOS_ID=BUNDLE,
+        DEVKEY_IOS_PROFILE=str(profile),
+        DEVKEY_IOS_IDENTITY=LABEL,
+        DEVKEY_IOS_UDID=UDID,
+        DEVKEY_APPLE_TEAM_ID=TEAM,
+    )
+    proc = subprocess.Popen(
+        [exe],
+        cwd=base,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        early = name in ["simulator", "duplicate", "wrong-leaf"]
+        assert select.select([proc.stderr], [], [], 15)[0], "test coordinator did not reach prompt"
+        first = proc.stderr.readline()
+        if not early:
+            assert b"INSTALL" in first, (name, first)
+            app = base / "build" / "verify" / "Payload" / "DevKey.app"
+            if name == "changed-app":
+                (app / "DevKey").write_bytes(b"changed")
+            if name == "changed-embedded":
+                (app / "embedded.mobileprovision").write_bytes(b"changed")
+            if name == "changed-profile":
+                profile.write_bytes(profile.read_bytes() + b"\n")
+        out, err = proc.communicate(b"NO\n" if name == "cancel" else b"INSTALL\n", timeout=15)
+        err = first + err
+        events = (base / "events").read_text().splitlines() if (base / "events").exists() else []
+        submitted = name in ["ok", "wrong-receipt", "broken-receipt", "failed-exit"]
+        assert events.count("install") == int(submitted), (name, events)
+        # A failed subprocess or unrelated early error must not masquerade
+        # as refusing the phone swap, cancelled prompt or changed app.
+        sequence = [
+            "discover",
+            "package",
+            "sign",
+            "verify",
+            "verify",
+            "recheck",
+            "verify",
+            "install",
+        ]
+        expected = {
+            "simulator": 0,
+            "duplicate": 1,
+            "wrong-leaf": 5,
+            "cancel": 5,
+            "changed-profile": 5,
+            "replaced": 6,
+            "disconnect": 6,
+            "changed-embedded": 6,
+            "changed-app": 7,
+        }
+        assert events == sequence[: expected.get(name, len(sequence))], (name, events)
+        if early:
+            assert b"INSTALL" not in err
+        assert b"panicked" not in err and b"Traceback" not in err
+        assert (proc.returncode == 0) == (name == "ok"), (name, err)
+        assert (b"Xcode confirmed installation" in out) == (name == "ok")
+        assert (b"Install could not be confirmed" in err) == (submitted and name != "ok")
+        for hidden in [UDID.encode(), CORE.encode(), b"PRIVATE_TEST_", b"PRIVATE_TEST_PHONE"]:
+            assert hidden not in out + err
+        assert not list((base / "build").glob("*.json"))
+        print(name, "passed", flush=True)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+if __name__ == "__main__":
+    if not __debug__ or sys.platform != "linux" or os.geteuid() == 0 or len(sys.argv) != 1:
+        sys.exit("Run on Linux as a regular user from a trusted DevKey checkout.")
+    with tempfile.TemporaryDirectory(prefix="devkey-iphone-") as directory:
+        tmp = Path(directory).resolve()
+        exe, tools = build(Path(__file__).resolve().parents[1], tmp)
+        for case in [
+            "ok",
+            "cancel",
+            "simulator",
+            "duplicate",
+            "wrong-leaf",
+            "replaced",
+            "disconnect",
+            "changed-app",
+            "changed-profile",
+            "changed-embedded",
+            "wrong-receipt",
+            "broken-receipt",
+            "failed-exit",
+        ]:
+            check(exe, tools, tmp, case)
+    print("Verified 13 isolated iPhone installation scenarios with synthetic Xcode tools.")

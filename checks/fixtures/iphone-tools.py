@@ -1,0 +1,139 @@
+"""Synthetic tool responses for the offline Linux installation test only."""
+
+from pathlib import Path
+import os
+import sys
+import plistlib
+import json
+import shutil
+import hashlib
+
+base = Path(os.environ["TRIAL"])
+case = base.name
+exe = Path(sys.argv[0]).name
+args = sys.argv[1:]
+expected = os.environ["TARGET"]
+bundle = os.environ["BUNDLE"]
+core = os.environ["CORE"]
+name = os.environ["LABEL"]
+leaf = b"public fixture, not a signing certificate"
+
+
+def event(tag):
+    with open(base / "events", "a") as log:
+        print(tag, file=log)
+
+
+if exe == "security":
+    if args[0] == "cms":
+        assert args[-1] == str(base / "stub.mobileprovision")
+        sys.stdout.buffer.write((base / "stub.mobileprovision").read_bytes())
+    else:
+        assert args == ["find-identity", "-v", "-p", "codesigning"]
+        print("  1) " + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
+elif exe == "nsh":
+    assert args[:5] == ["package", "--target", "ios", "--id", bundle]
+    assert not any(
+        k in os.environ
+        for k in [
+            "DEVKEY_IOS_IDENTITY",
+            "DEVKEY_IOS_PROFILE",
+            "DEVKEY_APPLE_TEAM_ID",
+            "DEVKEY_IOS_UDID",
+        ]
+    )
+    event("package")
+    app = Path(args[-1]) / "DevKey.app"
+    app.mkdir()
+    (app / "DevKey").write_bytes(b"synthetic-devkey")
+    info = dict(
+        CFBundleSupportedPlatforms=["iPhoneOS"],
+        CFBundleIdentifier=bundle,
+        CFBundleExecutable="DevKey",
+        CFBundlePackageType="APPL",
+        NSFaceIDUsageDescription="test",
+        CFBundleURLTypes=[dict(CFBundleURLSchemes=["devkey-pair"], CFBundleURLName=bundle)],
+    )
+    (app / "Info.plist").write_bytes(plistlib.dumps(info))
+elif exe == "lipo":
+    assert args[-2:] == ["-verify_arch", "arm64"]
+elif exe == "codesign":
+    if args[0] == "--force":
+        assert "--entitlements" in args
+        event("sign")
+    elif "--extract-certificates" in args:
+        Path("codesign0").write_bytes(b"other" if case == "wrong-leaf" else leaf)
+    elif "--entitlements" in args:
+        sys.stdout.buffer.write((base / "build" / "DevKey.entitlements").read_bytes())
+    else:
+        assert args[:3] == ["--verify", "--deep", "--strict"]
+        event("verify")
+elif exe == "ditto":
+    if args[0] == "-c":
+        Path(args[-1]).write_bytes(b"fake-archive")
+    else:
+        assert args[0] == "-x"
+        shutil.copytree(base / "build" / "Payload", Path(args[-1]) / "Payload")
+elif exe == "xcrun":
+    assert not any(k.startswith("DEVKEY_") for k in os.environ)
+    if args[0] == "xcdevice":
+        print(
+            json.dumps(
+                [
+                    dict(
+                        identifier=expected,
+                        available=True,
+                        simulator=case == "simulator",
+                        platform="com.apple.platform.iphoneos",
+                        modelCode="iPhone16,2",
+                    )
+                ]
+            )
+        )
+        sys.exit(0)
+    assert args[0] == "devicectl" and args[-2] == "--json-output"
+    if args[1:3] == ["list", "devices"]:
+        after = (base / "build" / "DevKey.ipa").exists()
+        event("recheck" if after else "discover")
+        phone = dict(
+            identifier=core,
+            hardwareProperties=dict(udid=expected),
+            deviceProperties=dict(name="PRIVATE_TEST_PHONE"),
+            connectionProperties=dict(pairingState="paired"),
+        )
+        if after and case == "replaced":
+            phone["identifier"] = "01020304-df01-4e17-94e3-000123456780"
+        result = dict(
+            devices=(
+                [phone, phone]
+                if case == "duplicate"
+                else []
+                if after and case == "disconnect"
+                else [phone]
+            )
+        )
+    else:
+        event("install")
+        app = base / "build" / "verify" / "Payload" / "DevKey.app"
+        assert args[1:-2] == [
+            "device",
+            "install",
+            "app",
+            "--device",
+            core,
+            "--timeout",
+            "120",
+            str(app),
+        ]
+        assert (app / "DevKey").read_bytes() == b"synthetic-devkey"
+        result = dict(
+            installedApplications=[dict(bundleID="wrong" if case == "wrong-receipt" else bundle)]
+        )
+    Path(args[-1]).write_text(json.dumps(dict(info=dict(outcome="success"), result=result)))
+    if args[1] == "device" and case == "failed-exit":
+        print("PRIVATE_TEST_FAILURE", file=sys.stderr)
+        sys.exit(1)
+    if args[1] == "device" and case == "broken-receipt":
+        Path(args[-1]).write_text("PRIVATE_TEST_FAILURE")
+else:
+    raise ValueError("unexpected executable")

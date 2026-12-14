@@ -117,6 +117,17 @@ cargo run --locked --manifest-path xtask/Cargo.toml -- ios-install
 
 自动化使用构造的开发身份、设备列表和回执检查拒绝路径。Mac 托管运行器只核对 devicectl 的帮助参数。仍需在实际开发者账户、Xcode 和 iPhone 上验证安装、覆盖升级与中断恢复。
 
+#### 在 Linux 复测安装流程
+
+在普通 Linux 账户、可信源码根目录和可运行测试程序的临时目录中执行。需要 Python 3.10 以上及稳定版 Rust。第一行按锁文件准备依赖，之后的测试离线执行。
+
+```sh
+cargo fetch --locked --manifest-path xtask/Cargo.toml
+python3 -I checks/ios-install.py
+```
+
+[安装流程测试](../checks/ios-install.py)在独立临时目录编译 Rust 安装模块的测试副本。用[虚构的外部工具响应](../checks/fixtures/iphone-tools.py)替换 Xcode、签名及打包命令，直接调用安装流程，不调用正式的命令行入口。13 个场景检查操作顺序、申请取消、选错设备、确认期间换机或掉线、描述文件和应用被替换、回执不符、工具出错和脱敏。只有模拟提交已发生的场景才允许一次安装调用。测试不使用证书、手机或真实 IPA，不能证明特定 Xcode 版本会返回符合预期的设备和安装信息。
+
 #### 打包与安装
 
 以下方式只在 Mac 生成 IPA，之后由你在 Xcode 手动安装。
