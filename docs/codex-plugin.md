@@ -2,11 +2,27 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.1.0 只包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)和[操作说明](../integrations/codex/plugins/devkey/skills/devkey/SKILL.md)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，当前只覆盖本机 DevKey 权限流程。远程签发站点、其他客户端、云端 Codex 以及独立的 devkey_grants 与 devkey_deploy 服务不在此插件的接入范围内。
+插件 0.2.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、三个技能的操作说明和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，当前只覆盖本机 DevKey 权限流程。远程签发站点、其他客户端、云端 Codex 以及独立的 devkey_grants 与 devkey_deploy 服务不在此插件的接入范围内。
+
+## 在 Codex 里选择入口
+
+在 Codex 聊天输入框里使用下面的名称。若用终端传入提示，请用单引号保护美元符号。不要将提示当成 shell 命令执行。
+
+| 想做什么 | 在 Codex 中输入 |
+| --- | --- |
+| [查看权限](../integrations/codex/plugins/devkey/skills/keys/SKILL.md) | `$devkey:keys 只读核对我绑定的项目和模式，列出代理测试目标以及本连接正在等待的申请。` |
+| [只申请一项](../integrations/codex/plugins/devkey/skills/need/SKILL.md) | `$devkey:need 仅在项目 Demo 的预览模式下，为 Wi-Fi 上登记的 network.https 申请一次权限。理由是核对模拟 HTTPS 代理恢复。收到审批结果后停止，不执行。` |
+| [执行和恢复](../integrations/codex/plugins/devkey/skills/devkey/SKILL.md) | `$devkey:devkey 在原连接检查刚才已获批的 Demo 预览任务。编号与我指定的一致后，只执行一次模拟 HTTPS 测试，完成后核实恢复。不新建申请。` |
+
+先查再申请。示例中的项目、模式和目标请换成自己已经核对的值。执行示例还需要提供完整原申请编号。keys 不读取密钥值，也不领取凭据。need 仅适用于明确的新申请，按原连接的当前任务核对结果，不能给整个环境增加持久权限。只想核对状态时，请单独选 keys。要连续完成申请、执行和恢复，可从一开始就使用综合入口。
+
+- `$devkey:need` 关闭了隐式选择。在验证的 CLI 版本中，普通提示不会将它列入自动选择菜单。需要在输入框明确选择。这个设置只影响技能加载。实际授权由绑定的 MCP 服务和手机签名决定。说明文字无法限制模型使用同一会话里的其他工具。
+- 在同一个 Codex 会话继续，先核实原连接的任务编号。重新启动 Codex、切换会话或另起一次 `codex exec` 可能断开 MCP 连接，申请和批准无法转移。连接丢失时先按[任务检查](codex.md#只读检查)核实结果。不要为了找回权限重发请求。
+- 放弃任务时，在原连接明确要求综合入口核对完整编号并结束该项任务。手机也可以拒绝或撤销。涉及网络变更时，在 Mac 上核实恢复。请勿将票据、原始配置、私钥或令牌贴进会话。
 
 ## 安装与首次检查
 
-使用普通用户终端和可信的 Codex CLI，自动化使用 0.177.3。在准备长期保留的已核实仓库或验证包的 source 目录中操作。先确认该目录只能由可信人员修改，并检查[市场清单](../integrations/codex/.agents/plugins/marketplace.json)和上述两个文件。请勿使用他人提供的可写目录。
+使用普通用户终端和可信的 Codex CLI，自动化使用 0.177.3。在准备长期保留的已核实仓库或验证包的 source 目录中操作。先确认该目录只能由可信人员修改，并检查[市场清单](../integrations/codex/.agents/plugins/marketplace.json)以及插件目录里的清单、三个 SKILL.md 和单项申请设置。请勿使用他人提供的可写目录。
 
 使用实际工作的 CODEX_HOME。下面的安装和卸载命令会更改其中的配置与插件缓存。先备份用户配置，记录现有插件和市场。不要分享清单，里面可能有本机路径。
 
@@ -26,7 +42,7 @@ codex plugin marketplace add "$PWD/integrations/codex" &&
 
 检查 installed 中的 pluginId、enabled、version 和 marketplaceSource，核实本地目录与预期一致。插件只安装到当前 Codex 用户配置。其他工作区也可能看到此说明，目标项目仍然由 MCP 绑定决定。不要根据当前工作目录猜测 Mac 正在管理哪个项目。
 
-重启 Codex 连接，在新会话的技能列表中选择 devkey:devkey，第一次只做只读检查。可以这样说
+重启 Codex 连接，在新会话的技能列表中确认 devkey:keys、devkey:need 和 devkey:devkey 都已启用，第一次用 devkey:keys 做只读检查。可以这样说
 
 > 使用 DevKey，只读核对 get_deployment、list_capabilities、get_status 及 mac_current_task。说明项目、模式、绑定是否通过、有无待恢复设置和已有任务。不要申请、执行或结束任务。
 
@@ -52,4 +68,6 @@ cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey &&
   python3 -I checks/codex-plugin.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"
 ```
 
-[复测程序](../checks/codex-plugin.py)检查插件文件清单、说明与项目示例的一致性、已安装的技能名称、状态及缓存。先单独装插件，再绑定服务，卸载后在已绑定的配置中重新安装并再次卸载。通过 Codex app-server 检查技能与 MCP 服务能分别出现和消失，实际只读调用 get_deployment 和 mac_current_task。自动化未验证模型选择技能的行为、真实用户配置合并、手机审批或真实网络变更。
+[复测程序](../checks/codex-plugin.py)核对插件文件、缓存、技能名及综合入口和项目示例的一致性。临时配置只连接本机回环地址。测试服务收到 Codex 的第一次输入后立即返回 HTTP 400，不向模型提供任何回复。分别核对普通输入、明确选择三个技能及卸载后的输入，确认每次只加载对应说明。
+
+另一组检查由测试程序直接通过 Codex app-server 调用工具。使用独立的预览服务，确认只读查询不增加审计记录，请求一次已登记的模拟 HTTPS 代理测试，检查等待中的编号、手机核对码和回执。测试最后按原编号取消，核对只有申请和结束记录。插件安装、卸载和重装不应改变独立绑定。本测试没有让模型作出工具调用决定，也没有验证真实手机批准、真实网络变更或个人配置合并。
