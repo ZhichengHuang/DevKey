@@ -138,7 +138,7 @@ impl<'a> Options<'a> {
             r.target.gateway.as_str(),
         ];
         let build = ["github.com", "index.crates.io", "static.crates.io"];
-        let instructions = "只在已核实的独立容器内安装。不要在设置、缓存或镜像中放入私钥。登记客户端需要本人和站点管理员另行确认，读取前仍需手机逐次批准。";
+        let instructions = "只在已核实的独立容器内安装。不要在设置、缓存或镜像中放入私钥。登记客户端时由管理员核对公钥或签发一次性登记码。登记码只能在可信终端使用，禁止写入初始化设置。读取前仍需手机逐次批准。";
         if self.output == "--json" {
             return serde_json::to_string(&json!({
                 "platform":self.platform,"ref":self.revision,"repository":"https://github.com/ZhichengHuang/DevKey.git",

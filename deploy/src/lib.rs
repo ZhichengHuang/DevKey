@@ -158,6 +158,7 @@ mod tests {
         assert_eq!(paths(guide), expected);
         let optional = BTreeSet::from([
             "/v1/grants/request",
+            "/v1/grants/enroll",
             "/v1/grants/next",
             "/v1/grants/decide",
             "/v1/grants/collect",

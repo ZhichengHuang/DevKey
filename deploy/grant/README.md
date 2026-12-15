@@ -123,7 +123,7 @@ grant="$bin/devkey-grant"
 "$grant" inspect < profile.json
 ```
 
-核对资源摘要和账号，再按下一节用 init 生成本站独立设备，管理员登记公钥。不要复制 Mac 的 client.key。申请仍须本人通过 iPhone 批准，不自动续期。容器退役前先撤销该设备，核实未完成的申请已结束。不要将手机设备密钥或发放密钥配置为环境变量。
+核对资源摘要和账号，再按下一节用 init 生成本站独立设备，选择管理员手动登记公钥或[一次性登记码](#一次性登记码)。不要复制 Mac 的 client.key。申请仍须本人通过 iPhone 批准，不自动续期。容器退役前先撤销该设备，核实未完成的申请已结束。不要将手机设备密钥或发放密钥配置为环境变量。
 
 ### 升级、回滚与卸载
 
@@ -150,7 +150,7 @@ dir="$HOME/devkey-catalog-client"
 
 两次 inspect 在本地分别检查输入和已保存的配置，不读取客户端私钥、不发出网络请求。核对账号、签发公钥、环境、审批地址 audience、网关预期访问地址 upstream 和资源摘要 resource。两次输出应一致。该摘要只识别预期配置，不能证明服务器已按此部署或设备已登记。账号和公钥也请勿公开。
 
-客户端本地新建 0700 目录和 0600 文件。client.key 是未加密的 P-256 私钥，尚未接入钥匙串。同一用户的进程可能读取它，预览测试应使用隔离账号，避免将私钥放入开发工作区。只向管理员提交 enrollment.json，另行核对本站账号身份及 public 打印的完整设备指纹。
+客户端本地新建 0700 目录和 0600 文件。client.key 是未加密的 P-256 私钥，尚未接入钥匙串。同一用户的进程可能读取它，预览测试应使用隔离账号，避免将私钥放入开发工作区。手动登记时只向管理员提交 enrollment.json，另行核对本站账号身份及 public 打印的完整设备指纹。
 
 管理员从可信渠道独立确认 site、owner 和 device 三个值，在自己的受控终端自行生成语句。不要运行用户提供的 SQL。先核对数据库和语句，再在对应的本地 D1 演练，检查只返回指定的一行 device。无返回或冲突都要停止核对。线上 D1 操作需要另行确认对应站点和写入权限。
 
@@ -158,6 +158,62 @@ dir="$HOME/devkey-catalog-client"
 "$grant" enroll "$site" "$owner" "$device" < enrollment.json > enroll.sql
 wrangler d1 execute "$db" --local --config "$config" --file enroll.sql
 ```
+
+## 一次性登记码
+
+适用于管理员和客户端不在同一台机器、但能通过私密渠道交换文件的场景。替代上一节管理员接收 enrollment.json 和手动执行 enroll.sql 的步骤。沿用上文的 grant、dir、db 和 config 变量。只支持隔离的云端模型列表测试池，不接受 ShipKey 原始登记码。
+
+### 管理员准备
+
+先按账号包的说明启用模型列表签发。核对账号、域名、环境、公钥、目标数据库及备份。已有的 0004 迁移不变。首次启用时在管理端的私有目录生成可选表定义。下面的 Wrangler 示例只写本地 D1，用于演练。线上操作须核对账户、库和权限并明确选择对应远程库，本地 SQL 不会自动同步。线上客户端不会访问本地演练库。
+
+```bash
+umask 077
+"$grant" invite-schema > invite-schema.sql
+wrangler d1 execute "$db" --local --config "$config" --file invite-schema.sql
+```
+
+在账号 Worker 的 vars 中额外设置 `GRANT_ENROLLMENT = "invite-test"`。先部署更新并保留原有签发配置，再精确允许 HTTPS POST /v1/grants/enroll，沿用 GRANT_LIMIT。不允许缓存、重定向和请求体日志。未开启此项时，手动登记仍可用，join 和 device-status 不可用。
+
+管理员从可信来源独立构造与客户端一致的 profile.json。先用 inspect 核实 owner、site、resource 和目标。每次邀请用新的绝对目录。invite 在本地创建 10 分钟有效的登记码以及四份管理语句，不执行 SQL。有效期从生成时计算，延迟激活不会延期。
+
+```bash
+ticket="$HOME/devkey-invite-01"
+"$grant" inspect < profile.json
+"$grant" invite "$ticket" < profile.json
+wrangler d1 execute "$db" --local --config "$config" --file "$ticket/activate.sql"
+wrangler d1 execute "$db" --local --config "$config" --file "$ticket/check.sql"
+```
+
+激活必须返回唯一一行，与生成时的 invite、owner、resource、expires 全部一致，并确认查询为 pending。激活结果不确定时先查 check.sql。只把 invite.code 通过私密渠道交给指定用户。不要传整个目录，不要把码放到聊天、Git、命令参数、镜像、设置脚本或构建日志。任何持码者都能抢先登记一台新设备，核对前不要在手机批准。D1 仅保存邀请验证公钥和管理记录。
+
+### 客户端登记和核对
+
+在本人控制的隔离环境里按上文 init 准备新客户端。保留 enrollment.json 在本机。复核 profile 和设备指纹。仅在可信终端使用受保护的文件重定向，不要在交互提示中粘贴密钥。
+
+```bash
+"$grant" join "$dir" < /private/path/invite.code
+"$grant" device-status "$dir"
+"$grant" public "$dir"
+```
+
+join 使用本地登记码和本机 P-256 私钥分别签名，只向已配置的站点发一次请求。正常返回 joined。device-status 会联网，用新随机数和设备签名核对当前登记，只有 active 表示已核实。若响应丢失，先做 device-status 并请管理员查 check.sql。错误可能来自时钟偏差、网络中断、设备撤销或配置错误，不要盲目重试或重新初始化。
+
+管理员核对 check.sql 返回 used、revoked 为 0、device 与客户端 public 的完整设备指纹一致。结果不符请立即拒绝申请并撤销。登记完成后双方清理登记码，管理端保留用于核对和撤销的语句。登记不能直接读取模型、计费生成或执行 Mac 操作。用下文的 request 流程发起新申请，iPhone 仍需逐次核对签名。
+
+### 取消、撤销和恢复
+
+| 管理端文件 | 使用时机 | 验收 |
+| --- | --- | --- |
+| check.sql | 只读查询，含领取设备及撤销状态 | 核对完整 invite、owner、resource、device 和过期时间 |
+| cancel.sql | 仅取消有效且尚未使用的邀请 | 返回对应 invite 和 cancelled。无返回时重新查询 |
+| revoke.sql | 撤销由本次邀请登记的设备 | 返回本次 device，复查 revoked 为 1。不会影响同账号的其他设备 |
+
+管理员按前述 Wrangler 示例指定相应文件。撤销设备后，已有令牌的处理见下文实时与快照模式说明。设备登记与手动登记一样按站点和账号持久保留，十分钟期限只限制兑换。邀请绑定兑换时的路由，不会给设备设置永久路由限制。重用站点切换模型池前必须撤销旧客户端并取消未用邀请。
+
+停用登记功能时先关配置和新增入口，清理未用邀请。不要删除仍有效的已用或已取消记录再重放激活语句。到期且完成核对后可归档管理记录，保留设备撤销所需的公开资料。恢复备份时保持隔离，在恢复副本移除整个可选表 catalog_invites，撤销所有历史设备，废弃旧码和激活文件，再运行 check-restore。重新开通时使用空表和新码。
+
+复测请在「在本地复测」的环境运行 `node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --enrollment`。脚本用合成身份验证登记码隔离、并发、事务回滚、过期、取消与设备撤销，随后通过正式协议的 Rust 客户端和无窗口手机测试完成首次获批读取。
 
 ## 核对网关地址与连通性
 

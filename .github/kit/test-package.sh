@@ -190,6 +190,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       account::grants::tests::paid_status_clears_prompt_and_never_confirms_a_spent_or_swapped_ticket \
       chat::reviewed_ticket_requires_the_exact_canonical_body \
       account::grants::tests::paid_review_requires_matching_inbox_and_visible_terms \
+      read::enroll::tests::invite_seed_stays_local_and_proofs_bind_both_keys \
+      read::enroll::tests::enrollment_confirmation_matches_the_exact_operation_device_and_nonce \
       read::tests::paid_client_rejects_tokens_swaps_and_extra_fields \
       grants::tests::catalog_routes_have_distinct_scoped_approvals \
       catalog_only_presets_are_fixed_and_separate_from_phone_proofs \
@@ -364,6 +366,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
         live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
+    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"
+    grep -Fxq 'Verified Native Shell and Rust live grant case: invite' "$work/catalog-join.log"
+    grep -Fxq 'Verified invitation isolation, expiry, cancellation, disabled accounts, concurrent redemption and revocation.' "$work/catalog-join.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
     for scenario in normal ack pending token read deny; do
       grep -Fxq "Verified isolated catalog recovery: recover-$scenario" "$work/catalog-recovery.log"

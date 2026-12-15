@@ -234,6 +234,20 @@ with tempfile.TemporaryDirectory() as scratch:
     assert run("inspect", client) == run("inspect", data=profile)
     run("init", client, data=profile, fail=True)
     assert json.loads(run("public", client)) == enrollment
+    # Reject a real invite for a different account before attempting HTTP.
+    invite = root / "invitation"
+    meta = json.loads(run("invite", invite, data=dict(profile, owner=public)))
+    assert meta["owner"] == public and meta["activated"] is False
+    raw = (invite / "invite.code").read_bytes()
+    assert raw.startswith(b"dk1.") and len(raw) == 92
+    for payload in (raw, raw + raw, b"canary", b"a"*4097):
+        r = subprocess.run([binary, "join", client], input=payload, capture_output=True, timeout=5)
+        assert r.returncode and not r.stdout and raw.strip().split(b".")[-1] not in r.stderr
+        assert b"canary" not in r.stderr and b"Enrollment not confirmed" not in r.stderr
+    run("join", client, "canary", fail=True)
+    run("device-status", client, "canary", fail=True)
+    assert json.loads(run("public", client)) == enrollment
+    print("Verified invite CLI scope mismatch, private input and argument refusals.")
     key = client / "client.key"
     assert len(key.read_bytes()) == 32
     for path in (issuer, client, key, client / "client.json", issuer / "issuer.seed"):

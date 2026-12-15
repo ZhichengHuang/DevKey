@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod catalog;
+pub(super) mod enroll;
 use devkey_cloud::grants::{Claim, LIFETIME, Pickup, Provider, REVIEW, Receipt, Request};
 use ed25519_dalek::{Signature as EdSignature, VerifyingKey};
 use p256::ecdsa::{Signature, signature::Signer};
@@ -676,6 +677,26 @@ mod tests {
         .unwrap();
         let key = SigningKey::random(&mut OsRng);
         let case = std::env::var("DEVKEY_GRANT_TEST_CASE").unwrap();
+        if case == "invite" {
+            assert_eq!(profile.site, "https://accounts.example.org");
+            for join in [true, false] {
+                let result = enroll::run(
+                    &profile,
+                    &key,
+                    Transport {
+                        loopback: Some(addr),
+                    },
+                    join,
+                )
+                .unwrap();
+                let report: serde_json::Value = decode(result.as_bytes()).unwrap();
+                assert_eq!(report["state"], if join { "joined" } else { "active" });
+                assert_eq!(
+                    report["device"],
+                    Enrollment::new(&profile, &key).unwrap().device
+                );
+            }
+        }
         if let Some(scenario) = case.strip_prefix("paid-") {
             let model = if profile.target.provider == "openrouter" {
                 "org/example-text"
@@ -835,7 +856,7 @@ mod tests {
             Ok("provider-openrouter") => assert_eq!(ids.unwrap(), r#"["org/sample-v1:free"]"#),
             Ok(
                 "provider-xai" | "provider-deepseek" | "provider-anthropic" | "logout" | "account"
-                | "device" | "snapshot" | "sessions" | "ticket",
+                | "device" | "snapshot" | "sessions" | "ticket" | "invite",
             ) => {
                 assert_eq!(ids.unwrap(), r#"["sample-v1"]"#)
             }

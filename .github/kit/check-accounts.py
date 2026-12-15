@@ -217,6 +217,11 @@ def check(root, directory):
     inspect("check-restore", None, 2, 1, 3)
     inspect("check-restore", "check-restore verified. accounts=2 disabled=1 sessions=2 unrevoked_sessions=0 approvals=0",
             2, 1, 2, remote=True)
+    with db:
+        db.execute("CREATE TABLE catalog_invites(invite TEXT PRIMARY KEY)")
+    inspect("check-restore", None, 2, 1, 2)
+    with db:
+        db.execute("DROP TABLE catalog_invites")
     # Use fixed public P-256 points and independently derive the account IDs.
     import hashlib
     import base64

@@ -1,4 +1,5 @@
 mod catalog;
+mod enrollment;
 mod reviewed;
 use super::*;
 use worker::*;

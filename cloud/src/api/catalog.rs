@@ -3,6 +3,7 @@
 use super::*;
 use crate::grants::{self, Claim, Decision, Pickup, Receipt, Target};
 use zeroize::Zeroizing;
+const ENROLL: &str = "/v1/grants/enroll";
 const REQUEST: &str = "/v1/grants/request";
 const NEXT: &str = "/v1/grants/next";
 const DECIDE: &str = "/v1/grants/decide";
@@ -32,7 +33,12 @@ pub(super) async fn handle(
     origin: &str,
     path: &str,
 ) -> Result<Response> {
-    if !matches!(path, REQUEST | NEXT | DECIDE | STATUS | PICKUP)
+    if !matches!(path, ENROLL | REQUEST | NEXT | DECIDE | STATUS | PICKUP)
+        || (path == ENROLL
+            && env
+                .var("GRANT_ENROLLMENT")
+                .ok()
+                .is_none_or(|s| s.to_string() != "invite-test"))
         || req.method() != Method::Post
         || req.url()?.as_str() != format!("{origin}{path}")
         || env
@@ -68,6 +74,9 @@ pub(super) async fn handle(
     let body = Zeroizing::new(req.bytes().await?);
     if body.len() != size {
         return denied();
+    }
+    if path == ENROLL {
+        return enrollment::handle(env, &body, origin, &resource).await;
     }
     if path == STATUS {
         return status(env, &body, &hash, &resource).await;

@@ -23,7 +23,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -246,6 +246,11 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [mode] if mode == "invite-schema" => Ok(read::enroll::SCHEMA.into()),
+        [mode, path] if mode == "invite" => {
+            let profile: Profile = decode(&bounded(io::stdin().lock())?)?;
+            read::enroll::issue(Path::new(path), &profile)
+        }
         [mode, options @ ..] if mode == "cloud-setup" => {
             let plan = cloud_setup::Options::parse(options)?;
             plan.render(&bounded(io::stdin().lock())?)
@@ -328,7 +333,7 @@ fn run() -> Result<String> {
             if (tail.is_empty()
                 && matches!(
                     mode.as_str(),
-                    "init" | "public" | "read" | "request" | "status"
+                    "init" | "public" | "read" | "request" | "status" | "join" | "device-status"
                 ))
                 || (mode == "read" && tail == ["--gateway-report"])
                 || (mode == "wait"
@@ -360,7 +365,9 @@ fn run() -> Result<String> {
                 }
                 (p, SigningKey::from_slice(&bytes).map_err(|_| INVALID)?)
             };
-            if mode == "request-text" {
+            if matches!(mode.as_str(), "join" | "device-status") {
+                read::enroll::run(&profile, &key, read::Transport::default(), mode == "join")
+            } else if mode == "request-text" {
                 let input = bounded(io::stdin().lock())?;
                 let text = std::str::from_utf8(&input).map_err(|_| INVALID)?;
                 let text = text.strip_suffix('\n').unwrap_or(text);
