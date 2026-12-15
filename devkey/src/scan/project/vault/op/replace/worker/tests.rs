@@ -41,6 +41,9 @@ struct Calls {
     writes: usize,
 }
 fn respond(mut stream: TcpStream, mode: &str, present: bool, calls: &mut Calls) {
+    // Darwin can inherit O_NONBLOCK from the listening socket. read_line
+    // needs blocking I/O with a bounded timeout on both platforms.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
@@ -204,7 +207,12 @@ fn attempt(action: &str, present: bool, mode: &'static str) -> (Result<Value>, C
         let mut calls = Calls::default();
         loop {
             match listener.accept() {
-                Ok((stream, _)) => respond(stream, mode, present, &mut calls),
+                Ok((stream, _)) => {
+                    // Exercise Darwin-style inheritance even on Linux.
+                    #[cfg(target_os = "linux")]
+                    stream.set_nonblocking(true).unwrap();
+                    respond(stream, mode, present, &mut calls)
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if !matches!(
                         rx.recv_timeout(Duration::from_millis(1)),
