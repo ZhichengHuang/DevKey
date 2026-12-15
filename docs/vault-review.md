@@ -171,5 +171,52 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 指定环境名，规则同 push-plan，不能省略环境或使用 development、production、example、template、local。按上游 [detectEnvFile](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/env-writer.ts) 判断根目录是否有 wrangler.toml、wrangler.jsonc、wrangler.json。只检查元数据，任一标记为链接、非普通文件、非本人所有或组及其他人可写时拒绝。
 - 默认输入同上文单环境 SecretRef JSON。也可在命令末尾加 --shipkey-list，输入完整的单环境分组文本。文本不含库名，需要另行核实。不要直接把解密条目传给 DevKey。处理前应独立核实清单完整、来源可信、上游命令已成功退出。清单中的字段必须与本地配置完全一致，缺失、错放、重复及额外字段都会阻止创建。
 - 只在本人信任的项目根目录操作。先确认 Git 忽略目标文件，核对变量名、实际项目和环境，停止会自动读取文件的开发进程。只写入权限为 0600 的带引号 1Password 引用。开发工具可能将引用作为普通字符串使用，解析前请另行确认官方客户端和账号。核对时会读取已有目标内容，可能在内存中接触已有明文，不输出文件内容。
-- 如果目标已存在，计划和创建返回非零。已生成文件可直接用 pull-check 核对，其他文件可用 inspect 诊断。命令不会替换、合并、清理文件或写入 .envrc。回退时先停用引用，确认目标仍是本次创建的版本后再将其移出项目。项目没有加锁，其他编辑器可能同时修改配置。
+- 如果目标已存在，计划和创建返回非零。已生成文件可直接用 pull-check 核对，其他文件可用 inspect 诊断。这三条命令不会替换、合并、清理文件或写入 .envrc。已有文件需要补齐引用时用[独立的合并命令](#合并已有环境文件并撤销)。回退时先停用引用，确认目标仍是本次创建的版本后再将其移出项目。项目没有加锁，其他编辑器可能同时修改配置。
 - 本功能不写入明文、不同步额外的 .dev.vars，也不为 Bitwarden 生成内联引用。Bitwarden 可用 vault refs 准备字段清单。原版对照使用两个清单脚本覆盖 12 种目标选择和 624 个虚构引用，未使用真实账号。
+
+## 合并已有环境文件并撤销
+
+已有目标文件时可以用单独的合并命令。它只处理当前 1Password 映射中**为空或缺失**的字段。已匹配的引用、未配置项、行内注释和 export 前缀保持原样。与 ShipKey 的明文 pull 有两处重要差异。DevKey 写入引用，并在遇到同名明文或其他引用时拒绝整次合并。
+
+### 用虚构字段试跑
+
+在普通用户终端中使用已验证的辅助程序。以下示例使用两个相邻的临时目录，保留便于检查的模拟文件。不需要 sudo、网络或登录真实密钥库。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  lab="$(mktemp -d)"
+  printf 'Demo directory %s\n' "$lab"
+  mkdir "$lab/project" "$lab/recovery"
+  cd "$lab/project"
+  recovery="$lab/recovery"
+  file=.env.development.local
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Sample":{"fields":["FIRST","SECOND"]}}}' >shipkey.json
+  printf '%s\n' 'Found 2 keys:' '' '  Sample (demo.dev)' '    · FIRST' '    · SECOND' >names.txt
+  printf '%s\n' '# Keep' 'export FIRST="" # fill' 'PORT=8080' >"$file"
+  "$helper" vault pull-merge-plan dev "$file" --shipkey-list <names.txt
+  "$helper" vault pull-merge dev "$file" "$recovery" --shipkey-list <names.txt
+  "$helper" vault pull-merge-check dev "$file" "$recovery"
+  "$helper" vault pull-undo dev "$file" "$recovery"
+)
+```
+
+第一步应报告 fillPositions 为 [1]、appendPositions 为 [2]。合并后 FIRST 仍保留 export 和注释，SECOND 追加在末尾，PORT 保持原样。核对后 checked 为 true，撤销后 restored 为 true。位置按完整配置字段名的 ASCII 升序从 1 编号。
+
+### 在自己的项目中使用
+
+1. 只在本人有权维护的可信目录执行。暂停自动加载环境文件的程序和其他写入者。先核对 Git 忽略规则、项目、环境和全部引用位置。目标名同[上方表格](#按-shipkey-规则生成环境文件)，已有目标须为本人所有、0600 权限的单链接普通文件。输入输出各限 128 KiB、1024 个赋值。混用大小写的重复变量、语法不完整、链接或冲突都会拒绝。空表示赋值解析后长度为零，引号内的空格有值。
+2. 先运行 pull-merge-plan，人工核对结果后再执行 pull-merge。两步都重新读取清单与当前文件。优先使用仅含名称的单环境 SecretRef JSON，省略 --shipkey-list。分组文本无法核对库名。检查所有上游命令已成功完成，禁止传入完整条目。只有准确匹配全部字段且没有额外字段、没有冲突并确有改动时才可合并。已经全部匹配时不创建备份，返回非零。计划不能锁定下次操作的文件版本。
+3. 为每一次合并单独准备空的 0700 私有恢复目录。必须是同一文件系统上独立于项目的目录，路径使用可打印 ASCII 绝对路径。请勿使用共享、同步或仓库内目录。确认权限、ACL 和卷支持原子交换。命令通过目录锁和交换前后核对降低冲突风险，无法阻止不遵守锁的编辑器。替换文件权限为 0600，不复制原文件的扩展属性与 ACL。
+4. **恢复目录包含整个原始文件，可能有其他明文密钥**。DevKey.swap 是原件，DevKey.check 是私有完整性摘要。合并后的项目文件也会保留未配置项。不要上传或粘贴其中任何内容。校验摘要不能防御同用户下的恶意程序。输出报告仅含目标文件名、位置与统计，不核验实际密钥。若命令中断或失败，可能已经交换。请保留两处文件，不要自动再次写入。
+5. pull-merge-check 和 pull-undo 无需清单或真实库连接。它们从原件重新计算合并结果，核对项目及恢复目录身份、配置、环境、两份文件和校验摘要。若检查通过且需要撤销，再执行 pull-undo。撤销后项目恢复原件，DevKey.swap 保存合并版本。重复撤销会拒绝。若任一文件、配置或项目类型已经变化或只写入部分恢复文件，停止自动处理，先私下核对两份内容和独立备份，避免丢失合并后的编辑。检查只确认文件状态，无法证明未发生过中断或应用已经重新加载配置。
+
+### 对照原版 pull
+
+[离线脚本](../checks/vault-selection.py)覆盖 12 次合并和撤销，包括 312 个空值、156 个已有正确引用和 156 个缺失字段。另用 [原版命令对照脚本](../checks/shipkey-pull.py) 在与上文兼容性验证相同的隔离环境执行。脚本只给测试客户端提供虚构名称和合成常量，关闭附加 .envrc 与 .dev.vars 同步。分别对照 12 次新建和 12 次已有文件合并，检查文件目标、0600 权限、保留的普通赋值、字段名和引用位置，再撤销 DevKey 的合并。两边写入的内容和追加顺序可以不同。此测试不需要也不验证真实密钥库登录。
+
+```sh
+python3 -I checks/shipkey-pull.py /absolute/path/to/devkey /absolute/path/to/bun /absolute/path/to/shipkey
+```

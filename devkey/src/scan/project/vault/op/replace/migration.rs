@@ -2,153 +2,18 @@
 //! and the replacement on one volume. Never edit the vault or reconstruct a
 //! secret from a vault response. Undo exchanges the exact original back.
 use super::*;
-use rustix::fs::{RenameFlags, renameat_with};
+use crate::scan::project::vault::exchange::{COPY, Locations, inode, read};
+#[cfg(test)]
+use crate::scan::project::vault::exchange::{SEAL, create, directory};
 use sha2::{Digest, Sha256};
-use std::{
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 const FAILED: &str = "Reference migration stopped. Check the private files, recovery directory, account, single-field item and confirmations. Inspect both files before retrying.";
 const INVALID: &str = "Reference migration not verified.";
-const COPY: &str = "DevKey.swap";
-const SEAL: &str = "DevKey.check";
-
-struct Locations<'a> {
-    project: File,
-    recovery: File,
-    project_path: PathBuf,
-    recovery_path: PathBuf,
-    file: &'a str,
-}
-fn directory(path: &Path) -> Result<File> {
-    Ok(File::from(openat(
-        rustix::fs::CWD,
-        path,
-        FLAGS | OFlags::DIRECTORY,
-        Mode::empty(),
-    )?))
-}
-fn inode(file: &File) -> Result<(u64, u64)> {
-    let m = file.metadata()?;
-    Ok((m.dev(), m.ino()))
-}
-fn read(dir: &File, name: &str) -> Result<Zeroizing<Vec<u8>>> {
-    let f = File::from(openat(dir, name, FLAGS, Mode::empty())?);
-    let check = |file: &File| -> Result<_> {
-        let m = file.metadata()?;
-        ensure!(
-            m.is_file()
-                && m.uid() == crate::uid()
-                && m.nlink() == 1
-                && m.mode() & 0o7777 == 0o600
-                && m.len() <= LIMIT as u64,
-            INVALID
-        );
-        Ok((
-            m.dev(),
-            m.ino(),
-            m.len(),
-            m.ctime(),
-            m.ctime_nsec(),
-            m.mtime(),
-            m.mtime_nsec(),
-        ))
-    };
-    let start = check(&f)?;
-    let mut data = Zeroizing::new(Vec::with_capacity(start.2 as usize + 1));
-    (&f).take(start.2 + 1).read_to_end(&mut data)?;
-    ensure!(
-        data.len() as u64 == start.2
-            && check(&f)? == start
-            && check(&File::from(openat(dir, name, FLAGS, Mode::empty())?))? == start,
-        INVALID
-    );
-    Ok(data)
-}
-fn create(dir: &File, name: &str, data: &[u8]) -> Result<()> {
-    let mut f = File::from(openat(
-        dir,
-        name,
-        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_bits_truncate(0o600),
-    )?);
-    f.set_permissions(fs::Permissions::from_mode(0o600))?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    ensure!(read(dir, name)?.as_slice() == data, INVALID);
-    Ok(())
-}
-
-impl<'a> Locations<'a> {
-    fn open(project: &Path, recovery: &Path, file: &'a str) -> Result<Self> {
-        let project_path = project.canonicalize()?;
-        let recovery_path = recovery.canonicalize()?;
-        ensure!(
-            recovery.is_absolute()
-                && !recovery_path.starts_with(&project_path)
-                && !project_path.starts_with(&recovery_path)
-                && recovery_path
-                    .to_str()
-                    .is_some_and(|s| s.bytes().all(|b| matches!(b, 0x20..=0x7e))),
-            INVALID
-        );
-        let s = Self {
-            project: directory(project)?,
-            recovery: directory(recovery)?,
-            project_path,
-            recovery_path,
-            file,
-        };
-        s.validate()?;
-        Ok(s)
-    }
-
-    fn validate(&self) -> Result<()> {
-        let a = self.project.metadata()?;
-        let b = self.recovery.metadata()?;
-        ensure!(
-            a.uid() == crate::uid()
-                && a.mode() & 0o022 == 0
-                && b.uid() == crate::uid()
-                && b.mode() & 0o7777 == 0o700
-                && a.dev() == b.dev()
-                && a.ino() != b.ino()
-                && inode(&directory(&self.project_path)?)? == inode(&self.project)?
-                && inode(&directory(&self.recovery_path)?)? == inode(&self.recovery)?,
-            INVALID
-        );
-        Ok(())
-    }
-
-    fn contents(&self, full: bool) -> Result<()> {
-        self.validate()?;
-        let mut count = 0;
-        for entry in Dir::read_from(&self.recovery)? {
-            let entry = entry?;
-            match entry.file_name().to_str()? {
-                "." | ".." => (),
-                COPY | SEAL if full => count += 1,
-                _ => bail!(INVALID),
-            }
-        }
-        ensure!(count == if full { 2 } else { 0 }, INVALID);
-        Ok(())
-    }
-
-    fn verify(&self, local: &[u8], backup: &[u8], seal: &[u8]) -> Result<()> {
-        self.contents(true)?;
-        ensure!(
-            read(&self.project, self.file)?.as_slice() == local
-                && read(&self.recovery, COPY)?.as_slice() == backup
-                && read(&self.recovery, SEAL)?.as_slice() == seal,
-            INVALID
-        );
-        Ok(())
-    }
-}
-
 struct Operation<'a> {
     undo: bool,
     env: &'a str,
@@ -261,18 +126,7 @@ impl Operation<'_> {
         let (last, _) = snapshot(cli, t, id, &identity)?;
         ensure!(last == item, INVALID);
         current()?;
-        if !undo {
-            create(&p.recovery, COPY, backup)?;
-            create(&p.recovery, SEAL, &seal)?;
-            p.recovery.sync_all()?;
-        }
-        ensure!(unchanged(), INVALID);
-        p.verify(local, backup, &seal)?;
-        renameat_with(&p.project, p.file, &p.recovery, COPY, RenameFlags::EXCHANGE)?;
-        p.project.sync_all()?;
-        p.recovery.sync_all()?;
-        p.verify(backup, local, &seal)?;
-        ensure!(unchanged(), INVALID);
+        p.exchange(undo, local, backup, &seal, unchanged)?;
         Ok(
             json!({"localFileChanged":true,"restored":undo,"line":change.line,"otherLiterals":change.other_literals,
             "version":version,"vaultChanged":false,"valueMatched":true}),

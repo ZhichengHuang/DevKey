@@ -153,6 +153,34 @@ def verify_pull(helper, root, env, inventory, detect=None):
         assert stat.S_IMODE(dest.stat().st_mode) == 0o600
         assert dest.read_text() == "".join(f'{key}="{ref}"\n' for key, ref in sorted(expected_refs.items()))
 
+        # Repeat on existing files, keeping the original and its metadata
+        # in a separate sibling directory rather than the project.
+        recovery = root / f"recovery-{i}"
+        recovery.mkdir(mode=0o700)
+        ordered = sorted(expected_refs.items())
+        lines = ["# keep", "UNRELATED=CANARY"]
+        lines += [f'export {k}="" # existing' for k, _ in ordered[:26]]
+        lines += [f'{k}="{v}"' for k, v in ordered[26:39]]
+        before = ("\r\n".join(lines) + "\r\n").encode()
+        dest.write_bytes(before)
+        original = dest.stat().st_ino
+        plan = run("pull-merge-plan", env, target)
+        assert plan["fillPositions"] == list(range(1, 27)) and plan["matchedReferences"] == 13
+        assert plan["appendPositions"] == list(range(40, 53)) and not plan["changed"]
+        assert run("pull-merge", env, target, str(recovery))["changed"]
+        after = ["# keep", "UNRELATED=CANARY"]
+        after += [f'export {k}="{v}" # existing' for k, v in ordered[:26]]
+        after += [f'{k}="{v}"' for k, v in ordered[26:]]
+        assert dest.read_bytes() == ("\r\n".join(after) + "\r\n").encode()
+        assert (recovery / "DevKey.swap").read_bytes() == before
+        for name, action in (("pull-merge-check", "checked"), ("pull-undo", "restored")):
+            proc = subprocess.run([helper, "vault", name, env, target, str(recovery)], cwd=work,
+                                  env={}, input=b"", capture_output=True, timeout=10, check=True)
+            result = json.loads(proc.stdout)
+            assert result[action] and not proc.stderr and result["inventory"] is None
+            assert b"DEMO_" not in proc.stdout and b"CANARY" not in proc.stdout
+        assert dest.stat().st_ino == original and dest.read_bytes() == before
+
 
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
@@ -172,6 +200,7 @@ if __name__ == "__main__":
                         f'  {r["provider"]} ({r["project"]}.{r["env"]})\n    · {r["field"]}\n'
                         for r in rows)
                     verify_all(binary, Path(d), kind, rows, text.encode())
+    print("Verified 12 reversible merges with 312 empty, 156 matching and 156 missing fields.")
     print("Verified 12 pull destinations and 624 private 1Password references without vault access.")
     print("Verified 520 multi-project entries on both backends, including 208 out-of-scope entries.")
     print("Verified 312 scoped SecretRefs, six grouped reports, 156 selected fields and 156 cross-environment refusals.")

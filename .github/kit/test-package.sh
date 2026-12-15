@@ -486,6 +486,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   python3 -I checks/project-status.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/vault.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in scanner_accepts_spaced_vault_and_item_titles_from_private_selection \
+      pull_merge_preserves_local_bytes_and_restores_the_original_inode \
+      pull_merge_refuses_drift_and_partial_recovery_without_overwriting_edits \
+      pull_merge_rejects_conflicts_unsafe_files_and_unreviewed_placements \
       pull_refs_pins_shipkey_target_and_writes_only_complete_private_references \
       pull_refs_rejects_extra_missing_or_misplaced_names_and_unsafe_files \
       inventory_all_isolates_projects_and_reports_in_requested_order \

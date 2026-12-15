@@ -1,0 +1,133 @@
+"""Differential test of new files and existing files. Run from the DevKey source root. Only use a trusted, isolated ShipKey checkout at
+5f0f7d6 with dependencies installed and an independently verified Bun.
+python3 -I checks/shipkey-pull.py HELPER BUN SHIPKEY_CHECKOUT
+No vault clients or logins required. Only synthetic data in temporary directories.
+"""
+import json
+import os
+from pathlib import Path
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    if not __debug__ or os.geteuid() == 0 or len(sys.argv) != 4:
+        sys.exit(__doc__)
+    helper, bun, checkout = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    checks = runpy.run_path(str(Path(__file__).with_name("shipkey-list.py")))
+    subprocess.run(["git", "diff", "--no-ext-diff", "--quiet", checks["REVISION"], "--",
+                    "packages", "src", "package.json", "bun.lock"], cwd=checkout, check=True)
+    selection = checks["selection"]
+    assert len(selection["ROWS"]) == 52
+    providers = {name: dict(fields=[field]) for name, field, _, _ in selection["ROWS"]}
+    config = json.dumps(dict(project="example-devkey", backend="1password",
+                             vault="Demo Vault", providers=providers))
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        checks["fixtures"](root)
+        op = root / "op"
+        # The stub returns a synthetic constant. We compare reference
+        # locations separately using only the request arguments of the stub.
+        script = op.read_text().replace('case "$1 $2" in', '''if [ "$1" = read ]; then
+    printf '%s\\n' "$2" >> "$HOME/locations"
+    echo SYNTHETIC
+    exit 0
+fi
+case "$1 $2" in''')
+        assert "SYNTHETIC" in script
+        op.write_text(script)
+        op.chmod(0o700)
+        paths = root / "locations"
+
+        def reference(code, repo, stage):
+            proc = subprocess.run([bun, "--no-env-file", "--no-install", "-e", code],
+                                  cwd=checkout, env=dict(PATH=d, HOME=d, REPO=str(repo), STAGE=stage),
+                                  capture_output=True, timeout=90)
+            assert proc.returncode == 0, "Upstream command failed on synthetic data"
+            return proc.stdout
+
+        def call(repo, args, data, success=True):
+            flags = [] if data is None else ["--shipkey-list"]
+            proc = subprocess.run([helper, "vault", *args, *flags], input=data or b"", cwd=repo,
+                                  env={}, capture_output=True, timeout=20)
+            assert proc.returncode == (0 if success else 1)
+            assert not any(w in proc.stdout + proc.stderr for w in
+                           [b"DEMO_", b"Demo Vault", b"op://", b"SYNTHETIC"])
+            return json.loads(proc.stdout)
+
+        pull = """
+import {pullCommand} from "./src/commands/pull.ts";
+await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-vars",
+                              process.env.REPO], {from:"user"});
+"""
+        total = 0
+        for stage in checks["STAGES"]:
+            for index, marker in enumerate((None, "wrangler.toml", "wrangler.json", "wrangler.jsonc")):
+                upstream = root / f"{stage}-{index}-upstream"
+                project = root / f"{stage}-{index}-devkey"
+                for work in (upstream, project):
+                    work.mkdir(mode=0o700)
+                    (work / "shipkey.json").write_text(config)
+                    if marker:
+                        (work / marker).write_text("")
+                before = {p.name for p in upstream.iterdir()}
+                listing = reference(checks["LIST"], upstream, stage)
+                paths.write_text("")
+                reference(pull, upstream, stage)
+                added = {p.name for p in upstream.iterdir()} - before
+                assert len(added) == 1
+                target = added.pop()
+                plain = upstream / target
+                expected = [op.replace("-dev/", f"-{stage}/") for _, _, op, _ in selection["ROWS"]]
+                locations = paths.read_text().splitlines()
+                assert sorted(locations) == sorted(expected)
+                assert sorted(plain.read_text().splitlines()) == sorted(
+                    field + "=SYNTHETIC" for _, field, _, _ in selection["ROWS"])
+                assert call(project, ["pull-plan", stage], listing)["target"] == target
+                create = ["pull-refs", stage, target]
+                assert call(project, create, listing)["created"]
+                assert call(project, ["pull-check", stage, target], listing)["checked"]
+                assert not call(project, create, listing, False)["created"]
+                assert {p.name for p in project.iterdir()} == before | {target}
+                refs = project / target
+                assert stat.S_IMODE(plain.stat().st_mode) == stat.S_IMODE(refs.stat().st_mode) == 0o600
+                assert sorted(refs.read_text().splitlines()) == sorted(
+                    f'{uri.rsplit("/", 1)[1]}="{uri}"' for uri in locations)
+                # Readable placeholders only. Compare final assignments,
+                # not byte layout or the order of appended variables.
+                ordered = sorted(uri.rsplit("/", 1)[1] for uri in locations)
+                initial = "# keep\nUNRELATED=local\n" + "".join(f"export {key}=\n" for key in ordered[:26])
+                for file in (plain, refs):
+                    file.write_text(initial)
+                recovery = root / f"recovery-{stage}-{index}"
+                recovery.mkdir(mode=0o700)
+                paths.write_text("")
+                reference(pull, upstream, stage)
+                assert sorted(paths.read_text().splitlines()) == sorted(locations)
+                args = [stage, target, str(recovery)]
+                result = call(project, ["pull-merge", *args], listing)
+                assert result["changed"] and len(result["fillPositions"]) == len(result["appendPositions"]) == 26
+                assert call(project, ["pull-merge-check", *args], None)["checked"]
+                managed = sorted(refs.read_text().splitlines()[2:])
+                assert refs.read_text().startswith("# keep\nUNRELATED=local\n")
+                assert plain.read_text().startswith("# keep\nUNRELATED=local\n")
+                assert sorted(line.split("=", 1)[0] + "=SYNTHETIC" for line in managed) == sorted(
+                    plain.read_text().splitlines()[2:])
+                assert sorted(line.split("=", 1)[1] for line in managed) == sorted(
+                    f'"{uri}"' for uri in locations)
+                assert stat.S_IMODE(plain.stat().st_mode) == stat.S_IMODE(refs.stat().st_mode) == 0o600
+                assert call(project, ["pull-undo", *args], None)["restored"]
+                assert refs.read_text() == initial
+                total += len(locations)
+        assert total == 624
+        print("Compared 12 real ShipKey pull invocations with simulated op and 624 reference placements.")
+        print("Compared 12 more ShipKey pull merges and 624 placements, then restored every original.")
+        print("Targets, field names and 0600 permissions agree. Synthetic literals differ from DevKey references.")
+
+
+if __name__ == "__main__":
+    main()

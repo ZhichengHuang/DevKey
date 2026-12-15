@@ -1691,3 +1691,180 @@ fn pull_refs_rejects_extra_missing_or_misplaced_names_and_unsafe_files() {
     p.run(&create, &data, true);
     p.run(&["pull-check", "dev", target], &data, true);
 }
+
+const MERGE_FILE: &str = ".env.development.local";
+const MERGE_LIST: &str =
+    "Found 2 keys:\n\n  Sample Test API (sample-app.dev)\n    · A_CANARY\n    · KEY_NAME\n";
+
+fn merge_project(original: &str) -> (Project, Project) {
+    let p = Project::new();
+    p.configure(&sample());
+    let path = p.0.join(MERGE_FILE);
+    fs::write(&path, original).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    (p, Project::new())
+}
+
+#[test]
+fn pull_merge_preserves_local_bytes_and_restores_the_original_inode() {
+    use std::os::unix::fs::MetadataExt;
+    let text = "\u{feff}# CANARY\r\nX=\"a\r\nKEY_NAME=not-an-assignment\"\r\n  export A_CANARY  =  ''  # retain\r\nOTHER=CANARY";
+    let output = text.replace(
+        "''",
+        "\"op://Demo Vault/Sample Test API/sample-app-dev/A_CANARY\"",
+    ) + "\r\nKEY_NAME=\"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME\"\r\n";
+    let (p, r) = merge_project(text);
+    let dir = r.0.to_str().unwrap();
+    let file = p.0.join(MERGE_FILE);
+    let inode = fs::metadata(&file).unwrap().ino();
+    let plan = ["pull-merge-plan", "dev", MERGE_FILE, "--shipkey-list"];
+    let apply = ["pull-merge", "dev", MERGE_FILE, dir, "--shipkey-list"];
+    let check = ["pull-merge-check", "dev", MERGE_FILE, dir];
+    let undo = ["pull-undo", "dev", MERGE_FILE, dir];
+    let run = |args: &[&str], ok| -> Value {
+        serde_json::from_slice(&p.run(args, MERGE_LIST.as_bytes(), ok).stdout).unwrap()
+    };
+    let report = run(&plan, true);
+    assert_eq!(report["fillPositions"], json!([1]));
+    assert_eq!(report["appendPositions"], json!([2]));
+    assert_eq!(report["changed"], false);
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(run(&apply, true)["changed"], true);
+    assert_eq!(fs::read_to_string(&file).unwrap(), output);
+    assert_eq!(fs::metadata(r.0.join("DevKey.swap")).unwrap().ino(), inode);
+    assert_eq!(p.check(&check)["checked"], true);
+    assert_eq!(run(&plan, false)["matchedReferences"], 2);
+    p.run(&apply, MERGE_LIST.as_bytes(), false);
+    assert_eq!(p.check(&undo)["restored"], true);
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(fs::metadata(&file).unwrap().ino(), inode);
+    assert_eq!(fs::read_to_string(r.0.join("DevKey.swap")).unwrap(), output);
+    p.refuses(&undo);
+    p.refuses(&check);
+}
+
+#[test]
+fn pull_merge_refuses_drift_and_partial_recovery_without_overwriting_edits() {
+    for changed in [
+        "target",
+        "copy",
+        "seal",
+        "partial",
+        "extra",
+        "config",
+        "wrangler",
+        "link",
+        "permissions",
+        "other",
+    ] {
+        let (p, r) = merge_project("A_CANARY=  # comment\n");
+        let dir = r.0.to_str().unwrap();
+        let file = p.0.join(MERGE_FILE);
+        let copy = r.0.join("DevKey.swap");
+        let seal = r.0.join("DevKey.check");
+        p.run(
+            &["pull-merge", "dev", MERGE_FILE, dir, "--shipkey-list"],
+            MERGE_LIST.as_bytes(),
+            true,
+        );
+        let s = fs::read_to_string(&file).unwrap();
+        assert!(s.contains(
+            "A_CANARY=\"op://Demo Vault/Sample Test API/sample-app-dev/A_CANARY\"  # comment"
+        ));
+        let other = Project::new();
+        match changed {
+            "target" => fs::write(&file, "KEY_NAME=changed").unwrap(),
+            "copy" => fs::write(&copy, "KEY_NAME=changed").unwrap(),
+            "seal" => fs::write(&seal, b"invalid").unwrap(),
+            "partial" => fs::remove_file(&seal).unwrap(),
+            "extra" => fs::write(r.0.join("extra"), "").unwrap(),
+            "config" => {
+                let mut c = sample();
+                c["project"] = json!("changed");
+                p.configure(&c);
+            }
+            "wrangler" => fs::write(p.0.join("wrangler.json"), "{}").unwrap(),
+            "link" => fs::hard_link(&copy, r.0.join("hard-link")).unwrap(),
+            "permissions" => fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap(),
+            "other" => {
+                for path in [&copy, &seal] {
+                    fs::rename(path, other.0.join(path.file_name().unwrap())).unwrap();
+                }
+            }
+            _ => unreachable!(),
+        }
+        let recovery = if changed == "other" {
+            other.0.to_str().unwrap()
+        } else {
+            dir
+        };
+        let before = fs::read(&file).unwrap();
+        for action in ["pull-merge-check", "pull-undo"] {
+            p.refuses(&[action, "dev", MERGE_FILE, recovery]);
+            assert_eq!(fs::read(&file).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn pull_merge_rejects_conflicts_unsafe_files_and_unreviewed_placements() {
+    let apply = |p: &Project, dir: &str, list: &str| {
+        p.run(
+            &["pull-merge", "dev", MERGE_FILE, dir, "--shipkey-list"],
+            list.as_bytes(),
+            false,
+        )
+    };
+    for text in [
+        "KEY_NAME=CANARY\n",
+        "KEY_NAME=op://Demo/Different/P-prod/KEY_NAME",
+        "key_name=",
+        "OTHER=1\nother=2",
+        "A_CANARY=\nA_CANARY=",
+        "INVALID",
+    ] {
+        let (p, r) = merge_project(text);
+        let out = apply(&p, r.0.to_str().unwrap(), MERGE_LIST);
+        if text.starts_with("KEY_NAME") || text.starts_with("key_name") {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap()["conflictPositions"],
+                json!([2])
+            );
+        }
+        assert_eq!(fs::read_to_string(p.0.join(MERGE_FILE)).unwrap(), text);
+        assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    }
+    let (p, r) = merge_project("OTHER=CANARY");
+    let dir = r.0.to_str().unwrap();
+    for text in [
+        MERGE_LIST.replace(".dev)", ".prod)"),
+        MERGE_LIST.replace("KEY_NAME", "EXTRA"),
+        MERGE_LIST.replace("2 keys", "3 keys") + "    · EXTRA\n",
+    ] {
+        apply(&p, dir, &text);
+    }
+    apply(&p, p.0.to_str().unwrap(), MERGE_LIST);
+    let sub = p.0.join("nested");
+    fs::DirBuilder::new().mode(0o700).create(&sub).unwrap();
+    apply(&p, sub.to_str().unwrap(), MERGE_LIST);
+    let link = p.0.join("link");
+    symlink(&r.0, &link).unwrap();
+    apply(&p, link.to_str().unwrap(), MERGE_LIST);
+    let lock = fs::File::open(&r.0).unwrap();
+    lock.try_lock().unwrap();
+    apply(&p, dir, MERGE_LIST);
+    drop(lock);
+    fs::set_permissions(&r.0, fs::Permissions::from_mode(0o755)).unwrap();
+    apply(&p, dir, MERGE_LIST);
+    fs::set_permissions(&r.0, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(r.0.join("DevKey.swap"), "partial").unwrap();
+    apply(&p, dir, MERGE_LIST);
+    assert_eq!(
+        fs::read_to_string(r.0.join("DevKey.swap")).unwrap(),
+        "partial"
+    );
+    assert_eq!(
+        fs::read_to_string(p.0.join(MERGE_FILE)).unwrap(),
+        "OTHER=CANARY"
+    );
+}

@@ -317,6 +317,6 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## 环境文件和停止检查
 
-按 source/docs/vault-review.md 的临时目录示例运行 vault pull-plan、pull-refs 和 pull-check。只会新建 1Password 引用文件，已有文件不会替换。
+按 source/docs/vault-review.md 的临时目录示例运行 vault pull-plan、pull-refs 和 pull-check。只会新建 1Password 引用文件，已有文件不会替换。已有文件使用同页的独立示例验证 pull-merge-plan、pull-merge、pull-merge-check 和 pull-undo。只补空值或缺项。恢复目录保留完整原件，可能包含其他明文，请单独保护。
 
 从命令行停止授权时，同时核对 stop 的退出码与 JSON。遇到非零先保留进程并核对网络恢复、暂停及撤销记录，详见 source/docs/install.md。停止授权不会注销服务。

@@ -2,6 +2,7 @@
 //! 2026 chekusu, Inc. Only materialize verified placements as references.
 use super::*;
 use std::io::ErrorKind;
+pub(super) mod merge;
 
 const ERROR: &str = "Check the 1Password configuration, names-only inventory, environment, Wrangler markers and exact target. Existing files are never replaced.";
 

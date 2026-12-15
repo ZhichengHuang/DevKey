@@ -1,0 +1,222 @@
+//! Merge only empty or missing 1Password references. The original file
+//! stays intact in a private recovery directory until the operator retires it.
+use super::*;
+use crate::scan::project::vault::exchange::{COPY, Locations, inode, read};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, configuration, 0600 file and separate 0700 recovery directory. Inspect both files before retrying.";
+
+struct Change {
+    bytes: Zeroizing<Vec<u8>>,
+    filled: Vec<usize>,
+    added: Vec<usize>,
+    conflicts: Vec<usize>,
+    matched: usize,
+}
+
+fn prepare(source: &[u8], expected: &Plan<'_>) -> Result<Change> {
+    // Borrow exact reference strings from the normal pull renderer.
+    let mut refs = BTreeMap::new();
+    parse_with(&expected.bytes, |_, key, value| {
+        refs.insert(key, value);
+    })
+    .ok()
+    .context(FAIL)?;
+    ensure!(refs.len() == expected.assignments.len(), FAIL);
+    let mut existing = BTreeMap::new();
+    let mut folded = BTreeSet::new();
+    let mut unique = true;
+    parse_with(source, |line, key, value| {
+        unique &= folded.insert(key.to_ascii_lowercase());
+        existing.insert(key, (line, value));
+    })
+    .ok()
+    .context(FAIL)?;
+    ensure!(unique, FAIL);
+    let mut change = Change {
+        bytes: Zeroizing::new(Vec::with_capacity(source.len() + expected.bytes.len())),
+        filled: Vec::new(),
+        added: Vec::new(),
+        conflicts: Vec::new(),
+        matched: 0,
+    };
+    let mut fill = BTreeMap::new();
+    let mut append = Vec::new();
+    for (i, (&key, &reference)) in refs.iter().enumerate() {
+        match existing.get(key).copied() {
+            Some((_, value)) if value == reference => change.matched += 1,
+            Some((line, "")) => {
+                change.filled.push(i + 1);
+                fill.insert(line, reference);
+            }
+            None if !folded.contains(&key.to_ascii_lowercase()) => {
+                change.added.push(i + 1);
+                append.push((key, reference));
+            }
+            _ => change.conflicts.push(i + 1),
+        }
+    }
+    if !change.conflicts.is_empty() {
+        return Ok(change);
+    }
+    ensure!(existing.len() + append.len() <= MAX_ROWS, FAIL);
+    let output = &mut *change.bytes;
+    let mut ending = "\n";
+    for (index, line) in std::str::from_utf8(source)?
+        .split_inclusive('\n')
+        .enumerate()
+    {
+        if line.ends_with('\n') {
+            ending = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+        }
+        let Some(reference) = fill.remove(&(index + 1)) else {
+            output.extend_from_slice(line.as_bytes());
+            continue;
+        };
+        let (prefix, tail) = line.split_once('=').context(FAIL)?;
+        let token = tail.trim_start_matches([' ', '\t']);
+        // Preserve spaces before an inline comment, including the separator
+        // after '=' in an unquoted empty assignment.
+        let (before, after) = if token.starts_with("\"\"") || token.starts_with("''") {
+            (&tail[..tail.len() - token.len()], &token[2..])
+        } else {
+            ("", tail)
+        };
+        write!(output, "{prefix}={before}\"{reference}\"{after}")?;
+    }
+    ensure!(fill.is_empty(), FAIL);
+    for (key, value) in append {
+        if !output.is_empty()
+            && !output.ends_with(b"\n")
+            && output.as_slice() != "\u{feff}".as_bytes()
+        {
+            output.extend_from_slice(ending.as_bytes());
+        }
+        write!(output, "{key}=\"{value}\"{ending}")?;
+    }
+    ensure!(output.len() <= LIMIT, FAIL);
+    // Parse the result independently. No change may hide another field or
+    // alter the value of an assignment outside the configured set.
+    let mut valid = true;
+    let (rows, keys) = parse_with(output, |_, key, value| {
+        valid &= refs
+            .get(key)
+            .copied()
+            .or_else(|| existing.get(key).map(|v| v.1))
+            == Some(value);
+    })
+    .ok()
+    .context(FAIL)?;
+    ensure!(
+        valid && rows.len() == keys.len() && keys.len() == existing.len() + change.added.len(),
+        FAIL
+    );
+    Ok(change)
+}
+
+fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Value, bool)> {
+    ensure!(target(env)? == file, FAIL);
+    let (config, backend) = active()?;
+    ensure!(backend == Backend::Op, FAIL);
+    let expected = plan(&config, backend, env)?;
+    let undo = action == "pull-undo";
+    let check = action == "pull-merge-check";
+    let inspect = action == "pull-merge-plan";
+    let (args, from_cli) = match args {
+        [args @ .., flag] if !undo && !check && flag == "--shipkey-list" => (args, true),
+        _ => (args, false),
+    };
+    let recovery = match args {
+        [] if inspect => None,
+        [dir] if !inspect => Some(Path::new(dir)),
+        _ => bail!(FAIL),
+    };
+    let inventory = if undo || check {
+        None
+    } else {
+        Some(review::read_inventory(
+            &config, backend, env, &expected, from_cli,
+        )?)
+    };
+    let exact = inventory
+        .as_ref()
+        .is_none_or(|list| list.unmatched.is_empty() && list.report["additionalEntries"] == 0);
+    let unchanged =
+        || target(env).is_ok_and(|s| s == file) && active().is_ok_and(|v| v.0 == config);
+    ensure!(unchanged(), FAIL);
+    let paths = recovery
+        .map(|dir| Locations::open(Path::new("."), dir, file))
+        .transpose()?;
+    let original = if let Some(p) = &paths {
+        p.project.try_lock()?;
+        p.recovery.try_lock()?;
+        p.contents(check || undo)?;
+        if check || undo {
+            read(&p.recovery, COPY)?
+        } else {
+            read(&p.project, file)?
+        }
+    } else {
+        let input = load(file)?;
+        ensure!(input.mode == 0o600, FAIL);
+        input.bytes
+    };
+    let change = prepare(&original, &expected)?;
+    let applicable = exact && change.conflicts.is_empty() && change.bytes != original;
+    // A spent, swapped or edited recovery file is not a trusted source
+    // even for a positional report. Verify before exposing any counts.
+    ensure!(!(undo || check) || applicable, FAIL);
+    if let Some(p) = &paths {
+        if applicable {
+            let mut hash = Sha256::new();
+            hash.update(serde_json::to_vec(&json!([
+                "devkey.pull.merge.v1",
+                inode(&p.project)?,
+                inode(&p.recovery)?,
+                file,
+                env,
+                config
+            ]))?);
+            hash.update(Sha256::digest(original.as_slice()));
+            hash.update(Sha256::digest(change.bytes.as_slice()));
+            let seal = hash.finalize();
+            ensure!(unchanged(), FAIL);
+            if check || undo {
+                p.verify(&change.bytes, &original, &seal)?;
+                if undo {
+                    p.exchange(true, &change.bytes, &original, &seal, unchanged)?;
+                }
+            } else {
+                p.exchange(false, &original, &change.bytes, &seal, unchanged)?;
+            }
+        }
+    } else {
+        let current = load(file)?;
+        ensure!(current.mode == 0o600 && current.bytes == original, FAIL);
+    }
+    ensure!(unchanged(), FAIL);
+    Ok((
+        json!({"target":file,"inventory":inventory.map(|v|v.report),"ready":applicable,
+        "fillPositions":change.filled,"appendPositions":change.added,"conflictPositions":change.conflicts,
+        "matchedReferences":change.matched,"changed":applicable && !inspect && !check,
+        "checked":applicable && check,"restored":applicable && undo,
+        "vaultAccessed":false,"valuesVerified":false}),
+        applicable,
+    ))
+}
+
+pub(in crate::scan::project::vault) fn run(
+    action: &str,
+    env: &str,
+    file: &str,
+    args: &[String],
+) -> Result<()> {
+    let (report, ok) = process(action, env, file, args).map_err(|_| anyhow::anyhow!(FAIL))?;
+    println!("{report}");
+    ensure!(
+        ok,
+        "No applicable merge. Review the inventory, conflicts and already matching fields."
+    );
+    Ok(())
+}
