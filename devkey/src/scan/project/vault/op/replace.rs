@@ -4,6 +4,7 @@ use super::*;
 use serde::{Deserialize, Deserializer, Serializer};
 
 pub(in crate::scan::project::vault) mod fields;
+pub(in crate::scan::project::vault) mod github;
 pub(in crate::scan::project::vault) mod migration;
 #[cfg(test)]
 mod tests;

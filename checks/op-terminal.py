@@ -15,7 +15,7 @@ def verify(helper, project):
     # Always invalid: the all-terminal case must stop before client discovery.
     migration = ("op-reference", "op-undo-reference")
     fields = ("op-add-field", "op-update-field")
-    for action in ("op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+    for action in ("sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action == "op-replace" else []
         if action in fields:
             extra = ["invalid", "--preserve", "staging"]
@@ -23,6 +23,9 @@ def verify(helper, project):
             extra = ["invalid", str(project)]
         source = [".env.dev"] if action in migration else []
         args = [action, "dev", "KEY_NAME", *source, "invalid", "invalid", *extra]
+        if action == "sync-github":
+            args = [action, "check", "dev", "owner/repository", "42", "ALIAS", "KEY_NAME",
+                    "invalid", "invalid", "invalid", "invalid"]
         if action in ("op-list", "op-list-details"):
             args = ["op-list", "dev", "invalid", "invalid"]
             if action == "op-list-details":
@@ -46,6 +49,8 @@ def verify(helper, project):
                     output = result.stderr
                 if mask != 7:
                     assert b"interactive macOS terminal" in output
+                elif sys.platform == "darwin" and action == "sync-github":
+                    assert b"GitHub sync stopped before submission" in output
                 elif sys.platform == "darwin" and action in fields:
                     assert b"Field change stopped before submission" in output
                 elif sys.platform == "darwin" and action in migration:
@@ -72,3 +77,4 @@ if __name__ == "__main__":
     print("Verified 21 partial terminal refusals and three invalid-scope refusals without an account.")
     print("Verified 14 partial terminal refusals and two invalid-scope refusals for reference migration.")
     print("Verified 14 partial terminal refusals and two invalid-scope refusals for multi-field edits.")
+    print("Verified seven partial terminal refusals and one invalid scope for GitHub sync.")

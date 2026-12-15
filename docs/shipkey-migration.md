@@ -67,7 +67,7 @@
 | push | [多文件选择、冲突检测、生成映射](push.md)和[单字段引用迁移及回退](reference.md) | 批量上传原值和多字段自动改写 .env |
 | pull | [按模板选择字段](vault-review.md)，[按环境和 Wrangler 配置生成并检查 1Password 引用文件](vault-review.md#按-shipkey-规则生成环境文件)，[补齐空值或缺失项并可撤销](vault-review.md#合并已有环境文件并撤销) | 批量取值、已有值覆盖、额外 .dev.vars 同步和 .envrc 生成 |
 | status | [项目状态报告](project-status.md)关联库字段、别名、GitHub 与 Worker 名称 | 实际值比较、同步记录和过期判断。名称齐全不能证明值一致 |
-| sync | [检查来源与目标名称](destinations.md)，标出缺项 | 将真实值写入 GitHub Actions 或 Cloudflare Workers 并核实结果 |
+| sync | [检查来源与目标名称](destinations.md)，标出缺项。Mac 可[单项同步到个人私有仓库](github-sync.md)，已用真实 gh 与虚构回环服务验证加密写入 | 真实账号端到端验收、Cloudflare Workers 写入、组织与多目标同步。GitHub 无法回读密钥值 |
 | rotate | [轮换范围、进度、恢复与归档](rotation.md) | 从服务商生成新密钥、更新库、同步各目标、验证后回收旧密钥的完整链路 |
 
 ## 网关覆盖范围

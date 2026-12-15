@@ -542,7 +542,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       push_stages_private_mappings_without_literals_comments_or_source_changes; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
-  for check in op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+  for check in github_sync_rejects_noninteractive_checks_and_writes \
+      scan::project::vault::op::replace::github::tests::github_sync_requires_bound_repository_mapping_and_pinned_binary \
+      scan::project::vault::op::replace::github::tests::github_sync_checks_metadata_and_requires_two_confirmations_for_a_single_write \
+      scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
+      scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
+      op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
       scan::project::vault::op::client::process_tests::op_list_process_requests_only_metadata_and_returns_counts \
       scan::project::vault::op::tests::op_list_distinguishes_six_states_and_only_shows_local_titles_on_request \
       scan::project::vault::op::tests::op_list_refuses_drift_bad_scope_and_incomplete_or_inconsistent_lists \

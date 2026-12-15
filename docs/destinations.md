@@ -73,7 +73,7 @@ wrangler secret list --name "$worker" --format json |
 - 目标名称必须与配置完全一致。拒绝空列表、重复目标名称、未配置的字段、跨环境引用和含糊的仓库选择。与 [ShipKey 的同步逻辑](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/sync.ts)相比，DevKey 不会在来源名拼错后改用同名字段，也不会解析任意外部引用。
 - requiredNames 表示目标需要的名称数。sourceFields 为去重后的来源字段数。directReferences 统计直接引用。additionalNames 仅表示输入中另有其他名称，不会删除或修改。
 - audit 只接收一个 JSON 数组，最多 1024 条和 128 KiB。缺项时返回非零及完整缺项位置。空输入、无法解析、重复名称、未知字段或上游返回了其他结构时，检查失败且不输出部分报告。请同时核对上游退出码、分页和权限范围。上游自己的错误信息可能含账号信息。
-- sourceIdentityVerified、valuesVerified 和 changed 在两个命令中始终为 false。此版本不执行远程同步，没有依据判定远程值是否过期。
+- sourceIdentityVerified、valuesVerified 和 changed 在两个命令中始终为 false。这两个命令不执行远程同步，无法判定远程值是否过期。Mac 可另行[向个人私有测试仓库提交一个字段](github-sync.md)。
 
 ## 分批处理单个字段
 

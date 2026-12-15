@@ -201,7 +201,7 @@ fn pump(
     }
 }
 
-fn transport(
+pub(super) fn transport(
     mut command: Command,
     input: Option<&[u8]>,
     capture: bool,
