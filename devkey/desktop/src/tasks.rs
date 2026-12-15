@@ -1,5 +1,5 @@
 //! Local cancellation never approves, executes or renews a request.
-use devkey_protocol::Scope;
+use devkey_protocol::{Scope, pairing::ReviewLink};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -9,14 +9,19 @@ use std::{sync::mpsc, time::Duration};
 pub struct Card {
     pub text: String,
     target: Option<Scope>,
+    lookup: Option<ReviewLink>,
 }
 
 impl Card {
     pub fn note(text: String) -> Self {
-        Self { text, target: None }
+        Self {
+            text,
+            target: None,
+            lookup: None,
+        }
     }
 
-    pub fn grant(snapshot: &Value, grant: &Value, text: String) -> Self {
+    pub fn grant(system: bool, snapshot: &Value, grant: &Value, text: String) -> Self {
         let target = serde_json::from_value::<Scope>(grant["scope"].clone())
             .ok()
             .filter(|s| {
@@ -32,7 +37,21 @@ impl Card {
                     && !s.id.is_empty()
                     && devkey_protocol::valid_reason(&s.reason)
             });
-        Self { text, target }
+        let lookup = target
+            .as_ref()
+            .filter(|_| {
+                grant["state"] == "waiting"
+                    && snapshot["phoneRevoked"] == false
+                    && snapshot["service"]
+                        .as_str()
+                        .is_some_and(|mode| crate::qr::mode_matches(system, mode))
+            })
+            .map(|s| ReviewLink::new(s, !system));
+        Self {
+            text,
+            target,
+            lookup,
+        }
     }
 }
 
@@ -72,16 +91,19 @@ fn outcome(system: bool, scope: &Scope, result: Option<Value>) -> &'static str {
 #[derive(Clone, Copy)]
 pub struct Controls {
     selected: Signal<Option<Scope>>,
+    showing: Signal<Option<ReviewLink>>,
     message: Signal<String>,
 }
 impl Controls {
     pub fn new() -> Self {
         Self {
             selected: signal(None),
+            showing: signal(None),
             message: signal(String::new()),
         }
     }
     pub fn reset(self) {
+        self.showing.set(None);
         self.selected.set(None);
         self.message.set(String::new());
     }
@@ -113,6 +135,38 @@ impl Controls {
                     .child(text(card.text));
                 if let Some(scope) = card.target {
                     let code = scope.check_code();
+                    if let Some(link) = card.lookup {
+                        let open = self.showing.get().as_ref() == Some(&link);
+                        if open {
+                            row = row.child(crate::qr::review(&link));
+                        }
+                        let label = if open {
+                            "隐藏申请码".to_string()
+                        } else {
+                            format!("手机查找 · {code}")
+                        };
+                        row = row.child(
+                            button()
+                                .p_2()
+                                .rounded(px(8.))
+                                .bg(move || theme().background)
+                                .disabled(move || running.get())
+                                .on_press(move || {
+                                    if running.get()
+                                        || !cards.with(|cs| {
+                                            cs.iter().any(|c| c.lookup.as_ref() == Some(&link))
+                                        })
+                                    {
+                                        return;
+                                    }
+                                    self.selected.set(None);
+                                    stop_confirm.set(false);
+                                    self.showing
+                                        .set(if open { None } else { Some(link.clone()) });
+                                })
+                                .child(text(label)),
+                        );
+                    }
                     let selected = self.selected.get().as_ref() == Some(&scope);
                     let label = if selected {
                         format!("确认撤销 · {code}")
@@ -142,6 +196,7 @@ impl Controls {
                             return;
                         }
                         stop_confirm.set(false);
+                        self.showing.set(None);
                         if !selected || self.selected.get().as_ref() != Some(&scope) {
                             self.message.set(String::new());
                             self.selected.set(Some(scope.clone()));
@@ -183,6 +238,11 @@ impl Controls {
     }
 
     pub fn sync(self, cards: &[Card]) {
+        if let Some(link) = self.showing.get()
+            && !cards.iter().any(|card| card.lookup.as_ref() == Some(&link))
+        {
+            self.showing.set(None);
+        }
         if let Some(scope) = self.selected.get()
             && !cards
                 .iter()
@@ -232,6 +292,42 @@ mod tests {
         Some(receipt())
     }
 
+    #[component]
+    fn PendingControl() -> impl IntoElement {
+        let controls = Controls::new();
+        let mut state = snapshot();
+        state["phoneRevoked"] = json!(false);
+        state["grants"][0]["state"] = json!("waiting");
+        assert!(
+            crate::describe(true, Some(state.clone())).2[0]
+                .lookup
+                .is_none()
+        );
+        let rows = signal(crate::describe(false, Some(state)).2);
+        let system = signal(false);
+        let busy = signal(false);
+        let confirm = signal(false);
+        nsh_core::element::desktop::window()
+            .id("review-code")
+            .content(move || {
+                controls.panel(system, rows, busy, confirm, |_, _| {
+                    panic!("no local action expected")
+                })
+            })
+    }
+    #[test]
+    fn pending_review_qr_toggles_locally_without_sending_a_command() {
+        let mut h = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<PendingControl>(),
+        ))
+        .unwrap();
+        let show = format!("手机查找 · {}", fixture().check_code());
+        h.wait_for(&show).unwrap();
+        h.press(&show).unwrap();
+        h.wait_for("隐藏申请码").unwrap();
+        h.press("隐藏申请码").unwrap();
+        h.wait_for(&show).unwrap();
+    }
     #[component]
     fn LocalControl() -> impl IntoElement {
         let controls = Controls::new();

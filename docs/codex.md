@@ -107,9 +107,15 @@ scope 固定为 macConnection。name 和 env 使用 Mac 的项目标签。同名
 
 已有 ShipKey 签发站点时，可另行接入[部署审批查询](deploy-status.md)。独立服务 devkey_deploy 只提供 check_deploy，不需要启动本地权限服务。该查询会将审批编号发送给预先配置的 HTTPS 站点。
 
-### 防止旧申请重复弹窗
+### 在手机查找待审批申请
 
-升级前先结束任务，确认临时网络设置已经恢复。新参数改变了工具绑定摘要。一起更新 Mac 服务和 MCP 辅助程序，按[绑定说明](#绑定本机授权服务)重新生成并合并 codex-config，重启 Codex 连接。更新插件至 0.6.0 或合并新版项目说明。仅升级工具无需重新配对手机。
+先在原 devkey 连接核对 `get_deployment` 的绑定、模式及项目，再从 `mac_current_task` 读取 waiting 状态的完整 `grant.scope.id`。显式选择 `$devkey:approve-link`，或只向 `get_status` 发送 `{"reviewId":"原申请的完整 UUID"}`。不能同时传 step 或 finishId。对照返回的 `review.id`、`checkCode`、`deadline` 和原任务，按[手机查找说明](bridge.md#扫码查找指定申请)操作。普通空参查询不会附带链接。
+
+`review.url` 仅供已配对 iPhone 查找。查询不会创建申请、续期、签名或执行。其他连接、非待批、停用、过期、撤销手机或等待网络恢复时不能取得。理由修改后重新核对，旧码无法定位新内容。不要把它作为网页 approvalLink、通用凭据或审批凭证。启用新版工具前按下节更新绑定。
+
+## 防止旧申请重复弹窗
+
+升级前先结束任务，确认临时网络设置已经恢复。新参数改变了工具绑定摘要。一起更新 Mac 服务和 MCP 辅助程序，按[绑定说明](#绑定本机授权服务)重新生成并合并 codex-config，重启 Codex 连接。更新插件至 0.7.0 或合并新版项目说明。仅升级工具无需重新配对手机。
 
 1. 仅在用户明确需要新任务时，用同一个 devkey 连接调用 get_status，参数为 `{}`。核对 task 与 mac_current_task 的 grant 都为空，且没有结果不明的旧操作。此时 get_status 返回 requestGuard，重复查询不会更换它。
 2. 原样传给一次 mac_request、mac_request_network、provider_request_models 或 request_capability。例如完成下方目标检查后，mac_request_network 的参数为

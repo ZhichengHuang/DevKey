@@ -94,3 +94,36 @@ impl Pairing {
         )
     }
 }
+
+/// Untrusted filter for the paired Mac's authenticated inbox. This is not
+/// an address, a pairing secret, a grant or a signature. It deliberately
+/// uses a separate digest domain from the short check code and all decisions.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReviewLink(String);
+
+impl ReviewLink {
+    const PREFIX: &'static str = "devkey-pair://review/v1/";
+
+    pub fn new(scope: &crate::Scope, preview: bool) -> Self {
+        let mode = if preview { "preview" } else { "system" };
+        let mut hash = Sha256::new();
+        hash.update(b"devkey.inbox.review.v1\0");
+        hash.update(mode.as_bytes());
+        hash.update([0]);
+        hash.update(scope.message("review-link").as_bytes());
+        Self(format!("{}{:x}", Self::PREFIX, hash.finalize()))
+    }
+
+    pub fn parse(url: &str) -> Option<Self> {
+        let tag = url.strip_prefix(Self::PREFIX)?;
+        (tag.len() == 64
+            && tag
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f')))
+        .then(|| Self(url.to_owned()))
+    }
+
+    pub fn url(&self) -> &str {
+        &self.0
+    }
+}

@@ -11,7 +11,7 @@ use uuid::Uuid;
 mod account;
 mod alerts;
 mod confirmation;
-use devkey_protocol::receipt;
+use devkey_protocol::{pairing::ReviewLink, receipt};
 mod overview;
 mod release;
 mod review;
@@ -442,18 +442,42 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         "无法核实已保存的连接，已清空查询入口。请解锁设备并重新打开应用。";
     let history = confirmation::History::new(status);
     let waiting = wait::Wait::new(status);
-    let scan = scan::Scan::listen(book, status, move || {
+    let saved_site = move || {
+        book.with(|b| {
+            b.selected(&host.get(), &mac.get())
+                .filter(|s| s.verified_mode())
+                .cloned()
+        })
+    };
+    let can_find = move || {
         !unavailable
-            && adding.get()
-            && settings.get()
             && !busy.get()
-            && !release_open.get()
+            && !settings.get()
+            && !adding.get()
             && !accounts.get()
+            && !release_open.get()
+            && !history.browsing()
             && !waiting.running()
-            && host.get().is_empty()
-            && mac.get().is_empty()
             && rows.with(Vec::is_empty)
-    });
+            && saved_site().is_some()
+    };
+    let scan = scan::Scan::listen(
+        book,
+        status,
+        move || {
+            !unavailable
+                && adding.get()
+                && settings.get()
+                && !busy.get()
+                && !release_open.get()
+                && !accounts.get()
+                && !waiting.running()
+                && host.get().is_empty()
+                && mac.get().is_empty()
+                && rows.with(Vec::is_empty)
+        },
+        can_find,
+    );
     let overview = overview::Overview::new(book, move || {
         settings.get()
             && !adding.get()
@@ -507,7 +531,8 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let present = move |original: &Book,
                         h: &str,
                         code: &str,
-                        inbox: Inbox|
+                        inbox: Inbox,
+                        filter: Option<ReviewLink>|
           -> Result<Option<String>> {
         ensure!(
             host.get() == h && mac.get() == code && book.get() == *original,
@@ -524,6 +549,33 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             ));
         }
         let notice = inbox.pause_notice()?;
+        if let Some(link) = filter {
+            // Never commit/reorder sites, show another entry or present decision
+            // buttons on link delivery. Verify the entire inbox as usual.
+            if !original
+                .selected(h, code)
+                .is_some_and(|s| s.verified_mode())
+                || original.check_reply(h, code, &inbox).is_err()
+            {
+                return Ok(Some("连接身份或服务模式不符，未显示申请。".into()));
+            }
+            let preview = inbox.service == "preview";
+            let mut matches: Vec<_> = inbox
+                .grants
+                .into_iter()
+                .filter(|g| g.state == "waiting" && ReviewLink::new(&g.scope, preview) == link)
+                .collect();
+            if matches.len() != 1 || review.open(&mut matches) != 0 {
+                return Ok(Some(format!(
+                    "当前连接没有唯一匹配的待审批申请。请核对 Mac、理由和有效期。{notice}"
+                )));
+            }
+            choosing.set(true);
+            rows.set(matches);
+            return Ok(Some(format!(
+                "已验证 Mac · 请点开唯一匹配项，核对完整申请。{notice}"
+            )));
+        }
         let Ok(verified) = original.verified(h, code, &inbox) else {
             return Ok(Some("服务模式或申请与当前连接不符，请在 Mac 核对".into()));
         };
@@ -558,15 +610,9 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         }
         Ok((n > 0 || !notice.is_empty()).then(|| format!("已验证 Mac · 可处理的申请 {n}{notice}")))
     };
-    let saved_site = move || {
-        book.with(|b| {
-            b.selected(&host.get(), &mac.get())
-                .filter(|s| s.verified_mode())
-                .cloned()
-        })
-    };
     let can_wait = move || {
-        !unavailable
+        !scan.finding()
+            && !unavailable
             && !settings.get()
             && !release_open.get()
             && !accounts.get()
@@ -606,7 +652,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     can_wait() && saved_site().as_ref() == Some(&target),
                     "connection changed"
                 );
-                present(&book.get(), &target.host, &target.code, inbox)
+                present(&book.get(), &target.host, &target.code, inbox, None)
             },
         );
     };
@@ -633,7 +679,12 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     // Clearing the inbox removes the tapped button immediately. Keep the
     // request and its acknowledgement alive for the lifetime of this screen.
     let screen_owner = Owner::current();
-    let run = move |action: &'static str, lookup: Option<confirmation::Last>| {
+    let run = move |action: &'static str,
+                    lookup: Option<confirmation::Last>,
+                    filter: Option<ReviewLink>| {
+        if scan.find.get() != filter || (filter.is_some() && (action != "inbox" || !can_find())) {
+            return;
+        }
         let read = matches!(action, "inbox" | receipt::QUERY);
         if lifecycle() != nsh_core::platform::Lifecycle::Active
             || busy.get()
@@ -710,6 +761,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             history.begin();
         }
         busy.set(true);
+        scan.find.set(None);
         rows.set(vec![]);
         choosing.set(false);
         status.set("处理中…".into());
@@ -763,7 +815,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     );
                     let inbox: Inbox = serde_json::from_str(&body)?;
                     Ok::<_, anyhow::Error>(
-                        present(&original, &h, &code, inbox)?
+                        present(&original, &h, &code, inbox, filter)?
                             .unwrap_or_else(|| "已验证 Mac · 暂无可处理的申请".into()),
                     )
                 } else {
@@ -880,7 +932,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     theme().secondary
                 }
             })
-            .on_press(move || run(kind, None))
+            .on_press(move || run(kind, None, None))
             .child(text(label).text_color(move || {
                 if primary {
                     theme().primary_foreground
@@ -1284,9 +1336,53 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                             move || {
                                 !unavailable
                                     && !scan.reviewing()
+                                    && !scan.finding()
                                     && (!settings.get() || adding.get())
                             },
                             move || action("刷新申请", "inbox"),
+                        ))
+                        .child(when(
+                            move || scan.finding(),
+                            move || {
+                                dynamic(move || {
+                                    let wanted = scan.find.get();
+                                    let cancel = wanted.clone();
+                                    view()
+                                        .gap_2()
+                                        .child(text(
+                                            "仅在当前连接查找。请勿扫描陌生人发来的二维码。",
+                                        ))
+                                        .child(
+                                            button()
+                                                .p_3()
+                                                .rounded(px(12.))
+                                                .bg(move || theme().primary)
+                                                .on_press(move || {
+                                                    if wanted.is_some() {
+                                                        run("inbox", None, wanted.clone());
+                                                    }
+                                                })
+                                                .child(text("刷新并查找申请").text_color(
+                                                    move || theme().primary_foreground,
+                                                )),
+                                        )
+                                        .child(
+                                            button()
+                                                .p_2()
+                                                .on_press(move || {
+                                                    if !busy.get()
+                                                        && cancel.is_some()
+                                                        && scan.find.get() == cancel
+                                                    {
+                                                        scan.clear();
+                                                        status
+                                                            .set("已取消查找，未发送决定。".into());
+                                                    }
+                                                })
+                                                .child(text("取消查找")),
+                                        )
+                                })
+                            },
                         ))
                         .child(when(can_wait, move || {
                             button()
@@ -1336,7 +1432,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         ))
                         .child(text(move || status.get()))
                         .child(when(
-                            move || !settings.get(),
+                            move || !settings.get() && !scan.finding(),
                             move || {
                                 history.panel(
                                     busy,
@@ -1348,7 +1444,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                         rows.set(vec![]);
                                         status.set("按核对码、决定和完整编号选择记录。".into());
                                     },
-                                    move |prior| run(receipt::QUERY, Some(prior)),
+                                    move |prior| run(receipt::QUERY, Some(prior), None),
                                 )
                             },
                         ))
@@ -1367,6 +1463,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                 .p_3()
                                 .on_press(move || {
                                     waiting.stop("已停止等待");
+                                    scan.find.set(None);
                                     panel.dismiss_grant();
                                     accounts.set(!accounts.get());
                                 })
@@ -1388,6 +1485,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                     && !busy.get()
                                     && rows.with(Vec::is_empty)
                                     && !scan.reviewing()
+                                    && !scan.finding()
                                     && !history.browsing()
                             },
                             move || {

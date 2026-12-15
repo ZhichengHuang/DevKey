@@ -2,7 +2,7 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.6.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、六个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不接入远程签发站点、云端 Codex 和 devkey_deploy。
+插件 0.7.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、七个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不接入远程签发站点、云端 Codex 和 devkey_deploy。
 
 从 0.4.0 开始，申请流程使用[一次性编号](codex.md#防止旧申请重复弹窗)。先结束原任务，确认恢复，升级 Mac 服务和 MCP 辅助程序，重新生成并合并 codex-config，更新插件后重启 Codex。缺少 requestGuard 时停止申请，核对服务和配置版本。
 
@@ -12,6 +12,7 @@
 
 | 想做什么 | 在 Codex 中输入 |
 | --- | --- |
+| [手机查找](../integrations/codex/plugins/devkey/skills/approve-link/SKILL.md) | `$devkey:approve-link 帮我在已配对的手机上找到这条待审批申请，不重新申请。` |
 | [核对网关](../integrations/codex/plugins/devkey/skills/gateway/SKILL.md) | `$devkey:gateway 核对本机测试池 Demo、环境 demo 和 openai 的受众，不申请权限。` |
 | [获取手机端](../integrations/codex/plugins/devkey/skills/app/SKILL.md) | `$devkey:app 怎么在自己的 iPhone 上安装开发版，能从网页打开审批吗？` |
 | [配对引导](../integrations/codex/plugins/devkey/skills/pair/SKILL.md) | `$devkey:pair 只读核对 Demo 预览服务是否适合继续配对，告诉我接下来如何在自己的 Mac 上扫码。` |
@@ -21,10 +22,11 @@
 
 先查再申请。示例中的项目、模式和目标请换成自己已经核对的值。执行示例还需要提供完整原申请编号。keys 不读取密钥值，也不领取凭据。need 仅适用于明确的新申请，按原连接的当前任务核对结果，不能给整个环境增加持久权限。只想核对状态时，请单独选 keys。要连续完成申请、执行和恢复，可从一开始就使用综合入口。
 
+- `$devkey:approve-link` 核对当前连接等待中的完整编号。默认请本人在 Mac 概览[扫码查找](bridge.md#扫码查找指定申请)。只有本人明确要求在私有对话中显示链接时才提供申请查找码，不读取日志或打开网址。对话会留存内容，优先使用 Mac 本地二维码。
 - `$devkey:gateway` 查本机测试池时，只调用 [devkey_grants](grant-mcp.md) 的 get_deployment，需另行配置此服务。只询问独立云端网关时，提供[核对步骤](../deploy/grant/README.md#核对网关地址与连通性)，不访问站点或读取本机文件。
 - `$devkey:app` 仅提供公开的[真机指引](apple.md#iphone-真机)，无需接入 Mac 服务。已核实的独立工具包也提供[指南二维码与 JSON](../deploy/tunnel/README.md#查看-iphone-安装指南)。不读取手机或站点状态，不下载或安装应用。
 - `$devkey:pair` 仅检查当前绑定和任务，提供操作指引。在 Mac 登记手机公钥并部署独立的 HTTPS 桥后，可在自己的终端按[单桥计划扫码](../deploy/tunnel/README.md#按计划扫码)，也可以用[桌面版](bridge.md#扫码连接-mac)。不要把二维码、配对材料或配置贴到会话。
-- `$devkey:gateway`、`$devkey:app`、`$devkey:need` 和 `$devkey:pair` 关闭了隐式选择。在验证的 CLI 版本中，普通提示不会将它们列入自动选择菜单。需要在输入框明确选择。这个设置只影响技能加载。实际授权由绑定的 MCP 服务和手机签名决定。说明文字无法限制模型使用同一会话里的其他工具。
+- `$devkey:approve-link`、`$devkey:gateway`、`$devkey:app`、`$devkey:need` 和 `$devkey:pair` 关闭了隐式选择。在验证的 CLI 版本中，普通提示不会将它们列入自动选择菜单。需要在输入框明确选择。这个设置只影响技能加载。实际授权由绑定的 MCP 服务和手机签名决定。说明文字无法限制模型使用同一会话里的其他工具。
 - 在同一个 Codex 会话继续，先核实原连接的任务编号。重新启动 Codex、切换会话或另起一次 `codex exec` 可能断开 MCP 连接，申请和批准无法转移。连接丢失时先按[任务检查](codex.md#只读检查)核实结果。不要为了找回权限重发请求。
 - 放弃任务时，在原连接明确要求综合入口核对完整编号并结束该项任务。手机也可以拒绝或撤销。涉及网络变更时，在 Mac 上核实恢复。请勿将票据、原始配置、私钥或令牌贴进会话。
 
@@ -50,7 +52,7 @@ codex plugin marketplace add "$PWD/integrations/codex" &&
 
 检查 installed 中的 pluginId、enabled、version 和 marketplaceSource，核实本地目录与预期一致。插件只安装到当前 Codex 用户配置。其他工作区也可能看到此说明，目标项目仍然由 MCP 绑定决定。不要根据当前工作目录猜测 Mac 正在管理哪个项目。
 
-重启 Codex 连接，在新会话的技能列表中确认 devkey:gateway、devkey:app、devkey:pair、devkey:keys、devkey:need 和 devkey:devkey 都已启用，第一次用 devkey:keys 做只读检查。可以这样说
+重启 Codex 连接，在新会话的技能列表中确认 devkey:approve-link、devkey:gateway、devkey:app、devkey:pair、devkey:keys、devkey:need 和 devkey:devkey 都已启用，第一次用 devkey:keys 做只读检查。可以这样说
 
 > 使用 DevKey，只读核对 get_deployment、list_capabilities、get_status 及 mac_current_task。说明项目、模式、绑定是否通过、有无待恢复设置和已有任务。不要申请、执行或结束任务。
 
@@ -76,6 +78,6 @@ cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey &&
   python3 -I checks/codex-plugin.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"
 ```
 
-[复测程序](../checks/codex-plugin.py)核对插件文件、缓存、技能名及综合入口和项目示例的一致性。临时配置只连接本机回环地址。测试服务收到 Codex 的第一次输入后立即返回 HTTP 400，不向模型提供任何回复。分别核对普通输入、明确选择六个技能及卸载后的输入，确认每次只加载对应说明。
+[复测程序](../checks/codex-plugin.py)核对插件文件、缓存、技能名及综合入口和项目示例的一致性。临时配置只连接本机回环地址。测试服务收到 Codex 的第一次输入后立即返回 HTTP 400，不向模型提供任何回复。分别核对普通输入、明确选择七个技能及卸载后的输入，确认每次只加载对应说明。
 
 另一组检查由测试程序直接通过 Codex app-server 调用工具。使用独立的预览服务，确认只读查询不增加审计记录，请求一次已登记的模拟 HTTPS 代理测试，检查等待中的编号、手机核对码和回执。测试最后按原编号取消，核对只有申请和结束记录。插件安装、卸载和重装不应改变独立绑定。本测试没有让模型作出工具调用决定，也没有验证真实手机批准、真实网络变更或个人配置合并。

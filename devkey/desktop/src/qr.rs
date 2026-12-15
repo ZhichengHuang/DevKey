@@ -4,15 +4,19 @@ use nsh_core::prelude::*;
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::Value;
 
+pub fn mode_matches(system: bool, mode: &str) -> bool {
+    if system {
+        mode == "network-only" || mode.starts_with("devkey.test.")
+    } else {
+        mode == "preview"
+    }
+}
+
 pub fn build(system: bool, host: &str, code: &str, state: &Value) -> Result<Pairing, String> {
     let hint = Pairing::new(&host.trim().to_ascii_lowercase(), code, system)
         .map_err(|_| "请检查桥接域名和本机配对码".to_string())?;
     let mode = state["service"].as_str().ok_or("无法确认服务模式")?;
-    let valid = if system {
-        mode == "network-only" || mode.starts_with("devkey.test.")
-    } else {
-        mode == "preview"
-    };
+    let valid = mode_matches(system, mode);
     if !valid
         || state["stopped"] != false
         || state["phoneRevoked"] != false
@@ -25,10 +29,10 @@ pub fn build(system: bool, host: &str, code: &str, state: &Value) -> Result<Pair
 }
 
 type Bar = (usize, usize, usize, usize);
-fn modules(pair: &Pairing) -> (usize, Vec<Bar>) {
+fn modules(url: &str) -> (usize, Vec<Bar>) {
     // At most 384 ASCII bytes. Use integral pixels and a four-module quiet
     // zone, regardless of the desktop appearance.
-    let qr = QrCode::encode_text(&pair.url(), QrCodeEcc::Medium).expect("bounded pairing URL");
+    let qr = QrCode::encode_text(url, QrCodeEcc::Medium).expect("bounded pairing URL");
     let width = qr.size() + 8;
     let pixel = (288 / width) as usize;
     let size = width as usize * pixel;
@@ -55,8 +59,8 @@ fn modules(pair: &Pairing) -> (usize, Vec<Bar>) {
     (size, bars)
 }
 
-pub fn display(pair: Pairing) -> impl IntoElement {
-    let (size, bars) = modules(&pair);
+fn image(url: &str) -> impl IntoElement {
+    let (size, bars) = modules(url);
     let size = size as f32;
     let mut drawing = Painter::new()
         .fill_color(rgb(0xffffff))
@@ -65,10 +69,24 @@ pub fn display(pair: Pairing) -> impl IntoElement {
     for (x, y, w, h) in bars {
         drawing = drawing.fill_rect(x as f32, y as f32, w as f32, h as f32);
     }
+    canvas(drawing).w(px(size)).h(px(size))
+}
+
+pub fn review(link: &devkey_protocol::pairing::ReviewLink) -> impl IntoElement {
     view()
         .items_center()
         .gap_2()
-        .child(canvas(drawing).w(px(size)).h(px(size)))
+        .child(image(link.url()))
+        .child(text(
+            "用 iPhone 相机扫码，在已配对的连接中查找。扫码不会批准。",
+        ))
+}
+
+pub fn display(pair: Pairing) -> impl IntoElement {
+    view()
+        .items_center()
+        .gap_2()
+        .child(image(&pair.url()))
         .child(text(pair.summary()))
         .child(text(
             "用 iPhone 系统相机扫码。核对两端的域名、模式和连接指纹，再填入连接。",
@@ -130,27 +148,33 @@ mod tests {
         for host in ["mac.example.org", long.as_str()] {
             for system in [false, true] {
                 let hint = Pairing::new(host, &code(), system).unwrap();
-                let (size, bars) = modules(&hint);
-                assert!(size <= 288);
-                let mut pixels = vec![false; size * size];
-                for (x, y, w, h) in bars {
-                    assert!(
-                        x >= 4 * h && y >= 4 * h && x + w <= size - 4 * h && y + h <= size - 4 * h
-                    );
-                    for row in y..y + h {
-                        pixels[row * size + x..row * size + x + w].fill(true)
-                    }
-                }
-                let mut image = rqrr::PreparedImage::prepare_from_bitmap(size, size, |x, y| {
-                    pixels[y * size + x]
-                });
-                let grids = image.detect_grids();
-                assert_eq!(grids.len(), 1);
-                let (_, decoded) = grids[0].decode().unwrap();
-                assert_eq!(decoded, hint.url());
+                let decoded = decode_pixels(&hint.url());
                 assert!(Pairing::parse(&decoded).unwrap() == hint);
             }
         }
+    }
+    fn decode_pixels(url: &str) -> String {
+        let (size, bars) = modules(url);
+        assert!(size <= 288);
+        let mut pixels = vec![false; size * size];
+        for (x, y, w, h) in bars {
+            assert!(x >= 4 * h && y >= 4 * h && x + w <= size - 4 * h && y + h <= size - 4 * h);
+            for row in y..y + h {
+                pixels[row * size + x..row * size + x + w].fill(true)
+            }
+        }
+        let mut image =
+            rqrr::PreparedImage::prepare_from_bitmap(size, size, |x, y| pixels[y * size + x]);
+        let grids = image.detect_grids();
+        assert_eq!(grids.len(), 1);
+        let (_, decoded) = grids[0].decode().unwrap();
+        assert_eq!(decoded, url);
+        decoded
+    }
+    #[test]
+    fn review_uri_decodes_from_rendered_modules() {
+        let url = format!("devkey-pair://review/v1/{}", "ab12".repeat(16));
+        assert!(devkey_protocol::pairing::ReviewLink::parse(&decode_pixels(&url)).is_some());
     }
     #[component]
     fn Card() -> impl IntoElement {

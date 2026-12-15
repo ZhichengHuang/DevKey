@@ -107,6 +107,7 @@ fn describe(system: bool, state: Option<Value>) -> (String, String, Vec<Card>) {
         let id = g["scope"]["id"].as_str().unwrap_or("");
         let code = g["checkCode"].as_str().unwrap_or("不可用");
         entries.push(Card::grant(
+            system,
             &snapshot,
             g,
             format!(

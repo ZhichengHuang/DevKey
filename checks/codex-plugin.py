@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -17,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKET = ROOT / "integrations/codex"
 PLUGIN = MARKET / "plugins/devkey"
 ID = "devkey@devkey-local"
-SKILLS = {f"devkey:{name}": Path(f"skills/{name}/SKILL.md") for name in ("devkey", "keys", "need", "pair", "app", "gateway")}
-POLICIES = [Path(f"skills/{name}/agents/openai.yaml") for name in ("need", "pair", "app", "gateway")]
+SKILLS = {f"devkey:{name}": Path(f"skills/{name}/SKILL.md") for name in ("devkey", "keys", "need", "pair", "app", "gateway", "approve-link")}
+POLICIES = [Path(f"skills/{name}/agents/openai.yaml") for name in ("need", "pair", "app", "gateway", "approve-link")]
 OFFLINE = '''model_provider = "devkey-test"
 [model_providers.devkey-test]
 name = "No model requests"
@@ -140,7 +141,7 @@ def verify_selection(home, env, config, installed):
                 assert prompt in blocks
                 menu = "\n".join(b for b in blocks if b.startswith("<skills_instructions>"))
                 assert "devkey:need" not in menu and "devkey:pair" not in menu and "devkey:app" not in menu
-                assert "devkey:gateway" not in menu
+                assert "devkey:gateway" not in menu and "devkey:approve-link" not in menu
                 assert ("devkey:keys" in menu) == installed
                 chosen = [b for b in blocks if b.startswith("<skill>")]
                 if installed and name:
@@ -188,7 +189,13 @@ def verify_request(call, home):
         assert not current["receipts"] and not current["networkConfirmed"]
         assert not status["liveGrants"] and len(status["waiting"]) == 1
         assert pending["ticket"] not in json.dumps([status, current])
+        assert "review" not in status
+    hint = call("get_status", 22, reviewId=pending["requestId"])["review"]
+    assert re.fullmatch(r"devkey-pair://review/v1/[a-f0-9]{64}", hint["url"])
+    assert hint == dict(url=hint["url"], id=pending["requestId"], checkCode=pending["checkCode"],
+                        deadline=grant["scope"]["deadline"])
     after = audit.read_bytes()
+    assert hint["url"].encode() not in after
     assert after.startswith(before) and pending["ticket"].encode() not in after
     entry, = after[len(before):].splitlines()
     assert json.loads(entry)["event"] == "requested" and json.loads(entry)["id"] == pending["requestId"]
@@ -318,4 +325,4 @@ if __name__ == "__main__":
             verify(home, Path(sys.argv[1]).resolve(strict=True))
         finally:
             clean_fixture(home)
-    print("Verified six Codex skills, explicit gateway, app, need and pair selection, HTTPS request without execution and removal.")
+    print("Verified seven Codex skills, explicit approve-link, gateway, app, need and pair selection, HTTPS request without execution and removal.")

@@ -4139,3 +4139,65 @@ mod proposals {
         assert!(!d.0.load(Ordering::SeqCst));
     }
 }
+
+#[test]
+fn review_links_bound_to_pending_session_mode_and_unchanged_reason() {
+    use devkey_protocol::pairing::ReviewLink;
+    let (mut m, old, t) = setup(Fake::default());
+    let query = json!({"reviewId":old.id});
+    let hint = ReviewLink::new(&old, true);
+    let url = hint.url();
+    assert!(ReviewLink::parse(url) == Some(hint.clone()));
+    assert!(ReviewLink::new(&old, false) != hint);
+    for bad in [
+        url.to_uppercase(),
+        format!("{url}?approve"),
+        format!("{url}#"),
+        url[1..].into(),
+        url[..url.len() - 1].into(),
+        url.replace("review", "mac"),
+        url.replace("v1", "v2"),
+    ] {
+        assert!(ReviewLink::parse(&bad).is_none());
+    }
+    let lookup = |m: &mut Manager<Fake>, at| m.local("session", "get_status", query.clone(), at);
+    assert!(m.local("other", "get_status", query.clone(), t).is_err());
+    assert!(
+        m.local(
+            "session",
+            "get_status",
+            json!({"reviewId":old.id,"finishId":old.id}),
+            t
+        )
+        .is_err()
+    );
+    assert!(
+        m.local("session", "get_status", json!({"reviewId":random()}), t)
+            .is_err()
+    );
+    let before = m.snapshot();
+    let reply = lookup(&mut m, t).unwrap();
+    assert_eq!(
+        reply["review"],
+        json!({"url":url,"id":old.id,"deadline":old.deadline,"checkCode":old.check_code()})
+    );
+    assert!(!before.to_string().contains(url) && !url.contains(&old.id));
+    assert_eq!(m.snapshot(), before);
+    assert!(
+        m.local("session", "get_status", json!({}), t)
+            .unwrap()
+            .get("review")
+            .is_none()
+    );
+    m.local(
+        "session",
+        "mac_update_reason",
+        json!({"id":old.id,"expectedRevision":0,"reason":"updated reason"}),
+        t + 1,
+    )
+    .unwrap();
+    let changed = lookup(&mut m, t + 2).unwrap();
+    assert_ne!(changed["review"]["url"], url);
+    assert_eq!(changed["review"]["deadline"], old.deadline);
+    assert!(lookup(&mut m, old.deadline).is_err());
+}

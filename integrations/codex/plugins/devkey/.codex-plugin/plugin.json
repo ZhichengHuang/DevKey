@@ -1,6 +1,6 @@
 {
   "name": "devkey",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Use an independently bound DevKey MCP service for Mac operations reviewed on iPhone.",
   "license": "MIT",
   "homepage": "https://github.com/ZhichengHuang/DevKey",

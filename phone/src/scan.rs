@@ -1,13 +1,14 @@
 //! A custom URL is untrusted input, even if iOS opened the app for it.
 //! Never switch, sign, contact a host, or persist a connection on delivery.
 use super::{Book, Inbox};
-use devkey_protocol::pairing::{Pairing, SCHEME};
+use devkey_protocol::pairing::{Pairing, ReviewLink, SCHEME};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct Scan {
     candidate: Signal<Option<Pairing>>,
+    pub(super) find: Signal<Option<ReviewLink>>,
     confirmed: Signal<bool>,
 }
 
@@ -16,9 +17,11 @@ impl Scan {
         book: Signal<Book>,
         status: Signal<String>,
         available: impl Fn() -> bool + 'static,
+        can_find: impl Fn() -> bool + 'static,
     ) -> Self {
         let scan = Self {
             candidate: signal(None),
+            find: signal(None),
             confirmed: signal(false),
         };
         spawn(async move {
@@ -26,7 +29,19 @@ impl Scan {
                 let url = next_url_scheme_open_for(SCHEME).await;
                 // Never replace the code the user is reviewing, a manual
                 // draft, or a saved connection. Ignore unsolicited links.
-                if !available() || scan.visible() {
+                if scan.visible() || scan.finding() {
+                    continue;
+                }
+                if let Some(link) = ReviewLink::parse(&url) {
+                    if can_find() {
+                        scan.find.set(Some(link));
+                        status.set("收到申请查找码。请核对当前 Mac，尚未刷新或批准。".into());
+                    } else if available() {
+                        status.set("这是申请查找码。请先选择已配对的 Mac，再重新扫码。".into());
+                    }
+                    continue;
+                }
+                if !available() {
                     continue;
                 }
                 let Ok(pair) = Pairing::parse(&url) else {
@@ -46,7 +61,11 @@ impl Scan {
         });
         scan
     }
+    pub fn finding(self) -> bool {
+        self.find.with(Option::is_some)
+    }
     pub fn clear(self) {
+        self.find.set(None);
         self.candidate.set(None);
         self.confirmed.set(false);
     }

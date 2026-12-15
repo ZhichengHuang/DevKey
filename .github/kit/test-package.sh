@@ -753,6 +753,15 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   grep -Fxq 'Codex guarded steps: two restarts and three HTTPS cycles, stale counts and guard downgrade refused, receipts verified.' "$work/codex.log"
   echo 'Verified step receipts and remaining-use checks for restarts and network changes.'
+  grep -Fxq 'Verified pending-only iPhone lookup and refusal after approval.' "$work/codex.log"
+  for check in review_links_bound_to_pending_session_mode_and_unchanged_reason \
+    qr::tests::review_uri_decodes_from_rendered_modules \
+    tasks::tests::pending_review_qr_toggles_locally_without_sending_a_command \
+    tests::reader::review_link_requires_refresh_and_selection_then_never_falls_back \
+    tests::reader::review_link_cancel_is_offline_and_mode_or_reason_mismatch_shows_no_decisions
+  do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   grep -Fxq 'Codex request guard: delayed HTTPS and ticket proposals refused after finish, read-only receipts matched.' "$work/codex.log"
   grep -Fxq 'Codex guarded finish: stale id refused during HTTPS, restoration and receipt replay verified.' "$work/codex.log"
   for check in local_revoke_binds_mode_id_and_latest_reason_and_blocks_late_approval \

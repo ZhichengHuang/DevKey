@@ -254,11 +254,12 @@ impl<H: Handler> Manager<H> {
         let fields = args.as_object().context("expected object")?;
         let step = fields.get("step");
         let finish = fields.get("finishId");
+        let review = fields.get("reviewId");
         ensure!(
             fields.is_empty()
                 || (name == "get_status"
                     && fields.len() == 1
-                    && (step.is_some() || finish.is_some())),
+                    && (step.is_some() || finish.is_some() || review.is_some())),
             "unexpected discovery arguments"
         );
         let preview = self.config.service == "preview";
@@ -326,7 +327,23 @@ impl<H: Handler> Manager<H> {
             "profile":null,"approval":null,"renewsWithoutOwner":false,
             "capabilities":{"held":[],"changed":[]},"liveGrants":live,"waiting":waiting,"task":summary
         });
-        if let Some(id) = finish {
+        if let Some(id) = review {
+            let g = task
+                .filter(|g| {
+                    g.scope.id == *id
+                        && g.state == "waiting"
+                        && g.scope.deadline > at
+                        && !self.phone_revoked
+                        && !self.recovery_required()
+                        && targets.iter().any(|t| {
+                            t.operation == g.scope.operation && t.resource == g.scope.resource
+                        })
+                })
+                .context("No matching pending request on this connection. Do not resubmit.")?;
+            let link = devkey_protocol::pairing::ReviewLink::new(&g.scope, preview);
+            status["review"] = json!({"id":g.scope.id, "url":link.url(),
+                "checkCode":g.scope.check_code(), "deadline":g.scope.deadline});
+        } else if let Some(id) = finish {
             // Querying completion must not call finish_task: that would
             // actually revoke a still-live grant and might restore a network.
             let receipt=self.finished_tasks.get(session)

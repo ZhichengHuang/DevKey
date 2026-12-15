@@ -174,6 +174,10 @@ fn codex_to_bridge_and_back() {
     };
     assert_eq!(schema("get_status")["maxProperties"], 1);
     assert_eq!(
+        schema("get_status")["properties"]["reviewId"]["minLength"],
+        36
+    );
+    assert_eq!(
         schema("get_status")["properties"]["finishId"]["minLength"],
         36
     );

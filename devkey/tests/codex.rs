@@ -645,6 +645,14 @@ fn codex_discovers_and_calls_devkey() {
         assert!(!repeated.to_string().contains(guard.as_str().unwrap()));
         let target: devkey::Scope = serde_json::from_value(repeated["scope"].clone()).unwrap();
         assert_eq!(repeated["networkRounds"], true);
+        let lookup = json!({"reviewId":target.id});
+        let link = tool(57120, "get_status", lookup.clone(), true);
+        assert_eq!(
+            link["review"]["url"],
+            devkey_protocol::pairing::ReviewLink::new(&target, true).url()
+        );
+        assert_eq!(link["review"]["checkCode"], target.check_code());
+        assert!(!link.to_string().contains("three proxy cycles"));
         let action = "network-rounds";
         assert_eq!(
             post(&signed(
@@ -655,6 +663,8 @@ fn codex_discovers_and_calls_devkey() {
             ))["state"],
             "active"
         );
+        tool(57121, "get_status", lookup, false);
+        println!("Verified pending-only iPhone lookup and refusal after approval.");
         let until = tool(54001, "mac_status", json!({"id":target.id}), true)["until"].clone();
         for i in 0..3 {
             let n = 54100 + i * 10;

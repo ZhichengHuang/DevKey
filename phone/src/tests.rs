@@ -834,6 +834,97 @@ pub(super) mod reader {
     }
 
     #[test]
+    fn review_link_requires_refresh_and_selection_then_never_falls_back() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let add = || -> Result<(Entry, String)> {
+            let session = random();
+            let mut mac = server.lock().unwrap();
+            let row: Entry = serde_json::from_value(mac.0.local(
+                &session,
+                "mac_request",
+                json!({"reason":"same build"}),
+                now(),
+            )?)?;
+            let reply = mac.0.local(
+                &session,
+                "get_status",
+                json!({"reviewId":row.scope.id}),
+                now(),
+            )?;
+            Ok((row, reply["review"]["url"].as_str().unwrap().into()))
+        };
+        let (a, link) = add()?;
+        let (b, other) = add()?;
+        let label = |e: &Entry| {
+            format!(
+                "{} · 等待审批\nDemo · service.restart\n申请 {}",
+                e.scope.check_code(),
+                e.scope.id
+            )
+        };
+        app.send_url_scheme(&link);
+        app.wait_for("刷新并查找申请").unwrap();
+        app.send_url_scheme(&other);
+        assert!(network.requests().is_empty() && !app.shows("拒绝"));
+        app.press("刷新并查找申请").unwrap();
+        app.wait_for("选择要核对的申请").unwrap();
+        assert!(!app.shows(&label(&b)) && !app.shows("拒绝"));
+        app.press(&label(&a)).unwrap();
+        let hint = format!("核对码 {}", a.scope.check_code());
+        app.wait_for(&hint).unwrap();
+        assert_eq!(network.requests().len(), 1);
+        app.press("拒绝").unwrap();
+        app.wait_for(&format!("Mac 已确认 · 已拒绝 · {hint}。请刷新查看状态"))
+            .unwrap();
+        assert_eq!(server.lock().unwrap().1[1], a.scope.id);
+        app.send_url_scheme(&link);
+        app.wait_for("刷新并查找申请").unwrap();
+        app.press("刷新并查找申请").unwrap();
+        app.wait_for("当前连接没有唯一匹配的待审批申请。请核对 Mac、理由和有效期。")
+            .unwrap();
+        assert!(!app.shows("拒绝") && !app.shows(&label(&b)));
+        assert_eq!(network.requests().len(), 3);
+        let snapshot = server.lock().unwrap().0.snapshot();
+        assert!(
+            snapshot["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["scope"]["id"] == b.scope.id && g["state"] == "waiting")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn review_link_cancel_is_offline_and_mode_or_reason_mismatch_shows_no_decisions() -> Result<()>
+    {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let mut a: Entry = serde_json::from_value(server.lock().unwrap().0.local(
+            &random(),
+            "mac_request",
+            json!({"reason":"build"}),
+            now(),
+        )?)?;
+        app.send_url_scheme(ReviewLink::new(&a.scope, true).url());
+        app.wait_for("取消查找").unwrap();
+        app.press("取消查找").unwrap();
+        app.wait_for("刷新申请").unwrap();
+        assert!(network.requests().is_empty());
+        let wrong_mode = ReviewLink::new(&a.scope, false);
+        a.scope.reason = "another build".into();
+        for link in [wrong_mode, ReviewLink::new(&a.scope, true)] {
+            app.send_url_scheme(link.url());
+            app.wait_for("刷新并查找申请").unwrap();
+            app.press("刷新并查找申请").unwrap();
+            app.wait_for("当前连接没有唯一匹配的待审批申请。请核对 Mac、理由和有效期。")
+                .unwrap();
+            assert!(!app.shows("拒绝") && !app.shows("允许一次 · 60 秒内开始"));
+        }
+        assert_eq!(network.requests().len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn picking_similar_requests_only_denies_the_selected_full_id() -> Result<()> {
         let (mut app, network, server) = paired_screen(Duration::ZERO)?;
         let add = || -> Result<Entry> {
