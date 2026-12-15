@@ -705,6 +705,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   echo 'Verified Codex binding, stale profiles and explicit legacy mode.'
   for check in binding::check::tests::profile_checks_mode_helper_home_filters_and_wait_time \
       binding::check::tests::profile_rejects_ambiguous_large_or_private_input_without_echo \
+      proposals::one_idle_guard_cannot_prompt_twice_across_finish_or_disconnect \
+      proposals::every_request_entry_consumes_only_its_own_connection_guard \
+      proposals::failed_preflight_and_legacy_proposals_discard_stale_guards \
+      proposals::finish_lookup_is_read_only_scoped_and_keeps_audit_failures_visible \
       network_preflight_is_target_bound_read_only_and_session_scoped \
       network_preflight_cannot_publish_ready_if_recovery_appears_during_read \
       checks::preflight_mismatch_stops_before_phone_or_cleanup; do
@@ -747,6 +751,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   grep -Fxq 'Codex guarded steps: two restarts and three HTTPS cycles, stale counts and guard downgrade refused, receipts verified.' "$work/codex.log"
   echo 'Verified step receipts and remaining-use checks for restarts and network changes.'
+  grep -Fxq 'Codex request guard: delayed HTTPS and ticket proposals refused after finish, read-only receipts matched.' "$work/codex.log"
   grep -Fxq 'Codex guarded finish: stale id refused during HTTPS, restoration and receipt replay verified.' "$work/codex.log"
   for check in local_revoke_binds_mode_id_and_latest_reason_and_blocks_late_approval \
       local_revoke_isolates_parallel_work_and_reports_restore_to_phone \

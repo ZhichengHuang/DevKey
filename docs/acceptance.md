@@ -82,7 +82,7 @@ bash .github/kit/test-package.sh
 | --- | --- | --- |
 | get_deployment | [get_deployment](codex.md#只读检查) 查询本机项目、服务模式、审批入口、配对要求及停止和恢复标志 | 云端部署信息、网页审批、环境注册码与授权配置列表 |
 | list_capabilities | [list_capabilities](codex.md#风险和有效期) 按目标列出影响、风险、最坏后果、手机选项及剩余次数，与 mac_list_operations 共用策略 | 上游清单定义的环境级能力、自定义风险与长期授权 |
-| get_status | [get_status](codex.md#只读检查) 汇总本连接的等待申请、可用次数及终态。可[按步骤核对执行次数和回执](codex.md#按步骤核对执行次数)，mac_current_task 可进一步核对回执 | 跨容器的环境级持有权限与续期窗口 |
+| get_status | [get_status](codex.md#只读检查) 汇总本连接的等待申请、可用次数及终态。空闲时提供[一次性申请编号](codex.md#防止旧申请重复弹窗)，结束后可按 finishId 只读查询，另可[按步骤核对执行次数和回执](codex.md#按步骤核对执行次数)，mac_current_task 可进一步核对回执 | 跨容器的环境级持有权限与续期窗口 |
 | request_grant | [devkey_grants](grant-mcp.md)按固定环境、服务与受众申请本机一次性校验。支持独立票据、更正、等待、主动结束与环境暂停。原有[私有管道](grants.md)单独处理令牌领取和续期 | 远程注册、环境级身份、动态配置选择、长期能力、审批链接和上游票据互操作 |
 | request_capability | [按已配置的完整能力名申请临时权限](codex.md#按能力名申请和等待)，复用原生审批与网络预检 | 环境级常驻权限、上游令牌与票据互操作 |
 | add_reason | [按票据更正理由](codex.md#票据与申请编号)或使用 mac_update_reason，原期限不变、旧签名失效 | 上游票据、无理由申请、理由变化提醒的真机送达及联调 |

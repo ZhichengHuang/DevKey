@@ -636,12 +636,13 @@ fn codex_discovers_and_calls_devkey() {
             "Codex SOCKS preview: read-only wait, applied once, restored on revocation, late retry deduplicated"
         );
 
-        let repeated = tool(
-            54000,
-            "mac_request_network",
-            json!({"operation":"network.https","reason":"three proxy cycles"}),
-            true,
-        );
+        let guard = tool(57100, "get_status", json!({}), true)["requestGuard"].clone();
+        assert_eq!(guard.as_str().unwrap().len(), 36);
+        let start =
+            json!({"operation":"network.https","reason":"three proxy cycles","requestGuard":guard});
+        let repeated = tool(54000, "mac_request_network", start.clone(), true);
+        tool(57101, "mac_request_network", start.clone(), false);
+        assert!(!repeated.to_string().contains(guard.as_str().unwrap()));
         let target: devkey::Scope = serde_json::from_value(repeated["scope"].clone()).unwrap();
         assert_eq!(repeated["networkRounds"], true);
         let action = "network-rounds";
@@ -729,12 +730,20 @@ fn codex_discovers_and_calls_devkey() {
             false,
         );
         let previous = json!({"id":target.id});
+        let query = json!({"finishId":target.id});
+        tool(57102, "get_status", query.clone(), false);
         let done = tool(54201, "mac_finish", previous.clone(), true);
         assert_eq!(
             done,
             json!({"finished":true,"id":target.id,"preview":true,
             "stateBeforeFinish":"spent","restoredOnFinish":false,"auditRecorded":true,"appliedCallId":null})
         );
+        assert_eq!(
+            tool(57103, "get_status", query.clone(), true)["finishReceipt"],
+            done
+        );
+        tool(57104, "mac_request_network", start, false);
+        assert!(tool(57105, "mac_current_task", json!({}), true)["grant"].is_null());
         assert_eq!(tool(54202, "mac_finish", previous.clone(), true), done);
         println!(
             "Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed"
@@ -779,7 +788,12 @@ fn codex_discovers_and_calls_devkey() {
             json!({"capability":"network.https","why":"x","port":8888}),
             false,
         );
-        let ticketed = tool(52001, "request_capability", ask.clone(), true);
+        let next = tool(57106, "get_status", json!({}), true)["requestGuard"].clone();
+        assert_ne!(next, guard);
+        let mut guarded = ask.clone();
+        guarded["requestGuard"] = next.clone();
+        let ticketed = tool(52001, "request_capability", guarded.clone(), true);
+        tool(57107, "get_status", query, false);
         assert_eq!(ticketed["state"], "pending");
         assert_eq!(ticketed["capability"], "network.https");
         assert_eq!(tool(52002, "request_capability", ask, true), ticketed);
@@ -867,19 +881,34 @@ fn codex_discovers_and_calls_devkey() {
         assert_eq!(live["grant"]["scope"]["id"], grant.id);
         assert_eq!(live["networkConfirmed"], true);
         let close = json!({"id":grant.id});
+        let lookup = json!({"finishId":grant.id});
+        tool(57108, "get_status", lookup.clone(), false);
+        assert!(journal.exists());
         let finished = tool(52013, "mac_finish", close.clone(), true);
         assert_eq!(
             finished,
             json!({"finished":true,"id":grant.id,"preview":true,
             "stateBeforeFinish":"applied","restoredOnFinish":true,"auditRecorded":true,"appliedCallId":"https"})
         );
+        let finish_audit = fs::read(service.join("audit.jsonl")).unwrap();
+        assert_eq!(
+            tool(57109, "get_status", lookup, true)["finishReceipt"],
+            finished
+        );
+        tool(57110, "request_capability", guarded, false);
+        assert!(tool(57111, "get_status", json!({}), true)["task"].is_null());
+        assert_eq!(fs::read(service.join("audit.jsonl")).unwrap(), finish_audit);
         assert_eq!(tool(54205, "mac_finish", close, true), finished);
+        println!(
+            "Codex request guard: delayed HTTPS and ticket proposals refused after finish, read-only receipts matched."
+        );
         println!(
             "Codex guarded finish: stale id refused during HTTPS, restoration and receipt replay verified."
         );
         assert!(!journal.exists());
         tool(52014, "wait_for_approval", check, false);
         let log = fs::read_to_string(service.join("audit.jsonl")).unwrap();
+        assert!(!log.contains(guard.as_str().unwrap()) && !log.contains(next.as_str().unwrap()));
         for result in [&updated, &ticketed] {
             assert!(!log.contains(result["ticket"].as_str().unwrap()));
         }

@@ -253,8 +253,12 @@ impl<H: Handler> Manager<H> {
         }
         let fields = args.as_object().context("expected object")?;
         let step = fields.get("step");
+        let finish = fields.get("finishId");
         ensure!(
-            fields.is_empty() || (name == "get_status" && fields.len() == 1 && step.is_some()),
+            fields.is_empty()
+                || (name == "get_status"
+                    && fields.len() == 1
+                    && (step.is_some() || finish.is_some())),
             "unexpected discovery arguments"
         );
         let preview = self.config.service == "preview";
@@ -322,7 +326,14 @@ impl<H: Handler> Manager<H> {
             "profile":null,"approval":null,"renewsWithoutOwner":false,
             "capabilities":{"held":[],"changed":[]},"liveGrants":live,"waiting":waiting,"task":summary
         });
-        if let Some(step) = step {
+        if let Some(id) = finish {
+            // Querying completion must not call finish_task: that would
+            // actually revoke a still-live grant and might restore a network.
+            let receipt=self.finished_tasks.get(session)
+                .filter(|r| task.is_none() && id.is_string() && r["id"]==*id)
+                .context("No matching finish receipt on this connection. Check the original task and Mac.")?;
+            status["finishReceipt"] = receipt.clone();
+        } else if let Some(step) = step {
             let call = step["callId"]
                 .as_str()
                 .filter(|s| label(s))
@@ -344,6 +355,12 @@ impl<H: Handler> Manager<H> {
             };
             status["step"] = json!({"id":g.scope.id,"callId":call,"receipt":receipt,
                 "expectedRemaining":expected,"guardRequired":g.guard_required()});
+        } else if task.is_none() {
+            status["requestGuard"] = json!(
+                self.request_guards
+                    .entry(session.to_owned())
+                    .or_insert_with(random)
+            );
         }
         Ok(status)
     }

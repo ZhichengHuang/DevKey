@@ -107,6 +107,21 @@ scope 固定为 macConnection。name 和 env 使用 Mac 的项目标签。同名
 
 已有 ShipKey 签发站点时，可另行接入[部署审批查询](deploy-status.md)。独立服务 devkey_deploy 只提供 check_deploy，不需要启动本地权限服务。该查询会将审批编号发送给预先配置的 HTTPS 站点。
 
+### 防止旧申请重复弹窗
+
+升级前先结束任务，确认临时网络设置已经恢复。新参数改变了工具绑定摘要。一起更新 Mac 服务和 MCP 辅助程序，按[绑定说明](#绑定本机授权服务)重新生成并合并 codex-config，重启 Codex 连接。更新插件至 0.4.0 或合并新版项目说明。仅升级工具无需重新配对手机。
+
+1. 仅在用户明确需要新任务时，用同一个 devkey 连接调用 get_status，参数为 `{}`。核对 task 与 mac_current_task 的 grant 都为空，且没有结果不明的旧操作。此时 get_status 返回 requestGuard，重复查询不会更换它。
+2. 原样传给一次 mac_request、mac_request_network、provider_request_models 或 request_capability。例如完成下方目标检查后，mac_request_network 的参数为
+
+   ```json
+   {"operation":"network.https","reason":"仅测试已登记的 HTTPS 代理","requestGuard":"从本次 get_status 原样复制"}
+   ```
+
+3. 服务在检查申请内容前消耗匹配的编号。预检失败、未收到回复或断线时，先核对原连接的 mac_current_task 和 Mac 状态。不要去掉编号、换号或重发。旧编号在任务结束、断开或重连后仍无法发起申请。空闲时拿到新编号也不能证明上一项没有执行过。
+
+requestGuard 仅用于防止迟到的申请再次触发审批，不授予任何权限。旧客户端仍可省略该字段，省略时没有这层保护。此流程不适用于 devkey_grants 或 devkey_deploy。
+
 ### 申请前检查网络目标
 
 本版新增 mac_check_network，工具定义已变化。升级时先结束旧任务并确认恢复，然后一起更新 Mac 服务和辅助程序，[重新生成绑定配置](#绑定本机授权服务)，重启 Codex。手机无需重新配对。将项目说明的「新网络任务先检查目标」同步到 AGENTS.md。
@@ -209,7 +224,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 
 | 工具 | 参数示例 | 结果 |
 | --- | --- | --- |
-| request_capability | `{"capability":"network.https","why":"在预览环境验证 HTTPS 代理恢复"}` | 按完整 name 查找目标。只接受已登记的名称和说明，返回 requestId、ticket、checkCode、resource、state 等字段 |
+| request_capability | `{"capability":"network.https","why":"在预览环境验证 HTTPS 代理恢复","requestGuard":"本次空闲编号"}` | 按完整 name 查找目标。只接受已登记的名称和说明，返回 requestId、ticket、checkCode、resource、state 等字段 |
 | add_reason | `{"ticket":"上次返回的票据","why":"只验证 HTTPS 代理开关和测试后的恢复"}` | 仅允许修改当前待审批申请的理由。文字改变后重新展示核对码，换用返回的新票据 |
 | wait_for_approval | `{"ticket":"最新票据","seconds":25}` | 查询手机决定，默认等待 25 秒，允许 0 到 50 的整数秒。0 只查一次。调用结束不会执行或续期 |
 
@@ -221,7 +236,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 - **ticket** 是当前连接中这一版申请的随机引用，只交给 add_reason 和 wait_for_approval。它不具备执行权限。无需复制给用户、手机或其他进程。MCP 的文本与 structuredContent 都含票据，客户端可能保存工具调用记录。DevKey 不把票据写入手机收件箱、状态快照或审计日志。
 - **checkCode** 方便用户查找申请。理由更新时会变化，不能代替票据、完整编号或手机签名。
 
-重复提交同一任务的相同目标和理由会返回现状。更正理由不会延长最初 120 秒的等待期限，最多可更正 3 次。旧签名和旧票据失效。仅在上次修改回复丢失、申请仍待审批时，可用紧邻上一版的票据和完全相同的新理由取回该次修改结果。若旧版客户端通过 mac_update_reason 修改理由，也会更换已有票据。回复不明时先用 mac_current_task 核实，必要时改用原始编号调用 mac_wait_for_approval，不要重新申请。
+旧客户端省略 requestGuard 时，重复提交同一任务的相同目标和理由会返回现状。更正理由不会延长最初 120 秒的等待期限，最多可更正 3 次。旧签名和旧票据失效。仅在上次修改回复丢失、申请仍待审批时，可用紧邻上一版的票据和完全相同的新理由取回该次修改结果。若旧版客户端通过 mac_update_reason 修改理由，也会更换已有票据。回复不明时先用 mac_current_task 核实，必要时改用原始编号调用 mac_wait_for_approval，不要重新申请。
 
 ### 读懂返回状态
 
@@ -283,7 +298,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 
 对接 MCP 的开发者应使用不重复的调用编号。等待期间最多排队 16 条带编号的后续请求，按顺序处理。收到匹配的取消通知时，尚未派发的对应请求会从队列移除。重复的在途编号、队列溢出或内部取消响应无法确认会使连接关闭。请勿并发排队依赖上一次审批的执行操作。
 
-如果重发的是**当前连接最近一项申请**，操作和资源一致，且传入该申请的当前或历史理由，mac_request、mac_request_network 和 provider_request_models 会在策略仍允许查询时返回已有申请。即使授权已用尽、撤销或过期，也不会因这一重试创建新申请。原始执行回执仍通过 mac_current_task 核对。不要更改理由、通过 mac_finish 重新申请或更换连接来绕过拒绝。结束任务或断开连接后不再保留这项去重记录。不同连接之间不共享权限。
+旧客户端未传 requestGuard 时，如果重发的是**当前连接最近一项申请**，操作和资源一致，且传入该申请的当前或历史理由，mac_request、mac_request_network 和 provider_request_models 会在策略仍允许查询时返回已有申请。即使授权已用尽、撤销或过期，也不会因这一重试创建新申请。原始执行回执仍通过 mac_current_task 核对。不要更改理由、通过 mac_finish 重新申请或更换连接来绕过拒绝。结束任务或断开连接后不再保留这项去重记录。不同连接之间不共享权限。
 
 Mac 操作者可以在[本机单独撤销申请](devices.md#在-mac-撤销单项申请)。此时当前任务状态为 revoked，revokedByPhone 为 false。手机撤销、紧急停止和睡眠等也可能终止权限，不能只凭 revokedByPhone 为 false 推断具体原因。请停止使用该授权，核对网络和回执，仅清理原任务，勿自动重提。撤销入口仅供本机操作，Codex 的 MCP 工具清单不包含它。
 
@@ -312,7 +327,7 @@ Mac 操作者可以在[本机单独撤销申请](devices.md#在-mac-撤销单项
 - 先核对 id、preview 和结束前的状态。若当时仍为 applied，appliedCallId 应为最后一轮的调用编号，restoredOnFinish 应为 true。该字段表示本次结束流程已核实并清理临时设置。真实网络还需按[恢复检查](network.md#恢复与限制)核查，预览只能说明模拟执行器恢复成功。
 - 若手机先行撤销，状态应为 revoked，appliedCallId 为空，restoredOnFinish 为 false。被拒绝、过期、已在轮次间恢复或非网络操作同样不需要在结束时再次恢复。这个 false 无法单独证明当前网络是否正常。
 - finished 和 auditRecorded 应均为 true。后者只涵盖结束时写入的审计事件，不能替代执行回执。审计写入失败时授权依然结束，必须报告审计缺失。服务无法确认恢复时会返回错误并停止新操作，此时请在 Mac 核查，保留恢复记录。
-- 如果结束回复丢失，在原连接仍可用、未开始新申请时用**相同 id** 再调用 mac_finish。服务只返回缓存的结束回执，不重复写审计或修改网络。回执仅反映结束时的情况，不含任务理由、票据或执行结果。该连接开始新任务、无编号清理、断开或服务重启后即不可取回。紧急停止时也无法查询。
+- 如果结束回复丢失，立即在原连接调用 get_status，只传 `{"finishId":"原申请的完整编号"}`，不要同时传 step。核对 finishReceipt 中的上述字段，包括 auditRecorded 为 false 的情况。查询不会结束任务、恢复网络或续期。编号不匹配或任务还在进行时会报错，先检查 mac_current_task 和 Mac 实际状态，不要重发结束命令。回执仅反映结束时的情况，不含任务理由、票据或执行结果。该连接开始新任务、无编号清理、断开或服务重启后即不可取回。紧急停止时也无法查询。
 - 如果旧编号被拒绝，不要换成新编号或重发空参数。先核对实际状态。旧客户端的空对象调用仍会结束连接上的当前任务，无法区分迟到请求。升级时同步更新 Mac 后台服务、MCP 辅助程序和[项目操作说明](../devkey/codex/AGENTS.example.md)，重启 Codex 连接后检查 mac_finish 参数中包含 id。
 
 ## 补充等待中的申请理由

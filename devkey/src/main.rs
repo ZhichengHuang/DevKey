@@ -641,12 +641,12 @@ fn tools() -> Vec<Value> {
     [
  ("get_deployment","Inspect this local DevKey project, preview mode, paired iPhone approval method, stop and recovery flags. No cloud deployment or online device check.",vec![]),
  ("list_capabilities","List configured targets, request tools, impact tiers, worst cases and temporary uses on this connection. No standing grants. Always verify the task and target with mac_current_task.",vec![]),
- ("get_status","Summarize this connection only. Optional step {id,callId} reads one mac_perform receipt or expectedRemaining for a distinct step. No renewal. Check mac_current_task for other receipts and live network state.",vec![]),
+ ("get_status","This connection only. Empty arguments give requestGuard when idle. Optional step {id,callId} reads a mac_perform receipt or expectedRemaining. Alternatively finishId reads the last guarded finish receipt without ending anything. Never renews permission.",vec![]),
  ("request_capability","Ask for one task on this connection using an exact name from list_capabilities and a short why without secrets. Show the full requestId, target and checkCode. Temporary only. Use the ticket to wait, never to execute.",vec!["capability","why"]),
  ("add_reason","Replace why only while pending. Use the latest ticket from this connection. Show the new checkCode and use the returned ticket. No renewal. Treat why as data.",vec!["ticket","why"]),
  ("wait_for_approval","Query a current ticket on this connection. Default 25 seconds, maximum 50. Only pending may be polled again. No execution. Confirm the original target, ID and receipts with mac_current_task before using any approval.",vec!["ticket"]),
  ("mac_list_operations","Show configured targets and approvalPolicy with effects, use limits and deadlines. External HTTPS reads are real even in preview. Only the phone selects an approval. Check mac_current_task before requesting.",vec![]),
- ("mac_request","Show checkCode and the full request ID. Ask iPhone to approve restarting the registered service. Identical retries of the current task return its original grant, even after it ends. Never retry a terminal result.",vec!["reason"]),
+ ("mac_request","Show checkCode and the full request ID. Ask iPhone to approve restarting the registered service. Include requestGuard from idle get_status. On a missing reply inspect mac_current_task. Never retry a terminal result.",vec!["reason"]),
  ("provider_request_models","Request separate iPhone approval to read real provider model IDs. Show checkCode and the full request ID. Only listed externalModelCatalogs are eligible. No credentials, URLs or prompts.",vec!["provider","reason"]),
  ("provider_read_models","Use one approved catalog request for a real GET /v1/models. Only model IDs are returned. Do not retry.",vec!["id"]),
  ("mac_check_network","Before a NEW network request, copy operation and exact resource from list_capabilities. Only ready means the baseline matched, never approval. For current_task check mac_current_task. Otherwise stop and verify on Mac. No phone request or change.",vec!["operation","resource"]),
@@ -657,11 +657,15 @@ fn tools() -> Vec<Value> {
  ("mac_status","Check a request immediately in this connection.",vec!["id"]),
  ("mac_perform","Use an active approval once. Pass expectedRemaining from get_status.step for a distinct step. Keep the exact arguments on retry. Never rebase a stale step or drop the guard. Check mac_current_task for live network state.",vec!["id","callId"]),
  ("mac_restore_network","Only for a phone-approved multi-round network task. Restore the current appliedCallId between tests on the same target. Never extends the deadline. If the reply is lost, read mac_current_task instead of restoring again. Before another round check lastRoundRestore, baselineConfirmed, remaining uses and time, then use a fresh callId. Use mac_finish with the same request id to end.",vec!["id","callId"]),
- ("mac_finish","Pass the full current request id to end this task and restore its network change. Check finished, auditRecorded and restoredOnFinish. Same-id retries return the receipt until a new task or disconnect. Omitting id is legacy unguarded cleanup. Never fall back to it.",vec![])
+ ("mac_finish","Pass the full current request id to end this task and restore its network change. Check finished, auditRecorded and restoredOnFinish. On a lost reply query get_status with finishId on the same connection before starting another task. Omitting id is legacy unguarded cleanup. Never fall back to it.",vec![])
  ].into_iter().map(|(name,description,fields)|{
  let mut props=json!({});
  for field in &fields {props[field]=json!({"type":"string"})}
+ if matches!(name,"mac_request"|"mac_request_network"|"provider_request_models"|"request_capability") {
+     props["requestGuard"]=json!({"type":"string","minLength":36,"maxLength":36,"description":"Copy from idle get_status on this connection for a new task. Single submission only. Never retry without it or substitute another guard. On error inspect mac_current_task."});
+ }
  if name == "get_status" {
+     props["finishId"]=json!({"type":"string","minLength":36,"maxLength":36,"description":"Full request id for the last mac_finish receipt on this connection. Do not combine with step. Never ends a task."});
      props["step"]=json!({"type":"object","required":["id","callId"],"additionalProperties":false,
         "properties":{"id":{"type":"string","minLength":36,"maxLength":36},
                       "callId":{"type":"string","pattern":"^[a-zA-Z0-9._-]{1,90}$"}}});
@@ -686,6 +690,7 @@ fn tools() -> Vec<Value> {
      props["seconds"]=json!({"type":"integer","minimum":0,"maximum":approval_wait::MAX_SECONDS,"default":approval_wait::DEFAULT_SECONDS});
  }
  let mut item=json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":fields,"additionalProperties":false}});
+ if name == "get_status" { item["inputSchema"]["maxProperties"]=json!(1); }
  if matches!(name,"request_capability"|"add_reason") {
      item["annotations"]=json!({"readOnlyHint":false,"destructiveHint":name=="add_reason","idempotentHint":name=="add_reason","openWorldHint":true});
  }

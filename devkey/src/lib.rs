@@ -226,6 +226,9 @@ pub struct Manager<H> {
     handler: H,
     grants: BTreeMap<String, Grant>,
     current_tasks: HashMap<String, String>,
+    // One idle-connection generation. A guard can prevent a stale proposal,
+    // never approve a task. Not serialized into grants, audits or snapshots.
+    request_guards: HashMap<String, String>,
     // At most one non-authorizing receipt per live connection. Never in
     // snapshots or phone responses. Cleared on a new task or disconnect.
     finished_tasks: HashMap<String, Value>,
@@ -260,6 +263,7 @@ impl<H: Handler> Manager<H> {
             handler,
             grants: BTreeMap::new(),
             current_tasks: HashMap::new(),
+            request_guards: HashMap::new(),
             finished_tasks: HashMap::new(),
             nonces: HashMap::new(),
             alerts: None,
@@ -403,6 +407,7 @@ impl<H: Handler> Manager<H> {
 
     // Failure to log must never prevent revocation or network recovery.
     fn retire_session(&mut self, session: &str) -> bool {
+        self.request_guards.remove(session);
         self.finished_tasks.remove(session);
         self.current_tasks.remove(session);
         let mut recorded = true;
@@ -807,6 +812,7 @@ impl<H: Handler> Manager<H> {
             deadline,
         };
         self.handler.record(at, &id, "requested")?;
+        self.request_guards.remove(session);
         self.finished_tasks.remove(session);
         let g = Grant {
             check_code: scope.check_code(),
@@ -1054,6 +1060,29 @@ impl<H: Handler> Manager<H> {
             return self.discover(session, name, &args, at);
         }
         ensure!(!self.stopped, "emergency stop active");
+        let mut args = args;
+        if matches!(
+            name,
+            "mac_request"
+                | "mac_request_network"
+                | "provider_request_models"
+                | "request_capability"
+        ) && let Some(presented) = args
+            .as_object_mut()
+            .and_then(|fields| fields.remove("requestGuard"))
+        {
+            // Consume under the same authority lock as proposal creation.
+            // A failed preflight must not leave an old request replayable.
+            ensure!(
+                !self.current_tasks.contains_key(session)
+                    && self
+                        .request_guards
+                        .get(session)
+                        .is_some_and(|g| presented.as_str() == Some(g.as_str())),
+                "Stale request guard. Inspect mac_current_task on the original connection. Do not resubmit."
+            );
+            self.request_guards.remove(session);
+        }
         self.native_tool(session, name, args, at)
     }
 

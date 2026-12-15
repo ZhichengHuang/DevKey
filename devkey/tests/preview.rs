@@ -172,6 +172,22 @@ fn codex_to_bridge_and_back() {
             .find(|entry| entry["name"] == name)
             .unwrap()["inputSchema"]
     };
+    assert_eq!(schema("get_status")["maxProperties"], 1);
+    assert_eq!(
+        schema("get_status")["properties"]["finishId"]["minLength"],
+        36
+    );
+    for name in [
+        "mac_request",
+        "mac_request_network",
+        "provider_request_models",
+        "request_capability",
+    ] {
+        let field = &schema(name)["properties"]["requestGuard"];
+        assert_eq!(field["type"], "string");
+        assert_eq!(field["minLength"], 36);
+        assert_eq!(field["maxLength"], 36);
+    }
     let step = &schema("get_status")["properties"]["step"];
     assert_eq!(step["additionalProperties"], false);
     assert_eq!(step["required"], json!(["id", "callId"]));

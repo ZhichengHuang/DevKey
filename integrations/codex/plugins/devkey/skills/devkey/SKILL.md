@@ -26,6 +26,12 @@ description: 用户明确指定 DevKey 时，通过已绑定的本地 devkey MCP
 - receipts 按 callId 保存 mac_perform 的历史回执。已有回执就核对结果，不能用新编号重做同一步。需要重查时只沿用原 callId。缺少回执且无法确认原编号或执行结果时停止并报告。以 grant 当前状态和剩余时间判断权限。
 - 同一任务完成、失败或取消时，使用下方按编号结束任务的流程。网络恢复无法确认时立即报告，不自行覆盖系统设置。
 
+### 防止延迟申请再次弹窗
+
+仅在本人明确要求一项新任务时，用同一 devkey 连接查询 get_status 空对象。确认 task 为空、mac_current_task 的 grant 为空且无未确认的旧操作。把这次 get_status 返回的 requestGuard 原样传给一次 mac_request、mac_request_network、provider_request_models 或 request_capability。该字段只用于首次申请，不是执行授权。不要把它写进理由、文件、其他工具或用户消息。
+
+一旦提交，无论成功、失败、超时或断线，不得移除、替换或再次使用 requestGuard 重试。只在原连接查 mac_current_task。字段缺失、旧程序不支持或任务不明时停止，核实 Mac 状态及工具版本。新编号不证明旧操作没有发生。
+
 ### 执行前核对每一步
 
 服务重启和网络切换使用同一套步骤检查。每个实际步骤选一个稳定且不含秘密的 callId。先确认 mac_current_task 中的目标、当前状态、历史回执和用户意图。再用 devkey 的 get_status 传入 `{"step":{"id":"完整申请编号","callId":"步骤编号"}}`。核对返回的 task.id、step.id 和 step.callId。
@@ -36,7 +42,7 @@ description: 用户明确指定 DevKey 时，通过已绑定的本地 devkey MCP
 
 ### 按编号结束任务
 
-先核对原任务和执行回执。只用原连接调用 mac_finish，参数 id 必须为本次申请完整的 grant.scope.id。回复丢失时只可在同一连接、未开始新任务前重发同一个 id。旧编号被拒、工具不支持 id 或任务归属不明时停止，绝不改发空参数、使用其他任务的编号或重新申请。
+先核对原任务和执行回执。只用原连接调用 mac_finish，参数 id 必须为本次申请完整的 grant.scope.id。回复丢失时在原连接用 get_status 只传 finishId 为原申请编号，核对 finishReceipt。该查询不会结束任务。回执不存在时检查 mac_current_task 和 Mac 实际状态，不要重发结束命令。旧编号被拒、工具不支持 id 或任务归属不明时停止，绝不改发空参数、使用其他任务的编号或重新申请。
 
 核对回复的 id、preview、stateBeforeFinish、finished 和 auditRecorded。只有最后两项均为 true 才可报告结束且审计已写入。结束时仍在应用的网络设置应显示 restoredOnFinish 为 true，appliedCallId 与最后一轮一致。手机已撤销、超时或先前已恢复时，restoredOnFinish 为 false，单凭该字段无法判断实际网络状态。回执只反映当时的处理结果。核查 Mac 上的恢复状态，有冲突立即报告。
 

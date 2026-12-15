@@ -3937,3 +3937,206 @@ fn retry_after_aborted_preparation_clears_only_the_record() {
         json!({"attempt":1,"recovery":"noRecord"})
     );
 }
+
+mod proposals {
+    use super::*;
+    use serde_json::Value;
+
+    fn guard(m: &mut Manager<Fake>, session: &str, t: u64) -> String {
+        let status = m.local(session, "get_status", json!({}), t).unwrap();
+        assert!(status["task"].is_null());
+        let value = status["requestGuard"].as_str().unwrap();
+        assert_eq!(uuid::Uuid::parse_str(value).unwrap().to_string(), value);
+        value.to_owned()
+    }
+
+    #[test]
+    fn one_idle_guard_cannot_prompt_twice_across_finish_or_disconnect() {
+        let fake = Fake::default();
+        let mut m = Manager::new(config(), fake.clone(), false).unwrap();
+        let t = now();
+        let first = guard(&mut m, "a", t);
+        assert_eq!(first, guard(&mut m, "a", t));
+        let other = guard(&mut m, "b", t);
+        assert_ne!(first, other);
+        let ask = json!({"reason":"build","requestGuard":first});
+        assert!(m.local("b", "mac_request", ask.clone(), t).is_err());
+        assert_eq!(other, guard(&mut m, "b", t));
+        let g = m.local("a", "mac_request", ask.clone(), t).unwrap();
+        assert!(!g.to_string().contains(&first));
+        assert!(!m.snapshot().to_string().contains(&first));
+        let s: Scope = serde_json::from_value(g["scope"].clone()).unwrap();
+        assert!(m.local("a", "mac_request", ask.clone(), t).is_err());
+        m.phone(sign(&s, "deny"), t).unwrap();
+        assert!(
+            m.local("a", "get_status", json!({}), t)
+                .unwrap()
+                .get("requestGuard")
+                .is_none()
+        );
+        let finish = m.local("a", "mac_finish", json!({"id":s.id}), t).unwrap();
+        let second = guard(&mut m, "a", t);
+        assert_ne!(first, second);
+        for a in [
+            ask.clone(),
+            json!({"reason":"unrelated","requestGuard":first}),
+        ] {
+            assert!(m.local("a", "mac_request", a, t).is_err());
+        }
+        assert_eq!(guard(&mut m, "a", t), second);
+        let lookup = json!({"finishId":s.id});
+        assert_eq!(
+            m.local("a", "get_status", lookup.clone(), t).unwrap()["finishReceipt"],
+            finish
+        );
+        m.finish("a");
+        assert!(m.local("a", "get_status", lookup, t).is_err());
+        assert!(
+            m.local(
+                "a",
+                "mac_request",
+                json!({"reason":"build","requestGuard":second}),
+                t
+            )
+            .is_err()
+        );
+        assert!(m.snapshot()["grants"].as_array().unwrap().is_empty());
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn every_request_entry_consumes_only_its_own_connection_guard() {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let mut m = Manager::new(config(), Fake::default(), false)
+            .unwrap()
+            .with_network(controller(&dir, &d))
+            .with_catalog(
+                serde_json::from_str(include_str!("../macos/model-catalog.example.json")).unwrap(),
+            )
+            .unwrap();
+        let t = now();
+        for (name, mut args) in [
+            ("mac_request", json!({"reason":"test"})),
+            (
+                "mac_request_network",
+                json!({"operation":"network.dns","reason":"test"}),
+            ),
+            (
+                "request_capability",
+                json!({"capability":"network.dns","why":"test"}),
+            ),
+            (
+                "provider_request_models",
+                json!({"provider":"anthropic","reason":"test"}),
+            ),
+        ] {
+            let first = guard(&mut m, "a", t);
+            for invalid in [
+                json!(null),
+                json!(1),
+                json!(""),
+                json!(random()),
+                json!([first]),
+            ] {
+                args["requestGuard"] = invalid;
+                assert!(m.local("a", name, args.clone(), t).is_err());
+            }
+            assert_eq!(guard(&mut m, "a", t), first);
+            args["requestGuard"] = json!(first);
+            let result = m.local("a", name, args.clone(), t).unwrap();
+            assert!(!result.to_string().contains(&first));
+            let s = current_scope(&m);
+            assert!(m.local("a", name, args.clone(), t).is_err());
+            assert_eq!(m.snapshot()["grants"].as_array().unwrap().len(), 1);
+            m.local("a", "mac_finish", json!({"id":s.id}), t).unwrap();
+            assert!(m.local("a", name, args, t).is_err());
+            assert_ne!(guard(&mut m, "a", t), first);
+        }
+        assert!(!d.0.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn failed_preflight_and_legacy_proposals_discard_stale_guards() {
+        let mut m = Manager::new(config(), Fake::default(), false).unwrap();
+        let t = now();
+        let first = guard(&mut m, "a", t);
+        assert!(
+            m.local(
+                "a",
+                "mac_request_network",
+                json!({"reason":"test","operation":"network.vpn","requestGuard":first}),
+                t
+            )
+            .is_err()
+        );
+        let second = guard(&mut m, "a", t);
+        assert_ne!(second, first);
+        let legacy = json!({"reason":"legacy"});
+        let task = m.local("a", "mac_request", legacy.clone(), t).unwrap();
+        assert_eq!(m.local("a", "mac_request", legacy, t).unwrap(), task);
+        m.local("a", "mac_finish", json!({"id":task["scope"]["id"]}), t)
+            .unwrap();
+        assert!(
+            m.local(
+                "a",
+                "mac_request",
+                json!({"reason":"late","requestGuard":second}),
+                t
+            )
+            .is_err()
+        );
+        assert_ne!(guard(&mut m, "a", t), second);
+        assert!(m.snapshot()["grants"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn finish_lookup_is_read_only_scoped_and_keeps_audit_failures_visible() {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let (mut m, s, t) = applied_with(
+            &dir,
+            &d,
+            Fake {
+                lost_event: Some("network_restored"),
+                ..Default::default()
+            },
+        );
+        let query = json!({"finishId":s.id});
+        let original = m.snapshot();
+        assert!(m.local("a", "get_status", query.clone(), t).is_err());
+        assert_eq!(m.snapshot(), original);
+        assert!(d.0.load(Ordering::SeqCst));
+        let end = m.local("a", "mac_finish", json!({"id":s.id}), t).unwrap();
+        assert_eq!(end["restoredOnFinish"], true);
+        assert_eq!(end["auditRecorded"], false);
+        let ready = guard(&mut m, "a", t);
+        for bad in [
+            json!({"finishId":null}),
+            json!({"finishId":random()}),
+            json!({"finishId":s.id,"step":{}}),
+            json!({"finishId":s.id,"requestGuard":ready}),
+        ] {
+            assert!(m.local("a", "get_status", bad, t).is_err());
+        }
+        assert!(m.local("b", "get_status", query.clone(), t).is_err());
+        assert!(m.local("a", "list_capabilities", query.clone(), t).is_err());
+        for _ in 0..2 {
+            let report = m.local("a", "get_status", query.clone(), t).unwrap();
+            assert_eq!(report["finishReceipt"], end);
+            assert!(report.get("requestGuard").is_none());
+            assert!(!report.to_string().contains(&s.reason));
+        }
+        assert_eq!(guard(&mut m, "a", t), ready);
+        m.local(
+            "a",
+            "mac_request",
+            json!({"reason":"next","requestGuard":ready}),
+            t,
+        )
+        .unwrap();
+        assert!(m.local("a", "get_status", query, t).is_err());
+        assert_eq!(m.snapshot()["grants"][0]["state"], "waiting");
+        assert!(!d.0.load(Ordering::SeqCst));
+    }
+}

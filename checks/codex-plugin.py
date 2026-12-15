@@ -164,7 +164,10 @@ def verify_request(call, home):
     assert target["operation"] == "network.https"
     assert call("mac_check_network", 10, **target)["readiness"] == "ready"
     assert audit.read_bytes() == before
-    pending = call("request_capability", 11, capability=cap["name"], why="Check preview HTTPS only")
+    guard = call("get_status", 19)["requestGuard"]
+    assert len(guard) == 36
+    pending = call("request_capability", 11, capability=cap["name"], why="Check preview HTTPS only", requestGuard=guard)
+    assert guard not in json.dumps(pending)
     assert pending["state"] == "pending" and pending["approvalLink"] is None
     assert pending["env"] == "Plugin" and pending["resource"] == target["resource"]
     assert pending["capability"] == cap["name"] and pending["operation"] == target["operation"]
@@ -191,7 +194,11 @@ def verify_request(call, home):
     assert final.startswith(after)
     entry, = final[len(after):].splitlines()
     assert json.loads(entry)["event"] == "finished" and json.loads(entry)["id"] == pending["requestId"]
-    assert call("get_status", 18)["task"] is None
+    receipt = call("get_status", 20, finishId=pending["requestId"])
+    assert receipt["finishReceipt"] == end and "requestGuard" not in receipt
+    idle = call("get_status", 18)
+    assert idle["task"] is None and idle["requestGuard"] != guard
+    assert audit.read_bytes() == final and guard.encode() not in final
     assert not (home / ".devkey/pending-network.json").exists()
 
 

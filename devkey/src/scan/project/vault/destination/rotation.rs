@@ -3,8 +3,10 @@
 //! Only name inventories and local receipts. No upstream credentials,
 //! provider calls, automatic revocation or proof of a successful deployment.
 use super::*;
+#[cfg(any(test, target_os = "macos"))]
 mod link;
 use crate::policy::digest;
+#[cfg(any(test, target_os = "macos"))]
 pub(in crate::scan::project::vault) use link::Link;
 use serde::Deserialize;
 use std::path::Path;
@@ -15,6 +17,7 @@ const STALE: &str = "Check the private rotation record, project, mode and config
 const STEP: &str = "Unexpected or repeated rotation step. Recheck the run and remaining steps. For target steps supply a complete name inventory.";
 
 struct Destination {
+    #[cfg(any(test, target_os = "macos"))]
     dest: String,
     kind: Target,
     index: usize,
@@ -95,6 +98,7 @@ fn scope(config: &Value, backend: Backend, env: &str, field: &str, manual: bool)
         }
         if !names.is_empty() {
             targets.push(Destination {
+                #[cfg(any(test, target_os = "macos"))]
                 dest: entry.dest.to_owned(),
                 kind: entry.target,
                 index: entry.index,
