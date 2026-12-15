@@ -73,6 +73,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       candidate_network_cli_is_read_only_and_rejects_unreviewed_inputs \
       tunnel_login::tests::only_confirmed_absence_in_the_login_domain_counts \
       services::tunnel_login::tests::file_check_is_mode_specific_and_never_follows_links \
+      services::tests::removal_rechecks_after_bridge_detach_even_when_retrying_without_a_bridge \
+      services::removal::tests::removal_checks_original_session_and_requires_a_complete_fresh_receipt \
+      services::removal::tests::removal_cannot_reconnect_or_ignore_late_recovery_records \
+      services::removal::tests::pending_registration_requires_absence_before_and_after_bridge_removal \
       services::maintenance::tests::maintenance_never_clears_unknown_or_manually_started_services \
       pair::tests::terminal_cells_decode_to_exact_iphone_link \
       pair::tests::refuses_changed_identity_failed_route_and_noncanonical_output \
@@ -86,6 +90,13 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       site::tests::reject_ambiguous_hosts_and_out_of_zone_routes_before_writing; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  # Keep the stop session open across a real, isolated preview restart.
+  cargo build --locked --offline --manifest-path devkey/Cargo.toml --bin devkey
+  removal_test=services::removal::tests::removal_survives_real_preview_restart_without_stopping_the_new_process
+  DEVKEY_TEST_REMOVAL_HELPER="$CARGO_TARGET_DIR/debug/devkey" \
+    cargo test --locked --offline --manifest-path devkey/desktop/Cargo.toml --lib \
+    "$removal_test" -- --ignored --exact | tee "$work/removal.log"
+  grep -Fxq "test $removal_test ... ok" "$work/removal.log"
   python3 -I checks/ios-install.py
   echo 'Verified Apple preflight targets, redacted reports and separate custom subdomains.'
   # Use the archived accounts ZIP as data. The phone UI runs headlessly

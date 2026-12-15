@@ -230,7 +230,13 @@ export DEVKEY_NETWORK_SHA256='替换为 network.json 摘要或 none'
 
 预览模式的本机令牌校验已成功或失败、目标符合校验格式且剩余次数为零时，即使原 Codex 连接还开着，也不会单独阻止注销。其他检查仍然生效。
 
-确认注销时应用会重新检查。对已运行的授权服务，它先发出 stop，核对当前模式、申请与授权结束情况、暂停与撤销保存结果、网络恢复状态，再注销手机桥和授权服务。若注销中止，授权可能已经撤销。只要原服务仍在运行，停止状态下也能重试保存。完成后再次检查并按需重新操作。直接退出进程、关机或从系统设置移除登录项会绕过应用内检查。
+确认注销时，桌面应用会重新检查。已登记且正在运行的授权服务按下列顺序停用。
+
+1. 向当前授权服务发送一次 stop，核对模式、申请与授权是否结束、暂停与撤销是否保存、网络是否恢复，以及磁盘上是否还有恢复记录。
+2. 注销手机桥。复查手机桥确已注销、授权服务的登记状态未变。使用第一步的同一条连接发送一次 status，复核停止状态和恢复记录，再注销授权服务。即使手机桥已经关闭也要复核。仅待系统批准且尚无控制连接的情况，前后都必须确认控制文件和恢复记录不存在。
+3. 若提示手机桥尚未注销，等待 macOS 更新登记状态。若连接中断、控制文件更换或复核失败，本次不会发起授权服务注销，也不会自动向新进程发送 stop。此时手机桥可能已经关闭，原授权也可能撤销。请保留应用、配置和恢复记录，重新运行「升级与卸载检查」，核实当前进程、保存状态和实际网络。只要原服务仍在运行，停止状态下也能重试保存。确认安全后由本人重新发起停用。
+
+复核和 macOS 注销是两次独立操作，最后一次检查后仍可能发生变化。不要同时操作系统设置或启动其他服务。直接退出进程、关机或从系统设置移除登录项会绕过应用内检查。完成后仍要重新检查。
 
 「未发现阻塞项」仅代表检查当时没有发现上述问题。还需独立确认其他模式、其他用户、手动进程、自定义端口、外部隧道、签名和备份。服务离线时检查无法验证历史记录的完整性。
 
@@ -336,3 +342,20 @@ sudo /Applications/DevKey.app/Contents/Helpers/devkey --system update-network-po
 cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib services::
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview pause_retry_after_stop
 ```
+
+下列专项测试用独立临时目录启动两个先后运行的普通用户预览进程。第一个停止后重启服务，旧连接必须无法通过复核，第二个进程应保持运行，直到发出新的一次停用请求。不接触已有服务，不注册登录项。请从已核对的源码目录运行。
+
+```sh
+(
+  set -e
+  CARGO_TARGET_DIR="$(mktemp -d)"
+  export CARGO_TARGET_DIR
+  printf '编译目录 %s\n' "$CARGO_TARGET_DIR"
+  cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey
+  DEVKEY_TEST_REMOVAL_HELPER="$CARGO_TARGET_DIR/debug/devkey" \
+    cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib \
+      services::removal::tests::removal_survives_real_preview_restart_without_stopping_the_new_process -- --ignored --exact
+)
+```
+
+确认输出包含 1 passed。测试进程的临时目录由测试程序回收。上例单独创建的编译目录可在核实后清理。

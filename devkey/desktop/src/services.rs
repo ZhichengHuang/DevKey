@@ -9,6 +9,7 @@ mod codex_config;
 #[path = "../../install.rs"]
 mod install;
 mod maintenance;
+mod removal;
 #[path = "../../tunnel_login.rs"]
 mod tunnel_login;
 pub(super) use codex::copy as reviewed_copy;
@@ -60,7 +61,7 @@ trait Backend {
     fn state(&self, job: Job) -> Result<State>;
     fn enable(&self, job: Job) -> Result<()>;
     fn disable(&self, job: Job) -> Result<()>;
-    fn stop_and_verify(&self) -> Result<()>;
+    fn stop_and_verify(&self, state: State) -> Result<impl FnOnce() -> Result<()>>;
 }
 
 fn summary(b: &impl Backend) -> Result<String> {
@@ -99,13 +100,23 @@ fn change(b: &impl Backend, enable: bool) -> Result<String> {
     } else {
         // SMAppService.unregister may kill the process without waiting.
         // First latch the stop and verify recovery while the authority is alive.
-        if a != State::Off {
-            b.stop_and_verify()?;
-        }
+        let recheck = if a != State::Off {
+            Some(b.stop_and_verify(a)?)
+        } else {
+            None
+        };
         if bridge != State::Off {
             b.disable(Job::Bridge)?;
         }
-        if a != State::Off {
+        if let Some(recheck) = recheck {
+            // Registration and the live authority can change independently
+            // while macOS processes bridge removal. Never stop a replacement.
+            if b.state(Job::Bridge)? != State::Off || b.state(Job::Authority)? != a {
+                return Err(
+                    "后台服务登记状态发生变化或手机桥尚未注销。请稍后复查，暂勿替换应用。".into(),
+                );
+            }
+            recheck()?;
             b.disable(Job::Authority)?;
         }
     }
@@ -450,20 +461,9 @@ mod platform {
             // Safety: executed after the stop and recovery checks in change().
             unsafe { service.unregisterAndReturnError() }.map_err(|e| format!("注销失败 · {e}"))
         }
-        fn stop_and_verify(&self) -> Result<()> {
+        fn stop_and_verify(&self, state: State) -> Result<impl FnOnce() -> Result<()>> {
             let home = super::super::home(self.system).ok_or("无法定位服务")?;
-
-            if let Some(state) = super::super::request(self.system, "stop") {
-                maintenance::verify_stop(&state, self.system)?;
-            } else if self.state(Job::Authority)? == State::Enabled
-                || !maintenance::absent(&home, "control.sock")
-            {
-                return Err("无法确认服务已停止，已取消注销。请先检查服务状态。".into());
-            }
-            if !maintenance::absent(&home, "pending-network.json") {
-                return Err("无法确认网络已恢复，已取消注销。".into());
-            }
-            Ok(())
+            removal::prepare(home, self.system, state)
         }
     }
     pub fn manage(system: bool, action: Action, reminder_active: bool) -> Result<String> {
@@ -498,6 +498,9 @@ mod tests {
         b: Cell<State>,
         log: RefCell<Vec<&'static str>>,
         blocked: bool,
+        changed: bool,
+        delayed: bool,
+        restarted: bool,
         pending: bool,
     }
     impl Mock {
@@ -507,6 +510,9 @@ mod tests {
                 b: Cell::new(State::Off),
                 log: RefCell::default(),
                 blocked: false,
+                changed: false,
+                delayed: false,
+                restarted: false,
                 pending: false,
             }
         }
@@ -538,17 +544,30 @@ mod tests {
                 self.a.set(State::Off);
                 self.log.borrow_mut().push("unregister")
             } else {
-                self.b.set(State::Off);
+                if !self.delayed {
+                    self.b.set(State::Off);
+                }
+                if self.changed {
+                    self.a.set(State::Approval);
+                }
                 self.log.borrow_mut().push("disconnect")
             }
             Ok(())
         }
-        fn stop_and_verify(&self) -> Result<()> {
+        fn stop_and_verify(&self, state: State) -> Result<impl FnOnce() -> Result<()>> {
+            assert_eq!(state, self.a.get());
             self.log.borrow_mut().push("stop");
             if self.blocked {
                 Err("blocked".into())
             } else {
-                Ok(())
+                Ok(|| {
+                    self.log.borrow_mut().push("recheck");
+                    if self.restarted {
+                        Err("lost".into())
+                    } else {
+                        Ok(())
+                    }
+                })
             }
         }
     }
@@ -697,9 +716,42 @@ mod tests {
         change(&m, false).unwrap();
         assert_eq!(
             *m.log.borrow(),
-            ["start", "bridge", "stop", "disconnect", "unregister"]
+            [
+                "start",
+                "bridge",
+                "stop",
+                "disconnect",
+                "recheck",
+                "unregister"
+            ]
         );
     }
+    #[test]
+    fn removal_rechecks_after_bridge_detach_even_when_retrying_without_a_bridge() {
+        for (changed, delayed, restarted) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut m = Mock::new();
+            change(&m, true).unwrap();
+            m.log.borrow_mut().clear();
+            m.changed = changed;
+            m.delayed = delayed;
+            m.restarted = restarted;
+            assert!(change(&m, false).is_err());
+            assert_ne!(m.a.get(), State::Off);
+            if restarted {
+                assert_eq!(*m.log.borrow(), ["stop", "disconnect", "recheck"]);
+                m.log.borrow_mut().clear();
+                assert!(change(&m, false).is_err());
+                assert_eq!(*m.log.borrow(), ["stop", "recheck"]);
+            } else {
+                assert_eq!(*m.log.borrow(), ["stop", "disconnect"]);
+            }
+        }
+    }
+
     #[test]
     fn failed_recovery_blocks_removal() {
         let mut m = Mock::new();
