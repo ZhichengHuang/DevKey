@@ -78,9 +78,11 @@ async function run(){
     outboundService:()=>{throw Error("unexpected outbound request")}};
   const closed=new Miniflare(options(root,{AUDIENCE:site,REGISTRATION:"closed"},opts));
   try{
-    const reply=await closed.dispatchFetch(site+"/v1/grants/next",{method:"POST",body:"{}"});
-    assert.equal(reply.status,404);
-    assert.equal(reply.headers.get("cache-control"),"no-store");
+    for(const path of ["next","status"]){
+      const reply=await closed.dispatchFetch(site+"/v1/grants/"+path,{method:"POST",body:"{}"});
+      assert.equal(reply.status,404);
+      assert.equal(reply.headers.get("cache-control"),"no-store");
+    }
   }finally{await closed.dispose()}
   const mf=new Miniflare(options(root,bindings,opts));
   let count=0;
@@ -94,7 +96,7 @@ async function run(){
     const client=user(),other=user();
     const add=(owner,agent)=>db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner.id,agent.device,agent.pub).run();
     async function call(path,data,session,status=200){
-      const headers={"content-type":"application/json","cf-connecting-ip":"192.0.2.1"};
+      const headers={"content-type":"application/json","cf-connecting-ip":path==="status"?"192.0.2.2":"192.0.2.1"};
       if(session)headers.authorization="Bearer "+session.secret;
       const url=site+"/v1/"+(path==="session"||path==="logout"?path:"grants/"+path);
       const reply=await mf.dispatchFetch(url,{method:"POST",headers,body:JSON.stringify(data)});
@@ -123,6 +125,9 @@ async function run(){
     assert.deepEqual(await call("next",{},sb),b.claim);
     await call("collect",{...a.pickup,secret:b.pickup.secret},null,403);
     assert.equal((await call("collect",a.pickup)).state,"pending");
+    const query=({ticket,device,issued},withdraw=false)=>({ticket,device,issued,withdraw});
+    const q=query(a.claim,true);
+    await call("status",q,sa,403); // pending
     const decision=a.decide(alice,sa);
     await call("decide",decision,sb,403);
     await call("decide",decision,sa2,403);
@@ -133,9 +138,21 @@ async function run(){
     assert.equal((await call("decide",decision,sa)).state,"approved");
     await call("decide",a.decide(alice,sa,false),sa,403);
     await call("next",{},sa,403);
+    for(const who of [null,sb,sa2])await call("status",q,who,403);
+    for(const wrong of [Object.values(q),{...q,extra:true},{...q,ticket:b.claim.ticket},
+      {...q,device:b.claim.device},{...q,issued:q.issued-1},{...q,issued:now()+600}]){
+      await call("status",wrong,sa,403);
+    }
+    await db.prepare("UPDATE catalog_grants SET resource=? WHERE owner=?").bind(b.claim.ticket,alice.id).run();
+    await call("status",q,sa,403);
+    await db.prepare("UPDATE catalog_grants SET resource=? WHERE owner=?").bind(resource,alice.id).run();
+    assert.deepEqual(await call("status",query(a.claim),sa),{ticket:q.ticket,state:"approved"});
     const results=await Promise.all([1,2].map(()=>call("collect",a.pickup,null,0)));
     assert.equal(results.filter(v=>v===403).length,1);
     const token=results.find(v=>typeof v==="string");
+    for(const withdraw of [false,true]){
+      assert.deepEqual(await call("status",query(a.claim,withdraw),sa),{ticket:q.ticket,state:"collected"});
+    }
     const parts=token.split(".");
     assert.equal(parts.length,3);assert.equal(parts[0],"sk1");
     assert(verify(null,Buffer.from(parts.slice(0,2).join(".")),issuer.publicKey,Buffer.from(parts[2],"base64url")));
@@ -147,6 +164,21 @@ async function run(){
     assert.equal((await call("decide",b.decide(bob,sb,false),sb)).state,"denied");
     assert.equal((await call("collect",b.pickup)).state,"denied");
     await call("decide",b.decide(bob,sb),sb,403);
+    for(const race of [false,true]){
+      const device=user(),r=request(alice,device),cancel=query(r.claim,true);
+      await add(alice,device);
+      await call("request",r.proof);
+      await call("decide",r.decide(alice,sa),sa);
+      const pickup=()=>call("collect",r.pickup);
+      const withdraw=()=>call("status",cancel,sa);
+      const [receipt,payload]=race?await Promise.all([withdraw(),pickup()]):[await withdraw(),await pickup()];
+      const collected=typeof payload==="string";
+      if(collected)assert(race&&payload.startsWith("sk1."));
+      else assert.deepEqual(payload,{ticket:cancel.ticket,state:"denied"});
+      assert.deepEqual(receipt,{ticket:cancel.ticket,state:collected?"collected":"withdrawn"});
+      assert.deepEqual(await withdraw(),{ticket:cancel.ticket,state:collected?"collected":"denied"});
+      await call("decide",r.decide(alice,sa),sa,403);
+    }
     for(const kind of ["client","session","account","expiry"]){
       const c=user(),u=user(),s=session(u),r=request(u,c);
       await call("session",s.proof);await add(u,c);
@@ -155,6 +187,8 @@ async function run(){
       if(kind==="session")await call("logout",{},s);
       else await db.prepare(({client:"UPDATE devices SET revoked=1 WHERE owner=?",account:"UPDATE accounts SET disabled=1 WHERE id=?",
         expiry:"UPDATE catalog_grants SET approved_until=unixepoch() WHERE owner=?"})[kind]).bind(u.id).run();
+      if(kind==="session"||kind==="account")await call("status",query(r.claim,true),s,403);
+      else assert.equal((await call("status",query(r.claim),s)).state,"inactive");
       await call("collect",r.pickup,null,403);
     }
     const rows=JSON.stringify((await db.prepare("SELECT * FROM catalog_grants").all()).results);

@@ -161,6 +161,7 @@ mod tests {
             "/v1/grants/next",
             "/v1/grants/decide",
             "/v1/grants/collect",
+            "/v1/grants/status",
         ]);
         assert!(expected.is_disjoint(&optional));
         assert_eq!(

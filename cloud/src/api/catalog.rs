@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 const REQUEST: &str = "/v1/grants/request";
 const NEXT: &str = "/v1/grants/next";
 const DECIDE: &str = "/v1/grants/decide";
+const STATUS: &str = "/v1/grants/status";
 const PICKUP: &str = "/v1/grants/collect";
 
 #[derive(Deserialize)]
@@ -31,7 +32,7 @@ pub(super) async fn handle(
     origin: &str,
     path: &str,
 ) -> Result<Response> {
-    if !matches!(path, REQUEST | NEXT | DECIDE | PICKUP)
+    if !matches!(path, REQUEST | NEXT | DECIDE | STATUS | PICKUP)
         || req.method() != Method::Post
         || req.url()?.as_str() != format!("{origin}{path}")
         || env
@@ -45,7 +46,7 @@ pub(super) async fn handle(
         &req,
         env,
         origin,
-        matches!(path, NEXT | DECIDE),
+        matches!(path, NEXT | DECIDE | STATUS),
         2048,
         "GRANT_LIMIT",
     )
@@ -67,6 +68,9 @@ pub(super) async fn handle(
     let body = Zeroizing::new(req.bytes().await?);
     if body.len() != size {
         return denied();
+    }
+    if path == STATUS {
+        return status(env, &body, &hash, &resource).await;
     }
     // Serde also accepts positional structs. Reject arrays on the wire.
     if path != NEXT {
@@ -217,6 +221,57 @@ pub(super) async fn handle(
         }
         _ => denied(),
     }
+}
+
+// Only the deciding session may inspect this receipt. Withdrawal and
+// pickup compete for the same approved row. A collected token can remain
+// usable on snapshot gateways, so never claim it has been cancelled.
+async fn status(env: &Env, body: &[u8], hash: &str, resource: &str) -> Result<Response> {
+    let Ok(q) = serde_json::from_slice::<grants::ReviewStatus>(body) else {
+        return denied();
+    };
+    if body.first() != Some(&b'{') || !q.current(timestamp()) {
+        return denied();
+    }
+    let db = env.d1("DB")?;
+    let args = [
+        q.ticket.as_str().into(),
+        q.device.as_str().into(),
+        (q.issued as f64).into(),
+        hash.into(),
+        resource.into(),
+    ];
+    if q.withdraw {
+        let changed = db.prepare(
+            "UPDATE catalog_grants SET state='denied',approved_until=NULL
+             WHERE ticket=?1 AND device=?2 AND issued=?3 AND approval_session=?4 AND resource=?5
+             AND state='approved' AND issued<=unixepoch() AND expires>unixepoch() AND approved_until>unixepoch()
+             AND EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.owner
+               WHERE s.owner=catalog_grants.owner AND s.session_hash=?4 AND s.revoked=0 AND a.disabled=0
+               AND s.issued<=unixepoch() AND s.expires>unixepoch()) RETURNING ticket"
+        ).bind(&args)?.first::<String>(Some("ticket")).await?;
+        if changed.as_ref() == Some(&q.ticket) {
+            return Response::from_json(&Receipt {
+                ticket: q.ticket,
+                state: "withdrawn".into(),
+            });
+        }
+    }
+    let Some(state) = db.prepare(
+        "SELECT CASE WHEN g.state='collected' THEN 'collected'
+           WHEN g.state='denied' THEN 'denied'
+           WHEN d.revoked=0 AND g.approved_until>unixepoch() THEN 'approved'
+           ELSE 'inactive' END AS status FROM catalog_grants g
+         JOIN sessions s ON s.owner=g.owner AND s.session_hash=g.approval_session
+         JOIN accounts a ON a.id=g.owner JOIN devices d ON d.owner=g.owner AND d.device=g.device
+         WHERE g.ticket=?1 AND g.device=?2 AND g.issued=?3 AND g.approval_session=?4 AND g.resource=?5
+         AND g.issued<=unixepoch() AND g.expires>unixepoch() AND g.state IN ('approved','denied','collected')
+         AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch() AND a.disabled=0"
+    ).bind(&args)?.first::<String>(Some("status")).await? else {return denied()};
+    Response::from_json(&Receipt {
+        ticket: q.ticket,
+        state,
+    })
 }
 
 pub(super) async fn admit(

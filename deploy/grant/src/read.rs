@@ -829,7 +829,7 @@ mod tests {
             value["models"].to_string()
         });
         match std::env::var("DEVKEY_GRANT_TEST_CASE").as_deref() {
-            Ok("deny") => assert_eq!(ids.unwrap_err(), DENIED),
+            Ok("deny" | "withdraw") => assert_eq!(ids.unwrap_err(), DENIED),
             Ok("in-flight") => assert_eq!(ids.unwrap_err(), LOST),
             Ok("provider-gemini") => assert_eq!(ids.unwrap(), r#"["models/sample-v1"]"#),
             Ok("provider-openrouter") => assert_eq!(ids.unwrap(), r#"["org/sample-v1:free"]"#),

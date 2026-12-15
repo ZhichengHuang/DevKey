@@ -12,6 +12,27 @@ pub(super) struct Review {
     seen: u64,
     opened: Instant,
 }
+// Only keep the fields needed for a short-lived receipt, never the prompt.
+#[derive(Clone, PartialEq)]
+pub(super) struct Tracked {
+    pub(super) query: ReviewStatus,
+    paid: bool,
+    code: String,
+}
+impl Tracked {
+    pub(super) fn label(&self) -> String {
+        let title = if self.paid {
+            "计费申请 "
+        } else {
+            "模型列表授权 cg-"
+        };
+        format!(
+            "{title}{}\n核对码 {}\n仅领取前可撤回。关闭页面将清除本机回执。",
+            self.query.ticket, self.code
+        )
+    }
+}
+
 impl Review {
     fn load(session: &Session, body: &str, at: u64, paid: bool) -> Result<Self> {
         let shape: serde_json::Value = serde_json::from_str(body)?;
@@ -183,16 +204,16 @@ impl Panel {
             if self.epoch.get() == epoch {
                 // Even if the response is lost, let the approving session
                 // check this exact ticket. Never retain the original prompt.
-                if approve
-                    && d.claim.generation.is_some()
-                    && lifecycle() == Lifecycle::Active
-                    && s.expires > now()
-                {
-                    self.last_paid.set(Some(ReviewStatus {
-                        ticket: d.claim.ticket.clone(),
-                        device: d.claim.device.clone(),
-                        issued: d.claim.issued,
-                        withdraw: false,
+                if approve && lifecycle() == Lifecycle::Active && s.expires > now() {
+                    self.last_review.set(Some(Tracked {
+                        paid: d.claim.generation.is_some(),
+                        code: d.claim.code(&s.origin),
+                        query: ReviewStatus {
+                            ticket: d.claim.ticket.clone(),
+                            device: d.claim.device.clone(),
+                            issued: d.claim.issued,
+                            withdraw: false,
+                        },
                     }));
                 }
                 let note = match (accepted.is_ok(), approve) {
@@ -208,8 +229,11 @@ impl Panel {
             }
         });
     }
-    pub(super) fn paid_status(self, s: Rc<Session>, action: Action) {
-        let Some(mut q) = self.last_paid.get() else {
+    pub(super) fn approval_status(self, s: Rc<Session>, action: Action) {
+        let Some(Tracked {
+            query: mut q, paid, ..
+        }) = self.last_review.get()
+        else {
             return;
         };
         if self.busy.get()
@@ -219,21 +243,28 @@ impl Panel {
         {
             return;
         }
-        if action == Action::WithdrawPaid && self.confirm.get() != Some(action) {
+        if matches!(action, Action::WithdrawApproval(_)) && self.confirm.get() != Some(action) {
             self.confirm.set(Some(action));
-            self.info
-                .set("只撤回本页这笔批准。已领取的申请仍可能计费。".into());
+            self.info.set(
+                if paid {
+                    "只撤回本页这笔批准。已领取的申请仍可能计费。"
+                } else {
+                    "仅撤回本次模型列表授权。已领取的令牌仍可能有效。"
+                }
+                .into(),
+            );
             return;
         }
-        q.withdraw = action == Action::WithdrawPaid;
+        q.withdraw = matches!(action, Action::WithdrawApproval(_));
         self.confirm.set(None);
         self.busy.set(true);
         let epoch = self.epoch.get();
-        self.info.set("正在核对本次计费申请…".into());
+        let kind = if paid { "streams" } else { "grants" };
+        self.info.set("正在核对领取状态…".into());
         self.launch(async move {
             let result = async {
                 let req = HttpRequest::post(
-                    format!("{}/v1/streams/status", s.origin),
+                    format!("{}/v1/{kind}/status", s.origin),
                     serde_json::to_vec(&q)?,
                 )
                 .header("Authorization", format!("Bearer {}", s.secret.as_str()));
@@ -257,21 +288,25 @@ impl Panel {
             let (terminal, note) = match result.as_deref() {
                 Ok("withdrawn") if q.withdraw => (true, "已撤回本次批准，客户端无法再领取。"),
                 Ok("approved") if !q.withdraw => (false, "查询时尚未领取，状态可能随时变化。"),
-                Ok("spent") => (true, "批准已被领取，无法撤回。请核对服务商账单。"),
+                Ok("collected") if !paid => (
+                    true,
+                    "模型列表授权已被领取，无法撤回。令牌从批准起最多有效 60 秒。",
+                ),
+                Ok("spent") if paid => (true, "批准已被领取，无法撤回。请核对服务商账单。"),
                 Ok("inactive") => (true, "批准已失效，无法再领取。"),
                 Ok("denied") => (true, "这笔申请已被拒绝或撤回。"),
                 _ => (false, "未确认申请状态，请重新查询。"),
             };
             if terminal {
-                self.last_paid.set(None)
+                self.last_review.set(None)
             }
             self.info.set(note.into());
         });
     }
     pub(crate) fn dismiss_grant(self) {
         self.epoch.update(|n| *n = n.wrapping_add(1));
-        if self.last_paid.with(Option::is_some) {
-            self.last_paid.set(None);
+        if self.last_review.with(Option::is_some) {
+            self.last_review.set(None);
             self.confirm.set(None);
             self.info.set("已关闭本机回执，未改变云端批准状态。".into());
         }
@@ -414,7 +449,7 @@ mod tests {
             StubNetwork::new([
                 (format!("POST {SITE}/v1/{kind}/next"), pending),
                 (format!("POST {SITE}/v1/{kind}/decide"), result),
-                (format!("POST {SITE}/v1/streams/status"), reply),
+                (format!("POST {SITE}/v1/{kind}/status"), reply),
             ])
             .with_clock(cfg.clock.clone()),
         );
@@ -487,6 +522,7 @@ mod tests {
         .unwrap();
         let req = net.requests();
         assert_eq!(req.len(), 2);
+        assert_eq!(app.shows("查询领取状态"), approve);
         assert!(
             req.iter()
                 .all(|r| !r.follow_redirects && r.cache == HttpCache::NoStore)
@@ -583,6 +619,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn uncertain_catalog_decision_checks_only_the_original_ticket_without_resigning() {
+        let c = claim();
+        let bad = URL_SAFE_NO_PAD.encode([31; 32]);
+        let (mut app, net) = start_reply(&c, "approved", &bad, "approved", &c.ticket);
+        for label in ["已核对，批准读取", "确认签名批准"] {
+            app.wait_for(label).unwrap();
+            app.press(label).unwrap();
+        }
+        app.wait_for("未确认决定。请在发起端核查，不会自动重试。")
+            .unwrap();
+        app.press("撤回本次批准").unwrap();
+        app.wait_for("确认撤回这笔批准").unwrap();
+        app.press("查询领取状态").unwrap();
+        app.wait_for("查询时尚未领取，状态可能随时变化。").unwrap();
+        assert!(!app.shows("确认撤回这笔批准"));
+        app.press("撤回本次批准").unwrap();
+        app.wait_for("确认撤回这笔批准").unwrap();
+        let req = net.requests();
+        assert_eq!(req.len(), 3);
+        assert!(!req[2].follow_redirects && req[2].cache == HttpCache::NoStore);
+        let HttpBody::Bytes(body) = &req[2].body else {
+            panic!()
+        };
+        let q: ReviewStatus = serde_json::from_slice(body).unwrap();
+        assert_eq!(q.ticket, c.ticket);
+        assert!(!q.withdraw);
+    }
+
     fn interact(c: &Claim, state: &str, expected: &str) -> Option<ReviewStatus> {
         let bad = URL_SAFE_NO_PAD.encode([31; 32]);
         let (mut app, net) = start_reply(
@@ -592,17 +657,22 @@ mod tests {
             state,
             if state == "swapped" { &bad } else { &c.ticket },
         );
-        for label in ["已核对，批准一次计费生成", "确认签名并允许计费"] {
+        for label in if c.generation.is_some() {
+            ["已核对，批准一次计费生成", "确认签名并允许计费"]
+        } else {
+            ["已核对，批准读取", "确认签名批准"]
+        } {
             app.wait_for(label).unwrap();
             app.press(label).unwrap();
         }
         app.wait_for("查询领取状态").unwrap();
-        assert!(
-            !app.screen()
-                .texts()
-                .join("")
-                .contains(&c.generation.as_ref().unwrap().text)
-        );
+        let screen = app.screen().texts().join("");
+        assert!(screen.contains(&c.code(SITE)));
+        if let Some(g) = &c.generation {
+            assert!(!screen.contains(&g.text));
+        } else {
+            assert!(screen.contains(&format!("cg-{}", c.ticket)));
+        }
         if state == "approved" {
             app.press("查询领取状态").unwrap()
         } else {
@@ -635,8 +705,29 @@ mod tests {
         assert_eq!(
             app.shows("查询领取状态"),
             matches!(state, "approved" | "swapped")
+                || (state == "spent" && c.generation.is_none())
+                || (state == "collected" && c.generation.is_some())
         );
         Some(q)
+    }
+    #[test]
+    fn catalog_receipt_is_bound_to_the_visible_request_and_scope() {
+        let c = claim();
+        for (state, note) in [
+            ("approved", "查询时尚未领取，状态可能随时变化。"),
+            ("withdrawn", "已撤回本次批准，客户端无法再领取。"),
+            (
+                "collected",
+                "模型列表授权已被领取，无法撤回。令牌从批准起最多有效 60 秒。",
+            ),
+            ("inactive", "批准已失效，无法再领取。"),
+            ("denied", "这笔申请已被拒绝或撤回。"),
+            ("spent", "未确认申请状态，请重新查询。"),
+            ("swapped", "未确认申请状态，请重新查询。"),
+            ("background", "已关闭本机回执，未改变云端批准状态。"),
+        ] {
+            interact(&c, state, note);
+        }
     }
     #[test]
     fn paid_status_clears_prompt_and_never_confirms_a_spent_or_swapped_ticket() {
@@ -648,6 +739,7 @@ mod tests {
         });
         for (state, note) in [
             ("approved", "查询时尚未领取，状态可能随时变化。"),
+            ("collected", "未确认申请状态，请重新查询。"),
             ("spent", "批准已被领取，无法撤回。请核对服务商账单。"),
             ("withdrawn", "已撤回本次批准，客户端无法再领取。"),
             ("background", "已关闭本机回执，未改变云端批准状态。"),
@@ -658,8 +750,8 @@ mod tests {
     }
     #[cfg(not(target_os = "ios"))]
     #[test]
-    #[ignore = "requires reviewed Worker fixture"]
-    fn paid_withdrawal_with_worker() {
+    #[ignore = "requires approval Worker fixture"]
+    fn withdrawal_with_worker() {
         let c: Claim =
             serde_json::from_str(&std::env::var("DEVKEY_TEST_CATALOG_INBOX").unwrap()).unwrap();
         let q = interact(&c, "withdrawn", "已撤回本次批准，客户端无法再领取。").unwrap();

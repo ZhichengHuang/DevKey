@@ -325,7 +325,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 在上线前按 source/deploy/admin/README.md 运行 check-site，核对迁移、表结构、触发器和五项汇总。恢复到独立隔离库后另用 check-restore，并提供原快照及停用记录核实的三个预期数值。两项检查都不会自动修改数据库、配置或流量。最多 4096 个账号的小型站点可加 --roster-stdin，通过文件重定向提供独立的私有名单。只有看到 roster=verified 才表示每个账号、注册公钥及停用状态也已核对。详情见 source/deploy/admin/README.md。
 
-可选的云端模型申请见 source/deploy/grant/README.md。独立的 Rust 命令需要从源码编译。先在隔离环境复测账号与网关，再登记设备。手机在独立部署账号设置中核对请求，批准后仅允许指定测试池的模型列表读取。签发默认关闭。使用专用密钥并选择一种撤销方式。实时检查见 source/edge/LIVE.md，需要额外账号库索引和私有状态服务绑定。原 KV 模式需另行维护撤销快照。用 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --live 在 source 目录复测时，按签发指南先准备 Rust 和 Node 依赖。此处的手机批准无法操作 Mac 系统。
+可选的云端模型申请见 source/deploy/grant/README.md。独立的 Rust 命令需要从源码编译。先在隔离环境复测账号与网关，再登记设备。手机在独立部署账号设置中核对请求，批准后仅允许指定测试池的模型列表读取。签发默认关闭。升级已启用签发的站点时，先更新账号 Worker，按包内说明额外允许 POST /v1/grants/status，再更新手机。手机只可撤回当前回执中尚未领取的授权。关闭回执不会撤回。使用专用密钥并选择一种撤销方式。实时检查见 source/edge/LIVE.md，需要额外账号库索引和私有状态服务绑定。原 KV 模式需另行维护撤销快照。用 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --live 在 source 目录复测时，按签发指南先准备 Rust 和 Node 依赖。此处的手机批准无法操作 Mac 系统。
 
 小范围试用可先将 D1 迁移至 0004，部署时将 REGISTRATION 设为 approved。新用户在真机「独立部署账号设置」中填入账号域名，点「复制本站账号 ID」。管理员核实身份和完整 ID 后，可按 source/deploy/admin/README.md 编译 devkey-accounts，先在本地演练，再选择线上账号操作。管理命令依赖 Wrangler 4.173.1 和对应的设备计划，支持查询、15 分钟注册批准、取消待用批准和停用。也可按账号包内说明使用 D1 控制台。用户再点「注册并登录」。换机会创建新账号，旧账号停用和 Mac 撤销配对需分别处理。
 

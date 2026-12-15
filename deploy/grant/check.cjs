@@ -59,7 +59,8 @@ async function run(scenario){
   const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
   const recovering=scenario.startsWith("recover-");
-  const approve=scenario!=="deny"&&scenario!=="recover-deny";
+  const withdraw=scenario==="withdraw";
+  const approve=!withdraw&&scenario!=="deny"&&scenario!=="recover-deny";
   const inFlight=scenario==="in-flight";
   const shared={ACCOUNT_SITE:site,GATEWAY_HOST:target.gateway,ENVIRONMENT:target.environment,
     PROVIDER:target.provider,POOL_ISSUER_ED25519:target.issuer};
@@ -211,18 +212,30 @@ async function run(scenario){
           if(live){
             const result=spawnSync(ui,["account::grants::tests::catalog_worker_decision","--exact","--ignored","--nocapture"],
               {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim),
-                DEVKEY_TEST_CATALOG_DECISION:approve?"approve":"deny"}});
+                DEVKEY_TEST_CATALOG_DECISION:approve||withdraw?"approve":"deny"}});
             assert.equal(result.status,0,"phone fixture failed");
             decision=JSON.parse(result.stdout.match(/TEST_CATALOG_DECISION=(.+)/)[1]);
             assert.deepEqual(decision.claim,claim);
             assert.equal(decision.session_id,session_id);
-            assert.equal(decision.approve,approve);
+            assert.equal(decision.approve,approve||withdraw);
           }else{
             const proof=signature(["devkey.cloud.catalog.decision.v1","approve",session_id,message].join("\n"));
             decision={claim,approve:true,signature:proof,session_id};
           }
           const ack=await phonePost("grants/decide",decision);
-          assert.equal(ack.state,approve?"approved":"denied");
+          assert.equal(ack.state,approve||withdraw?"approved":"denied");
+          if(withdraw){
+            const {ticket,device,issued}=claim;
+            const check={ticket,device,issued,withdraw:false};
+            assert.deepEqual(await phonePost("grants/status",check),{ticket,state:"approved"});
+            const pressed=spawnSync(ui,["account::grants::tests::withdrawal_with_worker","--exact","--ignored","--nocapture"],
+              {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim)}});
+            assert.equal(pressed.status,0,"phone withdrawal fixture failed");
+            const q=JSON.parse(pressed.stdout.match(/TEST_WITHDRAW=(.+)/)[1]);
+            assert.deepEqual(q,{...check,withdraw:true});
+            assert.deepEqual(await phonePost("grants/status",q),{ticket,state:"withdrawn"});
+            assert.deepEqual(await phonePost("grants/status",check),{ticket,state:"denied"});
+          }
         }
       }
       // Discard the actual Worker reply after it committed. A second pickup
@@ -295,5 +308,5 @@ if(mode==="--reviewed"){
 }else if(mode==="--recovery"){
   (async()=>{for(const name of ["normal","ack","pending","token","read","deny"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
-}else (async()=>{for(const scenario of live?["in-flight","ticket","sessions","deny","logout","device","account",
+}else (async()=>{for(const scenario of live?["withdraw","in-flight","ticket","sessions","deny","logout","device","account",
     "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

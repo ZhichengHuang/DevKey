@@ -185,6 +185,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       cleanup::tests::cleanup_rejects_mismatched_and_inconsistent_reports \
       inbox::tests::sealed_review_binds_site_row_target_and_key \
       inbox::tests::review_storage_hides_length_and_plain_hash \
+      account::grants::tests::catalog_receipt_is_bound_to_the_visible_request_and_scope \
+      account::grants::tests::uncertain_catalog_decision_checks_only_the_original_ticket_without_resigning \
       account::grants::tests::paid_status_clears_prompt_and_never_confirms_a_spent_or_swapped_ticket \
       chat::reviewed_ticket_requires_the_exact_canonical_body \
       account::grants::tests::paid_review_requires_matching_inbox_and_visible_terms \
@@ -348,7 +350,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
-    grep -Fxq 'Verified 50 isolated account and catalog grant requests.' "$work/grants.log"
+    grep -Fxq 'Verified 80 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
@@ -367,7 +369,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grep -Fxq "Verified isolated catalog recovery: recover-$scenario" "$work/catalog-recovery.log"
     done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"
-    for scenario in ticket sessions deny logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini; do
+    for scenario in ticket sessions deny withdraw logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini; do
       grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"
     done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grant-client.log"

@@ -208,7 +208,7 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
             const msg=["devkey.session.v1",site,"login",pub,digest,timestamp].join("\n");
             await post("session",{timestamp,session_hash:digest,enroll:false,public_key:pub,signature:signature(msg)},false,200);
             await post("streams/status",{...query,withdraw:true},true,403,b64(other));
-            const pressed=spawnSync(ui,["account::grants::tests::paid_withdrawal_with_worker","--exact","--ignored","--nocapture"],
+            const pressed=spawnSync(ui,["account::grants::tests::withdrawal_with_worker","--exact","--ignored","--nocapture"],
               {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim)}});
             assert.equal(pressed.status,0,"phone withdrawal fixture failed");
             const q=JSON.parse(pressed.stdout.match(/TEST_WITHDRAW=(.+)/)[1]);
