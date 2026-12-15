@@ -288,3 +288,26 @@ fn github_sync_isolated_cli() -> Result<()> {
     assert_eq!(result["valuesVerified"], false);
     Ok(())
 }
+
+#[test]
+fn sync_run_github_metadata_review_checks_owner_timestamp_and_inventory_without_writing() {
+    let cfg = project();
+    let inputs = args("replace");
+    let req = Request::new(&cfg, &inputs).unwrap();
+    for mode in ["stable", "account", "drift", "partial", "public"] {
+        let gh = Remote {
+            present: true,
+            mode,
+            ..Default::default()
+        };
+        let dest = Actions(&req, &gh);
+        let before = batch::observe(&dest);
+        if matches!(mode, "partial" | "public") {
+            assert!(before.is_none());
+        } else {
+            let after = batch::observe(&dest).unwrap();
+            assert_eq!(before.unwrap() == after, mode == "stable");
+        }
+        assert_eq!(gh.writes.get(), 0);
+    }
+}

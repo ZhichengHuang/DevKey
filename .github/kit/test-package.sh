@@ -549,6 +549,13 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::batch::tests::sync_run_crashes_and_lost_replies_require_deliberate_abandonment \
       scan::project::vault::op::replace::batch::tests::sync_run_racing_processes_submit_once_and_reject_record_damage \
       scan::project::vault::op::replace::batch::tests::sync_run_rejects_changed_source_user_version_config_and_project \
+      scan::project::vault::op::replace::batch::tests::sync_run_eight_targets_each_once_with_fresh_processes \
+      scan::project::vault::op::replace::batch::tests::sync_run_eight_lost_receipt_at_four_stops_the_tail \
+      scan::project::vault::op::replace::batch::tests::sync_run_reviews_active_and_archived_targets_without_values_or_mutation \
+      scan::project::vault::op::replace::batch::tests::sync_run_review_preserves_uncertainty_and_abandoned_history \
+      scan::project::vault::op::replace::batch::tests::sync_run_review_refuses_ambiguous_unsafe_or_altered_records_and_supports_v1 \
+      scan::project::vault::op::replace::worker::tests::sync_run_worker_metadata_review_detects_deployment_drift_and_refuses_retagging \
+      scan::project::vault::op::replace::github::tests::sync_run_github_metadata_review_checks_owner_timestamp_and_inventory_without_writing \
       worker_sync_rejects_noninteractive_checks_and_writes \
       scan::project::vault::op::replace::worker::tests::worker_sync_pins_mapping_and_cloud_identity \
       scan::project::vault::op::replace::worker::tests::worker_sync_test_client_requires_an_explicit_loopback_server \

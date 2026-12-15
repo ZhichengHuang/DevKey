@@ -198,9 +198,66 @@ fn attempt(action: &str, present: bool, mode: &'static str) -> (Result<Value>, C
     let cfg = config();
     let values = args(action);
     let req = Request::new(&cfg, &values).unwrap();
+    let ((res, reads), calls) = with_server(&req, present, mode, |worker| {
+        let op = Fake {
+            mode: if matches!(mode, "user" | "version") {
+                mode
+            } else {
+                ""
+            },
+            ..Default::default()
+        };
+        let mut prompts = 0;
+        let mut checks = 0;
+        let res = execute(
+            worker,
+            &op,
+            || {
+                checks += 1;
+                mode != "config" || checks < 5
+            },
+            |msg| {
+                assert_ne!(action, "check");
+                assert!(
+                    !msg.contains(TOKEN)
+                        && !msg.contains(OLD)
+                        && msg.contains(ACCOUNT)
+                        && msg.contains(TAG)
+                        && msg.contains("demo-worker")
+                        && msg.contains("ALIAS")
+                );
+                prompts += 1;
+                let answer = match prompts {
+                    1 if mode == "cancel-read" => String::new(),
+                    1 => "REVIEW dddddd 7".into(),
+                    2 if mode == "cancel-publish" => "CREATE demo-worker ALIAS".into(),
+                    2 => {
+                        assert!(msg.contains("immediately publish") && msg.contains(V1));
+                        format!(
+                            "PUBLISH {} demo-worker ALIAS bbbbbbbb",
+                            action.to_ascii_uppercase()
+                        )
+                    }
+                    _ => panic!("unexpected prompt"),
+                };
+                Ok(Zeroizing::new(answer.into_bytes()))
+            },
+        );
+        assert_eq!(op.edits.get(), 0);
+        (res, op.reads.get())
+    });
+    (res, calls, reads)
+}
+
+fn with_server<T>(
+    req: &Request,
+    present: bool,
+    mode: &'static str,
+    check: impl FnOnce(&Worker) -> T,
+) -> (T, Calls) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut worker = Worker::new(&req, Zeroizing::new(TOKEN.as_bytes().to_vec()));
+    let mut worker = Worker::new(req, Zeroizing::new(TOKEN.as_bytes().to_vec()));
     worker.server = Some(listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel::<()>();
     let server = thread::spawn(move || {
@@ -226,53 +283,9 @@ fn attempt(action: &str, present: bool, mode: &'static str) -> (Result<Value>, C
         }
         calls
     });
-    let op = Fake {
-        mode: if matches!(mode, "user" | "version") {
-            mode
-        } else {
-            ""
-        },
-        ..Default::default()
-    };
-    let mut prompts = 0;
-    let mut checks = 0;
-    let res = execute(
-        &worker,
-        &op,
-        || {
-            checks += 1;
-            mode != "config" || checks < 5
-        },
-        |msg| {
-            assert_ne!(action, "check");
-            assert!(
-                !msg.contains(TOKEN)
-                    && !msg.contains(OLD)
-                    && msg.contains(ACCOUNT)
-                    && msg.contains(TAG)
-                    && msg.contains("demo-worker")
-                    && msg.contains("ALIAS")
-            );
-            prompts += 1;
-            let answer = match prompts {
-                1 if mode == "cancel-read" => String::new(),
-                1 => "REVIEW dddddd 7".into(),
-                2 if mode == "cancel-publish" => "CREATE demo-worker ALIAS".into(),
-                2 => {
-                    assert!(msg.contains("immediately publish") && msg.contains(V1));
-                    format!(
-                        "PUBLISH {} demo-worker ALIAS bbbbbbbb",
-                        action.to_ascii_uppercase()
-                    )
-                }
-                _ => panic!("unexpected prompt"),
-            };
-            Ok(Zeroizing::new(answer.into_bytes()))
-        },
-    );
+    let result = check(&worker);
     drop(tx);
-    assert_eq!(op.edits.get(), 0);
-    (res, server.join().unwrap(), op.reads.get())
+    (result, server.join().unwrap())
 }
 
 #[test]
@@ -411,5 +424,26 @@ fn worker_sync_test_client_requires_an_explicit_loopback_server() {
         worker.server = server;
         assert_eq!(worker.call(Call::Service).unwrap_err().to_string(), BEFORE);
         assert_eq!(worker.call(Call::Put(OLD)).unwrap_err().to_string(), BEFORE);
+    }
+}
+
+#[test]
+fn sync_run_worker_metadata_review_detects_deployment_drift_and_refuses_retagging() {
+    let _lease = SERIAL.lock().unwrap();
+    let cfg = config();
+    let values = args("replace");
+    let req = Request::new(&cfg, &values).unwrap();
+    for mode in ["stable", "drift", "retag"] {
+        let ((first, next), calls) = with_server(&req, true, mode, |worker| {
+            (batch::observe(worker).unwrap(), batch::observe(worker))
+        });
+        assert_eq!(calls.writes, 0);
+        if mode == "retag" {
+            assert!(next.is_none());
+            assert_eq!(calls.reads, 6);
+        } else {
+            assert_eq!(first == next.unwrap(), mode == "stable");
+            assert_eq!(calls.reads, 10);
+        }
     }
 }

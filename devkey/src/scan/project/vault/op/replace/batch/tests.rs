@@ -75,6 +75,7 @@ fn sync_run_requires_distinct_explicit_destinations_for_one_source() {
 }
 
 struct FakeSite<'a> {
+    slot: Option<&'a str>,
     kind: &'a str,
     mode: &'a str,
 }
@@ -86,7 +87,7 @@ impl sync::Destination for FakeSite<'_> {
         if self.kind == "cloudflare" && self.mode == "broken" {
             bail!("unavailable")
         }
-        Ok(if Path::new(self.kind).exists() {
+        Ok(if Path::new(self.slot.unwrap_or(self.kind)).exists() {
             2
         } else if self.mode == "drift" {
             3
@@ -118,7 +119,7 @@ impl sync::Destination for FakeSite<'_> {
         let mut log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.kind)?;
+            .open(self.slot.unwrap_or(self.kind))?;
         log.write_all(b"+")?;
         log.sync_all()?;
         if self.mode == "crash-after" {
@@ -156,20 +157,26 @@ fn sync_run_fixture_child() {
     let mode = std::env::var("DEVKEY_SYNTHETIC_STEP").unwrap();
     let (cfg, _) = active().unwrap();
     let mut a = args();
-    if mode == "different-target" {
+    if mode.starts_with("eight-") {
+        a = eight().1;
+    }
+    if mode == "review-wrong" || mode == "different-target" {
         a[8] = "43".into();
     }
     let scope = Scope::new(&cfg, &a).unwrap();
     let op = Fake {
         mode: match mode.as_str() {
             "stale" => "stale",
-            "version" => "version",
-            "user" => "user",
+            "version" | "review-version" | "review-race" => "version",
+            "user" | "review-user" => "user",
             _ => "",
         },
         ..Default::default()
     };
-    let changed = matches!(mode.as_str(), "version" | "user");
+    let changed = matches!(
+        mode.as_str(),
+        "version" | "user" | "review-user" | "review-version"
+    );
     if changed {
         op.reads.set(1);
     }
@@ -179,8 +186,9 @@ fn sync_run_fixture_child() {
         let mut prompts = 0;
         visit(
             &FakeSite {
+                slot: mode.starts_with("eight-").then_some(entry.args[2].as_str()),
                 kind: entry.kind,
-                mode: &mode,
+                mode: if mode == "eight-lost" { "lost" } else { &mode },
             },
             &entry.args[0],
             &scope.target,
@@ -207,14 +215,46 @@ fn sync_run_fixture_child() {
         )
     };
     let response = match mode.as_str() {
-        "start" | "broken" => scope.start(&op, |e| site(e, None)),
-        "archive" => close(&run, false, |_| panic!()),
+        "start" | "broken" | "eight-start" => scope.start(&op, |e| site(e, None)),
+        "archive" | "eight-archive" => close(&run, false, |_| panic!()),
         "abandon" => close(&run, true, |_| {
             Ok(Zeroizing::new(format!("ABANDON {run}").into_bytes()))
         }),
         "refuse" => close(&run, true, |_| Ok(Zeroizing::new(vec![]))),
+        "status" => review::status(&run),
+        m if m.starts_with("review") => {
+            let result = scope.review(&run, &op, |entry| {
+                assert_ne!(m, "review-wrong");
+                if m == "review-race" {
+                    op.reads.set(1);
+                }
+                if m == "review-close" && entry.kind == "github" {
+                    close(&run, false, |_| panic!())?;
+                }
+                let mode = match m {
+                    "review-offline" => "broken",
+                    "review-drift" => "drift",
+                    _ => "",
+                };
+                let mut observed = observe(&FakeSite {
+                    kind: entry.kind,
+                    mode,
+                    slot: None,
+                });
+                if m == "review-updated" && entry.kind == "github" {
+                    observed.as_mut().unwrap().fingerprint = hash(&"changed timestamp")?;
+                }
+                Ok(observed)
+            });
+            if !changed && m != "review-race" {
+                assert_eq!(op.reads.get(), 0);
+            }
+            assert_eq!(op.edits.get(), 0);
+            result
+        }
         "single" => sync::execute(
             &FakeSite {
+                slot: None,
                 kind: "github",
                 mode: "",
             },
@@ -442,4 +482,222 @@ fn sync_run_rejects_changed_source_user_version_config_and_project() {
         fs::read(p.0.join(FILE)).unwrap(),
         fs::read(q.0.join(FILE)).unwrap()
     );
+}
+
+fn eight() -> (Value, Vec<String>) {
+    let mut a = args()[..5].to_vec();
+    let mut c = config();
+    c["targets"] = json!({"cloudflare":{}});
+    for n in 1..=8 {
+        let name = format!("worker-{n}");
+        c["targets"]["cloudflare"][&name] = json!({"CF_ALIAS":"KEY_NAME"});
+        a.extend(
+            [
+                "--worker",
+                "replace",
+                &name,
+                &"a".repeat(32),
+                &format!("{n:032x}"),
+                "CF_ALIAS",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    (c, a)
+}
+
+#[test]
+fn sync_run_eight_targets_each_once_with_fresh_processes() {
+    let p = Project::new();
+    fs::write(p.0.join(CONFIG), serde_json::to_vec(&eight().0).unwrap()).unwrap();
+    let started = p.call("eight-start", "", 0, 0);
+    assert_eq!(started["targets"].as_array().unwrap().len(), 8);
+    let id = started["run"].as_str().unwrap();
+    for n in 1..=8 {
+        p.call("eight-send", id, n + 1, 26);
+        p.call("eight-send", id, n - 1, 26);
+        let sent = p.call("eight-send", id, n, 0);
+        assert_eq!(sent["completed"], n);
+        assert_eq!(sent["complete"], n == 8);
+        assert_eq!(
+            sent["next"],
+            if n == 8 { Value::Null } else { json!(n + 1) }
+        );
+        p.call("eight-send", id, n, 26);
+        for i in 1..=8 {
+            let name = format!("worker-{i}");
+            assert_eq!(p.sent(&name), usize::from(i <= n));
+            assert_eq!(
+                sent["targets"][i - 1]["state"],
+                if i <= n {
+                    "metadata-confirmed"
+                } else {
+                    "waiting"
+                }
+            );
+        }
+    }
+    p.call("eight-archive", id, 0, 0);
+    assert!(p.0.join(format!(".devkey-sync-{id}.json")).is_file());
+}
+
+#[test]
+fn sync_run_eight_lost_receipt_at_four_stops_the_tail() {
+    let p = Project::new();
+    fs::write(p.0.join(CONFIG), serde_json::to_vec(&eight().0).unwrap()).unwrap();
+    let started = p.call("eight-start", "", 0, 0);
+    let id = started["run"].as_str().unwrap();
+    for n in 1..=3 {
+        p.call("eight-send", id, n, 0);
+    }
+    p.call("eight-lost", id, 4, 26);
+    for n in 1..=8 {
+        p.call("eight-send", id, n, 26);
+        assert_eq!(p.sent(&format!("worker-{n}")), usize::from(n <= 4));
+    }
+    let r: Record = serde_json::from_slice(&fs::read(p.0.join(FILE)).unwrap()).unwrap();
+    let report = r.journal.report();
+    assert_eq!(report["completed"], 3);
+    assert_eq!(report["uncertain"], true);
+    assert_eq!(report["next"], Value::Null);
+    assert_eq!(report["targets"][3]["state"], "uncertain");
+    for n in 4..8 {
+        assert_eq!(report["targets"][n]["state"], "waiting");
+    }
+}
+
+#[test]
+fn sync_run_reviews_active_and_archived_targets_without_values_or_mutation() {
+    let p = Project::new();
+    let id = p.start();
+    let first = p.call("review", &id, 0, 0);
+    assert_eq!(first["targets"][0]["comparison"], "matches-preflight");
+    assert_eq!(first["attentionRequired"], true);
+    assert_eq!(first["next"], Value::Null);
+    p.call("send", &id, 1, 0);
+    let changed = p.call("review-drift", &id, 0, 0);
+    assert_eq!(changed["targets"][0]["comparison"], "matches-receipt");
+    assert_eq!(changed["targets"][1]["comparison"], "changed-before-send");
+    p.call("send", &id, 2, 0);
+    let file = p.0.join(FILE);
+    let record = fs::read(&file).unwrap();
+    let r: Record = serde_json::from_slice(&record).unwrap();
+    assert_eq!(r.version, 2);
+    assert!(r.journal.targets.iter().all(|e| e.receipt.is_some()));
+    let full = p.call("review", &id, 0, 0);
+    assert_eq!(full["sourceMetadata"], "unchanged");
+    assert_eq!(full["attentionRequired"], false);
+    for k in ["submitted", "valuesRead", "valuesVerified", "archived"] {
+        assert_eq!(full[k], false);
+    }
+    assert!(!full.to_string().contains(&r.journal.source));
+    for (i, e) in r.journal.targets.iter().enumerate() {
+        assert!(!full.to_string().contains(e.receipt.as_ref().unwrap()));
+        assert_eq!(full["targets"][i]["comparison"], "matches-receipt");
+    }
+    for mode in ["review-version", "review-user"] {
+        let v = p.call(mode, &id, 0, 0);
+        assert_eq!(v["attentionRequired"], true);
+        assert_eq!(v["sourceMetadata"], "changed");
+    }
+    for mode in ["review-race", "review-wrong"] {
+        p.call(mode, &id, 0, 26);
+    }
+    let updated = p.call("review-updated", &id, 0, 0);
+    assert_eq!(updated["targets"][0]["comparison"], "changed");
+    let offline = p.call("review-offline", &id, 0, 0);
+    assert_eq!(offline["targets"][1]["comparison"], "unavailable");
+    assert_eq!(offline["attentionRequired"], true);
+    assert_eq!(fs::read(&file).unwrap(), record);
+    assert_eq!((p.sent("github"), p.sent("cloudflare")), (1, 1));
+    p.call("review-close", &id, 0, 26);
+    let archive = p.0.join(format!(".devkey-sync-{id}.json"));
+    assert_eq!(p.call("status", &id, 0, 0)["archived"], true);
+    let reviewed = p.call("review", &id, 0, 0);
+    assert_eq!(reviewed["archived"], true);
+    assert_eq!(reviewed["attentionRequired"], false);
+    fs::remove_file(p.0.join("github")).unwrap();
+    let missing = p.call("review", &id, 0, 0);
+    assert_eq!(missing["targets"][0]["comparison"], "missing");
+    assert_eq!(missing["attentionRequired"], true);
+    p.start();
+    assert_eq!(p.call("review", &id, 0, 0)["otherActiveRun"], true);
+    assert_eq!(fs::read(archive).unwrap(), record);
+}
+
+#[test]
+fn sync_run_review_preserves_uncertainty_and_abandoned_history() {
+    let p = Project::new();
+    let id = p.start();
+    p.call("send", &id, 1, 0);
+    p.call("lost", &id, 2, 26);
+    let before = fs::read(p.0.join(FILE)).unwrap();
+    for action in ["review", "review-offline"] {
+        let v = p.call(action, &id, 0, 0);
+        assert_eq!(v["uncertain"], true);
+        assert_eq!(v["attentionRequired"], true);
+        assert_eq!(v["targets"][1]["state"], "uncertain");
+        assert_eq!(
+            v["targets"][1]["comparison"],
+            if action == "review" {
+                "uncertain"
+            } else {
+                "unavailable"
+            }
+        );
+        assert_eq!(v["next"], Value::Null);
+        p.call("send", &id, 2, 26);
+    }
+    assert_eq!(fs::read(p.0.join(FILE)).unwrap(), before);
+    p.call("abandon", &id, 0, 0);
+    let archived = p.call("review", &id, 0, 0);
+    assert_eq!(archived["abandoned"], true);
+    assert_eq!(archived["next"], Value::Null);
+    assert_eq!(p.sent("cloudflare"), 1);
+}
+
+#[test]
+fn sync_run_review_refuses_ambiguous_unsafe_or_altered_records_and_supports_v1() {
+    let p = Project::new();
+    let id = p.start();
+    p.call("send", &id, 1, 0);
+    let path = p.0.join(FILE);
+    let mut r: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    r.version = 1;
+    r.journal.targets[0].receipt = None;
+    r.checksum = hash(&r.journal).unwrap();
+    let old = serde_json::to_vec(&r).unwrap();
+    assert!(!String::from_utf8_lossy(&old).contains("receipt"));
+    fs::write(&path, &old).unwrap();
+    assert_eq!(
+        p.call("review", &id, 0, 0)["targets"][0]["comparison"],
+        "no-receipt"
+    );
+    p.call("send", &id, 2, 0);
+    let report = p.call("review", &id, 0, 0);
+    assert_eq!(report["targets"][0]["comparison"], "no-receipt");
+    assert_eq!(report["targets"][1]["comparison"], "matches-receipt");
+    assert_eq!(report["attentionRequired"], true);
+    p.call("archive", &id, 0, 0);
+    let archive = p.0.join(format!(".devkey-sync-{id}.json"));
+    for invalid in ["../bad", "", &devkey::random()] {
+        p.call("status", invalid, 0, 26);
+    }
+    fs::copy(&archive, &path).unwrap();
+    p.call("review", &id, 0, 26);
+    fs::remove_file(&path).unwrap();
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o644)).unwrap();
+    p.call("review", &id, 0, 26);
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o600)).unwrap();
+    let backup = p.0.join("backup");
+    fs::rename(&archive, &backup).unwrap();
+    std::os::unix::fs::symlink(&backup, &archive).unwrap();
+    p.call("review", &id, 0, 26);
+    fs::remove_file(&archive).unwrap();
+    fs::rename(&backup, &archive).unwrap();
+    r.journal.targets[1].receipt = Some("a".repeat(64));
+    r.version = 2;
+    r.checksum = hash(&r.journal).unwrap();
+    fs::write(&archive, serde_json::to_vec(&r).unwrap()).unwrap();
+    p.call("review", &id, 0, 26);
 }

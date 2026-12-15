@@ -97,7 +97,7 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 ## 核对 GitHub Actions 和 Workers 名称
 
-先在 DevKey 目录执行 `cargo test --locked --manifest-path source/devkey/Cargo.toml sync_run`，用虚构目标核对分步续办、崩溃与并发。参见 source/docs/sync-run.md。实际 send 会写入远端，不要把它用于离线验收。
+先在 DevKey 目录执行 `cargo test --locked --manifest-path source/devkey/Cargo.toml sync_run`，用虚构目标核对分步续办、崩溃与并发、八目标顺序和已归档任务的变化。共 13 项，另有一个子进程入口由父测试自动运行。status 可离线查看指定任务，review 会联系真实服务，但不提交写入。参见 source/docs/sync-run.md。实际 send 会写入远端，不要把它用于离线验收。
 
 参见 source/docs/worker-sync.md。Mac 的 vault sync-worker create 和 replace 会修改已有测试 Worker 的密钥，可能立即改变线上版本。验收请先在 DevKey 目录运行 `cargo test --locked --manifest-path source/devkey/Cargo.toml worker_sync`。六项测试不访问在线账号，包含回环连接、部署身份、提交后失联与非交互调用拒绝。
 

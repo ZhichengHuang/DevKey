@@ -316,6 +316,13 @@ fn execute(
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn review(config: &Value, args: &[String]) -> Result<Option<batch::Observation>> {
+    let r = Request::new(config, args)?;
+    let gh = Gh::local(r.sha)?;
+    Ok(batch::observe(&Actions(&r, &gh)))
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn visit(
     config: &Value,
     args: &[String],

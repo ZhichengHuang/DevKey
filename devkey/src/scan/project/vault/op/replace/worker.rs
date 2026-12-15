@@ -380,14 +380,22 @@ fn execute(
 }
 
 #[cfg(target_os = "macos")]
-fn credential(r: &Request) -> Result<Zeroizing<Vec<u8>>> {
+fn credential(r: &Request, purpose: &str) -> Result<Zeroizing<Vec<u8>>> {
     let prompt = crate::model_key::hidden_prompt;
     let message = format!(
         "Cloudflare {} / Worker {} / tag {} / {} / {}. Enter a short-lived restricted Cloudflare API token for this test (hidden): ",
-        r.account, r.worker, r.tag, r.action, r.name
+        r.account, r.worker, r.tag, purpose, r.name
     );
     let token = prompt(&message).map_err(|_| anyhow::anyhow!(BEFORE))?;
     Ok(token)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn review(config: &Value, args: &[String]) -> Result<Option<batch::Observation>> {
+    let r = Request::new(config, args)?;
+    let token = credential(&r, "review metadata only")?;
+    ensure!(!token.is_empty(), BEFORE);
+    Ok(batch::observe(&Worker::new(&r, token)))
 }
 
 #[cfg(target_os = "macos")]
@@ -398,7 +406,7 @@ pub(super) fn visit(
     journal: Option<&batch::Journal>,
 ) -> Result<Value> {
     let r = Request::new(config, args)?;
-    let worker = Worker::new(&r, credential(&r)?);
+    let worker = Worker::new(&r, credential(&r, r.action)?);
     batch::visit(
         &worker,
         r.action,
@@ -417,7 +425,7 @@ pub(in crate::scan::project::vault) fn run(args: &[String]) -> Result<()> {
     let r = Request::new(&config, args).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let op = client::Op::local(r.target.account).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let prompt = crate::model_key::hidden_prompt;
-    let token = credential(&r)?;
+    let token = credential(&r, r.action)?;
     let report = execute(
         &Worker::new(&r, token),
         &op,

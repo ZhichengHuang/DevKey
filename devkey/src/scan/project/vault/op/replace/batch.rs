@@ -4,6 +4,7 @@ use super::*;
 use crate::policy::digest;
 use std::path::Path;
 
+mod review;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,10 @@ struct Entry {
     kind: String,
     action: String,
     state: String,
+    // v1 journals only captured the preflight. Omit absent receipts when
+    // hashing so a historical v1 checksum remains verifiable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -62,17 +67,25 @@ fn lock() -> Result<File> {
 }
 
 fn read() -> Result<Option<Journal>> {
-    match fs::symlink_metadata(FILE) {
+    read_file(FILE)
+}
+
+fn read_file(name: &str) -> Result<Option<Journal>> {
+    match fs::symlink_metadata(name) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Ok(m) if m.is_file() => (),
         _ => bail!(STOP),
     }
-    let data = load(FILE)?;
+    let data = load(name)?;
     ensure!(data.mode == 0o600, STOP);
     let record: Record = serde_json::from_slice(&data.bytes)?;
     let j = record.journal;
     ensure!(
-        record.version == 1
+        record.version == j.format_version()
+            && j.targets.iter().enumerate().all(|(i, e)| e
+                .receipt
+                .as_ref()
+                .is_none_or(|v| i < j.completed && valid_hash(v)))
             && record.checksum == hash(&j)?
             && uuid::Uuid::parse_str(&j.run)?.to_string() == j.run
             && valid_hash(&j.binding)
@@ -97,10 +110,17 @@ pub(super) fn available(expected: Option<&Journal>) -> Result<()> {
 }
 
 impl Journal {
+    fn format_version(&self) -> u8 {
+        if self.targets.iter().any(|e| e.receipt.is_some()) {
+            2
+        } else {
+            1
+        }
+    }
     fn save(&self, expected: Option<&Journal>) -> Result<()> {
         available(expected)?;
         let data = serde_json::to_vec(&Record {
-            version: 1,
+            version: self.format_version(),
             checksum: hash(self)?,
             journal: self.clone(),
         })?;
@@ -158,9 +178,11 @@ impl Journal {
             "uncertain":self.pending,"complete":self.done(),"valuesVerified":false})
     }
     // Called while holding the same lock as the pre-submit write.
-    pub(super) fn complete(&self) -> Result<Value> {
+    pub(super) fn complete(&self, receipt: String) -> Result<Value> {
         ensure!(self.pending && !self.done(), STOP);
         let mut next = self.clone();
+        ensure!(valid_hash(&receipt), STOP);
+        next.targets[self.completed].receipt = Some(receipt);
         next.pending = false;
         next.completed += 1;
         next.save(Some(self))?;
@@ -277,6 +299,7 @@ impl<'a> Scope<'a> {
             targets.push(Entry {
                 kind: entry.kind.into(),
                 action: entry.args[0].clone(),
+                receipt: None,
                 state: signature
                     .as_str()
                     .filter(|s| valid_hash(s))
@@ -398,6 +421,8 @@ fn dispatch(args: &[String]) -> Result<Value> {
         [verb] if verb == "status" => {
             return Ok(read()?.map_or_else(|| json!({"run":null}), |j| j.report()));
         }
+        [verb, id] if verb == "status" => return review::status(id),
+        [verb, id, params @ ..] if verb == "review" => return review::dispatch(id, params),
         [verb, id] if matches!(verb.as_str(), "archive" | "abandon") => {
             return close(id, verb == "abandon", crate::model_key::hidden_prompt);
         }
@@ -429,5 +454,25 @@ pub(in crate::scan::project::vault) fn run(args: &[String]) -> Result<()> {
         }
     })?;
     println!("{report}");
+    ensure!(
+        report["attentionRequired"] != true,
+        "Review found missing, changed, unconfirmed or unavailable evidence. Do not infer a successful sync."
+    );
     Ok(())
+}
+
+// The review path exposes no submit operation and never returns a raw response.
+#[derive(PartialEq)]
+pub(super) struct Observation {
+    exists: bool,
+    fingerprint: String,
+}
+
+pub(super) fn observe<D: sync::Destination>(dest: &D) -> Option<Observation> {
+    let state = dest.observe().ok()?;
+    let fingerprint = dest.fingerprint(&state).ok()?;
+    valid_hash(&fingerprint).then(|| Observation {
+        exists: dest.exists(&state),
+        fingerprint,
+    })
 }

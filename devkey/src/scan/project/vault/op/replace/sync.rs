@@ -102,7 +102,12 @@ pub(super) fn execute<D: Destination>(
     let after = dest.observe().map_err(|_| anyhow::anyhow!(D::AFTER))?;
     ensure!(dest.confirmed(&before, &after) && unchanged(), D::AFTER);
     if let Some(pending) = pending {
-        return pending.complete().map_err(|_| anyhow::anyhow!(D::AFTER));
+        let receipt = dest
+            .fingerprint(&after)
+            .map_err(|_| anyhow::anyhow!(D::AFTER))?;
+        return pending
+            .complete(receipt)
+            .map_err(|_| anyhow::anyhow!(D::AFTER));
     }
     report["previouslyPresent"] = json!(dest.exists(&before));
     report["metadataConfirmed"] = json!(true);
