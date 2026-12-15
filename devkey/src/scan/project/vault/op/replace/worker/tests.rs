@@ -1,0 +1,397 @@
+use super::super::super::tests::SERIAL;
+use super::super::tests::{Fake, ID, OLD, target};
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+    thread,
+};
+
+const ACCOUNT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const TAG: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const TOKEN: &str = "fixture-only-no-cloud-access";
+const DEPLOY: &str = "11111111-1111-4111-8111-111111111111";
+const NEXT: &str = "22222222-2222-4222-8222-222222222222";
+const V1: &str = "33333333-3333-4333-8333-333333333333";
+const V2: &str = "44444444-4444-4444-8444-444444444444";
+fn config() -> Value {
+    json!({"project":"demo","vault":"Demo Vault","providers":{"Test Provider":{"fields":["KEY_NAME"]}},
+    "targets":{"cloudflare":{"demo-worker":{"ALIAS":"KEY_NAME"}}}})
+}
+fn args(action: &str) -> [String; 10] {
+    [
+        action,
+        "dev",
+        "demo-worker",
+        ACCOUNT,
+        TAG,
+        "ALIAS",
+        "KEY_NAME",
+        target().account,
+        target().vault_id,
+        ID,
+    ]
+    .map(str::to_owned)
+}
+
+#[derive(Default, Debug)]
+struct Calls {
+    reads: usize,
+    writes: usize,
+}
+fn respond(mut stream: TcpStream, mode: &str, present: bool, calls: &mut Calls) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut input = BufReader::new(&stream);
+    let mut line = String::new();
+    input.read_line(&mut line).unwrap();
+    let mut headers = String::new();
+    loop {
+        let mut row = String::new();
+        assert!(input.read_line(&mut row).unwrap() > 0);
+        if row == "\r\n" {
+            break;
+        }
+        headers.push_str(&row.to_ascii_lowercase());
+    }
+    assert!(headers.contains(&format!("authorization: bearer {TOKEN}\r\n")));
+    assert!(!headers.contains(&OLD.to_ascii_lowercase()) && !line.contains(TOKEN));
+    let mut status = "200 OK";
+    let mut extra = "";
+    let mut success = true;
+    let path = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .strip_prefix(&format!("/client/v4/accounts/{ACCOUNT}/workers/"))
+        .unwrap();
+    let result = if line.starts_with("PUT ") {
+        assert_eq!(path, "scripts/demo-worker/secrets");
+        assert_eq!((calls.reads, calls.writes), (10, 0));
+        assert!(headers.contains("content-type: application/json"));
+        let n: usize = headers
+            .lines()
+            .find_map(|h| h.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(n < 2048);
+        let mut data = vec![0; n];
+        input.read_exact(&mut data).unwrap();
+        assert!(
+            draft::unique_json(&data).unwrap()
+                == json!({"name":"ALIAS","type":"secret_text","text":OLD})
+        );
+        calls.writes += 1;
+        match mode {
+            "lost" => return,
+            "denied" => status = "403 Forbidden",
+            "put-redirect" => {
+                status = "307 Temporary Redirect";
+                extra = "Location: /unexpected\r\n";
+            }
+            "rejected" => success = false,
+            _ => (),
+        }
+        json!({"name":if mode=="wrong-ack"{"WRONG"}else{"ALIAS"},"type":"secret_text"})
+    } else {
+        assert!(line.starts_with("GET "));
+        let stage = calls.reads / 5;
+        let after = stage == 2 && mode != "stale";
+        let changed = after || (stage == 1 && mode == "drift");
+        let version = if changed { V2 } else { V1 };
+        let number = if changed {
+            if mode == "jump" { 9 } else { 8 }
+        } else {
+            7
+        };
+        let binding = json!({"name":"ALIAS","type":"secret_text"});
+        let mut secrets = vec![];
+        if present || (after && mode != "lost-binding") {
+            secrets.push(binding.clone());
+        }
+        if mode == "duplicate" {
+            secrets.push(binding.clone());
+        }
+        let step = calls.reads % 5;
+        calls.reads += 1;
+        match step {
+            0 => {
+                assert_eq!(path, "services/demo-worker");
+                match mode {
+                    "missing" => status = "404 Not Found",
+                    "redirect" => {
+                        status = "302 Found";
+                        extra = "Location: /unexpected\r\n";
+                    }
+                    "after-missing" if after => status = "404 Not Found",
+                    _ => (),
+                }
+                json!({"id":if mode=="other"{"wrong"}else{"demo-worker"},
+                    "default_environment":{"script":{"tag":if mode=="tag" || (mode=="retag"&&stage==1){ACCOUNT}else{TAG}}}})
+            }
+            1 => {
+                assert_eq!(path, "scripts/demo-worker/deployments");
+                let mut versions = vec![
+                    json!({"version_id":version,"percentage":if mode=="partial"{99}else{100}}),
+                ];
+                if mode == "split" {
+                    versions.push(json!({"version_id":V2,"percentage":0}));
+                }
+                let mut rows = vec![
+                    json!({"id":if changed{NEXT}else{DEPLOY},"strategy":"percentage","versions":versions}),
+                ];
+                if changed && mode != "history" {
+                    rows.push(json!({"id":DEPLOY}));
+                }
+                json!({"deployments":rows})
+            }
+            2 => {
+                assert_eq!(path, "scripts/demo-worker/versions");
+                json!({"items":[{"id":if mode=="draft"{V2}else{version},"number":number}]})
+            }
+            3 => {
+                assert_eq!(path, format!("scripts/demo-worker/versions/{version}"));
+                let mut bindings = secrets.clone();
+                if mode == "collision" {
+                    bindings.push(json!({"name":"ALIAS","type":"plain_text"}));
+                }
+                if mode == "case" {
+                    bindings.push(json!({"name":"Alias","type":"kv_namespace"}));
+                }
+                if mode == "extra" && after {
+                    bindings.push(json!({"name":"NEW","type":"d1"}));
+                }
+                if mode == "incomplete" {
+                    bindings.push(json!({"name":"KEY","type":"secret_text"}));
+                }
+                json!({"id":version,"number":number,"resources":{"bindings":bindings}})
+            }
+            _ => {
+                assert_eq!(path, "scripts/demo-worker/secrets");
+                json!(secrets)
+            }
+        }
+    };
+    let mut reply = json!({"success":success,"errors":[],"result":result});
+    if mode == "page" && path.ends_with("/secrets") {
+        reply["result_info"] = json!({"page":1,"count":0,"total_count":200});
+    }
+    let body = if mode == "duplicate-json" {
+        r#"{"success":true,"success":false}"#.to_owned()
+    } else {
+        reply.to_string()
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+fn attempt(action: &str, present: bool, mode: &'static str) -> (Result<Value>, Calls, usize) {
+    let cfg = config();
+    let values = args(action);
+    let req = Request::new(&cfg, &values).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let worker = Worker {
+        r: &req,
+        token: Zeroizing::new(TOKEN.as_bytes().to_vec()),
+        server: listener.local_addr().unwrap(),
+    };
+    let (tx, rx) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let mut calls = Calls::default();
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => respond(stream, mode, present, &mut calls),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if !matches!(
+                        rx.recv_timeout(Duration::from_millis(1)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        calls
+    });
+    let op = Fake {
+        mode: if matches!(mode, "user" | "version") {
+            mode
+        } else {
+            ""
+        },
+        ..Default::default()
+    };
+    let mut prompts = 0;
+    let mut checks = 0;
+    let res = execute(
+        &worker,
+        &op,
+        || {
+            checks += 1;
+            mode != "config" || checks < 5
+        },
+        |msg| {
+            assert_ne!(action, "check");
+            assert!(
+                !msg.contains(TOKEN)
+                    && !msg.contains(OLD)
+                    && msg.contains(ACCOUNT)
+                    && msg.contains(TAG)
+                    && msg.contains("demo-worker")
+                    && msg.contains("ALIAS")
+            );
+            prompts += 1;
+            let answer = match prompts {
+                1 if mode == "cancel-read" => String::new(),
+                1 => "REVIEW dddddd 7".into(),
+                2 if mode == "cancel-publish" => "CREATE demo-worker ALIAS".into(),
+                2 => {
+                    assert!(msg.contains("immediately publish") && msg.contains(V1));
+                    format!(
+                        "PUBLISH {} demo-worker ALIAS bbbbbbbb",
+                        action.to_ascii_uppercase()
+                    )
+                }
+                _ => panic!("unexpected prompt"),
+            };
+            Ok(Zeroizing::new(answer.into_bytes()))
+        },
+    );
+    drop(tx);
+    assert_eq!(op.edits.get(), 0);
+    (res, server.join().unwrap(), op.reads.get())
+}
+
+#[test]
+fn worker_sync_pins_mapping_and_cloud_identity() {
+    let mut cfg = config();
+    for (i, v) in [
+        (0, "put"),
+        (2, "demo-worker/other"),
+        (3, "0"),
+        (3, "00000000000000000000000000000000"),
+        (4, ACCOUNT),
+        (5, "alias"),
+        (6, "ALIAS"),
+        (7, "bad"),
+        (8, "bad"),
+        (9, "bad"),
+    ] {
+        let mut a = args("check");
+        a[i] = v.to_owned();
+        assert!(Request::new(&cfg, &a).is_err());
+    }
+    cfg["targets"]["cloudflare"]["demo-worker"]["ALIAS"] =
+        json!("op://Demo Vault/Test Provider/demo-dev/KEY_NAME");
+    assert!(Request::new(&cfg, &args("check")).is_ok());
+    cfg["backend"] = json!("bitwarden");
+    assert!(Request::new(&cfg, &args("check")).is_err());
+}
+
+#[test]
+fn worker_sync_checks_then_publishes_only_one_reviewed_binding() {
+    let _lease = SERIAL.lock().unwrap();
+    for present in [true, false] {
+        let (result, calls, reads) = attempt("check", present, "");
+        let result = result.unwrap();
+        assert_eq!(result["exists"], present);
+        assert_eq!(result["valuesRead"], false);
+        assert_eq!((calls.reads, calls.writes, reads), (5, 0, 0));
+        let (result, calls, reads) =
+            attempt(if present { "replace" } else { "create" }, present, "");
+        let result = result.unwrap();
+        assert_eq!((calls.reads, calls.writes, reads), (15, 1, 2));
+        assert_eq!(result["metadataConfirmed"], true);
+        assert_eq!(result["valuesVerified"], false);
+        assert_eq!(result["previouslyPresent"], present);
+        assert!(
+            ![TOKEN, ACCOUNT, OLD, TAG, ID, "ALIAS", "demo-worker"]
+                .iter()
+                .any(|v| result.to_string().contains(v))
+        );
+    }
+}
+
+#[test]
+fn worker_sync_refuses_missing_worker_split_draft_collisions_and_state_changes() {
+    let _lease = SERIAL.lock().unwrap();
+    for mode in [
+        "missing",
+        "redirect",
+        "duplicate-json",
+        "other",
+        "tag",
+        "split",
+        "partial",
+        "draft",
+        "case",
+        "collision",
+        "incomplete",
+        "page",
+        "drift",
+        "retag",
+        "version",
+        "user",
+        "config",
+        "cancel-read",
+        "cancel-publish",
+    ] {
+        let (res, calls, reads) = attempt("create", false, mode);
+        assert_eq!(res.unwrap_err().to_string(), BEFORE, "{mode}");
+        assert_eq!(calls.writes, 0, "{mode}");
+        if matches!(
+            mode,
+            "missing" | "redirect" | "duplicate-json" | "other" | "tag"
+        ) {
+            assert_eq!(calls.reads, 1);
+        }
+        assert_eq!(
+            reads,
+            match mode {
+                "drift" | "retag" | "config" => 2,
+                "user" | "version" | "cancel-publish" => 1,
+                _ => 0,
+            },
+            "{mode}"
+        );
+    }
+    for (action, present, mode) in [
+        ("create", true, ""),
+        ("replace", false, ""),
+        ("replace", true, "duplicate"),
+    ] {
+        let (res, calls, reads) = attempt(action, present, mode);
+        assert_eq!(res.unwrap_err().to_string(), BEFORE);
+        assert_eq!((calls.writes, reads), (0, 0));
+    }
+}
+
+#[test]
+fn worker_sync_never_retries_uncertain_publication() {
+    let _lease = SERIAL.lock().unwrap();
+    for mode in [
+        "lost",
+        "denied",
+        "put-redirect",
+        "rejected",
+        "wrong-ack",
+        "after-missing",
+        "stale",
+        "history",
+        "jump",
+        "extra",
+        "lost-binding",
+    ] {
+        let (res, calls, reads) = attempt("create", false, mode);
+        assert_eq!(res.unwrap_err().to_string(), AFTER, "{mode}");
+        assert_eq!((calls.writes, reads), (1, 2), "{mode}");
+    }
+}

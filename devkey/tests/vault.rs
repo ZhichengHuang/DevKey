@@ -921,6 +921,38 @@ fn op_commands_refuse_noninteractive_input_and_do_not_touch_the_project() {
 }
 
 #[test]
+fn worker_sync_rejects_noninteractive_checks_and_writes() {
+    let p = Project::new();
+    p.configure(&sample());
+    let config = fs::read(p.0.join("shipkey.json")).unwrap();
+    for action in ["check", "create", "replace"] {
+        let output = p.run(
+            &[
+                "sync-worker",
+                action,
+                "dev",
+                "demo-worker",
+                &"a".repeat(32),
+                &"b".repeat(32),
+                "ALIAS",
+                "KEY_NAME",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "cccccccccccccccccccccccccc",
+                "dddddddddddddddddddddddddd",
+            ],
+            b"CANARY",
+            false,
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.stdout.is_empty() && error.contains("terminal") && !error.contains("CANARY")
+        );
+    }
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
+    assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
+}
+
+#[test]
 fn github_sync_rejects_noninteractive_checks_and_writes() {
     let p = Project::new();
     p.configure(&sample());

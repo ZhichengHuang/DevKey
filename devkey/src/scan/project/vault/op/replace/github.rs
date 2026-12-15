@@ -51,7 +51,7 @@ impl<'a> Request<'a> {
         );
         let id = repo_id.parse::<u64>()?;
         ensure!(id > 0 && id.to_string() == *repo_id, BEFORE);
-        destination::github_mapping(config, env, repo, name, field)?;
+        destination::sync_mapping("github", config, env, repo, name, field)?;
         let target =
             super::super::Target::from_config(config, Backend::Op, env, field, account, vault)?;
         Ok(Self {
@@ -231,92 +231,80 @@ fn observe(gh: &impl GitHub, r: &Request) -> Result<Observed> {
     Ok(Observed { owner_id, updated })
 }
 
+struct Actions<'a, G>(&'a Request<'a>, &'a G);
+
+impl<G: GitHub> sync::Destination for Actions<'_, G> {
+    type State = Observed;
+    const BEFORE: &'static str = BEFORE;
+    const AFTER: &'static str = AFTER;
+    fn observe(&self) -> Result<Observed> {
+        observe(self.1, self.0)
+    }
+    fn exists(&self, state: &Observed) -> bool {
+        state.updated.is_some()
+    }
+    fn label(&self) -> String {
+        let r = self.0;
+        format!(
+            "github.com/{} (repository ID {}) / Actions / {}",
+            r.repo, r.repo_id, r.name
+        )
+    }
+    fn confirmation(&self, action: &str, state: &Observed) -> (String, String) {
+        let r = self.0;
+        let updated = state
+            .updated
+            .map_or_else(|| "absent".into(), |d| format!("last updated {d}"));
+        (
+            format!("Destination {updated}. Trusted workflows can use it."),
+            format!(
+                "{} {} {} {}",
+                action.to_ascii_uppercase(),
+                r.repo,
+                r.repo_id,
+                r.name
+            ),
+        )
+    }
+    fn submit(&self, value: &str) -> Result<()> {
+        let repo = format!("github.com/{}", self.0.repo);
+        self.1.call(
+            &[
+                "secret",
+                "set",
+                self.0.name,
+                "--repo",
+                &repo,
+                "--app",
+                "actions",
+            ],
+            Some(value.as_bytes()),
+        )?;
+        Ok(())
+    }
+    fn confirmed(&self, before: &Observed, after: &Observed) -> bool {
+        after.owner_id == before.owner_id && after.updated > before.updated
+    }
+    fn report(&self) -> Value {
+        json!({"target":"github","private":true})
+    }
+}
+
 fn execute(
     r: &Request,
     op: &impl Editor,
     gh: &impl GitHub,
-    mut unchanged: impl FnMut() -> bool,
-    mut prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
+    unchanged: impl FnMut() -> bool,
+    prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
 ) -> Result<Value> {
-    let mut prepare = || -> Result<_> {
-        let t = &r.target;
-        ensure!(unchanged(), BEFORE);
-        let before = observe(gh, r)?;
-        let identity = locate(op, t, r.item_id)?;
-        ensure!(unchanged(), BEFORE);
-        if r.action == "check" {
-            return Ok((before, identity.version, None));
-        }
-        let action = if before.updated.is_some() {
-            "replace"
-        } else {
-            "create"
-        };
-        ensure!(action == r.action, BEFORE);
-        let suffix = &r.item_id[20..];
-        let read = format!("REVIEW {suffix} {}", identity.version);
-        let label = format!(
-            "github.com/{} (repository ID {}) / Actions / {}",
-            r.repo, r.repo_id, r.name
-        );
-        let answer = prompt(&format!(
-            "1Password account {} / vault {} ({}) / {} ({}) v{} / {} / {}\nRequested {action} at {label}. Read the entire dedicated test item twice. Type {read} (hidden): ",
-            t.account, t.vault, t.vault_id, t.item, r.item_id, identity.version, t.section, t.field
-        ))?;
-        ensure!(answer.as_slice() == read.as_bytes() && unchanged(), BEFORE);
-        let (first, index) = snapshot(op, t, r.item_id, &identity)?;
-        let confirm = format!(
-            "{} {} {} {}",
-            action.to_ascii_uppercase(),
-            r.repo,
-            r.repo_id,
-            r.name
-        );
-        let state = before
-            .updated
-            .map_or_else(|| "absent".into(), |d| format!("last updated {d}"));
-        let answer = prompt(&format!(
-            "Destination {state}. Send one long-lived secret to {label}. Trusted workflows can use it. GitHub may overwrite a concurrent edit. No automatic rollback. Type {confirm} (hidden): "
-        ))?;
-        ensure!(
-            answer.as_slice() == confirm.as_bytes() && unchanged(),
-            BEFORE
-        );
-        let lock = File::open(".")?;
-        lock.try_lock()?;
-        let (last, _) = snapshot(op, t, r.item_id, &identity)?;
-        ensure!(
-            first == last && observe(gh, r)? == before && unchanged(),
-            BEFORE
-        );
-        let secret = first.fields[index].value.as_ref().context(BEFORE)?;
-        ensure!(valid_secret(secret.0.as_bytes()), BEFORE);
-        Ok((before, identity.version, Some((lock, first, index))))
-    };
-    let (before, version, write) = prepare().map_err(|_| anyhow::anyhow!(BEFORE))?;
-    let Some((_lock, source, index)) = write else {
-        return Ok(
-            json!({"target":"github","private":true,"itemVersion":version,
-            "exists":before.updated.is_some(),"valuesRead":false,"valuesVerified":false,"submitted":false}),
-        );
-    };
-    let value = source.fields[index].value.as_ref().context(BEFORE)?;
-    let repo = format!("github.com/{}", r.repo);
-    gh.call(
-        &["secret", "set", r.name, "--repo", &repo, "--app", "actions"],
-        Some(value.0.as_bytes()),
-    )
-    .map_err(|_| anyhow::anyhow!(AFTER))?;
-    drop(source);
-    let after = observe(gh, r).map_err(|_| anyhow::anyhow!(AFTER))?;
-    ensure!(
-        after.owner_id == before.owner_id && after.updated > before.updated && unchanged(),
-        AFTER
-    );
-    Ok(
-        json!({"target":"github","private":true,"itemVersion":version,"submitted":true,
-        "previouslyPresent":before.updated.is_some(),"metadataConfirmed":true,"valuesVerified":false,
-        "valuesRead":true,"vaultChanged":false}),
+    sync::execute(
+        &Actions(r, gh),
+        r.action,
+        &r.target,
+        r.item_id,
+        op,
+        unchanged,
+        prompt,
     )
 }
 

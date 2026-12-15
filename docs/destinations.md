@@ -128,4 +128,4 @@ python3 -I checks/shipkey-worker.py /path/to/bun /path/to/shipkey /path/to/node_
 | 无权限 | 1 | 0 |
 | 首次返回目标不存在，错误码 10007 | 2 | 1 |
 
-目标不存在时，此版本的 Wrangler 在非交互模式下会尝试创建草稿脚本，然后再次提交。拼错目标可能带来额外的云资源变更。DevKey 现有 Workers 检查仍然只处理名称与来源。后续写入需要先核实账号和已存在的脚本身份，禁止隐式创建，单独确认对当前部署的影响。上述实验没有接入 Cloudflare 账号。
+目标不存在时，此版本的 Wrangler 在非交互模式下会尝试创建草稿脚本，然后再次提交。拼错目标可能带来额外的云资源变更。DevKey 的[单项同步](worker-sync.md)会先核实已存在的脚本与部署，并单独确认发布影响。它不调用 Wrangler，也没有创建脚本的路径。上述实验没有接入 Cloudflare 账号。

@@ -6,8 +6,10 @@ use serde::{Deserialize, Deserializer, Serializer};
 pub(in crate::scan::project::vault) mod fields;
 pub(in crate::scan::project::vault) mod github;
 pub(in crate::scan::project::vault) mod migration;
+mod sync;
 #[cfg(test)]
 mod tests;
+pub(in crate::scan::project::vault) mod worker;
 
 const STOP: &str = "Replacement stopped before submission. Check the signed client, account, active item ID, version, single-field structure and confirmations.";
 const UNKNOWN: &str = "Replacement outcome uncertain. Check the item and its history in 1Password. Do not retry automatically.";

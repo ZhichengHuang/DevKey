@@ -543,7 +543,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       push_stages_private_mappings_without_literals_comments_or_source_changes; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
-  for check in github_sync_rejects_noninteractive_checks_and_writes \
+  for check in worker_sync_rejects_noninteractive_checks_and_writes \
+      scan::project::vault::op::replace::worker::tests::worker_sync_pins_mapping_and_cloud_identity \
+      scan::project::vault::op::replace::worker::tests::worker_sync_checks_then_publishes_only_one_reviewed_binding \
+      scan::project::vault::op::replace::worker::tests::worker_sync_refuses_missing_worker_split_draft_collisions_and_state_changes \
+      scan::project::vault::op::replace::worker::tests::worker_sync_never_retries_uncertain_publication \
+      github_sync_rejects_noninteractive_checks_and_writes \
       scan::project::vault::op::replace::github::tests::github_sync_requires_bound_repository_mapping_and_pinned_binary \
       scan::project::vault::op::replace::github::tests::github_sync_checks_metadata_and_requires_two_confirmations_for_a_single_write \
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \

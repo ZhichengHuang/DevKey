@@ -97,6 +97,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 ## 核对 GitHub Actions 和 Workers 名称
 
+参见 source/docs/worker-sync.md。Mac 的 vault sync-worker create 和 replace 会修改已有测试 Worker 的密钥，可能立即改变线上版本。验收请先用文档中的无账号测试。
+
 另见 source/docs/github-sync.md 的隔离回归。Mac 的 vault sync-github create 和 replace 会真实修改个人私有仓库的 Actions 密钥，切勿作为只读验收步骤或用于生产凭据。
 
 先用 source/docs/project-status.md 的 `vault project-status dev` 示例核对两个目标的字段来源。把一个字段放在错误条目中重跑，应能同时定位两个目标里受影响的名称。无需登录或连接网络。

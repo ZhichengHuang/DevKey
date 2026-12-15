@@ -17,7 +17,7 @@ mod review;
 
 const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
 const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
-const USAGE: &str = "vault sync-github check|create|replace ENV REPO REPO_ID NAME FIELD ACCOUNT_ID VAULT_ID ITEM_ID GH_SHA256 | vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault pull-merge-plan ENV TARGET [--shipkey-list] | vault pull-merge ENV TARGET RECOVERY_DIR [--shipkey-list] | vault pull-merge-check|pull-undo ENV TARGET RECOVERY_DIR | vault pull-plan ENV [--shipkey-list] | vault pull-refs|pull-check ENV TARGET [--shipkey-list] | vault project-status ENV | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
+const USAGE: &str = "vault sync-worker check|create|replace ENV WORKER CF_ACCOUNT SCRIPT_TAG NAME FIELD OP_ACCOUNT VAULT_ID ITEM_ID | vault sync-github check|create|replace ENV REPO REPO_ID NAME FIELD ACCOUNT_ID VAULT_ID ITEM_ID GH_SHA256 | vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault pull-merge-plan ENV TARGET [--shipkey-list] | vault pull-merge ENV TARGET RECOVERY_DIR [--shipkey-list] | vault pull-merge-check|pull-undo ENV TARGET RECOVERY_DIR | vault pull-plan ENV [--shipkey-list] | vault pull-refs|pull-check ENV TARGET [--shipkey-list] | vault project-status ENV | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
 const CONFIG: &str = "shipkey.json";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -268,6 +268,16 @@ fn interactive() -> Result<()> {
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
     match args {
+        [action, rest @ ..] if action == "sync-worker" => {
+            interactive()?;
+            #[cfg(target_os = "macos")]
+            return op::replace::worker::run(rest);
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = rest;
+                bail!("Requires macOS and the signed 1Password CLI")
+            }
+        }
         [action, rest @ ..] if action == "sync-github" => {
             interactive()?;
             #[cfg(target_os = "macos")]

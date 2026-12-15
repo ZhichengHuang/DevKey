@@ -189,21 +189,23 @@ fn select(
 
 // A named sync cannot choose a source independently of the reviewed alias.
 #[cfg(any(test, target_os = "macos"))]
-pub(super) fn github_mapping(
+pub(super) fn sync_mapping(
+    kind: &str,
     config: &Value,
     env: &str,
     dest: &str,
     name: &str,
     field: &str,
 ) -> Result<()> {
-    let target = Target::select("github", dest)?;
+    let target = Target::select(kind, dest)?;
     ensure!(
-        name == target.normalize(name)? && !dest.to_ascii_lowercase().ends_with(".git"),
+        name == target.normalize(name)?
+            && (target != Target::GitHub || !dest.to_ascii_lowercase().ends_with(".git")),
         MAPPING
     );
     ensure!(Backend::read(config)? == Backend::Op, MAPPING);
     let plan = plan(config, Backend::Op, env)?;
-    let selected = select(config, Backend::Op, env, &plan, "github", dest, target)?;
+    let selected = select(config, Backend::Op, env, &plan, kind, dest, target)?;
     let index = selected
         .names
         .iter()
