@@ -113,3 +113,19 @@ helper="${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"
 python3 -I checks/sync-selection.py "$helper"
 python3 -I checks/sync-selection.py "$helper" "$(command -v bun)" /path/to/trusted/shipkey
 ```
+
+## 原版 Workers 写入行为对照
+
+[独立实验](../checks/shipkey-worker.py)在普通 Linux 用户的临时目录中运行固定版本的 ShipKey CloudflareTarget.sync 与 Wrangler 4.173.1。只使用虚构字段、临时 HOME、无访问权的测试令牌和本机 HTTP 服务。需要 Python 3、Node.js、Bun、已核实的原版 ShipKey 5f0f7d6 源码和官方 Wrangler。请将以下三个参数换成已核实的绝对路径。
+
+```sh
+python3 -I checks/shipkey-worker.py /path/to/bun /path/to/shipkey /path/to/node_modules/.bin/wrangler
+```
+
+| 回环服务响应 | 提交密钥的请求数 | 提交 Worker 脚本的请求数 |
+| --- | --- | --- |
+| 目标存在 | 1 | 0 |
+| 无权限 | 1 | 0 |
+| 首次返回目标不存在，错误码 10007 | 2 | 1 |
+
+目标不存在时，此版本的 Wrangler 在非交互模式下会尝试创建草稿脚本，然后再次提交。拼错目标可能带来额外的云资源变更。DevKey 现有 Workers 检查仍然只处理名称与来源。后续写入需要先核实账号和已存在的脚本身份，禁止隐式创建，单独确认对当前部署的影响。上述实验没有接入 Cloudflare 账号。

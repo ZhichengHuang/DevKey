@@ -1,6 +1,6 @@
 # Sourced by assemble.sh with errexit and pipefail. All components share one
-# deadline so the 30-minute job still has time to verify the resulting kit.
-match_deadline=$((SECONDS + 720))
+# deadline so the 35-minute job still has time to verify the resulting kit.
+match_deadline=$((SECONDS + 1020))
 
 matching_runs() {
   local workflow="$1" state="$2" run sha filter=""

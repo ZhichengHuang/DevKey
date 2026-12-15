@@ -73,6 +73,7 @@ jobs:
           echo "f6b0aa9a547a3e51c160103e7bc75d5070842e8986d9b134b52d25ee4b70ba34  $tools/codex.tgz" | shasum -a 256 --check
           tar -xzf "$tools/codex.tgz" -C "$tools" codex-aarch64-apple-darwin
           mv "$tools/codex-aarch64-apple-darwin" "$tools/codex"
+          python3 -I checks/plugin-cleanup.py
           PATH="$tools:$PATH" python3 -I checks/codex-plugin.py "$RUNNER_TEMP/cli/debug/devkey"
       - name: Verify the unpacked ad hoc arm64 CLI preview
         run: bash .github/kit/mac-tools.sh
@@ -90,7 +91,7 @@ jobs:
     needs: review-mac
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:

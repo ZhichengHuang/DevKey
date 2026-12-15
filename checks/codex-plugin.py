@@ -1,10 +1,12 @@
 """Install/remove the local instructions in a disposable, model-free Codex home."""
 import base64
+import errno
 import http.server
 import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -275,9 +277,27 @@ def verify(home, helper):
             daemon.wait()
 
 
+def clean_fixture(home):
+    # Codex can finish writing plugin cache entries during teardown. Retry
+    # only this private subtree while its temporary parent is still owned.
+    for attempt in range(6):
+        try:
+            shutil.rmtree(home)
+            return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or attempt == 5:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 if __name__ == "__main__":
     if not __debug__ or os.geteuid() == 0 or len(sys.argv) != 2:
         sys.exit("Run as a regular user: python3 -I checks/codex-plugin.py HELPER")
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="dk-plugin-") as folder:
-        verify(Path(folder).resolve(), Path(sys.argv[1]).resolve(strict=True))
+        home = Path(folder).resolve() / "h"
+        home.mkdir(mode=0o700)
+        try:
+            verify(home, Path(sys.argv[1]).resolve(strict=True))
+        finally:
+            clean_fixture(home)
     print("Verified four Codex skills, explicit need and pair selection, HTTPS request without execution and removal.")
