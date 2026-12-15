@@ -482,6 +482,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   python3 -I checks/project-status.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/vault.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in scanner_accepts_spaced_vault_and_item_titles_from_private_selection \
+      inventory_all_isolates_projects_and_reports_in_requested_order \
+      inventory_all_validates_unselected_rows_and_requires_unambiguous_scope \
+      inventory_all_rejects_truncation_duplicates_and_excessive_input \
       inventory_matches_exact_shipkey_scope_and_refuses_ambiguous_items \
       inspect_reports_only_positions_and_flags_cross_environment_references \
       selection_limits_both_backends_to_reviewed_blank_template_and_preserves_originals \

@@ -89,7 +89,7 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 需要比较多份 .env 或 .dev.vars 时，按 source/docs/push.md 使用虚构示例试跑 push-plan、push-stage 和 push-check。遇到冲突会停止生成。原始配置保留在本地，检查成功也不代表远端值已保存。
 
-只给一次任务准备少量字段时，按 source/docs/vault-review.md 中的临时示例使用 vault select 和 select-check。vault inspect 会在本机读取指定环境文件的内容。vault inventory 可检查已有的 ShipKey 名称清单。上游实际 list 命令会访问已登录的客户端，示例使用虚构数据。不要提供条目内容或值。
+只给一次任务准备少量字段时，按 source/docs/vault-review.md 中的临时示例使用 vault select 和 select-check。vault inspect 会在本机读取指定环境文件的内容。vault inventory 可检查单个环境。已有跨项目名称清单时，vault inventory-all dev prod 按顺序报告当前项目两个环境的缺项。上游实际 list 命令会访问已登录的客户端，示例使用虚构数据。不要提供条目内容或值。
 
 ## 轮换演练
 

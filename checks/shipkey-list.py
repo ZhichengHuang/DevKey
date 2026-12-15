@@ -18,6 +18,10 @@ import {OnePasswordBackend} from "./packages/core/src/backends/onepassword.ts";
 import {BitwardenBackend} from "./packages/core/src/backends/bitwarden.ts";
 const results = [];
 for (const backend of [new OnePasswordBackend(), new BitwardenBackend()]) {
+    if (process.env.ALL) {
+        results.push(await backend.list(undefined, undefined, "Demo Vault"));
+        continue;
+    }
     for (const env of ["dev", "test_2", "prod"]) {
         results.push(await backend.list("example-devkey", env, "Demo Vault"));
     }
@@ -26,7 +30,8 @@ console.log(JSON.stringify(results));
 """
 LIST = """
 import {listCommand} from "./src/commands/list.ts";
-await listCommand.parseAsync(["-e", process.env.STAGE, process.env.REPO], {from:"user"});
+const args = process.env.ALL ? ["--all"] : ["-e", process.env.STAGE];
+await listCommand.parseAsync([...args, process.env.REPO], {from:"user"});
 """
 
 
@@ -75,7 +80,8 @@ def compare(helper, bun, checkout, root):
                                        timeout=90)
 
     results = json.loads(upstream(BACKENDS))
-    assert len(results) == 6
+    batches = json.loads(upstream(BACKENDS, ALL="1"))
+    assert len(results) == 6 and len(batches) == 2
     for i, inventory in enumerate(results):
         work = root / str(i)
         work.mkdir(mode=0o700)
@@ -83,6 +89,9 @@ def compare(helper, bun, checkout, root):
         env = STAGES[i % 3]
         assert len(inventory) == 52
         selection["verify"](helper, work, kind, env, inventory)
+        if env == "dev":
+            selection["verify_all"](helper, work, kind, batches[i // 3],
+                                    upstream(LIST, ALL="1", REPO=str(work)))
         text = upstream(LIST, STAGE=env, REPO=str(work))
         assert text.startswith(b"Found 52 keys:\n\n") and text.count(b"    ") == 52
         res = subprocess.run([helper, "vault", "inventory", env, "--shipkey-list"],
@@ -98,4 +107,5 @@ if __name__ == "__main__":
     paths = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
     with tempfile.TemporaryDirectory() as d:
         compare(*paths, Path(d))
+    print("Verified 520 original ShipKey API and list --all entries across two synthetic inventories.")
     print("Verified original ShipKey list API and CLI with six synthetic inventories and 312 entries.")

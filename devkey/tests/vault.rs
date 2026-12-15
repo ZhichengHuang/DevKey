@@ -1422,3 +1422,157 @@ fn op_list_refuses_pipes_and_unrecognized_options_without_project_changes() {
     assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
     assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
 }
+
+#[test]
+fn inventory_all_isolates_projects_and_reports_in_requested_order() {
+    let p = Project::new();
+    let mut config = sample();
+    for (backend, item) in [
+        ("1password", "Sample Test API"),
+        ("bitwarden", "Sample (Test) [API]"),
+    ] {
+        config["backend"] = json!(backend);
+        p.configure(&config);
+        let text = format!(
+            "Found 8 keys:\n\n  {item} (sample-app.dev)\n    · KEY_NAME\n    · A_CANARY\n  {item} (sample-app.prod)\n    · KEY_NAME\n  Other (sample-app.prod)\n    · A_CANARY\n    · KEY_NAME\n  {item} (Sample-app.test_2)\n    · KEY_NAME\n    · A_CANARY\n  Other (sample-app.qa)\n    · A_CANARY\n"
+        );
+        let args = ["inventory-all", "prod", "test_2", "dev", "--shipkey-list"];
+        let out = p.run(&args, text.as_bytes(), false);
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["completeEnvironments"], 1);
+        assert_eq!(report["ignoredEntries"], 3);
+        for k in [
+            "vaultNameCompared",
+            "changed",
+            "sourceVerified",
+            "valuesVerified",
+        ] {
+            assert_eq!(report[k], false);
+        }
+        let results = &report["environments"];
+        assert_eq!(results[0]["wrongItemPositions"], json!([1]));
+        assert_eq!(results[0]["ambiguousPositions"], json!([2]));
+        assert_eq!(results[1]["missingPositions"], json!([1, 2]));
+        assert_eq!(results[2]["matchedFields"], 2);
+        for (i, count) in [3, 0, 2].into_iter().enumerate() {
+            assert_eq!(results[i]["position"], i + 1);
+            assert_eq!(results[i]["observedEntries"], count);
+        }
+        for name in ["sample-app", "Sample-app", "test_2", item, "Other"] {
+            assert!(!report.to_string().contains(name));
+        }
+        p.run(
+            &["inventory-all", "dev", "--shipkey-list"],
+            text.as_bytes(),
+            true,
+        );
+        assert!(
+            p.run(
+                &["inventory", "dev", "--shipkey-list"],
+                text.as_bytes(),
+                false
+            )
+            .stdout
+            .is_empty()
+        );
+    }
+}
+
+#[test]
+fn inventory_all_validates_unselected_rows_and_requires_unambiguous_scope() {
+    let p = Project::new();
+    let mut config = sample();
+    config["project"] = json!("sample.app");
+    p.configure(&config);
+    let row = |project: &str, field: &str| json!({"vault":"Demo Vault","provider":"Sample Test API","project":project,"env":"dev","field":field});
+    let a = row("sample.app", "A_CANARY");
+    let b = row("sample.app", "KEY_NAME");
+    let foreign = row("sample", "KEY_NAME");
+    let data = serde_json::to_vec(&[&a, &b, &foreign]).unwrap();
+    let args = ["inventory-all", "dev"];
+    let result: Value = serde_json::from_slice(&p.run(&args, &data, true).stdout).unwrap();
+    assert_eq!(result["ignoredEntries"], 1);
+    assert_eq!(result["vaultNameCompared"], true);
+    assert!(p.run(&["inventory", "dev"], &data, false).stdout.is_empty());
+    for (key, bad) in [
+        ("project", "../CANARY"),
+        ("vault", "CANARY"),
+        ("env", "app.dev"),
+        ("value", "CANARY"),
+        ("field", "A=CANARY"),
+        ("provider", "[CANARY]"),
+    ] {
+        let mut invalid = foreign.clone();
+        invalid[key] = json!(bad);
+        let data = serde_json::to_vec(&[&a, &b, &invalid]).unwrap();
+        assert!(p.run(&args, &data, false).stdout.is_empty());
+    }
+    let dup = serde_json::to_vec(&[&a, &b, &foreign, &foreign]).unwrap();
+    assert!(p.run(&args, &dup, false).stdout.is_empty());
+    for cmd in ["inventory-all", "inventory"] {
+        assert!(p.run(&[cmd,"dev","--shipkey-list"],"Found 2 keys:\n\n  Sample Test API (sample.app.dev)\n    · KEY_NAME\n    · A_CANARY\n".as_bytes(),false).stdout.is_empty());
+    }
+}
+
+#[test]
+fn inventory_all_rejects_truncation_duplicates_and_excessive_input() {
+    let p = Project::new();
+    p.configure(&sample());
+    let args = ["inventory-all", "dev", "--shipkey-list"];
+    let empty = p.run(&args, b"No keys found for any project.\n", false);
+    let report: Value = serde_json::from_slice(&empty.stdout).unwrap();
+    assert_eq!(report["environments"][0]["missingPositions"], json!([1, 2]));
+    let text = "Found 3 keys:\n\n  Sample Test API (sample-app.dev)\n    · KEY_NAME\n    · A_CANARY\n  Sample Test API (foreign.dev)\n    · KEY_NAME\n";
+    for bad in [
+        text.trim_end().to_owned(),
+        text.replace("3 keys", "4 keys"),
+        text.replace("foreign", "sample-app"),
+        text.replace("foreign.dev", "foreign.D"),
+        text.replace("KEY_NAME\n", "KEY_NAME=CANARY\n"),
+        format!("{text}  Another (foreign.prod)\n"),
+        "No keys found for sample-app.dev.\n".to_string(),
+        " ".repeat(128 * 1024 + 1),
+    ] {
+        assert!(p.run(&args, bad.as_bytes(), false).stdout.is_empty());
+    }
+    for invalid in [
+        &["inventory-all"][..],
+        &["inventory-all", "--shipkey-list"],
+        &["inventory-all", "dev", "dev"],
+        &["inventory-all", "Prod"],
+        &["inventory-all", "--shipkey-list", "dev"],
+    ] {
+        assert!(p.run(invalid, b"[]", false).stdout.is_empty());
+    }
+    let mut envs = vec![
+        "inventory-all",
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h",
+        "i",
+        "j",
+        "k",
+        "l",
+        "m",
+        "n",
+        "o",
+        "p",
+    ];
+    let report: Value = serde_json::from_slice(&p.run(&envs, b"[]", false).stdout).unwrap();
+    assert_eq!(report["environments"].as_array().unwrap().len(), 16);
+    envs.push("q");
+    assert!(p.run(&envs, b"[]", false).stdout.is_empty());
+    for n in [1024, 1025] {
+        let mut list = format!("Found {n} keys:\n\n  Other (foreign.dev)\n");
+        for i in 0..n {
+            list.push_str(&format!("    · EXTRA_{i}\n"));
+        }
+        let out = p.run(&args, list.as_bytes(), false);
+        assert_eq!(out.stdout.is_empty(), n > 1024);
+    }
+}

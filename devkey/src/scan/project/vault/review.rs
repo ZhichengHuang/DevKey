@@ -6,13 +6,19 @@ use super::*;
 const LIST: &str = "Expected a single-scope ShipKey SecretRef JSON array with names only. Check the selected project, vault, environment and item names.";
 const FILE: &str = "Check the active configuration and a local file for the requested environment. Selection requires a template with at least one field and no values and private output. Existing files are never replaced.";
 
-// Strictly accept only the grouped stdout from ShipKey 5f0f7d6 list -e ENV.
-// It lacks a vault name. Keep the weaker source explicit in the report,
-// never infer an authenticated vault from the local configuration.
-fn grouped<'a>(buf: &'a [u8], project: &str, env: &str) -> Result<Vec<(&'a str, &'a str)>> {
+// The CLI groups by provider *and* project/environment. Preserve the
+// complete tuple until the caller explicitly selects the permitted scopes.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Entry<'a> {
+    project: &'a str,
+    env: &'a str,
+    item: &'a str,
+    field: &'a str,
+}
+
+fn grouped<'a>(buf: &'a [u8], empty_scope: &str) -> Result<Vec<Entry<'a>>> {
     let text = std::str::from_utf8(buf).ok().context(LIST)?;
-    let scope = format!("{project}.{env}");
-    if text == format!("No keys found for {scope}.\n") {
+    if text == format!("No keys found for {empty_scope}.\n") {
         return Ok(vec![]);
     }
     ensure!(text.ends_with('\n') && !text.contains('\r'), LIST);
@@ -29,7 +35,6 @@ fn grouped<'a>(buf: &'a [u8], project: &str, env: &str) -> Result<Vec<(&'a str, 
             && lines.next() == Some(""),
         LIST
     );
-    let suffix = format!(" ({scope})");
     let mut output = Vec::new();
     let mut items = BTreeSet::new();
     let mut title = None;
@@ -37,15 +42,27 @@ fn grouped<'a>(buf: &'a [u8], project: &str, env: &str) -> Result<Vec<(&'a str, 
     for line in lines {
         if let Some(name) = line.strip_prefix("    · ") {
             ensure!(output.len() < count, LIST);
-            output.push((title.context(LIST)?, name));
+            let (item, project, env) = title.context(LIST)?;
+            output.push(Entry {
+                item,
+                project,
+                env,
+                field: name,
+            });
             need_field = false;
         } else {
-            let item = line
+            let (item, scope) = line
                 .strip_prefix("  ")
-                .and_then(|v| v.strip_suffix(&suffix))
+                .and_then(|v| v.strip_suffix(')'))
+                .and_then(|v| v.rsplit_once(" ("))
                 .context(LIST)?;
-            ensure!(!need_field && items.insert(item), LIST);
-            title = Some(item);
+            // The text format does not escape separators. "a.b.dev" might
+            // also mean project "a", environment "b.dev". Require JSON.
+            let (project, env) = scope.split_once('.').context(LIST)?;
+            ensure!(valid_env(env), LIST);
+            let key = (item, project, env);
+            ensure!(!need_field && items.insert(key), LIST);
+            title = Some(key);
             need_field = true;
         }
     }
@@ -53,9 +70,7 @@ fn grouped<'a>(buf: &'a [u8], project: &str, env: &str) -> Result<Vec<(&'a str, 
     Ok(output)
 }
 
-fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
-    let (config, backend) = active()?;
-    let plan = plan(&config, backend, env)?;
+fn read_input() -> Result<Zeroizing<Vec<u8>>> {
     let stdin = std::io::stdin();
     ensure!(!stdin.is_terminal(), LIST);
     let mut buf = Zeroizing::new(Vec::new());
@@ -64,9 +79,58 @@ fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
         .take((LIMIT + 1) as u64)
         .read_to_end(&mut buf)?;
     ensure!(buf.len() <= LIMIT, LIST);
+    Ok(buf)
+}
+
+fn json_entries<'a>(input: &'a Value, config: &Value) -> Result<Vec<Entry<'a>>> {
+    let rows = input.as_array().context(LIST)?;
+    ensure!(rows.len() <= MAX_ROWS, LIST);
+    rows.iter()
+        .map(|row| {
+            ensure!(
+                row.as_object().is_some_and(|m| m.len() == 5) && row["vault"] == config["vault"],
+                LIST
+            );
+            Ok(Entry {
+                project: row["project"].as_str().context(LIST)?,
+                env: row["env"].as_str().context(LIST)?,
+                item: row["provider"].as_str().context(LIST)?,
+                field: row["field"].as_str().context(LIST)?,
+            })
+        })
+        .collect()
+}
+
+fn scoped<'a>(
+    entries: Vec<Entry<'a>>,
+    config: &Value,
+    env: &str,
+) -> Result<Vec<(&'a str, &'a str)>> {
+    entries
+        .into_iter()
+        .map(|row| {
+            ensure!(config["project"] == row.project && env == row.env, LIST);
+            Ok((row.item, row.field))
+        })
+        .collect()
+}
+
+pub(super) fn json_pairs<'a>(
+    input: &'a Value,
+    config: &Value,
+    env: &str,
+) -> Result<Vec<(&'a str, &'a str)>> {
+    scoped(json_entries(input, config)?, config, env)
+}
+
+fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
+    let (config, backend) = active()?;
+    let plan = plan(&config, backend, env)?;
+    let buf = read_input()?;
     let input;
     let pairs = if from_cli {
-        grouped(&buf, config["project"].as_str().context(LIST)?, env)?
+        let scope = format!("{}.{env}", config["project"].as_str().context(LIST)?);
+        scoped(grouped(&buf, &scope)?, &config, env)?
     } else {
         input = draft::unique_json(&buf)?;
         json_pairs(&input, &config, env)?
@@ -76,28 +140,88 @@ fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
     Ok((inventory.report, inventory.unmatched.is_empty()))
 }
 
-pub(super) fn json_pairs<'a>(
-    input: &'a Value,
-    config: &Value,
-    env: &str,
-) -> Result<Vec<(&'a str, &'a str)>> {
-    let rows = input.as_array().context(LIST)?;
-    ensure!(rows.len() <= MAX_ROWS, LIST);
-    let mut pairs = Vec::new();
-    for row in rows {
+// Keep a batch separate from ordinary inventory and project-status. A
+// different project or a missing environment never supplies a local field.
+fn batch(args: &[String]) -> Result<(Value, bool)> {
+    let (envs, from_cli) = match args {
+        [envs @ .., flag] if flag == "--shipkey-list" => (envs, true),
+        _ => (args, false),
+    };
+    ensure!((1..=16).contains(&envs.len()), LIST);
+    let (config, backend) = active()?;
+    let project = config["project"].as_str().context(LIST)?;
+    let mut selected = BTreeMap::new();
+    for env in envs {
         ensure!(
-            row.as_object().is_some_and(|m| m.len() == 5)
-                && row["vault"] == config["vault"]
-                && row["project"] == config["project"]
-                && row["env"] == env,
+            valid_env(env) && selected.insert(env.as_str(), Vec::new()).is_none(),
             LIST
         );
-        pairs.push((
-            row["provider"].as_str().context(LIST)?,
-            row["field"].as_str().context(LIST)?,
-        ));
     }
-    Ok(pairs)
+    // Assignments are project-wide. Valid environment names are ASCII
+    // without escapes, so the longest one bounds both rendered formats.
+    let longest = envs.iter().max_by_key(|env| env.len()).context(LIST)?;
+    let expected = plan(&config, backend, longest)?;
+    let buf = read_input()?;
+    let input;
+    let rows = if from_cli {
+        grouped(&buf, "any project")?
+    } else {
+        input = draft::unique_json(&buf)?;
+        json_entries(&input, &config)?
+    };
+    let mut seen = BTreeSet::new();
+    let mut ignored = 0;
+    for row in rows {
+        // An unrelated entry must still be a well-formed, names-only row.
+        ensure!(
+            draft::valid_name(row.project)
+                && (backend != Backend::Bw || !row.project.contains('.'))
+                && valid_env(row.env)
+                && field_name(row.field)
+                && item_title(row.item, backend)? == row.item
+                && seen.insert(row),
+            LIST
+        );
+        if row.project == project
+            && let Some(bucket) = selected.get_mut(row.env)
+        {
+            bucket.push((row.item, row.field));
+        } else {
+            ignored += 1;
+        }
+    }
+    let mut reports = Vec::new();
+    let mut complete = 0;
+    for (index, env) in envs.iter().enumerate() {
+        let pairs = selected.remove(env.as_str()).context(LIST)?;
+        let observed = pairs.len();
+        let mut result = compare(pairs, backend, &expected, !from_cli)?;
+        result.report["position"] = json!(index + 1);
+        result.report["observedEntries"] = json!(observed);
+        complete += usize::from(result.unmatched.is_empty());
+        reports.push(result.report);
+    }
+    ensure!(active()?.0 == config, LIST);
+    Ok((
+        json!({"environments":reports,"completeEnvironments":complete,
+        "ignoredEntries":ignored,"sourceVerified":false,"valuesVerified":false,
+        "vaultNameCompared":!from_cli,"changed":false}),
+        complete == envs.len(),
+    ))
+}
+
+pub(super) fn inventory_all(args: &[String]) -> Result<()> {
+    let (report, ok) = batch(args).map_err(|_| {
+        anyhow::anyhow!(
+            "Expected 1 to 16 distinct environments and a names-only SecretRef array or complete ShipKey list --all output with --shipkey-list. For dotted 1Password projects use JSON."
+        )
+    })?;
+    println!("{report}");
+    ensure!(
+        ok,
+        "Check missing, misplaced or ambiguous entries in each requested environment."
+    );
+    Ok(())
 }
 
 pub(super) struct Inventory {
@@ -153,7 +277,7 @@ pub(super) fn compare(
 
 pub(super) fn inventory(env: &str, from_cli: bool) -> Result<()> {
     let (report, ok) = compare_list(env,from_cli).map_err(|_| if from_cli {
-        anyhow::anyhow!("Expected only the complete ShipKey list output for the configured project and environment. Verify the vault and account independently.")
+        anyhow::anyhow!("Expected only the complete ShipKey list output for the configured project and environment. Use JSON for dotted 1Password projects. Verify the vault and account independently.")
     }else{anyhow::anyhow!(LIST)})?;
     println!("{report}");
     ensure!(ok, "Check missing, misplaced or ambiguous vault entries.");

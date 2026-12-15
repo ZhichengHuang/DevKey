@@ -88,6 +88,37 @@ def verify(helper, root, backend, env, inventory):
     assert not (root / f".devkey-{env}.{suffix}").exists()
 
 
+def verify_all(helper, root, backend, inventory, text):
+    stages = ("prod", "dev", "test_2")
+    assert len(inventory) == 260
+    assert text.startswith(b"Found 260 keys:\n\n")
+
+    def run(args, data, success):
+        result = subprocess.run([helper, "vault", *args], input=data, env={}, cwd=root,
+                                capture_output=True, timeout=10)
+        assert result.returncode == (0 if success else 1), args
+        assert not any(word in result.stdout + result.stderr for word in
+                       (b"example-devkey", b"Demo Vault", b"DEMO_", b"IGNORED", b"unrelated", b"other"))
+        return result.stdout
+
+    for flags, data in [([], json.dumps(inventory).encode()), (["--shipkey-list"], text)]:
+        assert not run(["inventory", "dev", *flags], data, False)
+        result = json.loads(run(["inventory-all", *stages, *flags], data, True))
+        assert result["completeEnvironments"] == len(result["environments"]) == 3
+        assert result["ignoredEntries"] == 104 and result["vaultNameCompared"] == (not flags)
+        assert not result["sourceVerified"] and not result["valuesVerified"] and not result["changed"]
+        for i, scope in enumerate(result["environments"], 1):
+            assert scope["position"] == i and scope["backend"] == backend
+            assert scope["matchedFields"] == scope["requiredFields"] == scope["observedEntries"] == 52
+            assert scope["vaultNameCompared"] == (not flags)
+
+    # Keep all names and placements intact but move a whole stage to another project.
+    moved = [dict(r, project="other") if r["env"] == "dev" else r for r in inventory]
+    report = json.loads(run(["inventory-all", *stages], json.dumps(moved).encode(), False))
+    assert report["completeEnvironments"] == 2 and report["ignoredEntries"] == 156
+    assert report["environments"][1]["missingPositions"] == list(range(1, 53))
+
+
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
         sys.exit("Run python3 -I checks/vault-selection.py /absolute/path/to/devkey")
@@ -97,4 +128,12 @@ if __name__ == "__main__":
         for stage in ("dev", "test_2", "prod"):
             with tempfile.TemporaryDirectory() as d:
                 verify(binary, Path(d), kind, stage, expected(kind, stage))
+                if stage == "dev":
+                    rows = [r for e in ("dev", "test_2", "prod", "unrelated") for r in expected(kind, e)]
+                    rows.extend(dict(r, project="other", field="IGNORED") for r in expected(kind, "prod"))
+                    text = f"Found {len(rows)} keys:\n\n" + "".join(
+                        f'  {r["provider"]} ({r["project"]}.{r["env"]})\n    · {r["field"]}\n'
+                        for r in rows)
+                    verify_all(binary, Path(d), kind, rows, text.encode())
+    print("Verified 520 multi-project entries on both backends, including 208 out-of-scope entries.")
     print("Verified 312 scoped SecretRefs, six grouped reports, 156 selected fields and 156 cross-environment refusals.")

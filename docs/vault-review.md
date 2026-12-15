@@ -72,14 +72,34 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 shipkey list -e dev | "$helper" vault inventory dev --shipkey-list
 ```
 
-- 仅接受指定项目和环境的原始分组文本，包括总数、空行、分组标题和中点。不要使用 --all、重定向错误输出或加工缩进。条数不符、重复分组、环境不符或输入截断时拒绝。文本没有密钥库名称，vaultNameCompared 为 false。
+- 仅接受指定项目和环境的原始分组文本，包括总数、空行、分组标题和中点。单环境命令不要使用 --all、重定向错误输出或加工缩进。条数不符、重复分组、环境不符或输入截断时拒绝。文本没有密钥库名称，vaultNameCompared 为 false。
 - 已有[后端 list()](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/core/src/backends/types.ts) 返回值时，省略 --shipkey-list。只接受一份 SecretRef JSON 数组，每项恰好包含 vault、provider、project、env、field 五个字符串。这时 vaultNameCompared 为 true。额外的 value、SecretEntry 对象、混合环境及重复条目均会被拒绝。两种格式均限 128 KiB、1024 条。provider 使用实际条目名，1Password 按整理后的标题匹配，Bitwarden 保留括号。
 - missingPositions 表示未找到，wrongItemPositions 表示只存在于错误条目，ambiguousPositions 表示同一配置字段出现在多个条目。这三种情况都会返回非零。位置编号与 inspect 相同。additionalEntries 只是清单中未配置的条目数量，不会触发删除。报告不输出字段名或引用。
 - 两种输入都无法证明来源、完整性、密钥可读性、值正确性或同步状态。sourceVerified 和 valuesVerified 均为 false。检查不能用作授权依据或替代实际凭据验证，务必同时检查管道两端的退出码。
 
+## 一次核对多个环境
+
+用 `vault inventory-all` 检查当前 shipkey.json 的项目。只读已有清单，不会启动密钥库客户端。推荐使用同一密钥库的 SecretRef 数组，结构和大小限制同上。以下示例中的空清单会报告两个环境的所有字段缺失，退出码为 1。
+
+```sh
+printf '[]\n' | "$helper" vault inventory-all dev prod
+```
+
+如需使用上游的 `list --all`，请先确认自己有权限读取整个专用测试库。ShipKey 调用的客户端可能解密其他项目的完整条目，后续过滤无法限制上游读取范围。不要把 `bw list items`、`op item get` 或完整库导出送给 DevKey。
+
+```sh
+set -eo pipefail
+shipkey list --all | "$helper" vault inventory-all dev test_2 prod --shipkey-list
+```
+
+- 指定 1 至 16 个不同的环境，每个名称由 1 至 32 个小写英文字母、数字或下划线组成。项目和环境均要精确匹配。每份清单合计最多 1024 项、128 KiB。即使是不参与比较的项，出现额外字段、格式错误、重复记录或 JSON 库名不符也会拒绝整份清单，不输出报告。
+- 原版文本用点分隔项目和环境，没有转义。两条 inventory 命令都拒绝出现多个点的分组。1Password 项目名带点时请用 JSON，Bitwarden 的项目名不可带点。文本中的 `No keys found for any project.` 按空清单处理。无法从文本判断来源、库名或上游是否实际使用了 --all。
+- environments 按参数顺序排列，position 从 1 开始，observedEntries 是实际收到的条数。每个环境独立核对相同的配置字段。缺少整个环境时仍会报告所有缺项。completeEnvironments 统计没有缺失、错放或重名的环境。任一环境有这些问题时返回非零。其他项目和未指定环境只计入 ignoredEntries，不能补足缺项。
+- 名称检查不验证值、不证明来源或实际同步成功，也不会修改配置。原来的 inventory 和 project-status 仍只接收单一范围。
+
 ## 兼容性验证
 
-用 ShipKey 5f0f7d6 原版 list() 和 list -e 命令，配合仅返回虚构名称的 op 与 bw 测试程序，覆盖 52 个条目、三个环境及两个后端。共核对 312 个 SecretRef 和六份分组输出。[离线复测](../checks/vault-selection.py)使用相同的[基准数据](../checks/fixtures/vault.tsv)，另外检查 156 个选中字段及 156 个错误环境引用。这里未使用真实登录或访问真实密钥库。
+用 ShipKey 5f0f7d6 原版 list() 和 list -e 命令，配合仅返回虚构名称的 op 与 bw 测试程序，覆盖 52 个条目、三个环境及两个后端。共核对 312 个 SecretRef 和六份分组输出。另对照原版 list --all 和后端返回的两份跨项目清单，共 520 项，其中 208 项位于其他项目或环境。[离线复测](../checks/vault-selection.py)使用相同的[基准数据](../checks/fixtures/vault.tsv)，另外检查 156 个选中字段及 156 个错误环境引用。这里未使用真实登录或访问真实密钥库。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test vault --test scan
