@@ -73,6 +73,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       candidate_network_cli_is_read_only_and_rejects_unreviewed_inputs \
       tunnel_login::tests::only_confirmed_absence_in_the_login_domain_counts \
       services::tunnel_login::tests::file_check_is_mode_specific_and_never_follows_links \
+      recovery::tests::live_recovery_names_only_valid_targets_and_distinguishes_simulation \
       services::tests::removal_rechecks_after_bridge_detach_even_when_retrying_without_a_bridge \
       services::removal::tests::removal_checks_original_session_and_requires_a_complete_fresh_receipt \
       services::removal::tests::removal_cannot_reconnect_or_ignore_late_recovery_records \
@@ -92,11 +93,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   # Keep the stop session open across a real, isolated preview restart.
   cargo build --locked --offline --manifest-path devkey/Cargo.toml --bin devkey
-  removal_test=services::removal::tests::removal_survives_real_preview_restart_without_stopping_the_new_process
-  DEVKEY_TEST_REMOVAL_HELPER="$CARGO_TARGET_DIR/debug/devkey" \
-    cargo test --locked --offline --manifest-path devkey/desktop/Cargo.toml --lib \
-    "$removal_test" -- --ignored --exact | tee "$work/removal.log"
-  grep -Fxq "test $removal_test ... ok" "$work/removal.log"
+  bash devkey/check-removal.sh "$CARGO_TARGET_DIR/debug/devkey" | tee "$work/removal.log"
   python3 -I checks/ios-install.py
   echo 'Verified Apple preflight targets, redacted reports and separate custom subdomains.'
   # Use the archived accounts ZIP as data. The phone UI runs headlessly

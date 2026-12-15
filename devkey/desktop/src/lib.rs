@@ -116,7 +116,11 @@ fn describe(system: bool, state: Option<Value>) -> (String, String, Vec<Card>) {
         ))
     }
     let health = if snapshot["recoveryRequired"] == true {
-        "恢复失败 · 请检查网络设置"
+        if system {
+            "恢复失败 · 请核对网络设置"
+        } else {
+            "模拟恢复失败 · 请核对预览目录"
+        }
     } else if snapshot["phoneRevoked"] == true {
         if snapshot["revocationSaved"] == true {
             "手机已撤销"
@@ -136,7 +140,8 @@ fn describe(system: bool, state: Option<Value>) -> (String, String, Vec<Card>) {
     (
         format!("{health}   /   {}", name("project")),
         if snapshot["recoveryRequired"] == true {
-            format!("待恢复 · {}", snapshot["pendingNetwork"])
+            recovery::pending(system, &snapshot)
+                .unwrap_or_else(|| "无法核实待恢复目标，请保留服务与记录并核对版本。".into())
         } else if name("service") == "network-only" {
             "仅网络测试 · 无服务重启权限".into()
         } else {

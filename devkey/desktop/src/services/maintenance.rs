@@ -24,18 +24,7 @@ struct Activity {
 
 fn snapshot(state: &Value, system: bool) -> Result<Activity> {
     let service = state["service"].as_str().ok_or(UNKNOWN)?;
-    let expected = if system {
-        service == "network-only"
-            || (service.starts_with("devkey.test.")
-                && service.len() > "devkey.test.".len()
-                && service.len() <= 90
-                && service
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
-    } else {
-        service == "preview"
-    };
-    if !expected {
+    if !crate::recovery::matches_mode(system, service) {
         return Err(UNKNOWN.into());
     }
     let revoked = state["phoneRevoked"].as_bool().ok_or(UNKNOWN)?;
@@ -88,7 +77,11 @@ fn snapshot(state: &Value, system: bool) -> Result<Activity> {
 pub(super) fn verify_stop(state: &Value, system: bool) -> Result<()> {
     let a = snapshot(state, system)?;
     if a.recovery || a.pending || a.applied > 0 {
-        return Err("网络恢复未完成，已保留服务。请检查 Mac 网络设置。".into());
+        return Err(if system {
+            "网络恢复未完成，已保留服务。请在概览核对目标和初始设置，保留恢复记录，暂勿重启。"
+        } else {
+            "模拟网络恢复未完成，已保留服务。请检查预览目录权限和可用空间，保留恢复记录，无需调整 Mac 网络。"
+        }.into());
     }
     if !a.stopped || a.waiting > 0 || a.active > 0 {
         return Err("尚未确认所有授权和申请已结束，已保留服务。".into());
@@ -166,7 +159,14 @@ fn report(system: bool, observed: Evidence, state: Option<&Value>) -> String {
                     ));
                 }
                 if a.recovery || a.pending || a.applied > 0 {
-                    reasons.push("网络尚未确认恢复，请在 Mac 上核对设置。".into());
+                    reasons.push(
+                        if system {
+                            "网络尚未确认恢复，请在 Mac 上核对设置。"
+                        } else {
+                            "模拟网络尚未确认恢复，请核对预览任务与记录，无需调整 Mac 网络。"
+                        }
+                        .into(),
+                    );
                 }
             }
         }

@@ -343,7 +343,9 @@ cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib services::
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview pause_retry_after_stop
 ```
 
-下列专项测试用独立临时目录启动两个先后运行的普通用户预览进程。第一个停止后重启服务，旧连接必须无法通过复核，第二个进程应保持运行，直到发出新的一次停用请求。不接触已有服务，不注册登录项。请从已核对的源码目录运行。
+### 在预览程序上复测停用和恢复
+
+以下两项专项测试使用普通用户、私有临时目录和独立预览进程，不会注册服务或调整 Mac 的网络配置。请从已核对的源码目录运行。脚本离线复用第一步准备的测试依赖，要求提供可信预览程序的绝对路径。
 
 ```sh
 (
@@ -351,11 +353,15 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test preview pause_retry
   CARGO_TARGET_DIR="$(mktemp -d)"
   export CARGO_TARGET_DIR
   printf '编译目录 %s\n' "$CARGO_TARGET_DIR"
+  cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib --no-run
   cargo build --locked --manifest-path devkey/Cargo.toml --bin devkey
-  DEVKEY_TEST_REMOVAL_HELPER="$CARGO_TARGET_DIR/debug/devkey" \
-    cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib \
-      services::removal::tests::removal_survives_real_preview_restart_without_stopping_the_new_process -- --ignored --exact
+  bash devkey/check-removal.sh "$CARGO_TARGET_DIR/debug/devkey"
 )
 ```
 
-确认输出包含 1 passed。测试进程的临时目录由测试程序回收。上例单独创建的编译目录可在核实后清理。
+在 Apple Silicon 上复测解压后的预览应用时，可将最后一行的参数换成已核对来源、内容和签名的 DevKey.app/Contents/Helpers/devkey 绝对路径。Mac 工作流在解压并检查程序包后使用这个路径复测，随后再核对签名。整包工作流使用包内源码重新构建测试程序。
+
+- 重启测试先停用一个进程，再在原目录启动第二个。旧连接必须无法通过复核，新服务仍在运行，直到收到本次新的停止请求。
+- 网络测试让 MCP 连接保持打开，用临时手机签名和回环加密桥批准一轮模拟操作。DNS、HTTP、HTTPS、SOCKS 和 VPN 分别测试正常停止以及恢复记录无法清理时的停止。后者只在临时预览目录模拟写入受阻。即使目录恢复可写，仍须确认原记录未变、原授权无法再执行、手机查询仍提示需要恢复。手动重试停止后，复核手机可查到本次恢复成功、授权已撤销，断开桥后再用原控制连接核对停止状态。
+
+确认输出包含 2 passed 和十行 Verified preview stop。临时服务目录由测试程序回收，编译目录可在核实后清理。请勿在真实服务目录模拟权限故障。以上测试不能验证 SMAppService 的实际注销、实体手机签名、公网连接或 macOS 的真实网络设置。

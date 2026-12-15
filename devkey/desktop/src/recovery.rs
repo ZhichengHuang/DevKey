@@ -1,7 +1,57 @@
-//! This is a historical note. Current alerts and controls always come from
-//! the live service state, including after a manual retry.
+//! Separate current recovery guidance from the historical startup observation.
 use crate::tasks::Card;
 use serde_json::Value;
+
+pub(crate) fn matches_mode(system: bool, service: &str) -> bool {
+    if system {
+        service == "network-only"
+            || (service.starts_with("devkey.test.")
+                && service.len() > "devkey.test.".len()
+                && service.len() <= 90
+                && service
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+    } else {
+        service == "preview"
+    }
+}
+
+// Never echo unvalidated status JSON or suggest changing a real interface
+// for a simulated operation. The baseline is an expectation, not a reading.
+pub fn pending(system: bool, state: &Value) -> Option<String> {
+    use devkey_protocol::Network;
+    if state["recoveryRequired"] != true
+        || state["stopped"] != true
+        || !matches_mode(system, state["service"].as_str()?)
+    {
+        return None;
+    }
+    let target: Network = serde_json::from_value(state["pendingNetwork"].clone()).ok()?;
+    if !target.valid() {
+        return None;
+    }
+    let (name, baseline) = match &target {
+        Network::Dns { service } => (format!("DNS · {service}"), "自动 DNS"),
+        Network::Vpn { uuid } => (format!("VPN · {uuid}"), "已断开"),
+        Network::Socks { service, port }
+        | Network::Http { service, port }
+        | Network::Https { service, port } => {
+            let proxy = target
+                .operation()
+                .trim_start_matches("network.")
+                .to_ascii_uppercase();
+            (
+                format!("{proxy} · {service} · 127.0.0.1:{port}"),
+                "代理关闭，地址和端口保留",
+            )
+        }
+    };
+    Some(if system {
+        format!("待恢复 · {name}\n请核对初始设置 · {baseline}")
+    } else {
+        format!("模拟待恢复 · {name}\n请检查预览目录权限和可用空间，无需调整 Mac 网络。")
+    })
+}
 
 pub fn note(system: bool, state: &Value) -> Option<Card> {
     let observation = &state["startupRecovery"];
@@ -17,8 +67,7 @@ pub fn note(system: bool, state: &Value) -> Option<Card> {
 fn label(system: bool, state: &Value, observation: &Value) -> Option<String> {
     let service = state["service"].as_str()?;
     if observation["preview"].as_bool()? == system
-        || (system && service != "network-only" && !service.starts_with("devkey.test."))
-        || (!system && service != "preview")
+        || !matches_mode(system, service)
         || observation["at"].as_u64()? == 0
     {
         return None;
@@ -54,6 +103,58 @@ mod tests {
     fn state() -> Value {
         json!({"service":"network-only","startupRecovery":{"operation":"network.vpn",
             "event":"network_restored","preview":false,"at":100,"auditRecorded":true}})
+    }
+
+    #[test]
+    fn live_recovery_names_only_valid_targets_and_distinguishes_simulation() {
+        let mut s = state();
+        s["recoveryRequired"] = json!(true);
+        s["stopped"] = json!(true);
+        let targets: Vec<Value> =
+            serde_json::from_str(include_str!("../../macos/network.example.json")).unwrap();
+        assert_eq!(targets.len(), 5);
+        for target in targets {
+            s["pendingNetwork"] = target.clone();
+            let kind = target["kind"].as_str().unwrap();
+            for system in [false, true] {
+                s["service"] = json!(if system { "network-only" } else { "preview" });
+                let text = pending(system, &s).unwrap();
+                assert!(text.contains(&kind.to_ascii_uppercase()));
+                assert_eq!(text.contains("无需调整 Mac 网络"), !system);
+                assert_eq!(text.contains("请核对初始设置"), system);
+                match kind {
+                    "dns" => assert_eq!(text.contains("自动 DNS"), system),
+                    "vpn" => {
+                        assert!(text.contains(target["uuid"].as_str().unwrap()));
+                        assert_eq!(text.contains("已断开"), system);
+                    }
+                    _ => {
+                        assert!(text.contains(&format!("127.0.0.1:{}", target["port"])));
+                        assert_eq!(text.contains("代理关闭"), system);
+                    }
+                }
+                assert!(pending(!system, &s).is_none());
+            }
+        }
+        for field in ["stopped", "recoveryRequired", "pendingNetwork", "service"] {
+            let mut bad = s.clone();
+            bad[field] = json!("private-field");
+            assert!(pending(true, &bad).is_none());
+            assert!(!crate::describe(true, Some(bad)).1.contains("private-field"));
+        }
+        for target in [
+            json!({"kind":"vpn","uuid":"private-field"}),
+            json!({"kind":"socks","service":"Wi-Fi","port":12}),
+            json!({"kind":"http","service":"Wi-Fi","port":8080,"unexpected":"private-field"}),
+        ] {
+            s["pendingNetwork"] = target;
+            assert!(pending(true, &s).is_none());
+            assert!(
+                !crate::describe(true, Some(s.clone()))
+                    .1
+                    .contains("private-field")
+            );
+        }
     }
 
     #[test]

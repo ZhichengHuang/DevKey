@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 use std::{
     os::unix::{
-        fs::{DirBuilderExt, symlink},
+        fs::{DirBuilderExt, PermissionsExt, symlink},
         net::UnixListener,
     },
     process::{Child, Command, Stdio},
@@ -179,56 +179,259 @@ impl Drop for Preview {
     }
 }
 
-#[test]
-#[ignore = "requires the freshly built, unprivileged preview helper"]
-fn removal_survives_real_preview_restart_without_stopping_the_new_process() {
-    let lab = Lab::new();
-    let helper = PathBuf::from(std::env::var_os("DEVKEY_TEST_REMOVAL_HELPER").unwrap());
-    assert!(helper.is_absolute() && helper.is_file());
-    let command = || {
-        let mut cmd = Command::new(&helper);
+#[path = "../../../../tests/support/mod.rs"]
+mod support;
+
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use devkey_protocol::{Scope, receipt};
+use p256::{ecdsa::SigningKey, elliptic_curve::rand_core::OsRng};
+use std::process::ChildStdout;
+
+impl Lab {
+    fn command(&self) -> Command {
+        let helper = PathBuf::from(std::env::var_os("DEVKEY_TEST_REMOVAL_HELPER").unwrap());
+        assert!(helper.is_absolute() && helper.is_file());
+        let mut cmd = Command::new(helper);
         cmd.env_clear()
-            .env("HOME", &lab.0)
-            .env("DEVKEY_HOME", &lab.0)
-            .current_dir(&lab.0)
+            .env("HOME", &self.0)
+            .env("DEVKEY_HOME", &self.0)
+            .current_dir(&self.0)
             .stdin(Stdio::null())
             .stdout(Stdio::null());
         cmd
-    };
-    // Only public P-256 test points. No real phone or signing operation.
-    let keys = concat!(
-        "BJLZvx6CQxGfyDLE/lU2qqPcZDrakZB6iGuaTpk9eznnLLi2CJhtHSNT3NKGKuDKTlu/s9e4SemZvsEeEdTrbVU=.",
-        "BK06GQDxPNvaD8hJ+5V6oV9ykGlxQoIwBBd4lxlALZFsO5tRERWjfTG/whOuNzcBgG7e4JD1ZDLKLuMW9ilzKdQ="
-    );
-    assert!(
-        command()
-            .args(["init", "LocalPreview", keys])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let status = || crate::request_at(&lab.0, json!({"kind":"status"}));
-    let launch = || {
-        let mut preview = Preview(command().arg("serve").spawn().unwrap());
+    }
+
+    fn init(&self) -> (SigningKey, SigningKey) {
+        let reader = SigningKey::random(&mut OsRng);
+        let approver = SigningKey::random(&mut OsRng);
+        let public =
+            |k: &SigningKey| B64.encode(k.verifying_key().to_encoded_point(false).as_bytes());
+        let keys = format!("{}.{}", public(&reader), public(&approver));
+        assert!(
+            self.command()
+                .args(["init", "LocalPreview", &keys])
+                .status()
+                .unwrap()
+                .success()
+        );
+        (reader, approver)
+    }
+
+    fn status(&self) -> Option<Value> {
+        crate::request_at(&self.0, json!({"kind":"status"}))
+    }
+
+    fn launch(&self) -> Preview {
+        let mut preview = Preview(self.command().arg("serve").spawn().unwrap());
         for _ in 0..250 {
             assert!(preview.0.try_wait().unwrap().is_none());
-            if let Some(reply) = status() {
+            if let Some(reply) = self.status() {
                 assert_eq!(reply["stopped"], false);
+                assert_eq!(reply["service"], "preview");
                 return preview;
             }
             thread::sleep(Duration::from_millis(20));
         }
         panic!("preview did not respond");
-    };
-    let first = launch();
+    }
+
+    fn pipe(&self, args: &[&str]) -> (Preview, BufReader<ChildStdout>) {
+        let mut child = Preview(
+            self.command()
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let output = BufReader::new(child.0.stdout.take().unwrap());
+        (child, output)
+    }
+}
+
+#[test]
+#[ignore = "requires the freshly built, unprivileged preview helper"]
+fn removal_survives_real_preview_restart_without_stopping_the_new_process() {
+    let lab = Lab::new();
+    lab.init();
+    let first = lab.launch();
     let check = || prepare(lab.0.clone(), false, State::Enabled).unwrap();
     let old = check();
-    assert_eq!(status().unwrap()["stopped"], true);
+    assert_eq!(lab.status().unwrap()["stopped"], true);
     drop(first);
-    let _next = launch();
+    let _next = lab.launch();
     assert!(old().is_err());
-    assert_eq!(status().unwrap()["stopped"], false);
+    assert_eq!(lab.status().unwrap()["stopped"], false);
     let fresh = check();
     fresh().unwrap();
-    assert_eq!(status().unwrap()["stopped"], true);
+    assert_eq!(lab.status().unwrap()["stopped"], true);
+}
+
+/// Keep an actual MCP connection open until after desktop shutdown. Dropping
+/// this process early would itself restore the mock network and mask failure.
+struct Mcp {
+    child: Preview,
+    output: BufReader<ChildStdout>,
+}
+impl Mcp {
+    fn call(&mut self, id: u32, name: &str, arguments: Value, deny: bool) -> Value {
+        let message = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments}});
+        writeln!(self.child.0.stdin.as_mut().unwrap(), "{message}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], id);
+        let result = &reply["result"];
+        assert_eq!(result["isError"], deny);
+        if deny {
+            assert!(result.get("structuredContent").is_none());
+            Value::Null
+        } else {
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the freshly built, unprivileged preview helper"]
+fn removal_restores_active_preview_and_confirms_revocation_over_the_encrypted_bridge() {
+    for operation in [
+        "network.dns",
+        "network.http",
+        "network.https",
+        "network.socks",
+        "network.vpn",
+    ] {
+        exercise_stop(operation, false);
+        exercise_stop(operation, true);
+    }
+}
+
+fn exercise_stop(operation: &str, block_cleanup: bool) {
+    let lab = Lab::new();
+    let (reader, approver) = lab.init();
+    assert!(
+        lab.command()
+            .arg("preview-network-examples")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _authority = lab.launch();
+    let (bridge, mut output) = lab.pipe(&["bridge", "0"]);
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let addr: std::net::SocketAddr = line.trim().parse().unwrap();
+    assert!(addr.ip().is_loopback());
+    let pairing = crate::request_at(&lab.0, json!({"kind":"pairing"})).unwrap();
+    let (mac, pin) = pairing.as_str().unwrap().split_once('.').unwrap();
+    let (client, output) = lab.pipe(&["mcp"]);
+    let mut mcp = Mcp {
+        child: client,
+        output,
+    };
+    let task = mcp.call(
+        1,
+        "mac_request_network",
+        json!({"operation":operation,"reason":"Preview maintenance test"}),
+        false,
+    );
+    let scope: Scope = serde_json::from_value(task["scope"].clone()).unwrap();
+    assert_eq!(scope.mac, mac);
+    assert_eq!(scope.operation, operation);
+    let post = |packet: &Value| support::encrypted(pin, addr, packet, 200);
+    let decision = support::signed(&approver, "once", &scope.id, &scope.message("once"));
+    let digest = receipt::digest(&serde_json::from_value(decision.clone()).unwrap());
+    let verify = |state: &str, recovery: &str, stopped: bool| {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let id = format!("{now}:{}:{digest}", uuid::Uuid::new_v4());
+        let reply = post(&support::signed(
+            &reader,
+            receipt::NETWORK_QUERY,
+            &id,
+            &receipt::network_message(mac, &id),
+        ));
+        assert_eq!(reply["preview"], true);
+        assert_eq!(reply["decision"]["id"], scope.id);
+        assert_eq!(reply["decision"]["mac"], mac);
+        assert_eq!(reply["decision"]["digest"], digest);
+        assert_eq!(reply["decision"]["state"], state);
+        assert_eq!(reply["decision"]["stopped"], stopped);
+        assert_eq!(
+            reply["decision"]["recoveryRequired"],
+            recovery == "needsRecovery"
+        );
+        assert_eq!(reply["progress"], json!({"attempt":1,"recovery":recovery}));
+    };
+    assert_eq!(post(&decision)["state"], "active");
+    let applied = mcp.call(
+        2,
+        "mac_perform",
+        json!({"id":scope.id,"callId":"apply"}),
+        false,
+    );
+    assert_eq!(applied["preview"], true);
+    assert_eq!(applied["state"], "applied");
+    assert!(lab.journal().is_file());
+    verify("applied", "pending", false);
+    if block_cleanup {
+        // Only the synthetic private directory changes mode. Keep the
+        // exact journal in place, and let the regular user retry stop.
+        let baseline = fs::read(lab.journal()).unwrap();
+        fs::set_permissions(&lab.0, fs::Permissions::from_mode(0o500)).unwrap();
+        let blocked = prepare(lab.0.clone(), false, State::Enabled);
+        fs::set_permissions(&lab.0, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(blocked,Err(reason) if reason.contains("网络恢复未完成")));
+        verify("revoked", "needsRecovery", true);
+        let snapshot = lab.status().unwrap();
+        assert_eq!(snapshot["recoveryRequired"], true);
+        let hint = crate::describe(false, Some(snapshot)).1;
+        assert!(hint.contains("无需调整 Mac 网络"));
+        assert!(
+            hint.contains(
+                &operation
+                    .trim_start_matches("network.")
+                    .to_ascii_uppercase()
+            )
+        );
+        assert_eq!(fs::read(lab.journal()).unwrap(), baseline);
+        mcp.call(
+            3,
+            "mac_perform",
+            json!({"id":scope.id,"callId":"blocked"}),
+            true,
+        );
+        verify("revoked", "needsRecovery", true);
+        assert_eq!(fs::read(lab.journal()).unwrap(), baseline);
+    }
+    let recheck = prepare(lab.0.clone(), false, State::Enabled).unwrap();
+    assert!(maintenance::absent(&lab.0, "pending-network.json"));
+    verify("revoked", "restored", true);
+    drop(bridge);
+    recheck().unwrap();
+    mcp.call(
+        4,
+        "mac_perform",
+        json!({"id":scope.id,"callId":"again"}),
+        true,
+    );
+    assert!(maintenance::absent(&lab.0, "pending-network.json"));
+    let audit = fs::read_to_string(lab.0.join("audit.jsonl")).unwrap();
+    assert_eq!(audit.matches("network_restored").count(), 1);
+    assert_eq!(
+        audit.matches("recovery_required").count(),
+        usize::from(block_cleanup)
+    );
+    let mode = if block_cleanup {
+        "explicit retry"
+    } else {
+        "normal"
+    };
+    println!(
+        "Verified preview stop for {operation} ({mode}), signed recovery lookup and MCP refusal."
+    );
 }

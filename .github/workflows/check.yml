@@ -89,6 +89,16 @@ jobs:
           kill -0 "$pid"
           test ! -e "$DEVKEY_HOME/control.sock"
           test ! -e "$DEVKEY_HOME/config.json"
+      - name: Verify restart and encrypted recovery receipts with the archived Mac helper
+        env:
+          CARGO_BUILD_TARGET: aarch64-apple-darwin
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          app="$RUNNER_TEMP/installed/DevKey.app"
+          codesign --verify --strict --deep "$app"
+          bash devkey/check-removal.sh "$app/Contents/Helpers/devkey"
+          codesign --verify --strict --deep "$app"
       - name: Check both optional tunnel login items with the archived helper
         run: python3 -I checks/tunnel-login.py "$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
       - name: Verify reminder shutdown and encrypted enrollment with the archived helper
