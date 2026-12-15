@@ -12,7 +12,7 @@ sleep() {
   test "$1" = 30
   case "$scenario" in
     delayed) test "$polls" = 0 ;;
-    lag|never) test "$polls" -lt 3 ;;
+    pending|lag|never) test "$polls" -lt 3 ;;
     *) return 1 ;;
   esac
   polls=$((polls + 1))
@@ -35,7 +35,17 @@ gh() {
         echo '{"workflow_runs":[]}'
         return
       fi
-      if [[ "$scenario" =~ ^(delayed|lag|never)$ && "$polls" == 0 || "$scenario" = timeout ]]; then
+      if [[ "$scenario" == pending && "$polls" -lt 3 ]]; then
+        # Runs serialized by checks-main wait in pending before runner assignment.
+        case "$polls" in
+          0) state=pending ;;
+          1) state=queued ;;
+          2) state=in_progress ;;
+        esac
+        result=null
+      elif [[ "$scenario" == cancelled ]]; then
+        result=cancelled
+      elif [[ "$scenario" =~ ^(delayed|lag|never)$ && "$polls" == 0 || "$scenario" = timeout ]]; then
         state=queued
         result=null
       elif [[ "$scenario" = failure ]]; then result=failure
@@ -51,7 +61,7 @@ gh() {
     *) return 2 ;;
   esac
 }
-for scenario in completed delayed lag never timeout failure fork branch expired duplicate error; do
+for scenario in completed delayed pending lag never timeout cancelled failure fork branch expired duplicate error; do
   work="$base/$scenario"
   mkdir "$work"
   # Execute in a fresh shell so testing the exit status cannot disable errexit.
@@ -66,12 +76,12 @@ for scenario in completed delayed lag never timeout failure fork branch expired 
   code=$?
   set -e
   case "$scenario" in
-    completed|delayed|lag)
+    completed|delayed|pending|lag)
       test "$code" = 0
       read -r run sha artifact hash < "$work/selected"
       test "$run $sha $artifact $hash" = "22 $head 33 $digest"
       if [[ "$scenario" = delayed ]]; then test "$(cat "$work/waited")" = 1; fi
-      if [[ "$scenario" = lag ]]; then test "$(cat "$work/waited")" = 3; fi
+      if [[ "$scenario" = lag || "$scenario" = pending ]]; then test "$(cat "$work/waited")" = 3; fi
       ;;
     *) test "$code" != 0; test ! -e "$work/selected" ;;
   esac

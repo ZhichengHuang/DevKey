@@ -11,7 +11,7 @@ matching_runs() {
     .workflow_runs[] | select(.head_repository.full_name==$repo and .repository.full_name==$repo
       and .path==$path and .head_branch=="main" and (.event=="push" or .event=="workflow_dispatch"))
       | select(if $state=="success" then .conclusion=="success" and .status=="completed"
-        else .conclusion==null and (.status=="in_progress" or .status=="queued") end)
+        else .conclusion==null and (.status=="pending" or .status=="in_progress" or .status=="queued") end)
       | [.id,.head_sha] | @tsv' > "$work/candidates"
   while read -r run sha; do
     [[ "$sha" =~ ^[a-f0-9]{40}$ && "$run" =~ ^[0-9]+$ ]] || exit 1
