@@ -1,0 +1,126 @@
+"""Inspect all five offline plans. --install builds the generated Linux script from a local Git fixture."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+if not __debug__ or sys.argv[1:] not in ([], ["--install"]):
+    sys.exit(__doc__)
+binary = Path(os.environ["CARGO_TARGET_DIR"]).resolve() / "debug/devkey-grant"
+root = Path(__file__).resolve().parents[2]
+route = dict(site="https://accounts.example.org",
+             target=dict(gateway="catalog.example.org", provider="openai", environment="demo",
+                         issuer="11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"))
+data = json.dumps(route)
+owner = base64.urlsafe_b64encode(b"a"*32).decode().rstrip("=")
+parts = ["devkey.cloud.catalog.test.v1", route["site"], "https://catalog.example.org/openai/v1/models",
+         "demo", route["target"]["issuer"]]
+resource = base64.urlsafe_b64encode(hashlib.sha256("\0".join(parts).encode()).digest()).decode().rstrip("=")
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp).resolve()
+    home = work / "home with spaces"
+    home.mkdir(mode=0o700)
+    env = dict(HOME=str(home), PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1",
+               RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(Path.home()/".rustup")),
+               CARGO_HOME=os.environ.get("CARGO_HOME", str(Path.home()/".cargo")),
+               CARGO_NET_OFFLINE="true", SHIPKEY_ENV_KEY="canary", DEVKEY_TOKEN="canary")
+
+    def run(*args, stdin="", fail=False, timeout=20):
+        p = subprocess.run(args, env=env, cwd=work, input=stdin, text=True, capture_output=True, timeout=timeout)
+        assert "canary" not in p.stdout + p.stderr
+        if fail:
+            assert p.returncode != 0 and not p.stdout
+        else:
+            assert p.returncode == 0, (args[0], p.stderr[-500:])
+        return p.stdout.strip()
+
+    pin = "1234567890abcdef"*2+"a"*8
+    if sys.argv[1:]:
+        assert sys.platform == "linux"
+        repo = work / "local source"
+        for folder in ["cloud/src", "cloud/routes/src", "deploy/grant/src"]:
+            shutil.copytree(root/folder, repo/folder)
+        for file in ["cloud/Cargo.toml", "cloud/routes/Cargo.toml", "deploy/grant/Cargo.toml",
+                     "deploy/grant/Cargo.lock", "edge/review-spent.sql"]:
+            (repo/file).parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(root/file, repo/file)
+        run("git","init","-q",repo)
+        git = ["git","-C",repo]
+        run(*git,"add",".")
+        run(*git,"-c","user.name=DevKey","-c","user.email=test@example.org","commit","-qm","fixture")
+        pin = run(*git,"rev-parse","HEAD")
+        # An uncommitted change in the checkout must not be built.
+        (repo/"deploy/grant/src/main.rs").write_text('compile_error!("dirty checkout");')
+    for platform in ["codex","claude","cursor","copilot","generic"]:
+        args = [binary,"cloud-setup","--platform",platform,"--ref",pin]
+        plan = json.loads(run(*args,"--json",stdin=data))
+        script = run(*args,"--script",stdin=data)
+        assert plan["script"].strip() == script
+        assert plan["resource"] == resource and plan["ref"] == pin
+        assert plan["route"] == route and plan["runtimeHosts"] == ["accounts.example.org","catalog.example.org"]
+        assert plan["directory"] == f".devkey-cloud/{pin}-{resource}"
+        assert not any(plan[k] for k in ("enrolled","runtimeChecked","renewsWithoutOwner"))
+        human = run(*args,stdin=data)
+        body = plan["steps"][0]["body"]
+        assert body in human and "client.key" not in human and owner not in human
+        if platform == "cursor":
+            assert json.loads(body) == dict(install="bash .cursor/devkey-setup.sh")
+        elif platform == "copilot":
+            assert "contents: read" in body
+            assert "\n".join(line[10:] for line in body.split("run: |\n")[1].splitlines()) == script
+        else:
+            assert script == body
+        run("bash","-n",stdin=script)
+    for bad in [data + "{}", data.replace('"demo"', '"$(canary)"'), data.replace('"site"', '"site":"canary","site"'),
+                json.dumps(dict(route,owner=owner)), json.dumps(dict(route,secret="canary")), " "*4097+data]:
+        run(*args,"--script",stdin=bad,fail=True)
+    run(*args[:-1],"main",stdin=data,fail=True)
+    run(*args,"--json","--script",stdin=data,fail=True)
+    assert not list(home.iterdir())
+    print("Verified five cloud setup plans, independent route digest and eight input refusals.")
+    if sys.argv[1:]:
+        setup = work/"setup.sh"
+        setup.write_text(script+"\n")
+        base = home/".devkey-cloud"
+        other = work/"other"
+        other.mkdir()
+        base.symlink_to(other)
+        run("bash",setup,"--offline",repo,fail=True)
+        assert not list(other.iterdir())
+        base.unlink()
+        run("bash",setup,"--offline","relative",fail=True)
+        run("bash","-s","--","--offline",repo,stdin=script.replace(pin,"a"*40),fail=True)
+        assert not list(base.iterdir())
+        stage = base/f".build-{pin}-{resource}"
+        stage.mkdir()
+        (stage/"keep").write_text("preexisting")
+        run("bash",setup,"--offline",repo,fail=True)
+        assert (stage/"keep").read_text() == "preexisting"
+        stage.rename(work/"interrupted")
+        assert "No device enrolled." in run("bash",setup,"--offline",repo,timeout=540)
+        slot = home/plan["directory"]
+        assert list(base.iterdir()) == [slot]
+        assert sorted(p.name for p in slot.iterdir()) == ["devkey-grant","route.json"]
+        assert [p.stat().st_mode & 0o777 for p in [slot,slot/"devkey-grant",slot/"route.json"]] == [0o700,0o700,0o600]
+        assert run("bash","-ec",plan["steps"][1]["body"]) == resource
+        client = slot/"devkey-grant"
+        public = (slot/"route.json").read_text()
+        assert json.loads(public) == route
+        profile = run(client,"cloud-profile",owner,stdin=public)
+        assert json.loads(profile) == dict(route,owner=owner)
+        assert json.loads(run(client,"inspect",stdin=profile))["resource"] == resource
+        assert not list(home.rglob("client.key"))
+        before = [(p.stat().st_ino,p.read_bytes()) for p in (client,slot/"route.json")]
+        assert "No device enrolled." in run("bash",setup,"--offline",repo,timeout=540)
+        assert before == [(p.stat().st_ino,p.read_bytes()) for p in (client,slot/"route.json")]
+        assert str(home).encode() not in client.read_bytes()
+        (slot/"route.json").write_text("conflict")
+        run("bash",setup,"--offline",repo,fail=True)
+        assert (slot/"route.json").read_text() == "conflict"
+        assert list(base.iterdir()) == [slot]
+        print("Verified pinned offline Linux installation, identical rebuild, conflict refusal and manual client profile.")

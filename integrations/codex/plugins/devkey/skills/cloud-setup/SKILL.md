@@ -1,0 +1,14 @@
+---
+name: cloud-setup
+description: 仅在用户显式选择时，说明如何为五类 Linux 云开发环境生成 DevKey 的安装计划并核实公开路由。
+---
+
+## 云开发环境安装计划
+
+此入口只提供操作说明。不要运行命令、读取配置、调用 MCP、改写用户环境、连接站点、生成密钥或发起审批。不要向用户索取账号 ID、环境密钥、令牌、私钥、配置原文或截图。
+
+1. 根据本人指定的平台选择 codex、claude、cursor、copilot 或 generic。未指定平台时先确认。此流程只安装独立测试网关客户端，没有远程 Mac 管理权限。需要 Linux、Bash、Git、GNU coreutils、tar、稳定版 Rust 和编译工具。
+2. 引导本人在已核实的 Apple Silicon 独立工具包目录准备 route.json，只含 site、target 及其 gateway、provider、environment、issuer 公钥，按 GRANT.md 的云开发环境章节核对。不要包含 owner 或任何秘密。先核对整包摘要、REVISION 及其对应的公开提交。提供此命令，把 PLATFORM 换成已选平台，提交号由本人本地读取。
+   `./devkey-grant cloud-setup --platform PLATFORM --ref "$(cat REVISION)" < route.json`
+3. 让本人审阅输出的构建来源、域名、环境、路径、脚本及安装位置。Codex 和 Claude 使用环境设置中的初始化脚本，Cursor 合并 install 字段和脚本，Copilot 需审阅默认分支的设置工作流，通用容器运行 Bash 脚本。不要覆盖已有设置。只在可信环境中构建。没有写入长期密钥或自动续期的步骤。
+4. 在新任务用计划里的 cloud-route 命令比对本机公开路由摘要。它不证明连通、设备登记或权限生效。需要申请时，由本人和管理员按 GRANT.md 另行登记普通用户的私有客户端，手机逐次核对。禁止让代理保存或传出设备密钥。使用共享容器或不能隔离用户时止于公开检查。

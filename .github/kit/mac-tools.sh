@@ -4,6 +4,7 @@ set -euo pipefail
 test "$(uname -m)" = arm64
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 python3 -I checks/project-status.py "$RUNNER_TEMP/cli/debug/devkey"
+CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I .github/kit/check-cloud-setup.py
 stage=$(mktemp -d "$RUNNER_TEMP/mac-tools.XXXXXXXX")
 out="$RUNNER_TEMP/verified-tools"
 mkdir "$out"

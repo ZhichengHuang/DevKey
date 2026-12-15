@@ -63,6 +63,73 @@ grant="${CARGO_TARGET_DIR:-$PWD/deploy/grant/target}/release/devkey-grant"
 wrangler secret put GRANT_SEED --config "$config" < "$HOME/devkey-catalog-issuer/issuer.seed"
 ```
 
+## 云开发环境
+
+`cloud-setup` 在本机离线生成 Linux 安装计划。目标是已独立部署的测试模型网关。安装后可以核对路由，按需走下文的客户端登记、手机审批及读取流程。云端容器不会获得管理 Mac、调整本机 VPN、读取 1Password 或直接调用上游的授权。需要 Mac 权限时仍使用本机的 DevKey 和 Codex。
+
+### 在 Mac 生成计划
+
+先核对工具包 SHA-256、REVISION 和公开仓库的对应完整提交。若从源码生成，请先在已验证的仓库根目录运行 `cargo build --release --locked --manifest-path deploy/grant/Cargo.toml`，按上面的指引设置 grant，用 `git rev-parse HEAD` 读取已审阅的提交。下例使用独立工具包目录。
+
+只使用站点管理员另行确认的公开参数创建 route.json。示例中的域名与公钥只供离线演示。不要添加 owner、私钥、账号令牌、Cloudflare 令牌或服务商密钥。发布计划会公开域名、环境、服务商和签发公钥，私有部署请在本地保存。
+
+```json
+{"site":"https://accounts.example.org","target":{"gateway":"catalog.example.org","provider":"openai","environment":"demo","issuer":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}}
+```
+
+```bash
+grant="$PWD/devkey-grant"
+rev="$(cat REVISION)"
+"$grant" cloud-setup --platform codex --ref "$rev" < route.json
+"$grant" cloud-route < route.json
+```
+
+默认打印完整步骤。追加 `--json` 可取得脚本、目录、路由摘要、运行域名和平台配置。追加 `--script` 只打印 Bash 内容。请选择其中一种格式。只接受完整的 40 位小写提交号，生成时不联网确认该提交。安装时只提取指定版本。请从可信渠道核实提交再运行代码。
+
+| platform | 审阅后放置脚本的位置 |
+| --- | --- |
+| codex | Codex Cloud 环境的 Setup script，更新后重新构建容器 |
+| claude | Claude Code 网页云环境的 Setup script，更新后新建会话 |
+| cursor | 将脚本保存为 .cursor/devkey-setup.sh，合并输出的 install 字段 |
+| copilot | 合并输出的工作流到默认分支 .github/workflows/copilot-setup-steps.yml，保留已有步骤和最小权限 |
+| generic | Linux 自定义容器的用户初始化脚本 |
+
+### 部署和验证
+
+使用有 Bash、Git、GNU coreutils、tar、cmp、稳定版 Rust 与编译工具的可信 Linux 环境。在新建的独立目录生成脚本。已有部署请先审阅差异，不要覆盖原设置。示例在下载源码前先让你核对内容。
+
+```bash
+umask 077
+"$grant" cloud-setup --platform codex --ref "$rev" --script < route.json > devkey-setup.sh
+bash -n devkey-setup.sh
+cat devkey-setup.sh
+```
+
+在目标容器执行审阅后的 `bash devkey-setup.sh`，或按平台计划合并。使用单独的 Bash 进程运行，避免继承其他脚本的参数。脚本默认从 github.com/ZhichengHuang/DevKey 拉取固定提交，需要允许 GitHub 与 crates.io 下载。Cargo 严格使用锁文件。若有受信任的本地 Git 仓库及已缓存的依赖，可运行 `bash devkey-setup.sh --offline /absolute/path/to/DevKey`，只使用指定提交，未提交的修改不会进入构建。不要传入工作区外的不明仓库。不要在已注入生产凭据的环境运行构建。
+
+安装目录为当前用户 HOME 下的 `.devkey-cloud/完整提交号-路由摘要`，其中仅有 devkey-grant 和 route.json。后续任务需使用同一用户和 HOME，不能共用带密钥的构建缓存。若平台以 root 构建并以普通用户运行任务，请在普通用户的独立初始化步骤安装。客户端私有目录操作会拒绝 root。脚本不修改 PATH、登录设置或项目指令。
+
+在新任务中运行计划第三步的检查，将输出与 Mac 上的 `cloud-route` 比较。该摘要与站点、网关路径、环境和签发公钥绑定，不包含用户身份。匹配只能证明公开配置一致。实际使用前另行核对运行阶段仅放行自己的账号服务与网关。
+
+### 需要手机审批时
+
+只在本人控制、持久且与不可信任务隔离的环境中继续。共享容器请止于公开路由检查。下文中的 bin 来自计划第三步。本人在可信终端从手机核实本站的账号 ID，设置 OWNER。请使用全新的私有工作目录，避免账号 ID 或设备资料进入项目、构建输出和缓存。
+
+```bash
+umask 077
+grant="$bin/devkey-grant"
+"$grant" cloud-profile "$OWNER" < "$bin/route.json" > profile.json
+"$grant" inspect < profile.json
+```
+
+核对资源摘要和账号，再按下一节用 init 生成本站独立设备，管理员登记公钥。不要复制 Mac 的 client.key。申请仍须本人通过 iPhone 批准，不自动续期。容器退役前先撤销该设备，核实未完成的申请已结束。不要将手机设备密钥或发放密钥配置为环境变量。
+
+### 升级、回滚与卸载
+
+更新提交号或路由会生成独立目录。先在新会话验证，保留原配置以便回滚。同一个位置重新安装时会重建并比对，内容或权限冲突会退出，不覆盖原文件。同一提交和路由的构建使用专属暂存目录，避免临时路径变化影响重复构建。若提示构建正在进行或中断，先核实没有仍在运行的安装进程，再由本人检查并移走对应的 `.build-提交号-路由摘要` 暂存目录。脚本不会接管已有暂存目录。工具链变化也可能影响二进制，请在新环境复核。卸载时移除加入的初始化步骤和平台配置，再移除本人核实过的版本目录。删除客户端文件不会撤销站点授权，先按下文撤销、核实，再清理私有资料。
+
+在 Linux 上可从仓库根目录按「在本地复测」设置 CARGO_TARGET_DIR 并编译，然后执行 `python3 -I .github/kit/check-cloud-setup.py --install`。它在临时仓库用离线依赖实跑安装、重复安装和冲突拒绝。五个平台的计划生成均可离线验证。各托管平台真实新建任务、网络策略与用户权限仍需分别验收。
+
 ## 登记客户端
 
 在用户自己的 Mac 以普通用户按上面的命令编译并设置 grant 变量，**跳过 issuer-key**。手机「独立部署账号设置」复制本站账号 ID。通过可信来源核实站点、环境、网关、服务商及签发公钥，把下方占位符全部换成真实公开值，保存为 profile.json。站点不含末尾斜杠、路径和端口。账号 ID 与签发公钥都是 43 字符无填充 Base64URL。

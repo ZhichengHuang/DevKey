@@ -1,6 +1,7 @@
 //! Operator-assisted enrollment and one bounded read or a separately reviewed paid request. Never print tokens,
 //! client secrets, private keys, raw diagnostics or unfiltered provider data.
 mod cleanup;
+mod cloud_setup;
 mod control;
 mod read;
 use base64::{
@@ -22,7 +23,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -245,6 +246,14 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [mode, options @ ..] if mode == "cloud-setup" => {
+            let plan = cloud_setup::Options::parse(options)?;
+            plan.render(&bounded(io::stdin().lock())?)
+        }
+        [mode] if mode == "cloud-route" => cloud_setup::route(&bounded(io::stdin().lock())?, None),
+        [mode, owner] if mode == "cloud-profile" => {
+            cloud_setup::route(&bounded(io::stdin().lock())?, Some(owner))
+        }
         [mode] if mode == "control-upgrade" => control::upgrade(),
         [mode, role] if mode == "cleanup-query" => Ok(cleanup::query(role)?.into()),
         [mode, role, options @ ..]

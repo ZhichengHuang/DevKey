@@ -60,13 +60,15 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 多个项目可选用 source/docs/codex-plugin.md 中的本地插件。插件只提供操作说明，需另行绑定。安装时保留已核实的 source 目录。
 
+独立工具包中的 devkey-grant 可以生成五种云开发环境的安装计划。参阅 source/deploy/grant/README.md。插件入口为 `$devkey:cloud-setup`。Linux 脚本只安装固定版本的客户端和公开路由，不授予 Mac 管理权限。
+
 新版 Mac 概览支持「手机查找」。更新手机应用，在已验证的对应连接下用系统相机扫描申请码，再点「刷新并查找申请」。详见 source/docs/bridge.md。插件的 `$devkey:approve-link` 只核对当前等待的申请，链接不会批准或执行。
 
 新版插件的 `$devkey:gateway` 用于查询另行接入的本机测试池。独立客户端的配置、公开标记及本次获批读取回执见 source/deploy/grant/README.md。新网关只在已启用的测试来源池模式开放 /healthz，旧网关可能不支持。
 
 尚未安装手机应用时，可在 Codex 选择 `$devkey:app`。在单独核验的 Mac 工具包目录中运行 `./devkey-tunnel app --qr` 也可扫码查看公开指南。实际签名、安装请按 source/docs/apple.md 操作。
 
-如从旧版升级，先结束原任务并确认网络恢复。同步更新 Mac 服务与 MCP 辅助程序，重新生成并合并 codex-config，更新插件至 0.7.0 或合并新版项目说明，重启 Codex。按 source/docs/codex.md 核对空闲连接上的 requestGuard 和结束后的 get_status.finishId。可在包根运行 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager proposals::，验证四个入口、跨连接拒绝、失败预检和只读回执。
+如从旧版升级，先结束原任务并确认网络恢复。同步更新 Mac 服务与 MCP 辅助程序，重新生成并合并 codex-config，更新插件至 0.8.0 或合并新版项目说明，重启 Codex。按 source/docs/codex.md 核对空闲连接上的 requestGuard 和结束后的 get_status.finishId。可在包根运行 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager proposals::，验证四个入口、跨连接拒绝、失败预检和只读回执。
 
 在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，确认 get_deployment 中的 bindingChecked 为 true。旧的 mcp 入口未绑定，仅建议用于只读诊断。预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
 
