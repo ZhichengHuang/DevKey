@@ -3,7 +3,9 @@
 //! Only name inventories and local receipts. No upstream credentials,
 //! provider calls, automatic revocation or proof of a successful deployment.
 use super::*;
+mod link;
 use crate::policy::digest;
+pub(in crate::scan::project::vault) use link::Link;
 use serde::Deserialize;
 use std::path::Path;
 
@@ -13,6 +15,7 @@ const STALE: &str = "Check the private rotation record, project, mode and config
 const STEP: &str = "Unexpected or repeated rotation step. Recheck the run and remaining steps. For target steps supply a complete name inventory.";
 
 struct Destination {
+    dest: String,
     kind: Target,
     index: usize,
     positions: Vec<usize>,
@@ -92,6 +95,7 @@ fn scope(config: &Value, backend: Backend, env: &str, field: &str, manual: bool)
         }
         if !names.is_empty() {
             targets.push(Destination {
+                dest: entry.dest.to_owned(),
                 kind: entry.target,
                 index: entry.index,
                 positions,
@@ -125,6 +129,8 @@ struct Journal {
     run: String,
     binding: String,
     steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed_sync: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,13 +179,24 @@ impl Scope {
         let record: Record = serde_json::from_slice(&data.bytes)?;
         let j = record.journal;
         ensure!(
-            record.version == 1
+            record.version == if j.reviewed_sync.is_some() { 2 } else { 1 }
                 && record.checksum == digest(&serde_json::to_vec(&j)?)
                 && j.binding == self.binding
                 && uuid::Uuid::parse_str(&j.run)?.to_string() == j.run
                 && j.steps.len() <= self.targets.len() + 3,
             STALE
         );
+        if let Some(run) = &j.reviewed_sync {
+            ensure!(
+                uuid::Uuid::parse_str(run)?.to_string() == *run
+                    && self.backend == Backend::Op
+                    && !self.immediate
+                    && (2..=8).contains(&self.targets.len())
+                    && self.targets.iter().all(|t| t.names.len() == 1)
+                    && j.steps.len() >= self.targets.len() + 1,
+                STALE
+            );
+        }
         for (i, step) in j.steps.iter().enumerate() {
             ensure!(self.next(&j.steps[..i]).contains(step), STALE)
         }
@@ -210,7 +227,7 @@ impl Scope {
         } else {
             self.next(steps)
         };
-        json!({
+        let mut report = json!({
             "backend": self.backend.name(),
             "rotator": if self.immediate { "cloudflare" } else { "manual" },
             "accountScope": self.account, "adminField": self.admin,
@@ -219,14 +236,23 @@ impl Scope {
             "next": next, "checklistComplete": next.is_empty(),
             "operatorReported": true, "valuesVerified": false,
             "remoteChangedByDevKey": false
-        })
+        });
+        if let Some(run) = journal.and_then(|j| j.reviewed_sync.as_ref()) {
+            report["reviewedSync"] = json!(run);
+            report["targetEvidence"] = json!("reviewed-metadata");
+        }
+        report
     }
 }
 
 fn persist(journal: Journal, first: bool) -> Result<()> {
     let checksum = digest(&serde_json::to_vec(&journal)?);
     let data = serde_json::to_vec(&Record {
-        version: 1,
+        version: if journal.reviewed_sync.is_some() {
+            2
+        } else {
+            1
+        },
         journal,
         checksum,
     })?;
@@ -259,6 +285,7 @@ pub(in crate::scan::project::vault) fn run(env: &str, field: &str, args: &[Strin
                     run: devkey::random(),
                     binding: plan.binding.clone(),
                     steps: vec![],
+                    reviewed_sync: None,
                 },
                 true,
             )

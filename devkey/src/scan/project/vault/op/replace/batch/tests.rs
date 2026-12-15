@@ -1,5 +1,6 @@
 use super::super::tests::{Fake, ID, OLD, target};
 use super::*;
+mod rotation;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -167,7 +168,7 @@ fn sync_run_fixture_child() {
     let op = Fake {
         mode: match mode.as_str() {
             "stale" => "stale",
-            "version" | "review-version" | "review-race" => "version",
+            "version" | "record-version" | "review-version" | "review-race" => "version",
             "user" | "review-user" => "user",
             _ => "",
         },
@@ -175,7 +176,7 @@ fn sync_run_fixture_child() {
     };
     let changed = matches!(
         mode.as_str(),
-        "version" | "user" | "review-user" | "review-version"
+        "version" | "user" | "review-user" | "review-version" | "record-version"
     );
     if changed {
         op.reads.set(1);
@@ -199,6 +200,9 @@ fn sync_run_fixture_child() {
             |message| {
                 assert!(!changed, "stale source must stop before consent");
                 prompts += 1;
+                if mode == "send-swap" && prompts == 2 {
+                    fs::rename(rotation::FILE, "rot-away")?;
+                }
                 assert!(
                     message.contains(&run)
                         && message.contains(entry.kind)
@@ -215,15 +219,35 @@ fn sync_run_fixture_child() {
         )
     };
     let response = match mode.as_str() {
-        "start" | "broken" | "eight-start" => scope.start(&op, |e| site(e, None)),
+        m if m.starts_with("rotate-") => rotation::step(m, &run),
+        "start-linked" | "start-manual" => {
+            scope.start(&op, Some((&run, mode == "start-manual")), |e| site(e, None))
+        }
+        "start" | "broken" | "eight-start" => scope.start(&op, None, |e| site(e, None)),
         "archive" | "eight-archive" => close(&run, false, |_| panic!()),
         "abandon" => close(&run, true, |_| {
             Ok(Zeroizing::new(format!("ABANDON {run}").into_bytes()))
         }),
         "refuse" => close(&run, true, |_| Ok(Zeroizing::new(vec![]))),
         "status" => review::status(&run),
-        m if m.starts_with("review") => {
-            let result = scope.review(&run, &op, |entry| {
+        m if m.starts_with("review") || m.starts_with("record-") => {
+            let id = if m.starts_with("record-") {
+                let id = if m == "record-wrong" {
+                    devkey::random()
+                } else {
+                    rotation::id()
+                };
+                Some(id)
+            } else {
+                None
+            };
+            let result = scope.review(&run, &op, id.as_deref(), |entry| {
+                if m == "record-swap" && entry.kind == "cloudflare" {
+                    fs::rename(rotation::FILE, "rot-away")?;
+                }
+                if m == "record-blocked" {
+                    panic!("invalid rotation must fail before remote observations");
+                }
                 assert_ne!(m, "review-wrong");
                 if m == "review-race" {
                     op.reads.set(1);
@@ -232,7 +256,7 @@ fn sync_run_fixture_child() {
                     close(&run, false, |_| panic!())?;
                 }
                 let mode = match m {
-                    "review-offline" => "broken",
+                    "review-offline" | "record-offline" => "broken",
                     "review-drift" => "drift",
                     _ => "",
                 };
@@ -241,7 +265,7 @@ fn sync_run_fixture_child() {
                     mode,
                     slot: None,
                 });
-                if m == "review-updated" && entry.kind == "github" {
+                if matches!(m, "review-updated" | "record-updated") && entry.kind == "github" {
                     observed.as_mut().unwrap().fingerprint = hash(&"changed timestamp")?;
                 }
                 Ok(observed)

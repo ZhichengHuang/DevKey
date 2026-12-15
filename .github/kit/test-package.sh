@@ -556,6 +556,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::batch::tests::sync_run_review_refuses_ambiguous_unsafe_or_altered_records_and_supports_v1 \
       scan::project::vault::op::replace::worker::tests::sync_run_worker_metadata_review_detects_deployment_drift_and_refuses_retagging \
       scan::project::vault::op::replace::github::tests::sync_run_github_metadata_review_checks_owner_timestamp_and_inventory_without_writing \
+      scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_checks_all_mappings_modes_and_saved_progress \
+      scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_requires_current_receipts_and_only_advances_targets \
+      scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_rejects_older_unlinked_archived_and_uncertain_sync \
+      scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_rechecks_under_lock_and_records_once_across_processes \
       worker_sync_rejects_noninteractive_checks_and_writes \
       scan::project::vault::op::replace::worker::tests::worker_sync_pins_mapping_and_cloud_identity \
       scan::project::vault::op::replace::worker::tests::worker_sync_test_client_requires_an_explicit_loopback_server \

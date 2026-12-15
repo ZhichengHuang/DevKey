@@ -928,6 +928,15 @@ fn sync_run_rejects_noninteractive_workflows_without_writing_records() {
     for args in [
         vec!["sync-run", "start", "dev", "KEY_NAME"],
         vec!["sync-run", "send", "id", "1"],
+        vec!["sync-run", "start-rotation", "rotation", "dev", "KEY_NAME"],
+        vec![
+            "sync-run",
+            "record-rotation",
+            "rotation",
+            "id",
+            "dev",
+            "KEY_NAME",
+        ],
         vec!["sync-run", "status"],
         vec!["sync-run", "status", "id"],
         vec!["sync-run", "review", "id", "dev", "KEY_NAME"],
@@ -941,6 +950,7 @@ fn sync_run_rejects_noninteractive_workflows_without_writing_records() {
         );
         assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
         assert!(!p.0.join(".devkey-sync.json").exists());
+        assert!(!p.0.join(ROTATION).exists());
     }
 }
 

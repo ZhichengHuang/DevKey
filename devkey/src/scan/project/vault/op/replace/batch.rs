@@ -2,6 +2,7 @@
 //! per command. Never write tokens, values, or digests of secret values.
 use super::*;
 use crate::policy::digest;
+use destination::rotation::Link;
 use std::path::Path;
 
 mod review;
@@ -34,6 +35,8 @@ pub(super) struct Journal {
     targets: Vec<Entry>,
     completed: usize,
     pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotation: Option<Link>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +85,7 @@ fn read_file(name: &str) -> Result<Option<Journal>> {
     let j = record.journal;
     ensure!(
         record.version == j.format_version()
+            && j.rotation.as_ref().is_none_or(Link::valid)
             && j.targets.iter().enumerate().all(|(i, e)| e
                 .receipt
                 .as_ref()
@@ -111,7 +115,9 @@ pub(super) fn available(expected: Option<&Journal>) -> Result<()> {
 
 impl Journal {
     fn format_version(&self) -> u8 {
-        if self.targets.iter().any(|e| e.receipt.is_some()) {
+        if self.rotation.is_some() {
+            3
+        } else if self.targets.iter().any(|e| e.receipt.is_some()) {
             2
         } else {
             1
@@ -174,8 +180,12 @@ impl Journal {
                 json!({"position":i+1,"target":e.kind,"action":e.action,"state":state})
             })
             .collect::<Vec<_>>();
-        json!({"run":self.run,"targets":entries,"completed":self.completed,"next":next,
-            "uncertain":self.pending,"complete":self.done(),"valuesVerified":false})
+        let mut report = json!({"run":self.run,"targets":entries,"completed":self.completed,"next":next,
+            "uncertain":self.pending,"complete":self.done(),"valuesVerified":false});
+        if let Some(link) = &self.rotation {
+            report["linkedRotation"] = json!(link.run);
+        }
+        report
     }
     // Called while holding the same lock as the pre-submit write.
     pub(super) fn complete(&self, receipt: String) -> Result<Value> {
@@ -199,6 +209,9 @@ pub(super) fn arm(journal: Option<&Journal>) -> Result<Option<Journal>> {
         return Ok(None);
     };
     j.current()?;
+    if let Some(link) = &j.rotation {
+        link.unchanged()?;
+    }
     let mut pending = j.clone();
     pending.pending = true;
     pending.save(Some(j))?;
@@ -212,6 +225,7 @@ struct Selection {
 
 struct Scope<'a> {
     config: &'a Value,
+    env: &'a str,
     target: Target<'a>,
     item_id: &'a str,
     binding: String,
@@ -276,6 +290,7 @@ impl<'a> Scope<'a> {
         let binding = hash(&("devkey.sync.v1", dir.dev(), dir.ino(), config, args))?;
         Ok(Self {
             config,
+            env,
             target,
             item_id: item,
             binding,
@@ -286,12 +301,36 @@ impl<'a> Scope<'a> {
         active().is_ok_and(|v| v.0 == *self.config)
     }
 
+    fn mappings(&self) -> BTreeSet<(&str, &str, &str)> {
+        self.entries
+            .iter()
+            .map(|e| {
+                let slot = if e.kind == "github" { 4 } else { 5 };
+                (e.kind, e.args[2].as_str(), e.args[slot].as_str())
+            })
+            .collect()
+    }
     fn start(
         &self,
         op: &impl Editor,
+        rotation: Option<(&str, bool)>,
         mut inspect: impl FnMut(&Selection) -> Result<Value>,
     ) -> Result<Value> {
         available(None)?;
+        let rotation = if let Some((run, manual)) = rotation {
+            let _guard = lock()?;
+            ensure!(self.unchanged(), STOP);
+            Some(Link::prepare(
+                self.config,
+                self.env,
+                self.target.field,
+                run,
+                manual,
+                &self.mappings(),
+            )?)
+        } else {
+            None
+        };
         let identity = locate(op, &self.target, self.item_id)?;
         let mut targets = Vec::new();
         for entry in &self.entries {
@@ -310,7 +349,11 @@ impl<'a> Scope<'a> {
         ensure!(identity == locate(op, &self.target, self.item_id)?, STOP);
         let _guard = lock()?;
         ensure!(self.unchanged(), STOP);
+        if let Some(link) = &rotation {
+            link.unchanged()?;
+        }
         let j = Journal {
+            rotation,
             run: devkey::random(),
             binding: self.binding.clone(),
             source: source(&identity)?,
@@ -337,6 +380,9 @@ impl<'a> Scope<'a> {
                 && self.unchanged(),
             STOP
         );
+        if let Some(link) = &j.rotation {
+            link.unchanged()?;
+        }
         let entry = self.entries.get(j.completed).context(STOP)?;
         ensure!(
             current.kind == entry.kind && current.action == entry.args[0],
@@ -417,17 +463,28 @@ fn close(
 
 #[cfg(target_os = "macos")]
 fn dispatch(args: &[String]) -> Result<Value> {
-    let (step, params) = match args {
+    let (step, rotation, params) = match args {
         [verb] if verb == "status" => {
             return Ok(read()?.map_or_else(|| json!({"run":null}), |j| j.report()));
         }
         [verb, id] if verb == "status" => return review::status(id),
-        [verb, id, params @ ..] if verb == "review" => return review::dispatch(id, params),
+        [verb, id, params @ ..] if verb == "review" => return review::dispatch(id, None, params),
+        [verb, rotation, id, params @ ..] if verb == "record-rotation" => {
+            return review::dispatch(id, Some(rotation), params);
+        }
         [verb, id] if matches!(verb.as_str(), "archive" | "abandon") => {
             return close(id, verb == "abandon", crate::model_key::hidden_prompt);
         }
-        [verb, rest @ ..] if verb == "start" => (None, rest),
-        [verb, id, index, rest @ ..] if verb == "send" => (Some((id, index)), rest),
+        [verb, rest @ ..] if verb == "start" => (None, None, rest),
+        [verb, run, rest @ ..] if verb == "start-rotation" => {
+            let manual = rest.first().is_some_and(|s| s == "--manual");
+            (
+                None,
+                Some((run.as_str(), manual)),
+                &rest[usize::from(manual)..],
+            )
+        }
+        [verb, id, index, rest @ ..] if verb == "send" => (Some((id, index)), None, rest),
         _ => bail!(STOP),
     };
     let (config, _) = active()?;
@@ -439,7 +496,7 @@ fn dispatch(args: &[String]) -> Result<Value> {
         _ => bail!(STOP),
     };
     match step {
-        None => scope.start(&op, |e| handle(e, None)),
+        None => scope.start(&op, rotation, |e| handle(e, None)),
         Some((id, index)) => scope.send(id, index, |e, j| handle(e, Some(j))),
     }
 }
@@ -447,8 +504,10 @@ fn dispatch(args: &[String]) -> Result<Value> {
 #[cfg(target_os = "macos")]
 pub(in crate::scan::project::vault) fn run(args: &[String]) -> Result<()> {
     let report = dispatch(args).map_err(|_| {
-        if matches!(read(),Ok(Some(j)) if j.pending) {
+        if matches!(read(), Ok(Some(j)) if j.pending) {
             anyhow::anyhow!(UNCERTAIN)
+        } else if args.first().is_some_and(|v| matches!(v.as_str(),"record-rotation" | "start-rotation")) {
+            anyhow::anyhow!("Check vault rotation progress and vault sync-run status before retrying. Use the same saved manual rotation and all configured destinations. No automatic rollback.")
         } else {
             anyhow::anyhow!(STOP)
         }

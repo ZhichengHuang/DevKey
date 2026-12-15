@@ -5,7 +5,7 @@ use super::*;
 
 mod status;
 pub(super) use status::run as project_status;
-mod rotation;
+pub(super) mod rotation;
 const LIMIT_TARGETS: usize = 128;
 pub(super) use rotation::run as rotation;
 

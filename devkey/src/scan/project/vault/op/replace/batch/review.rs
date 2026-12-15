@@ -55,6 +55,7 @@ impl Scope<'_> {
         &self,
         run: &str,
         op: &impl Editor,
+        record_rotation: Option<&str>,
         mut inspect: impl FnMut(&Selection) -> Result<Option<Observation>>,
     ) -> Result<Value> {
         let selected = {
@@ -74,6 +75,14 @@ impl Scope<'_> {
             STOP
         );
 
+        let link = if let Some(id) = record_rotation {
+            let link = j.rotation.as_ref().context(STOP)?;
+            ensure!(!selected.archived && j.done() && link.run == id, STOP);
+            link.unchanged()?;
+            Some(link)
+        } else {
+            None
+        };
         // Never call read_item. A user/version mismatch does not prove that a
         // particular field changed. Fail if inventory cannot identify the item.
         let id = locate(op, &self.target, self.item_id)?;
@@ -103,6 +112,19 @@ impl Scope<'_> {
         ensure!(locate(op, &self.target, self.item_id)? == id, STOP);
         let _guard = lock()?;
         ensure!(self.unchanged() && Selected::find(run)? == selected, STOP);
+        if let Some(link) = link {
+            link.unchanged()?;
+            if !attention {
+                link.record(
+                    self.config,
+                    self.env,
+                    self.target.field,
+                    &j.run,
+                    &self.mappings(),
+                )?;
+            }
+            report["rotationRecorded"] = json!(!attention);
+        }
         report["sourceMetadata"] = json!(if source_matches {
             "unchanged"
         } else {
@@ -118,11 +140,15 @@ impl Scope<'_> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn dispatch(run: &str, params: &[String]) -> Result<Value> {
+pub(super) fn dispatch(
+    run: &str,
+    record_rotation: Option<&str>,
+    params: &[String],
+) -> Result<Value> {
     let (config, _) = active()?;
     let scope = Scope::new(&config, params)?;
     let op = client::Op::local(scope.target.account)?;
-    scope.review(run, &op, |entry| match entry.kind {
+    scope.review(run, &op, record_rotation, |entry| match entry.kind {
         "github" => github::review(&config, &entry.args),
         "cloudflare" => worker::review(&config, &entry.args),
         _ => bail!(STOP),

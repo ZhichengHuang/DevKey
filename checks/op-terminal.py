@@ -15,7 +15,8 @@ def verify(helper, project):
     # Always invalid: the all-terminal case must stop before client discovery.
     migration = ("op-reference", "op-undo-reference")
     fields = ("op-add-field", "op-update-field")
-    for action in ("sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+    rotations = ("start-rotation", "record-rotation")
+    for action in (*rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action == "op-replace" else []
         if action in fields:
             extra = ["invalid", "--preserve", "staging"]
@@ -23,6 +24,9 @@ def verify(helper, project):
             extra = ["invalid", str(project)]
         source = [".env.dev"] if action in migration else []
         args = [action, "dev", "KEY_NAME", *source, "invalid", "invalid", *extra]
+        if action in rotations:
+            ids = ["invalid"] * (1 if action == "start-rotation" else 2)
+            args = ["sync-run", action, *ids, "dev", "KEY_NAME", "invalid", "invalid", "invalid"]
         if action == "sync-run":
             args = [action, "start", "dev", "KEY_NAME", "invalid", "invalid", "invalid"]
         if action == "sync-run-review":
@@ -58,6 +62,8 @@ def verify(helper, project):
                     output = result.stderr
                 if mask != 7:
                     assert b"interactive macOS terminal" in output
+                elif sys.platform == "darwin" and action in rotations:
+                    assert b"Check vault rotation progress" in output
                 elif sys.platform == "darwin" and action.startswith("sync-run"):
                     assert b"Check vault sync-run status" in output
                 elif sys.platform == "darwin" and action == "sync-worker":
@@ -94,3 +100,4 @@ if __name__ == "__main__":
     print("Verified seven partial terminal refusals and one invalid scope for Worker sync.")
     print("Verified seven partial terminal refusals and one invalid scope for sync-run.")
     print("Verified 14 partial terminal refusals and two invalid scopes for sync-run review and status.")
+    print("Verified 14 partial terminal refusals and two invalid scopes for linked rotation.")
