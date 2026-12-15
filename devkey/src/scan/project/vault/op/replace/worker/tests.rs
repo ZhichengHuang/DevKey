@@ -197,11 +197,8 @@ fn attempt(action: &str, present: bool, mode: &'static str) -> (Result<Value>, C
     let req = Request::new(&cfg, &values).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let worker = Worker {
-        r: &req,
-        token: Zeroizing::new(TOKEN.as_bytes().to_vec()),
-        server: listener.local_addr().unwrap(),
-    };
+    let mut worker = Worker::new(&req, Zeroizing::new(TOKEN.as_bytes().to_vec()));
+    worker.server = Some(listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel::<()>();
     let server = thread::spawn(move || {
         let mut calls = Calls::default();
@@ -393,5 +390,18 @@ fn worker_sync_never_retries_uncertain_publication() {
         let (res, calls, reads) = attempt("create", false, mode);
         assert_eq!(res.unwrap_err().to_string(), AFTER, "{mode}");
         assert_eq!((calls.writes, reads), (1, 2), "{mode}");
+    }
+}
+
+#[test]
+fn worker_sync_test_client_requires_an_explicit_loopback_server() {
+    let cfg = config();
+    let values = args("check");
+    let req = Request::new(&cfg, &values).unwrap();
+    let mut worker = Worker::new(&req, Zeroizing::new(TOKEN.as_bytes().to_vec()));
+    for server in [None, Some("192.0.2.1:443".parse().unwrap())] {
+        worker.server = server;
+        assert_eq!(worker.call(Call::Service).unwrap_err().to_string(), BEFORE);
+        assert_eq!(worker.call(Call::Put(OLD)).unwrap_err().to_string(), BEFORE);
     }
 }

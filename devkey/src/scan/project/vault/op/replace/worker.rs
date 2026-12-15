@@ -76,7 +76,7 @@ struct Worker<'a> {
     r: &'a Request<'a>,
     token: Zeroizing<Vec<u8>>,
     #[cfg(test)]
-    server: std::net::SocketAddr,
+    server: Option<std::net::SocketAddr>,
 }
 
 enum Call<'a> {
@@ -96,7 +96,16 @@ struct Payload<'a> {
     text: &'a str,
 }
 
-impl Worker<'_> {
+impl<'a> Worker<'a> {
+    fn new(r: &'a Request<'a>, token: Zeroizing<Vec<u8>>) -> Self {
+        Self {
+            r,
+            token,
+            #[cfg(test)]
+            server: None,
+        }
+    }
+
     fn call(&self, call: Call) -> Result<Value> {
         let r = self.r;
         let script = format!("scripts/{}", r.worker);
@@ -124,8 +133,11 @@ impl Worker<'_> {
         let host = "https://api.cloudflare.com";
         #[cfg(test)]
         let host = {
-            ensure!(self.server.ip().is_loopback(), BEFORE);
-            format!("http://{}", self.server)
+            let server = self
+                .server
+                .filter(|a| a.ip().is_loopback())
+                .context(BEFORE)?;
+            format!("http://{server}")
         };
         let config = Agent::config_builder()
             .proxy(None)
@@ -364,9 +376,13 @@ pub(in crate::scan::project::vault) fn run(args: &[String]) -> Result<()> {
     let r = Request::new(&config, args).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let op = client::Op::local(r.target.account).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let prompt = crate::model_key::hidden_prompt;
-    let token=prompt(&format!("Cloudflare {} / Worker {} / tag {} / {} / {}. Enter a short-lived restricted Cloudflare API token for this test (hidden): ",r.account,r.worker,r.tag,r.action,r.name)).map_err(|_|anyhow::anyhow!(BEFORE))?;
+    let message = format!(
+        "Cloudflare {} / Worker {} / tag {} / {} / {}. Enter a short-lived restricted Cloudflare API token for this test (hidden): ",
+        r.account, r.worker, r.tag, r.action, r.name
+    );
+    let token = prompt(&message).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let report = execute(
-        &Worker { r: &r, token },
+        &Worker::new(&r, token),
         &op,
         || active().is_ok_and(|v| v.0 == config),
         prompt,
