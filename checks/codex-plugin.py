@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKET = ROOT / "integrations/codex"
 PLUGIN = MARKET / "plugins/devkey"
 ID = "devkey@devkey-local"
-SKILLS = {f"devkey:{name}": Path(f"skills/{name}/SKILL.md") for name in ("devkey", "keys", "need", "pair", "app")}
-POLICIES = [Path(f"skills/{name}/agents/openai.yaml") for name in ("need", "pair", "app")]
+SKILLS = {f"devkey:{name}": Path(f"skills/{name}/SKILL.md") for name in ("devkey", "keys", "need", "pair", "app", "gateway")}
+POLICIES = [Path(f"skills/{name}/agents/openai.yaml") for name in ("need", "pair", "app", "gateway")]
 OFFLINE = '''model_provider = "devkey-test"
 [model_providers.devkey-test]
 name = "No model requests"
@@ -67,15 +67,20 @@ def inspect(home, env, installed, bound):
             assert skill["enabled"] and skill["pluginId"] == ID
             assert Path(skill["path"]).read_bytes() == (PLUGIN / SKILLS[skill["name"]]).read_bytes()
         servers = send("mcpServerStatus/list", dict(detail="toolsAndAuthOnly"), 3)["data"]
-        assert [s["name"] for s in servers] == (["devkey"] if bound else [])
+        assert sorted(s["name"] for s in servers) == (["devkey", "devkey_grants"] if bound else [])
         if bound:
             thread = send("thread/start", dict(ephemeral=True, cwd=str(home), sandbox="read-only",
                                                 approvalPolicy="never"), 4)["thread"]
-            def call(name, number, **args):
-                result = send("mcpServer/tool/call", dict(threadId=thread["id"], server="devkey",
+            def call(name, number, server="devkey", **args):
+                result = send("mcpServer/tool/call", dict(threadId=thread["id"], server=server,
                                                          tool=name, arguments=args), number)
                 assert not result.get("isError")
                 return json.loads(result["content"][0]["text"])
+            gateway = call("get_deployment", 21, server="devkey_grants")
+            assert gateway == dict(name="Plugin", scope="localTestGrant", pool="test", env="demo",
+                                  profile="openai", profiles=["openai"], audience="https://gateway.example.com",
+                                  approvalMethod="pairedIPhone", paused=False, stopped=False,
+                                  phoneRevoked=False, renewsWithoutOwner=False, returnsCredentials=False)
             info = call("get_deployment", 5)
             assert info["scope"] == "macConnection"
             assert all(info[k] is False for k in ("stopped", "phoneRevoked", "recoveryRequired"))
@@ -135,6 +140,7 @@ def verify_selection(home, env, config, installed):
                 assert prompt in blocks
                 menu = "\n".join(b for b in blocks if b.startswith("<skills_instructions>"))
                 assert "devkey:need" not in menu and "devkey:pair" not in menu and "devkey:app" not in menu
+                assert "devkey:gateway" not in menu
                 assert ("devkey:keys" in menu) == installed
                 chosen = [b for b in blocks if b.startswith("<skill>")]
                 if installed and name:
@@ -251,6 +257,9 @@ def verify(home, helper):
     point = runpy.run_path(str(ROOT / ".github/kit/check-policy.py"))["public_point"]
     keys = ".".join(base64.b64encode(point()).decode() for _ in range(2))
     run(helper, "init", "Plugin", keys)
+    gateway = home / ".devkey/gateway.json"
+    gateway.write_text(json.dumps(dict(environment="demo", host="gateway.example.com", providers=["openai"])))
+    gateway.chmod(0o600)
     network = home / ".devkey/network.json"
     network.write_bytes((ROOT / "devkey/macos/network.example.json").read_bytes())
     network.chmod(0o600)
@@ -265,6 +274,8 @@ def verify(home, helper):
         assert b'"mcp-bound"' in binding
         with config.open("ab") as f:
             f.write(b"\n" + binding)
+            f.write((f'\n[mcp_servers.devkey_grants]\ncommand = {json.dumps(str(helper))}\n'
+                     'args = ["grant-mcp", "demo", "openai", "gateway.example.com"]\n').encode())
         inspect(home, env, True, True)
         remove(cache)
         assert json.loads(run(helper, "codex-doctor"))["status"] == "matched"
@@ -307,4 +318,4 @@ if __name__ == "__main__":
             verify(home, Path(sys.argv[1]).resolve(strict=True))
         finally:
             clean_fixture(home)
-    print("Verified five Codex skills, explicit app, need and pair selection, HTTPS request without execution and removal.")
+    print("Verified six Codex skills, explicit gateway, app, need and pair selection, HTTPS request without execution and removal.")

@@ -209,6 +209,17 @@ with tempfile.TemporaryDirectory() as scratch:
         report = json.loads(run("inspect", data=value))
         version = "v1beta" if provider == "gemini" else "v1"
         audience = f"https://catalog.example.org/{provider}/{version}/models"
+        no_key = root / provider
+        no_key.mkdir(mode=0o700)
+        profile_file = no_key / "client.json"
+        profile_file.write_text(json.dumps(value))
+        profile_file.chmod(0o600)
+        assert json.loads(run("gateway", no_key)) == {
+            "schema": 1, "gateway": "https://catalog.example.org", "environment": "demo",
+            "configuredRoute": {"method": "GET", "url": audience, "provider": provider},
+            "health": None, "origin": "test", "token": None, "routes": [], "credentialsReturned": False
+        }
+        assert list(no_key.iterdir()) == [profile_file]
         data = "\0".join(["devkey.cloud.catalog.test.v1", site, audience, "demo", public])
         resource = base64.urlsafe_b64encode(hashlib.sha256(data.encode()).digest()).decode().rstrip("=")
         assert report == dict(site=site, owner=owner, issuer=public, provider=provider,
@@ -310,6 +321,7 @@ with tempfile.TemporaryDirectory() as scratch:
         path.chmod(mode | 0o040)
         run("public", client, fail=True)
         run("inspect", client, fail=path != key)
+        run("gateway", client, fail=path != key)
         path.chmod(mode)
     os.link(key, root / "link")
     run("public", client, fail=True)
@@ -317,6 +329,11 @@ with tempfile.TemporaryDirectory() as scratch:
     key.rename(root / "original")
     assert run("inspect", client) == run("inspect", data=profile)
     print("Verified offline routing inspection for six providers without device key access.")
+    run("gateway", client)
+    run("gateway", "unknown", client, fail=True)
+    run("gateway", "check", client, "https://canary.example.org", fail=True)
+    run("read", client, "--canary", fail=True)
+    print("Verified six configured routes with no claims of live access or returned credentials.")
     key.symlink_to(root / "original")
     run("public", client, fail=True)
 print("Verified private grant files, pinned enrollment, disabled account and irreversible device revocation.")

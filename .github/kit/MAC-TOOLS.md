@@ -18,6 +18,7 @@ done
 - devkey-tunnel app 离线查看 iPhone 开发安装指引。app --qr 只显示公开指南，app --json 只说明版本支持范围。
 - devkey-tunnel 的隧道命令仅接受带 --private-home 的独立单桥计划，要求配套的 DevKey.app 支持 bridge-check --private。旧版 TCP 登录项需要先停用并迁移。请按 TUNNEL.md 先检查、再做前台验收，最后按需生成用户登录项。前台运行后，verify-https、pair 和 wait-inbox 会访问已核实的计划域名。pair 在本人终端显示二维码，wait-inbox 等待新签名刷新。升级或移除工具前先停用隧道登录项。
 - devkey-accounts 是独立站点管理员工具。先按 ACCOUNTS.md 安装 Node.js 24 和 Wrangler 4.173.1，在工具目录设置 `site="$(pwd -P)/devkey-site"` 与 `admin="$(pwd -P)/devkey-accounts"` 即可跳过两条 cargo build 命令和编译路径设置。再回到完整包的 DevKey 目录，按「本地演练」验证 D1 初始化、批准及撤回。不要将管理程序交给 Codex 或在生产库使用示例 ID。
+- `./devkey-grant gateway DIR` 离线核对模型列表路径。确认域名后可用 `gateway check DIR` 在线查公开标记。另行使用 `read DIR --gateway-report` 会发起新审批和模型读取，详见 GRANT.md。
 - devkey-grant 用于隔离测试池的模型列表申请。请参照 GRANT.md，使用当前目录的绝对路径设置 grant 变量。先执行 `./devkey-grant inspect < profile.json` 离线核对。不要把私钥、授权或用户配置放在本目录。
 - 单次计费生成使用独立的 devkey-grant inspect-text 和 request-text，部署和撤回见 REVIEWED.md。请只用非敏感的测试短句。账号服务可见原文，写入数据库前会加密，服务商可能收费。原审批会话可以在客户端领取前撤回。管理员可按 REVIEWED.md 使用 control-text 生成私有网关初始化、状态、单笔封禁、暂停和按版本恢复的 SQL。旧网关升级用 control-upgrade，状态检查用 check-control，清理核对用 cleanup-query 和 check-cleanup。
 - devkey-stream 用于独立计费网关，步骤见 STREAM.md。请先用 inspect 核对目标，无需签发或使用真实票据。只有另获授权的 send-approved 才能发送请求。此工具不包含签发服务、密钥或默认账号。

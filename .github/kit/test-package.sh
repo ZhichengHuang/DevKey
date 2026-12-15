@@ -198,6 +198,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       account::grants::tests::catalog_review_signs_exact_site_session_and_confirmation \
       account::grants::tests::catalog_review_drops_wrong_owner_background_expiry_and_swapped_ack \
       read::tests::grant_client_rejects_mismatched_identity_audience_and_expiry \
+      read::tests::gateway_marker_is_exact_and_never_echoes_untrusted_data \
+      read::tests::gateway_check_only_gets_the_marker_without_a_key_or_redirect \
       read::tests::grant_client_never_echoes_provider_fields \
       read::tests::retirement_pins_the_full_catalog_ticket_and_enrollment \
       read::tests::enrollment_requires_independently_pinned_owning_site_and_key; do

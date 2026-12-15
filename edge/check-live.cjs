@@ -82,6 +82,29 @@ async function run(provider,registry){
   }
   const edge=launch();
   try{
+    const health="https://"+host+"/healthz";
+    const before=[checks,forwards];
+    async function probe(code,extra={},path=health,method="GET",server=edge) {
+      const r=await server.dispatchFetch(path,{method,headers:{"cf-connecting-ip":"192.0.2.74",...extra}});
+      assert.equal(r.status,code);
+      assert.equal(r.headers.get("cache-control"),"no-store");
+      if(code===200) assert.deepEqual(await r.json(),{service:"devkey-gateway",version:1});
+      else assert(!(await r.text()).includes("synthetic"));
+      assert.deepEqual([checks,forwards],before);
+    }
+    await probe(200);
+    for(const name of ["authorization","x-api-key","cookie","origin","x-goog-api-key"])
+      await probe(400,{[name]:"synthetic"});
+    await probe(404,{},health+"?query");
+    await probe(404,{},health+"/");
+    await probe(404,{},health,"POST");
+    await probe(404,{},"https://other.example.org/healthz");
+    if(provider==="openai"&&!registry){
+      for(const [vars,code] of [[{POOL_ORIGIN:"prod"},404],[{CATALOG_STATE:"disabled"},503]]){
+        const alt=launch(vars);
+        try{await probe(code,{},health,"GET",alt)}finally{await alt.dispose()}
+      }
+    }
     const db=await status.getD1Database("ACCOUNT_DB");
     const sql=(q,...args)=>db.prepare(q).bind(...args).run();
     // Minimal fixture. The kit also runs the issuer against all real migrations.

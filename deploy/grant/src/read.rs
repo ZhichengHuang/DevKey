@@ -50,6 +50,11 @@ impl Transport {
                 .header("accept-encoding", "identity")
                 .header("cache-control", "no-store")
                 .send(bytes),
+            (None, None) if url.ends_with("/healthz") => agent
+                .get(url)
+                .header("accept-encoding", "identity")
+                .header("cache-control", "no-store")
+                .call(),
             (None, Some(token)) => {
                 let mut value = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {token}")))
                     .map_err(|_| DENIED)?;
@@ -197,8 +202,65 @@ fn answer(c: &Claim, bytes: &[u8]) -> Result<String> {
     }
     serde_json::to_string(&a).map_err(|_| LOST)
 }
-pub(super) fn execute(p: &Profile, key: &SigningKey, http: Transport) -> Result<String> {
-    execute_scope(p, key, http, None)
+const UNAVAILABLE: &str = "Gateway health not confirmed. Check the test gateway version, hostname and deployment. No credentials sent.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Health {
+    service: String,
+    version: u8,
+}
+
+fn check_marker(bytes: &[u8]) -> Result<()> {
+    let marker: Health = decode(bytes).map_err(|_| UNAVAILABLE)?;
+    if marker.service != "devkey-gateway" || marker.version != 1 {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
+}
+
+fn configured(p: &Profile) -> Result<serde_json::Value> {
+    if !p.valid() {
+        return Err(INVALID);
+    }
+    Ok(serde_json::json!({
+        "schema":1, "gateway":format!("https://{}", p.target.gateway),
+        "configuredRoute":{"method":"GET","provider":p.target.provider,"url":p.target.audience()},
+        "environment":p.target.environment,"origin":"test","health":null,
+        "routes":[],"token":null,"credentialsReturned":false
+    }))
+}
+
+// Liveness is separate from the authenticated read. Even a genuine response
+// is not evidence of a matching provider, an accessible pool or a valid grant.
+pub(super) fn gateway(p: &Profile, check: bool, http: Transport) -> Result<String> {
+    let mut value = configured(p)?;
+    if check {
+        let url = format!("https://{}/healthz", p.target.gateway);
+        let body = http.call(&url, None, None).map_err(|_| UNAVAILABLE)?;
+        check_marker(&body)?;
+        value["health"] = "up".into();
+    }
+    Ok(value.to_string())
+}
+
+pub(super) fn execute(
+    p: &Profile,
+    key: &SigningKey,
+    http: Transport,
+    report: bool,
+) -> Result<String> {
+    let ids = execute_scope(p, key, http, None)?;
+    if !report {
+        return Ok(ids);
+    }
+    // Only the completed model read can reach here. The bearer has already
+    // been dropped. This receipt grants no rights to subsequent requests.
+    let mut value = configured(p)?;
+    value["routes"] = serde_json::json!([value["configuredRoute"]]);
+    value["token"] = "acceptedForRead".into();
+    value["models"] = serde_json::from_str(&ids).map_err(|_| LOST)?;
+    Ok(value.to_string())
 }
 pub(super) fn execute_scope(
     p: &Profile,
@@ -317,6 +379,84 @@ mod tests {
             key,
         )
     }
+    #[test]
+    fn gateway_marker_is_exact_and_never_echoes_untrusted_data() {
+        check_marker(br#"{"service":"devkey-gateway","version":1}"#).unwrap();
+        for bad in [
+            r#"{"service":"shipkey-gateway","version":1}"#,
+            r#"{"service":"devkey-gateway","version":2}"#,
+            r#"{"service":"devkey-gateway","version":1,"owner":"canary"}"#,
+            r#"{"service":"other","service":"devkey-gateway","version":1}"#,
+            r#"{"service":"devkey-gateway","version":1,"version":1}"#,
+            r#"["devkey-gateway",1]"#,
+            "<html>canary</html>",
+        ] {
+            assert_eq!(check_marker(bad.as_bytes()), Err(UNAVAILABLE));
+        }
+    }
+
+    #[test]
+    fn gateway_check_only_gets_the_marker_without_a_key_or_redirect() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        let (target, _) = target();
+        let p = Profile {
+            site: "https://account.example.com".into(),
+            owner: B64.encode([3; 32]),
+            target,
+        };
+        let good = r#"{"service":"devkey-gateway","version":1}"#;
+        let large = format!("{good}{}", " ".repeat(4097));
+        for (status, extra, body, ok) in [
+            ("200 OK", "", good, true),
+            ("200 OK", "", large.as_str(), false),
+            ("200 OK", "Content-Encoding: gzip\r\n", good, false),
+            ("302 Found", "Location: /canary\r\n", good, false),
+            ("200 OK", "", "canary", false),
+            ("403 Forbidden", "", good, false),
+        ] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = server.local_addr().unwrap();
+            std::thread::scope(|scope| {
+                let peer=scope.spawn(|| {
+                    let (mut socket,_) = server.accept().unwrap();
+                    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut lines=BufReader::new(&socket).lines();
+                    assert_eq!(lines.next().unwrap().unwrap(), "GET /health.example.com/healthz HTTP/1.1");
+                    for header in lines {
+                        let s=header.unwrap().to_ascii_lowercase();
+                        if s.is_empty(){break}
+                        for forbidden in ["authorization", "api-key", "cookie", "sk1.", "canary"] {
+                            assert!(!s.contains(forbidden));
+                        }
+                    }
+                    write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                });
+                let result = gateway(
+                    &p,
+                    true,
+                    Transport {
+                        loopback: Some(addr),
+                    },
+                );
+                if ok {
+                    let info: serde_json::Value = decode(result.unwrap().as_bytes()).unwrap();
+                    assert_eq!(info["health"], "up");
+                    assert!(info["token"].is_null());
+                    assert_eq!(info["routes"], serde_json::json!([]));
+                } else {
+                    assert_eq!(result, Err(UNAVAILABLE));
+                }
+                peer.join().unwrap();
+            });
+            server.set_nonblocking(true).unwrap();
+            assert_eq!(
+                server.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+
     #[test]
     fn grant_client_rejects_mismatched_identity_audience_and_expiry() {
         let (target, k) = target();
@@ -546,13 +686,40 @@ mod tests {
             println!("Verified reviewed client.");
             return;
         }
+        let check = gateway(
+            &profile,
+            true,
+            Transport {
+                loopback: Some(addr),
+            },
+        )
+        .unwrap();
+        let view: serde_json::Value = decode(check.as_bytes()).unwrap();
+        assert_eq!(view["health"], "up");
+        assert!(view["token"].is_null() && view["routes"] == serde_json::json!([]));
+        assert_eq!(view["configuredRoute"]["url"], profile.target.audience());
+        let report = case != "snapshot";
         let ids = execute(
             &profile,
             &key,
             Transport {
                 loopback: Some(addr),
             },
-        );
+            report,
+        )
+        .map(|raw| {
+            if !report {
+                return raw;
+            }
+            let value: serde_json::Value = decode(raw.as_bytes()).unwrap();
+            let mut expected = view.clone();
+            expected["health"] = serde_json::Value::Null;
+            expected["token"] = "acceptedForRead".into();
+            expected["routes"] = serde_json::json!([view["configuredRoute"]]);
+            expected["models"] = value["models"].clone();
+            assert_eq!(value, expected);
+            value["models"].to_string()
+        });
         match std::env::var("DEVKEY_GRANT_TEST_CASE").as_deref() {
             Ok("deny") => assert_eq!(ids.unwrap_err(), DENIED),
             Ok("in-flight") => assert_eq!(ids.unwrap_err(), LOST),

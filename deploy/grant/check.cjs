@@ -131,7 +131,15 @@ async function run(scenario){
       const url="https://"+req.url.slice(1);
       const headers={"cf-connecting-ip":"192.0.2.18"};
       let reply;
-      if(url===audience){
+      if(url==="https://"+target.gateway+"/healthz"){
+        assert.equal(req.method,"GET");
+        assert(!req.headers.authorization&&!req.headers.cookie&&!req.headers["x-api-key"]);
+        assert.equal(sequence.length,0);
+        sequence.push("health");
+        reply=await receive(url,{headers});
+        assert.deepEqual(JSON.parse(reply.body),{service:"devkey-gateway",version:1});
+        assert.equal(calls,0);
+      }else if(url===audience){
         assert.equal(req.method,"GET");assert(req.headers.authorization?.startsWith("Bearer sk1."));
         sequence.push("read");
         const read=()=>receive(url,{headers:{...headers,authorization:req.headers.authorization}});
@@ -192,7 +200,7 @@ async function run(scenario){
           }else await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,claim.device,public_key).run();
         }
         reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
-        if(path==="collect"&&sequence.length===2){
+        if(path==="collect"&&sequence.length===3){
           const claim=await phonePost("grants/next",{});
           assert.deepEqual(claim.target,target);
           const message=["devkey.cloud.catalog.request.v1",site,owner,claim.device,claim.ticket,claim.issued,resource].join("\n");
@@ -250,7 +258,7 @@ async function run(scenario){
     for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
     const [exitCode]=await once(child,"close");
     assert.equal(exitCode,0,"Rust transport test failed after "+sequence.join(","));
-    assert.deepEqual(sequence,approve?["request","collect","collect","read"]:["request","collect","collect"]);
+    assert.deepEqual(sequence,approve?["health","request","collect","collect","read"]:["health","request","collect","collect"]);
     assert.equal(failed,false);
     assert.equal(deniedAfterRevocation,live&&approve);
     assert.equal(calls,Number(approve));

@@ -59,7 +59,13 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     let Some(route) = route else {
         return Response::error("unavailable", 503);
     };
-    if req.method() != Method::Get || !route.matches(req.url()?.as_str()) {
+    // Public liveness only for the test catalog pools. Never invoke the
+    // private status service, select a secret or contact a provider here.
+    let url = req.url()?;
+    let health = pooled
+        && route.expected == devkey_gateway::Pool::Test
+        && url.as_str() == format!("https://{host}/healthz");
+    if req.method() != Method::Get || !(health || route.matches(url.as_str())) {
         return Response::error("not found", 404);
     }
     let h = req.headers();
@@ -87,8 +93,16 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     }
     let auth = Zeroizing::new(h.get("authorization")?);
     let api = Zeroizing::new(h.get("x-api-key")?);
-    let Some(token) = route.provider.credential(auth.as_deref(), api.as_deref()) else {
-        return Response::error("denied", 403);
+    let token = if health {
+        if auth.is_some() || api.is_some() {
+            return Response::error("invalid request", 400);
+        }
+        None
+    } else {
+        let Some(token) = route.provider.credential(auth.as_deref(), api.as_deref()) else {
+            return Response::error("denied", 403);
+        };
+        Some(token)
     };
     let Some(address) = h
         .get("cf-connecting-ip")?
@@ -104,6 +118,9 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     {
         return Response::error("too many requests", 429);
     }
+    let Some(token) = token else {
+        return Response::from_json(&serde_json::json!({"service":"devkey-gateway","version":1}));
+    };
     // Admission never selects a key or provider from untrusted claims.
     if matches!(mode.as_str(), "account-pool" | "account-registry") {
         let Some(service) = live::Service::new(env, &route)? else {

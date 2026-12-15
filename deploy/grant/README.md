@@ -91,6 +91,20 @@ dir="$HOME/devkey-catalog-client"
 wrangler d1 execute "$db" --local --config "$config" --file enroll.sql
 ```
 
+## 核对网关地址与连通性
+
+在自己的 Mac 上使用核验过的工具和已登记的私有目录。下面三条命令相互独立。替换前文的 grant 和 dir，dir 必须是绝对路径。不要将账号配置、完整回执或终端输出粘贴到聊天中。
+
+| 命令 | 实际访问 | 如何判断 |
+| --- | --- | --- |
+| `"$grant" gateway "$dir"` | 离线只读 client.json，不打开 client.key | 查看 gateway、environment 和 configuredRoute，核对域名与完整 GET 路径。health 和 token 为空，routes 为空数组 |
+| `"$grant" gateway check "$dir"` | 确认受信任的域名后，向该站点发一次不带凭据的 HTTPS GET /healthz | health 为 up 仅表示网关标记匹配。不会读取私钥、申请手机审批、验证账号或访问服务商。routes 仍为空 |
+| `"$grant" read "$dir" --gateway-report` | **新申请**。使用私钥签名，经本人在 iPhone 批准后读取一次模型列表 | 通过令牌核验和模型校验后，返回 models、当次实际读取的 routes 和 token 状态 acceptedForRead。该命令不额外探测，health 为空 |
+
+普通 read 仍只输出模型 ID 数组。不要为了看回执而再次读取。报告只记录当次成功使用的地址，不返回密钥，不证明后续请求仍获许可，不适用于计费生成或任意 SDK 请求。拒绝、撤销、超时、响应不匹配或检查失败时退出码非零，不能据此推断请求没有到达。
+
+在线检查只支持本版测试来源的四种池模式。先升级网关并确认域名允许 GET /healthz。旧版、入口路由缺失、证书异常、限流、重定向或非预期响应都可能导致检查失败。不会跟随重定向或改换目标。接收标记不能替代核对域名、部署和签发公钥。
+
 ## 读取和撤销
 
 在 Mac 运行 `"$grant" read "$dir"`，保持终端开启。手机前台登录本站，打开「查看云端模型申请」。核实站点、设备、环境、完整路径及两端核对码，确认后用生物识别签名。陌生请求直接拒绝。当前没有云端申请推送。终端标准输出仅含模型 ID 数组，标准错误含核对信息，请勿公开日志。

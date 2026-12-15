@@ -20,9 +20,9 @@
 
 在「接入设置 → 接入 Codex」中，预览模式点「复制 Codex 配置」，系统模式用[已审查的策略摘要](docs/install.md#用已审查的摘要生成配置)点「核对策略并复制配置」。日常可直接点 [Codex 接入自检](docs/codex.md#日常接入自检)，普通用户即可检查配置文件和本机服务。重新连接时若项目、配对公钥或目标策略发生变化，Codex 会在加载工具前停止。原有 mcp 配置仍可使用，建议重新复制。升级后可用 [codex-check 核对 Codex 实际配置](docs/codex.md#核对-codex-实际配置)。
 
-多个项目可按需使用[本地 Codex 插件](docs/codex-plugin.md)。在 Codex 中用 `$devkey:app` 查看手机安装指引，或在独立工具包目录运行 [./devkey-tunnel app --qr](deploy/tunnel/README.md#查看-iphone-安装指南) 显示公开指南二维码。用 `$devkey:pair` 查看配对指引，`$devkey:keys` 查看权限，`$devkey:need` 只申请一项操作，`$devkey:devkey` 处理完整测试和恢复。插件提供操作说明，Mac 服务仍需独立绑定。接入后可先让 Codex [只读检查当前权限](docs/codex.md#只读检查)。get_deployment 核对项目和服务状态，list_capabilities 按目标显示风险和审批上限，get_status 查询当前连接的申请及剩余次数。以上查询沿用 ShipKey 工具名，作用范围为本机 DevKey 服务。
+多个项目可按需使用[本地 Codex 插件](docs/codex-plugin.md)。在 Codex 中用 `$devkey:app` 查看手机安装指引，或在独立工具包目录运行 [./devkey-tunnel app --qr](deploy/tunnel/README.md#查看-iphone-安装指南) 显示公开指南二维码。用 `$devkey:gateway` 核对已接入的本机测试池或查看[独立网关检查说明](deploy/grant/README.md#核对网关地址与连通性)，`$devkey:pair` 查看配对指引，`$devkey:keys` 查看权限，`$devkey:need` 只申请一项操作，`$devkey:devkey` 处理完整测试和恢复。插件提供操作说明，Mac 服务仍需独立绑定。接入后可先让 Codex [只读检查当前权限](docs/codex.md#只读检查)。get_deployment 核对项目和服务状态，list_capabilities 按目标显示风险和审批上限，get_status 查询当前连接的申请及剩余次数。以上查询沿用 ShipKey 工具名，作用范围为本机 DevKey 服务。
 
-插件 0.5.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
+插件 0.6.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
 
 同时收到多条申请时，可在 iPhone 上按[核对码选择任务](docs/bridge.md#按核对码选择申请)，再核实完整编号、目标和理由。详情会显示[审批倒计时](docs/bridge.md#审批倒计时与切换应用)。切到后台后要重新刷新，当前申请到期不会自动选中下一条。如果手机没有收到审批回复，点[核实上次决定](docs/bridge.md#核实上次决定)，可以在 Codex 结束任务后短时间内核对 Mac 收到的决定。已经处理了下一条申请时，可从[最近决定](docs/bridge.md#在手机核实最近决定)选回原记录，或[只看未确认送达](docs/bridge.md#筛选未确认送达的决定)。确认送达后仍需核实当前授权和执行结果。默认打开连接设置即清空查询入口。可选择[切换时按连接保留最近决定](docs/bridge.md#切换连接时保留最近决定)，仅存于内存，每条连接最多 8 项，每项最多 10 分钟。网络测试可[在手机核对网络恢复](docs/bridge.md#在手机核对网络恢复)，区分模拟与系统设置。
 

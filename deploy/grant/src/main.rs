@@ -22,7 +22,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | read DIR | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -252,6 +252,18 @@ fn run() -> Result<String> {
         {
             cleanup::check(role, &bounded(io::stdin().lock())?, !options.is_empty())
         }
+        [mode, tail @ ..] if mode == "gateway" => {
+            // Both modes load only the configured public route. No device key.
+            let (path, check) = match tail {
+                [path] => (path, false),
+                [flag, path] if flag == "check" => (path, true),
+                _ => return Err(USAGE),
+            };
+            let dir = Path::new(path);
+            directory(dir, false)?;
+            let p: Profile = decode(&load(&dir.join("client.json"))?)?;
+            read::gateway(&p, check, read::Transport::default())
+        }
         [mode] if mode == "inspect" => Profile::inspect(&bounded(io::stdin().lock())?),
         [mode, path] if mode == "inspect" => {
             let dir = Path::new(path);
@@ -305,6 +317,7 @@ fn run() -> Result<String> {
         }
         [mode, path, tail @ ..]
             if (tail.is_empty() && matches!(mode.as_str(), "init" | "public" | "read"))
+                || (mode == "read" && tail == ["--gateway-report"])
                 || (mode == "request-text" && tail.len() == 2) =>
         {
             let dir = Path::new(path);
@@ -343,7 +356,7 @@ fn run() -> Result<String> {
                 };
                 read::execute_scope(&profile, &key, read::Transport::default(), Some(generation))
             } else if mode == "read" {
-                read::execute(&profile, &key, read::Transport::default())
+                read::execute(&profile, &key, read::Transport::default(), !tail.is_empty())
             } else {
                 serde_json::to_string(&Enrollment::new(&profile, &key)?).map_err(|_| INVALID)
             }
