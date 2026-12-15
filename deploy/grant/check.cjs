@@ -14,8 +14,8 @@ const b64=bytes=>Buffer.from(bytes).toString("base64url");
 const hash=(...parts)=>{const h=createHash("sha256");for(const p of parts)h.update(p);return b64(h.digest())};
 const issuer=generateKeyPairSync("ed25519"),signer=generateKeyPairSync("ed25519");
 const [accounts,edge,mode]=process.argv.slice(2);
-const live=mode==="--live"||mode==="--reviewed";
-assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --live or --reviewed");
+const live=mode==="--live"||mode==="--reviewed"||mode==="--recovery";
+assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --live, --recovery or --reviewed");
 // Match only the non-iOS fixture in phone/src/lib.rs.
 function testPhone(){
   const crypto=require("node:crypto"),ec=crypto.createECDH("prime256v1"),d=Buffer.alloc(32,8);
@@ -58,7 +58,8 @@ async function run(scenario){
   const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
   const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
-  const approve=scenario!=="deny";
+  const recovering=scenario.startsWith("recover-");
+  const approve=scenario!=="deny"&&scenario!=="recover-deny";
   const inFlight=scenario==="in-flight";
   const shared={ACCOUNT_SITE:site,GATEWAY_HOST:target.gateway,ENVIRONMENT:target.environment,
     PROVIDER:target.provider,POOL_ISSUER_ED25519:target.issuer};
@@ -152,7 +153,7 @@ async function run(scenario){
         reply=await read();
         assert.equal(reply.status,inFlight?403:200);
         if(live){
-          if(scenario==="logout"||scenario.startsWith("provider-"))assert.equal((await phonePost("logout",{})).signed_out,true);
+          if(recovering||scenario==="logout"||scenario.startsWith("provider-"))assert.equal((await phonePost("logout",{})).signed_out,true);
           if(scenario==="sessions"){
             const other=await otherSession(false);
             await phonePost("revoke-session",{session_id},false,other);
@@ -224,10 +225,19 @@ async function run(scenario){
           assert.equal(ack.state,approve?"approved":"denied");
         }
       }
+      // Discard the actual Worker reply after it committed. A second pickup
+      // after a lost token must be rejected by the account Worker.
+      if(scenario==="recover-token"&&sequence.length===5){
+        assert.equal(reply.status,403);
+        res.writeHead(403);res.end("denied");return;
+      }
       assert.equal(reply.status,inFlight&&url===audience?403:200);
       if(reply.status===403)assert.equal(reply.body.toString("utf8"),"denied");
       else assert.equal(reply.type?.split(";")[0],"application/json");
       assert(reply.body.length>0);
+      if(recovering&&({"recover-ack":2,"recover-pending":3,"recover-token":4,"recover-read":5})[scenario]===sequence.length){
+        res.writeHead(503);res.end("simulated reply loss");return;
+      }
       res.writeHead(reply.status,{"content-type":reply.type||"text/plain","cache-control":"no-store","content-length":reply.body.length});
       res.end(reply.body);
     }catch(e){
@@ -250,6 +260,14 @@ async function run(scenario){
     await (await runtime.getKVNamespace("POOL_STORE","gateway")).put("pools",envelope);
     if(!live)await (await runtime.getKVNamespace("REVOCATIONS","gateway")).put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
     server.listen(0,"127.0.0.1");await once(server,"listening");
+    if(recovering){
+      await require("./recovery.cjs")({scenario,server,cli,profile:{site,owner,target},compile,sequence,
+        state:()=>({code,gid,calls,failed,deniedAfterRevocation})});
+      const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
+      assert.equal(row.state,approve?"collected":"denied");
+      console.log("Verified isolated catalog recovery: "+scenario);
+      return;
+    }
     const child=spawn("cargo",["test","--manifest-path",resolve(__dirname,"Cargo.toml"),"--offline","--locked",
       "grant_client_with_packaged_workers","--","--ignored","--nocapture"],{
       env:{...process.env,DEVKEY_GRANT_TEST_CASE:scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
@@ -273,6 +291,9 @@ async function run(scenario){
 }
 if(mode==="--reviewed"){
   require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
+    .catch(e=>{console.error(e);process.exitCode=1});
+}else if(mode==="--recovery"){
+  (async()=>{for(const name of ["normal","ack","pending","token","read","deny"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
 }else (async()=>{for(const scenario of live?["in-flight","ticket","sessions","deny","logout","device","account",
     "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

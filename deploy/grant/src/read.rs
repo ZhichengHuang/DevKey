@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod catalog;
 use devkey_cloud::grants::{Claim, LIFETIME, Pickup, Provider, REVIEW, Receipt, Request};
 use ed25519_dalek::{Signature as EdSignature, VerifyingKey};
 use p256::ecdsa::{Signature, signature::Signer};
@@ -244,13 +245,7 @@ pub(super) fn gateway(p: &Profile, check: bool, http: Transport) -> Result<Strin
     Ok(value.to_string())
 }
 
-pub(super) fn execute(
-    p: &Profile,
-    key: &SigningKey,
-    http: Transport,
-    report: bool,
-) -> Result<String> {
-    let ids = execute_scope(p, key, http, None)?;
+fn format_models(p: &Profile, ids: String, report: bool) -> Result<String> {
     if !report {
         return Ok(ids);
     }
@@ -262,14 +257,12 @@ pub(super) fn execute(
     value["models"] = serde_json::from_str(&ids).map_err(|_| LOST)?;
     Ok(value.to_string())
 }
-pub(super) fn execute_scope(
+pub(super) fn paid(
     p: &Profile,
     key: &SigningKey,
     http: Transport,
-    generation: Option<grants::Generation>,
+    generation: grants::Generation,
 ) -> Result<String> {
-    let paid = generation.is_some();
-    let kind = if paid { "streams" } else { "grants" };
     if !p.valid() {
         return Err(INVALID);
     }
@@ -279,23 +272,39 @@ pub(super) fn execute_scope(
     let c = Claim {
         owner: p.owner.clone(),
         device: client.device,
-        ticket: if paid {
-            grants::stream_ticket(&p.site, &secret)
-        } else {
-            grants::ticket(&p.site, &secret)
-        }
-        .ok_or(INVALID)?,
+        ticket: grants::stream_ticket(&p.site, &secret).ok_or(INVALID)?,
         issued: now()?.saturating_sub(1),
-        generation,
+        generation: Some(generation),
         target: p.target.clone(),
     };
+    submit(p, key, client.public_key, &http, &c)?;
+    show(p, &c);
+    poll(p, &http, &c, &secret, started, |_| Err(INVALID))
+}
+
+fn kind(c: &Claim) -> &'static str {
+    if c.generation.is_some() {
+        "streams"
+    } else {
+        "grants"
+    }
+}
+
+fn submit(
+    p: &Profile,
+    key: &SigningKey,
+    public_key: String,
+    http: &Transport,
+    c: &Claim,
+) -> Result<()> {
+    let kind = kind(c);
     if !c.valid(&p.site, now()?) {
         return Err(INVALID);
     }
     let sig: Signature = key.sign(c.message(&p.site).as_bytes());
     let request = Request {
         claim: c.clone(),
-        public_key: client.public_key,
+        public_key,
         signature: STANDARD.encode(sig.to_der()),
     };
     let encoded = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| INVALID)?);
@@ -308,6 +317,9 @@ pub(super) fn execute_scope(
     if receipt.ticket != c.ticket || receipt.state != "pending" {
         return Err(DENIED);
     }
+    Ok(())
+}
+fn show(p: &Profile, c: &Claim) {
     if let Some(g) = &c.generation {
         eprintln!(
             "{}\n{} · {}\n模型 {} · 最多 {} tokens\n核对码 {}\n客户端 {}\n申请 {}\n请在 iPhone 查看计费生成申请。即使未收到结果也可能计费，请勿自动重试。",
@@ -331,6 +343,18 @@ pub(super) fn execute_scope(
             c.ticket
         );
     }
+}
+
+fn poll(
+    p: &Profile,
+    http: &Transport,
+    c: &Claim,
+    secret: &str,
+    started: Instant,
+    mut save: impl FnMut(catalog::Stage) -> Result<()>,
+) -> Result<String> {
+    let paid = c.generation.is_some();
+    let kind = kind(c);
     let pickup = Pickup {
         claim: c.clone(),
         secret: secret.to_string(),
@@ -345,14 +369,23 @@ pub(super) fn execute_scope(
         if !paid && result.first() == Some(&b'"') {
             let token =
                 Zeroizing::new(serde_json::from_slice::<String>(&result).map_err(|_| DENIED)?);
-            verify(&token, &c, now()?)?;
+            verify(&token, c, now()?)?;
+            // Persist an uncertain outcome before the one allowed gateway GET.
+            save(catalog::Stage::Reading)?;
+            verify(&token, c, now()?)?;
             let page = http.call(&c.target.audience(), None, Some(&token))?;
-            verify(&token, &c, now()?)?;
-            return models(Provider::parse(&c.target.provider).ok_or(DENIED)?, &page);
+            verify(&token, c, now()?)?;
+            let ids = models(Provider::parse(&c.target.provider).ok_or(DENIED)?, &page)?;
+            save(catalog::Stage::Read)?;
+            return Ok(ids);
         }
         match decode::<Receipt>(&result) {
             Ok(receipt) if receipt.ticket == c.ticket && receipt.state == "pending" => {}
-            Err(_) if paid => return answer(&c, &result),
+            Ok(receipt) if !paid && receipt.ticket == c.ticket && receipt.state == "denied" => {
+                save(catalog::Stage::Denied)?;
+                return Err(DENIED);
+            }
+            Err(_) if paid => return answer(c, &result),
             _ => return Err(DENIED),
         }
         std::thread::sleep(if cfg!(test) {
@@ -649,17 +682,17 @@ mod tests {
             } else {
                 "example-text"
             };
-            let result = execute_scope(
+            let result = paid(
                 &profile,
                 &key,
                 Transport {
                     loopback: Some(addr),
                 },
-                Some(grants::Generation {
+                grants::Generation {
                     model: model.into(),
                     text: "只回复 OK".into(),
                     max_tokens: 32,
-                }),
+                },
             );
             match scenario.strip_prefix("live-").unwrap_or(scenario) {
                 "withdraw-race" if result.is_err() => {
@@ -686,6 +719,67 @@ mod tests {
             println!("Verified reviewed client.");
             return;
         }
+        if case.starts_with("recover-") {
+            // Test-only signer. Never load private credentials into the loopback adapter.
+            let key = SigningKey::from_slice(&[9; 32]).unwrap();
+            let d = std::path::PathBuf::from(env::var("DEVKEY_GRANT_TEST_DIR").unwrap());
+            assert!(
+                d.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("devkey-grant-test-")
+            );
+            directory(&d, false).unwrap();
+            assert_eq!(profile.site, "https://accounts.example.org");
+            let step = env::var("DEVKEY_GRANT_TEST_STEP").unwrap();
+            if step != "wait" {
+                gateway(
+                    &profile,
+                    true,
+                    Transport {
+                        loopback: Some(addr),
+                    },
+                )
+                .unwrap();
+            }
+            let args = if step == "wait" {
+                vec![
+                    env::var("DEVKEY_GRANT_TEST_ID").unwrap(),
+                    "--gateway-report".into(),
+                ]
+            } else {
+                vec![]
+            };
+            let result = catalog::run(
+                &d,
+                &profile,
+                &key,
+                Transport {
+                    loopback: Some(addr),
+                },
+                &step,
+                &args,
+            );
+            match (case.as_str(), step.as_str()) {
+                ("recover-ack", "request")
+                | ("recover-pending", "read")
+                | ("recover-token" | "recover-read", "wait") => assert_eq!(result, Err(LOST)),
+                (_, "request") => {
+                    let info: serde_json::Value = decode(result.unwrap().as_bytes()).unwrap();
+                    assert_eq!(info["state"], "submitted");
+                }
+                ("recover-deny", "wait") => assert_eq!(result, Err(DENIED)),
+                (_, "wait") => {
+                    let report: serde_json::Value = decode(result.unwrap().as_bytes()).unwrap();
+                    assert_eq!(report["models"], serde_json::json!(["sample-v1"]));
+                    assert_eq!(report["token"], "acceptedForRead");
+                }
+                _ => panic!("unknown recovery case"),
+            }
+            println!("Verified recovery step.");
+            return;
+        }
         let check = gateway(
             &profile,
             true,
@@ -699,15 +793,29 @@ mod tests {
         assert!(view["token"].is_null() && view["routes"] == serde_json::json!([]));
         assert_eq!(view["configuredRoute"]["url"], profile.target.audience());
         let report = case != "snapshot";
-        let ids = execute(
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("devkey-grant-test-{}", random().unwrap().as_str()));
+        directory(&dir, true).unwrap();
+        let args = if report {
+            vec!["--gateway-report".to_string()]
+        } else {
+            vec![]
+        };
+        let result = catalog::run(
+            &dir,
             &profile,
             &key,
             Transport {
                 loopback: Some(addr),
             },
-            report,
-        )
-        .map(|raw| {
+            "read",
+            &args,
+        );
+        fs::remove_file(dir.join("catalog-request.json")).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        let ids = result.map(|raw| {
             if !report {
                 return raw;
             }

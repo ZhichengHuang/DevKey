@@ -291,11 +291,13 @@ dependencies = [
  "base64 0.22.1",
  "devkey-cloud",
  "ed25519-dalek",
+ "hmac",
  "libc",
  "p256",
  "rand_core",
  "serde",
  "serde_json",
+ "sha2",
  "ureq",
  "zeroize",
 ]

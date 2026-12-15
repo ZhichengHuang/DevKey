@@ -2,7 +2,7 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.8.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不接入远程签发站点、云端 Codex 和 devkey_deploy。
+插件 0.9.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不接入远程签发站点、云端 Codex 和 devkey_deploy。
 
 从 0.4.0 开始，申请流程使用[一次性编号](codex.md#防止旧申请重复弹窗)。先结束原任务，确认恢复，升级 Mac 服务和 MCP 辅助程序，重新生成并合并 codex-config，更新插件后重启 Codex。缺少 requestGuard 时停止申请，核对服务和配置版本。
 
@@ -25,6 +25,7 @@
 
 - `$devkey:cloud-setup` 只提供[云开发环境步骤](../deploy/grant/README.md#云开发环境)。使用已核实的 devkey-grant 在本机生成安装计划。无需 Mac MCP 绑定。安装不会登记设备或发起审批。
 - `$devkey:approve-link` 核对当前连接等待中的完整编号。默认请本人在 Mac 概览[扫码查找](bridge.md#扫码查找指定申请)。只有本人明确要求在私有对话中显示链接时才提供申请查找码，不读取日志或打开网址。对话会留存内容，优先使用 Mac 本地二维码。
+- 独立云端模型列表请求中断时，`$devkey:gateway` 只说明[如何看本机记录与继续原编号](../deploy/grant/README.md#分步申请和中断恢复)。status 不联网。wait 将在获批后读取，请本人确认后操作。
 - `$devkey:gateway` 查本机测试池时，只调用 [devkey_grants](grant-mcp.md) 的 get_deployment，需另行配置此服务。只询问独立云端网关时，提供[核对步骤](../deploy/grant/README.md#核对网关地址与连通性)，不访问站点或读取本机文件。
 - `$devkey:app` 仅提供公开的[真机指引](apple.md#iphone-真机)，无需接入 Mac 服务。已核实的独立工具包也提供[指南二维码与 JSON](../deploy/tunnel/README.md#查看-iphone-安装指南)。不读取手机或站点状态，不下载或安装应用。
 - `$devkey:pair` 仅检查当前绑定和任务，提供操作指引。在 Mac 登记手机公钥并部署独立的 HTTPS 桥后，可在自己的终端按[单桥计划扫码](../deploy/tunnel/README.md#按计划扫码)，也可以用[桌面版](bridge.md#扫码连接-mac)。不要把二维码、配对材料或配置贴到会话。

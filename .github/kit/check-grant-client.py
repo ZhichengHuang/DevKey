@@ -326,7 +326,13 @@ with tempfile.TemporaryDirectory() as scratch:
     os.link(key, root / "link")
     run("public", client, fail=True)
     (root / "link").unlink()
+    assert json.loads(run("status",client)) == {"state":"empty","localOnly":True,"canWait":False}
+    run("wait",client,"cg-"+owner,fail=True)
+    run("status",client,"--canary",fail=True)
+    run("request",client,"--canary",fail=True)
+    assert not (client/"catalog-request.json").exists()
     key.rename(root / "original")
+    run("status",client,fail=True)
     assert run("inspect", client) == run("inspect", data=profile)
     print("Verified offline routing inspection for six providers without device key access.")
     run("gateway", client)

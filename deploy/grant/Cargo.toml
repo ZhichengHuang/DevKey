@@ -9,6 +9,8 @@ publish = false
 devkey-cloud = { path = "../../cloud" }
 base64 = "0.22"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["alloc", "zeroize"] }
+hmac = "0.12"
+sha2 = "0.10"
 libc = "0.2"
 p256 = { version = "0.13", features = ["ecdsa"] }
 rand_core = { version = "0.6", features = ["getrandom"] }

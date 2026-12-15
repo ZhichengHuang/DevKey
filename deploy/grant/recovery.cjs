@@ -1,0 +1,87 @@
+// Each submission and pickup is a separate Rust process. The normal binary
+// checks the journal offline. Only the test build accepts loopback HTTP.
+const assert=require("node:assert/strict");
+const {spawn,spawnSync}=require("node:child_process");
+const {once}=require("node:events");
+const {mkdtempSync,writeFileSync,readFileSync,readdirSync,rmSync,realpathSync}=require("node:fs");
+const {tmpdir}=require("node:os");
+const {join}=require("node:path");
+
+module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
+  const binary=compile(".",["test","--no-run"]);
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-"));
+  const client=(name,...args)=>spawnSync(cli,[name,dir,...args],{encoding:"utf8",timeout:4000});
+  const status=()=>{
+    const p=client("status");
+    assert.equal(p.status,0);assert.equal(p.stderr,"");
+    const info=JSON.parse(p.stdout);
+    assert.equal(info.localOnly,true);
+    assert(!p.stdout.includes("sk1.")&&!p.stdout.includes(profile.owner));
+    return info;
+  };
+  async function step(action,id=""){
+    const child=spawn(binary,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
+      timeout:30000,env:{...process.env,DEVKEY_GRANT_TEST_PROFILE:JSON.stringify(profile),
+        DEVKEY_GRANT_TEST_STEP:action,DEVKEY_GRANT_TEST_ID:id,DEVKEY_GRANT_TEST_CASE:scenario,
+        DEVKEY_GRANT_TEST_DIR:dir,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port}});
+    let output="";
+    for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
+    const [exit]=await once(child,"close");
+    assert.equal(exit,0,scenario+" "+action+" failed after "+sequence.join(","));
+    assert(output.includes("Verified recovery step.")&&!output.includes("sk1.")&&!output.includes("only_synthetic_secret"));
+    if(action==="wait")assert(output.includes("核对码 "+state().code));
+  }
+  try{
+    writeFileSync(join(dir,"client.key"),Buffer.alloc(32,9),{mode:0o600});
+    writeFileSync(join(dir,"client.json"),JSON.stringify(profile),{mode:0o600});
+    assert.equal(status().state,"empty");
+    await step(scenario==="recover-pending"?"read":"request");
+    const pending=status();
+    assert.equal(pending.grantId,state().gid);
+    assert.equal(pending.state,scenario==="recover-ack"?"unconfirmed":scenario==="recover-pending"?"waiting":"submitted");
+    assert.equal(pending.deadline-pending.issued,180);
+    assert(pending.canWait&&!pending.expired);
+    const record=()=>readFileSync(join(dir,"catalog-request.json"),"utf8");
+    const before=record();
+    const {createHash,createHmac}=require("node:crypto");
+    const recordData=JSON.parse(before);
+    assert.deepEqual(Object.keys(recordData).sort(),["issued","nonce","stage","tag"]);
+    const resource=JSON.parse(client("inspect").stdout).resource;
+    const device=JSON.parse(client("public").stdout).device;
+    function mac(domain){
+      return createHmac("sha256",Buffer.alloc(32,9)).update(
+        [domain,profile.site,profile.owner,device,resource,recordData.issued,recordData.nonce,""].join("\0"));
+    }
+    const pickup=mac("devkey.catalog.pickup.v1").digest("base64url");
+    const expected=createHash("sha256").update(["devkey.cloud.pickup.v1",profile.site,pickup].join("\0")).digest("base64url");
+    assert.equal(pending.grantId,"cg-"+expected);
+    assert.equal(recordData.tag,mac("devkey.catalog.record.v1").update(JSON.stringify(recordData.stage)).digest("base64url"));
+    assert(!before.includes(pickup));
+    assert.deepEqual(readdirSync(dir).sort(),["catalog-request.json","client.json","client.key"]);
+    for(const [action,...args] of [["request"],["read"],["wait","cg-"+"A".repeat(43)]]){
+      const bad=client(action,...args);
+      assert.equal(bad.status,1);
+      assert.equal(bad.stdout,"");assert.equal(record(),before);
+    }
+    await step("wait",pending.grantId);
+    const after=status();
+    assert.equal(after.grantId,pending.grantId);
+    assert.equal(after.checkCode,state().code);
+    assert.equal(after.deadline,pending.deadline);
+    const lost=scenario==="recover-token",denied=scenario==="recover-deny";
+    const forwarded=!lost&&!denied;
+    assert.equal(after.state,lost?"waiting":denied?"denied":scenario==="recover-read"?"reading":"read");
+    if(lost){
+      await step("wait",pending.grantId);
+      assert.deepEqual(status(),after);
+    }else{
+      assert(!after.canWait);
+      assert.equal(client("wait",pending.grantId).status,1);
+    }
+    assert.deepEqual(sequence,["health","request","collect","collect",...(forwarded?["read"]:lost?["collect"]:[])]);
+    assert.equal(state().failed,false);
+    assert.equal(state().deniedAfterRevocation,forwarded);
+    assert.equal(state().calls,Number(forwarded));
+    assert(!record().includes("sample-v1")&&!record().includes("sk1."));
+  }finally{rmSync(dir,{recursive:true,force:true})}
+};

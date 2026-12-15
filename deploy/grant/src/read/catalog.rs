@@ -1,0 +1,458 @@
+//! One local recovery record per device. Keep pickup credentials, signed
+//! requests, bearer tokens, model output and paid prompts out of the journal.
+use super::*;
+use hmac::{Hmac, Mac};
+use serde_json::json;
+use sha2::Sha256;
+use std::fs::File;
+use std::io::ErrorKind;
+
+const FILE: &str = "catalog-request.json";
+const BUSY: &str =
+    "Another catalog operation is active or the directory cannot be locked. Check status.";
+const EXISTING: &str =
+    "This device already has a recent catalog request. Check status. Do not resubmit.";
+const MISMATCH: &str =
+    "Expected the current unexpired, unfinished grant ID. Check status before continuing.";
+const RECORD: &str = "Cannot verify the local catalog record. Check the original private directory, profile and device. Do not resubmit.";
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Stage {
+    Unconfirmed,
+    Submitted,
+    Waiting,
+    Denied,
+    Reading,
+    Read,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    issued: u64,
+    nonce: String,
+    stage: Stage,
+    tag: String,
+}
+
+struct Client<'a> {
+    dir: &'a Path,
+    profile: &'a Profile,
+    key: &'a SigningKey,
+    enrollment: Enrollment,
+}
+
+impl Stage {
+    fn can_wait(self) -> bool {
+        matches!(self, Self::Unconfirmed | Self::Submitted | Self::Waiting)
+    }
+}
+
+impl Client<'_> {
+    // Lengths and alphabets are validated before use. Separate domains
+    // prevent a journal authenticator from being used as a pickup secret.
+    fn mac(&self, entry: &Record, purpose: &str) -> Result<Hmac<Sha256>> {
+        let bytes = Zeroizing::new(self.key.to_bytes());
+        let mut mac = Hmac::<Sha256>::new_from_slice(&bytes[..]).map_err(|_| INVALID)?;
+        let p = self.profile;
+        for part in [
+            purpose,
+            &p.site,
+            &p.owner,
+            &self.enrollment.device,
+            &p.target.resource(&p.site),
+            &entry.issued.to_string(),
+            &entry.nonce,
+        ] {
+            mac.update(part.as_bytes());
+            mac.update(&[0]);
+        }
+        Ok(mac)
+    }
+    fn proof(&self, r: &Record) -> Result<Hmac<Sha256>> {
+        let mut mac = self.mac(r, "devkey.catalog.record.v1")?;
+        mac.update(&serde_json::to_vec(&r.stage).map_err(|_| RECORD)?);
+        Ok(mac)
+    }
+    fn recover(&self, r: &Record) -> Result<(Claim, Zeroizing<String>)> {
+        let material = Zeroizing::new(
+            self.mac(r, "devkey.catalog.pickup.v1")?
+                .finalize()
+                .into_bytes(),
+        );
+        let secret = Zeroizing::new(B64.encode(&material[..]));
+        let p = self.profile;
+        let c = Claim {
+            owner: p.owner.clone(),
+            device: self.enrollment.device.clone(),
+            ticket: grants::ticket(&p.site, &secret).ok_or(INVALID)?,
+            issued: r.issued,
+            target: p.target.clone(),
+            generation: None,
+        };
+        Ok((c, secret))
+    }
+    fn read(&self, at: u64) -> Result<Option<Record>> {
+        let path = self.dir.join(FILE);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(RECORD),
+            Ok(_) => {}
+        }
+        let r: Record = decode(&load(&path).map_err(|_| RECORD)?).map_err(|_| RECORD)?;
+        if !grants::id(&r.nonce)
+            || !grants::id(&r.tag)
+            || r.issued == 0
+            || r.issued > at
+            || r.issued >= 9007199254740991
+        {
+            return Err(RECORD);
+        }
+        self.proof(&r)?
+            .verify_slice(&B64.decode(&r.tag).map_err(|_| RECORD)?)
+            .map_err(|_| RECORD)?;
+        Ok(Some(r))
+    }
+    // Only mutate under the directory lock. Publish a whole synced record
+    // before allowing either the submission or a gateway read to proceed.
+    fn publish(&self, lock: &File, r: &mut Record, stage: Stage) -> Result<()> {
+        r.stage = stage;
+        r.tag = B64.encode(self.proof(r)?.finalize().into_bytes());
+        let bytes = serde_json::to_vec(r).map_err(|_| RECORD)?;
+        let temp = self.dir.join(format!(".catalog-{}", random()?.as_str()));
+        save(&temp, &bytes).map_err(|_| RECORD)?;
+        if fs::rename(&temp, self.dir.join(FILE)).is_err() {
+            let _ = fs::remove_file(&temp);
+            return Err(RECORD);
+        }
+        lock.sync_all().map_err(|_| RECORD)
+    }
+    fn summary(&self, r: &Record, c: &Claim, at: u64) -> String {
+        let p = self.profile;
+        json!({
+            "localOnly":true,"state":r.stage,"grantId":format!("cg-{}",c.ticket),
+            "checkCode":c.code(&p.site),"site":p.site,"environment":c.target.environment,
+            "audience":c.audience(),"issued":r.issued,"deadline":r.issued+REVIEW,
+            "expired":!c.valid(&p.site,at),
+            "canWait":r.stage.can_wait()&&c.valid(&p.site,at),
+        })
+        .to_string()
+    }
+}
+
+fn lock(dir: &Path) -> Result<File> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)
+        .map_err(|_| BUSY)?;
+    f.try_lock().map_err(|_| BUSY)?;
+    Ok(f)
+}
+
+pub(crate) fn run(
+    dir: &Path,
+    p: &Profile,
+    key: &SigningKey,
+    http: Transport,
+    mode: &str,
+    args: &[String],
+) -> Result<String> {
+    if !p.valid() {
+        return Err(INVALID);
+    }
+    let client = Client {
+        dir,
+        profile: p,
+        key,
+        enrollment: Enrollment::new(p, key)?,
+    };
+    if mode == "status" && args.is_empty() {
+        let at = now()?;
+        let Some(r) = client.read(at)? else {
+            return Ok(json!({"localOnly":true,"state":"empty","canWait":false}).to_string());
+        };
+        let (c, _) = client.recover(&r)?;
+        return Ok(client.summary(&r, &c, at));
+    }
+    let (resume, report) = match (mode, args) {
+        ("request" | "read", []) => (None, false),
+        ("read", [flag]) if flag == "--gateway-report" => (None, true),
+        ("wait", [id]) => (Some(id), false),
+        ("wait", [id, flag]) if flag == "--gateway-report" => (Some(id), true),
+        _ => return Err(USAGE),
+    };
+    let lock = lock(dir)?;
+    let started = Instant::now();
+    let at = now()?;
+    let old = client.read(at)?;
+    let mut r = if resume.is_some() {
+        old.ok_or(MISMATCH)?
+    } else {
+        if old.is_some_and(|r| at - r.issued < REVIEW) {
+            return Err(EXISTING);
+        }
+        Record {
+            issued: at.saturating_sub(1),
+            nonce: random()?.to_string(),
+            stage: Stage::Unconfirmed,
+            tag: String::new(),
+        }
+    };
+    let (c, secret) = client.recover(&r)?;
+    if let Some(id) = resume {
+        if !r.stage.can_wait()
+            || !c.valid(&p.site, at)
+            || id.strip_prefix("cg-") != Some(c.ticket.as_str())
+        {
+            return Err(MISMATCH);
+        }
+    } else {
+        client.publish(&lock, &mut r, Stage::Unconfirmed)?;
+        submit(p, key, client.enrollment.public_key.clone(), &http, &c)?;
+        client.publish(&lock, &mut r, Stage::Submitted)?;
+        if mode == "request" {
+            return Ok(client.summary(&r, &c, now()?));
+        }
+    }
+    // Even a lost collection reply could have consumed the one-shot pickup.
+    // A resumed wait is only ever allowed to query that exact same claim.
+    if r.stage != Stage::Waiting {
+        client.publish(&lock, &mut r, Stage::Waiting)?;
+    }
+    show(p, &c);
+    let ids = poll(p, &http, &c, &secret, started, |stage| {
+        client.publish(&lock, &mut r, stage)
+    })?;
+    format_models(p, ids, report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct Temp(std::path::PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let d = env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("dk-record-{}", random().unwrap().as_str()));
+            directory(&d, true).unwrap();
+            Self(d)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn profile() -> Profile {
+        Profile {
+            site: "https://accounts.example.org".into(),
+            owner: B64.encode([3; 32]),
+            target: Target {
+                gateway: "models.example.org".into(),
+                environment: "demo".into(),
+                provider: "openai".into(),
+                issuer: B64.encode(
+                    grants::key(&B64.encode([8; 32]))
+                        .unwrap()
+                        .verifying_key()
+                        .as_bytes(),
+                ),
+            },
+        }
+    }
+    fn client<'a>(d: &'a Temp, p: &'a Profile, key: &'a SigningKey) -> Client<'a> {
+        Client {
+            dir: &d.0,
+            profile: p,
+            key,
+            enrollment: Enrollment::new(p, key).unwrap(),
+        }
+    }
+    fn record(at: u64) -> Record {
+        Record {
+            issued: at,
+            nonce: B64.encode([5; 32]),
+            stage: Stage::Unconfirmed,
+            tag: String::new(),
+        }
+    }
+    #[test]
+    fn recovery_requires_unchanged_device_profile_stage_and_nonce() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let guard = lock(&d.0).unwrap();
+        let original = client(&d, &p, &key);
+        let mut r = record(110);
+        original.publish(&guard, &mut r, Stage::Submitted).unwrap();
+        let (c, s) = original.recover(&r).unwrap();
+        let raw = fs::read_to_string(d.0.join(FILE)).unwrap();
+        for text in [
+            p.site.as_str(),
+            p.owner.as_str(),
+            s.as_str(),
+            c.ticket.as_str(),
+            c.device.as_str(),
+            p.target.gateway.as_str(),
+            "sk1.",
+        ] {
+            assert!(!raw.contains(text));
+        }
+        let loaded = original.read(111).unwrap().unwrap();
+        let (c2, s2) = original.recover(&loaded).unwrap();
+        assert!(c == c2 && s.as_str() == s2.as_str());
+        assert!(original.read(109).is_err());
+        assert!(
+            client(&d, &p, &SigningKey::random(&mut OsRng))
+                .read(111)
+                .is_err()
+        );
+        for i in 0..6 {
+            let mut q = profile();
+            match i {
+                0 => q.owner = B64.encode([7; 32]),
+                1 => q.site = "https://other.example.org".into(),
+                2 => q.target.gateway = "other.example.org".into(),
+                3 => q.target.environment = "other".into(),
+                4 => q.target.provider = "gemini".into(),
+                _ => {
+                    q.target.issuer = B64.encode(
+                        grants::key(&B64.encode([4; 32]))
+                            .unwrap()
+                            .verifying_key()
+                            .as_bytes(),
+                    )
+                }
+            }
+            assert!(q.valid() && client(&d, &q, &key).read(111).is_err());
+        }
+        for (field, changed) in [
+            ("nonce", json!(B64.encode([6; 32]))),
+            ("issued", json!(100)),
+            ("tag", json!(B64.encode([1; 32]))),
+            ("stage", json!("denied")),
+            ("extra", json!(true)),
+        ] {
+            let mut bad: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            bad[field] = changed;
+            fs::write(d.0.join(FILE), bad.to_string()).unwrap();
+            assert!(original.read(111).is_err());
+        }
+    }
+
+    #[test]
+    fn catalog_lock_and_unexpired_record_block_new_and_stale_operations() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let guard = lock(&d.0).unwrap();
+        let client = client(&d, &p, &key);
+        let at = now().unwrap();
+        let mut r = record(at - 1);
+        let call = |mode: &str, args: &[String]| {
+            run(
+                &d.0,
+                &p,
+                &key,
+                Transport {
+                    loopback: Some("192.0.2.1:443".parse().unwrap()),
+                },
+                mode,
+                args,
+            )
+        };
+        assert_eq!(call("request", &[]), Err(BUSY));
+        assert!(!d.0.join(FILE).exists());
+        client.publish(&guard, &mut r, Stage::Unconfirmed).unwrap();
+        let status =
+            || serde_json::from_str::<serde_json::Value>(&call("status", &[]).unwrap()).unwrap();
+        let s = status();
+        assert!(s["localOnly"] == true && s["canWait"] == true);
+        let id = s["grantId"].as_str().unwrap().to_string();
+        assert_eq!(call("wait", std::slice::from_ref(&id)), Err(BUSY));
+        drop(guard);
+        assert_eq!(call("wait", &["cg-stale".into()]), Err(MISMATCH));
+        for stage in [
+            Stage::Submitted,
+            Stage::Waiting,
+            Stage::Reading,
+            Stage::Denied,
+            Stage::Read,
+        ] {
+            client.publish(&lock(&d.0).unwrap(), &mut r, stage).unwrap();
+            let info = status();
+            assert_eq!(info["grantId"], id);
+            assert_eq!(info["deadline"], at - 1 + REVIEW);
+            assert_eq!(call("read", &[]), Err(EXISTING));
+            assert_eq!(call("request", &[]), Err(EXISTING));
+            if !stage.can_wait() {
+                assert_eq!(info["canWait"], false);
+                assert_eq!(call("wait", std::slice::from_ref(&id)), Err(MISMATCH));
+            }
+        }
+        let mut stale = record(at - REVIEW);
+        client
+            .publish(&lock(&d.0).unwrap(), &mut stale, Stage::Submitted)
+            .unwrap();
+        let s = status();
+        assert!(s["expired"] == true && s["canWait"] == false);
+        assert_eq!(
+            call("wait", &[s["grantId"].as_str().unwrap().into()]),
+            Err(MISMATCH)
+        );
+    }
+
+    #[test]
+    fn corrupt_or_shared_journal_is_not_replaced() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let path = d.0.join(FILE);
+        let other = d.0.join("other");
+        save(&other, b"private").unwrap();
+        let reject = || {
+            for mode in ["request", "status", "read"] {
+                assert_eq!(
+                    run(
+                        &d.0,
+                        &p,
+                        &key,
+                        Transport {
+                            loopback: Some("192.0.2.1:443".parse().unwrap())
+                        },
+                        mode,
+                        &[]
+                    ),
+                    Err(RECORD)
+                );
+            }
+        };
+        symlink(&other, &path).unwrap();
+        reject();
+        assert!(path.is_symlink());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&other, &path).unwrap();
+        reject();
+        assert_eq!(fs::metadata(&other).unwrap().nlink(), 2);
+        fs::remove_file(&path).unwrap();
+        save(&path, b"{").unwrap();
+        reject();
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        client(&d, &p, &key)
+            .publish(
+                &lock(&d.0).unwrap(),
+                &mut record(now().unwrap()),
+                Stage::Submitted,
+            )
+            .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        reject();
+        assert_eq!(fs::read(&other).unwrap(), b"private");
+    }
+}

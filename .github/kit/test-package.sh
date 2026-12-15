@@ -362,6 +362,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
         live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
+    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
+    for scenario in normal ack pending token read deny; do
+      grep -Fxq "Verified isolated catalog recovery: recover-$scenario" "$work/catalog-recovery.log"
+    done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"
     for scenario in ticket sessions deny logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini; do
       grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"
