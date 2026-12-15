@@ -9,13 +9,14 @@ use std::io::IsTerminal;
 mod destination;
 #[cfg(any(test, target_os = "macos"))]
 mod op;
+mod pull;
 mod push;
 mod reference;
 mod review;
 
 const ERROR: &str = "Check the active shipkey.json, environment, file permissions and field mappings. A previous reference file will never be replaced.";
 const STATUS: &str = "Pipe only op whoami --format=json or bw status for the configured backend. Check the CLI login separately.";
-const USAGE: &str = "vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault project-status ENV | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
+const USAGE: &str = "vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault pull-plan ENV [--shipkey-list] | vault pull-refs|pull-check ENV TARGET [--shipkey-list] | vault project-status ENV | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE, vault status or vault target|audit ENV github|cloudflare DESTINATION";
 const CONFIG: &str = "shipkey.json";
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -340,6 +341,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             if matches!(action.as_str(), "push-plan" | "push-stage" | "push-check") =>
         {
             push::run(action, env, files)
+        }
+        [action, env, rest @ ..]
+            if matches!(action.as_str(), "pull-plan" | "pull-refs" | "pull-check") =>
+        {
+            pull::run(action, env, rest)
         }
         [action, env] if action == "project-status" => destination::project_status(env),
         [action, args @ ..] if action == "inventory-all" => review::inventory_all(args),

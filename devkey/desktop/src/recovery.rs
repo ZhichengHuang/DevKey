@@ -2,19 +2,7 @@
 use crate::tasks::Card;
 use serde_json::Value;
 
-pub(crate) fn matches_mode(system: bool, service: &str) -> bool {
-    if system {
-        service == "network-only"
-            || (service.starts_with("devkey.test.")
-                && service.len() > "devkey.test.".len()
-                && service.len() <= 90
-                && service
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
-    } else {
-        service == "preview"
-    }
-}
+use crate::stop::matches_mode;
 
 // Never echo unvalidated status JSON or suggest changing a real interface
 // for a simulated operation. The baseline is an expectation, not a reading.

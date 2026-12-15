@@ -74,6 +74,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tunnel_login::tests::only_confirmed_absence_in_the_login_domain_counts \
       services::tunnel_login::tests::file_check_is_mode_specific_and_never_follows_links \
       recovery::tests::live_recovery_names_only_valid_targets_and_distinguishes_simulation \
+      cli_stop_requires_a_clear_journal_even_after_a_clean_response \
+      pause_retry_after_stop_persists_without_reopening_the_service \
       services::tests::removal_rechecks_after_bridge_detach_even_when_retrying_without_a_bridge \
       services::removal::tests::removal_checks_original_session_and_requires_a_complete_fresh_receipt \
       services::removal::tests::removal_cannot_reconnect_or_ignore_late_recovery_records \
@@ -482,6 +484,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   python3 -I checks/project-status.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/vault.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in scanner_accepts_spaced_vault_and_item_titles_from_private_selection \
+      pull_refs_pins_shipkey_target_and_writes_only_complete_private_references \
+      pull_refs_rejects_extra_missing_or_misplaced_names_and_unsafe_files \
       inventory_all_isolates_projects_and_reports_in_requested_order \
       inventory_all_validates_unselected_rows_and_requires_unambiguous_scope \
       inventory_all_rejects_truncation_duplicates_and_excessive_input \

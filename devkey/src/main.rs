@@ -42,6 +42,8 @@ mod policy;
 mod policy_network;
 mod private_bridge;
 mod scan;
+#[path = "../stop.rs"]
+mod stop;
 mod storage;
 #[path = "../tunnel_login.rs"]
 mod tunnel_login;
@@ -1271,9 +1273,43 @@ async fn main() -> Result<()> {
                 serde_json::to_string_pretty(&one(&sock, json!({"kind":cmd})).await?)?
             );
         }
-        "status" | "stop" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
+        "status" => println!("{}", one(&sock, json!({"kind":cmd})).await?),
+        "stop" => {
+            ensure!(args.len() == 1, "stop takes no arguments");
+            // Send stop once even if a recovery journal already exists.
+            // Never reconnect to a replacement process to infer success.
+            let identity = || {
+                use std::os::unix::fs::FileTypeExt;
+                let m = fs::symlink_metadata(&sock).ok()?;
+                m.file_type().is_socket().then_some((m.dev(), m.ino()))
+            };
+            let original = identity();
+            let mut peer = BufReader::new(UnixStream::connect(&sock).await?);
+            let reply = timeout(
+                Duration::from_secs(45),
+                exchange(&mut peer, json!({"kind":"stop"})),
+            )
+            .await??;
+            ensure!(
+                reply
+                    .as_object()
+                    .is_some_and(|m| m.len() == 1 && m.get("result").is_some_and(Value::is_object)),
+                "Stop reply unavailable. Recheck status before maintenance."
+            );
+            let state = &reply["result"];
+            println!("{state}");
+            stop::verify_stop(state, system).map_err(anyhow::Error::msg)?;
+            ensure!(
+                stop::absent(&home, "pending-network.json"),
+                "Recovery record not confirmed absent. Keep the service and check recovery."
+            );
+            ensure!(
+                original.is_some() && original == identity(),
+                "Control socket changed. Recheck the running service."
+            );
+        }
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--private | --local-port PORT | --https HOST] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | check-policy-network UID CONFIG_SHA256 NETWORK_SHA256_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault project-status ENV | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-tunnel-login | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--private | --local-port PORT | --https HOST] | codex-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST (preview only) | deploy-mcp HTTPS_ISSUER OWNER/REPO | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | check-policy-network UID CONFIG_SHA256 NETWORK_SHA256_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | review-policy (offline system candidates in current directory) | vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault pull-plan ENV [--shipkey-list] | vault pull-refs|pull-check ENV TARGET [--shipkey-list] | vault project-status ENV | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | check-tunnel-login | check-network | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

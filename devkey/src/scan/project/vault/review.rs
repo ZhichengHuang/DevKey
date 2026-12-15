@@ -123,9 +123,13 @@ pub(super) fn json_pairs<'a>(
     scoped(json_entries(input, config)?, config, env)
 }
 
-fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
-    let (config, backend) = active()?;
-    let plan = plan(&config, backend, env)?;
+pub(super) fn read_inventory(
+    config: &Value,
+    backend: Backend,
+    env: &str,
+    plan: &Plan<'_>,
+    from_cli: bool,
+) -> Result<Inventory> {
     let buf = read_input()?;
     let input;
     let pairs = if from_cli {
@@ -133,9 +137,15 @@ fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
         scoped(grouped(&buf, &scope)?, &config, env)?
     } else {
         input = draft::unique_json(&buf)?;
-        json_pairs(&input, &config, env)?
+        json_pairs(&input, config, env)?
     };
-    let inventory = compare(pairs, backend, &plan, !from_cli)?;
+    compare(pairs, backend, plan, !from_cli)
+}
+
+fn compare_list(env: &str, from_cli: bool) -> Result<(Value, bool)> {
+    let (config, backend) = active()?;
+    let plan = plan(&config, backend, env)?;
+    let inventory = read_inventory(&config, backend, env, &plan, from_cli)?;
     ensure!(active()?.0 == config, LIST);
     Ok((inventory.report, inventory.unmatched.is_empty()))
 }

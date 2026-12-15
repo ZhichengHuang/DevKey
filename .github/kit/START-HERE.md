@@ -314,3 +314,9 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 先升级 Worker 并核对八条账号路径，再更新手机。登录后可点「查看其他会话」核对每次登录的短码。单独退出或「退出其他会话」均需再次确认并保留当前登录。批量处理包括未显示的会话。若结果未确认，重新查看列表。「退出所有会话」会同时结束当前登录。
 
 正式交付前的实机和部署要求见 source/docs/acceptance.md。网络恢复见 source/docs/network.md。请勿将本验证包用作主力 Mac 上的特权服务，也不要向 Codex 开放任意 sudo 权限。
+
+## 环境文件和停止检查
+
+按 source/docs/vault-review.md 的临时目录示例运行 vault pull-plan、pull-refs 和 pull-check。只会新建 1Password 引用文件，已有文件不会替换。
+
+从命令行停止授权时，同时核对 stop 的退出码与 JSON。遇到非零先保留进程并核对网络恢复、暂停及撤销记录，详见 source/docs/install.md。停止授权不会注销服务。

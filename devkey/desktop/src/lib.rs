@@ -4,6 +4,8 @@ mod recovery;
 mod reminders;
 mod services;
 mod setup;
+#[path = "../../stop.rs"]
+mod stop;
 mod tasks;
 use nsh_base::{button, theme};
 use nsh_core::{element::desktop::window as app_window, prelude::*};

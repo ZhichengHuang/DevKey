@@ -692,6 +692,12 @@ fn retiring_a_phone_stops_active_work_and_survives_restart_and_config_rollback()
     assert_eq!(status()["stopped"], true);
     assert_eq!(status()["revocationSaved"], false);
     read(&old_read, mac, 403);
+    let unsaved = command(&["stop"]);
+    assert_eq!(unsaved.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unsaved.stdout).unwrap()["revocationSaved"],
+        false
+    );
     drop(partial);
     assert!(
         !command(&["replace-phone", &mixed_id, &pair(&make(), &make())])
@@ -700,6 +706,7 @@ fn retiring_a_phone_stops_active_work_and_survives_restart_and_config_rollback()
     );
     let partial = serve();
     success(&["revoke-phone", &mixed_id]);
+    success(&["stop"]);
     assert_eq!(status()["revocationSaved"], true);
     assert_eq!(fs::read(&floor).unwrap(), b"3");
     assert_eq!(fs::read(&registry).unwrap(), fs::read(&mirror).unwrap());
@@ -1201,9 +1208,9 @@ fn pause_retry_after_stop_persists_without_reopening_the_service() {
     .unwrap();
     let _server = home.spawn(&["serve"]);
     wait_for(|| run(&["status"]).status.success());
-    let stop = || {
+    let stop = |ok: bool| {
         let output = run(&["stop"]);
-        assert!(output.status.success());
+        assert_eq!(output.status.success(), ok);
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     // Prevent writes only inside this temporary service's policy directory.
@@ -1211,7 +1218,7 @@ fn pause_retry_after_stop_persists_without_reopening_the_service() {
     fs::create_dir(&path).unwrap();
     let pause = ["pause-environment", "demo"];
     assert!(!run(&pause).status.success());
-    let blocked = stop();
+    let blocked = stop(false);
     assert_eq!(blocked["stopped"], true);
     assert_eq!(
         blocked["pausedEnvironments"],
@@ -1225,7 +1232,7 @@ fn pause_retry_after_stop_persists_without_reopening_the_service() {
         after["pausedEnvironments"],
         json!([{"environment":"demo","saved":true}])
     );
-    assert_eq!(after, stop());
+    assert_eq!(after, stop(true));
     let contents = fs::read(path).unwrap();
     assert_eq!(contents, br#"["demo"]"#);
     assert_eq!(
@@ -1743,4 +1750,37 @@ fn bound_codex_profile_rejects_drift_before_any_request() {
         );
         drop(server);
     }
+}
+
+#[test]
+fn cli_stop_requires_a_clear_journal_even_after_a_clean_response() {
+    use std::os::unix::fs::symlink;
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let public = || {
+        let key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        B64.encode(key.verifying_key().to_encoded_point(false).as_bytes())
+    };
+    let run = |args: &[&str]| home.command().args(args).output().unwrap();
+    assert!(
+        run(&["init", "StopTest", &format!("{}.{}", public(), public())])
+            .status
+            .success()
+    );
+    let _server = home.spawn(&["serve"]);
+    wait_for(|| run(&["status"]).status.success());
+    assert!(!run(&["stop", "unexpected"]).status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&run(&["status"]).stdout).unwrap()["stopped"],
+        false
+    );
+    let journal = home.0.join("pending-network.json");
+    symlink(home.0.join("missing"), &journal).unwrap();
+    let failed = run(&["stop"]);
+    assert_eq!(failed.status.code(), Some(1));
+    let state: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(state["stopped"], true);
+    assert_eq!(state["recoveryRequired"], false);
+    assert!(journal.is_symlink());
+    fs::remove_file(journal).unwrap();
+    assert!(run(&["stop"]).status.success());
 }

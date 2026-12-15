@@ -1576,3 +1576,118 @@ fn inventory_all_rejects_truncation_duplicates_and_excessive_input() {
         assert_eq!(out.stdout.is_empty(), n > 1024);
     }
 }
+
+#[test]
+fn pull_refs_pins_shipkey_target_and_writes_only_complete_private_references() {
+    for marker in [
+        None,
+        Some("wrangler.toml"),
+        Some("wrangler.jsonc"),
+        Some("wrangler.json"),
+    ] {
+        let p = Project::new();
+        p.configure(&sample());
+        if let Some(file) = marker {
+            fs::write(p.0.join(file), "CANARY").unwrap();
+        }
+        for (env, normal, worker) in [
+            ("dev", ".env.development.local", ".dev.vars"),
+            ("prod", ".env.production.local", ".dev.vars.production"),
+            ("test_2", ".env.test_2.local", ".dev.vars.test_2"),
+        ] {
+            let target = if marker.is_some() { worker } else { normal };
+            let input = format!(
+                "Found 2 keys:\n\n  Sample Test API (sample-app.{env})\n    · KEY_NAME\n    · A_CANARY\n"
+            );
+            let run = |args: &[&str], ok| -> Value {
+                serde_json::from_slice(&p.run(args, input.as_bytes(), ok).stdout).unwrap()
+            };
+            let dest = p.0.join(target);
+            let plan = run(&["pull-plan", env, "--shipkey-list"], true);
+            assert_eq!(plan["target"], target);
+            assert_eq!(plan["ready"], true);
+            assert_eq!(plan["inventory"]["vaultNameCompared"], false);
+            assert!(!dest.exists());
+            let create = ["pull-refs", env, target, "--shipkey-list"];
+            let check = ["pull-check", env, target, "--shipkey-list"];
+            assert_eq!(run(&check, false)["checked"], false);
+            assert_eq!(run(&create, true)["created"], true);
+            assert_eq!(run(&check, true)["checked"], true);
+            assert_eq!(run(&create, false)["created"], false);
+            assert_eq!(
+                fs::metadata(&dest).unwrap().permissions().mode() & 0o7777,
+                0o600
+            );
+            assert_eq!(p.check(&["inspect", env, target])["matchedReferences"], 2);
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(run(&check, false)["ready"], false);
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::write(&dest, "CANARY=local\n").unwrap();
+            assert_eq!(run(&check, false)["checked"], false);
+            assert_eq!(run(&create, false)["created"], false);
+            assert_eq!(fs::read_to_string(&dest).unwrap(), "CANARY=local\n");
+        }
+        assert!(!p.0.join(".envrc").exists());
+    }
+}
+
+#[test]
+fn pull_refs_rejects_extra_missing_or_misplaced_names_and_unsafe_files() {
+    let p = Project::new();
+    p.configure(&sample());
+    let row = |field: &str| json!({"vault":"Demo Vault","project":"sample-app","env":"dev","provider":"Sample Test API","field":field});
+    let a = row("KEY_NAME");
+    let b = row("A_CANARY");
+    let mut other = b.clone();
+    other["provider"] = json!("Other");
+    let target = ".env.development.local";
+    let dest = p.0.join(target);
+    let create = ["pull-refs", "dev", target];
+    for batch in [
+        json!([a]),
+        json!([a, other]),
+        json!([a, b, other]),
+        json!([a, b, row("UNKNOWN")]),
+        json!([a, a, b]),
+    ] {
+        p.run(&create, &serde_json::to_vec(&batch).unwrap(), false);
+        assert!(!dest.exists());
+    }
+    let data = serde_json::to_vec(&[a, b]).unwrap();
+    let plan: Value =
+        serde_json::from_slice(&p.run(&["pull-plan", "dev"], &data, true).stdout).unwrap();
+    assert_eq!(plan["inventory"]["vaultNameCompared"], true);
+    let wrangler = p.0.join("wrangler.toml");
+    fs::write(&wrangler, "").unwrap();
+    p.run(&create, &data, false);
+    assert!(!dest.exists() && !p.0.join(".dev.vars").exists());
+    fs::remove_file(&wrangler).unwrap();
+    symlink("missing", &wrangler).unwrap();
+    p.run(&create, &data, false);
+    fs::remove_file(&wrangler).unwrap();
+    symlink("missing", &dest).unwrap();
+    p.run(&create, &data, false);
+    p.run(&["pull-check", "dev", target], &data, false);
+    assert!(dest.is_symlink() && !p.0.join("missing").exists());
+    fs::remove_file(dest).unwrap();
+    for bad in [
+        "development",
+        "production",
+        "example",
+        "template",
+        "local",
+        "../dev",
+    ] {
+        p.run(&["pull-plan", bad], &data, false);
+    }
+    for bad in ["../.env.development.local", ".env", ".envrc", ".dev.vars"] {
+        p.run(&["pull-refs", "dev", bad], &data, false);
+    }
+    let mut config = sample();
+    config["backend"] = json!("bitwarden");
+    p.configure(&config);
+    p.run(&create, &data, false);
+    p.configure(&sample());
+    p.run(&create, &data, true);
+    p.run(&["pull-check", "dev", target], &data, true);
+}

@@ -98,6 +98,7 @@ jobs:
           app="$RUNNER_TEMP/installed/DevKey.app"
           codesign --verify --strict --deep "$app"
           bash devkey/check-removal.sh "$app/Contents/Helpers/devkey"
+          DEVKEY_TEST_HELPER="$app/Contents/Helpers/devkey" cargo test --manifest-path devkey/Cargo.toml --locked --test preview stop_
           codesign --verify --strict --deep "$app"
       - name: Check both optional tunnel login items with the archived helper
         run: python3 -I checks/tunnel-login.py "$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"

@@ -19,6 +19,7 @@ for case_name in removal_survives_real_preview_restart_without_stopping_the_new_
   grep -Fxq "test $suite::$case_name ... ok" <<< "$log"
 done
 for operation in dns http https socks vpn; do
+  grep -Fxq "Verified CLI stop failure and successful retry for network.$operation." <<< "$log"
   for mode in normal 'explicit retry'; do
     grep -Fxq "Verified preview stop for network.$operation ($mode), signed recovery lookup and MCP refusal." <<< "$log"
   done

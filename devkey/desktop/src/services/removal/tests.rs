@@ -384,8 +384,19 @@ fn exercise_stop(operation: &str, block_cleanup: bool) {
         let baseline = fs::read(lab.journal()).unwrap();
         fs::set_permissions(&lab.0, fs::Permissions::from_mode(0o500)).unwrap();
         let blocked = prepare(lab.0.clone(), false, State::Enabled);
+        let cli = lab
+            .command()
+            .arg("stop")
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
         fs::set_permissions(&lab.0, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(blocked,Err(reason) if reason.contains("网络恢复未完成")));
+        assert_eq!(cli.status.code(), Some(1));
+        let state: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(state["stopped"], true);
+        assert_eq!(state["recoveryRequired"], true);
+        assert!(!state["pendingNetwork"].is_null());
         verify("revoked", "needsRecovery", true);
         let snapshot = lab.status().unwrap();
         assert_eq!(snapshot["recoveryRequired"], true);
@@ -408,6 +419,19 @@ fn exercise_stop(operation: &str, block_cleanup: bool) {
         verify("revoked", "needsRecovery", true);
         assert_eq!(fs::read(lab.journal()).unwrap(), baseline);
     }
+    if block_cleanup {
+        let cli = lab
+            .command()
+            .arg("stop")
+            .stdout(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(cli.status.success());
+        let state: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(state["recoveryRequired"], false);
+        assert_eq!(state["pendingNetwork"], Value::Null);
+        println!("Verified CLI stop failure and successful retry for {operation}.");
+    }
     let recheck = prepare(lab.0.clone(), false, State::Enabled).unwrap();
     assert!(maintenance::absent(&lab.0, "pending-network.json"));
     verify("revoked", "restored", true);
@@ -424,7 +448,7 @@ fn exercise_stop(operation: &str, block_cleanup: bool) {
     assert_eq!(audit.matches("network_restored").count(), 1);
     assert_eq!(
         audit.matches("recovery_required").count(),
-        usize::from(block_cleanup)
+        if block_cleanup { 2 } else { 0 }
     );
     let mode = if block_cleanup {
         "explicit retry"

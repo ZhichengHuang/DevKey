@@ -119,6 +119,41 @@ def verify_all(helper, root, backend, inventory, text):
     assert report["environments"][1]["missingPositions"] == list(range(1, 53))
 
 
+def verify_pull(helper, root, env, inventory, detect=None):
+    expected_refs = {field: op.replace("-dev/", f"-{env}/") for _, field, op, _ in ROWS}
+    data = json.dumps(inventory).encode()
+    for i, marker in enumerate((None, "wrangler.toml", "wrangler.jsonc", "wrangler.json")):
+        work = root / f"pull-{i}"
+        work.mkdir(mode=0o700)
+        (work / "shipkey.json").write_bytes((root / "shipkey.json").read_bytes())
+        if marker:
+            (work / marker).write_text("")
+        suffix = {"dev": "development", "prod": "production"}.get(env, env)
+        target = ((".dev.vars" if env == "dev" else f".dev.vars.{suffix}")
+                  if marker else f".env.{suffix}.local")
+        if detect is not None:
+            assert detect(work, env) == target
+
+        def run(*args):
+            proc = subprocess.run([helper, "vault", *args], input=data, cwd=work,
+                                  env={}, capture_output=True, timeout=10, check=True)
+            assert not proc.stderr and b"DEMO_" not in proc.stdout and b"op://" not in proc.stdout
+            report = json.loads(proc.stdout)
+            assert report["ready"] and report["target"] == target
+            assert not report["vaultAccessed"] and not report["valuesVerified"]
+            assert report["inventory"]["matchedFields"] == 52
+            return report
+
+        before = set(work.iterdir())
+        assert not run("pull-plan", env)["created"] and set(work.iterdir()) == before
+        assert run("pull-refs", env, target)["created"]
+        assert run("pull-check", env, target)["checked"]
+        dest = work / target
+        assert set(work.iterdir()) == before | {dest}
+        assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+        assert dest.read_text() == "".join(f'{key}="{ref}"\n' for key, ref in sorted(expected_refs.items()))
+
+
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
         sys.exit("Run python3 -I checks/vault-selection.py /absolute/path/to/devkey")
@@ -128,6 +163,8 @@ if __name__ == "__main__":
         for stage in ("dev", "test_2", "prod"):
             with tempfile.TemporaryDirectory() as d:
                 verify(binary, Path(d), kind, stage, expected(kind, stage))
+                if kind == "1password":
+                    verify_pull(binary, Path(d), stage, expected(kind, stage))
                 if stage == "dev":
                     rows = [r for e in ("dev", "test_2", "prod", "unrelated") for r in expected(kind, e)]
                     rows.extend(dict(r, project="other", field="IGNORED") for r in expected(kind, "prod"))
@@ -135,5 +172,6 @@ if __name__ == "__main__":
                         f'  {r["provider"]} ({r["project"]}.{r["env"]})\n    · {r["field"]}\n'
                         for r in rows)
                     verify_all(binary, Path(d), kind, rows, text.encode())
+    print("Verified 12 pull destinations and 624 private 1Password references without vault access.")
     print("Verified 520 multi-project entries on both backends, including 208 out-of-scope entries.")
     print("Verified 312 scoped SecretRefs, six grouped reports, 156 selected fields and 156 cross-environment refusals.")

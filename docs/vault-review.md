@@ -139,3 +139,37 @@ python3 -I checks/shipkey-list.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devk
 客户端依次执行 whoami、vault list、含归档和活跃及再次含归档的 item list，再核对用户和库。客户端会把所选库的列表元数据交给本进程，可能含其他条目的标题、网址或备注，报告不转发这些数据。每次输出最多 2 MiB。账号或库不符、重复标识、清单前后标识或标题或类别不一致、活跃项与总表不符、读取失败或项目配置改变时停止，不输出部分结果。这些读取不是原子快照，无法发现所有并发归档、权限变化或尚未同步的内容。不要用此结果替代每次写入前的独立检查。
 
 目前仅用虚构客户端和隔离终端测试。真实登录、解锁与归档可见性待验收。尚不支持直接连接 Bitwarden。
+
+## 按 ShipKey 规则生成环境文件
+
+`vault pull-plan` 先检查当前项目的 1Password 字段位置，报告 ShipKey 会选择哪个环境文件。`pull-refs` 只在指定的目标还不存在时创建它。`pull-check` 检查文件内容、归属和权限。三步都重新读取项目配置、判断项目类型并核对单环境清单，不启动客户端，不接触远程值。
+
+| 当前项目根目录 | dev | prod | test_2 |
+| --- | --- | --- | --- |
+| 普通项目 | .env.development.local | .env.production.local | .env.test_2.local |
+| 有 Wrangler 配置 | .dev.vars | .dev.vars.production | .dev.vars.test_2 |
+
+**先用临时目录试跑**。以下清单只有一个虚构的字段，没有值。按应用位置修改 helper 路径。查看第一步报告中的 target 和 inventory，第二、三步要明确写出同一个文件名。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Sample":{"fields":["DEMO_ONE"]}}}' >shipkey.json
+  printf '%s\n' '[{"vault":"Demo Vault","provider":"Sample","project":"demo","env":"dev","field":"DEMO_ONE"}]' >names.json
+  "$helper" vault pull-plan dev <names.json
+  "$helper" vault pull-refs dev .env.development.local <names.json
+  "$helper" vault pull-check dev .env.development.local <names.json
+  "$helper" vault inspect dev .env.development.local
+)
+```
+
+预期依次看到 ready、created、checked 为 true，最后 matchedReferences 为 1。若想测试 Worker，请在新目录中先创建空的 wrangler.toml，后三行使用 .dev.vars。不要把项目真实清单提交到 Git。
+
+- 指定环境名，规则同 push-plan，不能省略环境或使用 development、production、example、template、local。按上游 [detectEnvFile](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/env-writer.ts) 判断根目录是否有 wrangler.toml、wrangler.jsonc、wrangler.json。只检查元数据，任一标记为链接、非普通文件、非本人所有或组及其他人可写时拒绝。
+- 默认输入同上文单环境 SecretRef JSON。也可在命令末尾加 --shipkey-list，输入完整的单环境分组文本。文本不含库名，需要另行核实。不要直接把解密条目传给 DevKey。处理前应独立核实清单完整、来源可信、上游命令已成功退出。清单中的字段必须与本地配置完全一致，缺失、错放、重复及额外字段都会阻止创建。
+- 只在本人信任的项目根目录操作。先确认 Git 忽略目标文件，核对变量名、实际项目和环境，停止会自动读取文件的开发进程。只写入权限为 0600 的带引号 1Password 引用。开发工具可能将引用作为普通字符串使用，解析前请另行确认官方客户端和账号。核对时会读取已有目标内容，可能在内存中接触已有明文，不输出文件内容。
+- 如果目标已存在，计划和创建返回非零。已生成文件可直接用 pull-check 核对，其他文件可用 inspect 诊断。命令不会替换、合并、清理文件或写入 .envrc。回退时先停用引用，确认目标仍是本次创建的版本后再将其移出项目。项目没有加锁，其他编辑器可能同时修改配置。
+- 本功能不写入明文、不同步额外的 .dev.vars，也不为 Bitwarden 生成内联引用。Bitwarden 可用 vault refs 准备字段清单。原版对照使用两个清单脚本覆盖 12 种目标选择和 624 个虚构引用，未使用真实账号。

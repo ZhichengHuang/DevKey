@@ -65,7 +65,7 @@
 | list | [按项目和环境核对已有名称清单](vault-review.md#一次核对多个环境)，支持原版 list 和 list --all 输出。Mac 可用 [op-list](vault-review.md#在-mac-上核对-1password-项目条目) 直接比对配置标题与 1Password 活跃、归档清单，已用虚构客户端验证 | 真实账号验收、直接跨项目枚举分区和字段、Bitwarden 直连 |
 | set | 1Password [新建](op-create.md)、[替换](op-replace.md)、[多字段编辑](op-fields.md)，需逐项确认 | 真实库写入联调、Bitwarden 写入及跨项目批量操作 |
 | push | [多文件选择、冲突检测、生成映射](push.md)和[单字段引用迁移及回退](reference.md) | 批量上传原值和多字段自动改写 .env |
-| pull | [按模板生成所需引用或字段清单](vault-review.md) | 从真实库批量取值并写入明文 .env |
+| pull | [按模板选择字段](vault-review.md)，[按环境和 Wrangler 配置生成并检查 1Password 引用文件](vault-review.md#按-shipkey-规则生成环境文件) | 批量取值、原文件合并、额外 .dev.vars 同步和 .envrc 生成 |
 | status | [项目状态报告](project-status.md)关联库字段、别名、GitHub 与 Worker 名称 | 实际值比较、同步记录和过期判断。名称齐全不能证明值一致 |
 | sync | [检查来源与目标名称](destinations.md)，标出缺项 | 将真实值写入 GitHub Actions 或 Cloudflare Workers 并核实结果 |
 | rotate | [轮换范围、进度、恢复与归档](rotation.md) | 从服务商生成新密钥、更新库、同步各目标、验证后回收旧密钥的完整链路 |
@@ -79,6 +79,6 @@
 
 ## DevKey 新增的 Mac 权限管理
 
-预登记的服务重启和 DNS、HTTP、HTTPS、SOCKS、VPN 测试属于 DevKey 的本机扩展。多轮网络权限限定同一目标，最多 5 分钟、3 轮。预览用模拟配置测试 5 类网络各 5 个场景。Mac 预览版不含系统特权服务，不能消除所有 sudo 或系统隐私授权提示。
+预登记的服务重启和 DNS、HTTP、HTTPS、SOCKS、VPN 测试属于 DevKey 的本机扩展。多轮网络权限限定同一目标，最多 5 分钟、3 轮。预览用模拟配置测试 5 类网络各 5 个场景。[命令行停止](install.md#从命令行确认停止)会检查网络恢复和撤销记录是否已保存。Mac 预览版不含系统特权服务，不能消除所有 sudo 或系统隐私授权提示。
 
 真机验收顺序为[开发签名和指定 iPhone 安装](apple.md#从终端安装到指定-iphone)、[加密配对](bridge.md)、[用户级审批与撤销](paired.md)、[Mac 签名与公证](release.md)、[隔离网络实测](system-network.md)。每一步单独记录结果。模拟器或普通用户预览通过后，真实网络变更仍需单独验收。

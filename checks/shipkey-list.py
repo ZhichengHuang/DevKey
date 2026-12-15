@@ -35,6 +35,12 @@ await listCommand.parseAsync([...args, process.env.REPO], {from:"user"});
 """
 
 
+DETECT = """
+import {detectEnvFile} from "./src/env-writer.ts";
+console.log(await detectEnvFile(process.env.REPO, process.env.STAGE));
+"""
+
+
 def fixtures(root):
     op, bw = [], []
     for i, (title, key, ref, custom) in enumerate(selection["ROWS"]):
@@ -79,6 +85,9 @@ def compare(helper, bun, checkout, root):
                                        cwd=checkout, env=dict(PATH=str(root), HOME=str(root), **extra),
                                        timeout=90)
 
+    def detect(work, env):
+        return upstream(DETECT, REPO=str(work), STAGE=env).decode().strip()
+
     results = json.loads(upstream(BACKENDS))
     batches = json.loads(upstream(BACKENDS, ALL="1"))
     assert len(results) == 6 and len(batches) == 2
@@ -89,6 +98,8 @@ def compare(helper, bun, checkout, root):
         env = STAGES[i % 3]
         assert len(inventory) == 52
         selection["verify"](helper, work, kind, env, inventory)
+        if kind == "1password":
+            selection["verify_pull"](helper, work, env, inventory, detect)
         if env == "dev":
             selection["verify_all"](helper, work, kind, batches[i // 3],
                                     upstream(LIST, ALL="1", REPO=str(work)))
@@ -107,5 +118,6 @@ if __name__ == "__main__":
     paths = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
     with tempfile.TemporaryDirectory() as d:
         compare(*paths, Path(d))
+    print("Verified 12 original ShipKey detectEnvFile choices and 624 reference placements.")
     print("Verified 520 original ShipKey API and list --all entries across two synthetic inventories.")
     print("Verified original ShipKey list API and CLI with six synthetic inventories and 312 entries.")
