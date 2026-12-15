@@ -1300,18 +1300,32 @@ fn confirmations_are_bounded_and_never_reactivate_ended_sessions() {
         "expired"
     );
     m.finish("session");
-    let at = t + 60;
+    // Advancing to expiry resets the manager's monotonic anchor. Keeping
+    // wall time frozen throughout 64 debug signatures can trigger rollback
+    // protection under load. Keep the original receipt within its 600 s TTL.
+    let start = std::time::Instant::now();
+    let clock = || t + 60 + start.elapsed().as_secs();
     let mut newest = String::new();
-    for _ in 0..64 {
+    for index in 0..64 {
+        let at = clock();
+        if index == 63 {
+            assert_eq!(
+                m.phone(lookup(&s.mac, &d, at, 1), at).unwrap()["state"],
+                "expired"
+            );
+        }
         let v = m
             .local("session", "mac_request", json!({"reason":"same"}), at)
             .unwrap();
         let scope = serde_json::from_value(v["scope"].clone()).unwrap();
         let packet = sign(&scope, "deny");
         newest = digest(&packet);
-        m.phone(packet, at).unwrap();
+        m.phone(packet, clock()).unwrap();
         m.finish("session");
     }
+    let at = clock();
+    assert!(at - t < 600);
+    assert_eq!(m.snapshot()["stopped"], false);
     assert!(m.phone(lookup(&s.mac, &d, at, 1), at).is_err());
     assert_eq!(
         m.phone(lookup(&s.mac, &newest, at, 1), at).unwrap()["state"],

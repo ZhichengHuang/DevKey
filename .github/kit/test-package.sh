@@ -74,6 +74,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tunnel_login::tests::only_confirmed_absence_in_the_login_domain_counts \
       services::tunnel_login::tests::file_check_is_mode_specific_and_never_follows_links \
       recovery::tests::live_recovery_names_only_valid_targets_and_distinguishes_simulation \
+      confirmations_are_bounded_and_never_reactivate_ended_sessions \
+      rollback_latches_stop \
       cli_stop_requires_a_clear_journal_even_after_a_clean_response \
       pause_retry_after_stop_persists_without_reopening_the_service \
       services::tests::removal_rechecks_after_bridge_detach_even_when_retrying_without_a_bridge \
