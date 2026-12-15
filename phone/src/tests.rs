@@ -538,10 +538,12 @@ pub(super) mod reader {
         time::Duration,
     };
 
+    mod delivery;
     mod overview;
 
     const MAC: &str = "00000000-0000-4000-8000-000000000001";
     thread_local! {
+        static UNPAIR_DURING_SIGNATURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static DELAY_SIGNATURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static CANCEL_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static EMPTY_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -581,6 +583,9 @@ pub(super) mod reader {
         });
         if decision && input.starts_with(b"devkey.mac.v1\nonce\n") && CANCEL_ONCE.replace(false) {
             anyhow::bail!("cancelled signature");
+        }
+        if decision && UNPAIR_DURING_SIGNATURE.replace(false) {
+            save(None)?;
         }
         if decision && DELAY_SIGNATURE.replace(false) {
             let clock = nsh_core::time::current();
@@ -968,6 +973,7 @@ pub(super) mod reader {
         app.press(&prior).unwrap();
         app.wait_for("未能核实所选决定。请在 Mac 核对原申请，勿重复提交。")
             .unwrap();
+        assert!(app.shows("未确认送达 · 1 条"));
         assert!(app.shows(&format!("核实上次决定 · {code}")));
         assert_eq!(network.requests().len(), 5);
         Ok(())

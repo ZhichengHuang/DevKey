@@ -628,7 +628,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             status.set("无法核实本机决定或配对信息，请在 Mac 检查。".into());
             return;
         }
-        waiting.track(prior, verify);
+        waiting.track(prior, verify, move |verified| history.confirm(verified));
     };
     // Clearing the inbox removes the tapped button immediately. Keep the
     // request and its acknowledgement alive for the lifetime of this screen.
@@ -714,7 +714,13 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         choosing.set(false);
         status.set("处理中…".into());
         let exchange = async move {
-            let mut signed = false;
+            let mut signed = None;
+            let mut lost_pairing = false;
+            let mut recheck_pairing = || -> Result<()> {
+                lost_pairing = !Book::load().is_ok_and(|saved| saved == original);
+                ensure!(!lost_pairing, "pairing changed");
+                Ok(())
+            };
             let outcome = async {
                 let p = if let Some(prior) = &lookup {
                     ensure!(history.contains(prior), "expired decision");
@@ -729,8 +735,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         let entry = selected.as_ref().context("no selection")?;
                         // Signing can block on the user's biometric prompt.
                         review.check(entry)?;
-                        history.remember(confirmation::Last::sent(site, entry, &p)?);
-                        signed = true;
+                        recheck_pairing()?;
+                        let decision = confirmation::Last::sent(site, entry, &p)?;
+                        history.remember(decision.clone());
+                        signed = Some(decision);
                     }
                     p
                 };
@@ -741,11 +749,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     .await
                     .context("reply timeout")??;
                 ensure!(host.get() == h && mac.get() == code, "Connection changed");
-                if let Some(prior) = lookup {
-                    ensure!(
-                        Book::load()? == original && history.contains(&prior),
-                        "site changed"
-                    );
+                if action != "inbox" {
+                    recheck_pairing()?;
+                }
+                if let Some(prior) = &lookup {
+                    ensure!(history.contains(prior), "expired decision");
                     return prior.describe(&body);
                 }
                 if action == "inbox" {
@@ -802,8 +810,27 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 }
             }
             .await;
+            if lost_pairing {
+                history.clear();
+                busy.set(false);
+                status.set(
+                    if !read && signed.is_none() {
+                        "无法核实配对，未发送决定。请解锁并重新打开应用。"
+                    } else {
+                        "无法核实配对，已清空查询入口。请在 Mac 核对原决定，勿重复提交。"
+                    }
+                    .into(),
+                );
+                return;
+            }
             if action == "inbox" {
                 review.finish_read();
+            } else if outcome.is_ok()
+                && let Some(prior) = lookup.as_ref().or(signed.as_ref())
+            {
+                // The direct reply is bound to this encrypted exchange. Readbacks
+                // additionally verify the digest of the original signed packet.
+                history.confirm(prior);
             }
             busy.set(false);
             status.set(outcome.unwrap_or_else(|_| {
@@ -811,7 +838,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     "未能核实所选决定。请在 Mac 核对原申请，勿重复提交。".into()
                 } else if action == receipt::QUERY {
                     "未能核实上次决定。记录可能已过期、服务重启或连接中断。请在 Mac 核实，勿重复提交。".into()
-                } else if !read && !signed {
+                } else if !read && signed.is_none() {
                     "未发送决定。请核对申请有效期和生物识别结果。".into()
                 } else if !read
                     && let Some(entry) = selected

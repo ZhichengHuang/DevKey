@@ -35,7 +35,7 @@
 | --- | --- |
 | [授权、部署、设备配对、节点初始化四类 HTTPS 链接](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/ApprovalLink.swift) | [扫码核对 Mac](bridge.md#扫码连接-mac)可打开 DevKey 专用配对页，支持保存最多 8 条连接。原版四类链接不能直接导入。发布审批另走离线流程 |
 | [系统 Passkey 和本机审批密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | [iOS 签名代码](../phone/src/enclave.rs)使用 Secure Enclave 和当前生物识别集合。缺少系统 Passkey 选择、第三方密码管理器作为签名来源，以及原版签发服务的挑战验证。真机生物识别待测 |
-| [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 支持[汇总最多 8 条 Mac 连接的申请](bridge.md#汇总多台-mac-的申请)，按连接查看数量和核对码，进入单条连接刷新后审批、核实最近决定和恢复结果。可选[切换时临时保留各连接的决定](bridge.md#切换连接时保留最近决定)，每条连接 8 项，最长 10 分钟。汇总不包含模型账号与离线发布。尚缺跨类型统一收件箱、完整历史、产品令牌审批和节点邀请安装 |
+| [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 支持[汇总最多 8 条 Mac 连接的申请](bridge.md#汇总多台-mac-的申请)，按连接查看数量和核对码，进入单条连接刷新后审批、[筛选未确认送达的决定](bridge.md#筛选未确认送达的决定)、核实最近决定和恢复结果。可选[切换时临时保留各连接的决定](bridge.md#切换连接时保留最近决定)，每条连接 8 项，最长 10 分钟。汇总不包含模型账号与离线发布。尚缺跨类型统一收件箱、完整历史、产品令牌审批和节点邀请安装 |
 | [登记、解除和移除其他设备](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/DeviceClient.swift) | [Mac 端撤销和换机](devices.md)已有流程。同一服务还不能用多部审批手机统一管理。注销账号会话不会解除 Mac 配对 |
 | [连接密钥库、断开和规划服务商密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/Views/VaultView.swift) | Mac 有本地字段管理和轮换计划，尚无手机端连接密钥库并自动同步网关的流程。[上游说明](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/README.md)也将自动创建服务商密钥的 Agent 列为未完成，不能凭界面推断端到端可用 |
 

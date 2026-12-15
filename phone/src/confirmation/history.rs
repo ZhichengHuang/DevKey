@@ -12,6 +12,8 @@ const TTL: u64 = 600;
 #[derive(Clone, PartialEq)]
 struct Record {
     decision: Last,
+    // Historical receipt only. Never cache live authority or recovery status.
+    received: bool,
     created: u64,
     deadline: Instant,
 }
@@ -38,6 +40,20 @@ impl Entries {
         self.records.retain(|r| r.valid(wall, instant));
     }
 
+    fn unconfirmed(&self) -> usize {
+        self.records.iter().filter(|r| !r.received).count()
+    }
+
+    fn confirm(&mut self, decision: &Last, wall: u64, instant: Instant) {
+        if let Some(record) = self
+            .records
+            .iter_mut()
+            .find(|r| r.decision == *decision && r.valid(wall, instant))
+        {
+            record.received = true;
+        }
+    }
+
     fn remember(&mut self, decision: Last, wall: u64, instant: Instant) {
         self.prune(wall, instant);
         if self
@@ -56,6 +72,7 @@ impl Entries {
             0,
             Record {
                 decision,
+                received: false,
                 created: wall,
                 deadline: instant + Duration::from_secs(TTL),
             },
@@ -113,6 +130,7 @@ pub(crate) struct History {
     keep: Signal<bool>,
     inactive: Stored<Inactive>,
     open: Signal<bool>,
+    pending_only: Signal<bool>,
 }
 
 impl History {
@@ -122,6 +140,7 @@ impl History {
             keep: signal(false),
             inactive: stored(Inactive::default()),
             open: signal(false),
+            pending_only: signal(false),
         };
         set_interval(Duration::from_secs(5), move || history.prune(status));
         history
@@ -137,16 +156,31 @@ impl History {
                 self.close();
                 status.set("本机查询入口已过期，请在 Mac 核实。".into());
             }
+            // No confirmed row should slide into an empty filtered view.
+            if data.unconfirmed() == 0 && self.pending_only.get() {
+                status.set("未确认送达的查询入口已过期，请在 Mac 核实。".into());
+            }
             self.entries.set(data);
         }
     }
     pub(crate) fn begin(self) {
-        self.open.set(false);
+        self.close();
         self.entries.update(|e| e.shortcut = false);
     }
     pub(crate) fn remember(self, decision: Last) {
         self.entries
             .update(|e| e.remember(decision, crate::now(), nsh_core::time::now()));
+    }
+    pub(crate) fn confirm(self, decision: &Last) {
+        if self.entries.with(|e| {
+            !e.records
+                .iter()
+                .any(|r| !r.received && r.decision == *decision)
+        }) {
+            return;
+        }
+        self.entries
+            .update(|e| e.confirm(decision, crate::now(), nsh_core::time::now()));
     }
     fn latest(self) -> Option<Last> {
         self.entries.with(|e| {
@@ -265,6 +299,7 @@ impl History {
     }
     pub(crate) fn close(self) {
         self.open.set(false);
+        self.pending_only.set(false);
     }
     pub(crate) fn panel(
         self,
@@ -316,7 +351,16 @@ impl History {
         };
         let list = move || {
             let mut list = view().gap_2();
+            let pending_only = self.pending_only.get();
             for r in self.entries.get().records {
+                if pending_only && r.received {
+                    continue;
+                }
+                let delivery = if r.received {
+                    "Mac 已确认收到"
+                } else {
+                    "未确认送达"
+                };
                 let decision = r.decision;
                 let label = decision.summary();
                 list = list.child(
@@ -326,11 +370,19 @@ impl History {
                         .bg(move || theme().secondary)
                         .disabled(move || busy.get())
                         .on_press(move || {
-                            if !busy.get() && self.browsing() {
+                            if !busy.get()
+                                && self.browsing()
+                                && self.pending_only.get() == pending_only
+                            {
                                 verify(decision.clone());
                             }
                         })
-                        .child(text(label)),
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(text(delivery).font_weight(FontWeight::SEMIBOLD))
+                                .child(text(label)),
+                        ),
                 );
             }
             list
@@ -345,9 +397,30 @@ impl History {
             view()
                 .gap_2()
                 .child(
-                    text("仅显示当前连接最近签署的决定。签署不代表送达，点选后向 Mac 核实。")
+                    text("仅显示当前连接。收到决定后，授权仍可能过期或被撤销。点选查询当前状态，勿重复审批。执行结果请在 Mac 核实。")
                         .text_color(move || theme().muted_foreground),
                 )
+                .child(when(
+                    move || self.pending_only.get() || self.entries.with(|e| {
+                        let count = e.unconfirmed();
+                        count > 0 && count < e.records.len()
+                    }),
+                    move || button()
+                        .p_2()
+                        .rounded(px(10.))
+                        .bg(move || theme().secondary)
+                        .disabled(move || busy.get())
+                        .on_press(move || {
+                            if self.browsing() && !busy.get() {
+                                self.pending_only.update(|p| *p = !*p);
+                            }
+                        })
+                        .child(text(move || if self.pending_only.get() {
+                            "显示全部决定"
+                        } else {
+                            "只看未确认送达"
+                        })),
+                ))
                 .child(dynamic(list))
                 .child(self.retention(busy, status))
                 .child(when(
@@ -377,6 +450,18 @@ impl History {
                             .on_press(toggle)
                             .child(text(label)),
                     )
+                    .child(when(
+                        move || !busy.get() && self.entries.with(|e| e.unconfirmed() > 0),
+                        move || {
+                            text(move || {
+                                format!(
+                                    "未确认送达 · {} 条",
+                                    self.entries.with(Entries::unconfirmed)
+                                )
+                            })
+                            .text_color(move || theme().muted_foreground)
+                        },
+                    ))
                     .child(when(move || self.browsing(), details))
             },
         )
@@ -439,6 +524,32 @@ mod tests {
         e.prune(702, start);
         assert_eq!(e.records.len(), 1);
         assert!(!e.shortcut);
+    }
+
+    #[test]
+    fn delivery_matches_full_site_and_digest_without_extending_expiry() {
+        let start = Instant::now();
+        let first = decision(1);
+        let mut second = first.clone();
+        second.digest = decision(2).digest;
+        let mut e = Entries::default();
+        e.remember(first.clone(), 100, start);
+        e.remember(second.clone(), 105, start + Duration::from_secs(5));
+        let mut different = first.clone();
+        different.site.host = "different.example.org".into();
+        e.confirm(&different, 110, start + Duration::from_secs(10));
+        assert_eq!(e.unconfirmed(), 2);
+        e.confirm(&first, 111, start + Duration::from_secs(11));
+        assert!(e.records[1].received && !e.records[0].received);
+        let mut parked = Inactive::default();
+        parked.park(e);
+        assert!(parked.take(&different.site, 112, start).records.is_empty());
+        let mut e = parked.take(&first.site, 699, start + Duration::from_secs(599));
+        assert!(e.records[1].received && !e.records[0].received);
+        e.confirm(&second, 705, start + Duration::from_secs(605));
+        assert_eq!(e.unconfirmed(), 1);
+        e.prune(705, start + Duration::from_secs(605));
+        assert!(e.records.is_empty());
     }
 
     #[test]

@@ -231,6 +231,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::reader::overview::retained_history_for_another_mac_survives_removal_of_its_neighbor \
       tests::reader::overview::retained_history_only_queries_the_reselected_mac_after_explicit_choice \
       tests::reader::overview::retained_history_never_extends_deadline_or_survives_lost_pairing \
+      confirmation::history::tests::delivery_matches_full_site_and_digest_without_extending_expiry \
+      tests::reader::delivery::delivery_expiry_does_not_substitute_another_record_under_the_filter \
+      tests::reader::delivery::delivery_failed_refresh_preserves_prior_evidence_without_claiming_live_authority \
+      tests::reader::delivery::delivery_filter_never_credits_an_approval_from_a_revoke_with_the_same_id \
+      tests::reader::delivery::delivery_needs_verified_readback_and_late_tracking_cannot_mark_received \
+      tests::reader::delivery::delivery_rechecks_pairing_after_signing_and_after_the_reply \
       tests::reader::history_recovers_an_earlier_ambiguous_decision_after_a_newer_denial \
       tests::reader::history_separates_approval_and_revocation_for_the_same_network_task \
       tests::reader::old_screen_cannot_approve_clarified_reason_and_refresh_shows_new_scope; do

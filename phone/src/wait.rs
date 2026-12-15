@@ -112,7 +112,12 @@ impl Wait {
         });
     }
 
-    pub fn track(self, prior: Last, verify: impl Fn(&Last) -> Result<Site> + Copy + 'static) {
+    pub fn track(
+        self,
+        prior: Last,
+        verify: impl Fn(&Last) -> Result<Site> + Copy + 'static,
+        confirm: impl Fn(&Last) + 'static,
+    ) {
         let decision = prior.clone();
         self.poll(
             Mode::Recovery,
@@ -129,6 +134,7 @@ impl Wait {
             move |body| {
                 verify(&decision)?;
                 let (note, live) = decision.report(&body)?;
+                confirm(&decision);
                 Ok(if live {
                     Update::Following(note)
                 } else {
