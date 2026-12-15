@@ -62,7 +62,7 @@
 | ShipKey | DevKey 已有部分 | 尚缺部分 |
 | --- | --- | --- |
 | scan | [扫描项目、模板及 Git 暴露](scan.md)，生成和合并配置草稿 | 所有真实项目的目标推断与原地配置更新兼容性 |
-| list | [核对已提供的字段清单](vault-review.md)及指定范围内的原版分组输出 | 从两个已登录密钥库直接枚举全部项目 |
+| list | [核对已提供的字段清单](vault-review.md)及原版分组输出。Mac 可用 [op-list](vault-review.md#在-mac-上核对-1password-项目条目) 直接比对配置标题与 1Password 活跃、归档清单，已用虚构客户端验证 | 真实账号验收、直接枚举分区和字段、跨项目列表与 Bitwarden 直连 |
 | set | 1Password [新建](op-create.md)、[替换](op-replace.md)、[多字段编辑](op-fields.md)，需逐项确认 | 真实库写入联调、Bitwarden 写入及跨项目批量操作 |
 | push | [多文件选择、冲突检测、生成映射](push.md)和[单字段引用迁移及回退](reference.md) | 批量上传原值和多字段自动改写 .env |
 | pull | [按模板生成所需引用或字段清单](vault-review.md) | 从真实库批量取值并写入明文 .env |

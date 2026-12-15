@@ -92,3 +92,30 @@ python3 -I checks/vault-selection.py "${CARGO_TARGET_DIR:-devkey/target}/debug/d
 ```sh
 python3 -I checks/shipkey-list.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey" /absolute/path/to/bun /absolute/path/to/shipkey
 ```
+
+## 在 Mac 上核对 1Password 项目条目
+
+已有正式的 shipkey.json，想知道哪些服务商条目在库中可见时，用 `op-list`。它会通过已登录的官方客户端访问所选库，可能触发解锁。只检查标题和类型，不请求条目详情。需要核对分区或字段名称时，仍需使用上文的 `inventory` 和单独准备的名称清单。
+
+先按[测试库准备](op-create.md#准备)确认本机普通用户、官方应用集成、签名客户端和测试账号。按[临时项目示例](op-create.md#先检查再单独决定是否写入)准备 helper、account、vault_id 和配置，停在 `vault plan dev`。在该项目目录的私人 Mac 终端运行以下命令。标识会出现在进程参数及可能保存的命令历史中，不要输入密码、令牌或私钥。
+
+```sh
+"$helper" vault op-list dev "$account" "$vault_id"
+```
+
+空测试库的示例结果应为 configuredItems 1、configuredFields 2、missing 1。默认只向标准输出打印汇总 JSON。需要定位具体条目时，附加 `--show-items`。这会在终端的标准错误中列出状态、配置字段数及从本地配置规范化后的标题，如 Test Provider。标题也可能涉及项目隐私。两种方式都要求三个标准流连接终端，不要录屏、转发或通过 Agent 代跑。
+
+| 状态 | 每个配置标题只计入一项，按下列顺序判断 |
+| --- | --- |
+| missing | 含归档清单中没有可见的同名条目。没有访问权也可能导致不可见 |
+| ambiguous | 忽略 ASCII 大小写后有多条匹配，包括活跃和归档重名 |
+| archiveOnly | 唯一匹配只在含归档清单中可见 |
+| caseMismatch | 唯一活跃匹配的大小写不同 |
+| otherCategory | 活跃标题完全相同，类型不是 API Credential |
+| matched | 唯一活跃条目的标题和 API Credential 类型都相符 |
+
+成功退出表示已生成报告，允许有缺项。dev 用来检查本地环境映射，条目本身可能在环境和项目之间共享。即使 matched 为 1，也可能没有 demo-dev 分区或其中两个字段。fieldsVerified 和 valuesRead 始终为 false。该命令不确认字段、权限或值，也不触发新增、修复或同步。
+
+客户端依次执行 whoami、vault list、含归档和活跃及再次含归档的 item list，再核对用户和库。客户端会把所选库的列表元数据交给本进程，可能含其他条目的标题、网址或备注，报告不转发这些数据。每次输出最多 2 MiB。账号或库不符、重复标识、清单前后标识或标题或类别不一致、活跃项与总表不符、读取失败或项目配置改变时停止，不输出部分结果。这些读取不是原子快照，无法发现所有并发归档、权限变化或尚未同步的内容。不要用此结果替代每次写入前的独立检查。
+
+目前仅用虚构客户端和隔离终端测试。真实登录、解锁与归档可见性待验收。尚不支持直接连接 Bitwarden。

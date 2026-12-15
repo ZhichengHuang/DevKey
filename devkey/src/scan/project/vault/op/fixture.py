@@ -21,6 +21,13 @@ if args == ["whoami"]:
 elif args == ["vault", "list"]:
     step = "V"
     result = [dict(id=vault, name="Demo Vault")]
+elif (home / "listing").exists() and args in (["item", "list", "--include-archive", "--vault", vault],
+                                                ["item", "list", "--vault", vault]):
+    step = "L" if "--include-archive" in args else "A"
+    result = [dict(id="d"*26, title="Test Provider", vault=dict(id=vault),
+                   category="API_CREDENTIAL", additional_information="SYNTHETIC_123")]
+    if step == "L":
+        result.append(dict(id="e"*26, title="SYNTHETIC_PRIVATE", vault=dict(id=vault), category="LOGIN"))
 elif args == ["item", "list", "--include-archive", "--vault", vault]:
     step = "L"
     result = [dict(id="d"*26, title="Test Provider", vault=dict(id=vault),

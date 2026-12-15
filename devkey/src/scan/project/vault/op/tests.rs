@@ -208,3 +208,129 @@ fn op_rejects_invalid_scope_inputs_and_cancellation_without_submission() {
         assert!(t.review().contains(title));
     }
 }
+
+struct Listing(RefCell<std::collections::VecDeque<Value>>);
+
+impl Client for Listing {
+    fn metadata(&self, _: &[&str]) -> Result<Value> {
+        self.0.borrow_mut().pop_front().context(SAMPLE)
+    }
+    fn create(&self, _: &str, _: &[u8]) -> Result<()> {
+        panic!("listing must never create an item")
+    }
+}
+
+fn lists() -> Vec<Value> {
+    let user = json!({"user_uuid":USER,"account_uuid":ACCOUNT,"url":"example.invalid","user_type":"HUMAN"});
+    let vaults = json!([{"id":VAULT,"name":"Demo Vault"}]);
+    let item = |i: &str, title: &str, category: &str| {
+        json!({
+            "id":i.repeat(26),"title":title,"vault":{"id":VAULT},"category":category,"tags":[SAMPLE]
+        })
+    };
+    let active = vec![
+        item("a", TITLE, "API_CREDENTIAL"),
+        item("b", "Capital", "API_CREDENTIAL"),
+        item("c", "Login", "LOGIN"),
+        item("d", "Dup", "API_CREDENTIAL"),
+        item("e", SAMPLE, "SECURE_NOTE"),
+    ];
+    let mut all = active.clone();
+    all.push(item("f", "Archive", "API_CREDENTIAL"));
+    all.push(item("g", "DUP", "API_CREDENTIAL"));
+    let before = json!(all);
+    all.reverse();
+    vec![
+        user.clone(),
+        vaults.clone(),
+        before,
+        json!(active),
+        json!(all),
+        user,
+        vaults,
+    ]
+}
+
+#[test]
+fn op_list_distinguishes_six_states_and_only_shows_local_titles_on_request() {
+    let mut config = fixture();
+    for name in ["capital", "Login", "Dup", "Archive", "Missing"] {
+        config["providers"][name] = json!({"fields":[format!("KEY_{name}")]});
+    }
+    let scope = listing::Scope::new(&config, Backend::Op, "dev", ACCOUNT, VAULT).unwrap();
+    for show in [true, false] {
+        let cli = Listing(RefCell::new(lists().into()));
+        let report = listing::checked(&cli, &scope, show, || true).unwrap();
+        assert!(cli.0.borrow().is_empty());
+        assert_eq!(
+            report.counts,
+            json!({
+                "configuredItems":6,"configuredFields":7,"matched":1,"archiveOnly":1,
+                "missing":1,"caseMismatch":1,"ambiguous":1,"otherCategory":1,
+                "fieldsVerified":false,"valuesRead":false
+            })
+        );
+        if show {
+            assert_eq!(
+                report.details,
+                [
+                    "archiveOnly\t1\tArchive",
+                    "ambiguous\t1\tDup",
+                    "otherCategory\t1\tLogin",
+                    "missing\t1\tMissing",
+                    "matched\t2\tTest Provider",
+                    "caseMismatch\t1\tcapital"
+                ]
+            );
+        } else {
+            assert!(report.details.is_empty());
+        }
+    }
+}
+
+#[test]
+fn op_list_refuses_drift_bad_scope_and_incomplete_or_inconsistent_lists() {
+    let config = fixture();
+    for (backend, env, account, vault) in [
+        (Backend::Bw, "dev", ACCOUNT, VAULT),
+        (Backend::Op, "bad-env", ACCOUNT, VAULT),
+        (Backend::Op, "dev", "", VAULT),
+        (Backend::Op, "dev", ACCOUNT, ""),
+    ] {
+        assert!(listing::Scope::new(&config, backend, env, account, vault).is_err());
+    }
+    let scope = listing::Scope::new(&config, Backend::Op, "dev", ACCOUNT, VAULT).unwrap();
+    let reject = |data: Vec<Value>, unchanged: bool| {
+        let cli = Listing(RefCell::new(data.into()));
+        let err = listing::checked(&cli, &scope, true, || unchanged)
+            .err()
+            .unwrap();
+        assert_eq!(
+            err.to_string(),
+            "Could not verify a consistent 1Password listing. No fields were requested."
+        );
+    };
+    for n in 0..7 {
+        reject(lists()[..n].to_vec(), true);
+    }
+    reject(lists(), false);
+    let cases: &[fn(&mut [Value])] = &[
+        |r| r[0]["account_uuid"] = json!(USER),
+        |r| r[0]["user_type"] = json!("SERVICE_ACCOUNT"),
+        |r| r[1] = json!([{"id":VAULT,"name":"Demo Vault"},{"id":USER,"name":"demo vault"}]),
+        |r| r[2][0]["vault"]["id"] = json!(USER),
+        |r| r[2][0]["category"] = Value::Null,
+        |r| r[3][1]["id"] = r[3][0]["id"].clone(),
+        |r| r[3][0]["title"] = json!(SAMPLE),
+        |r| r[3][0]["id"] = json!(USER.to_uppercase()),
+        |r| r[3] = Value::Null,
+        |r| r[4][1]["title"] = json!(SAMPLE),
+        |r| r[5]["user_uuid"] = json!(ACCOUNT),
+        |r| r[6][0]["name"] = json!(SAMPLE),
+    ];
+    for change in cases {
+        let mut data = lists();
+        change(&mut data);
+        reject(data, true);
+    }
+}

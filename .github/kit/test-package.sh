@@ -522,7 +522,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       push_stages_private_mappings_without_literals_comments_or_source_changes; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
-  for check in op_replace_refuses_noninteractive_input_without_reading_a_value \
+  for check in op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::op::client::process_tests::op_list_process_requests_only_metadata_and_returns_counts \
+      scan::project::vault::op::tests::op_list_distinguishes_six_states_and_only_shows_local_titles_on_request \
+      scan::project::vault::op::tests::op_list_refuses_drift_bad_scope_and_incomplete_or_inconsistent_lists \
+      op_replace_refuses_noninteractive_input_without_reading_a_value \
       scan::project::vault::op::client::process_tests::replacement_process_receives_only_the_reviewed_template_on_stdin \
       scan::project::vault::op::replace::tests::replacement_never_retries_or_reports_success_without_exact_readback \
       scan::project::vault::op::replace::tests::replacement_reads_only_after_consent_and_requires_distinct_matching_values \

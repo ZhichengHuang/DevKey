@@ -4,6 +4,7 @@
 use super::*;
 
 mod client;
+pub(super) mod listing;
 pub(super) mod replace;
 #[cfg(test)]
 mod tests;
@@ -75,12 +76,12 @@ trait Client {
 
 // A successful listing is mandatory. Authentication errors are not evidence
 // that an item is missing. Check IDs and names, not just the active account.
-fn inventory(cli: &impl Client, t: &Target, archived: bool) -> Result<(String, Vec<Value>)> {
+fn identity(cli: &impl Client, account: &str, vault_id: &str, vault_name: &str) -> Result<String> {
     let identity = cli.metadata(&["whoami"])?;
     let user = identity["user_uuid"].as_str().context(CHECK)?;
     ensure!(
         valid_id(user)
-            && identity["account_uuid"] == t.account
+            && identity["account_uuid"] == account
             && identity.get("user_type").is_none_or(|v| v == "HUMAN")
             && identity["url"].as_str().is_some_and(|v| !v.is_empty()),
         CHECK
@@ -91,34 +92,49 @@ fn inventory(cli: &impl Client, t: &Target, archived: bool) -> Result<(String, V
         let id = vault["id"].as_str().context(CHECK)?;
         let name = vault["name"].as_str().context(CHECK)?;
         ensure!(valid_id(id) && !name.is_empty(), CHECK);
-        if id == t.vault_id || name.eq_ignore_ascii_case(t.vault) {
-            ensure!(!found && id == t.vault_id && name == t.vault, CHECK);
+        if id == vault_id || name.eq_ignore_ascii_case(vault_name) {
+            ensure!(!found && id == vault_id && name == vault_name, CHECK);
             found = true;
         }
     }
     ensure!(found, CHECK);
+    Ok(user.to_owned())
+}
+
+fn visit_items(
+    cli: &impl Client,
+    vault_id: &str,
+    archived: bool,
+    mut visit: impl FnMut(&Value, &str, &str) -> Result<()>,
+) -> Result<()> {
     let items = if archived {
-        cli.metadata(&["item", "list", "--include-archive", "--vault", t.vault_id])?
+        cli.metadata(&["item", "list", "--include-archive", "--vault", vault_id])?
     } else {
-        cli.metadata(&["item", "list", "--vault", t.vault_id])?
+        cli.metadata(&["item", "list", "--vault", vault_id])?
     };
     let mut ids = BTreeSet::new();
-    let mut matching = Vec::new();
     for item in items.as_array().context(CHECK)? {
         let id = item["id"].as_str().context(CHECK)?;
         let title = item["title"].as_str().context(CHECK)?;
         ensure!(
-            valid_id(id)
-                && ids.insert(id)
-                && !title.is_empty()
-                && item["vault"]["id"] == t.vault_id,
+            valid_id(id) && ids.insert(id) && !title.is_empty() && item["vault"]["id"] == vault_id,
             CHECK
         );
+        visit(item, id, title)?;
+    }
+    Ok(())
+}
+
+fn inventory(cli: &impl Client, t: &Target, archived: bool) -> Result<(String, Vec<Value>)> {
+    let user = identity(cli, t.account, t.vault_id, t.vault)?;
+    let mut matching = Vec::new();
+    visit_items(cli, t.vault_id, archived, |item, _, title| {
         if title.eq_ignore_ascii_case(&t.item) {
             matching.push(item.clone());
         }
-    }
-    Ok((user.to_string(), matching))
+        Ok(())
+    })?;
+    Ok((user, matching))
 }
 
 fn inspect(cli: &impl Client, t: &Target, receipt: Option<&str>) -> Result<(String, bool)> {

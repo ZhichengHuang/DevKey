@@ -15,18 +15,23 @@ def verify(helper, project):
     # Always invalid: the all-terminal case must stop before client discovery.
     migration = ("op-reference", "op-undo-reference")
     fields = ("op-add-field", "op-update-field")
-    for action in ("op-check", "op-create", "op-replace", *migration, *fields):
+    for action in ("op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action == "op-replace" else []
         if action in fields:
             extra = ["invalid", "--preserve", "staging"]
         if action in migration:
             extra = ["invalid", str(project)]
         source = [".env.dev"] if action in migration else []
+        args = [action, "dev", "KEY_NAME", *source, "invalid", "invalid", *extra]
+        if action in ("op-list", "op-list-details"):
+            args = ["op-list", "dev", "invalid", "invalid"]
+            if action == "op-list-details":
+                args.append("--show-items")
         for mask in range(8):
             master, slave = pty.openpty()
             try:
                 result = subprocess.run(
-                    [helper, "vault", action, "dev", "KEY_NAME", *source, "invalid", "invalid", *extra],
+                    [helper, "vault", *args],
                     stdin=slave if mask & 1 else subprocess.DEVNULL,
                     stdout=slave if mask & 2 else subprocess.PIPE,
                     stderr=slave if mask & 4 else subprocess.PIPE,
@@ -63,6 +68,7 @@ if __name__ == "__main__":
         sys.exit("Run as a regular user: python3 -I checks/op-terminal.py HELPER")
     with tempfile.TemporaryDirectory() as folder:
         verify(Path(sys.argv[1]).resolve(strict=True), Path(folder))
+    print("Verified 14 partial terminal refusals and two invalid scopes for op-list.")
     print("Verified 21 partial terminal refusals and three invalid-scope refusals without an account.")
     print("Verified 14 partial terminal refusals and two invalid-scope refusals for reference migration.")
     print("Verified 14 partial terminal refusals and two invalid-scope refusals for multi-field edits.")

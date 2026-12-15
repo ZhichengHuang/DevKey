@@ -1391,3 +1391,34 @@ fn project_status_rejects_bad_scope_unexpected_fields_and_ambiguous_names_withou
             .is_empty()
     );
 }
+
+#[test]
+fn op_list_refuses_pipes_and_unrecognized_options_without_project_changes() {
+    let p = Project::new();
+    p.configure(&sample());
+    let config = fs::read(p.0.join("shipkey.json")).unwrap();
+    for flags in [
+        vec![],
+        vec!["--show-items"],
+        vec!["--unknown"],
+        vec!["--show-items", "--show-items"],
+    ] {
+        let mut args = vec![
+            "op-list",
+            "dev",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ];
+        args.extend(&flags);
+        let out = p.run(&args, b"CANARY", false);
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            error.contains("interactive macOS terminal"),
+            flags.is_empty() || flags == ["--show-items"]
+        );
+        assert!(!error.contains("CANARY") && !error.contains("aaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    }
+    assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
+    assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
+}

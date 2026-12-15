@@ -311,6 +311,36 @@ mod process_tests {
         }
     }
     #[test]
+    fn op_list_process_requests_only_metadata_and_returns_counts() {
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        let lab = Lab::new();
+        let program = lab.0.join("simulated-op");
+        fs::write(&program, include_str!("fixture.py")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(lab.0.join("listing"), []).unwrap();
+        let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let vault = "cccccccccccccccccccccccccc";
+        let client = Op {
+            account,
+            home: lab.0.clone(),
+            stub: Some(program),
+        };
+        let config = json!({"project":"demo","vault":"Demo Vault",
+            "providers":{"Test (Provider)":{"fields":["KEY_NAME","NOT_SELECTED"]}}});
+        let scope = listing::Scope::new(&config, Backend::Op, "dev", account, vault).unwrap();
+        let result = listing::checked(&client, &scope, false, || true).unwrap();
+        assert!(result.details.is_empty());
+        assert_eq!(
+            result.counts,
+            json!({"configuredItems":1,"configuredFields":2,
+            "matched":1,"missing":0,"ambiguous":0,"caseMismatch":0,"archiveOnly":0,
+            "otherCategory":0,"fieldsVerified":false,"valuesRead":false})
+        );
+        assert_eq!(fs::read_to_string(lab.0.join("calls")).unwrap(), "UVLALUV");
+        assert!(!lab.0.join("tag").exists());
+    }
+
+    #[test]
     fn op_process_receives_one_concealed_field_on_stdin_and_returns_only_metadata() {
         let _lease = super::super::tests::SERIAL.lock().unwrap();
         let lab = Lab::new();
