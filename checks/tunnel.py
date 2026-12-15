@@ -25,7 +25,7 @@ def call(program, *args, ok=True):
     if not ok:
         assert not result.stdout and result.stderr
     checks += 1
-    return result.stderr
+    return result.stdout if ok else result.stderr
 
 
 with tempfile.TemporaryDirectory(dir=Path.home()) as base:
@@ -33,6 +33,18 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as base:
     program = root / "Test & App" / "devkey-tunnel"
     program.parent.mkdir(mode=0o700)
     shutil.copy2(tools / "devkey-tunnel", program)
+    # The install guide works before any plan or credentials exist.
+    guide = "https://github.com/ZhichengHuang/DevKey/blob/main/docs/apple.md#iphone-%E7%9C%9F%E6%9C%BA"
+    assert guide.encode() in call(program, "app")
+    assert json.loads(call(program, "app", "--json")) == {
+        "schema": 1, "platform": "iPhone", "distribution": "development-build",
+        "source": "https://github.com/ZhichengHuang/DevKey", "guide": guide,
+        "installUrl": None, "approvalUniversalLinks": False, "pairing": "devkey-pair",
+        "approval": "signed-inbox", "deviceChecked": False,
+    }
+    for opts in [("--open",), ("--qr",), ("--json", "--qr"), ("https://other.example.org",)]:
+        call(program, "app", *opts, ok=False)
+    assert list(root.iterdir()) == [program.parent]
     creds = root / "Private Fixtures"
     creds.mkdir(mode=0o700)
     config = creds / (uuid + ".json")

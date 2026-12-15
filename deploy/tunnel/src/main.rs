@@ -17,10 +17,11 @@ use std::{
 use zeroize::Zeroizing;
 
 mod agent;
+mod app;
 mod pair;
 mod verify;
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "devkey-tunnel check|probe|verify-https|pair|wait-inbox|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
+const USAGE: &str = "devkey-tunnel app [--json|--qr]\ndevkey-tunnel check|probe|verify-https|pair|wait-inbox|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
 const UNSAFE: &str =
     "Use absolute, unlinked paths with private files and trusted parent directories.";
 const CREDENTIAL: &str = "Expected a private local tunnel credential for the selected UUID.";
@@ -179,6 +180,9 @@ fn connector(program: &Path, home: &Path, bridge: &Bridge) -> Command {
 }
 
 fn run(action: &str, args: &[OsString]) -> Result<()> {
+    if action == "app" {
+        return app::show(args);
+    }
     if action == "agent" || action == "check-agent" {
         let (file, rest) = args.split_first().ok_or(USAGE)?;
         return agent::file(Path::new(file), rest, action == "agent");

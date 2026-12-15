@@ -1,4 +1,4 @@
-"""Exercise only the Rust test binary with a synthetic Mac identity and no service."""
+"""Exercise the public app guide and synthetic pairing UI without a service."""
 import errno
 import fcntl
 import json
@@ -15,6 +15,9 @@ target = "pair::tests::interactive_fixture"
 build = subprocess.check_output(["cargo", "test", "--locked", "--offline", "--no-run",
                                  "--manifest-path", "deploy/tunnel/Cargo.toml", "--message-format=json"])
 program, = [row["executable"] for row in map(json.loads, build.splitlines()) if row.get("executable")]
+binary = subprocess.check_output(["cargo", "build", "--locked", "--offline", "--manifest-path",
+                                  "deploy/tunnel/Cargo.toml", "--message-format=json"])
+guide, = [row["executable"] for row in map(json.loads, binary.splitlines()) if row.get("executable")]
 start, end = b"\x1b[?1049h", b"\x1b[?1049l"
 
 
@@ -23,8 +26,10 @@ def test(case, **extra):
     env.update(extra)
     pid, master = pty.fork()
     if pid == 0:
-        rows = 24 if case == "small" else 55
+        rows = 24 if case == "small" else 12 if case == "guide-small" else 55
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 100, 0, 0))
+        if case.startswith("guide"):
+            os.execve(guide, [guide, "app", "--qr"], env)
         os.execve(program, [program, "--ignored", "--exact", target, "--nocapture"], env)
     output = bytearray()
     replied = False
@@ -48,6 +53,14 @@ def test(case, **extra):
                 replied = True
         _, status = os.waitpid(pid, 0)
         pid = None
+        if case.startswith("guide"):
+            assert start not in output and b"Mac ID" not in output and b"Fingerprint" not in output
+            assert b"devkey-pair" not in output
+            if case == "guide":
+                assert status == 0 and b"iPhone build guide on GitHub" in output and b"\x1b[0;38;" in output
+            else:
+                assert status != 0 and b"\x1b" not in output
+            return
         assert status == 0 and b"1 passed" in output, case
         assert b"devkey-pair://" not in output
         if case in ("small", "blocked"):
@@ -69,3 +82,8 @@ for marker in ["SSH_TTY", "SSH_CLIENT", "SSH_CONNECTION", "CODEX_THREAD_ID", "CO
     test("blocked", **{marker: "fixture"})
 test("blocked", TERM="dumb")
 print("Verified 10 synthetic terminal pairing cases including Enter, Ctrl-C and blocked displays.")
+
+test("guide")
+test("guide-small")
+test("guide-blocked", CODEX_THREAD_ID="fixture")
+print("Verified public guide QR in the real CLI, small window and noninteractive refusal.")

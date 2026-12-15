@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MARKET = ROOT / "integrations/codex"
 PLUGIN = MARKET / "plugins/devkey"
 ID = "devkey@devkey-local"
-SKILLS = {f"devkey:{name}": Path(f"skills/{name}/SKILL.md") for name in ("devkey", "keys", "need", "pair")}
-POLICIES = [Path(f"skills/{name}/agents/openai.yaml") for name in ("need", "pair")]
+SKILLS = {f"devkey:{name}": Path(f"skills/{name}/SKILL.md") for name in ("devkey", "keys", "need", "pair", "app")}
+POLICIES = [Path(f"skills/{name}/agents/openai.yaml") for name in ("need", "pair", "app")]
 OFFLINE = '''model_provider = "devkey-test"
 [model_providers.devkey-test]
 name = "No model requests"
@@ -134,7 +134,7 @@ def verify_selection(home, env, config, installed):
                           for part in item["content"] if part.get("type") == "input_text"]
                 assert prompt in blocks
                 menu = "\n".join(b for b in blocks if b.startswith("<skills_instructions>"))
-                assert "devkey:need" not in menu and "devkey:pair" not in menu
+                assert "devkey:need" not in menu and "devkey:pair" not in menu and "devkey:app" not in menu
                 assert ("devkey:keys" in menu) == installed
                 chosen = [b for b in blocks if b.startswith("<skill>")]
                 if installed and name:
@@ -307,4 +307,4 @@ if __name__ == "__main__":
             verify(home, Path(sys.argv[1]).resolve(strict=True))
         finally:
             clean_fixture(home)
-    print("Verified four Codex skills, explicit need and pair selection, HTTPS request without execution and removal.")
+    print("Verified five Codex skills, explicit app, need and pair selection, HTTPS request without execution and removal.")

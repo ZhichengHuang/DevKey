@@ -81,13 +81,8 @@ pub(super) fn verified(
 
 // Two square modules per cell, black foreground on white, including the
 // quiet zone. The last row gets an extra white half-cell for odd QR sizes.
-fn render(hint: &Pairing, (cols, rows): (usize, usize)) -> Result<String> {
-    let qr = QrCode::encode_text(&hint.url(), QrCodeEcc::Medium).map_err(|_| INVALID)?;
-    let width = qr.size() as usize + 8;
-    let height = width.div_ceil(2);
-    if cols <= width.max(68) || rows < height + 5 {
-        return Err(SMALL);
-    }
+pub(super) fn cells(qr: &QrCode) -> String {
+    let height = (qr.size() as usize + 8).div_ceil(2);
     let mut screen = String::new();
     for row in 0..height {
         screen.push_str(INK);
@@ -103,6 +98,17 @@ fn render(hint: &Pairing, (cols, rows): (usize, usize)) -> Result<String> {
         screen.push_str(RESET);
         screen.push_str("\r\n");
     }
+    screen
+}
+
+fn render(hint: &Pairing, (cols, rows): (usize, usize)) -> Result<String> {
+    let qr = QrCode::encode_text(&hint.url(), QrCodeEcc::Medium).map_err(|_| INVALID)?;
+    let width = qr.size() as usize + 8;
+    let height = width.div_ceil(2);
+    if cols <= width.max(68) || rows < height + 5 {
+        return Err(SMALL);
+    }
+    let mut screen = cells(&qr);
     // Use ASCII for fixed layout. Wrap only validated DNS labels, without
     // allowing a last-column wrap to push the QR into scrollback.
     let mode = if hint.system() { "system" } else { "preview" };
@@ -204,6 +210,50 @@ mod tests {
         )
     }
 
+    fn decode(screen: &str) -> (usize, String) {
+        let mut pixels = Vec::new();
+        for line in screen.lines().take_while(|s| s.starts_with(INK)) {
+            let cells = line.strip_prefix(INK).unwrap().strip_suffix(RESET).unwrap();
+            for top in [true, false] {
+                pixels.push(
+                    cells
+                        .chars()
+                        .map(|c| match c {
+                            ' ' => false,
+                            '█' => true,
+                            '▀' => top,
+                            '▄' => !top,
+                            _ => panic!(),
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        let n = pixels[0].len();
+        assert_eq!(pixels.len(), n + 1);
+        assert!(pixels.iter().all(|row| row.len() == n));
+        let mut img = rqrr::PreparedImage::prepare_from_bitmap(n * 4, (n + 1) * 4, |x, y| {
+            pixels[y / 4][x / 4]
+        });
+        let grids = img.detect_grids();
+        assert_eq!(grids.len(), 1);
+        let (_, url) = grids[0].decode().unwrap();
+        (n, url)
+    }
+
+    #[test]
+    fn app_guide_decodes_to_public_build_instructions_only() {
+        let screen = crate::app::guide_qr((100, 45)).unwrap();
+        let (n, url) = decode(&screen);
+        assert_eq!(
+            url,
+            "https://github.com/ZhichengHuang/DevKey/blob/main/docs/apple.md#iphone-%E7%9C%9F%E6%9C%BA"
+        );
+        assert!(Pairing::parse(&url).is_err());
+        assert!(crate::app::guide_qr((n, 45)).is_err());
+        assert!(crate::app::guide_qr((100, screen.lines().count())).is_err());
+    }
+
     #[test]
     fn terminal_cells_decode_to_exact_iphone_link() {
         let max = format!("{0}.{0}.{0}.{1}", "a".repeat(63), "t".repeat(61));
@@ -221,34 +271,7 @@ mod tests {
                 } else {
                     "preview  Mac ID"
                 }));
-                let mut pixels = Vec::new();
-                for line in screen.lines().take_while(|s| s.starts_with(INK)) {
-                    let cells = line.strip_prefix(INK).unwrap().strip_suffix(RESET).unwrap();
-                    for top in [true, false] {
-                        pixels.push(
-                            cells
-                                .chars()
-                                .map(|c| match c {
-                                    ' ' => false,
-                                    '█' => true,
-                                    '▀' => top,
-                                    '▄' => !top,
-                                    _ => panic!(),
-                                })
-                                .collect::<Vec<_>>(),
-                        );
-                    }
-                }
-                let n = pixels[0].len();
-                assert_eq!(pixels.len(), n + 1);
-                assert!(pixels.iter().all(|row| row.len() == n));
-                let mut img =
-                    rqrr::PreparedImage::prepare_from_bitmap(n * 4, (n + 1) * 4, |x, y| {
-                        pixels[y / 4][x / 4]
-                    });
-                let grids = img.detect_grids();
-                assert_eq!(grids.len(), 1);
-                let (_, url) = grids[0].decode().unwrap();
+                let (n, url) = decode(&screen);
                 assert_eq!(url, hint.url());
                 assert!(Pairing::parse(&url).unwrap() == hint);
                 assert_eq!(render(&hint, (n, 65)), Err(SMALL));

@@ -3940,7 +3940,6 @@ fn retry_after_aborted_preparation_clears_only_the_record() {
 
 mod proposals {
     use super::*;
-    use serde_json::Value;
 
     fn guard(m: &mut Manager<Fake>, session: &str, t: u64) -> String {
         let status = m.local(session, "get_status", json!({}), t).unwrap();
