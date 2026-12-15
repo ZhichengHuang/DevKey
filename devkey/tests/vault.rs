@@ -921,6 +921,28 @@ fn op_commands_refuse_noninteractive_input_and_do_not_touch_the_project() {
 }
 
 #[test]
+fn sync_run_rejects_noninteractive_workflows_without_writing_records() {
+    let p = Project::new();
+    p.configure(&sample());
+    let config = fs::read(p.0.join("shipkey.json")).unwrap();
+    for args in [
+        vec!["sync-run", "start", "dev", "KEY_NAME"],
+        vec!["sync-run", "send", "id", "1"],
+        vec!["sync-run", "status"],
+        vec!["sync-run", "archive", "id"],
+        vec!["sync-run", "abandon", "id"],
+    ] {
+        let output = p.run(&args, b"CANARY", false);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.stdout.is_empty() && error.contains("terminal") && !error.contains("CANARY")
+        );
+        assert_eq!(fs::read(p.0.join("shipkey.json")).unwrap(), config);
+        assert!(!p.0.join(".devkey-sync.json").exists());
+    }
+}
+
+#[test]
 fn worker_sync_rejects_noninteractive_checks_and_writes() {
     let p = Project::new();
     p.configure(&sample());

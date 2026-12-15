@@ -64,7 +64,7 @@
 - [可撤销的单字段引用迁移](docs/reference.md)支持先离线检查，再在 Mac 终端核对专用 1Password 条目。原文件会保存在项目外的私有目录，仍含明文。
 - [密钥轮换进度](docs/rotation.md) 可按字段找出 GitHub 和 Workers 中受影响的名称，记录分发进度、测试与撤销结果，支持中断后继续。实际密钥操作由使用者完成。
 - [项目状态报告](docs/project-status.md) 用 `vault project-status dev` 一次核对库字段、全部 GitHub 和 Worker 名称，按序号追踪别名受哪个缺项影响。
-- [GitHub Actions 和 Workers 目标检查](docs/destinations.md) 支持来源字段重命名，按名称清单定位缺项。不会修改目标或验证远程密钥值。另有 [Mac 单项同步](docs/github-sync.md)，可在两次确认后把专用 1Password 测试条目的隐藏字段提交到本人私有仓库，仅用隔离服务验过加密写入。还可[提交一个绑定到现有 Worker](docs/worker-sync.md)，会影响当前部署，仅在隔离服务中验过。
+- [GitHub Actions 和 Workers 目标检查](docs/destinations.md) 支持来源字段重命名，按名称清单定位缺项。不会修改目标或验证远程密钥值。另有 [Mac 单项同步](docs/github-sync.md)，可在两次确认后把专用 1Password 测试条目的隐藏字段提交到本人私有仓库，仅用隔离服务验过加密写入。还可[提交一个绑定到现有 Worker](docs/worker-sync.md)，会影响当前部署，仅在隔离服务中验过。另有 [Mac 多目标分步同步](docs/sync-run.md)，支持 2 到 8 个明确选择的目标，结果不明时停止。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从默认钥匙串获取。可[在 Mac 终端离线新增、替换和移除测试密钥](docs/catalog.md#在-mac-管理模型密钥)。读取支持 CLI、Codex 和[单次本机 HTTP 请求](docs/catalog.md#让本机-http-客户端读取一次)。默认关闭，不支持通用转发。
 - [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及在 iPhone [管理其他会话](cloud/README.md#管理其他会话)。注册默认关闭，可用 [Rust 账号管理命令](deploy/admin/README.md)查询、限时批准、取消批准及停用单个账号，或[检查站点和备份恢复结果](deploy/admin/README.md#站点检查与备份恢复)。还可以依照独立名单[逐个核对账号、停用状态及公钥](deploy/admin/README.md#逐个核对账号与公钥)。也可[在 D1 中逐个批准](cloud/PACKAGE.md#按账号批准注册)。iPhone 可离线复制本站账号 ID。注册和登录共享[边缘限流](cloud/README.md#注册和登录限流)，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
 

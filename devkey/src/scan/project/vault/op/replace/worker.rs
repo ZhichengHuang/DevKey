@@ -21,7 +21,7 @@ fn hex_id(id: &str) -> bool {
         && id.bytes().any(|c| c != b'0')
 }
 
-struct Request<'a> {
+pub(super) struct Request<'a> {
     action: &'a str,
     worker: &'a str,
     account: &'a str,
@@ -32,7 +32,7 @@ struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    fn new(config: &'a Value, args: &'a [String]) -> Result<Self> {
+    pub(super) fn new(config: &'a Value, args: &'a [String]) -> Result<Self> {
         let [
             action,
             env,
@@ -312,6 +312,15 @@ impl sync::Destination for Worker<'_> {
             bindings,
         })
     }
+    fn fingerprint(&self, state: &State) -> Result<String> {
+        Ok(crate::policy::digest(&serde_json::to_vec(&(
+            state.deployment.to_string(),
+            state.previous.map(|v| v.to_string()),
+            state.version.to_string(),
+            state.number,
+            &state.bindings,
+        ))?))
+    }
     fn exists(&self, state: &State) -> bool {
         state.bindings.contains_key(self.r.name)
     }
@@ -366,7 +375,39 @@ fn execute(
 ) -> Result<Value> {
     let r = worker.r;
     sync::execute(
-        worker, r.action, &r.target, r.item_id, op, unchanged, prompt,
+        worker, r.action, &r.target, r.item_id, op, None, unchanged, prompt,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn credential(r: &Request) -> Result<Zeroizing<Vec<u8>>> {
+    let prompt = crate::model_key::hidden_prompt;
+    let message = format!(
+        "Cloudflare {} / Worker {} / tag {} / {} / {}. Enter a short-lived restricted Cloudflare API token for this test (hidden): ",
+        r.account, r.worker, r.tag, r.action, r.name
+    );
+    let token = prompt(&message).map_err(|_| anyhow::anyhow!(BEFORE))?;
+    Ok(token)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn visit(
+    config: &Value,
+    args: &[String],
+    op: &impl Editor,
+    journal: Option<&batch::Journal>,
+) -> Result<Value> {
+    let r = Request::new(config, args)?;
+    let worker = Worker::new(&r, credential(&r)?);
+    batch::visit(
+        &worker,
+        r.action,
+        &r.target,
+        r.item_id,
+        config,
+        op,
+        journal,
+        crate::model_key::hidden_prompt,
     )
 }
 
@@ -376,11 +417,7 @@ pub(in crate::scan::project::vault) fn run(args: &[String]) -> Result<()> {
     let r = Request::new(&config, args).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let op = client::Op::local(r.target.account).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let prompt = crate::model_key::hidden_prompt;
-    let message = format!(
-        "Cloudflare {} / Worker {} / tag {} / {} / {}. Enter a short-lived restricted Cloudflare API token for this test (hidden): ",
-        r.account, r.worker, r.tag, r.action, r.name
-    );
-    let token = prompt(&message).map_err(|_| anyhow::anyhow!(BEFORE))?;
+    let token = credential(&r)?;
     let report = execute(
         &Worker::new(&r, token),
         &op,

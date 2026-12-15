@@ -7,6 +7,7 @@ pub(super) trait Destination {
     const BEFORE: &'static str;
     const AFTER: &'static str;
     fn observe(&self) -> Result<Self::State>;
+    fn fingerprint(&self, state: &Self::State) -> Result<String>;
     fn exists(&self, state: &Self::State) -> bool;
     fn label(&self) -> String;
     fn confirmation(&self, action: &str, state: &Self::State) -> (String, String);
@@ -21,9 +22,13 @@ pub(super) fn execute<D: Destination>(
     t: &Target,
     item_id: &str,
     op: &impl Editor,
+    run: Option<&batch::Journal>,
     mut unchanged: impl FnMut() -> bool,
     mut prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
 ) -> Result<Value> {
+    if action != "check" {
+        batch::available(run)?;
+    }
     let mut prepare = || -> Result<_> {
         ensure!(unchanged(), D::BEFORE);
         let before = dest.observe()?;
@@ -41,9 +46,15 @@ pub(super) fn execute<D: Destination>(
                 },
             D::BEFORE
         );
+        if let Some(j) = run {
+            j.verify(&identity, &dest.fingerprint(&before)?)?;
+        }
         let suffix = &item_id[20..];
         let read = format!("REVIEW {suffix} {}", identity.version);
-        let label = dest.label();
+        let mut label = dest.label();
+        if let Some(j) = run {
+            label.push_str(&j.position());
+        }
         let answer = prompt(&format!(
             "1Password account {} / vault {} ({}) / {} ({}) v{} / {} / {}\nRequested {action} at {label}. Read the entire dedicated test item twice. Type {read} (hidden): ",
             t.account, t.vault, t.vault_id, t.item, item_id, identity.version, t.section, t.field
@@ -83,11 +94,16 @@ pub(super) fn execute<D: Destination>(
         return Ok(report);
     };
     let value = source.fields[index].value.as_ref().context(D::BEFORE)?;
+    // The directory lock remains held through the durable intent and receipt.
+    let pending = batch::arm(run).map_err(|_| anyhow::anyhow!(batch::STOP))?;
     dest.submit(value.0.as_str())
         .map_err(|_| anyhow::anyhow!(D::AFTER))?;
     drop(source);
     let after = dest.observe().map_err(|_| anyhow::anyhow!(D::AFTER))?;
     ensure!(dest.confirmed(&before, &after) && unchanged(), D::AFTER);
+    if let Some(pending) = pending {
+        return pending.complete().map_err(|_| anyhow::anyhow!(D::AFTER));
+    }
     report["previouslyPresent"] = json!(dest.exists(&before));
     report["metadataConfirmed"] = json!(true);
     report["vaultChanged"] = json!(false);

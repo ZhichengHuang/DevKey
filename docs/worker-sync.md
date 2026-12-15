@@ -2,7 +2,7 @@
 
 `vault sync-worker` 在 Mac 普通用户终端中操作已登记的 Cloudflare Worker。只在自己控制的隔离测试账号、测试 Worker 和专用测试库中试用。**新建和替换密钥可能立刻发布新版本、影响整个 Worker 的流量。** 具备访问权限的代码可以使用该值。不要选择生产 Worker、DevKey 的账号服务或网关，也不要使用真实业务密钥。此功能尚未在已登录的 Mac 和真实 Cloudflare 服务上验收。
 
-如果只需检查映射，请使用[离线名称核对](destinations.md)，无需 Cloudflare API 令牌。GitHub Actions 使用[独立同步入口](github-sync.md)。
+如果只需检查映射，请使用[离线名称核对](destinations.md)，无需 Cloudflare API 令牌。GitHub Actions 使用[独立同步入口](github-sync.md)。多个目标可用[分步同步](sync-run.md)。
 
 ## 前提
 

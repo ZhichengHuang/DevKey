@@ -54,3 +54,6 @@ shipkey.draft.json
 
 # Private client and issuer state
 issuer.seed
+
+# Private per-project destination sync progress and archives
+.devkey-sync*.json

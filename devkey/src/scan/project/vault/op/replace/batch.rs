@@ -1,0 +1,433 @@
+//! One source item, an explicit ordered selection, one foreground submission
+//! per command. Never write tokens, values, or digests of secret values.
+use super::*;
+use crate::policy::digest;
+use std::path::Path;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) const STOP: &str = "Check vault sync-run status, private journal, original arguments and project. Do not resubmit a pending or uncertain operation.";
+const UNCERTAIN: &str = "Sync run has an uncertain submission. Inspect destination history. Do not replay. No rollback attempted.";
+const FILE: &str = ".devkey-sync.json";
+const LIMIT_TARGETS: usize = 8;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    kind: String,
+    action: String,
+    state: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Journal {
+    run: String,
+    binding: String,
+    source: String,
+    targets: Vec<Entry>,
+    completed: usize,
+    pending: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    version: u8,
+    checksum: String,
+    journal: Journal,
+}
+
+fn hash(value: &impl Serialize) -> Result<String> {
+    Ok(digest(&serde_json::to_vec(value)?))
+}
+
+fn source(id: &Identity) -> Result<String> {
+    hash(&(&id.user, id.version))
+}
+
+fn valid_hash(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn lock() -> Result<File> {
+    let dir = File::open(".")?;
+    let meta = dir.metadata()?;
+    ensure!(meta.uid() == crate::uid() && meta.mode() & 0o022 == 0, STOP);
+    dir.try_lock()?;
+    Ok(dir)
+}
+
+fn read() -> Result<Option<Journal>> {
+    match fs::symlink_metadata(FILE) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if m.is_file() => (),
+        _ => bail!(STOP),
+    }
+    let data = load(FILE)?;
+    ensure!(data.mode == 0o600, STOP);
+    let record: Record = serde_json::from_slice(&data.bytes)?;
+    let j = record.journal;
+    ensure!(
+        record.version == 1
+            && record.checksum == hash(&j)?
+            && uuid::Uuid::parse_str(&j.run)?.to_string() == j.run
+            && valid_hash(&j.binding)
+            && valid_hash(&j.source)
+            && (2..=LIMIT_TARGETS).contains(&j.targets.len())
+            && j.completed <= j.targets.len()
+            && (!j.pending || j.completed < j.targets.len())
+            && j.targets.iter().all(|entry| valid_hash(&entry.state)
+                && matches!(entry.action.as_str(), "create" | "replace")
+                && matches!(entry.kind.as_str(), "github" | "cloudflare")),
+        STOP
+    );
+    Ok(Some(j))
+}
+
+pub(super) fn available(expected: Option<&Journal>) -> Result<()> {
+    ensure!(
+        read().map_err(|_| anyhow::anyhow!(STOP))?.as_ref() == expected,
+        STOP
+    );
+    Ok(())
+}
+
+impl Journal {
+    fn save(&self, expected: Option<&Journal>) -> Result<()> {
+        available(expected)?;
+        let data = serde_json::to_vec(&Record {
+            version: 1,
+            checksum: hash(self)?,
+            journal: self.clone(),
+        })?;
+        if expected.is_none() {
+            publish_private(FILE, &data)?;
+        } else {
+            crate::storage::write(Path::new("."), FILE, &data)?;
+        }
+        available(Some(self))
+    }
+    fn done(&self) -> bool {
+        self.completed == self.targets.len()
+    }
+    fn current(&self) -> Result<&Entry> {
+        ensure!(!self.pending, UNCERTAIN);
+        self.targets.get(self.completed).context(STOP)
+    }
+    pub(super) fn position(&self) -> String {
+        format!(
+            " (run {}, position {} of {})",
+            self.run,
+            self.completed + 1,
+            self.targets.len()
+        )
+    }
+    pub(super) fn verify(&self, id: &Identity, fingerprint: &str) -> Result<()> {
+        ensure!(
+            self.source == source(id)? && self.current()?.state == fingerprint,
+            STOP
+        );
+        Ok(())
+    }
+    fn report(&self) -> Value {
+        let next = if self.done() || self.pending {
+            None
+        } else {
+            Some(self.completed + 1)
+        };
+        let entries = self
+            .targets
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let state = if i < self.completed {
+                    "metadata-confirmed"
+                } else if self.pending && i == self.completed {
+                    "uncertain"
+                } else {
+                    "waiting"
+                };
+                json!({"position":i+1,"target":e.kind,"action":e.action,"state":state})
+            })
+            .collect::<Vec<_>>();
+        json!({"run":self.run,"targets":entries,"completed":self.completed,"next":next,
+            "uncertain":self.pending,"complete":self.done(),"valuesVerified":false})
+    }
+    // Called while holding the same lock as the pre-submit write.
+    pub(super) fn complete(&self) -> Result<Value> {
+        ensure!(self.pending && !self.done(), STOP);
+        let mut next = self.clone();
+        next.pending = false;
+        next.completed += 1;
+        next.save(Some(self))?;
+        Ok(next.report())
+    }
+}
+
+// Called only after fresh consent and revalidation under the project lock.
+// A crash between this durable transition and the first byte of the request
+// intentionally blocks replay just like a lost response.
+pub(super) fn arm(journal: Option<&Journal>) -> Result<Option<Journal>> {
+    let Some(j) = journal else {
+        available(None)?;
+        return Ok(None);
+    };
+    j.current()?;
+    let mut pending = j.clone();
+    pending.pending = true;
+    pending.save(Some(j))?;
+    Ok(Some(pending))
+}
+
+struct Selection {
+    kind: &'static str,
+    args: [String; 10],
+}
+
+struct Scope<'a> {
+    config: &'a Value,
+    target: Target<'a>,
+    item_id: &'a str,
+    binding: String,
+    entries: Vec<Selection>,
+}
+
+impl<'a> Scope<'a> {
+    fn new(config: &'a Value, args: &'a [String]) -> Result<Self> {
+        let [env, field, account, vault, item, targets @ ..] = args else {
+            bail!(STOP)
+        };
+        ensure!(
+            valid_id(item)
+                && targets.len().is_multiple_of(6)
+                && (2..=LIMIT_TARGETS).contains(&(targets.len() / 6)),
+            STOP
+        );
+        let target =
+            Target::from_config(config, Backend::read(config)?, env, field, account, vault)?;
+        let mut entries = Vec::new();
+        let mut repos = BTreeSet::new();
+        let mut workers = BTreeSet::new();
+        let mut gh_pin = None;
+        let mut names = BTreeSet::new();
+        for group in targets.chunks_exact(6) {
+            let [flag, action, dest, first, second, last] = group else {
+                bail!(STOP)
+            };
+            ensure!(
+                matches!(action.as_str(), "create" | "replace")
+                    && names.insert((flag, dest.to_ascii_lowercase())),
+                STOP
+            );
+            // Give each target exactly the same arguments as its single-target CLI.
+            let (kind, values) = match flag.as_str() {
+                "--github" => {
+                    ensure!(
+                        repos.insert(first) && gh_pin.replace(last).is_none_or(|pin| pin == last),
+                        STOP
+                    );
+                    let a = [
+                        action, env, dest, first, second, field, account, vault, item, last,
+                    ]
+                    .map(Clone::clone);
+                    github::Request::new(config, &a)?;
+                    ("github", a)
+                }
+                "--worker" => {
+                    ensure!(workers.insert(second), STOP);
+                    let a = [
+                        action, env, dest, first, second, last, field, account, vault, item,
+                    ]
+                    .map(Clone::clone);
+                    worker::Request::new(config, &a)?;
+                    ("cloudflare", a)
+                }
+                _ => bail!(STOP),
+            };
+            entries.push(Selection { kind, args: values });
+        }
+        let dir = fs::metadata(".")?;
+        let binding = hash(&("devkey.sync.v1", dir.dev(), dir.ino(), config, args))?;
+        Ok(Self {
+            config,
+            target,
+            item_id: item,
+            binding,
+            entries,
+        })
+    }
+    fn unchanged(&self) -> bool {
+        active().is_ok_and(|v| v.0 == *self.config)
+    }
+
+    fn start(
+        &self,
+        op: &impl Editor,
+        mut inspect: impl FnMut(&Selection) -> Result<Value>,
+    ) -> Result<Value> {
+        available(None)?;
+        let identity = locate(op, &self.target, self.item_id)?;
+        let mut targets = Vec::new();
+        for entry in &self.entries {
+            let signature = inspect(entry)?;
+            targets.push(Entry {
+                kind: entry.kind.into(),
+                action: entry.args[0].clone(),
+                state: signature
+                    .as_str()
+                    .filter(|s| valid_hash(s))
+                    .context(STOP)?
+                    .into(),
+            });
+        }
+        ensure!(identity == locate(op, &self.target, self.item_id)?, STOP);
+        let _guard = lock()?;
+        ensure!(self.unchanged(), STOP);
+        let j = Journal {
+            run: devkey::random(),
+            binding: self.binding.clone(),
+            source: source(&identity)?,
+            targets,
+            completed: 0,
+            pending: false,
+        };
+        j.save(None)?;
+        Ok(j.report())
+    }
+    fn send(
+        &self,
+        run: &str,
+        position: &str,
+        submit: impl FnOnce(&Selection, &Journal) -> Result<Value>,
+    ) -> Result<Value> {
+        let j = read()?.context(STOP)?;
+        let current = j.current()?;
+        ensure!(
+            j.run == run
+                && j.binding == self.binding
+                && position == (j.completed + 1).to_string()
+                && j.targets.len() == self.entries.len()
+                && self.unchanged(),
+            STOP
+        );
+        let entry = self.entries.get(j.completed).context(STOP)?;
+        ensure!(
+            current.kind == entry.kind && current.action == entry.args[0],
+            STOP
+        );
+        submit(entry, &j)
+    }
+}
+
+// A preflight returns only a fingerprint of destination metadata to start().
+// Sending reuses the single-destination read/write prompts and comparisons.
+pub(super) fn visit<D: sync::Destination>(
+    dest: &D,
+    action: &str,
+    t: &Target,
+    item: &str,
+    config: &Value,
+    op: &impl Editor,
+    journal: Option<&Journal>,
+    prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<Value> {
+    if let Some(j) = journal {
+        return sync::execute(
+            dest,
+            action,
+            t,
+            item,
+            op,
+            Some(j),
+            || active().is_ok_and(|v| v.0 == *config),
+            prompt,
+        );
+    }
+    let state = dest.observe()?;
+    ensure!(
+        action
+            == if dest.exists(&state) {
+                "replace"
+            } else {
+                "create"
+            },
+        STOP
+    );
+    Ok(Value::String(dest.fingerprint(&state)?))
+}
+
+fn close(
+    run: &str,
+    abandon: bool,
+    mut prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<Value> {
+    let j = read()?.context(STOP)?;
+    ensure!(j.run == run && j.done() != abandon, STOP);
+    if abandon {
+        let answer = prompt(&format!(
+            "Run {} has {} confirmed and {} uncertain. Inspect actual remote state first. No rollback or retry. Type ABANDON {} (hidden): ",
+            run,
+            j.completed,
+            usize::from(j.pending),
+            run
+        ))?;
+        ensure!(
+            answer.as_slice() == format!("ABANDON {run}").as_bytes(),
+            STOP
+        );
+    }
+    let dir = lock()?;
+    available(Some(&j))?;
+    let name = format!(".devkey-sync-{}.json", j.run);
+    rustix::fs::renameat_with(&dir, FILE, &dir, &name, rustix::fs::RenameFlags::NOREPLACE)?;
+    dir.sync_all()?;
+    let mut report = j.report();
+    report["archived"] = json!(true);
+    report["abandoned"] = json!(abandon);
+    report["next"] = Value::Null;
+    Ok(report)
+}
+
+#[cfg(target_os = "macos")]
+fn dispatch(args: &[String]) -> Result<Value> {
+    let (step, params) = match args {
+        [verb] if verb == "status" => {
+            return Ok(read()?.map_or_else(|| json!({"run":null}), |j| j.report()));
+        }
+        [verb, id] if matches!(verb.as_str(), "archive" | "abandon") => {
+            return close(id, verb == "abandon", crate::model_key::hidden_prompt);
+        }
+        [verb, rest @ ..] if verb == "start" => (None, rest),
+        [verb, id, index, rest @ ..] if verb == "send" => (Some((id, index)), rest),
+        _ => bail!(STOP),
+    };
+    let (config, _) = active()?;
+    let scope = Scope::new(&config, params)?;
+    let op = client::Op::local(scope.target.account)?;
+    let handle = |e: &Selection, j: Option<&Journal>| match e.kind {
+        "github" => github::visit(&config, &e.args, &op, j),
+        "cloudflare" => worker::visit(&config, &e.args, &op, j),
+        _ => bail!(STOP),
+    };
+    match step {
+        None => scope.start(&op, |e| handle(e, None)),
+        Some((id, index)) => scope.send(id, index, |e, j| handle(e, Some(j))),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::scan::project::vault) fn run(args: &[String]) -> Result<()> {
+    let report = dispatch(args).map_err(|_| {
+        if matches!(read(),Ok(Some(j)) if j.pending) {
+            anyhow::anyhow!(UNCERTAIN)
+        } else {
+            anyhow::anyhow!(STOP)
+        }
+    })?;
+    println!("{report}");
+    Ok(())
+}

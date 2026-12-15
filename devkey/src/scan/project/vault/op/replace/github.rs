@@ -13,7 +13,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const BEFORE: &str = "GitHub sync stopped before submission. Check the selected 1Password item, mapping, gh checksum, signed-in owner, private repository ID, secret state and confirmations.";
 const AFTER: &str = "GitHub sync outcome uncertain. Inspect the Actions secret and repository history before any retry. No rollback attempted.";
 
-struct Request<'a> {
+pub(super) struct Request<'a> {
     action: &'a str,
     repo: &'a str,
     repo_id: u64,
@@ -24,7 +24,7 @@ struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    fn new(config: &'a Value, args: &'a [String]) -> Result<Self> {
+    pub(super) fn new(config: &'a Value, args: &'a [String]) -> Result<Self> {
         let [
             action,
             env,
@@ -240,6 +240,12 @@ impl<G: GitHub> sync::Destination for Actions<'_, G> {
     fn observe(&self) -> Result<Observed> {
         observe(self.1, self.0)
     }
+    fn fingerprint(&self, state: &Observed) -> Result<String> {
+        Ok(crate::policy::digest(&serde_json::to_vec(&(
+            state.owner_id,
+            state.updated.map(|t| t.unix_timestamp_nanos()),
+        ))?))
+    }
     fn exists(&self, state: &Observed) -> bool {
         state.updated.is_some()
     }
@@ -303,8 +309,30 @@ fn execute(
         &r.target,
         r.item_id,
         op,
+        None,
         unchanged,
         prompt,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn visit(
+    config: &Value,
+    args: &[String],
+    op: &impl Editor,
+    journal: Option<&batch::Journal>,
+) -> Result<Value> {
+    let r = Request::new(config, args)?;
+    let gh = Gh::local(r.sha)?;
+    batch::visit(
+        &Actions(&r, &gh),
+        r.action,
+        &r.target,
+        r.item_id,
+        config,
+        op,
+        journal,
+        crate::model_key::hidden_prompt,
     )
 }
 

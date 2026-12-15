@@ -543,7 +543,13 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       push_stages_private_mappings_without_literals_comments_or_source_changes; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
-  for check in worker_sync_rejects_noninteractive_checks_and_writes \
+  for check in sync_run_rejects_noninteractive_workflows_without_writing_records \
+      scan::project::vault::op::replace::batch::tests::sync_run_requires_distinct_explicit_destinations_for_one_source \
+      scan::project::vault::op::replace::batch::tests::sync_run_resumes_only_the_next_target_and_archives_without_replacement \
+      scan::project::vault::op::replace::batch::tests::sync_run_crashes_and_lost_replies_require_deliberate_abandonment \
+      scan::project::vault::op::replace::batch::tests::sync_run_racing_processes_submit_once_and_reject_record_damage \
+      scan::project::vault::op::replace::batch::tests::sync_run_rejects_changed_source_user_version_config_and_project \
+      worker_sync_rejects_noninteractive_checks_and_writes \
       scan::project::vault::op::replace::worker::tests::worker_sync_pins_mapping_and_cloud_identity \
       scan::project::vault::op::replace::worker::tests::worker_sync_test_client_requires_an_explicit_loopback_server \
       scan::project::vault::op::replace::worker::tests::worker_sync_checks_then_publishes_only_one_reviewed_binding \
