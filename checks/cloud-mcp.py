@@ -1,12 +1,15 @@
 """Check cloud-client stdio with throwaway identities, optionally using Codex app-server."""
 import argparse
 import base64
+import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import tempfile
+import time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
@@ -164,6 +167,20 @@ args = {json.dumps(args)}
                 proc.wait(timeout=4)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
+
+
+def clean_fixture(work):
+    # The app-server may finish writing its plugin cache during shutdown.
+    # Keep the private parent alive and never retry a tool call or a test.
+    for attempt in range(6):
+        try:
+            shutil.rmtree(work)
+            return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or attempt == 5:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 for use_codex in ([False, True] if options.codex else [False]):
@@ -171,4 +188,9 @@ for use_codex in ([False, True] if options.codex else [False]):
                                    (True, True, False), (True, True, True)]:
         for window in [False, True]:
             with tempfile.TemporaryDirectory() as tmp:
-                exercise(Path(tmp).resolve(), enabled, observe, read, window, use_codex)
+                work = Path(tmp).resolve() / "fixture"
+                work.mkdir(mode=0o700)
+                try:
+                    exercise(work, enabled, observe, read, window, use_codex)
+                finally:
+                    clean_fixture(work)
