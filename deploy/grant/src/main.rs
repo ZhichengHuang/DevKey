@@ -23,7 +23,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN check|status|request|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -243,6 +243,19 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
     }
     bounded(input)
 }
+fn existing(dir: &Path) -> Result<(Profile, SigningKey)> {
+    directory(dir, false)?;
+    let p: Profile = decode(&load(&dir.join("client.json"))?)?;
+    if !p.valid() {
+        return Err(INVALID);
+    }
+    let bytes = load(&dir.join("client.key"))?;
+    if bytes.len() != 32 {
+        return Err(INVALID);
+    }
+    Ok((p, SigningKey::from_slice(&bytes).map_err(|_| INVALID)?))
+}
+
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
@@ -255,6 +268,27 @@ fn run() -> Result<String> {
         [mode, options @ ..] if mode == "cloud-setup" => {
             let plan = cloud_setup::Options::parse(options)?;
             plan.render(&bounded(io::stdin().lock())?)
+        }
+        [mode, owner, device] if mode == "cloud-pin" => {
+            cloud_setup::pin(&bounded(io::stdin().lock())?, owner, device)
+        }
+        [mode, path, pin, action, tail @ ..] if mode == "cloud-client" => {
+            let dir = Path::new(path);
+            let (profile, key) = existing(dir).map_err(|_| cloud_setup::CHANGED)?;
+            // Hold the same in-memory identity for verification and use.
+            // Never reopen client.json or client.key after comparison.
+            cloud_setup::verify(&profile, &key, pin).map_err(|_| cloud_setup::CHANGED)?;
+            if action == "check" && tail.is_empty() {
+                return Ok(serde_json::json!({"localOnly":true,"identityMatched":true,"enrollmentChecked":false,"permissionChecked":false}).to_string());
+            }
+            read::catalog::run(
+                dir,
+                &profile,
+                &key,
+                read::Transport::default(),
+                action,
+                tail,
+            )
         }
         [mode] if mode == "cloud-route" => cloud_setup::route(&bounded(io::stdin().lock())?, None),
         [mode, owner] if mode == "cloud-profile" => {
@@ -351,10 +385,10 @@ fn run() -> Result<String> {
         {
             let dir = Path::new(path);
             let init = mode == "init";
-            directory(dir, init)?;
-            let config = dir.join("client.json");
-            let file = dir.join("client.key");
             let (profile, key) = if init {
+                directory(dir, true)?;
+                let config = dir.join("client.json");
+                let file = dir.join("client.key");
                 let p: Profile = decode(&bounded(io::stdin().lock())?)?;
                 if !p.valid() {
                     return Err(INVALID);
@@ -364,15 +398,7 @@ fn run() -> Result<String> {
                 save(&config, &serde_json::to_vec(&p).map_err(|_| INVALID)?)?;
                 (p, key)
             } else {
-                let p: Profile = decode(&load(&config)?)?;
-                if !p.valid() {
-                    return Err(INVALID);
-                }
-                let bytes = load(&file)?;
-                if bytes.len() != 32 {
-                    return Err(INVALID);
-                }
-                (p, SigningKey::from_slice(&bytes).map_err(|_| INVALID)?)
+                existing(dir)?
             };
             if matches!(mode.as_str(), "join" | "device-status") {
                 read::enroll::run(&profile, &key, read::Transport::default(), mode == "join")

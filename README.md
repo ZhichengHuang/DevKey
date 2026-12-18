@@ -26,6 +26,8 @@
 
 在 Codex Cloud、Claude、Cursor、Copilot 或通用 Linux 容器中使用独立测试网关时，选择 `$devkey:cloud-setup` 查看[生成安装计划和核对路由的步骤](deploy/grant/README.md#云开发环境)。需要另行登记和本人授权。
 
+容器重建后可[核实原客户端](deploy/grant/README.md#重建后核实原客户端)，每次用独立保存的指纹确认设备、账号和路由。
+
 独立测试网关支持[分步申请和中断恢复](deploy/grant/README.md#分步申请和中断恢复)。终端断线后先用 `devkey-grant status DIR` 核对本地记录。指定原编号的 wait 在获批后会实际读取，不要用它只查状态。
 
 插件 0.9.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。

@@ -763,6 +763,8 @@ mod tests {
             );
             directory(&d, false).unwrap();
             assert_eq!(profile.site, "https://accounts.example.org");
+            let pin = env::var("DEVKEY_GRANT_TEST_PIN").unwrap();
+            crate::cloud_setup::verify(&profile, &key, &pin).unwrap();
             let step = env::var("DEVKEY_GRANT_TEST_STEP").unwrap();
             if step != "wait" {
                 gateway(

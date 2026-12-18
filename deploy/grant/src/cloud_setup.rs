@@ -2,6 +2,7 @@
 //! No user-supplied paths, repository names, credentials or shell fragments.
 use super::*;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +45,40 @@ pub(super) fn route(bytes: &[u8], owner: Option<&str>) -> Result<String> {
         .map_err(|_| INVALID),
         _ => Err(INVALID),
     }
+}
+
+// A public fingerprint, never a credential. Generate it from independently
+// verified enrollment data, outside the container where it will be checked.
+fn fingerprint(resource: &str, owner: &str, device: &str) -> Result<String> {
+    if !grants::id(owner) || !grants::id(device) {
+        return Err(INVALID);
+    }
+    let mut digest = Sha256::new();
+    for field in ["devkey.cloud.client.v1", resource, owner, device] {
+        digest.update(field.as_bytes());
+        digest.update([0]);
+    }
+    Ok(format!("dc1-{}", B64.encode(digest.finalize())))
+}
+
+pub(super) fn pin(bytes: &[u8], owner: &str, device: &str) -> Result<String> {
+    fingerprint(&route(bytes, None)?, owner, device)
+}
+
+pub(super) const CHANGED: &str = "Cannot verify the original cloud client. Check the private directory, route, account and device fingerprint. Do not initialize or enroll another device automatically.";
+
+pub(super) fn verify(profile: &Profile, key: &SigningKey, expected: &str) -> Result<()> {
+    let client = Enrollment::new(profile, key)?;
+    client.verify(&profile.site, &profile.owner, &client.device)?;
+    let actual = fingerprint(
+        &profile.target.resource(&profile.site),
+        &profile.owner,
+        &client.device,
+    )?;
+    if expected != actual {
+        return Err(CHANGED);
+    }
+    Ok(())
 }
 
 pub(super) struct Options<'a> {
@@ -138,7 +173,7 @@ impl<'a> Options<'a> {
             r.target.gateway.as_str(),
         ];
         let build = ["github.com", "index.crates.io", "static.crates.io"];
-        let instructions = "只在已核实的独立容器内安装。不要在设置、缓存或镜像中放入私钥。登记客户端时由管理员核对公钥或签发一次性登记码。登记码只能在可信终端使用，禁止写入初始化设置。读取前仍需手机逐次批准。";
+        let instructions = "只在已核实的独立容器内安装。不要在设置、缓存或镜像中放入私钥。新容器中即使环境同名也要核实原身份。已登记时用 cloud-client 和独立保存的指纹核对，缺少原目录或指纹不符时停止，不要自动重复登记。首次登记由管理员核对公钥或签发一次性登记码。登记码只能在可信终端使用，禁止写入初始化设置。读取前仍需手机逐次批准。";
         if self.output == "--json" {
             return serde_json::to_string(&json!({
                 "platform":self.platform,"ref":self.revision,"repository":"https://github.com/ZhichengHuang/DevKey.git",
@@ -155,7 +190,7 @@ impl<'a> Options<'a> {
             String::new()
         };
         Ok(format!(
-            "# DevKey · {}\n\n{}\n\n1. 核对公开部署与构建来源\n\n- ZhichengHuang/DevKey @ {}\n- {} · {} · {}\n- Linux、Bash、Git、GNU coreutils、tar、稳定版 Rust 与系统编译工具。安装时允许 {}。\n- 后续登记和使用时仅需访问 {}。当前未检查连通性。\n\n2. {}\n{}\n```{language}\n{body}\n```\n\n3. 在新任务核对公开路由，预期输出 `{resource}`。\n\n```bash\n{verify}\n```\n\n4. 在可信终端按 deploy/grant/README.md 登记。未授予任何权限，未更改云端设置。",
+            "# DevKey · {}\n\n{}\n\n1. 核对公开部署与构建来源\n\n- ZhichengHuang/DevKey @ {}\n- {} · {} · {}\n- Linux、Bash、Git、GNU coreutils、tar、稳定版 Rust 与系统编译工具。安装时允许 {}。\n- 后续登记和使用时仅需访问 {}。当前未检查连通性。\n\n2. {}\n{}\n```{language}\n{body}\n```\n\n3. 在新任务核对公开路由，预期输出 `{resource}`。\n\n```bash\n{verify}\n```\n\n4. 已登记的客户端用 `cloud-client DIR PIN check` 核对原身份。首次登记请在可信终端按 deploy/grant/README.md 操作。未授予任何权限，未更改云端设置。",
             self.platform,
             instructions,
             self.revision,
@@ -188,6 +223,49 @@ mod tests {
             .map(String::from)
             .to_vec()
     }
+    #[test]
+    fn cloud_client_pin_binds_route_owner_and_original_device() {
+        let raw = example().to_string();
+        let owner = B64.encode([4; 32]);
+        let p: Profile = decode(route(raw.as_bytes(), Some(&owner)).unwrap().as_bytes()).unwrap();
+        let key = SigningKey::from_slice(&[9; 32]).unwrap();
+        let device = Enrollment::new(&p, &key).unwrap().device;
+        let expected = pin(raw.as_bytes(), &owner, &device).unwrap();
+        assert!(verify(&p, &key, &expected).is_ok());
+        assert!(verify(&p, &SigningKey::from_slice(&[10; 32]).unwrap(), &expected).is_err());
+        assert!(pin(raw.as_bytes(), "", &device).is_err());
+        assert!(pin(raw.as_bytes(), &owner, "").is_err());
+        for other in [
+            pin(raw.as_bytes(), &device, &owner).unwrap(),
+            pin(raw.as_bytes(), &B64.encode([6; 32]), &device).unwrap(),
+            pin(raw.as_bytes(), &owner, &B64.encode([5; 32])).unwrap(),
+            p.target.resource(&p.site),
+            expected[4..].to_owned(),
+            format!("{expected}x"),
+            String::new(),
+        ] {
+            assert_eq!(verify(&p, &key, &other), Err(CHANGED));
+        }
+        for (from, to) in [
+            ("accounts.", "other."),
+            ("catalog.", "other."),
+            ("openai", "xai"),
+            ("demo", "test"),
+            (
+                "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+                &B64.encode(
+                    grants::key(&B64.encode([19; 32]))
+                        .unwrap()
+                        .verifying_key()
+                        .as_bytes(),
+                ),
+            ),
+        ] {
+            let another = pin(raw.replace(from, to).as_bytes(), &owner, &device).unwrap();
+            assert_eq!(verify(&p, &key, &another), Err(CHANGED));
+        }
+    }
+
     #[test]
     fn plans_for_five_platforms_are_public_pinned_and_offline() {
         let data = example().to_string();

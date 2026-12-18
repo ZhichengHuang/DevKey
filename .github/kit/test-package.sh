@@ -196,6 +196,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grants::tests::catalog_routes_have_distinct_scoped_approvals \
       catalog_only_presets_are_fixed_and_separate_from_phone_proofs \
       catalog_models_validate_qualified_names_and_page_shapes \
+      cloud_setup::tests::cloud_client_pin_binds_route_owner_and_original_device \
       read::tests::grant_client_limits_qualified_models_to_reviewed_provider \
       grants::tests::cloud_client_signature_and_pickup_cannot_cross_sites \
       grants::tests::cloud_catalog_token_is_strictly_scoped_and_time_bounded \

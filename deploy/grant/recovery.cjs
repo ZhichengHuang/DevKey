@@ -10,9 +10,11 @@ const {join}=require("node:path");
 module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
   const binary=compile(".",["test","--no-run"]);
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-"));
+  let pin;
   const client=(name,...args)=>spawnSync(cli,[name,dir,...args],{encoding:"utf8",timeout:4000});
   const status=()=>{
     const p=client("status");
+    assert.deepEqual(client("cloud-client",pin,"status").stdout,p.stdout);
     assert.equal(p.status,0);assert.equal(p.stderr,"");
     const info=JSON.parse(p.stdout);
     assert.equal(info.localOnly,true);
@@ -22,7 +24,7 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
   async function step(action,id=""){
     const child=spawn(binary,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
       timeout:30000,env:{...process.env,DEVKEY_GRANT_TEST_PROFILE:JSON.stringify(profile),
-        DEVKEY_GRANT_TEST_STEP:action,DEVKEY_GRANT_TEST_ID:id,DEVKEY_GRANT_TEST_CASE:scenario,
+        DEVKEY_GRANT_TEST_PIN:pin,DEVKEY_GRANT_TEST_STEP:action,DEVKEY_GRANT_TEST_ID:id,DEVKEY_GRANT_TEST_CASE:scenario,
         DEVKEY_GRANT_TEST_DIR:dir,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port}});
     let output="";
     for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
@@ -34,6 +36,12 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
   try{
     writeFileSync(join(dir,"client.key"),Buffer.alloc(32,9),{mode:0o600});
     writeFileSync(join(dir,"client.json"),JSON.stringify(profile),{mode:0o600});
+    const {owner,...route}=profile;
+    const {device}=JSON.parse(client("public").stdout);
+    const pinResult=spawnSync(cli,["cloud-pin",owner,device],{input:JSON.stringify(route),encoding:"utf8",timeout:4000});
+    assert.equal(pinResult.status,0);
+    pin=pinResult.stdout.trim();
+    assert.equal(JSON.parse(client("cloud-client",pin,"check").stdout).identityMatched,true);
     assert.equal(status().state,"empty");
     await step(scenario==="recover-pending"?"read":"request");
     const pending=status();
@@ -47,7 +55,7 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
     const recordData=JSON.parse(before);
     assert.deepEqual(Object.keys(recordData).sort(),["issued","nonce","stage","tag"]);
     const resource=JSON.parse(client("inspect").stdout).resource;
-    const device=JSON.parse(client("public").stdout).device;
+    assert.equal(JSON.parse(client("public").stdout).device,device);
     function mac(domain){
       return createHmac("sha256",Buffer.alloc(32,9)).update(
         [domain,profile.site,profile.owner,device,resource,recordData.issued,recordData.nonce,""].join("\0"));

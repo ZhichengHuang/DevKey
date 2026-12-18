@@ -83,6 +83,46 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args,"--json","--script",stdin=data,fail=True)
     assert not list(home.iterdir())
     print("Verified five cloud setup plans, independent route digest and eight input refusals.")
+    # A plan can be copied. Only the independently pinned client may
+    # continue across jobs. Never use an actual network or phone here.
+    client_dir = work / "first"
+    second_dir = work / "second"
+    profile_json = json.dumps(dict(route,owner=owner))
+    identity = json.loads(run(binary,"init",client_dir,stdin=profile_json))
+    other = json.loads(run(binary,"init",second_dir,stdin=profile_json))
+    device = identity["device"]
+    assert device != other["device"]
+    binding = run(binary,"cloud-pin",owner,device,stdin=data)
+    fields = ["devkey.cloud.client.v1",resource,owner,device,""]
+    assert binding == "dc1-" + base64.urlsafe_b64encode(hashlib.sha256("\0".join(fields).encode()).digest()).decode().rstrip("=")
+    prefix = (binary,"cloud-client",client_dir,binding)
+    ok = dict(localOnly=True,identityMatched=True,enrollmentChecked=False,permissionChecked=False)
+    assert json.loads(run(*prefix,"check")) == ok
+    assert json.loads(run(*prefix,"status")) == dict(localOnly=True,state="empty",canWait=False)
+    for name in ["init","enroll","join","public","request-text","check-extra","invite"]:
+        run(*prefix,name,fail=True)
+    missing = work / "missing"
+    for directory,expected in [(missing,binding),(second_dir,binding),(client_dir,""),(client_dir,resource),
+                               (client_dir,binding+"x"),(client_dir,"DC1-"+binding[4:])]:
+        run(binary,"cloud-client",directory,expected,"check",fail=True)
+    assert not missing.exists()
+    cfg = client_dir / "client.json"
+    key = client_dir / "client.key"
+    original = key.read_bytes()
+    for changed in [dict(route,owner=other["device"]),
+                    dict(route,owner=owner,target=dict(route["target"],environment="new"))]:
+        cfg.write_text(json.dumps(changed))
+        run(*prefix,"check",fail=True)
+    cfg.write_text(profile_json)
+    key.write_bytes((second_dir/"client.key").read_bytes())
+    run(*prefix,"check",fail=True)
+    key.write_bytes(original)
+    cfg.chmod(0o644)
+    run(*prefix,"check",fail=True)
+    cfg.chmod(0o600)
+    assert json.loads(run(*prefix,"check")) == ok
+    assert sorted(p.name for p in client_dir.iterdir()) == ["client.json","client.key"]
+    print("Verified cloud client continuity, identity changes, missing keys and offline-only checks.")
     if sys.argv[1:]:
         setup = work/"setup.sh"
         setup.write_text(script+"\n")
@@ -111,6 +151,7 @@ with tempfile.TemporaryDirectory() as tmp:
         client = slot/"devkey-grant"
         public = (slot/"route.json").read_text()
         assert json.loads(public) == route
+        assert json.loads(run(client,*prefix[1:],"check")) == ok
         profile = run(client,"cloud-profile",owner,stdin=public)
         assert json.loads(profile) == dict(route,owner=owner)
         assert json.loads(run(client,"inspect",stdin=profile))["resource"] == resource
