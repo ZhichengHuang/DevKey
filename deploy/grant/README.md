@@ -158,6 +158,31 @@ check 成功时 identityMatched 和 localOnly 为 true，enrollmentChecked 和 p
 
 需要更换设备、账号或站点时，先通过原管理渠道核实并处理旧设备与未结束的申请。完成新登记后，再从独立核实的资料重新计算指纹。终端中断时先核实原身份及 status，不要自动重发。
 
+### 从 Codex 申请云端模型列表
+
+仅在受信任的独立主机上使用，先按上节核实原设备和指纹，再按下节用 probe 核实登记。Codex CLI 在同一台主机用标准输入输出启动 devkey-grant。它只在提交申请时连接预先绑定的 HTTPS 账号服务，不开放网络端口。没有云工作负载身份证明。请勿在共享执行器、临时项目或不受信任的 PR 上配置私有目录。
+
+把下面这一段加入当前用户的 `~/.codex/config.toml`，用可信二进制的绝对路径、原设备目录的绝对路径和独立核实的完整公开指纹替换三个示例值。不要把 client.key、登记码、服务商密钥或令牌写到配置、项目或对话里。
+
+```toml
+[mcp_servers.devkey_cloud]
+command = "/absolute/path/devkey-grant"
+args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp"]
+```
+
+重启 Codex，在 `codex mcp list` 确认 devkey_cloud。先让它只调用这个服务的 get_deployment、list_capabilities 和 get_status，核对站点、环境、服务商、完整网关路径及本地记录。默认三个工具全部离线。用户和设备标识不出现在工具结果中。站点、环境、编号和核对码可能进入对话记录。不要把 get_status 的 canWait 当作已经获批。
+
+需要申请时，在 args 末尾的 `"mcp"` 后追加 `, "--allow-request"`，重启 Codex。操作步骤如下。
+
+1. 本人明确要求发起新申请后，让 Codex 先核实 devkey_cloud 的环境和服务商。仅在没有记录或旧记录过期时，get_status 才返回 60 秒有效的 requestGuard。这是防误重试的随机值，无法代替手机签名。
+2. 在同一连接调用一次 request_grant，传入刚核对的 environment、provider 和 requestGuard。请 Codex 显示完整 grantId、核对码和期限。每个进程只允许尝试一次，即使参数错误也会消耗机会。新连接仍受原设备的申请记录和锁约束。
+3. 在 iPhone 上[按编号查找待批申请](#按编号查找待批申请)，独立核对站点、环境、客户端、路径和核对码再决定。回执丢失时只查 get_status，按[中断恢复](#分步申请和中断恢复)核对原记录，不要自动重发或删除文件。
+4. 确实需要读取时，由操作者在原设备执行 `devkey-grant cloud-client "$dir" "$PIN" wait "$GRANT_ID"`。获批后会实际访问服务商，可能产生费用。这个 MCP 服务没有领取、读模型、计费生成、时段授权或 Mac 管理工具。
+
+用完去掉 --allow-request 并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
+
+可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 检查两种模式，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复。
+
 ### 联网核对登记和网关
 
 本地 check 只确认当前目录中的身份。手机撤销设备后，本地文件可能完全没变。要在发起申请前向服务器核实，请先按上一节确认原设备指纹，再明确执行一次 probe。站点须开启模型列表测试和 GRANT_ENROLLMENT，账号端允许 POST /v1/grants/enroll，网关允许 GET /healthz。只使用受信任的原站点和原网关。不要为了检查而打开注册。

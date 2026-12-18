@@ -29,6 +29,8 @@
 | [devkey_grants](grant-mcp.md) | request_grant，也提供部分查询、改理由和等待工具 | 固定环境、服务商和受众的一次本机校验。Codex 拿到票据与结果，不能借此领取通用外部凭据 |
 | [devkey_deploy](deploy-status.md) | check_deploy | 只查询预先指定的 ShipKey 签发站点和 GitHub 仓库，尚未与实际签发站点联调。此工具本身不能批准、签发或上线 |
 
+另可在受信任的云开发主机启动 [devkey_cloud](../deploy/grant/README.md#从-codex-申请云端模型列表)。它复用 get_deployment、list_capabilities 和 get_status，另可显式打开 request_grant，通过原设备签名向独立站点申请一次测试模型列表。手机审批后由操作者另行领取。这个入口使用本机 stdio，尚未提供托管的远程 MCP 服务和工作负载身份校验。
+
 可在源码根目录用 Codex CLI 0.177.3 执行 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture`。核对三段工具清单和测试结果。完整差异见[迁移验收表](acceptance.md#shipkey-迁移)。
 
 ## iPhone 上还能做哪些事

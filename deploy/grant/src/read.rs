@@ -790,6 +790,17 @@ mod tests {
             } else {
                 vec![]
             };
+            if step == "request"
+                && matches!(
+                    case.as_str(),
+                    "recover-normal" | "recover-ack" | "recover-deny"
+                )
+            {
+                crate::mcp::tests::fixture_request(&d, &pin, http, case == "recover-ack");
+                println!("Verified MCP submission and replay refusal.");
+                println!("Verified recovery step.");
+                return;
+            }
             let result = catalog::run(
                 &d,
                 &profile,
@@ -801,9 +812,9 @@ mod tests {
                 &args,
             );
             match (case.as_str(), step.as_str()) {
-                ("recover-ack", "request")
-                | ("recover-pending", "read")
-                | ("recover-token" | "recover-read", "wait") => assert_eq!(result, Err(LOST)),
+                ("recover-pending", "read") | ("recover-token" | "recover-read", "wait") => {
+                    assert_eq!(result, Err(LOST))
+                }
                 (_, "request") => {
                     let info: serde_json::Value = decode(result.unwrap().as_bytes()).unwrap();
                     assert_eq!(info["state"], "submitted");

@@ -1,0 +1,285 @@
+//! Stdio bridge to a single independently pinned cloud client. Never
+//! collect, redeem or expose a token. No URL, key or path comes from MCP.
+use super::*;
+use serde_json::{Value, json};
+use std::{
+    io::BufRead,
+    time::{Duration, Instant, SystemTime},
+};
+
+const FAILED: &str = "Check the original client's local status. Do not submit again.";
+const LIMIT: usize = 16384;
+
+struct Guard {
+    token: String,
+    created: Instant,
+    wall_time: SystemTime,
+    prior: Value,
+}
+
+impl Guard {
+    fn matches(&self, status: &Value) -> bool {
+        let ttl = Duration::from_secs(60);
+        self.prior == *status
+            && self.created.elapsed() < ttl
+            && self.wall_time.elapsed().is_ok_and(|age| age < ttl)
+    }
+}
+
+struct Session<'a> {
+    dir: &'a Path,
+    pin: &'a str,
+    http: read::Transport,
+    allow: bool,
+    guard: Option<Guard>,
+    attempted: bool,
+}
+
+fn tools(allow: bool) -> Value {
+    let mut list = Vec::new();
+    for (name, description) in [
+        (
+            "get_deployment",
+            "Inspect the pinned cloud site, test catalog provider and environment. Offline only.",
+        ),
+        (
+            "list_capabilities",
+            "Show this connection's allowed actions. No credential pickup or model access.",
+        ),
+        (
+            "get_status",
+            "Check the last local catalog record. Never infer a remote decision. Only use requestGuard for an explicitly requested NEW catalog review.",
+        ),
+    ] {
+        list.push(json!({"name":name,"description":description,
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"openWorldHint":false,"idempotentHint":true,"destructiveHint":false}}));
+    }
+    if allow {
+        list.push(json!({"name":"request_grant","description":"Only on explicit user request, submit one cloud test model-list request for iPhone review. Copy environment and provider from get_deployment and the single-use requestGuard from get_status. Show the full grantId, checkCode and deadline. Never retry. No pickup or model call.",
+            "inputSchema":{"type":"object","properties":{"requestGuard":{"type":"string","minLength":43,"maxLength":43},
+            "environment":{"type":"string"},"provider":{"type":"string"}},"required":["requestGuard","environment","provider"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":false,"openWorldHint":true,"idempotentHint":false,"destructiveHint":false}}));
+    }
+    json!({"tools":list})
+}
+
+impl<'a> Session<'a> {
+    fn new(dir: &'a Path, pin: &'a str, allow: bool, http: read::Transport) -> Self {
+        Self {
+            dir,
+            pin,
+            http,
+            allow,
+            guard: None,
+            attempted: false,
+        }
+    }
+
+    fn call(&mut self, params: &Value) -> Result<Value> {
+        let name = params["name"].as_str().ok_or(INVALID)?;
+        let args = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let submit = name == "request_grant";
+        let guard = if submit {
+            if !self.allow || self.attempted {
+                return Err(FAILED);
+            }
+            self.attempted = true;
+            Some(self.guard.take().ok_or(FAILED)?)
+        } else {
+            None
+        };
+        if !params.as_object().is_some_and(|m| {
+            m.keys()
+                .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
+        }) || (!submit && args != json!({}))
+        {
+            return Err(INVALID);
+        }
+        // Reload on each call. Verify and use this same identity in memory.
+        let (p, key) = existing(self.dir)?;
+        cloud_setup::verify(&p, &key, self.pin)?;
+        #[cfg(test)]
+        if self.http.loopback.is_some()
+            && (key.to_bytes()[..] != [9; 32] || p.site != "https://accounts.example.org")
+        {
+            return Err(INVALID);
+        }
+        let catalog = |mode: &str| -> Result<Value> {
+            let out = read::catalog::run(self.dir, &p, &key, self.http, mode, &[])?;
+            decode(out.as_bytes())
+        };
+        match name {
+            "get_deployment" => Ok(json!({"site":p.site,"environment":p.target.environment,
+                "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
+                "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})),
+            "list_capabilities" => Ok(
+                json!({"catalogRequestEnabled":self.allow,"phoneReviewRequired":true,
+                "collect":false,"gatewayRead":false,"paidGeneration":false,"macOperations":false}),
+            ),
+            "get_status" => {
+                let mut state = catalog("status")?;
+                if self.allow
+                    && !self.attempted
+                    && (state["state"] == "empty" || state["expired"] == true)
+                {
+                    if self.guard.as_ref().is_none_or(|g| !g.matches(&state)) {
+                        self.guard = Some(Guard {
+                            token: random()?.to_string(),
+                            created: Instant::now(),
+                            wall_time: SystemTime::now(),
+                            prior: state.clone(),
+                        });
+                    }
+                    state["requestGuard"] = json!(self.guard.as_ref().ok_or(FAILED)?.token);
+                } else {
+                    self.guard = None;
+                }
+                Ok(state)
+            }
+            "request_grant" => {
+                let guard = guard.ok_or(FAILED)?;
+                if args
+                    != json!({"environment":p.target.environment,"provider":p.target.provider,"requestGuard":guard.token})
+                    || !guard.matches(&catalog("status")?)
+                {
+                    return Err(FAILED);
+                }
+                // The CLI acquires the same exclusive device lock and checks
+                // for any recent submission again before signing.
+                catalog("request")
+            }
+            _ => Err(INVALID),
+        }
+    }
+
+    fn handle(&mut self, mut req: Value, phase: &mut u8) -> Option<Value> {
+        let method = req["method"].as_str()?;
+        if req["jsonrpc"] != "2.0"
+            || !req
+                .as_object()?
+                .keys()
+                .all(|k| matches!(k.as_str(), "jsonrpc" | "id" | "method" | "params"))
+        {
+            return None;
+        }
+        if req.get("id").is_none() {
+            if *phase == 1 && method == "notifications/initialized" {
+                *phase = 2;
+            }
+            return None;
+        }
+        let id = &req["id"];
+        if !(id.is_i64()
+            || id
+                .as_str()
+                .is_some_and(|s| s.len() <= 128 && !s.chars().any(char::is_control)))
+        {
+            return None;
+        }
+        let params = &req["params"];
+        let result = match method {
+            "initialize"
+                if *phase == 0
+                    && params["protocolVersion"]
+                        .as_str()
+                        .is_some_and(|v| !v.is_empty()) =>
+            {
+                *phase = 1;
+                let version = params["protocolVersion"]
+                    .as_str()
+                    .filter(|v| {
+                        matches!(
+                            *v,
+                            "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05"
+                        )
+                    })
+                    .unwrap_or("2025-06-18");
+                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"devkey-cloud","version":env!("CARGO_PKG_VERSION")}})
+            }
+            "ping" => json!({}),
+            "tools/list" if *phase == 2 => tools(self.allow),
+            "tools/call" if *phase == 2 => match self.call(params) {
+                Ok(v) => {
+                    json!({"isError":false,"content":[{"type":"text","text":v.to_string()}],"structuredContent":v})
+                }
+                Err(_) => json!({"isError":true,"content":[{"type":"text","text":FAILED}]}),
+            },
+            _ => {
+                return Some(
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unavailable method or session"}}),
+                );
+            }
+        };
+        Some(json!({"jsonrpc":"2.0","id":req["id"].take(),"result":result}))
+    }
+
+    fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> Result<()> {
+        let mut phase = 0;
+        loop {
+            let mut buf = Zeroizing::new(Vec::new());
+            let n = input
+                .by_ref()
+                .take((LIMIT + 1) as u64)
+                .read_until(b'\n', &mut buf)
+                .map_err(|_| INVALID)?;
+            if n == 0 {
+                return Ok(());
+            }
+            if n > LIMIT || buf.last() != Some(&b'\n') {
+                return Err(INVALID);
+            }
+            let request: Value = serde_json::from_slice(&buf).map_err(|_| INVALID)?;
+            if members(&request) != count_keys(&buf) {
+                return Err(INVALID);
+            }
+            if let Some(response) = self.handle(request, &mut phase) {
+                writeln!(output, "{response}")
+                    .and_then(|_| output.flush())
+                    .map_err(|_| INVALID)?;
+            }
+        }
+    }
+}
+
+// Count object members before and after parsing. Duplicates must never
+// allow two decoders to disagree on a submission or target.
+fn members(v: &Value) -> usize {
+    match v {
+        Value::Object(m) => m.len() + m.values().map(members).sum::<usize>(),
+        Value::Array(a) => a.iter().map(members).sum(),
+        _ => 0,
+    }
+}
+fn count_keys(buf: &[u8]) -> usize {
+    let (mut quoted, mut escaped, mut n) = (false, false, 0);
+    for &byte in buf {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b':' if !quoted => n += 1,
+            _ => {}
+        }
+    }
+    n
+}
+
+pub(super) fn run(dir: &Path, pin: &str, options: &[String]) -> Result<()> {
+    let allow = match options {
+        [] => false,
+        [s] if s == "--allow-request" => true,
+        _ => return Err(USAGE),
+    };
+    Session::new(dir, pin, allow, read::Transport::default())
+        .serve(io::stdin().lock(), io::stdout().lock())
+}
+
+#[cfg(test)]
+pub(super) mod tests;

@@ -1,0 +1,213 @@
+use super::*;
+
+fn request(session: &mut Session<'_>) -> Value {
+    let info = session.call(&json!({"name":"get_deployment"})).unwrap();
+    let state = session.call(&json!({"name":"get_status"})).unwrap();
+    assert_eq!(state["state"], "empty");
+    assert!(state["requestGuard"].as_str().is_some_and(grants::id));
+    json!({"name":"request_grant","arguments":{
+        "requestGuard":state["requestGuard"],"environment":info["environment"],"provider":info["provider"]
+    }})
+}
+
+// Entry from the isolated packaged Worker tests. All other network steps
+// (including pickup) run separately, after dropping this MCP session.
+pub(crate) fn fixture_request(dir: &Path, pin: &str, http: read::Transport, lost: bool) {
+    assert!(http.loopback.is_some());
+    let status = json!({"name":"get_status"});
+    let mut session = Session::new(dir, pin, true, http);
+    let params = request(&mut session);
+    let rpc = json!({"jsonrpc":"2.0","method":"tools/call","id":22,"params":params});
+    let mut phase = 2;
+    let reply = session.handle(rpc.clone(), &mut phase).unwrap();
+    assert_eq!(reply["result"]["isError"], lost);
+    assert_eq!(
+        session.handle(rpc, &mut phase).unwrap()["result"]["isError"],
+        true
+    );
+    let state = session.call(&status).unwrap();
+    assert_eq!(
+        state["state"],
+        if lost { "unconfirmed" } else { "submitted" }
+    );
+    assert!(state.get("requestGuard").is_none());
+    if !lost {
+        assert_eq!(reply["result"]["structuredContent"], state);
+    }
+    let mut fresh = Session::new(dir, pin, true, http);
+    assert_eq!(fresh.call(&status).unwrap(), state);
+    assert!(fresh.call(&params).is_err());
+}
+
+struct Temp(std::path::PathBuf, String);
+impl Temp {
+    fn new() -> Self {
+        let dir = env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("devkey-grant-test-{}", random().unwrap().as_str()));
+        directory(&dir, true).unwrap();
+        let p = Profile {
+            site: "https://accounts.example.org".into(),
+            owner: B64.encode([3; 32]),
+            target: Target {
+                gateway: "catalog.example.org".into(),
+                environment: "demo".into(),
+                provider: "openai".into(),
+                issuer: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo".into(),
+            },
+        };
+        save(&dir.join("client.json"), &serde_json::to_vec(&p).unwrap()).unwrap();
+        save(&dir.join("client.key"), &[9; 32]).unwrap();
+        let key = SigningKey::from_slice(&[9; 32]).unwrap();
+        let device = Enrollment::new(&p, &key).unwrap().device;
+        let route = json!({"site":p.site,"target":p.target});
+        Self(
+            dir,
+            cloud_setup::pin(route.to_string().as_bytes(), &p.owner, &device).unwrap(),
+        )
+    }
+    fn session(&self, allow: bool) -> Session<'_> {
+        Session::new(
+            &self.0,
+            &self.1,
+            allow,
+            read::Transport {
+                loopback: Some("127.0.0.1:1".parse().unwrap()),
+            },
+        )
+    }
+    fn no_request(&self) {
+        assert!(!self.0.join("catalog-request.json").exists());
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap()
+    }
+}
+
+#[test]
+fn framing_and_initialization() {
+    let f = Temp::new();
+    for input in [
+        r#"{"params":{"name":"a","n\u0061me":"b"}}"#.to_string() + "\n",
+        "{}".into(),
+        "bad\n".into(),
+        " ".repeat(LIMIT) + "{}\n",
+    ] {
+        let mut out = vec![];
+        assert!(f.session(true).serve(input.as_bytes(), &mut out).is_err());
+        assert!(out.is_empty());
+    }
+    let mut phase = 0;
+    let mut s = f.session(true);
+    let mut msg = json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{}});
+    assert!(
+        s.handle(msg.clone(), &mut phase)
+            .unwrap()
+            .get("error")
+            .is_some()
+    );
+    msg["params"]["protocolVersion"] = json!("2025-06-18");
+    assert!(
+        s.handle(msg.clone(), &mut phase)
+            .unwrap()
+            .get("result")
+            .is_some()
+    );
+    assert!(s.handle(msg, &mut phase).unwrap().get("error").is_some());
+    assert!(
+        s.handle(
+            json!({"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"request_grant"}}),
+            &mut phase
+        )
+        .unwrap()
+        .get("error")
+        .is_some()
+    );
+    assert!(!s.attempted);
+    f.no_request();
+}
+
+#[test]
+fn default_denies_submissions_and_credential_pickup() {
+    let f = Temp::new();
+    let mut s = f.session(false);
+    let req = request(&mut f.session(true));
+    assert!(s.call(&req).is_err());
+    assert!(
+        s.call(&json!({"name":"get_status"}))
+            .unwrap()
+            .get("requestGuard")
+            .is_none()
+    );
+    for name in [
+        "read",
+        "read-window",
+        "wait",
+        "collect",
+        "request-text",
+        "mac_perform",
+        "approve",
+        "probe",
+    ] {
+        assert!(f.session(true).call(&json!({"name":name})).is_err());
+    }
+    f.no_request();
+}
+
+#[test]
+fn guard_is_short_lived_scoped_and_consumed_even_on_failure() {
+    let f = Temp::new();
+    for i in 0..8 {
+        let mut s = f.session(true);
+        let original = request(&mut s);
+        let mut bad = original.clone();
+        let g = s.guard.as_mut().unwrap();
+        match i {
+            0 => bad["arguments"]["provider"] = json!("gemini"),
+            1 => bad["arguments"]["environment"] = json!("prod"),
+            2 => bad["arguments"]["site"] = json!("https://other.example.org"),
+            3 => {
+                bad["arguments"]["requestGuard"] =
+                    request(&mut f.session(true))["arguments"]["requestGuard"].clone()
+            }
+            4 => g.created -= Duration::from_secs(61),
+            5 => g.wall_time -= Duration::from_secs(61),
+            6 => g.prior["state"] = json!("different"),
+            _ => bad["path"] = json!("/tmp"),
+        }
+        assert!(s.call(&bad).is_err());
+        assert!(s.call(&original).is_err());
+        assert!(
+            s.call(&json!({"name":"get_status"}))
+                .unwrap()
+                .get("requestGuard")
+                .is_none()
+        );
+        f.no_request();
+    }
+}
+
+#[test]
+fn verifies_pin_again_after_startup() {
+    for key_changed in [true, false] {
+        let f = Temp::new();
+        let mut s = f.session(true);
+        let params = request(&mut s);
+        if key_changed {
+            fs::write(f.0.join("client.key"), [8; 32]).unwrap();
+        } else {
+            let path = f.0.join("client.json");
+            fs::write(
+                &path,
+                fs::read_to_string(&path).unwrap().replace("demo", "other"),
+            )
+            .unwrap();
+        }
+        assert!(s.call(&params).is_err());
+        assert!(s.call(&json!({"name":"get_status"})).is_err());
+        f.no_request();
+    }
+}

@@ -1,0 +1,140 @@
+"""Check cloud-client stdio with throwaway identities, optionally using Codex app-server."""
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binary", type=Path)
+parser.add_argument("--codex", action="store_true")
+options = parser.parse_args()
+if not __debug__:
+    parser.error("run without -O")
+binary = options.binary.resolve()
+route = dict(site="https://accounts.example.org",
+             target=dict(gateway="catalog.example.org", provider="openai", environment="demo",
+                         issuer="11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"))
+owner = base64.urlsafe_b64encode(b"a"*32).decode().rstrip("=")
+server = "devkey_cloud"
+
+
+def timeout(*_):
+    raise TimeoutError("No response from client")
+
+
+signal.signal(signal.SIGALRM, timeout)
+
+
+def exercise(work, allow, codex):
+    home = work / "isolated home"
+    config = home / "codex"
+    config.mkdir(mode=0o700, parents=True)
+    env = dict(HOME=str(home), PATH=os.environ["PATH"], CODEX_HOME=str(config), NO_COLOR="1")
+    private = home / "client"
+
+    def run(*args, data):
+        return subprocess.run([binary, *args], cwd=work, input=json.dumps(data), text=True, env=env,
+                              capture_output=True, check=True, timeout=10).stdout.strip()
+
+    device = json.loads(run("init", private, data=dict(route, owner=owner)))["device"]
+    pin = run("cloud-pin", owner, device, data=route)
+    args = ["cloud-client", str(private), pin, "mcp"] + (["--allow-request"] if allow else [])
+    bad = subprocess.run([binary, *args[:2], "dc1-"+owner, *args[3:]], env=env, cwd=work,
+                         input="", text=True, capture_output=True, timeout=5)
+    assert bad.returncode and not bad.stdout
+    command = [binary, *args]
+    if codex:
+        (config/"config.toml").write_text(f'''model_provider = "devkey-test"
+[model_providers.devkey-test]
+name = "No model requests"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+supports_websockets = false
+
+[mcp_servers.{server}]
+command = {json.dumps(str(binary))}
+args = {json.dumps(args)}
+''')
+        command = ["codex", "app-server", "--stdio"]
+
+    with subprocess.Popen(command, cwd=work, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as proc:
+        def rpc(i, method, params):
+            msg = dict(method=method, params=params)
+            if not codex:
+                msg["jsonrpc"] = "2.0"
+            if i is not None:
+                msg["id"] = i
+            print(json.dumps(msg), file=proc.stdin, flush=True)
+            if i is None:
+                return
+            for line in proc.stdout:
+                reply = json.loads(line)
+                if reply.get("id") == i and "method" not in reply:
+                    assert "error" not in reply, method
+                    assert all(s not in line for s in (owner, device, pin, "client.key", "sk1."))
+                    return reply["result"]
+            raise RuntimeError(method)
+
+        def tool(i, name, args=None, fail=False):
+            if codex:
+                result = rpc(i, "mcpServer/tool/call", dict(threadId=thread, server=server,
+                                                           tool=name, arguments=args or {}))
+            else:
+                result = rpc(i, "tools/call", dict(name=name, arguments=args or {}))
+            assert result.get("isError", False) == fail, name
+            if not fail:
+                v = json.loads(result["content"][0]["text"])
+                assert codex or result["structuredContent"] == v
+                return v
+
+        signal.alarm(60)
+        try:
+            info = dict(name="devkey_test", version="0.1.0")
+            if codex:
+                rpc(1, "initialize", dict(clientInfo=info, capabilities={"experimentalApi": True}))
+                rpc(None, "initialized", {})
+                status = rpc(2, "mcpServerStatus/list", dict(serverName=server, detail="toolsAndAuthOnly"))
+                registered = next(s for s in status["data"] if s["name"] == server)
+                assert not registered.get("toolsError")
+                tools = registered["tools"]
+                thread = rpc(3, "thread/start", dict(ephemeral=True, cwd=str(work), sandbox="read-only",
+                                                     approvalPolicy="never"))["thread"]["id"]
+            else:
+                init = rpc(1, "initialize", dict(clientInfo=info, capabilities={}, protocolVersion="2025-06-18"))
+                assert init["serverInfo"]["name"] == "devkey-cloud"
+                rpc(None, "notifications/initialized", {})
+                tools = {item["name"]: item for item in rpc(2, "tools/list", {})["tools"]}
+            assert set(tools) == {"get_status", "get_deployment", "list_capabilities"} | ({"request_grant"} if allow else set())
+            assert tool(4, "get_deployment")["environment"] == "demo"
+            caps = tool(5, "list_capabilities")
+            assert caps["catalogRequestEnabled"] == allow and caps["phoneReviewRequired"]
+            assert not any(caps[k] for k in ("collect", "gatewayRead", "paidGeneration", "macOperations"))
+            status = tool(6, "get_status")
+            assert status["state"] == "empty" and status["localOnly"]
+            assert ("requestGuard" in status) == allow
+            if allow:
+                bad_args = dict(environment="demo", provider="gemini", requestGuard=status["requestGuard"])
+                tool(7, "request_grant", bad_args, fail=True)
+                assert "requestGuard" not in tool(8, "get_status")
+            elif not codex:
+                tool(7, "request_grant", fail=True)
+            assert not (private/"catalog-request.json").exists()
+            print("Verified", "Codex" if codex else "stdio", "cloud MCP", sorted(tools))
+        finally:
+            signal.alarm(0)
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+for use_codex in ([False, True] if options.codex else [False]):
+    for enabled in [False, True]:
+        with tempfile.TemporaryDirectory() as tmp:
+            exercise(Path(tmp).resolve(), enabled, use_codex)

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['integrations/codex/**', 'checks/codex-plugin.py', 'checks/rebuild-edge-kit.sh', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
+    paths: ['checks/cloud-mcp.py', 'integrations/codex/**', 'checks/codex-plugin.py', 'checks/rebuild-edge-kit.sh', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
 permissions:
   contents: read
   actions: read
@@ -74,6 +74,7 @@ jobs:
           tar -xzf "$tools/codex.tgz" -C "$tools" codex-aarch64-apple-darwin
           mv "$tools/codex-aarch64-apple-darwin" "$tools/codex"
           python3 -I checks/plugin-cleanup.py
+          PATH="$tools:$PATH" python3 -I checks/cloud-mcp.py "$RUNNER_TEMP/cli/debug/devkey-grant" --codex
           PATH="$tools:$PATH" python3 -I checks/codex-plugin.py "$RUNNER_TEMP/cli/debug/devkey"
       - name: Verify the unpacked ad hoc arm64 CLI preview
         run: bash .github/kit/mac-tools.sh

@@ -31,6 +31,8 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
     const [exit]=await once(child,"close");
     assert.equal(exit,0,scenario+" "+action+" failed after "+sequence.join(","));
     assert(output.includes("Verified recovery step.")&&!output.includes("sk1.")&&!output.includes("only_synthetic_secret"));
+    if(action==="request"&&["recover-normal","recover-ack","recover-deny"].includes(scenario))
+      assert(output.includes("Verified MCP submission and replay refusal."));
     if(action==="wait")assert(output.includes("核对码 "+state().code));
   }
   try{

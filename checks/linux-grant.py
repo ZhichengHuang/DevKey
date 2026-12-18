@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="devkey-publish-") as tmp:
     work = Path(tmp).resolve()
     source = work/"source"
     raw = run("git", "archive", revision, "cloud", "deploy/grant", "edge/review-spent.sql",
-              "LICENSE", ".github/kit/check-cloud-setup.py", "docs/linux-grant.md")
+              "LICENSE", "checks/cloud-mcp.py", ".github/kit/check-cloud-setup.py", "docs/linux-grant.md")
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         archive.extractall(source, filter="data")
     # Generate the exact same installer that cloud-setup gives to a user.
@@ -120,6 +120,8 @@ with tempfile.TemporaryDirectory(prefix="devkey-publish-") as tmp:
     assert (unpacked/"REVISION").read_text().strip() == revision
     print(run(sys.executable, "-I", source/".github/kit/check-cloud-setup.py",
               "--client", unpacked/"devkey-grant", cwd=unpacked).decode().strip())
+    print(run(sys.executable, "-I", source/"checks/cloud-mcp.py",
+              unpacked/"devkey-grant", cwd=unpacked).decode().strip())
     name = "DevKey-Grant-Linux-x86_64.zip"
     args.output.mkdir(mode=0o700)
     (args.output/name).write_bytes(first)
