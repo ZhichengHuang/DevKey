@@ -570,7 +570,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       push_stages_private_mappings_without_literals_comments_or_source_changes; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
-  for check in sync_run_rejects_noninteractive_workflows_without_writing_records \
+  for check in rotation_alias_layout_counts_names_and_rejects_unsupported_automatic_links \
+      sync_run_rejects_noninteractive_workflows_without_writing_records \
       scan::project::vault::op::replace::batch::tests::sync_run_worker_chain_requires_the_same_script_and_distinct_bindings \
       scan::project::vault::op::replace::batch::tests::sync_run_worker_chain_rejects_split_preflight_drift_and_replay \
       scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_checks_all_worker_receipts_against_the_last_deployment \

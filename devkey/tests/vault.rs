@@ -670,7 +670,21 @@ fn rotation_alias_layout_counts_names_and_rejects_unsupported_automatic_links() 
             json!({"positions":count,"supported":supported})
         );
     }
-    config["targets"] = json!({"cloudflare":{"demo":{"FIRST":"KEY_NAME","SECOND":"KEY_NAME"}}});
+    for (count, supported) in [(1, false), (2, true), (8, true), (9, false)] {
+        let mut mapping = json!({});
+        for n in 1..=count {
+            mapping[format!("CF_{n}")] = json!("KEY_NAME");
+        }
+        config["targets"] = json!({"cloudflare":{"demo":mapping}});
+        p.configure(&config);
+        let plan = p.rotate(&[], b"", true);
+        assert_eq!(
+            plan["syncLayout"],
+            json!({"positions":count,"supported":supported})
+        );
+        assert_eq!(plan["targets"].as_array().unwrap().len(), 1);
+    }
+    config["targets"] = json!({"cloudflare":{"demo":{"FIRST":"KEY_NAME","first":"KEY_NAME"}}});
     p.configure(&config);
     assert_eq!(
         p.rotate(&[], b"", true)["syncLayout"],
