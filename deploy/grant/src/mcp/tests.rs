@@ -357,7 +357,9 @@ fn separate_key_rechecks_both_directories_before_submission() {
                 fs::remove_file(d.0.join("client.json")).unwrap();
                 fs::set_permissions(d.0.join("client.key"), fs::Permissions::from_mode(0o400))
                     .unwrap();
-                fs::set_permissions(&d.0, fs::Permissions::from_mode(0o500)).unwrap();
+                if d.0 == volume.0 {
+                    fs::set_permissions(&d.0, fs::Permissions::from_mode(0o500)).unwrap();
+                }
             }
         }
         let mut session = f.session(true);
@@ -365,17 +367,32 @@ fn separate_key_rechecks_both_directories_before_submission() {
         let args = request(&mut session);
         let source = if replace_state { &f.0 } else { &volume.0 };
         let moved = source.with_extension("held");
+        // macOS needs write access to rename a directory. Change the test
+        // fixture only while offline, restoring the required modes before RPC.
+        fs::set_permissions(source, fs::Permissions::from_mode(0o700)).unwrap();
         fs::rename(source, &moved).unwrap();
         fs::rename(&spare.0, source).unwrap();
+        if !replace_state {
+            fs::set_permissions(&moved, fs::Permissions::from_mode(0o500)).unwrap();
+            fs::set_permissions(source, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        assert!(
+            mount::identity(
+                &f.0,
+                Some(&mount::Mount::new(&f.0, &volume.0).unwrap()),
+                &f.1
+            )
+            .is_ok()
+        );
         // Both directories have identical contents. Only a new process may
         // accept a new volume, and no request guard may cross this change.
         let changed = session.call(&json!({"name":"get_status"}));
         let result = session.call(&args);
+        for dir in [source, &moved, &volume.0] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         fs::rename(source, &spare.0).unwrap();
         fs::rename(moved, source).unwrap();
-        for d in [&volume, &spare] {
-            fs::set_permissions(&d.0, fs::Permissions::from_mode(0o700)).unwrap();
-        }
         assert!(changed.is_err() && result.is_err());
         assert!(session.attempted && session.guard.is_none());
         f.no_request();
