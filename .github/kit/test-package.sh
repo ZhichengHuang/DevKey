@@ -216,6 +216,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo build --locked --offline --manifest-path deploy/grant/Cargo.toml
   python3 -I .github/kit/check-grant-client.py
   python3 -I .github/kit/check-cloud-setup.py --install
+  python3 -I checks/cloud-mcp.py "$CARGO_TARGET_DIR/debug/devkey-grant" --codex
   for check in mcp_input::tests::cancelled_wait_drains_racing_decision_and_requires_separate_ack \
       mcp_input::tests::wait_keeps_partial_host_frames_bounded_across_decisions \
       mcp_input::tests::wait_rejects_ambiguous_ids_and_excess_backlog \

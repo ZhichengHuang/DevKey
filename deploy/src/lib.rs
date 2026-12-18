@@ -165,6 +165,7 @@ mod tests {
             "/v1/grants/decide",
             "/v1/grants/collect",
             "/v1/grants/status",
+            "/v1/grants/watch",
         ]);
         assert!(expected.is_disjoint(&optional));
         assert_eq!(
@@ -176,6 +177,12 @@ mod tests {
             .filter(|s| s.starts_with("/v1/grants/"))
             .collect();
         assert_eq!(documented, optional);
+        assert!(!block("accounts.example.org", ACCOUNT_ROUTES).contains("/v1/grants/"));
+        assert!(
+            !worker("accounts.example.org")
+                .unwrap()
+                .contains("GRANT_WATCH")
+        );
 
         let reviewed = BTreeSet::from([
             "/v1/streams/request",

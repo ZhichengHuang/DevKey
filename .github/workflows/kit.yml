@@ -27,6 +27,7 @@ jobs:
           test "$(uname -m)" = arm64
           rustup default stable
           rustup component add rustfmt
+          cargo test --locked --manifest-path deploy/Cargo.toml --lib
           cargo fmt --manifest-path deploy/review/Cargo.toml --check
           cargo test --locked --manifest-path deploy/review/Cargo.toml | tee "$RUNNER_TEMP/review.log"
           for check in github::tests::pinned_gate_cannot_downgrade_or_export_a_different_origin \
@@ -67,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           tools="$(mktemp -d)"
-          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --connect-timeout 15 --retry-max-time 180 --proto '=https' \
             --output "$tools/codex.tgz" \
             https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-aarch64-apple-darwin.tar.gz
           echo "f6b0aa9a547a3e51c160103e7bc75d5070842e8986d9b134b52d25ee4b70ba34  $tools/codex.tgz" | shasum -a 256 --check
@@ -106,7 +107,7 @@ jobs:
         run: |
           rustup default stable
           tools="$(mktemp -d)"
-          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --connect-timeout 15 --retry-max-time 180 --proto '=https' \
             --output "$tools/codex.tgz" \
             https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-x86_64-unknown-linux-musl.tar.gz
           echo "bd983f2a0525cef736287e86eccc741b51867252eea891ecc2967ad6c83e191a  $tools/codex.tgz" | sha256sum --check
