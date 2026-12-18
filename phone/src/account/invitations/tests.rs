@@ -147,6 +147,7 @@ fn wrong_session_origin_scope_and_expired_code_fail_closed() {
     let original = fixture();
     let prior = Screen {
         overview: original.clone(),
+        history: None,
         code: None,
     };
     let s = session();
@@ -206,6 +207,17 @@ fn invitation_with_worker() {
         "revoke" => {
             app.wait_for("撤销此登记设备").unwrap();
             let device = std::env::var("DEVKEY_TEST_INVITE_DEVICE").unwrap();
+            assert!(!app.screen().texts().join("").contains(&device));
+            app.press("查看邀请登记设备").unwrap();
+            app.wait_for("查看更早的设备").unwrap();
+            assert!(!app.shows("撤销此登记设备"));
+            assert!(!app.screen().texts().join("").contains(&device));
+            app.press("查看更早的设备").unwrap();
+            let row = format!("查看设备 1 · 已登记\n{device}");
+            app.wait_for(&row).unwrap();
+            assert!(!app.shows("查看更早的设备"));
+            app.press(&row).unwrap();
+            app.wait_for("撤销此登记设备").unwrap();
             assert!(app.screen().texts().join("").contains(&device));
             confirm(&mut app, &net, "撤销此登记设备", "确认签名撤销设备");
             app.wait_for("请核对本站邀请和设备状态。").unwrap();
@@ -213,5 +225,113 @@ fn invitation_with_worker() {
             assert!(!app.shows("撤销此登记设备"));
         }
         _ => panic!(),
+    }
+}
+
+#[test]
+fn selecting_a_row_rechecks_the_device_before_offering_revocation() {
+    for changed in [false, true] {
+        let f = fixture();
+        let device = URL_SAFE_NO_PAD.encode([30; 32]);
+        let issued = now() - 1000;
+        let record = Record {
+            device: device.clone(),
+            issued,
+            expires: issued + 600,
+            invite: f.target.issuer.clone(),
+            state: State::Used,
+        };
+        let (mut app, net) = open(move |body| {
+            if body == "{}" {
+                return serde_json::to_string(&f).unwrap();
+            }
+            if body.contains("devices_after") {
+                return serde_json::to_string(&Page {
+                    owner: f.owner.clone(),
+                    session_id: f.session_id.clone(),
+                    target: f.target.clone(),
+                    devices_after: String::new(),
+                    devices: vec![record.clone()],
+                    more: false,
+                })
+                .unwrap();
+            }
+            let q: Lookup = serde_json::from_str(body).unwrap();
+            assert_eq!(q.lookup, record.invite);
+            let mut r = record.clone();
+            if changed {
+                r.device = URL_SAFE_NO_PAD.encode([31; 32])
+            } else {
+                r.state = State::Revoked
+            }
+            serde_json::to_string(&Overview {
+                current: Some(r),
+                ..f.clone()
+            })
+            .unwrap()
+        });
+        app.wait_for("查看邀请登记设备").unwrap();
+        app.press("查看邀请登记设备").unwrap();
+        let row = format!("查看设备 1 · 已登记\n{device}");
+        app.wait_for(&row).unwrap();
+        assert!(!app.shows("撤销此登记设备") && !app.shows("创建一次性登记码"));
+        app.press(&row).unwrap();
+        if changed {
+            app.wait_for("未确认邀请状态。请核对站点授权，再打开邀请查询。不会自动重试。")
+                .unwrap();
+        } else {
+            app.wait_for("创建一次性登记码").unwrap();
+            assert!(app.screen().texts().join("").contains("设备已撤销"));
+        }
+        assert!(!app.shows("撤销此登记设备"));
+        assert_eq!(net.requests().len(), 3);
+    }
+}
+
+#[test]
+fn history_rejects_wrong_session_owner_and_target_and_clears_in_background() {
+    for i in 0..4 {
+        let (mut app, net) = open(move |body| {
+            let o = fixture();
+            if body == "{}" {
+                return serde_json::to_string(&o).unwrap();
+            }
+            let mut page = Page {
+                owner: o.owner,
+                session_id: o.session_id,
+                target: o.target,
+                devices_after: String::new(),
+                devices: vec![],
+                more: false,
+            };
+            match i {
+                0 => page.owner.clear(),
+                1 => page.session_id.clear(),
+                2 => page.target.environment = "elsewhere".into(),
+                _ => (),
+            }
+            serde_json::to_string(&page).unwrap()
+        });
+        app.wait_for("查看邀请登记设备").unwrap();
+        app.press("查看邀请登记设备").unwrap();
+        if i != 3 {
+            app.wait_for("无法核对登记记录。请重新打开邀请页，检查账号和站点版本。")
+                .unwrap();
+        } else {
+            app.wait_for("刷新并回到最新").unwrap();
+            assert!(
+                app.screen()
+                    .texts()
+                    .join("")
+                    .contains("暂无通过邀请登记的设备")
+            );
+            app.set_environment("leave", |e| e.lifecycle = Lifecycle::Background)
+                .unwrap();
+            app.set_environment("return", |e| e.lifecycle = Lifecycle::Active)
+                .unwrap();
+        }
+        assert!(app.shows("邀请新客户端"));
+        assert!(!app.shows("刷新并回到最新"));
+        assert_eq!(net.requests().len(), 2);
     }
 }

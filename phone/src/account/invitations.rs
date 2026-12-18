@@ -1,6 +1,8 @@
 //! Only a confirmed iPhone action can mint or export a fresh code. No
 //! secret is displayed, saved, sent to the Worker, or put in a grant.
+mod history;
 use super::*;
+use devkey_cloud::grants::invitations::history::Page;
 use devkey_cloud::{
     grants::{
         self as catalog,
@@ -19,11 +21,15 @@ pub(super) enum Step {
     Cancel,
     Revoke,
     Close,
+    Devices,
+    More,
+    Select(usize),
 }
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Screen {
     overview: Overview,
+    history: Option<Page>,
     code: Option<Rc<Zeroizing<String>>>,
 }
 
@@ -38,6 +44,14 @@ impl Screen {
             t.environment,
             t.issuer
         );
+        if let Some(page) = &self.history {
+            let note = if page.devices.is_empty() {
+                "暂无通过邀请登记的设备。"
+            } else {
+                "按邀请签发时间从新到旧。选择设备后会重新核对状态。"
+            };
+            return format!("{scope}\n邀请登记记录 · 仅当前目标\n{note}");
+        }
         let Some(r) = &o.current else {
             return format!(
                 "{scope}\n登记码从创建起 10 分钟内可用一次。设备登记后一直保留到撤销。"
@@ -62,9 +76,19 @@ impl Screen {
     }
 
     fn permit(&self, step: Step) -> bool {
+        if let Some(page) = &self.history {
+            return match step {
+                Step::Close | Step::Devices => true,
+                Step::More => page.more,
+                Step::Select(i) => i < page.devices.len(),
+                _ => false,
+            };
+        }
         let r = self.overview.current.as_ref();
         let state = r.map(|x| x.state);
         match step {
+            Step::Devices => self.code.is_none(),
+            Step::More | Step::Select(_) => false,
             Step::Create => state != Some(State::Pending),
             Step::Copy => {
                 self.code.is_some()
@@ -172,7 +196,12 @@ fn checked(
             ensure!(
                 old.invite == r.invite
                     && old.issued == r.issued
-                    && (old.device.is_empty() || old.device == r.device),
+                    && (old.device.is_empty() || old.device == r.device)
+                    && match old.state {
+                        State::Used => matches!(r.state, State::Used | State::Revoked),
+                        State::Pending => true,
+                        closed => closed == r.state,
+                    },
                 "unexpected record"
             );
         }
@@ -218,6 +247,23 @@ impl Panel {
                     self.dismiss_grant();
                     return;
                 }
+                let step = match step {
+                    Step::Devices | Step::More => {
+                        self.browse(s, current, step == Step::More, epoch);
+                        return;
+                    }
+                    Step::Select(i) => {
+                        let Some(page) = current.history.take() else {
+                            return;
+                        };
+                        let Some(row) = page.devices.get(i) else {
+                            return;
+                        };
+                        current.overview.current = Some(row.clone());
+                        Step::Check
+                    }
+                    _ => step,
+                };
                 if step != Step::Check && self.confirm.get() != Some(action) {
                     self.confirm.set(Some(action));
                     self.info.set(
@@ -331,7 +377,11 @@ impl Panel {
                 } else {
                     None
                 };
-                Ok::<_, anyhow::Error>(Screen { overview, code })
+                Ok::<_, anyhow::Error>(Screen {
+                    overview,
+                    code,
+                    history: None,
+                })
             }
             .await;
             self.busy.set(false);
@@ -423,6 +473,22 @@ impl Panel {
             .child(control(Step::Check, "核对登记状态", "核对登记状态"))
             .child(control(Step::Cancel, "取消本次邀请", "确认签名取消邀请"))
             .child(control(Step::Revoke, "撤销此登记设备", "确认签名撤销设备"))
+            .child(self.device_rows(epoch))
+            .child(control(Step::More, "查看更早的设备", "查看更早的设备"))
+            .child(when(
+                move || {
+                    self.invitation
+                        .with(|s| s.as_ref().is_some_and(|v| v.history.is_none()))
+                },
+                move || control(Step::Devices, "查看邀请登记设备", "查看邀请登记设备"),
+            ))
+            .child(when(
+                move || {
+                    self.invitation
+                        .with(|s| s.as_ref().is_some_and(|v| v.history.is_some()))
+                },
+                move || control(Step::Devices, "刷新并回到最新", "刷新并回到最新"),
+            ))
             .child(control(Step::Close, "关闭邀请页面", "关闭邀请页面"))
     }
 }

@@ -6,6 +6,8 @@ use crate::{enrollment_id, sessions};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 
+pub mod history;
+
 pub fn allowed(list: &str, owner: &str) -> bool {
     let mut found = false;
     for (n, account) in list.split(',').enumerate() {

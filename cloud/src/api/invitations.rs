@@ -1,4 +1,5 @@
 use super::*;
+use crate::grants::invitations::history::{Browse, LIMIT, Page};
 use crate::grants::{
     self, Target,
     invitations::{self, Change, Command, Lookup, Overview, Record},
@@ -35,6 +36,49 @@ pub(super) async fn handle(
         return denied();
     }
     let resource = target.resource(site);
+    if let Ok(q) = serde_json::from_slice::<Browse>(body) {
+        if !q.valid() {
+            return denied();
+        }
+        // Anchor and result rows must belong to the very same resource and
+        // account. Re-read session liveness in the statement returning data.
+        // Equal timestamps are common with batch enrollment.
+        let sql=format!(
+            "SELECT i.invite,i.issued,i.expires,i.device,
+             CASE WHEN d.revoked=1 THEN 'revoked' ELSE 'used' END AS state
+             FROM catalog_invites i JOIN devices d ON d.owner=i.owner AND d.device=i.device
+             JOIN accounts a ON a.id=i.owner JOIN sessions s ON s.owner=i.owner
+             WHERE i.owner=?1 AND i.resource=?2 AND i.state='used'
+             AND s.session_hash=?3 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
+             AND a.disabled=0 AND (?4='' OR (i.issued,i.invite)<(
+                SELECT j.issued,j.invite FROM catalog_invites j JOIN devices k ON k.owner=j.owner AND k.device=j.device
+                WHERE j.owner=?1 AND j.resource=?2 AND j.state='used' AND j.invite=?4))
+             ORDER BY i.issued DESC,i.invite DESC LIMIT {}",LIMIT+1);
+        let mut devices = db
+            .prepare(&sql)
+            .bind(&[
+                a.owner.as_str().into(),
+                resource.as_str().into(),
+                hash.into(),
+                q.devices_after.as_str().into(),
+            ])?
+            .all()
+            .await?
+            .results::<Record>()?;
+        if !q.devices_after.is_empty() && devices.is_empty() {
+            return denied();
+        }
+        let more = devices.len() > LIMIT;
+        devices.truncate(LIMIT);
+        return Response::from_json(&Page {
+            owner: a.owner,
+            session_id: session,
+            target,
+            devices_after: q.devices_after,
+            devices,
+            more,
+        });
+    }
     let lookup = if body == b"{}" {
         String::new()
     } else if let Ok(q) = serde_json::from_slice::<Lookup>(body) {
@@ -108,7 +152,7 @@ pub(super) async fn handle(
          LEFT JOIN devices d ON d.owner=i.owner AND d.device=i.device
          WHERE i.owner=?1 AND i.resource=?2 AND a.disabled=0 AND s.session_hash=?3
          AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
-         AND ((?4='' AND ((i.state='pending' AND i.expires>unixepoch()) OR (i.state='used' AND d.revoked=0))) OR i.invite=?4)
+         AND ((?4='' AND ((i.state='pending' AND i.expires>unixepoch()) OR (i.state='used' AND d.revoked=0))) OR (i.invite=?4 AND (i.state<>'used' OR d.device IS NOT NULL)))
          ORDER BY (i.state='pending') DESC,i.issued DESC,i.invite LIMIT 1"
     ).bind(&[a.owner.as_str().into(),resource.as_str().into(),hash.into(),lookup.as_str().into()])?
         .first::<Record>(None).await?;
