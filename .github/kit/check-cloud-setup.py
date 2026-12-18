@@ -189,6 +189,13 @@ with tempfile.TemporaryDirectory() as tmp:
             run(*mounted, "check", fail=True)
     finally:
         keys.chmod(0o700)
+    # Restore the synthetic identity used by the independent installer checks.
+    # A split client must work with the new binary, and the original layout
+    # must still work after removing the mount.
+    single.chmod(0o600)
+    single.write_bytes(original)
+    single.rename(key)
+    assert json.loads(run(*prefix, "check")) == ok
     print("Verified separate private key directory, fail-closed key selection and journal validation.")
     if sys.argv[1:] == ["--install"]:
         setup = work/"setup.sh"
@@ -219,6 +226,14 @@ with tempfile.TemporaryDirectory() as tmp:
         public = (slot/"route.json").read_text()
         assert json.loads(public) == route
         assert json.loads(run(client,*prefix[1:],"check")) == ok
+        key.rename(single)
+        single.chmod(0o400)
+        keys.chmod(0o500)
+        try:
+            assert json.loads(run(client,*mounted[1:],"check")) == ok
+            run(client,*prefix[1:],"check",fail=True)
+        finally:
+            keys.chmod(0o700)
         profile = run(client,"cloud-profile",owner,stdin=public)
         assert json.loads(profile) == dict(route,owner=owner)
         assert json.loads(run(client,"inspect",stdin=profile))["resource"] == resource
