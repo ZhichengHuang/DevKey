@@ -3,9 +3,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 assert __debug__ and os.getuid() != 0
@@ -34,18 +36,31 @@ def check(root, success, expect_report=True):
     master, tty = os.openpty()
     try:
         args = [helper, "vault", "sync-run", "history"]
-        result = subprocess.run(args, cwd=root, stdin=tty, stdout=tty, stderr=tty,
-                                env=dict(HOME=str(root), PATH=str(root)), timeout=10)
+        # Drain as the helper runs. The macOS PTY can fill before a
+        # multi-run report is written, blocking the child before it exits.
         os.set_blocking(master, False)
         data = bytearray()
-        while True:
+        with subprocess.Popen(args, cwd=root, stdin=tty, stdout=tty, stderr=tty,
+                              env=dict(HOME=str(root), PATH=str(root))) as result:
+            deadline = time.monotonic() + 10
             try:
-                chunk = os.read(master, 16384)
-            except BlockingIOError:
-                break
-            if not chunk:
-                break
-            data.extend(chunk)
+                while True:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("sync history terminal check timed out")
+                    done = result.poll() is not None
+                    if not select.select([master], [], [], 0.05)[0]:
+                        if done:
+                            break
+                        continue
+                    try:
+                        chunk = os.read(master, 16384)
+                    except BlockingIOError:
+                        continue
+                    assert chunk and len(data) + len(chunk) <= 256 * 1024
+                    data.extend(chunk)
+            finally:
+                if result.poll() is None:
+                    result.kill()
     finally:
         os.close(tty)
         os.close(master)
