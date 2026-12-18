@@ -62,6 +62,7 @@ async function run(scenario){
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
   let windowTest;
   const recovering=scenario.startsWith("recover-");
+  const wag=scenario==="recover-mcp-wag"?require("./workload.cjs")({site,owner,resource,b64,hash,cli}):null;
   const withdraw=scenario==="withdraw";
   const approve=!withdraw&&scenario!=="deny"&&scenario!=="recover-deny"&&scenario!=="recover-mcp-denied";
   const inFlight=scenario==="in-flight";
@@ -72,6 +73,7 @@ async function run(scenario){
     members:[{id:"only",kind:"plan",secret:slot}]}}}));
   const envelope=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),signer.privateKey))});
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
+    ...wag?.bindings,
     ...(recovering?{GRANT_WATCH:"catalog-test"}:{}),
     ...(inviting?{GRANT_ENROLLMENT:"invite-test"}:{}),
     ...(timed||mobile?{GRANT_INVITERS:owner}:{}),
@@ -97,7 +99,7 @@ async function run(scenario){
         if(inFlight)assert.equal((await phonePost("logout",{})).signed_out,true);
         const id=provider==="openrouter"?"org/sample-v1:free":"sample-v1";
         const page=gemini?{models:[{name:"models/"+id}],nextPageToken:secret}:{data:[{id,extra:secret}]};
-        if(scenario==="recover-mcp-read"){
+        if(scenario==="recover-mcp-read"||wag){
           page.data=Array.from({length:55},(_,i)=>({id:"sample-v"+(100+i),extra:secret}));
         }
         return new Response(JSON.stringify(page),{headers:{"content-type":"application/json"}});
@@ -251,6 +253,8 @@ async function run(scenario){
             assert.equal(row.device,enrollment.device);
           }else await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,claim.device,public_key).run();
         }
+        if(wag&&path==="collect")await wag.beforeCollect(receive,db,body);
+        if(wag&&path===submit)await wag.check(receive,db,JSON.parse(body));
         if(timed&&path===submit){
           ({reply,code}=await windowTest.issue(JSON.parse(body)));
         }else reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
@@ -322,6 +326,7 @@ async function run(scenario){
       res.end(reply.body);
     }catch(e){
       failed=true;
+      if(wag)console.error("WAG fixture",e.stack?.match(/workload[.]cjs:(\d+)/)?.[1]||"",typeof e.actual==="number"?e.actual:"");
       if(timed)console.error("window fixture",e.stack?.match(/window[.]cjs:(\d+)/)?.[1]||"",typeof e.actual==="number"?e.actual:"");
       console.error("isolated bridge failed",scenario,sequence.join(","),e.code||e.name,e.cause?.code||"",e.stack?.match(/check[.]cjs:(\d+)/)?.[1]||"");
       if(res.headersSent)res.destroy();
@@ -334,6 +339,7 @@ async function run(scenario){
       const sql=readFileSync(resolve(accounts,"migrations",name),"utf8").replace(/^--.*$/gm,"");
       for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
     }
+    if(wag)await wag.install(db);
     if(live)await db.prepare(readFileSync(resolve(edge,"account-ticket.sql"),"utf8")).run();
     if(inviting){
       await db.prepare("INSERT INTO accounts(id,public_key,created) VALUES(?,?,unixepoch())").bind(owner,pub).run();
@@ -360,7 +366,7 @@ async function run(scenario){
     if(!live)await (await runtime.getKVNamespace("REVOCATIONS","gateway")).put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
     server.listen(0,"127.0.0.1");await once(server,"listening");
     if(recovering){
-      await require("./recovery.cjs")({scenario,server,cli,profile:{site,owner,target},compile,sequence,
+      await require("./recovery.cjs")({scenario,server,cli,wag,profile:{site,owner,target},compile,sequence,
         state:()=>({code,gid,calls,failed,deniedAfterRevocation})});
       const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
       const expected=({"recover-mcp-withdraw":"denied","recover-mcp-swap":"approved"})[scenario];
@@ -409,7 +415,7 @@ if(repeat||mode==="--window"){
   require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
     .catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--recovery"){
-  (async()=>{for(const name of ["normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
+  (async()=>{for(const name of ["mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
 }else (async()=>{for(const scenario of live?["withdraw","in-flight","ticket","sessions","deny","logout","device","account",
     "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

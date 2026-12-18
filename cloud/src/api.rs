@@ -25,6 +25,13 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
     }
     let path = req.path();
     if path.starts_with("/v1/streams/") {
+        if env.var("GRANT_WAG").is_ok()
+            || env
+                .var("GRANT_STATE")
+                .is_ok_and(|v| v.to_string() == "catalog-wag-test")
+        {
+            return Response::error("Not found", 404);
+        }
         return reviewed::handle(req, &env, &origin, &path).await;
     }
     if path.starts_with("/v1/grants/") {

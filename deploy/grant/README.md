@@ -173,11 +173,59 @@ check 成功时 identityMatched 和 localOnly 为 true，enrollmentChecked 和 p
 
 其余命令均在 PIN 后、操作名前放同样的两个参数，例如 `--key-dir "$keys" probe`。仍需核实登记和手机授权。状态为 empty 也可能是原记录丢失，意外为空时不要重发。中断后仅按原编号与 status 恢复，无法恢复旧 MCP 会话的一次性读取资格。切换回原模式前先停用所有会话、核实申请并由管理员恢复原设备的唯一密钥来源。
 
-程序检查文件模式、设备指纹和已有申请记录的完整性，不验证挂载的只读标志。能以同一用户执行任意代码的任务仍可能读取密钥，不能用此方式隔离不可信代码。此功能不接受 ShipKey 环境密钥或平台签发的 WAG，不提供自动续期或 Mac 管理权限。
+程序检查文件模式、设备指纹和已有申请记录的完整性，不验证挂载的只读标志。能以同一用户执行任意代码的任务仍可能读取密钥，不能用此方式隔离不可信代码。平台工作负载断言须按下节另行启用。这里不接受 ShipKey 环境密钥，不提供自动续期或 Mac 管理权限。
+
+### 平台工作负载断言
+
+受信任的云开发主机可要求**平台短期凭证、原设备签名和手机审批**三者齐全，才允许一次测试模型列表读取。此模式默认关闭。平台凭证只用于提交申请。Agent 拿不到凭证、私钥或网关令牌。必须能信任同一系统用户下运行的程序，文件权限不能隔离同一用户的任意代码。
+
+本实现采用 [ShipKey 的 WAG 校验思路](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer/src/wag.ts)并收窄到一个已登记的设备和一个资源。DevKey 还没有 /oauth/token、skwa1 交换、远程 MCP、OIDC 发现、JWKS 刷新、RS256、原版环境密钥和自动续期。下文要求平台能生成指定格式。尚未验证任何托管平台实际签发此类凭证。普通登录 JWT、GitHub Actions 默认 OIDC 令牌和 API 密钥均不可替代。平台不支持时不要自行把已有令牌改写成 WAG。
+
+#### 独立测试站点
+
+1. 使用隔离的新账号 Worker 和 D1，按账号包完成基础迁移、限流、独立登记账号和设备、配置测试模型池及实时撤销网关。只登记一个专用设备，保持公开注册关闭。核对 site、owner、device、目标环境和完整资源摘要。勿把同一个 D1 或设备与普通 catalog-test 站点混用。
+2. 用同版工具执行 `devkey-grant workload-schema`，审阅后在该测试 D1 创建 catalog_workloads 表。四份基础迁移不会自动建这张表。仅保留重放和申请的摘要及保留截止时间。后续有效申请会清理到期记录，停用后需另行按数据保留策略清理。
+3. 从可信渠道核实平台签发公钥、完整租户和工作负载标识。以下是账号 Worker 的 vars 示例，用真实的公开登记数据替换全部占位符。resource 是 `cloud-route < route.json` 的输出。public_key 是平台公钥，使用无填充 Base64URL。EdDSA 使用 Ed25519 的 32 字节公钥，ES256 使用 P-256 的 65 字节非压缩 SEC1 点。平台密钥须独立于手机、设备和网关签发密钥。不要将真实配置提交到公开仓库。
+
+```toml
+GRANT_STATE = "catalog-wag-test"
+GRANT_WAG = '{"issuer":"https://issuer.example.org","tenant_id":"your-tenant","subject":"your-job","kid":"your-key-id","alg":"EdDSA","public_key":"PLATFORM_PUBLIC_KEY","owner":"OWNER","device":"DEVICE","resource":"RESOURCE"}'
+GRANT_WATCH = "catalog-test"
+```
+
+4. 采用现有模型列表的精确 POST 路径。GRANT_WATCH 只在需要 watch 时设置。此模式不提供时段、邀请或计费生成。缺少信任配置或普通模式混入 GRANT_WAG 会关闭申请。普通申请的签名在此模式无效。确认网关和反向代理不记录请求体，放行至多 6144 字节的 /v1/grants/request。不要把 JWT 放入查询参数或 HTTP 日志。
+
+#### 平台与客户端
+
+只接受紧凑序列化 JWS，头部仅含 typ、alg、kid。typ 为 oauth-wag+jwt，可带 application/ 前缀。alg 须匹配固定公钥。载荷只接受以下字段，拒绝额外字段及重复字段。
+
+| 字段 | 检查 |
+| --- | --- |
+| iss、tenant_id、sub | 与 issuer、tenant_id、subject 精确匹配。签发方是独立 HTTPS 主机，无路径或尾斜杠 |
+| aud | 完整的 `https://账号主机/v1/grants/request`，字符串或仅含该值的数组 |
+| iat、exp、可选 nbf | UTC 整数秒，已生效、未到期，最长 300 秒，无时钟宽限 |
+| jti | 平台为每次申请签发的唯一非空编号。换签名密钥也不得复用 |
+
+kid、tenant_id、sub 和 jti 分别限 128、128、512、256 个可见 ASCII 字符，不含空格或星号。由可信平台交付程序在**原状态目录**原子放置 workload.jwt，文件归当前普通用户、权限 0400、单链接普通文件，最多 4096 字节，允许一个末尾换行。不要经过聊天、命令参数、环境变量、镜像或代码仓库。独立只读密钥目录仍然只含 client.key。
+
+```bash
+"$grant" cloud-client "$dir" "$PIN" check
+"$grant" cloud-client "$dir" "$PIN" status
+"$grant" cloud-client "$dir" "$PIN" check-wag
+```
+
+check-wag 只离线核对文件、格式、时间和目标，输出 signatureChecked 与 permissionChecked 均为 false。在确认没有未结申请且本人确需手机审批后，选择终端或 Codex **其中一条**提交路径。使用独立密钥目录时在 PIN 后插入 `--key-dir "$keys"`。
+
+- 终端执行 `"$grant" cloud-client "$dir" "$PIN" request-wag`。随后按原编号 watch 或 wait。wait 获批后会实际读取。
+- Codex 在下节的 mcp 参数后追加 `"--allow-request", "--require-wag", "--allow-watch"`。list_capabilities 的 workloadAssertionRequired 应为 true。该模式不能同时使用 --allow-window-status。获批读取仍需单独开启 --allow-model-read。工具参数中不能指定断言或路径。
+
+站点验证设备对本次请求和 JWT 摘要的联合签名、平台签名和设备登记。通过后先占用签发方、租户与 jti 的组合，再创建 180 秒的待批申请。断言在提交时须有效，不会延长审批时间。占用后即使提交失败也可能无法再次使用原断言。手机仍需核对设备、目标、申请编号和核对码，手机不会展示 JWT。批准与领取都要匹配原申请的信任配置摘要。配置内容或空白改变也会中断旧申请。已领取的令牌按原实时撤销规则处理。
+
+回执丢失时查原设备的 status，按原编号核实，勿自动重发。平台负责移除过期文件，客户端不会删除或更新它。密钥轮换或退役前先关闭新申请，撤销设备、核对未结请求及已签发令牌，保留防重放记录到期。不要把切回普通模式当作故障回退。复测可用下文隔离的 --recovery，用临时签发方、两个 Worker 和模拟手机核对并发重放、设备撤销、领取前绑定丢失及成功读取。
 
 ### 从 Codex 申请云端模型列表
 
-仅在受信任的独立主机上使用，先按上节核实原设备和指纹，再按[联网核对登记和网关](#联网核对登记和网关)用 probe 核实登记。Codex CLI 在同一台主机用标准输入输出启动 devkey-grant。默认不联网，不开放网络端口。显式开启后，提交和查询只连接预先绑定的 HTTPS 账号服务，获批读取还会访问固定的网关。没有云工作负载身份证明。请勿在共享执行器、临时项目或不受信任的 PR 上配置私有目录。
+仅在受信任的独立主机上使用，先按上节核实原设备和指纹，再按[联网核对登记和网关](#联网核对登记和网关)用 probe 核实登记。Codex CLI 在同一台主机用标准输入输出启动 devkey-grant。默认不联网，不开放网络端口。显式开启后，提交和查询只连接预先绑定的 HTTPS 账号服务，获批读取还会访问固定的网关。需要工作负载身份时按上节单独部署和配置。请勿在共享执行器、临时项目或不受信任的 PR 上配置私有目录。
 
 把下面这一段加入当前用户的 `~/.codex/config.toml`，用可信二进制的绝对路径、原设备目录的绝对路径和独立核实的完整公开指纹替换三个示例值。不要把 client.key、登记码、服务商密钥或令牌写到配置、项目或对话里。
 
@@ -210,7 +258,7 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 
 每次最多查询 4 次，仅 pending 会间隔两秒继续，每进程最多 8 次尝试。每次联网前重新检查指纹、本地记录和期限。查询错误、返回 pending 或达到上限都不能视为已批准，不要自动重试。用完移除所有 --allow 开头的选项并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
 
-可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 在两种密钥存储模式下各检查十种组合，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
+可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 在两种密钥存储模式下各检查十三种组合（含三种要求 WAG 的组合），不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
 
 ### 由 Codex 读取一次获批的模型列表
 

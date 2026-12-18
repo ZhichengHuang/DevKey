@@ -1,7 +1,7 @@
 //! Optional issuer for a single read-only pool. D1 selects the owner from
 //! a live session for both review and decision. No bearer token is stored.
 use super::*;
-use crate::grants::{self, Claim, Decision, Pickup, Receipt, Target};
+use crate::grants::{self, Claim, Decision, Pickup, Receipt, Target, workload};
 use zeroize::Zeroizing;
 const WINDOW_STATUS: &str = "/v1/grants/window-status";
 const WINDOW: &str = "/v1/grants/window-request";
@@ -49,12 +49,66 @@ pub(super) fn timestamp() -> u64 {
     Date::now().as_millis() / 1000
 }
 
+// WAG is a second factor at submission. A change to the pinned trust
+// document must also stop an in-flight approval or pickup.
+async fn admitted(db: &D1Database, site: &str, c: &Claim, policy: Option<&str>) -> Result<bool> {
+    let Some(config) = policy else {
+        return Ok(true);
+    };
+    let expected = workload::binding(site, c, config);
+    Ok(db
+        .prepare(
+            "SELECT binding FROM catalog_workloads WHERE binding=?1 AND retain_until>unixepoch()",
+        )
+        .bind(&[expected.as_str().into()])?
+        .first::<String>(Some("binding"))
+        .await?
+        == Some(expected))
+}
+
+async fn reserve(
+    db: &D1Database,
+    p: &workload::Proof<'_>,
+    stamp: &workload::Reservation,
+) -> Result<bool> {
+    let c = &p.claim;
+    // Spend the assertion before creating any authority. A lost reply or
+    // failed second write may burn an assertion but never enable replay.
+    db.prepare("DELETE FROM catalog_workloads WHERE retain_until<=unixepoch()")
+        .run()
+        .await?;
+    let reserved=db.prepare("INSERT INTO catalog_workloads(replay,binding,retain_until)
+        SELECT ?1,?2,MAX(?3,?4+180) FROM devices d JOIN accounts a ON a.id=d.owner
+        WHERE d.owner=?5 AND d.device=?6 AND d.public_key=?7 AND d.revoked=0
+        AND a.disabled=0 AND a.public_key<>d.public_key AND a.public_key<>?8
+        AND unixepoch() BETWEEN ?4 AND ?4+30 AND unixepoch()<?3
+        AND NOT EXISTS(SELECT 1 FROM catalog_grants g WHERE g.owner=d.owner AND g.device=d.device AND g.expires>unixepoch())
+        ON CONFLICT DO NOTHING RETURNING replay")
+        .bind(&[stamp.replay.as_str().into(),stamp.binding.as_str().into(),(stamp.expires as f64).into(),
+            (c.issued as f64).into(),c.owner.as_str().into(),c.device.as_str().into(),p.public_key.as_str().into(),stamp.signer.as_str().into()])?
+        .first::<String>(Some("replay")).await?;
+    Ok(reserved.as_ref() == Some(&stamp.replay))
+}
+
 pub(super) async fn handle(
     mut req: Request,
     env: &Env,
     origin: &str,
     path: &str,
 ) -> Result<Response> {
+    let mode = env.var("GRANT_STATE").ok().map(|v| v.to_string());
+    let trust = env.var("GRANT_WAG").ok().map(|v| v.to_string());
+    let policy = match (mode.as_deref(), trust.as_deref()) {
+        (Some("catalog-test"), None) => None,
+        (Some("catalog-wag-test"), Some(s))
+            if !s.is_empty()
+                && s.len() <= 4096
+                && !matches!(path, WINDOW | WINDOW_STATUS | INVITE) =>
+        {
+            Some(s)
+        }
+        _ => return Response::error("Not found", 404),
+    };
     if !matches!(
         path,
         WINDOW_STATUS
@@ -86,10 +140,6 @@ pub(super) async fn handle(
                 .is_none_or(|s| s.to_string() != "catalog-test"))
         || req.method() != Method::Post
         || req.url()?.as_str() != format!("{origin}{path}")
-        || env
-            .var("GRANT_STATE")
-            .ok()
-            .is_none_or(|s| s.to_string() != "catalog-test")
     {
         return Response::error("Not found", 404);
     }
@@ -98,7 +148,11 @@ pub(super) async fn handle(
         env,
         origin,
         matches!(path, INVITE | NEXT | DECIDE | STATUS),
-        2048,
+        if policy.is_some() && path == REQUEST {
+            6144
+        } else {
+            2048
+        },
         "GRANT_LIMIT",
     )
     .await?
@@ -189,29 +243,43 @@ pub(super) async fn handle(
             })
         }
         REQUEST => {
-            let Ok(proof) = serde_json::from_slice::<grants::Request>(&body) else {
-                return denied();
+            let (c, public_key, deadline) = if let Some(config) = policy {
+                let Ok(p) = serde_json::from_slice::<workload::Proof<'_>>(&body) else {
+                    return denied();
+                };
+                let Some(stamp) = p.verify(origin, config, timestamp()) else {
+                    return denied();
+                };
+                if p.claim.target != target || !reserve(&db, &p, &stamp).await? {
+                    return denied();
+                }
+                (p.claim, p.public_key, stamp.expires)
+            } else {
+                let Ok(proof) = serde_json::from_slice::<grants::Request>(&body) else {
+                    return denied();
+                };
+                if proof.claim.target != target || !proof.valid(origin, timestamp()) {
+                    return denied();
+                }
+                (proof.claim, proof.public_key, 0)
             };
-            let c = &proof.claim;
-            if c.target != target || !proof.valid(origin, timestamp()) {
-                return denied();
-            }
             let added=db.prepare(
                 "INSERT INTO catalog_grants(owner,device,ticket,resource,issued,expires,state)
                  SELECT d.owner,d.device,?3,?4,?5,?5+180,'pending'
                  FROM devices d JOIN accounts a ON a.id=d.owner
                  WHERE d.owner=?1 AND d.device=?2 AND d.public_key=?6 AND d.revoked=0 AND a.disabled=0
                  AND a.public_key<>d.public_key AND unixepoch() BETWEEN ?5 AND ?5+30
+                 AND (?7=0 OR unixepoch()<?7)
                  ON CONFLICT(owner,device) DO UPDATE SET ticket=excluded.ticket,resource=excluded.resource,
                     issued=excluded.issued,expires=excluded.expires,state='pending',approval_session=NULL,approved_until=NULL
                  WHERE catalog_grants.expires<=unixepoch() RETURNING ticket"
             ).bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),
-                resource.as_str().into(),(c.issued as f64).into(),proof.public_key.as_str().into()])?
+                resource.as_str().into(),(c.issued as f64).into(),public_key.as_str().into(),(deadline as f64).into()])?
               .first::<String>(Some("ticket")).await?;
             if added.as_ref() != Some(&c.ticket) {
                 return denied();
             }
-            receipt(c, "pending")
+            receipt(&c, "pending")
         }
         NEXT => {
             let Some(ticket) = next_ticket(&body) else {
@@ -256,7 +324,9 @@ pub(super) async fn handle(
                 "SELECT a.public_key FROM accounts a JOIN sessions s ON a.id=s.owner
                  WHERE s.session_hash=?1 AND s.owner=?2 AND s.revoked=0 AND s.expires>unixepoch() AND a.disabled=0"
             ).bind(&[hash.as_str().into(),c.owner.as_str().into()])?.first::<String>(Some("public_key")).await? else{return denied()};
-            if !d.valid(origin, &public, &session_id, timestamp()) {
+            if !d.valid(origin, &public, &session_id, timestamp())
+                || (d.approve && !admitted(&db, origin, c, policy).await?)
+            {
                 return denied();
             }
             let state = if d.approve { "approved" } else { "denied" };
@@ -285,6 +355,7 @@ pub(super) async fn handle(
             if c.target != target
                 || !c.valid(origin, timestamp())
                 || grants::ticket(origin, &p.secret).as_ref() != Some(&c.ticket)
+                || !admitted(&db, origin, c, policy).await?
             {
                 return denied();
             }

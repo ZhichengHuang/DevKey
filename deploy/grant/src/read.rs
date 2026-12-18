@@ -285,7 +285,7 @@ pub(super) fn paid(
         generation: Some(generation),
         target: p.target.clone(),
     };
-    submit(p, key, client.public_key, &http, &c, false)?;
+    submit(p, key, client.public_key, &http, &c, false, None)?;
     show(p, &c);
     poll(p, &http, &c, &secret, started, Poll::UntilDecision, |_| {
         Err(INVALID)
@@ -307,6 +307,7 @@ fn submit(
     http: &Transport,
     c: &Claim,
     window: bool,
+    assertion: Option<&str>,
 ) -> Result<()> {
     let kind = kind(c);
     if !c.valid(&p.site, now()?) {
@@ -315,19 +316,37 @@ fn submit(
     if window && c.generation.is_some() {
         return Err(INVALID);
     }
-    let message = if window {
+    let message = if let Some(raw) = assertion {
+        if window || c.generation.is_some() || !grants::workload::addressed_to(&p.site, raw, now()?)
+        {
+            return Err(INVALID);
+        }
+        grants::workload::message(&p.site, c, raw)
+    } else if window {
         grants::windows::message(&p.site, c)
     } else {
         c.message(&p.site)
     };
     let operation = if window { "window-request" } else { "request" };
     let sig: Signature = key.sign(message.as_bytes());
-    let request = Request {
-        claim: c.clone(),
-        public_key,
-        signature: STANDARD.encode(sig.to_der()),
-    };
-    let encoded = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| INVALID)?);
+    let signature = STANDARD.encode(sig.to_der());
+    let encoded = Zeroizing::new(
+        if let Some(assertion) = assertion {
+            serde_json::to_vec(&grants::workload::Proof {
+                claim: c.clone(),
+                public_key,
+                signature,
+                assertion,
+            })
+        } else {
+            serde_json::to_vec(&Request {
+                claim: c.clone(),
+                public_key,
+                signature,
+            })
+        }
+        .map_err(|_| INVALID)?,
+    );
     let reply = http.call(
         &format!("{}/v1/{kind}/{operation}", p.site),
         Some(&encoded),

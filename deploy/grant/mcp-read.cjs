@@ -5,7 +5,7 @@ const {spawn}=require("node:child_process");
 const {once}=require("node:events");
 const {createInterface}=require("node:readline");
 
-module.exports=async({dir,keys,pin,profile,scenario,server,binary,state,status,sequence})=>{
+module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,status,sequence})=>{
   const child=spawn(binary,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
     timeout:30000,env:{...process.env,DEVKEY_GRANT_TEST_PROFILE:JSON.stringify(profile),
       DEVKEY_GRANT_TEST_PIN:pin,DEVKEY_GRANT_TEST_STEP:"mcp",DEVKEY_GRANT_TEST_CASE:scenario,
@@ -26,6 +26,7 @@ module.exports=async({dir,keys,pin,profile,scenario,server,binary,state,status,s
       if(!line.startsWith("{"))continue;
       for(const denied of ["sk1.",profile.owner,pin,"client.key","only_synthetic_secret","public_key","signature"])
         assert(!line.includes(denied),"unexpected private data in MCP reply");
+      if(wag)assert(!line.includes(wag.assertion)&&!line.includes("workload.jwt"));
       const msg=JSON.parse(line);
       assert.equal(msg.id,id);
       assert.equal(msg.jsonrpc,"2.0");
@@ -44,6 +45,7 @@ module.exports=async({dir,keys,pin,profile,scenario,server,binary,state,status,s
     await rpc("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"isolated",version:"1"}});
     await rpc("notifications/initialized",{},true);
     assert.equal((await tool("list_capabilities")).separateKeyDirectory,Boolean(keys));
+    assert.equal((await tool("list_capabilities")).workloadAssertionRequired,Boolean(wag));
     const {environment,provider}=await tool("get_deployment");
     const {requestGuard}=await tool("get_status");
     const receipt=await tool("request_grant",{environment,provider,requestGuard});
@@ -59,7 +61,7 @@ module.exports=async({dir,keys,pin,profile,scenario,server,binary,state,status,s
     assert.equal(typeof approval.readGuard,approved?"string":"undefined");
     const args={grantId,readGuard:approval.readGuard||requestGuard};
     const swapped=scenario==="recover-mcp-swap";
-    const success=scenario==="recover-mcp-read";
+    const success=scenario==="recover-mcp-read"||Boolean(wag);
     const read=await tool("read_approved_models",swapped?{...args,grantId:grantId+"a"}:args,!success);
     if(success){
       const models=Array.from({length:50},(_,i)=>"sample-v"+(100+i));
@@ -71,7 +73,7 @@ module.exports=async({dir,keys,pin,profile,scenario,server,binary,state,status,s
     const fetched=success||scenario==="recover-mcp-drop";
     const collected=approved&&!swapped;
     assert.deepEqual(sequence,["health","request","watch","watch",...(collected?["collect"]:[]),...(fetched?["read"]:[])]);
-    assert.equal(after.state,({"recover-mcp-read":"read","recover-mcp-lost":"waiting",
+    assert.equal(after.state,({"recover-mcp-read":"read","recover-mcp-wag":"read","recover-mcp-lost":"waiting",
       "recover-mcp-drop":"reading","recover-mcp-withdraw":"denied"})[scenario]||"submitted");
     assert.equal(state().failed,false);
     assert.equal(state().calls,Number(fetched));

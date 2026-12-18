@@ -32,7 +32,7 @@ def timeout(*_):
 signal.signal(signal.SIGALRM, timeout)
 
 
-def exercise(work, allow, watch, read, window, codex, mounted):
+def exercise(work, allow, watch, read, window, codex, mounted, wag):
     home = work / "isolated home"
     config = home / "codex"
     config.mkdir(mode=0o700, parents=True)
@@ -66,6 +66,12 @@ def exercise(work, allow, watch, read, window, codex, mounted):
             duplicate = subprocess.run([binary, *args, "--allow-window-status"], env=env, cwd=work,
                                        input="", text=True, capture_output=True, timeout=5)
             assert duplicate.returncode and not duplicate.stdout
+    if wag:
+        args.append("--require-wag")
+    if not codex and (wag or not allow or window):
+        invalid = subprocess.run([binary, *args, "--require-wag"], env=env, cwd=work,
+                                 input="", text=True, capture_output=True, timeout=5)
+        assert invalid.returncode and not invalid.stdout
     if not codex and (read or not (allow and watch)):
         invalid = subprocess.run([binary, *args, "--allow-model-read"], env=env, cwd=work,
                                  input="", text=True, capture_output=True, timeout=5)
@@ -148,6 +154,7 @@ args = {json.dumps(args)}
             assert set(tools) == expected
             assert tool(4, "get_deployment")["environment"] == "demo"
             caps = tool(5, "list_capabilities")
+            assert caps["workloadAssertionRequired"] == wag
             assert caps["separateKeyDirectory"] == mounted
             assert str(keys) not in json.dumps(caps)
             assert caps["windowStatusEnabled"] == window and caps["windowRead"] is False
@@ -160,6 +167,10 @@ args = {json.dumps(args)}
             assert ("requestGuard" in status) == allow
             if allow:
                 bad_args = dict(environment="demo", provider="gemini", requestGuard=status["requestGuard"])
+                if wag:
+                    # The bound client must stop before issuing a request when
+                    # the platform did not supply an assertion.
+                    bad_args.update(provider="openai")
                 tool(7, "request_grant", bad_args, fail=True)
                 assert "requestGuard" not in tool(8, "get_status")
             elif not codex:
@@ -171,7 +182,7 @@ args = {json.dumps(args)}
             if window or not codex:
                 tool(11, "get_window_status", dict(provider="gemini"), fail=True)
             assert not (private/"catalog-request.json").exists()
-            print("Verified", "Codex" if codex else "stdio", "cloud MCP", "separate" if mounted else "local", sorted(tools))
+            print("Verified", "Codex" if codex else "stdio", "cloud MCP", "separate" if mounted else "local", "WAG" if wag else "device", sorted(tools))
         finally:
             signal.alarm(0)
             proc.stdin.close()
@@ -198,13 +209,13 @@ def clean_fixture(work):
 for use_codex in ([False, True] if options.codex else [False]):
     for enabled, observe, read in [(False, False, False), (True, False, False), (False, True, False),
                                    (True, True, False), (True, True, True)]:
-        for window in [False, True]:
+        for window, wag in [(False, False), (True, False)] + ([(False, True)] if enabled else []):
             for mounted in [False, True]:
                 with tempfile.TemporaryDirectory() as tmp:
                     work = Path(tmp).resolve() / "fixture"
                     work.mkdir(mode=0o700)
                     try:
-                        exercise(work, enabled, observe, read, window, use_codex, mounted)
+                        exercise(work, enabled, observe, read, window, use_codex, mounted, wag)
                     finally:
                         keys = work / "private volume"
                         if keys.is_dir():

@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 pub mod enrollment;
 pub mod invitations;
 pub mod windows;
+pub mod workload;
 
 pub const REVIEW: u64 = 180;
 pub const LIFETIME: u64 = 60;
@@ -369,6 +370,43 @@ pub fn token(
     )))
 }
 
+pub fn stream_ticket(origin: &str, secret: &str) -> Option<String> {
+    id(secret).then(|| digest("devkey.stream.pickup.v1", &[origin, secret]))
+}
+
+/// Never expose this signed bearer to the client. It covers exactly one
+/// canonical request, one ticket, one environment and one private endpoint.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn stream_dispatch(
+    origin: &str,
+    c: &Claim,
+    key: &SigningKey,
+    now: u64,
+    until: u64,
+) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
+    if !c.valid(origin, now)
+        || c.target.issuer != B64.encode(key.verifying_key().as_bytes())
+        || until <= now
+        || until - now > LIFETIME
+        || until > c.issued + REVIEW
+    {
+        return None;
+    }
+    let body = Zeroizing::new(
+        c.generation
+            .as_ref()?
+            .wire(Provider::parse(&c.target.provider)?)?,
+    );
+    let gid = devkey_catalog_routes::stream::grant_id(&c.ticket, &body)?;
+    let claims = serde_json::json!({"v":1,"gid":gid,"env":c.target.environment,"p":[c.target.provider],"aud":c.audience(),"iat":now,"exp":until});
+    let input = format!("sk1.{}", B64.encode(serde_json::to_vec(&claims).ok()?));
+    let sig = key.sign(input.as_bytes());
+    Some((
+        Zeroizing::new(format!("{input}.{}", B64.encode(sig.to_bytes()))),
+        body,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,41 +553,4 @@ mod tests {
             assert!(token(ORIGIN, &c, &k, 1000, 1060).is_none());
         }
     }
-}
-
-pub fn stream_ticket(origin: &str, secret: &str) -> Option<String> {
-    id(secret).then(|| digest("devkey.stream.pickup.v1", &[origin, secret]))
-}
-
-/// Never expose this signed bearer to the client. It covers exactly one
-/// canonical request, one ticket, one environment and one private endpoint.
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn stream_dispatch(
-    origin: &str,
-    c: &Claim,
-    key: &SigningKey,
-    now: u64,
-    until: u64,
-) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
-    if !c.valid(origin, now)
-        || c.target.issuer != B64.encode(key.verifying_key().as_bytes())
-        || until <= now
-        || until - now > LIFETIME
-        || until > c.issued + REVIEW
-    {
-        return None;
-    }
-    let body = Zeroizing::new(
-        c.generation
-            .as_ref()?
-            .wire(Provider::parse(&c.target.provider)?)?,
-    );
-    let gid = devkey_catalog_routes::stream::grant_id(&c.ticket, &body)?;
-    let claims = serde_json::json!({"v":1,"gid":gid,"env":c.target.environment,"p":[c.target.provider],"aud":c.audience(),"iat":now,"exp":until});
-    let input = format!("sk1.{}", B64.encode(serde_json::to_vec(&claims).ok()?));
-    let sig = key.sign(input.as_bytes());
-    Some((
-        Zeroizing::new(format!("{input}.{}", B64.encode(sig.to_bytes()))),
-        body,
-    ))
 }

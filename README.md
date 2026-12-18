@@ -28,7 +28,7 @@
 
 云端还可使用[Linux x86_64 客户端预览和跨目录复建检查](docs/linux-grant.md)。容器重建后可[核实原客户端](deploy/grant/README.md#重建后核实原客户端)，每次用独立保存的指纹确认设备、账号和路由。需要核对手机撤销是否已生效时，可[联网检查设备登记与网关](deploy/grant/README.md#联网核对登记和网关)。
 
-在受信任的专属云开发主机上，可将[设备密钥和可写申请记录分开存放](deploy/grant/README.md#独立只读密钥目录)。Codex 可用 [devkey_cloud](deploy/grant/README.md#从-codex-申请云端模型列表) 离线核对绑定的环境和申请记录。可独立开启申请和[只读等待手机审批](deploy/grant/README.md#只查远程审批结果)，也可显式启用[手机批准后由 Codex 读取一次](deploy/grant/README.md#由-codex-读取一次获批的模型列表)。还可单独[查询五分钟授权剩余次数和最早可用时间](deploy/grant/README.md#核对设备时段和剩余次数)，查询不消耗授权。仅限测试模型列表，读取可能产生费用。
+在受信任的专属云开发主机上，可将[设备密钥和可写申请记录分开存放](deploy/grant/README.md#独立只读密钥目录)。独立测试站点可额外要求[平台签发的短期工作负载断言](deploy/grant/README.md#平台工作负载断言)，仍需设备签名和手机审批。Codex 可用 [devkey_cloud](deploy/grant/README.md#从-codex-申请云端模型列表) 离线核对绑定的环境和申请记录。可独立开启申请和[只读等待手机审批](deploy/grant/README.md#只查远程审批结果)，也可显式启用[手机批准后由 Codex 读取一次](deploy/grant/README.md#由-codex-读取一次获批的模型列表)。还可单独[查询五分钟授权剩余次数和最早可用时间](deploy/grant/README.md#核对设备时段和剩余次数)，查询不消耗授权。仅限测试模型列表，读取可能产生费用。
 
 独立测试网关支持[分步申请和中断恢复](deploy/grant/README.md#分步申请和中断恢复)。终端断线后先用 `devkey-grant status DIR` 核对本地记录。指定原编号的 wait 在获批后会实际读取，不要用它只查状态。
 

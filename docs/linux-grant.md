@@ -39,6 +39,8 @@ cat REVISION BUILD.json
 
 如需让同机的 Codex 发起申请，按包内 GRANT.md 的「从 Codex 申请云端模型列表」配置。默认仅能查询本地记录和配置，提交申请和联网核对决定有各自的开关。只查询审批结果用 watch，wait 会在获批后实际读取。若 Codex 需要直接拿到模型 ID，可在申请前按 GRANT.md 的「由 Codex 读取一次获批的模型列表」另行开启 --allow-model-read。实际读取可能产生费用。单独开启 --allow-window-status 可查手机开启的五分钟时段、剩余次数和最早可用时间，不发起读取。详见 GRANT.md 的「核对设备时段和剩余次数」。
 
+专属测试站点可按 GRANT.md 的「平台工作负载断言」启用 WAG。先用 `./devkey-grant cloud-client "$dir" "$PIN" check-wag` 做本地核对。此命令不验签，平台签名由站点核实。只接受专用的短期凭证，不能代替手机决定。不要向代理提供凭据原文。
+
 ## 从公开提交复建
 
 在 Linux x86_64 的可信仓库副本中选定目标提交，准备 Python 3.12 或更高版本、稳定版 Rust、Git、Bash、GNU coreutils、tar、binutils 和系统编译工具。以下命令读取 HEAD 中的构建来源，输出目录必须尚不存在。不要使用带有未审核修改的检查脚本。

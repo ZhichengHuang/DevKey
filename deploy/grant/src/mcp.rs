@@ -43,6 +43,7 @@ struct Session<'a> {
     allow: bool,
     watch: bool,
     model_read: bool,
+    require_wag: bool,
     window_checks: Option<u8>,
     submitted: Option<String>,
     approved: Option<Guard>,
@@ -109,6 +110,7 @@ impl<'a> Session<'a> {
             allow,
             watch,
             model_read: false,
+            require_wag: false,
             window_checks: None,
             submitted: None,
             approved: None,
@@ -188,7 +190,7 @@ impl<'a> Session<'a> {
                 "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
                 "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})),
             "list_capabilities" => Ok(
-                json!({"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
+                json!({"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
                 "collect":self.model_read,"gatewayRead":self.model_read,"returnsCredentials":false,"paidGeneration":false,"macOperations":false}),
             ),
             "get_status" => {
@@ -254,7 +256,11 @@ impl<'a> Session<'a> {
                 }
                 // The CLI acquires the same exclusive device lock and checks
                 // for any recent submission again before signing.
-                let receipt = catalog("request")?;
+                let receipt = catalog(if self.require_wag {
+                    "request-wag"
+                } else {
+                    "request"
+                })?;
                 if self.model_read && receipt["state"] == "submitted" && receipt["canWait"] == true
                 {
                     self.submitted = Some(receipt["grantId"].as_str().ok_or(FAILED)?.to_owned());
@@ -405,9 +411,11 @@ pub(super) fn run(
 ) -> Result<()> {
     let (mut allow, mut watch, mut model_read) = (false, false, false);
     let mut window = false;
+    let mut require_wag = false;
     for opt in options {
         match opt.as_str() {
             "--allow-request" if !allow => allow = true,
+            "--require-wag" if !require_wag => require_wag = true,
             "--allow-watch" if !watch => watch = true,
             "--allow-window-status" if !window => window = true,
             "--allow-model-read" if !model_read => model_read = true,
@@ -415,6 +423,10 @@ pub(super) fn run(
         }
     }
     let mut s = Session::new(dir, pin, allow, watch, read::Transport::default());
+    if require_wag && (!allow || window) {
+        return Err(USAGE);
+    }
+    s.require_wag = require_wag;
     s.mount = mount;
     if window {
         s.window_checks = Some(4);

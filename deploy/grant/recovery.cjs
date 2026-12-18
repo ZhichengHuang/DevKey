@@ -7,7 +7,7 @@ const {mkdtempSync,chmodSync,renameSync,writeFileSync,readFileSync,readdirSync,r
 const {tmpdir}=require("node:os");
 const {join}=require("node:path");
 
-module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
+module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state})=>{
   const binary=compile(".",["test","--no-run"]);
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-"));
   const observe=["recover-normal","recover-ack","recover-deny"].includes(scenario);
@@ -49,14 +49,39 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
     assert.equal(JSON.parse(client("cloud-client",pin,"check").stdout).identityMatched,true);
     assert.equal(status().state,"empty");
     if(scenario.startsWith("recover-mcp-")){
-      if(scenario==="recover-mcp-read"||scenario==="recover-mcp-withdraw"){
+      if(wag){
+        const file=join(dir,"workload.jwt");
+        const reject=()=>{
+          for(const action of ["check-wag","request-wag"]){
+            const bad=client("cloud-client",pin,action);
+            assert.equal(bad.status,1);
+            assert(!bad.stdout&&!bad.stderr.includes(wag.assertion));
+          }
+          assert.equal(status().state,"empty");
+        };
+        reject();
+        writeFileSync(file,"invalid",{mode:0o400});
+        reject();
+        chmodSync(file,0o600);
+        writeFileSync(file,wag.assertion+"\n");
+        reject();
+        chmodSync(file,0o400);
+        const report=client("cloud-client",pin,"check-wag");
+        assert.deepEqual(JSON.parse(report.stdout),{localOnly:true,destinationMatched:true,timeValid:true,
+          signatureChecked:false,permissionChecked:false});
+        assert(!report.stderr);
+        assert.equal(status().state,"empty");
+      }
+      if(wag||scenario==="recover-mcp-read"||scenario==="recover-mcp-withdraw"){
         keys=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-keys-"));
         renameSync(join(dir,"client.key"),join(keys,"client.key"));
         chmodSync(join(keys,"client.key"),0o400);
         chmodSync(keys,0o500);
         assert.equal(status().state,"empty");
       }
-      return await require("./mcp-read.cjs")({dir,keys,pin,profile,scenario,server,binary,state,status,sequence});
+      await require("./mcp-read.cjs")({dir,keys,pin,profile,scenario,server,binary,state,status,sequence,wag});
+      if(wag)assert(!readFileSync(join(dir,"catalog-request.json"),"utf8").includes(wag.assertion));
+      return;
     }
     await step(scenario==="recover-pending"?"read":"request");
     const pending=status();

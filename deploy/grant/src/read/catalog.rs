@@ -200,6 +200,28 @@ pub(crate) fn read_approved(
     serde_json::from_str(&ids).map_err(|_| LOST)
 }
 
+// This single destination is chosen by the host, never by a tool argument.
+// Load it only after the local request checks and before publishing a journal.
+fn assertion(dir: &Path, site: &str, at: u64) -> Result<Zeroizing<String>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join("workload.jwt"))
+        .map_err(|_| INVALID)?;
+    if file.metadata().map_err(|_| INVALID)?.mode() & 0o7777 != 0o400 {
+        return Err(INVALID);
+    }
+    let mut raw = private_bytes(file)?;
+    if raw.last() == Some(&b'\n') {
+        raw.pop();
+    }
+    let jwt = std::str::from_utf8(&raw).map_err(|_| INVALID)?;
+    if !grants::workload::addressed_to(site, jwt, at) {
+        return Err(INVALID);
+    }
+    Ok(Zeroizing::new(jwt.to_string()))
+}
+
 pub(crate) fn run(
     dir: &Path,
     p: &Profile,
@@ -217,6 +239,14 @@ pub(crate) fn run(
         key,
         enrollment: Enrollment::new(p, key)?,
     };
+    if mode == "check-wag" && args.is_empty() {
+        let _jwt = assertion(dir, &p.site, now()?)?;
+        return Ok(
+            json!({"localOnly":true,"destinationMatched":true,"timeValid":true,
+            "signatureChecked":false,"permissionChecked":false})
+            .to_string(),
+        );
+    }
     if mode == "window-status" && args.is_empty() {
         return window::inspect(&client, http);
     }
@@ -264,7 +294,7 @@ pub(crate) fn run(
     }
     let window = mode == "read-window";
     let (resume, report) = match (mode, args) {
-        ("request" | "read" | "read-window", []) => (None, false),
+        ("request" | "request-wag" | "read" | "read-window", []) => (None, false),
         ("read" | "read-window", [flag]) if flag == "--gateway-report" => (None, true),
         ("wait", [id]) => (Some(id), false),
         ("wait", [id, flag]) if flag == "--gateway-report" => (Some(id), true),
@@ -296,6 +326,9 @@ pub(crate) fn run(
             return Err(MISMATCH);
         }
     } else {
+        let token = (mode == "request-wag")
+            .then(|| assertion(dir, &p.site, at))
+            .transpose()?;
         client.publish(&lock, &mut r, Stage::Unconfirmed)?;
         submit(
             p,
@@ -304,9 +337,10 @@ pub(crate) fn run(
             &http,
             &c,
             window,
+            token.as_ref().map(|v| v.as_str()),
         )?;
         client.publish(&lock, &mut r, Stage::Submitted)?;
-        if mode == "request" {
+        if matches!(mode, "request" | "request-wag") {
             return Ok(client.summary(&r, &c, now()?));
         }
     }
