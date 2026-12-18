@@ -73,6 +73,28 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 4. 状态变为 active 后，60 秒内[核对步骤和剩余次数](codex.md#按步骤核对执行次数)，调用 mac_perform，传入 id、唯一 callId 和刚核对的 expectedRemaining。核对 ok、auditRecorded、preview、expectedRemaining 与 state。原样重试可返回已有执行回执，当前状态另查 mac_status。
 5. 每轮测试前用 mac_current_task 核对相同申请、目标和原回执。仅在 grant.state 为 applied、networkConfirmed 为 true 且 secondsLeft 足够时继续同一次网络测试。查询不延长时间。设置无法确认时停止，核查恢复结果。完成后立即[按申请编号调用 mac_finish](codex.md#按编号结束任务)，核对结束回执。iPhone 也可以刷新并撤销。不要等待计时器作为正常收尾方式。
 
+## 脚本在每组测试前核对本轮设置
+
+如果只需启用一次代理并连续跑多组用例，单次批准即可。先由 Codex 在原连接核对上述第 5 步，再将这次 `mac_current_task` 顶层的 `roundCheck` 原样传给受信任的本机测试脚本。保持原 MCP 连接。只用与该服务同版、路径已核实的辅助程序。不要从项目目录或未经核实的 PATH 查找程序。
+
+例如，下面是 HTTPS 代理**预览**脚本的片段。脚本的第一个参数为本轮核对编号，两个测试命令替换为项目中已经审查过的普通用户测试。预览只检查模拟状态，不能据此判断真实代理生效。
+
+```sh
+set -eu
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+round=${1:?需要本轮 roundCheck}
+"$helper" check-network-round network.https "$round" 20 || exit 1
+./tests/proxy-request || exit 1
+"$helper" check-network-round network.https "$round" 30 || exit 1
+./tests/proxy-reconnect || exit 1
+```
+
+- 可用操作为 `network.dns`、`network.http`、`network.https`、`network.socks`、`network.vpn`。最后一个参数是预计所需的完整秒数，取 1 至 299 的十进制整数，预留测试启动与收尾时间。按整秒计算的 secondsLeft 必须大于该值。检查最多等待约 5 秒。
+- 仅在系统版完成安装和验收后，才可用普通登录用户在命令名前加 `--system` 检查真实任务。禁止失败后改用预览模式。两种模式的服务与核对编号不能混用。
+- 成功时退出码为 0，输出 operation、preview、networkConfirmed、until 和 secondsLeft。核对编号只用于本机查询，不能执行、批准、恢复或延长测试。重复检查不消耗次数。恢复、撤销、到期、断开原连接或切换到下一轮后原编号失效。
+- 失败时返回非零，停止后续用例。若服务实际观察到设置或恢复记录无法确认，本次编号及未用轮次失效，即使随后又读到相同设置也不再有效。编号输错或预计时间不足本身不会取消授权。用原连接核对任务并按原申请编号执行 mac_finish 收尾，遇到恢复冲突时按[恢复与限制](#恢复与限制)处理。
+- 这是检查时刻的状态。手机可随时撤销，脚本需自行约束单组耗时，不能依赖检查自动中断已运行的进程。另行验证 DNS 响应、代理监听程序、隧道路由和实际流量。
+
 ## 同一目标反复启用和恢复
 
 如果只需在同一设置生效期间运行多组测试，按单次流程即可。需要比较代理开关前后的请求、验证 VPN 重连等操作时，使用本节流程。每轮包括一次启用和一次恢复。只有手机能选择多轮授权，不能把单次批准升级为多轮。

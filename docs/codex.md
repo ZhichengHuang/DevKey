@@ -392,6 +392,7 @@ DNS、[HTTP、HTTPS 和 SOCKS 代理](network.md#选择代理开关)以及 VPN �
 | lastRoundRestore | 最近一次 mac_restore_network 的完整历史回执。只在原连接、原任务、下一次扣减次数之前提供。核对 id、callId、preview、恢复前状态、审计和期限。与 mac_finish 的结束回执分开 |
 | baselineConfirmed | 仅随 lastRoundRestore 返回。为 true 时，当前多轮申请仍可用，且本次读取确认目标位于初始状态，未发现恢复文件。缺失或 false 时不得开始下一轮。读回时无法确认初始状态，服务会撤销仍有效的剩余授权 |
 | networkConfirmed | 仅在网络测试仍为 applied、执行及审计成功、当前目标和恢复记录匹配、设置读取符合预期且时间仍有效时为 true。其余情况均为 false |
+| roundCheck | 仅在 networkConfirmed 为 true 时提供本轮核对编号，供[本机脚本在每组测试前核对](network.md#脚本在每组测试前核对本轮设置)。先确认模式、完整目标、申请和执行编号。不得将该字段当作审批凭据或用于另一轮 |
 
 - 当前授权以 grant.state 为准。waiting 继续等待同一申请。active 先核对任务、次数及时间。applied 需要 networkConfirmed 为 true 且剩余时间足够才可继续相同的测试。denied、spent、expired、revoked 均停止执行。
 - 任何回执缺失、异常或无法判断上一次执行结果时，不用新编号尝试重做。先独立核对服务健康或[网络设置](network.md#检查当前设置)。如果连接已断开，新连接看不到旧申请。空结果也无法证明旧操作从未执行。

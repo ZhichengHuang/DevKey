@@ -400,6 +400,28 @@ fn codex_to_bridge_and_back() {
         assert_eq!(task["grant"]["scope"], g["scope"]);
         assert_eq!(task["receipts"]["first"], result);
         assert_eq!(task["networkConfirmed"], true);
+        let pin = task["roundCheck"].as_str().unwrap();
+        let output = command()
+            .args(["check-network-round", op, pin, "5"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{op} {:?}", output.stderr);
+        let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            report
+                .as_object_mut()
+                .unwrap()
+                .remove("secondsLeft")
+                .unwrap()
+                .as_u64()
+                .unwrap()
+                > 5
+        );
+        assert_eq!(
+            report,
+            json!({"operation":op,"networkConfirmed":true,"preview":true,"until":result["until"]})
+        );
+        assert!(journal.exists());
         let proof = query();
         let received = post(addr, &proof, 200);
         assert_eq!(received["state"], "applied");

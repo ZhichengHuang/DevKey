@@ -666,6 +666,24 @@ fn codex_discovers_and_calls_devkey() {
         tool(57121, "get_status", lookup, false);
         println!("Verified pending-only iPhone lookup and refusal after approval.");
         let until = tool(54001, "mac_status", json!({"id":target.id}), true)["until"].clone();
+        let check_batch = |pin: &str, should_pass: bool| {
+            let output = command(bin)
+                .args(["check-network-round", "network.https", pin, "10"])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), should_pass);
+            assert!(!String::from_utf8_lossy(&output.stderr).contains(pin));
+            if should_pass {
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["preview"], true);
+                assert_eq!(report["until"], until);
+                assert_eq!(report["networkConfirmed"], true);
+                assert!(!report.to_string().contains(pin));
+            } else {
+                assert!(output.stdout.is_empty());
+            }
+        };
+        let mut last_pin: Option<String> = None;
         for i in 0..3 {
             let n = 54100 + i * 10;
             let args = json!({"id":target.id,"callId":format!("cycle{i}")});
@@ -692,10 +710,19 @@ fn codex_discovers_and_calls_devkey() {
             assert_eq!(live["appliedCallId"], args["callId"]);
             assert_eq!(live["networkConfirmed"], true);
             assert!(live.get("lastRoundRestore").is_none());
+            let pin = live["roundCheck"].as_str().unwrap();
+            if let Some(old) = last_pin.as_deref() {
+                check_batch(old, false);
+            }
+            check_batch(pin, true);
+            check_batch(pin, true);
+            last_pin = Some(pin.to_owned());
             // Deliberately discard the restore reply. Recover using only a
             // read on the same Codex MCP connection, never another restore.
             drop(tool(n + 3, "mac_restore_network", args.clone(), true));
+            check_batch(pin, false);
             let recovered = tool(n + 4, "mac_current_task", json!({}), true);
+            assert!(recovered.get("roundCheck").is_none());
             let state = if i < 2 { "active" } else { "spent" };
             let call = args["callId"].as_str().unwrap();
             assert_eq!(
@@ -890,6 +917,7 @@ fn codex_discovers_and_calls_devkey() {
         let live = tool(54204, "mac_current_task", json!({}), true);
         assert_eq!(live["grant"]["scope"]["id"], grant.id);
         assert_eq!(live["networkConfirmed"], true);
+        println!("Verified network round checks across batches, rotations and restores.");
         let close = json!({"id":grant.id});
         let lookup = json!({"finishId":grant.id});
         tool(57108, "get_status", lookup.clone(), false);

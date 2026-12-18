@@ -157,6 +157,10 @@ pub struct Grant {
     network_rounds: Option<bool>,
     #[serde(skip)]
     applied_call: Option<String>,
+    // Fresh per activation. A local observer can only check this round,
+    // never authorize a change or discover the originating connection.
+    #[serde(skip)]
+    round_check: Option<String>,
     // Only the originating MCP client may inspect this. Invalidate it on
     // the next reservation, including attempts that fail before activation.
     #[serde(skip)]
@@ -202,6 +206,7 @@ impl Grant {
     }
     fn close(&mut self, status: &'static str) {
         self.applied_call = None;
+        self.round_check = None;
         self.state = status;
         self.remaining = 0;
         self.lease = None;
@@ -729,6 +734,7 @@ impl<H: Handler> Manager<H> {
             g.network_rounds = Some(p.action == NETWORK_ROUNDS);
         }
         g.applied_call = None;
+        g.round_check = None;
         g.state = status;
         g.revoked_by_phone = p.action == "revoke";
         g.remaining = uses;
@@ -824,6 +830,7 @@ impl<H: Handler> Manager<H> {
             remaining: 0,
             network_rounds: operation.starts_with("network.").then_some(true),
             applied_call: None,
+            round_check: None,
             last_round_restore: None,
             progress: operation
                 .starts_with("network.")
@@ -845,6 +852,41 @@ impl<H: Handler> Manager<H> {
         self.grants.insert(id, g);
         Ok(result)
     }
+    /// Local scripts can check a specific live round without joining the
+    /// originating MCP session. Never forward its task, receipts or IDs.
+    pub fn check_network_round(
+        &mut self,
+        operation: &str,
+        pin: &str,
+        preview: bool,
+        at: u64,
+    ) -> Result<u64> {
+        const INVALID: &str = "network round unavailable";
+        ensure!(
+            !self.stopped && !self.phone_revoked && preview == (self.config.service == "preview"),
+            INVALID
+        );
+        let g = self
+            .grants
+            .values()
+            .find(|g| {
+                g.state == "applied"
+                    && g.until > at
+                    && g.scope.operation == operation
+                    && g.round_check.as_deref() == Some(pin)
+                    && self.current_tasks.get(&g.scope.session) == Some(&g.scope.id)
+            })
+            .context(INVALID)?;
+        let session = g.scope.session.clone();
+        let until = g.until;
+        let task = self.current_task(&session, at)?;
+        ensure!(
+            task["networkConfirmed"] == true && task["roundCheck"] == pin,
+            INVALID
+        );
+        Ok(until)
+    }
+
     // A client may have lost a reply or no longer remember the request ID.
     // Look up only the latest MCP task on this connection, even if terminal.
     // The execution receipts stay local and separate from phone confirmations.
@@ -874,10 +916,10 @@ impl<H: Handler> Manager<H> {
                     .as_mut()
                     .is_some_and(|n| n.confirm_baseline(&target));
             } else {
-                confirmed = g
-                    .applied_call
-                    .as_ref()
-                    .is_some_and(|call| g.calls.contains_key(call))
+                confirmed = g.round_check.is_some()
+                    && g.applied_call
+                        .as_ref()
+                        .is_some_and(|call| g.calls.contains_key(call))
                     && g.calls
                         .values()
                         .all(|r| r["ok"] == true && r["auditRecorded"] == true)
@@ -903,6 +945,16 @@ impl<H: Handler> Manager<H> {
                 let _ = self.handler.record(at, &id, "round_baseline_lost");
             }
         }
+        // Once an applied setting or its recovery record cannot be verified,
+        // a later matching read must not revive this round or any unused
+        // rounds. Keep the current call and recovery ownership for cleanup.
+        if !between && !confirmed {
+            let grant = self.grants.get_mut(&id).context("task ended")?;
+            if grant.state == "applied" && grant.round_check.take().is_some() {
+                grant.remaining = 0;
+                let _ = self.handler.record(at, &id, "round_setting_lost");
+            }
+        }
         let grant = self.grants.get(&id).context("task ended")?;
         let seconds = if matches!(grant.state, "waiting" | "active" | "applied") {
             grant.until.saturating_sub(at)
@@ -913,6 +965,9 @@ impl<H: Handler> Manager<H> {
             "networkConfirmed":confirmed && grant.state == "applied" && seconds > 0,
             "appliedCallId":grant.applied_call,
             "secondsLeft":seconds});
+        if task["networkConfirmed"] == true {
+            task["roundCheck"] = json!(grant.round_check);
+        }
         if let Some(restore) = &grant.last_round_restore {
             task["lastRoundRestore"] = restore.clone();
             task["baselineConfirmed"] = json!(
@@ -1274,6 +1329,7 @@ impl<H: Handler> Manager<H> {
             if success {
                 g.state = "applied";
                 g.applied_call = Some(call.into());
+                g.round_check = Some(format!("nr1-{}", random()));
                 g.until = end;
             }
             success

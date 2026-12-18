@@ -1093,6 +1093,11 @@ fn current_network_requires_the_setting_and_matching_live_record() {
             assert!((1..=300).contains(&reply["secondsLeft"].as_u64().unwrap()));
             assert_eq!(reply["receipts"]["a1"]["state"], "applied");
         }
+        let pin = current(&mut m)["roundCheck"].as_str().unwrap().to_owned();
+        assert_eq!(
+            m.check_network_round("network.dns", &pin, true, t).unwrap(),
+            t + 300
+        );
         match fault {
             "off" => d.0.store(false, Ordering::SeqCst),
             "unknown" => d.1.store(true, Ordering::SeqCst),
@@ -1106,7 +1111,15 @@ fn current_network_requires_the_setting_and_matching_live_record() {
             }
             _ => unreachable!(),
         }
-        let response = current(&mut m);
+        assert!(
+            m.check_network_round("network.dns", &pin, true, t).is_err(),
+            "{fault}"
+        );
+        // Use the post-getter time, including the simulated 301-second delay.
+        let response = m
+            .local("a", "mac_current_task", json!({}), handler.wall_time())
+            .unwrap();
+        assert!(response.get("roundCheck").is_none());
         assert_eq!(response["networkConfirmed"], false, "{fault}");
         assert_eq!(response["receipts"]["a1"]["ok"], true);
         if matches!(fault, "expired" | "wake" | "revoke") {
@@ -2691,6 +2704,64 @@ fn round_readback_rechecks_wake_expiry_and_journal_after_os_read() {
             assert_eq!(read["secondsLeft"], 0);
         }
     }
+}
+
+#[test]
+fn network_round_check_cannot_switch_sessions_or_revive_after_drift() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (mut m, s, t) = round_task(&dir, &d, Fake::default());
+    let args = json!({"id":s.id,"callId":"first"});
+    let run = m.local("a", "mac_perform", args.clone(), t).unwrap();
+    let task = m.local("a", "mac_current_task", json!({}), t).unwrap();
+    let pin = task["roundCheck"].as_str().unwrap();
+    assert!(pin.starts_with("nr1-"));
+    for value in [
+        run.clone(),
+        m.snapshot(),
+        task["grant"].clone(),
+        task["receipts"].clone(),
+        m.local("b", "mac_current_task", json!({}), t).unwrap(),
+        m.local("a", "mac_status", json!({"id":s.id}), t).unwrap(),
+    ] {
+        assert!(!value.to_string().contains(pin));
+    }
+    d.1.store(true, Ordering::SeqCst);
+    for (op, key, preview) in [
+        ("network.dns", pin, false),
+        ("network.http", pin, true),
+        ("network.dns", "other", true),
+    ] {
+        assert!(m.check_network_round(op, key, preview, t).is_err());
+    }
+    // An unrelated observer must not trigger the failing getter.
+    d.1.store(false, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert_eq!(
+            m.check_network_round("network.dns", pin, true, t).unwrap(),
+            t + 300
+        );
+        assert_eq!(m.local("a", "mac_perform", args.clone(), t).unwrap(), run);
+    }
+    d.1.store(true, Ordering::SeqCst);
+    assert!(m.check_network_round("network.dns", pin, true, t).is_err());
+    d.1.store(false, Ordering::SeqCst);
+    assert!(m.check_network_round("network.dns", pin, true, t).is_err());
+    let lost = m.local("a", "mac_current_task", json!({}), t).unwrap();
+    assert!(lost.get("roundCheck").is_none());
+    assert_eq!(lost["networkConfirmed"], false);
+    assert_eq!(lost["grant"]["remaining"], 0);
+    assert_eq!(lost["receipts"]["first"], run);
+    assert_eq!(lost["appliedCallId"], "first");
+    let restored = m.local("a", "mac_restore_network", args, t).unwrap();
+    assert_eq!(restored["state"], "spent");
+    assert_eq!(restored["restored"], true);
+    assert!(!d.0.load(Ordering::SeqCst));
+    assert!(!dir.0.join("pending-network.json").exists());
+    assert!(
+        m.local("a", "mac_perform", json!({"id":s.id,"callId":"another"}), t)
+            .is_err()
+    );
 }
 
 #[test]
