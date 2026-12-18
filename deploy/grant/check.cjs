@@ -63,7 +63,7 @@ async function run(scenario){
   let windowTest;
   const recovering=scenario.startsWith("recover-");
   const withdraw=scenario==="withdraw";
-  const approve=!withdraw&&scenario!=="deny"&&scenario!=="recover-deny";
+  const approve=!withdraw&&scenario!=="deny"&&scenario!=="recover-deny"&&scenario!=="recover-mcp-denied";
   const inFlight=scenario==="in-flight";
   let invitation;const registration=[];
   const shared={ACCOUNT_SITE:site,GATEWAY_HOST:target.gateway,ENVIRONMENT:target.environment,
@@ -97,6 +97,9 @@ async function run(scenario){
         if(inFlight)assert.equal((await phonePost("logout",{})).signed_out,true);
         const id=provider==="openrouter"?"org/sample-v1:free":"sample-v1";
         const page=gemini?{models:[{name:"models/"+id}],nextPageToken:secret}:{data:[{id,extra:secret}]};
+        if(scenario==="recover-mcp-read"){
+          page.data=Array.from({length:55},(_,i)=>({id:"sample-v"+(100+i),extra:secret}));
+        }
         return new Response(JSON.stringify(page),{headers:{"content-type":"application/json"}});
       }});
   const workers=[account,gateway];
@@ -249,6 +252,11 @@ async function run(scenario){
           const state=sequence.length===3?"pending":approve?"approved":"denied";
           assert.deepEqual(JSON.parse(reply.body),{ticket:query.claim.ticket,nonce:query.nonce,state});
           assert.equal(calls,0);
+          if(scenario==="recover-mcp-withdraw"&&state==="approved"){
+            const {ticket,device,issued}=query.claim;
+            const result=await phonePost("grants/status",{ticket,device,issued,withdraw:true});
+            assert.equal(result.state,"withdrawn");
+          }
         }
         if(!timed&&(path==="collect"||path==="watch")&&sequence.length===3){
           const claim=await phonePost("grants/next",live?{ticket:gid.slice(3)}:{});
@@ -298,7 +306,7 @@ async function run(scenario){
       if(reply.status===403)assert.equal(reply.body.toString("utf8"),revokedCheck?"Account or session unavailable":"denied");
       else assert.equal(reply.type?.split(";")[0],"application/json");
       assert(reply.body.length>0);
-      if(recovering&&({"recover-ack":2,"recover-pending":3,"recover-token":4,"recover-read":5})[scenario]===sequence.length){
+      if(recovering&&({"recover-mcp-lost":5,"recover-mcp-drop":6,"recover-ack":2,"recover-pending":3,"recover-token":4,"recover-read":5})[scenario]===sequence.length){
         res.writeHead(503);res.end("simulated reply loss");return;
       }
       res.writeHead(reply.status,{"content-type":reply.type||"text/plain","cache-control":"no-store","content-length":reply.body.length});
@@ -345,7 +353,8 @@ async function run(scenario){
       await require("./recovery.cjs")({scenario,server,cli,profile:{site,owner,target},compile,sequence,
         state:()=>({code,gid,calls,failed,deniedAfterRevocation})});
       const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
-      assert.equal(row.state,approve?"collected":"denied");
+      const expected=({"recover-mcp-withdraw":"denied","recover-mcp-swap":"approved"})[scenario];
+      assert.equal(row.state,expected||(approve?"collected":"denied"));
       console.log("Verified isolated catalog recovery: "+scenario);
       return;
     }
@@ -385,7 +394,7 @@ if(repeat||mode==="--window"){
   require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
     .catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--recovery"){
-  (async()=>{for(const name of ["normal","ack","pending","token","read","deny"])await run("recover-"+name)})()
+  (async()=>{for(const name of ["normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
 }else (async()=>{for(const scenario of live?["withdraw","in-flight","ticket","sessions","deny","logout","device","account",
     "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

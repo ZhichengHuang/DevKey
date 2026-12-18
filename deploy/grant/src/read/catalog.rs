@@ -165,6 +165,40 @@ fn watch_receipt(query: &grants::Watch, reply: &[u8]) -> Result<String> {
     Ok(receipt.state)
 }
 
+/// Only the MCP session that received a successful submission receipt
+/// and then observed approval may enter here. Re-verify the exact journal
+/// under the CLI lock and make one pickup attempt. No waiting or resubmit.
+pub(crate) fn read_approved(
+    dir: &Path,
+    p: &Profile,
+    key: &SigningKey,
+    http: Transport,
+    id: &str,
+) -> Result<Vec<String>> {
+    let lock = lock(dir)?;
+    let started = Instant::now();
+    let at = now()?;
+    let client = Client {
+        dir,
+        profile: p,
+        key,
+        enrollment: Enrollment::new(p, key)?,
+    };
+    let mut r = client.read(at)?.ok_or(MISMATCH)?;
+    let (c, secret) = client.recover(&r)?;
+    if r.stage != Stage::Submitted
+        || !c.valid(&p.site, at)
+        || id.strip_prefix("cg-") != Some(c.ticket.as_str())
+    {
+        return Err(MISMATCH);
+    }
+    client.publish(&lock, &mut r, Stage::Waiting)?;
+    let ids = poll(p, &http, &c, &secret, started, Poll::Once, |stage| {
+        client.publish(&lock, &mut r, stage)
+    })?;
+    serde_json::from_str(&ids).map_err(|_| LOST)
+}
+
 pub(crate) fn run(
     dir: &Path,
     p: &Profile,
@@ -290,9 +324,15 @@ pub(crate) fn run(
     } else {
         show(p, &c);
     }
-    let ids = poll(p, &http, &c, &secret, started, |stage| {
-        client.publish(&lock, &mut r, stage)
-    })?;
+    let ids = poll(
+        p,
+        &http,
+        &c,
+        &secret,
+        started,
+        Poll::UntilDecision,
+        |stage| client.publish(&lock, &mut r, stage),
+    )?;
     format_models(p, ids, report)
 }
 

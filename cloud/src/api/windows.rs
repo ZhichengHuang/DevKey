@@ -32,14 +32,14 @@ const ADMIN: &str = "SELECT 1 FROM accounts a JOIN sessions s ON a.id=s.owner
     AND a.disabled=0 AND s.revoked=0 AND d.revoked=0 AND i.state='used'";
 pub(super) async fn manage(
     env: &Env,
-    owner: &str,
+    account: &super::invitations::Account,
     session: &str,
     resource: &str,
     hash: &str,
-    public: &str,
     q: Inspect,
     cmd: Option<&Command>,
 ) -> Result<Response> {
+    let owner = account.owner.as_str();
     if !enabled(env, owner) || !grants::id(&q.window_for) || !grants::id(&q.device) {
         return denied();
     }
@@ -50,7 +50,7 @@ pub(super) async fn manage(
         resource.into(),
         q.window_for.as_str().into(),
         hash.into(),
-        public.into(),
+        account.public_key.as_str().into(),
     ];
     if let Some(c) = cmd {
         args.push((c.issued as f64).into());

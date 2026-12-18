@@ -286,7 +286,9 @@ pub(super) fn paid(
     };
     submit(p, key, client.public_key, &http, &c, false)?;
     show(p, &c);
-    poll(p, &http, &c, &secret, started, |_| Err(INVALID))
+    poll(p, &http, &c, &secret, started, Poll::UntilDecision, |_| {
+        Err(INVALID)
+    })
 }
 
 fn kind(c: &Claim) -> &'static str {
@@ -362,12 +364,18 @@ fn show(p: &Profile, c: &Claim) {
     }
 }
 
+enum Poll {
+    UntilDecision,
+    Once,
+}
+
 fn poll(
     p: &Profile,
     http: &Transport,
     c: &Claim,
     secret: &str,
     started: Instant,
+    policy: Poll,
     mut save: impl FnMut(catalog::Stage) -> Result<()>,
 ) -> Result<String> {
     let paid = c.generation.is_some();
@@ -404,6 +412,9 @@ fn poll(
             }
             Err(_) if paid => return answer(c, &result),
             _ => return Err(DENIED),
+        }
+        if matches!(policy, Poll::Once) {
+            return Err(DENIED);
         }
         std::thread::sleep(if cfg!(test) {
             Duration::from_millis(50)
@@ -799,6 +810,10 @@ mod tests {
                     },
                 )
                 .unwrap();
+            }
+            if step == "mcp" {
+                crate::mcp::tests::fixture_stdio(&d, &pin, http);
+                return;
             }
             let args = if step == "wait" {
                 vec![

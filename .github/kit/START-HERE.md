@@ -329,7 +329,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 新客户端也可使用管理员或指定的 iPhone 账号发放的十分钟一次性登记码。手机管理默认关闭，需额外核对 GRANT_INVITERS 名单和路径，见 source/deploy/grant/README.md。首次使用需额外建表并启用邀请路径。已开启手机发码的站点可先升级账号 Worker，再升级手机。点「邀请新客户端」中的「查看邀请登记设备」可分页核对和撤销当前目标的旧设备。不得将登记码写进云端初始化设置。恢复副本上应移除可选的 catalog_invites 表，旧授权不得随备份恢复。
 
-Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的「从 Codex 申请云端模型列表」。在可信主机上使用原设备指纹启动 devkey_cloud。离线查询、申请和联网核对手机决定可以分别测试。只查远程结果需站点单独启用 GRANT_WATCH 并仅额外放行 POST /v1/grants/watch。命令行 watch 不领取授权，wait 会在获批后实际读取。
+Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的「从 Codex 申请云端模型列表」。在可信主机上使用原设备指纹启动 devkey_cloud。离线查询、申请和联网核对手机决定可以分别测试。只查远程结果需站点单独启用 GRANT_WATCH 并仅额外放行 POST /v1/grants/watch。命令行 watch 不领取授权，wait 会在获批后实际读取。若显式开启 --allow-model-read，当前 Codex 连接可领取本次获批申请并读取一次模型列表，可能产生费用。
 
 可选的云端模型申请见 source/deploy/grant/README.md。独立的 Rust 命令需要从源码编译。先在隔离环境复测账号与网关，再登记设备。手机在独立部署账号设置中核对请求，批准后仅允许指定测试池的模型列表读取。签发默认关闭。升级已启用签发的站点时，先更新账号 Worker，按包内说明额外允许 POST /v1/grants/status，再更新手机。手机只可撤回当前回执中尚未领取的授权。关闭回执不会撤回。使用专用密钥并选择一种撤销方式。实时检查见 source/edge/LIVE.md，需要额外账号库索引和私有状态服务绑定。原 KV 模式需另行维护撤销快照。用 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --live 在 source 目录复测时，按签发指南先准备 Rust 和 Node 依赖。此处的手机批准无法操作 Mac 系统。
 

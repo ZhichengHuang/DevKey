@@ -29,7 +29,7 @@ def timeout(*_):
 signal.signal(signal.SIGALRM, timeout)
 
 
-def exercise(work, allow, watch, codex):
+def exercise(work, allow, watch, read, codex):
     home = work / "isolated home"
     config = home / "codex"
     config.mkdir(mode=0o700, parents=True)
@@ -45,6 +45,12 @@ def exercise(work, allow, watch, codex):
     args = ["cloud-client", str(private), pin, "mcp"] + (["--allow-request"] if allow else [])
     if watch:
         args.append("--allow-watch")
+    if read:
+        args.append("--allow-model-read")
+    if not codex and (read or not (allow and watch)):
+        invalid = subprocess.run([binary, *args, "--allow-model-read"], env=env, cwd=work,
+                                 input="", text=True, capture_output=True, timeout=5)
+        assert invalid.returncode and not invalid.stdout
     bad = subprocess.run([binary, *args[:2], "dc1-"+owner, *args[3:]], env=env, cwd=work,
                          input="", text=True, capture_output=True, timeout=5)
     assert bad.returncode and not bad.stdout
@@ -116,12 +122,15 @@ args = {json.dumps(args)}
                 expected.add("request_grant")
             if watch:
                 expected.add("wait_for_approval")
+            if read:
+                expected.add("read_approved_models")
             assert set(tools) == expected
             assert tool(4, "get_deployment")["environment"] == "demo"
             caps = tool(5, "list_capabilities")
             assert caps["watchEnabled"] == watch
             assert caps["catalogRequestEnabled"] == allow and caps["phoneReviewRequired"]
-            assert not any(caps[k] for k in ("collect", "gatewayRead", "paidGeneration", "macOperations"))
+            assert caps["collect"] == caps["gatewayRead"] == read
+            assert not any(caps[k] for k in ("returnsCredentials", "paidGeneration", "macOperations"))
             status = tool(6, "get_status")
             assert status["state"] == "empty" and status["localOnly"]
             assert ("requestGuard" in status) == allow
@@ -133,6 +142,8 @@ args = {json.dumps(args)}
                 tool(7, "request_grant", fail=True)
             if watch or not codex:
                 tool(9, "wait_for_approval", dict(grantId="cg-"+owner), fail=True)
+            if read or not codex:
+                tool(10, "read_approved_models", dict(grantId="cg-"+owner, readGuard=owner), fail=True)
             assert not (private/"catalog-request.json").exists()
             print("Verified", "Codex" if codex else "stdio", "cloud MCP", sorted(tools))
         finally:
@@ -145,6 +156,7 @@ args = {json.dumps(args)}
 
 
 for use_codex in ([False, True] if options.codex else [False]):
-    for enabled, observe in [(False, False), (True, False), (False, True), (True, True)]:
+    for enabled, observe, read in [(False, False, False), (True, False, False), (False, True, False),
+                                   (True, True, False), (True, True, True)]:
         with tempfile.TemporaryDirectory() as tmp:
-            exercise(Path(tmp).resolve(), enabled, observe, use_codex)
+            exercise(Path(tmp).resolve(), enabled, observe, read, use_codex)

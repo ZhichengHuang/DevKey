@@ -33,6 +33,8 @@ jobs:
           cargo install --locked worker-build --version 0.9.0
           npm install --prefix "$RUNNER_TEMP/worker-tools" --no-audit --no-fund wrangler@4.173.1 miniflare@5.20261208.1
           echo "$RUNNER_TEMP/worker-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          rustup component add clippy
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
           cargo test --locked
           cargo build --locked --example local-proof
           worker-build --release --no-opt

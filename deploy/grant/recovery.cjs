@@ -47,6 +47,9 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
     pin=pinResult.stdout.trim();
     assert.equal(JSON.parse(client("cloud-client",pin,"check").stdout).identityMatched,true);
     assert.equal(status().state,"empty");
+    if(scenario.startsWith("recover-mcp-")){
+      return await require("./mcp-read.cjs")({dir,pin,profile,scenario,server,binary,state,status,sequence});
+    }
     await step(scenario==="recover-pending"?"read":"request");
     const pending=status();
     assert.equal(pending.grantId,state().gid);

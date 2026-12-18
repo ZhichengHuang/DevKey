@@ -221,7 +221,11 @@ pub(crate) fn fixture_watch(
     denied: bool,
 ) {
     assert!(http.loopback.is_some());
-    let mut session = Session::new(dir, pin, false, true, http);
+    // Even a fully opted-in new process can only observe the prior
+    // connection's decision. It must not acquire its read permission.
+    let mut session = Session::new(dir, pin, true, true, http)
+        .enable_read()
+        .unwrap();
     let params = json!({"name":"wait_for_approval","arguments":{"grantId":id}});
     let mut stale = params.clone();
     stale["arguments"]["grantId"] = json!(format!("cg-{}", B64.encode([1; 32])));
@@ -237,8 +241,62 @@ pub(crate) fn fixture_watch(
         if denied { "denied" } else { "approved" }
     );
     assert_eq!(state["readPerformed"], false);
+    assert!(state.get("readGuard").is_none());
+    assert!(session.call(&json!({"name":"read_approved_models","arguments":{"grantId":id,"readGuard":random().unwrap().as_str()}})).is_err());
     assert_eq!(state["grantId"], id);
     assert_eq!(session.queries, 3);
     session.queries = 8;
     assert!(session.call(&params).is_err());
+}
+
+// The test harness writes its own lines before and after this stdio session.
+// Never compile this adapter into the distributable client.
+pub(crate) fn fixture_stdio(dir: &Path, pin: &str, http: read::Transport) {
+    assert!(http.loopback.is_some());
+    Session::new(dir, pin, true, true, http)
+        .enable_read()
+        .unwrap()
+        .serve(io::stdin().lock(), io::stdout().lock())
+        .unwrap();
+}
+
+#[test]
+fn reading_requires_all_opt_ins_and_a_fresh_single_use_approval() {
+    let f = Temp::new();
+    let mut readonly = f.session(false);
+    readonly.watch = true;
+    assert!(readonly.enable_read().is_err());
+    assert!(f.session(true).enable_read().is_err());
+    for i in 0..6 {
+        let mut s = f.session(true);
+        s.watch = true;
+        let mut s = s.enable_read().unwrap();
+        let id = format!("cg-{}", B64.encode([1; 32]));
+        let mut permit = Guard::new(json!(id)).unwrap();
+        let mut args = json!({"grantId":id,"readGuard":permit.token});
+        match i {
+            0 => permit.created -= Duration::from_secs(31),
+            1 => permit.wall_time -= Duration::from_secs(31),
+            2 => args["readGuard"] = json!(random().unwrap().as_str()),
+            3 => args["grantId"] = json!("other"),
+            4 => args["target"] = json!("other"),
+            _ => {}
+        }
+        let original = json!({"name":"read_approved_models","arguments":{"grantId":id,"readGuard":permit.token}});
+        s.submitted = Some(id);
+        s.approved = Some(permit);
+        if i == 5 {
+            assert!(
+                s.call(&json!({"name":"wait_for_approval","arguments":{}}))
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            s.call(&json!({"name":"read_approved_models","arguments":args})),
+            Err(FAILED)
+        );
+        assert!(s.submitted.is_none() && s.approved.is_none());
+        assert_eq!(s.call(&original), Err(FAILED));
+        f.no_request();
+    }
 }
