@@ -3,6 +3,8 @@
 //! Never read a value from a vault, spawn a CLI or treat a name match as sync.
 use super::*;
 
+mod ledger;
+pub(super) use ledger::run as ledger_status;
 mod status;
 pub(super) use status::run as project_status;
 pub(super) mod rotation;
@@ -101,6 +103,9 @@ impl Target {
 }
 
 struct Selection {
+    // ShipKey stores the configured spelling even when a provider
+    // normalizes the name in its own inventory.
+    original_names: Vec<String>,
     names: Vec<String>,
     sources: Vec<String>,
     aliases: usize,
@@ -152,6 +157,7 @@ fn select(
     let mut seen = BTreeSet::new();
     let mut used = BTreeSet::new();
     let mut names = Vec::new();
+    let mut original_names = Vec::new();
     let mut sources = Vec::new();
     let mut aliases = 0;
     let mut direct = 0;
@@ -177,8 +183,10 @@ fn select(
         used.insert(field);
         sources.push(field.to_owned());
         names.push(canonical);
+        original_names.push(name.to_owned());
     }
     Ok(Selection {
+        original_names,
         names,
         sources,
         aliases,

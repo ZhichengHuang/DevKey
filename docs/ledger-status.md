@@ -1,0 +1,63 @@
+# 核对 ShipKey 的同步记录
+
+已有 ShipKey 项目的用户可以从 Mac 上的 `~/.shipkey/synced.json` 查到哪些目标曾经同步、同步到了哪个环境，以及当时的时间。还可以选择一份已有的本地测试文件，逐项比较原版保留的短指纹。无需把记录导入 DevKey 或重新提交密钥。
+
+**记录只代表这台机器上 ShipKey 曾经记录过的提交。** 它没有绑定密钥库账号、GitHub 仓库数字 ID、Cloudflare 账号或版本。目标被重建、从其他机器写入或配置改过别名时，记录可能已经失效。原版只保存 32 位短指纹，存在碰撞风险。相同结果无法证明原值相同，更不能证明线上值仍然一致。不要用本报告决定自动写入、轮换、删除或发布。
+
+## 先用虚构数据验证
+
+在 DevKey 源码根目录，选择已核对的辅助程序绝对路径。也可以直接运行预览包内的同名脚本。只在临时目录创建测试文件，无需初始化服务、登录账号或使用管理员权限。
+
+```sh
+helper="$HOME/Applications/DevKey.app/Contents/Helpers/devkey"
+python3 -I checks/ledger-status.py "$helper"
+```
+
+## 读取原版记录
+
+在已核实的 ShipKey 项目根目录，检查正式的 shipkey.json 与当时的配置及用户身份是否相符。先只查询时间与环境。辅助程序不会自动查找用户文件，也不会从 SHIPKEY_LEDGER 读取路径。请显式指定个人私有目录下 synced.json 的绝对路径。
+
+```sh
+"$helper" vault ledger-status dev "$HOME/.shipkey/synced.json"
+```
+
+- 对照 [project-status](project-status.md#读懂报告) 的序号解读 destinations。destinationPosition 在各类目标内编号，entries 中 position 为该目标内的位置，sourceFieldPosition 为项目配置中来源字段的序号，从 1 开始。
+- 查找时保留配置中目标与别名的原始大小写，和 ShipKey 记录键一致。record 为 recorded 时，syncedAt 是原版记录的 UTC 时间。no-record 代表无匹配记录，other-environment 代表该目标位置记录的是其他环境。后两种情况不会展示时间，也不能据此断言远端缺失。
+- 默认不打开任何 .env 文件。只有每个目标位置都存在本环境记录时才返回 0。没有配置目标、参数不合法、文件权限错误或记录损坏时，标准输出为空并返回非零。其余需要关注的结果会输出报告并返回非零。
+
+## 可选的本地比较
+
+只在自己控制的开发机中操作。若已有独立隐私保护的测试文件，且明确需要比较，才在上面的命令后追加 --compare 与一个带环境名的文件。不要为了生成报告从生产密钥库导出明文。
+
+```sh
+"$helper" vault ledger-status dev "$HOME/.shipkey/synced.json" --compare .env.dev
+```
+
+只读取明确选择的一个文件。字段按当前映射解析，支持别名、数组与配置中指向同一项目和环境的 1Password 引用。文件中已有的 op:// 引用不会被解密或执行。
+
+| localComparison | 该位置的含义 |
+| --- | --- |
+| same-short-fingerprint | 当前本地文件的值与提交记录的短指纹相同 |
+| different-short-fingerprint | 两者短指纹不同，检查文件来源、配置历史和密钥库当前状态 |
+| absent、empty、reference | 文件中没有来源字段、值为空或值是引用，未作比较 |
+| unsupported | 无法将值安全地解释为简单字面量，未作比较 |
+| 未提供该字段 | 没有选择比较，或没有本环境的记录 |
+
+differentCount 和 uncomparedCount 按目标位置统计，同一个来源在两处使用会计两次。显式比较时只要一项不同或无法比较，attentionRequired 为 true，退出码非零。不要直接重发。先核实目标和来源，再按[名称检查](project-status.md)、[DevKey 同步任务复查](sync-run.md#查看归档与核对变化)或各服务的部署历史排查。
+
+## 文件和隐私边界
+
+- 记录与选定环境文件必须归当前用户所有，权限为 0400 或 0600，最大各 128 KiB。拒绝符号链接和多重硬链接。项目目录和记录直接父目录也需归当前用户所有且不允许组或其他用户写入。请勿把同步记录复制到仓库或上传给他人。
+- 支持原版生成的 32 位十六进制盐、8 位十六进制指纹、毫秒精度的 UTC 时间和四段记录键，最多 1024 条。重复键、异常字段、未来时间及不规范记录会使整份报告不可用。检查本机时间，勿自行编辑原件以通过校验。
+- 只支持本项目根目录的 .env 或 .dev.vars 系列文件且必须带当前环境名，可带 .local 后缀。development 对应 dev，production 对应 prod。不接受共享文件、模板、路径、重复字段或仅大小写不同的字段。参与比较的值限 1 至 512 个 ASCII 字母、数字及 `_./:+~=-`，允许简单的单引号或双引号包裹。没有变量展开、转义求值或脚本执行。
+- 没有网络或密钥库调用。报告不回显盐、指纹、字段名、密钥、项目名或目标名称。时间与位置仍可能敏感。不要在共享日志中保存结果。valuesVerified、vaultAccessed、remoteChecked、changed 始终为 false。
+
+## 与原版逐项对照
+
+[固定版本](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)的 [syncTarget](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/sync.ts) 通过模拟服务写出真实格式的 Ledger。测试再次用 [buildStatus](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/status.ts) 读取，给原版模拟密钥库和 DevKey 本地文件提供相同的虚构输入。分别比较短指纹相同、不同和无本环境记录的判断。两种后端、三个环境各五组，每组四个目标位置，共 120 个位置。未用真实账号或真实目标。
+
+在审查并安装原版依赖后，可在 DevKey 源码根目录运行以下命令。此模式会执行指定检出中的上游代码。
+
+```sh
+python3 -I checks/ledger-status.py "$helper" /absolute/path/to/bun /absolute/path/to/shipkey
+```

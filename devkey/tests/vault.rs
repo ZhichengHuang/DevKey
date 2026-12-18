@@ -2292,3 +2292,153 @@ fn envrc_refuses_ambiguous_selection_control_variables_and_unsafe_names() {
     );
     assert_eq!(fs::read_dir(&p.0).unwrap().count(), 1);
 }
+
+fn ledger_project() -> (Project, Value, String) {
+    let p = Project::new();
+    p.configure(&json!({"project":"sample","vault":"Demo Vault","providers":{"Example":{"fields":["KEY_NAME"]}},
+        "targets":{"github":{"owner/demo":{"Alias":"KEY_NAME"}},"cloudflare":{"worker":["KEY_NAME"]}}}));
+    let row = json!({"env":"dev","at":"2025-02-17T05:10:00.000Z","fp":"8f56485f"});
+    let ledger = json!({"salt":"a".repeat(32),"entries":{
+        "sample\0github\0owner/demo\0Alias":row,"sample\0cloudflare\0worker\0KEY_NAME":row,
+        "another\0github\0owner/demo\0Alias":{"env":"dev","at":"2025-02-17T05:10:00.001Z","fp":"00000000"}
+    }});
+    p.private_source("synced.json", &ledger.to_string());
+    let path = p.0.join("synced.json").to_str().unwrap().to_owned();
+    (p, ledger, path)
+}
+
+#[test]
+fn ledger_status_keeps_exact_alias_case_scope_and_masks_values() {
+    let (p, mut ledger, path) = ledger_project();
+    let args = ["ledger-status", "dev", &path];
+    let report = p.check(&args);
+    assert_eq!(report["allRecordsFound"], true);
+    assert_eq!(report["localFileCompared"], false);
+    assert!(report["differentCount"].is_null());
+    assert_eq!(
+        report["destinations"][0]["entries"][0]["syncedAt"],
+        "2025-02-17T05:10:00.000Z"
+    );
+    p.private_source(".env.development", "KEY_NAME='CANARY-42'\n");
+    let args = [
+        "ledger-status",
+        "dev",
+        &path,
+        "--compare",
+        ".env.development",
+    ];
+    let matched = p.check(&args);
+    assert_eq!(matched["differentCount"], 0);
+    assert_eq!(matched["uncomparedCount"], 0);
+    assert_eq!(matched["localFileCompared"], true);
+    for key in [
+        "valuesVerified",
+        "vaultAccessed",
+        "remoteChecked",
+        "changed",
+        "attentionRequired",
+    ] {
+        assert_eq!(matched[key], false);
+    }
+    for name in [
+        "sample",
+        "owner/demo",
+        "Alias",
+        "8f56485f",
+        "aaaaaaaaaaaa",
+        ".001Z",
+    ] {
+        assert!(!matched.to_string().contains(name));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), ledger.to_string());
+    let entries = ledger["entries"].as_object_mut().unwrap();
+    let row = entries.remove("sample\0github\0owner/demo\0Alias").unwrap();
+    entries.insert("sample\0github\0owner/demo\0ALIAS".into(), row);
+    ledger["entries"]["sample\0cloudflare\0worker\0KEY_NAME"]["env"] = json!("prod");
+    p.private_source("synced.json", &ledger.to_string());
+    let partial: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+    assert_eq!(partial["uncomparedCount"], 2);
+    assert_eq!(
+        partial["destinations"][0]["entries"][0]["record"],
+        "no-record"
+    );
+    assert_eq!(
+        partial["destinations"][1]["entries"][0]["record"],
+        "other-environment"
+    );
+    assert!(!partial.to_string().contains("syncedAt"));
+}
+
+#[test]
+fn ledger_status_distinguishes_changed_literal_from_unavailable_comparison() {
+    let (p, _, path) = ledger_project();
+    let args = ["ledger-status", "dev", &path, "--compare", ".dev.vars.dev"];
+    for (data, expected) in [
+        ("KEY_NAME=CANARY-CHANGED", "different-short-fingerprint"),
+        (
+            "KEY_NAME=op://Demo Vault/Example/sample-dev/KEY_NAME",
+            "reference",
+        ),
+        ("KEY_NAME=${OTHER}", "unsupported"),
+        ("OTHER=CANARY", "absent"),
+        ("KEY_NAME=", "empty"),
+    ] {
+        p.private_source(".dev.vars.dev", data);
+        let report: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+        let changed = expected == "different-short-fingerprint";
+        assert_eq!(report["differentCount"], if changed { 2 } else { 0 });
+        assert_eq!(report["uncomparedCount"], if changed { 0 } else { 2 });
+        assert_eq!(
+            report["destinations"][1]["entries"][0]["localComparison"],
+            expected
+        );
+        assert_eq!(fs::read_to_string(p.0.join(".dev.vars.dev")).unwrap(), data);
+    }
+    p.private_source(".dev.vars.dev", "KEY_NAME=one\nkey_name=two");
+    p.refuses(&args);
+    for name in [".env", ".env.prod", ".env.dev.example", "../.env.dev"] {
+        p.refuses(&["ledger-status", "dev", &path, "--compare", name]);
+    }
+    fs::set_permissions(p.0.join(".dev.vars.dev"), fs::Permissions::from_mode(0o644)).unwrap();
+    p.refuses(&args);
+}
+
+#[test]
+fn ledger_status_refuses_untrusted_files_bad_schema_and_invalid_time_without_output() {
+    let (p, ledger, path) = ledger_project();
+    let args = ["ledger-status", "dev", &path];
+    p.refuses(&["ledger-status", "dev", "synced.json"]);
+    p.refuses(&["ledger-status", "dev", &path, "--compare"]);
+    for (key, value) in [
+        ("at", "2100-01-20T10:10:00.000Z"),
+        ("at", "2024-02-30T01:00:00.000Z"),
+        ("at", "CANARY"),
+        ("fp", "XXXXXXXX"),
+        ("fp", "0"),
+        ("env", ""),
+        ("value", "CANARY"),
+    ] {
+        let mut bad = ledger.clone();
+        bad["entries"]["sample\0github\0owner/demo\0Alias"][key] = json!(value);
+        p.private_source("synced.json", &bad.to_string());
+        p.refuses(&args);
+    }
+    for invalid in [
+        ledger.to_string().replacen("{", "{\"entries\":{},", 1),
+        ledger.to_string().replace(&"a".repeat(32), "bad"),
+        ledger.to_string().replace("sample\\u0000github", "missing"),
+    ] {
+        p.private_source("synced.json", &invalid);
+        p.refuses(&args);
+    }
+    p.private_source("synced.json", &ledger.to_string());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    p.refuses(&args);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let backup = p.0.join("backup");
+    fs::hard_link(&path, &backup).unwrap();
+    p.refuses(&args);
+    fs::remove_file(&path).unwrap();
+    symlink(backup, &path).unwrap();
+    p.refuses(&args);
+}

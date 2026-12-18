@@ -1,0 +1,228 @@
+//! Read-only ShipKey src/ledger.ts and commands/status.ts compatibility.
+//! MIT, Copyright (c) 2026 chekusu, Inc. See LICENSE.
+//! A historical 32-bit comparison is never remote or vault verification.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+const INVALID: &str = "Check the private ShipKey synced.json, project mappings, environment and optional environment-specific local file.";
+
+fn read_ledger(path: &str) -> Result<Input> {
+    let p = Path::new(path);
+    ensure!(
+        p.is_absolute()
+            && p.file_name().is_some_and(|n| n == "synced.json")
+            && !p.components().any(|c| c == std::path::Component::ParentDir),
+        INVALID
+    );
+    let dir = fs::symlink_metadata(p.parent().context(INVALID)?)?;
+    ensure!(
+        dir.is_dir() && dir.uid() == crate::uid() && dir.mode() & 0o022 == 0,
+        INVALID
+    );
+    let input = load(path)?;
+    ensure!(matches!(input.mode, 0o400 | 0o600), INVALID);
+    Ok(input)
+}
+
+fn hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn validate(v: &Value) -> Result<(&str, &serde_json::Map<String, Value>)> {
+    let salt = v["salt"].as_str().context(INVALID)?;
+    let entries = v["entries"].as_object().context(INVALID)?;
+    ensure!(
+        v.as_object().is_some_and(|obj| obj.len() == 2)
+            && hex(salt, 32)
+            && entries.len() <= MAX_ROWS,
+        INVALID
+    );
+    let now = OffsetDateTime::now_utc();
+    for (key, entry) in entries {
+        // Validate the framing even for unrelated projects. Never emit an
+        // untrusted name, environment or arbitrary timestamp from the file.
+        let mut fields = key.split('\0');
+        ensure!(
+            (0..4).all(|_| fields
+                .next()
+                .is_some_and(|x| !x.is_empty() && !x.chars().any(char::is_control)))
+                && fields.next().is_none(),
+            INVALID
+        );
+        ensure!(
+            entry.as_object().is_some_and(|o| o.len() == 3)
+                && entry["fp"].as_str().is_some_and(|s| hex(s, 8))
+                && entry["env"]
+                    .as_str()
+                    .is_some_and(|e| !e.is_empty() && !e.chars().any(char::is_control)),
+            INVALID
+        );
+        let at = entry["at"].as_str().context(INVALID)?;
+        ensure!(
+            at.len() == 24
+                && at.as_bytes()[10] == b'T'
+                && at.as_bytes()[19] == b'.'
+                && at.ends_with('Z')
+                && OffsetDateTime::parse(at, &Rfc3339)? <= now,
+            INVALID
+        );
+    }
+    Ok((salt, entries))
+}
+
+fn local(env: &str, file: &str) -> Result<Input> {
+    reference::scoped(env, file)?;
+    ensure!(push::scope(file, env)? == push::Scope::Specific, INVALID);
+    let input = load(file)?;
+    ensure!(matches!(input.mode, 0o400 | 0o600), INVALID);
+    Ok(input)
+}
+
+fn literals(bytes: &[u8]) -> Result<BTreeMap<&str, &str>> {
+    let mut values = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    let (rows, _) = parse_with(bytes, |_, name, value| {
+        names.insert(name.to_ascii_lowercase());
+        values.insert(name, value);
+    })
+    .ok()
+    .context(INVALID)?;
+    ensure!(rows.len() == names.len(), INVALID);
+    Ok(values)
+}
+
+fn comparison(v: Option<&str>, salt: &str, fp: &str) -> &'static str {
+    let Some(value) = v else {
+        return "absent";
+    };
+    if value.is_empty() {
+        return "empty";
+    }
+    if value
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("op://"))
+    {
+        return "reference";
+    }
+    if value.len() > 512
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./:+~=-".contains(&b))
+    {
+        return "unsupported";
+    }
+    let mut h = Sha256::new();
+    h.update(salt.as_bytes());
+    h.update([0]);
+    h.update(value.as_bytes());
+    let mut hash = h.finalize();
+    let short = Zeroizing::new(format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        hash[0], hash[1], hash[2], hash[3]
+    ));
+    hash.fill(0);
+    if short.as_str() == fp {
+        "same-short-fingerprint"
+    } else {
+        "different-short-fingerprint"
+    }
+}
+
+fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
+    let file = match args {
+        [] => None,
+        [flag, file] if flag == "--compare" => Some(file.as_str()),
+        _ => bail!(INVALID),
+    };
+    let (config, backend) = active()?;
+    let project = config["project"].as_str().context(INVALID)?;
+    let plan = plan(&config, backend, env)?;
+    let targets = configured(&config, backend, env, &plan)?;
+    ensure!(!targets.is_empty(), INVALID);
+    let positions: BTreeMap<_, _> = plan
+        .assignments
+        .keys()
+        .enumerate()
+        .map(|(i, f)| (*f, i + 1))
+        .collect();
+    let data = read_ledger(path)?;
+    let ledger = draft::unique_json(&data.bytes)?;
+    let (salt, entries) = validate(&ledger)?;
+    let input = file.map(|name| local(env, name)).transpose()?;
+    let values = input.as_ref().map(|i| literals(&i.bytes)).transpose()?;
+    let mut destinations = Vec::new();
+    let mut complete = true;
+    let mut differences = 0;
+    let mut unknown = 0;
+    for target in targets {
+        let mut rows = Vec::new();
+        for (i, (name, source)) in target
+            .selection
+            .original_names
+            .iter()
+            .zip(&target.selection.sources)
+            .enumerate()
+        {
+            let key = format!("{project}\0{}\0{}\0{name}", target.kind, target.dest);
+            let entry = entries.get(&key);
+            let state = match entry {
+                None => "no-record",
+                Some(r) if r["env"] != env => "other-environment",
+                Some(_) => "recorded",
+            };
+            let mut row = json!({"position":i+1,"sourceFieldPosition":positions[source.as_str()],"record":state});
+            if let Some(r) = entry.filter(|_| state == "recorded") {
+                row["syncedAt"] = r["at"].clone();
+                if let Some(values) = &values {
+                    let result = comparison(
+                        values.get(source.as_str()).copied(),
+                        salt,
+                        r["fp"].as_str().context(INVALID)?,
+                    );
+                    row["localComparison"] = json!(result);
+                    match result {
+                        "same-short-fingerprint" => {}
+                        "different-short-fingerprint" => differences += 1,
+                        _ => unknown += 1,
+                    }
+                }
+            } else {
+                complete = false;
+                if values.is_some() {
+                    unknown += 1;
+                }
+            }
+            rows.push(row);
+        }
+        destinations
+            .push(json!({"target":target.kind,"destinationPosition":target.index,"entries":rows}));
+    }
+    if let (Some(name), Some(snapshot)) = (file, &input) {
+        ensure!(local(env, name)?.bytes == snapshot.bytes, INVALID);
+    }
+    ensure!(
+        read_ledger(path)?.bytes == data.bytes && active()?.0 == config,
+        INVALID
+    );
+    let ok = complete && differences == 0 && unknown == 0;
+    Ok((
+        json!({"destinations":destinations,"allRecordsFound":complete,"localFileCompared":file.is_some(),
+        "differentCount":file.map(|_|differences),"uncomparedCount":file.map(|_|unknown),
+        "vaultAccessed":false,"remoteChecked":false,"valuesVerified":false,"changed":false,"attentionRequired":!ok}),
+        ok,
+    ))
+}
+
+pub(in crate::scan::project::vault) fn run(env: &str, path: &str, args: &[String]) -> Result<()> {
+    let (summary, ok) = report(env, path, args).map_err(|_| anyhow::anyhow!(INVALID))?;
+    println!("{summary}");
+    ensure!(
+        ok,
+        "Review missing or mismatched local sync evidence. Do not resubmit automatically."
+    );
+    Ok(())
+}
