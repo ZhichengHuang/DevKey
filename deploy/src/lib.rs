@@ -160,6 +160,7 @@ mod tests {
             "/v1/grants/request",
             "/v1/grants/enroll",
             "/v1/grants/invite",
+            "/v1/grants/window-request",
             "/v1/grants/next",
             "/v1/grants/decide",
             "/v1/grants/collect",

@@ -73,6 +73,7 @@ impl Panel {
             }
             if let Ok(page) = result {
                 prior.overview.current = None;
+                prior.window = None;
                 prior.history = Some(page);
                 self.invitation.set(Some(prior));
                 self.info

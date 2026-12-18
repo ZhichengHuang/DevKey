@@ -36,6 +36,19 @@ pub(super) async fn handle(
         return denied();
     }
     let resource = target.resource(site);
+    if let Ok(q) = serde_json::from_slice::<grants::windows::Inspect>(body) {
+        return windows::manage(
+            env,
+            &a.owner,
+            &session,
+            &resource,
+            hash,
+            &a.public_key,
+            q,
+            None,
+        )
+        .await;
+    }
     if let Ok(q) = serde_json::from_slice::<Browse>(body) {
         if !q.valid() {
             return denied();
@@ -115,6 +128,10 @@ pub(super) async fn handle(
             a.public_key.as_str().into(),
         ];
         let sql=match cmd.change{
+            Change::Open|Change::Stop(_)=>{
+                let q=grants::windows::Inspect{window_for:cmd.invite.clone(),device:cmd.device.clone()};
+                return windows::manage(env,&a.owner,&session,&resource,hash,&a.public_key,q,Some(&cmd)).await;
+            },
             Change::Create=>format!(
                 "INSERT INTO catalog_invites(owner,resource,invite,issued,expires)
                  SELECT ?1,?2,?3,?4,?4+600 WHERE {live}

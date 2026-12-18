@@ -222,6 +222,10 @@ def check(root, directory):
     inspect("check-restore", None, 2, 1, 2)
     with db:
         db.execute("DROP TABLE catalog_invites")
+        db.execute("CREATE TABLE catalog_windows(owner TEXT)")
+    inspect("check-restore", None, 2, 1, 2)
+    with db:
+        db.execute("DROP TABLE catalog_windows")
     # Use fixed public P-256 points and independently derive the account IDs.
     import hashlib
     import base64

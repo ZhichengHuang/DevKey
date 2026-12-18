@@ -278,7 +278,7 @@ pub(super) fn paid(
         generation: Some(generation),
         target: p.target.clone(),
     };
-    submit(p, key, client.public_key, &http, &c)?;
+    submit(p, key, client.public_key, &http, &c, false)?;
     show(p, &c);
     poll(p, &http, &c, &secret, started, |_| Err(INVALID))
 }
@@ -297,12 +297,22 @@ fn submit(
     public_key: String,
     http: &Transport,
     c: &Claim,
+    window: bool,
 ) -> Result<()> {
     let kind = kind(c);
     if !c.valid(&p.site, now()?) {
         return Err(INVALID);
     }
-    let sig: Signature = key.sign(c.message(&p.site).as_bytes());
+    if window && c.generation.is_some() {
+        return Err(INVALID);
+    }
+    let message = if window {
+        grants::windows::message(&p.site, c)
+    } else {
+        c.message(&p.site)
+    };
+    let operation = if window { "window-request" } else { "request" };
+    let sig: Signature = key.sign(message.as_bytes());
     let request = Request {
         claim: c.clone(),
         public_key,
@@ -310,12 +320,12 @@ fn submit(
     };
     let encoded = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| INVALID)?);
     let reply = http.call(
-        &format!("{}/v1/{kind}/request", p.site),
+        &format!("{}/v1/{kind}/{operation}", p.site),
         Some(&encoded),
         None,
     )?;
     let receipt: Receipt = decode(&reply)?;
-    if receipt.ticket != c.ticket || receipt.state != "pending" {
+    if receipt.ticket != c.ticket || receipt.state != if window { "approved" } else { "pending" } {
         return Err(DENIED);
     }
     Ok(())
@@ -677,7 +687,7 @@ mod tests {
         .unwrap();
         let key = SigningKey::random(&mut OsRng);
         let case = std::env::var("DEVKEY_GRANT_TEST_CASE").unwrap();
-        if case == "invite" {
+        if case == "invite" || case == "window" {
             assert_eq!(profile.site, "https://accounts.example.org");
             for join in [true, false] {
                 let result = enroll::run(
@@ -824,6 +834,22 @@ mod tests {
         } else {
             vec![]
         };
+        if case == "window" && std::env::var("DEVKEY_WINDOW_REPEAT").as_deref() == Ok("yes") {
+            let first = catalog::run(
+                &dir,
+                &profile,
+                &key,
+                Transport {
+                    loopback: Some(addr),
+                },
+                "read-window",
+                &[],
+            )
+            .unwrap();
+            assert_eq!(first, r#"["sample-v1"]"#);
+            // Integration-only wall-clock check of the normal cooldown.
+            std::thread::sleep(Duration::from_secs(REVIEW + 1));
+        }
         let result = catalog::run(
             &dir,
             &profile,
@@ -831,7 +857,11 @@ mod tests {
             Transport {
                 loopback: Some(addr),
             },
-            "read",
+            if case == "window" {
+                "read-window"
+            } else {
+                "read"
+            },
             &args,
         );
         fs::remove_file(dir.join("catalog-request.json")).unwrap();
@@ -856,7 +886,7 @@ mod tests {
             Ok("provider-openrouter") => assert_eq!(ids.unwrap(), r#"["org/sample-v1:free"]"#),
             Ok(
                 "provider-xai" | "provider-deepseek" | "provider-anthropic" | "logout" | "account"
-                | "device" | "snapshot" | "sessions" | "ticket" | "invite",
+                | "device" | "snapshot" | "sessions" | "ticket" | "invite" | "window",
             ) => {
                 assert_eq!(ids.unwrap(), r#"["sample-v1"]"#)
             }

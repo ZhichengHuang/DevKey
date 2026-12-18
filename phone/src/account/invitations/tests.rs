@@ -148,6 +148,7 @@ fn wrong_session_origin_scope_and_expired_code_fail_closed() {
     let prior = Screen {
         overview: original.clone(),
         history: None,
+        window: None,
         code: None,
     };
     let s = session();
@@ -197,6 +198,43 @@ fn invitation_with_worker() {
         reply
     });
     match mode.as_str() {
+        "open" | "stop" => {
+            app.wait_for("查看环境授权").unwrap();
+            let device = std::env::var("DEVKEY_TEST_INVITE_DEVICE").unwrap();
+            assert!(app.screen().texts().join("").contains(&device));
+            assert!(!app.shows("允许此设备使用五分钟") && !app.shows("结束环境授权"));
+            app.press("查看环境授权").unwrap();
+            if mode == "open" {
+                app.wait_for("允许此设备使用五分钟").unwrap();
+                assert!(
+                    app.screen()
+                        .texts()
+                        .join("")
+                        .contains("五分钟内最多签发两枚令牌")
+                );
+                confirm(
+                    &mut app,
+                    &net,
+                    "允许此设备使用五分钟",
+                    "确认签名开启五分钟授权",
+                );
+                app.wait_for("已确认开启本次环境授权。").unwrap();
+                assert!(app.shows("结束环境授权"));
+            } else {
+                app.wait_for("结束环境授权").unwrap();
+                let used = std::env::var("DEVKEY_TEST_USES").unwrap();
+                assert!(
+                    app.screen()
+                        .texts()
+                        .join("")
+                        .contains(&format!("已签发 {used} / 2 次"))
+                );
+                confirm(&mut app, &net, "结束环境授权", "确认签名结束本次授权");
+                app.wait_for("已确认结束本次环境授权。").unwrap();
+                assert!(app.shows("允许此设备使用五分钟"));
+            }
+            assert_eq!(net.requests().len(), 3);
+        }
         "issue" => {
             confirm(&mut app, &net, "取消本次邀请", "确认签名取消邀请");
             confirm(&mut app, &net, "创建一次性登记码", "确认签名并创建");
@@ -333,5 +371,57 @@ fn history_rejects_wrong_session_owner_and_target_and_clears_in_background() {
         assert!(app.shows("邀请新客户端"));
         assert!(!app.shows("刷新并回到最新"));
         assert_eq!(net.requests().len(), 2);
+    }
+}
+
+#[test]
+fn background_drops_unconfirmed_window_and_swapped_device_never_offers_approval() {
+    for changed in [true, false] {
+        let mut o = fixture();
+        let issued = now() - 30;
+        let row = Record {
+            device: URL_SAFE_NO_PAD.encode([40; 32]),
+            invite: o.target.issuer.clone(),
+            state: State::Used,
+            issued,
+            expires: issued + 600,
+        };
+        o.current = Some(row.clone());
+        let (mut app, network) = open(move |body| {
+            if body == "{}" {
+                return serde_json::to_string(&o).unwrap();
+            }
+            assert!(body.contains("window_for"));
+            let info = Info {
+                owner: o.owner.clone(),
+                session_id: o.session_id.clone(),
+                resource: o.target.resource(SITE),
+                device: if changed {
+                    URL_SAFE_NO_PAD.encode([41; 32])
+                } else {
+                    row.device.clone()
+                },
+                invite: row.invite.clone(),
+                opened: 0,
+                uses: 0,
+            };
+            serde_json::to_string(&info).unwrap()
+        });
+        app.wait_for("查看环境授权").unwrap();
+        app.press("查看环境授权").unwrap();
+        if changed {
+            app.wait_for("未确认环境授权状态。请检查站点开关和设备后重新查询，不会自动重试。")
+                .unwrap();
+        } else {
+            app.wait_for("允许此设备使用五分钟").unwrap();
+            app.press("允许此设备使用五分钟").unwrap();
+            app.wait_for("确认签名开启五分钟授权").unwrap();
+            app.set_environment("leave", |e| e.lifecycle = Lifecycle::Background)
+                .unwrap();
+            app.set_environment("return", |e| e.lifecycle = Lifecycle::Active)
+                .unwrap();
+        }
+        assert_eq!(network.requests().len(), 2);
+        assert!(app.shows("邀请新客户端") && !app.shows("确认签名开启五分钟授权"));
     }
 }

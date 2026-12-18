@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 在 Mac 上用 Codex 申请权限 | [绑定本机服务](codex.md)、查看影响与风险、[一次性编号申请](codex.md#防止旧申请重复弹窗)、改理由、等待、取消等待、拒绝、撤销、只读查结束回执 | 上游环境级授权、跨连接票据、长期能力、远程 MCP 身份和授权配置 |
 | 在手机上核对请求 | [Mac 配对和加密通道](bridge.md)、[多连接申请汇总](bridge.md#汇总多台-mac-的申请)、申请列表、倒计时、签名决定、撤销、跟踪恢复、[个人 APNs 提醒](alerts.md) | 真机签名和安装、Face ID、跨公网审批、锁屏推送送达。缺浏览器 Passkey、多人推送中继与多台审批设备的统一管理 |
-| 给 Agent 发短期凭据 | [本机测试池](grants.md)签发、领取、续期、撤销和环境暂停。[独立账号服务](../deploy/grant/README.md)可向指定测试模型池签发短期 sk1，支持[领取前的手机撤回](../deploy/grant/README.md#在-iphone-上查询和撤回)、[iPhone 创建和撤销邀请](../deploy/grant/README.md#iphone-创建和撤销邀请)、[管理员一次性客户端登记码](../deploy/grant/README.md#一次性登记码)和[申请后退出和按原编号继续等待](../deploy/grant/README.md#分步申请和中断恢复) | 浏览器 Passkey 发码、原版登记码互通、动态授权配置、多受众 JWT、按需签发各类 Cloudflare 和 Tailscale 凭据、跨节点撤销和密钥轮换 |
+| 给 Agent 发短期凭据 | [本机测试池](grants.md)签发、领取、续期、撤销和环境暂停。[独立账号服务](../deploy/grant/README.md)可向指定测试模型池签发短期 sk1，支持[单设备五分钟环境授权](../deploy/grant/README.md#五分钟环境授权)、[领取前的手机撤回](../deploy/grant/README.md#在-iphone-上查询和撤回)、[iPhone 创建和撤销邀请](../deploy/grant/README.md#iphone-创建和撤销邀请)、[管理员一次性客户端登记码](../deploy/grant/README.md#一次性登记码)和[申请后退出和按原编号继续等待](../deploy/grant/README.md#分步申请和中断恢复) | 复用原版环境密钥、多环境清单和工作负载身份、浏览器 Passkey 发码、原版登记码互通、动态授权配置、多受众 JWT、按需签发各类 Cloudflare 和 Tailscale 凭据、跨节点撤销和密钥轮换 |
 | 用网关调用外部服务 | [独立 Worker](../edge/README.md)按限定路由验签、检查撤销、限流、隐藏上游密钥。部分模式支持签名密钥池和在线状态检查 | 通用 SDK 转发、完整流式和 WebSocket 接口、多服务商同时路由、生产密钥池轮换与故障演练 |
 | 从手机审批一次发布 | [离线审批](../deploy/review/README.md)指定账号服务 ZIP、[GitHub OIDC 核对与候选 Worker 上传](../deploy/review/OIDC.md)、临时令牌回收。签名和云端操作用隔离环境验证 | 真实 GitHub OIDC 与 Cloudflare 权限全程联调、通用在线部署签发、生产切流、Hayabuild 与更多部署资源策略 |
 | 让其他人注册和独立部署 | [账号 Worker 与 D1](../cloud/README.md)、按公钥注册登录、限时批准、停用、撤销会话、[站点配置和隧道](../deploy/README.md) | 一体化自托管节点、邀请审批人、自动开通和回收租户资源、产品令牌及演示环境。账号不会自动获得任何 Mac 权限 |

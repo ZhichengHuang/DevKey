@@ -34,6 +34,8 @@ pub enum Change {
     Create,
     Cancel,
     Revoke,
+    Open,
+    Stop(u64),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -50,10 +52,16 @@ pub struct Command {
 }
 impl Command {
     pub fn message(&self, site: &str) -> String {
+        let stop;
         let verb = match self.change {
             Change::Create => "create",
             Change::Cancel => "cancel",
             Change::Revoke => "revoke",
+            Change::Open => "open-catalog-only-300-seconds-two-issues-v1",
+            Change::Stop(opened) => {
+                stop = format!("stop-catalog-only-v1-{opened}");
+                &stop
+            }
         };
         format!(
             "devkey.catalog.invitation.admin.v1\n{verb}\n{site}\n{}\n{}\n{}\n{}\n{}\n{}",
@@ -70,7 +78,13 @@ impl Command {
             && self.issued <= now
             && now - self.issued <= 30
             && match self.change {
-                Change::Revoke => id(&self.device),
+                Change::Revoke | Change::Open => id(&self.device),
+                Change::Stop(at) => {
+                    id(&self.device)
+                        && at > 0
+                        && at <= self.issued
+                        && self.issued - at < super::windows::DURATION
+                }
                 _ => self.device.is_empty(),
             }
     }

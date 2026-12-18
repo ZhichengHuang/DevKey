@@ -1,8 +1,10 @@
 //! Only a confirmed iPhone action can mint or export a fresh code. No
 //! secret is displayed, saved, sent to the Worker, or put in a grant.
 mod history;
+mod window;
 use super::*;
 use devkey_cloud::grants::invitations::history::Page;
+use devkey_cloud::grants::windows::Info;
 use devkey_cloud::{
     grants::{
         self as catalog,
@@ -24,12 +26,16 @@ pub(super) enum Step {
     Devices,
     More,
     Select(usize),
+    InspectWindow,
+    OpenWindow,
+    EndWindow,
 }
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Screen {
     overview: Overview,
     history: Option<Page>,
+    window: Option<Info>,
     code: Option<Rc<Zeroizing<String>>>,
 }
 
@@ -38,7 +44,7 @@ impl Screen {
         let o = &self.overview;
         let t = &o.target;
         let scope = format!(
-            "仅登记模型列表客户端。每次申请仍需单独批准。\n站点 {site}\n账号 {}\n目标 {}\n环境 {}\n签发公钥 {}",
+            "仅登记模型列表客户端。普通申请仍需单独批准。\n站点 {site}\n账号 {}\n目标 {}\n环境 {}\n签发公钥 {}",
             o.owner,
             t.audience(),
             t.environment,
@@ -72,7 +78,12 @@ impl Screen {
         } else {
             format!("\n设备 {}", r.device)
         };
-        format!("{scope}\n邀请编号 {}{device}\n{note}", r.invite)
+        let extra = self
+            .window
+            .as_ref()
+            .map(window::summary)
+            .unwrap_or_default();
+        format!("{scope}\n邀请编号 {}{device}\n{note}{extra}", r.invite)
     }
 
     fn permit(&self, step: Step) -> bool {
@@ -98,7 +109,17 @@ impl Screen {
             }
             Step::Check => r.is_some(),
             Step::Cancel => state == Some(State::Pending),
-            Step::Revoke => state == Some(State::Used),
+            Step::Revoke | Step::InspectWindow => state == Some(State::Used),
+            Step::OpenWindow => {
+                state == Some(State::Used) && self.window.as_ref().is_some_and(|v| v.opened == 0)
+            }
+            Step::EndWindow => {
+                state == Some(State::Used)
+                    && self
+                        .window
+                        .as_ref()
+                        .is_some_and(|v| v.opened > 0 && v.valid_at(now()))
+            }
             Step::Close => true,
         }
     }
@@ -133,6 +154,16 @@ fn sign(s: &Session, o: &Overview, step: Step, seed: Option<&str>) -> Result<Com
         }
         _ => anyhow::bail!("invalid change"),
     };
+    sign_command(s, o, change, invite, device)
+}
+
+fn sign_command(
+    s: &Session,
+    o: &Overview,
+    change: Change,
+    invite: String,
+    device: String,
+) -> Result<Command> {
     ensure!(
         o.owner == s.id
             && o.session_id == label(s)?
@@ -187,6 +218,7 @@ fn checked(
                     && match c.change {
                         Change::Create => r.state == State::Pending && r.issued == c.issued,
                         Change::Cancel => r.state == State::Cancelled,
+                        Change::Open | Change::Stop(_) => false,
                         Change::Revoke => r.state == State::Revoked && r.device == c.device,
                     },
                 "wrong receipt"
@@ -211,6 +243,20 @@ fn checked(
 
 impl Panel {
     pub(super) fn expire_code(self) {
+        if self.invitation.with(|s| {
+            s.as_ref()
+                .and_then(|v| v.window.as_ref())
+                .is_some_and(|v| !v.valid_at(now()))
+        }) {
+            self.invitation.update(|s| {
+                if let Some(v) = s {
+                    v.window = None
+                }
+            });
+            self.confirm.set(None);
+            self.info
+                .set("授权时段已过期或本机时间已变化。请重新查询。".into());
+        }
         if self.invitation.with(|s| {
             s.as_ref()
                 .is_some_and(|s| s.code.is_some() && !s.permit(Step::Copy))
@@ -250,6 +296,10 @@ impl Panel {
                 let step = match step {
                     Step::Devices | Step::More => {
                         self.browse(s, current, step == Step::More, epoch);
+                        return;
+                    }
+                    Step::InspectWindow | Step::OpenWindow | Step::EndWindow => {
+                        self.manage_window(s, current, step, epoch);
                         return;
                     }
                     Step::Select(i) => {
@@ -381,6 +431,7 @@ impl Panel {
                     overview,
                     code,
                     history: None,
+                    window: None,
                 })
             }
             .await;
@@ -472,6 +523,17 @@ impl Panel {
             .child(control(Step::Copy, "复制登记码到本机", "确认覆盖剪贴板"))
             .child(control(Step::Check, "核对登记状态", "核对登记状态"))
             .child(control(Step::Cancel, "取消本次邀请", "确认签名取消邀请"))
+            .child(control(Step::InspectWindow, "查看环境授权", "查看环境授权"))
+            .child(control(
+                Step::OpenWindow,
+                "允许此设备使用五分钟",
+                "确认签名开启五分钟授权",
+            ))
+            .child(control(
+                Step::EndWindow,
+                "结束环境授权",
+                "确认签名结束本次授权",
+            ))
             .child(control(Step::Revoke, "撤销此登记设备", "确认签名撤销设备"))
             .child(self.device_rows(epoch))
             .child(control(Step::More, "查看更早的设备", "查看更早的设备"))

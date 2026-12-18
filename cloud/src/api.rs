@@ -2,6 +2,7 @@ mod catalog;
 mod enrollment;
 mod invitations;
 mod reviewed;
+mod windows;
 use super::*;
 use worker::*;
 

@@ -3,6 +3,7 @@
 use super::*;
 use crate::grants::{self, Claim, Decision, Pickup, Receipt, Target};
 use zeroize::Zeroizing;
+const WINDOW: &str = "/v1/grants/window-request";
 const INVITE: &str = "/v1/grants/invite";
 const ENROLL: &str = "/v1/grants/enroll";
 const REQUEST: &str = "/v1/grants/request";
@@ -36,12 +37,14 @@ pub(super) async fn handle(
 ) -> Result<Response> {
     if !matches!(
         path,
-        INVITE | ENROLL | REQUEST | NEXT | DECIDE | STATUS | PICKUP
-    ) || (matches!(path, ENROLL | INVITE)
+        WINDOW | INVITE | ENROLL | REQUEST | NEXT | DECIDE | STATUS | PICKUP
+    ) || (matches!(path, ENROLL | INVITE | WINDOW)
         && env
             .var("GRANT_ENROLLMENT")
             .ok()
             .is_none_or(|s| s.to_string() != "invite-test"))
+        || (path == WINDOW
+            && (env.var("GRANT_WINDOWS").is_err() || env.var("GRANT_INVITERS").is_err()))
         || req.method() != Method::Post
         || req.url()?.as_str() != format!("{origin}{path}")
         || env
@@ -77,6 +80,9 @@ pub(super) async fn handle(
     let body = Zeroizing::new(req.bytes().await?);
     if body.len() != size {
         return denied();
+    }
+    if path == WINDOW {
+        return windows::request(env, origin, &target, &body).await;
     }
     if path == INVITE {
         return invitations::handle(env, origin, &hash, target, &body).await;

@@ -309,7 +309,7 @@ impl Panel {
             self.invitation.set(None);
             self.confirm.set(None);
             self.info
-                .set("已关闭本机邀请页面。已发出的登记码仍需单独取消。".into());
+                .set("已关闭本机邀请页面。登记码和环境授权仍需单独取消。".into());
         }
         if self.last_review.with(Option::is_some) {
             self.last_review.set(None);

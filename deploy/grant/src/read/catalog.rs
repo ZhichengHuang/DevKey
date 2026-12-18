@@ -176,9 +176,10 @@ pub(crate) fn run(
         let (c, _) = client.recover(&r)?;
         return Ok(client.summary(&r, &c, at));
     }
+    let window = mode == "read-window";
     let (resume, report) = match (mode, args) {
-        ("request" | "read", []) => (None, false),
-        ("read", [flag]) if flag == "--gateway-report" => (None, true),
+        ("request" | "read" | "read-window", []) => (None, false),
+        ("read" | "read-window", [flag]) if flag == "--gateway-report" => (None, true),
         ("wait", [id]) => (Some(id), false),
         ("wait", [id, flag]) if flag == "--gateway-report" => (Some(id), true),
         _ => return Err(USAGE),
@@ -194,7 +195,7 @@ pub(crate) fn run(
             return Err(EXISTING);
         }
         Record {
-            issued: at.saturating_sub(1),
+            issued: if window { at } else { at.saturating_sub(1) },
             nonce: random()?.to_string(),
             stage: Stage::Unconfirmed,
             tag: String::new(),
@@ -210,7 +211,14 @@ pub(crate) fn run(
         }
     } else {
         client.publish(&lock, &mut r, Stage::Unconfirmed)?;
-        submit(p, key, client.enrollment.public_key.clone(), &http, &c)?;
+        submit(
+            p,
+            key,
+            client.enrollment.public_key.clone(),
+            &http,
+            &c,
+            window,
+        )?;
         client.publish(&lock, &mut r, Stage::Submitted)?;
         if mode == "request" {
             return Ok(client.summary(&r, &c, now()?));
@@ -221,7 +229,19 @@ pub(crate) fn run(
     if r.stage != Stage::Waiting {
         client.publish(&lock, &mut r, Stage::Waiting)?;
     }
-    show(p, &c);
+    if window {
+        eprintln!(
+            "{}\n{} · {}\n核对码 {}\n客户端 {}\n授权编号 cg-{}\n使用已批准的环境时段，仅领取本次模型列表授权。",
+            p.site,
+            c.audience(),
+            p.target.environment,
+            c.code(&p.site),
+            c.device,
+            c.ticket
+        );
+    } else {
+        show(p, &c);
+    }
     let ids = poll(p, &http, &c, &secret, started, |stage| {
         client.publish(&lock, &mut r, stage)
     })?;

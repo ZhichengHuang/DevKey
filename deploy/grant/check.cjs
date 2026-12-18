@@ -14,8 +14,9 @@ const b64=bytes=>Buffer.from(bytes).toString("base64url");
 const hash=(...parts)=>{const h=createHash("sha256");for(const p of parts)h.update(p);return b64(h.digest())};
 const issuer=generateKeyPairSync("ed25519"),signer=generateKeyPairSync("ed25519");
 const [accounts,edge,mode]=process.argv.slice(2);
-const live=mode==="--enrollment"||mode==="--live"||mode==="--reviewed"||mode==="--recovery";
-assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --enrollment, --live, --recovery or --reviewed");
+const repeat=mode==="--window-repeat";
+const live=repeat||mode==="--window"||mode==="--enrollment"||mode==="--live"||mode==="--reviewed"||mode==="--recovery";
+assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --window-repeat, --window, --enrollment, --live, --recovery or --reviewed");
 // Match only the non-iOS fixture in phone/src/lib.rs.
 function testPhone(){
   const crypto=require("node:crypto"),ec=crypto.createECDH("prime256v1"),d=Buffer.alloc(32,8);
@@ -58,7 +59,8 @@ async function run(scenario){
   const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
   const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
-  const mobile=scenario==="phone-invite", inviting=mobile||scenario==="invite";
+  const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
+  let windowTest;
   const recovering=scenario.startsWith("recover-");
   const withdraw=scenario==="withdraw";
   const approve=!withdraw&&scenario!=="deny"&&scenario!=="recover-deny";
@@ -71,7 +73,8 @@ async function run(scenario){
   const envelope=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),signer.privateKey))});
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
     ...(inviting?{GRANT_ENROLLMENT:"invite-test"}:{}),
-    ...(mobile?{GRANT_INVITERS:owner}:{}),
+    ...(timed||mobile?{GRANT_INVITERS:owner}:{}),
+    ...(timed?{GRANT_WINDOWS:owner}:{}),
     GRANT_ENVIRONMENT:target.environment,GRANT_PROVIDER:target.provider,GRANT_PUBLIC_KEY:target.issuer,
     GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d},
     {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts-test"},ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102")},
@@ -159,6 +162,7 @@ async function run(scenario){
         assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM catalog_grants").first()).n,0);
         const row=await db.prepare(invitation.check).first();
         assert.equal(row.device,proof.device);assert.equal(row.state,"used");
+        if(timed&&proof.action==="check")await windowTest.open(proof.device);
       }else if(url===audience){
         assert.equal(req.method,"GET");assert(req.headers.authorization?.startsWith("Bearer sk1."));
         sequence.push("read");
@@ -171,7 +175,7 @@ async function run(scenario){
         }
         reply=await read();
         assert.equal(reply.status,inFlight?403:200);
-        if(live){
+        if(live&&(!repeat||calls===2)){
           if(recovering||scenario==="logout"||scenario.startsWith("provider-"))assert.equal((await phonePost("logout",{})).signed_out,true);
           if(scenario==="sessions"){
             const other=await otherSession(false);
@@ -187,7 +191,9 @@ async function run(scenario){
             assert.equal((await db.prepare("SELECT revoked FROM devices WHERE owner=?").bind(owner).first()).revoked,0);
             assert.equal((await db.prepare("SELECT revoked FROM sessions WHERE session_hash=?").bind(session_hash).first()).revoked,0);
           }
-          if(mobile){
+          if(timed){
+            await windowTest.stop();
+          }else if(mobile){
             await invitation.withdraw(enrollment.device);
           }else if(scenario==="device"||invitation){
             const row=await db.prepare(deviceSql("revoke")).first();
@@ -206,12 +212,13 @@ async function run(scenario){
       }else{
         assert.equal(req.method,"POST");
         assert.equal(req.headers["content-type"],"application/json");assert(!req.headers.authorization);
-        const path=url===site+"/v1/grants/request"?"request":"collect";
+        const submit=timed?"window-request":"request";
+        const path=url===site+"/v1/grants/"+submit?submit:"collect";
         assert.equal(url,site+"/v1/grants/"+path);sequence.push(path);
         const bytes=[];for await(const chunk of req)bytes.push(chunk);
         const body=Buffer.concat(bytes);
         assert.equal(Number(req.headers["content-length"]),body.length);
-        if(path==="request"){
+        if(path===submit){
           const {claim,public_key}=JSON.parse(body);
           assert.equal(claim.owner,owner);
           enrollment={site,owner,device:claim.device,public_key};
@@ -224,8 +231,10 @@ async function run(scenario){
             assert.equal(row.device,enrollment.device);
           }else await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,claim.device,public_key).run();
         }
-        reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
-        if(path==="collect"&&sequence.length===3){
+        if(timed&&path===submit){
+          ({reply,code}=await windowTest.issue(JSON.parse(body)));
+        }else reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
+        if(!timed&&path==="collect"&&sequence.length===3){
           const claim=await phonePost("grants/next",{});
           assert.deepEqual(claim.target,target);
           const message=["devkey.cloud.catalog.request.v1",site,owner,claim.device,claim.ticket,claim.issued,resource].join("\n");
@@ -278,6 +287,7 @@ async function run(scenario){
       res.end(reply.body);
     }catch(e){
       failed=true;
+      if(timed)console.error("window fixture",e.stack?.match(/window[.]cjs:(\d+)/)?.[1]||"",typeof e.actual==="number"?e.actual:"");
       console.error("isolated bridge failed",scenario,sequence.join(","),e.code||e.name,e.cause?.code||"",e.stack?.match(/check[.]cjs:(\d+)/)?.[1]||"");
       if(res.headersSent)res.destroy();
       else {res.writeHead(500);res.end()}
@@ -300,10 +310,12 @@ async function run(scenario){
     const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
     const user=await phonePost("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},true);
     assert.equal(user.account_id,owner);
-    if(mobile) invitation=await require("./phone-invite.cjs")({
+    if(timed) windowTest=await require("./window.cjs")({cli,ui,db,site,owner,target,resource,invitation,otherSession,receive,secret,session_id,b64,hash});
+    else if(mobile) invitation=await require("./phone-invite.cjs")({
       ui,db,site,owner,target,resource,invitation,otherSession,receive,secret,session_id,b64,hash
     });
     else if(inviting||scenario==="device"){
+      assert.equal((await receive(site+"/v1/grants/window-request",{method:"POST",body:"{}"})).status,404);
       const disabled=await receive(site+"/v1/grants/invite",{method:"POST",body:"{}",
         headers:{authorization:"Bearer "+secret,"content-type":"application/json","cf-connecting-ip":"192.0.2.17"}});
       assert.equal(disabled.status,404);
@@ -321,19 +333,19 @@ async function run(scenario){
     }
     const child=spawn("cargo",["test","--manifest-path",resolve(__dirname,"Cargo.toml"),"--offline","--locked",
       "grant_client_with_packaged_workers","--","--ignored","--nocapture"],{
-      env:{...process.env,DEVKEY_GRANT_TEST_CASE:mobile?"invite":scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
-        DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:100000});
+      env:{...process.env,DEVKEY_GRANT_TEST_CASE:mobile?"invite":scenario,DEVKEY_WINDOW_REPEAT:repeat?"yes":"no",DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
+        DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:repeat?310000:100000});
     if(invitation)child.stdin.end(invitation.code);
     let output="";
     for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
     const [exitCode]=await once(child,"close");
     assert.equal(exitCode,0,"Rust transport test failed after "+sequence.join(","));
-    assert.deepEqual(sequence,approve?["health","request","collect","collect","read"]:["health","request","collect","collect"]);
+    assert.deepEqual(sequence,repeat?["health","window-request","collect","read","window-request","collect","read"]:timed?["health","window-request","collect","read"]:approve?["health","request","collect","collect","read"]:["health","request","collect","collect"]);
     assert.equal(failed,false);
     assert.equal(deniedAfterRevocation,live&&approve);
-    assert.equal(calls,Number(approve));
+    assert.equal(calls,repeat?2:Number(approve));
     const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
-    assert.equal(row.state,approve&&scenario!=="ticket"?"collected":"denied");
+    assert.equal(row.state,approve&&!timed&&scenario!=="ticket"?"collected":"denied");
     assert(output.includes("Verified Rust client through both packaged Workers."));
     assert(output.includes("核对码 "+code));
     assert(!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));
@@ -342,7 +354,9 @@ async function run(scenario){
     else console.log("Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.");
   }finally{server.close();await runtime.dispose()}
 }
-if(mode==="--enrollment"){
+if(repeat||mode==="--window"){
+  run("window").catch(e=>{console.error(e);process.exitCode=1});
+}else if(mode==="--enrollment"){
   run("invite").then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--reviewed"){
   require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})

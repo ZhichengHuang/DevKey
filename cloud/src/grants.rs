@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 pub mod enrollment;
 pub mod invitations;
+pub mod windows;
 
 pub const REVIEW: u64 = 180;
 pub const LIFETIME: u64 = 60;

@@ -23,7 +23,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -246,6 +246,7 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [mode] if mode == "window-schema" => Ok(grants::windows::SCHEMA.into()),
         [mode] if mode == "invite-schema" => Ok(read::enroll::SCHEMA.into()),
         [mode, path] if mode == "invite" => {
             let profile: Profile = decode(&bounded(io::stdin().lock())?)?;
@@ -333,9 +334,17 @@ fn run() -> Result<String> {
             if (tail.is_empty()
                 && matches!(
                     mode.as_str(),
-                    "init" | "public" | "read" | "request" | "status" | "join" | "device-status"
+                    "init"
+                        | "public"
+                        | "read"
+                        | "read-window"
+                        | "request"
+                        | "status"
+                        | "join"
+                        | "device-status"
                 ))
-                || (mode == "read" && tail == ["--gateway-report"])
+                || (matches!(mode.as_str(), "read" | "read-window")
+                    && tail == ["--gateway-report"])
                 || (mode == "wait"
                     && (tail.len() == 1 || (tail.len() == 2 && tail[1] == "--gateway-report")))
                 || (mode == "request-text" && tail.len() == 2) =>
@@ -377,7 +386,10 @@ fn run() -> Result<String> {
                     text: text.to_string(),
                 };
                 read::paid(&profile, &key, read::Transport::default(), generation)
-            } else if matches!(mode.as_str(), "read" | "request" | "wait" | "status") {
+            } else if matches!(
+                mode.as_str(),
+                "read" | "read-window" | "request" | "wait" | "status"
+            ) {
                 read::catalog::run(dir, &profile, &key, read::Transport::default(), mode, tail)
             } else {
                 serde_json::to_string(&Enrollment::new(&profile, &key)?).map_err(|_| INVALID)

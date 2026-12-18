@@ -60,6 +60,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 多个项目可选用 source/docs/codex-plugin.md 中的本地插件。插件只提供操作说明，需另行绑定。安装时保留已核实的 source 目录。
 
+可选的五分钟环境授权仅面向指定的已登记客户端。默认关闭，需独立建表、配置 GRANT_WINDOWS 名单、开启精确路径并使用实时网关。详见 source/deploy/grant/README.md。普通申请仍逐次批准。恢复副本须移除 catalog_windows。
+
 独立测试网关的模型列表申请支持 request、status 和 wait。遇到断线先在原设备用 status 查本地进度，按 source/deploy/grant/README.md 核对原编号。wait 在获批后会执行读取。此流程不用于计费文本。
 
 独立工具包中的 devkey-grant 可以生成五种云开发环境的安装计划。参阅 source/deploy/grant/README.md。插件入口为 `$devkey:cloud-setup`。Linux 脚本只安装固定版本的客户端和公开路由，不授予 Mac 管理权限。
