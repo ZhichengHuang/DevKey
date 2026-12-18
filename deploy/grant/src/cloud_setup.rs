@@ -81,6 +81,29 @@ pub(super) fn verify(profile: &Profile, key: &SigningKey, expected: &str) -> Res
     Ok(())
 }
 
+pub(super) const UNCONFIRMED: &str = "Could not confirm device registration. Check the site, account, device, enrollment endpoint and clock. No gateway request was made. Do not automatically enroll another device.";
+const NO_GATEWAY: &str = "Registration confirmed, but the gateway health response could not be verified. No grant requested.";
+
+// Explicit opt-in only. A successful local match does not imply enrollment.
+// Check the account first so an unconfirmed device never contacts a gateway.
+// Keep identity, signatures and the enrollment receipt out of diagnostic output.
+pub(super) fn probe(
+    profile: &Profile,
+    key: &SigningKey,
+    expected: &str,
+    http: read::Transport,
+) -> Result<String> {
+    verify(profile, key, expected).map_err(|_| CHANGED)?;
+    read::enroll::run(profile, key, http, false).map_err(|_| UNCONFIRMED)?;
+    read::gateway(profile, true, http).map_err(|_| NO_GATEWAY)?;
+    Ok(json!({
+        "localOnly":false,"identityMatched":true,"enrollmentChecked":true,
+        "enrollment":"active","gatewayHealth":"up","permissionChecked":false,
+        "grantRequested":false
+    })
+    .to_string())
+}
+
 pub(super) struct Options<'a> {
     platform: &'a str,
     revision: &'a str,
@@ -264,6 +287,31 @@ mod tests {
             let another = pin(raw.replace(from, to).as_bytes(), &owner, &device).unwrap();
             assert_eq!(verify(&p, &key, &another), Err(CHANGED));
         }
+    }
+
+    #[test]
+    fn probe_never_contacts_an_unpinned_site_or_device() {
+        let raw = example().to_string();
+        let owner = B64.encode([4; 32]);
+        let p: Profile = decode(route(raw.as_bytes(), Some(&owner)).unwrap().as_bytes()).unwrap();
+        let key = SigningKey::from_slice(&[9; 32]).unwrap();
+        let other = SigningKey::from_slice(&[8; 32]).unwrap();
+        let device = Enrollment::new(&p, &key).unwrap().device;
+        let pin = pin(raw.as_bytes(), &owner, &device).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let t = read::Transport {
+            loopback: Some(listener.local_addr().unwrap()),
+        };
+        assert_eq!(probe(&p, &other, &pin, t), Err(CHANGED));
+        assert_eq!(probe(&p, &key, "", t), Err(CHANGED));
+        let mut changed = p;
+        changed.site = "https://swapped.example.org".into();
+        assert_eq!(probe(&changed, &key, &pin, t), Err(CHANGED));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ fn now() -> Result<u64> {
         .as_secs())
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Transport {
     #[cfg(test)]
     pub loopback: Option<std::net::SocketAddr>,
@@ -687,25 +687,31 @@ mod tests {
         .unwrap();
         let key = SigningKey::random(&mut OsRng);
         let case = std::env::var("DEVKEY_GRANT_TEST_CASE").unwrap();
+        let http = Transport {
+            loopback: Some(addr),
+        };
+        let mut checked_pin = None;
         if case == "invite" || case == "window" {
             assert_eq!(profile.site, "https://accounts.example.org");
-            for join in [true, false] {
-                let result = enroll::run(
-                    &profile,
-                    &key,
-                    Transport {
-                        loopback: Some(addr),
-                    },
-                    join,
-                )
-                .unwrap();
-                let report: serde_json::Value = decode(result.as_bytes()).unwrap();
-                assert_eq!(report["state"], if join { "joined" } else { "active" });
-                assert_eq!(
-                    report["device"],
-                    Enrollment::new(&profile, &key).unwrap().device
-                );
-            }
+            let result = enroll::run(&profile, &key, http, true).unwrap();
+            let report: serde_json::Value = decode(result.as_bytes()).unwrap();
+            let e = Enrollment::new(&profile, &key).unwrap();
+            assert_eq!(report["state"], "joined");
+            assert_eq!(report["device"], e.device);
+            let route = serde_json::json!({"site":profile.site,"target":profile.target});
+            let pin =
+                cloud_setup::pin(route.to_string().as_bytes(), &profile.owner, &e.device).unwrap();
+            let probe = cloud_setup::probe(&profile, &key, &pin, http).unwrap();
+            let view: serde_json::Value = decode(probe.as_bytes()).unwrap();
+            assert_eq!(
+                view,
+                serde_json::json!({
+                    "localOnly":false,"identityMatched":true,"enrollmentChecked":true,
+                    "enrollment":"active","gatewayHealth":"up","permissionChecked":false,
+                    "grantRequested":false
+                })
+            );
+            checked_pin = Some(pin);
         }
         if let Some(scenario) = case.strip_prefix("paid-") {
             let model = if profile.target.provider == "openrouter" {
@@ -813,16 +819,11 @@ mod tests {
             println!("Verified recovery step.");
             return;
         }
-        let check = gateway(
-            &profile,
-            true,
-            Transport {
-                loopback: Some(addr),
-            },
-        )
-        .unwrap();
+        let check = gateway(&profile, checked_pin.is_none(), http).unwrap();
         let view: serde_json::Value = decode(check.as_bytes()).unwrap();
-        assert_eq!(view["health"], "up");
+        if checked_pin.is_none() {
+            assert_eq!(view["health"], "up");
+        }
         assert!(view["token"].is_null() && view["routes"] == serde_json::json!([]));
         assert_eq!(view["configuredRoute"]["url"], profile.target.audience());
         let report = case != "snapshot";
@@ -893,6 +894,15 @@ mod tests {
                 assert_eq!(ids.unwrap(), r#"["sample-v1"]"#)
             }
             _ => panic!("unknown test case"),
+        }
+        if case == "invite" {
+            let pin = checked_pin.unwrap();
+            assert!(cloud_setup::verify(&profile, &key, &pin).is_ok());
+            assert_eq!(
+                cloud_setup::probe(&profile, &key, &pin, http),
+                Err(cloud_setup::UNCONFIRMED)
+            );
+            println!("Verified pinned probe before and after device revocation.");
         }
         println!("Verified Rust client through both packaged Workers.");
     }

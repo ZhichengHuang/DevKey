@@ -144,6 +144,7 @@ async function run(scenario){
         assert.equal(req.method,"GET");
         assert(!req.headers.authorization&&!req.headers.cookie&&!req.headers["x-api-key"]);
         assert.equal(sequence.length,0);
+        if(invitation)assert.deepEqual(registration,["join","check"]);
         sequence.push("health");
         reply=await receive(url,{headers});
         assert.deepEqual(JSON.parse(reply.body),{service:"devkey-gateway",version:1});
@@ -157,12 +158,18 @@ async function run(scenario){
         const proof=JSON.parse(body);
         registration.push(proof.action);
         reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
-        assert.equal(reply.status,200);
         assert(!reply.body.includes(invitation.seed));
-        assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM catalog_grants").first()).n,0);
         const row=await db.prepare(invitation.check).first();
         assert.equal(row.device,proof.device);assert.equal(row.state,"used");
-        if(timed&&proof.action==="check")await windowTest.open(proof.device);
+        if(registration.length===3){
+          assert(!timed&&deniedAfterRevocation);
+          assert.equal(proof.action,"check");
+          assert.equal(reply.status,403);
+        }else{
+          assert.equal(reply.status,200);
+          assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM catalog_grants").first()).n,0);
+          if(timed&&proof.action==="check")await windowTest.open(proof.device);
+        }
       }else if(url===audience){
         assert.equal(req.method,"GET");assert(req.headers.authorization?.startsWith("Bearer sk1."));
         sequence.push("read");
@@ -277,8 +284,9 @@ async function run(scenario){
         assert.equal(reply.status,403);
         res.writeHead(403);res.end("denied");return;
       }
-      assert.equal(reply.status,inFlight&&url===audience?403:200);
-      if(reply.status===403)assert.equal(reply.body.toString("utf8"),"denied");
+      const revokedCheck=url===site+"/v1/grants/enroll"&&registration.length===3;
+      assert.equal(reply.status,revokedCheck||(inFlight&&url===audience)?403:200);
+      if(reply.status===403)assert.equal(reply.body.toString("utf8"),revokedCheck?"Account or session unavailable":"denied");
       else assert.equal(reply.type?.split(";")[0],"application/json");
       assert(reply.body.length>0);
       if(recovering&&({"recover-ack":2,"recover-pending":3,"recover-token":4,"recover-read":5})[scenario]===sequence.length){
@@ -351,6 +359,11 @@ async function run(scenario){
     assert(output.includes("核对码 "+code));
     assert(!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));
     if(invitation)assert(!output.includes(invitation.seed)&&!output.includes("dk1."));
+    if(invitation&&!timed){
+      assert.deepEqual(registration,["join","check","check"]);
+      assert(output.includes("Verified pinned probe before and after device revocation."));
+      console.log("Verified pinned client before and after revocation: "+scenario);
+    }
     if(live) console.log("Verified Native Shell and Rust live grant case: "+scenario);
     else console.log("Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.");
   }finally{server.close();await runtime.dispose()}

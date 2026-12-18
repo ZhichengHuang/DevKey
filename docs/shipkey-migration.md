@@ -53,7 +53,7 @@
 | pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
 | gateway | `$devkey:gateway` 只读查询本机测试池。独立客户端支持[六家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |
 | need | `$devkey:need` 显式申请一项已登记的操作，获批后停止。修改理由、执行和恢复另用综合入口。尚不能给整个云环境追加长期能力 |
-| cloud-setup | `$devkey:cloud-setup` 引导生成[五种平台安装计划](../deploy/grant/README.md#云开发环境)，Linux 初始化脚本固定版本并核对公开路由。已登记的客户端可用独立指纹检查设备、账号和完整路由后再申请或恢复。需另行登记客户端，缺少原版环境密钥、自动续期、各平台在线实测 |
+| cloud-setup | `$devkey:cloud-setup` 引导生成[五种平台安装计划](../deploy/grant/README.md#云开发环境)，Linux 初始化脚本固定版本并核对公开路由。已登记的客户端可用独立指纹核对设备、账号和完整路由，再[联网核对登记和网关](../deploy/grant/README.md#联网核对登记和网关)。需另行登记客户端，缺少原版环境密钥、自动续期、各平台在线实测 |
 
 另见[插件执行脚本](https://github.com/chekusu/shipkey-agent-plugin/blob/b877c61e9cc47b3305494831db7303a4023a4843/plugins/shipkey/skills/shipkey/shipkey-agent.mjs)。它还包括为子进程准备临时授权环境、设置远程 MCP 和提交密钥池变更等命令。DevKey 的密钥池检查、请求签名和本地 Codex 配置只覆盖其中部分步骤。
 

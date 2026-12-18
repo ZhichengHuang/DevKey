@@ -101,6 +101,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(run(*prefix,"status")) == dict(localOnly=True,state="empty",canWait=False)
     for name in ["init","enroll","join","public","request-text","check-extra","invite"]:
         run(*prefix,name,fail=True)
+    run(*prefix,"probe","--gateway-report",fail=True)
     missing = work / "missing"
     for directory,expected in [(missing,binding),(second_dir,binding),(client_dir,""),(client_dir,resource),
                                (client_dir,binding+"x"),(client_dir,"DC1-"+binding[4:])]:
