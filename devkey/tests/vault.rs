@@ -1966,3 +1966,164 @@ fn pull_merge_rejects_conflicts_unsafe_files_and_unreviewed_placements() {
         "OTHER=CANARY"
     );
 }
+
+const PRIMARY_REFS: &str = "EXTRA=CANARY\nA_CANARY=\"op://Demo Vault/Sample Test API/sample-app-dev/A_CANARY\"\nKEY_NAME=\"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME\"\n";
+const COMPANION: &str = ".dev.vars";
+
+#[test]
+fn pull_companion_requires_explicit_existing_file_and_never_copies_local_values() {
+    use std::os::unix::fs::MetadataExt;
+    let (p, r) = merge_project(PRIMARY_REFS);
+    let file = p.0.join(COMPANION);
+    let primary = p.0.join(MERGE_FILE);
+    let dir = r.0.to_str().unwrap();
+    let apply = [
+        "pull-merge",
+        "dev",
+        COMPANION,
+        dir,
+        "--from",
+        MERGE_FILE,
+        "--shipkey-list",
+    ];
+    let check = [
+        "pull-merge-check",
+        "dev",
+        COMPANION,
+        dir,
+        "--from",
+        MERGE_FILE,
+    ];
+    let undo = ["pull-undo", "dev", COMPANION, dir, "--from", MERGE_FILE];
+    let input = MERGE_LIST.as_bytes();
+    p.run(&apply, input, false);
+    assert!(!file.exists());
+    let original = "# preserve\r\nPORT=8080\r\nexport KEY_NAME='' # local\r\n";
+    fs::write(&file, original).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let inode = fs::metadata(&file).unwrap().ino();
+    p.run(
+        &["pull-merge", "dev", COMPANION, dir, "--shipkey-list"],
+        input,
+        false,
+    );
+    let plan = [
+        "pull-merge-plan",
+        "dev",
+        COMPANION,
+        "--from",
+        MERGE_FILE,
+        "--shipkey-list",
+    ];
+    let report: Value = serde_json::from_slice(&p.run(&plan, input, true).stdout).unwrap();
+    assert_eq!(report["companionOf"], MERGE_FILE);
+    assert_eq!(report["primaryChecked"], true);
+    assert_eq!(report["fillPositions"], json!([2]));
+    assert_eq!(report["appendPositions"], json!([1]));
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    p.run(&apply, input, true);
+    let merged = fs::read_to_string(&file).unwrap();
+    assert!(merged.starts_with("# preserve\r\nPORT=8080\r\nexport KEY_NAME=\"op://"));
+    assert!(merged.contains("\" # local\r\nA_CANARY=\"op://"));
+    assert!(!merged.contains("EXTRA="));
+    assert_eq!(fs::read_to_string(&primary).unwrap(), PRIMARY_REFS);
+    assert_eq!(
+        fs::read_to_string(r.0.join("DevKey.swap")).unwrap(),
+        original
+    );
+    p.refuses(&["pull-undo", "dev", COMPANION, dir]);
+    fs::write(&file, format!("{merged}OTHER=local\n")).unwrap();
+    p.refuses(&check);
+    p.refuses(&undo);
+    fs::write(&file, &merged).unwrap();
+    // Once the companion is written its undo doesn't depend on the primary.
+    fs::remove_file(&primary).unwrap();
+    let verified = p.check(&check);
+    assert_eq!(verified["checked"], true);
+    assert_eq!(verified["primaryChecked"], false);
+    // A subsequent Wrangler project must not interpret this as a primary backup.
+    let marker = p.0.join("wrangler.toml");
+    fs::write(&marker, "").unwrap();
+    p.refuses(&["pull-undo", "dev", COMPANION, dir]);
+    p.refuses(&undo);
+    fs::remove_file(marker).unwrap();
+    assert_eq!(p.check(&undo)["restored"], true);
+    assert_eq!(fs::metadata(&file).unwrap().ino(), inode);
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    assert!(!primary.exists());
+    p.refuses(&undo);
+}
+
+#[test]
+fn pull_companion_refuses_wrong_primary_unverified_references_links_and_conflicts() {
+    let (p, r) = merge_project(PRIMARY_REFS);
+    let dir = r.0.to_str().unwrap();
+    let primary = p.0.join(MERGE_FILE);
+    let file = p.0.join(COMPANION);
+    let original = "KEY_NAME=\n";
+    fs::write(&file, original).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let refuse = |target: &str, source: &str, list: &str| {
+        p.run(
+            &[
+                "pull-merge",
+                "dev",
+                target,
+                dir,
+                "--from",
+                source,
+                "--shipkey-list",
+            ],
+            list.as_bytes(),
+            false,
+        );
+        assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    };
+    for source in [
+        COMPANION,
+        ".env.production.local",
+        "./.env.development.local",
+        "../other",
+    ] {
+        refuse(COMPANION, source, MERGE_LIST);
+    }
+    for target in [MERGE_FILE, "./.dev.vars", ".dev.vars.production"] {
+        refuse(target, MERGE_FILE, MERGE_LIST);
+    }
+    refuse(
+        COMPANION,
+        MERGE_FILE,
+        &MERGE_LIST.replace(".dev)", ".prod)"),
+    );
+    for text in [
+        original.to_string(),
+        PRIMARY_REFS.replace("-dev/", "-prod/"),
+        format!("{PRIMARY_REFS}KEY_NAME=CANARY\n"),
+    ] {
+        fs::write(&primary, text).unwrap();
+        refuse(COMPANION, MERGE_FILE, MERGE_LIST);
+    }
+    fs::write(&primary, PRIMARY_REFS).unwrap();
+    fs::set_permissions(&primary, fs::Permissions::from_mode(0o644)).unwrap();
+    refuse(COMPANION, MERGE_FILE, MERGE_LIST);
+    fs::set_permissions(&primary, fs::Permissions::from_mode(0o600)).unwrap();
+    for marker in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"] {
+        fs::write(p.0.join(marker), "").unwrap();
+        refuse(COMPANION, MERGE_FILE, MERGE_LIST);
+        fs::remove_file(p.0.join(marker)).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    fs::write(&file, "KEY_NAME=CANARY").unwrap();
+    refuse(COMPANION, MERGE_FILE, MERGE_LIST);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "KEY_NAME=CANARY");
+    fs::write(&file, original).unwrap();
+    for path in [&file, &primary] {
+        let saved = path.with_extension("original");
+        fs::rename(path, &saved).unwrap();
+        symlink(&saved, path).unwrap();
+        refuse(COMPANION, MERGE_FILE, MERGE_LIST);
+        fs::rename(saved, path).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&primary).unwrap(), PRIMARY_REFS);
+}

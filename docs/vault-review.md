@@ -172,7 +172,7 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 默认输入同上文单环境 SecretRef JSON。也可在命令末尾加 --shipkey-list，输入完整的单环境分组文本。文本不含库名，需要另行核实。不要直接把解密条目传给 DevKey。处理前应独立核实清单完整、来源可信、上游命令已成功退出。清单中的字段必须与本地配置完全一致，缺失、错放、重复及额外字段都会阻止创建。
 - 只在本人信任的项目根目录操作。先确认 Git 忽略目标文件，核对变量名、实际项目和环境，停止会自动读取文件的开发进程。只写入权限为 0600 的带引号 1Password 引用。开发工具可能将引用作为普通字符串使用，解析前请另行确认官方客户端和账号。核对时会读取已有目标内容，可能在内存中接触已有明文，不输出文件内容。
 - 如果目标已存在，计划和创建返回非零。已生成文件可直接用 pull-check 核对，其他文件可用 inspect 诊断。这三条命令不会替换、合并、清理文件或写入 .envrc。已有文件需要补齐引用时用[独立的合并命令](#合并已有环境文件并撤销)。回退时先停用引用，确认目标仍是本次创建的版本后再将其移出项目。项目没有加锁，其他编辑器可能同时修改配置。
-- 本功能不写入明文、不同步额外的 .dev.vars，也不为 Bitwarden 生成内联引用。Bitwarden 可用 vault refs 准备字段清单。原版对照使用两个清单脚本覆盖 12 种目标选择和 624 个虚构引用，未使用真实账号。
+- 默认只处理主文件。已有的额外 .dev.vars 可[单独补齐](#补齐已有的-devvars)。本功能不写入明文，也不为 Bitwarden 生成内联引用。Bitwarden 可用 vault refs 准备字段清单。原版对照使用两个清单脚本覆盖 12 种目标选择和 624 个虚构引用，未使用真实账号。
 
 ## 合并已有环境文件并撤销
 
@@ -213,9 +213,39 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 4. **恢复目录包含整个原始文件，可能有其他明文密钥**。DevKey.swap 是原件，DevKey.check 是私有完整性摘要。合并后的项目文件也会保留未配置项。不要上传或粘贴其中任何内容。校验摘要不能防御同用户下的恶意程序。输出报告仅含目标文件名、位置与统计，不核验实际密钥。若命令中断或失败，可能已经交换。请保留两处文件，不要自动再次写入。
 5. pull-merge-check 和 pull-undo 无需清单或真实库连接。它们从原件重新计算合并结果，核对项目及恢复目录身份、配置、环境、两份文件和校验摘要。若检查通过且需要撤销，再执行 pull-undo。撤销后项目恢复原件，DevKey.swap 保存合并版本。重复撤销会拒绝。若任一文件、配置或项目类型已经变化或只写入部分恢复文件，停止自动处理，先私下核对两份内容和独立备份，避免丢失合并后的编辑。检查只确认文件状态，无法证明未发生过中断或应用已经重新加载配置。
 
+### 补齐已有的 .dev.vars
+
+项目根目录没有 Wrangler 配置，但另一个工具仍会加载已有的 .dev.vars 时，可以在主文件准备好后单独补齐该文件。它的文件名没有环境后缀。**先确认本地工具应该使用哪个环境**，特别是 prod 环境的引用可能指向生产密钥。不要把不同环境的引用混在同一文件。
+
+以下完整示例只用虚构字段，适用于普通用户。两个环境文件均在临时目录。最后一条命令恢复原始 .dev.vars。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  lab="$(mktemp -d)"
+  mkdir "$lab/project" "$lab/recovery"
+  cd "$lab/project"
+  primary=.env.development.local
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Sample":{"fields":["FIRST"]}}}' >shipkey.json
+  printf '%s\n' '[{"vault":"Demo Vault","provider":"Sample","project":"demo","env":"dev","field":"FIRST"}]' >names.json
+  printf '%s\n' 'PORT=8080' 'FIRST=' >.dev.vars
+  "$helper" vault pull-refs dev "$primary" <names.json
+  "$helper" vault pull-merge-plan dev .dev.vars --from "$primary" <names.json
+  "$helper" vault pull-merge dev .dev.vars "$lab/recovery" --from "$primary" <names.json
+  "$helper" vault pull-merge-check dev .dev.vars "$lab/recovery" --from "$primary"
+  "$helper" vault pull-undo dev .dev.vars "$lab/recovery" --from "$primary"
+)
+```
+
+- 计划和合并要求主文件名与环境匹配，两个文件都已存在且符合上面的安全要求。主文件中每个受管字段都必须已经是预期引用。只按配置生成引用，主文件的其他赋值不会复制到目标。报告显示 companionOf 和 primaryChecked。若输入上游分组文本，在 --from 参数之后加 --shipkey-list。
+- 主文件和 .dev.vars 分两次处理，分别核对并使用独立恢复目录。不会自动创建额外的 .dev.vars。项目根目录有 Wrangler 配置时，请使用上表所列的主文件流程。
+- 检查与撤销只核对 .dev.vars 和对应的恢复记录，primaryChecked 为 false。即使主文件已移动或修改，也能单独撤销。项目配置、类型或 .dev.vars 内容发生变化时拒绝自动恢复。不要把一份文件的备份用于另一个文件。
+
 ### 对照原版 pull
 
-[离线脚本](../checks/vault-selection.py)覆盖 12 次合并和撤销，包括 312 个空值、156 个已有正确引用和 156 个缺失字段。另用 [原版命令对照脚本](../checks/shipkey-pull.py) 在与上文兼容性验证相同的隔离环境执行。脚本只给测试客户端提供虚构名称和合成常量，关闭附加 .envrc 与 .dev.vars 同步。分别对照 12 次新建和 12 次已有文件合并，检查文件目标、0600 权限、保留的普通赋值、字段名和引用位置，再撤销 DevKey 的合并。两边写入的内容和追加顺序可以不同。此测试不需要也不验证真实密钥库登录。
+[离线脚本](../checks/vault-selection.py)覆盖 12 次合并和撤销，包括 312 个空值、156 个已有正确引用和 156 个缺失字段。另用 [原版命令对照脚本](../checks/shipkey-pull.py) 在与上文兼容性验证相同的隔离环境执行。脚本只给测试客户端提供虚构名称和合成常量，主文件测试关闭附加 .envrc 与 .dev.vars 同步。分别对照 12 次新建和 12 次已有文件合并，检查文件目标、0600 权限、保留的普通赋值、字段名和引用位置，再撤销 DevKey 的合并。另在 dev、test_2、prod 打开原版附加 .dev.vars 同步，分别测试文件缺失和文件已有两种情况，核对 156 个字段位置、权限和独立撤销。两边写入的内容和追加顺序可以不同。此测试不需要也不验证真实密钥库登录。
 
 ```sh
 python3 -I checks/shipkey-pull.py /absolute/path/to/devkey /absolute/path/to/bun /absolute/path/to/shipkey

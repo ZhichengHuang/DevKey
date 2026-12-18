@@ -64,7 +64,9 @@ import {pullCommand} from "./src/commands/pull.ts";
 await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-vars",
                               process.env.REPO], {from:"user"});
 """
-        total = 0
+        with_companion = pull.replace(', "--no-dev-vars"', '')
+        assert with_companion != pull
+        total = companions = 0
         for stage in checks["STAGES"]:
             for index, marker in enumerate((None, "wrangler.toml", "wrangler.json", "wrangler.jsonc")):
                 upstream = root / f"{stage}-{index}-upstream"
@@ -120,10 +122,36 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                 assert sorted(line.split("=", 1)[1] for line in managed) == sorted(
                     f'"{uri}"' for uri in locations)
                 assert stat.S_IMODE(plain.stat().st_mode) == stat.S_IMODE(refs.stat().st_mode) == 0o600
+                if not marker:
+                    # ShipKey updates a pre-existing secondary .dev.vars only.
+                    # Leave the primary merged so DevKey can verify its scope.
+                    pair = [upstream / ".dev.vars", project / ".dev.vars"]
+                    reference(with_companion, upstream, stage)
+                    assert not any(file.exists() for file in pair)
+                    for file in pair:
+                        file.write_text(initial)
+                        file.chmod(0o600)
+                    paths.write_text("")
+                    reference(with_companion, upstream, stage)
+                    assert sorted(paths.read_text().splitlines()) == sorted(locations)
+                    backup = root / f"secondary-{stage}"
+                    backup.mkdir(mode=0o700)
+                    flags = [stage, ".dev.vars", str(backup), "--from", target]
+                    main_bytes = refs.read_bytes()
+                    changed = call(project, ["pull-merge", *flags], listing)
+                    assert changed["primaryChecked"] and changed["companionOf"] == target
+                    assert call(project, ["pull-merge-check", *flags], None)["checked"]
+                    assert pair[0].read_text().splitlines() == plain.read_text().splitlines()
+                    assert pair[1].read_bytes() == main_bytes
+                    assert all(stat.S_IMODE(file.stat().st_mode) == 0o600 for file in pair)
+                    assert call(project, ["pull-undo", *flags], None)["restored"]
+                    assert pair[1].read_text() == initial and refs.read_bytes() == main_bytes
+                    companions += len(locations)
                 assert call(project, ["pull-undo", *args], None)["restored"]
                 assert refs.read_text() == initial
                 total += len(locations)
-        assert total == 624
+        assert total == 624 and companions == 156
+        print("Compared three existing .dev.vars files, 156 placements and independent undo. No absent companion was created.")
         print("Compared 12 real ShipKey pull invocations with simulated op and 624 reference placements.")
         print("Compared 12 more ShipKey pull merges and 624 placements, then restored every original.")
         print("Targets, field names and 0600 permissions agree. Synthetic literals differ from DevKey references.")

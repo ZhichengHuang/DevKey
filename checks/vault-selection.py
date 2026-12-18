@@ -173,6 +173,34 @@ def verify_pull(helper, root, env, inventory, detect=None):
         after += [f'{k}="{v}"' for k, v in ordered[26:]]
         assert dest.read_bytes() == ("\r\n".join(after) + "\r\n").encode()
         assert (recovery / "DevKey.swap").read_bytes() == before
+        if not marker:
+            companion = work / ".dev.vars"
+            companion.write_bytes(b"# keep\nUNRELATED=other\n")
+            companion.chmod(0o600)
+            saved = root / "secondary"
+            saved.mkdir(mode=0o700)
+            primary = dest.read_bytes()
+            for action in ("pull-merge-plan", "pull-merge", "pull-merge-check", "pull-undo"):
+                plan = action == "pull-merge-plan"
+                args = [action, env, ".dev.vars"]
+                if not plan:
+                    args.append(str(saved))
+                needs_names = plan or action == "pull-merge"
+                result = subprocess.run([helper, "vault", *args, "--from", target], cwd=work,
+                                        input=data if needs_names else b"", env={}, capture_output=True,
+                                        timeout=10, check=True)
+                report = json.loads(result.stdout)
+                assert not result.stderr and all(w not in result.stdout for w in
+                                                [b"DEMO_", b"CANARY", b"UNRELATED", b"op://"])
+                assert report["target"] == ".dev.vars" and report["companionOf"] == target
+                assert report["primaryChecked"] == needs_names and report["ready"]
+                assert report["appendPositions"] == list(range(1, 53))
+                assert dest.read_bytes() == primary
+                assert stat.S_IMODE(companion.stat().st_mode) == 0o600
+                content = "# keep\nUNRELATED=other\n"
+                if action in ("pull-merge","pull-merge-check"):
+                    content += "".join(f'{key}="{ref}"\n' for key, ref in ordered)
+                assert companion.read_bytes() == content.encode()
         for name, action in (("pull-merge-check", "checked"), ("pull-undo", "restored")):
             proc = subprocess.run([helper, "vault", name, env, target, str(recovery)], cwd=work,
                                   env={}, input=b"", capture_output=True, timeout=10, check=True)
@@ -200,6 +228,7 @@ if __name__ == "__main__":
                         f'  {r["provider"]} ({r["project"]}.{r["env"]})\n    · {r["field"]}\n'
                         for r in rows)
                     verify_all(binary, Path(d), kind, rows, text.encode())
+    print("Verified independent .dev.vars merges and undo for 156 references across three environments.")
     print("Verified 12 reversible merges with 312 empty, 156 matching and 156 missing fields.")
     print("Verified 12 pull destinations and 624 private 1Password references without vault access.")
     print("Verified 520 multi-project entries on both backends, including 208 out-of-scope entries.")

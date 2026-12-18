@@ -116,7 +116,7 @@ fn prepare(source: &[u8], expected: &Plan<'_>) -> Result<Change> {
 }
 
 fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Value, bool)> {
-    ensure!(target(env)? == file, FAIL);
+    let primary = target(env)?;
     let (config, backend) = active()?;
     ensure!(backend == Backend::Op, FAIL);
     let expected = plan(&config, backend, env)?;
@@ -126,6 +126,22 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
     let (args, from_cli) = match args {
         [args @ .., flag] if !undo && !check && flag == "--shipkey-list" => (args, true),
         _ => (args, false),
+    };
+    // ShipKey can also update an existing .dev.vars when the root has no
+    // Wrangler marker. Pin both roles explicitly. Never derive a second write
+    // from a primary merge or accept a caller-selected source path.
+    let (args, companion) = match args {
+        [args @ .., flag, source] if flag == "--from" => {
+            ensure!(
+                file == ".dev.vars" && primary.starts_with(".env.") && *source == primary,
+                FAIL
+            );
+            (args, true)
+        }
+        _ => {
+            ensure!(primary == file, FAIL);
+            (args, false)
+        }
     };
     let recovery = match args {
         [] if inspect => None,
@@ -142,8 +158,26 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
     let exact = inventory
         .as_ref()
         .is_none_or(|list| list.unmatched.is_empty() && list.report["additionalEntries"] == 0);
-    let unchanged =
-        || target(env).is_ok_and(|s| s == file) && active().is_ok_and(|v| v.0 == config);
+    // Validate every configured reference, even if the primary already
+    // contained unrelated local assignments. Never copy those assignments.
+    // The recovery operation affects only the companion and must still work
+    // after the primary has been moved or edited.
+    let source = if companion && !check && !undo {
+        let input = load(&primary)?;
+        ensure!(input.mode == 0o600, FAIL);
+        let main = prepare(&input.bytes, &expected)?;
+        ensure!(main.matched == expected.assignments.len(), FAIL);
+        Some(input.bytes)
+    } else {
+        None
+    };
+    let unchanged = || {
+        target(env).is_ok_and(|s| s == primary)
+            && active().is_ok_and(|v| v.0 == config)
+            && source.as_ref().is_none_or(|bytes| {
+                load(&primary).is_ok_and(|input| input.mode == 0o600 && input.bytes == *bytes)
+            })
+    };
     ensure!(unchanged(), FAIL);
     let paths = recovery
         .map(|dir| Locations::open(Path::new("."), dir, file))
@@ -171,7 +205,11 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         if applicable {
             let mut hash = Sha256::new();
             hash.update(serde_json::to_vec(&json!([
-                "devkey.pull.merge.v1",
+                if companion {
+                    "devkey.pull.companion.v1"
+                } else {
+                    "devkey.pull.merge.v1"
+                },
                 inode(&p.project)?,
                 inode(&p.recovery)?,
                 file,
@@ -196,14 +234,16 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         ensure!(current.mode == 0o600 && current.bytes == original, FAIL);
     }
     ensure!(unchanged(), FAIL);
-    Ok((
-        json!({"target":file,"inventory":inventory.map(|v|v.report),"ready":applicable,
+    let mut report = json!({"target":file,"inventory":inventory.map(|v|v.report),"ready":applicable,
         "fillPositions":change.filled,"appendPositions":change.added,"conflictPositions":change.conflicts,
         "matchedReferences":change.matched,"changed":applicable && !inspect && !check,
         "checked":applicable && check,"restored":applicable && undo,
-        "vaultAccessed":false,"valuesVerified":false}),
-        applicable,
-    ))
+        "vaultAccessed":false,"valuesVerified":false});
+    if companion {
+        report["companionOf"] = json!(primary);
+        report["primaryChecked"] = json!(source.is_some());
+    }
+    Ok((report, applicable))
 }
 
 pub(in crate::scan::project::vault) fn run(

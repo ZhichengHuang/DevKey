@@ -66,7 +66,7 @@
 - [Rust 网关校验器](gateway/README.md) 支持 ShipKey sk1 令牌的受限子集，检查签名、期限、环境、服务与撤销记录。本地测试签发器支持显式授权续期和实时撤销。独立网关可选用[逐次签名查询](docs/grants.md#验证独立网关的实时状态)，状态服务不可用时拒绝访问。Mac 和 iPhone 可[暂停指定网关环境](docs/environments.md)，恢复需在 Mac 本机停服后操作。
 - [Git 提交前检查](docs/scan.md#检查-git-跟踪和忽略状态) 会标出已跟踪或未被忽略且可能含明文的环境文件，只显示编号和状态。
 - [本地环境配置检查](docs/scan.md) 可在普通用户终端运行 `devkey scan --compare .env.example .env`。按行定位缺项、重复项和可能的明文值。项目根目录执行 `devkey scan --project` 可检查子项目、GitHub Actions 引用、Wrangler 配置和相关依赖。默认只读且不输出变量名、原值及密钥库地址。可单独[生成含字段名的配置草稿](docs/scan.md#生成配置草稿)。
-- [1Password 与 Bitwarden](docs/vault.md) 可从正式 shipkey.json 生成分环境的引用文件或字段清单，检查本地文件是否匹配，并脱敏显示官方 CLI 报告的状态。支持[按模板选择字段、逐行检查引用及核对 ShipKey 清单](docs/vault-review.md)。这些映射和检查命令不从密钥库取回或同步实际值。
+- [1Password 与 Bitwarden](docs/vault.md) 可从正式 shipkey.json 生成分环境的引用文件或字段清单，检查本地文件是否匹配，并脱敏显示官方 CLI 报告的状态。支持[按模板选择字段、逐行检查引用及核对 ShipKey 清单](docs/vault-review.md)。无 Wrangler 配置的项目可[补齐已有 .dev.vars 中的 1Password 引用并单独撤销](docs/vault-review.md#补齐已有的-devvars)。这些映射和检查命令不从密钥库取回或同步实际值。
 - [多份环境文件的来源检查](docs/push.md)可用 `devkey vault push-plan dev .env .env.development.local` 定位覆盖和冲突。支持生成独立的引用或字段清单，保留原文件，不会自动上传原值。
 - [Mac 上核对 1Password 项目条目](docs/vault-review.md#在-mac-上核对-1password-项目条目)可按项目统计条目的匹配、缺失、归档、重名、大小写和类型差异。只查询元数据，真实账号待验收。
 - [Mac 上的 1Password 首次写入](docs/op-create.md)支持检查账号与库，再由操作者在终端确认并输入一个新值。只创建一条新记录，同名即停止。[替换已有单字段条目](docs/op-replace.md)需指定条目 ID，并分别确认读取完整条目和覆盖目标字段。仅使用虚构客户端验证了写入流程，尚未在真实账号上验收。
