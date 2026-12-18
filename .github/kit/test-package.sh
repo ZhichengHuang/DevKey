@@ -199,6 +199,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       read::tests::grant_client_limits_qualified_models_to_reviewed_provider \
       grants::tests::cloud_client_signature_and_pickup_cannot_cross_sites \
       grants::tests::cloud_catalog_token_is_strictly_scoped_and_time_bounded \
+      account::grants::tests::exact_lookup_rejects_swapped_claims_without_fallback_or_signing \
+      account::grants::tests::lookup_is_explicit_scope_bound_and_cleared_on_background \
       account::grants::tests::catalog_review_signs_exact_site_session_and_confirmation \
       account::grants::tests::catalog_review_drops_wrong_owner_background_expiry_and_swapped_ack \
       read::tests::grant_client_rejects_mismatched_identity_audience_and_expiry \
@@ -352,7 +354,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
-    grep -Fxq 'Verified 80 isolated account and catalog grant requests.' "$work/grants.log"
+    grep -Fxq 'Verified 97 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
@@ -755,6 +757,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"
   grep -Fq 'Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed' "$work/codex.log"
   for check in round_readback_is_private_and_expires_at_the_next_reservation \
+      lost_round_baseline_cannot_revive_after_settings_or_audit_recover \
       round_readback_distinguishes_history_from_current_baseline_and_permission \
       round_readback_rechecks_wake_expiry_and_journal_after_os_read \
       checks::ambiguous_round_stops_before_next_enable_and_attempts_cleanup; do

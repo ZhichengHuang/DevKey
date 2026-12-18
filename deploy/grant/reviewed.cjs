@@ -178,10 +178,16 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
             const message=["devkey.session.v1",site,"enroll",public_key,digest,timestamp].join("\n");
             const proof=sign("sha256",Buffer.from(message),pair.privateKey).toString("base64");
             await post("session",{timestamp,session_hash:digest,enroll:true,public_key,signature:proof},false,200);
-            const denied=await post("streams/next",{},true,403,b64(other));
+            const denied=await post("streams/next",{ticket:c.ticket},true,403,b64(other));
             assert(!denied.body.includes(prompt));
           }
           const claim=JSON.parse((await post("streams/next",{},true,200)).body);assert.deepEqual(claim,c);
+          const found=await post("streams/next",{ticket:c.ticket},true,200);
+          assert.deepEqual(JSON.parse(found.body),c);
+          for(const bad of [{ticket:b64(randomBytes(32))},{ticket:""},[c.ticket],{ticket:c.ticket,owner}]){
+            const rejected=await post("streams/next",bad,true,403);
+            assert(!rejected.body.includes(prompt));
+          }
           const result=spawnSync(ui,["account::grants::tests::catalog_worker_decision","--exact","--ignored","--nocapture"],
             {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim),
               DEVKEY_TEST_CATALOG_DECISION:scenario==="deny"?"deny":"approve"}});

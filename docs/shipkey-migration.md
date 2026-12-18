@@ -4,7 +4,7 @@
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
-相对上述基线，上游增加了[同名环境和密钥保管提示](https://github.com/chekusu/shipkey/compare/5f0f7d6...3eba713)以及[iOS 产品申请链接定位](https://github.com/chekusu/shipkey-ios/compare/4833ccf...bb01b91)，两项均待迁移。
+相对上述基线，上游增加了[同名环境和密钥保管提示](https://github.com/chekusu/shipkey/compare/5f0f7d6...3eba713)以及[iOS 产品申请链接定位](https://github.com/chekusu/shipkey-ios/compare/4833ccf...bb01b91)。DevKey 已支持[按编号查找云端模型申请](../deploy/grant/README.md#按编号查找待批申请)。原版产品令牌链接、同名环境和密钥保管提示仍待迁移。
 
 ## 从使用场景判断
 
@@ -35,7 +35,7 @@
 
 | ShipKey iOS 的入口 | DevKey 对应进度 |
 | --- | --- |
-| [授权、部署、设备配对、节点初始化四类 HTTPS 链接](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/ApprovalLink.swift) | [扫码核对 Mac](bridge.md#扫码连接-mac)可打开 DevKey 专用配对页，支持保存最多 8 条连接。另有[申请查找码](bridge.md#扫码查找指定申请)，只定位已配对 Mac 的待批申请。原版四类链接不能直接导入。发布审批另走离线流程 |
+| [授权、部署、设备配对、节点初始化四类 HTTPS 链接](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/ApprovalLink.swift) | [扫码核对 Mac](bridge.md#扫码连接-mac)可打开 DevKey 专用配对页，支持保存最多 8 条连接。云端模型列表和单次计费生成可在已登录站点[按完整编号查找待批申请](../deploy/grant/README.md#按编号查找待批申请)，查找与签名分开。另有[申请查找码](bridge.md#扫码查找指定申请)，只定位已配对 Mac 的待批申请。原版四类链接不能直接导入。发布审批另走离线流程 |
 | [系统 Passkey 和本机审批密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | [iOS 签名代码](../phone/src/enclave.rs)使用 Secure Enclave 和当前生物识别集合。缺少系统 Passkey 选择、第三方密码管理器作为签名来源，以及原版签发服务的挑战验证。真机生物识别待测 |
 | [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 支持[汇总最多 8 条 Mac 连接的申请](bridge.md#汇总多台-mac-的申请)，按连接查看数量和核对码，进入单条连接刷新后审批、[筛选未确认送达的决定](bridge.md#筛选未确认送达的决定)、核实最近决定和恢复结果。可选[切换时临时保留各连接的决定](bridge.md#切换连接时保留最近决定)，每条连接 8 项，最长 10 分钟。汇总不包含模型账号与离线发布。尚缺跨类型统一收件箱、完整历史、产品令牌审批和节点邀请安装 |
 | [登记、解除和移除其他设备](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/DeviceClient.swift) | [Mac 端撤销和换机](devices.md)已有流程。另可用 [iPhone 管理当前目标的客户端邀请](../deploy/grant/README.md#iphone-创建和撤销邀请)，支持[分页核对和撤销此前登记的设备](../deploy/grant/README.md#查看此前登记的设备)。手工登记和已归档记录仍由管理员处理。同一服务还不能用多部审批手机统一管理。注销账号会话不会解除 Mac 配对 |

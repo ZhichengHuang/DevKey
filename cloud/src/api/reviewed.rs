@@ -143,15 +143,15 @@ pub(super) async fn handle(
             receipt(c, "pending")
         }
         NEXT => {
-            if *body != b"{}" {
+            let Some(ticket) = catalog::next_ticket(&body) else {
                 return denied();
-            }
+            };
             let Some(p)=db.prepare("SELECT g.owner,g.device,g.ticket,g.issued,g.details FROM sessions s
               JOIN accounts a ON a.id=s.owner JOIN review_requests g ON g.owner=s.owner
               JOIN devices d ON d.owner=g.owner AND d.device=g.device JOIN review_access x ON x.owner=g.owner AND x.device=g.device
               WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
               AND a.disabled=0 AND d.revoked=0 AND x.enabled=1 AND g.state='pending' AND g.issued<=unixepoch()
-              AND g.expires>unixepoch() ORDER BY g.issued,g.device LIMIT 1").bind(&[hash.as_str().into()])?.first::<Pending>(None).await? else{return denied()};
+              AND g.expires>unixepoch() AND (?2='' OR g.ticket=?2) ORDER BY g.issued,g.device LIMIT 1").bind(&[hash.as_str().into(),ticket.as_str().into()])?.first::<Pending>(None).await? else{return denied()};
             let mut c = Claim {
                 owner: p.owner,
                 device: p.device,

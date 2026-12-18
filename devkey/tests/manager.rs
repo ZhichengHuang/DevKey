@@ -2567,13 +2567,48 @@ fn round_readback_distinguishes_history_from_current_baseline_and_permission() {
         if fault == "journal" {
             assert_eq!(fs::read_to_string(journal).unwrap(), "unexpected");
         }
-        if matches!(
-            fault,
-            "local" | "revoked" | "expired" | "manual" | "unaudited"
-        ) {
-            assert_eq!(task["grant"]["remaining"], 0);
-            assert_eq!(task["secondsLeft"], 0);
+        assert_eq!(task["grant"]["remaining"], 0, "{fault}");
+        assert_eq!(task["secondsLeft"], 0, "{fault}");
+        if matches!(fault, "changed" | "unknown" | "journal") {
+            assert_eq!(task["grant"]["state"], "revoked");
         }
+    }
+}
+
+#[test]
+fn lost_round_baseline_cannot_revive_after_settings_or_audit_recover() {
+    for fault in ["drift", "unreadable"] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let h = Fake::default();
+        let (mut m, s, t) = round_task(&dir, &d, h.clone());
+        let args = json!({"id":s.id,"callId":"first"});
+        m.local("a", "mac_perform", args.clone(), t).unwrap();
+        let receipt = m.local("a", "mac_restore_network", args, t).unwrap();
+        assert_eq!(receipt["remaining"], 2);
+        d.0.store(fault == "drift", Ordering::SeqCst);
+        d.1.store(fault == "unreadable", Ordering::SeqCst);
+        h.full.store(fault == "unreadable", Ordering::SeqCst);
+        let lost = m.local("a", "mac_current_task", json!({}), t).unwrap();
+        assert_eq!(lost["grant"]["state"], "revoked");
+        assert_eq!(d.0.load(Ordering::SeqCst), fault == "drift");
+        h.full.store(false, Ordering::SeqCst);
+        d.0.store(false, Ordering::SeqCst);
+        d.1.store(false, Ordering::SeqCst);
+        let again = m.local("a", "mac_current_task", json!({}), t).unwrap();
+        assert_eq!(again["lastRoundRestore"], receipt);
+        assert_eq!(again["baselineConfirmed"], false);
+        assert_eq!(again["grant"]["remaining"], 0);
+        assert!(
+            m.local(
+                "a",
+                "mac_perform",
+                json!({"id":s.id,"callId":"second","expectedRemaining":2}),
+                t
+            )
+            .is_err()
+        );
+        assert!(!d.0.load(Ordering::SeqCst));
     }
 }
 

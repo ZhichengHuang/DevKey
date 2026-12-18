@@ -92,17 +92,40 @@ impl Review {
         Ok(d)
     }
 }
+// No URL, host, account, secret or shortened check code in a lookup.
+// Paid requests use the original 43 characters, including any "cg-" that
+// happens to occur at the beginning of a random base64url ticket.
+fn lookup_ticket(input: &str, paid: bool) -> Option<&str> {
+    let value = input.trim();
+    let ticket = if paid {
+        value
+    } else {
+        value.strip_prefix("cg-")?
+    };
+    devkey_cloud::grants::id(ticket).then_some(ticket)
+}
+
 impl Session {
-    fn grant_request(&self, paid: bool, decision: Option<&Decision>) -> Result<HttpRequest> {
+    fn grant_request(
+        &self,
+        paid: bool,
+        decision: Option<&Decision>,
+        ticket: Option<&str>,
+    ) -> Result<HttpRequest> {
         ensure!(now() < self.expires, "expired");
         let kind = if paid { "streams" } else { "grants" };
         ensure!(
             decision.is_none_or(|d| d.claim.generation.is_some() == paid),
             "mixed scope"
         );
-        let (path, body) = match decision {
-            Some(d) => ("decide", serde_json::to_vec(d)?),
-            None => ("next", b"{}".to_vec()),
+        let (path, body) = match (decision, ticket) {
+            (Some(d), None) => ("decide", serde_json::to_vec(d)?),
+            (None, None) => ("next", b"{}".to_vec()),
+            (None, Some(id)) if devkey_cloud::grants::id(id) => (
+                "next",
+                serde_json::to_vec(&serde_json::json!({"ticket":id}))?,
+            ),
+            _ => anyhow::bail!("invalid lookup"),
         };
         Ok(
             HttpRequest::post(format!("{}/v1/{kind}/{path}", self.origin), body)
@@ -115,9 +138,52 @@ impl Panel {
         if self.busy.get() || lifecycle() != Lifecycle::Active || s.expires <= now() {
             return;
         }
+        match action {
+            Action::Lookup(_, epoch) | Action::CloseLookup(epoch) | Action::Decide(_, epoch)
+                if epoch != self.epoch.get() =>
+            {
+                return;
+            }
+            Action::OpenLookup | Action::CloseLookup(_) => {
+                self.inventory.set(None);
+                self.dismiss_grant();
+                self.confirm.set(None);
+                if action == Action::OpenLookup {
+                    self.lookup.set(Some(String::new()));
+                    self.info.set(format!("{}\n账号 {}", s.origin, s.id));
+                }
+                return;
+            }
+            _ => {}
+        }
         self.inventory.set(None);
-        if matches!(action, Action::NextGrant | Action::NextStream) {
-            let paid = action == Action::NextStream;
+        if matches!(
+            action,
+            Action::NextGrant | Action::NextStream | Action::Lookup(..)
+        ) {
+            let paid = matches!(action, Action::NextStream | Action::Lookup(true, _));
+            let wanted = if let Action::Lookup(..) = action {
+                let Some(input) = self.lookup.get() else {
+                    return;
+                };
+                let Some(ticket) = lookup_ticket(&input, paid) else {
+                    self.info.set(
+                        if paid {
+                            "请填写计费申请的完整 43 位编号。"
+                        } else {
+                            "请填写以 cg- 开头的完整授权编号。"
+                        }
+                        .into(),
+                    );
+                    return;
+                };
+                Some(ticket.to_owned())
+            } else {
+                if self.lookup.with(Option::is_some) {
+                    return;
+                }
+                None
+            };
             self.dismiss_grant();
             self.confirm.set(None);
             let epoch = self.epoch.get();
@@ -132,9 +198,15 @@ impl Panel {
             self.busy.set(true);
             self.launch(async move {
                 let next = async {
-                    let (status, body) = send(s.grant_request(paid, None)?).await?;
+                    let (status, body) =
+                        send(s.grant_request(paid, None, wanted.as_deref())?).await?;
                     ensure!(status == 200, "no pending catalog read");
-                    Review::load(&s, &body, now(), paid)
+                    let review = Review::load(&s, &body, now(), paid)?;
+                    ensure!(
+                        wanted.as_ref().is_none_or(|id| id == &review.claim.ticket),
+                        "wrong ticket"
+                    );
+                    Ok::<_, anyhow::Error>(review)
                 }
                 .await;
                 self.busy.set(false);
@@ -147,6 +219,10 @@ impl Panel {
                             .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
                         self.grant.set(Some(r));
                     }
+                    Err(_) if wanted.is_some() => self.info.set(
+                        "未找到匹配的待批申请。请核对本站、账号、类型、编号、有效期和服务版本。"
+                            .into(),
+                    ),
                     Err(_) => self.info.set(
                         if paid {
                             "没有计费申请，请核对本站登录和计费权限。"
@@ -159,7 +235,7 @@ impl Panel {
             });
             return;
         }
-        let Action::Decide(approve) = action else {
+        let Action::Decide(approve, _) = action else {
             return;
         };
         let Some(r) = self.grant.get() else { return };
@@ -186,7 +262,7 @@ impl Panel {
         self.launch(async move {
             let accepted = async {
                 let (status, body) =
-                    send(s.grant_request(d.claim.generation.is_some(), Some(&d))?).await?;
+                    send(s.grant_request(d.claim.generation.is_some(), Some(&d), None)?).await?;
                 ensure!(
                     status == 200 && body.trim_start().starts_with('{'),
                     "unknown result"
@@ -305,6 +381,10 @@ impl Panel {
     }
     pub(crate) fn dismiss_grant(self) {
         self.epoch.update(|n| *n = n.wrapping_add(1));
+        if self.lookup.with(Option::is_some) {
+            self.lookup.set(None);
+            self.info.set("已关闭申请查找。".into());
+        }
         if self.invitation.with(Option::is_some) {
             self.invitation.set(None);
             self.confirm.set(None);
@@ -340,8 +420,9 @@ impl Panel {
             self.grant
                 .with(|r| r.as_ref().is_some_and(|r| r.claim.generation.is_some()))
         };
+        let epoch = self.epoch.get();
         let choose = move |approve: bool| {
-            let action = Action::Decide(approve);
+            let action = Action::Decide(approve, epoch);
             button()
                 .p_3()
                 .items_center()
@@ -368,9 +449,9 @@ impl Panel {
                 let Some(s)=self.current.get() else{return String::new()};
                 let c=&r.claim;
                 if let Some(g)=&c.generation{
-                    return format!("计费生成 · 仅一次\n核对码 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.code(&s.origin),c.audience(),c.target.environment,g.model,g.max_tokens,c.owner,c.device,c.target.issuer,seconds.get())
+                    return format!("计费生成 · 仅一次\n申请 {}\n核对码 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.audience(),c.target.environment,g.model,g.max_tokens,c.owner,c.device,c.target.issuer,seconds.get())
                 }
-                format!("模型列表 · 测试池\n核对码 {}\n{}\n环境 {}\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.code(&s.origin),c.target.audience(),c.target.environment,c.owner,c.device,c.target.issuer,seconds.get())
+                format!("模型列表 · 测试池\n授权编号 cg-{}\n核对码 {}\n{}\n环境 {}\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.target.audience(),c.target.environment,c.owner,c.device,c.target.issuer,seconds.get())
             }))
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()).map(|g|format!("待发送的用户文本（仅供核对）\n{}",g.text)).unwrap_or_default())))
             .child(text(move||if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
@@ -427,6 +508,22 @@ mod tests {
         state: &str,
         reply_ticket: &str,
     ) -> (Headless, Arc<StubNetwork>) {
+        let (mut app, network) = ready(c, ack, ticket, state, reply_ticket);
+        app.press(if c.generation.is_some() {
+            "查看计费生成申请"
+        } else {
+            "查看云端模型申请"
+        })
+        .unwrap();
+        (app, network)
+    }
+    fn ready(
+        c: &Claim,
+        ack: &str,
+        ticket: &str,
+        state: &str,
+        reply_ticket: &str,
+    ) -> (Headless, Arc<StubNetwork>) {
         let mut cfg = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<GrantScreen>());
         cfg.clock = nsh_core::time::Clock::manual(std::time::UNIX_EPOCH);
         let mut pending = StubResponse::default();
@@ -463,16 +560,106 @@ mod tests {
         let mut app = Headless::start(cfg).unwrap();
         app.first_render().unwrap();
         app.pause_clock().unwrap();
-        app.press(if c.generation.is_some() {
-            "查看计费生成申请"
-        } else {
-            "查看云端模型申请"
-        })
-        .unwrap();
         (app, network)
     }
+    fn find(app: &mut Headless, paid: bool, ticket: &str) {
+        app.press("按编号查找申请").unwrap();
+        let input = if paid {
+            ticket.to_owned()
+        } else {
+            format!("cg-{ticket}")
+        };
+        app.type_text("text:授权编号或计费申请编号", &input)
+            .unwrap();
+        app.press(if paid {
+            "查找计费生成申请"
+        } else {
+            "查找模型列表授权"
+        })
+        .unwrap();
+    }
+    #[test]
+    fn exact_lookup_rejects_swapped_claims_without_fallback_or_signing() {
+        let mut c = claim();
+        let other = URL_SAFE_NO_PAD.encode([33; 32]);
+        for paid in [false, true] {
+            if paid {
+                c.generation = Some(devkey_cloud::grants::Generation {
+                    model: "demo-model".into(),
+                    text: "private test content".into(),
+                    max_tokens: 32,
+                });
+            }
+            let (mut app, net) = ready(&c, "approved", &c.ticket, "withdrawn", &c.ticket);
+            find(&mut app, paid, &other);
+            app.wait_for("未找到匹配的待批申请。请核对本站、账号、类型、编号、有效期和服务版本。")
+                .unwrap();
+            let screen = app.screen().texts().join("");
+            for hidden in [
+                &c.ticket,
+                &c.device,
+                "private test content",
+                "已核对，批准",
+                "拒绝申请",
+            ] {
+                assert!(!screen.contains(hidden));
+            }
+            let req = net.requests();
+            assert_eq!(req.len(), 1);
+            let HttpBody::Bytes(bytes) = &req[0].body else {
+                panic!()
+            };
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(bytes).unwrap(),
+                serde_json::json!({"ticket":other})
+            );
+            assert!(!req[0].url.contains(&other));
+        }
+    }
+    #[test]
+    fn lookup_is_explicit_scope_bound_and_cleared_on_background() {
+        let c = claim();
+        let id = format!("cg-{}", c.ticket);
+        assert_eq!(lookup_ticket(&id, false), Some(c.ticket.as_str()));
+        assert_eq!(lookup_ticket(&c.ticket, true), Some(c.ticket.as_str()));
+        assert_eq!(lookup_ticket(&id, true), None);
+        assert_eq!(lookup_ticket(&c.ticket, false), None);
+        for invalid in [
+            "",
+            &c.code(SITE),
+            &format!("{SITE}/{id}"),
+            &format!("{id}x"),
+            &format!("{id}?"),
+        ] {
+            assert_eq!(lookup_ticket(invalid, false), None);
+            assert_eq!(lookup_ticket(invalid, true), None);
+        }
+        let (mut app, net) = ready(&c, "approved", &c.ticket, "withdrawn", &c.ticket);
+        app.press("按编号查找申请").unwrap();
+        app.type_text("text:授权编号或计费申请编号", &id).unwrap();
+        app.press("查找计费生成申请").unwrap();
+        app.wait_for("请填写计费申请的完整 43 位编号。").unwrap();
+        app.set_environment("leave", |e| e.lifecycle = Lifecycle::Background)
+            .unwrap();
+        app.set_environment("return", |e| e.lifecycle = Lifecycle::Active)
+            .unwrap();
+        app.wait_for("按编号查找申请").unwrap();
+        app.press("按编号查找申请").unwrap();
+        app.press("查找模型列表授权").unwrap();
+        app.wait_for("请填写以 cg- 开头的完整授权编号。").unwrap();
+        app.press("取消查找").unwrap();
+        app.wait_for("查看云端模型申请").unwrap();
+        assert!(net.requests().is_empty());
+    }
     fn review_and_sign(c: Claim, approve: bool) -> Decision {
-        let (mut app, net) = start(&c, if approve { "approved" } else { "denied" }, &c.ticket);
+        let (mut app, net) = ready(
+            &c,
+            if approve { "approved" } else { "denied" },
+            &c.ticket,
+            "withdrawn",
+            &c.ticket,
+        );
+        find(&mut app, c.generation.is_some(), &c.ticket);
         let paid = c.generation.is_some();
         let first = if paid {
             "已核对，批准一次计费生成"
@@ -488,6 +675,7 @@ mod tests {
         let displayed = app.screen().texts().join("\n");
         for field in [
             c.code(SITE),
+            c.ticket.clone(),
             c.device.clone(),
             c.owner.clone(),
             c.audience(),
@@ -532,6 +720,13 @@ mod tests {
         assert!(
             req.iter()
                 .all(|r| !r.follow_redirects && r.cache == HttpCache::NoStore)
+        );
+        let HttpBody::Bytes(body) = &req[0].body else {
+            panic!()
+        };
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"ticket":c.ticket})
         );
         let HttpBody::Bytes(bytes) = &req[1].body else {
             panic!("missing decision")
@@ -776,7 +971,7 @@ mod tests {
         assert!(Review::load(&s, &serde_json::to_string(&c).unwrap(), now(), false).is_err());
         for approve in [true, false] {
             let d = review_and_sign(c.clone(), approve);
-            assert!(s.grant_request(false, Some(&d)).is_err());
+            assert!(s.grant_request(false, Some(&d), None).is_err());
         }
     }
 }

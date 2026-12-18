@@ -390,7 +390,7 @@ DNS、[HTTP、HTTPS 和 SOCKS 代理](network.md#选择代理开关)以及 VPN �
 | receipts | 当前申请已收到的 mac_perform 回执，按 callId 索引。使用 ok、auditRecorded 和原 callId 复核执行结果。历史回执不会随撤销而改写 |
 | appliedCallId | 网络正在应用时标识对应的 mac_perform 调用。无当前轮次时为空或缺失。旧回执不代表当前轮次 |
 | lastRoundRestore | 最近一次 mac_restore_network 的完整历史回执。只在原连接、原任务、下一次扣减次数之前提供。核对 id、callId、preview、恢复前状态、审计和期限。与 mac_finish 的结束回执分开 |
-| baselineConfirmed | 仅随 lastRoundRestore 返回。为 true 时，当前多轮申请仍可用，且本次读取确认目标位于初始状态，未发现恢复文件。缺失或 false 时不得开始下一轮 |
+| baselineConfirmed | 仅随 lastRoundRestore 返回。为 true 时，当前多轮申请仍可用，且本次读取确认目标位于初始状态，未发现恢复文件。缺失或 false 时不得开始下一轮。读回时无法确认初始状态，服务会撤销仍有效的剩余授权 |
 | networkConfirmed | 仅在网络测试仍为 applied、执行及审计成功、当前目标和恢复记录匹配、设置读取符合预期且时间仍有效时为 true。其余情况均为 false |
 
 - 当前授权以 grant.state 为准。waiting 继续等待同一申请。active 先核对任务、次数及时间。applied 需要 networkConfirmed 为 true 且剩余时间足够才可继续相同的测试。denied、spent、expired、revoked 均停止执行。

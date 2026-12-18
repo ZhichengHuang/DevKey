@@ -25,11 +25,14 @@ struct Session {
 enum Action {
     Invitations,
     Invite(invitations::Step, u64),
+    OpenLookup,
+    Lookup(bool, u64),
+    CloseLookup(u64),
     NextGrant,
     NextStream,
     CheckApproval(u64),
     WithdrawApproval(u64),
-    Decide(bool),
+    Decide(bool, u64),
     CopyId,
     Enroll,
     Login,
@@ -182,6 +185,7 @@ pub(super) struct Panel {
     confirm: Signal<Option<Action>>,
     inventory: Signal<Option<Inventory>>,
     info: Signal<String>,
+    lookup: Signal<Option<String>>,
     grant: Signal<Option<grants::Review>>,
     invitation: Signal<Option<invitations::Screen>>,
     last_review: Signal<Option<grants::Tracked>>,
@@ -197,6 +201,7 @@ impl Panel {
             cooldown: signal(None),
             confirm: signal(None),
             inventory: signal(None),
+            lookup: signal(None),
             grant: signal(None),
             invitation: signal(None),
             last_review: signal(None),
@@ -283,7 +288,12 @@ impl Panel {
         }
         if matches!(
             action,
-            Action::NextGrant | Action::NextStream | Action::Decide(_)
+            Action::NextGrant
+                | Action::NextStream
+                | Action::Decide(..)
+                | Action::OpenLookup
+                | Action::Lookup(..)
+                | Action::CloseLookup(_)
         ) {
             if let Some(session) = self.current.get() {
                 self.review_grant(session, action);
@@ -406,8 +416,25 @@ impl Panel {
                         view()
                             .gap_2()
                             .child(control("刷新会话", Action::Refresh))
-                            .child(control("查看云端模型申请",Action::NextGrant))
-                            .child(control("查看计费生成申请",Action::NextStream))
+                            .child(when(move || self.lookup.with(Option::is_some), move || {
+                                let epoch = self.epoch.get();
+                                view().gap_2()
+                                    .child(text("粘贴客户端显示的完整编号。仅在当前账号查找，不会自动批准。"))
+                                    .child(input().value(move || self.lookup.get().unwrap_or_default())
+                                        .placeholder("授权编号或计费申请编号")
+                                        .on_change(move |s:&str| {
+                                            if !self.busy.get() && self.epoch.get()==epoch && self.lookup.with(Option::is_some) {
+                                                self.lookup.set(Some(s.to_owned()));
+                                            }
+                                        }).p_3().border_1().border_color(move||theme().input)
+                                        .text_color(move||theme().foreground).rounded(px(10.)))
+                                    .child(control("查找模型列表授权",Action::Lookup(false,epoch)))
+                                    .child(control("查找计费生成申请",Action::Lookup(true,epoch)))
+                                    .child(control("取消查找",Action::CloseLookup(epoch)))
+                            }).otherwise(move || view().gap_2()
+                                .child(control("按编号查找申请",Action::OpenLookup))
+                                .child(control("查看云端模型申请",Action::NextGrant))
+                                .child(control("查看计费生成申请",Action::NextStream))))
                             .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
                             .child(when(move||self.last_review.with(Option::is_some),move||{
                                 let epoch = self.epoch.get();

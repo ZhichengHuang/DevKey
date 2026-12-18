@@ -12,6 +12,24 @@ const DECIDE: &str = "/v1/grants/decide";
 const STATUS: &str = "/v1/grants/status";
 const PICKUP: &str = "/v1/grants/collect";
 
+// Keep the legacy empty request distinct. Malformed lookups must
+// never degrade to showing an unrelated request at the head of the queue.
+pub(super) fn next_ticket(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Lookup {
+        ticket: String,
+    }
+    if body == b"{}" {
+        return Some(String::new());
+    }
+    if !body.starts_with(b"{") {
+        return None;
+    }
+    let lookup = serde_json::from_slice::<Lookup>(body).ok()?;
+    grants::id(&lookup.ticket).then_some(lookup.ticket)
+}
+
 #[derive(Deserialize)]
 struct Pending {
     owner: String,
@@ -130,16 +148,19 @@ pub(super) async fn handle(
             receipt(c, "pending")
         }
         NEXT => {
-            if *body != b"{}" {
+            let Some(ticket) = next_ticket(&body) else {
                 return denied();
-            }
+            };
             let row=db.prepare(
                 "SELECT g.owner,g.device,g.ticket,g.issued FROM sessions s JOIN accounts a ON s.owner=a.id
                  JOIN catalog_grants g ON g.owner=s.owner JOIN devices d ON d.owner=g.owner AND d.device=g.device
                  WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
                  AND a.disabled=0 AND d.revoked=0 AND g.state='pending' AND g.resource=?2
-                 AND g.issued<=unixepoch() AND g.expires>unixepoch() ORDER BY g.issued,g.device LIMIT 1"
-            ).bind(&[hash.as_str().into(),resource.as_str().into()])?.first::<Pending>(None).await?;
+                 AND g.issued<=unixepoch() AND g.expires>unixepoch() AND (?3='' OR
+                   (g.ticket=?3 AND NOT EXISTS (SELECT 1 FROM catalog_grants other
+                    WHERE other.owner=g.owner AND other.ticket=?3 AND other.device<>g.device)))
+                 ORDER BY g.issued,g.device LIMIT 1"
+            ).bind(&[hash.as_str().into(),resource.as_str().into(),ticket.as_str().into()])?.first::<Pending>(None).await?;
             let Some(p) = row else { return denied() };
             let claim = Claim {
                 owner: p.owner,

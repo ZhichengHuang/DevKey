@@ -235,7 +235,8 @@ async function run(scenario){
           ({reply,code}=await windowTest.issue(JSON.parse(body)));
         }else reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
         if(!timed&&path==="collect"&&sequence.length===3){
-          const claim=await phonePost("grants/next",{});
+          const claim=await phonePost("grants/next",live?{ticket:gid.slice(3)}:{});
+          assert.equal("cg-"+claim.ticket,gid);
           assert.deepEqual(claim.target,target);
           const message=["devkey.cloud.catalog.request.v1",site,owner,claim.device,claim.ticket,claim.issued,resource].join("\n");
           const short=hash("devkey.cloud.check.v1\0",message);

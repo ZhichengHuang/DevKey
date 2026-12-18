@@ -96,7 +96,7 @@ async function run(){
     const client=user(),other=user();
     const add=(owner,agent)=>db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner.id,agent.device,agent.pub).run();
     async function call(path,data,session,status=200){
-      const headers={"content-type":"application/json","cf-connecting-ip":path==="status"?"192.0.2.2":"192.0.2.1"};
+      const headers={"content-type":"application/json","cf-connecting-ip":path==="status"?"192.0.2.2":path==="next"?"192.0.2.3":"192.0.2.1"};
       if(session)headers.authorization="Bearer "+session.secret;
       const url=site+"/v1/"+(path==="session"||path==="logout"?path:"grants/"+path);
       const reply=await mf.dispatchFetch(url,{method:"POST",headers,body:JSON.stringify(data)});
@@ -123,6 +123,32 @@ async function run(){
     await call("request",b.proof);
     assert.deepEqual(await call("next",{},sa),a.claim);
     assert.deepEqual(await call("next",{},sb),b.claim);
+    // Two devices on one account. Explicit lookup may jump the queue,
+    // but must neither change its order nor fall back to another claim.
+    const second=user(),c=request(alice,second);
+    await add(alice,second);
+    assert.equal((await call("request",c.proof)).state,"pending");
+    const first=await call("next",{},sa);
+    assert([a.claim.ticket,c.claim.ticket].includes(first.ticket));
+    const later=first.ticket===a.claim.ticket?c.claim:a.claim;
+    const lookup={ticket:later.ticket};
+    assert.deepEqual(await call("next",lookup,sa),later);
+    assert.deepEqual(await call("next",{},sa),first);
+    for(const invalid of [[later.ticket],{ticket:""},{ticket:null},{ticket:"cg-"+later.ticket},
+        {...lookup,owner:alice.id},{ticket:b.claim.ticket},{ticket:b64(randomBytes(32))}]){
+      await call("next",invalid,sa,403);
+    }
+    await call("next",lookup,sb,403);
+    await call("next",lookup,null,403);
+    // Legacy catalog rows are unique by owner/device, not ticket.
+    const replaceTicket=id=>db.prepare("UPDATE catalog_grants SET ticket=? WHERE owner=? AND device=?")
+      .bind(id,alice.id,second.device).run();
+    await replaceTicket(a.claim.ticket);
+    await call("next",{ticket:a.claim.ticket},sa,403);
+    await replaceTicket(c.claim.ticket);
+    await db.prepare("UPDATE devices SET revoked=1 WHERE owner=? AND device=?").bind(alice.id,second.device).run();
+    await call("next",{ticket:c.claim.ticket},sa,403);
+    assert.deepEqual(await call("next",{},sa),a.claim);
     await call("collect",{...a.pickup,secret:b.pickup.secret},null,403);
     assert.equal((await call("collect",a.pickup)).state,"pending");
     const query=({ticket,device,issued},withdraw=false)=>({ticket,device,issued,withdraw});
@@ -138,6 +164,7 @@ async function run(){
     assert.equal((await call("decide",decision,sa)).state,"approved");
     await call("decide",a.decide(alice,sa,false),sa,403);
     await call("next",{},sa,403);
+    await call("next",{ticket:a.claim.ticket},sa,403);
     for(const who of [null,sb,sa2])await call("status",q,who,403);
     for(const wrong of [Object.values(q),{...q,extra:true},{...q,ticket:b.claim.ticket},
       {...q,device:b.claim.device},{...q,issued:q.issued-1},{...q,issued:now()+600}]){

@@ -893,6 +893,16 @@ impl<H: Handler> Manager<H> {
             at = at.max(observed);
             ensure!(!self.stopped, "emergency stop active");
         }
+        // A failed observation between rounds breaks continuity. Retire
+        // only this approval, even if a later getter happens to look clean.
+        // Preserve the historical restore receipt and any external changes.
+        if between && !baseline {
+            let grant = self.grants.get_mut(&id).context("task ended")?;
+            if grant.state == "active" {
+                grant.close("revoked");
+                let _ = self.handler.record(at, &id, "round_baseline_lost");
+            }
+        }
         let grant = self.grants.get(&id).context("task ended")?;
         let seconds = if matches!(grant.state, "waiting" | "active" | "applied") {
             grant.until.saturating_sub(at)
