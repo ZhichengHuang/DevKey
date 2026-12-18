@@ -250,3 +250,46 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 ```sh
 python3 -I checks/shipkey-pull.py /absolute/path/to/devkey /absolute/path/to/bun /absolute/path/to/shipkey
 ```
+
+## 为 direnv 生成引用文件
+
+在没有 .envrc 的可信项目中，可以只导出明确选中的 1Password 引用。例如本地测试只需要 DEMO_API_KEY，项目还配置了 DEMO_OTHER。生成文件只含一条静态 export 和说明注释。direnv 加载后，DEMO_API_KEY 的值仍是以 op:// 开头的字符串。与上游 [ShipKey pull](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/pull.ts) 的区别是进入目录时不执行 op read，真实密钥不会自动进入整个终端会话。
+
+### 只用虚构项目检查生成结果
+
+以下例子在新临时目录中运行，不执行 direnv 或 1Password。需要 Python 3 提取计划摘要。不要将示例中的自动传递摘要步骤直接用于未经审查的项目。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Sample":{"fields":["DEMO_API_KEY","DEMO_OTHER"]}}}' >shipkey.json
+  printf '%s\n' '[{"project":"demo","env":"dev","provider":"Sample","vault":"Demo Vault","field":"DEMO_API_KEY"},{"project":"demo","env":"dev","provider":"Sample","vault":"Demo Vault","field":"DEMO_OTHER"}]' >names.json
+  "$helper" vault envrc-plan dev DEMO_API_KEY <names.json >plan.json
+  pin="$(python3 -I -c 'import json; print(json.load(open("plan.json"))["sha256"])')"
+  "$helper" vault envrc-create dev "$pin" DEMO_API_KEY <names.json
+  "$helper" vault envrc-check dev DEMO_API_KEY
+  shasum -a 256 .envrc
+)
+```
+
+预期 created 和 checked 分别为 true，两个报告和 shasum 的 SHA-256 相同。摘要只绑定预期输出字节，不能证明密钥库内容或清单来源。
+
+### 实际使用
+
+1. 确认项目根目录、正式 shipkey.json、环境和所有引用映射可信。先检查 direnv 的全局配置和自动信任目录，避免未审核文件自动生效。让 Git 忽略 .envrc、清单和计划文件。文件中的变量名、项目名和密钥库路径可能敏感。
+2. 运行 envrc-plan ENV FIELD...，通过标准输入提供完整的单环境名称清单。至少选一个已配置的字段，不能重复。只接受大写英文字母开头、由大写字母、数字、下划线组成的变量名。会拒绝常见的 shell 控制变量以及 OP_、DIRENV_、DEVKEY_、CODEX_ 等保留前缀。请自行审查所选名称对目标程序的影响。
+3. 核对字段和计划，保存 sha256。使用 envrc-create ENV SHA256 FIELD...，再次提供完整清单。两步都允许在末尾加 --shipkey-list 读取原版文本，但文本无法核实库名。字段排序不影响输出。任何已有 .envrc 都会阻止生成，包括空文件、其他工具生成的文件及链接。不会写入 .env、覆盖旧文件或回退到 Bitwarden 明文输出。
+4. 运行 envrc-check ENV FIELD...，无需清单。核对文件字节、0600 权限、归属和摘要，并自行逐行检查内容。确认只有预期的静态引用后，才在可信目录自行决定是否执行 direnv allow。不要直接 source 未经审查的文件。通过检查不表示 direnv 已信任文件。
+5. 只有确需解引用时才在受控的终端使用已核实的 1Password 账号和官方 CLI，例如 `op run -- /absolute/path/to/trusted-test`。先核对该进程会继承的全部环境变量和其他引用。获准后程序及其子进程可能读到真实值，避免在调试日志、崩溃报告或不可信程序中暴露它们。不要用该方法给整个 Codex 会话提供长期密钥。
+6. 停用时先停止相关进程，再在相同目录执行 direnv deny，确认终端已卸载变量。已启动的其他进程可能仍保留旧环境。需要更换配置时，先核对并单独保管原文件，然后重新计划。DevKey 不会撤销 1Password 账号授权，也不会擅自更改 direnv 信任状态。
+
+### 独立复测
+
+[隔离测试](../checks/envrc.py)使用临时 HOME、项目和 direnv 信任记录，只允许与预设测试字节完全相同的文件。已用 direnv 2.38.2 在 dev、test_2、prod 检查未授权、加载后仅导出两个选中字段、内容改变后失效及明确拒绝。另用[上游对照](../checks/shipkey-pull.py)核对三个环境共 156 项变量名和引用路径，并检查已有自定义 .envrc 被保留。测试不执行上游生成的 shell 文件。
+
+```sh
+python3 -I checks/envrc.py /absolute/path/to/devkey /absolute/path/to/direnv
+```

@@ -2,7 +2,7 @@ name: DevKey checks
 on:
   push:
     branches: [main]
-    paths: ['**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
+    paths: ['checks/envrc.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -118,6 +118,16 @@ jobs:
         run: |
           export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test vault
+      - name: Exercise isolated direnv trust with the archived Mac helper
+        run: |
+          set -euo pipefail
+          lab="$(mktemp -d)"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            --output "$lab/direnv" \
+            https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.darwin-arm64
+          echo "30443c413e74614a53deb90234e9c97661b1041a0f4aca601ceb482a578ae8b6  $lab/direnv" | shasum -a 256 --check
+          chmod 700 "$lab/direnv"
+          python3 -I checks/envrc.py "$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey" "$lab/direnv"
       - name: Issue and revoke a grant with the archived Mac helper
         run: |
           DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey" cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test preview local_grant_pipe_and_encrypted_phone_approval
