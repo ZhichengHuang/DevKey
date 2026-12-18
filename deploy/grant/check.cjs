@@ -58,6 +58,7 @@ async function run(scenario){
   const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
   const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
+  const mobile=scenario==="phone-invite", inviting=mobile||scenario==="invite";
   const recovering=scenario.startsWith("recover-");
   const withdraw=scenario==="withdraw";
   const approve=!withdraw&&scenario!=="deny"&&scenario!=="recover-deny";
@@ -69,7 +70,8 @@ async function run(scenario){
     members:[{id:"only",kind:"plan",secret:slot}]}}}));
   const envelope=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),signer.privateKey))});
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
-    ...(scenario==="invite"?{GRANT_ENROLLMENT:"invite-test"}:{}),
+    ...(inviting?{GRANT_ENROLLMENT:"invite-test"}:{}),
+    ...(mobile?{GRANT_INVITERS:owner}:{}),
     GRANT_ENVIRONMENT:target.environment,GRANT_PROVIDER:target.provider,GRANT_PUBLIC_KEY:target.issuer,
     GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d},
     {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts-test"},ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102")},
@@ -185,7 +187,9 @@ async function run(scenario){
             assert.equal((await db.prepare("SELECT revoked FROM devices WHERE owner=?").bind(owner).first()).revoked,0);
             assert.equal((await db.prepare("SELECT revoked FROM sessions WHERE session_hash=?").bind(session_hash).first()).revoked,0);
           }
-          if(scenario==="device"||invitation){
+          if(mobile){
+            await invitation.withdraw(enrollment.device);
+          }else if(scenario==="device"||invitation){
             const row=await db.prepare(deviceSql("revoke")).first();
             assert.equal(row.device,enrollment.device);
           }
@@ -286,7 +290,7 @@ async function run(scenario){
       for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
     }
     if(live)await db.prepare(readFileSync(resolve(edge,"account-ticket.sql"),"utf8")).run();
-    if(scenario==="invite"){
+    if(inviting){
       await db.prepare("INSERT INTO accounts(id,public_key,created) VALUES(?,?,unixepoch())").bind(owner,pub).run();
       invitation=await require("./enrollment.cjs")({cli,db,receive,profile:{site,owner,target},resource,b64,hash});
     }else if(scenario==="device"){
@@ -296,6 +300,14 @@ async function run(scenario){
     const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
     const user=await phonePost("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},true);
     assert.equal(user.account_id,owner);
+    if(mobile) invitation=await require("./phone-invite.cjs")({
+      ui,db,site,owner,target,resource,invitation,otherSession,receive,secret,session_id,b64,hash
+    });
+    else if(inviting||scenario==="device"){
+      const disabled=await receive(site+"/v1/grants/invite",{method:"POST",body:"{}",
+        headers:{authorization:"Bearer "+secret,"content-type":"application/json","cf-connecting-ip":"192.0.2.17"}});
+      assert.equal(disabled.status,404);
+    }
     await (await runtime.getKVNamespace("POOL_STORE","gateway")).put("pools",envelope);
     if(!live)await (await runtime.getKVNamespace("REVOCATIONS","gateway")).put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
     server.listen(0,"127.0.0.1");await once(server,"listening");
@@ -309,7 +321,7 @@ async function run(scenario){
     }
     const child=spawn("cargo",["test","--manifest-path",resolve(__dirname,"Cargo.toml"),"--offline","--locked",
       "grant_client_with_packaged_workers","--","--ignored","--nocapture"],{
-      env:{...process.env,DEVKEY_GRANT_TEST_CASE:scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
+      env:{...process.env,DEVKEY_GRANT_TEST_CASE:mobile?"invite":scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
         DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:100000});
     if(invitation)child.stdin.end(invitation.code);
     let output="";
@@ -331,7 +343,7 @@ async function run(scenario){
   }finally{server.close();await runtime.dispose()}
 }
 if(mode==="--enrollment"){
-  run("invite").catch(e=>{console.error(e);process.exitCode=1});
+  run("invite").then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--reviewed"){
   require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
     .catch(e=>{console.error(e);process.exitCode=1});

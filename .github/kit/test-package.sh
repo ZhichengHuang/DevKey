@@ -368,6 +368,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: invite' "$work/catalog-join.log"
+    grep -Fxq 'Verified Native Shell and Rust live grant case: phone-invite' "$work/catalog-join.log"
     grep -Fxq 'Verified invitation isolation, expiry, cancellation, disabled accounts, concurrent redemption and revocation.' "$work/catalog-join.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
     for scenario in normal ack pending token read deny; do

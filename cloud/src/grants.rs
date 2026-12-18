@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 pub mod enrollment;
+pub mod invitations;
 
 pub const REVIEW: u64 = 180;
 pub const LIFETIME: u64 = 60;

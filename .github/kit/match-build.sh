@@ -3,16 +3,17 @@
 match_deadline=$((SECONDS + 1020))
 
 matching_runs() {
-  local workflow="$1" state="$2" run sha filter=""
+  local workflow="$1" state="$2" run sha
   shift 2
-  if [[ "$state" == success ]]; then filter='&status=success'; fi
-  gh api "$api/workflows/$workflow.yml/runs?branch=main&per_page=20$filter" |
-    jq -r --arg repo "$GITHUB_REPOSITORY" --arg state "$state" --arg path ".github/workflows/$workflow.yml" '
-    .workflow_runs[] | select(.head_repository.full_name==$repo and .repository.full_name==$repo
+  # Use a single view for both pending and completed runs. GitHub's
+  # success index can lag. Retain older successes, but never let an old
+  # result supersede a queued rerun or a failure in the main list.
+  jq -r --arg repo "$GITHUB_REPOSITORY" --arg state "$state" --arg path ".github/workflows/$workflow.yml" '
+    .[] | select(.head_repository.full_name==$repo and .repository.full_name==$repo
       and .path==$path and .head_branch=="main" and (.event=="push" or .event=="workflow_dispatch"))
       | select(if $state=="success" then .conclusion=="success" and .status=="completed"
         else .conclusion==null and (.status=="pending" or .status=="in_progress" or .status=="queued") end)
-      | [.id,.head_sha] | @tsv' > "$work/candidates"
+      | [.id,.head_sha] | @tsv' "$work/run-index" > "$work/candidates"
   while read -r run sha; do
     [[ "$sha" =~ ^[a-f0-9]{40}$ && "$run" =~ ^[0-9]+$ ]] || exit 1
     git merge-base --is-ancestor "$sha" HEAD || continue
@@ -21,11 +22,17 @@ matching_runs() {
   done < "$work/candidates"
 }
 
-# A pending run can justify waiting. Only the success query can select bytes.
+# A pending run can justify waiting. Only a completed success may supply bytes.
 match_build() {
   local workflow="$1" prefix="$2" run sha item grace=0
   shift 2
   while true; do
+    local url="$api/workflows/$workflow.yml/runs?branch=main&per_page=20"
+    gh api "$url" > "$work/recent"
+    gh api "$url&status=success" > "$work/success"
+    jq -es '.[0].workflow_runs as $recent |
+      $recent + [.[1].workflow_runs[] | .id as $id | select(all($recent[]; .id!=$id))]' \
+      "$work/recent" "$work/success" > "$work/run-index"
     matching_runs "$workflow" pending "$@" > "$work/pending"
     matching_runs "$workflow" success "$@" > "$work/runs"
     while read -r run sha; do

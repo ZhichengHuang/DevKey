@@ -31,7 +31,9 @@ gh() {
       ;;
     */workflows/check.yml/runs\?*)
       local state=completed result=success branch=main repo=$GITHUB_REPOSITORY
-      if [[ "$scenario" == lag && "$polls" == 1 && "$2" == *status=success* ]]; then
+      if [[ "$scenario" == lag && "$polls" == 1 ||
+            "$scenario" == missing && "$2" == *status=success* ||
+            "$scenario" == older && "$2" != *status=success* ]]; then
         echo '{"workflow_runs":[]}'
         return
       fi
@@ -48,7 +50,7 @@ gh() {
       elif [[ "$scenario" =~ ^(delayed|lag|never)$ && "$polls" == 0 || "$scenario" = timeout ]]; then
         state=queued
         result=null
-      elif [[ "$scenario" = failure ]]; then result=failure
+      elif [[ "$scenario" = failure || "$scenario" == stale && "$2" != *status=success* ]]; then result=failure
       elif [[ "$scenario" = fork ]]; then repo=other/repo
       elif [[ "$scenario" = branch ]]; then branch=different
       elif [[ "$scenario" = error ]]; then return 3
@@ -61,7 +63,7 @@ gh() {
     *) return 2 ;;
   esac
 }
-for scenario in completed delayed pending lag never timeout cancelled failure fork branch expired duplicate error; do
+for scenario in completed older missing stale delayed pending lag never timeout cancelled failure fork branch expired duplicate error; do
   work="$base/$scenario"
   mkdir "$work"
   # Execute in a fresh shell so testing the exit status cannot disable errexit.
@@ -76,7 +78,7 @@ for scenario in completed delayed pending lag never timeout cancelled failure fo
   code=$?
   set -e
   case "$scenario" in
-    completed|delayed|pending|lag)
+    completed|delayed|pending|lag|missing|older)
       test "$code" = 0
       read -r run sha artifact hash < "$work/selected"
       test "$run $sha $artifact $hash" = "22 $head 33 $digest"

@@ -1,6 +1,7 @@
 //! Volatile self-hosted account sessions. No token or signing material is
 //! available to the Mac approval bridge or its pairing UI.
 mod grants;
+mod invitations;
 mod manage;
 use super::{enclave, now, origin};
 use anyhow::{Context, Result, ensure};
@@ -22,6 +23,8 @@ struct Session {
 
 #[derive(Copy, Clone, PartialEq)]
 enum Action {
+    Invitations,
+    Invite(invitations::Step, u64),
     NextGrant,
     NextStream,
     CheckApproval(u64),
@@ -180,6 +183,7 @@ pub(super) struct Panel {
     inventory: Signal<Option<Inventory>>,
     info: Signal<String>,
     grant: Signal<Option<grants::Review>>,
+    invitation: Signal<Option<invitations::Screen>>,
     last_review: Signal<Option<grants::Tracked>>,
     epoch: Signal<u64>,
 }
@@ -194,6 +198,7 @@ impl Panel {
             confirm: signal(None),
             inventory: signal(None),
             grant: signal(None),
+            invitation: signal(None),
             last_review: signal(None),
             epoch: signal(0),
             info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
@@ -204,6 +209,7 @@ impl Panel {
             }
         });
         set_interval(Duration::from_secs(5), move || {
+            panel.expire_code();
             if panel
                 .last_review
                 .with(|q| q.as_ref().is_some_and(|q| !q.query.current(now())))
@@ -258,6 +264,12 @@ impl Panel {
     }
     fn perform(self, action: Action) {
         if self.busy.get() {
+            return;
+        }
+        if matches!(action, Action::Invitations | Action::Invite(..)) {
+            if let Some(s) = self.current.get() {
+                self.manage_invite(s, action)
+            }
             return;
         }
         if let Action::CheckApproval(epoch) | Action::WithdrawApproval(epoch) = action {
@@ -404,6 +416,8 @@ impl Panel {
                                   .child(control("查询领取状态",Action::CheckApproval(epoch)))
                                   .child(control("撤回本次批准",Action::WithdrawApproval(epoch)))
                             }))
+                            .child(when(move||self.invitation.with(Option::is_none),move||control("邀请新客户端",Action::Invitations)))
+                            .child(when(move||self.invitation.with(Option::is_some),move||self.invitation_card()))
                             .child(control("查看其他会话", Action::Review))
                             .child(when(
                                 move || self.inventory.with(Option::is_some),

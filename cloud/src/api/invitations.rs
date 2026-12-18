@@ -1,0 +1,124 @@
+use super::*;
+use crate::grants::{
+    self, Target,
+    invitations::{self, Change, Command, Lookup, Overview, Record},
+};
+
+#[derive(Deserialize)]
+struct Account {
+    owner: String,
+    public_key: String,
+}
+
+pub(super) async fn handle(
+    env: &Env,
+    site: &str,
+    hash: &str,
+    target: Target,
+    body: &[u8],
+) -> Result<Response> {
+    let Some(list) = env.var("GRANT_INVITERS").ok() else {
+        return Response::error("Not found", 404);
+    };
+    let Some(session) = sessions::session_id(site, hash) else {
+        return denied();
+    };
+    if body.first() != Some(&b'{') {
+        return denied();
+    }
+    let db = env.d1("DB")?;
+    let Some(a)=db.prepare(
+        "SELECT a.id AS owner,a.public_key FROM sessions s JOIN accounts a ON s.owner=a.id
+         WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch() AND a.disabled=0"
+    ).bind(&[hash.into()])?.first::<Account>(None).await? else{return denied()};
+    if !invitations::allowed(&list.to_string(), &a.owner) {
+        return denied();
+    }
+    let resource = target.resource(site);
+    let lookup = if body == b"{}" {
+        String::new()
+    } else if let Ok(q) = serde_json::from_slice::<Lookup>(body) {
+        if !grants::id(&q.lookup) {
+            return denied();
+        }
+        q.lookup
+    } else {
+        let Ok(cmd) = serde_json::from_slice::<Command>(body) else {
+            return denied();
+        };
+        if cmd.owner != a.owner
+            || !cmd.valid(
+                site,
+                &a.public_key,
+                &session,
+                &resource,
+                catalog::timestamp(),
+            )
+        {
+            return denied();
+        }
+        // Recheck the account, exact session and signature lifetime in the
+        // write itself. Only constant SQL fragments are interpolated.
+        let live="unixepoch() BETWEEN ?4 AND ?4+30 AND EXISTS(
+             SELECT 1 FROM sessions s JOIN accounts a ON s.owner=a.id WHERE s.session_hash=?5 AND s.owner=?1
+             AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch() AND a.disabled=0 AND a.public_key=?6)";
+        let mut args = vec![
+            a.owner.as_str().into(),
+            resource.as_str().into(),
+            cmd.invite.as_str().into(),
+            (cmd.issued as f64).into(),
+            hash.into(),
+            a.public_key.as_str().into(),
+        ];
+        let sql=match cmd.change{
+            Change::Create=>format!(
+                "INSERT INTO catalog_invites(owner,resource,invite,issued,expires)
+                 SELECT ?1,?2,?3,?4,?4+600 WHERE {live}
+                 AND NOT EXISTS(SELECT 1 FROM catalog_invites WHERE owner=?1 AND resource=?2
+                   AND state='pending' AND expires>unixepoch())
+                 ON CONFLICT(invite) DO NOTHING RETURNING invite"),
+            Change::Cancel=>format!(
+                "UPDATE catalog_invites SET state='cancelled'
+                 WHERE owner=?1 AND resource=?2 AND invite=?3 AND state='pending' AND expires>unixepoch()
+                 AND {live} RETURNING invite"),
+            Change::Revoke=>{
+                args.push(cmd.device.as_str().into());
+                format!("UPDATE devices SET revoked=1 WHERE owner=?1 AND device=?7 AND revoked=0 AND {live}
+                 AND EXISTS(SELECT 1 FROM catalog_invites WHERE owner=?1 AND resource=?2 AND invite=?3
+                   AND state='used' AND device=?7) RETURNING ?3 AS invite")
+            }
+        };
+        let changed = db
+            .prepare(&sql)
+            .bind(&args)?
+            .first::<String>(Some("invite"))
+            .await?;
+        if changed.as_ref() != Some(&cmd.invite) {
+            return denied();
+        }
+        cmd.invite
+    };
+    // On reopen, prefer an outstanding code. Its private seed cannot be
+    // recovered here. Also allow inspection of the latest redeemed device.
+    let current=db.prepare(
+        "SELECT i.invite,i.issued,i.expires,coalesce(i.device,'') AS device,
+         CASE WHEN i.state='pending' AND i.expires<=unixepoch() THEN 'expired'
+              WHEN i.state='used' AND d.revoked=1 THEN 'revoked' ELSE i.state END AS state
+         FROM catalog_invites i JOIN accounts a ON a.id=i.owner JOIN sessions s ON s.owner=i.owner
+         LEFT JOIN devices d ON d.owner=i.owner AND d.device=i.device
+         WHERE i.owner=?1 AND i.resource=?2 AND a.disabled=0 AND s.session_hash=?3
+         AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
+         AND ((?4='' AND ((i.state='pending' AND i.expires>unixepoch()) OR (i.state='used' AND d.revoked=0))) OR i.invite=?4)
+         ORDER BY (i.state='pending') DESC,i.issued DESC,i.invite LIMIT 1"
+    ).bind(&[a.owner.as_str().into(),resource.as_str().into(),hash.into(),lookup.as_str().into()])?
+        .first::<Record>(None).await?;
+    if !lookup.is_empty() && current.is_none() {
+        return denied();
+    }
+    Response::from_json(&Overview {
+        owner: a.owner,
+        session_id: session,
+        target,
+        current,
+    })
+}

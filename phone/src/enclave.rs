@@ -190,3 +190,55 @@ pub fn release_sign(message: &[u8]) -> Result<Vec<u8>> {
         .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, message)
         .map_err(|_| anyhow!("Deployment signing cancelled or denied"))
 }
+
+// Sign a bounded invitation change with this site's biometric account
+// key. Never expose the account signer to the Mac approval bridge.
+pub fn account_invitation(
+    origin: &str,
+    c: &mut devkey_cloud::grants::invitations::Command,
+) -> Result<()> {
+    let (key, public) = account_key(origin, false)?;
+    anyhow::ensure!(c.ready(origin, &public, super::now()), "invalid invitation");
+    let der = key
+        .create_signature(
+            Algorithm::ECDSASignatureMessageX962SHA256,
+            c.message(origin).as_bytes(),
+        )
+        .map_err(|_| anyhow!("invitation signature cancelled"))?;
+    c.signature = B64.encode(der);
+    anyhow::ensure!(
+        c.valid(origin, &public, &c.session_id, &c.resource, super::now()),
+        "invalid signature"
+    );
+    Ok(())
+}
+
+// Only an explicit, confirmed user gesture may export a code. Restrict
+// the iOS pasteboard item to this device and limit its lifetime.
+pub fn copy_invitation(code: &str, seconds: u64) -> Result<()> {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSArray, NSDate, NSDictionary, NSNumber, NSString};
+    use objc2_ui_kit::{
+        UIPasteboard, UIPasteboardOptionExpirationDate, UIPasteboardOptionLocalOnly,
+    };
+    anyhow::ensure!((1..=60).contains(&seconds), "expired code");
+    let format = NSString::from_str("public.utf8-plain-text");
+    let value = NSString::from_str(code);
+    let item = NSDictionary::<NSString, AnyObject>::from_slices(&[&*format], &[value.as_ref()]);
+    let items = NSArray::from_retained_slice(&[item]);
+    let local = NSNumber::numberWithBool(true);
+    let expires = NSDate::dateWithTimeIntervalSinceNow(seconds as f64);
+    // SAFETY: Both platform constants are NSString keys. The documented
+    // option values are NSNumber and NSDate, and the plain text is NSString.
+    unsafe {
+        let options = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[
+                UIPasteboardOptionLocalOnly,
+                UIPasteboardOptionExpirationDate,
+            ],
+            &[local.as_ref(), expires.as_ref()],
+        );
+        UIPasteboard::generalPasteboard().setItems_options(&items, &options);
+    }
+    Ok(())
+}

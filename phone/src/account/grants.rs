@@ -305,6 +305,12 @@ impl Panel {
     }
     pub(crate) fn dismiss_grant(self) {
         self.epoch.update(|n| *n = n.wrapping_add(1));
+        if self.invitation.with(Option::is_some) {
+            self.invitation.set(None);
+            self.confirm.set(None);
+            self.info
+                .set("已关闭本机邀请页面。已发出的登记码仍需单独取消。".into());
+        }
         if self.last_review.with(Option::is_some) {
             self.last_review.set(None);
             self.confirm.set(None);
