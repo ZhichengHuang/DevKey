@@ -72,6 +72,7 @@ async function run(scenario){
     members:[{id:"only",kind:"plan",secret:slot}]}}}));
   const envelope=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),signer.privateKey))});
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
+    ...(recovering?{GRANT_WATCH:"catalog-test"}:{}),
     ...(inviting?{GRANT_ENROLLMENT:"invite-test"}:{}),
     ...(timed||mobile?{GRANT_INVITERS:owner}:{}),
     ...(timed?{GRANT_WINDOWS:owner}:{}),
@@ -220,7 +221,7 @@ async function run(scenario){
         assert.equal(req.method,"POST");
         assert.equal(req.headers["content-type"],"application/json");assert(!req.headers.authorization);
         const submit=timed?"window-request":"request";
-        const path=url===site+"/v1/grants/"+submit?submit:"collect";
+        const path=url===site+"/v1/grants/"+submit?submit:recovering&&url===site+"/v1/grants/watch"?"watch":"collect";
         assert.equal(url,site+"/v1/grants/"+path);sequence.push(path);
         const bytes=[];for await(const chunk of req)bytes.push(chunk);
         const body=Buffer.concat(bytes);
@@ -241,7 +242,15 @@ async function run(scenario){
         if(timed&&path===submit){
           ({reply,code}=await windowTest.issue(JSON.parse(body)));
         }else reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
-        if(!timed&&path==="collect"&&sequence.length===3){
+        if(path==="watch"){
+          const query=JSON.parse(body);
+          assert.deepEqual(Object.keys(query).sort(),["claim","nonce","public_key","signature","timestamp"]);
+          assert.equal("cg-"+query.claim.ticket,gid);
+          const state=sequence.length===3?"pending":approve?"approved":"denied";
+          assert.deepEqual(JSON.parse(reply.body),{ticket:query.claim.ticket,nonce:query.nonce,state});
+          assert.equal(calls,0);
+        }
+        if(!timed&&(path==="collect"||path==="watch")&&sequence.length===3){
           const claim=await phonePost("grants/next",live?{ticket:gid.slice(3)}:{});
           assert.equal("cg-"+claim.ticket,gid);
           assert.deepEqual(claim.target,target);

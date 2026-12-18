@@ -43,7 +43,11 @@ function request(owner,client){
     const text=["devkey.cloud.catalog.decision.v1",approve?"approve":"deny",session.label,message].join("\n");
     return {claim,session_id:session.label,approve,signature:user.sign(text)};
   }
-  return {claim,proof,pickup:{claim,secret},decide};
+  function watch(timestamp=now(),nonce=b64(randomBytes(32))){
+    const text=["devkey.cloud.catalog.watch.v1",timestamp,nonce,message].join("\n");
+    return {claim,public_key:client.pub,timestamp,nonce,signature:client.sign(text)};
+  }
+  return {claim,proof,pickup:{claim,secret},decide,watch};
 }
 async function read(token,ticket,root){
   const doc=b64(JSON.stringify({v:1,at:Date.now()-1000,pools:{lab:{provider:"openai",origin:"test",
@@ -84,7 +88,12 @@ async function run(){
       assert.equal(reply.headers.get("cache-control"),"no-store");
     }
   }finally{await closed.dispose()}
-  const mf=new Miniflare(options(root,bindings,opts));
+  const legacy=new Miniflare(options(root,bindings,opts));
+  try{
+    const reply=await legacy.dispatchFetch(site+"/v1/grants/watch",{method:"POST",body:"{}"});
+    assert.equal(reply.status,404);
+  }finally{await legacy.dispose()}
+  const mf=new Miniflare(options(root,{...bindings,GRANT_WATCH:"catalog-test"},opts));
   let count=0;
   try{
     const db=await mf.getD1Database("DB");
@@ -96,7 +105,7 @@ async function run(){
     const client=user(),other=user();
     const add=(owner,agent)=>db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner.id,agent.device,agent.pub).run();
     async function call(path,data,session,status=200){
-      const headers={"content-type":"application/json","cf-connecting-ip":path==="status"?"192.0.2.2":path==="next"?"192.0.2.3":"192.0.2.1"};
+      const headers={"content-type":"application/json","cf-connecting-ip":path==="watch"?"192.0.2.4":path==="status"?"192.0.2.2":path==="next"?"192.0.2.3":"192.0.2.1"};
       if(session)headers.authorization="Bearer "+session.secret;
       const url=site+"/v1/"+(path==="session"||path==="logout"?path:"grants/"+path);
       const reply=await mf.dispatchFetch(url,{method:"POST",headers,body:JSON.stringify(data)});
@@ -109,6 +118,10 @@ async function run(){
       return JSON.parse(body);
     }
     for(const [u,s] of [[alice,sa],[bob,sb],[alice,sa2]])assert.equal((await call("session",s.proof)).account_id,u.id);
+    async function watch(r,state){
+      const query=r.watch();
+      assert.deepEqual(await call("watch",query),{ticket:r.claim.ticket,nonce:query.nonce,state});
+    }
     const a=request(alice,client),b=request(bob,other);
     await call("request",a.proof,null,403);
     await add(alice,client);await add(bob,other);
@@ -121,6 +134,18 @@ async function run(){
     await call("next",{},sb,403);
     await call("next",{owner:alice.id},sa,403);
     await call("request",b.proof);
+    await watch(a,"pending");
+    const check=a.watch();
+    for(const bad of [a.proof,{...check,signature:a.proof.signature},{...check,claim:b.claim},
+        {...check,public_key:other.pub},{...check,nonce:b64(randomBytes(32))},a.watch(now()+120),
+        a.watch(now()-60),a.watch(now(),"bad"),{...check,secret:a.pickup.secret},
+        {...check,claim:{...a.claim,generation:null}},request(bob,client).watch(),Object.values(check)]){
+      await call("watch",bad,null,403);
+    }
+    await call("watch",check,sa,403);
+    await call("request",check,null,403);
+    await call("collect",check,null,403);
+    await watch(a,"pending");
     assert.deepEqual(await call("next",{},sa),a.claim);
     assert.deepEqual(await call("next",{},sb),b.claim);
     // Two devices on one account. Explicit lookup may jump the queue,
@@ -148,6 +173,7 @@ async function run(){
     await replaceTicket(c.claim.ticket);
     await db.prepare("UPDATE devices SET revoked=1 WHERE owner=? AND device=?").bind(alice.id,second.device).run();
     await call("next",{ticket:c.claim.ticket},sa,403);
+    await call("watch",c.watch(),null,403);
     assert.deepEqual(await call("next",{},sa),a.claim);
     await call("collect",{...a.pickup,secret:b.pickup.secret},null,403);
     assert.equal((await call("collect",a.pickup)).state,"pending");
@@ -174,12 +200,15 @@ async function run(){
     await call("status",q,sa,403);
     await db.prepare("UPDATE catalog_grants SET resource=? WHERE owner=?").bind(resource,alice.id).run();
     assert.deepEqual(await call("status",query(a.claim),sa),{ticket:q.ticket,state:"approved"});
+    await watch(a,"approved");
+    await watch(a,"approved");
     const results=await Promise.all([1,2].map(()=>call("collect",a.pickup,null,0)));
     assert.equal(results.filter(v=>v===403).length,1);
     const token=results.find(v=>typeof v==="string");
     for(const withdraw of [false,true]){
       assert.deepEqual(await call("status",query(a.claim,withdraw),sa),{ticket:q.ticket,state:"collected"});
     }
+    await watch(a,"collected");
     const parts=token.split(".");
     assert.equal(parts.length,3);assert.equal(parts[0],"sk1");
     assert(verify(null,Buffer.from(parts.slice(0,2).join(".")),issuer.publicKey,Buffer.from(parts[2],"base64url")));
@@ -190,6 +219,7 @@ async function run(){
     await call("request",a.proof,null,403);
     assert.equal((await call("decide",b.decide(bob,sb,false),sb)).state,"denied");
     assert.equal((await call("collect",b.pickup)).state,"denied");
+    await watch(b,"denied");
     await call("decide",b.decide(bob,sb),sb,403);
     for(const race of [false,true]){
       const device=user(),r=request(alice,device),cancel=query(r.claim,true);
@@ -216,6 +246,8 @@ async function run(){
         expiry:"UPDATE catalog_grants SET approved_until=unixepoch() WHERE owner=?"})[kind]).bind(u.id).run();
       if(kind==="session"||kind==="account")await call("status",query(r.claim,true),s,403);
       else assert.equal((await call("status",query(r.claim),s)).state,"inactive");
+      if(kind==="client"||kind==="account")await call("watch",r.watch(),null,403);
+      else await watch(r,"inactive");
       await call("collect",r.pickup,null,403);
     }
     const rows=JSON.stringify((await db.prepare("SELECT * FROM catalog_grants").all()).results);

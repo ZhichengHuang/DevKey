@@ -15,7 +15,7 @@ fn request(session: &mut Session<'_>) -> Value {
 pub(crate) fn fixture_request(dir: &Path, pin: &str, http: read::Transport, lost: bool) {
     assert!(http.loopback.is_some());
     let status = json!({"name":"get_status"});
-    let mut session = Session::new(dir, pin, true, http);
+    let mut session = Session::new(dir, pin, true, false, http);
     let params = request(&mut session);
     let rpc = json!({"jsonrpc":"2.0","method":"tools/call","id":22,"params":params});
     let mut phase = 2;
@@ -34,7 +34,7 @@ pub(crate) fn fixture_request(dir: &Path, pin: &str, http: read::Transport, lost
     if !lost {
         assert_eq!(reply["result"]["structuredContent"], state);
     }
-    let mut fresh = Session::new(dir, pin, true, http);
+    let mut fresh = Session::new(dir, pin, true, false, http);
     assert_eq!(fresh.call(&status).unwrap(), state);
     assert!(fresh.call(&params).is_err());
 }
@@ -72,6 +72,7 @@ impl Temp {
             &self.0,
             &self.1,
             allow,
+            false,
             read::Transport {
                 loopback: Some("127.0.0.1:1".parse().unwrap()),
             },
@@ -210,4 +211,34 @@ fn verifies_pin_again_after_startup() {
         assert!(s.call(&json!({"name":"get_status"})).is_err());
         f.no_request();
     }
+}
+
+pub(crate) fn fixture_watch(
+    dir: &Path,
+    pin: &str,
+    http: read::Transport,
+    id: String,
+    denied: bool,
+) {
+    assert!(http.loopback.is_some());
+    let mut session = Session::new(dir, pin, false, true, http);
+    let params = json!({"name":"wait_for_approval","arguments":{"grantId":id}});
+    let mut stale = params.clone();
+    stale["arguments"]["grantId"] = json!(format!("cg-{}", B64.encode([1; 32])));
+    assert!(session.call(&stale).is_err());
+    assert!(
+        Session::new(dir, pin, true, false, http)
+            .call(&params)
+            .is_err()
+    );
+    let state = session.call(&params).unwrap();
+    assert_eq!(
+        state["remoteState"],
+        if denied { "denied" } else { "approved" }
+    );
+    assert_eq!(state["readPerformed"], false);
+    assert_eq!(state["grantId"], id);
+    assert_eq!(session.queries, 3);
+    session.queries = 8;
+    assert!(session.call(&params).is_err());
 }

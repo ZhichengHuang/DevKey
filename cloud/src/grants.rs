@@ -214,6 +214,51 @@ impl Request {
     }
 }
 
+/// A separate device signature for read-only queries. This proof cannot
+/// create a request or collect, approve, or withdraw one.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Watch {
+    pub claim: Claim,
+    pub public_key: String,
+    pub timestamp: u64,
+    pub nonce: String,
+    pub signature: String,
+}
+
+impl Watch {
+    pub fn message(&self, origin: &str) -> String {
+        format!(
+            "devkey.cloud.catalog.watch.v1\n{}\n{}\n{}",
+            self.timestamp,
+            self.nonce,
+            self.claim.message(origin)
+        )
+    }
+    pub fn valid(&self, origin: &str, now: u64) -> bool {
+        self.claim.generation.is_none()
+            && self.claim.valid(origin, now)
+            && self.timestamp >= self.claim.issued
+            && self.timestamp.abs_diff(now) <= 15
+            && id(&self.nonce)
+            && device(origin, &self.public_key).as_ref() == Some(&self.claim.device)
+            && signed(
+                origin,
+                &self.public_key,
+                &self.signature,
+                &self.message(origin),
+            )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchReceipt {
+    pub ticket: String,
+    pub nonce: String,
+    pub state: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {

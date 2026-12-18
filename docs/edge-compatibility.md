@@ -214,7 +214,7 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
 
 [公开的 ShipKey 对照工作流](https://github.com/ZhichengHuang/DevKey/actions/workflows/shipkey-compatibility.yml)从固定的上游提交取出网关和签发器源码，在 Ubuntu 上构建两个 Rust Worker 和密钥池工具。工作流仅使用本地运行时、临时密钥和模拟服务商，逐项检查验签、模型目录、流式文本、实时文本、密钥池与冷却时间。成功表示测试结果符合已记录的差异，不能推断所有请求行为相同。
 
-验签对照会核实上游 token.ts 和本地 cloud/check-grants.cjs 的 SHA-256。后者包含手机按编号查找、撤回和领取竞争。更新测试文件时，请先审阅改动，确认签发及验证逻辑符合预期，再在同一提交更新 checks/shipkey-issuer.py 中对应的摘要和请求数。每个服务商必须分别完成七项验签对照与 97 次本地账号及模型授权请求。摘要变化、重复输出或缺少完成记录都会导致复测失败。
+验签对照会核实上游 token.ts 和本地 cloud/check-grants.cjs 的 SHA-256。后者包含手机按编号查找、撤回和领取竞争。更新测试文件时，请先审阅改动，确认签发及验证逻辑符合预期，再在同一提交更新 checks/shipkey-issuer.py 中对应的摘要和请求数。每个服务商必须分别完成七项验签对照与 123 次本地账号及模型授权请求。摘要变化、重复输出或缺少完成记录都会导致复测失败。
 
 在受信的源码根目录用 Node 24、Python 3 和 miniflare@5.20261208.1 复测。先按[签发客户端](../deploy/grant/README.md#在本地复测)安装运行时并导出 NODE_PATH，核实两个 Worker 目录来源。测试会执行两份编译产物及 SHA-256 固定的上游 token.ts。使用临时密钥、回环 D1、KV 和模拟服务商。
 

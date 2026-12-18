@@ -356,7 +356,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
-    grep -Fxq 'Verified 97 isolated account and catalog grant requests.' "$work/grants.log"
+    grep -Fxq 'Verified 123 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"

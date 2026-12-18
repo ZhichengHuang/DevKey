@@ -44,7 +44,7 @@ node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --recovery
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --window
 ```
 
-第一项覆盖 97 次请求，含同账号不同会话隔离、撤回与领取竞争、拒绝、换设备、停用、退出、并发领取和网关撤销。第二项通过仅测试编译启用的回环适配器运行 Rust 客户端，核对手机显示码并模拟签名，验证等待、领取和一次读取。第三项把同一份网关程序分开用作公网网关与私有状态服务，用真实的本地 workerd Service Binding 接通两个实例，并将状态服务指向账号 Worker 的本地 D1。Native Shell 无窗口测试取得实际申请，核对界面上的核对码、用户、客户端、公钥及目标，二次确认后将测试签名交给账号服务。手机界面的网络和成功回执仍由测试夹具模拟，脚本另行检查 D1 和真实 Worker 应答。覆盖手机在领取前撤回且上游调用为零、管理员单笔撤销、签名拒绝、退出、撤销客户端、停用、从另一会话定向撤销、服务商处理期间退出。复测使用开发测试密钥，切勿在部署中登记这些密钥。正式客户端只用 HTTPS，禁用代理和重定向。以上测试不覆盖公网 TLS、真机生物识别或线上传播延迟。
+第一项覆盖 123 次请求，含同账号不同会话隔离、撤回与领取竞争、拒绝、换设备、停用、退出、并发领取和网关撤销。第二项通过仅测试编译启用的回环适配器运行 Rust 客户端，核对手机显示码并模拟签名，验证等待、领取和一次读取。第三项把同一份网关程序分开用作公网网关与私有状态服务，用真实的本地 workerd Service Binding 接通两个实例，并将状态服务指向账号 Worker 的本地 D1。Native Shell 无窗口测试取得实际申请，核对界面上的核对码、用户、客户端、公钥及目标，二次确认后将测试签名交给账号服务。手机界面的网络和成功回执仍由测试夹具模拟，脚本另行检查 D1 和真实 Worker 应答。覆盖手机在领取前撤回且上游调用为零、管理员单笔撤销、签名拒绝、退出、撤销客户端、停用、从另一会话定向撤销、服务商处理期间退出。复测使用开发测试密钥，切勿在部署中登记这些密钥。正式客户端只用 HTTPS，禁用代理和重定向。以上测试不覆盖公网 TLS、真机生物识别或线上传播延迟。
 
 ## 站点管理员准备
 
@@ -179,9 +179,25 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 3. 在 iPhone 上[按编号查找待批申请](#按编号查找待批申请)，独立核对站点、环境、客户端、路径和核对码再决定。回执丢失时只查 get_status，按[中断恢复](#分步申请和中断恢复)核对原记录，不要自动重发或删除文件。
 4. 确实需要读取时，由操作者在原设备执行 `devkey-grant cloud-client "$dir" "$PIN" wait "$GRANT_ID"`。获批后会实际访问服务商，可能产生费用。这个 MCP 服务没有领取、读模型、计费生成、时段授权或 Mac 管理工具。
 
-用完去掉 --allow-request 并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
+若站点已开启下节的[远程审批查询](#只查远程审批结果)，还可在 args 末尾加 `"--allow-watch"`，重启 Codex 后调用 wait_for_approval，参数 grantId 必须是原设备当前的完整编号。它与 --allow-request 独立。只加 --allow-watch 可查询已有申请，不能新增。两者都开时，例如下方的 args 行。
 
-可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 检查两种模式，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复。
+```toml
+args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp", "--allow-request", "--allow-watch"]
+```
+
+每次最多查询 4 次，仅 pending 会间隔两秒继续，每进程最多 8 次尝试。每次联网前重新检查指纹、本地记录和期限。查询错误、返回 pending 或达到上限都不能视为已批准，不要自动重试。用完去掉 --allow-watch 和 --allow-request 并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
+
+可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 检查四种组合，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复。
+
+### 只查远程审批结果
+
+先按[账号服务部署说明](../../cloud/PACKAGE.md#可选的云端模型列表签发)升级账号 Worker，单独启用 GRANT_WATCH 并放行 /v1/grants/watch。已有 0004 表即可。原设备运行下面的命令只联网查一次。与本地 status 相比，这一步需要已登记设备签名、联网和同步时钟。与 wait 相比，这一步不发送领取秘密、不改写申请记录、不领取令牌、也不访问模型网关。
+
+```bash
+"$grant" cloud-client "$dir" "$PIN" watch "$GRANT_ID"
+```
+
+仅支持原目录未结束且未过期的申请。remoteState 可能为 pending（待批）、approved（查询当时有效）、denied（拒绝或撤回）、collected（已领取，无法判断读取是否完成）、inactive（批准已失效）。reviewDeadline 是申请截止时间，**不是批准的有效期**。批准可提前失效，领取仍重新验证。若返回错误，可能是站点未开启、设备停用、记录变化、时钟偏差或网络故障。保持原记录，勿自动改用 wait 或新建申请。旧版客户端和未开启的站点仍可使用既有审批流程。
 
 ### 联网核对登记和网关
 

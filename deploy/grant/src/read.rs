@@ -34,7 +34,13 @@ impl Transport {
             .max_redirects(0)
             .max_response_header_size(16384)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(if reviewing { 45 } else { 18 })));
+            .timeout_global(Some(Duration::from_secs(if reviewing {
+                45
+            } else if url.ends_with("/v1/grants/watch") {
+                4
+            } else {
+                18
+            })));
         #[cfg(test)]
         let (url, cfg) = match self.loopback {
             Some(a) if a.ip().is_loopback() => (
@@ -772,6 +778,18 @@ mod tests {
             let pin = env::var("DEVKEY_GRANT_TEST_PIN").unwrap();
             crate::cloud_setup::verify(&profile, &key, &pin).unwrap();
             let step = env::var("DEVKEY_GRANT_TEST_STEP").unwrap();
+            if step == "watch" {
+                crate::mcp::tests::fixture_watch(
+                    &d,
+                    &pin,
+                    http,
+                    env::var("DEVKEY_GRANT_TEST_ID").unwrap(),
+                    case == "recover-deny",
+                );
+                println!("Verified remote receipt without pickup.");
+                println!("Verified recovery step.");
+                return;
+            }
             if step != "wait" {
                 gateway(
                     &profile,

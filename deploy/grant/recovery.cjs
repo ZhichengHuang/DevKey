@@ -10,6 +10,7 @@ const {join}=require("node:path");
 module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
   const binary=compile(".",["test","--no-run"]);
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-"));
+  const observe=["recover-normal","recover-ack","recover-deny"].includes(scenario);
   let pin;
   const client=(name,...args)=>spawnSync(cli,[name,dir,...args],{encoding:"utf8",timeout:4000});
   const status=()=>{
@@ -31,7 +32,8 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
     const [exit]=await once(child,"close");
     assert.equal(exit,0,scenario+" "+action+" failed after "+sequence.join(","));
     assert(output.includes("Verified recovery step.")&&!output.includes("sk1.")&&!output.includes("only_synthetic_secret"));
-    if(action==="request"&&["recover-normal","recover-ack","recover-deny"].includes(scenario))
+    if(action==="watch")assert(output.includes("Verified remote receipt without pickup."));
+    if(action==="request"&&observe)
       assert(output.includes("Verified MCP submission and replay refusal."));
     if(action==="wait")assert(output.includes("核对码 "+state().code));
   }
@@ -73,6 +75,13 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
       assert.equal(bad.status,1);
       assert.equal(bad.stdout,"");assert.equal(record(),before);
     }
+    if(observe){
+      await step("watch",pending.grantId);
+      assert.equal(record(),before);
+      assert.deepEqual(status(),pending);
+      assert.deepEqual(sequence,["health","request","watch","watch"]);
+      assert.equal(state().calls,0);
+    }
     await step("wait",pending.grantId);
     const after=status();
     assert.equal(after.grantId,pending.grantId);
@@ -88,7 +97,7 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
       assert(!after.canWait);
       assert.equal(client("wait",pending.grantId).status,1);
     }
-    assert.deepEqual(sequence,["health","request","collect","collect",...(forwarded?["read"]:lost?["collect"]:[])]);
+    assert.deepEqual(sequence,["health","request",...(observe?["watch","watch"]:["collect"]),"collect",...(forwarded?["read"]:lost?["collect"]:[])]);
     assert.equal(state().failed,false);
     assert.equal(state().deniedAfterRevocation,forwarded);
     assert.equal(state().calls,Number(forwarded));

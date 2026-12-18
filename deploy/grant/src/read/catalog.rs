@@ -151,6 +151,20 @@ fn lock(dir: &Path) -> Result<File> {
     Ok(f)
 }
 
+fn watch_receipt(query: &grants::Watch, reply: &[u8]) -> Result<String> {
+    let receipt: grants::WatchReceipt = decode(reply)?;
+    if receipt.nonce != query.nonce
+        || receipt.ticket != query.claim.ticket
+        || !matches!(
+            receipt.state.as_str(),
+            "pending" | "approved" | "denied" | "inactive" | "collected"
+        )
+    {
+        return Err(DENIED);
+    }
+    Ok(receipt.state)
+}
+
 pub(crate) fn run(
     dir: &Path,
     p: &Profile,
@@ -175,6 +189,40 @@ pub(crate) fn run(
         };
         let (c, _) = client.recover(&r)?;
         return Ok(client.summary(&r, &c, at));
+    }
+    if let ("watch", [id]) = (mode, args) {
+        let at = now()?;
+        let r = client.read(at)?.ok_or(MISMATCH)?;
+        let (c, _) = client.recover(&r)?;
+        if !r.stage.can_wait()
+            || !c.valid(&p.site, at)
+            || id.strip_prefix("cg-") != Some(c.ticket.as_str())
+        {
+            return Err(MISMATCH);
+        }
+        let mut query = grants::Watch {
+            claim: c,
+            timestamp: at,
+            nonce: random()?.to_string(),
+            public_key: client.enrollment.public_key.clone(),
+            signature: String::new(),
+        };
+        let sig: Signature = key.sign(query.message(&p.site).as_bytes());
+        query.signature = STANDARD.encode(sig.to_der());
+        let encoded = Zeroizing::new(serde_json::to_vec(&query).map_err(|_| INVALID)?);
+        let reply = http.call(&format!("{}/v1/grants/watch", p.site), Some(&encoded), None)?;
+        let checked = now()?;
+        let state = watch_receipt(&query, &reply)?;
+        if !query.claim.valid(&p.site, checked)
+            || client
+                .read(checked)?
+                .is_none_or(|current| current.tag != r.tag)
+        {
+            return Err(DENIED);
+        }
+        return Ok(json!({"grantId":id,"remoteState":state,"checkedAt":checked,
+            "reviewDeadline":query.claim.issued+REVIEW,"readPerformed":false})
+        .to_string());
     }
     let window = mode == "read-window";
     let (resume, report) = match (mode, args) {
@@ -302,6 +350,38 @@ mod tests {
             tag: String::new(),
         }
     }
+    #[test]
+    fn watch_requires_exact_nonce_ticket_and_closed_state_set() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let original = client(&d, &p, &key);
+        let (claim, _) = original.recover(&record(100)).unwrap();
+        let query = grants::Watch {
+            claim,
+            public_key: original.enrollment.public_key,
+            signature: String::new(),
+            timestamp: 101,
+            nonce: random().unwrap().to_string(),
+        };
+        let ok = json!({"ticket":query.claim.ticket,"nonce":query.nonce,"state":"approved"});
+        assert_eq!(
+            watch_receipt(&query, ok.to_string().as_bytes()).unwrap(),
+            "approved"
+        );
+        for (name, value) in [
+            ("nonce", json!(query.claim.ticket)),
+            ("ticket", json!(query.nonce)),
+            ("state", json!("read")),
+            ("token", json!("unexpected")),
+            ("state", json!(true)),
+        ] {
+            let mut bad = ok.clone();
+            bad[name] = value;
+            assert!(watch_receipt(&query, bad.to_string().as_bytes()).is_err());
+        }
+    }
+
     #[test]
     fn recovery_requires_unchanged_device_profile_stage_and_nonce() {
         let d = Temp::new();

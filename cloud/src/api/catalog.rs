@@ -10,6 +10,7 @@ const REQUEST: &str = "/v1/grants/request";
 const NEXT: &str = "/v1/grants/next";
 const DECIDE: &str = "/v1/grants/decide";
 const STATUS: &str = "/v1/grants/status";
+const WATCH: &str = "/v1/grants/watch";
 const PICKUP: &str = "/v1/grants/collect";
 
 // Keep the legacy empty request distinct. Malformed lookups must
@@ -55,7 +56,7 @@ pub(super) async fn handle(
 ) -> Result<Response> {
     if !matches!(
         path,
-        WINDOW | INVITE | ENROLL | REQUEST | NEXT | DECIDE | STATUS | PICKUP
+        WINDOW | INVITE | ENROLL | REQUEST | NEXT | DECIDE | STATUS | WATCH | PICKUP
     ) || (matches!(path, ENROLL | INVITE | WINDOW)
         && env
             .var("GRANT_ENROLLMENT")
@@ -63,6 +64,11 @@ pub(super) async fn handle(
             .is_none_or(|s| s.to_string() != "invite-test"))
         || (path == WINDOW
             && (env.var("GRANT_WINDOWS").is_err() || env.var("GRANT_INVITERS").is_err()))
+        || (path == WATCH
+            && env
+                .var("GRANT_WATCH")
+                .ok()
+                .is_none_or(|s| s.to_string() != "catalog-test"))
         || req.method() != Method::Post
         || req.url()?.as_str() != format!("{origin}{path}")
         || env
@@ -122,6 +128,48 @@ pub(super) async fn handle(
     }
     let db = env.d1("DB")?;
     match path {
+        WATCH => {
+            let Ok(proof) = serde_json::from_slice::<grants::Watch>(&body) else {
+                return denied();
+            };
+            let c = &proof.claim;
+            if c.target != target || !proof.valid(origin, timestamp()) {
+                return denied();
+            }
+            // One snapshot, no state transition. A subsequent pickup must
+            // still check the deciding session, target, device and expiry.
+            let Some(state) = db
+                .prepare(
+                    "SELECT CASE WHEN g.state IN ('pending','denied','collected') THEN g.state
+                    WHEN g.state='approved' AND g.approved_until>unixepoch() AND s.revoked=0
+                      AND s.issued<=unixepoch() AND s.expires>unixepoch() THEN 'approved'
+                    ELSE 'inactive' END AS status
+                 FROM catalog_grants g JOIN devices d ON d.owner=g.owner AND d.device=g.device
+                 JOIN accounts a ON a.id=g.owner
+                 LEFT JOIN sessions s ON s.owner=g.owner AND s.session_hash=g.approval_session
+                 WHERE g.owner=?1 AND g.device=?2 AND g.ticket=?3 AND g.resource=?4 AND g.issued=?5
+                 AND d.public_key=?6 AND d.revoked=0 AND a.disabled=0 AND a.public_key<>d.public_key
+                 AND g.issued<=unixepoch() AND g.expires>unixepoch()",
+                )
+                .bind(&[
+                    c.owner.as_str().into(),
+                    c.device.as_str().into(),
+                    c.ticket.as_str().into(),
+                    resource.as_str().into(),
+                    (c.issued as f64).into(),
+                    proof.public_key.as_str().into(),
+                ])?
+                .first::<String>(Some("status"))
+                .await?
+            else {
+                return denied();
+            };
+            Response::from_json(&grants::WatchReceipt {
+                ticket: c.ticket.clone(),
+                nonce: proof.nonce,
+                state,
+            })
+        }
         REQUEST => {
             let Ok(proof) = serde_json::from_slice::<grants::Request>(&body) else {
                 return denied();

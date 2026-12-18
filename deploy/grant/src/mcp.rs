@@ -31,11 +31,13 @@ struct Session<'a> {
     pin: &'a str,
     http: read::Transport,
     allow: bool,
+    watch: bool,
+    queries: u8,
     guard: Option<Guard>,
     attempted: bool,
 }
 
-fn tools(allow: bool) -> Value {
+fn tools(allow: bool, watch: bool) -> Value {
     let mut list = Vec::new();
     for (name, description) in [
         (
@@ -61,19 +63,38 @@ fn tools(allow: bool) -> Value {
             "environment":{"type":"string"},"provider":{"type":"string"}},"required":["requestGuard","environment","provider"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"openWorldHint":true,"idempotentHint":false,"destructiveHint":false}}));
     }
+    if watch {
+        list.push(json!({"name":"wait_for_approval","description":"Check the remote decision on the original active model-list grantId. Up to four polls. Pending, unavailable or stale is never approval. No collection or read. Do not auto-retry.",
+            "inputSchema":{"type":"object","properties":{"grantId":{"type":"string","pattern":"^cg-[A-Za-z0-9_-]{43}$"}},"required":["grantId"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"openWorldHint":true,"idempotentHint":true,"destructiveHint":false}}));
+    }
     json!({"tools":list})
 }
 
 impl<'a> Session<'a> {
-    fn new(dir: &'a Path, pin: &'a str, allow: bool, http: read::Transport) -> Self {
+    fn new(dir: &'a Path, pin: &'a str, allow: bool, watch: bool, http: read::Transport) -> Self {
         Self {
             dir,
             pin,
             http,
             allow,
+            watch,
+            queries: 0,
             guard: None,
             attempted: false,
         }
+    }
+
+    fn identity(&self) -> Result<(Profile, SigningKey)> {
+        let (p, key) = existing(self.dir)?;
+        cloud_setup::verify(&p, &key, self.pin)?;
+        #[cfg(test)]
+        if self.http.loopback.is_some()
+            && (key.to_bytes()[..] != [9; 32] || p.site != "https://accounts.example.org")
+        {
+            return Err(INVALID);
+        }
+        Ok((p, key))
     }
 
     fn call(&mut self, params: &Value) -> Result<Value> {
@@ -95,19 +116,12 @@ impl<'a> Session<'a> {
         if !params.as_object().is_some_and(|m| {
             m.keys()
                 .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
-        }) || (!submit && args != json!({}))
+        }) || (!submit && name != "wait_for_approval" && args != json!({}))
         {
             return Err(INVALID);
         }
         // Reload on each call. Verify and use this same identity in memory.
-        let (p, key) = existing(self.dir)?;
-        cloud_setup::verify(&p, &key, self.pin)?;
-        #[cfg(test)]
-        if self.http.loopback.is_some()
-            && (key.to_bytes()[..] != [9; 32] || p.site != "https://accounts.example.org")
-        {
-            return Err(INVALID);
-        }
+        let (p, key) = self.identity()?;
         let catalog = |mode: &str| -> Result<Value> {
             let out = read::catalog::run(self.dir, &p, &key, self.http, mode, &[])?;
             decode(out.as_bytes())
@@ -117,7 +131,7 @@ impl<'a> Session<'a> {
                 "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
                 "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})),
             "list_capabilities" => Ok(
-                json!({"catalogRequestEnabled":self.allow,"phoneReviewRequired":true,
+                json!({"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
                 "collect":false,"gatewayRead":false,"paidGeneration":false,"macOperations":false}),
             ),
             "get_status" => {
@@ -139,6 +153,35 @@ impl<'a> Session<'a> {
                     self.guard = None;
                 }
                 Ok(state)
+            }
+            "wait_for_approval" if self.watch => {
+                let id = args["grantId"].as_str().ok_or(INVALID)?;
+                if args != json!({"grantId":id}) {
+                    return Err(INVALID);
+                }
+                for attempt in 0..4 {
+                    if self.queries >= 8 {
+                        return Err(FAILED);
+                    }
+                    if attempt != 0 {
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                    self.queries += 1;
+                    let (profile, signer) = self.identity()?;
+                    let out = read::catalog::run(
+                        self.dir,
+                        &profile,
+                        &signer,
+                        self.http,
+                        "watch",
+                        &[id.to_owned()],
+                    )?;
+                    let state: Value = decode(out.as_bytes())?;
+                    if state["remoteState"] != "pending" || attempt == 3 {
+                        return Ok(state);
+                    }
+                }
+                Err(FAILED)
             }
             "request_grant" => {
                 let guard = guard.ok_or(FAILED)?;
@@ -201,7 +244,7 @@ impl<'a> Session<'a> {
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"devkey-cloud","version":env!("CARGO_PKG_VERSION")}})
             }
             "ping" => json!({}),
-            "tools/list" if *phase == 2 => tools(self.allow),
+            "tools/list" if *phase == 2 => tools(self.allow, self.watch),
             "tools/call" if *phase == 2 => match self.call(params) {
                 Ok(v) => {
                     json!({"isError":false,"content":[{"type":"text","text":v.to_string()}],"structuredContent":v})
@@ -272,12 +315,15 @@ fn count_keys(buf: &[u8]) -> usize {
 }
 
 pub(super) fn run(dir: &Path, pin: &str, options: &[String]) -> Result<()> {
-    let allow = match options {
-        [] => false,
-        [s] if s == "--allow-request" => true,
-        _ => return Err(USAGE),
-    };
-    Session::new(dir, pin, allow, read::Transport::default())
+    let (mut allow, mut watch) = (false, false);
+    for opt in options {
+        match opt.as_str() {
+            "--allow-request" if !allow => allow = true,
+            "--allow-watch" if !watch => watch = true,
+            _ => return Err(USAGE),
+        }
+    }
+    Session::new(dir, pin, allow, watch, read::Transport::default())
         .serve(io::stdin().lock(), io::stdout().lock())
 }
 

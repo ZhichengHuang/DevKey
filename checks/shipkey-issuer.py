@@ -17,7 +17,7 @@ def verified(name, expected):
         raise SystemExit(f"Unexpected input digest for {name}. Review the source before updating its pin.")
     return data.decode()
 
-source = verified("cloud/check-grants.cjs", "82d525549381a34aa9e78d234e3df1a4b6c2ef4def7aa253fb45c064feb476a7")
+source = verified("cloud/check-grants.cjs", "e94df6eae70eb8318b7c5a40b4db51bef6a1ac09ec71c1dea4c70fbbd3573283")
 token = verified(upstream / "packages/gateway/src/token.ts",
                  "4f99f0aeaa53eda384ed981c150853d5575fe828abf5cd660fbb78eda61c4a77")
 extra = """
@@ -77,6 +77,6 @@ with tempfile.TemporaryDirectory() as directory:
                                 stdout=subprocess.PIPE, text=True, timeout=90)
         lines = result.stdout.splitlines()
         assert lines.count(f"ShipKey 5f0f7d6 checked seven grant cases for {provider}") == 1
-        assert lines.count("Verified 97 isolated account and catalog grant requests.") == 1
+        assert lines.count("Verified 123 isolated account and catalog grant requests.") == 1
         print(result.stdout, end="", flush=True)
     print("Verified 42 ShipKey grant checks across six providers.")
