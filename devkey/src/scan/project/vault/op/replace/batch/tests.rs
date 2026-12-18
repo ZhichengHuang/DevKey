@@ -161,7 +161,10 @@ fn sync_run_fixture_child() {
     if mode.starts_with("eight-") {
         a = eight().1;
     }
-    if mode == "review-wrong" || mode == "different-target" {
+    if matches!(
+        mode.as_str(),
+        "review-wrong" | "different-target" | "history-other"
+    ) {
         a[8] = "43".into();
     }
     let scope = Scope::new(&cfg, &a).unwrap();
@@ -230,6 +233,13 @@ fn sync_run_fixture_child() {
         }),
         "refuse" => close(&run, true, |_| Ok(Zeroizing::new(vec![]))),
         "status" => review::status(&run),
+        "history" => history::report(&[]),
+        "history-scope" | "history-other" => {
+            let mut input = vec!["--scope".to_string()];
+            input.extend(a.clone());
+            history::report(&input)
+        }
+        "history-invalid" => history::report(&["--scope".to_owned()]),
         m if m.starts_with("review") || m.starts_with("record-") => {
             let id = if m.starts_with("record-") {
                 let id = if m == "record-wrong" {
@@ -724,4 +734,89 @@ fn sync_run_review_refuses_ambiguous_unsafe_or_altered_records_and_supports_v1()
     r.checksum = hash(&r.journal).unwrap();
     fs::write(&archive, serde_json::to_vec(&r).unwrap()).unwrap();
     p.call("review", &id, 0, 26);
+}
+
+#[test]
+fn sync_run_history_reports_completed_abandoned_uncertain_and_active_without_replay() {
+    let p = Project::new();
+    let empty = p.call("history", "", 0, 0);
+    assert_eq!(empty["runs"], json!([]));
+    assert_eq!(empty["attentionRequired"], true);
+    p.call("history-invalid", "", 0, 26);
+    let id = p.start();
+    p.call("send", &id, 1, 0);
+    p.call("send", &id, 2, 0);
+    p.call("archive", &id, 0, 0);
+    let clean = p.call("history-scope", "", 0, 0);
+    assert_eq!(clean["attentionRequired"], false);
+    assert_eq!(clean["scopeMatches"], 1);
+    assert_eq!(clean["runs"][0]["recordedReceipts"], 2);
+    let wrong = p.call("history-other", "", 0, 0);
+    assert_eq!(wrong["attentionRequired"], true);
+    assert_eq!(wrong["scopeMatches"], 0);
+    // Simulate a second disposable target baseline.
+    fs::remove_file(p.0.join("github")).unwrap();
+    let second = p.start();
+    p.call("crash-before", &second, 1, 27);
+    p.call("abandon", &second, 0, 0);
+    let current = p.start();
+    let file = p.0.join(FILE);
+    let bytes = fs::read(&file).unwrap();
+    let j: Record = serde_json::from_slice(&bytes).unwrap();
+    let report = p.call("history-scope", "", 0, 0);
+    assert_eq!(report["activeRun"], current);
+    assert_eq!(report["runs"][0]["run"], current);
+    assert_eq!(report["total"], 3);
+    assert_eq!(report["archived"], 2);
+    assert_eq!(report["completed"], 1);
+    assert_eq!(report["abandoned"], 1);
+    assert_eq!(report["uncertain"], 1);
+    assert_eq!(report["scopeMatches"], 3);
+    assert_eq!(report["attentionRequired"], true);
+    let rows = report["runs"].as_array().unwrap();
+    assert!(rows[1]["run"].as_str() < rows[2]["run"].as_str());
+    assert!(
+        rows.iter()
+            .all(|r| r["next"].is_null() && r["matchesScope"] == true)
+    );
+    assert!(rows.iter().any(|r| r["run"] == second
+        && r["abandoned"] == true
+        && r["targets"][0]["state"] == "uncertain"));
+    for k in ["valuesRead", "valuesVerified", "remoteChecked", "submitted"] {
+        assert_eq!(report[k], false);
+    }
+    for private in [j.journal.source, j.journal.binding, j.checksum] {
+        assert!(!report.to_string().contains(&private));
+    }
+    assert_eq!(p.call("history-other", "", 0, 0)["uncertain"], 1);
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    assert_eq!((p.sent("github"), p.sent("cloudflare")), (0, 1));
+}
+
+#[test]
+fn sync_run_history_rejects_unsafe_conflicting_or_misnamed_evidence() {
+    let p = Project::new();
+    let id = p.start();
+    let path = p.0.join(FILE);
+    let archive = p.0.join(format!(".devkey-sync-{id}.json"));
+    fs::copy(&path, &archive).unwrap();
+    p.call("history", "", 0, 26);
+    fs::remove_file(&archive).unwrap();
+    p.call("abandon", &id, 0, 0);
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o644)).unwrap();
+    p.call("history", "", 0, 26);
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o600)).unwrap();
+    let bad = p.0.join(format!(".devkey-sync-{}.json", devkey::random()));
+    fs::rename(&archive, &bad).unwrap();
+    p.call("history", "", 0, 26);
+    fs::rename(&bad, &archive).unwrap();
+    let backup = p.0.join("saved");
+    fs::rename(&archive, &backup).unwrap();
+    std::os::unix::fs::symlink(&backup, &archive).unwrap();
+    p.call("history", "", 0, 26);
+    fs::remove_file(&archive).unwrap();
+    fs::rename(&backup, &archive).unwrap();
+    p.call("history", "", 0, 0);
+    fs::write(p.0.join(".devkey-sync-broken.json"), b"{}").unwrap();
+    p.call("history", "", 0, 26);
 }

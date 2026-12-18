@@ -5,6 +5,7 @@ use crate::policy::digest;
 use destination::rotation::Link;
 use std::path::Path;
 
+mod history;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -464,6 +465,7 @@ fn close(
 #[cfg(target_os = "macos")]
 fn dispatch(args: &[String]) -> Result<Value> {
     let (step, rotation, params) = match args {
+        [verb, rest @ ..] if verb == "history" => return history::report(rest),
         [verb] if verb == "status" => {
             return Ok(read()?.map_or_else(|| json!({"run":null}), |j| j.report()));
         }

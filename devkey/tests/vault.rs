@@ -937,6 +937,7 @@ fn sync_run_rejects_noninteractive_workflows_without_writing_records() {
             "dev",
             "KEY_NAME",
         ],
+        vec!["sync-run", "history"],
         vec!["sync-run", "status"],
         vec!["sync-run", "status", "id"],
         vec!["sync-run", "review", "id", "dev", "KEY_NAME"],

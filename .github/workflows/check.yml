@@ -2,7 +2,7 @@ name: DevKey checks
 on:
   push:
     branches: [main]
-    paths: ['checks/envrc.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
+    paths: ['checks/envrc.py', 'checks/sync-history.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -118,6 +118,8 @@ jobs:
         run: |
           export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test vault
+      - name: Verify offline sync history with the archived Mac helper
+        run: python3 -I checks/sync-history.py "$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
       - name: Exercise isolated direnv trust with the archived Mac helper
         run: |
           set -euo pipefail
