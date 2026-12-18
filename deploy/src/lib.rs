@@ -161,6 +161,7 @@ mod tests {
             "/v1/grants/enroll",
             "/v1/grants/invite",
             "/v1/grants/window-request",
+            "/v1/grants/window-status",
             "/v1/grants/next",
             "/v1/grants/decide",
             "/v1/grants/collect",
@@ -184,6 +185,11 @@ mod tests {
                 .contains("GRANT_WATCH")
         );
 
+        assert!(
+            !worker("accounts.example.org")
+                .unwrap()
+                .contains("GRANT_WINDOW_STATUS")
+        );
         let reviewed = BTreeSet::from([
             "/v1/streams/request",
             "/v1/streams/next",

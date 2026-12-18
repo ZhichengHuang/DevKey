@@ -29,7 +29,7 @@ def timeout(*_):
 signal.signal(signal.SIGALRM, timeout)
 
 
-def exercise(work, allow, watch, read, codex):
+def exercise(work, allow, watch, read, window, codex):
     home = work / "isolated home"
     config = home / "codex"
     config.mkdir(mode=0o700, parents=True)
@@ -47,6 +47,12 @@ def exercise(work, allow, watch, read, codex):
         args.append("--allow-watch")
     if read:
         args.append("--allow-model-read")
+    if window:
+        args.append("--allow-window-status")
+        if not codex:
+            duplicate = subprocess.run([binary, *args, "--allow-window-status"], env=env, cwd=work,
+                                       input="", text=True, capture_output=True, timeout=5)
+            assert duplicate.returncode and not duplicate.stdout
     if not codex and (read or not (allow and watch)):
         invalid = subprocess.run([binary, *args, "--allow-model-read"], env=env, cwd=work,
                                  input="", text=True, capture_output=True, timeout=5)
@@ -124,9 +130,12 @@ args = {json.dumps(args)}
                 expected.add("wait_for_approval")
             if read:
                 expected.add("read_approved_models")
+            if window:
+                expected.add("get_window_status")
             assert set(tools) == expected
             assert tool(4, "get_deployment")["environment"] == "demo"
             caps = tool(5, "list_capabilities")
+            assert caps["windowStatusEnabled"] == window and caps["windowRead"] is False
             assert caps["watchEnabled"] == watch
             assert caps["catalogRequestEnabled"] == allow and caps["phoneReviewRequired"]
             assert caps["collect"] == caps["gatewayRead"] == read
@@ -144,6 +153,8 @@ args = {json.dumps(args)}
                 tool(9, "wait_for_approval", dict(grantId="cg-"+owner), fail=True)
             if read or not codex:
                 tool(10, "read_approved_models", dict(grantId="cg-"+owner, readGuard=owner), fail=True)
+            if window or not codex:
+                tool(11, "get_window_status", dict(provider="gemini"), fail=True)
             assert not (private/"catalog-request.json").exists()
             print("Verified", "Codex" if codex else "stdio", "cloud MCP", sorted(tools))
         finally:
@@ -158,5 +169,6 @@ args = {json.dumps(args)}
 for use_codex in ([False, True] if options.codex else [False]):
     for enabled, observe, read in [(False, False, False), (True, False, False), (False, True, False),
                                    (True, True, False), (True, True, True)]:
-        with tempfile.TemporaryDirectory() as tmp:
-            exercise(Path(tmp).resolve(), enabled, observe, read, use_codex)
+        for window in [False, True]:
+            with tempfile.TemporaryDirectory() as tmp:
+                exercise(Path(tmp).resolve(), enabled, observe, read, window, use_codex)

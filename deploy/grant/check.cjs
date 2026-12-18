@@ -75,7 +75,7 @@ async function run(scenario){
     ...(recovering?{GRANT_WATCH:"catalog-test"}:{}),
     ...(inviting?{GRANT_ENROLLMENT:"invite-test"}:{}),
     ...(timed||mobile?{GRANT_INVITERS:owner}:{}),
-    ...(timed?{GRANT_WINDOWS:owner}:{}),
+    ...(timed?{GRANT_WINDOWS:owner,GRANT_WINDOW_STATUS:"catalog-test"}:{}),
     GRANT_ENVIRONMENT:target.environment,GRANT_PROVIDER:target.provider,GRANT_PUBLIC_KEY:target.issuer,
     GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d},
     {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts-test"},ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102")},
@@ -174,6 +174,15 @@ async function run(scenario){
           assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM catalog_grants").first()).n,0);
           if(timed&&proof.action==="check")await windowTest.open(proof.device);
         }
+      }else if(timed&&url===site+"/v1/grants/window-status"){
+        assert.equal(req.method,"POST");
+        assert(!req.headers.authorization&&!req.headers.cookie);
+        const chunks=[];for await(const chunk of req)chunks.push(chunk);
+        const query=JSON.parse(Buffer.concat(chunks));
+        const prior=calls;
+        reply=await windowTest.inspect(query);
+        assert.equal(calls,prior);
+        sequence.push("status");
       }else if(url===audience){
         assert.equal(req.method,"GET");assert(req.headers.authorization?.startsWith("Bearer sk1."));
         sequence.push("read");
@@ -341,6 +350,7 @@ async function run(scenario){
       ui,db,site,owner,target,resource,invitation,otherSession,receive,secret,session_id,b64,hash
     });
     else if(inviting||scenario==="device"){
+      assert.equal((await receive(site+"/v1/grants/window-status",{method:"POST",body:"{}"})).status,404);
       assert.equal((await receive(site+"/v1/grants/window-request",{method:"POST",body:"{}"})).status,404);
       const disabled=await receive(site+"/v1/grants/invite",{method:"POST",body:"{}",
         headers:{authorization:"Bearer "+secret,"content-type":"application/json","cf-connecting-ip":"192.0.2.17"}});
@@ -367,12 +377,17 @@ async function run(scenario){
     for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
     const [exitCode]=await once(child,"close");
     assert.equal(exitCode,0,"Rust transport test failed after "+sequence.join(","));
-    assert.deepEqual(sequence,repeat?["health","window-request","collect","read","window-request","collect","read"]:timed?["health","window-request","collect","read"]:approve?["health","request","collect","collect","read"]:["health","request","collect","collect"]);
+    assert.deepEqual(sequence,repeat?["health","status","window-request","collect","read","status","status","window-request","collect","read","status"]:timed?["health","status","window-request","collect","read","status"]:approve?["health","request","collect","collect","read"]:["health","request","collect","collect"]);
     assert.equal(failed,false);
     assert.equal(deniedAfterRevocation,live&&approve);
     assert.equal(calls,repeat?2:Number(approve));
     const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
     assert.equal(row.state,approve&&!timed&&scenario!=="ticket"?"collected":"denied");
+    if(timed){
+      for(const mark of ["available (2)","inactive (0)",...(repeat?["cooldown (1)","available (1)"]:[])])
+        assert(output.includes("Verified read-only environment snapshot: "+mark));
+      console.log("Verified pinned MCP window status, cooldown and stop without spending.");
+    }
     assert(output.includes("Verified Rust client through both packaged Workers."));
     assert(output.includes("核对码 "+code));
     assert(!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));

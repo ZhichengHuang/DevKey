@@ -73,6 +73,7 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
     }
   }
   const request="window-request";
+  let statusProof;
   return {
     async open(id){
       device=id;
@@ -80,8 +81,47 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
       assert.deepEqual(await state(),{opened,closed:0,uses:0,ticket:null});
       console.log("Verified phone confirmation, session binding and window signature separation.");
     },
+    async inspect(q){
+      const path="window-status";
+      const before=await state();
+      assert.equal(q.owner,owner);assert.equal(q.device,device);assert.equal(q.resource,resource);
+      const message=["devkey.catalog.window.status.v1",owner,device,resource,q.issued,q.nonce].join("\n");
+      const binding=hash("devkey.catalog.window.snapshot.v1\0",message);
+      const check=async()=>{
+        const reply=await post(path,q);
+        assert.equal(reply.status,200);
+        const data=JSON.parse(reply.body);
+        assert.equal(data.binding,binding);
+        assert.deepEqual(Object.keys(data).sort(),["at","binding","busy_until","opened","uses"]);
+        return data;
+      };
+      if(!statusProof){
+        await reject(path,q,secret);
+        await reject(request,q);
+        await reject("request",q);
+        for(const bad of [Object.values(q),{...q,signature:""},{...q,nonce:owner},{...q,device:owner},
+          {...q,resource:owner},{...q,owner:device},{...q,issued:q.issued+1},{...q,other:true}])
+          await reject(path,bad);
+        await db.prepare("UPDATE devices SET revoked=1").run();
+        await reject(path,q);
+        await db.prepare("UPDATE devices SET revoked=0").run();
+        await db.prepare("UPDATE sessions SET revoked=1").run();
+        assert.equal((await check()).opened,0);
+        await db.prepare("UPDATE sessions SET revoked=0").run();
+        await db.prepare("UPDATE catalog_windows SET uses=2").run();
+        assert.equal((await check()).uses,2);
+        await db.prepare("UPDATE catalog_windows SET uses=0").run();
+      }
+      statusProof=q;
+      const view=await check();
+      assert.equal(view.opened,before.closed?0:opened);
+      assert.equal(view.uses,before.closed?0:uses);
+      assert.deepEqual(await state(),before);
+      return post(path,q);
+    },
     async issue(q){
       proof=q;
+      await reject("window-status",q);
       const c=q.claim;
       assert.equal(c.device,device);
       assert(c.issued>=opened);
@@ -114,6 +154,11 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
       assert.deepEqual(JSON.parse(reply.body),{ticket:c.ticket,state:"approved"});
       const saved=await state();
       assert.equal(saved.uses,++uses);assert.equal(saved.ticket,c.ticket);
+      const snapshot=await post("window-status",statusProof);
+      assert.equal(snapshot.status,200);
+      const budget=JSON.parse(snapshot.body);
+      assert.equal(budget.uses,uses);assert.equal(budget.busy_until,c.issued+180);
+      assert.deepEqual(await state(),saved);
       const msg=["devkey.cloud.catalog.request.v1",site,owner,c.device,c.ticket,c.issued,resource].join("\n");
       const short=hash("devkey.cloud.check.v1\0",msg);
       if(uses===1)console.log("Verified concurrent window redemption, expiry, budget and revoked identities.");

@@ -36,7 +36,8 @@ impl Transport {
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_global(Some(Duration::from_secs(if reviewing {
                 45
-            } else if url.ends_with("/v1/grants/watch") {
+            } else if url.ends_with("/v1/grants/watch") || url.ends_with("/v1/grants/window-status")
+            {
                 4
             } else {
                 18
@@ -702,8 +703,12 @@ mod tests {
                 .as_bytes(),
         )
         .unwrap();
-        let key = SigningKey::random(&mut OsRng);
         let case = std::env::var("DEVKEY_GRANT_TEST_CASE").unwrap();
+        let key = if case == "window" {
+            SigningKey::from_slice(&[9; 32]).unwrap()
+        } else {
+            SigningKey::random(&mut OsRng)
+        };
         let http = Transport {
             loopback: Some(addr),
         };
@@ -881,6 +886,21 @@ mod tests {
         } else {
             vec![]
         };
+        if case == "window" {
+            save(
+                &dir.join("client.json"),
+                &serde_json::to_vec(&profile).unwrap(),
+            )
+            .unwrap();
+            save(&dir.join("client.key"), &[9; 32]).unwrap();
+            crate::mcp::tests::fixture_window(
+                &dir,
+                checked_pin.as_ref().unwrap(),
+                http,
+                "available",
+                2,
+            );
+        }
         if case == "window" && std::env::var("DEVKEY_WINDOW_REPEAT").as_deref() == Ok("yes") {
             let first = catalog::run(
                 &dir,
@@ -894,8 +914,22 @@ mod tests {
             )
             .unwrap();
             assert_eq!(first, r#"["sample-v1"]"#);
+            crate::mcp::tests::fixture_window(
+                &dir,
+                checked_pin.as_ref().unwrap(),
+                http,
+                "cooldown",
+                1,
+            );
             // Integration-only wall-clock check of the normal cooldown.
             std::thread::sleep(Duration::from_secs(REVIEW + 1));
+            crate::mcp::tests::fixture_window(
+                &dir,
+                checked_pin.as_ref().unwrap(),
+                http,
+                "available",
+                1,
+            );
         }
         let result = catalog::run(
             &dir,
@@ -911,6 +945,17 @@ mod tests {
             },
             &args,
         );
+        if case == "window" {
+            crate::mcp::tests::fixture_window(
+                &dir,
+                checked_pin.as_ref().unwrap(),
+                http,
+                "inactive",
+                0,
+            );
+            fs::remove_file(dir.join("client.json")).unwrap();
+            fs::remove_file(dir.join("client.key")).unwrap();
+        }
         fs::remove_file(dir.join("catalog-request.json")).unwrap();
         fs::remove_dir(&dir).unwrap();
         let ids = result.map(|raw| {

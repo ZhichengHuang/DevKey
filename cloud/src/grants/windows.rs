@@ -58,6 +58,72 @@ pub fn valid(origin: &str, r: &Request, now: u64) -> bool {
         && signed(origin, &r.public_key, &r.signature, &message(origin, c))
 }
 
+/// This device proof authorizes only a snapshot, never a grant or a
+/// window change. The resource and device already bind the site.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Query {
+    pub owner: String,
+    pub device: String,
+    pub public_key: String,
+    pub resource: String,
+    pub issued: u64,
+    pub nonce: String,
+    pub signature: String,
+}
+
+impl Query {
+    pub fn message(&self) -> String {
+        format!(
+            "devkey.catalog.window.status.v1\n{}\n{}\n{}\n{}\n{}",
+            self.owner, self.device, self.resource, self.issued, self.nonce
+        )
+    }
+    pub fn binding(&self) -> String {
+        super::digest("devkey.catalog.window.snapshot.v1", &[&self.message()])
+    }
+    pub fn valid(&self, site: &str, resource: &str, now: u64) -> bool {
+        self.resource == resource
+            && super::id(resource)
+            && super::id(&self.owner)
+            && super::id(&self.nonce)
+            && self.issued > 0
+            && self.issued.abs_diff(now) <= 15
+            && device(site, &self.public_key).as_ref() == Some(&self.device)
+            && crate::enrollment_id(site, &self.public_key).as_ref() != Some(&self.owner)
+            && signed(site, &self.public_key, &self.signature, &self.message())
+    }
+}
+
+/// An inactive window always omits its previous opening time and budget.
+/// A device's shared catalog cooldown is independent of its window.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub binding: String,
+    pub at: u64,
+    pub opened: u64,
+    pub uses: u8,
+    pub busy_until: u64,
+}
+
+impl Snapshot {
+    pub fn matches(&self, query: &Query, now: u64) -> bool {
+        self.binding == query.binding()
+            && self.at > 0
+            && self.at < 9007199254740991
+            && self.at.abs_diff(now) <= 15
+            && self.at.abs_diff(query.issued) <= 15
+            && (self.busy_until == 0
+                || (self.busy_until > self.at && self.busy_until - self.at <= super::REVIEW))
+            && (if self.opened == 0 {
+                self.uses == 0
+            } else {
+                self.opened <= self.at && self.at - self.opened < DURATION && self.uses <= MAX_USES
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +175,64 @@ mod tests {
         });
         r.signature = sign(&message(SITE, &r.claim));
         assert!(!valid(SITE, &r, 1001));
+    }
+
+    #[test]
+    fn snapshot_is_bound_to_a_recent_device_query_and_valid_window() {
+        let key = SigningKey::from_slice(&[14; 32]).unwrap();
+        let public_key = STANDARD.encode(key.verifying_key().to_encoded_point(false).as_bytes());
+        let resource = B64.encode([3; 32]);
+        let mut q = Query {
+            owner: B64.encode([1; 32]),
+            device: device(SITE, &public_key).unwrap(),
+            public_key,
+            resource: resource.clone(),
+            issued: 1000,
+            nonce: B64.encode([2; 32]),
+            signature: String::new(),
+        };
+        let sig: Signature = key.sign(q.message().as_bytes());
+        q.signature = STANDARD.encode(sig.to_der());
+        for time in [985, 1000, 1015] {
+            assert!(q.valid(SITE, &resource, time));
+        }
+        for time in [984, 1016] {
+            assert!(!q.valid(SITE, &resource, time));
+        }
+        assert!(!q.valid("https://another.example.org", &resource, 1000));
+        assert!(!q.valid(SITE, &q.owner, 1000));
+        let mut view = Snapshot {
+            binding: q.binding(),
+            at: 1000,
+            opened: 701,
+            uses: 2,
+            busy_until: 1180,
+        };
+        assert!(view.matches(&q, 1015));
+        assert!(!view.matches(&q, 1016));
+        for (opened, uses, busy_until) in [
+            (700, 1, 0),
+            (1001, 0, 0),
+            (0, 1, 0),
+            (900, 3, 0),
+            (900, 1, 1000),
+            (900, 1, 1181),
+        ] {
+            let bad = Snapshot {
+                binding: q.binding(),
+                at: 1000,
+                opened,
+                uses,
+                busy_until,
+            };
+            assert!(!bad.matches(&q, 1000));
+        }
+        view.opened = 0;
+        view.uses = 0;
+        assert!(view.matches(&q, 1000));
+        q.nonce = B64.encode([4; 32]);
+        assert!(!view.matches(&q, 1000));
+        assert!(!q.valid(SITE, &resource, 1000));
     }
 
     #[test]

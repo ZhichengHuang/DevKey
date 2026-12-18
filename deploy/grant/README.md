@@ -187,7 +187,7 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 
 每次最多查询 4 次，仅 pending 会间隔两秒继续，每进程最多 8 次尝试。每次联网前重新检查指纹、本地记录和期限。查询错误、返回 pending 或达到上限都不能视为已批准，不要自动重试。用完移除所有 --allow 开头的选项并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
 
-可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 检查五种组合，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
+可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 检查十种组合，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
 
 ### 由 Codex 读取一次获批的模型列表
 
@@ -365,6 +365,37 @@ wrangler d1 execute "$db" --local --config "$config" --file window-schema.sql
 
 3. 在账号 Worker 的 vars 增加 GRANT_WINDOWS，值为允许使用时段授权的完整账号 ID。英文逗号分隔，不加空格，最多 32 项。账号必须同时在 GRANT_INVITERS 名单内。更新 Worker 后额外精确允许 HTTPS POST /v1/grants/window-request。手机沿用 /v1/grants/invite，客户端领取沿用 /v1/grants/collect。沿用 GRANT_LIMIT、禁止缓存及请求体日志。不要放开整个路径前缀。
 
+### 核对设备时段和剩余次数
+
+只想确认手机开启的五分钟授权是否还有效时，可单独开启查询。管理员先完成上一节，再在账号 Worker 中设置 `GRANT_WINDOW_STATUS = "catalog-test"` 并仅为查询额外允许 HTTPS POST /v1/grants/window-status。沿用相同的账号名单、限流和禁止缓存规则。旧站点和默认配置不开放此路径。
+
+在受信任的开发机上，用[核对过的原设备指纹](#重建后核实原客户端)查询。无需提供手机会话或邀请。
+
+```bash
+"$grant" cloud-client "$dir" "$pin" window-status
+```
+
+也可修改[云端 Codex 配置](#从-codex-申请云端模型列表)里的 args 后重启 Codex。只需要查询时可用下面这一行。
+
+```toml
+args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp", "--allow-window-status"]
+```
+
+> 只调用一次 get_window_status，告诉我当前环境还剩几次、最早什么时候能使用，以及何时失效。不要提交申请、领取凭据、读取模型或自动重试。
+
+工具不接受参数，每个 MCP 进程最多联网查询四次。它使用设备签名，对照本地申请记录和服务器快照，不提交新申请、不消耗时段次数、不访问服务商。它与查询单笔审批的 wait_for_approval 相互独立。移除开关并重启 Codex 即可关闭查询。
+
+| windowState | 如何判断 |
+| --- | --- |
+| available | 查询时可申请。手机随时可以结束时段，实际签发仍由站点重新核验 |
+| cooldown | 还有次数，至少等到 earliestAt 再核对 |
+| blocked | 本地或服务端占用结束时，这个时段已经过期 |
+| exhausted | 两次签发已用完，即使之前领取失败也不会返还次数 |
+| inactive | 当前没有有效时段，包括提前停止、过期或审批会话结束 |
+| clockSkew | 两端时间不一致，先校准时钟。偏差过大时会直接拒绝查询 |
+
+remainingUses 是剩余签发次数。时间使用 Unix 秒，expiresAt 为时段截止点，localBusyUntil 和 serverBusyUntil 分别为本地和服务端的占用截止点。earliestAt 只在 available 或 cooldown 返回时间，考虑两端的占用限制。设备被撤销、记录在查询期间改变、签名无效或网络异常时查询会失败，结果未知。不要因此清空本地记录或自动补发。
+
 ### 使用与停止
 
 1. 在 iPhone 登录本站，打开「邀请新客户端」。从「查看邀请登记设备」选择设备或使用刚核对过的登记记录，点「查看环境授权」。首次开启需要会话剩余至少五分钟。
@@ -382,7 +413,7 @@ wrangler d1 execute "$db" --local --config "$config" --file window-schema.sql
 
 移除名单或禁用入口只阻止新操作，无法撤回此前已批准的领取和令牌。请先结束时段并核对撤销状态。停用后至少等待五分钟并核对原签名和令牌全部过期，再重新开放。不要改写时段计数或清空未过期的记录。恢复备份时保持签发与网关关闭，在隔离副本先移除 catalog_windows，再处理 catalog_invites、会话、设备和授权记录。旧时段不得导入，check-restore 会拒绝残留的可选表。
 
-在「在本地复测」的环境中，`--window` 覆盖签名隔离、并发、额度、超时、撤销和实时网关拒绝。另可运行下列命令，真实等待 181 秒后再请求第二枚令牌，预计用时三至四分钟。使用合成账号、无窗口手机界面、本地 Worker 和模拟服务商。
+在「在本地复测」的环境中，`--window` 覆盖签名隔离、并发、额度、超时、撤销和实时网关拒绝。另可运行下列命令，核对初始剩余两次、首次后冷却、真实等待 181 秒后剩余一次、第二次领取后手机停止生效，预计用时三至四分钟。使用合成账号、无窗口手机界面、本地 Worker 和模拟服务商。
 
 ```bash
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --window-repeat

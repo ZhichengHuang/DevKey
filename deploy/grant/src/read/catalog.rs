@@ -1,5 +1,6 @@
 //! One local recovery record per device. Keep pickup credentials, signed
 //! requests, bearer tokens, model output and paid prompts out of the journal.
+mod window;
 use super::*;
 use hmac::{Hmac, Mac};
 use serde_json::json;
@@ -216,6 +217,9 @@ pub(crate) fn run(
         key,
         enrollment: Enrollment::new(p, key)?,
     };
+    if mode == "window-status" && args.is_empty() {
+        return window::inspect(&client, http);
+    }
     if mode == "status" && args.is_empty() {
         let at = now()?;
         let Some(r) = client.read(at)? else {
@@ -357,7 +361,7 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    fn profile() -> Profile {
+    pub(super) fn profile() -> Profile {
         Profile {
             site: "https://accounts.example.org".into(),
             owner: B64.encode([3; 32]),

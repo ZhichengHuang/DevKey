@@ -122,6 +122,60 @@ pub(super) async fn manage(
     })
 }
 
+// Check eligibility and the device-wide cooldown in the same D1 snapshot.
+// A missing or closed window is normal. A revoked enrollment is not.
+pub(super) async fn status(
+    env: &Env,
+    origin: &str,
+    resource: &str,
+    body: &[u8],
+) -> Result<Response> {
+    let Ok(q) = serde_json::from_slice::<windows::Query>(body) else {
+        return denied();
+    };
+    if body.first() != Some(&b'{')
+        || !q.valid(origin, resource, catalog::timestamp())
+        || !enabled(env, &q.owner)
+    {
+        return denied();
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        at: u64,
+        opened: u64,
+        uses: u8,
+        busy_until: u64,
+    }
+    let Some(row)=env.d1("DB")?.prepare(
+        "SELECT unixepoch() AS at,coalesce(w.opened,0) AS opened,coalesce(w.uses,0) AS uses,
+                coalesce(g.expires,0) AS busy_until
+         FROM devices d JOIN accounts a ON a.id=d.owner
+         LEFT JOIN catalog_grants g ON g.owner=d.owner AND g.device=d.device AND g.expires>unixepoch()
+         LEFT JOIN catalog_windows w ON w.owner=d.owner AND w.device=d.device AND w.resource=?3
+           AND w.closed=0 AND w.opened<=unixepoch() AND unixepoch()<w.opened+300
+           AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner=w.owner AND s.session_hash=w.approval_session
+             AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>=w.opened+300)
+           AND EXISTS(SELECT 1 FROM catalog_invites i WHERE i.owner=w.owner AND i.device=w.device
+             AND i.resource=w.resource AND i.invite=w.invite AND i.state='used')
+         WHERE d.owner=?1 AND d.device=?2 AND d.public_key=?4 AND d.revoked=0
+           AND a.disabled=0 AND a.public_key<>d.public_key
+           AND EXISTS(SELECT 1 FROM catalog_invites i WHERE i.owner=d.owner AND i.device=d.device
+             AND i.resource=?3 AND i.state='used')"
+    ).bind(&[q.owner.as_str().into(),q.device.as_str().into(),resource.into(),q.public_key.as_str().into()])?
+     .first::<Row>(None).await? else {return denied()};
+    let view = windows::Snapshot {
+        binding: q.binding(),
+        at: row.at,
+        opened: row.opened,
+        uses: row.uses,
+        busy_until: row.busy_until,
+    };
+    if !view.matches(&q, catalog::timestamp()) {
+        return denied();
+    }
+    Response::from_json(&view)
+}
+
 pub(super) async fn request(
     env: &Env,
     origin: &str,

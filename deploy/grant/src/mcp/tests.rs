@@ -300,3 +300,32 @@ fn reading_requires_all_opt_ins_and_a_fresh_single_use_approval() {
         f.no_request();
     }
 }
+
+pub(crate) fn fixture_window(dir: &Path, pin: &str, http: read::Transport, state: &str, uses: u8) {
+    assert!(http.loopback.is_some());
+    let mut s = Session::new(dir, pin, false, false, http);
+    let q = json!({"name":"get_window_status"});
+    assert!(s.call(&q).is_err());
+    s.window_checks = Some(1);
+    assert!(
+        s.call(&json!({"name":"get_window_status","arguments":{"device":"other"}}))
+            .is_err()
+    );
+    let before = s.call(&json!({"name":"get_status"})).unwrap();
+    let v = s.call(&q).unwrap();
+    assert_eq!(v["windowState"], state);
+    assert_eq!(v["remainingUses"], uses);
+    assert_eq!(v["grantRequested"], false);
+    assert_eq!(v["readPerformed"], false);
+    assert!(v.get("device").is_none() && v.get("owner").is_none() && v.get("token").is_none());
+    if state == "cooldown" {
+        assert_eq!(v["localBusyUntil"], v["serverBusyUntil"]);
+        assert!(v["localBusyUntil"].is_number());
+    }
+    if state == "inactive" {
+        assert!(v["expiresAt"].is_null());
+    }
+    assert!(s.call(&q).is_err());
+    assert_eq!(s.call(&json!({"name":"get_status"})).unwrap(), before);
+    println!("Verified read-only environment snapshot: {state} ({uses})");
+}

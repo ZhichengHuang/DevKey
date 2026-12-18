@@ -3,6 +3,7 @@
 use super::*;
 use crate::grants::{self, Claim, Decision, Pickup, Receipt, Target};
 use zeroize::Zeroizing;
+const WINDOW_STATUS: &str = "/v1/grants/window-status";
 const WINDOW: &str = "/v1/grants/window-request";
 const INVITE: &str = "/v1/grants/invite";
 const ENROLL: &str = "/v1/grants/enroll";
@@ -56,14 +57,28 @@ pub(super) async fn handle(
 ) -> Result<Response> {
     if !matches!(
         path,
-        WINDOW | INVITE | ENROLL | REQUEST | NEXT | DECIDE | STATUS | WATCH | PICKUP
-    ) || (matches!(path, ENROLL | INVITE | WINDOW)
+        WINDOW_STATUS
+            | WINDOW
+            | INVITE
+            | ENROLL
+            | REQUEST
+            | NEXT
+            | DECIDE
+            | STATUS
+            | WATCH
+            | PICKUP
+    ) || (matches!(path, ENROLL | INVITE | WINDOW | WINDOW_STATUS)
         && env
             .var("GRANT_ENROLLMENT")
             .ok()
             .is_none_or(|s| s.to_string() != "invite-test"))
-        || (path == WINDOW
+        || (matches!(path, WINDOW | WINDOW_STATUS)
             && (env.var("GRANT_WINDOWS").is_err() || env.var("GRANT_INVITERS").is_err()))
+        || (path == WINDOW_STATUS
+            && env
+                .var("GRANT_WINDOW_STATUS")
+                .ok()
+                .is_none_or(|s| s.to_string() != "catalog-test"))
         || (path == WATCH
             && env
                 .var("GRANT_WATCH")
@@ -104,6 +119,9 @@ pub(super) async fn handle(
     let body = Zeroizing::new(req.bytes().await?);
     if body.len() != size {
         return denied();
+    }
+    if path == WINDOW_STATUS {
+        return windows::status(env, origin, &resource, &body).await;
     }
     if path == WINDOW {
         return windows::request(env, origin, &target, &body).await;

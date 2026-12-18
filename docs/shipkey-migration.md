@@ -29,7 +29,7 @@
 | [devkey_grants](grant-mcp.md) | request_grant，也提供部分查询、改理由和等待工具 | 固定环境、服务商和受众的一次本机校验。Codex 拿到票据与结果，不能借此领取通用外部凭据 |
 | [devkey_deploy](deploy-status.md) | check_deploy | 只查询预先指定的 ShipKey 签发站点和 GitHub 仓库，尚未与实际签发站点联调。此工具本身不能批准、签发或上线 |
 
-另可在受信任的云开发主机启动 [devkey_cloud](../deploy/grant/README.md#从-codex-申请云端模型列表)。它复用 get_deployment、list_capabilities 和 get_status，另可显式打开 request_grant，通过原设备签名向独立站点申请一次测试模型列表。可单独开启 [wait_for_approval](../deploy/grant/README.md#只查远程审批结果) 查询手机决定，这一步不会消耗授权。手机审批后可由操作者领取，也可预先开启 [read_approved_models](../deploy/grant/README.md#由-codex-读取一次获批的模型列表)，限制为本连接提交的一笔申请、一次读取，最多显示 50 个模型 ID。这个入口使用本机 stdio，尚未提供托管的远程 MCP 服务和工作负载身份校验。
+另可在受信任的云开发主机启动 [devkey_cloud](../deploy/grant/README.md#从-codex-申请云端模型列表)。它复用 get_deployment、list_capabilities 和 get_status，另可显式打开 request_grant，通过原设备签名向独立站点申请一次测试模型列表。可单独开启 [wait_for_approval](../deploy/grant/README.md#只查远程审批结果) 查询手机决定，这一步不会消耗授权。手机审批后可由操作者领取，也可预先开启 [read_approved_models](../deploy/grant/README.md#由-codex-读取一次获批的模型列表)，限制为本连接提交的一笔申请、一次读取，最多显示 50 个模型 ID。[get_window_status](../deploy/grant/README.md#核对设备时段和剩余次数) 可单独查询手机开启的五分钟授权、剩余次数与两端占用时间，使用时段仍需显式执行 read-window。这个入口使用本机 stdio，尚未提供托管的远程 MCP 服务和工作负载身份校验。
 
 可在源码根目录用 Codex CLI 0.177.3 执行 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture`。核对三段工具清单和测试结果。完整差异见[迁移验收表](acceptance.md#shipkey-迁移)。
 

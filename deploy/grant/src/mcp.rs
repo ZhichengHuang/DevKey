@@ -42,6 +42,7 @@ struct Session<'a> {
     allow: bool,
     watch: bool,
     model_read: bool,
+    window_checks: Option<u8>,
     submitted: Option<String>,
     approved: Option<Guard>,
     queries: u8,
@@ -49,7 +50,7 @@ struct Session<'a> {
     attempted: bool,
 }
 
-fn tools(allow: bool, watch: bool, model_read: bool) -> Value {
+fn tools(allow: bool, watch: bool, model_read: bool, window_status: bool) -> Value {
     let mut list = Vec::new();
     for (name, description) in [
         (
@@ -89,6 +90,11 @@ fn tools(allow: bool, watch: bool, model_read: bool) -> Value {
             },"required":["grantId","readGuard"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"openWorldHint":true,"idempotentHint":false,"destructiveHint":true}}));
     }
+    if window_status {
+        list.push(json!({"name":"get_window_status","description":"Check this device's five-minute model-list authorization, remaining uses and cooldowns. A read-only snapshot, never permission to spend. No automatic polling.",
+          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+          "annotations":{"readOnlyHint":true,"openWorldHint":true,"idempotentHint":true,"destructiveHint":false}}));
+    }
     json!({"tools":list})
 }
 
@@ -101,6 +107,7 @@ impl<'a> Session<'a> {
             allow,
             watch,
             model_read: false,
+            window_checks: None,
             submitted: None,
             approved: None,
             queries: 0,
@@ -171,11 +178,16 @@ impl<'a> Session<'a> {
             decode(out.as_bytes())
         };
         match name {
+            "get_window_status" => {
+                let remaining = self.window_checks.as_mut().ok_or(INVALID)?;
+                *remaining = remaining.checked_sub(1).ok_or(FAILED)?;
+                catalog("window-status")
+            }
             "get_deployment" => Ok(json!({"site":p.site,"environment":p.target.environment,
                 "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
                 "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})),
             "list_capabilities" => Ok(
-                json!({"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
+                json!({"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
                 "collect":self.model_read,"gatewayRead":self.model_read,"returnsCredentials":false,"paidGeneration":false,"macOperations":false}),
             ),
             "get_status" => {
@@ -309,7 +321,12 @@ impl<'a> Session<'a> {
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"devkey-cloud","version":env!("CARGO_PKG_VERSION")}})
             }
             "ping" => json!({}),
-            "tools/list" if *phase == 2 => tools(self.allow, self.watch, self.model_read),
+            "tools/list" if *phase == 2 => tools(
+                self.allow,
+                self.watch,
+                self.model_read,
+                self.window_checks.is_some(),
+            ),
             "tools/call" if *phase == 2 => match self.call(params) {
                 Ok(v) => {
                     json!({"isError":false,"content":[{"type":"text","text":v.to_string()}],"structuredContent":v})
@@ -381,15 +398,20 @@ fn count_keys(buf: &[u8]) -> usize {
 
 pub(super) fn run(dir: &Path, pin: &str, options: &[String]) -> Result<()> {
     let (mut allow, mut watch, mut model_read) = (false, false, false);
+    let mut window = false;
     for opt in options {
         match opt.as_str() {
             "--allow-request" if !allow => allow = true,
             "--allow-watch" if !watch => watch = true,
+            "--allow-window-status" if !window => window = true,
             "--allow-model-read" if !model_read => model_read = true,
             _ => return Err(USAGE),
         }
     }
     let mut s = Session::new(dir, pin, allow, watch, read::Transport::default());
+    if window {
+        s.window_checks = Some(4);
+    }
     if model_read {
         s = s.enable_read()?;
     }

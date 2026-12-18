@@ -380,6 +380,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq 'Verified paged device history, tied timestamps, account and route isolation and older device revocation.' "$work/catalog-join.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --window | tee "$work/window.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: window' "$work/window.log"
+    grep -Fxq 'Verified pinned MCP window status, cooldown and stop without spending.' "$work/window.log"
     grep -Fxq 'Verified signed early stop and retirement of the live catalog ticket.' "$work/window.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
     for scenario in normal ack pending token read deny mcp-read mcp-denied mcp-withdraw mcp-lost mcp-drop mcp-swap; do
