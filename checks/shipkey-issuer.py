@@ -7,14 +7,17 @@ import subprocess
 import sys
 import tempfile
 
+if not __debug__ or len(sys.argv) != 4:
+    sys.exit(__doc__)
+
 upstream, accounts, edge = (Path(a).resolve(strict=True) for a in sys.argv[1:])
 def verified(name, expected):
     data = Path(name).read_bytes()
     if hashlib.sha256(data).hexdigest() != expected:
-        raise SystemExit("Unexpected input digest")
+        raise SystemExit(f"Unexpected input digest for {name}. Review the source before updating its pin.")
     return data.decode()
 
-source = verified("cloud/check-grants.cjs", "5c8c6e9fc1bfb26d2de3272f00573c0cdf0e612446ca96d152e8fa748ba576d7")
+source = verified("cloud/check-grants.cjs", "82d525549381a34aa9e78d234e3df1a4b6c2ef4def7aa253fb45c064feb476a7")
 token = verified(upstream / "packages/gateway/src/token.ts",
                  "4f99f0aeaa53eda384ed981c150853d5575fe828abf5cd660fbb78eda61c4a77")
 extra = """
@@ -70,4 +73,10 @@ with tempfile.TemporaryDirectory() as directory:
                        .replace('{id:"example"}', '{id:"org/example:free"}'))
         test = root / "run.cjs"
         test.write_text(program)
-        subprocess.run(["node", test, accounts, edge], check=True, timeout=90)
+        result = subprocess.run(["node", test, accounts, edge], check=True,
+                                stdout=subprocess.PIPE, text=True, timeout=90)
+        lines = result.stdout.splitlines()
+        assert lines.count(f"ShipKey 5f0f7d6 checked seven grant cases for {provider}") == 1
+        assert lines.count("Verified 97 isolated account and catalog grant requests.") == 1
+        print(result.stdout, end="", flush=True)
+    print("Verified 42 ShipKey grant checks across six providers.")

@@ -1,0 +1,72 @@
+name: DevKey ShipKey compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/shipkey-compatibility.yml'
+      - 'checks/shipkey-issuer.py'
+      - 'checks/shipkey-*.cjs'
+      - 'checks/shipkey-verdicts.rs'
+      - 'cloud/**'
+      - 'edge/**'
+      - 'gateway/**'
+      - 'protocol/**'
+      - 'deploy/pools/**'
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Check out the pinned reference without installing its dependencies
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: chekusu/shipkey
+          ref: 5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac
+          path: upstream
+          persist-credentials: false
+          sparse-checkout: |
+            packages/gateway/src
+            packages/issuer/src
+      - name: Build both Rust Workers and the pool client for local comparison
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.100.1
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked worker-build --version 0.9.0
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund miniflare@5.20261208.1
+          echo "NODE_PATH=$RUNNER_TEMP/tools/node_modules" >> "$GITHUB_ENV"
+          (cd cloud && worker-build --release --no-opt)
+          git diff --exit-code -- cloud/Cargo.lock
+          (cd edge && bash rebuild.sh "$RUNNER_TEMP/isolated")
+          cargo build --locked --manifest-path deploy/pools/Cargo.toml --target-dir "$RUNNER_TEMP/pools"
+      - name: Compare grant verification for six providers
+        run: python3 -I checks/shipkey-issuer.py upstream cloud "$RUNNER_TEMP/isolated/edge"
+      - name: Compare model routes, streams and realtime text
+        run: |
+          set -euo pipefail
+          worker="$RUNNER_TEMP/isolated/edge"
+          node checks/shipkey-edge.cjs upstream "$worker"
+          for mode in --providers --stream --stream-providers --realtime; do
+            node checks/shipkey-edge.cjs upstream "$worker" "$mode"
+          done
+      - name: Compare pool selection and cooldown decisions
+        run: |
+          set -euo pipefail
+          node checks/shipkey-pools.cjs upstream "$RUNNER_TEMP/pools/debug/devkey-pools" "$RUNNER_TEMP/isolated/edge"
+          cargo fetch --locked --manifest-path edge/Cargo.toml
+          node checks/shipkey-verdicts.cjs upstream
