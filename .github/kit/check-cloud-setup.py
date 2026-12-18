@@ -1,4 +1,4 @@
-"""Inspect all five offline plans. --install builds the generated Linux script from a local Git fixture."""
+"""Inspect all five offline plans. --client PATH checks an unpacked release. --install builds the generated Linux script from a local Git fixture."""
 import base64
 import hashlib
 import json
@@ -9,9 +9,11 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__ or sys.argv[1:] not in ([], ["--install"]):
+verify_binary = len(sys.argv) == 3 and sys.argv[1] == "--client"
+if not __debug__ or (not verify_binary and sys.argv[1:] not in ([], ["--install"])):
     sys.exit(__doc__)
-binary = Path(os.environ["CARGO_TARGET_DIR"]).resolve() / "debug/devkey-grant"
+binary = (Path(sys.argv[2]).resolve() if verify_binary else
+          Path(os.environ["CARGO_TARGET_DIR"]).resolve() / "debug/devkey-grant")
 root = Path(__file__).resolve().parents[2]
 route = dict(site="https://accounts.example.org",
              target=dict(gateway="catalog.example.org", provider="openai", environment="demo",
@@ -40,7 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.stdout.strip()
 
     pin = "1234567890abcdef"*2+"a"*8
-    if sys.argv[1:]:
+    if sys.argv[1:] == ["--install"]:
         assert sys.platform == "linux"
         repo = work / "local source"
         for folder in ["cloud/src", "cloud/routes/src", "deploy/grant/src"]:
@@ -124,7 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(run(*prefix,"check")) == ok
     assert sorted(p.name for p in client_dir.iterdir()) == ["client.json","client.key"]
     print("Verified cloud client continuity, identity changes, missing keys and offline-only checks.")
-    if sys.argv[1:]:
+    if sys.argv[1:] == ["--install"]:
         setup = work/"setup.sh"
         setup.write_text(script+"\n")
         base = home/".devkey-cloud"

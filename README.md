@@ -26,7 +26,7 @@
 
 在 Codex Cloud、Claude、Cursor、Copilot 或通用 Linux 容器中使用独立测试网关时，选择 `$devkey:cloud-setup` 查看[生成安装计划和核对路由的步骤](deploy/grant/README.md#云开发环境)。需要另行登记和本人授权。
 
-容器重建后可[核实原客户端](deploy/grant/README.md#重建后核实原客户端)，每次用独立保存的指纹确认设备、账号和路由。需要核对手机撤销是否已生效时，可[联网检查设备登记与网关](deploy/grant/README.md#联网核对登记和网关)。
+云端还可使用[Linux x86_64 客户端预览和跨目录复建检查](docs/linux-grant.md)。容器重建后可[核实原客户端](deploy/grant/README.md#重建后核实原客户端)，每次用独立保存的指纹确认设备、账号和路由。需要核对手机撤销是否已生效时，可[联网检查设备登记与网关](deploy/grant/README.md#联网核对登记和网关)。
 
 独立测试网关支持[分步申请和中断恢复](deploy/grant/README.md#分步申请和中断恢复)。终端断线后先用 `devkey-grant status DIR` 核对本地记录。指定原编号的 wait 在获批后会实际读取，不要用它只查状态。
 

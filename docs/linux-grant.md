@@ -1,0 +1,49 @@
+# DevKey 云开发客户端 · Linux x86_64
+
+此预览包只含普通用户命令行工具 devkey-grant，不含站点配置、设备身份或访问授权。仅供受信任的独立 Linux x86_64 环境使用。需要 glibc 和 libgcc，最高引用的 glibc 符号版本见 BUILD.json。不要在 macOS、iPhone、ARM 或仅提供 musl 的环境中直接运行。
+
+## 先核实文件
+
+从[公开仓库的 Linux 构建](https://github.com/ZhichengHuang/DevKey/actions/workflows/linux-grant.yml)选择目标提交的成功运行。下载对应的 DevKey-Grant-Linux-x86_64 工件，在新目录解开外层 ZIP。先在可信页面核对工作流日志公布的内层 ZIP 摘要。以下命令在含有 SHA256SUMS 的目录执行。若单独下载内层 ZIP，先在其所在目录用 sha256sum 比较公开的摘要，再从 mkdir 开始。
+
+```bash
+set -eu
+sha256sum -c SHA256SUMS
+mkdir client
+unzip -q DevKey-Grant-Linux-x86_64.zip -d client
+cd client
+sha256sum -c SHA256SUMS
+cat REVISION BUILD.json
+```
+
+核实 REVISION 对应可信的完整提交。工具未签名，摘要只能帮助核对内容。使用当前普通用户，不需要 sudo。
+
+## 验证路由和身份
+
+先阅读包内 GRANT.md 的「云开发环境」，独立核对公开路由。不要把私钥或令牌写进 route.json、初始化脚本或镜像。
+
+```bash
+./devkey-grant cloud-route < route.json
+```
+
+在已有私有目录和独立保存的指纹时，可按「重建后核实原客户端」执行离线检查。dir 是原客户端目录的绝对路径，PIN 是从原登记记录核对的 dc1- 指纹。
+
+```bash
+./devkey-grant cloud-client "$dir" "$PIN" check
+./devkey-grant cloud-client "$dir" "$PIN" status
+```
+
+需要向已启用登记查询的站点核实设备时，再按「联网核对登记和网关」运行 probe。它不会申请模型读取权限。检查失败时停止，不要自动新增设备。共享容器或临时任务只做公开路由检查。此流程无法授予任何 Mac 权限。
+
+## 从公开提交复建
+
+在 Linux x86_64 的可信仓库副本中选定目标提交，准备 Python 3.12 或更高版本、稳定版 Rust、Git、Bash、GNU coreutils、tar、binutils 和系统编译工具。以下命令读取 HEAD 中的构建来源，输出目录必须尚不存在。不要使用带有未审核修改的检查脚本。
+
+```bash
+git rev-parse HEAD
+python3 -I checks/linux-grant.py "$PWD/linux-release"
+```
+
+首次引导编译可能下载锁定的依赖。已准备好依赖缓存时可在末尾加 --offline。核对脚本会对同一提交生成安装计划，用两个新 HOME 分别从本地仓库离线安装，一个路径含空格。两个客户端和完整 ZIP 必须逐字节相同。解包后会再次校验摘要，并运行五类安装计划与客户端身份测试。检查不会使用真实账号、站点或凭据。
+
+安装程序只在临时目录建立 Cargo 工作区，使本地依赖使用一致的相对路径。依赖版本沿用 deploy/grant/Cargo.lock。路径一致性测试只比较同一构建主机和工具链中的两次构建。编译器、目标系统、标准库或链接器变化仍可改变结果。对比其他机器时请先核对 BUILD.json 和锁文件。升级、回退和卸载步骤见 GRANT.md，不要把设备私钥随工具分发。

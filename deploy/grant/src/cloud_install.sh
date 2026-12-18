@@ -22,19 +22,27 @@ base="$HOME/.devkey-cloud"
 if [[ ! -d "$base" ]]; then mkdir -m 700 -- "$base"; fi
 [[ ! -L "$base" && -O "$base" && $(stat -c %a -- "$base") == 700 ]]
 slot="$base/$revision-$resource"
-# An exclusive per-slot directory also keeps rustc metadata stable on retries.
+# Refuse overlapping or interrupted installations for the same slot.
 work="$base/.build-$revision-$resource"
 mkdir -m 700 -- "$work" || { echo "Build in progress or interrupted. Check the staging directory." >&2; exit 1; }
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 # Keep the private staging directory out of panic locations and binary comparisons.
-export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work=/devkey-build"
+cargo_home=$(realpath -m -- "${CARGO_HOME:-$HOME/.cargo}")
+[[ $work != *$'\x1f'* && $cargo_home != *$'\x1f'* && $cargo_home != / ]]
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work=/devkey-build"$'\x1f'"--remap-path-prefix=$cargo_home=/cargo"
+export CARGO_PROFILE_RELEASE_STRIP=symbols
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
 git init -q --bare repo
 git -C repo -c credential.helper= -c http.followRedirects=false fetch -q --no-tags --depth=1 -- "$source_url" "$revision"
 [[ $(git -C repo rev-parse 'FETCH_HEAD^{commit}') == "$revision" ]]
 git -C repo archive "$revision" cloud deploy/grant edge/review-spent.sql | tar -xf -
+# Keep every local path dependency under the same workspace root. Otherwise
+# Cargo uses absolute paths for dependencies outside deploy/grant and rustc
+# path remapping alone cannot make the release independent of HOME.
+printf '%s\n' '[workspace]' 'resolver = "3"' 'members = ["deploy/grant"]' 'exclude = ["cloud"]' > Cargo.toml
+cp deploy/grant/Cargo.lock Cargo.lock
 mkdir result
 cat > result/route.json <<'DEVKEY_ROUTE'
 @ROUTE@

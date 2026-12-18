@@ -67,6 +67,8 @@ wrangler secret put GRANT_SEED --config "$config" < "$HOME/devkey-catalog-issuer
 
 ## 云开发环境
 
+可从[Linux 客户端构建](https://github.com/ZhichengHuang/DevKey/actions/workflows/linux-grant.yml)下载已经过跨目录复建检查的 x86_64 预览版。[核对和复建方法](https://github.com/ZhichengHuang/DevKey/blob/main/docs/linux-grant.md)也收录在 Linux 包的 README.md 中。独立工具包不会自动安装路由或创建身份。需要容器初始化脚本时按下文生成。
+
 `cloud-setup` 在本机离线生成 Linux 安装计划。目标是已独立部署的测试模型网关。安装后可以核对路由，按需走下文的客户端登记、手机审批及读取流程。云端容器不会获得管理 Mac、调整本机 VPN、读取 1Password 或直接调用上游的授权。需要 Mac 权限时仍使用本机的 DevKey 和 Codex。
 
 ### 在 Mac 生成计划
