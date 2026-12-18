@@ -3,7 +3,7 @@
 const assert=require("node:assert/strict");
 const {spawn,spawnSync}=require("node:child_process");
 const {once}=require("node:events");
-const {mkdtempSync,writeFileSync,readFileSync,readdirSync,rmSync,realpathSync}=require("node:fs");
+const {mkdtempSync,chmodSync,renameSync,writeFileSync,readFileSync,readdirSync,rmSync,realpathSync}=require("node:fs");
 const {tmpdir}=require("node:os");
 const {join}=require("node:path");
 
@@ -11,11 +11,12 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
   const binary=compile(".",["test","--no-run"]);
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-"));
   const observe=["recover-normal","recover-ack","recover-deny"].includes(scenario);
-  let pin;
+  let pin,keys;
   const client=(name,...args)=>spawnSync(cli,[name,dir,...args],{encoding:"utf8",timeout:4000});
   const status=()=>{
-    const p=client("status");
-    assert.deepEqual(client("cloud-client",pin,"status").stdout,p.stdout);
+    const p=keys ? client("cloud-client",pin,"--key-dir",keys,"status") : client("status");
+    if(keys) assert.equal(client("cloud-client",pin,"status").status,1);
+    else assert.deepEqual(client("cloud-client",pin,"status").stdout,p.stdout);
     assert.equal(p.status,0);assert.equal(p.stderr,"");
     const info=JSON.parse(p.stdout);
     assert.equal(info.localOnly,true);
@@ -48,7 +49,14 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
     assert.equal(JSON.parse(client("cloud-client",pin,"check").stdout).identityMatched,true);
     assert.equal(status().state,"empty");
     if(scenario.startsWith("recover-mcp-")){
-      return await require("./mcp-read.cjs")({dir,pin,profile,scenario,server,binary,state,status,sequence});
+      if(scenario==="recover-mcp-read"||scenario==="recover-mcp-withdraw"){
+        keys=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-keys-"));
+        renameSync(join(dir,"client.key"),join(keys,"client.key"));
+        chmodSync(join(keys,"client.key"),0o400);
+        chmodSync(keys,0o500);
+        assert.equal(status().state,"empty");
+      }
+      return await require("./mcp-read.cjs")({dir,keys,pin,profile,scenario,server,binary,state,status,sequence});
     }
     await step(scenario==="recover-pending"?"read":"request");
     const pending=status();
@@ -105,5 +113,8 @@ module.exports=async({scenario,server,cli,profile,compile,sequence,state})=>{
     assert.equal(state().deniedAfterRevocation,forwarded);
     assert.equal(state().calls,Number(forwarded));
     assert(!record().includes("sample-v1")&&!record().includes("sk1."));
-  }finally{rmSync(dir,{recursive:true,force:true})}
+  }finally{
+    if(keys){chmodSync(keys,0o700);rmSync(keys,{recursive:true,force:true});}
+    rmSync(dir,{recursive:true,force:true});
+  }
 };

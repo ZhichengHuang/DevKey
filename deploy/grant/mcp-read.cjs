@@ -5,11 +5,11 @@ const {spawn}=require("node:child_process");
 const {once}=require("node:events");
 const {createInterface}=require("node:readline");
 
-module.exports=async({dir,pin,profile,scenario,server,binary,state,status,sequence})=>{
+module.exports=async({dir,keys,pin,profile,scenario,server,binary,state,status,sequence})=>{
   const child=spawn(binary,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
     timeout:30000,env:{...process.env,DEVKEY_GRANT_TEST_PROFILE:JSON.stringify(profile),
       DEVKEY_GRANT_TEST_PIN:pin,DEVKEY_GRANT_TEST_STEP:"mcp",DEVKEY_GRANT_TEST_CASE:scenario,
-      DEVKEY_GRANT_TEST_DIR:dir,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port}});
+      DEVKEY_GRANT_TEST_KEYS:keys||"",DEVKEY_GRANT_TEST_DIR:dir,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port}});
   const closed=once(child,"close");
   let errors="";
   child.stderr.on("data",c=>errors+=c);
@@ -43,6 +43,7 @@ module.exports=async({dir,pin,profile,scenario,server,binary,state,status,sequen
   try{
     await rpc("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"isolated",version:"1"}});
     await rpc("notifications/initialized",{},true);
+    assert.equal((await tool("list_capabilities")).separateKeyDirectory,Boolean(keys));
     const {environment,provider}=await tool("get_deployment");
     const {requestGuard}=await tool("get_status");
     const receipt=await tool("request_grant",{environment,provider,requestGuard});

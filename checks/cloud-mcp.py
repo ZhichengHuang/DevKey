@@ -32,7 +32,7 @@ def timeout(*_):
 signal.signal(signal.SIGALRM, timeout)
 
 
-def exercise(work, allow, watch, read, window, codex):
+def exercise(work, allow, watch, read, window, codex, mounted):
     home = work / "isolated home"
     config = home / "codex"
     config.mkdir(mode=0o700, parents=True)
@@ -45,7 +45,17 @@ def exercise(work, allow, watch, read, window, codex):
 
     device = json.loads(run("init", private, data=dict(route, owner=owner)))["device"]
     pin = run("cloud-pin", owner, device, data=route)
-    args = ["cloud-client", str(private), pin, "mcp"] + (["--allow-request"] if allow else [])
+    args = ["cloud-client", str(private), pin]
+    keys = work / "private volume"
+    if mounted:
+        keys.mkdir(mode=0o700)
+        (private/"client.key").rename(keys/"client.key")
+        (keys/"client.key").chmod(0o400)
+        keys.chmod(0o500)
+        args += ["--key-dir", str(keys)]
+    args.append("mcp")
+    if allow:
+        args.append("--allow-request")
     if watch:
         args.append("--allow-watch")
     if read:
@@ -138,6 +148,8 @@ args = {json.dumps(args)}
             assert set(tools) == expected
             assert tool(4, "get_deployment")["environment"] == "demo"
             caps = tool(5, "list_capabilities")
+            assert caps["separateKeyDirectory"] == mounted
+            assert str(keys) not in json.dumps(caps)
             assert caps["windowStatusEnabled"] == window and caps["windowRead"] is False
             assert caps["watchEnabled"] == watch
             assert caps["catalogRequestEnabled"] == allow and caps["phoneReviewRequired"]
@@ -159,7 +171,7 @@ args = {json.dumps(args)}
             if window or not codex:
                 tool(11, "get_window_status", dict(provider="gemini"), fail=True)
             assert not (private/"catalog-request.json").exists()
-            print("Verified", "Codex" if codex else "stdio", "cloud MCP", sorted(tools))
+            print("Verified", "Codex" if codex else "stdio", "cloud MCP", "separate" if mounted else "local", sorted(tools))
         finally:
             signal.alarm(0)
             proc.stdin.close()
@@ -187,10 +199,14 @@ for use_codex in ([False, True] if options.codex else [False]):
     for enabled, observe, read in [(False, False, False), (True, False, False), (False, True, False),
                                    (True, True, False), (True, True, True)]:
         for window in [False, True]:
-            with tempfile.TemporaryDirectory() as tmp:
-                work = Path(tmp).resolve() / "fixture"
-                work.mkdir(mode=0o700)
-                try:
-                    exercise(work, enabled, observe, read, window, use_codex)
-                finally:
-                    clean_fixture(work)
+            for mounted in [False, True]:
+                with tempfile.TemporaryDirectory() as tmp:
+                    work = Path(tmp).resolve() / "fixture"
+                    work.mkdir(mode=0o700)
+                    try:
+                        exercise(work, enabled, observe, read, window, use_codex, mounted)
+                    finally:
+                        keys = work / "private volume"
+                        if keys.is_dir():
+                            keys.chmod(0o700)
+                        clean_fixture(work)

@@ -253,9 +253,22 @@ pub(crate) fn fixture_watch(
 // Never compile this adapter into the distributable client.
 pub(crate) fn fixture_stdio(dir: &Path, pin: &str, http: read::Transport) {
     assert!(http.loopback.is_some());
-    Session::new(dir, pin, true, true, http)
+    let keys = env::var("DEVKEY_GRANT_TEST_KEYS").unwrap_or_default();
+    let mut session = Session::new(dir, pin, true, true, http)
         .enable_read()
-        .unwrap()
+        .unwrap();
+    if !keys.is_empty() {
+        let path = Path::new(&keys);
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("devkey-grant-test-keys-")
+        );
+        session.mount = Some(mount::Mount::new(dir, path).unwrap());
+    }
+    session
         .serve(io::stdin().lock(), io::stdout().lock())
         .unwrap();
 }
@@ -328,4 +341,44 @@ pub(crate) fn fixture_window(dir: &Path, pin: &str, http: read::Transport, state
     assert!(s.call(&q).is_err());
     assert_eq!(s.call(&json!({"name":"get_status"})).unwrap(), before);
     println!("Verified read-only environment snapshot: {state} ({uses})");
+}
+
+#[test]
+fn separate_key_rechecks_both_directories_before_submission() {
+    use std::os::unix::fs::PermissionsExt;
+    for replace_state in [true, false] {
+        let f = Temp::new();
+        let volume = Temp::new();
+        let spare = Temp::new();
+        for (d, state) in [(&f, true), (&volume, false), (&spare, replace_state)] {
+            if state {
+                fs::remove_file(d.0.join("client.key")).unwrap();
+            } else {
+                fs::remove_file(d.0.join("client.json")).unwrap();
+                fs::set_permissions(d.0.join("client.key"), fs::Permissions::from_mode(0o400))
+                    .unwrap();
+                fs::set_permissions(&d.0, fs::Permissions::from_mode(0o500)).unwrap();
+            }
+        }
+        let mut session = f.session(true);
+        session.mount = Some(mount::Mount::new(&f.0, &volume.0).unwrap());
+        let args = request(&mut session);
+        let source = if replace_state { &f.0 } else { &volume.0 };
+        let moved = source.with_extension("held");
+        fs::rename(source, &moved).unwrap();
+        fs::rename(&spare.0, source).unwrap();
+        // Both directories have identical contents. Only a new process may
+        // accept a new volume, and no request guard may cross this change.
+        let changed = session.call(&json!({"name":"get_status"}));
+        let result = session.call(&args);
+        fs::rename(source, &spare.0).unwrap();
+        fs::rename(moved, source).unwrap();
+        for d in [&volume, &spare] {
+            fs::set_permissions(&d.0, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(changed.is_err() && result.is_err());
+        assert!(session.attempted && session.guard.is_none());
+        f.no_request();
+        spare.no_request();
+    }
 }

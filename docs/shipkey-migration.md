@@ -1,6 +1,6 @@
 # ShipKey 迁移进度
 
-核对日期为 2026 年 12 月 18 日（北京时间）。本次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.9.0。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
+核对日期为 2026 年 12 月 19 日（北京时间）。本次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.9.0。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
@@ -55,7 +55,7 @@
 | pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
 | gateway | `$devkey:gateway` 只读查询本机测试池。独立客户端支持[六家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |
 | need | `$devkey:need` 显式申请一项已登记的操作，获批后停止。修改理由、执行和恢复另用综合入口。尚不能给整个云环境追加长期能力 |
-| cloud-setup | `$devkey:cloud-setup` 引导生成[五种平台安装计划](../deploy/grant/README.md#云开发环境)，Linux 初始化脚本固定版本并核对公开路由。已登记的客户端可用独立指纹核对设备、账号和完整路由，再[联网核对登记和网关](../deploy/grant/README.md#联网核对登记和网关)。需另行登记客户端，缺少原版环境密钥、自动续期、各平台在线实测 |
+| cloud-setup | `$devkey:cloud-setup` 引导生成[五种平台安装计划](../deploy/grant/README.md#云开发环境)，Linux 初始化脚本固定版本并核对公开路由。已登记的客户端可用独立指纹核对设备、账号和完整路由，再[联网核对登记和网关](../deploy/grant/README.md#联网核对登记和网关)。支持[独立只读设备密钥目录](../deploy/grant/README.md#独立只读密钥目录)，重建后可复核原申请。需另行登记客户端，缺少原版环境密钥、平台签发的 WAG、自动续期和各平台在线实测 |
 
 另见[插件执行脚本](https://github.com/chekusu/shipkey-agent-plugin/blob/b877c61e9cc47b3305494831db7303a4023a4843/plugins/shipkey/skills/shipkey/shipkey-agent.mjs)。它还包括为子进程准备临时授权环境、设置远程 MCP 和提交密钥池变更等命令。DevKey 的密钥池检查、请求签名和本地 Codex 配置只覆盖其中部分步骤。
 

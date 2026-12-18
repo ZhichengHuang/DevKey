@@ -4,6 +4,7 @@ mod cleanup;
 mod cloud_setup;
 mod control;
 mod mcp;
+mod mount;
 mod read;
 use base64::{
     Engine,
@@ -24,7 +25,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN mcp [--allow-request] [--allow-watch] [--allow-model-read] [--allow-window-status] | cloud-client DIR PIN window-status | cloud-client DIR PIN watch GRANT_ID | cloud-client DIR PIN check|probe|status|request|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN [--key-dir KEYDIR] mcp [--allow-request] [--allow-watch] [--allow-model-read] [--allow-window-status] | cloud-client DIR PIN [--key-dir KEYDIR] window-status | cloud-client DIR PIN [--key-dir KEYDIR] watch GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check|probe|status|request|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -234,6 +235,9 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(file)
         .map_err(|_| INVALID)?;
+    private_bytes(input)
+}
+fn private_bytes(input: fs::File) -> Result<Zeroizing<Vec<u8>>> {
     let meta = input.metadata().map_err(|_| INVALID)?;
     if !meta.is_file()
         || meta.mode() & 0o077 != 0
@@ -246,15 +250,17 @@ fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
 }
 fn existing(dir: &Path) -> Result<(Profile, SigningKey)> {
     directory(dir, false)?;
+    profile_and_key(dir, &load(&dir.join("client.key"))?)
+}
+fn profile_and_key(dir: &Path, bytes: &[u8]) -> Result<(Profile, SigningKey)> {
     let p: Profile = decode(&load(&dir.join("client.json"))?)?;
     if !p.valid() {
         return Err(INVALID);
     }
-    let bytes = load(&dir.join("client.key"))?;
     if bytes.len() != 32 {
         return Err(INVALID);
     }
-    Ok((p, SigningKey::from_slice(&bytes).map_err(|_| INVALID)?))
+    Ok((p, SigningKey::from_slice(bytes).map_err(|_| INVALID)?))
 }
 
 fn run() -> Result<String> {
@@ -275,7 +281,18 @@ fn run() -> Result<String> {
         }
         [mode, path, pin, action, tail @ ..] if mode == "cloud-client" => {
             let dir = Path::new(path);
-            let (profile, key) = existing(dir).map_err(|_| cloud_setup::CHANGED)?;
+            let (mount, action, tail) = if action == "--key-dir" {
+                let [path, command, args @ ..] = tail else {
+                    return Err(USAGE);
+                };
+                let source =
+                    mount::Mount::new(dir, Path::new(path)).map_err(|_| cloud_setup::CHANGED)?;
+                (Some(source), command, args)
+            } else {
+                (None, action, tail)
+            };
+            let (profile, key) =
+                mount::identity(dir, mount.as_ref(), pin).map_err(|_| cloud_setup::CHANGED)?;
             // Hold the same in-memory identity for verification and use.
             // A long-lived MCP session repeats this check per tool call.
             if action == "probe" {
@@ -284,13 +301,12 @@ fn run() -> Result<String> {
                 }
                 return cloud_setup::probe(&profile, &key, pin, read::Transport::default());
             }
-            cloud_setup::verify(&profile, &key, pin).map_err(|_| cloud_setup::CHANGED)?;
             if action == "check" && tail.is_empty() {
                 return Ok(serde_json::json!({"localOnly":true,"identityMatched":true,"enrollmentChecked":false,"permissionChecked":false}).to_string());
             }
             if action == "mcp" {
                 drop(key);
-                mcp::run(dir, pin, tail)?;
+                mcp::run(dir, pin, mount, tail)?;
                 return Ok(String::new());
             }
             read::catalog::run(

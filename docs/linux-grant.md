@@ -33,6 +33,8 @@ cat REVISION BUILD.json
 ./devkey-grant cloud-client "$dir" "$PIN" status
 ```
 
+独占的可信主机可按 GRANT.md 的「独立只读密钥目录」将原设备密钥与持久申请记录分开。示例为 `./devkey-grant cloud-client "$dir" "$PIN" --key-dir "$keys" check`。这要求原状态目录不含 client.key，另一个 0500 私有目录中仅有 0400 的 client.key。升级、更换挂载或重新创建容器后先核对原申请记录。
+
 需要向已启用登记查询的站点核实设备时，再按「联网核对登记和网关」运行 probe。它不会申请模型读取权限。检查失败时停止，不要自动新增设备。共享容器或临时任务只做公开路由检查。此流程无法授予任何 Mac 权限。
 
 如需让同机的 Codex 发起申请，按包内 GRANT.md 的「从 Codex 申请云端模型列表」配置。默认仅能查询本地记录和配置，提交申请和联网核对决定有各自的开关。只查询审批结果用 watch，wait 会在获批后实际读取。若 Codex 需要直接拿到模型 ID，可在申请前按 GRANT.md 的「由 Codex 读取一次获批的模型列表」另行开启 --allow-model-read。实际读取可能产生费用。单独开启 --allow-window-status 可查手机开启的五分钟时段、剩余次数和最早可用时间，不发起读取。详见 GRANT.md 的「核对设备时段和剩余次数」。

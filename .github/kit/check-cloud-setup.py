@@ -126,6 +126,70 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(run(*prefix,"check")) == ok
     assert sorted(p.name for p in client_dir.iterdir()) == ["client.json","client.key"]
     print("Verified cloud client continuity, identity changes, missing keys and offline-only checks.")
+    keys = work / "private key volume"
+    keys.mkdir(mode=0o700)
+    mounted = (*prefix, "--key-dir", keys)
+    single = keys / "client.key"
+    link = work / "key alias"
+    link.symlink_to(keys)
+    run(*mounted, "check", fail=True)
+    key.rename(single)
+    try:
+        run(*prefix, "check", fail=True)
+        run(*mounted, "check", fail=True)
+        keys.chmod(0o500)
+        run(*mounted, "check", fail=True)
+        single.chmod(0o400)
+        for _ in range(2):
+            assert json.loads(run(*mounted, "check")) == ok
+            assert json.loads(run(*mounted, "status"))["state"] == "empty"
+        for path in [link, keys.name, client_dir, missing, str(keys)+"/../"+keys.name]:
+            run(*prefix, "--key-dir", path, "check", fail=True)
+        for tail in [[], ["--key-dir", keys, "check"], ["mcp","--key-dir",keys], ["init"]]:
+            run(*mounted, *tail, fail=True)
+        run(*prefix, "--key-dir", fail=True)
+        run(binary, "cloud-client",client_dir,binding+"x","--key-dir",keys,"check",fail=True)
+        key.symlink_to(missing)
+        run(*mounted, "check", fail=True)
+        key.unlink()
+        os.link(single, work/"hardlink")
+        run(*mounted, "check", fail=True)
+        (work/"hardlink").unlink()
+        key.write_bytes(original)
+        key.chmod(0o600)
+        run(*mounted, "check", fail=True)
+        key.unlink()
+        journal = client_dir / "catalog-request.json"
+        journal.write_text("{}")
+        journal.chmod(0o600)
+        run(*mounted, "check", fail=True)
+        run(*mounted, "mcp", fail=True)
+        assert journal.read_text() == "{}"
+        journal.unlink()
+        keys.chmod(0o700)
+        run(*mounted, "check", fail=True)
+        extra = keys/"client.json"
+        extra.write_text(profile_json)
+        keys.chmod(0o500)
+        run(*mounted, "check", fail=True)
+        keys.chmod(0o700)
+        extra.unlink()
+        single.rename(work/"held")
+        single.symlink_to(work/"held")
+        keys.chmod(0o500)
+        run(*mounted, "check", fail=True)
+        keys.chmod(0o700)
+        single.unlink()
+        (work/"held").rename(single)
+        keys.chmod(0o500)
+        for bad in [(second_dir/"client.key").read_bytes(),original[:-1],original+b"x"]:
+            single.chmod(0o600)
+            single.write_bytes(bad)
+            single.chmod(0o400)
+            run(*mounted, "check", fail=True)
+    finally:
+        keys.chmod(0o700)
+    print("Verified separate private key directory, fail-closed key selection and journal validation.")
     if sys.argv[1:] == ["--install"]:
         setup = work/"setup.sh"
         setup.write_text(script+"\n")

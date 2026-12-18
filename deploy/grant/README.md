@@ -158,6 +158,23 @@ check 成功时 identityMatched 和 localOnly 为 true，enrollmentChecked 和 p
 
 需要更换设备、账号或站点时，先通过原管理渠道核实并处理旧设备与未结束的申请。完成新登记后，再从独立核实的资料重新计算指纹。终端中断时先核实原身份及 status，不要自动重发。
 
+### 独立只读密钥目录
+
+已有专用云客户端时，可用 `--key-dir` 把长期设备密钥与可写的申请记录分开。适合会重建容器、能持久挂载原目录且只运行可信任务的专属主机。仅限 `cloud-client`。没有符合条件的存储时继续用原目录模式。
+
+1. 由操作者停止该设备的客户端，先在原目录核对 check、status 并处理未结束的申请。保留唯一的原状态目录，权限 0700，保留 client.json、catalog-request.json（如有）和其他状态文件。不要给多个作业克隆状态目录。
+2. 由可信管理员将该云设备原有的 client.key 放入专用密钥存储，向同一普通用户提供独立的只读挂载。密钥目录 0500，只能有一个 0400 的普通文件 client.key，原始 32 字节、单硬链接。原状态目录不得再含 client.key。两个目录和文件均归当前用户，使用无符号链接、互不嵌套的规范绝对路径。自动生成软链接的密钥卷不能直接使用。不要经由聊天、环境变量、项目、镜像或日志传递密钥。
+3. 在每个新容器先核对安装版本和路由，再用独立保存的 PIN 检查。下面两条命令只读本机。若任何一步失败，停止并检查原设备、目录权限及申请记录。不要从备份倒退状态。
+
+```bash
+"$grant" cloud-client "$dir" "$PIN" --key-dir "$keys" check
+"$grant" cloud-client "$dir" "$PIN" --key-dir "$keys" status
+```
+
+其余命令均在 PIN 后、操作名前放同样的两个参数，例如 `--key-dir "$keys" probe`。仍需核实登记和手机授权。状态为 empty 也可能是原记录丢失，意外为空时不要重发。中断后仅按原编号与 status 恢复，无法恢复旧 MCP 会话的一次性读取资格。切换回原模式前先停用所有会话、核实申请并由管理员恢复原设备的唯一密钥来源。
+
+程序检查文件模式、设备指纹和已有申请记录的完整性，不验证挂载的只读标志。能以同一用户执行任意代码的任务仍可能读取密钥，不能用此方式隔离不可信代码。此功能不接受 ShipKey 环境密钥或平台签发的 WAG，不提供自动续期或 Mac 管理权限。
+
 ### 从 Codex 申请云端模型列表
 
 仅在受信任的独立主机上使用，先按上节核实原设备和指纹，再按[联网核对登记和网关](#联网核对登记和网关)用 probe 核实登记。Codex CLI 在同一台主机用标准输入输出启动 devkey-grant。默认不联网，不开放网络端口。显式开启后，提交和查询只连接预先绑定的 HTTPS 账号服务，获批读取还会访问固定的网关。没有云工作负载身份证明。请勿在共享执行器、临时项目或不受信任的 PR 上配置私有目录。
@@ -168,6 +185,12 @@ check 成功时 identityMatched 和 localOnly 为 true，enrollmentChecked 和 p
 [mcp_servers.devkey_cloud]
 command = "/absolute/path/devkey-grant"
 args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp"]
+```
+
+使用独立目录时只替换上面的 args 行。参数由操作者固定，后文的可选开关仍放在 mcp 后。list_capabilities 只通过 separateKeyDirectory 表示是否分开存储。会话会在工具调用时重新核对两个目录，若更换了卷，先停用旧会话并重新核实。
+
+```toml
+args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "--key-dir", "/absolute/path/keys", "mcp"]
 ```
 
 重启 Codex，在 `codex mcp list` 确认 devkey_cloud。先让它只调用这个服务的 get_deployment、list_capabilities 和 get_status，核对站点、环境、服务商、完整网关路径及本地记录。默认三个工具全部离线。用户和设备标识不出现在工具结果中。站点、环境、编号和核对码可能进入对话记录。不要把 get_status 的 canWait 当作已经获批。
@@ -187,7 +210,7 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 
 每次最多查询 4 次，仅 pending 会间隔两秒继续，每进程最多 8 次尝试。每次联网前重新检查指纹、本地记录和期限。查询错误、返回 pending 或达到上限都不能视为已批准，不要自动重试。用完移除所有 --allow 开头的选项并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
 
-可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 检查十种组合，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
+可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 在两种密钥存储模式下各检查十种组合，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
 
 ### 由 Codex 读取一次获批的模型列表
 

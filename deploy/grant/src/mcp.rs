@@ -38,6 +38,7 @@ impl Guard {
 struct Session<'a> {
     dir: &'a Path,
     pin: &'a str,
+    mount: Option<mount::Mount<'a>>,
     http: read::Transport,
     allow: bool,
     watch: bool,
@@ -103,6 +104,7 @@ impl<'a> Session<'a> {
         Self {
             dir,
             pin,
+            mount: None,
             http,
             allow,
             watch,
@@ -125,8 +127,7 @@ impl<'a> Session<'a> {
     }
 
     fn identity(&self) -> Result<(Profile, SigningKey)> {
-        let (p, key) = existing(self.dir)?;
-        cloud_setup::verify(&p, &key, self.pin)?;
+        let (p, key) = mount::identity(self.dir, self.mount.as_ref(), self.pin)?;
         #[cfg(test)]
         if self.http.loopback.is_some()
             && (key.to_bytes()[..] != [9; 32] || p.site != "https://accounts.example.org")
@@ -187,7 +188,7 @@ impl<'a> Session<'a> {
                 "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
                 "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})),
             "list_capabilities" => Ok(
-                json!({"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
+                json!({"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
                 "collect":self.model_read,"gatewayRead":self.model_read,"returnsCredentials":false,"paidGeneration":false,"macOperations":false}),
             ),
             "get_status" => {
@@ -396,7 +397,12 @@ fn count_keys(buf: &[u8]) -> usize {
     n
 }
 
-pub(super) fn run(dir: &Path, pin: &str, options: &[String]) -> Result<()> {
+pub(super) fn run(
+    dir: &Path,
+    pin: &str,
+    mount: Option<mount::Mount<'_>>,
+    options: &[String],
+) -> Result<()> {
     let (mut allow, mut watch, mut model_read) = (false, false, false);
     let mut window = false;
     for opt in options {
@@ -409,6 +415,7 @@ pub(super) fn run(dir: &Path, pin: &str, options: &[String]) -> Result<()> {
         }
     }
     let mut s = Session::new(dir, pin, allow, watch, read::Transport::default());
+    s.mount = mount;
     if window {
         s.window_checks = Some(4);
     }
