@@ -1,5 +1,6 @@
 //! Signed decision lookups stay in memory. Only the selected connection is visible.
 //! The complete signed decision is never retained or replayed.
+mod batch;
 use super::Last;
 use crate::sites::{Book, LIMIT, Site};
 use nsh_base::{button, theme};
@@ -126,6 +127,7 @@ impl Inactive {
 
 #[derive(Clone, Copy)]
 pub(crate) struct History {
+    batch: batch::Batch,
     entries: Signal<Entries>,
     keep: Signal<bool>,
     inactive: Stored<Inactive>,
@@ -134,8 +136,9 @@ pub(crate) struct History {
 }
 
 impl History {
-    pub(crate) fn new(status: Signal<String>) -> Self {
+    pub(crate) fn new(status: Signal<String>, busy: Signal<bool>, book: Signal<Book>) -> Self {
         let history = Self {
+            batch: batch::Batch::new(busy, status, book),
             entries: signal(Entries::default()),
             keep: signal(false),
             inactive: stored(Inactive::default()),
@@ -305,6 +308,7 @@ impl History {
         self,
         busy: Signal<bool>,
         status: Signal<String>,
+        selected: impl Fn() -> Option<Site> + Copy + 'static,
         browse: impl Fn() + Copy + 'static,
         verify: impl Fn(Last) + Copy + 'static,
     ) -> impl IntoElement {
@@ -421,6 +425,7 @@ impl History {
                             "只看未确认送达"
                         })),
                 ))
+                .child(self.batch.panel(self,selected))
                 .child(dynamic(list))
                 .child(self.retention(busy, status))
                 .child(when(

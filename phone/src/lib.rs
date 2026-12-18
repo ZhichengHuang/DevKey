@@ -460,7 +460,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let review = review::Window::watch(rows, choosing, pause_confirm, busy, status);
     const HISTORY_UNAVAILABLE: &str =
         "无法核实已保存的连接，已清空查询入口。请解锁设备并重新打开应用。";
-    let history = confirmation::History::new(status);
+    let history = confirmation::History::new(status, busy, book);
     let waiting = wait::Wait::new(status);
     let saved_site = move || {
         book.with(|b| {
@@ -1457,6 +1457,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                 history.panel(
                                     busy,
                                     status,
+                                    saved_site,
                                     move || {
                                         waiting.stop("已停止等待");
                                         pause_confirm.set(None);

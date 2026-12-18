@@ -256,6 +256,13 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::reader::overview::retained_history_only_queries_the_reselected_mac_after_explicit_choice \
       tests::reader::overview::retained_history_never_extends_deadline_or_survives_lost_pairing \
       confirmation::history::tests::delivery_matches_full_site_and_digest_without_extending_expiry \
+      tests::reader::overview::delivery_batch_queries_only_the_reselected_mac \
+      tests::reader::delivery::delivery_batch_checks_each_pending_digest_once_and_skips_confirmed \
+      tests::reader::delivery::delivery_batch_stops_on_cancel_background_and_timeout_without_replay \
+      tests::reader::delivery::delivery_batch_preserves_the_verified_prefix_on_late_second_reply \
+      tests::reader::delivery::delivery_batch_never_uses_a_changed_pairing_or_credits_its_reply \
+      tests::reader::delivery::delivery_batch_shows_stop_warning_and_does_not_hide_it_behind_totals \
+      tests::reader::delivery::delivery_batch_does_not_query_an_expired_second_entry_or_replace_it \
       tests::reader::delivery::delivery_expiry_does_not_substitute_another_record_under_the_filter \
       tests::reader::delivery::delivery_failed_refresh_preserves_prior_evidence_without_claiming_live_authority \
       tests::reader::delivery::delivery_filter_never_credits_an_approval_from_a_revoke_with_the_same_id \

@@ -21,6 +21,12 @@ pub(super) struct Last {
     receipt_preview: Option<bool>,
 }
 
+struct Checked {
+    note: String,
+    live: bool,
+    warning: bool,
+}
+
 impl Last {
     pub fn sent(site: Site, entry: &Entry, packet: &Phone) -> Result<Self> {
         ensure!(
@@ -105,6 +111,11 @@ impl Last {
     // Only a fully verified network receipt can sustain another read.
     // A restored round may still have a live multi-round approval.
     pub fn report(&self, body: &str) -> Result<(String, bool)> {
+        self.checked(body).map(|v| (v.note, v.live))
+    }
+
+    // Never hide a recovery warning behind a batch delivery count.
+    fn checked(&self, body: &str) -> Result<Checked> {
         let (reply, progress) = if let Some(preview) = self.receipt_preview {
             let result: receipt::NetworkConfirmation = serde_json::from_str(body)?;
             ensure!(result.preview == preview, "wrong network mode");
@@ -180,7 +191,20 @@ impl Last {
             && !reply.stopped
             && !reply.recovery_required
             && matches!(reply.state.as_str(), "active" | "applied");
-        Ok((note, live))
+        let warning = reply.stopped
+            || reply.recovery_required
+            || reply.pause_saved == Some(false)
+            || matches!(reply.state.as_str(), "failed" | "applied")
+            || progress.is_some_and(|(_, p)| {
+                use receipt::Recovery::*;
+                matches!(p.recovery, Pending | NeedsRecovery | RestoredWithoutLog)
+                    || (p.recovery == NoRecord && p.attempt > 0)
+            });
+        Ok(Checked {
+            note,
+            live,
+            warning,
+        })
     }
 }
 

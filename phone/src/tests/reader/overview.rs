@@ -24,14 +24,14 @@ fn MultiMac() -> impl IntoElement {
 }
 
 fn two(delay: u64) -> Result<(Headless, Arc<StubNetwork>, Server, Server)> {
-    let (a, first) = mock_mac(
-        MAC,
-        7,
-        None,
-        Duration::ZERO,
-        (1, Duration::from_secs(delay)),
-    )?;
-    let (b, second) = mock_mac(OTHER, 8, None, Duration::ZERO, (1, Duration::ZERO))?;
+    two_with_delay(delay, Duration::ZERO)
+}
+fn two_with_delay(
+    delay: u64,
+    approval: Duration,
+) -> Result<(Headless, Arc<StubNetwork>, Server, Server)> {
+    let (a, first) = mock_mac(MAC, 7, None, approval, (1, Duration::from_secs(delay)))?;
+    let (b, second) = mock_mac(OTHER, 8, None, approval, (1, Duration::ZERO))?;
     let (mut app, network) = start_screen(
         nsh_engine::Root::of::<MultiMac>(),
         [
@@ -347,5 +347,39 @@ fn retained_history_for_another_mac_survives_removal_of_its_neighbor() -> Result
     app.wait_for(&lookup(&first)).unwrap();
     assert!(!app.shows(&lookup(&second)));
     assert_eq!(wire.requests().len(), 4);
+    Ok(())
+}
+
+#[test]
+fn delivery_batch_queries_only_the_reselected_mac() -> Result<()> {
+    let (mut app, wire, a, b) = two_with_delay(0, Duration::from_secs(50))?;
+    app.press(KEEP).unwrap();
+    for (second, server) in [(false, &a), (true, &b)] {
+        select_mac(&mut app, second);
+        for i in 1..=2 {
+            let entry = foreground_request(server)?;
+            app.press("刷新申请").unwrap();
+            app.wait_for("允许一次 · 60 秒内开始").unwrap();
+            app.press("允许一次 · 60 秒内开始").unwrap();
+            app.wait_for("处理中…").unwrap();
+            app.fast_forward(Duration::from_secs(46)).unwrap();
+            app.wait_for(&format!("未确认送达 · {i} 条")).unwrap();
+            server.lock().unwrap().0.finish(&entry.scope.session);
+        }
+        app.press("连接设置").unwrap();
+    }
+    select_mac(&mut app, false);
+    app.press("最近决定 · 2").unwrap();
+    app.wait_for("核实全部未确认决定").unwrap();
+    assert_eq!(wire.requests().len(), 8);
+    app.press("核实全部未确认决定").unwrap();
+    app.wait_for("已核实送达 2/2 条。仅确认 Mac 收到决定，执行和恢复结果请单独核对。")
+        .unwrap();
+    assert_eq!(a.lock().unwrap().1.len(), 6);
+    assert_eq!(b.lock().unwrap().1.len(), 4);
+    app.press("连接设置").unwrap();
+    select_mac(&mut app, true);
+    app.wait_for("未确认送达 · 2 条").unwrap();
+    assert_eq!(wire.requests().len(), 10);
     Ok(())
 }
