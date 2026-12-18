@@ -214,3 +214,84 @@ fn sync_run_rotation_rechecks_under_lock_and_records_once_across_processes() {
     assert_eq!(p.rotation()["journal"]["reviewed_sync"], run);
     assert_eq!((p.sent("github"), p.sent("cloudflare")), (1, 1));
 }
+
+#[test]
+fn sync_run_rotation_aliases_require_every_receipt_before_recording_each_destination_once() {
+    for with_worker in [false, true] {
+        let p = Project::new();
+        let mut c = configured();
+        c["targets"]["github"]["owner/repository"]["GH_SECOND"] = json!("KEY_NAME");
+        if !with_worker {
+            c["targets"].as_object_mut().unwrap().remove("cloudflare");
+        }
+        let rid = p.begin(&c, false);
+        p.call("rotate-saved", &rid, 0, 0);
+        let saved = p.rotation();
+        let start = p.call("aliases-start-linked", &rid, 0, 0);
+        let run = start["run"].as_str().unwrap();
+        let n = if with_worker { 3 } else { 2 };
+        assert_eq!(start["targets"].as_array().unwrap().len(), n);
+        p.call("aliases-send", run, 1, 0);
+        p.call("aliases-reordered", run, 2, 26);
+        p.call("aliases-record-blocked", run, 0, 26);
+        assert_eq!((p.sent("GH_ALIAS"), p.sent("GH_SECOND")), (1, 0));
+        p.call("aliases-send", run, 2, 0);
+        p.call("aliases-send", run, 2, 26);
+        if with_worker {
+            p.call("aliases-send", run, 3, 0);
+        }
+        let drift = p.call("aliases-record-alias-drift", run, 0, 0);
+        assert_eq!(drift["targets"][0]["comparison"], "matches-receipt");
+        assert_eq!(drift["targets"][1]["comparison"], "changed");
+        assert_eq!(drift["rotationRecorded"], false);
+        assert_eq!(p.rotation(), saved);
+        let verdict = p.call("aliases-record-ok", run, 0, 0);
+        assert_eq!(verdict["rotationRecorded"], true);
+        assert_eq!(verdict["submitted"], false);
+        assert_eq!(
+            p.rotation()["journal"]["steps"],
+            if with_worker {
+                json!(["saved", "target-1", "target-2"])
+            } else {
+                json!(["saved", "target-1"])
+            }
+        );
+        assert_eq!(p.rotation()["journal"]["reviewed_sync"], run);
+        p.call("rotate-retired", &rid, 0, 26);
+        p.call("archive", run, 0, 0);
+        p.call("rotate-tested", &rid, 0, 0);
+        p.call("rotate-retired", &rid, 0, 0);
+        p.call("rotate-archive", &rid, 0, 0);
+        assert_eq!((p.sent("GH_ALIAS"), p.sent("GH_SECOND")), (1, 1));
+    }
+}
+
+#[test]
+fn sync_run_rotation_aliases_lost_second_reply_stops_retry_and_later_worker() {
+    let p = Project::new();
+    let mut c = configured();
+    c["targets"]["github"]["owner/repository"]["GH_SECOND"] = json!("KEY_NAME");
+    let rid = p.begin(&c, false);
+    p.call("rotate-saved", &rid, 0, 0);
+    let start = p.call("aliases-start-linked", &rid, 0, 0);
+    let run = start["run"].as_str().unwrap();
+    p.call("aliases-send", run, 1, 0);
+    p.call("aliases-lost", run, 2, 26);
+    for i in 1..=3 {
+        p.call("aliases-send", run, i, 26);
+    }
+    p.call("aliases-record-blocked", run, 0, 26);
+    let report = p.call("aliases-review", run, 0, 0);
+    assert_eq!(report["uncertain"], true);
+    assert_eq!(report["targets"][1]["comparison"], "uncertain");
+    assert_eq!(report["completed"], 1);
+    assert_eq!(p.rotation()["journal"]["steps"], json!(["saved"]));
+    assert_eq!(
+        (
+            p.sent("GH_ALIAS"),
+            p.sent("GH_SECOND"),
+            p.sent("cloudflare")
+        ),
+        (1, 1, 0)
+    );
+}

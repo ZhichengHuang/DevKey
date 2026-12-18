@@ -157,7 +157,16 @@ fn sync_run_fixture_child() {
     );
     let mode = std::env::var("DEVKEY_SYNTHETIC_STEP").unwrap();
     let (cfg, _) = active().unwrap();
-    let mut a = args();
+    let aliases = mode.starts_with("aliases-");
+    let mode = mode.trim_start_matches("aliases-").to_owned();
+    let mut a = if aliases || cfg["targets"].get("cloudflare").is_none() {
+        alias_args(cfg["targets"].get("cloudflare").is_some())
+    } else {
+        args()
+    };
+    if mode == "reordered" {
+        a[5..17].rotate_left(6);
+    }
     if mode.starts_with("eight-") {
         a = eight().1;
     }
@@ -190,7 +199,11 @@ fn sync_run_fixture_child() {
         let mut prompts = 0;
         visit(
             &FakeSite {
-                slot: mode.starts_with("eight-").then_some(entry.args[2].as_str()),
+                slot: if aliases && entry.kind == "github" {
+                    Some(entry.args[4].as_str())
+                } else {
+                    mode.starts_with("eight-").then_some(entry.args[2].as_str())
+                },
                 kind: entry.kind,
                 mode: if mode == "eight-lost" { "lost" } else { &mode },
             },
@@ -273,8 +286,11 @@ fn sync_run_fixture_child() {
                 let mut observed = observe(&FakeSite {
                     kind: entry.kind,
                     mode,
-                    slot: None,
+                    slot: (aliases && entry.kind == "github").then_some(entry.args[4].as_str()),
                 });
+                if m == "record-alias-drift" && entry.args[4] == "GH_SECOND" {
+                    observed.as_mut().unwrap().fingerprint = hash(&"changed second alias")?;
+                }
                 if matches!(m, "review-updated" | "record-updated") && entry.kind == "github" {
                     observed.as_mut().unwrap().fingerprint = hash(&"changed timestamp")?;
                 }
@@ -371,6 +387,7 @@ impl Project {
             "owner/repository",
             "demo-worker",
             "GH_ALIAS",
+            "GH_SECOND",
             "CF_ALIAS",
         ] {
             assert!(!data.contains(name));
@@ -390,6 +407,7 @@ impl Project {
             "owner/repository",
             "demo-worker",
             "GH_ALIAS",
+            "GH_SECOND",
             "CF_ALIAS",
             &digest(OLD.as_bytes()),
         ] {
@@ -819,4 +837,55 @@ fn sync_run_history_rejects_unsafe_conflicting_or_misnamed_evidence() {
     p.call("history", "", 0, 0);
     fs::write(p.0.join(".devkey-sync-broken.json"), b"{}").unwrap();
     p.call("history", "", 0, 26);
+}
+
+fn alias_args(with_worker: bool) -> Vec<String> {
+    let initial = args();
+    let mut a = initial[..11].to_vec();
+    a.extend_from_slice(&initial[5..11]);
+    a[15] = "GH_SECOND".into();
+    if with_worker {
+        a.extend_from_slice(&initial[11..]);
+    }
+    a
+}
+
+#[test]
+fn sync_run_aliases_bind_name_repository_id_and_remaining_capacity() {
+    let mut cfg = config();
+    cfg["targets"]["github"]["owner/repository"]["GH_SECOND"] = json!("KEY_NAME");
+    cfg["targets"]["github"]["owner/other"] = json!({"GH_SECOND":"KEY_NAME"});
+    let a = alias_args(true);
+    let scope = Scope::new(&cfg, &a).unwrap();
+    assert_eq!(scope.mappings().len(), 3);
+    for (i, n) in [(0, 2), (1, 1), (2, 0)] {
+        assert_eq!(scope.pending_creates("owner/repository", i), n);
+    }
+    let mut mixed = a.clone();
+    mixed[12] = "replace".into();
+    let scope = Scope::new(&cfg, &mixed).unwrap();
+    assert_eq!(scope.pending_creates("owner/repository", 0), 1);
+    for (i, v) in [
+        (15, "GH_ALIAS"),
+        (15, "gh_alias"),
+        (14, "77"),
+        (13, "owner/other"),
+        (16, &"0".repeat(64)),
+    ] {
+        let mut bad = a.clone();
+        bad[i] = v.into();
+        assert!(Scope::new(&cfg, &bad).is_err());
+    }
+    let mut distinct = a.clone();
+    distinct[13] = "owner/other".into();
+    distinct[14] = "77".into();
+    let scope = Scope::new(&cfg, &distinct).unwrap();
+    assert_eq!(scope.pending_creates("owner/repository", 0), 1);
+    assert_eq!(scope.pending_creates("owner/other", 0), 1);
+    let mut bad = a.clone();
+    bad.extend_from_slice(&a[17..]);
+    bad[21] = "c".repeat(32);
+    bad[22] = "CF_SECOND".to_owned();
+    cfg["targets"]["cloudflare"]["demo-worker"]["CF_SECOND"] = json!("KEY_NAME");
+    assert!(Scope::new(&cfg, &bad).is_err());
 }

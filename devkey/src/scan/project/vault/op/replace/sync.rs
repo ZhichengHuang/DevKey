@@ -9,6 +9,9 @@ pub(super) trait Destination {
     fn observe(&self) -> Result<Self::State>;
     fn fingerprint(&self, state: &Self::State) -> Result<String>;
     fn exists(&self, state: &Self::State) -> bool;
+    fn has_capacity(&self, _state: &Self::State) -> bool {
+        true
+    }
     fn label(&self) -> String;
     fn confirmation(&self, action: &str, state: &Self::State) -> (String, String);
     fn submit(&self, value: &str) -> Result<()>;
@@ -37,6 +40,7 @@ pub(super) fn execute<D: Destination>(
         if action == "check" {
             return Ok((before, identity.version, None));
         }
+        ensure!(dest.has_capacity(&before), D::BEFORE);
         ensure!(
             action
                 == if dest.exists(&before) {

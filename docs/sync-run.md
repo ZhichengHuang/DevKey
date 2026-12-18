@@ -1,6 +1,6 @@
 # 向多个目标分步同步一个测试字段
 
-Mac 的 `vault sync-run` 支持 2 到 8 个不同目标。每条 `send` 只发送一次，必须由操作者重新核对并确认。一次任务使用一个专用 1Password 条目的一个隐藏字段。可以组合本人私有仓库和现有 Worker，也可以使用同类目标。暂不支持组织仓库、Bitwarden、批量自动执行、跨项目续办或 iPhone 代签同步。
+Mac 的 `vault sync-run` 支持 2 到 8 个不同的目标名称位置。每条 `send` 只发送一次，必须由操作者重新核对并确认。一次任务使用一个专用 1Password 条目的一个隐藏字段。可以组合本人私有仓库和现有 Worker，也可以使用同类目标。暂不支持组织仓库、Bitwarden、批量自动执行、跨项目续办或 iPhone 代签同步。
 
 **只用虚构值和自己控制的隔离测试资源。** 写入的仓库密钥可能被工作流使用。更新 Worker 可能立即发布新版本并影响全部流量。不要对生产、公开仓库、DevKey 账号服务或网关试验。开始前备好独立恢复方案。若只是要检查映射，请用[离线检查](destinations.md)。
 
@@ -32,7 +32,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml sync_run
 }
 ```
 
-以下 bash 或 zsh 示例假设 GitHub 尚无 GH_ALIAS，Worker 已有可替换的 CF_ALIAS。请先按单目标文档分别执行 check。每组以 --github 或 --worker 开头，紧接 create 或 replace。每个仓库或脚本只能选一次，多个仓库须使用同一份 gh。
+以下 bash 或 zsh 示例假设 GitHub 尚无 GH_ALIAS，Worker 已有可替换的 CF_ALIAS。请先按单目标文档分别执行 check。每组以 --github 或 --worker 开头，紧接 create 或 replace。同一仓库可选多个不同名称，所有仓库须使用同一份 gh。每个 Worker 只能选一个绑定，因为更新会改变整个脚本的部署版本。
 
 ```bash
 scope=(dev KEY_NAME "$account" "$vault_id" "$item_id"
@@ -43,6 +43,28 @@ scope=(dev KEY_NAME "$account" "$vault_id" "$item_id"
 ```
 
 start 会联系服务核对元数据，检查每个动作与目标现状是否匹配，并复核来源版本。此步不读取字段值，不提交远程写入。所有检查通过后才在项目生成权限为 0600 的 .devkey-sync.json。保留原参数和顺序。记录含任务 UUID、操作、进度及项目、参数、来源身份与目标元数据的摘要，不保存令牌、字段值或字段值摘要。公开元数据仍可能被猜测，勿分享记录。
+
+## 同一仓库的多个别名
+
+例如，迁移期间新旧两套 GitHub Actions 工作流分别使用 GH_ALIAS 和 GH_SECOND，同一 Worker 还需要 CF_ALIAS。在配置中把仓库的映射改成下方形式，保持两个名称都指向同一个测试字段。
+
+```json
+{"GH_ALIAS":"KEY_NAME","GH_SECOND":"KEY_NAME"}
+```
+
+先独立核实仓库身份、用户和每个名称的现状。以下假设 GH_ALIAS 已存在、GH_SECOND 尚未创建、CF_ALIAS 已存在。按实际测试资源选择动作。参数中没有字段值。
+
+```bash
+scope=(dev KEY_NAME "$account" "$vault_id" "$item_id"
+  --github replace "$repo" "$repo_id" GH_ALIAS "$gh_sha"
+  --github create "$repo" "$repo_id" GH_SECOND "$gh_sha"
+  --worker replace "$worker" "$cf_account" "$script_tag" CF_ALIAS)
+```
+
+- 上例有三个同步位置，分别在序号 1、2、3 处单独核对和确认。若只有仓库中的两个别名，可省去 Worker 组。使用上一节的 start 或[关联轮换](rotation.md#用本轮同步回执登记目标)的 start-rotation，二者只选一个。后续始终保留原参数和顺序。
+- 每个仓库路径必须与一个数字 ID 一一对应，名称使用 GitHub 规范大写形式。拒绝同一个位置重复出现，即使两次动作不同。只接受本人控制的私有测试仓库。客户端最多复查 100 个仓库级名称。预检和发送前会核对当前总数加该仓库剩余 create 数量，超过 100 时停止。该检查无法为其他客户端的并发写入预留名额。
+- 每个别名都要重新确认读取与提交。中断时先查 status，任何 uncertain 都会阻止继续。已完成后用 review 分别核对每个别名的时间和所有者。切勿将其中一项的成功当作整个仓库的成功。
+- 如需通过 record-rotation 登记轮换，必须覆盖配置中这个字段的全部别名和目标。某个别名回执缺失或目标发生变化时，整次登记不会推进。请使用支持多别名的同版工具完成和归档，旧版本可能拒绝继续。
 
 ## 每次只推进一步
 

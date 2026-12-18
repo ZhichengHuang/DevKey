@@ -15,6 +15,7 @@ const AFTER: &str = "GitHub sync outcome uncertain. Inspect the Actions secret a
 
 pub(super) struct Request<'a> {
     action: &'a str,
+    pending_creates: usize,
     repo: &'a str,
     repo_id: u64,
     name: &'a str,
@@ -55,6 +56,7 @@ impl<'a> Request<'a> {
         let target =
             super::super::Target::from_config(config, Backend::Op, env, field, account, vault)?;
         Ok(Self {
+            pending_creates: usize::from(action == "create"),
             action,
             repo,
             repo_id: id,
@@ -178,6 +180,7 @@ impl GitHub for Gh<'_> {
 
 #[derive(PartialEq)]
 struct Observed {
+    count: usize,
     owner_id: u64,
     updated: Option<OffsetDateTime>,
 }
@@ -228,7 +231,11 @@ fn observe(gh: &impl GitHub, r: &Request) -> Result<Observed> {
             )?);
         }
     }
-    Ok(Observed { owner_id, updated })
+    Ok(Observed {
+        owner_id,
+        updated,
+        count: rows.len(),
+    })
 }
 
 struct Actions<'a, G>(&'a Request<'a>, &'a G);
@@ -248,6 +255,11 @@ impl<G: GitHub> sync::Destination for Actions<'_, G> {
     }
     fn exists(&self, state: &Observed) -> bool {
         state.updated.is_some()
+    }
+    fn has_capacity(&self, state: &Observed) -> bool {
+        // This client must be able to read back the complete one-page list.
+        // Do not include count in the receipt, as later aliases change it.
+        state.count + self.0.pending_creates <= 100
     }
     fn label(&self) -> String {
         let r = self.0;
@@ -328,8 +340,10 @@ pub(super) fn visit(
     args: &[String],
     op: &impl Editor,
     journal: Option<&batch::Journal>,
+    pending_creates: usize,
 ) -> Result<Value> {
-    let r = Request::new(config, args)?;
+    let mut r = Request::new(config, args)?;
+    r.pending_creates = pending_creates;
     let gh = Gh::local(r.sha)?;
     batch::visit(
         &Actions(&r, &gh),

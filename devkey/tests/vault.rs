@@ -652,6 +652,34 @@ impl Project {
 }
 
 #[test]
+fn rotation_alias_layout_counts_names_and_rejects_unsupported_automatic_links() {
+    let p = Project::new();
+    let mut config = rotation_config();
+    for (count, supported) in [(3, true), (2, true), (1, false), (8, true), (9, false)] {
+        if count != 3 {
+            let mut mapping = json!({});
+            for n in 1..=count {
+                mapping[format!("SLOT_{n}")] = json!("KEY_NAME");
+            }
+            config["targets"] = json!({"github":{"owner/demo":mapping}});
+        }
+        p.configure(&config);
+        let plan = p.rotate(&[], b"", true);
+        assert_eq!(
+            plan["syncLayout"],
+            json!({"positions":count,"supported":supported})
+        );
+    }
+    config["targets"] = json!({"cloudflare":{"demo":{"FIRST":"KEY_NAME","SECOND":"KEY_NAME"}}});
+    p.configure(&config);
+    assert_eq!(
+        p.rotate(&[], b"", true)["syncLayout"],
+        json!({"positions":2,"supported":false})
+    );
+    assert!(!p.0.join(ROTATION).exists());
+}
+
+#[test]
 fn rotation_resumes_partial_alias_updates_and_requires_test_before_retirement() {
     let p = Project::new();
     let config = rotation_config();

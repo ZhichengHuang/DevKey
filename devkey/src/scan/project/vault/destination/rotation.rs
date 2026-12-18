@@ -145,6 +145,22 @@ struct Record {
 }
 
 impl Scope {
+    fn sync_positions(&self) -> usize {
+        self.targets.iter().map(|t| t.names.len()).sum()
+    }
+
+    // GitHub supplies per-name metadata. Updating one Worker binding
+    // changes the deployment tracked by all bindings on that script.
+    fn supports_link(&self) -> bool {
+        self.backend == Backend::Op
+            && !self.immediate
+            && (2..=8).contains(&self.sync_positions())
+            && self
+                .targets
+                .iter()
+                .all(|t| t.kind == Target::GitHub || t.names.len() == 1)
+    }
+
     fn next(&self, steps: &[String]) -> Vec<String> {
         if steps.is_empty() {
             return vec![
@@ -193,10 +209,7 @@ impl Scope {
         if let Some(run) = &j.reviewed_sync {
             ensure!(
                 uuid::Uuid::parse_str(run)?.to_string() == *run
-                    && self.backend == Backend::Op
-                    && !self.immediate
-                    && (2..=8).contains(&self.targets.len())
-                    && self.targets.iter().all(|t| t.names.len() == 1)
+                    && self.supports_link()
                     && j.steps.len() >= self.targets.len() + 1,
                 STALE
             );
@@ -236,6 +249,7 @@ impl Scope {
             "rotator": if self.immediate { "cloudflare" } else { "manual" },
             "accountScope": self.account, "adminField": self.admin,
             "oldValueInvalidatedOnRoll": self.immediate,
+            "syncLayout":{"positions":self.sync_positions(),"supported":self.supports_link()},
             "targets": targets, "run": journal.map(|j| &j.run), "recorded": steps,
             "next": next, "checklistComplete": next.is_empty(),
             "operatorReported": true, "valuesVerified": false,

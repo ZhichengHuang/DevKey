@@ -105,7 +105,7 @@ run='替换为当前编号'
 
 手动轮换可以关联一次新建的[多目标同步](sync-run.md)。只有本人已在外部单独生成新值、保存到 1Password 专用测试条目并确认旧值仍然有效，才使用此流程。**只在隔离测试资源上用虚构值试验。** 真实 send 会写入 GitHub 仓库或立即影响 Worker 部署。命令不生成或撤销服务商密钥，不证明库中一定保存了新值。请准备独立的手工恢复方案。
 
-先在源码目录做无账号测试。以下四组测试会使用临时目录、虚构服务和多个进程，不需要登录。
+先在源码目录做无账号测试。以下测试会使用临时目录、虚构服务和多个进程，不需要登录。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey sync_run_rotation
@@ -117,7 +117,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey sync_run_rota
 
 1. 在项目中运行 `"$helper" vault rotation dev KEY_NAME --manual start`。核对范围和目标，把本次 run 记为 rotation_id。
 2. 在外部准备并独立验证新测试值，保留原有效值。完成后执行 `"$helper" vault rotation dev KEY_NAME --manual record "$rotation_id" saved`。
-3. 确认轮换只登记了 saved，当前无同步任务，目标覆盖此字段全部 2 到 8 个受影响的仓库或脚本，每个目标只有一个受影响名称。遗漏目标、同一目标多个别名、已有部分目标记录、Bitwarden 和原地轮换均不适用。不要为了绕开检查修改配置。可继续用原有的人工登记流程。
+3. 确认轮换只登记了 saved，当前无同步任务，检查 syncLayout.supported 为 true，syncLayout.positions 为本字段需要提交的名称总数，范围为 2 到 8。支持[同一 GitHub 仓库的多个别名](sync-run.md#同一仓库的多个别名)，每个别名单独占一个位置。遗漏位置、同一 Worker 多个绑定、已有部分目标记录、Bitwarden 和原地轮换均不适用。supported 只说明配置结构符合要求，仍需核对权限、回执和实际进度。不要为了绕开检查修改配置。可继续用原有的人工登记流程。
 
 ### 分步执行
 
@@ -141,7 +141,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey sync_run_rota
 "$helper" vault rotation dev KEY_NAME --manual
 ```
 
-只有完整复查通过，才一次性更新本地轮换清单中的所有目标。成功时 rotationRecorded 为 true，再次查询轮换应显示 reviewedSync 为 sync_id、targetEvidence 为 reviewed-metadata、next 只有 tested。operatorReported 仍为 true，保存、测试和撤销均由本人登记。remoteChangedByDevKey 描述的是清单命令本身，先前的 send 可能已改变实际服务。**元数据回执不证明密钥值一致或实际功能可用。**
+只有完整复查通过，才一次性更新本地轮换清单中的所有目标。同步按名称计数，轮换清单按仓库或 Worker 计数。例如同一仓库的两个别名与一个 Worker 共需三次单独提交，复查全部通过后只登记两个 target 步骤。成功时 rotationRecorded 为 true，再次查询轮换应显示 reviewedSync 为 sync_id、targetEvidence 为 reviewed-metadata、next 只有 tested。operatorReported 仍为 true，保存、测试和撤销均由本人登记。remoteChangedByDevKey 描述的是清单命令本身，先前的 send 可能已改变实际服务。**元数据回执不证明密钥值一致或实际功能可用。**
 
 确认记录后可运行 `"$helper" vault sync-run archive "$sync_id"`。逐个验证真实功能和其他使用者，实际验证通过后再登记 tested。只有确认所有使用者都已切换，并在服务商端实际撤销旧值后才能登记 retired，最后按上表归档轮换。
 

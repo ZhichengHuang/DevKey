@@ -247,24 +247,27 @@ impl<'a> Scope<'a> {
         let target =
             Target::from_config(config, Backend::read(config)?, env, field, account, vault)?;
         let mut entries = Vec::new();
-        let mut repos = BTreeSet::new();
+        let mut repos = BTreeMap::new();
+        let mut repo_ids = BTreeMap::new();
         let mut workers = BTreeSet::new();
         let mut gh_pin = None;
-        let mut names = BTreeSet::new();
+        let mut aliases = BTreeSet::new();
+        let mut scripts = BTreeSet::new();
         for group in targets.chunks_exact(6) {
             let [flag, action, dest, first, second, last] = group else {
                 bail!(STOP)
             };
-            ensure!(
-                matches!(action.as_str(), "create" | "replace")
-                    && names.insert((flag, dest.to_ascii_lowercase())),
-                STOP
-            );
+            ensure!(matches!(action.as_str(), "create" | "replace"), STOP);
             // Give each target exactly the same arguments as its single-target CLI.
             let (kind, values) = match flag.as_str() {
                 "--github" => {
                     ensure!(
-                        repos.insert(first) && gh_pin.replace(last).is_none_or(|pin| pin == last),
+                        // One repository ID per exact configured path and vice versa.
+                        // The single-target parser enforces canonical uppercase names.
+                        repos.insert(dest, first).is_none_or(|id| id == first)
+                            && repo_ids.insert(first, dest).is_none_or(|repo| repo == dest)
+                            && aliases.insert((first, second))
+                            && gh_pin.replace(last).is_none_or(|pin| pin == last),
                         STOP
                     );
                     let a = [
@@ -275,7 +278,7 @@ impl<'a> Scope<'a> {
                     ("github", a)
                 }
                 "--worker" => {
-                    ensure!(workers.insert(second), STOP);
+                    ensure!(workers.insert(second) && scripts.insert(dest), STOP);
                     let a = [
                         action, env, dest, first, second, last, field, account, vault, item,
                     ]
@@ -300,6 +303,15 @@ impl<'a> Scope<'a> {
     }
     fn unchanged(&self) -> bool {
         active().is_ok_and(|v| v.0 == *self.config)
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    fn pending_creates(&self, repo: &str, completed: usize) -> usize {
+        self.entries
+            .iter()
+            .skip(completed)
+            .filter(|e| e.kind == "github" && e.args[2] == repo && e.args[0] == "create")
+            .count()
     }
 
     fn mappings(&self) -> BTreeSet<(&str, &str, &str)> {
@@ -418,6 +430,7 @@ pub(super) fn visit<D: sync::Destination>(
         );
     }
     let state = dest.observe()?;
+    ensure!(dest.has_capacity(&state), STOP);
     ensure!(
         action
             == if dest.exists(&state) {
@@ -493,7 +506,13 @@ fn dispatch(args: &[String]) -> Result<Value> {
     let scope = Scope::new(&config, params)?;
     let op = client::Op::local(scope.target.account)?;
     let handle = |e: &Selection, j: Option<&Journal>| match e.kind {
-        "github" => github::visit(&config, &e.args, &op, j),
+        "github" => github::visit(
+            &config,
+            &e.args,
+            &op,
+            j,
+            scope.pending_creates(&e.args[2], j.map_or(0, |run| run.completed)),
+        ),
         "cloudflare" => worker::visit(&config, &e.args, &op, j),
         _ => bail!(STOP),
     };

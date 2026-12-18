@@ -53,10 +53,7 @@ impl Link {
         let backend = Backend::read(config)?;
         let plan = scope(config, backend, env, field, manual)?;
         ensure!(
-            backend == Backend::Op
-                && !plan.immediate
-                && (2..=8).contains(&targets.len())
-                && targets.len() == plan.targets.len(),
+            plan.supports_link() && targets.len() == plan.sync_positions(),
             STEP
         );
         for t in &plan.targets {
@@ -64,13 +61,12 @@ impl Link {
                 Target::GitHub => "github",
                 Target::Worker => "cloudflare",
             };
-            let [name] = t.names.as_slice() else {
-                bail!(STEP)
-            };
-            ensure!(
-                targets.contains(&(kind, t.dest.as_str(), name.as_str())),
-                STEP
-            );
+            for name in &t.names {
+                ensure!(
+                    targets.contains(&(kind, t.dest.as_str(), name.as_str())),
+                    STEP
+                );
+            }
         }
         let data = load(JOURNAL)?;
         let link = Self {

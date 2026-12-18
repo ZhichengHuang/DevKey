@@ -78,6 +78,10 @@ impl GitHub for Remote {
                 if self.present || updated {
                     rows.push(json!({"name":"ALIAS","updated_at":if updated{"2026-01-02T00:00:00Z"}else{"2026-01-01T00:00:00Z"}}));
                 }
+                if self.mode == "full" || self.mode == "one-free" {
+                    let count = if self.mode == "full" { 100 } else { 99 };
+                    rows.extend((0..count).map(|i| json!({"name":format!("OTHER_{i}")})));
+                }
                 if self.mode == "duplicate" {
                     rows.push(json!({"name":"alias"}))
                 }
@@ -309,5 +313,58 @@ fn sync_run_github_metadata_review_checks_owner_timestamp_and_inventory_without_
             assert_eq!(before.unwrap() == after, mode == "stable");
         }
         assert_eq!(gh.writes.get(), 0);
+    }
+}
+
+#[test]
+fn sync_run_aliases_reserve_enough_capacity_without_invalidating_prior_receipts() {
+    use sync::Destination;
+    let cfg = project();
+    let inputs = args("create");
+    let mut req = Request::new(&cfg, &inputs).unwrap();
+    let gh = Remote::default();
+    let mut state = observe(&gh, &req).unwrap();
+    state.count = 99;
+    assert!(Actions(&req, &gh).has_capacity(&state));
+    req.pending_creates = 2;
+    let dest = Actions(&req, &gh);
+    assert!(!dest.has_capacity(&state));
+    state.count = 98;
+    assert!(dest.has_capacity(&state));
+    let receipt = dest.fingerprint(&state).unwrap();
+    state.count = 100;
+    assert!(!dest.has_capacity(&state));
+    assert_eq!(dest.fingerprint(&state).unwrap(), receipt);
+    assert_eq!(gh.writes.get(), 0);
+}
+
+#[test]
+fn sync_run_aliases_stop_before_prompts_when_the_list_cannot_fit_all_names() {
+    let _lease = SERIAL.lock().unwrap();
+    let cfg = project();
+    let inputs = args("create");
+    let mut r = Request::new(&cfg, &inputs).unwrap();
+    let op = Fake::default();
+    for (mode, slots) in [("full", 1), ("one-free", 2)] {
+        let gh = Remote {
+            mode,
+            ..Default::default()
+        };
+        r.pending_creates = slots;
+        assert!(
+            batch::visit(
+                &Actions(&r, &gh),
+                r.action,
+                &r.target,
+                r.item_id,
+                &cfg,
+                &op,
+                None,
+                |_| panic!("unexpected prompt")
+            )
+            .is_err()
+        );
+        assert!(execute(&r, &op, &gh, || true, |_| panic!("unexpected prompt")).is_err());
+        assert_eq!((op.reads.get(), gh.writes.get()), (0, 0));
     }
 }
