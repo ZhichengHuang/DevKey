@@ -88,6 +88,10 @@ impl sync::Destination for FakeSite<'_> {
         if self.kind == "cloudflare" && self.mode == "broken" {
             bail!("unavailable")
         }
+        if self.slot == Some("bindings") {
+            let sent = fs::metadata("bindings").map(|v| v.len()).unwrap_or(0);
+            return Ok(1 + sent as u8 + u8::from(self.mode == "drift"));
+        }
         Ok(if Path::new(self.slot.unwrap_or(self.kind)).exists() {
             2
         } else if self.mode == "drift" {
@@ -157,6 +161,8 @@ fn sync_run_fixture_child() {
     );
     let mode = std::env::var("DEVKEY_SYNTHETIC_STEP").unwrap();
     let (cfg, _) = active().unwrap();
+    let bindings = mode.starts_with("bindings-");
+    let mode = mode.trim_start_matches("bindings-");
     let aliases = mode.starts_with("aliases-");
     let mode = mode.trim_start_matches("aliases-").to_owned();
     let mut a = if aliases || cfg["targets"].get("cloudflare").is_none() {
@@ -164,6 +170,9 @@ fn sync_run_fixture_child() {
     } else {
         args()
     };
+    if bindings {
+        a = binding_args();
+    }
     if mode == "reordered" {
         a[5..17].rotate_left(6);
     }
@@ -199,13 +208,21 @@ fn sync_run_fixture_child() {
         let mut prompts = 0;
         visit(
             &FakeSite {
-                slot: if aliases && entry.kind == "github" {
+                slot: if bindings && entry.kind == "cloudflare" {
+                    Some("bindings")
+                } else if aliases && entry.kind == "github" {
                     Some(entry.args[4].as_str())
                 } else {
                     mode.starts_with("eight-").then_some(entry.args[2].as_str())
                 },
                 kind: entry.kind,
-                mode: if mode == "eight-lost" { "lost" } else { &mode },
+                mode: if mode == "eight-lost" {
+                    "lost"
+                } else if mode == "split" && entry.args[5] == "CF_SECOND" {
+                    "drift"
+                } else {
+                    &mode
+                },
             },
             &entry.args[0],
             &scope.target,
@@ -239,7 +256,7 @@ fn sync_run_fixture_child() {
         "start-linked" | "start-manual" => {
             scope.start(&op, Some((&run, mode == "start-manual")), |e| site(e, None))
         }
-        "start" | "broken" | "eight-start" => scope.start(&op, None, |e| site(e, None)),
+        "start" | "broken" | "eight-start" | "split" => scope.start(&op, None, |e| site(e, None)),
         "archive" | "eight-archive" => close(&run, false, |_| panic!()),
         "abandon" => close(&run, true, |_| {
             Ok(Zeroizing::new(format!("ABANDON {run}").into_bytes()))
@@ -286,8 +303,18 @@ fn sync_run_fixture_child() {
                 let mut observed = observe(&FakeSite {
                     kind: entry.kind,
                     mode,
-                    slot: (aliases && entry.kind == "github").then_some(entry.args[4].as_str()),
+                    slot: if bindings && entry.kind == "cloudflare" {
+                        Some("bindings")
+                    } else {
+                        (aliases && entry.kind == "github").then_some(entry.args[4].as_str())
+                    },
                 });
+                if m == "record-deployment-drift" && entry.args[5] == "CF_ALIAS" {
+                    observed.as_mut().unwrap().fingerprint = hash(&"changed deployment")?;
+                }
+                if m == "record-binding-missing" && entry.args[5] == "CF_ALIAS" {
+                    observed.as_mut().unwrap().exists = false;
+                }
                 if m == "record-alias-drift" && entry.args[4] == "GH_SECOND" {
                     observed.as_mut().unwrap().fingerprint = hash(&"changed second alias")?;
                 }
@@ -888,4 +915,83 @@ fn sync_run_aliases_bind_name_repository_id_and_remaining_capacity() {
     bad[22] = "CF_SECOND".to_owned();
     cfg["targets"]["cloudflare"]["demo-worker"]["CF_SECOND"] = json!("KEY_NAME");
     assert!(Scope::new(&cfg, &bad).is_err());
+}
+
+fn binding_args() -> Vec<String> {
+    let a = args();
+    let mut b = a[..5].to_vec();
+    b.extend_from_slice(&a[11..17]);
+    b.extend_from_slice(&a[5..11]);
+    b.extend_from_slice(&a[11..17]);
+    b[22] = "CF_SECOND".to_owned();
+    b
+}
+
+fn binding_config() -> Value {
+    let mut cfg = config();
+    cfg["targets"]["cloudflare"]["demo-worker"]["CF_SECOND"] = json!("KEY_NAME");
+    cfg
+}
+
+#[test]
+fn sync_run_worker_chain_requires_the_same_script_and_distinct_bindings() {
+    let mut cfg = binding_config();
+    cfg["targets"]["cloudflare"]["demo-worker"]["cf_alias"] = json!("KEY_NAME");
+    cfg["targets"]["cloudflare"]["other-worker"] = json!({"CF_SECOND":"KEY_NAME"});
+    let a = binding_args();
+    let scope = Scope::new(&cfg, &a).unwrap();
+    assert_eq!(scope.entries[2].previous_worker, Some(0));
+    for (i, value) in [
+        (19, "other-worker"),
+        (20, &"c".repeat(32)),
+        (21, &"c".repeat(32)),
+        (22, "CF_ALIAS"),
+        (22, "cf_alias"),
+    ] {
+        let mut bad = a.clone();
+        bad[i] = value.to_owned();
+        assert!(Scope::new(&cfg, &bad).is_err(), "{i}");
+    }
+    let mut mixed = a;
+    mixed[18] = "create".to_owned();
+    let scope = Scope::new(&cfg, &mixed).unwrap();
+    assert_eq!(scope.entries[2].previous_worker, Some(0));
+}
+
+#[test]
+fn sync_run_worker_chain_rejects_split_preflight_drift_and_replay() {
+    let p = Project::new();
+    fs::write(
+        p.0.join(CONFIG),
+        serde_json::to_vec(&binding_config()).unwrap(),
+    )
+    .unwrap();
+    p.call("bindings-split", "", 0, 26);
+    assert!(!p.0.join(FILE).exists());
+    let start = p.call("bindings-start", "", 0, 0);
+    let run = start["run"].as_str().unwrap();
+    assert_eq!(start["targets"][2]["previousWorkerPosition"], 1);
+    p.call("bindings-send", run, 1, 0);
+    p.call("bindings-send", run, 2, 0);
+    let report = p.call("bindings-review", run, 0, 0);
+    assert_eq!(
+        report["targets"][2]["comparison"],
+        "matches-prior-deployment"
+    );
+    let bytes = fs::read(p.0.join(FILE)).unwrap();
+    let mut record: Record = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(record.version, 4);
+    record.journal.targets[0].receipt = None;
+    record.checksum = hash(&record.journal).unwrap();
+    fs::write(p.0.join(FILE), serde_json::to_vec(&record).unwrap()).unwrap();
+    p.call("bindings-send", run, 3, 26);
+    fs::write(p.0.join(FILE), &bytes).unwrap();
+    p.call("bindings-drift", run, 3, 26);
+    assert_eq!(fs::read(p.0.join(FILE)).unwrap(), bytes);
+    assert_eq!(p.sent("bindings"), 1);
+    p.call("bindings-lost", run, 3, 26);
+    p.call("bindings-send", run, 3, 26);
+    let report = p.call("bindings-review", run, 0, 0);
+    assert_eq!(report["targets"][2]["comparison"], "uncertain");
+    assert_eq!(p.sent("bindings"), 2);
 }

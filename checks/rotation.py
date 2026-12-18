@@ -24,7 +24,7 @@ def cases():
                     "targets": {
                         "github": {"fixture/second": {"ALIAS": PRIMARY, "COPY": ref, "B": OTHER},
                                    "fixture/first": [OTHER], "fixture/third": [OTHER, PRIMARY]},
-                        "cloudflare": {"fixture-two": {"RENAMED": PRIMARY, "OTHER": OTHER},
+                        "cloudflare": {"fixture-two": {"RENAMED": PRIMARY, "COPY": ref, "OTHER": OTHER},
                                        "fixture-one": [PRIMARY, OTHER]},
                     },
                 }
@@ -96,7 +96,8 @@ def run(helper, root, case, picked):
     positions = sum(len(names) for group in picked.values() for names in group.values())
     manual = field != PRIMARY or config["rotation"][field]["rotator"] == "manual"
     supported = (manual and config["backend"] == "1password" and 2 <= positions <= 8
-                 and all(len(names) == 1 for names in picked.get("cloudflare", {}).values()))
+                 and all(len(names) == len(set(map(str.upper, names)))
+                         for names in picked.get("cloudflare", {}).values()))
     assert plan["syncLayout"] == dict(positions=positions, supported=supported)
     inventories = {}
     destinations = set()

@@ -32,7 +32,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml sync_run
 }
 ```
 
-以下 bash 或 zsh 示例假设 GitHub 尚无 GH_ALIAS，Worker 已有可替换的 CF_ALIAS。请先按单目标文档分别执行 check。每组以 --github 或 --worker 开头，紧接 create 或 replace。同一仓库可选多个不同名称，所有仓库须使用同一份 gh。每个 Worker 只能选一个绑定，因为更新会改变整个脚本的部署版本。
+以下 bash 或 zsh 示例假设 GitHub 尚无 GH_ALIAS，Worker 已有可替换的 CF_ALIAS。请先按单目标文档分别执行 check。每组以 --github 或 --worker 开头，紧接 create 或 replace。同一仓库可选多个不同名称，所有仓库须使用同一份 gh。同一 Worker 可选多个不同的绑定，更新每个绑定均可能立即发布新版本。
 
 ```bash
 scope=(dev KEY_NAME "$account" "$vault_id" "$item_id"
@@ -65,6 +65,29 @@ scope=(dev KEY_NAME "$account" "$vault_id" "$item_id"
 - 每个仓库路径必须与一个数字 ID 一一对应，名称使用 GitHub 规范大写形式。拒绝同一个位置重复出现，即使两次动作不同。只接受本人控制的私有测试仓库。客户端最多复查 100 个仓库级名称。预检和发送前会核对当前总数加该仓库剩余 create 数量，超过 100 时停止。该检查无法为其他客户端的并发写入预留名额。
 - 每个别名都要重新确认读取与提交。中断时先查 status，任何 uncertain 都会阻止继续。已完成后用 review 分别核对每个别名的时间和所有者。切勿将其中一项的成功当作整个仓库的成功。
 - 如需通过 record-rotation 登记轮换，必须覆盖配置中这个字段的全部别名和目标。某个别名回执缺失或目标发生变化时，整次登记不会推进。请使用支持多别名的同版工具完成和归档，旧版本可能拒绝继续。
+
+## 同一 Worker 的多个绑定
+
+一个测试 Worker 迁移绑定名期间，旧版和新版代码可能同时使用同一测试字段。先给同一 Worker 设置两个名称，分别用 [sync-worker check](worker-sync.md#先做只读检查) 核对。下面假设 CF_ALIAS 已存在，CF_SECOND 尚不存在。
+
+```json
+{"cloudflare":{"demo-worker":{"CF_ALIAS":"KEY_NAME","CF_SECOND":"KEY_NAME"}}}
+```
+
+把上面的映射放入 shipkey.json 的 targets。先在隔离测试账号检查每个中间版本能否正常运行。以下只核对计划和已有状态，不提交绑定。
+
+```bash
+scope=(dev KEY_NAME "$account" "$vault_id" "$item_id"
+  --worker replace "$worker" "$cf_account" "$script_tag" CF_ALIAS
+  --worker create "$worker" "$cf_account" "$script_tag" CF_SECOND)
+"$helper" vault sync-run start "${scope[@]}"
+"$helper" vault sync-run status
+```
+
+- 所有位置合计仍限 2 到 8 个。同一脚本名只能对应一个账号和脚本 tag，一个 tag 也只能对应一个脚本。绑定名不能重复，包括仅大小写不同的名称。首次预检要求同一脚本的所有位置看到相同部署、版本和绑定清单。
+- 每次 send 都要逐项确认，可能产生独立的线上部署。**不能原子更新多个绑定。** 首次核对预检结果，之后核对同一脚本上一次成功写入的回执。previousWorkerPosition 标出那次写入的序号。中间可以有其他目标。出现其他部署、前一项结果不明或回执缺失时停止，不自动重发或回滚。即使元数据符合预期也不能排除并发变更。
+- review 逐项核对名称、类型和最新部署。deploymentReceiptPosition 指明用作比较依据的同脚本提交序号。每一步的原始回执均保留。只有所有目标复查通过，才能通过 record-rotation 一次性登记轮换。同一个 Worker 最终只计一个轮换目标。
+- 同一脚本涉及多个绑定时，使用第 4 版同步记录。旧版工具无法续办这种任务，回退前请用当前版本完成或按流程放弃并归档。归档后旧版仍可能无法列出历史。请保存本版工具和原参数，勿编辑任务文件。没有重复脚本的任务继续使用原格式。
 
 ## 每次只推进一步
 
@@ -129,6 +152,8 @@ review 会读取 1Password 条目清单、GitHub 账号与仓库密钥名称和�
 | comparison | 解释 |
 | --- | --- |
 | matches-receipt | 与此任务提交后取得的目标元数据摘要一致 |
+| matches-latest-deployment | 此绑定已确认，同脚本后面又有提交。当前名称仍在，元数据与最后一次已确认的部署回执一致 |
+| matches-prior-deployment | 此绑定尚未提交，当前部署与同脚本前一次回执相符 |
 | changed | 已提交，但当前元数据不同。Worker 普通代码部署也会触发变化 |
 | missing | 曾确认过该名称，现在通过检查的清单里没有它 |
 | no-receipt | 旧版只记录了已确认进度，缺少提交后摘要 |

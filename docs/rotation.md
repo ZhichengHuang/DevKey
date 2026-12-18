@@ -117,7 +117,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey sync_run_rota
 
 1. 在项目中运行 `"$helper" vault rotation dev KEY_NAME --manual start`。核对范围和目标，把本次 run 记为 rotation_id。
 2. 在外部准备并独立验证新测试值，保留原有效值。完成后执行 `"$helper" vault rotation dev KEY_NAME --manual record "$rotation_id" saved`。
-3. 确认轮换只登记了 saved，当前无同步任务，检查 syncLayout.supported 为 true，syncLayout.positions 为本字段需要提交的名称总数，范围为 2 到 8。支持[同一 GitHub 仓库的多个别名](sync-run.md#同一仓库的多个别名)，每个别名单独占一个位置。遗漏位置、同一 Worker 多个绑定、已有部分目标记录、Bitwarden 和原地轮换均不适用。supported 只说明配置结构符合要求，仍需核对权限、回执和实际进度。不要为了绕开检查修改配置。可继续用原有的人工登记流程。
+3. 确认轮换只登记了 saved，当前无同步任务，检查 syncLayout.supported 为 true，syncLayout.positions 为本字段需要提交的名称总数，范围为 2 到 8。支持[同一 GitHub 仓库的多个别名](sync-run.md#同一仓库的多个别名)，以及[同一 Worker 的多个绑定](sync-run.md#同一-worker-的多个绑定)，每个名称单独占一个位置。遗漏位置、已有部分目标记录、Bitwarden 和原地轮换均不适用。supported 只说明配置结构符合要求，仍需核对权限、回执和实际进度。不要为了绕开检查修改配置。可继续用原有的人工登记流程。
 
 ### 分步执行
 

@@ -447,3 +447,48 @@ fn sync_run_worker_metadata_review_detects_deployment_drift_and_refuses_retaggin
         }
     }
 }
+
+#[test]
+fn sync_run_worker_create_then_replace_preserves_preceding_binding() {
+    use super::super::sync::Destination;
+    let mut cfg = config();
+    cfg["targets"]["cloudflare"]["demo-worker"]["OTHER"] = json!("KEY_NAME");
+    let create = args("create");
+    let mut replace = args("replace");
+    replace[5] = "OTHER".into();
+    let first = Request::new(&cfg, &create).unwrap();
+    let second = Request::new(&cfg, &replace).unwrap();
+    let a = Worker::new(&first, Zeroizing::new(TOKEN.as_bytes().to_vec()));
+    let b = Worker::new(&second, Zeroizing::new(TOKEN.as_bytes().to_vec()));
+    let start = State {
+        deployment: DEPLOY.parse().unwrap(),
+        previous: None,
+        version: V1.parse().unwrap(),
+        number: 3,
+        bindings: BTreeMap::from([("OTHER".into(), "secret_text".into())]),
+    };
+    let mut next = State {
+        deployment: NEXT.parse().unwrap(),
+        previous: Some(start.deployment),
+        version: V2.parse().unwrap(),
+        number: 4,
+        bindings: start.bindings.clone(),
+    };
+    next.bindings.insert("ALIAS".into(), "secret_text".into());
+    assert!(!a.exists(&start) && b.exists(&start) && a.confirmed(&start, &next));
+    assert_eq!(a.fingerprint(&next).unwrap(), b.fingerprint(&next).unwrap());
+    let mut last = State {
+        deployment: uuid::Uuid::new_v4(),
+        previous: Some(next.deployment),
+        version: uuid::Uuid::new_v4(),
+        number: 5,
+        bindings: next.bindings.clone(),
+    };
+    assert!(b.confirmed(&next, &last));
+    assert_ne!(a.fingerprint(&next).unwrap(), a.fingerprint(&last).unwrap());
+    last.previous = Some(start.deployment);
+    assert!(!b.confirmed(&next, &last));
+    last.previous = Some(next.deployment);
+    last.bindings.remove("ALIAS");
+    assert!(!b.confirmed(&next, &last));
+}

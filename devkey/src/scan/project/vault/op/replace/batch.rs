@@ -25,6 +25,10 @@ struct Entry {
     // hashing so a historical v1 checksum remains verifiable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt: Option<String>,
+    // Worker writes each create a deployment. Keep the original metadata
+    // and all receipts intact, linking to the previous step on this script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_worker: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -86,6 +90,7 @@ fn read_file(name: &str) -> Result<Option<Journal>> {
     let j = record.journal;
     ensure!(
         record.version == j.format_version()
+            && j.valid_chain()
             && j.rotation.as_ref().is_none_or(Link::valid)
             && j.targets.iter().enumerate().all(|(i, e)| e
                 .receipt
@@ -115,8 +120,24 @@ pub(super) fn available(expected: Option<&Journal>) -> Result<()> {
 }
 
 impl Journal {
+    fn valid_chain(&self) -> bool {
+        let mut followed = BTreeSet::new();
+        self.targets.iter().enumerate().all(|(i, entry)| {
+            entry.previous_worker.is_none_or(|prev| {
+                prev < i
+                    && followed.insert(prev)
+                    && entry.kind == "cloudflare"
+                    && self.targets[prev].kind == "cloudflare"
+                    && self.targets[prev].state == entry.state
+                    && (prev >= self.completed || self.targets[prev].receipt.is_some())
+                    && (i >= self.completed || entry.receipt.is_some())
+            })
+        })
+    }
     fn format_version(&self) -> u8 {
-        if self.rotation.is_some() {
+        if self.targets.iter().any(|e| e.previous_worker.is_some()) {
+            4
+        } else if self.rotation.is_some() {
             3
         } else if self.targets.iter().any(|e| e.receipt.is_some()) {
             2
@@ -125,6 +146,7 @@ impl Journal {
         }
     }
     fn save(&self, expected: Option<&Journal>) -> Result<()> {
+        ensure!(self.valid_chain(), STOP);
         available(expected)?;
         let data = serde_json::to_vec(&Record {
             version: self.format_version(),
@@ -154,10 +176,12 @@ impl Journal {
         )
     }
     pub(super) fn verify(&self, id: &Identity, fingerprint: &str) -> Result<()> {
-        ensure!(
-            self.source == source(id)? && self.current()?.state == fingerprint,
-            STOP
-        );
+        let entry = self.current()?;
+        let expected = match entry.previous_worker {
+            Some(i) => self.targets[i].receipt.as_ref().context(STOP)?,
+            None => &entry.state,
+        };
+        ensure!(self.source == source(id)? && expected == fingerprint, STOP);
         Ok(())
     }
     fn report(&self) -> Value {
@@ -178,7 +202,12 @@ impl Journal {
                 } else {
                     "waiting"
                 };
-                json!({"position":i+1,"target":e.kind,"action":e.action,"state":state})
+                let mut item =
+                    json!({"position":i+1,"target":e.kind,"action":e.action,"state":state});
+                if let Some(prev) = e.previous_worker {
+                    item["previousWorkerPosition"] = json!(prev + 1);
+                }
+                item
             })
             .collect::<Vec<_>>();
         let mut report = json!({"run":self.run,"targets":entries,"completed":self.completed,"next":next,
@@ -222,6 +251,7 @@ pub(super) fn arm(journal: Option<&Journal>) -> Result<Option<Journal>> {
 struct Selection {
     kind: &'static str,
     args: [String; 10],
+    previous_worker: Option<usize>,
 }
 
 struct Scope<'a> {
@@ -249,16 +279,19 @@ impl<'a> Scope<'a> {
         let mut entries = Vec::new();
         let mut repos = BTreeMap::new();
         let mut repo_ids = BTreeMap::new();
-        let mut workers = BTreeSet::new();
+        let mut workers = BTreeMap::new();
+        let mut bindings = BTreeSet::new();
+        let mut last_step = BTreeMap::new();
         let mut gh_pin = None;
         let mut aliases = BTreeSet::new();
-        let mut scripts = BTreeSet::new();
+        let mut scripts = BTreeMap::new();
         for group in targets.chunks_exact(6) {
             let [flag, action, dest, first, second, last] = group else {
                 bail!(STOP)
             };
             ensure!(matches!(action.as_str(), "create" | "replace"), STOP);
             // Give each target exactly the same arguments as its single-target CLI.
+            let mut previous_worker = None;
             let (kind, values) = match flag.as_str() {
                 "--github" => {
                     ensure!(
@@ -278,7 +311,19 @@ impl<'a> Scope<'a> {
                     ("github", a)
                 }
                 "--worker" => {
-                    ensure!(workers.insert(second) && scripts.insert(dest), STOP);
+                    // Every script name has a single account and immutable tag.
+                    // Allow distinct names only, including case-folded comparisons.
+                    ensure!(
+                        workers
+                            .insert(second, (dest, first))
+                            .is_none_or(|v| v == (dest, first))
+                            && scripts
+                                .insert(dest, (first, second))
+                                .is_none_or(|v| v == (first, second))
+                            && bindings.insert((second, last.to_ascii_uppercase())),
+                        STOP
+                    );
+                    previous_worker = last_step.insert(second, entries.len());
                     let a = [
                         action, env, dest, first, second, last, field, account, vault, item,
                     ]
@@ -288,7 +333,11 @@ impl<'a> Scope<'a> {
                 }
                 _ => bail!(STOP),
             };
-            entries.push(Selection { kind, args: values });
+            entries.push(Selection {
+                kind,
+                args: values,
+                previous_worker,
+            });
         }
         let dir = fs::metadata(".")?;
         let binding = hash(&("devkey.sync.v1", dir.dev(), dir.ino(), config, args))?;
@@ -300,6 +349,12 @@ impl<'a> Scope<'a> {
             binding,
             entries,
         })
+    }
+    fn matches_scope(&self, j: &Journal) -> bool {
+        self.entries.len() == j.targets.len()
+            && self.entries.iter().zip(&j.targets).all(|(e, t)| {
+                e.kind == t.kind && e.args[0] == t.action && e.previous_worker == t.previous_worker
+            })
     }
     fn unchanged(&self) -> bool {
         active().is_ok_and(|v| v.0 == *self.config)
@@ -352,6 +407,7 @@ impl<'a> Scope<'a> {
                 kind: entry.kind.into(),
                 action: entry.args[0].clone(),
                 receipt: None,
+                previous_worker: entry.previous_worker,
                 state: signature
                     .as_str()
                     .filter(|s| valid_hash(s))
@@ -389,7 +445,7 @@ impl<'a> Scope<'a> {
             j.run == run
                 && j.binding == self.binding
                 && position == (j.completed + 1).to_string()
-                && j.targets.len() == self.entries.len()
+                && self.matches_scope(&j)
                 && self.unchanged(),
             STOP
         );

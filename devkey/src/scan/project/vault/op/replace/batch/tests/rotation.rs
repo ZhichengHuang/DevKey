@@ -295,3 +295,48 @@ fn sync_run_rotation_aliases_lost_second_reply_stops_retry_and_later_worker() {
         (1, 1, 0)
     );
 }
+
+#[test]
+fn sync_run_rotation_checks_all_worker_receipts_against_the_last_deployment() {
+    let p = Project::new();
+    let mut cfg = binding_config();
+    cfg["rotation"] = configured()["rotation"].clone();
+    let rid = p.begin(&cfg, false);
+    p.call("rotate-saved", &rid, 0, 0);
+    let saved = p.rotation();
+    p.call("start-linked", &rid, 0, 26);
+    let start = p.call("bindings-start-linked", &rid, 0, 0);
+    let run = start["run"].as_str().unwrap();
+    for i in 1..=3 {
+        p.call("bindings-send", run, i, 0);
+    }
+    let receipt: Record =
+        serde_json::from_slice(&fs::read(p.0.join(super::FILE)).unwrap()).unwrap();
+    let entries = receipt.journal.targets;
+    assert_ne!(entries[0].receipt, entries[2].receipt);
+    for (mode, result) in [
+        ("bindings-record-deployment-drift", "changed"),
+        ("bindings-record-binding-missing", "missing"),
+    ] {
+        let report = p.call(mode, run, 0, 0);
+        assert_eq!(report["targets"][0]["comparison"], result);
+        assert_eq!(report["rotationRecorded"], false);
+        assert_eq!(p.rotation(), saved);
+    }
+    let ok = p.call("bindings-record-ok", run, 0, 0);
+    assert_eq!(ok["targets"][0]["comparison"], "matches-latest-deployment");
+    assert_eq!(ok["targets"][0]["deploymentReceiptPosition"], 3);
+    assert_eq!(ok["targets"][2]["comparison"], "matches-receipt");
+    assert_eq!(ok["rotationRecorded"], true);
+    assert_eq!(
+        p.rotation()["journal"]["steps"],
+        json!(["saved", "target-1", "target-2"])
+    );
+    p.call("archive", run, 0, 0);
+    let history = p.call("bindings-review", run, 0, 0);
+    assert_eq!(
+        history["targets"][0]["comparison"],
+        "matches-latest-deployment"
+    );
+    assert_eq!(p.sent("bindings"), 2);
+}

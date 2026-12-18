@@ -155,10 +155,15 @@ impl Scope {
         self.backend == Backend::Op
             && !self.immediate
             && (2..=8).contains(&self.sync_positions())
-            && self
-                .targets
-                .iter()
-                .all(|t| t.kind == Target::GitHub || t.names.len() == 1)
+            && self.targets.iter().all(|t| {
+                t.kind == Target::GitHub
+                    || t.names
+                        .iter()
+                        .map(|n| n.to_ascii_uppercase())
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        == t.names.len()
+            })
     }
 
     fn next(&self, steps: &[String]) -> Vec<String> {

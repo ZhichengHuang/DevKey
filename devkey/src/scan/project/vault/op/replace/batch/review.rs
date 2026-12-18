@@ -64,14 +64,7 @@ impl Scope<'_> {
         };
         let j = &selected.journal;
         ensure!(
-            self.unchanged()
-                && self.binding == j.binding
-                && self.entries.len() == j.targets.len()
-                && self
-                    .entries
-                    .iter()
-                    .zip(&j.targets)
-                    .all(|(e, t)| e.kind == t.kind && e.args[0] == t.action),
+            self.unchanged() && self.binding == j.binding && self.matches_scope(j),
             STOP
         );
 
@@ -94,10 +87,35 @@ impl Scope<'_> {
             let observation = inspect(entry)?;
             let recorded = i < j.completed;
             let uncertain = j.pending && i == j.completed;
+            // Every later confirmed write on this Worker supersedes the
+            // deployment, while preserving every other name and type.
+            let latest = if entry.kind == "cloudflare" {
+                self.entries[..j.completed]
+                    .iter()
+                    .rposition(|other| other.kind == entry.kind && other.args[2] == entry.args[2])
+            } else {
+                None
+            };
+            if let Some(last) = latest.filter(|last| *last != i) {
+                report["targets"][i]["deploymentReceiptPosition"] = json!(last + 1);
+            }
             let state = match observation {
                 None => "unavailable",
                 Some(_) if uncertain => "uncertain",
                 Some(v) if recorded && !v.exists => "missing",
+                Some(v) if latest.is_some_and(|last| last != i) => {
+                    let last = latest.context(STOP)?;
+                    let matches = j.targets[last]
+                        .receipt
+                        .as_ref()
+                        .is_some_and(|r| *r == v.fingerprint);
+                    match (recorded, matches) {
+                        (true, true) => "matches-latest-deployment",
+                        (true, false) => "changed",
+                        (false, true) => "matches-prior-deployment",
+                        (false, false) => "changed-before-send",
+                    }
+                }
                 Some(v) if recorded => match t.receipt.as_ref() {
                     None => "no-receipt",
                     Some(expected) if *expected == v.fingerprint => "matches-receipt",
@@ -106,7 +124,7 @@ impl Scope<'_> {
                 Some(v) if v.fingerprint == t.state => "matches-preflight",
                 Some(_) => "changed-before-send",
             };
-            attention |= state != "matches-receipt";
+            attention |= !matches!(state, "matches-receipt" | "matches-latest-deployment");
             report["targets"][i]["comparison"] = json!(state);
         }
         ensure!(locate(op, &self.target, self.item_id)? == id, STOP);
