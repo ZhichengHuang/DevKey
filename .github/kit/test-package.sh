@@ -569,6 +569,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   python3 -I checks/vault-selection.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/pull-set.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in rotation_resumes_partial_alias_updates_and_requires_test_before_retirement \
       rotation_cloudflare_distinguishes_immediate_invalidation_and_manual_override \
       rotation_rejects_mixed_scopes_unsafe_journals_and_configuration_drift \

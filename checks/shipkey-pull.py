@@ -101,6 +101,21 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                 assert stat.S_IMODE(plain.stat().st_mode) == stat.S_IMODE(refs.stat().st_mode) == 0o600
                 assert sorted(refs.read_text().splitlines()) == sorted(
                     f'{uri.rsplit("/", 1)[1]}="{uri}"' for uri in locations)
+                # Fresh paired output from one reviewed list. Match all the paths
+                # requested by ShipKey without invoking op in the generated file.
+                paired = root / f"{stage}-{index}-set"
+                paired.mkdir(mode=0o700)
+                (paired / "shipkey.json").write_text(config)
+                if marker:
+                    (paired / marker).write_text("")
+                keys = sorted(uri.rsplit("/", 1)[1] for uri in locations)
+                pin = call(paired, ["pull-set-plan", stage, *keys], listing)["sha256"]
+                result = call(paired, ["pull-set", stage, pin, *reversed(keys)], listing)
+                assert result["primaryCreated"] and result["envrcCreated"]
+                assert call(paired, ["pull-set-check", stage, pin, *keys], listing)["checked"]
+                assert (paired / target).read_bytes() == refs.read_bytes()
+                assert sorted((paired / ".envrc").read_text().splitlines()[1:]) == sorted(
+                    f"export {uri.rsplit('/', 1)[1]}='{uri}'" for uri in locations)
                 # Readable placeholders only. Compare final assignments,
                 # not byte layout or the order of appended variables.
                 ordered = sorted(uri.rsplit("/", 1)[1] for uri in locations)
@@ -179,6 +194,7 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                     exports += len(locations)
                 total += len(locations)
         assert total == 624 and companions == exports == 156
+        print("Compared 12 paired pulls against 624 ShipKey locations in both the primary file and .envrc.")
         print("Compared 156 envrc reference paths across three environments and preserved both custom files in each.")
         print("Compared three existing .dev.vars files, 156 placements and independent undo. No absent companion was created.")
         print("Compared 12 real ShipKey pull invocations with simulated op and 624 reference placements.")

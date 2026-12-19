@@ -174,6 +174,39 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 如果目标已存在，计划和创建返回非零。已生成文件可直接用 pull-check 核对，其他文件可用 inspect 诊断。这三条命令不会替换、合并、清理文件或写入 .envrc。已有文件需要补齐引用时用[独立的合并命令](#合并已有环境文件并撤销)。回退时先停用引用，确认目标仍是本次创建的版本后再将其移出项目。项目没有加锁，其他编辑器可能同时修改配置。
 - 默认只处理主文件。已有的额外 .dev.vars 可[单独补齐](#补齐已有的-devvars)。本功能不写入明文，也不为 Bitwarden 生成内联引用。Bitwarden 可用 vault refs 准备字段清单。原版对照使用两个清单脚本覆盖 12 种目标选择和 624 个虚构引用，未使用真实账号。
 
+### 同时生成环境文件和 .envrc
+
+在同一环境里需要两份相同的字段引用时，使用 `vault pull-set`。只生成明确指定的 1Password 引用，主文件遵循上表中的项目类型规则，第二份固定为 .envrc。与 ShipKey 的 [pull](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/pull.ts) 相比，DevKey 不拉取明文，不在 .envrc 中调用 op，不运行 direnv。应用程序可能把引用当作普通字符串。需要解析时请单独审查官方客户端、登录身份和所授权限。
+
+以下示例用虚构清单。只选 DEMO_ONE，确认两份文件都没有 DEMO_TWO。仅在全新的私有临时目录中自动取用示例摘要。需要 Python 3。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Sample":{"fields":["DEMO_ONE","DEMO_TWO"]}}}' >shipkey.json
+  printf '%s\n' '[{"vault":"Demo Vault","provider":"Sample","project":"demo","env":"dev","field":"DEMO_ONE"},{"vault":"Demo Vault","provider":"Sample","project":"demo","env":"dev","field":"DEMO_TWO"}]' >names.json
+  "$helper" vault pull-set-plan dev DEMO_ONE <names.json >plan.json
+  cat plan.json
+  pin=$(python3 -c 'import json; print(json.load(open("plan.json"))["sha256"])')
+  "$helper" vault pull-set dev "$pin" DEMO_ONE <names.json
+  "$helper" vault pull-set-check dev "$pin" DEMO_ONE <names.json
+  grep -q '^DEMO_ONE=' .env.development.local
+  grep -q '^export DEMO_ONE=' .envrc
+  if grep -q DEMO_TWO .env.development.local .envrc; then exit 1; fi
+)
+```
+
+1. 先停用自动加载和目录钩子，核实 Git 忽略两份目标。仅在本人控制、没有其他写入者的项目目录操作。变量名会出现在终端历史和进程参数中。不要输入字段值。
+2. 三步均需同一份完整的单环境清单。也可在三步的参数末尾都加 `--shipkey-list`，使用已核实的原版单环境分组文本。文本不含库名。字段名单可调整顺序，不允许重复或空选。两份文件都遵循[静态导出限制](#为-direnv-生成引用文件)。
+3. 人工核对环境、清单、选定名称、target、secondary、fields 和已存在的文件。摘要绑定环境、输入格式、完整引用映射、两个路径及预期的两份内容。它不验证库中是否存在真实值，也不绑定物理目录。只将已审核的 sha256 用于同一目录。重新规划不能代替审查。
+4. `pull-set` 先检查两份文件，依次补缺，主文件在前，.envrc 在后。新建权限为 0600。现有文件必须是本人所有、权限为 0600 的单链接普通文件且与预期字节完全相同。自定义、空白、不同字段集合和符号链接均会阻止操作。检查现有文件可能在内存中接触已有内容。原有普通项目的额外 .dev.vars 保持不变。
+5. **两次写入不具备整体原子性。** 中途停止时请保留现场。用原参数执行 `pull-set-check`，仅检查，不补写。缺文件时退出码非零，primaryPresent 和 envrcPresent 标明缺少哪一份。内容、摘要、权限或清单不符时可能没有 JSON 输出，先人工核实。确认已有文件正确后，用原摘要和清单重跑 `pull-set`，只补缺失项。两份都匹配时复查会报告 checked 和 complete 为 true。重复执行不会替换已有文件。回退时核对创建时的 primaryCreated 和 envrcCreated，只移出本轮新建且仍符合预期的文件。
+
+执行 `python3 -I checks/pull-set.py /absolute/path/to/devkey` 可离线复测 12 组目标、每份文件共 312 个选中字段及 24 次单文件缺失后的续办。另用 `checks/shipkey-pull.py` 和原版命令、虚构 op 对照了每份文件共 624 个引用位置，未访问真实密钥库。
+
 ## 合并已有环境文件并撤销
 
 已有目标文件时可以用单独的合并命令。它只处理当前 1Password 映射中**为空或缺失**的字段。已匹配的引用、未配置项、行内注释和 export 前缀保持原样。与 ShipKey 的明文 pull 有两处重要差异。DevKey 写入引用，并在遇到同名明文或其他引用时拒绝整次合并。

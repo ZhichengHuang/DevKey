@@ -53,7 +53,7 @@ fn exportable(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-fn script(expected: &Plan<'_>, fields: &[String]) -> Result<Vec<u8>> {
+pub(super) fn script(expected: &Plan<'_>, fields: &[String]) -> Result<Vec<u8>> {
     let selected: BTreeSet<_> = fields.iter().map(String::as_str).collect();
     ensure!(!selected.is_empty() && selected.len() == fields.len(), FAIL);
     for name in &selected {
