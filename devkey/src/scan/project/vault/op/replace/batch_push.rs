@@ -1,13 +1,14 @@
 //! ShipKey 5f0f7d6 mergeConcealedFields, MIT, Copyright (c) 2026 chekusu, Inc.
 //! One item, explicit add/update intents and a read-only recovery path.
 use super::*;
+pub(in crate::scan::project::vault) mod create;
 pub(in crate::scan::project::vault) mod many;
 use pending::Record;
 use std::path::Path;
 
 const MARKER: &str = ".devkey-op-push.pending";
 const REFUSED: &str = "1Password batch stopped. Check the private environment file, selection, sections, item, account and confirmations.";
-const PENDING: &str = "1Password batch not confirmed. Do not submit again. Inspect the vault and use the corresponding op-verify-push or op-verify-many with the same arguments.";
+const PENDING: &str = "1Password batch not confirmed. Do not submit again. Inspect the vault and use the corresponding op-verify-push, op-verify-many or op-verify-create with the same arguments.";
 
 fn lock(home: &Path) -> Result<File> {
     ensure!(home.is_absolute() && home.canonicalize()? == home, REFUSED);
@@ -21,12 +22,12 @@ fn lock(home: &Path) -> Result<File> {
     Ok(dir)
 }
 
-pub(super) fn missing(home: &Path) -> bool {
+pub(in crate::scan::project::vault::op) fn missing(home: &Path) -> bool {
     matches!(fs::symlink_metadata(home.join(MARKER)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 // A second local edit could advance the version needed for recovery.
-pub(super) fn guard_single(home: &Path) -> Result<Option<File>> {
+pub(in crate::scan::project::vault::op) fn guard_single(home: &Path) -> Result<Option<File>> {
     let dir = lock(home).map_err(|_| anyhow::anyhow!(REFUSED))?;
     ensure!(missing(home), PENDING);
     // The normal edit takes a project lock itself. Do not lock the same

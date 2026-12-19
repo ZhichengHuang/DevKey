@@ -42,7 +42,7 @@ selection=(dev .env.dev ACCOUNT_ID VAULT_ID ITEM_ID update:KEY_NAME add:EXTRA)
 "$helper" vault op-verify-push "${selection[@]}"
 ```
 
-- 提交前，程序在用户主目录独占创建 `~/.devkey-op-push.pending`，权限为 0600，保存原版本和用于核对项目、选择范围、身份及字段布局的摘要。这里不保存密钥或密钥值指纹。该文件存在期间，本用户的 DevKey 1Password 批量写入、单字段替换、追加和更新均会停止。外部应用仍可更改条目。
+- 提交前，程序在用户主目录独占创建 `~/.devkey-op-push.pending`，权限为 0600，保存原版本和用于核对项目、选择范围、身份及字段布局的摘要。这里不保存密钥或密钥值指纹。该文件存在期间，本用户的 DevKey 1Password 创建、批量写入、单字段替换、追加和更新均会停止。外部应用仍可更改条目。
 - 核实命令不提交任何内容。它要求版本恰好加一、参数及顺序相同、字段 ID 和布局匹配、选定字段与当前源文件一致、两次完整读取相同。核实成功才清理本地记录，并报告 submitted 为 false、recovered 为 true、otherContentsVerified 为 false。
 - 中断后无法凭收据证明未选字段的原值、文件当时的值或由谁完成写入。核实失败、版本未变、记录不完整或未找到时，保留现有记录，停止写入，独立核查条目历史和本地备份。不要自动删除文件、回滚或用新请求绕过。
 

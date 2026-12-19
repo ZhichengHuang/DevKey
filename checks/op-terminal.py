@@ -20,9 +20,10 @@ def verify(helper, project):
     bw_edit = ("bw-add-field", "bw-update-field", "bw-verify-edit")
     bw_batch = ("bw-push", "bw-verify-push")
     op_batch = ("op-push", "op-verify-push")
+    op_new = ("op-create-many", "op-verify-create")
     op_many = ("op-push-many", "op-verify-many")
     bw_many = ("bw-push-many", "bw-verify-many")
-    for action in (*op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+    for action in (*op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action in ("op-replace", "op-ledger-status") else []
         if action in bw_create or action in bw_edit:
             extra = ["invalid"] * (2 if action in bw_edit else 1)
@@ -34,6 +35,8 @@ def verify(helper, project):
         args = [action, "dev", "KEY_NAME", *source, "invalid", "invalid", *extra]
         if action == "op-ledger-many":
             args = [action, "dev", "invalid", "invalid", "--item", "ONE", "invalid", "--item", "TWO", "invalid"]
+        if action in op_new:
+            args = [action, "dev", ".env.dev", "invalid", "invalid", "KEY_NAME"]
         if action in op_many:
             args = [action, "dev", ".env.dev", "invalid", "invalid",
                     "--item", "invalid", "add:ONE", "--item", "invalid", "update:TWO"]
@@ -82,6 +85,11 @@ def verify(helper, project):
                     output = result.stderr
                 if mask != 7:
                     assert b"interactive macOS terminal" in output
+                elif action in op_new:
+                    if sys.platform == "darwin":
+                        assert b"1Password batch creation stopped" in output
+                    else:
+                        assert b"macOS" in output
                 elif action in op_many:
                     if sys.platform == "darwin":
                         assert b"1Password multi-item operation stopped" in output
@@ -158,3 +166,4 @@ if __name__ == "__main__":
     print("Verified 14 partial terminal refusals and two invalid scopes for 1Password batches.")
     print("Verified 14 partial terminal refusals and two invalid scopes for 1Password multi-item operations.")
     print("Verified seven partial terminal refusals and one invalid scope for multi-item 1Password ledger comparisons.")
+    print("Verified 14 partial terminal refusals and two invalid scopes for 1Password batch creation.")

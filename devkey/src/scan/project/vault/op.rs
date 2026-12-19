@@ -172,7 +172,7 @@ struct Item<'a> {
     category: &'static str,
     tags: [&'a str; 1],
     sections: [Section<'a>; 1],
-    fields: [Field<'a>; 1],
+    fields: Vec<Field<'a>>,
 }
 #[derive(Serialize, Clone, Copy)]
 struct Section<'a> {
@@ -208,7 +208,7 @@ fn encode(t: &Target, secret: &[u8], tag: &str) -> Result<Zeroizing<Vec<u8>>> {
         category: "API_CREDENTIAL",
         tags: [tag],
         sections: [section],
-        fields: [Field {
+        fields: vec![Field {
             id: &fid,
             label: t.field,
             kind: "CONCEALED",
@@ -270,11 +270,19 @@ pub(super) fn run(create: bool, env: &str, field: &str, account: &str, vault: &s
     let t = Target::from_config(&config, backend, env, field, account, vault)
         .map_err(|_| anyhow::anyhow!(SCOPE))?;
     let cli = client::Op::local(account).map_err(|_| anyhow::anyhow!(CHECK))?;
+    let _guard = if create {
+        replace::batch_push::guard_single(&cli.home)?
+    } else {
+        None
+    };
     let report = execute(
         &cli,
         &t,
         create,
-        || active().ok().is_some_and(|v| v.0 == config),
+        || {
+            (!create || replace::batch_push::missing(&cli.home))
+                && active().ok().is_some_and(|v| v.0 == config)
+        },
         crate::model_key::hidden_prompt,
     )?;
     println!("{report}");

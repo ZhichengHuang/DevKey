@@ -105,6 +105,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 在 source/docs/vault.md 中用临时项目先试用 `vault plan dev`、`vault refs dev` 和 `vault check dev`。命令读取当前目录的正式 shipkey.json，忽略草稿。1Password 输出私有引用文件，Bitwarden 输出自定义字段清单。请勿公开这些文件。检查成功只确认本地映射一致，不确认字段已存入密钥库。官方 CLI 登录状态的脱敏检查另见同一文档，切勿粘贴会话令牌。
 
 
+批量创建新的 1Password 测试条目时，先看 source/docs/op-create-many.md。只读核实上次中断的创建时用 op-verify-create。不要重发整批。
+
 如需从一份环境文件更新多个 1Password 测试条目，请看 source/docs/op-many.md。op-push-many 逐条生效，不自动回滚。先用 op-verify-many 核实中断结果。
 
 如需一次向同一 1Password 测试条目写入多个字段，请看 source/docs/op-push.md。先用 `cargo test --locked --manifest-path source/devkey/Cargo.toml --bin devkey op_push` 复测模拟客户端。真实命令会读取并提交整个条目。回执丢失时用 op-verify-push 核实，禁止自动重发。

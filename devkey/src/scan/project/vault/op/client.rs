@@ -397,6 +397,57 @@ mod process_tests {
     }
 
     #[test]
+    fn op_create_many_process_groups_new_items_and_only_reads_back_tagged_creations() {
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        let lab = Lab::new();
+        let home = lab.0.canonicalize().unwrap();
+        let program = home.join("simulated-op");
+        fs::write(
+            &program,
+            include_str!("replace/batch_push/create/fixture.py"),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let args = [
+            "dev",
+            ".env.dev",
+            account,
+            "cccccccccccccccccccccccccc",
+            "KEY_NAME",
+            "SECOND",
+            "EXTRA",
+        ]
+        .map(String::from);
+        let config = json!({"project":"demo","vault":"Demo Vault","providers":{"Test (Provider)":{"fields":["KEY_NAME","EXTRA"]},"Beta":{"fields":["SECOND"]}}});
+        let cli = Op {
+            account,
+            home: home.clone(),
+            stub: Some(program),
+        };
+        let plan = replace::batch_push::create::Plan::new(&config, &args).unwrap();
+        let run = |recover| {
+            plan.execute(&cli,&home,recover,||Ok(Input{mode:0o600,bytes:Zeroizing::new(b"KEY_NAME=SYNTHETIC_KEY_NAME\nSECOND=SYNTHETIC_SECOND\nEXTRA=SYNTHETIC_EXTRA\nNOT_SENT=SYNTHETIC_LOCAL\n".to_vec())}),||true,|msg|{
+            assert!(!msg.contains("SYNTHETIC"));
+            let answer=if recover{"VERIFY CREATE 2 cccccc"}else if msg.contains("Type READ"){"READ FILE 2 cccccc"}else{"CREATE ITEMS 2 cccccc"};
+            assert!(msg.contains(answer));
+            Ok(Zeroizing::new(answer.as_bytes().to_vec()))
+        })
+        };
+        let report = run(false).unwrap();
+        assert_eq!(report["verifiedCreations"], 1);
+        assert_eq!(report["items"][1]["state"], "unconfirmed");
+        assert!(!report.to_string().contains("SYNTHETIC"));
+        let saved = fs::read(home.join("items")).unwrap();
+        assert_eq!(fs::read(home.join("reads")).unwrap(), b"dd");
+        assert!(run(false).is_err());
+        assert_eq!(run(true).unwrap()["recoveredPosition"], 2);
+        assert_eq!(fs::read(home.join("reads")).unwrap(), b"ddee");
+        assert!(run(false).is_err());
+        assert_eq!(fs::read(home.join("items")).unwrap(), saved);
+    }
+
+    #[test]
     fn op_push_many_process_preserves_sections_and_verifies_lost_reply() {
         let _lease = super::super::tests::SERIAL.lock().unwrap();
         let lab = Lab::new();

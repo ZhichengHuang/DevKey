@@ -615,6 +615,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
       scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::op::client::process_tests::op_create_many_process_groups_new_items_and_only_reads_back_tagged_creations \
+      scan::project::vault::op::replace::batch_push::create::tests::op_create_many_groups_fields_and_recovers_lost_reply_without_replay \
+      scan::project::vault::op::replace::batch_push::create::tests::op_create_many_limits_scope_and_group_size \
+      scan::project::vault::op::replace::batch_push::create::tests::op_create_many_refuses_collisions_and_stops_on_partial_completion \
       scan::project::vault::op::client::process_tests::op_push_many_process_preserves_sections_and_verifies_lost_reply \
       scan::project::vault::op::replace::batch_push::many::tests::op_push_many_checks_every_group_before_writing_and_stops_on_drift \
       scan::project::vault::op::replace::batch_push::many::tests::op_push_many_enforces_distinct_groups_and_total_limits \
