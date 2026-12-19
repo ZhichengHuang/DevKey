@@ -552,6 +552,7 @@ mod tests {
             operation: "network.vpn".into(),
             network: true,
             receipt_preview: Some(true),
+            restart_preview: None,
         }
     }
     #[test]

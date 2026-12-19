@@ -141,7 +141,9 @@ impl Batch {
                 let query = decision.query(site, crate::now())?;
                 anyhow::ensure!(matches!(
                     query.action.as_str(),
-                    devkey_protocol::receipt::QUERY | devkey_protocol::receipt::NETWORK_QUERY
+                    devkey_protocol::receipt::QUERY
+                        | devkey_protocol::receipt::NETWORK_QUERY
+                        | devkey_protocol::receipt::RESTART_QUERY
                 ));
                 anyhow::ensure!(valid() && now() < until && bound());
                 send(url, &pin, &query).await

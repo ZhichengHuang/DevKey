@@ -4447,3 +4447,112 @@ fn local_recovery_round_matches_only_the_last_activation_even_after_disconnect()
         assert!(check(&mut m, &last, t + 600).is_err());
     }
 }
+
+fn restart_lookup(mac: &str, digest: &str, t: u64) -> Phone {
+    use devkey_protocol::receipt;
+    let id = format!("{t}:{}:{digest}", random());
+    let sig: Signature = key(1).sign(receipt::restart_message(mac, &id).as_bytes());
+    Phone {
+        id,
+        action: receipt::RESTART_QUERY.into(),
+        signature: B64.encode(sig.to_der().as_bytes()),
+    }
+}
+
+#[test]
+fn restart_receipt_is_scoped_fresh_and_keeps_counts_across_revoke_and_finish() {
+    use devkey_protocol::receipt;
+    let fake = Fake::default();
+    let (mut m, s, t) = setup(fake.clone());
+    let packet = sign(&s, "session");
+    let digest = receipt::digest(&packet);
+    let query = |time| restart_lookup(&s.mac, &digest, time);
+    m.phone(packet, t).unwrap();
+    let mut cross = lookup(&s.mac, &digest, t, 1);
+    cross.action = receipt::RESTART_QUERY.into();
+    assert!(m.phone(cross, t).is_err());
+    let mut downgrade = query(t);
+    downgrade.action = receipt::QUERY.into();
+    assert!(m.phone(downgrade, t).is_err());
+    assert!(m.phone(network_lookup(&s.mac, &digest, t), t).is_err());
+    assert!(m.phone(query(t - 61), t).is_err());
+    let q = query(t);
+    let replay = serde_json::from_value(json!(q)).unwrap();
+    let before = m.snapshot();
+    let legacy = m.phone(lookup(&s.mac, &digest, t, 1), t).unwrap();
+    assert_eq!(
+        m.phone(q, t).unwrap(),
+        json!({"decision":legacy,"preview":true,"progress":{"attempts":0,"succeeded":0,"auditMissing":false}})
+    );
+    assert!(m.phone(replay, t).is_err());
+    assert_eq!(before, m.snapshot());
+    for (name, count) in [("a", 10), ("a", 10), ("b", 9)] {
+        m.local(
+            "session",
+            "mac_perform",
+            json!({"id":s.id,"callId":name,"expectedRemaining":count}),
+            t,
+        )
+        .unwrap();
+    }
+    let revoke = sign(&s, "revoke");
+    let rev = receipt::digest(&revoke);
+    m.phone(revoke, t).unwrap();
+    m.finish("session");
+    for (d, action) in [(&digest, "session"), (&rev, "revoke")] {
+        let proof = m.phone(restart_lookup(&s.mac, d, t), t).unwrap();
+        let decision = m.phone(lookup(&s.mac, d, t, 1), t).unwrap();
+        assert_eq!(decision["action"], action);
+        assert_eq!(decision["state"], "revoked");
+        assert_eq!(
+            proof,
+            json!({"decision":decision,"preview":true,"progress":{"attempts":2,"succeeded":2,"auditMissing":false}})
+        );
+    }
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+    assert!(m.phone(query(t + 600), t + 600).is_err());
+    let dir = Temp::new();
+    let (mut network, s, t) = applied(&dir, &Driver::default());
+    assert!(
+        network
+            .phone(
+                restart_lookup(&s.mac, &receipt::digest(&sign(&s, "once")), t),
+                t
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn restart_receipt_distinguishes_reservation_failure_unknown_result_and_missing_audit() {
+    for (lost, fail, attempts, success) in [
+        (Some("reserved"), false, 0, 0),
+        (None, true, 1, 0),
+        (Some("failed"), true, 1, 0),
+        (Some("completed"), false, 1, 1),
+    ] {
+        let fake = Fake {
+            lost_event: lost,
+            fail,
+            ..Fake::default()
+        };
+        let (mut m, s, t) = setup(fake.clone());
+        let approval = sign(&s, "once");
+        let digest = devkey_protocol::receipt::digest(&approval);
+        m.phone(approval, t).unwrap();
+        let result = m.local(
+            "session",
+            "mac_perform",
+            json!({"id":s.id,"callId":"step"}),
+            t,
+        );
+        assert_eq!(result.is_ok(), attempts == 1);
+        m.finish("session");
+        let reply = m.phone(restart_lookup(&s.mac, &digest, t), t).unwrap();
+        assert_eq!(
+            reply["progress"],
+            json!({"attempts":attempts,"succeeded":success,"auditMissing":lost.is_some() && attempts==1})
+        );
+        assert_eq!(fake.calls.load(Ordering::SeqCst), attempts);
+    }
+}

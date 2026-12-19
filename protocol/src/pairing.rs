@@ -75,7 +75,9 @@ impl Pairing {
     pub fn fingerprint(&self) -> String {
         let hash = Sha256::digest(self.url().as_bytes());
         hash[..12]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| format!("{:02X}{:02X}", p[0], p[1]))
             .collect::<Vec<_>>()
             .join("-")

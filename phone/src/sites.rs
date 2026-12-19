@@ -272,6 +272,7 @@ mod tests {
                 reported_code: None,
                 network_rounds: false,
                 network_receipt: false,
+                restart_receipt: false,
                 reason_revision: 0,
                 state: "waiting".into(),
                 remaining: 0,
@@ -362,6 +363,68 @@ mod tests {
         inbox.grants[1].scope.reason = "old request".into();
         assert!(!check(&inbox));
         assert!(book.verified(&s.host, &s.code, &inbox).is_err());
+    }
+
+    #[test]
+    fn restart_receipt_requires_matching_mode_counts_and_original_decision() -> Result<()> {
+        use crate::confirmation::Last;
+        use devkey_protocol::{Phone, receipt};
+        for mode in [Mode::System, Mode::Preview] {
+            let site = site(1, mode);
+            let preview = mode == Mode::Preview;
+            let mut entry = response(&site).grants.remove(0);
+            entry.restart_receipt = true;
+            assert!(!site.accepts(&entry));
+            entry.scope.operation = "service.restart".into();
+            entry.scope.resource = if preview {
+                "preview"
+            } else {
+                "devkey.test.sample"
+            }
+            .into();
+            entry.restart_receipt = false;
+            let p = Phone {
+                id: entry.scope.id.clone(),
+                action: "session".into(),
+                signature: "synthetic".into(),
+            };
+            let old = Last::sent(site.clone(), &entry, &p)?;
+            entry.restart_receipt = true;
+            let recent = Last::sent(site, &entry, &p)?;
+            let decision = json!({"mac":entry.scope.mac,"id":p.id,"digest":receipt::digest(&p),"action":"session","state":"active","stopped":false,"recoveryRequired":false,"pauseSaved":null});
+            let body = json!({"decision":decision,"preview":preview,"progress":{"attempts":3,"succeeded":3,"auditMissing":false}});
+            assert!(!old.describe(&decision.to_string())?.contains("重启尝试"));
+            assert!(old.describe(&body.to_string()).is_err());
+            assert!(recent.describe(&decision.to_string()).is_err());
+            let (text, live) = recent.report(&body.to_string())?;
+            assert!(!live && text.contains("重启尝试 3 次，返回成功 3 次"));
+            assert_eq!(text.contains("服务是否可用仍需单独检查"), !preview);
+            for (path, value) in [
+                ("/preview", json!(!preview)),
+                ("/progress/attempts", json!(11)),
+                ("/decision/state", json!("applied")),
+                ("/decision/state", json!("spent")),
+                ("/progress/attempts", json!(10)),
+                ("/progress/succeeded", json!(4)),
+                ("/progress/auditMissing", json!(true)),
+                ("/decision/digest", json!("other")),
+                (
+                    "/progress",
+                    json!({"attempts":3,"succeeded":3,"auditMissing":false,"callId":"extra"}),
+                ),
+            ] {
+                let mut bad = body.clone();
+                *bad.pointer_mut(path).unwrap() = value;
+                assert!(recent.describe(&bad.to_string()).is_err(), "{path}");
+            }
+            let mut failed = body;
+            failed["decision"]["state"] = json!("spent");
+            failed["progress"]["auditMissing"] = json!(true);
+            failed["progress"]["succeeded"] = json!(2);
+            let note = recent.describe(&failed.to_string())?;
+            assert!(note.contains("勿重复执行") && note.contains("审计写入失败"));
+        }
+        Ok(())
     }
 
     #[test]

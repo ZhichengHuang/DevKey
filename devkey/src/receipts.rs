@@ -16,6 +16,7 @@ struct Decision {
     action: String,
     pause_saved: Option<bool>,
     network: Option<Progress>,
+    restart: Option<receipt::RestartProgress>,
     // A post-test comparison only. Retain neither the live roundCheck
     // nor the call ID, and never include this in either phone receipt.
     round_digest: Option<[u8; 32]>,
@@ -29,7 +30,28 @@ struct Decision {
 #[derive(Default)]
 pub(super) struct Recent(VecDeque<Decision>);
 
+// The local result table is capped at MAX_RESTART_USES. Derive the
+// summary from its distinct calls, including failures and lost audit writes.
+// Revocation may arrive after the original decision has already aged out.
+fn restart_progress(g: &Grant) -> Option<receipt::RestartProgress> {
+    (g.scope.operation == "service.restart").then(|| receipt::RestartProgress {
+        attempts: g.calls.len() as u8,
+        succeeded: g.calls.values().filter(|v| v["ok"] == true).count() as u8,
+        audit_missing: g.calls.values().any(|v| v["auditRecorded"] != true),
+    })
+}
+
 impl Recent {
+    pub fn update_restart(&mut self, g: &Grant) {
+        if let Some(progress) = restart_progress(g) {
+            for item in &mut self.0 {
+                if item.id == g.scope.id && item.restart.is_some() {
+                    item.restart = Some(progress);
+                }
+            }
+        }
+    }
+
     pub fn expire(&mut self, at: u64) {
         self.0.retain(|item| {
             at >= item.created && at - item.created < TTL && item.start.elapsed().as_secs() < TTL
@@ -62,6 +84,7 @@ impl Recent {
             action: p.action.clone(),
             pause_saved,
             network: grant.and_then(|g| g.progress),
+            restart: grant.and_then(restart_progress),
             round_digest,
             local: grant.filter(|g| g.progress.is_some()).and_then(|g| {
                 let (target, _) = Network::parse(&g.scope.operation, &g.scope.resource)?;
@@ -105,7 +128,7 @@ impl Recent {
 impl<H: Handler> Manager<H> {
     // Called only after verifying the domain-separated read and consuming
     // its nonce. A missing result gives no evidence about delivery.
-    pub(super) fn confirmation(&self, digest: &str, network: bool) -> Result<serde_json::Value> {
+    pub(super) fn confirmation(&self, digest: &str, query: &str) -> Result<serde_json::Value> {
         let item = self
             .recent
             .0
@@ -126,13 +149,21 @@ impl<H: Handler> Manager<H> {
             recovery_required: self.recovery_required(),
             pause_saved: item.pause_saved,
         };
-        if network {
+        if query == receipt::RESTART_QUERY {
+            return Ok(serde_json::to_value(receipt::RestartConfirmation {
+                decision,
+                preview: self.config.service == "preview",
+                progress: item.restart.context("no restart confirmation")?,
+            })?);
+        }
+        if query == receipt::NETWORK_QUERY {
             return Ok(serde_json::to_value(NetworkConfirmation {
                 decision,
                 preview: self.config.service == "preview",
                 progress: item.network.context("no network confirmation")?,
             })?);
         }
+        ensure!(query == receipt::QUERY, "unknown confirmation type");
         Ok(serde_json::to_value(decision)?)
     }
 }

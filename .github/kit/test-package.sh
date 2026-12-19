@@ -313,6 +313,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   echo 'Verified recent decision history, expiry, signature cancellation and scoped encrypted readback.'
+  for check in restart_receipt_is_scoped_fresh_and_keeps_counts_across_revoke_and_finish \
+      restart_receipt_distinguishes_reservation_failure_unknown_result_and_missing_audit \
+      sites::tests::restart_receipt_requires_matching_mode_counts_and_original_decision \
+      tests::reader::encrypted_restart_receipt_after_finish_counts_one_replayed_step; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   for check in network_evidence_is_domain_separated_bounded_and_read_only \
       local_network_recovery_requires_matching_history_and_current_baseline \
       recovery_check::tests::round_recovery_rejects_downgrades_and_does_not_print_the_pin \
@@ -907,6 +913,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       guarded_step_stops_after_failed_effect_or_missing_audit; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  grep -Fxq 'Codex restart receipts: 0, 1 and 2 simulated steps verified, replay excluded, approval and revocation matched after finish.' "$work/codex.log"
   grep -Fxq 'Codex guarded steps: two restarts and three HTTPS cycles, stale counts and guard downgrade refused, receipts verified.' "$work/codex.log"
   echo 'Verified step receipts and remaining-use checks for restarts and network changes.'
   grep -Fxq 'Verified pending-only iPhone lookup and refusal after approval.' "$work/codex.log"

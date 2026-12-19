@@ -319,7 +319,7 @@ fn retained_history_only_queries_the_reselected_mac_after_explicit_choice() -> R
         assert_eq!(wire.requests().len(), 4 + index);
         app.press(&lookup(own)).unwrap();
         app.wait_for(&format!(
-            "Mac 已收到「拒绝」 · 核对码 {}\n申请 {}\n授权状态 · 已拒绝\n执行结果请在 Mac 核实。",
+            "Mac 已收到「拒绝」 · 核对码 {}\n申请 {}\n授权状态 · 已拒绝\n预览模拟 · 本申请暂无重启尝试记录。",
             own.scope.check_code(),
             own.scope.id
         ))

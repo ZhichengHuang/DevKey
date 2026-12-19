@@ -1282,8 +1282,28 @@ fn codex_discovers_and_calls_devkey() {
         let task = tool(seq + 1, "mac_current_task", json!({}), true);
         assert_eq!(task["grant"], approval);
         let scope: devkey::Scope = serde_json::from_value(task["grant"]["scope"].clone()).unwrap();
-        let decide = |a: &str| post(&signed(&approver, a, &scope.id, &scope.message(a)));
-        assert_eq!(decide("session")["state"], "active");
+        let session_decision = signed(&approver, "session", &scope.id, &scope.message("session"));
+        assert_eq!(post(&session_decision)["state"], "active");
+        let restart_read = |packet: &Value, count: u8, state: &str| {
+            use devkey_protocol::receipt;
+            let digest = receipt::digest(&serde_json::from_value(packet.clone()).unwrap());
+            let id = format!("{}:{}:{digest}", devkey::now(), devkey::random());
+            let result = post(&signed(
+                &reader,
+                receipt::RESTART_QUERY,
+                &id,
+                &receipt::restart_message(&scope.mac, &id),
+            ));
+            assert_eq!(result["decision"]["digest"], digest);
+            assert_eq!(result["decision"]["id"], scope.id);
+            assert_eq!(result["decision"]["state"], state);
+            assert_eq!(result["preview"], true);
+            assert_eq!(
+                result["progress"],
+                json!({"attempts":count,"succeeded":count,"auditMissing":false})
+            );
+        };
+        restart_read(&session_decision, 0, "active");
         let step = |call: &str| json!({"step":{"id":scope.id,"callId":call}});
         let initial = tool(seq + 52, "get_status", step("build1"), true)["step"].clone();
         assert_eq!(initial["expectedRemaining"], 10);
@@ -1311,6 +1331,7 @@ fn codex_discovers_and_calls_devkey() {
             json!({"id":scope.id,"callId":"build2"}),
             false,
         );
+        restart_read(&session_decision, 1, "active");
         let later = tool(seq + 56, "get_status", step("build2"), true)["step"].clone();
         assert_eq!(later["guardRequired"], true);
         assert_eq!(later["expectedRemaining"], 9);
@@ -1322,7 +1343,9 @@ fn codex_discovers_and_calls_devkey() {
         );
         assert_eq!(next["remaining"], 8);
         assert_eq!(next["until"], receipt["until"]);
-        assert_eq!(decide("revoke")["state"], "revoked");
+        restart_read(&session_decision, 2, "active");
+        let revoked = signed(&approver, "revoke", &scope.id, &scope.message("revoke"));
+        assert_eq!(post(&revoked)["state"], "revoked");
         let closed = tool(seq + 6, "mac_current_task", json!({}), true);
         assert_eq!(closed["grant"]["state"], "revoked");
         assert_eq!(closed["secondsLeft"], 0);
@@ -1345,6 +1368,11 @@ fn codex_discovers_and_calls_devkey() {
         let empty = tool(seq + 9, "mac_current_task", json!({}), true);
         assert!(empty["grant"].is_null());
         assert_eq!(empty["receipts"], json!({}));
+        restart_read(&session_decision, 2, "revoked");
+        restart_read(&revoked, 2, "revoked");
+        println!(
+            "Codex restart receipts: 0, 1 and 2 simulated steps verified, replay excluded, approval and revocation matched after finish."
+        );
         let events = fs::read_to_string(service.join("audit.jsonl")).unwrap();
         let scoped = events
             .lines()

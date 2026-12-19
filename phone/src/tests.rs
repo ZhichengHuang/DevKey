@@ -181,6 +181,7 @@ fn network_proposals_are_exact_and_single_use() {
         reported_code: None,
         network_rounds: false,
         network_receipt: false,
+        restart_receipt: false,
         reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),
@@ -370,6 +371,7 @@ fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
         reported_code: None,
         network_rounds: false,
         network_receipt: false,
+        restart_receipt: false,
         reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),
@@ -489,7 +491,11 @@ fn one_phone_cannot_mix_two_paired_mac_inboxes_or_approvals() -> Result<()> {
     )?;
     assert!(prior.query(site_b, at).is_err());
     let mut response = json!({"mac":a.config.mac,"id":decision.id,"action":"once","state":"active","digest":receipt::digest(&decision),"stopped":false,"recoveryRequired":false,"pauseSaved":null});
-    assert!(prior.describe(&response.to_string())?.contains("已批准"));
+    let report = |d: &serde_json::Value| {
+        json!({"decision":d,"preview":true,"progress":{"attempts":0,"succeeded":0,"auditMissing":false}}).to_string()
+    };
+    assert!(prior.describe(&response.to_string()).is_err());
+    assert!(prior.describe(&report(&response))?.contains("已批准"));
     for (field, value) in [
         ("mac", json!(b.config.mac)),
         ("id", json!(inbox_b.grants[0].scope.id)),
@@ -502,12 +508,12 @@ fn one_phone_cannot_mix_two_paired_mac_inboxes_or_approvals() -> Result<()> {
     ] {
         let mut wrong = response.clone();
         wrong[field] = value;
-        assert!(prior.describe(&wrong.to_string()).is_err(), "{field}");
+        assert!(prior.describe(&report(&wrong)).is_err(), "{field}");
     }
     response["state"] = json!("revoked");
     response["recoveryRequired"] = json!(true);
     response["stopped"] = json!(true);
-    let message = prior.describe(&response.to_string())?;
+    let message = prior.describe(&report(&response))?;
     assert!(message.contains("已撤销") && message.contains("网络尚未恢复"));
     assert!(exchange(&mut b, &key_b, &key_a, &decision).is_err());
     let substituted = Phone {
@@ -582,6 +588,7 @@ pub(super) mod reader {
             input.starts_with(b"devkey.inbox.v1\n")
                 || input.starts_with(b"devkey.receipt.v1\n")
                 || input.starts_with(b"devkey.network-receipt.v1\n")
+                || input.starts_with(b"devkey.restart-receipt.v1\n")
         });
         if decision && input.starts_with(b"devkey.mac.v1\nonce\n") && CANCEL_ONCE.replace(false) {
             anyhow::bail!("cancelled signature");
@@ -698,6 +705,7 @@ pub(super) mod reader {
                     | "once"
                     | "revoke"
                     | receipt::QUERY
+                    | receipt::RESTART_QUERY
                     | receipt::NETWORK_QUERY
                     | devkey_protocol::NETWORK_ROUNDS
                     | devkey_protocol::alerts::ACTION
@@ -707,7 +715,10 @@ pub(super) mod reader {
             let mut lock = state.lock().unwrap();
             let (manager, nonces) = &mut *lock;
             nonces.push(p.id.clone());
-            let is_readback = matches!(p.action.as_str(), receipt::QUERY | receipt::NETWORK_QUERY);
+            let is_readback = matches!(
+                p.action.as_str(),
+                receipt::QUERY | receipt::NETWORK_QUERY | receipt::RESTART_QUERY
+            );
             let result = match manager.phone(p, now()) {
                 Ok(result) => result,
                 Err(e) if is_readback || (delayed && e.to_string() == "invalid signature") => {
@@ -1433,7 +1444,7 @@ pub(super) mod reader {
         let session = proposal["scope"]["session"].as_str().unwrap();
         let proof = |state: &str| {
             format!(
-                "Mac 已收到「允许一次」 · 核对码 {code}\n申请 {id}\n授权状态 · {state}\n执行结果请在 Mac 核实。"
+                "Mac 已收到「允许一次」 · 核对码 {code}\n申请 {id}\n授权状态 · {state}\n预览模拟 · 本申请暂无重启尝试记录。"
             )
         };
         app.press(&label).unwrap();
@@ -1463,6 +1474,42 @@ pub(super) mod reader {
     }
 
     #[test]
+    fn encrypted_restart_receipt_after_finish_counts_one_replayed_step() -> Result<()> {
+        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let session = random();
+        let grant = server.lock().unwrap().0.local(
+            &session,
+            "mac_request",
+            json!({"reason":"build smoke test"}),
+            now(),
+        )?;
+        let id = grant["scope"]["id"].as_str().unwrap();
+        let code = grant["checkCode"].as_str().unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for("允许一次 · 60 秒内开始").unwrap();
+        app.press("允许一次 · 60 秒内开始").unwrap();
+        let label = format!("核实上次决定 · {code}");
+        app.wait_for(&label).unwrap();
+        {
+            let mut state = server.lock().unwrap();
+            let args = json!({"id":id,"callId":"build-step"});
+            for _ in 0..2 {
+                let result = state
+                    .0
+                    .local(&session, "mac_perform", args.clone(), now())?;
+                assert_eq!(result["ok"], true);
+            }
+            state.0.finish(&session);
+        }
+        app.press(&label).unwrap();
+        app.wait_for(&format!("Mac 已收到「允许一次」 · 核对码 {code}\n申请 {id}\n授权状态 · 次数已用完\n预览模拟 · 重启尝试 1 次，返回成功 1 次。\n重启结果审计已记录。")).unwrap();
+        assert_eq!(network.requests().len(), 3);
+        assert!(!app.shows("允许一次 · 60 秒内开始") && !app.shows("撤销现有授权"));
+        assert_eq!(server.lock().unwrap().0.snapshot()["grants"], json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn verify_denial_after_the_session_has_ended() -> Result<()> {
         let (mut app, network, server) = paired_screen(Duration::ZERO)?;
         let session = random();
@@ -1486,7 +1533,7 @@ pub(super) mod reader {
         app.press("刷新申请").unwrap();
         app.wait_for("已验证 Mac · 暂无可处理的申请").unwrap();
         app.press(&label).unwrap();
-        app.wait_for(&format!("Mac 已收到「拒绝」 · 核对码 {code}\n申请 {id}\n授权状态 · 已拒绝\n执行结果请在 Mac 核实。")).unwrap();
+        app.wait_for(&format!("Mac 已收到「拒绝」 · 核对码 {code}\n申请 {id}\n授权状态 · 已拒绝\n预览模拟 · 本申请暂无重启尝试记录。")).unwrap();
         assert_eq!(network.requests().len(), 4);
         assert!(!app.shows("拒绝") && !app.shows("允许一次 · 60 秒内开始"));
         let mut lock = server.lock().unwrap();
@@ -1613,7 +1660,7 @@ pub(super) mod reader {
         assert_eq!(network.requests().len(), 4);
         app.press(&earlier).unwrap();
         app.wait_for(&format!(
-            "Mac 已收到「允许一次」 · 核对码 {code}\n申请 {id}\n授权状态 · 会话任务已结束\n执行结果请在 Mac 核实。"
+            "Mac 已收到「允许一次」 · 核对码 {code}\n申请 {id}\n授权状态 · 会话任务已结束\n预览模拟 · 本申请暂无重启尝试记录。"
         )).unwrap();
         app.fast_forward(Duration::from_secs(10)).unwrap();
         assert!(app.shows(&latest));
@@ -1852,7 +1899,7 @@ pub(super) mod reader {
         background_and_return(&mut app);
         assert!(!app.shows("撤销现有授权"));
         app.press(&format!("核实上次决定 · {code}")).unwrap();
-        app.wait_for(&format!("Mac 已收到「允许一次」 · 核对码 {code}\n申请 {}\n授权状态 · 已批准\n执行结果请在 Mac 核实。", e.scope.id)).unwrap();
+        app.wait_for(&format!("Mac 已收到「允许一次」 · 核对码 {code}\n申请 {}\n授权状态 · 已批准\n预览模拟 · 本申请暂无重启尝试记录。", e.scope.id)).unwrap();
         assert_eq!(network.requests().len(), 4);
         Ok(())
     }
@@ -1998,6 +2045,7 @@ fn cloud_catalog_phone_signs_only_the_reviewed_gateway_and_deadline() -> Result<
         reported_code: None,
         network_rounds: false,
         network_receipt: false,
+        restart_receipt: false,
         reason_revision: 0,
         scope: Scope {
             mac: mac.clone(),

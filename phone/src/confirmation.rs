@@ -19,6 +19,7 @@ pub(super) struct Last {
     network: bool,
     // Present only if this verified network entry advertised the extension.
     receipt_preview: Option<bool>,
+    restart_preview: Option<bool>,
 }
 
 struct Checked {
@@ -43,6 +44,9 @@ impl Last {
             .transpose()?;
         Ok(Self {
             receipt_preview,
+            restart_preview: entry
+                .restart_receipt
+                .then_some(entry.scope.resource == "preview"),
             site,
             id: packet.id.clone(),
             code: entry.scope.check_code(),
@@ -62,6 +66,8 @@ impl Last {
         let id = format!("{at}:{}:{}", Uuid::new_v4(), self.digest);
         let (action, text) = if self.receipt_preview.is_some() {
             (receipt::NETWORK_QUERY, receipt::network_message(mac, &id))
+        } else if self.restart_preview.is_some() {
+            (receipt::RESTART_QUERY, receipt::restart_message(mac, &id))
         } else {
             (receipt::QUERY, receipt::message(mac, &id))
         };
@@ -120,12 +126,23 @@ impl Last {
 
     // Never hide a recovery warning behind a batch delivery count.
     fn checked(&self, body: &str) -> Result<Checked> {
-        let (reply, progress) = if let Some(preview) = self.receipt_preview {
+        let (reply, progress, restart) = if let Some(preview) = self.receipt_preview {
             let result: receipt::NetworkConfirmation = serde_json::from_str(body)?;
             ensure!(result.preview == preview, "wrong network mode");
-            (result.decision, Some((preview, result.progress)))
+            (result.decision, Some((preview, result.progress)), None)
+        } else if let Some(preview) = self.restart_preview {
+            let result: receipt::RestartConfirmation = serde_json::from_str(body)?;
+            ensure!(
+                result.preview == preview && self.operation == "service.restart",
+                "wrong restart mode"
+            );
+            (result.decision, None, Some((preview, result.progress)))
         } else {
-            (serde_json::from_str::<receipt::Confirmation>(body)?, None)
+            (
+                serde_json::from_str::<receipt::Confirmation>(body)?,
+                None,
+                None,
+            )
         };
         ensure!(
             self.site
@@ -173,9 +190,14 @@ impl Last {
             _ => anyhow::bail!("unexpected state"),
         };
         let mut note = format!(
-            "Mac 已收到「{action}」 · 核对码 {}\n申请 {}\n授权状态 · {state}\n执行结果请在 Mac 核实。",
+            "Mac 已收到「{action}」 · 核对码 {}\n申请 {}\n授权状态 · {state}",
             self.code, self.id
         );
+        if let Some((preview, p)) = restart {
+            note.push_str(&restart_note(&reply, preview, p)?);
+        } else {
+            note.push_str("\n执行结果请在 Mac 核实。");
+        }
         if let Some((preview, progress)) = progress {
             note.push_str(&recovery_note(&reply, preview, progress)?);
         }
@@ -197,6 +219,7 @@ impl Last {
             && matches!(reply.state.as_str(), "active" | "applied");
         let warning = reply.stopped
             || reply.recovery_required
+            || restart.is_some_and(|(_, p)| p.attempts != p.succeeded || p.audit_missing)
             || reply.pause_saved == Some(false)
             || matches!(reply.state.as_str(), "failed" | "applied")
             || progress.is_some_and(|(_, p)| {
@@ -261,4 +284,54 @@ fn recovery_note(
         _ => anyhow::bail!("inconsistent network receipt"),
     };
     Ok(format!("\n{mode} · 第 {n} 次启用尝试\n{summary}"))
+}
+
+// An attempt is a reservation that reached a local result. Even a zero
+// exit status from launchctl cannot attest to the service's current health.
+fn restart_note(
+    reply: &receipt::Confirmation,
+    preview: bool,
+    p: receipt::RestartProgress,
+) -> Result<String> {
+    let max = match reply.action.as_str() {
+        "deny" => 0,
+        "once" => 1,
+        "revoke" | "session" => receipt::MAX_RESTART_USES,
+        _ => anyhow::bail!("invalid restart decision"),
+    };
+    let n = p.attempts;
+    ensure!(
+        n <= max && p.succeeded <= n && (!p.audit_missing || (n > 0 && reply.state == "spent")),
+        "invalid restart counts"
+    );
+    ensure!(
+        match reply.state.as_str() {
+            "denied" => max == 0,
+            "spent" => n > 0 && (n == max || p.succeeded < n || p.audit_missing),
+            "active" | "expired" | "finished" | "revoked" => n < max,
+            _ => false,
+        },
+        "invalid restart state"
+    );
+    let mode = if preview {
+        "预览模拟"
+    } else {
+        "系统服务"
+    };
+    if n == 0 {
+        return Ok(format!("\n{mode} · 本申请暂无重启尝试记录。"));
+    }
+    let mut note = format!("\n{mode} · 重启尝试 {n} 次，返回成功 {} 次。", p.succeeded);
+    if p.succeeded < n {
+        note.push_str("\n有尝试未确认成功。请在 Mac 核实，勿重复执行。");
+    }
+    if p.audit_missing {
+        note.push_str("\n重启结果审计写入失败，请检查 Mac。");
+    } else {
+        note.push_str("\n重启结果审计已记录。");
+    }
+    if !preview {
+        note.push_str("\n服务是否可用仍需单独检查。");
+    }
+    Ok(note)
 }

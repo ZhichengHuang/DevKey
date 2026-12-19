@@ -27,7 +27,7 @@ use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
 use network::Readiness;
 const DECISION_SECONDS: u64 = 120;
-pub const MAX_RESTART_USES: u8 = 10;
+pub use receipt::MAX_RESTART_USES;
 
 // Use the same limits when explaining a possible approval to Codex and
 // when consuming a signed decision. Only the phone chooses an option.
@@ -625,10 +625,13 @@ impl<H: Handler> Manager<H> {
         if p.action == devkey_protocol::alerts::ACTION {
             return self.set_alerts(p, at);
         }
-        let network_query = p.action == receipt::NETWORK_QUERY;
-        if p.action == "inbox" || p.action == receipt::QUERY || network_query {
+        let lookup = matches!(
+            p.action.as_str(),
+            receipt::QUERY | receipt::NETWORK_QUERY | receipt::RESTART_QUERY
+        );
+        if p.action == "inbox" || lookup {
             let (ts, tail) = p.id.split_once(':').context("bad nonce")?;
-            let (nonce, query) = if p.action == receipt::QUERY || network_query {
+            let (nonce, query) = if lookup {
                 let (nonce, digest) = tail.split_once(':').context("bad lookup")?;
                 ensure!(
                     digest.len() == 64
@@ -648,7 +651,9 @@ impl<H: Handler> Manager<H> {
                     && self.nonces.len() < 1024,
                 "stale read"
             );
-            let text = if network_query {
+            let text = if p.action == receipt::RESTART_QUERY {
+                receipt::restart_message(&self.config.mac, &p.id)
+            } else if p.action == receipt::NETWORK_QUERY {
                 receipt::network_message(&self.config.mac, &p.id)
             } else if query.is_some() {
                 receipt::message(&self.config.mac, &p.id)
@@ -658,13 +663,15 @@ impl<H: Handler> Manager<H> {
             verify(&self.config.reader, &text, &p.signature)?;
             self.nonces.insert(p.id.clone(), at.saturating_add(125));
             return match query {
-                Some(digest) => self.confirmation(digest, network_query),
+                Some(digest) => self.confirmation(digest, &p.action),
                 None => {
                     let mut inbox = self.snapshot();
                     if let Some(grants) = inbox["grants"].as_array_mut() {
                         for grant in grants {
                             if grant.get("networkRounds").is_some() {
                                 grant["networkReceipt"] = json!(true);
+                            } else if grant["scope"]["operation"] == "service.restart" {
+                                grant["restartReceipt"] = json!(true);
                             }
                         }
                     }
@@ -1354,6 +1361,7 @@ impl<H: Handler> Manager<H> {
             result["expectedRemaining"] = json!(count);
         }
         g.calls.insert(call.into(), result.clone());
+        self.recent.update_restart(g);
         self.restore_if_idle();
         ensure!(!self.recovery_required(), "network recovery required");
         Ok(result)

@@ -120,6 +120,8 @@ struct Entry {
     network_rounds: bool,
     #[serde(default, rename = "networkReceipt")]
     network_receipt: bool,
+    #[serde(default, rename = "restartReceipt")]
+    restart_receipt: bool,
     #[serde(rename = "reasonRevision", default)]
     reason_revision: usize,
     scope: Scope,
@@ -130,6 +132,8 @@ impl Entry {
     // Older Mac versions omit the hint. Compute it independently on the phone.
     fn matches_scope(&self, mac: &str) -> bool {
         valid_scope(&self.scope, mac)
+            && (!self.restart_receipt || self.scope.operation == "service.restart")
+            && (!self.network_receipt || self.scope.operation.starts_with("network."))
             && self.reason_revision <= devkey_protocol::MAX_REASON_REVISIONS
             && self
                 .reported_code

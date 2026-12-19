@@ -66,3 +66,28 @@ pub struct NetworkConfirmation {
     pub preview: bool,
     pub progress: Progress,
 }
+
+// Separate from network and legacy receipts. Only a summary of completed
+// reservations is returned, never a service label, step identifier or log.
+pub const RESTART_QUERY: &str = "restart-receipt";
+pub const MAX_RESTART_USES: u8 = 10;
+
+pub fn restart_message(mac: &str, query_id: &str) -> String {
+    format!("devkey.restart-receipt.v1\n{mac}\n{query_id}")
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestartProgress {
+    pub attempts: u8,
+    pub succeeded: u8,
+    pub audit_missing: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestartConfirmation {
+    pub decision: Confirmation,
+    pub preview: bool,
+    pub progress: RestartProgress,
+}
