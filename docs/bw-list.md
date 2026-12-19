@@ -36,6 +36,10 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 结果只显示统计和位置。matchedFields 是放对条目的字段数。missingPositions、wrongItemPositions 和 ambiguousPositions 分别指缺失、条目不对、多个条目出现同一字段。按本地配置中的字段名 ASCII 升序从 1 计数。三项中任意一项非空时退出非零。additionalEntries 只统计当前范围中配置外的字段，不影响退出码。
 - cliMayReturnValues 提醒调用时可能接收到明文。valuesVerified 和 sourceVerified 始终为 false。报告不验证值是否非空、有效或刚刚轮换，也不构成授权。遇到不安全输入、重复项、客户端失败或身份变化时不生成报告，先用官方客户端检查。DevKey 不自动重试。
 
+## 首次创建
+
+需要首次写入测试条目时，参阅独立的 [Mac 新建与恢复流程](bw-create.md)。本页介绍的 bw-list 始终只读。
+
 ## 无账号复测
 
 从仓库根目录以普通用户运行。脚本使用临时 HOME、虚构客户端和合成值，不触及个人密钥库。

@@ -1,4 +1,4 @@
-//! Read-only inventory for the custom-field layout in ShipKey 5f0f7d6
+//! Local adapter for the custom-field layout in ShipKey 5f0f7d6
 //! packages/core/src/backends/bitwarden.ts (MIT, Copyright (c) 2026 chekusu, Inc.).
 //! The official client includes values even for "list". Decode only metadata.
 use super::*;
@@ -8,6 +8,9 @@ use serde::{
 };
 use sha2::{Digest, Sha256};
 use std::{env, io::BufRead, path::PathBuf, process::Command, time::Duration};
+
+#[cfg(any(test, target_os = "macos"))]
+pub(super) mod create;
 
 const FAILED: &str = "Bitwarden check stopped. Verify the local CLI digest, unlocked user, dedicated folder, personal Secure Notes and active configuration. No vault write requested.";
 
@@ -22,7 +25,7 @@ struct Local<'a> {
 }
 
 impl Local<'_> {
-    fn read(&self, args: &[&str]) -> Result<Zeroizing<Vec<u8>>> {
+    fn command(&self, args: &[&str]) -> Result<Command> {
         let bin = self.home.join(".local/bin/bw");
         ensure!(
             self.home.is_absolute() && self.home.canonicalize()? == self.home,
@@ -67,7 +70,11 @@ impl Local<'_> {
             .env("BW_SESSION", self.session.as_str())
             .env("BW_NOINTERACTION", "true")
             .args(args);
-        transport::transport(cmd, None, true, Duration::from_secs(45))
+        Ok(cmd)
+    }
+
+    fn read(&self, args: &[&str]) -> Result<Zeroizing<Vec<u8>>> {
+        transport::transport(self.command(args)?, None, true, Duration::from_secs(45))
     }
 }
 
@@ -187,6 +194,15 @@ fn inventory(
     Ok(result)
 }
 
+fn status(bytes: &[u8], user: &str) -> Result<Status> {
+    let Object(s): Object<Status> = serde_json::from_slice(bytes)?;
+    ensure!(
+        s.status == "unlocked" && s.user_id == user && !s.last_sync.is_empty(),
+        FAILED
+    );
+    Ok(s)
+}
+
 fn checked(
     config: &Value,
     stage: &str,
@@ -196,14 +212,7 @@ fn checked(
     read: impl Fn(&[&str]) -> Result<Zeroizing<Vec<u8>>>,
     unchanged: impl Fn() -> bool,
 ) -> Result<review::Inventory> {
-    let status = || -> Result<Status> {
-        let Object(s): Object<Status> = serde_json::from_slice(&read(&["status"])?)?;
-        ensure!(
-            s.status == "unlocked" && s.user_id == user && !s.last_sync.is_empty(),
-            FAILED
-        );
-        Ok(s)
-    };
+    let status = || status(&read(&["status"])?, user);
     let folders = || {
         check_folders(
             &read(&["list", "folders"])?,
@@ -226,7 +235,7 @@ fn checked(
     Ok(report)
 }
 
-fn inspect(stage: &str, user: &str, folder: &str, sha: &str) -> Result<review::Inventory> {
+fn local<'a>(user: &str, folder: &str, sha: &'a str) -> Result<Local<'a>> {
     ensure!(
         crate::uid() != 0
             && valid_id(user)
@@ -238,9 +247,6 @@ fn inspect(stage: &str, user: &str, folder: &str, sha: &str) -> Result<review::I
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
         FAILED
     );
-    let (config, backend) = active()?;
-    ensure!(backend == Backend::Bw, FAILED);
-    let plan = plan(&config, backend, stage)?;
     let cli = Local {
         home: PathBuf::from(env::var_os("HOME").context(FAILED)?),
         session: Zeroizing::new(env::var("BW_SESSION")?),
@@ -252,6 +258,14 @@ fn inspect(stage: &str, user: &str, folder: &str, sha: &str) -> Result<review::I
             && cli.session.bytes().all(|c| c.is_ascii_graphic()),
         FAILED
     );
+    Ok(cli)
+}
+
+fn inspect(stage: &str, user: &str, folder: &str, sha: &str) -> Result<review::Inventory> {
+    let cli = local(user, folder, sha)?;
+    let (config, backend) = active()?;
+    ensure!(backend == Backend::Bw, FAILED);
+    let plan = plan(&config, backend, stage)?;
     let project = config["project"].as_str().context(FAILED)?;
     let vault = config["vault"].as_str().context(FAILED)?;
     let phrase = format!("CHECK {}", &folder[30..]);

@@ -2,7 +2,7 @@ name: DevKey checks
 on:
   push:
     branches: [main]
-    paths: ['checks/bw-list.py', 'checks/envrc.py', 'checks/sync-history.py', 'checks/ledger-status.py', 'checks/rotation.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
+    paths: ['checks/bw-create.py', 'devkey/src/scan/project/vault/bw/create/fixture.py', 'checks/bw-list.py', 'checks/envrc.py', 'checks/sync-history.py', 'checks/ledger-status.py', 'checks/rotation.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -119,6 +119,7 @@ jobs:
           export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test vault
           python3 -I checks/bw-list.py "$DEVKEY_TEST_HELPER"
+          python3 -I checks/bw-create.py "$DEVKEY_TEST_HELPER"
       - name: Check rotation aliases and recovery with the archived Mac helper
         run: python3 -I checks/rotation.py "$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
       - name: Verify ShipKey ledger comparisons with the archived Mac helper
