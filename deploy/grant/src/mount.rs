@@ -91,23 +91,13 @@ pub(super) fn identity(
     pin: &str,
 ) -> Result<(Profile, SigningKey)> {
     let (profile, key) = match mount {
-        Some(m) => {
-            let bytes = m.key(dir)?;
-            profile_and_key(dir, &bytes)?
-        }
-        None => existing(dir)?,
-    };
-    cloud_setup::verify(&profile, &key, pin)?;
-    if mount.is_some() {
-        // A damaged or foreign journal must fail before even a health probe.
-        read::catalog::run(
-            dir,
-            &profile,
-            &key,
-            read::Transport::default(),
-            "status",
-            &[],
-        )?;
+        Some(m) => m.key(dir).and_then(|bytes| profile_and_key(dir, &bytes)),
+        None => existing(dir),
     }
+    .map_err(|_| cloud_setup::CHANGED)?;
+    cloud_setup::verify(&profile, &key, pin).map_err(|_| cloud_setup::CHANGED)?;
+    // A damaged or foreign journal must fail before even a health probe,
+    // regardless of which directory holds the device key.
+    read::catalog::verify_record(dir, &profile, &key)?;
     Ok((profile, key))
 }

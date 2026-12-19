@@ -147,7 +147,7 @@ grant="$bin/devkey-grant"
 "$grant" cloud-client "$dir" "$PIN" status
 ```
 
-check 成功时 identityMatched 和 localOnly 为 true，enrollmentChecked 和 permissionChecked 为 false。它只证明当次读取的本地资料相符。设备、账号、会话和邀请仍可能已被撤销。status 只查本地申请记录。若记录可继续，按[分步恢复](#分步申请和中断恢复)核对原编号，用同样的前缀执行 wait。若确实要发起一笔新申请，使用 request。以下命令按需选择，不能顺序照抄。
+check 成功时 identityMatched 和 localOnly 为 true，enrollmentChecked 和 permissionChecked 为 false。它会核对身份和已有的本地模型列表申请记录。两种密钥目录模式都会在 check、probe、MCP 启动及工具调用时拒绝损坏或来自其他身份的记录。没有记录也可以通过 check。设备、账号、会话和邀请仍可能已被撤销。status 只查本地申请记录。若记录可继续，按[分步恢复](#分步申请和中断恢复)核对原编号，用同样的前缀执行 wait。若确实要发起一笔新申请，使用 request。以下命令按需选择，不能顺序照抄。
 
 ```bash
 "$grant" cloud-client "$dir" "$PIN" wait "$GRANT_ID"
@@ -157,6 +157,20 @@ check 成功时 identityMatched 和 localOnly 为 true，enrollmentChecked 和 p
 也支持 read 和显式的 read-window，保留原来的 --gateway-report 选项。每次操作都重新校验指纹并使用本次校验过的密钥和配置，失败时不会自动申请、改写身份或退回普通命令。未带 cloud-client 的命令仍按原逻辑执行。指纹检查适用于可信程序中的误配置保护，无法约束控制私钥、程序或指纹配置的同一用户。它不提供云工作负载证明，不能用于计费操作、部署签发或 Mac 权限管理。
 
 需要更换设备、账号或站点时，先通过原管理渠道核实并处理旧设备与未结束的申请。完成新登记后，再从独立核实的资料重新计算指纹。终端中断时先核实原身份及 status，不要自动重发。
+
+#### 离线核对中断的申请
+
+重建云环境后，如果原来有一笔未结束的模型列表申请，请从原终端回执或独立保存的申请记录取完整的 `cg-` 编号。不要从待核实目录的 status 输出反推期望值。核对原设备指纹后执行下列命令。单独挂载密钥时，在 PIN 后加 `--key-dir "$keys"`。
+
+```bash
+"$grant" cloud-client "$dir" "$PIN" check-resume "$GRANT_ID"
+```
+
+命令在本地申请目录加锁，核对记录完整性、完整编号、有效期和阶段后释放锁。只接受 unconfirmed、submitted、waiting。成功时返回 requestMatched、canWait、localOnly 为 true，以及阶段 state 和截止时间 deadline（Unix 秒）。不输出账号、站点、编号或领取凭据，不联网、不写入记录、不延长有效期。这个命令不会加入安装脚本。
+
+- 目录正忙、记录缺失或损坏、编号不符、过期、被拒绝、正在读取或已经读完时，命令返回非零。先确认旧进程和原目录，勿删除记录或自动重发。
+- 成功只表示此刻本地允许按原编号继续。unconfirmed 可能没有送达，waiting 也可能已经领取。无法识别同一申请的旧备份回滚。保留原目录的唯一副本，勿用快照替换当前记录。
+- 核对结果不代表手机已经批准，也不能恢复已断开的 MCP 会话的读取资格。只想查询远端状态时按[只查远程审批结果](#只查远程审批结果)使用 watch。wait 可能实际领取并访问网关，需本人确认后单独执行，届时会重新校验。
 
 ### 独立只读密钥目录
 

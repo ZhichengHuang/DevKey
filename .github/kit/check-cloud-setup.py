@@ -1,6 +1,8 @@
 """Inspect all five offline plans. --client PATH checks an unpacked release. --install builds the generated Linux script from a local Git fixture."""
 import base64
 import hashlib
+import hmac
+import time
 import json
 import os
 from pathlib import Path
@@ -68,6 +70,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert plan["directory"] == f".devkey-cloud/{pin}-{resource}"
         assert not any(plan[k] for k in ("enrolled","runtimeChecked","renewsWithoutOwner"))
         human = run(*args,stdin=data)
+        assert all("check-resume" in s for s in [human, plan["instructions"]])
+        assert "check-resume" not in script
         body = plan["steps"][0]["body"]
         assert body in human and "client.key" not in human and owner not in human
         if platform == "cursor":
@@ -126,6 +130,53 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(run(*prefix,"check")) == ok
     assert sorted(p.name for p in client_dir.iterdir()) == ["client.json","client.key"]
     print("Verified cloud client continuity, identity changes, missing keys and offline-only checks.")
+    def check_resume(cmd):
+        # Construct a valid journal for this disposable identity independently.
+        # The command may only report local eligibility, never the claim or IDs.
+        journal = client_dir / "catalog-request.json"
+
+        def b64(raw):
+            return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+        def fixture(stage, age=2):
+            issued = int(time.time()) - age
+            nonce = b64(b"n"*32)
+
+            def mac(domain, suffix=b""):
+                fields = [domain, route["site"], owner, device, resource, str(issued), nonce, ""]
+                return b64(hmac.digest(original, "\0".join(fields).encode()+suffix, "sha256"))
+
+            pickup = mac("devkey.catalog.pickup.v1")
+            ticket = "\0".join(["devkey.cloud.pickup.v1", route["site"], pickup])
+            tag = mac("devkey.catalog.record.v1", json.dumps(stage).encode())
+            journal.write_text(json.dumps(dict(issued=issued, nonce=nonce, stage=stage, tag=tag)))
+            journal.chmod(0o600)
+            return "cg-"+b64(hashlib.sha256(ticket.encode()).digest()), issued+180
+
+        run(*cmd, "check-resume", "cg-"+owner, fail=True)
+        assert not journal.exists()
+        for stage in ["unconfirmed", "submitted", "waiting", "denied", "reading", "read"]:
+            gid, deadline = fixture(stage)
+            before = journal.read_bytes()
+            if stage in ["unconfirmed", "submitted", "waiting"]:
+                assert json.loads(run(*cmd, "check-resume", gid)) == dict(
+                    ok, requestMatched=True, state=stage, deadline=deadline, canWait=True)
+            else:
+                run(*cmd, "check-resume", gid, fail=True)
+            assert journal.read_bytes() == before
+        gid, _ = fixture("submitted", 181)
+        run(*cmd, "check-resume", gid, fail=True)
+        gid, _ = fixture("submitted")
+        for tail in [[], [gid[3:]], [gid+"x"], ["cg-"+owner], [gid, "--gateway-report"]]:
+            run(*cmd, "check-resume", *tail, fail=True)
+        for malformed in ["{}", journal.read_text().replace("submitted", "waiting")]:
+            journal.write_text(malformed)
+            for tail in [("check",), ("check-resume", gid), ("status",), ("mcp",)]:
+                run(*cmd, *tail, fail=True)
+            assert journal.read_text() == malformed
+        journal.unlink()
+
+    check_resume(prefix)
     keys = work / "private key volume"
     keys.mkdir(mode=0o700)
     mounted = (*prefix, "--key-dir", keys)
@@ -143,6 +194,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for _ in range(2):
             assert json.loads(run(*mounted, "check")) == ok
             assert json.loads(run(*mounted, "status"))["state"] == "empty"
+        check_resume(mounted)
         for path in [link, keys.name, client_dir, missing, str(keys)+"/../"+keys.name]:
             run(*prefix, "--key-dir", path, "check", fail=True)
         for tail in [[], ["--key-dir", keys, "check"], ["mcp","--key-dir",keys], ["init"]]:
@@ -196,6 +248,7 @@ with tempfile.TemporaryDirectory() as tmp:
     single.write_bytes(original)
     single.rename(key)
     assert json.loads(run(*prefix, "check")) == ok
+    print("Verified offline resume checks for six stages in both device-key layouts.")
     print("Verified separate private key directory, fail-closed key selection and journal validation.")
     if sys.argv[1:] == ["--install"]:
         setup = work/"setup.sh"

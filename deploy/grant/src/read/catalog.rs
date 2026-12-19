@@ -50,7 +50,41 @@ impl Stage {
     }
 }
 
-impl Client<'_> {
+impl<'a> Client<'a> {
+    fn new(dir: &'a Path, profile: &'a Profile, key: &'a SigningKey) -> Result<Self> {
+        Ok(Self {
+            dir,
+            profile,
+            key,
+            enrollment: Enrollment::new(profile, key)?,
+        })
+    }
+
+    fn require_resumable(&self, r: &Record, c: &Claim, id: &str, at: u64) -> Result<()> {
+        if !r.stage.can_wait()
+            || !c.valid(&self.profile.site, at)
+            || id.strip_prefix("cg-") != Some(c.ticket.as_str())
+        {
+            return Err(MISMATCH);
+        }
+        Ok(())
+    }
+
+    // A local snapshot only. Never contact the issuer or advance the journal.
+    fn check_resume(&self, id: &str) -> Result<String> {
+        let _lock = lock(self.dir)?;
+        let at = now()?;
+        let r = self.read(at)?.ok_or(MISMATCH)?;
+        let (claim, _) = self.recover(&r)?;
+        self.require_resumable(&r, &claim, id, at)?;
+        Ok(json!({
+            "localOnly":true, "identityMatched":true, "requestMatched":true,
+            "state":r.stage, "canWait":true, "deadline":r.issued + REVIEW,
+            "enrollmentChecked":false, "permissionChecked":false
+        })
+        .to_string())
+    }
+
     // Lengths and alphabets are validated before use. Separate domains
     // prevent a journal authenticator from being used as a pickup secret.
     fn mac(&self, entry: &Record, purpose: &str) -> Result<Hmac<Sha256>> {
@@ -142,6 +176,12 @@ impl Client<'_> {
     }
 }
 
+// Validate a present record without deriving a pickup secret or rendering
+// a status report. A new client may legitimately have no record.
+pub(crate) fn verify_record(dir: &Path, p: &Profile, key: &SigningKey) -> Result<()> {
+    Client::new(dir, p, key)?.read(now()?).map(|_| ())
+}
+
 fn lock(dir: &Path) -> Result<File> {
     let f = OpenOptions::new()
         .read(true)
@@ -179,12 +219,7 @@ pub(crate) fn read_approved(
     let lock = lock(dir)?;
     let started = Instant::now();
     let at = now()?;
-    let client = Client {
-        dir,
-        profile: p,
-        key,
-        enrollment: Enrollment::new(p, key)?,
-    };
+    let client = Client::new(dir, p, key)?;
     let mut r = client.read(at)?.ok_or(MISMATCH)?;
     let (c, secret) = client.recover(&r)?;
     if r.stage != Stage::Submitted
@@ -238,12 +273,7 @@ pub(crate) fn run(
     if !p.valid() {
         return Err(INVALID);
     }
-    let client = Client {
-        dir,
-        profile: p,
-        key,
-        enrollment: Enrollment::new(p, key)?,
-    };
+    let client = Client::new(dir, p, key)?;
     let exchange = matches!(mode, "request-oauth" | "check-oauth");
     if matches!(mode, "check-wag" | "check-oauth") && args.is_empty() {
         let _jwt = assertion(dir, &p.site, now()?, exchange)?;
@@ -264,16 +294,14 @@ pub(crate) fn run(
         let (c, _) = client.recover(&r)?;
         return Ok(client.summary(&r, &c, at));
     }
+    if let ("check-resume", [id]) = (mode, args) {
+        return client.check_resume(id);
+    }
     if let ("watch", [id]) = (mode, args) {
         let at = now()?;
         let r = client.read(at)?.ok_or(MISMATCH)?;
         let (c, _) = client.recover(&r)?;
-        if !r.stage.can_wait()
-            || !c.valid(&p.site, at)
-            || id.strip_prefix("cg-") != Some(c.ticket.as_str())
-        {
-            return Err(MISMATCH);
-        }
+        client.require_resumable(&r, &c, id, at)?;
         let mut query = grants::Watch {
             claim: c,
             timestamp: at,
@@ -325,12 +353,7 @@ pub(crate) fn run(
     };
     let (c, secret) = client.recover(&r)?;
     if let Some(id) = resume {
-        if !r.stage.can_wait()
-            || !c.valid(&p.site, at)
-            || id.strip_prefix("cg-") != Some(c.ticket.as_str())
-        {
-            return Err(MISMATCH);
-        }
+        client.require_resumable(&r, &c, id, at)?;
     } else {
         let token = matches!(mode, "request-wag" | "request-oauth")
             .then(|| assertion(dir, &p.site, at, exchange))
@@ -596,6 +619,30 @@ mod tests {
             call("wait", &[s["grantId"].as_str().unwrap().into()]),
             Err(MISMATCH)
         );
+    }
+
+    #[test]
+    fn resume_check_cannot_race_a_locked_pickup_or_accept_an_older_request() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let client = client(&d, &p, &key);
+        let at = now().unwrap();
+        let mut r = record(at - 2);
+        let id = format!("cg-{}", client.recover(&r).unwrap().0.ticket);
+        assert_eq!(client.check_resume(&id), Err(MISMATCH));
+        let guard = lock(&d.0).unwrap();
+        client.publish(&guard, &mut r, Stage::Waiting).unwrap();
+        assert_eq!(client.check_resume(&id), Err(BUSY));
+        drop(guard);
+        assert!(client.check_resume(&id).is_ok());
+        let mut other = record(at - 1);
+        client
+            .publish(&lock(&d.0).unwrap(), &mut other, Stage::Submitted)
+            .unwrap();
+        let before = fs::read(d.0.join(FILE)).unwrap();
+        assert_eq!(client.check_resume(&id), Err(MISMATCH));
+        assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
     }
 
     #[test]

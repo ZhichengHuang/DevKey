@@ -196,7 +196,7 @@ impl<'a> Options<'a> {
             r.target.gateway.as_str(),
         ];
         let build = ["github.com", "index.crates.io", "static.crates.io"];
-        let instructions = "只在已核实的独立容器内安装。不要在设置、缓存或镜像中放入私钥。新容器中即使环境同名也要核实原身份。已登记时用 cloud-client 和独立保存的指纹核对，缺少原目录或指纹不符时停止，不要自动重复登记。首次登记由管理员核对公钥或签发一次性登记码。登记码只能在可信终端使用，禁止写入初始化设置。读取前仍需手机逐次批准。";
+        let instructions = "只在已核实的独立容器内安装。不要在设置、缓存或镜像中放入私钥。新容器中即使环境同名也要核实原身份。已登记时用 cloud-client 和独立保存的指纹核对，缺少原目录或指纹不符时停止，不要自动重复登记。恢复中断的模型列表申请前，用 check-resume 和原申请完整编号做离线核对，勿自动重发。首次登记由管理员核对公钥或签发一次性登记码。登记码只能在可信终端使用，禁止写入初始化设置。读取前仍需手机逐次批准。";
         if self.output == "--json" {
             return serde_json::to_string(&json!({
                 "platform":self.platform,"ref":self.revision,"repository":"https://github.com/ZhichengHuang/DevKey.git",

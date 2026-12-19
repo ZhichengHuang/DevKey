@@ -89,6 +89,21 @@ impl Drop for Temp {
 }
 
 #[test]
+fn pinned_session_stops_if_a_broken_record_appears_after_startup() {
+    let f = Temp::new();
+    let mut session = f.session(true);
+    let args = request(&mut session);
+    let path = f.0.join("catalog-request.json");
+    save(&path, b"{}").unwrap();
+    for name in ["get_deployment", "list_capabilities", "get_status"] {
+        assert!(session.call(&json!({"name":name})).is_err());
+    }
+    assert!(session.call(&args).is_err());
+    assert!(session.attempted && session.guard.is_none());
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
+}
+
+#[test]
 fn framing_and_initialization() {
     let f = Temp::new();
     for input in [

@@ -21,6 +21,20 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state})=>
     const info=JSON.parse(p.stdout);
     assert.equal(info.localOnly,true);
     assert(!p.stdout.includes("sk1.")&&!p.stdout.includes(profile.owner));
+    if(info.grantId){
+      const args=keys ? ["--key-dir",keys] : [];
+      const before=readFileSync(join(dir,"catalog-request.json"));
+      const check=client("cloud-client",pin,...args,"check-resume",info.grantId);
+      assert.equal(check.status,info.canWait?0:1);
+      if(info.canWait){
+        assert.equal(check.stderr,"");
+        assert.deepEqual(JSON.parse(check.stdout),{
+          localOnly:true,identityMatched:true,requestMatched:true,state:info.state,
+          deadline:info.deadline,canWait:true,enrollmentChecked:false,permissionChecked:false
+        });
+      }else assert.equal(check.stdout,"");
+      assert.deepEqual(readFileSync(join(dir,"catalog-request.json")),before);
+    }
     return info;
   };
   async function step(action,id=""){
