@@ -21,6 +21,7 @@ pub enum Action {
     Inspect,
     CheckInstall,
     Maintenance,
+    MaintenanceBoth,
     CheckNetwork,
     PreviewExamples,
     InspectPhone,
@@ -304,7 +305,7 @@ pub fn pause(env: &str) -> Result<Output> {
     pause_message(env, &state).map(Output::Message)
 }
 
-pub fn run(system: bool, action: Action, reminder_active: bool) -> Result<Output> {
+pub fn run(system: bool, action: Action, reminders: [bool; 2]) -> Result<Output> {
     if action == Action::Environments && !system {
         let state = super::request(false, "status").ok_or("请先启用预览服务")?;
         return read_environments(&state).map(Output::Environments);
@@ -357,6 +358,9 @@ pub fn run(system: bool, action: Action, reminder_active: bool) -> Result<Output
             "已复制配对码",
         ));
     }
+    if matches!(action, Action::Maintenance | Action::MaintenanceBoth) {
+        return platform::manage(system, action, reminders).map(Output::Message);
+    }
     let home = super::home(system).ok_or("找不到配置目录")?;
     if action == Action::CheckInstall {
         let report = install::inspect(&home, system, true)?;
@@ -399,13 +403,13 @@ pub fn run(system: bool, action: Action, reminder_active: bool) -> Result<Output
             return Err("配置文件无效".into());
         }
     }
-    platform::manage(system, action, reminder_active).map(Output::Message)
+    platform::manage(system, action, reminders).map(Output::Message)
 }
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
-    pub fn manage(_: bool, _: Action, _: bool) -> Result<String> {
+    pub fn manage(_: bool, _: Action, _: [bool; 2]) -> Result<String> {
         Err("后台服务需要 macOS".into())
     }
 }
@@ -468,21 +472,22 @@ mod platform {
             removal::prepare(home, self.system, state)
         }
     }
-    pub fn manage(system: bool, action: Action, reminder_active: bool) -> Result<String> {
+    pub fn manage(system: bool, action: Action, reminders: [bool; 2]) -> Result<String> {
         autoreleasepool(|_| {
             let backend = Services { system };
+            let inspect = |mode: bool| {
+                maintenance::check(
+                    |job| Services { system: mode }.state(job),
+                    mode,
+                    super::super::home(mode).as_deref(),
+                    reminders[mode as usize],
+                    tunnel_login::inspect(mode),
+                    maintenance::port_clear,
+                )
+            };
             match action {
-                Action::Maintenance => {
-                    let home = super::super::home(system).ok_or("无法定位服务")?;
-                    maintenance::check(
-                        &backend,
-                        system,
-                        &home,
-                        reminder_active,
-                        tunnel_login::inspect(system),
-                        maintenance::port_clear,
-                    )
-                }
+                Action::Maintenance => Ok(inspect(system).single()),
+                Action::MaintenanceBoth => Ok(maintenance::combined(inspect)),
                 Action::Enable => change(&backend, true),
                 Action::Disable => change(&backend, false),
                 _ => summary(&backend),
@@ -604,9 +609,9 @@ mod tests {
         symlink("absent", &journal).unwrap();
         let bridge = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let msg = maintenance::check(
-            &m,
+            |job| m.state(job),
             false,
-            &home,
+            Some(&home),
             true,
             tunnel_login::Login {
                 file: Some(true),
@@ -617,7 +622,7 @@ mod tests {
                 maintenance::port_clear(bridge.local_addr().unwrap().port())
             },
         )
-        .unwrap();
+        .single();
         reply.join().unwrap();
         assert!(m.log.borrow().is_empty());
         assert!(!msg.contains("private"));
@@ -671,7 +676,7 @@ mod tests {
     #[test]
     fn examples_are_never_forwarded_in_system_mode() {
         assert!(
-            matches!(run(true,Action::PreviewExamples,false),Err(note) if note.contains("系统模式"))
+            matches!(run(true,Action::PreviewExamples,[false;2]),Err(note) if note.contains("系统模式"))
         );
     }
     #[test]

@@ -12,7 +12,7 @@
 
 首次在 Mac 测试时，先在源码根目录运行 `cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight preview`。可选 [simulator、iphone 和 release](docs/apple.md#按测试目标预检)，分别核对模拟器、已连接的 iPhone 和 Mac 发布条件。报告不输出签名身份和设备编号。
 
-先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、[检查手机桥和最近一次签名刷新](docs/bridge.md#手机收不到申请时)、[显示连接二维码](docs/bridge.md#扫码连接-mac)、复制手机配对码和 Codex MCP 配置。初次使用可在初始化后、启用服务前点「创建网络测试示例」，免手写预览配置。启用前可离线[检查安装文件](docs/install.md#检查安装文件)，查看服务文件和恢复记录是否存在。在 Mac 概览可以[单独撤销一项申请](docs/devices.md#在-mac-撤销单项申请)，网络测试会尝试恢复，恢复失败时服务会停止。维护前可逐个模式运行[升级与卸载检查](docs/install.md#升级与卸载检查)。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式安装前可用普通用户运行 [review-policy](docs/install.md#安装前核对系统权限)，离线核对手机指纹、候选网络目标和审批上限。完成 [Developer ID 签名、公证和安装前验证](docs/release.md)后，管理员可以[一次安装已审核的策略](docs/install.md#首次安装已审查的策略)。启用后台服务仍需 macOS 单独批准。
+先查看[安装、升级与卸载](docs/install.md)。桌面应用的「接入设置」可初始化预览、注册后台服务、[检查手机桥和最近一次签名刷新](docs/bridge.md#手机收不到申请时)、[显示连接二维码](docs/bridge.md#扫码连接-mac)、复制手机配对码和 Codex MCP 配置。初次使用可在初始化后、启用服务前点「创建网络测试示例」，免手写预览配置。启用前可离线[检查安装文件](docs/install.md#检查安装文件)，查看服务文件和恢复记录是否存在。在 Mac 概览可以[单独撤销一项申请](docs/devices.md#在-mac-撤销单项申请)，网络测试会尝试恢复，恢复失败时服务会停止。维护前可在「接入设置」[同时检查预览与系统](docs/install.md#升级与卸载检查)，分别查看两种模式尚未结束的任务和待恢复记录。使用桌面模式时无需另开终端运行 serve 和 bridge。预览包只含当前用户的服务。正式安装前可用普通用户运行 [review-policy](docs/install.md#安装前核对系统权限)，离线核对手机指纹、候选网络目标和审批上限。完成 [Developer ID 签名、公证和安装前验证](docs/release.md)后，管理员可以[一次安装已审核的策略](docs/install.md#首次安装已审查的策略)。启用后台服务仍需 macOS 单独批准。
 
 手机批准网络测试后，可[在前台跟踪网络恢复](docs/bridge.md#在前台跟踪网络恢复)，连续查看同一任务的轮次与恢复结果，最长两分钟。处理过其他申请后，也可在「最近决定」里[按原申请跟踪](docs/bridge.md#从最近决定跟踪原申请)。断网或切到后台会停止，查询不会重复批准。
 

@@ -97,6 +97,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       services::removal::tests::removal_checks_original_session_and_requires_a_complete_fresh_receipt \
       services::removal::tests::removal_cannot_reconnect_or_ignore_late_recovery_records \
       services::removal::tests::pending_registration_requires_absence_before_and_after_bridge_removal \
+      services::maintenance::tests::combined_inspects_both_modes_and_never_clears_a_partial_result \
+      services::maintenance::tests::unknown_registration_keeps_recovery_and_bridge_evidence_visible \
+      services::maintenance::tests::changing_registration_during_inspection_requires_a_recheck \
       services::maintenance::tests::maintenance_never_clears_unknown_or_manually_started_services \
       pair::tests::terminal_cells_decode_to_exact_iphone_link \
       pair::tests::refuses_changed_identity_failed_route_and_noncanonical_output \

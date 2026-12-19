@@ -17,6 +17,7 @@ pub fn panel(
     let confirm = signal(None::<(Action, String, String)>);
     let config_hash = signal(String::new());
     let network_hash = signal(String::new());
+    let maintenance_feedback = signal(false);
     let bridge_feedback = signal(false);
     let codex_feedback = signal(false);
     let fingerprint = signal(String::new());
@@ -73,6 +74,10 @@ pub fn panel(
         }
         let pair = qr.get();
         qr.set(None);
+        maintenance_feedback.set(matches!(
+            action,
+            Some(Action::Maintenance | Action::MaintenanceBoth)
+        ));
         bridge_feedback.set(matches!(
             action,
             Some(Action::CheckBridge | Action::CheckHttps | Action::Qr)
@@ -86,7 +91,7 @@ pub fn panel(
             .map(|_| (config_hash.get(), network_hash.get()));
         let bridge = bridge_host.get();
         let system = system.get();
-        let reminder_active = reminders.active(system);
+        let reminder_active = [reminders.active(false), reminders.active(true)];
         let id = if let Some(Action::Pause(index)) = action {
             let Some(env) = environments.get().get(index).cloned() else {
                 return;
@@ -375,9 +380,12 @@ pub fn panel(
                     .child(action("检查网络设置", Some(Action::CheckNetwork)))
                     .child(action("停用并注销后台服务", Some(Action::Disable))),
             )
-            .child(view().flex_row().child(action("升级与卸载检查", Some(Action::Maintenance))))
+            .child(view().flex_row().gap_2()
+                .child(action("升级与卸载检查", Some(Action::Maintenance)))
+                .child(action("同时检查预览与系统", Some(Action::MaintenanceBoth))))
+            .child(when(move ||maintenance_feedback.get(),move ||text(move ||message.get()).text_color(move ||theme().muted_foreground)))
             .child(
-                text("检查仅覆盖当前模式。升级或卸载前请停用服务。配对和审计记录将保留。")
+                text("左侧只检查当前模式，右侧分别检查两种模式。检查不会停用服务或删除记录。")
                     .text_color(move || theme().muted_foreground),
             ),
     )

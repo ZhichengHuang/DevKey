@@ -437,6 +437,12 @@ mod tests {
             .unwrap();
         h.wait_for("检查网络设置").unwrap();
         h.wait_for("升级与卸载检查").unwrap();
+        h.wait_for("同时检查预览与系统").unwrap();
+        #[cfg(not(target_os = "macos"))]
+        {
+            h.press("同时检查预览与系统").unwrap();
+            h.wait_for("后台服务需要 macOS").unwrap();
+        }
         h.wait_for("读取已配置环境").unwrap();
         h.wait_for("核对手机").unwrap();
         h.wait_for("撤销手机").unwrap();
