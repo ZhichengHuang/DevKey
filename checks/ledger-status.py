@@ -1,4 +1,8 @@
-"""Compare offline, 1Password and Bitwarden DevKey results with ShipKey syncTarget and buildStatus using only fixtures."""
+"""Compare synthetic results with ShipKey syncTarget and buildStatus.
+
+Pass --op-fixtures instead of a helper to emit the isolated 1Password matrix
+for the Rust adapter tests. Only synthetic values are used in either mode.
+"""
 import hashlib
 import json
 import os

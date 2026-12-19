@@ -56,6 +56,9 @@ impl Editor for Matrix<'_> {
 
 #[test]
 fn op_ledger_compares_sixty_shipkey_positions_without_exporting_values() {
+    // A concurrent fork can inherit another test's project lock until exec.
+    // Serialize fixture launch with the operations that lock the working directory.
+    let lease = super::super::super::tests::SERIAL.lock().unwrap();
     let output = std::process::Command::new("python3")
         .args([
             "-I",
@@ -68,6 +71,7 @@ fn op_ledger_compares_sixty_shipkey_positions_without_exporting_values() {
         ])
         .output()
         .unwrap();
+    drop(lease);
     assert!(
         output.status.success(),
         "{}",
