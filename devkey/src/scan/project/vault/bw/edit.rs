@@ -1,4 +1,4 @@
-//! One explicit change to an existing personal Secure Note. ShipKey 5f0f7d6
+//! One explicit submission to an existing personal Secure Note. ShipKey 5f0f7d6
 //! BitwardenBackend.write, MIT, Copyright (c) 2026 chekusu, Inc.
 //! Never persist item contents or value fingerprints, or replay an edit.
 use super::*;
@@ -6,8 +6,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::Path;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub(in crate::scan::project::vault) mod batch;
+
 const STOP: &str = "Bitwarden stopped before edit. Check the configuration, CLI, identity, personal Secure Note, hidden fields, current version and consent.";
-const PENDING: &str = "Edit not confirmed. Do not resubmit. Inspect and sync the vault separately, then use bw-verify-edit.";
+const PENDING: &str = "Edit not confirmed. Do not resubmit. Inspect and sync the vault separately, then use bw-verify-edit for a single edit or bw-verify-push for a batch.";
 const CREATE_PENDING: &str =
     "Resolve the existing Bitwarden creation with bw-recover before editing.";
 
@@ -77,7 +79,7 @@ struct Item {
     password_history: (),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Serialize)]
 enum Action {
     Add,
     Update,
@@ -90,6 +92,7 @@ struct Edit<'a> {
     id: &'a str,
     project: &'a str,
     allowed: BTreeSet<&'a str>,
+    batch: Option<batch::Spec<'a>>,
 }
 
 impl<'a> Edit<'a> {
@@ -114,6 +117,7 @@ impl<'a> Edit<'a> {
             id,
             project: config["project"].as_str().context(STOP)?,
             allowed,
+            batch: None,
         })
     }
 
@@ -173,7 +177,7 @@ impl<'a> Edit<'a> {
                 || n.fields
                     .iter()
                     .flatten()
-                    .any(|Object(f)| f.name.trim().eq_ignore_ascii_case(&self.target.field))
+                    .any(|Object(f)| self.selected(f.name.trim()))
             {
                 ensure!(
                     selected.is_none() && n.id == self.id && n.name == self.target.title,
@@ -199,15 +203,35 @@ impl<'a> Edit<'a> {
         Ok(item)
     }
 
+    fn selected(&self, name: &str) -> bool {
+        match &self.batch {
+            None => self.target.field.eq_ignore_ascii_case(name),
+            Some(spec) => spec
+                .changes
+                .iter()
+                .any(|(_, field)| field.eq_ignore_ascii_case(name)),
+        }
+    }
+
     fn binding(&self, account: &Status, n: &Item) -> Result<String> {
-        Ok(crate::policy::digest(&serde_json::to_vec(&(
+        let base = crate::policy::digest(&serde_json::to_vec(&(
             "bw-edit-v1",
             self.target.binding(account)?,
             self.id,
             &n.creation_date,
             n.favorite,
             n.fields.iter().map(|Object(f)| &f.name).collect::<Vec<_>>(),
-        ))?))
+        ))?);
+        // Keep existing single-field receipts readable. A batch must never
+        // be cleared by a single-field verification or a different selection.
+        match &self.batch {
+            None => Ok(base),
+            Some(spec) => Ok(crate::policy::digest(&serde_json::to_vec(&(
+                "bw-push-v1",
+                base,
+                spec,
+            ))?)),
+        }
     }
 }
 
@@ -389,33 +413,47 @@ fn execute(
     ensure!(item == expected && unchanged(), STOP);
     expected.change(field, action, key(&new)?)?;
     drop(new);
-    let data = expected.encoded()?;
-    let record = Record {
-        binding: t.binding(&account, &expected)?,
-        previous: item.revision_date,
-    };
-    let cmd = cli.command(&["edit", "item", t.id])?;
-    ensure!(unchanged(), STOP);
-    record.arm(&dir, &path)?;
-    let result = transport::transport(cmd, Some(&data), false, Duration::from_secs(90));
-    drop(data);
-    result.map_err(|_| anyhow::anyhow!(PENDING))?;
-    let finish = || -> Result<()> {
-        let after = t.target.identity(cli)?;
-        ensure!(after.server_url == account.server_url, PENDING);
-        let mut actual = t.fetch(cli, &after)?;
-        ensure!(
-            date(&actual.revision_date)? > date(&record.previous)?,
-            PENDING
-        );
-        actual.revision_date.clone_from(&record.previous);
-        ensure!(actual == expected && unchanged(), PENDING);
-        record.finish(&dir, &path)
-    };
-    finish().map_err(|_| anyhow::anyhow!(PENDING))?;
-    Ok(
-        json!({"backend":"bitwarden","submitted":true,"recovered":false,"targetValueVerified":true,"otherContentsVerified":true}),
-    )
+    t.submit(cli, &account, expected, &dir, unchanged)
+}
+
+impl Edit<'_> {
+    fn submit(
+        &self,
+        cli: &Local,
+        account: &Status,
+        expected: Item,
+        dir: &File,
+        unchanged: impl Fn() -> bool,
+    ) -> Result<Value> {
+        let path = cli.home.join(".local").join(EDIT_RECORD);
+        let data = expected.encoded()?;
+        let record = Record {
+            binding: self.binding(account, &expected)?,
+            previous: expected.revision_date.clone(),
+        };
+        let cmd = cli.command(&["edit", "item", self.id])?;
+        ensure!(unchanged(), STOP);
+        record.arm(dir, &path)?;
+        let result = transport::transport(cmd, Some(&data), false, Duration::from_secs(90));
+        drop(data);
+        result.map_err(|_| anyhow::anyhow!(PENDING))?;
+        let finish = || -> Result<()> {
+            let after = self.target.identity(cli)?;
+            ensure!(after.server_url == account.server_url, PENDING);
+            let mut actual = self.fetch(cli, &after)?;
+            ensure!(
+                date(&actual.revision_date)? > date(&record.previous)?,
+                PENDING
+            );
+            actual.revision_date.clone_from(&record.previous);
+            ensure!(actual == expected && unchanged(), PENDING);
+            record.finish(dir, &path)
+        };
+        finish().map_err(|_| anyhow::anyhow!(PENDING))?;
+        Ok(
+            json!({"backend":"bitwarden","submitted":true,"recovered":false,"targetValueVerified":true,"otherContentsVerified":true}),
+        )
+    }
 }
 
 #[cfg(target_os = "macos")]

@@ -25,7 +25,11 @@ def drive(helper, home, digest, replies, success=False, recover=False, edit=None
     if edit:
         args[2] = edit
         args.insert(-1, "68b73687-5007-4e1f-8291-c872c2857e11")
-        recover = edit == "bw-verify-edit"
+        recover = edit in ("bw-verify-edit", "bw-verify-push")
+    batch = edit in ("bw-push", "bw-verify-push")
+    if batch:
+        args[4] = ".env.dev"
+        args.extend(["update:DEMO_TEST", "add:DEMO_EXTRA"])
     env = dict(HOME=str(home), BW_SESSION="FAKE_SESSION", PATH="/usr/bin:/bin", NODE_OPTIONS="BAD")
     pid, master = pty.fork()
     if pid == 0:
@@ -61,7 +65,11 @@ def drive(helper, home, digest, replies, success=False, recover=False, edit=None
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == (0 if success else 1)
         assert not any(k in output for k in [b"FAKE_SESSION", b"PRIVATE_", b"SYNTHETIC_ONLY"])
         lines = [json.loads(l) for l in output.splitlines() if l.startswith(b"{")]
-        if success and edit:
+        if success and batch:
+            assert lines == [dict(backend="bitwarden", submitted=not recover,
+                                  recovered=recover, selectedFieldsVerified=2,
+                                  otherContentsVerified=not recover, sourceChanged=False)]
+        elif success and edit:
             assert lines == [dict(backend="bitwarden", submitted=not recover,
                                   recovered=recover, targetValueVerified=True,
                                   otherContentsVerified=not recover)]
@@ -92,10 +100,13 @@ def check(helper, home, mode, editing=False):
     project.mkdir(mode=0o700)
     settings = dict(config)
     if editing:
-        settings["providers"] = {"Example (Test)": {"fields": ["DEMO_TEST", "DEMO_KEEP"]}}
+        settings["providers"] = {"Example (Test)": {"fields": ["DEMO_TEST", "DEMO_KEEP", "DEMO_EXTRA"]}}
     (project / "shipkey.json").write_text(json.dumps(settings))
     record = folder.parent / "devkey-bw-create.pending"
     (home / "mode").write_text(mode)
+    if mode.startswith("batch"):
+        check_batch(helper, home, sha, mode)
+        return
     if editing:
         check_edit(helper, home, sha, mode)
         return
@@ -135,6 +146,40 @@ def check_edit(helper, home, sha, mode):
     assert "create item" not in calls and "SYNTHETIC_ONLY" not in calls and "PRIVATE_" not in calls
 
 
+def check_batch(helper, home, sha, mode):
+    record = home / ".local/devkey-bw-edit.pending"
+    source = home / "project/.env.dev"
+    template = b"DEMO_TEST=SYNTHETIC_ONLY\nDEMO_EXTRA='PRIVATE_ADDED'\nIGNORED=PRIVATE_UNUSED\n"
+    source.write_bytes(template)
+    source.chmod(0o600)
+    replies = [b"READ 857e11", b"PUSH 2 857e11"]
+    if mode == "batch-cancel":
+        replies[1] = b"cancel"
+    if mode == "batch-link":
+        source.rename(home / "original")
+        source.symlink_to(home / "original")
+        replies = replies[:1]
+    drive(helper, home, sha, replies, success=mode == "batch", edit="bw-push")
+    if mode == "batch-lost":
+        assert record.is_file()
+        drive(helper, home, sha, replies[:1], edit="bw-push")
+        drive(helper, home, sha, replies[:1], edit="bw-verify-edit")
+        source.write_bytes(template.replace(b"PRIVATE_ADDED", b"PRIVATE_OTHER"))
+        drive(helper, home, sha, replies[:1], edit="bw-verify-push")
+        assert record.is_file()
+        source.write_bytes(template)
+        drive(helper, home, sha, replies[:1], success=True, edit="bw-verify-push")
+    assert not record.exists()
+    assert source.read_bytes() == template
+    assert sorted(x.name for x in source.parent.iterdir()) == [".env.dev", "shipkey.json"]
+    if mode == "batch-link":
+        assert not (home / "calls").exists()
+        return
+    calls = (home / "calls").read_text()
+    assert calls.splitlines().count("edit item 68b73687-5007-4e1f-8291-c872c2857e11") == int(mode in ("batch", "batch-lost"))
+    assert "create item" not in calls and "PRIVATE_" not in calls and "SYNTHETIC_ONLY" not in calls
+
+
 if __name__ == "__main__":
     if not __debug__ or sys.platform != "darwin" or os.geteuid() == 0 or len(sys.argv) != 2:
         sys.exit("Run on a Mac as a regular user: python3 -I checks/bw-create.py HELPER")
@@ -146,3 +191,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             check(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve(), mode, editing=True)
     print("Verified Bitwarden Mac update, append, drift rejection and read-only edit recovery.")
+    for mode in ("batch", "batch-lost", "batch-cancel", "batch-link", "batch-race"):
+        with tempfile.TemporaryDirectory() as temp:
+            check(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve(), mode, editing=True)
+    print("Verified Bitwarden Mac batch from private dotenv, cancellation, link refusal, drift and full read-only recovery.")

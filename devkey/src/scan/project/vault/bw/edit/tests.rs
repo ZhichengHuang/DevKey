@@ -1,9 +1,9 @@
 use super::*;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
-const USER: &str = "1194ff34-5ab1-4000-8093-c64fbbd2b359";
-const FOLDER: &str = "62b0293a-f456-475f-ac46-0b08b26c801a";
-const CLI: &[u8] = include_bytes!("fixture.py");
+pub(super) const USER: &str = "1194ff34-5ab1-4000-8093-c64fbbd2b359";
+pub(super) const FOLDER: &str = "62b0293a-f456-475f-ac46-0b08b26c801a";
+pub(super) const CLI: &[u8] = include_bytes!("fixture.py");
 const ANSWERS: [&str; 4] = [
     "READ 857e11",
     "UPDATE example-devkey-dev.DEMO_TEST 857e11",
@@ -11,14 +11,14 @@ const ANSWERS: [&str; 4] = [
     "SYNTHETIC_ONLY",
 ];
 
-struct Lab(PathBuf);
+pub(super) struct Lab(pub(super) PathBuf);
 impl Drop for Lab {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 impl Lab {
-    fn new(mode: &str) -> Self {
+    pub(super) fn new(mode: &str) -> Self {
         let root = env::temp_dir()
             .canonicalize()
             .unwrap()
@@ -34,17 +34,17 @@ impl Lab {
         fs::write(root.join("mode"), mode).unwrap();
         Self(root)
     }
-    fn record(&self) -> PathBuf {
+    pub(super) fn record(&self) -> PathBuf {
         self.0.join(".local").join(EDIT_RECORD)
     }
-    fn submits(&self) -> usize {
+    pub(super) fn submits(&self) -> usize {
         fs::read_to_string(self.0.join("calls"))
             .unwrap_or_default()
             .lines()
             .filter(|l| *l == format!("edit item {ID}"))
             .count()
     }
-    fn attempt(&self, action: Action, answers: &[&str], drift: bool) -> Result<Value> {
+    pub(super) fn attempt(&self, action: Action, answers: &[&str], drift: bool) -> Result<Value> {
         let sha = crate::policy::digest(CLI);
         let cli = Local {
             home: self.0.clone(),
@@ -74,7 +74,7 @@ impl Lab {
     }
 }
 
-const ID: &str = "68b73687-5007-4e1f-8291-c872c2857e11";
+pub(super) const ID: &str = "68b73687-5007-4e1f-8291-c872c2857e11";
 
 #[test]
 fn bitwarden_edit_preserves_notes_order_and_other_environments() {
@@ -175,7 +175,7 @@ fn bitwarden_edit_recovery_is_read_only_and_version_bound() {
     }
 }
 
-fn sample(title: &str) -> Value {
+pub(super) fn sample(title: &str) -> Value {
     json!({"id":ID,"name":title,"object":"item","folderId":FOLDER,"type":2,"secureNote":{"type":0},
         "favorite":true,"reprompt":0,"notes":"PRIVATE_NOTE","creationDate":"2026-12-16T00:00:00Z",
         "revisionDate":"2026-12-17T00:00:00Z","organizationId":null,"deletedDate":null,"archivedDate":null,

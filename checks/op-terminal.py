@@ -18,7 +18,8 @@ def verify(helper, project):
     rotations = ("start-rotation", "record-rotation")
     bw_create = ("bw-create", "bw-recover")
     bw_edit = ("bw-add-field", "bw-update-field", "bw-verify-edit")
-    for action in ("bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+    bw_batch = ("bw-push", "bw-verify-push")
+    for action in (*bw_batch, "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action == "op-replace" else []
         if action in bw_create or action in bw_edit:
             extra = ["invalid"] * (2 if action in bw_edit else 1)
@@ -28,6 +29,8 @@ def verify(helper, project):
             extra = ["invalid", str(project)]
         source = [".env.dev"] if action in migration else []
         args = [action, "dev", "KEY_NAME", *source, "invalid", "invalid", *extra]
+        if action in bw_batch:
+            args = [action, "dev", ".env.dev", "invalid", "invalid", "invalid", "invalid", "add:ONE", "update:TWO"]
         if action == "bw-ledger-status":
             args = [action, "dev", "invalid", "invalid", "invalid"]
         if action in rotations:
@@ -68,6 +71,11 @@ def verify(helper, project):
                     output = result.stderr
                 if mask != 7:
                     assert b"interactive macOS terminal" in output
+                elif action in bw_batch:
+                    if sys.platform == "darwin":
+                        assert b"Bitwarden batch stopped" in output or b"Edit not confirmed" in output
+                    else:
+                        assert b"macOS" in output
                 elif action == "bw-ledger-status":
                     assert b"Bitwarden ledger comparison stopped" in output
                 elif action in bw_create or action in bw_edit:
@@ -116,3 +124,4 @@ if __name__ == "__main__":
     print("Verified 14 partial terminal refusals and two invalid scopes for linked rotation.")
     print("Verified 35 partial terminal refusals and five invalid scopes for Bitwarden writes and recovery.")
     print("Verified seven partial terminal refusals and one invalid scope for Bitwarden ledger review.")
+    print("Verified 14 partial terminal refusals and two invalid scopes for Bitwarden batch push and verification.")

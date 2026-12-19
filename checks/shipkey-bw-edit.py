@@ -72,12 +72,30 @@ def compare(bun, checkout, temp):
     assert len(lines) == len(refs) == 312
     for note, line in zip(expected, lines):
         assert json.loads(base64.b64decode(line, validate=True)) == note
+    # Feed the actual first ShipKey edit back to the next read. This
+    # models the updated note while keeping the entire test off network.
+    more, combined = [], []
+    (temp / "counter").write_text("0\n")
+    for i, (ref, line) in enumerate(zip(refs[1::2], lines[1::2])):
+        note = json.loads(base64.b64decode(line, validate=True))
+        (temp / f"input-{i}").write_text(json.dumps([note]))
+        more.append(dict(ref, field="DEMO_EXTRA"))
+        note["fields"].append(dict(name=f'example-devkey-{ref["env"]}.DEMO_EXTRA',
+                                   type=1, value="PRIVATE_ADDED"))
+        combined.append(note)
+    subprocess.run([bun, "--no-env-file", "--no-install", "-e", SOURCE.replace("SYNTHETIC_ONLY", "PRIVATE_ADDED")],
+                   cwd=checkout, env=dict(PATH=str(temp), HOME=str(temp)), input=json.dumps(more).encode(),
+                   timeout=120, check=True)
+    second = (temp / "messages").read_text().splitlines()[len(lines):]
+    assert len(second) == len(combined) == 156
+    for note, line in zip(combined, second):
+        assert json.loads(base64.b64decode(line, validate=True)) == note
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(["cargo", "test", "--locked", "--offline",
                              "--manifest-path", "devkey/Cargo.toml", "--bin", "devkey",
-                             "bitwarden_edit_matches_shipkey_merge"],
+                             "--", "bitwarden_edit_matches_shipkey_merge", "bitwarden_batch_matches_shipkey_combined"],
                             cwd=root, capture_output=True, check=True)
-    assert b"1 passed; 0 failed" in result.stdout
+    assert b"2 passed; 0 failed" in result.stdout
 
 
 if __name__ == "__main__":
@@ -87,3 +105,4 @@ if __name__ == "__main__":
         compare(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True),
                 Path(directory))
     print("Verified 156 appends and 156 replacements using ShipKey and Rust synthetic personal Secure Notes.")
+    print("Verified 156 combined Rust payloads against the final contents of two consecutive ShipKey edits.")

@@ -35,6 +35,11 @@ note = dict(object="item", type=2, id=item, name="Example (Test)", folderId=fold
             fields=[keep], notes="PRIVATE_NOTE", favorite=True, reprompt=0, secureNote={"type": 0})
 if mode != "add" or changed:
     note["fields"].insert(0 if mode != "add" else 1, target)
+extra = dict(type=1, name="example-devkey-dev.DEMO_EXTRA", value="PRIVATE_ADDED")
+if mode.startswith("batch") and changed:
+    note["fields"].append(extra)
+    if mode == "batch-partial":
+        extra["value"] = "PRIVATE_DIFFERENT"
 if argv == ["status"]:
     if mode == "switch" and previous.count("status") >= 3:
         user = item
@@ -43,6 +48,8 @@ elif argv == ["list", "folders"]:
     reply = [dict(id=folder, name="Demo Vault")]
 elif argv == ["list", "items", "--folderid", folder]:
     reply = [note]
+    if mode == "batch-misplaced":
+        reply.append(dict(note, id=user, name="Another", fields=[extra]))
     if mode == "duplicate":
         reply.append(dict(note, id=user))
 elif argv == get:
@@ -51,7 +58,7 @@ elif argv == get:
         keep["value"] = None
     if mode == "unknown":
         reply["key"] = "PRIVATE_KEY"
-    if mode == "race" and " ".join(get) in previous:
+    if mode in ("race", "batch-race") and " ".join(get) in previous:
         keep["value"] = "PRIVATE_DIFFERENT"
     if mode == "version" and " ".join(get) in previous:
         reply["revisionDate"] = after
@@ -66,9 +73,11 @@ elif argv == ["edit", "item", item]:
     target["value"] = "SYNTHETIC_ONLY"
     if mode == "add":
         note["fields"].append(target)
+    if mode.startswith("batch"):
+        note["fields"].append(extra)
     assert data == note
     saved.touch()
-    if mode == "lost":
+    if mode in ("lost", "batch-lost"):
         sys.exit(7)
     reply = data
 else:
