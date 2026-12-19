@@ -46,8 +46,14 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
                 let key = SigningKey::from_slice(&[8; 32]).unwrap();
                 let public = B64.encode(key.verifying_key().to_encoded_point(false).as_bytes());
                 assert!(decision.valid(SITE, &public, &session_id(SITE, &state.0).unwrap(), now()));
-                assert_eq!(path == "/v1/streams/decide", fault == "paid");
-                assert_eq!(decision.claim.generation.is_some(), fault == "paid");
+                assert_eq!(
+                    path == "/v1/streams/decide",
+                    matches!(fault, "paid" | "turn-paid")
+                );
+                assert_eq!(
+                    decision.claim.generation.is_some(),
+                    matches!(fault, "paid" | "turn-paid")
+                );
                 assert_eq!(decision.claim.device, id(4));
                 assert_eq!(decision.claim.ticket, id(2));
                 assert_eq!(decision.claim.issued, issued);
@@ -58,13 +64,20 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
                 assert_eq!(session_hash(SITE, secret).unwrap(), state.0);
                 let (queue, waiting) = match path {
                     "/v1/grants/next" => ("catalog", 100),
-                    "/v1/streams/next" => ("paid", if fault == "paid" { 2 } else { 0 }),
+                    "/v1/streams/next" => (
+                        "paid",
+                        match fault {
+                            "turn-paid" => 10,
+                            "paid" => 2,
+                            _ => 0,
+                        },
+                    ),
                     _ => panic!(),
                 };
                 if let Some(query) = devkey_cloud::grants::summary::ListRequest::parse(&data) {
                     assert!(!state.1.contains(&query.list_nonce));
                     state.1.push(query.list_nonce.clone());
-                    assert_eq!(queue == "paid", fault == "paid");
+                    assert_eq!(queue == "paid", matches!(fault, "paid" | "turn-paid"));
                     let mut page = json!({"owner":owner,"session_id":session_id(SITE,&state.0).unwrap(),
                         "queue":queue,"list_nonce":query.list_nonce,
                         "entries":[{"ticket":id(1),"device":id(3),"issued":issued-1},
@@ -82,7 +95,43 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
                         "page-order" => page["entries"].as_array_mut().unwrap().reverse(),
                         _ => (),
                     }
-                    page
+                    let mut position = serde_json::to_value(&query.position).unwrap();
+                    let mut more = false;
+                    if fault.starts_with("turn-") {
+                        let first=(0..8u8).map(|i|json!({"ticket":id(i+40),"device":id(i+10),"issued":issued-9+u64::from(i)})).collect::<Vec<_>>();
+                        match position["direction"].as_str().unwrap() {
+                            "first" => {
+                                page["entries"] = json!(first);
+                                more = true;
+                            }
+                            "after" => {
+                                assert_eq!(
+                                    position,
+                                    json!({"direction":"after","issued":issued-2,"device":id(17)})
+                                );
+                                match fault {
+                                    "turn-delay" => response.delay = Duration::from_secs(9),
+                                    "turn-boundary" => page["entries"][0] = first[7].clone(),
+                                    "turn-back" => page["entries"][0] = first[0].clone(),
+                                    "turn-position" => position["device"] = json!(id(13)),
+                                    "turn-direction" => position["direction"] = json!("before"),
+                                    "turn-more" => more = true,
+                                    "turn-replay" => page["list_nonce"] = json!(state.1[2]),
+                                    "turn-denied" => response.status = 403,
+                                    _ => (),
+                                }
+                            }
+                            "before" => {
+                                assert_eq!(
+                                    position,
+                                    json!({"direction":"before","issued":issued-1,"device":id(3)})
+                                );
+                                page["entries"] = json!(&first[1..]);
+                            }
+                            _ => panic!(),
+                        }
+                    }
+                    json!({"page":page,"position":position,"more":more})
                 } else if let Some(query) = CountRequest::parse(&data) {
                     assert!(!state.1.contains(&query.count_nonce));
                     state.1.push(query.count_nonce.clone());
@@ -103,7 +152,7 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
                         serde_json::from_slice::<serde_json::Value>(&data).unwrap(),
                         json!({"ticket":id(2)})
                     );
-                    assert_eq!(queue == "paid", fault == "paid");
+                    assert_eq!(queue == "paid", matches!(fault, "paid" | "turn-paid"));
                     let issuer = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
                         devkey_cloud::grants::key(&id(20))
                             .unwrap()
@@ -118,7 +167,7 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
                         "detail-device" => claim["device"] = json!(id(3)),
                         "detail-issued" => claim["issued"] = json!(issued - 1),
                         "detail-delay" => response.delay = Duration::from_secs(4),
-                        "paid" | "detail-kind" => {
+                        "paid" | "turn-paid" | "detail-kind" => {
                             claim["generation"] =
                                 serde_json::to_value(devkey_cloud::grants::Generation {
                                     model: "demo-model".into(),
@@ -300,16 +349,20 @@ fn listed(fault: &'static str) -> Result<(Headless, Arc<StubNetwork>)> {
     app.press(START).unwrap();
     app.wait_for(LIST).unwrap();
     assert_eq!(network.requests().len(), 4);
-    assert_eq!(app.shows(PAID), fault == "paid");
-    app.press(if fault == "paid" { PAID } else { LIST })
-        .unwrap();
+    assert_eq!(app.shows(PAID), matches!(fault, "paid" | "turn-paid"));
+    app.press(if matches!(fault, "paid" | "turn-paid") {
+        PAID
+    } else {
+        LIST
+    })
+    .unwrap();
     Ok((app, network))
 }
 
 #[test]
 fn selecting_the_second_cloud_entry_reads_only_that_ticket_before_review() -> Result<()> {
     for fault in ["catalog", "paid"] {
-        let paid = fault == "paid";
+        let paid = matches!(fault, "paid" | "turn-paid");
         let (mut app, network) = listed(fault)?;
         app.wait_for(&second(paid)).unwrap();
         assert_eq!(network.requests().len(), 5);
@@ -462,7 +515,7 @@ fn only_a_confirmed_decision_signs_the_selected_cloud_entry() -> Result<()> {
         ("paid", "拒绝申请", "确认签名拒绝", "已拒绝计费生成。"),
     ] {
         let (mut app, network) = listed(fault)?;
-        let label = second(fault == "paid");
+        let label = second(matches!(fault, "paid" | "turn-paid"));
         app.wait_for(&label).unwrap();
         app.press(&label).unwrap();
         app.wait_for(action).unwrap();
@@ -479,6 +532,99 @@ fn only_a_confirmed_decision_signs_the_selected_cloud_entry() -> Result<()> {
                 .iter()
                 .any(|s| s.contains("PRIVATE-CANARY"))
         );
+    }
+    Ok(())
+}
+
+const NEXT_PAGE: &str = "下一页申请";
+const PREVIOUS_PAGE: &str = "上一页申请";
+
+#[test]
+fn paging_both_queues_reloads_reversed_boundaries_and_reviews_the_exact_later_ticket() -> Result<()>
+{
+    for fault in ["turn-catalog", "turn-paid"] {
+        let paid = fault == "turn-paid";
+        let (mut app, network) = listed(fault)?;
+        let contains = |app: &Headless, n| app.screen().texts().iter().any(|s| s.contains(&id(n)));
+        app.wait_for(NEXT_PAGE).unwrap();
+        assert!(!app.shows(PREVIOUS_PAGE) && contains(&app, 40) && contains(&app, 47));
+        assert_eq!(network.requests().len(), 5);
+        app.press(NEXT_PAGE).unwrap();
+        app.wait_for(&second(paid)).unwrap();
+        assert!(!app.shows(NEXT_PAGE) && app.shows(PREVIOUS_PAGE) && !contains(&app, 47));
+        app.press(PREVIOUS_PAGE).unwrap();
+        app.wait_for(NEXT_PAGE).unwrap();
+        assert!(!app.shows(PREVIOUS_PAGE) && !contains(&app, 40) && contains(&app, 41));
+        assert!(!app.shows(&second(paid)));
+        app.press(NEXT_PAGE).unwrap();
+        app.wait_for(&second(paid)).unwrap();
+        assert_eq!(network.requests().len(), 8);
+        app.press(&second(paid)).unwrap();
+        app.wait_for("拒绝申请").unwrap();
+        assert!(!app.shows(PREVIOUS_PAGE) && !app.shows(NEXT_PAGE));
+        app.press("拒绝申请").unwrap();
+        app.press("确认签名拒绝").unwrap();
+        app.wait_for(if paid {
+            "已拒绝计费生成。"
+        } else {
+            "已拒绝此模型申请。"
+        })
+        .unwrap();
+        assert_eq!(network.requests().len(), 10);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_page_transitions_discard_both_pages_without_fallback() -> Result<()> {
+    for fault in [
+        "turn-boundary",
+        "turn-back",
+        "turn-position",
+        "turn-direction",
+        "turn-more",
+        "turn-replay",
+        "turn-denied",
+        "turn-delay",
+    ] {
+        let (mut app, network) = listed(fault)?;
+        app.wait_for(NEXT_PAGE).unwrap();
+        app.press(NEXT_PAGE).unwrap();
+        if fault == "turn-delay" {
+            app.fast_forward(Duration::from_secs(10)).unwrap()
+        }
+        app.wait_for("未能核实列表，申请可能已变化。请重新汇总。")
+            .unwrap();
+        assert!(!app.shows(&second(false)) && !app.shows(PREVIOUS_PAGE) && !app.shows(NEXT_PAGE));
+        assert!(!app.screen().texts().iter().any(|s| s.contains(&id(47))));
+        assert_eq!(network.requests().len(), 6);
+    }
+    Ok(())
+}
+
+#[test]
+fn paging_never_extends_the_original_snapshot_or_restarts_after_interruption() -> Result<()> {
+    for reason in ["close", "background", "timeout", "visible"] {
+        let (mut app, network) = listed(if reason == "visible" {
+            "turn-catalog"
+        } else {
+            "turn-delay"
+        })?;
+        app.wait_for(NEXT_PAGE).unwrap();
+        app.fast_forward(Duration::from_secs(58)).unwrap();
+        app.press(NEXT_PAGE).unwrap();
+        if reason == "visible" {
+            app.wait_for(&second(false)).unwrap()
+        }
+        match reason {
+            "background" => background_and_return(&mut app),
+            "close" => app.press("关闭申请列表").unwrap(),
+            _ => (),
+        }
+        app.fast_forward(Duration::from_secs(10)).unwrap();
+        assert!(!app.shows(&second(false)) && !app.shows(NEXT_PAGE) && !app.shows(PREVIOUS_PAGE));
+        assert!(!app.shows("关闭申请列表") && !app.shows("拒绝申请"));
+        assert_eq!(network.requests().len(), 6);
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! The summary stores no tickets until the user requests one queue.
 //! A row is only a locator. Opening it always requires a fresh account read.
 use super::*;
-use devkey_cloud::grants::summary::{Entry, PAGE_SIZE};
+use devkey_cloud::grants::summary::{Entry, PAGE_SIZE, Position, Window};
 use nsh_core::time::Instant;
 
 #[derive(Clone, PartialEq)]
@@ -12,10 +12,46 @@ struct Binding {
     queues: Vec<Queue>,
 }
 
+#[derive(Clone, PartialEq)]
+struct Links {
+    queue: Queue,
+    previous: Option<Position>,
+    next: Option<Position>,
+}
+
+impl Links {
+    // Keep only two boundaries. Going back also performs a fresh read.
+    fn from_window(window: &Window) -> Self {
+        let (earlier, later) = match window.position {
+            Position::Before { .. } => (window.more, true),
+            Position::After { .. } => (true, window.more),
+            _ => (false, window.more),
+        };
+        let entries = &window.page.entries;
+        let previous = entries
+            .first()
+            .filter(|_| earlier)
+            .map(|e| Position::Before {
+                issued: e.issued,
+                device: e.device.clone(),
+            });
+        let next = entries.last().filter(|_| later).map(|e| Position::After {
+            issued: e.issued,
+            device: e.device.clone(),
+        });
+        Self {
+            queue: window.page.queue,
+            previous,
+            next,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Listing {
     binding: Signal<Option<Binding>>,
     rows: Signal<Vec<(Queue, Entry)>>,
+    links: Signal<Option<Links>>,
     pending: Signal<bool>,
     note: Signal<String>,
     task: Stored<Option<Spawned<()>>>,
@@ -26,6 +62,7 @@ impl Listing {
         Self {
             binding: signal(None),
             rows: signal(vec![]),
+            links: signal(None),
             pending: signal(false),
             note: signal(String::new()),
             task: stored(None),
@@ -49,6 +86,7 @@ impl Listing {
         if let Some(task) = self.task.replace(None) {
             task.cancel()
         }
+        self.links.set(None);
         self.pending.set(false);
         self.rows.set(vec![]);
         self.note.set(String::new());
@@ -73,7 +111,7 @@ impl Listing {
                 && Book::load().is_ok_and(|book| book == b.original)
         })
     }
-    fn load(self, overview: Overview, queue: Queue) {
+    fn load(self, overview: Overview, queue: Queue, position: Position) {
         if self.pending.get() {
             return;
         }
@@ -87,7 +125,7 @@ impl Listing {
         let until = (now() + PER_SITE).min(binding.expires);
         let task = overview.owner.run(|| {
             spawn(async move {
-                let result = wait::bounded(binding.reader.list(queue), until).await;
+                let result = wait::bounded(binding.reader.list(queue, position), until).await;
                 if self.checked(overview, queue).as_ref() != Some(&binding) {
                     self.pending.set(false);
                     self.rows.set(vec![]);
@@ -95,9 +133,11 @@ impl Listing {
                     return;
                 }
                 self.pending.set(false);
-                if let Some(Ok(entries)) = result.filter(|_| now() < until) {
+                if let Some(Ok(window)) = result.filter(|_| now() < until) {
+                    self.links.set(Some(Links::from_window(&window)));
+                    let entries = window.page.entries;
                     self.note.set(format!(
-                        "本次列出 {} 笔，按发起时间排序。点选一笔重新读取详情。",
+                        "本页 {} 笔，按发起时间排序。翻页会重新查询，点选一笔读取详情。",
                         entries.len()
                     ));
                     self.rows
@@ -141,7 +181,7 @@ impl Listing {
                         .p_3()
                         .rounded(px(10.))
                         .bg(move || theme().background)
-                        .on_press(move || self.load(overview, queue))
+                        .on_press(move || self.load(overview, queue, Position::First {}))
                         .child(text(label))
                 },
             ));
@@ -179,6 +219,37 @@ impl Listing {
                         .on_press(move || {
                             if let Some(row) = &row {
                                 self.open(overview, accounts, i, row)
+                            }
+                        })
+                        .child(text(label))
+                },
+            ));
+        }
+        for (previous, label) in [(true, "上一页申请"), (false, "下一页申请")] {
+            let target = move || {
+                self.links.with(|links| {
+                    let links = links.as_ref()?;
+                    let position = if previous {
+                        links.previous.clone()
+                    } else {
+                        links.next.clone()
+                    }?;
+                    Some((links.queue, position))
+                })
+            };
+            panel = panel.child(when(
+                move || target().is_some(),
+                move || {
+                    let shown = target();
+                    button()
+                        .p_3()
+                        .rounded(px(10.))
+                        .bg(move || theme().background)
+                        .on_press(move || {
+                            if let Some((queue, ref position)) = shown
+                                && target() == shown
+                            {
+                                self.load(overview, queue, position.clone());
                             }
                         })
                         .child(text(label))

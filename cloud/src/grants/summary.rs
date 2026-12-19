@@ -60,6 +60,8 @@ pub const PAGE_SIZE: usize = 8;
 #[serde(deny_unknown_fields)]
 pub struct ListRequest {
     pub list_nonce: String,
+    #[serde(default, skip_serializing_if = "Position::legacy")]
+    pub position: Position,
 }
 impl ListRequest {
     pub fn parse(body: &[u8]) -> Option<Self> {
@@ -67,7 +69,7 @@ impl ListRequest {
             return None;
         }
         let value: Self = serde_json::from_slice(body).ok()?;
-        id(&value.list_nonce).then_some(value)
+        (id(&value.list_nonce) && value.position.valid()).then_some(value)
     }
 }
 
@@ -118,6 +120,77 @@ impl Page {
     }
 }
 
+/// Strict ordering by issue time and device within a single owner.
+/// The boundary need no longer exist. It has no effect on authorization.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "direction", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Position {
+    #[default]
+    #[serde(skip)]
+    Legacy,
+    First {},
+    After {
+        issued: u64,
+        device: String,
+    },
+    Before {
+        issued: u64,
+        device: String,
+    },
+}
+impl Position {
+    pub fn legacy(&self) -> bool {
+        matches!(self, Self::Legacy)
+    }
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Legacy | Self::First {} => true,
+            Self::After { issued, device } | Self::Before { issued, device } => {
+                *issued > 0 && *issued < 9007199254740991 && id(device)
+            }
+        }
+    }
+    pub fn allows(&self, e: &Entry) -> bool {
+        let key = (e.issued, &e.device);
+        match self {
+            Self::Legacy | Self::First {} => true,
+            Self::After { issued, device } => key > (*issued, device),
+            Self::Before { issued, device } => key < (*issued, device),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Window {
+    pub page: Page,
+    pub position: Position,
+    // At least one further row in the requested direction at query time.
+    pub more: bool,
+}
+impl Window {
+    pub fn matches(
+        &self,
+        query: &ListRequest,
+        owner: &str,
+        label: &str,
+        queue: Queue,
+        at: u64,
+    ) -> bool {
+        let p = &self.page;
+        !query.position.legacy()
+            && query.position.valid()
+            && self.position == query.position
+            && p.valid(at)
+            && p.owner == owner
+            && p.session_id == label
+            && p.queue == queue
+            && p.list_nonce == query.list_nonce
+            && (!self.more || p.entries.len() == PAGE_SIZE)
+            && p.entries.iter().all(|e| query.position.allows(e))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,7 +232,10 @@ mod tests {
     fn page_is_bounded_ordered_and_unambiguous() {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
         let id = |b: u8| B64.encode([b; 32]);
-        let query = ListRequest { list_nonce: id(0) };
+        let query = ListRequest {
+            list_nonce: id(0),
+            position: Position::Legacy,
+        };
         assert!(ListRequest::parse(&serde_json::to_vec(&query).unwrap()).is_some());
         for bad in [
             json!([id(0)]),
@@ -201,5 +277,75 @@ mod tests {
         assert!(!page.valid(at));
         page.entries.clear();
         assert!(!page.valid(at));
+    }
+
+    #[test]
+    fn paged_reads_bind_direction_and_preserve_legacy_first_page() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+        let id = |b: u8| B64.encode([b; 32]);
+        let at = 1800000000;
+        let owner = id(30);
+        let label = B64.encode([42; 16]);
+        let legacy = json!({"list_nonce":id(9)});
+        let old = ListRequest::parse(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(old.position.legacy());
+        assert_eq!(serde_json::to_value(&old).unwrap(), legacy);
+        for position in [
+            json!({"direction":"legacy"}),
+            json!(null),
+            json!({"direction":"first","device":id(3)}),
+            json!({"direction":"before","issued":9007199254740991u64,"device":id(3)}),
+            json!({"direction":"after","issued":1,"device":""}),
+        ] {
+            let query = json!({"list_nonce":id(9),"position":position});
+            assert!(ListRequest::parse(&serde_json::to_vec(&query).unwrap()).is_none());
+        }
+        let query = ListRequest {
+            list_nonce: id(9),
+            position: Position::After {
+                issued: at - 8,
+                device: id(0),
+            },
+        };
+        let mut reply = Window {
+            page: Page {
+                owner: owner.clone(),
+                session_id: label.clone(),
+                list_nonce: id(9),
+                queue: Queue::Catalog,
+                entries: (1..=PAGE_SIZE as u8)
+                    .map(|i| Entry {
+                        ticket: id(i + 10),
+                        device: id(i),
+                        issued: at - 8 + u64::from(i),
+                    })
+                    .collect(),
+            },
+            position: query.position.clone(),
+            more: true,
+        };
+        let matches =
+            |w: &Window, q: &ListRequest| w.matches(q, &owner, &label, Queue::Catalog, at);
+        assert!(matches(&reply, &query));
+        assert!(serde_json::to_vec(&reply).unwrap().len() <= 2048);
+        assert!(!matches(&reply, &old));
+        reply.page.entries[0].issued = at - 8;
+        assert!(matches(&reply, &query)); // same second, strictly greater device
+        reply.page.entries[0].device = id(0);
+        assert!(!matches(&reply, &query));
+        let before = ListRequest {
+            list_nonce: id(9),
+            position: Position::Before {
+                issued: at,
+                device: id(8),
+            },
+        };
+        reply.position = before.position.clone();
+        assert!(!matches(&reply, &before));
+        reply.page.entries.pop();
+        assert!(!matches(&reply, &before)); // cannot signal more on a short page
+        reply.more = false;
+        assert!(matches(&reply, &before));
+        assert!(!matches(&reply, &query));
     }
 }

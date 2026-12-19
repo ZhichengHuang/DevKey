@@ -71,7 +71,7 @@ pub(super) async fn list(
     resource: Option<&str>,
     request: crate::grants::summary::ListRequest,
 ) -> Result<Response> {
-    use crate::grants::summary::{Entry, PAGE_SIZE, Page};
+    use crate::grants::summary::{Entry, PAGE_SIZE, Page, Position, Window};
     #[derive(Deserialize)]
     struct Row {
         owner: String,
@@ -79,30 +79,59 @@ pub(super) async fn list(
         ticket: String,
         issued: u64,
     }
-    let limit = PAGE_SIZE as f64;
-    let (queue, stmt) = if let Some(resource) = resource {
-        (Queue::Catalog,db.prepare(
-            "SELECT g.owner,g.device,g.ticket,g.issued FROM sessions s
-             JOIN accounts a ON a.id=s.owner JOIN catalog_grants g ON g.owner=s.owner
-             JOIN devices d ON d.owner=g.owner AND d.device=g.device
-             WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
-               AND a.disabled=0 AND d.revoked=0 AND g.state='pending' AND g.resource=?2
-               AND g.issued<=unixepoch() AND g.expires>unixepoch()
-             ORDER BY g.issued,g.device LIMIT ?3"
-        ).bind(&[hash.into(),resource.into(),limit.into()])?)
+    // Only fixed SQL fragments are selected here. All caller values are bound.
+    let (queue, source, access, extra) = if resource.is_some() {
+        (Queue::Catalog, "catalog_grants", "", "AND g.resource=?5")
     } else {
-        (Queue::Paid,db.prepare(
-            "SELECT g.owner,g.device,g.ticket,g.issued FROM sessions s
-             JOIN accounts a ON a.id=s.owner JOIN review_requests g ON g.owner=s.owner
-             JOIN devices d ON d.owner=g.owner AND d.device=g.device
-             JOIN review_access x ON x.owner=g.owner AND x.device=g.device
-             WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
-               AND a.disabled=0 AND d.revoked=0 AND x.enabled=1 AND g.state='pending'
-               AND g.issued<=unixepoch() AND g.expires>unixepoch()
-             ORDER BY g.issued,g.device LIMIT ?2"
-        ).bind(&[hash.into(),limit.into()])?)
+        (
+            Queue::Paid,
+            "review_requests",
+            "JOIN review_access x ON x.owner=g.owner AND x.device=g.device",
+            "AND x.enabled=1",
+        )
     };
-    let rows = stmt.all().await?.results::<Row>()?;
+    let backwards = matches!(request.position, Position::Before { .. });
+    let (comparison, order) = if backwards {
+        ("<", "DESC")
+    } else {
+        (">", "ASC")
+    };
+    let (issued, device) = match &request.position {
+        Position::First {} | Position::Legacy => (0, ""),
+        Position::After { issued, device } | Position::Before { issued, device } => {
+            (*issued, device.as_str())
+        }
+    };
+    let sql = format!(
+        "SELECT g.owner,g.device,g.ticket,g.issued FROM sessions s
+         JOIN accounts a ON a.id=s.owner JOIN {source} g ON g.owner=s.owner {access}
+         JOIN devices d ON d.owner=g.owner AND d.device=g.device
+         WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
+           AND a.disabled=0 AND d.revoked=0 AND g.state='pending' {extra}
+           AND g.issued<=unixepoch() AND g.expires>unixepoch()
+           AND (g.issued,g.device) {comparison} (?2,?3)
+         ORDER BY g.issued {order},g.device {order} LIMIT ?4"
+    );
+    let mut params = vec![
+        hash.into(),
+        (issued as f64).into(),
+        device.into(),
+        ((PAGE_SIZE + 1) as f64).into(),
+    ];
+    if let Some(resource) = resource {
+        params.push(resource.into())
+    }
+    let mut rows = db
+        .prepare(&sql)
+        .bind(&params)?
+        .all()
+        .await?
+        .results::<Row>()?;
+    let more = rows.len() > PAGE_SIZE;
+    rows.truncate(PAGE_SIZE);
+    if backwards {
+        rows.reverse()
+    }
     let Some(first) = rows.first() else {
         return denied();
     };
@@ -126,5 +155,13 @@ pub(super) async fn list(
     if !page.valid(catalog::timestamp()) {
         return denied();
     }
-    Response::from_json(&page)
+    if request.position.legacy() {
+        Response::from_json(&page)
+    } else {
+        Response::from_json(&Window {
+            page,
+            position: request.position,
+            more,
+        })
+    }
 }

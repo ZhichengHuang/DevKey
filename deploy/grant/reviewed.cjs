@@ -173,11 +173,47 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
                 }
               };
               await list(200);
+              const original={device:c.device,ticket:c.ticket,issued:c.issued};
+              const more=async(position,status,entries=[original],hasMore=false)=>{
+                const list_nonce=b64(randomBytes(32));
+                const reply=await post("streams/next",{list_nonce,position},true,status);
+                assert(!reply.body.includes(prompt));
+                if(status===200){
+                  const session_id=b64(Buffer.from(hash("devkey.session.label.v1\0",site,"\0",Buffer.from(session_hash,"base64url")),"base64url").subarray(0,16));
+                  const page={owner,session_id,list_nonce,queue:"paid",entries};
+                  assert.deepEqual(JSON.parse(reply.body),{page,position,more:hasMore});
+                }
+              };
+              await more({direction:"first"},200);
+              for(const [direction,delta] of [["before",1],["after",-1]]){
+                await more({direction,device:c.device,issued:c.issued+delta},200);
+                await more({direction,device:c.device,issued:c.issued},403);
+              }
+              // Independent metadata-only rows must not trigger full review or provider egress.
+              const earlier=[];
+              for(let i=0;i<9;i++){
+                const device=b64(randomBytes(32)),ticket=b64(randomBytes(32)),issued=c.issued-10+i;
+                await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,device,"fixture").run();
+                await db.prepare("INSERT INTO review_access(owner,device,enabled) VALUES(?,?,1)").bind(owner,device).run();
+                await db.prepare(`INSERT INTO review_requests(owner,device,ticket,resource,issued,expires,state)
+                  VALUES(?1,?2,?3,?4,?5,?5+180,'pending')`).bind(owner,device,ticket,resource,issued).run();
+                earlier.push({device,ticket,issued});
+              }
+              await more({direction:"first"},200,earlier.slice(0,8),true);
+              const anchor=(direction,{device,issued})=>({direction,device,issued});
+              await more(anchor("after",earlier[7]),200,[earlier[8],original]);
+              await more(anchor("before",original),200,earlier.slice(1),true);
+              await db.prepare("UPDATE review_access SET enabled=0 WHERE device=?").bind(earlier[8].device).run();
+              await more(anchor("after",earlier[7]),200);
+              await db.prepare("DELETE FROM devices WHERE owner=? AND public_key='fixture'").bind(owner).run();
+              assert.equal(calls,0);
               await post("streams/next",{list_nonce:b64(randomBytes(32)),ticket:c.ticket},true,403);
               await post("streams/next",{count_nonce:b64(randomBytes(32)),ticket:c.ticket},true,403);
               await db.prepare("UPDATE review_access SET enabled=0").run();
               await summary(0);
               await list(403);
+              await more({direction:"first"},403);
+              console.log("Verified both paid inbox page boundaries and access revocation.");
               await db.prepare("UPDATE review_access SET enabled=1").run();
               // Reject a legacy row, altered ciphertext, and a swapped lookup.
               const edit=async(value,digest)=>db.prepare("UPDATE review_requests SET details=?, resource=?")

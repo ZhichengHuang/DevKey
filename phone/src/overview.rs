@@ -332,8 +332,10 @@ impl Overview {
                     move || text(move || self.cloud.get()),
                 ))
                 .child(
-                    text("仅统计当前账号。可列出每类最早 8 笔，点选后到账号页重新核对正文。")
-                        .text_color(move || theme().muted_foreground),
+                    text(
+                        "仅统计当前账号。可按时间翻页，每页最多 8 笔，点选后到账号页重新核对正文。",
+                    )
+                    .text_color(move || theme().muted_foreground),
                 )
                 .child(self.listing.view(self, accounts))
         };

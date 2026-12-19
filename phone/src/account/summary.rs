@@ -2,7 +2,7 @@
 //! A stored reader cannot prolong a login or redirect its credentials.
 use super::*;
 use devkey_cloud::{
-    grants::summary::{CountRequest, Entry, ListRequest, Page, Queue, Snapshot},
+    grants::summary::{CountRequest, Entry, ListRequest, Position, Queue, Snapshot, Window},
     sessions::session_id,
 };
 use std::rc::Weak;
@@ -65,27 +65,23 @@ impl Reader {
         ensure!(snapshot.matches(&owner, &label, queue, &query));
         Ok(snapshot.waiting)
     }
-    pub(crate) async fn list(&self, queue: Queue) -> Result<Vec<Entry>> {
+    pub(crate) async fn list(&self, queue: Queue, position: Position) -> Result<Window> {
         let query = ListRequest {
             list_nonce: nonce()?,
+            position,
         };
         let (owner, label, body) = self.request(queue, serde_json::to_vec(&query)?).await?;
-        let page: Page = serde_json::from_str(&body)?;
-        // Serde can otherwise accept positional arrays as struct fields.
+        let window: Window = serde_json::from_str(&body)?;
         let shape: serde_json::Value = serde_json::from_str(&body)?;
         ensure!(
-            shape["entries"]
-                .as_array()
-                .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object))
+            shape["position"].is_object()
+                && shape["page"].is_object()
+                && shape["page"]["entries"]
+                    .as_array()
+                    .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object))
         );
-        ensure!(
-            page.valid(now())
-                && page.owner == owner
-                && page.session_id == label
-                && page.queue == queue
-                && page.list_nonce == query.list_nonce
-        );
-        Ok(page.entries)
+        ensure!(window.matches(&query, &owner, &label, queue, now()));
+        Ok(window)
     }
     pub(crate) fn open(&self, panel: Panel, queue: Queue, entry: Entry) {
         if self.current(panel)

@@ -279,6 +279,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::reader::paste::stale_paste_cannot_display_a_similar_request \
       tests::reader::foreground_background_clears_controls_until_explicit_refresh \
       tests::reader::foreground_background_keeps_sent_decision_and_revocation_available \
+      tests::reader::combined::paging_both_queues_reloads_reversed_boundaries_and_reviews_the_exact_later_ticket \
+      tests::reader::combined::invalid_page_transitions_discard_both_pages_without_fallback \
+      tests::reader::combined::paging_never_extends_the_original_snapshot_or_restarts_after_interruption \
       tests::reader::combined::only_a_confirmed_decision_signs_the_selected_cloud_entry \
       tests::reader::combined::selecting_the_second_cloud_entry_reads_only_that_ticket_before_review \
       tests::reader::combined::changed_cloud_entries_never_fall_back_to_the_queue_head \
@@ -437,12 +440,15 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::page_is_bounded_ordered_and_unambiguous ... ok' "$work/tests.log"
+    grep -Fxq 'test grants::summary::tests::paged_reads_bind_direction_and_preserve_legacy_first_page ... ok' "$work/tests.log"
+    grep -Fxq 'Verified 20 catalog page requests with changing membership.' "$work/grants.log"
     grep -Fxq 'Verified 15 isolated catalog inbox requests.' "$work/grants.log"
     grep -Fxq 'Verified 15 scoped catalog count requests.' "$work/grants.log"
     grep -Fxq 'Verified 123 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
+    grep -Fxq 'Verified both paid inbox page boundaries and access revocation.' "$work/paid-review.log"
     grep -Fxq 'Verified paid inbox metadata isolation before full review.' "$work/paid-review.log"
     grep -Fxq 'Verified scoped paid counts without opening review details.' "$work/paid-review.log"
     grep -Fxq 'Verified encrypted D1 review and rejection of plaintext, tampered and swapped rows.' "$work/paid-review.log"

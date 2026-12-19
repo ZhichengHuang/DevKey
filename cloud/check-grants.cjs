@@ -94,7 +94,7 @@ async function run(){
     assert.equal(reply.status,404);
   }finally{await legacy.dispose()}
   const mf=new Miniflare(options(root,{...bindings,GRANT_WATCH:"catalog-test"},opts));
-  let count=0,counts=0,pages=0;
+  let count=0,counts=0,pages=0,windows=0;
   try{
     const db=await mf.getD1Database("DB");
     for(const name of readdirSync(resolve(root,"migrations")).sort()){
@@ -106,10 +106,12 @@ async function run(){
     const add=(owner,agent)=>db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner.id,agent.device,agent.pub).run();
     async function call(path,data,session,status=200){
       const headers={"content-type":"application/json","cf-connecting-ip":path==="watch"?"192.0.2.4":path==="status"?"192.0.2.2":path==="next"?"192.0.2.3":"192.0.2.1"};
+      if(Object.hasOwn(data,"position"))headers["cf-connecting-ip"]="192.0.2.5";
       if(session)headers.authorization="Bearer "+session.secret;
       const url=site+"/v1/"+(path==="session"||path==="logout"?path:"grants/"+path);
       const reply=await mf.dispatchFetch(url,{method:"POST",headers,body:JSON.stringify(data)});
-      if(Object.hasOwn(data,"list_nonce"))pages++;
+      if(Object.hasOwn(data,"position"))windows++;
+      else if(Object.hasOwn(data,"list_nonce"))pages++;
       else if(Object.hasOwn(data,"count_nonce"))counts++;
       else count++;
       assert.equal(reply.headers.get("cache-control"),"no-store");
@@ -304,8 +306,10 @@ async function run(){
       await call("collect",r.pickup,null,403);
     }
     const batch=[];
-    for(let i=0;i<10;i++){
+    const issued=now()-15;
+    for(let i=0;i<18;i++){
       const device=user(),r=request(alice,device);
+      r.claim.issued=issued;
       await add(alice,device);
       await db.prepare(`INSERT INTO catalog_grants(owner,device,ticket,resource,issued,expires,state)
         SELECT owner,?1,?2,resource,?3,?3+180,'pending' FROM catalog_grants WHERE owner=?4 AND device=?5`)
@@ -313,6 +317,37 @@ async function run(){
       batch.push(r.claim);
     }
     await page(sa,alice,batch);
+    const all=batch.map(({ticket,device,issued})=>({ticket,device,issued})).sort((a,b)=>a.device<b.device?-1:1);
+    const firstPage={direction:"first"};
+    const boundary=(direction,{issued,device})=>({direction,issued,device});
+    const readPage=async(position,entries,more)=>{
+      const query={...list(),position};
+      const page={owner:alice.id,session_id:sa.label,list_nonce:query.list_nonce,queue:"catalog",entries};
+      assert.deepEqual(await call("next",query,sa),{page,position,more});
+    };
+    await readPage(firstPage,all.slice(0,8),true);
+    const next=boundary("after",all[7]);
+    await readPage(next,all.slice(8,16),true);
+    await readPage(boundary("after",all[15]),all.slice(16),false);
+    await readPage(boundary("before",all[16]),all.slice(8,16),true);
+    await readPage(boundary("before",all[8]),all.slice(0,8),false);
+    // Both a prior row and the cursor itself disappear before the next read.
+    await db.prepare("UPDATE devices SET revoked=1 WHERE owner=?1 AND device=?2").bind(alice.id,all[0].device).run();
+    await db.prepare("UPDATE catalog_grants SET issued=unixepoch()-180,expires=unixepoch() WHERE owner=?1 AND device=?2")
+      .bind(alice.id,all[7].device).run();
+    await readPage(next,all.slice(8,16),true);
+    await readPage(boundary("before",all[8]),all.slice(1,7),false);
+    // Newer row sorts after all prior same-second requests even if its device sorts first.
+    await db.prepare("UPDATE catalog_grants SET issued=?1,expires=?1+180 WHERE owner=?2 AND device=?3")
+      .bind(issued+1,alice.id,all[1].device).run();
+    await readPage(boundary("after",all[15]),[...all.slice(16),{...all[1],issued:issued+1}],false);
+    for(const position of [null,"first",{},[next],{...next,device:""},{...next,issued:-1},{...next,issued:0},
+        {...next,direction:"jump"},{...next,owner:bob.id},{...firstPage,device:all[0].device}]){
+      await call("next",{...list(),position},sa,403);
+    }
+    await call("next",{...list(),position:next},null,403);
+    await call("next",{...list(),position:next},sb,403);
+    console.log("Verified "+windows+" catalog page requests with changing membership.");
     console.log("Verified "+pages+" isolated catalog inbox requests.");
     const rows=JSON.stringify((await db.prepare("SELECT * FROM catalog_grants").all()).results);
     assert(!rows.includes("sk1.")&&!rows.includes(a.pickup.secret)&&!rows.includes(sa.secret));
