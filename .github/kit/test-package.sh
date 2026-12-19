@@ -428,6 +428,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
         live::tests::live_checks_require_exact_signed_scope_deadline_and_fresh_challenge; do
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
+    python3 -I checks/shipkey-issuer.py --check-fixture
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"
     grep -Fxq 'Verified 15 scoped catalog count requests.' "$work/grants.log"

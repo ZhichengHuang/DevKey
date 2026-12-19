@@ -1,4 +1,5 @@
 """Run from trusted DevKey source. Pass trusted ShipKey checkout, accounts and edge package dirs.
+Use --check-fixture to check the local fixture only.
 Node 24, NODE_PATH containing miniflare@5.20261208.1. No external provider used.
 """
 import hashlib
@@ -7,17 +8,22 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__ or len(sys.argv) != 4:
+fixture_only = sys.argv[1:] == ["--check-fixture"]
+if not __debug__ or (not fixture_only and len(sys.argv) != 4):
     sys.exit(__doc__)
 
-upstream, accounts, edge = (Path(a).resolve(strict=True) for a in sys.argv[1:])
 def verified(name, expected):
     data = Path(name).read_bytes()
     if hashlib.sha256(data).hexdigest() != expected:
         raise SystemExit(f"Unexpected input digest for {name}. Review the source before updating its pin.")
     return data.decode()
 
-source = verified("cloud/check-grants.cjs", "e94df6eae70eb8318b7c5a40b4db51bef6a1ac09ec71c1dea4c70fbbd3573283")
+source = verified("cloud/check-grants.cjs", "0ea2abeaceef51045d6dbefbfa7d962a26cd54f386b52d666e31ac74547324d0")
+if fixture_only:
+    print("Verified the pinned local catalog fixture.")
+    sys.exit(0)
+
+upstream, accounts, edge = (Path(a).resolve(strict=True) for a in sys.argv[1:])
 token = verified(upstream / "packages/gateway/src/token.ts",
                  "4f99f0aeaa53eda384ed981c150853d5575fe828abf5cd660fbb78eda61c4a77")
 extra = """
@@ -77,6 +83,7 @@ with tempfile.TemporaryDirectory() as directory:
                                 stdout=subprocess.PIPE, text=True, timeout=90)
         lines = result.stdout.splitlines()
         assert lines.count(f"ShipKey 5f0f7d6 checked seven grant cases for {provider}") == 1
+        assert lines.count("Verified 15 scoped catalog count requests.") == 1
         assert lines.count("Verified 123 isolated account and catalog grant requests.") == 1
         print(result.stdout, end="", flush=True)
     print("Verified 42 ShipKey grant checks across six providers.")
