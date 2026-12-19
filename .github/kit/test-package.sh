@@ -890,6 +890,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       lost_round_baseline_cannot_revive_after_settings_or_audit_recover \
       round_readback_distinguishes_history_from_current_baseline_and_permission \
       round_readback_rechecks_wake_expiry_and_journal_after_os_read \
+      network_probe::recovery::tests::only_distinct_live_rounds_can_be_recorded \
+      network_probe::recovery::tests::stale_refusals_require_an_explicit_reply_and_a_matching_final_round \
+      network_probe::recovery::tests::denial_requires_a_zero_attempt_report_without_a_round \
       checks::ambiguous_round_stops_before_next_enable_and_attempts_cleanup; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
@@ -923,6 +926,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tasks::tests::local_revoke_never_claims_success_for_other_or_inconsistent_receipts; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  grep -Fxq 'Codex acceptance: 20 final rounds, 10 stale round refusals and 5 denials verified.' "$work/codex.log"
   grep -Fxq 'Codex round recovery: only the last HTTPS round matched after finish.' "$work/codex.log"
   grep -Fxq 'Codex local revoke: VPN restored, later round refused and encrypted phone readback verified.' "$work/codex.log"
   echo 'Verified scoped Mac revocation and recovery without stopping unrelated tasks.'

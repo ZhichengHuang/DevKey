@@ -1158,7 +1158,7 @@ fn codex_discovers_and_calls_devkey() {
             ] {
                 let mut steps = Vec::new();
                 let mut binding = None;
-                Plan {
+                let evidence = Plan {
                     preview: true,
                     mac,
                     uid,
@@ -1229,6 +1229,19 @@ fn codex_discovers_and_calls_devkey() {
                         ]
                     );
                 }
+                let summary = evidence.verify(|| command(bin)).unwrap();
+                let attempts = match end {
+                    End::Deny => 0,
+                    End::Rounds => 3,
+                    _ => 1,
+                };
+                assert_eq!(
+                    summary,
+                    json!({
+                        "attempts":attempts,"confirmed":attempts>0,"roundMatched":attempts>0,
+                        "staleRoundsRejected":if attempts==3 {2} else {0}
+                    })
+                );
                 let (id, code) = binding.unwrap();
                 let report = recovery(&id, &code, end != End::Deny);
                 assert_eq!(report["operation"], target.operation());
@@ -1253,6 +1266,9 @@ fn codex_discovers_and_calls_devkey() {
             }
         }
 
+        println!(
+            "Codex acceptance: 20 final rounds, 10 stale round refusals and 5 denials verified."
+        );
         println!("Codex recovery: local readback verified after 25 simulated network tasks.");
 
         // Simulate losing local request state between two build steps.

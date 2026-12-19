@@ -6,7 +6,7 @@
 
 ## 先核对安装和测试条件
 
-1. 使用 macOS 14 或更新版本、稳定版 Rust、Xcode 及 Codex CLI。自动化使用 Codex 0.177.3。请在对应应用版本的可信源码根目录操作。验证包内为 DevKey/source。测试需使用支持 `mac_current_task` 和 `revokedByPhone` 的辅助程序及服务。
+1. 使用 macOS 14 或更新版本、稳定版 Rust、Xcode 及 Codex CLI。自动化使用 Codex 0.177.3。请在对应应用版本的可信源码根目录操作。验证包内为 DevKey/source。请同时更新 Mac 应用、辅助程序、系统服务和测试源码。验收需要 `mac_current_task`、`revokedByPhone` 和能明确拒绝旧轮次的 `check-network-recovery --round`。
 2. 按[发行检查](release.md)和[系统安装](install.md#系统模式的准入条件)完成签名、公证、装订和安装。应用固定在 /Applications/DevKey.app，应用及包内文件均应归 root 所有，管理员应先检查所有者、写权限和访问控制列表。系统服务目录为 /Library/DevKey。预览包缺少系统服务，无法通过检查。
 3. 用[已签名的 iPhone 真机应用](apple.md#iphone-真机)配对**系统模式**的 Mac ID 和公钥。按[加密桥说明](bridge.md)将测试域名的 HTTPS POST /devkey/v2 转发至 Mac 回环端口 8792。若已在桌面启用服务，勿再手动启动。确认手机刷新正常，结束其他任务。远程验收另需在手机使用蜂窝网络时复测。
 4. 用管理员批准的普通用户在 Mac 本机交互终端执行下列命令。将 Team ID 占位值换成你从开发者账户核实的十位标识。不要使用 sudo，也无需把私钥、密码或配对码传给脚本。
@@ -128,14 +128,18 @@ DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Carg
 
 ## 判断结果
 
-每轮需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。本版要求 reviewedBundle 为 true，代理目标还须 otherProxySettingsChecked 为 true。每次成功验收都应从 Baseline 开始，以 Restored 结束。两者之间的 observations 应按以下顺序出现。
+每项需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。核对 operation 和 end 与选定场景相符、preview 为 false、reviewedBundle 为 true。代理目标还须 otherProxySettingsChecked 为 true。observations 必须以 Baseline 开始、以 Restored 结束。下表给出中间阶段和 `recovery` 内四项核验值。
 
-| end | 中间核验阶段 |
-| --- | --- |
-| Deny | 无 |
-| Finish、Revoke | Approved、Applied |
-| Rounds | Approved、RoundApplied(1)、RoundRestored(1)、RoundApplied(2)、RoundRestored(2)、RoundApplied(3) |
-| BetweenRevoke | Approved、RoundApplied(1)、RoundRestored(1) |
+| end | 中间核验阶段 | attempts | staleRoundsRejected | roundMatched | confirmed |
+| --- | --- | --- | --- | --- | --- |
+| Deny | 无 | 0 | 0 | false | false |
+| Finish、Revoke | Approved、Applied | 1 | 0 | true | true |
+| Rounds | Approved、RoundApplied(1)、RoundRestored(1)、RoundApplied(2)、RoundRestored(2)、RoundApplied(3) | 3 | 2 | true | true |
+| BetweenRevoke | Approved、RoundApplied(1)、RoundRestored(1) | 1 | 0 | true | true |
+
+程序在每次确认启用后暂存不同的 roundCheck。轮次之间不应再有启用编号。Codex 结束后，程序用已检查的应用内辅助程序，以普通用户身份向系统服务[核对最后一轮的恢复](network.md#指定轮次核对恢复)。三轮场景还要求服务先明确拒绝前两个编号，再确认最后一轮。拒绝申请时没有任何启用，须查到 denied、零次尝试和 noRecord，且独立检查显示设置未变。此时两个 false 符合预期。
+
+核对参数可能短暂出现在本机进程列表中，结果摘要不含申请编号、核对码和轮次编号。无响应、命令异常、报告内容不符或遗漏旧轮次检查均不能通过。请按[失败或断线时](#失败或断线时)核查，勿自动重新申请或执行。
 
 记录源码版本、应用摘要、设备及系统版本、Codex 版本、网络类型、手机操作与恢复后的人工检查结果。只保存必要的脱敏信息。原始终端输出含本机和申请标识，请勿公开上传。
 

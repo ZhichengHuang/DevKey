@@ -462,11 +462,18 @@ fn paired_system_network() -> Result<()> {
             },
         ));
     });
-    result.context("Codex session unavailable")??;
+    let recovery = result
+        .context("Codex session unavailable")??
+        .verify(|| {
+            let mut helper = Command::new(Path::new(APP).join("Contents/Helpers/devkey"));
+            helper.env_clear();
+            helper
+        })
+        .context("本机恢复回执未通过核验。请核对原任务和系统设置，勿自动重发")?;
     println!(
         "{}",
         json!({"test":"installed-network-v1","preview":false,"operation":target.operation(),
-        "end":format!("{end:?}"),"observations":observations,
+        "end":format!("{end:?}"),"observations":observations,"recovery":recovery,
         "reviewedBundle":true,"otherProxySettingsChecked":checked.companions.applies(),"startedAt":start,"finishedAt":now()})
     );
     Ok(())
@@ -660,7 +667,9 @@ tool_timeout_sec = 60
                 |_,_| panic!("unexpected phone prompt"),
             );
             assert!(
-                result.unwrap_err().to_string().contains("preflight"),
+                result
+                    .err()
+                    .is_some_and(|e| e.to_string().contains("preflight")),
                 "{field}"
             );
         }
@@ -806,6 +815,8 @@ tool_timeout_sec = 60
             "wrong-target-id",
             "wrong-mode",
             "missing-readback",
+            "missing-pin",
+            "residual-pin",
             "wrong-round",
             "baseline-lost",
             "residual",
@@ -887,8 +898,12 @@ tool_timeout_sec = 60
                         if !applied && fault == "changed-history" {
                             history = json!({});
                         }
-                        json!({"preview":false,"grant":grant,"receipts":history,"networkConfirmed":applied || fault=="residual","appliedCallId":current,"secondsLeft":280,
-                        "lastRoundRestore":latest,"baselineConfirmed":!applied && fault!="baseline-lost"})
+                        let mut live = json!({"preview":false,"grant":grant,"receipts":history,"networkConfirmed":applied || fault=="residual","appliedCallId":current,"secondsLeft":280,
+                        "lastRoundRestore":latest,"baselineConfirmed":!applied && fault!="baseline-lost"});
+                        if (applied && fault != "missing-pin") || fault == "residual-pin" {
+                            live["roundCheck"] = json!(format!("nr1-{}", devkey::random()));
+                        }
+                        live
                     }
                     "mac_finish" => {
                         assert_eq!(args, json!({"id":scope.id}));
@@ -922,6 +937,12 @@ tool_timeout_sec = 60
             );
             assert_eq!(calls.last().unwrap(), "mac_finish", "{fault}");
             assert_eq!(observed.last(), Some(&Step::Restored), "{fault}");
+            if fault == "missing-pin" {
+                assert!(!observed.contains(&Step::RoundApplied(1)));
+            }
+            if fault == "residual-pin" {
+                assert!(!observed.contains(&Step::RoundRestored(1)));
+            }
             if matches!(fault, "not-phone" | "phone") {
                 assert!(observed.contains(&Step::RoundRestored(1)));
             }
@@ -1011,7 +1032,7 @@ tool_timeout_sec = 60
                         receipt
                     }
                     "mac_current_task" => {
-                        json!({"preview":false,"networkConfirmed":fault!="unconfirmed","appliedCallId":receipts.as_object().unwrap().keys().next(),
+                        json!({"preview":false,"networkConfirmed":fault!="unconfirmed","roundCheck":format!("nr1-{}",devkey::random()),"appliedCallId":receipts.as_object().unwrap().keys().next(),
                         "secondsLeft":295,"receipts":receipts,"grant":{
                         "state":"applied","scope":scope,"remaining":0,"networkRounds":false,"until":until,"revokedByPhone":false}})
                     }

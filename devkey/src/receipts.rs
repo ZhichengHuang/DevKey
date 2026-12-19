@@ -6,6 +6,7 @@ use devkey_protocol::receipt::{self, Confirmation, NetworkConfirmation, Progress
 use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, time::Instant};
 
+pub const RECOVERY_NOT_FOUND: &str = "no matching recent network decision";
 const CAPACITY: usize = 64;
 const TTL: u64 = 600;
 
@@ -191,9 +192,11 @@ impl<H: Handler> Manager<H> {
         at: u64,
         round: Option<(&str, &str)>,
     ) -> Result<RecoveryCheck> {
-        const MISSING: &str = "no matching recent network decision";
         self.tick(at);
-        ensure!(preview == (self.config.service == "preview"), MISSING);
+        ensure!(
+            preview == (self.config.service == "preview"),
+            RECOVERY_NOT_FOUND
+        );
         let expected = round.map(|(operation, pin)| (operation, round_digest(pin)));
         let lookup = |item: &&Decision| {
             item.id == id
@@ -211,24 +214,30 @@ impl<H: Handler> Manager<H> {
             .rev()
             .find(lookup)
             .and_then(|d| d.local.as_ref())
-            .context(MISSING)?
+            .context(RECOVERY_NOT_FOUND)?
             .1
             .clone();
         let readiness = self.network_readiness(&target);
         // The platform getter can block past the receipt's lifetime.
         self.recent.expire(self.handler.wall_time().max(at));
-        let item = self.recent.0.iter().rev().find(lookup).context(MISSING)?;
+        let item = self
+            .recent
+            .0
+            .iter()
+            .rev()
+            .find(lookup)
+            .context(RECOVERY_NOT_FOUND)?;
         let state = item
             .terminal
             .or_else(|| self.grants.get(id).map(|g| g.state))
-            .context(MISSING)?;
+            .context(RECOVERY_NOT_FOUND)?;
         Ok(RecoveryCheck {
             id: id.into(),
             check_code: code.into(),
             preview,
             operation: target.operation().into(),
             state: state.into(),
-            progress: item.network.context(MISSING)?,
+            progress: item.network.context(RECOVERY_NOT_FOUND)?,
             readiness,
             stopped: self.stopped,
             recovery_required: self.recovery_required(),

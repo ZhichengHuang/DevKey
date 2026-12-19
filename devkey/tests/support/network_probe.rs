@@ -1,9 +1,12 @@
 //! Exercise exactly one registered network operation. The isolated preview
 //! supplies test decisions. The installed-system path never signs anything.
+#[path = "network_probe/recovery.rs"]
+mod recovery;
 use super::client::Tool;
 use anyhow::{Context, Result, ensure};
 use devkey::{Scope, now, random};
 use devkey_protocol::{LEASE_SECONDS, MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
+pub use recovery::Recovery;
 use serde_json::{Value, json};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -81,7 +84,7 @@ impl Plan<'_> {
         base: i32,
         mut observe: impl FnMut(Step, Option<&Value>) -> Result<()>,
         mut prompt: impl FnMut(&Scope, &str),
-    ) -> Result<()> {
+    ) -> Result<Recovery> {
         let operation = self.target.operation();
         let resource = self.target.resource(self.preview);
         ensure!(self.target.valid(), "invalid target");
@@ -149,6 +152,8 @@ impl Plan<'_> {
         let mut seq = base + 2;
         // Only ever finish the verified task, even when an RPC panics.
         let mut finish_id = None;
+        let mut code = None;
+        let mut pins = Vec::new();
         let mut last_call = None;
         let attempt = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
             let proposed = tool(
@@ -180,6 +185,7 @@ impl Plan<'_> {
                 "unexpected approval scope"
             );
             finish_id = Some(scope.id.clone());
+            code = Some(scope.check_code());
             if self.end == End::Deny {
                 prompt(&scope, "deny");
                 return wait(tool, &scope, "waiting", "denied", scope.deadline, &mut seq)
@@ -265,6 +271,7 @@ impl Plan<'_> {
                             .is_some_and(|s| (1..=LEASE_SECONDS).contains(&s)),
                     "test setting or original receipt no longer confirmed"
                 );
+                recovery::record(&mut pins, &live)?;
                 observe(
                     if multiple {
                         Step::RoundApplied(round)
@@ -307,6 +314,7 @@ impl Plan<'_> {
                         && between["baselineConfirmed"] == true
                         && between.get("appliedCallId") == Some(&Value::Null)
                         && between["networkConfirmed"] == false
+                        && between.get("roundCheck").is_none()
                         && between["secondsLeft"]
                             .as_u64()
                             .is_some_and(|s| (1..=LEASE_SECONDS).contains(&s)),
@@ -348,6 +356,13 @@ impl Plan<'_> {
                 && done.get("appliedCallId") == Some(&json!(last_call.filter(|_| restore))),
             "wrong or incomplete network finish receipt"
         );
-        Ok(())
+        Ok(Recovery {
+            preview: self.preview,
+            operation: operation.into(),
+            end: self.end,
+            id: finish_id.context("missing request")?,
+            code: code.context("missing check code")?,
+            pins,
+        })
     }
 }

@@ -18,7 +18,7 @@ pub use discovery::{discovery_tool, system_capabilities};
 mod environments;
 pub mod issuer;
 mod receipts;
-pub use receipts::RecoveryCheck;
+pub use receipts::{RECOVERY_NOT_FOUND, RecoveryCheck};
 mod tickets;
 use devkey_protocol::catalog as models;
 use devkey_protocol::receipt;

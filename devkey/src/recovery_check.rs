@@ -67,6 +67,11 @@ pub fn inspect<H: Handler>(manager: &mut Manager<H>, req: &Value, at: u64) -> Re
 fn validate(req: &Value, mut reply: Value) -> Result<Value> {
     let bound = req.get("roundCheck").is_some();
     if bound {
+        // Distinguish an explicit negative answer from a failed exchange or
+        // an unrecognized response. Never pass arbitrary peer errors through.
+        if reply == json!({"error":devkey::RECOVERY_NOT_FOUND}) {
+            anyhow::bail!(devkey::RECOVERY_NOT_FOUND);
+        }
         ensure!(reply["result"]["operation"] == req["operation"], FAILED);
         let pin = reply
             .get_mut("result")
@@ -138,6 +143,23 @@ mod tests {
             assert!(parse(&bad_args, true).is_err());
         }
         let req = parse(&args, true).unwrap();
+        let missing = json!({"error":devkey::RECOVERY_NOT_FOUND});
+        assert_eq!(
+            validate(&req, missing.clone()).unwrap_err().to_string(),
+            devkey::RECOVERY_NOT_FOUND
+        );
+        for error in [
+            json!({"error":"private"}),
+            json!({"error":devkey::RECOVERY_NOT_FOUND,"extra":true}),
+        ] {
+            assert_eq!(validate(&req, error).unwrap_err().to_string(), FAILED);
+        }
+        assert_eq!(
+            validate(&parse(&args[..2], true).unwrap(), missing)
+                .unwrap_err()
+                .to_string(),
+            FAILED
+        );
         let reply = json!({"result":{"id":id,"checkCode":"ABCD-1234","preview":true,
             "operation":"network.vpn","roundCheck":pin,"state":"finished","readiness":"ready",
             "progress":{"attempt":2,"recovery":"restored"},"stopped":false,"recoveryRequired":false}});
