@@ -159,11 +159,12 @@ fn main() -> Result<()> {
         | "mac-candidate-check"
         | "mac-verify"
         | "mac-notarize"
+        | "mac-notary-status"
         | "mac-finalize" => Some(PathBuf::from(
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected preflight TARGET, mac, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-finalize APP"
+            "expected preflight TARGET, mac, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");
@@ -174,6 +175,10 @@ fn main() -> Result<()> {
     if mode == "mac-installed-check" {
         return distribution::installed::check(&distribution::expected_team()?);
     }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .canonicalize()?;
     if let Some(app) = input.as_deref() {
         match mode {
             "mac-verify" => {
@@ -185,11 +190,24 @@ fn main() -> Result<()> {
                 );
                 return Ok(());
             }
-            "mac-preview-check" | "mac-candidate-check" => {
-                let team = (mode != "mac-preview-check")
-                    .then(distribution::expected_team)
-                    .transpose()?;
-                distribution::check(app, team.as_deref(), false)?;
+            "mac-notary-status" => {
+                return distribution::notary::status(
+                    app,
+                    &root.join("dist"),
+                    &distribution::expected_team()?,
+                );
+            }
+            "mac-candidate-check" => {
+                let digest =
+                    distribution::installed::candidate(app, &distribution::expected_team()?)?;
+                println!(
+                    "{mode} passed for {}\ncandidate-sha256 {digest}",
+                    app.display()
+                );
+                return Ok(());
+            }
+            "mac-preview-check" => {
+                distribution::check(app, None, false)?;
                 println!("{mode} passed for {}", app.display());
                 return Ok(());
             }
@@ -197,10 +215,6 @@ fn main() -> Result<()> {
             _ => unreachable!(),
         }
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .canonicalize()?;
     if mode == "ios-install" {
         ios::install::ready()?;
     }

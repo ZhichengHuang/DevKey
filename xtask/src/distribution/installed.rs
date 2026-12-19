@@ -144,6 +144,7 @@ struct Snapshot {
     installed_parents: Vec<(u64, u64)>,
     items: BTreeMap<PathBuf, Stamp>,
     fingerprint: String,
+    without_ticket: String,
 }
 
 fn snapshot(app: &Path, installed: bool) -> Result<Snapshot> {
@@ -183,18 +184,26 @@ fn snapshot(app: &Path, installed: bool) -> Result<Snapshot> {
     })?;
     // Only the sorted, length-prefixed relative paths and file digests travel
     // across copies. Ownership, identity and ctime are checked per location.
-    let mut digest = Sha256::new();
-    digest.update(b"DevKey release bundle v1\0");
-    for (path, hash) in hashes {
-        let raw = path.as_os_str().as_bytes();
-        digest.update((raw.len() as u64).to_be_bytes());
-        digest.update(raw);
-        digest.update(hash);
-    }
+    // The stapler can add a ticket, but cannot replace the reviewed code.
+    let fingerprint = |with_ticket: bool| {
+        let mut digest = Sha256::new();
+        digest.update(b"DevKey release bundle v1\0");
+        for (path, hash) in &hashes {
+            if !with_ticket && path == Path::new(super::TICKET) {
+                continue;
+            }
+            let raw = path.as_os_str().as_bytes();
+            digest.update((raw.len() as u64).to_be_bytes());
+            digest.update(raw);
+            digest.update(hash);
+        }
+        format!("{:x}", digest.finalize())
+    };
     Ok(Snapshot {
         installed_parents,
         items,
-        fingerprint: format!("{:x}", digest.finalize()),
+        fingerprint: fingerprint(true),
+        without_ticket: fingerprint(false),
     })
 }
 
@@ -204,6 +213,15 @@ fn verify(
     expected: Option<&str>,
     assess: impl FnOnce() -> Result<()>,
 ) -> Result<String> {
+    Ok(verify_snapshot(app, installed, expected, assess)?.fingerprint)
+}
+
+fn verify_snapshot(
+    app: &Path,
+    installed: bool,
+    expected: Option<&str>,
+    assess: impl FnOnce() -> Result<()>,
+) -> Result<Snapshot> {
     let before = snapshot(app, installed)?;
     if let Some(pin) = expected {
         ensure!(
@@ -216,7 +234,20 @@ fn verify(
         snapshot(app, installed)? == before,
         "application changed during signature verification"
     );
-    Ok(before.fingerprint)
+    Ok(before)
+}
+
+pub(super) fn after_stapling(app: &Path, team: &str, candidate: &str) -> Result<String> {
+    let checked = verify_snapshot(app, false, None, || signatures(app, Some(team), true))?;
+    ensure!(
+        checked.without_ticket == candidate,
+        "stapled content differs from reviewed candidate"
+    );
+    Ok(checked.fingerprint)
+}
+
+pub fn candidate(app: &Path, team: &str) -> Result<String> {
+    verify(app, false, None, || super::check(app, Some(team), false))
 }
 
 pub fn downloaded(app: &Path, team: &str) -> Result<String> {
@@ -294,6 +325,7 @@ mod tests {
             fs::write(app.join(TICKET), b"dummy ticket")?;
             let stapled = verify(app, false, None, || Ok(()))?;
             assert_ne!(stapled, digest);
+            assert_eq!(snapshot(app, false)?.without_ticket, digest);
             assert!(
                 verify(app, false, Some(&digest), || panic!(
                     "assessment ran despite wrong fingerprint"
@@ -304,6 +336,7 @@ mod tests {
             let mut changed = old;
             changed[8] ^= 1;
             fs::write(&helper, changed)?;
+            assert_ne!(snapshot(app, false)?.without_ticket, digest);
             assert!(verify(app, false, Some(&stapled), || panic!("wrong helper")).is_err());
             assert!(verify(app, false, None, || anyhow::bail!("rejected by platform")).is_err());
             Ok(())

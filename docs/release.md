@@ -8,7 +8,8 @@
 | `mac-preview-check` | 解压后的预览应用 | 检查文件、两个 ARM64 可执行文件、ad hoc 签名和预览服务 |
 | `mac-release` | 发布身份、Team ID、源码 | 生成已签名的候选应用和 DevKey-candidate.zip，未公证 |
 | `mac-candidate-check` | Team ID、未装订的候选应用 | 校验发行签名、时间戳、Hardened Runtime、服务及附带文件 |
-| `mac-notarize` | 候选应用、Team ID 和钥匙串配置名称 | 向 Apple 送审，等待接受，装订，在最终 ZIP 上复验 |
+| `mac-notarize` | 候选应用、Team ID 和钥匙串配置名称 | 向 Apple 送审，保存编号，等待接受，装订，在最终 ZIP 上复验 |
+| `mac-notary-status` | 同一候选应用、原工作目录、Team ID 和钥匙串配置名称 | 只读查询 Apple 记录，只有原编号获接受才成功 |
 | `mac-finalize` | 已获 Apple 接受的原始候选应用、Team ID | 重新获取票据并完成打包，不重复送审 |
 | `mac-verify` | 最终应用、Team ID | 检查正式签名、公证票据与 Gatekeeper 评估，输出应用内容摘要 |
 | `mac-installed-check` | 固定位置的正式版、Team ID，可指定已核实的应用内容摘要 | 复验签名和公证，检查安装路径、所有权、权限与 ACL |
@@ -62,11 +63,21 @@ export DEVKEY_NOTARY_PROFILE='DevKey-Notary'
 cargo run --manifest-path xtask/Cargo.toml --locked -- mac-notarize "$candidate"
 ```
 
-保留 Apple 返回的提交编号。工具只有在命令成功、响应包含合法格式的提交编号且状态为 Accepted 时才继续。随后在副本上装订，执行 stapler validate 和 spctl，创建归档，再将其解压到另一个目录复验。成功时打印最终 DevKey.zip 的路径，并在同目录写入 SHA256SUMS。候选 ZIP、submission.zip、verify.zip 和未完成目录均不可作为发行包。
+先保存 `mac-candidate-check` 打印的 `candidate-sha256`。提交前工具核对副本与候选应用的文件内容，按该摘要创建私有目录 `dist/.notary-<candidate-sha256>/`。同一工作目录下，即使同时执行两次或更换候选应用路径，相同内容也只允许尝试一次。这个保护依赖保留原目录，不跨工作区、机器或清理过的 dist 生效。请固定一处发布工作区，保留提交记录，切勿通过删除记录重试。
+
+工具取得提交编号后立即打印并保存，再等待处理结果。文件 `submission.json` 仅保存候选摘要和提交编号，不包含钥匙串配置或 Apple 原始响应。请在本人拥有、其他用户不可写的 dist 目录下操作。提交记录目录的权限为 0700，记录文件为 0600，不要发布或同步这些文件。
+
+等待结束后工具再向 Apple 查询同一编号，只有命令成功且编号匹配、状态为 Accepted 时才继续。随后在副本上装订，执行 stapler validate 和 spctl，核对除公证票据外的所有文件内容，再解压最终归档复验全部文件。成功时打印最终 DevKey.zip 的路径，并在同目录写入 SHA256SUMS。候选 ZIP、submission.zip、verify.zip 和未完成目录均不可作为发行包。
 
 ## 3. 提交中断或装订失败
 
-先查询提交历史和状态。以下命令中的示例编号必须替换为真实提交号。诊断输出可能包含个人路径和开发者元数据，应保存在私有位置。
+在原工作目录，使用原始未装订的候选应用和原来的 `DEVKEY_APPLE_TEAM_ID`、`DEVKEY_NOTARY_PROFILE`。以下命令会核验候选签名，读取本地记录并向 Apple 查询对应编号。不会上传、装订、创建新目录或更新记录。
+
+```sh
+cargo run --manifest-path xtask/Cargo.toml --locked -- mac-notary-status "$candidate"
+```
+
+若显示 In Progress，稍后再次查询。若在收到编号前中断、没有可信记录、响应异常或编号不匹配，停止发布，保留原件并在 Apple 历史中核实。即使本机没有写入编号，Apple 也可能已经收件。以下命令中的示例编号必须替换为真实提交号。诊断输出可能包含个人路径和开发者元数据，应保存在私有位置。
 
 ```sh
 xcrun notarytool history --keychain-profile "$DEVKEY_NOTARY_PROFILE"

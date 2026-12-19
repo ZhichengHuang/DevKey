@@ -218,7 +218,7 @@ xcrun simctl launch booted dev.devkey.phone
 
 更换网络测试目标时，可使用包内辅助程序的 review-network-update，按 source/docs/install.md 中「单独更新系统网络目标」对照已有配置与提议配置。预览版只能离线审查，不能安装系统策略或把模拟结果当作真机回滚证据。
 
-正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。
+正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。发布者在提交中断后请保留原 dist 目录，先用 mac-notary-status 查询已提交候选应用的状态。
 
 ## 用 iPhone 扫码连接
 

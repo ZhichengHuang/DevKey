@@ -1,8 +1,9 @@
 //! Check the release input before using any Apple service. Only the explicit
 //! mac-notarize command submits a fresh archive to the notary service.
 pub mod installed;
+pub(crate) mod notary;
 use crate::{run, services};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -270,60 +271,9 @@ pub fn archive(app: &Path, zip: &Path) -> Result<()> {
         .arg(zip))
 }
 
-fn accepted(success: bool, raw: &[u8]) -> Result<()> {
-    let result: serde_json::Value =
-        serde_json::from_slice(raw).context("invalid notarytool receipt")?;
-    let id = result["id"].as_str().context("missing submission ID")?;
-    ensure!(
-        id.len() == 36
-            && id
-                .bytes()
-                .enumerate()
-                .all(|(n, c)| if [8, 13, 18, 23].contains(&n) {
-                    c == b'-'
-                } else {
-                    c.is_ascii_hexdigit()
-                }),
-        "invalid submission ID"
-    );
-    eprintln!("Apple notary submission {id}");
-    ensure!(
-        success && result["status"] == "Accepted",
-        "notary acceptance unconfirmed. Inspect the submission in notarytool before retrying"
-    );
-    Ok(())
-}
-
-fn submit(app: &Path, dir: &Path) -> Result<()> {
-    let profile = env::var("DEVKEY_NOTARY_PROFILE")
-        .context("set DEVKEY_NOTARY_PROFILE to a stored notarytool Keychain profile name")?;
-    ensure!(
-        !profile.trim().is_empty()
-            && !profile.starts_with('-')
-            && !profile.chars().any(char::is_control),
-        "invalid profile name"
-    );
-    let zip = dir.join("submission.zip");
-    archive(app, &zip)?;
-    eprintln!("Submitting signed DevKey candidate to Apple for notarization");
-    let out = Command::new(XCRUN)
-        .args(["notarytool", "submit"])
-        .arg(&zip)
-        .arg("--keychain-profile")
-        .arg(&profile)
-        .args(["--wait", "--output-format", "json"])
-        .output()?;
-    if out.stdout.is_empty() {
-        bail!(
-            "no notary receipt. Check the Keychain profile and submission history before retrying"
-        );
-    }
-    accepted(out.status.success(), &out.stdout)
-}
-
 pub fn finalize(source: &Path, dir: &Path, upload: bool) -> Result<()> {
     let team = expected_team()?;
-    check(source, Some(&team), false)?;
+    let digest = installed::candidate(source, &team)?;
     // Never modify the signed candidate in place. No account credentials
     // or provisioning material are included in the submission.
     let app = dir.join("DevKey.app");
@@ -331,12 +281,19 @@ pub fn finalize(source: &Path, dir: &Path, upload: bool) -> Result<()> {
         .args(["--noextattr", "--norsrc", "--noacl"])
         .arg(source.canonicalize()?)
         .arg(&app))?;
-    check(&app, Some(&team), false)?;
+    ensure!(
+        installed::candidate(&app, &team)? == digest,
+        "candidate copy differs from original"
+    );
     if upload {
-        submit(&app, dir)?;
+        notary::submit(&app, dir, &digest, &team)?;
+        ensure!(
+            installed::candidate(&app, &team)? == digest,
+            "candidate changed during notarization"
+        );
     }
     run(Command::new(XCRUN).args(["stapler", "staple"]).arg(&app))?;
-    check(&app, Some(&team), true)?;
+    let verified = installed::after_stapling(&app, &team, &digest)?;
     let test_zip = dir.join("verify.zip");
     archive(&app, &test_zip)?;
     let verify = dir.join("verify");
@@ -344,7 +301,10 @@ pub fn finalize(source: &Path, dir: &Path, upload: bool) -> Result<()> {
         .args(["-x", "-k"])
         .arg(&test_zip)
         .arg(&verify))?;
-    check(&verify.join("DevKey.app"), Some(&team), true)?;
+    ensure!(
+        installed::downloaded(&verify.join("DevKey.app"), &team)? == verified,
+        "archive differs from verified release"
+    );
     fs::rename(test_zip, dir.join("DevKey.zip"))?;
     let sum =
         output(
@@ -504,30 +464,6 @@ mod tests {
             "ABC\"DEFGHI",
         ] {
             assert!(!valid_team(bad));
-        }
-    }
-    #[test]
-    fn successful_exit_alone_cannot_authorize_stapling() {
-        let good = br#"{"status":"Accepted","id":"00000000-0000-4000-8000-000000000001"}"#;
-        accepted(true, good).unwrap();
-        assert!(accepted(false, good).is_err());
-        for status in ["Invalid", "Rejected", "In Progress", "Accepted "] {
-            assert!(
-                accepted(
-                    true,
-                    String::from_utf8_lossy(good)
-                        .replace("Accepted", status)
-                        .as_bytes()
-                )
-                .is_err()
-            );
-        }
-        for raw in [
-            "not json",
-            r#"{"status":"Accepted"}"#,
-            r#"{"id":"bad","status":"Accepted"}"#,
-        ] {
-            assert!(accepted(true, raw.as_bytes()).is_err());
         }
     }
 }

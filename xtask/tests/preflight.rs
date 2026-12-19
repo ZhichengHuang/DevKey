@@ -109,3 +109,23 @@ fn installed_check_never_accepts_an_alternate_app_or_exposes_invalid_inputs() {
         }
     }
 }
+
+#[test]
+fn notary_status_refuses_missing_and_extra_arguments_before_apple_calls() {
+    for (args, message) in [
+        (&["mac-notary-status"][..], "provide the path"),
+        (
+            &["mac-notary-status", "private-test.app", "--submit"],
+            "unexpected arguments",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_devkey-xtask"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains(message) && !err.contains("private-test"));
+    }
+}

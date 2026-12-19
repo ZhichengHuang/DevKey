@@ -51,6 +51,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       distribution::installed::tests::installed_custody_requires_root_and_limits_admin_writes_to_applications \
       distribution::installed::tests::no_follow_open_rejects_stale_file_identity_and_links \
       distribution::installed::tests::verification_rejects_replacement_during_assessment_and_other_install_paths \
+      distribution::notary::tests::interruption_keeps_only_id_and_digest_for_read_only_recovery \
+      distribution::notary::tests::one_submission_even_with_concurrent_attempts \
+      distribution::notary::tests::refuse_untrusted_or_mismatched_records \
+      distribution::notary::tests::successful_exit_alone_cannot_authorize_stapling \
+      distribution::notary::tests::uncertain_upload_never_retries_or_waits \
+      notary_status_refuses_missing_and_extra_arguments_before_apple_calls \
       installed_check_never_accepts_an_alternate_app_or_exposes_invalid_inputs \
       blocked_preflight_is_machine_readable_private_and_never_builds \
       ios_install_rejects_external_inputs_and_noninteractive_use_before_building \
