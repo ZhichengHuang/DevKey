@@ -1,5 +1,6 @@
 //! One user-initiated pass over previously verified Mac connections.
 //! A summary never becomes an approval target or a saved inbox.
+mod listing;
 use super::{Book, Inbox, account, sites::Site, wait};
 use anyhow::{Result, ensure};
 use devkey_cloud::grants::summary::{LIMIT, Queue};
@@ -96,6 +97,7 @@ pub(super) struct Overview {
     multiple: Signal<bool>,
     combined: Signal<bool>,
     cloud: Signal<String>,
+    listing: listing::Listing,
     running: Signal<bool>,
     rows: Signal<Vec<(Site, Summary)>>,
     message: Signal<String>,
@@ -115,6 +117,7 @@ impl Overview {
             multiple: signal(false),
             combined: signal(false),
             cloud: signal(String::new()),
+            listing: listing::Listing::new(),
             running: signal(false),
             rows: signal(Vec::new()),
             message: signal(String::new()),
@@ -145,6 +148,7 @@ impl Overview {
         }
         self.running.set(false);
         self.rows.set(Vec::new());
+        self.listing.reset();
         self.cloud.set(String::new());
         self.message.set(String::new());
     }
@@ -192,6 +196,7 @@ impl Overview {
         }
         if let Some(reader) = reader.as_ref() {
             let mut lines = vec![reader.site()?];
+            let mut available = Vec::new();
             for (queue, label) in [
                 (Queue::Catalog, "模型列表待审批"),
                 (Queue::Paid, "计费生成待核对"),
@@ -201,13 +206,19 @@ impl Overview {
                 let until = (now() + PER_SITE).min(expires);
                 let reply = wait::bounded(reader.read(queue), until).await;
                 ensure!(self.current(&original, Some(reader)) && now() < expires);
-                let value = match reply.filter(|_| now() < until) {
+                let reply = reply.filter(|_| now() < until);
+                if matches!(reply, Some(Ok(1..))) {
+                    available.push(queue);
+                }
+                let value = match reply {
                     Some(Ok(LIMIT)) => format!("{LIMIT}+ 条"),
                     Some(Ok(count)) => format!("{count} 条"),
                     _ => "未核实".into(),
                 };
                 lines.push(format!("{label} {value}"));
             }
+            self.listing
+                .bind(reader.clone(), original.clone(), expires, available);
             self.cloud.set(lines.join("\n"));
         }
         let mac = if checked == 0 {
@@ -231,6 +242,7 @@ impl Overview {
         self.running.set(false);
         timer_until(expires).await;
         self.rows.set(Vec::new());
+        self.listing.reset();
         self.cloud.set(String::new());
         self.message.set("快照已过期，请重新汇总".into());
         Ok(())
@@ -265,6 +277,7 @@ impl Overview {
                 if self.collect(original, reader).await.is_err() {
                     self.running.set(false);
                     self.rows.set(Vec::new());
+                    self.listing.reset();
                     self.cloud.set(String::new());
                     self.message.set(CHANGED.into());
                 }
@@ -284,7 +297,7 @@ impl Overview {
         label
     }
 
-    pub fn panel(self) -> impl IntoElement {
+    pub fn panel(self, accounts: Signal<bool>) -> impl IntoElement {
         let control = move |label: &'static str, combined| {
             button()
                 .p_3()
@@ -319,9 +332,10 @@ impl Overview {
                     move || text(move || self.cloud.get()),
                 ))
                 .child(
-                    text("云端只统计当前账号的排队记录，未核验申请正文。请到独立部署账号设置逐条核对。")
+                    text("仅统计当前账号。可列出每类最早 8 笔，点选后到账号页重新核对正文。")
                         .text_color(move || theme().muted_foreground),
                 )
+                .child(self.listing.view(self, accounts))
         };
         when(
             move || self.multiple.get() || self.combined.get(),

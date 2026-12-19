@@ -1242,7 +1242,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     .font_weight(FontWeight::SEMIBOLD)
                 },
             ))
-            .child(overview.panel())
+            .child(overview.panel(accounts))
             .child(list)
             .child(
                 when(

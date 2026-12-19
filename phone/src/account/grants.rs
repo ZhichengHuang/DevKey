@@ -225,6 +225,86 @@ impl Panel {
             .rounded(px(10.))
     }
 
+    pub(super) fn fetch_review(
+        self,
+        s: Rc<Session>,
+        paid: bool,
+        wanted: Option<String>,
+        expected_client: Option<String>,
+        selected: Option<devkey_cloud::grants::summary::Entry>,
+    ) {
+        if self.busy.get() || lifecycle() != Lifecycle::Active || s.expires <= now() {
+            return;
+        }
+        self.inventory.set(None);
+        self.close_review();
+        self.confirm.set(None);
+        let epoch = self.epoch.get();
+        self.info.set(
+            if paid {
+                "正在查询计费生成申请…"
+            } else {
+                "正在查询本站模型申请…"
+            }
+            .into(),
+        );
+        self.busy.set(true);
+        self.launch(async move {
+            let next = async {
+                let (status, body) = send(s.grant_request(paid, None, wanted.as_deref())?).await?;
+                ensure!(status == 200, "no pending catalog read");
+                let mut review = Review::load(&s, &body, now(), paid)?;
+                ensure!(
+                    wanted.as_ref().is_none_or(|id| id == &review.claim.ticket),
+                    "wrong ticket"
+                );
+                ensure!(
+                    selected
+                        .as_ref()
+                        .is_none_or(|entry| entry.matches(&review.claim)),
+                    "changed entry"
+                );
+                review.expected_client = expected_client.clone();
+                ensure!(review.client_matches(&s.origin), "wrong client");
+                Ok::<_, anyhow::Error>(review)
+            }
+            .await;
+            self.busy.set(false);
+            if self.epoch.get() != epoch
+                || lifecycle() != Lifecycle::Active
+                || !self
+                    .current
+                    .with(|v| v.as_ref().is_some_and(|current| Rc::ptr_eq(current, &s)))
+            {
+                return;
+            }
+            match next {
+                Ok(r) => {
+                    self.info
+                        .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
+                    self.grant.set(Some(r));
+                }
+                Err(_) if selected.is_some() => self
+                    .info
+                    .set("无法核实所选申请，可能已变化或失效。请重新汇总。".into()),
+                Err(_) if expected_client.is_some() => self.info.set(
+                    "未能同时核实申请和客户端。请核对原编号、指纹、站点、设备和有效期。".into(),
+                ),
+                Err(_) if wanted.is_some() => self.info.set(
+                    "未找到匹配的待批申请。请核对本站、账号、类型、编号、有效期和服务版本。".into(),
+                ),
+                Err(_) => self.info.set(
+                    if paid {
+                        "没有计费申请，请核对本站登录和计费权限。"
+                    } else {
+                        "没有可查看的申请，请检查登录、站点和客户端登记。"
+                    }
+                    .into(),
+                ),
+            }
+        });
+    }
+
     pub(in crate::account) fn review_grant(self, s: Rc<Session>, action: Action) {
         if self.busy.get() || lifecycle() != Lifecycle::Active || s.expires <= now() {
             return;
@@ -290,60 +370,7 @@ impl Panel {
                 }
                 (None, None)
             };
-            self.close_review();
-            self.confirm.set(None);
-            let epoch = self.epoch.get();
-            self.info.set(
-                if paid {
-                    "正在查询计费生成申请…"
-                } else {
-                    "正在查询本站模型申请…"
-                }
-                .into(),
-            );
-            self.busy.set(true);
-            self.launch(async move {
-                let next = async {
-                    let (status, body) =
-                        send(s.grant_request(paid, None, wanted.as_deref())?).await?;
-                    ensure!(status == 200, "no pending catalog read");
-                    let mut review = Review::load(&s, &body, now(), paid)?;
-                    ensure!(
-                        wanted.as_ref().is_none_or(|id| id == &review.claim.ticket),
-                        "wrong ticket"
-                    );
-                    review.expected_client = expected_client.clone();
-                    ensure!(review.client_matches(&s.origin), "wrong client");
-                    Ok::<_, anyhow::Error>(review)
-                }
-                .await;
-                self.busy.set(false);
-                if self.epoch.get() != epoch || lifecycle() != Lifecycle::Active {
-                    return;
-                }
-                match next {
-                    Ok(r) => {
-                        self.info
-                            .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
-                        self.grant.set(Some(r));
-                    }
-                    Err(_) if expected_client.is_some() => self.info.set(
-                        "未能同时核实申请和客户端。请核对原编号、指纹、站点、设备和有效期。".into(),
-                    ),
-                    Err(_) if wanted.is_some() => self.info.set(
-                        "未找到匹配的待批申请。请核对本站、账号、类型、编号、有效期和服务版本。"
-                            .into(),
-                    ),
-                    Err(_) => self.info.set(
-                        if paid {
-                            "没有计费申请，请核对本站登录和计费权限。"
-                        } else {
-                            "没有可查看的申请，请检查登录、站点和客户端登记。"
-                        }
-                        .into(),
-                    ),
-                }
-            });
+            self.fetch_review(s, paid, wanted, expected_client, None);
             return;
         }
         let Action::Decide(approve, _) = action else {

@@ -322,6 +322,9 @@ pub(super) async fn handle(
             receipt(&c, "pending")
         }
         NEXT => {
+            if let Some(request) = grants::summary::ListRequest::parse(&body) {
+                return summary::list(&db, origin, &hash, Some(&resource), request).await;
+            }
             if let Some(request) = grants::summary::CountRequest::parse(&body) {
                 return summary::read(&db, origin, &hash, Some(&resource), request).await;
             }

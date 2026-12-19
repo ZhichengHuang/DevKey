@@ -61,3 +61,70 @@ pub(super) async fn read(
         waiting: row.waiting,
     })
 }
+
+// No fallback to the head of the queue when there is no matching row.
+// The phone must subsequently look up one exact ticket for full review.
+pub(super) async fn list(
+    db: &D1Database,
+    origin: &str,
+    hash: &str,
+    resource: Option<&str>,
+    request: crate::grants::summary::ListRequest,
+) -> Result<Response> {
+    use crate::grants::summary::{Entry, PAGE_SIZE, Page};
+    #[derive(Deserialize)]
+    struct Row {
+        owner: String,
+        device: String,
+        ticket: String,
+        issued: u64,
+    }
+    let limit = PAGE_SIZE as f64;
+    let (queue, stmt) = if let Some(resource) = resource {
+        (Queue::Catalog,db.prepare(
+            "SELECT g.owner,g.device,g.ticket,g.issued FROM sessions s
+             JOIN accounts a ON a.id=s.owner JOIN catalog_grants g ON g.owner=s.owner
+             JOIN devices d ON d.owner=g.owner AND d.device=g.device
+             WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
+               AND a.disabled=0 AND d.revoked=0 AND g.state='pending' AND g.resource=?2
+               AND g.issued<=unixepoch() AND g.expires>unixepoch()
+             ORDER BY g.issued,g.device LIMIT ?3"
+        ).bind(&[hash.into(),resource.into(),limit.into()])?)
+    } else {
+        (Queue::Paid,db.prepare(
+            "SELECT g.owner,g.device,g.ticket,g.issued FROM sessions s
+             JOIN accounts a ON a.id=s.owner JOIN review_requests g ON g.owner=s.owner
+             JOIN devices d ON d.owner=g.owner AND d.device=g.device
+             JOIN review_access x ON x.owner=g.owner AND x.device=g.device
+             WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
+               AND a.disabled=0 AND d.revoked=0 AND x.enabled=1 AND g.state='pending'
+               AND g.issued<=unixepoch() AND g.expires>unixepoch()
+             ORDER BY g.issued,g.device LIMIT ?2"
+        ).bind(&[hash.into(),limit.into()])?)
+    };
+    let rows = stmt.all().await?.results::<Row>()?;
+    let Some(first) = rows.first() else {
+        return denied();
+    };
+    let Some(session_id) = sessions::session_id(origin, hash) else {
+        return denied();
+    };
+    let page = Page {
+        owner: first.owner.clone(),
+        session_id,
+        queue,
+        list_nonce: request.list_nonce,
+        entries: rows
+            .into_iter()
+            .map(|r| Entry {
+                ticket: r.ticket,
+                device: r.device,
+                issued: r.issued,
+            })
+            .collect(),
+    };
+    if !page.valid(catalog::timestamp()) {
+        return denied();
+    }
+    Response::from_json(&page)
+}

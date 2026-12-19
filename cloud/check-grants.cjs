@@ -94,7 +94,7 @@ async function run(){
     assert.equal(reply.status,404);
   }finally{await legacy.dispose()}
   const mf=new Miniflare(options(root,{...bindings,GRANT_WATCH:"catalog-test"},opts));
-  let count=0,counts=0;
+  let count=0,counts=0,pages=0;
   try{
     const db=await mf.getD1Database("DB");
     for(const name of readdirSync(resolve(root,"migrations")).sort()){
@@ -109,7 +109,9 @@ async function run(){
       if(session)headers.authorization="Bearer "+session.secret;
       const url=site+"/v1/"+(path==="session"||path==="logout"?path:"grants/"+path);
       const reply=await mf.dispatchFetch(url,{method:"POST",headers,body:JSON.stringify(data)});
-      if(Object.hasOwn(data,'count_nonce'))counts++;else count++;
+      if(Object.hasOwn(data,"list_nonce"))pages++;
+      else if(Object.hasOwn(data,"count_nonce"))counts++;
+      else count++;
       assert.equal(reply.headers.get("cache-control"),"no-store");
       const body=await reply.text();
       if(status)assert.equal(reply.status,status,path+" HTTP "+reply.status+" at "+count);
@@ -122,6 +124,13 @@ async function run(){
     async function summary(s,user,waiting){
       const query=nonce();
       assert.deepEqual(await call("next",query,s),{...query,owner:user.id,session_id:s.label,queue:"catalog",waiting});
+    }
+    const list=()=>({list_nonce:b64(randomBytes(32))});
+    async function page(s,user,claims){
+      const query=list();
+      const entries=claims.map(({ticket,device,issued})=>({ticket,device,issued}))
+        .sort((a,b)=>a.issued-b.issued||(a.device<b.device?-1:1)).slice(0,8);
+      assert.deepEqual(await call("next",query,s),{...query,owner:user.id,session_id:s.label,queue:"catalog",entries});
     }
     async function watch(r,state){
       const query=r.watch();
@@ -140,6 +149,12 @@ async function run(){
     await call("next",{owner:alice.id},sa,403);
     await summary(sa,alice,1);
     await summary(sb,bob,0);
+    await page(sa,alice,[a.claim]);
+    await call("next",list(),sb,403);
+    await call("next",list(),null,403);
+    for(const bad of [{list_nonce:""},{...list(),ticket:a.claim.ticket},{...list(),...nonce()},{...list(),owner:bob.id}]){
+      await call("next",bad,sa,403);
+    }
     await call("next",nonce(),null,403);
     for(const bad of [{count_nonce:""},{...nonce(),ticket:a.claim.ticket},{...nonce(),owner:bob.id}]){
       await call("next",bad,sa,403);
@@ -165,6 +180,8 @@ async function run(){
     await add(alice,second);
     assert.equal((await call("request",c.proof)).state,"pending");
     await summary(sa2,alice,2);
+    await page(sa2,alice,[a.claim,c.claim]);
+    await page(sb,bob,[b.claim]);
     await summary(sb,bob,1);
     // Exercise the real SQL boundary and exclude old targets and expired rows.
     await db.prepare(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<101)
@@ -196,11 +213,13 @@ async function run(){
     const replaceTicket=id=>db.prepare("UPDATE catalog_grants SET ticket=? WHERE owner=? AND device=?")
       .bind(id,alice.id,second.device).run();
     await replaceTicket(a.claim.ticket);
+    await call("next",list(),sa,403);
     await call("next",{ticket:a.claim.ticket},sa,403);
     await replaceTicket(c.claim.ticket);
     await db.prepare("UPDATE devices SET revoked=1 WHERE owner=? AND device=?").bind(alice.id,second.device).run();
     await call("next",{ticket:c.claim.ticket},sa,403);
     await summary(sa,alice,1);
+    await page(sa,alice,[a.claim]);
     await call("watch",c.watch(),null,403);
     assert.deepEqual(await call("next",{},sa),a.claim);
     await call("collect",{...a.pickup,secret:b.pickup.secret},null,403);
@@ -217,6 +236,7 @@ async function run(){
     await call("decide",{...decision,claim:{...a.claim,target:{...target,provider:"anthropic"}}},sa,403);
     assert.equal((await call("decide",decision,sa)).state,"approved");
     await summary(sa,alice,0);
+    await call("next",list(),sa,403);
     await call("decide",a.decide(alice,sa,false),sa,403);
     await call("next",{},sa,403);
     await call("next",{ticket:a.claim.ticket},sa,403);
@@ -273,13 +293,27 @@ async function run(){
       if(kind==="session")await call("logout",{},s);
       else await db.prepare(({client:"UPDATE devices SET revoked=1 WHERE owner=?",account:"UPDATE accounts SET disabled=1 WHERE id=?",
         expiry:"UPDATE catalog_grants SET approved_until=unixepoch() WHERE owner=?"})[kind]).bind(u.id).run();
-      if(kind==="session"||kind==="account")await call("next",nonce(),s,403);
+      if(kind==="session"||kind==="account"){
+        await call("next",nonce(),s,403);
+        await call("next",list(),s,403);
+      }
       if(kind==="session"||kind==="account")await call("status",query(r.claim,true),s,403);
       else assert.equal((await call("status",query(r.claim),s)).state,"inactive");
       if(kind==="client"||kind==="account")await call("watch",r.watch(),null,403);
       else await watch(r,"inactive");
       await call("collect",r.pickup,null,403);
     }
+    const batch=[];
+    for(let i=0;i<10;i++){
+      const device=user(),r=request(alice,device);
+      await add(alice,device);
+      await db.prepare(`INSERT INTO catalog_grants(owner,device,ticket,resource,issued,expires,state)
+        SELECT owner,?1,?2,resource,?3,?3+180,'pending' FROM catalog_grants WHERE owner=?4 AND device=?5`)
+        .bind(device.device,r.claim.ticket,r.claim.issued,alice.id,client.device).run();
+      batch.push(r.claim);
+    }
+    await page(sa,alice,batch);
+    console.log("Verified "+pages+" isolated catalog inbox requests.");
     const rows=JSON.stringify((await db.prepare("SELECT * FROM catalog_grants").all()).results);
     assert(!rows.includes("sk1.")&&!rows.includes(a.pickup.secret)&&!rows.includes(sa.secret));
     if(process.argv[3])await read(token,a.claim.ticket,resolve(process.argv[3]));

@@ -2,12 +2,19 @@
 //! A stored reader cannot prolong a login or redirect its credentials.
 use super::*;
 use devkey_cloud::{
-    grants::summary::{CountRequest, Queue, Snapshot},
+    grants::summary::{CountRequest, Entry, ListRequest, Page, Queue, Snapshot},
     sessions::session_id,
 };
 use std::rc::Weak;
 
+#[derive(Clone)]
 pub(crate) struct Reader(Weak<Session>);
+
+impl PartialEq for Reader {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
 
 impl Panel {
     pub(crate) fn queue_reader(self) -> Option<Reader> {
@@ -32,32 +39,71 @@ impl Reader {
         Ok(self.0.upgrade().context("session ended")?.origin.clone())
     }
 
-    pub(crate) async fn read(&self, queue: Queue) -> Result<u32> {
+    async fn request(&self, queue: Queue, body: Vec<u8>) -> Result<(String, String, String)> {
         let session = self.0.upgrade().context("session ended")?;
         ensure!(now() < session.expires);
         let path = match queue {
             Queue::Catalog => "grants",
             Queue::Paid => "streams",
         };
-        let mut bytes = [0; 32];
-        getrandom::getrandom(&mut bytes).map_err(|_| anyhow::anyhow!("no device entropy"))?;
-        let query = CountRequest {
-            count_nonce: URL_SAFE_NO_PAD.encode(bytes),
-        };
         let hash = session_hash(&session.origin, &session.secret).context("session")?;
         let label = session_id(&session.origin, &hash).context("session")?;
-        let request = HttpRequest::post(
-            format!("{}/v1/{path}/next", session.origin),
-            serde_json::to_vec(&query)?,
-        )
-        .header(
+        let request = HttpRequest::post(format!("{}/v1/{path}/next", session.origin), body).header(
             "Authorization",
             format!("Bearer {}", session.secret.as_str()),
         );
         let (status, body) = send(request).await?;
         ensure!(status == 200 && now() < session.expires && body.starts_with('{'));
+        Ok((session.id.clone(), label, body))
+    }
+    pub(crate) async fn read(&self, queue: Queue) -> Result<u32> {
+        let query = CountRequest {
+            count_nonce: nonce()?,
+        };
+        let (owner, label, body) = self.request(queue, serde_json::to_vec(&query)?).await?;
         let snapshot: Snapshot = serde_json::from_str(&body)?;
-        ensure!(snapshot.matches(&session.id, &label, queue, &query));
+        ensure!(snapshot.matches(&owner, &label, queue, &query));
         Ok(snapshot.waiting)
     }
+    pub(crate) async fn list(&self, queue: Queue) -> Result<Vec<Entry>> {
+        let query = ListRequest {
+            list_nonce: nonce()?,
+        };
+        let (owner, label, body) = self.request(queue, serde_json::to_vec(&query)?).await?;
+        let page: Page = serde_json::from_str(&body)?;
+        // Serde can otherwise accept positional arrays as struct fields.
+        let shape: serde_json::Value = serde_json::from_str(&body)?;
+        ensure!(
+            shape["entries"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object))
+        );
+        ensure!(
+            page.valid(now())
+                && page.owner == owner
+                && page.session_id == label
+                && page.queue == queue
+                && page.list_nonce == query.list_nonce
+        );
+        Ok(page.entries)
+    }
+    pub(crate) fn open(&self, panel: Panel, queue: Queue, entry: Entry) {
+        if self.current(panel)
+            && entry.current(now())
+            && let Some(session) = self.0.upgrade()
+        {
+            panel.fetch_review(
+                session,
+                queue == Queue::Paid,
+                Some(entry.ticket.clone()),
+                None,
+                Some(entry),
+            );
+        }
+    }
+}
+fn nonce() -> Result<String> {
+    let mut bytes = [0; 32];
+    getrandom::getrandom(&mut bytes).map_err(|_| anyhow::anyhow!("no device entropy"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }

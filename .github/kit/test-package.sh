@@ -279,6 +279,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::reader::paste::stale_paste_cannot_display_a_similar_request \
       tests::reader::foreground_background_clears_controls_until_explicit_refresh \
       tests::reader::foreground_background_keeps_sent_decision_and_revocation_available \
+      tests::reader::combined::only_a_confirmed_decision_signs_the_selected_cloud_entry \
+      tests::reader::combined::selecting_the_second_cloud_entry_reads_only_that_ticket_before_review \
+      tests::reader::combined::changed_cloud_entries_never_fall_back_to_the_queue_head \
+      tests::reader::combined::untrusted_cloud_pages_cannot_enable_detail_or_decision \
+      tests::reader::combined::interrupted_lists_and_details_never_reappear \
       tests::reader::combined::combined_counts_require_a_tap_and_leave_each_authority_unchanged \
       tests::reader::combined::unknown_and_unbound_counts_never_appear_as_zero \
       tests::reader::combined::late_counts_do_not_survive_interruption_or_reopen_an_account \
@@ -431,11 +436,14 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     python3 -I checks/shipkey-issuer.py --check-fixture
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"
+    grep -Fxq 'test grants::summary::tests::page_is_bounded_ordered_and_unambiguous ... ok' "$work/tests.log"
+    grep -Fxq 'Verified 15 isolated catalog inbox requests.' "$work/grants.log"
     grep -Fxq 'Verified 15 scoped catalog count requests.' "$work/grants.log"
     grep -Fxq 'Verified 123 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
+    grep -Fxq 'Verified paid inbox metadata isolation before full review.' "$work/paid-review.log"
     grep -Fxq 'Verified scoped paid counts without opening review details.' "$work/paid-review.log"
     grep -Fxq 'Verified encrypted D1 review and rejection of plaintext, tampered and swapped rows.' "$work/paid-review.log"
     grep -Fxq 'Verified live D1 revocation after the first gateway stream chunk.' "$work/paid-review.log"

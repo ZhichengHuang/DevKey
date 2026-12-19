@@ -13,6 +13,7 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
         Duration::ZERO,
         (1, Duration::ZERO),
     )?;
+    let issued = now() - 4;
     let state = Arc::new(Mutex::new((String::new(), Vec::new())));
     let handler: StubHandler = Arc::new(move |req, reply| {
         assert!(!req.follow_redirects);
@@ -37,29 +38,99 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
                 let ttl = if fault == "short" { 20 } else { 600 };
                 json!({"account_id":owner,"expires":now()+ttl,"active_sessions":1})
             }
+            path @ ("/v1/grants/decide" | "/v1/streams/decide") => {
+                let secret = auth.unwrap().1.strip_prefix("Bearer ").unwrap();
+                assert_eq!(session_hash(SITE, secret).unwrap(), state.0);
+                let decision: devkey_cloud::grants::Decision =
+                    serde_json::from_slice(&data).unwrap();
+                let key = SigningKey::from_slice(&[8; 32]).unwrap();
+                let public = B64.encode(key.verifying_key().to_encoded_point(false).as_bytes());
+                assert!(decision.valid(SITE, &public, &session_id(SITE, &state.0).unwrap(), now()));
+                assert_eq!(path == "/v1/streams/decide", fault == "paid");
+                assert_eq!(decision.claim.generation.is_some(), fault == "paid");
+                assert_eq!(decision.claim.device, id(4));
+                assert_eq!(decision.claim.ticket, id(2));
+                assert_eq!(decision.claim.issued, issued);
+                json!({"ticket":id(2),"state":if decision.approve {"approved"} else {"denied"}})
+            }
             path => {
                 let secret = auth.unwrap().1.strip_prefix("Bearer ").unwrap();
                 assert_eq!(session_hash(SITE, secret).unwrap(), state.0);
-                let query = CountRequest::parse(&data).unwrap();
-                assert!(!state.1.contains(&query.count_nonce));
-                state.1.push(query.count_nonce.clone());
                 let (queue, waiting) = match path {
                     "/v1/grants/next" => ("catalog", 100),
-                    "/v1/streams/next" => ("paid", 0),
+                    "/v1/streams/next" => ("paid", if fault == "paid" { 2 } else { 0 }),
                     _ => panic!(),
                 };
-                let mut out = json!({"count_nonce":query.count_nonce,"session_id":session_id(SITE,&state.0).unwrap(),"owner":owner,"queue":queue,"waiting":waiting});
-                match (queue, fault) {
-                    ("catalog", "delay") => response.delay = Duration::from_secs(8),
-                    ("paid", "off") => response.status = 404,
-                    ("paid", "secret") => out["prompt"] = json!("PRIVATE-CANARY"),
-                    ("paid", "large") => out["waiting"] = json!(101),
-                    ("paid", "replay") => out["count_nonce"] = json!(state.1[0]),
-                    ("paid", "queue") => out["queue"] = json!("catalog"),
-                    ("paid", key @ ("session_id" | "owner")) => out[key] = json!("other"),
-                    _ => (),
+                if let Some(query) = devkey_cloud::grants::summary::ListRequest::parse(&data) {
+                    assert!(!state.1.contains(&query.list_nonce));
+                    state.1.push(query.list_nonce.clone());
+                    assert_eq!(queue == "paid", fault == "paid");
+                    let mut page = json!({"owner":owner,"session_id":session_id(SITE,&state.0).unwrap(),
+                        "queue":queue,"list_nonce":query.list_nonce,
+                        "entries":[{"ticket":id(1),"device":id(3),"issued":issued-1},
+                                   {"ticket":id(2),"device":id(4),"issued":issued}]});
+                    match fault {
+                        "page-delay" => response.delay = Duration::from_secs(9),
+                        "page-tuple" => page["entries"][1] = json!([id(2), id(4), issued]),
+                        "page-owner" => page["owner"] = json!(id(14)),
+                        "page-queue" => page["queue"] = json!("paid"),
+                        "page-secret" => page["entries"][1]["prompt"] = json!("PRIVATE-CANARY"),
+                        "page-session" => page["session_id"] = json!("A".repeat(22)),
+                        "page-replay" => page["list_nonce"] = json!(state.1[0]),
+                        "page-duplicate" => page["entries"][1]["ticket"] = json!(id(1)),
+                        "page-empty" => page["entries"] = json!([]),
+                        "page-order" => page["entries"].as_array_mut().unwrap().reverse(),
+                        _ => (),
+                    }
+                    page
+                } else if let Some(query) = CountRequest::parse(&data) {
+                    assert!(!state.1.contains(&query.count_nonce));
+                    state.1.push(query.count_nonce.clone());
+                    let mut out = json!({"count_nonce":query.count_nonce,"session_id":session_id(SITE,&state.0).unwrap(),"owner":owner,"queue":queue,"waiting":waiting});
+                    match (queue, fault) {
+                        ("catalog", "delay") => response.delay = Duration::from_secs(8),
+                        ("paid", "off") => response.status = 404,
+                        ("paid", "secret") => out["prompt"] = json!("PRIVATE-CANARY"),
+                        ("paid", "large") => out["waiting"] = json!(101),
+                        ("paid", "replay") => out["count_nonce"] = json!(state.1[0]),
+                        ("paid", "queue") => out["queue"] = json!("catalog"),
+                        ("paid", key @ ("session_id" | "owner")) => out[key] = json!("other"),
+                        _ => (),
+                    }
+                    out
+                } else {
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&data).unwrap(),
+                        json!({"ticket":id(2)})
+                    );
+                    assert_eq!(queue == "paid", fault == "paid");
+                    let issuer = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                        devkey_cloud::grants::key(&id(20))
+                            .unwrap()
+                            .verifying_key()
+                            .as_bytes(),
+                    );
+                    let mut claim = json!({"owner":owner,"ticket":id(2),"device":id(4),"issued":issued,
+                        "target":{"gateway":"catalog.example.org","environment":"demo","provider":"openai","issuer":issuer}});
+                    match fault {
+                        "detail-ticket" => claim["ticket"] = json!(id(1)),
+                        "detail-owner" => claim["owner"] = json!(id(12)),
+                        "detail-device" => claim["device"] = json!(id(3)),
+                        "detail-issued" => claim["issued"] = json!(issued - 1),
+                        "detail-delay" => response.delay = Duration::from_secs(4),
+                        "paid" | "detail-kind" => {
+                            claim["generation"] =
+                                serde_json::to_value(devkey_cloud::grants::Generation {
+                                    model: "demo-model".into(),
+                                    text: "PRIVATE-CANARY".into(),
+                                    max_tokens: 32,
+                                })
+                                .unwrap()
+                        }
+                        _ => (),
+                    }
+                    claim
                 }
-                out
             }
         };
         response.body = serde_json::to_vec(&body).unwrap();
@@ -69,7 +140,13 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
         ("POST https://watch.example.org/devkey/v2".into(), first),
         ("POST https://second.example.org/devkey/v2".into(), second),
     ];
-    for path in ["session", "grants/next", "streams/next"] {
+    for path in [
+        "session",
+        "grants/next",
+        "streams/next",
+        "grants/decide",
+        "streams/decide",
+    ] {
         routes.push((
             format!("POST {SITE}/v1/{path}"),
             StubRoute::Handler(handler.clone()),
@@ -201,5 +278,207 @@ fn short_login_bounds_the_combined_snapshot() -> Result<()> {
     app.wait_for("快照已过期，请重新汇总").unwrap();
     assert!(!app.shows(&label));
     assert_eq!(network.requests().len(), 4);
+    Ok(())
+}
+
+fn id(seed: u8) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([seed; 32])
+}
+const LIST: &str = "列出模型列表申请";
+const PAID: &str = "列出计费生成申请";
+fn second(paid: bool) -> String {
+    let kind = if paid {
+        "计费生成 · "
+    } else {
+        "模型列表 · cg-"
+    };
+    format!("{kind}{}\n客户端 {}", id(2), id(4))
+}
+
+fn listed(fault: &'static str) -> Result<(Headless, Arc<StubNetwork>)> {
+    let (mut app, network, _) = signed_in(false, fault)?;
+    app.press(START).unwrap();
+    app.wait_for(LIST).unwrap();
+    assert_eq!(network.requests().len(), 4);
+    assert_eq!(app.shows(PAID), fault == "paid");
+    app.press(if fault == "paid" { PAID } else { LIST })
+        .unwrap();
+    Ok((app, network))
+}
+
+#[test]
+fn selecting_the_second_cloud_entry_reads_only_that_ticket_before_review() -> Result<()> {
+    for fault in ["catalog", "paid"] {
+        let paid = fault == "paid";
+        let (mut app, network) = listed(fault)?;
+        app.wait_for(&second(paid)).unwrap();
+        assert_eq!(network.requests().len(), 5);
+        assert!(!app.shows("拒绝申请"));
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("PRIVATE-CANARY"))
+        );
+        app.press(&second(paid)).unwrap();
+        app.wait_for(if paid {
+            "已核对，批准一次计费生成"
+        } else {
+            "已核对，批准读取"
+        })
+        .unwrap();
+        assert!(app.shows("拒绝申请") && !app.shows(&second(paid)));
+        assert_eq!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("PRIVATE-CANARY")),
+            paid
+        );
+        app.press("拒绝申请").unwrap();
+        app.wait_for("确认签名拒绝").unwrap();
+        app.press("收起账号设置").unwrap();
+        assert_eq!(network.requests().len(), 6);
+        assert!(!app.shows("确认签名拒绝") && !app.shows(LIST));
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_cloud_entries_never_fall_back_to_the_queue_head() -> Result<()> {
+    for fault in [
+        "detail-owner",
+        "detail-device",
+        "detail-issued",
+        "detail-ticket",
+        "detail-kind",
+    ] {
+        let (mut app, network) = listed(fault)?;
+        app.wait_for(&second(false)).unwrap();
+        app.press(&second(false)).unwrap();
+        app.wait_for("无法核实所选申请，可能已变化或失效。请重新汇总。")
+            .unwrap();
+        assert!(!app.shows("拒绝申请"));
+        assert_eq!(network.requests().len(), 6);
+    }
+    Ok(())
+}
+
+#[test]
+fn untrusted_cloud_pages_cannot_enable_detail_or_decision() -> Result<()> {
+    for fault in [
+        "page-owner",
+        "page-tuple",
+        "page-queue",
+        "page-secret",
+        "page-session",
+        "page-replay",
+        "page-duplicate",
+        "page-empty",
+        "page-order",
+        "page-delay",
+    ] {
+        let (mut app, network) = listed(fault)?;
+        if fault == "page-delay" {
+            app.fast_forward(Duration::from_secs(10)).unwrap()
+        }
+        app.wait_for("未能核实列表，申请可能已变化。请重新汇总。")
+            .unwrap();
+        assert!(!app.shows(&second(false)) && !app.shows("拒绝申请"));
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("PRIVATE-CANARY"))
+        );
+        assert_eq!(network.requests().len(), 5);
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_lists_and_details_never_reappear() -> Result<()> {
+    for reason in ["close", "late", "background", "expiry", "pairing", "detail"] {
+        let (mut app, network) = if reason == "pairing" {
+            let (mut app, network, _) = signed_in(true, "catalog")?;
+            app.press(START).unwrap();
+            app.wait_for(LIST).unwrap();
+            app.press(LIST).unwrap();
+            (app, network)
+        } else {
+            listed(match reason {
+                "late" => "page-delay",
+                "detail" => "detail-delay",
+                _ => "catalog",
+            })?
+        };
+        if reason != "late" {
+            app.wait_for(&second(false)).unwrap()
+        }
+        match reason {
+            "close" | "late" => app.press("关闭申请列表").unwrap(),
+            "background" => background_and_return(&mut app),
+            "expiry" => app.fast_forward(Duration::from_secs(60)).unwrap(),
+            "pairing" => {
+                app.press("test-remove-pairing").unwrap();
+                app.press(&second(false)).unwrap();
+            }
+            _ => {
+                app.press(&second(false)).unwrap();
+                app.wait_for("正在查询本站模型申请…").unwrap();
+                app.press("收起账号设置").unwrap();
+            }
+        }
+        app.fast_forward(Duration::from_secs(10)).unwrap();
+        assert!(!app.shows(&second(false)) && !app.shows("拒绝申请"));
+        assert_eq!(
+            network.requests().len(),
+            if matches!(reason, "detail" | "pairing") {
+                6
+            } else {
+                5
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn only_a_confirmed_decision_signs_the_selected_cloud_entry() -> Result<()> {
+    for (fault, action, confirm, status) in [
+        (
+            "catalog",
+            "已核对，批准读取",
+            "确认签名批准",
+            "已批准模型列表读取，领取和使用结果请在发起端核对。",
+        ),
+        (
+            "paid",
+            "已核对，批准一次计费生成",
+            "确认签名并允许计费",
+            "已批准一次计费生成，请在发起端核对结果。",
+        ),
+        ("catalog", "拒绝申请", "确认签名拒绝", "已拒绝此模型申请。"),
+        ("paid", "拒绝申请", "确认签名拒绝", "已拒绝计费生成。"),
+    ] {
+        let (mut app, network) = listed(fault)?;
+        let label = second(fault == "paid");
+        app.wait_for(&label).unwrap();
+        app.press(&label).unwrap();
+        app.wait_for(action).unwrap();
+        app.press(action).unwrap();
+        app.wait_for(confirm).unwrap();
+        assert_eq!(network.requests().len(), 6);
+        app.press(confirm).unwrap();
+        app.wait_for(status).unwrap();
+        assert_eq!(network.requests().len(), 7);
+        assert!(!app.shows("拒绝申请"));
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("PRIVATE-CANARY"))
+        );
+    }
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! Foreground queue counts only. No device, ticket, prompt or decision.
+//! Foreground queue counts and separately requested metadata. No prompts or decisions.
 use super::id;
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,72 @@ impl Snapshot {
     }
 }
 
+// An explicit second tap requests metadata. Never add generation details
+// or approval material to this response. Keep it within the phone's 2 KiB.
+pub const PAGE_SIZE: usize = 8;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListRequest {
+    pub list_nonce: String,
+}
+impl ListRequest {
+    pub fn parse(body: &[u8]) -> Option<Self> {
+        if body.first() != Some(&b'{') {
+            return None;
+        }
+        let value: Self = serde_json::from_slice(body).ok()?;
+        id(&value.list_nonce).then_some(value)
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub ticket: String,
+    pub device: String,
+    pub issued: u64,
+}
+impl Entry {
+    pub fn current(&self, at: u64) -> bool {
+        id(&self.ticket)
+            && id(&self.device)
+            && self.issued > 0
+            && self.issued < 9007199254740991
+            && self.issued <= at
+            && at - self.issued < super::REVIEW
+    }
+    pub fn matches(&self, claim: &super::Claim) -> bool {
+        self.ticket == claim.ticket && self.device == claim.device && self.issued == claim.issued
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub owner: String,
+    pub session_id: String,
+    pub queue: Queue,
+    pub list_nonce: String,
+    pub entries: Vec<Entry>,
+}
+impl Page {
+    pub fn valid(&self, at: u64) -> bool {
+        id(&self.owner)
+            && crate::sessions::valid_id(&self.session_id)
+            && id(&self.list_nonce)
+            && (1..=PAGE_SIZE).contains(&self.entries.len())
+            && self.entries.iter().enumerate().all(|(i, entry)| {
+                entry.current(at)
+                    && self.entries[..i].iter().all(|prior| {
+                        prior.ticket != entry.ticket
+                            && prior.device != entry.device
+                            && (prior.issued, &prior.device) < (entry.issued, &entry.device)
+                    })
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,5 +153,53 @@ mod tests {
         assert!(valid(reply.clone()));
         reply["details"] = json!("extra");
         assert!(!valid(reply));
+    }
+
+    #[test]
+    fn page_is_bounded_ordered_and_unambiguous() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+        let id = |b: u8| B64.encode([b; 32]);
+        let query = ListRequest { list_nonce: id(0) };
+        assert!(ListRequest::parse(&serde_json::to_vec(&query).unwrap()).is_some());
+        for bad in [
+            json!([id(0)]),
+            json!({"list_nonce":id(0),"ticket":id(1)}),
+            json!({"list_nonce":id(0),"count_nonce":id(1)}),
+            json!({"list_nonce":""}),
+        ] {
+            assert!(ListRequest::parse(&serde_json::to_vec(&bad).unwrap()).is_none());
+        }
+        let at = 1800000000;
+        let mut page = Page {
+            owner: id(11),
+            session_id: B64.encode([5; 16]),
+            list_nonce: query.list_nonce,
+            queue: Queue::Catalog,
+            entries: (0..PAGE_SIZE as u8)
+                .map(|i| Entry {
+                    ticket: id(i),
+                    device: id(i + 10),
+                    issued: at - 10 + u64::from(i),
+                })
+                .collect(),
+        };
+        assert!(page.valid(at));
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 2048);
+        assert!(!page.valid(at + super::super::REVIEW - 10));
+        assert!(!page.valid(at - 4));
+        page.entries.push(Entry {
+            ticket: id(23),
+            device: id(29),
+            issued: at,
+        });
+        assert!(!page.valid(at));
+        page.entries.pop();
+        page.entries.swap(0, 1);
+        assert!(!page.valid(at));
+        page.entries.swap(0, 1);
+        page.entries[0].device = page.entries[1].device.clone();
+        assert!(!page.valid(at));
+        page.entries.clear();
+        assert!(!page.valid(at));
     }
 }
