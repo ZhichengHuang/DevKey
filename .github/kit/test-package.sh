@@ -582,6 +582,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   for check in rotation_alias_layout_counts_names_and_rejects_unsupported_automatic_links \
+      scan::project::vault::destination::ledger::peer::ledger_peer_snapshot_rechecks_contents_permissions_and_file_identity \
+      ledger_peer_reports_coverage_without_crossing_project_or_environment \
+      ledger_peer_timestamps_never_override_fingerprint_differences \
+      ledger_peer_independent_salts_require_separate_local_comparisons \
+      ledger_peer_refuses_aliases_duplicate_flags_and_untrusted_second_input \
       sync_run_rejects_noninteractive_workflows_without_writing_records \
       scan::project::vault::op::replace::batch::tests::sync_run_worker_chain_requires_the_same_script_and_distinct_bindings \
       scan::project::vault::op::replace::batch::tests::sync_run_worker_chain_rejects_split_preflight_drift_and_replay \

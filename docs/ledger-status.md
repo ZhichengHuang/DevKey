@@ -45,6 +45,35 @@ python3 -I checks/ledger-status.py "$helper"
 
 differentCount 和 uncomparedCount 按目标位置统计，同一个来源在两处使用会计两次。显式比较时只要一项不同或无法比较，attentionRequired 为 true，退出码非零。不要直接重发。先核实目标和来源，再按[名称检查](project-status.md)、[DevKey 同步任务复查](sync-run.md#查看归档与核对变化)或各服务的部署历史排查。
 
+## 离线核对两份同步记录
+
+如果手边已有两台开发机的历史记录，或同一台 Mac 的两份备份，可用 `--peer` 在本机并排查看。准备两份来源已独立核实、分别存放在个人私有目录中的 synced.json，并核实当时的项目、别名和环境配置一致。不要把它们放入项目、上传给助手或保存在共享目录。命令不传输文件、不访问另一台机器、不合并记录，也不读取 DevKey 的任务归档。
+
+```sh
+first="$HOME/.shipkey/synced.json"
+second="$HOME/Private/other-mac/synced.json"
+"$helper" vault ledger-status dev "$first" --peer "$second"
+```
+
+第一份记录的状态和时间仍在每个位置的 record 和 syncedAt，第二份在同一行的 peer 对象中。只对当前项目配置中的位置做比较。没有本环境记录时不展示该侧时间，也不会自动使用其他环境的数据。两次指定同一个文件、文件格式异常或复读发现变化时拒绝输出报告。
+
+| 输出字段 | 如何解读 |
+| --- | --- |
+| coverage | 每行的 both、primary-only、peer-only、neither 分别表示两边都有、仅第一份有、仅第二份有、两边都没有本环境记录。顶层用 both、primaryOnly、peerOnly、neither 汇总 |
+| timestampOrder | 仅在两边都有记录时提供。primary-later 或 peer-later 表示哪份记录的 UTC 时间较晚，equal 表示时间相同。时钟误差、备份和其他客户端的修改都会影响判断 |
+| fingerprintComparison | 同一盐值时比较两份短指纹。不同盐值时一律为 independent-salts，即使两段短指纹恰好相同。缺记录时为 incomplete |
+| attentionCount | 需要核实的位置总数。按目标位置计数，每个位置最多计一次。替代单份报告中的 differentCount 和 uncomparedCount |
+
+不加 `--compare` 时，只有每个位置都有两条本环境记录且都能直接比较、短指纹相同，才会返回 0。不同机器通常使用不同盐值，此时报告仍列出覆盖范围和时间，但会返回非零，**不能据此推断值有变化**。
+
+如果已有安全的本地测试文件，可以加上以下选项分别核对两份记录。无需从密码库导出任何值。
+
+```sh
+"$helper" vault ledger-status dev "$first" --peer "$second" --compare .env.dev
+```
+
+此模式使用每份记录自己的盐值，分别检查 localComparison 与 peer.localComparison。只有所有位置的两项都为 same-short-fingerprint 时才会返回 0。两份记录之间的 fingerprintComparison 仍可能为 independent-salts。退出码不证明线上值、记录来源或部署顺序。请勿把比较结果接到自动重发或自动回滚。
+
 ## 离线命令的文件和隐私边界
 
 - 记录与选定环境文件必须归当前用户所有，权限为 0400 或 0600，最大各 128 KiB。拒绝符号链接和多重硬链接。项目目录和记录直接父目录也需归当前用户所有且不允许组或其他用户写入。请勿把同步记录复制到仓库或上传给他人。
@@ -104,7 +133,7 @@ Mac 普通用户可以用 `op-ledger-status` 检查一个 API Credential 条目�
 
 ## 与原版逐项对照
 
-[固定版本](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)的 [syncTarget](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/sync.ts) 通过模拟服务写出真实格式的 Ledger。测试再次用 [buildStatus](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/status.ts) 读取，给原版模拟密钥库和 DevKey 本地文件提供相同的虚构输入。分别比较短指纹相同、不同和无本环境记录的判断。两种后端、三个环境各五组，每组四个目标位置，离线文件共 120 个位置。用 `cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey op_ledger` 可对其中 60 个 1Password 位置用同一组虚构数据复测 Rust 适配器，并通过独立模拟进程检查跨分区读取、内容变化和零写入。Bitwarden 的 60 个位置另用虚构 CLI 在终端直接核对。测试还覆盖取消、跨环境缺项、记录被改写、账号切换、身份和内容异常等 11 个场景。未用真实账号或真实目标。
+[固定版本](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)的 [syncTarget](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/sync.ts) 通过模拟服务写出真实格式的 Ledger。测试再次用 [buildStatus](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/status.ts) 读取，给原版模拟密钥库和 DevKey 本地文件提供相同的虚构输入。分别比较短指纹相同、不同和无本环境记录的判断。两种后端、三个环境各五组，每组四个目标位置，离线文件共 120 个位置。另为每组生成第二份独立盐值的记录，按相同的 120 个位置对照两次原版 buildStatus 的结果，并复查不带 --compare 时对不同盐值的处理。用 `cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey op_ledger` 可对其中 60 个 1Password 位置用同一组虚构数据复测 Rust 适配器，并通过独立模拟进程检查跨分区读取、内容变化和零写入。Bitwarden 的 60 个位置另用虚构 CLI 在终端直接核对。测试还覆盖取消、跨环境缺项、记录被改写、账号切换、身份和内容异常等 11 个场景。未用真实账号或真实目标。
 
 在审查并安装原版依赖后，可在 DevKey 源码根目录运行以下命令。此模式会执行指定检出中的上游代码。
 

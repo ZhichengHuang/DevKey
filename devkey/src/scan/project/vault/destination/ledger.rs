@@ -2,6 +2,7 @@
 //! MIT, Copyright (c) 2026 chekusu, Inc. See LICENSE.
 //! A historical 32-bit comparison is never remote or vault verification.
 use super::*;
+mod peer;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -137,25 +138,31 @@ fn compare_raw(value: &str, salt: &str, fp: &str) -> &'static str {
 }
 
 fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
-    let file = match args {
+    let (other, rest) = match args {
+        [flag, path, rest @ ..] if flag == "--peer" => (Some(path.as_str()), rest),
+        _ => (None, args),
+    };
+    let file = match rest {
         [] => None,
         [flag, file] if flag == "--compare" => Some(file.as_str()),
         _ => bail!(INVALID),
     };
     let (config, backend) = active()?;
-    let data = read_ledger(path)?;
-    let ledger = draft::unique_json(&data.bytes)?;
-    validate(&ledger)?;
+    let first = peer::Snapshot::open(path)?;
+    let second = other.map(peer::Snapshot::open).transpose()?;
+    ensure!(second.as_ref().is_none_or(|s| first.distinct(s)), INVALID);
     let input = file.map(|name| local(env, name)).transpose()?;
     let values = input.as_ref().map(|i| literals(&i.bytes)).transpose()?;
-    let result = summarize(&config, backend, env, &ledger, values.as_ref(), false, None)?;
+    let mode = Mode::Local(second.as_ref().map(|s| &s.ledger));
+    let result = summarize(&config, backend, env, &first.ledger, values.as_ref(), mode)?;
     if let (Some(name), Some(snapshot)) = (file, &input) {
         ensure!(local(env, name)?.bytes == snapshot.bytes, INVALID);
     }
-    ensure!(
-        read_ledger(path)?.bytes == data.bytes && active()?.0 == config,
-        INVALID
-    );
+    if let Some(peer) = second {
+        peer.unchanged()?;
+    }
+    first.unchanged()?;
+    ensure!(active()?.0 == config, INVALID);
     Ok(result)
 }
 
@@ -209,7 +216,14 @@ pub(in crate::scan::project::vault) fn vault_records(
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    let result = summarize(config, backend, env, &ledger, Some(&values), true, items)?;
+    let result = summarize(
+        config,
+        backend,
+        env,
+        &ledger,
+        Some(&values),
+        Mode::Vault(items),
+    )?;
     ensure!(read_ledger(path)?.bytes == data.bytes, INVALID);
     Ok(result)
 }
@@ -223,16 +237,36 @@ fn included(scope: &Plan<'_>, items: Option<&[&str]>, source: &str) -> bool {
     })
 }
 
+enum Mode<'a> {
+    Local(Option<&'a Value>),
+    Vault(Option<&'a [&'a str]>),
+}
+
+fn record<'a>(entry: Option<&'a Value>, env: &str) -> (Value, Option<&'a Value>) {
+    match entry {
+        None => (json!({"record":"no-record"}), None),
+        Some(r) if r["env"] != env => (json!({"record":"other-environment"}), None),
+        Some(r) => (json!({"record":"recorded","syncedAt":r["at"]}), Some(r)),
+    }
+}
+
 fn summarize(
     config: &Value,
     backend: Backend,
     env: &str,
     ledger: &Value,
     values: Option<&BTreeMap<&str, &str>>,
-    vault: bool,
-    items: Option<&[&str]>,
+    mode: Mode<'_>,
 ) -> Result<(Value, bool)> {
     let (salt, entries) = validate(ledger)?;
+    let (vault, items, mut peer) = match mode {
+        Mode::Vault(items) => (true, items, None),
+        Mode::Local(other) => (
+            false,
+            None,
+            other.map(|v| peer::Comparison::new(salt, v)).transpose()?,
+        ),
+    };
     let project = config["project"].as_str().context(INVALID)?;
     let plan = plan(config, backend, env)?;
     let targets = configured(config, backend, env, &plan)?;
@@ -262,15 +296,10 @@ fn summarize(
                 continue;
             }
             let key = format!("{project}\0{}\0{}\0{name}", target.kind, target.dest);
-            let entry = entries.get(&key);
-            let state = match entry {
-                None => "no-record",
-                Some(r) if r["env"] != env => "other-environment",
-                Some(_) => "recorded",
-            };
-            let mut row = json!({"position":i+1,"sourceFieldPosition":positions[source.as_str()],"record":state});
-            if let Some(r) = entry.filter(|_| state == "recorded") {
-                row["syncedAt"] = r["at"].clone();
+            let (mut row, entry) = record(entries.get(&key), env);
+            row["position"] = json!(i + 1);
+            row["sourceFieldPosition"] = json!(positions[source.as_str()]);
+            if let Some(r) = entry {
                 if let Some(values) = values {
                     let value = values.get(source.as_str()).copied();
                     let fp = r["fp"].as_str().context(INVALID)?;
@@ -296,6 +325,9 @@ fn summarize(
                     unknown += 1;
                 }
             }
+            if let Some(other) = &mut peer {
+                other.add(&mut row, env, &key, entry, source, values)?;
+            }
             rows.push(row);
         }
         if rows.is_empty() {
@@ -307,7 +339,6 @@ fn summarize(
     let ok = complete && differences == 0 && unknown == 0;
     ensure!(!destinations.is_empty(), INVALID);
     let mut report = json!({"destinations":destinations,"allRecordsFound":complete,"localFileCompared":values.is_some() && !vault,
-        "differentCount":values.map(|_|differences),"uncomparedCount":values.map(|_|unknown),
         "vaultAccessed":vault,"remoteChecked":false,"valuesVerified":false,"changed":false,"attentionRequired":!ok});
     if let Some(selected) = items {
         report["singleItem"] = json!(selected.len() == 1);
@@ -316,6 +347,14 @@ fn summarize(
         }
         report["excludedPositionCount"] = json!(excluded);
     }
+    // Single-ledger counts would describe only the primary, not the pair.
+    let ok = if let Some(other) = peer {
+        other.finish(&mut report)
+    } else {
+        report["differentCount"] = json!(values.map(|_| differences));
+        report["uncomparedCount"] = json!(values.map(|_| unknown));
+        ok
+    };
     Ok((report, ok))
 }
 

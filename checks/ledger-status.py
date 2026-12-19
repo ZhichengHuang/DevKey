@@ -72,9 +72,8 @@ def synthetic(root, backend, env, mode):
                 values=values, local=local)
 
 
-def offline(row):
+def offline(row, salt="b" * 32):
     """Portable demo when an upstream checkout isn't supplied."""
-    salt = "b" * 32
     entries, expected = {}, []
     for kind, mapping in row["config"]["targets"].items():
         for dest, fields in mapping.items():
@@ -284,6 +283,56 @@ def vault(helper, row, expected, home, mode="normal"):
     assert report["attentionRequired"] == (code == 1) == (expected != ["in_sync"] * 4)
 
 
+def verify_peers(helper, rows, expected, real):
+    # A second, independent ShipKey ledger for every primary fixture. Preserve
+    # the current local fields but change the peer's historical values/scope.
+    with tempfile.TemporaryDirectory() as tmp:
+        peers = []
+        for row in rows:
+            mode = {"missing": "other", "other": "missing"}.get(row["mode"], row["mode"])
+            peer = synthetic(Path(tmp), row["config"]["backend"], row["env"], mode)
+            peer["local"] = row["local"]
+            if mode == "both":
+                peer["values"] = row["local"]
+            if mode == "changed":
+                peer["values"]["BETA"] += "-prior"
+            peers.append(peer)
+        other = upstream(*sys.argv[2:], peers) if real else [offline(r, "c" * 32) for r in peers]
+        states = {"same-short-fingerprint": "in_sync", "different-short-fingerprint": "stale", None: "unknown"}
+        for row, peer, left, right in zip(rows, peers, expected, other, strict=True):
+            primary, second = Path(row["path"]), Path(peer["path"])
+            second.chmod(0o600)
+            before = [p.read_bytes() for p in (primary, second)]
+            primary_json, peer_json = map(json.loads, before)
+            assert primary_json["salt"] != peer_json["salt"]
+            args = [helper, "vault", "ledger-status", row["env"], primary, "--peer", second]
+            for local in (False, True):
+                flags = ["--compare", ".env." + row["env"]] if local else []
+                result = subprocess.run(args + flags, cwd=primary.parent, env={}, stdin=subprocess.DEVNULL,
+                                        capture_output=True, timeout=10)
+                report = json.loads(result.stdout)
+                for data in (primary_json, peer_json):
+                    for text in ["CANARY", "Alias", "ALPHA", "BETA", "owner/demo", "demo-worker",
+                                 data["salt"], *(r["fp"] for r in data["entries"].values())]:
+                        assert text.encode() not in result.stderr + result.stdout
+                assert not any(report[k] for k in ("vaultAccessed", "remoteChecked", "valuesVerified", "changed"))
+                entries = [e for d in report["destinations"] for e in d["entries"]]
+                assert len(entries) == 4 and report["localFileCompared"] == local
+                attention = 0
+                for entry, a, b in zip(entries, left, right, strict=True):
+                    complete = "unknown" not in (a, b)
+                    assert entry["fingerprintComparison"] == ("independent-salts" if complete else "incomplete")
+                    assert ("timestampOrder" in entry) == complete
+                    assert states[entry.get("localComparison")] == (a if local else "unknown")
+                    assert states[entry["peer"].get("localComparison")] == (b if local else "unknown")
+                    assert entry["attentionRequired"] == (not local or a != "in_sync" or b != "in_sync")
+                    attention += entry["attentionRequired"]
+                assert report["attentionCount"] == attention
+                assert (result.returncode == 0) == (attention == 0)
+                assert before == [p.read_bytes() for p in (primary, second)]
+    print("Verified 120 paired positions with independent salts, with and without local comparison.")
+
+
 assert __debug__ and os.getuid() != 0 and len(sys.argv) in (2, 4)
 with tempfile.TemporaryDirectory() as temp:
     rows = [synthetic(Path(temp), b, e, m) for b in ("1password", "bitwarden")
@@ -318,6 +367,7 @@ with tempfile.TemporaryDirectory() as temp:
                              "redacted", "ambiguous", "misplaced", "no-records"):
                     with tempfile.TemporaryDirectory() as home:
                         vault(helper, row, states, Path(home).resolve(), mode)
+    verify_peers(helper, rows, expected, real)
     print("Verified 60 Bitwarden destination positions and 11 isolation, uncertainty and refusal scenarios.")
     print("Verified 120 destination positions in 30 synthetic projects against",
           "ShipKey syncTarget and buildStatus." if real else "offline ledger fixtures.")

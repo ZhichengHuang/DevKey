@@ -2486,3 +2486,212 @@ fn ledger_status_refuses_untrusted_files_bad_schema_and_invalid_time_without_out
     symlink(backup, &path).unwrap();
     p.refuses(&args);
 }
+
+fn second_ledger(p: &Project, data: &Value) -> String {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(p.0.join("second"))
+        .unwrap();
+    p.private_source("second/synced.json", &data.to_string());
+    p.0.join("second/synced.json").to_str().unwrap().to_owned()
+}
+
+#[test]
+fn ledger_peer_reports_coverage_without_crossing_project_or_environment() {
+    let (p, mut first, path) = ledger_project();
+    let gh = "sample\0github\0owner/demo\0Alias";
+    let cf = "sample\0cloudflare\0worker\0KEY_NAME";
+    let mut second = first.clone();
+    second["entries"].as_object_mut().unwrap().remove(gh);
+    second["entries"]["sample\0github\0owner/demo\0ALIAS"] = first["entries"][gh].clone();
+    first["entries"][cf]["env"] = json!("prod");
+    first["entries"][cf]["at"] = json!("2025-03-01T00:00:00.000Z");
+    p.private_source("synced.json", &first.to_string());
+    let peer = second_ledger(&p, &second);
+    let args = ["ledger-status", "dev", &path, "--peer", &peer];
+    let report = || serde_json::from_slice::<Value>(&p.run(&args, b"", false).stdout).unwrap();
+    let r = report();
+    assert_eq!(
+        r["coverage"],
+        json!({"both":0,"primaryOnly":1,"peerOnly":1,"neither":0})
+    );
+    assert_eq!(r["attentionCount"], 2);
+    assert_eq!(r["allRecordsFound"], false);
+    assert_eq!(
+        r["destinations"][0]["entries"][0]["peer"],
+        json!({"record":"no-record"})
+    );
+    assert_eq!(
+        r["destinations"][1]["entries"][0]["record"],
+        "other-environment"
+    );
+    for text in [
+        "2025-03-01",
+        "timestampOrder",
+        "prod",
+        "Alias",
+        "owner/demo",
+        "8f56485f",
+        "00000000",
+        "sample",
+        "aaaaaaaaaa",
+    ] {
+        assert!(!r.to_string().contains(text));
+    }
+    second["entries"][cf]["env"] = json!("staging");
+    p.private_source("second/synced.json", &second.to_string());
+    let r = report();
+    assert_eq!(r["coverage"]["neither"], 1);
+    assert_eq!(
+        r["destinations"][1]["entries"][0]["peer"],
+        json!({"record":"other-environment"})
+    );
+    assert!(!r.to_string().contains("staging"));
+}
+
+#[test]
+fn ledger_peer_timestamps_never_override_fingerprint_differences() {
+    let (p, mut second, path) = ledger_project();
+    let gh = "sample\0github\0owner/demo\0Alias";
+    let cf = "sample\0cloudflare\0worker\0KEY_NAME";
+    let peer = second_ledger(&p, &second);
+    let args = ["ledger-status", "dev", &path, "--peer", &peer];
+    let same = p.check(&args);
+    assert_eq!(same["attentionCount"], 0);
+    assert_eq!(
+        same["destinations"][0]["entries"][0]["timestampOrder"],
+        "equal"
+    );
+    assert_eq!(
+        same["destinations"][0]["entries"][0]["fingerprintComparison"],
+        "same-short-fingerprint"
+    );
+    second["entries"][gh]["at"] = json!("2025-02-17T05:10:00.001Z");
+    second["entries"][cf]["at"] = json!("2025-02-17T05:09:59.999Z");
+    second["entries"][gh]["fp"] = json!("01020304");
+    p.private_source("second/synced.json", &second.to_string());
+    let r: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+    assert_eq!(r["attentionCount"], 1);
+    assert_eq!(
+        r["destinations"][0]["entries"][0]["timestampOrder"],
+        "peer-later"
+    );
+    assert_eq!(
+        r["destinations"][1]["entries"][0]["timestampOrder"],
+        "primary-later"
+    );
+    assert_eq!(
+        r["destinations"][0]["entries"][0]["fingerprintComparison"],
+        "different-short-fingerprint"
+    );
+    assert!(!r.to_string().contains("01020304"));
+    assert_eq!(fs::read_to_string(&peer).unwrap(), second.to_string());
+}
+
+#[test]
+fn ledger_peer_independent_salts_require_separate_local_comparisons() {
+    use sha2::{Digest, Sha256};
+    let (p, mut second, path) = ledger_project();
+    second["salt"] = json!("b".repeat(32));
+    let peer = second_ledger(&p, &second);
+    let args = [
+        "ledger-status",
+        "dev",
+        &path,
+        "--peer",
+        &peer,
+        "--compare",
+        ".env.dev",
+    ];
+    // Even coincidentally identical short fingerprints mean nothing under different salts.
+    let r: Value = serde_json::from_slice(&p.run(&args[..5], b"", false).stdout).unwrap();
+    assert_eq!(r["attentionCount"], 2);
+    assert_eq!(r["allRecordsFound"], true);
+    assert_eq!(
+        r["destinations"][0]["entries"][0]["fingerprintComparison"],
+        "independent-salts"
+    );
+    p.private_source(".env.dev", "KEY_NAME=CANARY-42\n");
+    let diverged: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+    let row = &diverged["destinations"][0]["entries"][0];
+    assert_eq!(row["localComparison"], "same-short-fingerprint");
+    assert_eq!(
+        row["peer"]["localComparison"],
+        "different-short-fingerprint"
+    );
+    let fp = format!(
+        "{:x}",
+        Sha256::digest(format!("{}\0CANARY-42", "b".repeat(32)))
+    );
+    for r in second["entries"].as_object_mut().unwrap().values_mut() {
+        r["fp"] = json!(&fp[..8]);
+    }
+    p.private_source("second/synced.json", &second.to_string());
+    let checked = p.check(&args);
+    assert_eq!(checked["attentionCount"], 0);
+    assert_eq!(checked["localFileCompared"], true);
+    assert!(checked.get("differentCount").is_none());
+    for k in [
+        "valuesVerified",
+        "vaultAccessed",
+        "remoteChecked",
+        "changed",
+        "attentionRequired",
+    ] {
+        assert_eq!(checked[k], false);
+    }
+    for text in [&fp[..8], "bbbbbbbb", "Alias", "8f56485f", "second/"] {
+        assert!(!checked.to_string().contains(text));
+    }
+    p.private_source(".env.dev", "OTHER=CANARY\n");
+    let r: Value = serde_json::from_slice(&p.run(&args, b"", false).stdout).unwrap();
+    assert_eq!(
+        r["destinations"][0]["entries"][0]["peer"]["localComparison"],
+        "absent"
+    );
+    assert_eq!(r["attentionCount"], 2);
+}
+
+#[test]
+fn ledger_peer_refuses_aliases_duplicate_flags_and_untrusted_second_input() {
+    let (p, second, path) = ledger_project();
+    let peer = second_ledger(&p, &second);
+    let args = ["ledger-status", "dev", &path, "--peer", &peer];
+    p.refuses(&args[..4]);
+    p.refuses(&["ledger-status", "dev", &path, "--peer", &path]);
+    p.refuses(&[
+        "ledger-status",
+        "dev",
+        &path,
+        "--peer",
+        "second/synced.json",
+    ]);
+    p.refuses(&[
+        "ledger-status",
+        "dev",
+        &path,
+        "--peer",
+        &peer,
+        "--peer",
+        &peer,
+    ]);
+    p.refuses(&[
+        "ledger-status",
+        "dev",
+        &path,
+        "--peer",
+        &peer,
+        "--compare",
+        ".env.prod",
+    ]);
+    fs::set_permissions(&peer, fs::Permissions::from_mode(0o644)).unwrap();
+    p.refuses(&args);
+    p.private_source(
+        "second/synced.json",
+        r#"{"salt":"CANARY","salt":"","entries":{}}"#,
+    );
+    p.refuses(&args);
+    fs::remove_file(&peer).unwrap();
+    symlink(&path, &peer).unwrap();
+    p.refuses(&args);
+}
