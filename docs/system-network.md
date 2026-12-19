@@ -51,6 +51,19 @@ codex --version
 export DEVKEY_SYSTEM_TARGET='network.socks:system|Wi-Fi|127.0.0.1:1080|300s'
 ```
 
+## 先做只读预检
+
+在上文的普通用户终端设置好应用、配置、网络策略的三个摘要、团队及目标后，执行下面一条命令。此检查无需选择 DEVKEY_SYSTEM_END，不启动 Codex，不创建申请，不发送手机决定，也不请求网络变更。仍需已在运行的正式系统服务。若服务有到期任务，它自己的安全恢复机制仍会正常运行。
+
+```sh
+cargo test --locked --manifest-path devkey/Cargo.toml --test system installed_network_preflight -- --ignored --exact --nocapture
+```
+
+- 预检与实机验收都会要求提供 DEVKEY_BUNDLE_SHA256，核对签名、公证、安装权限以及 `reviewed-digest matched`。单独运行 mac-installed-check 时可以省略该值，但省略后无法通过这里的预检。服务必须提供与已审查配置和网络策略一致的绑定。网络目标必须在该操作下唯一登记且 ready。
+- 预检在普通用户身份下核查系统设置、授权状态、恢复记录和服务报告，重复观察两次。成功应看到 `installed_network_preflight ... ok`、通过数为 1，以及一条 `installed-network-preflight-v1` JSON。检查 operation 与目标相符、reviewedBundle、reviewedPolicy 和 baselineConfirmed 均为 true，approvalRequested 和 networkChangeRequested 均为 false。此报告不能作为 25 项实机验收中的通过记录。
+- HTTP、HTTPS 和 SOCKS 目标还要求 otherProxySettingsChecked 为 true。除所选代理的开关、地址、端口和认证外，程序通过固定的 networksetup 只读命令核对同一服务的**另外两个代理、例外列表、自动代理配置和自动发现**。五项输出只在内存中计算摘要并比较，不在结果中记录地址、PAC URL、例外域名或摘要。DNS 和 VPN 场景不读取这些代理设置，此字段为 false。
+- 正式测试在本机确认前建立独立基线，在发起申请前、审批后、实际启用时、轮次之间和最终恢复时按本轮经过的阶段重新比对。读取失败、返回格式不支持或其他设置发生变动都会中止验收。已经核实归属的任务会尝试结束，程序不会改写其他代理或自动覆盖外部配置。请在本机核实所有开关及恢复结果，并排查是否有其他网络工具在同时改动。只读预检通过不会为后续操作保留任何权限。
+
 ## 记录实机结果
 
 先将[25 项真机验收表](network-results.csv)复制到仓库以外的私有目录。每个版本、每组设备和每个网络环境分别保留一份。表中所有场景初始均为「未验收」。不要导入 CI 预览结果，也不要上传含设备信息的副本。变更真实系统设置前，请确保对应网络目标已经满足上面的条件。
@@ -83,7 +96,7 @@ DEVKEY_SYSTEM_END=revoke cargo test --locked --manifest-path devkey/Cargo.toml -
 
 每个场景结束均重新查看系统设置、status 和 check-network。确认恢复后才开始新场景。对 DNS、HTTP、HTTPS、SOCKS 和 VPN 分别执行以上三种基础场景，共十五项。不能满足初始条件时将对应项记录为未验收，不要为了通过检查去覆盖已有网络配置。
 
-代理测试还需在本机逐项人工核对。测试前记录三个开关的原值。核对手机的代理类型与端口。执行期间仅指定的开关应开启，结束后检查全部开关、服务器、端口、认证设置和例外列表与原值一致。拒绝时所有设置都应保持原状。即使 HTTP 和 HTTPS 端口相同也要分开检查。自动化只读取所选目标，不会检查其他代理或实际流量。
+代理测试还需在本机逐项人工核对。测试前记录三个开关的原值。核对手机的代理类型与端口。执行期间仅指定的开关应开启，结束后检查全部开关、服务器、端口、认证设置和例外列表与原值一致。拒绝时所有设置都应保持原状。即使 HTTP 和 HTTPS 端口相同也要分开检查。自动化按阶段读取同一网络服务的设置，无法发现两次采样之间短暂出现又消失的变化，也不检查其他服务或实际流量。
 
 ## 多轮启用与轮次间撤销
 
@@ -107,14 +120,13 @@ DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Carg
 
 若服务曾重启，按[重启后核对网络恢复](network.md#重启后核对网络恢复)查看本机提示。先确认 preview 为 false。记录启动时是否更改设置和审计是否完整，再独立核对当前设置。旧任务不能继续，意外中断的实机场景不得记为通过。
 
-- 在 Mac 检查系统设置和 `"$helper" --system codex-config --reviewed "$DEVKEY_CONFIG_SHA256" "$DEVKEY_NETWORK_SHA256"
-"$helper" --system status`。手机可达时撤销原申请。如仍未恢复或状态不确定，在 Mac 点击紧急停止，或运行 `"$helper" --system stop`。这会停止该服务的所有授权。请同时核对[停止命令的退出码和保存状态](install.md#从命令行确认停止)。
+- 在 Mac 检查系统设置和 `"$helper" --system status`。手机可达时撤销原申请。如仍未恢复或状态不确定，在 Mac 点击紧急停止，或运行 `"$helper" --system stop`。这会停止该服务的所有授权。请同时核对[停止命令的退出码和保存状态](install.md#从命令行确认停止)。
 - 测试在核实申请归属后，即使执行回执异常、检查失败或等待超时也会尝试[按编号结束任务](codex.md#按编号结束任务)，并独立检查恢复状态。若申请本身无法核实，测试不会发送空参数结束命令，必须在 Mac 复核。进程被强制终止、服务失联或设备休眠时无法保证执行这一步。不要依赖手机连接或 300 秒时限来保证恢复。
 - 如有残留，按[恢复说明](network.md#恢复与限制)人工核对并恢复到记录的初始设置。保留 pending-network.json。确认恢复、检查失败原因后再重新启用服务。普通用户无法读取相关系统设置时应中止验收，勿提权运行测试或放宽策略文件权限。
 
 ## 判断结果
 
-每轮需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。每次成功验收都应从 Baseline 开始，以 Restored 结束。两者之间的 observations 应按以下顺序出现。
+每轮需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。本版要求 reviewedBundle 为 true，代理目标还须 otherProxySettingsChecked 为 true。每次成功验收都应从 Baseline 开始，以 Restored 结束。两者之间的 observations 应按以下顺序出现。
 
 | end | 中间核验阶段 |
 | --- | --- |
@@ -125,6 +137,6 @@ DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Carg
 
 记录源码版本、应用摘要、设备及系统版本、Codex 版本、网络类型、手机操作与恢复后的人工检查结果。只保存必要的脱敏信息。原始终端输出含本机和申请标识，请勿公开上传。
 
-测试会用 [mac_current_task](codex.md) 重新查询当前设置和原始回执，核对 networkConfirmed 与剩余时间。还会对照 Codex 回执、系统服务中同一会话的授权、恢复文件的存在与权限，以及普通用户进程读到的 macOS 设置。它复用服务的解析规则，只读取目标状态和文件元数据，不读取管理员的恢复文件内容和审计日志。只在服务校验了针对该申请的手机撤销签名时，revokedByPhone 才为 true。
+测试会用 [mac_current_task](codex.md) 重新查询当前设置和原始回执，核对 networkConfirmed 与剩余时间。还会对照 Codex 回执、系统服务中同一会话的授权、恢复文件的存在与权限，以及普通用户进程读到的 macOS 设置。它复用服务的目标解析规则，另行比对相同网络服务的其他代理设置。恢复记录只核查文件元数据，不读取管理员的恢复文件内容和审计日志。只在服务校验了针对该申请的手机撤销签名时，revokedByPhone 才为 true。
 
 这些结果只覆盖设置变更及恢复。流量是否实际经过代理、DNS 解析结果、VPN 路由、Face ID 和公网连通性、睡眠与崩溃恢复、升级卸载、真实 Codex 开发任务仍需分项验收。常规 CI 使用模拟网络和临时签名密钥，跳过本页的实机操作。

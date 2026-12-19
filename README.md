@@ -108,6 +108,8 @@ cargo test --locked --manifest-path deploy/tunnel/Cargo.toml
 cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture
 ```
 
+已安装独立签名和公证的系统版后，可以先做[真实网络验收前的只读预检](docs/system-network.md#先做只读预检)。它会核对应用摘要、服务策略及目标初始状态，代理场景另检查同一服务的其他代理设置。此项不发起审批，不要求修改系统设置。
+
 已配对真机时，可按[手机撤销与 Mac 唤醒联调](docs/paired.md)使用隔离的 Codex 配置分别验证手机撤销和睡眠后的自动恢复。两轮均只使用预览服务。服务检测到睡眠后会撤销原有授权，恢复成功后需重新申请。已在隔离 Mac 安装公证版并配对系统服务的测试人员，还可以运行[真实网络变更与恢复验收](docs/system-network.md)。
 
 ### 命令行预览

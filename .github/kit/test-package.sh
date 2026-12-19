@@ -737,6 +737,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       binding::tests::binding_checks_version_mode_user_and_contract_on_the_connected_peer \
       codex_binding_covers_authority_and_policy_but_never_grants_permission \
       bound_codex_profile_rejects_drift_before_any_request \
+      network::companion::tests::every_proxy_checks_only_its_five_companions_and_rejects_drift \
+      network::companion::tests::missing_private_or_malformed_settings_never_pass_or_leak \
+      network::companion::tests::unrelated_or_changed_targets_do_not_read_proxy_settings \
+      checks::preflight_receipt_is_private_and_distinct_from_acceptance \
+      checks::only_a_unique_ready_registered_system_target_can_be_inspected \
+      checks::installed_check_requires_exact_reviewed_bundle_receipt \
       checks::bound_system_acceptance_requires_the_selected_owner_and_mode; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done

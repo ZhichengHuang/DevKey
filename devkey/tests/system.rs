@@ -7,7 +7,11 @@ mod client;
 mod network_probe;
 
 use anyhow::{Context, Result, ensure};
-use devkey::{Scope, network::observe_macos, now};
+use devkey::{
+    Scope,
+    network::{ProxyBaseline, observe_macos},
+    now,
+};
 use devkey_protocol::{MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
 use network_probe::{End, Plan, Step};
 use serde_json::{Value, json};
@@ -63,7 +67,28 @@ fn check_bundle_owner(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn reviewed_release(digest: &str, output: &[u8]) -> Result<()> {
+    ensure!(
+        codex_config::valid(digest),
+        "missing reviewed bundle digest"
+    );
+    let expected = format!(
+        "mac-installed-check passed for {APP}\nbundle-sha256 {digest}\nreviewed-digest matched\n"
+    );
+    ensure!(
+        output == expected.as_bytes(),
+        "installed application digest was not confirmed"
+    );
+    Ok(())
+}
+
 fn trusted_installation(uid: u32) -> Result<()> {
+    let digest = env::var("DEVKEY_BUNDLE_SHA256")
+        .context("set the independently reviewed release digest")?;
+    ensure!(
+        codex_config::valid(&digest),
+        "expected DEVKEY_BUNDLE_SHA256 in lowercase hex"
+    );
     ensure!(
         cfg!(all(target_os = "macos", target_arch = "aarch64")) && uid != 0,
         "requires ordinary user on Apple Silicon macOS"
@@ -91,8 +116,13 @@ fn trusted_installation(uid: u32) -> Result<()> {
         .args(["run", "--locked", "--manifest-path"])
         .arg(manifest)
         .args(["--", "mac-installed-check"])
-        .status()?;
-    ensure!(check.success(), "installed release verification failed");
+        .env("DEVKEY_BUNDLE_SHA256", &digest)
+        .output()?;
+    ensure!(
+        check.status.success(),
+        "installed release verification failed. Run mac-installed-check separately"
+    );
+    reviewed_release(&digest, &check.stdout)?;
     check_bundle_owner(Path::new(APP))
 }
 
@@ -229,9 +259,38 @@ fn verify_snapshot(
     Ok(())
 }
 
-fn observe(plan: &Plan<'_>, step: Step, expected_grant: Option<&Value>) -> Result<()> {
+fn require_ready(report: &Value, target: &Network) -> Result<()> {
+    let checks = report["checks"]
+        .as_array()
+        .context("missing system targets")?;
+    ensure!(
+        report["preview"] == false
+            && report["stopped"] == false
+            && report["recoveryRequired"] == false
+            && checks.len() <= 5,
+        "system targets unavailable"
+    );
+    let exact = json!(target);
+    let mut matched = checks
+        .iter()
+        .filter(|c| c["target"]["kind"] == exact["kind"]);
+    let entry = matched.next().context("target not registered")?;
+    ensure!(
+        matched.next().is_none() && entry["target"] == exact && entry["readiness"] == "ready",
+        "ambiguous or unavailable network target"
+    );
+    Ok(())
+}
+
+fn observe(
+    companions: &ProxyBaseline,
+    plan: &Plan<'_>,
+    step: Step,
+    expected_grant: Option<&Value>,
+) -> Result<()> {
     // Only read settings. Never attempt an alternative write if the service
     // reports an error, the VPN is transitioning or the baseline has changed.
+    companions.verify(plan.target)?;
     let active = observe_macos(plan.target)
         .context("cannot read macOS network settings as the current user")?;
     let pending = journal()?;
@@ -244,31 +303,20 @@ fn observe(plan: &Plan<'_>, step: Step, expected_grant: Option<&Value>) -> Resul
         pending,
     )?;
     if matches!(step, Step::Baseline | Step::Restored) {
-        let report = query("check-network")?;
-        let checks = report["checks"]
-            .as_array()
-            .context("missing system targets")?;
-        ensure!(
-            report["preview"] == false
-                && report["stopped"] == false
-                && report["recoveryRequired"] == false
-                && checks
-                    .iter()
-                    .any(|c| c["target"] == json!(plan.target) && c["readiness"] == "ready"),
-            "target not ready"
-        );
+        require_ready(&query("check-network")?, plan.target)?;
     }
     eprintln!("系统核验 {step:?} · 目标已启用 {active} · 恢复记录存在 {pending}");
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a verified installed release, isolated network, interactive Apple Silicon Mac and paired iPhone"]
-fn paired_system_network() -> Result<()> {
-    let (target, end) = selection(
-        &env::var("DEVKEY_SYSTEM_TARGET")?,
-        &env::var("DEVKEY_SYSTEM_END")?,
-    )?;
+struct ReviewedSystem {
+    uid: u32,
+    profile: String,
+    status: Value,
+    companions: ProxyBaseline,
+}
+
+fn prepare(target: &Network) -> Result<ReviewedSystem> {
     let uid = unsafe { libc::geteuid() };
     trusted_installation(uid)?;
     let profile = bound_system_profile(&query("codex-binding")?, uid)?;
@@ -287,17 +335,75 @@ fn paired_system_network() -> Result<()> {
         "cannot confirm reviewed system profile"
     );
     let status = query("status")?;
-    let mac = status["mac"].as_str().context("missing Mac ID")?;
-    let project = status["project"].as_str().context("missing project")?;
-    let plan = Plan {
-        preview: false,
-        mac,
+    // Never let an arbitrary service from the environment select a Mac
+    // inspection until the reviewed system authority confirms it.
+    require_ready(&query("check-network")?, target)?;
+    let companions = ProxyBaseline::capture(target)?;
+    let reviewed = ReviewedSystem {
         uid,
-        project,
-        target: &target,
-        end,
+        profile,
+        status,
+        companions,
     };
-    observe(&plan, Step::Baseline, None)?;
+    observe(
+        &reviewed.companions,
+        &reviewed.plan(target, End::Deny)?,
+        Step::Baseline,
+        None,
+    )?;
+    Ok(reviewed)
+}
+
+impl ReviewedSystem {
+    fn plan<'a>(&'a self, target: &'a Network, end: End) -> Result<Plan<'a>> {
+        Ok(Plan {
+            preview: false,
+            mac: self.status["mac"].as_str().context("missing Mac ID")?,
+            uid: self.uid,
+            project: self.status["project"].as_str().context("missing project")?,
+            target,
+            end,
+        })
+    }
+}
+
+fn preflight_report(target: &Network, companions: bool) -> Value {
+    json!({"test":"installed-network-preflight-v1","preview":false,
+        "operation":target.operation(),"reviewedBundle":true,"reviewedPolicy":true,
+        "baselineConfirmed":true,"otherProxySettingsChecked":companions,
+        "approvalRequested":false,"networkChangeRequested":false})
+}
+
+#[test]
+#[ignore = "read-only checks require a verified installed Mac release and registered system target"]
+fn installed_network_preflight() -> Result<()> {
+    let (target, _) = selection(&env::var("DEVKEY_SYSTEM_TARGET")?, "deny")?;
+    let checked = prepare(&target)?;
+    // Repeat the complete observation without creating a Codex session or
+    // requesting any authority. Never print the raw settings or the profile.
+    observe(
+        &checked.companions,
+        &checked.plan(&target, End::Deny)?,
+        Step::Baseline,
+        None,
+    )?;
+    println!(
+        "{}",
+        preflight_report(&target, checked.companions.applies())
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a verified installed release, isolated network, interactive Apple Silicon Mac and paired iPhone"]
+fn paired_system_network() -> Result<()> {
+    let (target, end) = selection(
+        &env::var("DEVKEY_SYSTEM_TARGET")?,
+        &env::var("DEVKEY_SYSTEM_END")?,
+    )?;
+    let checked = prepare(&target)?;
+    let plan = checked.plan(&target, end)?;
+    let (mac, uid, project) = (plan.mac, plan.uid, plan.project);
     eprintln!(
         "实机验收 · Mac {mac} · 项目 {project} · 用户 {uid}\n目标 {} {} · {end:?}",
         target.operation(),
@@ -319,7 +425,7 @@ fn paired_system_network() -> Result<()> {
     let start = now();
     let mut observations = Vec::new();
     let mut result = None;
-    client::run_profile(&mut session, &profile, |tool| {
+    client::run_profile(&mut session, &checked.profile, |tool| {
         let deployment = tool(19, "get_deployment", json!({}), true);
         assert_eq!(deployment["bindingChecked"], true);
         assert_eq!(deployment["preview"], false);
@@ -331,7 +437,7 @@ fn paired_system_network() -> Result<()> {
             tool,
             20,
             |step, grant| {
-                observe(&plan, step, grant)?;
+                observe(&checked.companions, &plan, step, grant)?;
                 observations.push(format!("{step:?}"));
                 Ok(())
             },
@@ -360,7 +466,8 @@ fn paired_system_network() -> Result<()> {
     println!(
         "{}",
         json!({"test":"installed-network-v1","preview":false,"operation":target.operation(),
-        "end":format!("{end:?}"),"observations":observations,"startedAt":start,"finishedAt":now()})
+        "end":format!("{end:?}"),"observations":observations,
+        "reviewedBundle":true,"otherProxySettingsChecked":checked.companions.applies(),"startedAt":start,"finishedAt":now()})
     );
     Ok(())
 }
@@ -368,6 +475,81 @@ fn paired_system_network() -> Result<()> {
 #[cfg(test)]
 mod checks {
     use super::*;
+
+    #[test]
+    fn only_a_unique_ready_registered_system_target_can_be_inspected() {
+        let target = Network::Http {
+            service: "USB LAN".into(),
+            port: 8080,
+        };
+        let entry = json!({"target":target,"readiness":"ready"});
+        let ready = json!({"preview":false,"recoveryRequired":false,"stopped":false,
+            "checks":[entry,{"target":{"kind":"https","service":"USB LAN","port":8080},"readiness":"unknown"}]});
+        require_ready(&ready, &target).unwrap();
+        for (path, value) in [
+            ("/preview", json!(true)),
+            ("/stopped", json!(true)),
+            ("/recoveryRequired", json!(true)),
+            ("/checks", json!([])),
+            ("/checks/0/readiness", json!("unknown")),
+            ("/checks/0/target/port", json!(8081)),
+            ("/checks/0/target/service", json!("Wi-Fi")),
+            ("/checks/0/target/kind", json!("socks")),
+            ("/checks/1", entry),
+            ("/checks/1/target/kind", json!("http")),
+        ] {
+            let mut changed = ready.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(require_ready(&changed, &target).is_err());
+        }
+    }
+
+    #[test]
+    fn installed_check_requires_exact_reviewed_bundle_receipt() {
+        let digest = "a".repeat(64);
+        let reply = format!(
+            "mac-installed-check passed for {APP}\nbundle-sha256 {digest}\nreviewed-digest matched\n"
+        );
+        reviewed_release(&digest, reply.as_bytes()).unwrap();
+        for value in [
+            String::new(),
+            "b".repeat(64),
+            "A".repeat(64),
+            "a".repeat(63),
+        ] {
+            assert!(reviewed_release(&value, reply.as_bytes()).is_err());
+        }
+        for bad in [
+            reply.replace("matched", "not supplied"),
+            reply.replace(APP, "/tmp/DevKey.app"),
+            reply.replace(&digest, &"b".repeat(64)),
+            reply.repeat(2),
+            format!("{reply}SECRET"),
+        ] {
+            let err = reviewed_release(&digest, bad.as_bytes()).unwrap_err();
+            assert!(!format!("{err:#}").contains("SECRET"));
+        }
+    }
+
+    #[test]
+    fn preflight_receipt_is_private_and_distinct_from_acceptance() {
+        let t = Network::Http {
+            service: "Private Service".into(),
+            port: 5947,
+        };
+        assert_eq!(
+            preflight_report(&t, true),
+            json!({
+                "test":"installed-network-preflight-v1","preview":false,"operation":"network.http",
+                "reviewedBundle":true,"reviewedPolicy":true,"baselineConfirmed":true,
+                "otherProxySettingsChecked":true,"approvalRequested":false,"networkChangeRequested":false
+            })
+        );
+        let (dns, _) = selection(DNS, "deny").unwrap();
+        let report = preflight_report(&dns, false);
+        assert_eq!(report["otherProxySettingsChecked"], false);
+        assert!(report.get("end").is_none() && !report.to_string().contains("Wi-Fi"));
+    }
 
     #[test]
     fn bound_system_acceptance_requires_the_selected_owner_and_mode() {

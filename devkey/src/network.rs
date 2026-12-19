@@ -1,5 +1,7 @@
 //! Bounded changes with a single, durable undo record. No command strings.
+mod companion;
 use anyhow::{Context, Result, bail, ensure};
+pub use companion::ProxyBaseline;
 use devkey_protocol::Network;
 use std::{
     fs::{self, File, OpenOptions},
