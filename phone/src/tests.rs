@@ -540,6 +540,7 @@ pub(super) mod reader {
 
     mod delivery;
     mod overview;
+    mod paste;
 
     const MAC: &str = "00000000-0000-4000-8000-000000000001";
     thread_local! {

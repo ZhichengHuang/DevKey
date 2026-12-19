@@ -1,5 +1,6 @@
 //! A custom URL is untrusted input, even if iOS opened the app for it.
 //! Never switch, sign, contact a host, or persist a connection on delivery.
+mod paste;
 use super::{Book, Inbox};
 use devkey_protocol::pairing::{Pairing, ReviewLink, SCHEME};
 use nsh_base::{button, theme};
@@ -8,6 +9,7 @@ use nsh_core::prelude::*;
 #[derive(Clone, Copy)]
 pub(super) struct Scan {
     candidate: Signal<Option<Pairing>>,
+    paste: paste::Paste,
     pub(super) find: Signal<Option<ReviewLink>>,
     confirmed: Signal<bool>,
 }
@@ -21,9 +23,20 @@ impl Scan {
     ) -> Self {
         let scan = Self {
             candidate: signal(None),
+            paste: paste::Paste::new(),
             find: signal(None),
             confirmed: signal(false),
         };
+        effect(move || {
+            if lifecycle() == nsh_core::platform::Lifecycle::Background {
+                untracked(|| {
+                    if scan.finding() {
+                        scan.close_lookup();
+                        status.set("已离开前台，已清除申请查找码。".into());
+                    }
+                });
+            }
+        });
         spawn(async move {
             loop {
                 let url = next_url_scheme_open_for(SCHEME).await;
@@ -62,10 +75,10 @@ impl Scan {
         scan
     }
     pub fn finding(self) -> bool {
-        self.find.with(Option::is_some)
+        self.editing() || self.find.with(Option::is_some)
     }
     pub fn clear(self) {
-        self.find.set(None);
+        self.close_lookup();
         self.candidate.set(None);
         self.confirmed.set(false);
     }

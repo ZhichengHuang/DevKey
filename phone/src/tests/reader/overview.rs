@@ -383,3 +383,32 @@ fn delivery_batch_queries_only_the_reselected_mac() -> Result<()> {
     assert_eq!(wire.requests().len(), 10);
     Ok(())
 }
+
+#[test]
+fn pasted_hint_never_switches_macs_or_queries_another_inbox() -> Result<()> {
+    let (mut app, net, a, b) = two(0)?;
+    let row = foreground_request(&a)?;
+    let link = ReviewLink::new(&row.scope, true);
+    foreground_request(&b)?;
+    select_mac(&mut app, false);
+    app.press("粘贴申请链接").unwrap();
+    app.type_text("text:DevKey 申请查找链接", link.url())
+        .unwrap();
+    app.press("检查链接格式").unwrap();
+    app.wait_for("刷新并查找申请").unwrap();
+    app.press("连接设置").unwrap();
+    select_mac(&mut app, true);
+    assert!(!app.shows("刷新并查找申请") && net.requests().is_empty());
+    app.press("粘贴申请链接").unwrap();
+    app.type_text("text:DevKey 申请查找链接", link.url())
+        .unwrap();
+    app.press("检查链接格式").unwrap();
+    app.press("刷新并查找申请").unwrap();
+    app.wait_for("当前连接没有唯一匹配的待审批申请。请核对 Mac、理由和有效期。")
+        .unwrap();
+    assert!(a.lock().unwrap().1.is_empty());
+    assert_eq!(b.lock().unwrap().1.len(), 1);
+    assert_eq!(net.requests().len(), 1);
+    assert!(!app.shows("拒绝") && !app.shows("选择要核对的申请"));
+    Ok(())
+}

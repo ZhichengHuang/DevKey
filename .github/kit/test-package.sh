@@ -244,6 +244,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   echo 'Verified MCP cancellation, input closure, late signatures and Codex timeouts.'
   for check in review::foreground_deadline_uses_earlier_clock_and_rejects_invalid_windows \
+      tests::reader::overview::pasted_hint_never_switches_macs_or_queries_another_inbox \
+      tests::reader::paste::invalid_pastes_never_contact_mac_or_fall_back \
+      tests::reader::paste::paste_clears_on_cancel_settings_and_background \
+      tests::reader::paste::pasted_codex_hint_only_reads_one_inbox_then_requires_selection \
+      tests::reader::paste::pasted_hint_drops_late_inbox_after_background \
+      tests::reader::paste::stale_paste_cannot_display_a_similar_request \
       tests::reader::foreground_background_clears_controls_until_explicit_refresh \
       tests::reader::foreground_background_keeps_sent_decision_and_revocation_available \
       overview::tests::only_bound_consistent_replies_contribute_counts_and_limited_codes \

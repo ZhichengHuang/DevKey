@@ -1,6 +1,6 @@
 # ShipKey 迁移进度
 
-核对日期为 2026 年 12 月 19 日（北京时间）。本次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.9.0。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
+核对日期为 2026 年 12 月 19 日（北京时间）。本次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.9.1。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
@@ -52,7 +52,7 @@
 | 原版命令 | DevKey 当前做到哪一步 |
 | --- | --- |
 | keys | `$devkey:keys` 只读核对当前连接的目标、等待状态与可用次数。不能领取并复用原版环境令牌 |
-| approve-link | `$devkey:approve-link` 只读定位当前待批申请。Mac 可[显示申请二维码](bridge.md#扫码查找指定申请)，已配对 iPhone 手动刷新后核对。尚不解析原版日志或网页链接，不提供浏览器审批 |
+| approve-link | `$devkey:approve-link` 只读定位当前待批申请。Mac 可[显示申请二维码](bridge.md#扫码查找指定申请)，已配对 iPhone 也可[粘贴本人 Codex 会话的查找链接](bridge.md#从-codex-粘贴申请链接)，手动刷新后核对。尚不解析原版日志或网页链接，不提供浏览器审批 |
 | app | `$devkey:app` 提供安装说明，[devkey-tunnel app](../deploy/tunnel/README.md#查看-iphone-安装指南) 离线显示公开指南二维码或 JSON。支持[安装预检和指定设备开发安装](apple.md#从终端安装到指定-iphone)，缺直接分发、按部署发现应用和网页审批通用链接 |
 | pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
 | gateway | `$devkey:gateway` 只读查询本机测试池。独立客户端支持[六家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |

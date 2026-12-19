@@ -702,7 +702,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let run = move |action: &'static str,
                     lookup: Option<confirmation::Last>,
                     filter: Option<ReviewLink>| {
-        if scan.find.get() != filter || (filter.is_some() && (action != "inbox" || !can_find())) {
+        if scan.editing()
+            || scan.find.get() != filter
+            || (filter.is_some() && (action != "inbox" || !can_find()))
+        {
             return;
         }
         let read = matches!(action, "inbox" | receipt::QUERY);
@@ -781,7 +784,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             history.begin();
         }
         busy.set(true);
-        scan.find.set(None);
+        scan.close_lookup();
         rows.set(vec![]);
         choosing.set(false);
         status.set("处理中…".into());
@@ -1362,7 +1365,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                             move || action("刷新申请", "inbox"),
                         ))
                         .child(when(
-                            move || scan.finding(),
+                            move || can_find() && scan.find.with(Option::is_none),
+                            move || scan.paste_card(status, can_find),
+                        ))
+                        .child(when(
+                            move || scan.find.with(Option::is_some),
                             move || {
                                 dynamic(move || {
                                     let wanted = scan.find.get();
@@ -1370,7 +1377,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                     view()
                                         .gap_2()
                                         .child(text(
-                                            "仅在当前连接查找。请勿扫描陌生人发来的二维码。",
+                                            "仅在当前连接查找。链接和二维码都不能证明申请来源。",
                                         ))
                                         .child(
                                             button()
@@ -1484,7 +1491,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                 .p_3()
                                 .on_press(move || {
                                     waiting.stop("已停止等待");
-                                    scan.find.set(None);
+                                    scan.close_lookup();
                                     panel.dismiss_grant();
                                     accounts.set(!accounts.get());
                                 })
