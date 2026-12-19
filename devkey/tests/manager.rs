@@ -4373,3 +4373,77 @@ fn local_network_recovery_requires_matching_history_and_current_baseline() {
             .is_err()
     );
 }
+
+#[test]
+fn local_recovery_round_matches_only_the_last_activation_even_after_disconnect() {
+    for outcome in ["revoke", "disconnected", "failed", "stopped", "expired"] {
+        let dir = Temp::new();
+        let driver = Driver::default();
+        let (mut m, s, t) = round_task(&dir, &driver, Fake::default());
+        let args = |call| json!({"id":s.id,"callId":call});
+        let current = |m: &mut Manager<Fake>| {
+            m.local("a", "mac_current_task", json!({}), t).unwrap()["roundCheck"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let check = |m: &mut Manager<Fake>, pin: &str, at| {
+            m.check_network_recovery_for(
+                &s.id,
+                &s.check_code(),
+                true,
+                at,
+                Some(("network.dns", pin)),
+            )
+        };
+        m.local("a", "mac_perform", args("first"), t).unwrap();
+        let first = current(&mut m);
+        assert!(!check(&mut m, &first, t).unwrap().confirmed());
+        m.local("a", "mac_restore_network", args("first"), t)
+            .unwrap();
+        assert!(!check(&mut m, &first, t).unwrap().confirmed());
+        if outcome == "failed" {
+            driver.0.store(true, Ordering::SeqCst);
+        }
+        let result = m.local("a", "mac_perform", args("second"), t).unwrap();
+        assert!(check(&mut m, &first, t).is_err());
+        if outcome == "failed" {
+            assert_eq!(result["ok"], false);
+            driver.0.store(false, Ordering::SeqCst);
+            m.finish("a");
+            assert!(check(&mut m, &first, t).is_err());
+            continue;
+        }
+        let last = current(&mut m);
+        assert_ne!(first, last);
+        assert!(
+            m.check_network_recovery_for(
+                &s.id,
+                &s.check_code(),
+                true,
+                t,
+                Some(("network.vpn", &last))
+            )
+            .is_err()
+        );
+        match outcome {
+            "revoke" => {
+                m.phone(sign(&s, "revoke"), t).unwrap();
+            }
+            "expired" => m.tick(t + 300),
+            "stopped" => m.stop(),
+            _ => (),
+        }
+        m.finish("a");
+        let before = m.snapshot();
+        assert!(check(&mut m, &first, t + 301).is_err());
+        let report = check(&mut m, &last, t + 301).unwrap();
+        assert_eq!(report.confirmed(), outcome != "stopped", "{outcome}");
+        assert_eq!(report.progress.attempt, 2);
+        assert!(!json!(report).to_string().contains(&last));
+        assert_eq!(before, m.snapshot());
+        driver.0.store(true, Ordering::SeqCst);
+        assert!(!check(&mut m, &last, t + 302).unwrap().confirmed());
+        assert!(check(&mut m, &last, t + 600).is_err());
+    }
+}

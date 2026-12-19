@@ -683,7 +683,34 @@ fn codex_discovers_and_calls_devkey() {
                 assert!(output.stdout.is_empty());
             }
         };
-        let mut last_pin: Option<String> = None;
+        let check_ended_round = |op: &str, pin: &str, expected: Option<bool>| {
+            let output = command(bin)
+                .args([
+                    "check-network-recovery",
+                    &target.id,
+                    &target.check_code(),
+                    "--round",
+                    op,
+                    pin,
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), expected == Some(true));
+            for stream in [&output.stdout, &output.stderr] {
+                let text = String::from_utf8_lossy(stream);
+                assert!(!text.contains(pin) && !text.contains(&target.check_code()));
+            }
+            if let Some(confirmed) = expected {
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["operation"], op);
+                assert_eq!(report["preview"], true);
+                assert_eq!(report["roundMatched"], true);
+                assert_eq!(report["confirmed"], confirmed);
+            } else {
+                assert!(output.stdout.is_empty());
+            }
+        };
+        let mut pins: Vec<String> = Vec::new();
         for i in 0..3 {
             let n = 54100 + i * 10;
             let args = json!({"id":target.id,"callId":format!("cycle{i}")});
@@ -711,12 +738,13 @@ fn codex_discovers_and_calls_devkey() {
             assert_eq!(live["networkConfirmed"], true);
             assert!(live.get("lastRoundRestore").is_none());
             let pin = live["roundCheck"].as_str().unwrap();
-            if let Some(old) = last_pin.as_deref() {
+            if let Some(old) = pins.last() {
                 check_batch(old, false);
             }
             check_batch(pin, true);
             check_batch(pin, true);
-            last_pin = Some(pin.to_owned());
+            pins.push(pin.to_owned());
+            check_ended_round("network.https", pin, Some(false));
             // Deliberately discard the restore reply. Recover using only a
             // read on the same Codex MCP connection, never another restore.
             drop(tool(n + 3, "mac_restore_network", args.clone(), true));
@@ -782,6 +810,11 @@ fn codex_discovers_and_calls_devkey() {
         tool(57104, "mac_request_network", start, false);
         assert!(tool(57105, "mac_current_task", json!({}), true)["grant"].is_null());
         assert_eq!(tool(54202, "mac_finish", previous.clone(), true), done);
+        for (i, pin) in pins.iter().enumerate() {
+            check_ended_round("network.https", pin, (i == 2).then_some(true));
+            check_ended_round("network.http", pin, None);
+        }
+        println!("Codex round recovery: only the last HTTPS round matched after finish.");
         println!(
             "Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed"
         );

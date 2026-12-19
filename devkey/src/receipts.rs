@@ -3,6 +3,7 @@
 use super::{Grant, Handler, Manager, Network, Phone, Readiness};
 use anyhow::{Context, Result, ensure};
 use devkey_protocol::receipt::{self, Confirmation, NetworkConfirmation, Progress};
+use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, time::Instant};
 
 const CAPACITY: usize = 64;
@@ -14,6 +15,9 @@ struct Decision {
     action: String,
     pause_saved: Option<bool>,
     network: Option<Progress>,
+    // A post-test comparison only. Retain neither the live roundCheck
+    // nor the call ID, and never include this in either phone receipt.
+    round_digest: Option<[u8; 32]>,
     // Same immutable policy target as the controller, never a client argument.
     local: Option<(String, Network)>,
     terminal: Option<&'static str>,
@@ -38,6 +42,16 @@ impl Recent {
         pause_saved: Option<bool>,
         grant: Option<&Grant>,
     ) {
+        // A phone revocation creates a second decision for the same grant
+        // after its live roundCheck has already been cleared.
+        let round_digest = grant.filter(|g| g.revoked_by_phone).and_then(|g| {
+            let attempt = g.progress?.attempt;
+            self.0
+                .iter()
+                .rev()
+                .find(|d| d.id == p.id && d.network.is_some_and(|old| old.attempt == attempt))
+                .and_then(|d| d.round_digest)
+        });
         if self.0.len() == CAPACITY {
             self.0.pop_front();
         }
@@ -47,6 +61,7 @@ impl Recent {
             action: p.action.clone(),
             pause_saved,
             network: grant.and_then(|g| g.progress),
+            round_digest,
             local: grant.filter(|g| g.progress.is_some()).and_then(|g| {
                 let (target, _) = Network::parse(&g.scope.operation, &g.scope.resource)?;
                 Some((g.check_code.clone(), target))
@@ -57,10 +72,19 @@ impl Recent {
         });
     }
 
-    pub fn update_network(&mut self, id: &str, progress: Progress) {
+    pub fn update_network(&mut self, id: &str, progress: Progress, new_pin: Option<&str>) {
+        // Only a new activation supplies a pin. Recovery updates retain
+        // the association for that attempt. A failed later attempt with
+        // no pin still invalidates the old one.
+        let digest = new_pin.map(round_digest);
         for item in &mut self.0 {
-            if item.id == id && item.network.is_some() {
-                item.network = Some(progress);
+            if item.id == id
+                && let Some(old) = &mut item.network
+            {
+                if old.attempt != progress.attempt {
+                    item.round_digest = digest;
+                }
+                *old = progress;
             }
         }
     }
@@ -128,6 +152,10 @@ pub struct RecoveryCheck {
     pub recovery_required: bool,
 }
 
+fn round_digest(pin: &str) -> [u8; 32] {
+    Sha256::digest(pin.as_bytes()).into()
+}
+
 impl RecoveryCheck {
     pub fn confirmed(&self) -> bool {
         matches!(
@@ -150,11 +178,32 @@ impl<H: Handler> Manager<H> {
         preview: bool,
         at: u64,
     ) -> Result<RecoveryCheck> {
+        self.check_network_recovery_for(id, code, preview, at, None)
+    }
+
+    /// Optionally constrain the existing local readback to the final attempt
+    /// that produced a caller-held roundCheck. No historical grant is revived.
+    pub fn check_network_recovery_for(
+        &mut self,
+        id: &str,
+        code: &str,
+        preview: bool,
+        at: u64,
+        round: Option<(&str, &str)>,
+    ) -> Result<RecoveryCheck> {
         const MISSING: &str = "no matching recent network decision";
         self.tick(at);
         ensure!(preview == (self.config.service == "preview"), MISSING);
-        let lookup =
-            |item: &&Decision| item.id == id && item.local.as_ref().is_some_and(|(c, _)| c == code);
+        let expected = round.map(|(operation, pin)| (operation, round_digest(pin)));
+        let lookup = |item: &&Decision| {
+            item.id == id
+                && item.local.as_ref().is_some_and(|(c, target)| {
+                    c == code
+                        && expected.is_none_or(|(operation, digest)| {
+                            target.operation() == operation && item.round_digest == Some(digest)
+                        })
+                })
+        };
         let target = self
             .recent
             .0

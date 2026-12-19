@@ -331,7 +331,7 @@ impl<H: Handler> Manager<H> {
                 attempt: *attempt,
                 recovery,
             };
-            self.recent.update_network(id, progress);
+            self.recent.update_network(id, progress, None);
             if let Some(g) = self.grants.get_mut(id) {
                 g.progress = Some(progress);
             }
@@ -1325,12 +1325,13 @@ impl<H: Handler> Manager<H> {
                     receipt::Recovery::NoRecord
                 },
             };
-            self.recent.update_network(id, progress);
             g.progress = Some(progress);
+            g.round_check = success.then(|| format!("nr1-{}", random()));
+            self.recent
+                .update_network(id, progress, g.round_check.as_deref());
             if success {
                 g.state = "applied";
                 g.applied_call = Some(call.into());
-                g.round_check = Some(format!("nr1-{}", random()));
                 g.until = end;
             }
             success

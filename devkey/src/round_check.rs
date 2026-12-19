@@ -13,7 +13,7 @@ const USAGE: &str = "check-network-round OPERATION ROUND_CHECK MIN_SECONDS (1..2
 const FAILED: &str = "network round not confirmed; stop tests and inspect mac_current_task";
 const LIMIT: Duration = Duration::from_secs(5);
 
-fn request(operation: &str, pin: &str, preview: bool) -> Result<Value> {
+pub(super) fn validate_round(operation: &str, pin: &str) -> Result<()> {
     ensure!(
         matches!(
             operation,
@@ -26,6 +26,11 @@ fn request(operation: &str, pin: &str, preview: bool) -> Result<Value> {
         uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 4 && u.to_string() == id),
         USAGE
     );
+    Ok(())
+}
+
+fn request(operation: &str, pin: &str, preview: bool) -> Result<Value> {
+    validate_round(operation, pin)?;
     Ok(json!({"kind":KIND,"operation":operation,"roundCheck":pin,"preview":preview}))
 }
 

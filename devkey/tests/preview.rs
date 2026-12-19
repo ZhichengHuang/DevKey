@@ -470,6 +470,23 @@ fn codex_to_bridge_and_back() {
                     "stopped":false,"recoveryRequired":false
                 })
             );
+            let bound = command()
+                .args([
+                    "check-network-recovery",
+                    &s.id,
+                    &s.check_code(),
+                    "--round",
+                    op,
+                    pin,
+                ])
+                .output()
+                .unwrap();
+            assert!(bound.status.success());
+            let bound_report: Value = serde_json::from_slice(&bound.stdout).unwrap();
+            let mut expected: Value = serde_json::from_slice(&out.stdout).unwrap();
+            expected["roundMatched"] = json!(true);
+            assert_eq!(bound_report, expected);
+            assert!(!bound_report.to_string().contains(pin));
             let mut wrong = s.check_code();
             wrong.replace_range(0..1, if wrong.starts_with('F') { "0" } else { "F" });
             let mismatch = local_check(&wrong);

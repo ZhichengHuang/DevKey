@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 const KIND: &str = "check-network-recovery";
-const USAGE: &str = "check-network-recovery REQUEST_ID CHECK_CODE";
+const USAGE: &str = "check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK]";
 const FAILED: &str = "no recent matching recovery report, inspect status and network settings";
 
 fn request(id: &str, code: &str, preview: bool) -> Result<Value> {
@@ -24,22 +24,64 @@ fn request(id: &str, code: &str, preview: bool) -> Result<Value> {
     Ok(json!({"kind":KIND, "id":id, "checkCode":code, "preview":preview}))
 }
 
+fn parse(args: &[String], preview: bool) -> Result<Value> {
+    match args {
+        [id, code] => request(id, code, preview),
+        [id, code, flag, op, pin] if flag == "--round" => {
+            super::round_check::validate_round(op, pin).map_err(|_| anyhow::anyhow!(USAGE))?;
+            let mut req = request(id, code, preview)?;
+            req["operation"] = json!(op);
+            req["roundCheck"] = json!(pin);
+            Ok(req)
+        }
+        _ => anyhow::bail!(USAGE),
+    }
+}
+
 pub fn inspect<H: Handler>(manager: &mut Manager<H>, req: &Value, at: u64) -> Result<Value> {
     let id = req["id"].as_str().context(FAILED)?;
     let code = req["checkCode"].as_str().context(FAILED)?;
     let preview = req["preview"].as_bool().context(FAILED)?;
-    ensure!(req == &request(id, code, preview)?, FAILED);
-    Ok(serde_json::to_value(
-        manager.check_network_recovery(id, code, preview, at)?,
-    )?)
+    let mut expected = request(id, code, preview)?;
+    let round = match (req.get("operation"), req.get("roundCheck")) {
+        (None, None) => None,
+        (Some(Value::String(op)), Some(Value::String(pin))) => {
+            super::round_check::validate_round(op, pin).map_err(|_| anyhow::anyhow!(FAILED))?;
+            expected["operation"] = json!(op);
+            expected["roundCheck"] = json!(pin);
+            Some((op.as_str(), pin.as_str()))
+        }
+        _ => anyhow::bail!(FAILED),
+    };
+    ensure!(req == &expected, FAILED);
+    let mut result =
+        serde_json::to_value(manager.check_network_recovery_for(id, code, preview, at, round)?)?;
+    // Echo only an exact match over the authenticated local socket. An
+    // older service returning an unbound result cannot satisfy this check.
+    if let Some((_, pin)) = round {
+        result["roundCheck"] = json!(pin);
+    }
+    Ok(result)
 }
 
-fn validate(req: &Value, reply: Value) -> Result<Value> {
+fn validate(req: &Value, mut reply: Value) -> Result<Value> {
+    let bound = req.get("roundCheck").is_some();
+    if bound {
+        ensure!(reply["result"]["operation"] == req["operation"], FAILED);
+        let pin = reply
+            .get_mut("result")
+            .and_then(Value::as_object_mut)
+            .and_then(|v| v.remove("roundCheck"))
+            .context(FAILED)?;
+        ensure!(pin == req["roundCheck"], FAILED);
+    }
     let r: RecoveryCheck =
         serde_json::from_value(reply["result"].clone()).map_err(|_| anyhow::anyhow!(FAILED))?;
     ensure!(
         reply == json!({"result":r})
-            && req == &request(&r.id, &r.check_code, r.preview)?
+            && req["id"] == r.id
+            && req["checkCode"] == r.check_code
+            && req["preview"] == r.preview
             && matches!(
                 r.operation.as_str(),
                 "network.dns" | "network.http" | "network.https" | "network.socks" | "network.vpn"
@@ -53,15 +95,16 @@ fn validate(req: &Value, reply: Value) -> Result<Value> {
     );
     let mut report = json!(r);
     report.as_object_mut().unwrap().remove("checkCode");
+    if bound {
+        ensure!(r.progress.attempt > 0, FAILED);
+        report["roundMatched"] = json!(true);
+    }
     report["confirmed"] = json!(r.confirmed());
     Ok(report)
 }
 
 pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<Value> {
-    let [id, code] = args else {
-        anyhow::bail!(USAGE)
-    };
-    let req = request(id, code, !system)?;
+    let req = parse(args, !system)?;
     let (reply, _) = super::round_check::checked_exchange(sock, system, &req, FAILED).await?;
     validate(&req, reply)
 }
@@ -69,6 +112,59 @@ pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn round_recovery_rejects_downgrades_and_does_not_print_the_pin() {
+        let id = devkey::random();
+        let pin = format!("nr1-{}", devkey::random());
+        let args = [
+            id.clone(),
+            "ABCD-1234".into(),
+            "--round".into(),
+            "network.vpn".into(),
+            pin.clone(),
+        ];
+        for length in [0, 1, 3, 4] {
+            assert!(parse(&args[..length], true).is_err());
+        }
+        for (i, bad) in [
+            (2, "--other"),
+            (3, "service.restart"),
+            (4, "nr1-"),
+            (4, "ABCD-1234"),
+        ] {
+            let mut bad_args = args.clone();
+            bad_args[i] = bad.into();
+            assert!(parse(&bad_args, true).is_err());
+        }
+        let req = parse(&args, true).unwrap();
+        let reply = json!({"result":{"id":id,"checkCode":"ABCD-1234","preview":true,
+            "operation":"network.vpn","roundCheck":pin,"state":"finished","readiness":"ready",
+            "progress":{"attempt":2,"recovery":"restored"},"stopped":false,"recoveryRequired":false}});
+        let report = validate(&req, reply.clone()).unwrap();
+        assert_eq!(report["confirmed"], true);
+        assert_eq!(report["roundMatched"], true);
+        for hidden in [pin.as_str(), "ABCD-1234", "roundCheck", "checkCode"] {
+            assert!(!report.to_string().contains(hidden));
+        }
+        assert!(validate(&parse(&args[..2], true).unwrap(), reply.clone()).is_err());
+        for (key, value) in [
+            ("roundCheck", json!(format!("nr1-{}", devkey::random()))),
+            ("operation", json!("network.http")),
+            ("roundMatched", json!(true)),
+            ("progress", json!({"attempt":0,"recovery":"restored"})),
+        ] {
+            let mut bad = reply.clone();
+            bad["result"][key] = value;
+            assert!(validate(&req, bad).is_err());
+        }
+        let mut unbound = reply;
+        unbound["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("roundCheck");
+        assert!(validate(&req, unbound).is_err());
+    }
 
     #[test]
     fn recovery_requires_exact_binding_and_positive_evidence() {
