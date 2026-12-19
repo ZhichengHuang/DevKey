@@ -20,6 +20,7 @@ for case_name in removal_survives_real_preview_restart_without_stopping_the_new_
 done
 for operation in dns http https socks vpn; do
   grep -Fxq "Verified CLI stop failure and successful retry for network.$operation." <<< "$log"
+  grep -Fxq "Verified desktop recovery readback for network.$operation after MCP disconnect." <<< "$log"
   for mode in normal 'explicit retry'; do
     grep -Fxq "Verified preview stop for network.$operation ($mode), signed recovery lookup and MCP refusal." <<< "$log"
   done

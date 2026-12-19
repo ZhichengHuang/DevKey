@@ -652,6 +652,7 @@ dependencies = [
  "p256 0.13.2",
  "qrcodegen",
  "rqrr",
+ "serde",
  "serde_json",
  "uuid",
 ]

@@ -9,7 +9,9 @@ mod codex_config;
 #[path = "../../install.rs"]
 mod install;
 mod maintenance;
+mod readback;
 mod removal;
+pub(super) use readback::{Lookup, check as check_recovery};
 #[path = "../../tunnel_login.rs"]
 mod tunnel_login;
 pub(super) use codex::copy as reviewed_copy;

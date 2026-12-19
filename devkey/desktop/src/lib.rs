@@ -164,6 +164,7 @@ pub fn App() -> impl IntoElement {
     let target = signal(String::new());
     let rows = signal(Vec::<Card>::new());
     let controls = tasks::Controls::new();
+    let lookup = recovery::lookup::Panel::new();
     let (tx, rx) = mpsc::channel::<(bool, String, String, Vec<Card>)>();
     let pending = signal(false);
     let send = std::rc::Rc::new(move |mode: bool, stop: bool| {
@@ -217,6 +218,7 @@ pub fn App() -> impl IntoElement {
                             .on_press(move || {
                                 if !running.get() {
                                     controls.reset();
+                                    lookup.close();
                                     settings.set(!settings.get());
                                     confirm.set(false)
                                 }
@@ -246,6 +248,7 @@ pub fn App() -> impl IntoElement {
                                 heading.set("正在连接".into());
                                 target.set(String::new());
                                 controls.reset();
+                                lookup.close();
                                 rows.set(Vec::new());
                                 change(next, false)
                             })
@@ -290,8 +293,58 @@ pub fn App() -> impl IntoElement {
                             move || !reminders.summary(system.get()).is_empty(),
                             move || text(move || reminders.summary(system.get())),
                         ))
-                        .child(text("本机授权").text_size(px(18.0)))
-                        .child(controls.panel(system, rows, running, confirm, request_body))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    text(move || {
+                                        if lookup.open.get() {
+                                            "网络恢复"
+                                        } else {
+                                            "本机授权"
+                                        }
+                                    })
+                                    .text_size(px(18.0)),
+                                )
+                                .child(
+                                    button()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded(px(9.))
+                                        .bg(move || theme().secondary)
+                                        .disabled(move || running.get())
+                                        .on_press(move || {
+                                            if running.get() {
+                                                return;
+                                            }
+                                            controls.reset();
+                                            confirm.set(false);
+                                            if lookup.open.get() {
+                                                lookup.close();
+                                            } else {
+                                                lookup.open.set(true);
+                                            }
+                                        })
+                                        .child(text(move || {
+                                            if lookup.open.get() {
+                                                "返回授权"
+                                            } else {
+                                                "核对网络恢复"
+                                            }
+                                        })),
+                                ),
+                        )
+                        .child(
+                            when(
+                                move || lookup.open.get(),
+                                move || lookup.form(system, services::check_recovery),
+                            )
+                            .otherwise(move || {
+                                controls.panel(system, rows, running, confirm, request_body)
+                            }),
+                        )
                 }),
             )
             .child(
@@ -306,6 +359,7 @@ pub fn App() -> impl IntoElement {
                     .bg(move || theme().primary)
                     .on_press(move || {
                         controls.reset();
+                        lookup.close();
                         if confirm.get() {
                             reminders.stop(system.get());
                             stop(system.get(), true);

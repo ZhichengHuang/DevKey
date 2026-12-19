@@ -1,4 +1,5 @@
 //! Separate current recovery guidance from the historical startup observation.
+pub(crate) mod lookup;
 use crate::tasks::Card;
 use serde_json::Value;
 

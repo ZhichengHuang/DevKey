@@ -73,6 +73,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       candidate_network_cli_is_read_only_and_rejects_unreviewed_inputs \
       tunnel_login::tests::only_confirmed_absence_in_the_login_domain_counts \
       services::tunnel_login::tests::file_check_is_mode_specific_and_never_follows_links \
+      recovery::lookup::tests::lookup_discards_late_results_even_after_restoring_the_original_input \
+      recovery::lookup::tests::overview_lookup_forgets_inputs_on_mode_change_and_preserves_emergency_stop \
+      services::readback::tests::lookup_distinguishes_simulation_terminal_state_and_current_settings \
+      services::readback::tests::lookup_rejects_malformed_or_conflicting_recovery_evidence \
+      recovery::lookup::tests::desktop_lookup_requires_input_and_clears_a_stale_result \
       recovery::tests::live_recovery_names_only_valid_targets_and_distinguishes_simulation \
       confirmations_are_bounded_and_never_reactivate_ended_sessions \
       rollback_latches_stop \

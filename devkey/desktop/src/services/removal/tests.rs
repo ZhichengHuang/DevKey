@@ -303,12 +303,20 @@ fn removal_restores_active_preview_and_confirms_revocation_over_the_encrypted_br
         "network.socks",
         "network.vpn",
     ] {
-        exercise_stop(operation, false);
-        exercise_stop(operation, true);
+        exercise_stop(operation, End::Stop);
+        exercise_stop(operation, End::FailedStop);
+        exercise_stop(operation, End::Disconnect);
     }
 }
 
-fn exercise_stop(operation: &str, block_cleanup: bool) {
+enum End {
+    Stop,
+    FailedStop,
+    Disconnect,
+}
+
+fn exercise_stop(operation: &str, end: End) {
+    let block_cleanup = matches!(end, End::FailedStop);
     let lab = Lab::new();
     let (reader, approver) = lab.init();
     assert!(
@@ -378,6 +386,34 @@ fn exercise_stop(operation: &str, block_cleanup: bool) {
     assert_eq!(applied["state"], "applied");
     assert!(lab.journal().is_file());
     verify("applied", "pending", false);
+    let readback = || {
+        use crate::services::{Lookup, readback};
+        let query = Lookup::new(false, &scope.id, &scope.check_code()).unwrap();
+        let mut cmd = lab.command();
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+        readback::run(&query, cmd).expect("desktop must parse the actual helper output")
+    };
+    let live = readback();
+    assert!(live.contains("测试中") && live.contains("模拟恢复未确认"));
+    if matches!(end, End::Disconnect) {
+        drop(mcp);
+        // The authority sees EOF independently. Wait for the pending
+        // journal to clear before taking a single fresh local observation.
+        for _ in 0..250 {
+            if !lab.journal().try_exists().unwrap() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(maintenance::absent(&lab.0, "pending-network.json"));
+        let done = readback();
+        assert!(done.contains("已确认模拟恢复") && done.contains("已记录恢复"));
+        assert!(!done.contains(&scope.id) && !done.contains(&scope.check_code()));
+        let audit = fs::read_to_string(lab.0.join("audit.jsonl")).unwrap();
+        assert_eq!(audit.matches("network_restored").count(), 1);
+        println!("Verified desktop recovery readback for {operation} after MCP disconnect.");
+        return;
+    }
     if block_cleanup {
         // Only the synthetic private directory changes mode. Keep the
         // exact journal in place, and let the regular user retry stop.
@@ -398,6 +434,8 @@ fn exercise_stop(operation: &str, block_cleanup: bool) {
         assert_eq!(state["recoveryRequired"], true);
         assert!(!state["pendingNetwork"].is_null());
         verify("revoked", "needsRecovery", true);
+        let blocked = readback();
+        assert!(blocked.contains("尚待恢复") && blocked.contains("模拟恢复未确认"));
         let snapshot = lab.status().unwrap();
         assert_eq!(snapshot["recoveryRequired"], true);
         let hint = crate::describe(false, Some(snapshot)).1;
@@ -435,6 +473,8 @@ fn exercise_stop(operation: &str, block_cleanup: bool) {
     let recheck = prepare(lab.0.clone(), false, State::Enabled).unwrap();
     assert!(maintenance::absent(&lab.0, "pending-network.json"));
     verify("revoked", "restored", true);
+    let stopped = readback();
+    assert!(stopped.contains("已紧急停止") && stopped.contains("模拟恢复未确认"));
     drop(bridge);
     recheck().unwrap();
     mcp.call(
