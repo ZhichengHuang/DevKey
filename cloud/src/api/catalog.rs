@@ -51,11 +51,21 @@ pub(super) fn timestamp() -> u64 {
 
 // WAG is a second factor at submission. A change to the pinned trust
 // document must also stop an in-flight approval or pickup.
-async fn admitted(db: &D1Database, site: &str, c: &Claim, policy: Option<&str>) -> Result<bool> {
+async fn admitted(
+    db: &D1Database,
+    site: &str,
+    c: &Claim,
+    policy: Option<&str>,
+    exchange: bool,
+) -> Result<bool> {
     let Some(config) = policy else {
         return Ok(true);
     };
-    let expected = workload::binding(site, c, config);
+    let expected = if exchange {
+        workload::access_binding(site, c, config)
+    } else {
+        workload::binding(site, c, config)
+    };
     Ok(db
         .prepare(
             "SELECT binding FROM catalog_workloads WHERE binding=?1 AND retain_until>unixepoch()",
@@ -98,9 +108,10 @@ pub(super) async fn handle(
 ) -> Result<Response> {
     let mode = env.var("GRANT_STATE").ok().map(|v| v.to_string());
     let trust = env.var("GRANT_WAG").ok().map(|v| v.to_string());
+    let exchange = mode.as_deref() == Some("catalog-oauth-test");
     let policy = match (mode.as_deref(), trust.as_deref()) {
         (Some("catalog-test"), None) => None,
-        (Some("catalog-wag-test"), Some(s))
+        (Some("catalog-wag-test" | "catalog-oauth-test"), Some(s))
             if !s.is_empty()
                 && s.len() <= 4096
                 && !matches!(path, WINDOW | WINDOW_STATUS | INVITE) =>
@@ -109,23 +120,29 @@ pub(super) async fn handle(
         }
         _ => return Response::error("Not found", 404),
     };
-    if !matches!(
-        path,
-        WINDOW_STATUS
-            | WINDOW
-            | INVITE
-            | ENROLL
-            | REQUEST
-            | NEXT
-            | DECIDE
-            | STATUS
-            | WATCH
-            | PICKUP
-    ) || (matches!(path, ENROLL | INVITE | WINDOW | WINDOW_STATUS)
-        && env
-            .var("GRANT_ENROLLMENT")
-            .ok()
-            .is_none_or(|s| s.to_string() != "invite-test"))
+    if exchange && matches!(path, oauth::METADATA | oauth::RESOURCE) {
+        return oauth::metadata(&req, origin, path);
+    }
+    if (path == workload::TOKEN_PATH && !exchange)
+        || !matches!(
+            path,
+            workload::TOKEN_PATH
+                | WINDOW_STATUS
+                | WINDOW
+                | INVITE
+                | ENROLL
+                | REQUEST
+                | NEXT
+                | DECIDE
+                | STATUS
+                | WATCH
+                | PICKUP
+        )
+        || (matches!(path, ENROLL | INVITE | WINDOW | WINDOW_STATUS)
+            && env
+                .var("GRANT_ENROLLMENT")
+                .ok()
+                .is_none_or(|s| s.to_string() != "invite-test"))
         || (matches!(path, WINDOW | WINDOW_STATUS)
             && (env.var("GRANT_WINDOWS").is_err() || env.var("GRANT_INVITERS").is_err()))
         || (path == WINDOW_STATUS
@@ -147,8 +164,13 @@ pub(super) async fn handle(
         &req,
         env,
         origin,
-        matches!(path, INVITE | NEXT | DECIDE | STATUS),
-        if policy.is_some() && path == REQUEST {
+        match path {
+            INVITE | NEXT | DECIDE | STATUS => Admission::Session,
+            workload::TOKEN_PATH => Admission::Form,
+            REQUEST if exchange => Admission::Access,
+            _ => Admission::Public,
+        },
+        if path == workload::TOKEN_PATH || (policy.is_some() && path == REQUEST) {
             6144
         } else {
             2048
@@ -173,6 +195,12 @@ pub(super) async fn handle(
     let body = Zeroizing::new(req.bytes().await?);
     if body.len() != size {
         return denied();
+    }
+    if path == workload::TOKEN_PATH {
+        let Some(config) = policy else {
+            return denied();
+        };
+        return oauth::issue(&env.d1("DB")?, origin, &target, config, &body).await;
     }
     if path == WINDOW_STATUS {
         return windows::status(env, origin, &resource, &body).await;
@@ -243,7 +271,19 @@ pub(super) async fn handle(
             })
         }
         REQUEST => {
-            let (c, public_key, deadline) = if let Some(config) = policy {
+            let (c, public_key, deadline) = if exchange {
+                let (Some(config), Ok(p)) =
+                    (policy, serde_json::from_slice::<grants::Request>(&body))
+                else {
+                    return denied();
+                };
+                if p.claim.target != target
+                    || !oauth::consume(&db, origin, config, &p, &hash).await?
+                {
+                    return denied();
+                }
+                (p.claim, p.public_key, 0)
+            } else if let Some(config) = policy {
                 let Ok(p) = serde_json::from_slice::<workload::Proof<'_>>(&body) else {
                     return denied();
                 };
@@ -325,7 +365,7 @@ pub(super) async fn handle(
                  WHERE s.session_hash=?1 AND s.owner=?2 AND s.revoked=0 AND s.expires>unixepoch() AND a.disabled=0"
             ).bind(&[hash.as_str().into(),c.owner.as_str().into()])?.first::<String>(Some("public_key")).await? else{return denied()};
             if !d.valid(origin, &public, &session_id, timestamp())
-                || (d.approve && !admitted(&db, origin, c, policy).await?)
+                || (d.approve && !admitted(&db, origin, c, policy, exchange).await?)
             {
                 return denied();
             }
@@ -355,7 +395,7 @@ pub(super) async fn handle(
             if c.target != target
                 || !c.valid(origin, timestamp())
                 || grants::ticket(origin, &p.secret).as_ref() != Some(&c.ticket)
-                || !admitted(&db, origin, c, policy).await?
+                || !admitted(&db, origin, c, policy, exchange).await?
             {
                 return denied();
             }
@@ -453,11 +493,18 @@ async fn status(env: &Env, body: &[u8], hash: &str, resource: &str) -> Result<Re
     })
 }
 
+pub(super) enum Admission {
+    Public,
+    Session,
+    Form,
+    Access,
+}
+
 pub(super) async fn admit(
     req: &Request,
     env: &Env,
     origin: &str,
-    session: bool,
+    admission: Admission,
     limit_size: usize,
     rate: &str,
 ) -> Result<std::result::Result<(usize, String), Response>> {
@@ -479,7 +526,12 @@ pub(super) async fn admit(
         .get("content-length")?
         .and_then(|n| n.parse::<usize>().ok());
     if !size.is_some_and(|n| (1..=limit_size).contains(&n))
-        || headers.get("content-type")?.as_deref() != Some("application/json")
+        || headers.get("content-type")?.as_deref()
+            != Some(if matches!(admission, Admission::Form) {
+                "application/x-www-form-urlencoded"
+            } else {
+                "application/json"
+            })
     {
         return Ok(Err(denied()?));
     }
@@ -492,12 +544,15 @@ pub(super) async fn admit(
     if !env.rate_limiter(rate)?.limit(ip).await?.success {
         return Ok(Err(Response::error("Rate limited", 429)?));
     }
-    let hash = if session {
+    let hash = if matches!(admission, Admission::Session | Admission::Access) {
         let raw = Zeroizing::new(headers.get("authorization")?.unwrap_or_default());
-        let Some(hash) = raw
-            .strip_prefix("Bearer ")
-            .and_then(|s| session_hash(origin, s))
-        else {
+        let Some(hash) = raw.strip_prefix("Bearer ").and_then(|s| {
+            if matches!(admission, Admission::Access) {
+                workload::access_id(s)
+            } else {
+                session_hash(origin, s)
+            }
+        }) else {
             return Ok(Err(denied()?));
         };
         hash

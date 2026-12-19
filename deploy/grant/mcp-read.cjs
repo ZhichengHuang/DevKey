@@ -24,7 +24,7 @@ module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,stat
       assert(!frame.done,"MCP session ended early");
       const line=frame.value;
       if(!line.startsWith("{"))continue;
-      for(const denied of ["sk1.",profile.owner,pin,"client.key","only_synthetic_secret","public_key","signature"])
+      for(const denied of ["dkw1.","sk1.",profile.owner,pin,"client.key","only_synthetic_secret","public_key","signature"])
         assert(!line.includes(denied),"unexpected private data in MCP reply");
       if(wag)assert(!line.includes(wag.assertion)&&!line.includes("workload.jwt"));
       const msg=JSON.parse(line);
@@ -46,6 +46,7 @@ module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,stat
     await rpc("notifications/initialized",{},true);
     assert.equal((await tool("list_capabilities")).separateKeyDirectory,Boolean(keys));
     assert.equal((await tool("list_capabilities")).workloadAssertionRequired,Boolean(wag));
+    assert.equal((await tool("list_capabilities")).oauthExchange,Boolean(wag?.exchange));
     const {environment,provider}=await tool("get_deployment");
     const {requestGuard}=await tool("get_status");
     const receipt=await tool("request_grant",{environment,provider,requestGuard});
@@ -73,7 +74,7 @@ module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,stat
     const fetched=success||scenario==="recover-mcp-drop";
     const collected=approved&&!swapped;
     assert.deepEqual(sequence,["health","request","watch","watch",...(collected?["collect"]:[]),...(fetched?["read"]:[])]);
-    assert.equal(after.state,({"recover-mcp-read":"read","recover-mcp-wag":"read","recover-mcp-lost":"waiting",
+    assert.equal(after.state,({"recover-mcp-oauth":"read","recover-mcp-read":"read","recover-mcp-wag":"read","recover-mcp-lost":"waiting",
       "recover-mcp-drop":"reading","recover-mcp-withdraw":"denied"})[scenario]||"submitted");
     assert.equal(state().failed,false);
     assert.equal(state().calls,Number(fetched));
@@ -82,6 +83,6 @@ module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,stat
     child.stdin.end();
     const [code]=await closed;
     assert.equal(code,0);
-    assert(!errors.includes(profile.owner)&&!errors.includes("sk1.")&&!errors.includes("only_synthetic_secret"));
+    assert(!errors.includes(profile.owner)&&!errors.includes("dkw1.")&&!errors.includes("sk1.")&&!errors.includes("only_synthetic_secret"));
   }
 };

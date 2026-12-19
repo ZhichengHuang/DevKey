@@ -202,7 +202,7 @@ pub(crate) fn read_approved(
 
 // This single destination is chosen by the host, never by a tool argument.
 // Load it only after the local request checks and before publishing a journal.
-fn assertion(dir: &Path, site: &str, at: u64) -> Result<Zeroizing<String>> {
+fn assertion(dir: &Path, site: &str, at: u64, exchange: bool) -> Result<Zeroizing<String>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -216,7 +216,12 @@ fn assertion(dir: &Path, site: &str, at: u64) -> Result<Zeroizing<String>> {
         raw.pop();
     }
     let jwt = std::str::from_utf8(&raw).map_err(|_| INVALID)?;
-    if !grants::workload::addressed_to(site, jwt, at) {
+    let valid = if exchange {
+        grants::workload::exchange_destination(site, jwt, at)
+    } else {
+        grants::workload::addressed_to(site, jwt, at)
+    };
+    if !valid {
         return Err(INVALID);
     }
     Ok(Zeroizing::new(jwt.to_string()))
@@ -239,8 +244,9 @@ pub(crate) fn run(
         key,
         enrollment: Enrollment::new(p, key)?,
     };
-    if mode == "check-wag" && args.is_empty() {
-        let _jwt = assertion(dir, &p.site, now()?)?;
+    let exchange = matches!(mode, "request-oauth" | "check-oauth");
+    if matches!(mode, "check-wag" | "check-oauth") && args.is_empty() {
+        let _jwt = assertion(dir, &p.site, now()?, exchange)?;
         return Ok(
             json!({"localOnly":true,"destinationMatched":true,"timeValid":true,
             "signatureChecked":false,"permissionChecked":false})
@@ -294,7 +300,7 @@ pub(crate) fn run(
     }
     let window = mode == "read-window";
     let (resume, report) = match (mode, args) {
-        ("request" | "request-wag" | "read" | "read-window", []) => (None, false),
+        ("request" | "request-wag" | "request-oauth" | "read" | "read-window", []) => (None, false),
         ("read" | "read-window", [flag]) if flag == "--gateway-report" => (None, true),
         ("wait", [id]) => (Some(id), false),
         ("wait", [id, flag]) if flag == "--gateway-report" => (Some(id), true),
@@ -326,8 +332,8 @@ pub(crate) fn run(
             return Err(MISMATCH);
         }
     } else {
-        let token = (mode == "request-wag")
-            .then(|| assertion(dir, &p.site, at))
+        let token = matches!(mode, "request-wag" | "request-oauth")
+            .then(|| assertion(dir, &p.site, at, exchange))
             .transpose()?;
         client.publish(&lock, &mut r, Stage::Unconfirmed)?;
         submit(
@@ -337,10 +343,16 @@ pub(crate) fn run(
             &http,
             &c,
             window,
-            token.as_ref().map(|v| v.as_str()),
+            token.as_ref().map(|v| {
+                if exchange {
+                    Workload::Exchange(v)
+                } else {
+                    Workload::Direct(v)
+                }
+            }),
         )?;
         client.publish(&lock, &mut r, Stage::Submitted)?;
-        if matches!(mode, "request" | "request-wag") {
+        if matches!(mode, "request" | "request-wag" | "request-oauth") {
             return Ok(client.summary(&r, &c, now()?));
         }
     }

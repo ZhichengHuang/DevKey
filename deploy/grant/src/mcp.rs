@@ -44,6 +44,7 @@ struct Session<'a> {
     watch: bool,
     model_read: bool,
     require_wag: bool,
+    exchange: bool,
     window_checks: Option<u8>,
     submitted: Option<String>,
     approved: Option<Guard>,
@@ -111,6 +112,7 @@ impl<'a> Session<'a> {
             watch,
             model_read: false,
             require_wag: false,
+            exchange: false,
             window_checks: None,
             submitted: None,
             approved: None,
@@ -190,7 +192,7 @@ impl<'a> Session<'a> {
                 "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
                 "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})),
             "list_capabilities" => Ok(
-                json!({"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
+                json!({"oauthExchange":self.exchange,"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
                 "collect":self.model_read,"gatewayRead":self.model_read,"returnsCredentials":false,"paidGeneration":false,"macOperations":false}),
             ),
             "get_status" => {
@@ -256,7 +258,9 @@ impl<'a> Session<'a> {
                 }
                 // The CLI acquires the same exclusive device lock and checks
                 // for any recent submission again before signing.
-                let receipt = catalog(if self.require_wag {
+                let receipt = catalog(if self.exchange {
+                    "request-oauth"
+                } else if self.require_wag {
                     "request-wag"
                 } else {
                     "request"
@@ -412,9 +416,14 @@ pub(super) fn run(
     let (mut allow, mut watch, mut model_read) = (false, false, false);
     let mut window = false;
     let mut require_wag = false;
+    let mut exchange = false;
     for opt in options {
         match opt.as_str() {
             "--allow-request" if !allow => allow = true,
+            "--exchange-wag" if !require_wag => {
+                require_wag = true;
+                exchange = true;
+            }
             "--require-wag" if !require_wag => require_wag = true,
             "--allow-watch" if !watch => watch = true,
             "--allow-window-status" if !window => window = true,
@@ -427,6 +436,7 @@ pub(super) fn run(
         return Err(USAGE);
     }
     s.require_wag = require_wag;
+    s.exchange = exchange;
     s.mount = mount;
     if window {
         s.window_checks = Some(4);

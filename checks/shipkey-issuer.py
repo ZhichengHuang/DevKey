@@ -80,3 +80,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert lines.count("Verified 123 isolated account and catalog grant requests.") == 1
         print(result.stdout, end="", flush=True)
     print("Verified 42 ShipKey grant checks across six providers.")
+
+# Exercise the actual pinned WagServer against a separate local D1 schema.
+subprocess.run(["node", Path(__file__).with_name("shipkey-oauth.cjs"), upstream, accounts],
+               check=True, timeout=90)

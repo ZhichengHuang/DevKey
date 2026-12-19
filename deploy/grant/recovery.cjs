@@ -52,7 +52,7 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state})=>
       if(wag){
         const file=join(dir,"workload.jwt");
         const reject=()=>{
-          for(const action of ["check-wag","request-wag"]){
+          for(const action of ["check-wag","request-wag","check-oauth","request-oauth"]){
             const bad=client("cloud-client",pin,action);
             assert.equal(bad.status,1);
             assert(!bad.stdout&&!bad.stderr.includes(wag.assertion));
@@ -66,7 +66,8 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state})=>
         writeFileSync(file,wag.assertion+"\n");
         reject();
         chmodSync(file,0o400);
-        const report=client("cloud-client",pin,"check-wag");
+        const report=client("cloud-client",pin,wag.exchange?"check-oauth":"check-wag");
+        assert.equal(client("cloud-client",pin,wag.exchange?"check-wag":"check-oauth").status,1);
         assert.deepEqual(JSON.parse(report.stdout),{localOnly:true,destinationMatched:true,timeValid:true,
           signatureChecked:false,permissionChecked:false});
         assert(!report.stderr);
@@ -80,6 +81,7 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state})=>
         assert.equal(status().state,"empty");
       }
       await require("./mcp-read.cjs")({dir,keys,pin,profile,scenario,server,binary,state,status,sequence,wag});
+      if(wag)assert(!readFileSync(join(dir,"catalog-request.json"),"utf8").includes("dkw1."));
       if(wag)assert(!readFileSync(join(dir,"catalog-request.json"),"utf8").includes(wag.assertion));
       return;
     }

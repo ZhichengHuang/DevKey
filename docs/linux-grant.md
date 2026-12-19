@@ -41,6 +41,8 @@ cat REVISION BUILD.json
 
 专属测试站点可按 GRANT.md 的「平台工作负载断言」启用 WAG。先用 `./devkey-grant cloud-client "$dir" "$PIN" check-wag` 做本地核对。此命令不验签，平台签名由站点核实。只接受专用的短期凭证，不能代替手机决定。不要向代理提供凭据原文。
 
+若站点启用了 catalog-oauth-test，改用 GRANT.md「一次性 OAuth 兑换」的 check-oauth 离线检查，再按需用 request-oauth 或 Codex 的 --exchange-wag 提交。不要混用两种受众的凭证。客户端不会输出或保存兑换出的令牌。
+
 ## 从公开提交复建
 
 在 Linux x86_64 的可信仓库副本中选定目标提交，准备 Python 3.12 或更高版本、稳定版 Rust、Git、Bash、GNU coreutils、tar、binutils 和系统编译工具。以下命令读取 HEAD 中的构建来源，输出目录必须尚不存在。不要使用带有未审核修改的检查脚本。

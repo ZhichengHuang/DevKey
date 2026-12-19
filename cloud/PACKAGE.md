@@ -139,3 +139,7 @@ simple = { limit = 60, period = 60 }
 ## 仅在独立测试站点要求平台工作负载断言
 
 可选的 catalog-wag-test 模式要求平台短期签名、已登记设备签名和手机逐次批准。它只用于一个固定设备的测试模型列表申请。使用独立 D1、专用设备和实时撤销网关。先按同版 devkey-grant 工具包 GRANT.md 的「平台工作负载断言」核对所有前提及格式，审阅 workload-schema 生成的额外表结构。配置 GRANT_WAG 前先关闭新申请，核对防重放表和登记，再一次性切换。普通模式不应设置此变量。此模式关闭时段、邀请和计费生成，不提供平台 JWT 的自动获取、续期或通用 OAuth 令牌兑换。请求体含敏感凭证，禁止记录。不要把测试站点开放给不受信任的作业。
+
+## 可选的专用 OAuth 令牌端点
+
+仅在独立的模型列表测试站点使用。按同版 devkey-grant 的 GRANT.md「一次性 OAuth 兑换」配置 catalog-oauth-test。使用上节相同的 GRANT_WAG 和防重放表。仅额外开放 POST /oauth/token、GET /.well-known/oauth-authorization-server 和 GET /.well-known/oauth-protected-resource/v1/grants/request。令牌只能配合登记设备的签名提交一笔手机待批申请。平台断言必须指向该站点的 /oauth/token，不能复用直接提交的断言。不支持原版 skwa1、自动刷新或远程 MCP。勿记录请求正文、响应正文或认证头。切换前须先处理未结束的授权记录，勿清空防重放表。

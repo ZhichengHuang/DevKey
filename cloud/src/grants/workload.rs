@@ -1,5 +1,5 @@
 //! Restricted oauth-wag+jwt admission for one enrolled catalog client.
-//! No key discovery, wildcard subject, token exchange or approval by assertion.
+//! No key discovery, wildcard subject or approval by assertion.
 use super::{B64, Claim, device, digest, id, signed, site};
 use base64::Engine;
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
@@ -91,7 +91,7 @@ fn object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     serde_json::from_slice(bytes).ok()
 }
 
-fn parse<'a>(origin: &str, raw: &'a str, now: u64) -> Option<Jwt<'a>> {
+fn parse<'a>(origin: &str, raw: &'a str, now: u64, path: &str) -> Option<Jwt<'a>> {
     if !site(origin) || raw.len() > 4096 {
         return None;
     }
@@ -112,7 +112,7 @@ fn parse<'a>(origin: &str, raw: &'a str, now: u64) -> Option<Jwt<'a>> {
         || !field(&claims.tenant_id, 128)
         || !field(&claims.sub, 512)
         || !field(&claims.jti, 256)
-        || *audience != format!("{origin}/v1/grants/request")
+        || *audience != format!("{origin}{path}")
         || claims.iat == 0
         || claims.iat > now
         || claims.nbf > now
@@ -131,7 +131,7 @@ fn parse<'a>(origin: &str, raw: &'a str, now: u64) -> Option<Jwt<'a>> {
 
 /// Client-side shape and destination check only. The Worker verifies both signatures.
 pub fn addressed_to(origin: &str, raw: &str, now: u64) -> bool {
-    parse(origin, raw, now).is_some()
+    parse(origin, raw, now, "/v1/grants/request").is_some()
 }
 
 pub fn message(origin: &str, c: &Claim, raw: &str) -> String {
@@ -179,6 +179,112 @@ impl Trust {
     }
 }
 
+pub const TOKEN_PATH: &str = "/oauth/token";
+pub const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+pub const ACCESS_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
+
+pub fn exchange_destination(origin: &str, raw: &str, now: u64) -> bool {
+    parse(origin, raw, now, TOKEN_PATH).is_some()
+}
+
+pub fn access_id(token: &str) -> Option<String> {
+    id(token.strip_prefix("dkw1.")?).then(|| digest("devkey.oauth.token.v1", &[token]))
+}
+
+pub fn access_message(origin: &str, c: &Claim, hash: &str) -> String {
+    format!("devkey.catalog.oauth.v1\n{hash}\n{}", c.message(origin))
+}
+
+pub fn access_binding(origin: &str, c: &Claim, policy: &str) -> String {
+    digest("devkey.oauth.receipt.v1", &[policy, &c.message(origin)])
+}
+
+pub fn use_access(
+    origin: &str,
+    p: &super::Request,
+    policy: &str,
+    hash: &str,
+    now: u64,
+) -> Option<String> {
+    let c = &p.claim;
+    let trust: Trust = object(policy.as_bytes())?;
+    if !id(hash)
+        || !c.valid(origin, now)
+        || c.generation.is_some()
+        || now - c.issued > 30
+        || c.owner != trust.owner
+        || c.device != trust.device
+        || c.target.resource(origin) != trust.resource
+        || device(origin, &p.public_key).as_ref() != Some(&c.device)
+        || !signed(
+            origin,
+            &p.public_key,
+            &p.signature,
+            &access_message(origin, c, hash),
+        )
+    {
+        return None;
+    }
+    Some(digest("devkey.oauth.pending.v1", &[origin, policy, hash]))
+}
+
+pub struct Exchange {
+    pub owner: String,
+    pub device: String,
+    pub stamp: Reservation,
+}
+
+pub fn exchange(
+    origin: &str,
+    policy: &str,
+    target: &super::Target,
+    raw: &str,
+    hash: &str,
+    now: u64,
+) -> Option<Exchange> {
+    let trust: Trust = object(policy.as_bytes())?;
+    if !target.valid(origin)
+        || !id(hash)
+        || !id(&trust.owner)
+        || !id(&trust.device)
+        || trust.resource != target.resource(origin)
+        || trust.public_key == target.issuer
+    {
+        return None;
+    }
+    let jwt = parse(origin, raw, now, TOKEN_PATH)?;
+    let stamp = trust.verify_jwt(
+        &jwt,
+        digest("devkey.oauth.pending.v1", &[origin, policy, hash]),
+    )?;
+    Some(Exchange {
+        owner: trust.owner,
+        device: trust.device,
+        stamp,
+    })
+}
+
+impl Trust {
+    fn verify_jwt(&self, jwt: &Jwt<'_>, binding: String) -> Option<Reservation> {
+        let j = &jwt.claims;
+        if self.issuer != j.iss
+            || self.tenant_id != j.tenant_id
+            || self.subject != j.sub
+            || self.kid != jwt.header.kid
+            || self.alg != jwt.header.alg
+            || !self.verifies(jwt)
+        {
+            return None;
+        }
+        Some(Reservation {
+            signer: super::STANDARD.encode(B64.decode(&self.public_key).ok()?),
+            replay: digest("devkey.wag.replay.v1", &[&j.iss, &j.tenant_id, &j.jti]),
+            binding,
+            expires: j.exp,
+        })
+    }
+}
+
 impl Proof<'_> {
     pub fn verify(&self, origin: &str, policy: &str, now: u64) -> Option<Reservation> {
         let c = &self.claim;
@@ -197,29 +303,16 @@ impl Proof<'_> {
         {
             return None;
         }
-        let jwt = parse(origin, self.assertion, now)?;
-        let j = &jwt.claims;
-        if trust.issuer != j.iss
-            || trust.tenant_id != j.tenant_id
-            || trust.subject != j.sub
-            || trust.kid != jwt.header.kid
-            || trust.alg != jwt.header.alg
-            || !signed(
-                origin,
-                &self.public_key,
-                &self.signature,
-                &message(origin, c, self.assertion),
-            )
-            || !trust.verifies(&jwt)
-        {
+        let jwt = parse(origin, self.assertion, now, "/v1/grants/request")?;
+        if !signed(
+            origin,
+            &self.public_key,
+            &self.signature,
+            &message(origin, c, self.assertion),
+        ) {
             return None;
         }
-        Some(Reservation {
-            signer: super::STANDARD.encode(B64.decode(&trust.public_key).ok()?),
-            replay: digest("devkey.wag.replay.v1", &[&j.iss, &j.tenant_id, &j.jti]),
-            binding: binding(origin, c, policy),
-            expires: j.exp,
-        })
+        trust.verify_jwt(&jwt, binding(origin, c, policy))
     }
 }
 
@@ -242,6 +335,62 @@ mod tests {
         "aud":[format!("{SITE}/v1/grants/request")],"iat":990,"exp":1290,"jti":"one"})
     }
     const HEAD: &str = r#"{"alg":"ES256","typ":"Application/OAuth-WAG+JWT","kid":"one"}"#;
+
+    #[test]
+    fn exchange_rejects_direct_audience_and_binds_the_token_device_and_policy() {
+        let platform = SigningKey::from_slice(&[7; 32]).unwrap();
+        let client = SigningKey::from_slice(&[9; 32]).unwrap();
+        let public_key = STANDARD.encode(client.verifying_key().to_encoded_point(false));
+        let target = Target {
+            gateway: "models.example.org".into(),
+            provider: "openai".into(),
+            environment: "demo".into(),
+            issuer: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo".into(),
+        };
+        let claim = Claim {
+            owner: B64.encode([1; 32]),
+            device: device(SITE, &public_key).unwrap(),
+            ticket: B64.encode([2; 32]),
+            issued: 999,
+            generation: None,
+            target: target.clone(),
+        };
+        let trust=json!({"issuer":"https://issuer.example.org","tenant_id":"org-A","subject":"project/1",
+            "kid":"one","alg":"ES256","public_key":B64.encode(platform.verifying_key().to_encoded_point(false)),
+            "owner":claim.owner,"device":claim.device,"resource":target.resource(SITE)}).to_string();
+        let hash = access_id(&format!("dkw1.{}", B64.encode([5; 32]))).unwrap();
+        let direct = token(&platform, HEAD, &claims().to_string());
+        assert!(exchange(SITE, &trust, &target, &direct, &hash, 1000).is_none());
+        let mut data = claims();
+        data["aud"] = json!(format!("{SITE}/oauth/token"));
+        let jwt = token(&platform, HEAD, &data.to_string());
+        assert!(!addressed_to(SITE, &jwt, 1000));
+        let r = exchange(SITE, &trust, &target, &jwt, &hash, 1000).unwrap();
+        assert_eq!(r.stamp.expires, 1290);
+        assert!(exchange(SITE, &trust, &target, &jwt, &hash, 1290).is_none());
+        let sig: Signature = client.sign(access_message(SITE, &claim, &hash).as_bytes());
+        let mut p = Request {
+            claim,
+            public_key,
+            signature: STANDARD.encode(sig.to_der()),
+        };
+        assert!(!p.valid(SITE, 1000));
+        assert_eq!(
+            use_access(SITE, &p, &trust, &hash, 1000).unwrap(),
+            r.stamp.binding
+        );
+        assert_ne!(
+            access_binding(SITE, &p.claim, &trust),
+            binding(SITE, &p.claim, &trust)
+        );
+        assert_ne!(
+            use_access(SITE, &p, &format!("{trust} "), &hash, 1000).unwrap(),
+            r.stamp.binding
+        );
+        assert!(use_access(SITE, &p, &trust, &B64.encode([1; 32]), 1000).is_none());
+        p.claim.ticket = B64.encode([3; 32]);
+        assert!(use_access(SITE, &p, &trust, &hash, 1000).is_none());
+    }
 
     #[test]
     fn es256_requires_two_keys_and_the_exact_registration() {

@@ -114,3 +114,7 @@ node cloud/check-grants.cjs /path/to/unpacked/accounts /path/to/unpacked/edge
 私有网关及 [独立授权流程](../deploy/grant/REVIEWED.md) 默认停用。普通迁移不创建 [计费审批表](review-schema.sql)。开发预览仅允许受控测试文字，账号 Worker 能看到待审正文，用独立的 REVIEW_STORE_KEY 加密后写入 D1。原审批会话可以撤回未领取的批准。仅专用模板带过期清理任务，须核查触发记录及备份留存。签名覆盖原文、模型、输出上限和站点。客户端只接收核验后的完整结果。不得重试未收到结果的申请，服务商可能已计费。
 
 专用测试站点可按[平台工作负载断言](../deploy/grant/README.md#平台工作负载断言)将申请限制为单一设备和单一平台主体。默认关闭，需单独配置公钥及防重放表。
+
+## 可选的专用 OAuth 令牌端点
+
+仅在独立的模型列表测试站点使用。按同版 devkey-grant 的 GRANT.md「一次性 OAuth 兑换」配置 catalog-oauth-test。使用上节相同的 GRANT_WAG 和防重放表。仅额外开放 POST /oauth/token、GET /.well-known/oauth-authorization-server 和 GET /.well-known/oauth-protected-resource/v1/grants/request。令牌只能配合登记设备的签名提交一笔手机待批申请。平台断言必须指向该站点的 /oauth/token，不能复用直接提交的断言。不支持原版 skwa1、自动刷新或远程 MCP。勿记录请求正文、响应正文或认证头。切换前须先处理未结束的授权记录，勿清空防重放表。

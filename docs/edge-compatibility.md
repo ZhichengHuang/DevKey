@@ -237,3 +237,9 @@ OpenAI、Anthropic 和两种池组合共运行 140 次隔离请求，产生 184 
 [私有计费网关](../deploy/grant/REVIEWED.md#私有网关实时撤销)另提供 d1-live。上游通过签发方刷新 KV 发布撤销集合，这个模式由专用 D1 在核销票据的同一条 SQL 中核实实例状态、版本和票据。它保留最长 60 秒的 sk1，并在流式交付期间重新查询。使用单独的签发密钥、私有服务绑定和模型范围。没有导入上游的 KV，也不改变普通只读、直连或实时 WebSocket 网关的撤销来源。
 
 运行配套指南的 --reviewed。16 组实时控制与配置测试覆盖四家模拟服务商、空表、缺表、错误目标、状态异常、误绑 KV、无效设置、暂停、单笔封禁和中途变更。live-midstream 由测试签发方直接连接隔离网关，在收到首段后写入封禁，再释放第二段。只允许中断错误，不得返回后续正文和完成标记。真实账号服务仍会缓冲并核验完整结果。
+
+### 平台凭证的 OAuth 兑换对照
+
+上述 checks/shipkey-issuer.py 还会执行 [30 组兑换测试](../checks/shipkey-oauth.cjs)。用同版本 Node 24 与 Miniflare 依赖，单独运行可执行 `node checks/shipkey-oauth.cjs /path/to/trusted/shipkey "$ACCOUNTS_DIR"`。脚本核对固定版 wag.ts 和 crypto.ts 的 SHA-256。以本地临时密钥分别生成 ES256、EdDSA 断言，通过原版 WagServer.token 和新账号 Worker 的 HTTP 路径在隔离 D1 上核实。JWKS 均来自测试内存。默认使用各自支持的资源，另交叉测试站点根地址和模型申请地址。
+
+每行 Exchange 的两位结果依次代表 ShipKey、DevKey，1 为接受。双方均接受 4 组、均拒绝 16 组、仅原版接受 8 组、仅 DevKey 接受 2 组。原版还接受根受众、较长期限、额外昵称以及根资源。DevKey 只接受明确的模型列表申请资源。两种实现的令牌不互通。此项不验证真实平台或手机。手机审批、兑换后撤销与一次性消费另由 deploy/grant/check.cjs 的 --recovery 在隔离环境验证。

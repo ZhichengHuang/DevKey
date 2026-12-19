@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 const {generateKeyPairSync,createECDH,createPrivateKey,sign,randomBytes}=require("node:crypto");
 const {execFileSync}=require("node:child_process");
 
-module.exports=({site,owner,resource,b64,hash,cli})=>{
+module.exports=({site,owner,resource,b64,hash,cli,oauth})=>{
   const raw=Buffer.alloc(32,9),ec=createECDH("prime256v1");
   ec.setPrivateKey(raw);
   const pt=ec.getPublicKey();
@@ -80,5 +80,6 @@ module.exports=({site,owner,resource,b64,hash,cli})=>{
     assert.equal((await db.prepare("SELECT state FROM catalog_grants").first()).state,"approved");
     await db.prepare("UPDATE catalog_workloads SET binding=? WHERE replay=?").bind(row.binding,id).run();
   }
+  if(oauth)return {install,beforeCollect,...require("./oauth.cjs")({site,resource,issue,privateKey,pub,policy,b64,hash})};
   return {assertion,install,check,beforeCollect,bindings:{GRANT_STATE:"catalog-wag-test",GRANT_WAG:JSON.stringify(policy)}};
 };

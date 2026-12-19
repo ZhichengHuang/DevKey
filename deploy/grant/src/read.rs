@@ -27,6 +27,7 @@ impl Transport {
         body: Option<&[u8]>,
         token: Option<&str>,
     ) -> Result<Zeroizing<Vec<u8>>> {
+        let exchange = url.ends_with(grants::workload::TOKEN_PATH);
         let reviewing = url.ends_with("/v1/streams/collect");
         let cfg = Agent::config_builder()
             .https_only(true)
@@ -53,9 +54,31 @@ impl Transport {
         };
         let agent = Agent::new_with_config(cfg.build());
         let mut res = match (body, token) {
+            (Some(bytes), Some(token))
+                if url.ends_with("/v1/grants/request")
+                    && grants::workload::access_id(token).is_some() =>
+            {
+                let mut value = HeaderValue::from_str(&Zeroizing::new(format!("Bearer {token}")))
+                    .map_err(|_| DENIED)?;
+                value.set_sensitive(true);
+                agent
+                    .post(url)
+                    .header("authorization", value)
+                    .header("content-type", "application/json")
+                    .header("accept-encoding", "identity")
+                    .header("cache-control", "no-store")
+                    .send(bytes)
+            }
             (Some(bytes), None) => agent
                 .post(url)
-                .header("content-type", "application/json")
+                .header(
+                    "content-type",
+                    if exchange {
+                        "application/x-www-form-urlencoded"
+                    } else {
+                        "application/json"
+                    },
+                )
                 .header("accept-encoding", "identity")
                 .header("cache-control", "no-store")
                 .send(bytes),
@@ -89,7 +112,7 @@ impl Transport {
         {
             return Err(LOST);
         }
-        let limit = if token.is_some() {
+        let limit = if token.is_some() && body.is_none() {
             512 * 1024
         } else if reviewing {
             256 * 1024
@@ -300,6 +323,53 @@ fn kind(c: &Claim) -> &'static str {
     }
 }
 
+enum Workload<'a> {
+    Direct(&'a str),
+    Exchange(&'a str),
+}
+
+fn exchange_token(p: &Profile, raw: &str, http: &Transport) -> Result<Zeroizing<String>> {
+    use grants::workload;
+    if !workload::exchange_destination(&p.site, raw, now()?) {
+        return Err(INVALID);
+    }
+    // JWT compact encoding uses only form-safe characters. Profile sites are
+    // HTTPS hostnames without paths, queries or fragments.
+    let host = p.site.strip_prefix("https://").ok_or(INVALID)?;
+    let form = Zeroizing::new(format!(
+        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&resource=https%3A%2F%2F{host}%2Fv1%2Fgrants%2Frequest&assertion={raw}"
+    ));
+    let reply = http.call(
+        &format!("{}{}", p.site, workload::TOKEN_PATH),
+        Some(form.as_bytes()),
+        None,
+    )?;
+    access_reply(&reply)
+}
+
+fn access_reply(bytes: &[u8]) -> Result<Zeroizing<String>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Access<'a> {
+        access_token: &'a str,
+        token_type: &'a str,
+        issued_token_type: &'a str,
+        expires_in: u64,
+    }
+    if bytes.first() != Some(&b'{') {
+        return Err(LOST);
+    }
+    let reply: Access<'_> = serde_json::from_slice(bytes).map_err(|_| LOST)?;
+    if reply.token_type != "Bearer"
+        || reply.issued_token_type != grants::workload::ACCESS_TYPE
+        || !(1..=300).contains(&reply.expires_in)
+        || grants::workload::access_id(reply.access_token).is_none()
+    {
+        return Err(LOST);
+    }
+    Ok(Zeroizing::new(reply.access_token.to_string()))
+}
+
 fn submit(
     p: &Profile,
     key: &SigningKey,
@@ -307,7 +377,7 @@ fn submit(
     http: &Transport,
     c: &Claim,
     window: bool,
-    assertion: Option<&str>,
+    auth: Option<Workload<'_>>,
 ) -> Result<()> {
     let kind = kind(c);
     if !c.valid(&p.site, now()?) {
@@ -316,7 +386,21 @@ fn submit(
     if window && c.generation.is_some() {
         return Err(INVALID);
     }
-    let message = if let Some(raw) = assertion {
+    let mut access = None;
+    let mut assertion = None;
+    let message = if let Some(Workload::Exchange(raw)) = auth {
+        if window || c.generation.is_some() {
+            return Err(INVALID);
+        }
+        let token = exchange_token(p, raw, http)?;
+        if now()?.saturating_sub(c.issued) > 30 {
+            return Err(LOST);
+        }
+        let hash = grants::workload::access_id(&token).ok_or(LOST)?;
+        access = Some(token);
+        grants::workload::access_message(&p.site, c, &hash)
+    } else if let Some(Workload::Direct(raw)) = auth {
+        assertion = Some(raw);
         if window || c.generation.is_some() || !grants::workload::addressed_to(&p.site, raw, now()?)
         {
             return Err(INVALID);
@@ -350,7 +434,7 @@ fn submit(
     let reply = http.call(
         &format!("{}/v1/{kind}/{operation}", p.site),
         Some(&encoded),
-        None,
+        access.as_ref().map(|v| v.as_str()),
     )?;
     let receipt: Receipt = decode(&reply)?;
     if receipt.ticket != c.ticket || receipt.state != if window { "approved" } else { "pending" } {
@@ -448,6 +532,33 @@ fn poll(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exchange_response_requires_exact_one_shot_access_shape() {
+        use serde_json::json;
+        let access = format!("dkw1.{}", B64.encode([7; 32]));
+        let response = json!({"access_token":access,"expires_in":300,"token_type":"Bearer",
+            "issued_token_type":grants::workload::ACCESS_TYPE});
+        let text = response.to_string();
+        assert!(access_reply(text.as_bytes()).is_ok_and(|v| v.as_str() == access));
+        for (k, v) in [
+            ("expires_in", json!(0)),
+            ("expires_in", json!(301)),
+            ("refresh_token", json!("extra")),
+            ("access_token", json!("sk1.example")),
+            ("access_token", json!("dkw1.bad")),
+            ("token_type", json!("other")),
+            ("issued_token_type", json!("other")),
+        ] {
+            let mut invalid = response.clone();
+            invalid[k] = v;
+            assert_eq!(
+                access_reply(invalid.to_string().as_bytes()).err(),
+                Some(LOST)
+            );
+        }
+        assert!(access_reply(text.replace('{', r#"{"expires_in":42,"#).as_bytes()).is_err());
+    }
+
     fn target() -> (Target, ed25519_dalek::SigningKey) {
         let key = grants::key(&B64.encode([1; 32])).unwrap();
         (

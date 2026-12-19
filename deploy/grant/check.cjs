@@ -62,7 +62,8 @@ async function run(scenario){
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
   let windowTest;
   const recovering=scenario.startsWith("recover-");
-  const wag=scenario==="recover-mcp-wag"?require("./workload.cjs")({site,owner,resource,b64,hash,cli}):null;
+  const oauth=scenario==="recover-mcp-oauth";
+  const wag=oauth||scenario==="recover-mcp-wag"?require("./workload.cjs")({site,owner,resource,b64,hash,cli,oauth}):null;
   const withdraw=scenario==="withdraw";
   const approve=!withdraw&&scenario!=="deny"&&scenario!=="recover-deny"&&scenario!=="recover-mcp-denied";
   const inFlight=scenario==="in-flight";
@@ -155,6 +156,12 @@ async function run(scenario){
         reply=await receive(url,{headers});
         assert.deepEqual(JSON.parse(reply.body),{service:"devkey-gateway",version:1});
         assert.equal(calls,0);
+      }else if(oauth&&url===site+"/oauth/token"){
+        assert(req.method==="POST"&&!req.headers.authorization&&req.headers["content-type"]==="application/x-www-form-urlencoded");
+        const chunks=[];for await(const chunk of req)chunks.push(chunk);
+        enrollment=wag.enrollment;
+        assert.equal((await db.prepare(deviceSql("enroll")).first()).device,enrollment.device);
+        reply=await wag.exchange(receive,db,Buffer.concat(chunks));
       }else if(url===site+"/v1/grants/enroll"&&invitation){
         assert.equal(req.method,"POST");
         assert.equal(req.headers["content-type"],"application/json");assert(!req.headers.authorization);
@@ -233,7 +240,8 @@ async function run(scenario){
         }
       }else{
         assert.equal(req.method,"POST");
-        assert.equal(req.headers["content-type"],"application/json");assert(!req.headers.authorization);
+        assert.equal(req.headers["content-type"],"application/json");
+        if(!oauth||url!==site+"/v1/grants/request")assert(!req.headers.authorization);
         const submit=timed?"window-request":"request";
         const path=url===site+"/v1/grants/"+submit?submit:recovering&&url===site+"/v1/grants/watch"?"watch":"collect";
         assert.equal(url,site+"/v1/grants/"+path);sequence.push(path);
@@ -248,14 +256,17 @@ async function run(scenario){
           if(invitation){
             assert.deepEqual(registration,["join","check"]);
             assert.equal((await db.prepare(invitation.check).first()).device,claim.device);
+          }else if(oauth){
+            assert.deepEqual(enrollment,wag.enrollment);
           }else if(live){
             const row=await db.prepare(deviceSql("enroll")).first();
             assert.equal(row.device,enrollment.device);
           }else await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,claim.device,public_key).run();
         }
         if(wag&&path==="collect")await wag.beforeCollect(receive,db,body);
-        if(wag&&path===submit)await wag.check(receive,db,JSON.parse(body));
-        if(timed&&path===submit){
+        if(wag&&!oauth&&path===submit)await wag.check(receive,db,JSON.parse(body));
+        if(oauth&&path===submit)reply=await wag.submit(receive,db,body,req.headers.authorization);
+        else if(timed&&path===submit){
           ({reply,code}=await windowTest.issue(JSON.parse(body)));
         }else reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
         if(path==="watch"){
@@ -326,7 +337,7 @@ async function run(scenario){
       res.end(reply.body);
     }catch(e){
       failed=true;
-      if(wag)console.error("WAG fixture",e.stack?.match(/workload[.]cjs:(\d+)/)?.[1]||"",typeof e.actual==="number"?e.actual:"");
+      if(wag)console.error("WAG fixture",e.stack?.match(/(?:workload|oauth)[.]cjs:(\d+)/)?.[1]||"",typeof e.actual==="number"?e.actual:"");
       if(timed)console.error("window fixture",e.stack?.match(/window[.]cjs:(\d+)/)?.[1]||"",typeof e.actual==="number"?e.actual:"");
       console.error("isolated bridge failed",scenario,sequence.join(","),e.code||e.name,e.cause?.code||"",e.stack?.match(/check[.]cjs:(\d+)/)?.[1]||"");
       if(res.headersSent)res.destroy();
@@ -415,7 +426,7 @@ if(repeat||mode==="--window"){
   require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
     .catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--recovery"){
-  (async()=>{for(const name of ["mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
+  (async()=>{for(const name of ["mcp-oauth","mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
 }else (async()=>{for(const scenario of live?["withdraw","in-flight","ticket","sessions","deny","logout","device","account",
     "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

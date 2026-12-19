@@ -1,6 +1,7 @@
 mod catalog;
 mod enrollment;
 mod invitations;
+mod oauth;
 mod reviewed;
 mod windows;
 use super::*;
@@ -26,15 +27,23 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
     let path = req.path();
     if path.starts_with("/v1/streams/") {
         if env.var("GRANT_WAG").is_ok()
-            || env
-                .var("GRANT_STATE")
-                .is_ok_and(|v| v.to_string() == "catalog-wag-test")
+            || env.var("GRANT_STATE").is_ok_and(|v| {
+                matches!(
+                    v.to_string().as_str(),
+                    "catalog-wag-test" | "catalog-oauth-test"
+                )
+            })
         {
             return Response::error("Not found", 404);
         }
         return reviewed::handle(req, &env, &origin, &path).await;
     }
-    if path.starts_with("/v1/grants/") {
+    if path.starts_with("/v1/grants/")
+        || matches!(
+            path.as_str(),
+            grants::workload::TOKEN_PATH | oauth::METADATA | oauth::RESOURCE
+        )
+    {
         return catalog::handle(req, &env, &origin, &path).await;
     }
     if req.method() != Method::Post

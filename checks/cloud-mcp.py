@@ -67,11 +67,12 @@ def exercise(work, allow, watch, read, window, codex, mounted, wag):
                                        input="", text=True, capture_output=True, timeout=5)
             assert duplicate.returncode and not duplicate.stdout
     if wag:
-        args.append("--require-wag")
+        args.append("--exchange-wag" if wag == "oauth" else "--require-wag")
     if not codex and (wag or not allow or window):
-        invalid = subprocess.run([binary, *args, "--require-wag"], env=env, cwd=work,
-                                 input="", text=True, capture_output=True, timeout=5)
-        assert invalid.returncode and not invalid.stdout
+        for flag in ["--require-wag", "--exchange-wag"]:
+            invalid = subprocess.run([binary, *args, flag], env=env, cwd=work,
+                                     input="", text=True, capture_output=True, timeout=5)
+            assert invalid.returncode and not invalid.stdout
     if not codex and (read or not (allow and watch)):
         invalid = subprocess.run([binary, *args, "--allow-model-read"], env=env, cwd=work,
                                  input="", text=True, capture_output=True, timeout=5)
@@ -154,7 +155,8 @@ args = {json.dumps(args)}
             assert set(tools) == expected
             assert tool(4, "get_deployment")["environment"] == "demo"
             caps = tool(5, "list_capabilities")
-            assert caps["workloadAssertionRequired"] == wag
+            assert caps["workloadAssertionRequired"] == bool(wag)
+            assert caps["oauthExchange"] == (wag == "oauth")
             assert caps["separateKeyDirectory"] == mounted
             assert str(keys) not in json.dumps(caps)
             assert caps["windowStatusEnabled"] == window and caps["windowRead"] is False
@@ -182,7 +184,7 @@ args = {json.dumps(args)}
             if window or not codex:
                 tool(11, "get_window_status", dict(provider="gemini"), fail=True)
             assert not (private/"catalog-request.json").exists()
-            print("Verified", "Codex" if codex else "stdio", "cloud MCP", "separate" if mounted else "local", "WAG" if wag else "device", sorted(tools))
+            print("Verified", "Codex" if codex else "stdio", "cloud MCP", "separate" if mounted else "local", wag or "device", sorted(tools))
         finally:
             signal.alarm(0)
             proc.stdin.close()
@@ -209,7 +211,7 @@ def clean_fixture(work):
 for use_codex in ([False, True] if options.codex else [False]):
     for enabled, observe, read in [(False, False, False), (True, False, False), (False, True, False),
                                    (True, True, False), (True, True, True)]:
-        for window, wag in [(False, False), (True, False)] + ([(False, True)] if enabled else []):
+        for window, wag in [(False, False), (True, False)] + ([(False, "direct"), (False, "oauth")] if enabled else []):
             for mounted in [False, True]:
                 with tempfile.TemporaryDirectory() as tmp:
                     work = Path(tmp).resolve() / "fixture"

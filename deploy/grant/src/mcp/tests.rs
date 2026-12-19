@@ -257,7 +257,9 @@ pub(crate) fn fixture_stdio(dir: &Path, pin: &str, http: read::Transport) {
     let mut session = Session::new(dir, pin, true, true, http)
         .enable_read()
         .unwrap();
-    session.require_wag = env::var("DEVKEY_GRANT_TEST_CASE").as_deref() == Ok("recover-mcp-wag");
+    session.exchange = env::var("DEVKEY_GRANT_TEST_CASE").as_deref() == Ok("recover-mcp-oauth");
+    session.require_wag =
+        session.exchange || env::var("DEVKEY_GRANT_TEST_CASE").as_deref() == Ok("recover-mcp-wag");
     if !keys.is_empty() {
         let path = Path::new(&keys);
         assert!(

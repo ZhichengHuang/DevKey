@@ -1,7 +1,7 @@
 //! Separate, disabled-by-default paid authority. Only the server can call the
 //! private Worker. A spent request stays spent on cancellation or timeout.
 use super::{
-    catalog::{admit, receipt, timestamp},
+    catalog::{Admission, admit, receipt, timestamp},
     *,
 };
 use crate::grants::{self, Claim, Decision, Pickup, Target};
@@ -51,7 +51,11 @@ pub(super) async fn handle(
         &req,
         env,
         origin,
-        matches!(path, NEXT | DECIDE | STATUS),
+        if matches!(path, NEXT | DECIDE | STATUS) {
+            Admission::Session
+        } else {
+            Admission::Public
+        },
         4096,
         "REVIEW_LIMIT",
     )
