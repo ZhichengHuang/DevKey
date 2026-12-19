@@ -4,7 +4,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-const FAIL: &str = "Reference set not confirmed. Check the selected fields or blank template, inventory, target, digest and both private files. A partial write may remain. Inspect before retrying. No existing file is replaced.";
+const FAIL: &str = "Reference set not confirmed. Check the selected fields or blank template, inventory, target, digest and selected private files. A partial write may remain. Inspect before retrying. No existing file is replaced.";
 const RC: &str = ".envrc";
 
 fn matches(path: &str, expected: &[u8]) -> Result<bool> {
@@ -24,9 +24,13 @@ fn matches(path: &str, expected: &[u8]) -> Result<bool> {
 
 // Length framing keeps the file names, two renderers, full inventory scope
 // and input format inseparable. Do not hash user files or any vault values.
-fn digest(parts: &[&[u8]]) -> String {
+fn digest(parts: &[&[u8]], with_rc: bool) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"devkey.pull-set.v1\0");
+    if with_rc {
+        hash.update(b"devkey.pull-set.v1\0");
+    } else {
+        hash.update(b"devkey.pull-set.primary.v1\0");
+    }
     for part in parts {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part);
@@ -43,6 +47,10 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
         ("pull-set-plan", fields) => (None, fields),
         ("pull-set" | "pull-set-check", [pin, fields @ ..]) => (Some(pin), fields),
         _ => bail!(FAIL),
+    };
+    let (fields, with_rc) = match fields {
+        [rest @ .., flag] if flag == "--no-envrc" => (rest, false),
+        _ => (fields, true),
     };
     let template = match fields {
         [flag, file] if flag == "--template" => Some((file, review::template_fields(env, file)?)),
@@ -77,15 +85,16 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
         &expected.bytes,
         primary.as_bytes(),
         &bytes,
-        RC.as_bytes(),
-        &rc,
     ];
+    if with_rc {
+        parts.extend([RC.as_bytes(), rc.as_slice()]);
+    }
     // Preserve explicit-field plans byte for byte. A template plan must
     // identify the same file as well as the same effective selection.
     if let Some((file, _)) = &template {
         parts.extend([b"--template".as_slice(), file.as_bytes()]);
     }
-    let hash = digest(&parts);
+    let hash = digest(&parts, with_rc);
     ensure!(pin.is_none_or(|p| *p == hash), FAIL);
     let inventory = review::read_inventory(&config, backend, env, &expected, from_cli)?;
     ensure!(
@@ -95,7 +104,8 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
 
     let inspect = || -> Result<[bool; 2]> {
         ensure!(active()?.0 == config && target(env)? == primary, FAIL);
-        let present = [matches(&primary, &bytes)?, matches(RC, &rc)?];
+        // In primary-only mode never even inspect a user-managed .envrc.
+        let present = [matches(&primary, &bytes)?, with_rc && matches(RC, &rc)?];
         if let Some((file, keys)) = &template {
             ensure!(review::template_fields(env, file)? == *keys, FAIL);
         }
@@ -110,6 +120,7 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
         // Publish the shell file last. Recheck both roles before advancing.
         for (i, (name, data)) in [(primary.as_str(), bytes.as_slice()), (RC, rc.as_slice())]
             .into_iter()
+            .take(if with_rc { 2 } else { 1 })
             .enumerate()
         {
             if !after[i] {
@@ -120,12 +131,12 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
             }
         }
     }
-    let complete = after == [true, true];
+    let complete = after[0] && (!with_rc || after[1]);
     Ok((
         json!({
-            "target":primary, "secondary":RC, "templateSelected":template.is_some(), "sha256":hash, "fields":selected.len(),
-            "primaryPresent":after[0], "envrcPresent":after[1],
-            "primaryCreated":apply && !before[0], "envrcCreated":apply && !before[1],
+            "target":primary, "secondary":with_rc.then_some(RC), "templateSelected":template.is_some(), "sha256":hash, "fields":selected.len(),
+            "primaryPresent":after[0], "envrcPresent":with_rc.then_some(after[1]),
+            "primaryCreated":apply && !before[0], "envrcCreated":apply && with_rc && !before[1],
             "complete":complete, "checked":check && complete,
             "inventoryChecked":true,"vaultNameCompared":!from_cli,
             "referencesOnly":true,"vaultAccessed":false,"valuesVerified":false,"direnvInvoked":false

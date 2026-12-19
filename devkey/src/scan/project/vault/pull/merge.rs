@@ -5,7 +5,7 @@ use crate::scan::project::vault::exchange::{COPY, Locations, inode, read};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, optional template and selection digest, configuration, 0600 file and separate 0700 recovery directory. Inspect both files before retrying.";
+const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, optional field or template selection and digest, configuration, 0600 file and separate 0700 recovery directory. Inspect both files before retrying.";
 
 struct Change {
     bytes: Zeroizing<Vec<u8>>,
@@ -16,14 +16,18 @@ struct Change {
 }
 
 struct Selection<'a> {
-    template: &'a str,
+    template: Option<&'a str>,
     fields: Vec<String>,
     positions: Vec<usize>,
 }
 
 impl<'a> Selection<'a> {
-    fn load(template: &'a str, env: &str, expected: &Plan<'_>) -> Result<Self> {
-        let fields = review::template_fields(env, template)?;
+    fn load(
+        template: Option<&'a str>,
+        mut fields: Vec<String>,
+        expected: &Plan<'_>,
+    ) -> Result<Self> {
+        fields.sort();
         // Use the same static export restrictions as a new paired pull.
         envrc::script(expected, &fields)?;
         let positions = expected
@@ -46,7 +50,8 @@ impl<'a> Selection<'a> {
     }
 
     fn current(&self, env: &str) -> bool {
-        review::template_fields(env, self.template).is_ok_and(|v| v == self.fields)
+        self.template
+            .is_none_or(|name| review::template_fields(env, name).is_ok_and(|v| v == self.fields))
     }
 
     // Public review digest binds the layout and planned effects, never a
@@ -62,7 +67,11 @@ impl<'a> Selection<'a> {
     ) -> Result<String> {
         let mut hash = Sha256::new();
         hash.update(serde_json::to_vec(&json!([
-            "devkey.pull.merge.selection.v1",
+            if self.template.is_some() {
+                "devkey.pull.merge.selection.v1"
+            } else {
+                "devkey.pull.merge.fields.v1"
+            },
             env,
             file,
             primary,
@@ -220,21 +229,38 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
             (args, false)
         }
     };
-    let (args, template, pin) = match args {
-        [args @ .., flag, name] if flag == "--template" && (inspect || check || undo) => {
-            (args, Some(name), None)
-        }
-        [args @ .., flag, name, digest] if flag == "--template" && action == "pull-merge" => {
-            (args, Some(name), Some(digest))
-        }
-        _ => (args, None, None),
+    let (recovery, choice) = if inspect {
+        (None, args)
+    } else {
+        let (dir, rest) = args.split_first().context(FAIL)?;
+        ensure!(!dir.starts_with("--"), FAIL);
+        (Some(Path::new(dir)), rest)
     };
-    let selection = template
-        .map(|name| Selection::load(name, env, &expected))
-        .transpose()?;
-    let recovery = match args {
-        [] if inspect => None,
-        [dir] if !inspect => Some(Path::new(dir)),
+    // Keep the legacy unfiltered and template grammars. A selected write
+    // always needs its own review digest, even when every field was named.
+    let apply = action == "pull-merge";
+    let (selection, pin) = match choice {
+        [] => (None, None),
+        [flag, file, rest @ ..] if flag == "--template" => {
+            let pin = match rest {
+                [pin] if apply => Some(pin),
+                [] if !apply => None,
+                _ => bail!(FAIL),
+            };
+            let fields = review::template_fields(env, file)?;
+            (Some(Selection::load(Some(file), fields, &expected)?), pin)
+        }
+        [flag, rest @ ..] if flag == "--fields" => {
+            let (fields, pin) = match rest {
+                [fields @ .., option, pin] if apply && option == "--sha256" => (fields, Some(pin)),
+                fields if !apply => (fields, None),
+                _ => bail!(FAIL),
+            };
+            (
+                Some(Selection::load(None, fields.to_vec(), &expected)?),
+                pin,
+            )
+        }
         _ => bail!(FAIL),
     };
     let inventory = if undo || check {
@@ -327,7 +353,11 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
                 // Preserve legacy recovery records and distinguish templates
                 // even when the resulting bytes happen to be identical.
                 hash.update(serde_json::to_vec(&json!([
-                    "devkey.pull.merge.template.v1",
+                    if s.template.is_some() {
+                        "devkey.pull.merge.template.v1"
+                    } else {
+                        "devkey.pull.merge.fields.recovery.v1"
+                    },
                     s.template,
                     s.positions
                 ]))?);

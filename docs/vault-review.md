@@ -174,6 +174,45 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 如果目标已存在，计划和创建返回非零。已生成文件可直接用 pull-check 核对，其他文件可用 inspect 诊断。这三条命令不会替换、合并、清理文件或写入 .envrc。已有文件需要补齐引用时用[独立的合并命令](#合并已有环境文件并撤销)。回退时先停用引用，确认目标仍是本次创建的版本后再将其移出项目。项目没有加锁，其他编辑器可能同时修改配置。
 - 默认只处理主文件。已有的额外 .dev.vars 可[单独补齐](#补齐已有的-devvars)。本功能不写入明文，也不为 Bitwarden 生成内联引用。Bitwarden 可用 vault refs 准备字段清单。原版对照使用两个清单脚本覆盖 12 种目标选择和 624 个虚构引用，未使用真实账号。
 
+### 只准备指定字段的主文件
+
+项目已有自己的 .envrc，或只需给测试程序准备一个环境文件时，在 `pull-set-plan`、`pull-set` 和 `pull-set-check` 三步都加 `--no-envrc`。它沿用 ShipKey 的选项名，使用上表的主文件规则。DevKey 仍只写入 1Password 引用。它不会检查、创建或运行 .envrc。普通项目中的额外 .dev.vars 也保持不变。Wrangler 项目的主文件本身可能就是 .dev.vars。
+
+下面在临时目录分别演示新建和合并。第二个例子保留已有的 FIRST，给 SECOND 补齐引用，最后撤销。只在这个虚构示例里直接读取计划摘要。实际项目先核对 Git 忽略规则、环境、目标和字段，停止自动加载与其他写入者，再按[恢复目录要求](#在自己的项目中使用)操作。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  lab="$(mktemp -d)"
+  mkdir "$lab/project" "$lab/recovery"
+  cd "$lab/project"
+  file=.env.development.local
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Sample":{"fields":["FIRST","SECOND"]}}}' >shipkey.json
+  printf '%s\n' 'Found 2 keys:' '' '  Sample (demo.dev)' '    · FIRST' '    · SECOND' >names.txt
+  printf '%s\n' '# keep this file' >.envrc
+  "$helper" vault pull-set-plan dev FIRST --no-envrc --shipkey-list <names.txt >new.json
+  pin=$(python3 -c 'import json; print(json.load(open("new.json"))["sha256"])')
+  "$helper" vault pull-set dev "$pin" FIRST --no-envrc --shipkey-list <names.txt
+  "$helper" vault pull-set-check dev "$pin" FIRST --no-envrc --shipkey-list <names.txt
+  grep -q '^FIRST=' "$file"
+  if grep -q '^SECOND=' "$file"; then exit 1; fi
+  "$helper" vault pull-merge-plan dev "$file" --fields SECOND --shipkey-list <names.txt >merge.json
+  digest=$(python3 -c 'import json; print(json.load(open("merge.json"))["selectionSha256"])')
+  "$helper" vault pull-merge dev "$file" "$lab/recovery" --fields SECOND --sha256 "$digest" --shipkey-list <names.txt
+  "$helper" vault pull-merge-check dev "$file" "$lab/recovery" --fields SECOND
+  grep -q '^SECOND=' "$file"
+  "$helper" vault pull-undo dev "$file" "$lab/recovery" --fields SECOND
+  "$helper" vault pull-set-check dev "$pin" FIRST --no-envrc --shipkey-list <names.txt
+  grep -qx '# keep this file' .envrc
+)
+```
+
+- 新建时可列出多个名称，也可换成 [`--template FILE`](#用空白模板同时选择两份文件的字段)。把 `--no-envrc` 放在字段列表或模板参数后、可选的 `--shipkey-list` 前。报告的 secondary 和 envrcPresent 为 null，表示跳过检查，无法据此判断 .envrc 是否存在。complete 仅表示主文件符合计划。单文件、双文件、不同清单格式及不同选择方式的摘要不可混用。
+- 只有目标不存在时才会创建文件。已有文件完全匹配时不会改写。需要补齐已有文件时改用 [`pull-merge --fields`](#指定字段补齐已有文件并撤销)。字段名会出现在进程参数和命令历史中。所有选项只填写名称，切勿传入值。
+- 无论选多少字段，都需使用同一份完整、已核实的单环境清单并遵循[静态导出限制](#为-direnv-生成引用文件)。上例使用原版分组清单，无法核对库名。优先用仅含名称的 SecretRef JSON 并省略 `--shipkey-list`。
+
 ### 同时生成环境文件和 .envrc
 
 在同一环境里需要两份相同的字段引用时，使用 `vault pull-set`。只生成明确指定的 1Password 引用，主文件遵循上表中的项目类型规则，第二份固定为 .envrc。与 ShipKey 的 [pull](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/pull.ts) 相比，DevKey 不拉取明文，不在 .envrc 中调用 op，不运行 direnv。应用程序可能把引用当作普通字符串。需要解析时请单独审查官方客户端、登录身份和所授权限。
@@ -265,6 +304,15 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 4. **恢复目录包含整个原始文件，可能有其他明文密钥**。DevKey.swap 是原件，DevKey.check 是私有完整性摘要。合并后的项目文件也会保留未配置项。不要上传或粘贴其中任何内容。校验摘要不能防御同用户下的恶意程序。输出报告仅含目标文件名、位置与统计，不核验实际密钥。若命令中断或失败，可能已经交换。请保留两处文件，不要自动再次写入。
 5. pull-merge-check 和 pull-undo 无需清单或真实库连接。它们从原件重新计算合并结果，核对项目及恢复目录身份、配置、环境、两份文件和校验摘要。若检查通过且需要撤销，再执行 pull-undo。撤销后项目恢复原件，DevKey.swap 保存合并版本。重复撤销会拒绝。若任一文件、配置或项目类型已经变化或只写入部分恢复文件，停止自动处理，先私下核对两份内容和独立备份，避免丢失合并后的编辑。检查只确认文件状态，无法证明未发生过中断或应用已经重新加载配置。
 
+### 指定字段补齐已有文件并撤销
+
+不用创建模板也可以只合并特定字段。[临时目录示例](#只准备指定字段的主文件)展示了完整流程。真实目录请遵循上面的文件权限、恢复目录和备份要求。
+
+1. 先用 `vault pull-merge-plan ENV TARGET --fields FIRST SECOND` 读取完整 JSON 清单，核对 selectedPositions、fillPositions、appendPositions 和 conflictPositions。位置按全部配置字段名的 ASCII 升序从 1 编号。未选的字段不会新增或改写。选中字段已有不同值时拒绝整次合并。
+2. 确认 ready 为 true，再执行 `vault pull-merge ENV TARGET RECOVERY_DIR --fields FIRST SECOND --sha256 DIGEST`，DIGEST 使用已审核的 selectionSha256，输入相同清单。摘要绑定环境、目标、主文件、清单格式、全部引用映射、所选位置和本次补齐的位置。摘要不包含原有明文或其散列，无法发现其他本地值的变化，写入前仍需检查本地文件。
+3. 用 `vault pull-merge-check ENV TARGET RECOVERY_DIR --fields FIRST SECOND` 检查。需要撤销时把命令中的 pull-merge-check 换成 pull-undo。这两步只用相同的字段集合，无需清单或摘要。字段顺序可不同。重复名称、模板替代、遗漏选择参数或更改字段集合都无法通过原恢复记录检查。
+4. 如需独立合并[已有的 .dev.vars](#补齐已有的-devvars)，四步都在字段和摘要参数后加 `--from PRIMARY`。写入前主文件必须已含全部选中引用。检查和撤销无需主文件仍存在。计划和写入使用原版文本清单时，最后另加 `--shipkey-list`。
+
 ### 按模板补齐已有文件并撤销
 
 项目可能已经给某些变量指定本机值，只想补齐本次测试需要的引用。把需要的变量以空赋值写进[已审查的空白模板](#按模板选择字段)，在合并计划、写入、核对和撤销四步都指定同一模板。**省略整组模板参数会选择原有的全量合并模式。** 两种模式都要求完整的单环境名称清单。模板模式还执行[静态导出限制](#为-direnv-生成引用文件)，不会改写 .envrc 或模板。
@@ -333,6 +381,8 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 检查与撤销只核对 .dev.vars 和对应的恢复记录，primaryChecked 为 false。即使主文件已移动或修改，也能单独撤销。项目配置、类型或 .dev.vars 内容发生变化时拒绝自动恢复。不要把一份文件的备份用于另一个文件。
 
 ### 对照原版 pull
+
+单文件新建与按名称合并都已用原版 pull 访问虚构客户端的 312 个选定位置对照，覆盖 3 种环境和 4 种项目布局。按名称合并后验证 12 次撤销。仅比较选中字段、引用路径和文件行为，未读取真实密钥或验证账号权限。
 
 模板合并在三种环境、四种项目布局下共 12 组。离线核对 156 个空值、84 个已有匹配引用、72 个缺失字段和逐字节撤销。另从原版 pull 向虚构客户端请求的位置中隔项选取 312 个，核对 DevKey 合并结果并恢复全部原件。这些测试没有访问真实库。
 

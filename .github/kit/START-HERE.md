@@ -373,6 +373,8 @@ Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的�
 
 只需补齐已有环境文件的部分字段时，按 source/docs/vault-review.md 中「按模板补齐已有文件并撤销」操作。四步都指定同一个空白模板，确认 selectedPositions、填写和追加位置，写入时传入原计划的 selectionSha256。省略模板参数会选择全量合并。恢复目录会保留整个文件，务必放在项目外的私有位置。
 
+保留自己的 .envrc 时，按 source/docs/vault-review.md 中的「只准备指定字段的主文件」示例使用 `--no-envrc`。已有文件可用 `pull-merge-plan --fields` 选择字段，核对 selectionSha256 后再合并。撤销需要原字段集合和独立私有恢复目录。备份可能包含其他本地值，切勿上传。
+
 同时准备主文件与 .envrc 时，先读 source/docs/vault-review.md 的双文件示例。vault pull-set-plan、pull-set 和 pull-set-check 使用同一份完整清单和同一组选定字段。也可在三步中都用 `--template .env.dev.example` 选择已审查的空白模板，确认 templateSelected 为 true。只生成静态引用。两份文件分开写入，中断后先按原摘要检查，再决定是否补缺。
 
 从命令行停止授权时，同时核对 stop 的退出码与 JSON。遇到非零先保留进程并核对网络恢复、暂停及撤销记录，详见 source/docs/install.md。停止授权不会注销服务。

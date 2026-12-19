@@ -1,4 +1,4 @@
-"""Run the reference-only two-file pull against synthetic inventories."""
+"""Run the reference-only single and two-file pull against synthetic inventories."""
 import hashlib
 import json
 import os
@@ -49,7 +49,12 @@ def main():
                     if code and not p.stdout:
                         return None
                     reply = json.loads(p.stdout)
-                    assert reply["target"] == name and reply["secondary"] == ".envrc"
+                    assert reply["target"] == name
+                    if "--no-envrc" in args:
+                        assert reply["secondary"] is None and reply["envrcPresent"] is None
+                        assert not reply["envrcCreated"]
+                    else:
+                        assert reply["secondary"] == ".envrc"
                     assert reply["referencesOnly"] and reply["inventoryChecked"]
                     assert not any(reply[k] for k in ("direnvInvoked", "vaultAccessed", "valuesVerified"))
                     return reply
@@ -213,6 +218,57 @@ def main():
                 assert call("pull-set-check", text_plan["sha256"], *cli, data=data)["checked"]
                 assert rc.read_bytes() == script and identity(primary) == kept_id
                 assert template.read_text() == other.read_text() == blank
+                # A project with its own .envrc must not even require that
+                # file to be readable. Single-file plans cannot create it.
+                rc.unlink()
+                primary.unlink()
+                single = (*fields, "--no-envrc")
+                single_plan = call("pull-set-plan", *single)
+                one = single_plan["sha256"]
+                assert not single_plan["complete"] and one not in (pin, review)
+                expected = hashlib.sha256(b"devkey.pull-set.primary.v1\0")
+                for part in (env.encode(), b"\0", render(names), name.encode(), render(fields)):
+                    expected.update(len(part).to_bytes(8, "big"))
+                    expected.update(part)
+                assert expected.hexdigest() == one
+                assert not call("pull-set-check", one, *single, code=1)["complete"]
+                assert call("pull-set", pin, *single, code=1) is None
+                assert call("pull-set", one, *fields, code=1) is None
+                assert call("pull-set", one, *names, "--no-envrc", code=1) is None
+                assert call("pull-set-plan", "--no-envrc", code=1) is None
+                assert call("pull-set-plan", *single, "--no-envrc", code=1) is None
+                assert call("pull-set", one, *single, data=json.dumps(inventory[:-1]).encode(), code=1) is None
+                assert not primary.exists() and not rc.exists()
+                rc.symlink_to("absent")
+                assert call("pull-set-plan", *single)["sha256"] == one
+                assert call("pull-set", one, *single)["primaryCreated"]
+                assert call("pull-set-check", one, *single)["checked"]
+                assert primary.read_bytes() == render(fields) and rc.is_symlink()
+                assert os.readlink(rc) == "absent" and not (root / "absent").exists()
+                rc.unlink()
+                rc.write_text("echo CANARY\n")
+                rc.chmod(0o600)
+                preserved = identity(rc)
+                same = identity(primary)
+                assert not call("pull-set", one, *single)["primaryCreated"]
+                assert call("pull-set", pin, *fields, code=1) is None
+                assert identity(primary) == same
+                primary.unlink()
+                single_template = (*opts, "--no-envrc", "--shipkey-list")
+                single_cli = call("pull-set-plan", *single_template, data=data)
+                assert single_cli["templateSelected"] and not single_cli["vaultNameCompared"]
+                token = single_cli["sha256"]
+                assert token not in (one, review, text_plan["sha256"])
+                assert call("pull-set", token, *opts, "--no-envrc", code=1) is None
+                assert call("pull-set", token, *single_template, data=data)["primaryCreated"]
+                assert call("pull-set-check", token, *single_template, data=data)["checked"]
+                assert primary.read_bytes() == render(fields) and identity(rc) == preserved
+                primary.write_bytes(b"CANARY=local\n")
+                assert call("pull-set", token, *single_template, data=data, code=1) is None
+                assert primary.read_bytes() == b"CANARY=local\n" and identity(rc) == preserved
+                if not marker:
+                    assert (root / ".dev.vars").read_text() == "LEAVE=CANARY\n"
+    print("Verified 12 primary-only pulls with 312 selected references and untouched custom or linked .envrc files.")
     print("Verified 12 blank template plans with JSON and ShipKey lists, including changed selections and partial resumes.")
     print("Verified 12 two-file pull plans, 312 selected references per file and 24 partial resumes.")
 

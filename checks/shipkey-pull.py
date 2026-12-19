@@ -137,6 +137,23 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                     f'{uri.rsplit("/", 1)[1]}="{uri}"' for uri in chosen)
                 assert sorted((paired / ".envrc").read_text().splitlines()[1:]) == sorted(
                     f"export {uri.rsplit('/', 1)[1]}='{uri}'" for uri in chosen)
+                # Keep an existing user-owned .envrc completely out of
+                # the selected primary pull and verify the same CLI locations.
+                selected_output = (paired / target).read_bytes()
+                (paired / target).unlink()
+                local = paired / ".envrc"
+                local.write_text("# user managed\n")
+                original = local.stat()
+                fields = [*subset, "--no-envrc"]
+                plan = call(paired, ["pull-set-plan", stage, *fields], listing)
+                assert plan["secondary"] is None and plan["envrcPresent"] is None
+                single = [stage, plan["sha256"], *fields]
+                result = call(paired, ["pull-set", *single], listing)
+                assert result["primaryCreated"] and not result["envrcCreated"]
+                assert call(paired, ["pull-set-check", *single], listing)["checked"]
+                assert (paired / target).read_bytes() == selected_output
+                assert local.read_text() == "# user managed\n" and local.stat().st_ino == original.st_ino
+                assert local.stat().st_mtime_ns == original.st_mtime_ns
                 # Readable placeholders only. Compare final assignments,
                 # not byte layout or the order of appended variables.
                 ordered = sorted(uri.rsplit("/", 1)[1] for uri in locations)
@@ -163,6 +180,23 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                     f'{uri.rsplit("/", 1)[1]}="{uri}"' for uri in chosen)
                 assert call(project, ["pull-undo", *args], None)["restored"]
                 assert refs.read_text() == initial
+                # The explicit selector needs no template or .envrc. The
+                # order of names cannot change the review or undo binding.
+                template.unlink()
+                manual = root / f"manual-{stage}-{index}"
+                manual.mkdir(mode=0o700)
+                flags = ["--fields", *subset]
+                selected = call(project, ["pull-merge-plan", stage, target, *flags], listing)
+                assert selected["selectionSha256"] != plan["selectionSha256"]
+                assert selected["selectedPositions"] == plan["selectedPositions"]
+                base = [stage, target, str(manual)]
+                write = [*base, "--fields", *reversed(subset), "--sha256", selected["selectionSha256"]]
+                assert call(project, ["pull-merge", *write], listing)["changed"]
+                assert call(project, ["pull-merge-check", *base, *flags], None)["checked"]
+                assert refs.read_text().splitlines()[2:] == scoped
+                assert call(project, ["pull-undo", *base, *flags], None)["restored"]
+                assert refs.read_text() == initial
+                assert not (project / ".envrc").exists()
                 recovery = root / f"recovery-{stage}-{index}"
                 recovery.mkdir(mode=0o700)
                 paths.write_text("")
@@ -235,6 +269,7 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                     exports += len(locations)
                 total += len(locations)
         assert total == 624 and companions == exports == 156
+        print("Compared 312 named locations in primary-only pulls and existing-file merges with 12 independent restores.")
         print("Compared 12 template selections against 312 ShipKey locations in each file.")
         print("Compared 312 selected merge locations with ShipKey requests, then restored all 12 originals.")
         print("Compared 12 paired pulls against 624 ShipKey locations in both the primary file and .envrc.")
