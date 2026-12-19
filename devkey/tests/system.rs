@@ -433,7 +433,7 @@ fn paired_system_network() -> Result<()> {
         for key in ["stopped", "phoneRevoked", "recoveryRequired"] {
             assert_eq!(deployment[key], false);
         }
-        result = Some(plan.exercise(
+        let outcome = plan.exercise(
             tool,
             20,
             |step, grant| {
@@ -460,7 +460,11 @@ fn paired_system_network() -> Result<()> {
                     scope.reason
                 );
             },
-        ));
+        );
+        result = Some(outcome.and_then(|evidence| {
+            evidence.verify_connection(tool, 900)?;
+            Ok(evidence)
+        }));
     });
     let recovery = result
         .context("Codex session unavailable")??

@@ -240,6 +240,61 @@ impl<H: Handler> Manager<H> {
         )
     }
 
+    // Only the last explicit finish on this connection can authorize a
+    // readback. Never search other sessions or take a target from the caller.
+    fn finished_round(
+        &mut self,
+        session: &str,
+        query: &Value,
+        at: u64,
+        status: &mut Value,
+    ) -> Result<()> {
+        const MISSING: &str = "No matching finished network round on this connection. Check the original task and Mac. Do not retry execution.";
+        ensure!(query.as_object().is_some_and(|o| o.len() == 4), MISSING);
+        let field = |key: &str| query[key].as_str().context(MISSING);
+        let id = field("id")?;
+        let code = field("checkCode")?;
+        let operation = field("operation")?;
+        let pin = field("roundCheck")?;
+        let preview = self.config.service == "preview";
+        let finish = self
+            .finished_tasks
+            .get(session)
+            .filter(|receipt| {
+                !self.current_tasks.contains_key(session)
+                    && receipt["id"] == id
+                    && receipt["finished"] == true
+                    && receipt["preview"] == preview
+            })
+            .context(MISSING)?
+            .clone();
+        // The recent decision binds the exact current revision, operation
+        // and final round. It expires independently of the finish receipt.
+        ensure!(pin.len() == 40 && pin.starts_with("nr1-"), MISSING);
+        let readback = self
+            .recovery_after_tick(id, code, preview, at, Some((operation, pin)))
+            .map_err(|_| anyhow::anyhow!(MISSING))?;
+        let terminal = match finish["stateBeforeFinish"].as_str() {
+            Some("applied" | "active") => "finished",
+            Some(state @ ("expired" | "revoked" | "spent")) => state,
+            _ => bail!(MISSING),
+        };
+        ensure!(
+            readback.state == terminal && readback.progress.attempt > 0,
+            MISSING
+        );
+        // Keep the historical cleanup and current observation distinct. A
+        // missing finish audit prevents a positive result even on a clean Mac.
+        status["networkRecovery"] = json!({
+            "id": id, "preview": preview, "operation": readback.operation,
+            "state": readback.state, "progress": readback.progress,
+            "readiness": readback.readiness, "roundMatched": true,
+            "confirmed": readback.confirmed() && finish["auditRecorded"] == true,
+        });
+        status["finishReceipt"] = finish;
+        Ok(())
+    }
+
     pub(super) fn discover(
         &mut self,
         session: &str,
@@ -255,11 +310,15 @@ impl<H: Handler> Manager<H> {
         let step = fields.get("step");
         let finish = fields.get("finishId");
         let review = fields.get("reviewId");
+        let recovery = fields.get("recovery");
         ensure!(
             fields.is_empty()
                 || (name == "get_status"
                     && fields.len() == 1
-                    && (step.is_some() || finish.is_some() || review.is_some())),
+                    && (step.is_some()
+                        || finish.is_some()
+                        || review.is_some()
+                        || recovery.is_some())),
             "unexpected discovery arguments"
         );
         let preview = self.config.service == "preview";
@@ -343,6 +402,8 @@ impl<H: Handler> Manager<H> {
             let link = devkey_protocol::pairing::ReviewLink::new(&g.scope, preview);
             status["review"] = json!({"id":g.scope.id, "url":link.url(),
                 "checkCode":g.scope.check_code(), "deadline":g.scope.deadline});
+        } else if let Some(query) = recovery {
+            self.finished_round(session, query, at, &mut status)?;
         } else if let Some(id) = finish {
             // Querying completion must not call finish_task: that would
             // actually revoke a still-live grant and might restore a network.

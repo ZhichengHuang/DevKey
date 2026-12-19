@@ -192,6 +192,23 @@ fn codex_to_bridge_and_back() {
         assert_eq!(field["minLength"], 36);
         assert_eq!(field["maxLength"], 36);
     }
+    let recovery = &schema("get_status")["properties"]["recovery"];
+    assert_eq!(recovery["additionalProperties"], false);
+    assert_eq!(
+        recovery["required"],
+        json!(["id", "checkCode", "operation", "roundCheck"])
+    );
+    assert_eq!(
+        recovery["properties"]["operation"]["enum"],
+        json!([
+            "network.dns",
+            "network.http",
+            "network.https",
+            "network.socks",
+            "network.vpn"
+        ])
+    );
+    assert_eq!(recovery["properties"]["roundCheck"]["minLength"], 40);
     let step = &schema("get_status")["properties"]["step"];
     assert_eq!(step["additionalProperties"], false);
     assert_eq!(step["required"], json!(["id", "callId"]));

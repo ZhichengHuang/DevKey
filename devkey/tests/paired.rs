@@ -63,12 +63,8 @@ fn paired_preview() {
         } else {
             None
         };
-        let scope = client::probe(
-            tool,
-            &home,
-            mode == "wake",
-            monitor,
-            |scope, action| match action {
+        let (scope, pin) = client::probe(tool, &home, mode == "wake", monitor, |scope, action| {
+            match action {
                 "lock" => eprintln!(
                     "请先核对项目 {}、核对码 {}、申请 {}、目标 {} 和理由「{}」。暂勿批准。45 秒内按 Control + Command + Q 锁定 Mac，看到锁屏后等 5 秒再从 iPhone 仅批准本次。看到网络测试中后撤销。待恢复并等 5 秒再自行解锁。",
                     scope.project,
@@ -88,19 +84,13 @@ fn paired_preview() {
                 "wake" => eprintln!("请通过苹果菜单让 Mac 睡眠，约 15 秒后唤醒。请勿手动撤销。"),
                 "revoke" => eprintln!("请在 iPhone 刷新并撤销同一申请 {}。", scope.id),
                 _ => unreachable!(),
-            },
-        );
+            }
+        });
         if let Some(watch) = watch {
-            let output = client::command(&session_home, &helper)
-                .env("DEVKEY_HOME", &home)
-                .args(["check-network-recovery", &scope.id, &scope.check_code()])
-                .output()
-                .expect("cannot read local recovery evidence");
-            let report: serde_json::Value =
-                serde_json::from_slice(&output.stdout).expect("invalid recovery reply");
-            assert!(
-                output.status.success() && client::locked_recovery(&report, &scope.id),
-                "local recovery not confirmed"
+            client::check_locked_round(
+                client::command(&session_home, &helper).env("DEVKEY_HOME", &home),
+                &scope,
+                &pin,
             );
             let count = watch.finish().expect("Mac lock evidence incomplete");
             println!(
@@ -132,7 +122,7 @@ fn wake_evidence_requires_the_exact_cause_and_request() {
 fn locked_readback_requires_one_restored_attempt_on_this_preview() {
     use serde_json::json;
     let report = json!({"id":"item","preview":true,"operation":"network.socks","state":"revoked",
-        "progress":{"attempt":1,"recovery":"restored"},"readiness":"ready","stopped":false,"recoveryRequired":false,"confirmed":true});
+        "progress":{"attempt":1,"recovery":"restored"},"readiness":"ready","stopped":false,"recoveryRequired":false,"roundMatched":true,"confirmed":true});
     assert!(client::locked_recovery(&report, "item"));
     assert!(!client::locked_recovery(&report, "other"));
     for (path, bad) in [
@@ -144,6 +134,7 @@ fn locked_readback_requires_one_restored_attempt_on_this_preview() {
         ("/readiness", json!("busy")),
         ("/stopped", json!(true)),
         ("/recoveryRequired", json!(true)),
+        ("/roundMatched", json!(false)),
         ("/confirmed", json!(false)),
     ] {
         let mut changed = report.clone();
@@ -169,6 +160,8 @@ fn locked_probe_stops_before_effect_on_early_approval_or_missing_evidence() {
         "performing",
         "applied",
         "wrong-revoke",
+        "missing-pin",
+        "unconfirmed",
     ] {
         let lab = client::Session::new();
         let path = lab.home.join("pending-network.json");
@@ -222,6 +215,12 @@ fn locked_probe_stops_before_effect_on_early_approval_or_missing_evidence() {
                     fs::write(&path, []).unwrap();
                     receipt.clone()
                 }
+                "mac_current_task" => {
+                    grant["state"] = json!("applied");
+                    json!({"grant":grant,"preview":true,"appliedCallId":"probe",
+                        "networkConfirmed":failure!="unconfirmed",
+                        "roundCheck":(failure!="missing-pin").then(||format!("nr1-{}",devkey::random()))})
+                }
                 "get_status" => json!({"step":{"receipt":receipt,"guardRequired":true}}),
                 "mac_status" => {
                     grant["state"] = json!("revoked");
@@ -260,7 +259,10 @@ fn locked_probe_stops_before_effect_on_early_approval_or_missing_evidence() {
         assert!(result.is_err(), "{failure}");
         assert_eq!(
             performed,
-            usize::from(matches!(failure, "applied" | "wrong-revoke")),
+            usize::from(matches!(
+                failure,
+                "applied" | "wrong-revoke" | "missing-pin" | "unconfirmed"
+            )),
             "{failure}"
         );
         assert_eq!(cleanup, [(802, json!({"id":id}))], "{failure}");
@@ -269,7 +271,7 @@ fn locked_probe_stops_before_effect_on_early_approval_or_missing_evidence() {
             "start" | "early" | "scope" => Checkpoint::Start,
             "waiting" => Checkpoint::Waiting,
             "approved" => Checkpoint::Approved,
-            "performing" => Checkpoint::Performing,
+            "performing" | "missing-pin" | "unconfirmed" => Checkpoint::Performing,
             _ => Checkpoint::Applied,
         };
         assert_eq!(checkpoints.last(), Some(&last), "{failure}");

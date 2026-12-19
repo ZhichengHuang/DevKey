@@ -870,6 +870,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       proposals::every_request_entry_consumes_only_its_own_connection_guard \
       proposals::failed_preflight_and_legacy_proposals_discard_stale_guards \
       proposals::finish_lookup_is_read_only_scoped_and_keeps_audit_failures_visible \
+      finished_round_requires_original_connection_and_checks_the_current_baseline \
+      finished_round_never_confirms_missing_audit_or_expired_evidence \
+      finished_round_after_expiry_refuses_busy_network_and_superseded_task \
       network_preflight_is_target_bound_read_only_and_session_scoped \
       network_preflight_cannot_publish_ready_if_recovery_appears_during_read \
       checks::preflight_mismatch_stops_before_phone_or_cleanup; do
@@ -949,6 +952,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tasks::tests::local_revoke_never_claims_success_for_other_or_inconsistent_receipts; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  grep -Fxq 'Codex finished recovery: 20 final rounds, 10 stale refusals and 5 denial receipts on the original connection.' "$work/codex.log"
   grep -Fxq 'Codex acceptance: 20 final rounds, 10 stale round refusals and 5 denials verified.' "$work/codex.log"
   grep -Fxq 'Codex round recovery: only the last HTTPS round matched after finish.' "$work/codex.log"
   grep -Fxq 'Codex local revoke: VPN restored, later round refused and encrypted phone readback verified.' "$work/codex.log"

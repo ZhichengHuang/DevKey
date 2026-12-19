@@ -167,6 +167,8 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 
 同一申请可有三次启用。只提供申请编号和核对码时，命令和 Mac 概览都显示最后一次尝试。若测试脚本需要确认**本轮**结束后已恢复，请在 `mac_current_task` 同时显示 `applied` 和 `networkConfirmed: true` 时，记下同一回复的 `grant.scope.id`、`grant.checkCode`、`grant.scope.operation` 和顶层 `roundCheck`。每轮都要重新取值。请勿把这些编号写进项目、公开日志或工单。
 
+原 Codex 连接仍在时，带 id 结束后可以用 [get_status 复查最后一轮](codex.md#结束后复查最后一轮网络恢复)。它同时核对结束审计和当前设置。手机拒绝的申请没有轮次编号。
+
 结束任务或原连接断开后，以同一普通用户在 Mac 本机运行。以下为模拟 HTTPS 代理示例。实际操作名须与本轮内容一致，服务与辅助程序均需支持该选项。
 
 ```sh

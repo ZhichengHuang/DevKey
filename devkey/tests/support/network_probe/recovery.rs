@@ -42,7 +42,7 @@ impl Recovery {
         })
     }
 
-    fn inspect(&self, mut run: impl FnMut(Option<&str>) -> Result<Output>) -> Result<Value> {
+    fn expected(&self) -> Result<(u8, &'static str)> {
         let (count, state) = match self.end {
             End::Deny => (0, "denied"),
             End::Finish => (1, "finished"),
@@ -53,6 +53,53 @@ impl Recovery {
             self.pins.len() == usize::from(count),
             "unexpected round count"
         );
+        Ok((count, state))
+    }
+
+    // Check the originating connection before dropping it. A denied request
+    // has no activation to pin, so only the ordinary finish lookup applies.
+    pub fn verify_connection(&self, tool: &mut super::Tool<'_>, base: i32) -> Result<()> {
+        let (count, state) = self.expected()?;
+        let lookup = tool(base, "get_status", json!({"finishId":self.id}), true);
+        let finish = &lookup["finishReceipt"];
+        ensure!(
+            finish["id"] == self.id
+                && finish["preview"] == self.preview
+                && finish["finished"] == true
+                && finish["auditRecorded"] == true
+                && lookup.get("networkRecovery").is_none(),
+            "missing or incomplete finish lookup"
+        );
+        if count == 0 {
+            ensure!(finish["stateBeforeFinish"] == "denied", "missing denial");
+            return Ok(());
+        }
+        for (index, pin) in self.pins.iter().enumerate() {
+            let last = index + 1 == self.pins.len();
+            let query = json!({"recovery":{"id":self.id, "checkCode":self.code,
+                "operation":self.operation, "roundCheck":pin}});
+            let report = tool(base + 1 + index as i32, "get_status", query, last);
+            if last {
+                ensure!(
+                    report["finishReceipt"] == *finish
+                        && report["task"].is_null()
+                        && report["liveGrants"] == 0
+                        && report.get("requestGuard").is_none()
+                        && report["networkRecovery"]
+                            == json!({
+                                "id":self.id, "preview":self.preview, "operation":self.operation,
+                                "state":state, "progress":{"attempt":count,"recovery":"restored"},
+                                "readiness":"ready","roundMatched":true,"confirmed":true
+                            }),
+                    "originating connection did not confirm the final round"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn inspect(&self, mut run: impl FnMut(Option<&str>) -> Result<Output>) -> Result<Value> {
+        let (count, state) = self.expected()?;
         let stale = self.pins.len().saturating_sub(1);
         for previous in &self.pins[..stale] {
             let reply = run(Some(previous))?;

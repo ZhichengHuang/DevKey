@@ -74,7 +74,7 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 尚未安装手机应用时，可在 Codex 选择 `$devkey:app`。在单独核验的 Mac 工具包目录中运行 `./devkey-tunnel app --qr` 也可扫码查看公开指南。实际签名、安装请按 source/docs/apple.md 操作。
 
-如从旧版升级，先结束原任务并确认网络恢复。同步更新 Mac 服务与 MCP 辅助程序，重新生成并合并 codex-config，更新插件至 0.9.1 或合并新版项目说明，重启 Codex。按 source/docs/codex.md 核对空闲连接上的 requestGuard 和结束后的 get_status.finishId。可在包根运行 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager proposals::，验证四个入口、跨连接拒绝、失败预检和只读回执。
+如从旧版升级，先结束原任务并确认网络恢复。同步更新 Mac 服务与 MCP 辅助程序，重新生成并合并 codex-config，更新插件至 0.10.0 或合并新版项目说明，重启 Codex。按 source/docs/codex.md 核对空闲连接上的 requestGuard 和结束后的 get_status.finishId。可在包根运行 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager proposals::，验证四个入口、跨连接拒绝、失败预检和只读回执。
 
 在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，确认 get_deployment 中的 bindingChecked 为 true。旧的 mcp 入口未绑定，仅建议用于只读诊断。预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
 
@@ -167,6 +167,8 @@ Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round 
 ## 同一任务内避免重复审批
 
 更新 Mac 服务和 MCP 辅助程序后，合并 source/devkey/codex/AGENTS.example.md 的「执行前核对每一步」。在原连接用 get_status 的 step 参数查目标步骤。已有回执时不要重做，否则确认是新步骤且仍有效后，才把返回的 expectedRemaining 原样传给 mac_perform。收到旧次数错误时检查原任务，不要直接换数字。详见 source/docs/codex.md。无需重新配对 iPhone。
+
+网络测试结束后可在原 Codex 连接用 get_status 的 recovery 参数复查最后一轮。按 source/docs/codex.md 的「结束后复查最后一轮网络恢复」核对结束审计、轮次和当前设置。预览只确认模拟状态，断线后请按 source/docs/network.md 在 Mac 复查。
 
 先调用 mac_list_operations，按操作名检查 approvalPolicy 中的影响与次数上限。预览下的重启和网络设置均为模拟，单独启用的模型列表读取仍会访问外部接口。实际批准范围由 iPhone 决定。
 

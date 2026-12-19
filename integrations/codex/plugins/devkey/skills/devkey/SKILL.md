@@ -46,6 +46,8 @@ description: 用户明确指定 DevKey 时，通过已绑定的本地 devkey MCP
 
 核对回复的 id、preview、stateBeforeFinish、finished 和 auditRecorded。只有最后两项均为 true 才可报告结束且审计已写入。结束时仍在应用的网络设置应显示 restoredOnFinish 为 true，appliedCallId 与最后一轮一致。手机已撤销、超时或先前已恢复时，restoredOnFinish 为 false，单凭该字段无法判断实际网络状态。回执只反映当时的处理结果。核查 Mac 上的恢复状态，有冲突立即报告。
 
+每轮网络启用后只在 mac_current_task 返回 applied 且 networkConfirmed 为 true 时，暂存同一回复的 grant.scope.id、grant.checkCode、grant.scope.operation 和 roundCheck。带 id 结束后立即在原连接用 get_status 只传 recovery 对象，字段为 id、checkCode、operation 和最后一轮 roundCheck。核对结束回执、模式、目标操作和尝试次数。仅当 finishReceipt.auditRecorded、networkRecovery.roundMatched 和 networkRecovery.confirmed 均为 true 时才可报告该轮恢复，预览仅代表模拟结果。无编号或查询失败时核查 Mac，不要重做。勿把编号写入项目或公共日志。
+
 ### 新网络任务先检查目标
 
 仅在确认是新任务、绑定通过、当前连接无任务时使用 mac_check_network。无论准备使用 request_capability 还是 mac_request_network，都从清单复制同一条网络目标的 operation 和完整 resource，仅传这两项。核对返回的 project、preview、operation、resource 和 scope 为 macConnection。只有 readiness 为 ready 才可按用户原意发起申请。检查不会预留目标或授予权限。

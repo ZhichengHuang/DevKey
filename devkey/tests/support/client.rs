@@ -170,6 +170,11 @@ supports_websockets = false
             tools["mac_finish"]["inputSchema"]["properties"]["id"]["type"],
             "string"
         );
+        assert_eq!(
+            tools["get_status"]["inputSchema"]["properties"]["recovery"]["required"],
+            json!(["id", "checkCode", "operation", "roundCheck"]),
+            "update both helper and service before starting a network test"
+        );
         assert!(!tools.contains_key("request_grant"));
         assert!(!tools.contains_key("check_deploy"));
         for name in [
@@ -312,7 +317,7 @@ pub fn probe(
     wake: bool,
     mut lock: Option<&mut dyn FnMut(Checkpoint) -> bool>,
     mut prompt: impl FnMut(&devkey::Scope, &str),
-) -> devkey::Scope {
+) -> (devkey::Scope, String) {
     let locked = lock.is_some();
     assert!(!locked || !wake);
     let mut checkpoint = |step| {
@@ -406,6 +411,21 @@ pub fn probe(
         assert_eq!(receipt["state"], "applied");
         assert_eq!(receipt["auditRecorded"], true);
         assert!(journal.try_exists().unwrap());
+        let live = tool(402, "mac_current_task", json!({}), true);
+        assert!(
+            live["preview"] == true
+                && live["grant"]["scope"] == json!(scope)
+                && live["grant"]["state"] == "applied"
+                && live["appliedCallId"] == "probe"
+                && live["networkConfirmed"] == true,
+            "cannot confirm the applied SOCKS round"
+        );
+        let pin = live["roundCheck"].as_str().expect("missing round check");
+        let uuid = pin.strip_prefix("nr1-").expect("invalid round check");
+        assert!(
+            uuid::Uuid::parse_str(uuid)
+                .is_ok_and(|v| v.get_version_num() == 4 && v.to_string() == uuid)
+        );
         checkpoint(Checkpoint::Applied);
         prompt(&scope, if wake { "wake" } else { "revoke" });
         wait_state(
@@ -432,6 +452,24 @@ pub fn probe(
         "auditRecorded":true,"restoredOnFinish":false,"appliedCallId":null})
         );
         finished = true;
+        let report = tool(
+            803,
+            "get_status",
+            json!({"recovery":{
+                "id":id,"operation":scope.operation,"checkCode":scope.check_code(),"roundCheck":pin
+            }}),
+            true,
+        );
+        assert!(
+            report["finishReceipt"] == done
+                && report["networkRecovery"]
+                    == json!({
+                        "id":id,"preview":true,"operation":"network.socks","state":"revoked",
+                        "progress":{"attempt":1,"recovery":"restored"},"readiness":"ready",
+                        "roundMatched":true,"confirmed":true
+                    }),
+            "originating Codex connection did not confirm SOCKS recovery"
+        );
         let events = BufReader::new(audit.take(65537))
             .lines()
             .map(|line| serde_json::from_str(&line.unwrap()).expect("invalid event"))
@@ -441,8 +479,9 @@ pub fn probe(
             "incomplete or concurrent audit sequence"
         );
         checkpoint(Checkpoint::Finished);
+        pin.to_owned()
     }));
-    if let Err(error) = attempt {
+    let pin = attempt.unwrap_or_else(|error| {
         if !finished {
             // No unscoped finish: a delayed failure cannot stop a newer task.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -450,14 +489,33 @@ pub fn probe(
             }));
         }
         std::panic::resume_unwind(error);
-    }
+    });
     println!("已核实本次模拟审批、单次执行、撤销、恢复、再次执行被拒和审计顺序。");
-    scope
+    (scope, pin)
+}
+
+pub fn check_locked_round(command: &mut Command, scope: &devkey::Scope, pin: &str) {
+    let output = command
+        .args([
+            "check-network-recovery",
+            &scope.id,
+            &scope.check_code(),
+            "--round",
+            "network.socks",
+            pin,
+        ])
+        .output()
+        .expect("cannot read local recovery evidence");
+    let report: Value = serde_json::from_slice(&output.stdout).expect("invalid recovery reply");
+    assert!(
+        output.status.success() && output.stderr.is_empty() && locked_recovery(&report, &scope.id),
+        "local recovery not confirmed"
+    );
 }
 
 pub fn locked_recovery(report: &Value, id: &str) -> bool {
     report
         == &json!({"id":id,"preview":true,"operation":"network.socks","state":"revoked",
         "progress":{"attempt":1,"recovery":"restored"},"readiness":"ready",
-        "stopped":false,"recoveryRequired":false,"confirmed":true})
+        "stopped":false,"recoveryRequired":false,"roundMatched":true,"confirmed":true})
 }

@@ -796,6 +796,8 @@ fn codex_discovers_and_calls_devkey() {
         );
         let previous = json!({"id":target.id});
         let query = json!({"finishId":target.id});
+        let recovery_query = |pin: &str| json!({"recovery":{"id":target.id,"checkCode":target.check_code(),"operation":target.operation,"roundCheck":pin}});
+        tool(57200, "get_status", recovery_query(&pins[2]), false);
         tool(57102, "get_status", query.clone(), false);
         let done = tool(54201, "mac_finish", previous.clone(), true);
         assert_eq!(
@@ -811,6 +813,18 @@ fn codex_discovers_and_calls_devkey() {
         assert!(tool(57105, "mac_current_task", json!({}), true)["grant"].is_null());
         assert_eq!(tool(54202, "mac_finish", previous.clone(), true), done);
         for (i, pin) in pins.iter().enumerate() {
+            let seen = tool(57201 + i as i32, "get_status", recovery_query(pin), i == 2);
+            if i == 2 {
+                assert_eq!(seen["finishReceipt"], done);
+                assert_eq!(
+                    seen["networkRecovery"],
+                    json!({
+                        "id":target.id,"operation":"network.https","preview":true,
+                        "state":"spent","progress":{"attempt":3,"recovery":"restored"},
+                        "readiness":"ready","roundMatched":true,"confirmed":true
+                    })
+                );
+            }
             check_ended_round("network.https", pin, (i == 2).then_some(true));
             check_ended_round("network.http", pin, None);
         }
@@ -953,6 +967,9 @@ fn codex_discovers_and_calls_devkey() {
         println!("Verified network round checks across batches, rotations and restores.");
         let close = json!({"id":grant.id});
         let lookup = json!({"finishId":grant.id});
+        let final_recovery = json!({"recovery":{"id":grant.id,"checkCode":live["grant"]["checkCode"],"operation":"network.https","roundCheck":live["roundCheck"]}});
+        tool(57207, "get_status", recovery_query(&pins[2]), false);
+        tool(57208, "get_status", final_recovery.clone(), false);
         tool(57108, "get_status", lookup.clone(), false);
         assert!(journal.exists());
         let finished = tool(52013, "mac_finish", close.clone(), true);
@@ -966,6 +983,11 @@ fn codex_discovers_and_calls_devkey() {
             tool(57109, "get_status", lookup, true)["finishReceipt"],
             finished
         );
+        let verified = tool(57209, "get_status", final_recovery, true);
+        assert_eq!(verified["finishReceipt"], finished);
+        assert_eq!(verified["networkRecovery"]["confirmed"], true);
+        assert_eq!(verified["networkRecovery"]["state"], "finished");
+        assert_eq!(verified["networkRecovery"]["progress"]["attempt"], 1);
         tool(57110, "request_capability", guarded, false);
         assert!(tool(57111, "get_status", json!({}), true)["task"].is_null());
         assert_eq!(fs::read(service.join("audit.jsonl")).unwrap(), finish_audit);
@@ -1095,7 +1117,7 @@ fn codex_discovers_and_calls_devkey() {
         use client::Checkpoint;
         let mut sampled = Vec::new();
         let mut actions = Vec::new();
-        let locked = client::probe(
+        let (locked, locked_pin) = client::probe(
             tool,
             &service,
             false,
@@ -1136,10 +1158,7 @@ fn codex_discovers_and_calls_devkey() {
             ]
         );
         assert_eq!(actions, ["lock", "once", "revoke"]);
-        assert!(client::locked_recovery(
-            &recovery(&locked.id, &locked.check_code(), true),
-            &locked.id
-        ));
+        client::check_locked_round(&mut command(bin), &locked, &locked_pin);
         println!(
             "Codex lock rehearsal: seven simulated checkpoints, phone revocation and local SOCKS recovery verified."
         );
@@ -1229,6 +1248,7 @@ fn codex_discovers_and_calls_devkey() {
                         ]
                     );
                 }
+                evidence.verify_connection(tool, seq + 900).unwrap();
                 let summary = evidence.verify(|| command(bin)).unwrap();
                 let attempts = match end {
                     End::Deny => 0,
@@ -1268,6 +1288,9 @@ fn codex_discovers_and_calls_devkey() {
 
         println!(
             "Codex acceptance: 20 final rounds, 10 stale round refusals and 5 denials verified."
+        );
+        println!(
+            "Codex finished recovery: 20 final rounds, 10 stale refusals and 5 denial receipts on the original connection."
         );
         println!("Codex recovery: local readback verified after 25 simulated network tasks.");
 

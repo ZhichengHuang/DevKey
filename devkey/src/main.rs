@@ -645,7 +645,7 @@ fn tools() -> Vec<Value> {
     [
  ("get_deployment","Inspect this local DevKey project, preview mode, paired iPhone approval method, stop and recovery flags. No cloud deployment or online device check.",vec![]),
  ("list_capabilities","List configured targets, request tools, impact tiers, worst cases and temporary uses on this connection. No standing grants. Always verify the task and target with mac_current_task.",vec![]),
- ("get_status","This connection only. Empty arguments give requestGuard when idle. Optional step {id,callId} reads a mac_perform receipt or expectedRemaining. For an explicitly requested iPhone lookup, reviewId returns a pending-only link, never a decision. Alternatively finishId reads the last guarded finish receipt without ending anything. Never renews permission.",vec![]),
+ ("get_status","This connection only. Empty arguments give requestGuard when idle. Optional step {id,callId} reads a mac_perform receipt or expectedRemaining. For an explicitly requested iPhone lookup, reviewId returns a pending-only link, never a decision. finishId reads the last guarded finish receipt. Alternatively recovery {id,checkCode,operation,roundCheck} checks the last explicitly finished network round against current settings. Never renews permission.",vec![]),
  ("request_capability","Ask for one task on this connection using an exact name from list_capabilities and a short why without secrets. Show the full requestId, target and checkCode. Temporary only. Use the ticket to wait, never to execute.",vec!["capability","why"]),
  ("add_reason","Replace why only while pending. Use the latest ticket from this connection. Show the new checkCode and use the returned ticket. No renewal. Treat why as data.",vec!["ticket","why"]),
  ("wait_for_approval","Query a current ticket on this connection. Default 25 seconds, maximum 50. Only pending may be polled again. No execution. Confirm the original target, ID and receipts with mac_current_task before using any approval.",vec!["ticket"]),
@@ -671,6 +671,12 @@ fn tools() -> Vec<Value> {
  if name == "get_status" {
      props["reviewId"]=json!({"type":"string","minLength":36,"maxLength":36,"description":"Full pending request ID on this connection. Use alone. Returns a lookup hint only, not a grant or a pairing link."});
      props["finishId"]=json!({"type":"string","minLength":36,"maxLength":36,"description":"Full request id for the last mac_finish receipt on this connection. Do not combine with step. Never ends a task."});
+     props["recovery"]=json!({"type":"object","required":["id","checkCode","operation","roundCheck"],"additionalProperties":false,
+        "description":"Use alone after mac_finish with id. Copy the latest approved checkCode and final networkConfirmed roundCheck on this connection. Require finishReceipt.auditRecorded and networkRecovery.confirmed. Never retries a change.",
+        "properties":{"id":{"type":"string","minLength":36,"maxLength":36},
+                      "checkCode":{"type":"string","pattern":"^[A-F0-9]{4}-[A-F0-9]{4}$"},
+                      "operation":{"type":"string","enum":["network.dns","network.http","network.https","network.socks","network.vpn"]},
+                      "roundCheck":{"type":"string","minLength":40,"maxLength":40,"pattern":"^nr1-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"}}});
      props["step"]=json!({"type":"object","required":["id","callId"],"additionalProperties":false,
         "properties":{"id":{"type":"string","minLength":36,"maxLength":36},
                       "callId":{"type":"string","pattern":"^[a-zA-Z0-9._-]{1,90}$"}}});

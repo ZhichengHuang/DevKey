@@ -224,6 +224,19 @@ impl<H: Handler> Manager<H> {
         round: Option<(&str, &str)>,
     ) -> Result<RecoveryCheck> {
         self.tick(at);
+        self.recovery_after_tick(id, code, preview, at, round)
+    }
+
+    // Manager::local already ran the watchdog for this request. A recovery
+    // read must not run a second watchdog pass or issue any restore command.
+    pub(super) fn recovery_after_tick(
+        &mut self,
+        id: &str,
+        code: &str,
+        preview: bool,
+        at: u64,
+        round: Option<(&str, &str)>,
+    ) -> Result<RecoveryCheck> {
         ensure!(
             preview == (self.config.service == "preview"),
             RECOVERY_NOT_FOUND

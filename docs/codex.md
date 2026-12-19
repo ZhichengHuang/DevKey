@@ -115,7 +115,7 @@ scope 固定为 macConnection。name 和 env 使用 Mac 的项目标签。同名
 
 ## 防止旧申请重复弹窗
 
-升级前先结束任务，确认临时网络设置已经恢复。新参数改变了工具绑定摘要。一起更新 Mac 服务和 MCP 辅助程序，按[绑定说明](#绑定本机授权服务)重新生成并合并 codex-config，重启 Codex 连接。更新插件至 0.9.1 或合并新版项目说明。仅升级工具无需重新配对手机。
+升级前先结束任务，确认临时网络设置已经恢复。新参数改变了工具绑定摘要。一起更新 Mac 服务和 MCP 辅助程序，按[绑定说明](#绑定本机授权服务)重新生成并合并 codex-config，重启 Codex 连接。更新插件至 0.10.0 或合并新版项目说明。仅升级工具无需重新配对手机。
 
 1. 仅在用户明确需要新任务时，用同一个 devkey 连接调用 get_status，参数为 `{}`。核对 task 与 mac_current_task 的 grant 都为空，且没有结果不明的旧操作。此时 get_status 返回 requestGuard，重复查询不会更换它。
 2. 原样传给一次 mac_request、mac_request_network、provider_request_models 或 request_capability。例如完成下方目标检查后，mac_request_network 的参数为
@@ -337,6 +337,29 @@ Mac 操作者可以在[本机单独撤销申请](devices.md#在-mac-撤销单项
 - finished 和 auditRecorded 应均为 true。后者只涵盖结束时写入的审计事件，不能替代执行回执。审计写入失败时授权依然结束，必须报告审计缺失。服务无法确认恢复时会返回错误并停止新操作，此时请在 Mac 核查，保留恢复记录。
 - 如果结束回复丢失，立即在原连接调用 get_status，只传 `{"finishId":"原申请的完整编号"}`，不要同时传 step。核对 finishReceipt 中的上述字段，包括 auditRecorded 为 false 的情况。查询不会结束任务、恢复网络或续期。编号不匹配或任务还在进行时会报错，先检查 mac_current_task 和 Mac 实际状态，不要重发结束命令。回执仅反映结束时的情况，不含任务理由、票据或执行结果。该连接开始新任务、无编号清理、断开或服务重启后即不可取回。紧急停止时也无法查询。
 - 如果旧编号被拒绝，不要换成新编号或重发空参数。先核对实际状态。旧客户端的空对象调用仍会结束连接上的当前任务，无法区分迟到请求。升级时同步更新 Mac 后台服务、MCP 辅助程序和[项目操作说明](../devkey/codex/AGENTS.example.md)，重启 Codex 连接后检查 mac_finish 参数中包含 id。
+
+### 结束后复查最后一轮网络恢复
+
+对 DNS、HTTP、HTTPS、SOCKS 和 VPN，原 Codex 连接可在带 id 的 mac_finish 后立即查询。升级时同步更新 Mac 服务和辅助程序，重新核对并合并 codex-config，重启 Codex 后确认 get_status 的输入包含 recovery。
+
+每次启用后仅在 mac_current_task 同时返回 applied 和 networkConfirmed 为 true 时，临时记下同一回复的 grant.scope.id、grant.checkCode、grant.scope.operation 和顶层 roundCheck。只保留最后一轮，勿写入项目或公开日志。下例中的值均为占位符，调用 get_status 时只传 recovery。
+
+```json
+{
+  "recovery": {
+    "id": "原申请的完整编号",
+    "checkCode": "获批版本的核对码",
+    "operation": "network.https",
+    "roundCheck": "最后一轮的完整编号"
+  }
+}
+```
+
+1. 核对 finishReceipt、原执行回执和实际模式。结束时仍在应用的设置应有对应的 appliedCallId。手机先行撤销时，恢复可能已在撤销时完成。
+2. 核对 networkRecovery 的 id、preview、operation、state 和 progress.attempt。roundMatched 只说明编号匹配。报告已恢复还要求 finishReceipt.auditRecorded 和 networkRecovery.confirmed 均为 true，此时 progress.recovery 为 restored 且当前 readiness 为 ready。预览只核对模拟设置，系统模式仍需[检查实际网络](network.md#恢复与限制)。
+3. 若其他任务占用、设置重新启用、读取失败或审计缺失，不能确认恢复。查询不会重新执行、重发授权或主动修复设置。拒绝申请时没有轮次编号，只按 finishId 核对拒绝回执。
+
+仅能查询本连接最近一次带 id 结束的任务。服务最多保留最近 64 条决定，每条自决定起最多 10 分钟。新任务、断线、无编号清理或服务重启都会使该查询失效。查询失败时，先在 Mac [指定轮次核对恢复](network.md#指定轮次核对恢复)并检查系统设置。不要重发操作或用其他轮次代替。
 
 ## 补充等待中的申请理由
 

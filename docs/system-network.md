@@ -137,6 +137,8 @@ DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Carg
 | Rounds | Approved、RoundApplied(1)、RoundRestored(1)、RoundApplied(2)、RoundRestored(2)、RoundApplied(3) | 3 | 2 | true | true |
 | BetweenRevoke | Approved、RoundApplied(1)、RoundRestored(1) | 1 | 0 | true | true |
 
+在原连接关闭前，验收程序通过 get_status 核对结束回执。已启用的任务还要[复查最后一轮](codex.md#结束后复查最后一轮网络恢复)，三轮场景要求前两个编号查询均被拒绝。拒绝申请时只查拒绝回执。任何一项失败都不能通过验收。
+
 程序在每次确认启用后暂存不同的 roundCheck。轮次之间不应再有启用编号。Codex 结束后，程序用已检查的应用内辅助程序，以普通用户身份向系统服务[核对最后一轮的恢复](network.md#指定轮次核对恢复)。三轮场景还要求服务先明确拒绝前两个编号，再确认最后一轮。拒绝申请时没有任何启用，须查到 denied、零次尝试和 noRecord，且独立检查显示设置未变。此时两个 false 符合预期。
 
 核对参数可能短暂出现在本机进程列表中，结果摘要不含申请编号、核对码和轮次编号。无响应、命令异常、报告内容不符或遗漏旧轮次检查均不能通过。请按[失败或断线时](#失败或断线时)核查，勿自动重新申请或执行。

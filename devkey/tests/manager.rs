@@ -4556,3 +4556,135 @@ fn restart_receipt_distinguishes_reservation_failure_unknown_result_and_missing_
         assert_eq!(fake.calls.load(Ordering::SeqCst), attempts);
     }
 }
+
+#[test]
+fn finished_round_requires_original_connection_and_checks_the_current_baseline() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (mut m, s, t) = applied(&dir, &d);
+    let live = m.local("a", "mac_current_task", json!({}), t).unwrap();
+    let pin = live["roundCheck"].as_str().unwrap();
+    let query = json!({"recovery":{"id":s.id,"checkCode":s.check_code(),"operation":s.operation,"roundCheck":pin}});
+    assert!(m.local("a", "get_status", query.clone(), t).is_err());
+    assert!(d.0.load(Ordering::SeqCst));
+    let end = m.local("a", "mac_finish", json!({"id":s.id}), t).unwrap();
+    assert!(!d.0.load(Ordering::SeqCst));
+    let idle = m.local("a", "get_status", json!({}), t).unwrap();
+    let original = m.snapshot();
+    for (key, value) in [
+        ("id", json!(random())),
+        ("checkCode", json!("invalid")),
+        ("operation", json!("network.vpn")),
+        ("roundCheck", json!(format!("nr1-{}", random()))),
+        ("target", json!(s.resource)),
+        ("roundCheck", json!(null)),
+    ] {
+        let mut bad = query.clone();
+        bad["recovery"][key] = value;
+        let err = m.local("a", "get_status", bad, t).unwrap_err();
+        assert!(!err.to_string().contains(pin));
+    }
+    for bad in [
+        json!({"recovery":null}),
+        json!({"recovery":{"id":s.id}}),
+        json!({"recovery":query["recovery"],"finishId":s.id}),
+    ] {
+        assert!(m.local("a", "get_status", bad, t).is_err());
+    }
+    assert!(m.local("b", "get_status", query.clone(), t).is_err());
+    assert!(m.local("a", "list_capabilities", query.clone(), t).is_err());
+    for (on, error, expected) in [
+        (false, false, "ready"),
+        (true, false, "already_active"),
+        (true, true, "unknown"),
+    ] {
+        d.0.store(on, Ordering::SeqCst);
+        d.1.store(error, Ordering::SeqCst);
+        let report = m.local("a", "get_status", query.clone(), t).unwrap();
+        assert_eq!(report["finishReceipt"], end);
+        assert_eq!(
+            report["networkRecovery"],
+            json!({
+                "id":s.id,"preview":true,"operation":s.operation,"state":"finished",
+                "progress":{"attempt":1,"recovery":"restored"},"readiness":expected,
+                "roundMatched":true,"confirmed":expected=="ready"
+            })
+        );
+        assert_eq!(report["liveGrants"], 0);
+        assert!(report["task"].is_null() && report.get("requestGuard").is_none());
+        for value in [pin, &s.check_code(), &s.resource, &s.reason] {
+            assert!(!report.to_string().contains(value));
+        }
+        assert_eq!(d.0.load(Ordering::SeqCst), on);
+        assert_eq!(m.snapshot(), original);
+    }
+    assert_eq!(m.local("a", "get_status", json!({}), t).unwrap(), idle);
+    m.finish("a");
+    assert!(m.local("a", "get_status", query, t).is_err());
+}
+
+#[test]
+fn finished_round_never_confirms_missing_audit_or_expired_evidence() {
+    for lost_event in [Some("network_restored"), Some("finished"), None] {
+        let dir = Temp::new();
+        let d = Driver::default();
+        let fake = Fake {
+            lost_event,
+            ..Default::default()
+        };
+        let (mut m, s, t) = applied_with(&dir, &d, fake.clone());
+        let live = m.local("a", "mac_current_task", json!({}), t).unwrap();
+        let query = json!({"recovery":{"id":s.id,"checkCode":s.check_code(),"operation":s.operation,"roundCheck":live["roundCheck"]}});
+        let end = m.local("a", "mac_finish", json!({"id":s.id}), t).unwrap();
+        let report = m.local("a", "get_status", query.clone(), t).unwrap();
+        assert_eq!(report["finishReceipt"], end);
+        assert_eq!(end["auditRecorded"], lost_event.is_none());
+        assert_eq!(report["networkRecovery"]["confirmed"], lost_event.is_none());
+        assert_eq!(
+            report["networkRecovery"]["progress"]["recovery"],
+            if lost_event == Some("network_restored") {
+                "restoredWithoutLog"
+            } else {
+                "restored"
+            }
+        );
+        fake.delay.store(601, Ordering::SeqCst);
+        assert!(m.local("a", "get_status", query, t).is_err());
+        assert_eq!(
+            m.local("a", "get_status", json!({"finishId":s.id}), t)
+                .unwrap()["finishReceipt"],
+            end
+        );
+    }
+}
+
+#[test]
+fn finished_round_after_expiry_refuses_busy_network_and_superseded_task() {
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (mut m, s, t) = applied(&dir, &d);
+    let live = m.local("a", "mac_current_task", json!({}), t).unwrap();
+    let query = json!({"recovery":{"id":s.id,"checkCode":s.check_code(),"operation":s.operation,"roundCheck":live["roundCheck"]}});
+    let at = t + 300;
+    let end = m.local("a", "mac_finish", json!({"id":s.id}), at).unwrap();
+    assert_eq!(end["stateBeforeFinish"], "expired");
+    assert_eq!(end["restoredOnFinish"], false);
+    let first = m.local("a", "get_status", query.clone(), at).unwrap();
+    assert_eq!(first["networkRecovery"]["state"], "expired");
+    assert_eq!(first["networkRecovery"]["confirmed"], true);
+    m.local(
+        "b",
+        "mac_request_network",
+        json!({"operation":s.operation,"reason":"next test"}),
+        at,
+    )
+    .unwrap();
+    let busy = m.local("a", "get_status", query.clone(), at).unwrap();
+    assert_eq!(busy["networkRecovery"]["readiness"], "busy");
+    assert_eq!(busy["networkRecovery"]["confirmed"], false);
+    m.finish("b");
+    m.local("a", "mac_request", json!({"reason":"next task"}), at)
+        .unwrap();
+    assert!(m.local("a", "get_status", query, at).is_err());
+    assert!(!d.0.load(Ordering::SeqCst));
+}
