@@ -19,9 +19,13 @@ answers = [b"READ 6c801a", b"CREATE example-devkey-dev.DEMO_TEST 6c801a",
            b"SYNTHETIC_ONLY", b"SYNTHETIC_ONLY"]
 
 
-def drive(helper, home, digest, replies, success=False, recover=False):
+def drive(helper, home, digest, replies, success=False, recover=False, edit=None):
     action = "bw-recover" if recover else "bw-create"
     args = [str(helper), "vault", action, "dev", "DEMO_TEST", user, folder, digest]
+    if edit:
+        args[2] = edit
+        args.insert(-1, "68b73687-5007-4e1f-8291-c872c2857e11")
+        recover = edit == "bw-verify-edit"
     env = dict(HOME=str(home), BW_SESSION="FAKE_SESSION", PATH="/usr/bin:/bin", NODE_OPTIONS="BAD")
     pid, master = pty.fork()
     if pid == 0:
@@ -55,9 +59,13 @@ def drive(helper, home, digest, replies, success=False, recover=False):
         pid = None
         assert cursor == len(replies)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == (0 if success else 1)
-        assert not any(k in output for k in [b"FAKE_SESSION", b"PRIVATE_DIAGNOSTIC", b"SYNTHETIC_ONLY"])
+        assert not any(k in output for k in [b"FAKE_SESSION", b"PRIVATE_", b"SYNTHETIC_ONLY"])
         lines = [json.loads(l) for l in output.splitlines() if l.startswith(b"{")]
-        if success:
+        if success and edit:
+            assert lines == [dict(backend="bitwarden", submitted=not recover,
+                                  recovered=recover, targetValueVerified=True,
+                                  otherContentsVerified=not recover)]
+        elif success:
             assert lines == [dict(backend="bitwarden", submitted=not recover,
                                   recovered=recover, receiptVerified=True,
                                   fieldMetadataVerified=True, valueVerified=False)]
@@ -70,20 +78,27 @@ def drive(helper, home, digest, replies, success=False, recover=False):
         os.close(master)
 
 
-def check(helper, home, mode):
+def check(helper, home, mode, editing=False):
     folder = home / ".local/bin"
     folder.mkdir(parents=True)
     for p in [folder, folder.parent]:
         p.chmod(0o700)
     exe = folder / "bw"
-    exe.write_bytes(fixture.read_bytes())
+    source = fixture.parents[1] / "edit/fixture.py" if editing else fixture
+    exe.write_bytes(source.read_bytes())
     exe.chmod(0o700)
     sha = hashlib.sha256(exe.read_bytes()).hexdigest()
     project = home / "project"
     project.mkdir(mode=0o700)
-    (project / "shipkey.json").write_text(json.dumps(config))
+    settings = dict(config)
+    if editing:
+        settings["providers"] = {"Example (Test)": {"fields": ["DEMO_TEST", "DEMO_KEEP"]}}
+    (project / "shipkey.json").write_text(json.dumps(settings))
     record = folder.parent / "devkey-bw-create.pending"
     (home / "mode").write_text(mode)
+    if editing:
+        check_edit(helper, home, sha, mode)
+        return
     if mode == "cancel":
         drive(helper, home, sha, [answers[0], b"cancel"])
     elif mode == "archived":
@@ -101,6 +116,25 @@ def check(helper, home, mode):
     assert "SYNTHETIC_ONLY" not in calls
 
 
+def check_edit(helper, home, sha, mode):
+    record = home / ".local/devkey-bw-edit.pending"
+    add = mode == "add"
+    action = "bw-add-field" if add else "bw-update-field"
+    verb = b"ADD" if add else b"UPDATE"
+    replies = [b"READ 857e11", verb + b" example-devkey-dev.DEMO_TEST 857e11", *answers[2:]]
+    drive(helper, home, sha, replies, success=mode in ("ok", "add"), edit=action)
+    if mode == "lost":
+        assert record.is_file()
+        drive(helper, home, sha, replies[:1], edit=action)
+        drive(helper, home, sha, answers[:1])
+        drive(helper, home, sha, [replies[0], replies[-1]], success=True, edit="bw-verify-edit")
+    assert not record.exists()
+    assert sorted(x.name for x in (home / "project").iterdir()) == ["shipkey.json"]
+    calls = (home / "calls").read_text()
+    assert calls.splitlines().count("edit item 68b73687-5007-4e1f-8291-c872c2857e11") == int(mode != "race")
+    assert "create item" not in calls and "SYNTHETIC_ONLY" not in calls and "PRIVATE_" not in calls
+
+
 if __name__ == "__main__":
     if not __debug__ or sys.platform != "darwin" or os.geteuid() == 0 or len(sys.argv) != 2:
         sys.exit("Run on a Mac as a regular user: python3 -I checks/bw-create.py HELPER")
@@ -108,3 +142,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             check(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve(), mode)
     print("Verified Bitwarden Mac hidden input, cancellation, archive conflict, create and read-only recovery.")
+    for mode in ("ok", "add", "race", "lost"):
+        with tempfile.TemporaryDirectory() as temp:
+            check(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve(), mode, editing=True)
+    print("Verified Bitwarden Mac update, append, drift rejection and read-only edit recovery.")

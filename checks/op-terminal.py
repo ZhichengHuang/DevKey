@@ -16,8 +16,12 @@ def verify(helper, project):
     migration = ("op-reference", "op-undo-reference")
     fields = ("op-add-field", "op-update-field")
     rotations = ("start-rotation", "record-rotation")
-    for action in (*rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+    bw_create = ("bw-create", "bw-recover")
+    bw_edit = ("bw-add-field", "bw-update-field", "bw-verify-edit")
+    for action in (*bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action == "op-replace" else []
+        if action in bw_create or action in bw_edit:
+            extra = ["invalid"] * (2 if action in bw_edit else 1)
         if action in fields:
             extra = ["invalid", "--preserve", "staging"]
         if action in migration:
@@ -62,6 +66,11 @@ def verify(helper, project):
                     output = result.stderr
                 if mask != 7:
                     assert b"interactive macOS terminal" in output
+                elif action in bw_create or action in bw_edit:
+                    if sys.platform == "darwin":
+                        assert b"Bitwarden stopped before" in output
+                    else:
+                        assert b"macOS" in output
                 elif sys.platform == "darwin" and action in rotations:
                     assert b"Check vault rotation progress" in output
                 elif sys.platform == "darwin" and action.startswith("sync-run"):
@@ -101,3 +110,4 @@ if __name__ == "__main__":
     print("Verified seven partial terminal refusals and one invalid scope for sync-run.")
     print("Verified 14 partial terminal refusals and two invalid scopes for sync-run review and status.")
     print("Verified 14 partial terminal refusals and two invalid scopes for linked rotation.")
+    print("Verified 35 partial terminal refusals and five invalid scopes for Bitwarden writes and recovery.")

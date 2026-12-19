@@ -612,6 +612,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
       scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::bw::edit::tests::bitwarden_edit_preserves_notes_order_and_other_environments \
+      scan::project::vault::bw::edit::tests::bitwarden_edit_refuses_drift_conflict_and_redaction \
+      scan::project::vault::bw::edit::tests::bitwarden_edit_recovery_is_read_only_and_version_bound \
+      scan::project::vault::bw::edit::tests::bitwarden_edit_matches_shipkey_merge \
+      scan::project::vault::bw::edit::tests::bitwarden_edit_rejects_unsupported_notes \
       scan::project::vault::bw::create::tests::bitwarden_create_matches_shipkey_note_layout \
       scan::project::vault::bw::create::tests::bitwarden_create_single_hidden_field_and_receipt \
       scan::project::vault::bw::create::tests::bitwarden_absence_requires_all_states_and_stable_identity \

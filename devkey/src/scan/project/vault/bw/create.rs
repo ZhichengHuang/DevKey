@@ -7,17 +7,18 @@ use std::path::Path;
 
 const STOP: &str = "Bitwarden stopped before submission. Check consent, the CLI, account, folder, unique title and field, configuration and pending creation record.";
 const PENDING: &str = "Bitwarden creation is unconfirmed. Do not resubmit. Inspect the account, sync separately and use bw-recover to check the existing receipt.";
-const RECORD: &str = "devkey-bw-create.pending";
+const EDIT_PENDING: &str = "An edit needs review. Use bw-verify-edit.";
+pub(super) const RECORD: &str = "devkey-bw-create.pending";
 
-struct Target<'a> {
-    user: &'a str,
+pub(super) struct Target<'a> {
+    pub(super) user: &'a str,
     folder: &'a str,
     vault: &'a str,
-    title: String,
-    field: String,
+    pub(super) title: String,
+    pub(super) field: String,
 }
 impl<'a> Target<'a> {
-    fn new(
+    pub(super) fn new(
         config: &'a Value,
         stage: &str,
         field: &str,
@@ -36,7 +37,7 @@ impl<'a> Target<'a> {
         })
     }
 
-    fn binding(&self, account: &Status) -> Result<String> {
+    pub(super) fn binding(&self, account: &Status) -> Result<String> {
         Ok(crate::policy::digest(&serde_json::to_vec(&(
             "bw-create-v1",
             self.user,
@@ -48,7 +49,7 @@ impl<'a> Target<'a> {
         ))?))
     }
 
-    fn identity(&self, cli: &Local) -> Result<Status> {
+    pub(super) fn identity(&self, cli: &Local) -> Result<Status> {
         let s = status(&cli.read(&["status"])?, self.user)?;
         check_folders(&cli.read(&["list", "folders"])?, self.folder, self.vault)?;
         Ok(s)
@@ -277,6 +278,10 @@ fn execute(
     let dir = File::open(&root)?;
     dir.try_lock()?;
     ensure!(unchanged(), STOP);
+    ensure!(
+        matches!(fs::symlink_metadata(root.join(EDIT_RECORD)), Err(e) if e.kind()==std::io::ErrorKind::NotFound),
+        EDIT_PENDING
+    );
     let tag = if recover {
         load_record(&path, &binding)?
     } else {
@@ -347,6 +352,9 @@ pub(in crate::scan::project::vault) fn run(
         crate::model_key::hidden_prompt,
     )
     .map_err(|e| {
+        if e.to_string() == EDIT_PENDING {
+            return e;
+        }
         if recover || e.to_string() == PENDING {
             anyhow::anyhow!(PENDING)
         } else {

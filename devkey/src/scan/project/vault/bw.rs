@@ -11,6 +11,10 @@ use std::{env, io::BufRead, path::PathBuf, process::Command, time::Duration};
 
 #[cfg(any(test, target_os = "macos"))]
 pub(super) mod create;
+#[cfg(any(test, target_os = "macos"))]
+pub(super) mod edit;
+#[cfg(any(test, target_os = "macos"))]
+const EDIT_RECORD: &str = "devkey-bw-edit.pending";
 
 const FAILED: &str = "Bitwarden check stopped. Verify the local CLI digest, unlocked user, dedicated folder, personal Secure Notes and active configuration. No vault write requested.";
 
@@ -81,6 +85,8 @@ impl Local<'_> {
 // Derived structs also accept positional arrays. Request a map so an
 // incompatible array can never silently substitute for named metadata.
 // Unknown fields (including values) go through serde's IgnoredAny path.
+#[derive(Serialize, PartialEq)]
+#[serde(transparent)]
 struct Object<T>(T);
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
