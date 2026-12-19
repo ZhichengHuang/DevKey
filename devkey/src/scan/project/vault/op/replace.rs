@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serializer};
 pub(in crate::scan::project::vault) mod batch;
 pub(in crate::scan::project::vault) mod fields;
 pub(in crate::scan::project::vault) mod github;
+pub(in crate::scan::project::vault) mod ledger;
 pub(in crate::scan::project::vault) mod migration;
 mod sync;
 #[cfg(test)]

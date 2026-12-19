@@ -133,8 +133,12 @@ fn inspect(stage: &str, user: &str, folder: &str, sha: &str) -> Result<(Value, b
         Ok(())
     };
     stable()?;
-    let report =
-        destination::ledger::bitwarden(&config, stage, path.to_str().context(STOP)?, || {
+    let report = destination::ledger::vault_records(
+        &config,
+        None,
+        stage,
+        path.to_str().context(STOP)?,
+        || {
             let identity = || -> Result<Status> {
                 let account = status(&cli.read(&["status"])?, user)?;
                 check_folders(&cli.read(&["list", "folders"])?, folder, vault)?;
@@ -151,7 +155,8 @@ fn inspect(stage: &str, user: &str, folder: &str, sha: &str) -> Result<(Value, b
             // environments. Refuse even a reordering rather than mix snapshots.
             ensure!(list()? == first && identity()? == before, STOP);
             Ok(selected)
-        })?;
+        },
+    )?;
     stable()?;
     Ok(report)
 }

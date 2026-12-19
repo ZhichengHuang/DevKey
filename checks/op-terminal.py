@@ -20,8 +20,8 @@ def verify(helper, project):
     bw_edit = ("bw-add-field", "bw-update-field", "bw-verify-edit")
     bw_batch = ("bw-push", "bw-verify-push")
     bw_many = ("bw-push-many", "bw-verify-many")
-    for action in (*bw_many, *bw_batch, "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
-        extra = ["invalid"] if action == "op-replace" else []
+    for action in (*bw_many, *bw_batch, "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+        extra = ["invalid"] if action in ("op-replace", "op-ledger-status") else []
         if action in bw_create or action in bw_edit:
             extra = ["invalid"] * (2 if action in bw_edit else 1)
         if action in fields:
@@ -104,6 +104,8 @@ def verify(helper, project):
                     assert b"Field change stopped before submission" in output
                 elif sys.platform == "darwin" and action in migration:
                     assert b"Reference migration stopped" in output
+                elif sys.platform == "darwin" and action == "op-ledger-status":
+                    assert b"1Password ledger comparison stopped" in output
                 elif sys.platform == "darwin" and action == "op-replace":
                     assert b"Replacement stopped before submission" in output
                 elif sys.platform == "darwin":
@@ -135,3 +137,4 @@ if __name__ == "__main__":
     print("Verified seven partial terminal refusals and one invalid scope for Bitwarden ledger review.")
     print("Verified 14 partial terminal refusals and two invalid scopes for Bitwarden batch push and verification.")
     print("Verified 14 partial terminal refusals and two invalid scopes for multi-note Bitwarden operations.")
+    print("Verified seven partial terminal refusals and one invalid scope for 1Password ledger comparisons.")

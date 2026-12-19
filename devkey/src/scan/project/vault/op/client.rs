@@ -12,7 +12,7 @@ pub(super) use super::super::transport::transport;
 
 pub(super) struct Op<'a> {
     account: &'a str,
-    home: PathBuf,
+    pub(super) home: PathBuf,
     #[cfg(test)]
     stub: Option<PathBuf>,
 }
@@ -273,6 +273,65 @@ mod process_tests {
             fs::read_to_string(lab.0.join("calls")).unwrap(),
             "UVLUVLCUVLUVL"
         );
+    }
+
+    #[test]
+    fn op_ledger_process_reads_only_the_reviewed_item_and_rechecks_other_sections() {
+        use sha2::{Digest, Sha256};
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let vault = "cccccccccccccccccccccccccc";
+        let id = "dddddddddddddddddddddddddd";
+        let config = json!({"project":"demo","vault":"Demo Vault","providers":{"Test (Provider)":{"fields":["KEY_NAME","PEER"]}},"targets":{"github":{"owner/repo":{"FIRST":"KEY_NAME","SECOND":"PEER"}}}});
+        let salt = "b".repeat(32);
+        let entry = |value: &str| {
+            json!({"env":"dev","at":"2025-01-01T00:00:00.000Z",
+            "fp":&format!("{:x}",Sha256::digest(format!("{salt}\0{value}")))[..8]})
+        };
+        for mode in ["update", "drift"] {
+            let lab = Lab::new();
+            let program = lab.0.join("simulated-op");
+            fs::write(&program, include_str!("replace/fields_fixture.py")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(lab.0.join("scenario"), mode).unwrap();
+            let path = lab.0.join("synced.json");
+            let data = json!({"salt":salt,"entries":{"demo\0github\0owner/repo\0FIRST":entry("SYNTHETIC_OLD_42"),"demo\0github\0owner/repo\0SECOND":entry("SYNTHETIC_PEER")}});
+            fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let cli = Op {
+                account,
+                home: lab.0.clone(),
+                stub: Some(program),
+            };
+            let result = replace::ledger::inspect(
+                &cli,
+                &config,
+                path.to_str().unwrap(),
+                ["dev", "KEY_NAME", account, vault, id],
+                &["--include".into(), "staging".into()],
+                || true,
+                |message| {
+                    assert!(
+                        message.contains("staging")
+                            && message.contains("demo-dev")
+                            && !message.contains("SYNTHETIC")
+                    );
+                    Ok(Zeroizing::new(b"COMPARE KEY_NAME dddddd 7".to_vec()))
+                },
+            );
+            let calls = fs::read_to_string(lab.0.join("calls")).unwrap();
+            assert_eq!(calls.matches('G').count(), 2);
+            assert!(calls.chars().all(|c| "UVALG".contains(c)));
+            assert!(!lab.0.join("generated").exists());
+            if mode == "update" {
+                let (report, ok) = result.unwrap();
+                assert!(ok);
+                assert_eq!(report["differentCount"], 0);
+                assert!(!report.to_string().contains("SYNTHETIC"));
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[test]

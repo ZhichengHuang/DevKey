@@ -1,4 +1,4 @@
-"""Compare offline and Bitwarden DevKey results with ShipKey syncTarget and buildStatus using only fixtures."""
+"""Compare offline, 1Password and Bitwarden DevKey results with ShipKey syncTarget and buildStatus using only fixtures."""
 import hashlib
 import json
 import os
@@ -287,6 +287,22 @@ with tempfile.TemporaryDirectory() as temp:
     real = len(sys.argv) == 4
     expected = upstream(*sys.argv[2:], rows) if real else [offline(r) for r in rows]
     assert len(expected) == len(rows) == 30
+    # The Rust 1Password adapter test reads this exact synthetic matrix.
+    # In upstream mode check that its expected decisions match buildStatus.
+    if sys.argv[1] == "--op-fixtures":
+        fixtures = []
+        for row, states in zip(rows, expected):
+            if row["config"]["backend"] != "1password":
+                continue
+            fixtures.append(dict(config=row["config"], env=row["env"], local=row["local"],
+                                 ledger=json.loads(Path(row["path"]).read_bytes()), states=states))
+        assert len(fixtures) == 15
+        print(json.dumps(fixtures))
+        sys.exit(0)
+    if real:
+        with tempfile.TemporaryDirectory() as scratch:
+            for row, states in zip(rows, expected):
+                assert states == offline(synthetic(Path(scratch), row["config"]["backend"], row["env"], row["mode"]))
     for row, states in zip(rows, expected):
         helper = Path(sys.argv[1]).resolve(strict=True)
         verify(helper, row, states)

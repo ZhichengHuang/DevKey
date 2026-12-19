@@ -1,6 +1,6 @@
 # 核对 ShipKey 的同步记录
 
-已有 ShipKey 项目的用户可以从 Mac 上的 `~/.shipkey/synced.json` 查到哪些目标曾经同步、同步到了哪个环境，以及当时的时间。还可以选择一份已有的本地测试文件，逐项比较原版保留的短指纹。也可以[直接核对 Bitwarden 当前值](#直接比较-bitwarden-中的当前值)。无需把记录导入 DevKey 或重新提交密钥。
+已有 ShipKey 项目的用户可以从 Mac 上的 `~/.shipkey/synced.json` 查到哪些目标曾经同步、同步到了哪个环境，以及当时的时间。还可以选择一份已有的本地测试文件，逐项比较原版保留的短指纹。也可以[直接核对 1Password 条目](#直接比较-1password-中的当前值)或[直接核对 Bitwarden 当前值](#直接比较-bitwarden-中的当前值)。无需把记录导入 DevKey 或重新提交密钥。
 
 **记录只代表这台机器上 ShipKey 曾经记录过的提交。** 它没有绑定密钥库账号、GitHub 仓库数字 ID、Cloudflare 账号或版本。目标被重建、从其他机器写入或配置改过别名时，记录可能已经失效。原版只保存 32 位短指纹，存在碰撞风险。相同结果无法证明原值相同，更不能证明线上值仍然一致。不要用本报告决定自动写入、轮换、删除或发布。
 
@@ -52,6 +52,21 @@ differentCount 和 uncomparedCount 按目标位置统计，同一个来源在两
 - 只支持本项目根目录的 .env 或 .dev.vars 系列文件且必须带当前环境名，可带 .local 后缀。development 对应 dev，production 对应 prod。不接受共享文件、模板、路径、重复字段或仅大小写不同的字段。参与比较的值限 1 至 512 个 ASCII 字母、数字及 `_./:+~=-`，允许简单的单引号或双引号包裹。没有变量展开、转义求值或脚本执行。
 - 没有网络或密钥库调用。报告不回显盐、指纹、字段名、密钥、项目名或目标名称。时间与位置仍可能敏感。不要在共享日志中保存结果。valuesVerified、vaultAccessed、remoteChecked、changed 始终为 false。
 
+## 直接比较 1Password 中的当前值
+
+Mac 普通用户可以用 `op-ledger-status` 检查一个 API Credential 条目中、同一项目环境下的多个字段和部署别名。**会两次读取整个条目，包括其他分区的值。** 请在获准读取整个条目的私人终端使用。仅用虚构客户端验证过。请先按[准备说明](op-create.md#准备)核实官方签名客户端与独立测试库，并检查项目根目录下的 shipkey.json 和个人目录下的 .shipkey/synced.json。不要使用 sudo，不要复制真实密钥到参数或交给 Codex。
+
+例如，已有 dev 和 staging 两个分区，想检查 dev 的 GitHub 与 Cloudflare 映射。先在官方应用中核实账号、库、条目和项目归属。用三个独立核实的 ID 替换占位符，再执行
+
+```sh
+"$helper" vault op-ledger-status dev KEY_NAME ACCOUNT_ID VAULT_ID ITEM_ID --include staging
+```
+
+1. KEY_NAME 必须是 dev 分区中已存在的隐藏字段，用于选择对应条目。**同条目中属于 dev 且配置了目标的其他字段也会比较。** 只有一个分区时省略 `--include staging`。有其他分区时，在 --include 后逐一列出。沿用[字段及分区格式限制](op-fields.md#核对修改范围)，包括同项目、最多 8 个分区和 32 个隐藏字段。读取后才能验证实际分区是否完全相符。
+2. 本条目所有映射都没有本环境记录时，命令在读取密钥库前停止。否则先查账号、库及活动和归档清单。核对终端提示的条目、ID、环境和版本，同意后输入屏幕上的 COMPARE 确认语。取消时直接回车。提示会显示私有名称和 ID。只接受交互终端，不提供 MCP 接口。
+3. 确认后，Mac 会核对两次读取的内容、版本和账号。配置、条目或记录有变动时放弃报告。它不会提交变更、导出环境文件或访问部署目标。客户端缓存可能有延迟。
+4. 报告的 singleItem 和 vaultAccessed 为 true。excludedPositionCount 表示来源属于其他条目而排除的目标位置数。目标和字段位置保留全项目原编号，可能不连续。只看本条目范围内的 vaultComparison、differentCount 和 uncomparedCount。没有当前环境记录、字段缺失或短指纹不同都会返回非零。退出码为 0 也只表示选定范围的短指纹相符，不代表项目已全部同步。未产生报告时检查输入、账号和记录，不要据此补写。
+
 ## 直接比较 Bitwarden 中的当前值
 
 在正式项目的根目录，用普通用户的私人终端运行 `bw-ledger-status`。它会把一个项目、一个环境的隐藏字段与多个 GitHub 和 Cloudflare 目标的历史记录逐项比较，无需导出 .env。这个命令不发布、不改写、不自动重试，也不会通过 Codex MCP、手机或系统服务读取密钥。
@@ -70,7 +85,7 @@ differentCount 和 uncomparedCount 按目标位置统计，同一个来源在两
 
 ## 与原版逐项对照
 
-[固定版本](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)的 [syncTarget](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/sync.ts) 通过模拟服务写出真实格式的 Ledger。测试再次用 [buildStatus](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/status.ts) 读取，给原版模拟密钥库和 DevKey 本地文件提供相同的虚构输入。分别比较短指纹相同、不同和无本环境记录的判断。两种后端、三个环境各五组，每组四个目标位置，离线文件共 120 个位置。其中 Bitwarden 的 60 个位置另用虚构 CLI 在终端直接核对。测试还覆盖取消、跨环境缺项、记录被改写、账号切换、身份和内容异常等 11 个场景。未用真实账号或真实目标。
+[固定版本](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)的 [syncTarget](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/sync.ts) 通过模拟服务写出真实格式的 Ledger。测试再次用 [buildStatus](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/status.ts) 读取，给原版模拟密钥库和 DevKey 本地文件提供相同的虚构输入。分别比较短指纹相同、不同和无本环境记录的判断。两种后端、三个环境各五组，每组四个目标位置，离线文件共 120 个位置。用 `cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey op_ledger` 可对其中 60 个 1Password 位置用同一组虚构数据复测 Rust 适配器，并通过独立模拟进程检查跨分区读取、内容变化和零写入。Bitwarden 的 60 个位置另用虚构 CLI 在终端直接核对。测试还覆盖取消、跨环境缺项、记录被改写、账号切换、身份和内容异常等 11 个场景。未用真实账号或真实目标。
 
 在审查并安装原版依赖后，可在 DevKey 源码根目录运行以下命令。此模式会执行指定检出中的上游代码。
 

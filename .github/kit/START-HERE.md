@@ -92,6 +92,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 ## 验证 1Password 与 Bitwarden 映射
 
+在本包 DevKey 目录中运行 `cargo test --locked --manifest-path source/devkey/Cargo.toml --bin devkey op_ledger` 可以复测 1Password 的 60 个虚构目标位置、跨分区读取与拒绝条件。真实的 vault op-ledger-status 需要本人同意读取整个测试条目。报告只覆盖一个条目的选定环境。
+
 在本包 DevKey 目录中运行 `python3 -I source/checks/ledger-status.py "$PWD/DevKey.app/Contents/Helpers/devkey"` 可用虚构客户端检查原版同步记录和 Bitwarden 当前值的比较。该测试不使用本机密钥库。真实操作的条件与报告含义见 source/docs/ledger-status.md。
 
 在本包 DevKey 目录中运行 `python3 -I source/checks/bw-create.py "$PWD/DevKey.app/Contents/Helpers/devkey"` 可用虚构客户端复测 Bitwarden 首次创建、追加、替换、批量写入和中断核实。单条笔记的批量写入和恢复见 source/docs/bw-push.md。跨笔记写入、部分完成和核实见 source/docs/bw-many.md。真实 CLI 会读取整个文件夹并提交整条笔记。请先看 source/docs/bw-edit.md，真实账号尚待验证。

@@ -20,11 +20,29 @@ impl Scope {
         add: bool,
         extra: &[String],
     ) -> Result<Self> {
+        Self::declared(config, t, env, add, extra, "--preserve")
+    }
+
+    pub(super) fn comparison(
+        config: &Value,
+        t: &Target,
+        env: &str,
+        extra: &[String],
+    ) -> Result<Self> {
+        Self::declared(config, t, env, false, extra, "--include")
+    }
+
+    fn declared(
+        config: &Value,
+        t: &Target,
+        env: &str,
+        add: bool,
+        extra: &[String],
+        option: &str,
+    ) -> Result<Self> {
         let others = match extra {
             [] => &[][..],
-            [flag, rest @ ..]
-                if flag == "--preserve" && (1..LIMIT_SECTIONS).contains(&rest.len()) =>
-            {
+            [flag, rest @ ..] if flag == option && (1..LIMIT_SECTIONS).contains(&rest.len()) => {
                 rest
             }
             _ => bail!(REFUSED),

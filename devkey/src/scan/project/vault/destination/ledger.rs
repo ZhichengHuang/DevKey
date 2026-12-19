@@ -148,7 +148,7 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
     validate(&ledger)?;
     let input = file.map(|name| local(env, name)).transpose()?;
     let values = input.as_ref().map(|i| literals(&i.bytes)).transpose()?;
-    let result = summarize(&config, backend, env, &ledger, values.as_ref(), false)?;
+    let result = summarize(&config, backend, env, &ledger, values.as_ref(), false, None)?;
     if let (Some(name), Some(snapshot)) = (file, &input) {
         ensure!(local(env, name)?.bytes == snapshot.bytes, INVALID);
     }
@@ -161,24 +161,32 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
 
 // The adapter owns any CLI activity. Keep the original ledger snapshot across
 // CLI reads and comparison. Only position numbers and outcomes leave here.
-pub(in crate::scan::project::vault) fn bitwarden(
+pub(in crate::scan::project::vault) fn vault_records(
     config: &Value,
+    item: Option<&str>,
     env: &str,
     path: &str,
     collect: impl FnOnce() -> Result<BTreeMap<String, Zeroizing<String>>>,
 ) -> Result<(Value, bool)> {
-    ensure!(Backend::read(config)? == Backend::Bw, INVALID);
+    let backend = Backend::read(config)?;
+    ensure!(item.is_some() == (backend == Backend::Op), INVALID);
     let data = read_ledger(path)?;
     let ledger = draft::unique_json(&data.bytes)?;
     let (_, entries) = validate(&ledger)?;
     let project = config["project"].as_str().context(INVALID)?;
-    let scope = plan(config, Backend::Bw, env)?;
-    let mappings = configured(config, Backend::Bw, env, &scope)?;
+    let scope = plan(config, backend, env)?;
+    let mappings = configured(config, backend, env, &scope)?;
     // Do not read secret values if no destination has comparable evidence.
     ensure!(
-        mappings
+        mappings.iter().any(|target| target
+            .selection
+            .original_names
             .iter()
-            .any(|target| target.selection.original_names.iter().any(|name| {
+            .zip(&target.selection.sources)
+            .any(|(name, source)| {
+                if !included(&scope, item, source) {
+                    return false;
+                }
                 let key = format!("{project}\0{}\0{}\0{name}", target.kind, target.dest);
                 entries.get(&key).is_some_and(|r| r["env"] == env)
             })),
@@ -189,9 +197,13 @@ pub(in crate::scan::project::vault) fn bitwarden(
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    let result = summarize(config, Backend::Bw, env, &ledger, Some(&values), true)?;
+    let result = summarize(config, backend, env, &ledger, Some(&values), true, item)?;
     ensure!(read_ledger(path)?.bytes == data.bytes, INVALID);
     Ok(result)
+}
+
+fn included(scope: &Plan<'_>, item: Option<&str>, source: &str) -> bool {
+    item.is_none_or(|title| scope.assignments.get(source).is_some_and(|v| v == title))
 }
 
 fn summarize(
@@ -201,6 +213,7 @@ fn summarize(
     ledger: &Value,
     values: Option<&BTreeMap<&str, &str>>,
     vault: bool,
+    item: Option<&str>,
 ) -> Result<(Value, bool)> {
     let (salt, entries) = validate(ledger)?;
     let project = config["project"].as_str().context(INVALID)?;
@@ -217,6 +230,7 @@ fn summarize(
     let mut complete = true;
     let mut differences = 0;
     let mut unknown = 0;
+    let mut excluded = 0;
     for target in targets {
         let mut rows = Vec::new();
         for (i, (name, source)) in target
@@ -226,6 +240,10 @@ fn summarize(
             .zip(&target.selection.sources)
             .enumerate()
         {
+            if !included(&plan, item, source) {
+                excluded += 1;
+                continue;
+            }
             let key = format!("{project}\0{}\0{}\0{name}", target.kind, target.dest);
             let entry = entries.get(&key);
             let state = match entry {
@@ -263,16 +281,22 @@ fn summarize(
             }
             rows.push(row);
         }
+        if rows.is_empty() {
+            continue;
+        }
         destinations
             .push(json!({"target":target.kind,"destinationPosition":target.index,"entries":rows}));
     }
     let ok = complete && differences == 0 && unknown == 0;
-    Ok((
-        json!({"destinations":destinations,"allRecordsFound":complete,"localFileCompared":values.is_some() && !vault,
+    ensure!(!destinations.is_empty(), INVALID);
+    let mut report = json!({"destinations":destinations,"allRecordsFound":complete,"localFileCompared":values.is_some() && !vault,
         "differentCount":values.map(|_|differences),"uncomparedCount":values.map(|_|unknown),
-        "vaultAccessed":vault,"remoteChecked":false,"valuesVerified":false,"changed":false,"attentionRequired":!ok}),
-        ok,
-    ))
+        "vaultAccessed":vault,"remoteChecked":false,"valuesVerified":false,"changed":false,"attentionRequired":!ok});
+    if item.is_some() {
+        report["singleItem"] = json!(true);
+        report["excludedPositionCount"] = json!(excluded);
+    }
+    Ok((report, ok))
 }
 
 pub(in crate::scan::project::vault) fn run(env: &str, path: &str, args: &[String]) -> Result<()> {

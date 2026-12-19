@@ -615,6 +615,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
       scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::op::replace::ledger::tests::op_ledger_requires_approval_stable_account_item_and_records \
+      scan::project::vault::op::replace::ledger::tests::op_ledger_compares_sixty_shipkey_positions_without_exporting_values \
+      scan::project::vault::op::client::process_tests::op_ledger_process_reads_only_the_reviewed_item_and_rechecks_other_sections \
       scan::project::vault::bw::ledger::tests::bitwarden_ledger_selects_exact_values_across_notes_and_scopes \
       scan::project::vault::bw::ledger::tests::bitwarden_ledger_rejects_ambiguous_or_unreadable_fields \
       scan::project::vault::bw::edit::batch::many::tests::bitwarden_many_resumes_only_after_exact_recovery \
