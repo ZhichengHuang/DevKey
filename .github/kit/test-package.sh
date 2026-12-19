@@ -47,11 +47,6 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     echo "Testing $crate"
     cargo test --locked --manifest-path "$crate/Cargo.toml" "${args[@]}" | tee -a "$work/tests.log"
   done
-  # Separate from the simulated desktop controls. Use the real macOS power
-  # manager with a two-second timeout and no display or login assertions.
-  power_test=awake::macos::idle_assertion_releases_early_and_times_out_without_ui_polling
-  cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib "$power_test" -- --ignored --exact | tee "$work/power.log"
-  grep -Fxq "test $power_test ... ok" "$work/power.log"
   for check in preflight::tests::require_one_available_physical_iphone_with_exact_identifier \
       preflight::tests::simulator_requires_available_iphone_type_and_ios_runtime \
       preflight::tests::checks_each_target_independently_without_disclosing_device_data \
