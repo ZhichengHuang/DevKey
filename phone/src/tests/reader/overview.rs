@@ -50,6 +50,52 @@ fn label(host: &str, mac: &str, code: &str) -> String {
 }
 
 #[test]
+fn decision_destination_follows_only_the_selected_mac_for_identical_projects() -> Result<()> {
+    let (mut app, wire, a, b) = two(0)?;
+    let first = foreground_request(&a)?;
+    let second = foreground_request(&b)?;
+    assert_eq!(first.scope.project, second.scope.project);
+    assert_eq!(first.scope.operation, second.scope.operation);
+    let pair = |host, mac, seed| {
+        let pin = wire::Identity::load(&[seed; 32]).unwrap().public();
+        devkey_protocol::pairing::Pairing::new(host, &format!("{mac}.{pin}"), false).unwrap()
+    };
+    let one = pair("watch.example.org", MAC, 7);
+    let two = pair("second.example.org", OTHER, 8);
+    for (next, prior, selected, row) in [(false, &two, &one, &first), (true, &one, &two, &second)] {
+        select_mac(&mut app, next);
+        assert!(!app.shows("本次决定发往"));
+        app.press("刷新申请").unwrap();
+        app.wait_for(&selected.summary()).unwrap();
+        app.wait_for(&format!(
+            "核对码 {}\n申请 {}",
+            row.scope.check_code(),
+            row.scope.id
+        ))
+        .unwrap();
+        assert!(app.shows("本次决定发往") && app.shows("拒绝"));
+        assert!(!app.shows(crate::review::SIMILAR));
+        for secret in [
+            prior.fingerprint(),
+            selected.code().split_once('.').unwrap().1.to_owned(),
+        ] {
+            assert!(!app.screen().texts().iter().any(|t| t.contains(&secret)));
+        }
+        app.press("连接设置").unwrap();
+        app.wait_for(START).unwrap();
+        assert!(!app.shows("本次决定发往") && !app.shows("拒绝"));
+    }
+    assert_eq!(wire.requests().len(), 2);
+    for server in [a, b] {
+        assert_eq!(
+            server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+            "waiting"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn summary_never_grants_and_selected_mac_needs_a_fresh_read() -> Result<()> {
     let (mut app, wire, a, b) = two(0)?;
     let one = foreground_request(&a)?;

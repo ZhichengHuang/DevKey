@@ -943,27 +943,52 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     };
     let action = move |label: &'static str, kind: &'static str| {
         let primary = matches!(kind, "inbox" | "once" | "issue" | grant::VERIFY);
-        button()
-            .disabled(move || busy.get())
-            .disabled_style(|style| style.opacity(0.5))
-            .items_center()
-            .p_3()
-            .rounded(px(12.))
-            .bg(move || {
-                if primary {
-                    theme().primary
-                } else {
-                    theme().secondary
-                }
-            })
-            .on_press(move || run(kind, None, None))
-            .child(text(label).text_color(move || {
-                if primary {
-                    theme().primary_foreground
-                } else {
-                    theme().foreground
-                }
-            }))
+        dynamic(move || {
+            let bound = if kind == "inbox" {
+                None
+            } else {
+                rows.with(|list| review::Target::capture(saved_site(), list, pause_confirm.get()))
+            };
+            button()
+                .disabled(move || busy.get())
+                .disabled_style(|style| style.opacity(0.5))
+                .items_center()
+                .p_3()
+                .rounded(px(12.))
+                .bg(move || {
+                    if primary {
+                        theme().primary
+                    } else {
+                        theme().secondary
+                    }
+                })
+                .on_press(move || {
+                    if kind != "inbox" {
+                        let current = saved_site();
+                        if choosing.get()
+                            || !bound.as_ref().is_some_and(|target| {
+                                rows.with(|list| {
+                                    target.matches(
+                                        current.as_ref(),
+                                        list,
+                                        pause_confirm.get().as_deref(),
+                                    )
+                                })
+                            })
+                        {
+                            return;
+                        }
+                    }
+                    run(kind, None, None)
+                })
+                .child(text(label).text_color(move || {
+                    if primary {
+                        theme().primary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }))
+        })
     };
     let form = move || {
         view()
@@ -1238,6 +1263,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         .child(text("下一条"))
                 },
             ))
+            .child(review::destination(rows, saved_site))
             .child(when(
                 move || allowed(catalog::ACTION) && is_cloud(),
                 move || action("允许云端读取一次", catalog::ACTION),

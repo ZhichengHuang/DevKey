@@ -4,7 +4,7 @@ use super::{Book, Inbox, sites::Site, wait};
 use anyhow::{Result, ensure};
 use nsh_base::{button, theme};
 use nsh_core::{prelude::*, time::now};
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
 const PER_SITE: Duration = Duration::from_secs(5);
 const LIFETIME: Duration = Duration::from_secs(60);
@@ -34,12 +34,9 @@ fn summarize(book: &Book, site: &Site, inbox: Inbox, at: u64) -> Result<Summary>
             "暂停记录未完全保存，请在 Mac 重试，暂勿重启",
         ));
     }
-    ensure!(inbox.grants.len() <= 32);
-    let mut ids = HashSet::new();
     let (mut waiting, mut active) = (0, 0);
     let mut codes = Vec::new();
     for entry in &inbox.grants {
-        ensure!(ids.insert(&entry.scope.id));
         match entry.state.as_str() {
             "waiting" => {
                 ensure!(entry.valid_deadline(at));

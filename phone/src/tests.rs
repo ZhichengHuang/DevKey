@@ -874,6 +874,7 @@ pub(super) mod reader {
         app.press(&label(&a)).unwrap();
         let hint = format!("核对码 {}", a.scope.check_code());
         app.wait_for(&hint).unwrap();
+        assert!(!app.shows(crate::review::SIMILAR));
         assert_eq!(network.requests().len(), 1);
         app.press("拒绝").unwrap();
         app.wait_for(&format!("Mac 已确认 · 已拒绝 · {hint}。请刷新查看状态"))
@@ -953,8 +954,14 @@ pub(super) mod reader {
         let hint = |e: &Entry| format!("核对码 {}", e.scope.check_code());
         app.press(&label(&a)).unwrap();
         app.wait_for(&hint(&a)).unwrap();
+        app.wait_for(crate::review::SIMILAR).unwrap();
+        let destination =
+            |e: &Entry| format!("核对码 {}\n申请 {}", e.scope.check_code(), e.scope.id);
+        app.wait_for(&destination(&a)).unwrap();
         app.press("下一条").unwrap();
         app.wait_for(&hint(&b)).unwrap();
+        app.wait_for(&destination(&b)).unwrap();
+        assert!(!app.shows(&destination(&a)));
         app.press("返回申请列表").unwrap();
         app.wait_for("选择要核对的申请").unwrap();
         app.press(&label(&b)).unwrap();

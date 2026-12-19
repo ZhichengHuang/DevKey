@@ -54,6 +54,7 @@ fn pasted_codex_hint_only_reads_one_inbox_then_requires_selection() -> Result<()
     );
     app.press(&label).unwrap();
     app.wait_for("拒绝").unwrap();
+    assert!(app.shows("本次决定发往") && !app.shows(crate::review::SIMILAR));
     assert_eq!(network.requests().len(), 1);
     let guard = server.lock().unwrap();
     assert_eq!(guard.1.len(), 1);

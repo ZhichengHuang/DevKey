@@ -40,6 +40,17 @@ impl Site {
         format!("{mode} · {}\n{id}", self.host)
     }
 
+    // Recompute from the authenticated binding, never a pasted lookup link.
+    pub fn destination(&self) -> String {
+        self.mode
+            .and_then(|m| {
+                devkey_protocol::pairing::Pairing::new(&self.host, &self.code, m == Mode::System)
+                    .ok()
+            })
+            .map(|pair| pair.summary())
+            .unwrap_or_else(|| self.label())
+    }
+
     pub fn accepts(&self, entry: &Entry) -> bool {
         let Some((mac, _)) = self.code.split_once('.') else {
             return false;
@@ -134,8 +145,13 @@ impl Book {
             code: code.into(),
             mode: Some(mode),
         };
+        // Apply the same unambiguous identity rule to discovery, filtered
+        // lookup and manual refresh, before filtering any terminal entries.
+        ensure!(inbox.grants.len() <= 32, "oversized inbox");
+        let mut ids = std::collections::HashSet::new();
         ensure!(
-            inbox.grants.iter().all(|entry| site.accepts(entry)
+            inbox.grants.iter().all(|entry| ids.insert(&entry.scope.id)
+                && site.accepts(entry)
                 && (entry.scope.operation != "service.restart"
                     || entry.scope.resource == inbox.service)),
             "inconsistent request"
@@ -272,6 +288,80 @@ mod tests {
                 },
             }],
         }
+    }
+
+    #[test]
+    fn decision_target_rejects_stale_controls_even_when_the_id_is_unchanged() {
+        use crate::review::Target;
+        for mode in [Mode::Preview, Mode::System] {
+            let s = site(1, mode);
+            let list = response(&s).grants;
+            let id = &list[0].scope.id;
+            let control = Target::capture(Some(s.clone()), &list, None).unwrap();
+            assert!(control.matches(Some(&s), &list, None));
+            assert!(!control.matches(None, &list, None));
+            assert!(!control.matches(Some(&s), &[], None));
+            assert!(!control.matches(Some(&s), &list, Some(id)));
+            let confirm = Target::capture(Some(s.clone()), &list, Some(id.clone())).unwrap();
+            assert!(confirm.matches(Some(&s), &list, Some(id)));
+            assert!(!confirm.matches(Some(&s), &list, None));
+            let mut moved = s.clone();
+            moved.host = "other.example.org".into();
+            let mut rotated = s.clone();
+            rotated.code = format!(
+                "{}.{}",
+                list[0].scope.mac,
+                Identity::load(&[2; 32]).unwrap().public()
+            );
+            for changed in [site(2, mode), moved, rotated] {
+                assert!(!control.matches(Some(&changed), &list, None));
+            }
+            for edit in 0..7 {
+                let mut changed = list.clone();
+                let row = &mut changed[0];
+                match edit {
+                    0 => row.scope.reason.push_str(" changed"),
+                    1 => row.scope.session = Uuid::new_v4().to_string(),
+                    2 => row.scope.deadline -= 1,
+                    3 => row.remaining = 1,
+                    4 => row.reason_revision = 1,
+                    5 => row.state = "active".into(),
+                    _ => row.scope.id = Uuid::new_v4().to_string(),
+                }
+                assert!(!control.matches(Some(&s), &changed, None));
+            }
+            let mut other = s.clone();
+            other.mode = Some(if mode == Mode::Preview {
+                Mode::System
+            } else {
+                Mode::Preview
+            });
+            assert!(!control.matches(Some(&other), &list, None));
+            assert!(Target::capture(Some(other.clone()), &list, None).is_none());
+            assert_ne!(s.destination(), other.destination());
+            assert!(!s.destination().contains(s.code.split_once('.').unwrap().1));
+        }
+    }
+
+    #[test]
+    fn entire_inbox_must_be_bounded_and_unique_before_selection() {
+        let s = site(3, Mode::Preview);
+        let book = add(&Book::default(), &s);
+        let mut inbox = response(&s);
+        let check = |input: &Inbox| book.check_reply(&s.host, &s.code, input).is_ok();
+        for _ in 1..32 {
+            inbox.grants.push(response(&s).grants.pop().unwrap());
+        }
+        assert!(check(&inbox));
+        inbox.grants.push(response(&s).grants.pop().unwrap());
+        assert!(!check(&inbox));
+        inbox.grants.truncate(2);
+        inbox.grants[1].scope.id = inbox.grants[0].scope.id.clone();
+        assert!(!check(&inbox));
+        inbox.grants[1].state = "expired".into();
+        inbox.grants[1].scope.reason = "old request".into();
+        assert!(!check(&inbox));
+        assert!(book.verified(&s.host, &s.code, &inbox).is_err());
     }
 
     #[test]

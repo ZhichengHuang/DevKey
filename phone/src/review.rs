@@ -1,9 +1,84 @@
 //! Multiple actionable requests must be selected explicitly. Never index or
 //! identify one by a short code, a display string, or its position on screen.
-use super::Entry;
+use super::{Entry, sites::Site};
 use nsh_base::{button, theme};
 use nsh_core::{platform::Lifecycle, prelude::*, time::Instant};
 use std::time::Duration;
+
+// A control can outlive the selection that rendered it. Check all displayed
+// request fields and the full pairing, not just the operation or short code.
+pub(super) struct Target {
+    site: Site,
+    entry: Entry,
+    pause: Option<String>,
+}
+
+impl Target {
+    pub fn capture(site: Option<Site>, rows: &[Entry], pause: Option<String>) -> Option<Self> {
+        let site = site?;
+        let entry = rows.first()?;
+        site.accepts(entry).then(|| Self {
+            site,
+            entry: entry.clone(),
+            pause,
+        })
+    }
+
+    pub fn matches(&self, site: Option<&Site>, rows: &[Entry], pause: Option<&str>) -> bool {
+        Some(&self.site) == site
+            && Some(&self.entry) == rows.first()
+            && self.pause.as_deref() == pause
+    }
+}
+
+pub(super) const SIMILAR: &str = "本列表有同名项目的相同操作。请逐项核对完整编号、会话和理由。";
+
+// Only compare entries visible in this list. A link lookup must never
+// reveal the existence or details of another task.
+fn similar(rows: &[Entry]) -> bool {
+    let Some(first) = rows.first() else {
+        return false;
+    };
+    rows[1..].iter().any(|other| {
+        first.scope.project == other.scope.project && first.scope.operation == other.scope.operation
+    })
+}
+
+pub(super) fn destination(
+    rows: Signal<Vec<Entry>>,
+    saved: impl Fn() -> Option<Site> + 'static,
+) -> impl IntoElement {
+    view()
+        .gap_2()
+        .child(when(
+            move || rows.with(|list| similar(list)),
+            move || text(SIMILAR).font_weight(FontWeight::SEMIBOLD),
+        ))
+        .child(
+            view()
+                .gap_2()
+                .p_3()
+                .rounded(px(12.))
+                .bg(move || theme().secondary)
+                .child(text("本次决定发往").font_weight(FontWeight::SEMIBOLD))
+                .child(text(move || {
+                    saved().map(|site| site.destination()).unwrap_or_default()
+                }))
+                .child(text(move || {
+                    rows.with(|list| {
+                        list.first()
+                            .map(|entry| {
+                                format!(
+                                    "核对码 {}\n申请 {}",
+                                    entry.scope.check_code(),
+                                    entry.scope.id
+                                )
+                            })
+                            .unwrap_or_default()
+                    })
+                })),
+        )
+}
 
 fn summary(entry: &Entry) -> String {
     let scope = &entry.scope;
