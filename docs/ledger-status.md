@@ -67,6 +67,25 @@ Mac 普通用户可以用 `op-ledger-status` 检查一个 API Credential 条目�
 3. 确认后，Mac 会核对两次读取的内容、版本和账号。配置、条目或记录有变动时放弃报告。它不会提交变更、导出环境文件或访问部署目标。客户端缓存可能有延迟。
 4. 报告的 singleItem 和 vaultAccessed 为 true。excludedPositionCount 表示来源属于其他条目而排除的目标位置数。目标和字段位置保留全项目原编号，可能不连续。只看本条目范围内的 vaultComparison、differentCount 和 uncomparedCount。没有当前环境记录、字段缺失或短指纹不同都会返回非零。退出码为 0 也只表示选定范围的短指纹相符，不代表项目已全部同步。未产生报告时检查输入、账号和记录，不要据此补写。
 
+## 一次核对多个 1Password 条目
+
+在同一项目、同一环境、同一账号和同一密钥库中，可以用 op-ledger-many 明确选择 2 至 8 个不同条目。沿用[单条目准备步骤](#直接比较-1password-中的当前值)。只在本人有权完整读取的专用测试库使用。**一次确认将允许读取全部列出的条目，包括不参与比较的分区。** 当前只使用模拟客户端验收。
+
+下面的示例中，KEY_NAME 和 SECOND 分别属于不同服务商。第一个条目还有 staging 分区，第二个只有 dev 分区。替换 ID，并按实际分区修改各组参数。
+
+```sh
+"$helper" vault op-ledger-many dev ACCOUNT_ID VAULT_ID \
+  --item KEY_NAME FIRST_ID --include staging \
+  --item SECOND SECOND_ID
+```
+
+- 每组用该环境中已有的一个字段定位条目。比较范围包含该条目在当前环境配置的全部目标映射，可能包含其他字段及别名。同一条目不重复列出。至少有一个映射存在当前环境的历史记录，才会读取该条目。任一条目完全没有可比记录时整批停止，连其他条目也不读取。
+- 检查 COMPARE ITEMS 提示中的账号、库、各条目的名称、ID、版本、分区和条目数。回车取消，确认才继续。程序先按顺序读取全部条目，再按同样顺序复查。任一条目内容、用户、版本、项目配置或历史文件复查不符时，整批不出报告。两次读取不能保证并发写入时的一致性，请先停止其他写入者。
+- 报告中 singleItem 为 false，itemCount 为选中条目数。excludedPositionCount 是未选条目的目标位置数。位置保留项目原编号。只要所选范围有记录缺失、环境不符、来源缺字段或短指纹不同，命令打印报告并返回非零。没有值或短指纹原文，也不会联系 GitHub 或 Cloudflare 读取实际部署值。
+- 该命令不会清理待核实的提交记录。若刚刚中断了 [op-push-many](op-many.md)，请使用 op-verify-many 核实那一批。
+
+在仓库根目录运行 `cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey op_ledger_many`。同一组上游样本中的两个字段分别放入两个虚构条目，逐项核对 15 个场景、60 个部署位置。独立模拟客户端检查分区保留、确认前无内容读取、两次读取顺序和全程无写入。
+
 ## 直接比较 Bitwarden 中的当前值
 
 在正式项目的根目录，用普通用户的私人终端运行 `bw-ledger-status`。它会把一个项目、一个环境的隐藏字段与多个 GitHub 和 Cloudflare 目标的历史记录逐项比较，无需导出 .env。这个命令不发布、不改写、不自动重试，也不会通过 Codex MCP、手机或系统服务读取密钥。

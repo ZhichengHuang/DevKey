@@ -57,6 +57,8 @@ selection=(dev .env.dev ACCOUNT_ID VAULT_ID
 - 仅当待核实条目版本恰好加一、字段布局和 ID 相符、所选值与当前文件一致、整批复查稳定时，才清理本机记录。报告中的 recoveredPosition 为 2 表示第二条已核实。若第三条仍有差异，complete 为 false，退出码仍非零。确认前两条 matches、第三条 different 且符合预期，再主动运行原写入命令，只同意提交第三条。
 - 没有记录时也可以比较当前值，recoveredPosition 为空。无法根据当前值证明历史写入者、当时的文件内容或其他字段的原值。出现版本未变、跳版、记录损坏或来源不明时停止，独立查阅历史与备份。
 
+核实本次写入后，另可[一次核对多个条目的同步历史](ledger-status.md#一次核对多个-1password-条目)。短指纹相同不能证明远端部署值相同。
+
 ## 离线复测
 
 在仓库根目录运行 `cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey op_push_many`。三个 Rust 用例覆盖分组边界、整批预检、变化时停止和第三条续写。独立进程用例在隔离目录中检查参数、标准输入、保留分区和丢失回复后的核实。均不需要登录。

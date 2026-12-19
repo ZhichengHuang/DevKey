@@ -56,6 +56,9 @@ elif args in (["item", "list", "--include-archive", "--vault", vault], ["item", 
 else:
     assert args[0] == "item" and args[3:] == ["--vault", vault]
     i = ids.index(args[2])
+    if (home / "audit").exists():
+        with (home / "audit").open("a") as audit:
+            audit.write(args[1] + ids[i][0] + " ")
     if args[1] == "get":
         result = sample(i, i < len(log))
     else:

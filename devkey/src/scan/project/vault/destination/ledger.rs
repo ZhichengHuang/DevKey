@@ -163,33 +163,45 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
 // CLI reads and comparison. Only position numbers and outcomes leave here.
 pub(in crate::scan::project::vault) fn vault_records(
     config: &Value,
-    item: Option<&str>,
+    items: Option<&[&str]>,
     env: &str,
     path: &str,
     collect: impl FnOnce() -> Result<BTreeMap<String, Zeroizing<String>>>,
 ) -> Result<(Value, bool)> {
     let backend = Backend::read(config)?;
-    ensure!(item.is_some() == (backend == Backend::Op), INVALID);
+    ensure!(items.is_some() == (backend == Backend::Op), INVALID);
     let data = read_ledger(path)?;
     let ledger = draft::unique_json(&data.bytes)?;
     let (_, entries) = validate(&ledger)?;
     let project = config["project"].as_str().context(INVALID)?;
     let scope = plan(config, backend, env)?;
     let mappings = configured(config, backend, env, &scope)?;
-    // Do not read secret values if no destination has comparable evidence.
-    ensure!(
-        mappings.iter().any(|target| target
+    // Require evidence for every selected item before asking for access
+    // to any credentials. Bitwarden compares the whole dedicated folder.
+    let mut comparable = BTreeSet::new();
+    for target in &mappings {
+        for (name, source) in target
             .selection
             .original_names
             .iter()
             .zip(&target.selection.sources)
-            .any(|(name, source)| {
-                if !included(&scope, item, source) {
-                    return false;
-                }
-                let key = format!("{project}\0{}\0{}\0{name}", target.kind, target.dest);
-                entries.get(&key).is_some_and(|r| r["env"] == env)
-            })),
+        {
+            let key = format!("{project}\0{}\0{}\0{name}", target.kind, target.dest);
+            if entries.get(&key).is_some_and(|r| r["env"] == env) {
+                comparable.insert(
+                    scope
+                        .assignments
+                        .get(source.as_str())
+                        .context(INVALID)?
+                        .as_str(),
+                );
+            }
+        }
+    }
+    ensure!(
+        !comparable.is_empty()
+            && items.is_none_or(|selected| !selected.is_empty()
+                && selected.iter().all(|title| comparable.contains(title))),
         INVALID
     );
     let fields = collect()?;
@@ -197,13 +209,18 @@ pub(in crate::scan::project::vault) fn vault_records(
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    let result = summarize(config, backend, env, &ledger, Some(&values), true, item)?;
+    let result = summarize(config, backend, env, &ledger, Some(&values), true, items)?;
     ensure!(read_ledger(path)?.bytes == data.bytes, INVALID);
     Ok(result)
 }
 
-fn included(scope: &Plan<'_>, item: Option<&str>, source: &str) -> bool {
-    item.is_none_or(|title| scope.assignments.get(source).is_some_and(|v| v == title))
+fn included(scope: &Plan<'_>, items: Option<&[&str]>, source: &str) -> bool {
+    items.is_none_or(|titles| {
+        scope
+            .assignments
+            .get(source)
+            .is_some_and(|v| titles.contains(&v.as_str()))
+    })
 }
 
 fn summarize(
@@ -213,7 +230,7 @@ fn summarize(
     ledger: &Value,
     values: Option<&BTreeMap<&str, &str>>,
     vault: bool,
-    item: Option<&str>,
+    items: Option<&[&str]>,
 ) -> Result<(Value, bool)> {
     let (salt, entries) = validate(ledger)?;
     let project = config["project"].as_str().context(INVALID)?;
@@ -240,7 +257,7 @@ fn summarize(
             .zip(&target.selection.sources)
             .enumerate()
         {
-            if !included(&plan, item, source) {
+            if !included(&plan, items, source) {
                 excluded += 1;
                 continue;
             }
@@ -292,8 +309,11 @@ fn summarize(
     let mut report = json!({"destinations":destinations,"allRecordsFound":complete,"localFileCompared":values.is_some() && !vault,
         "differentCount":values.map(|_|differences),"uncomparedCount":values.map(|_|unknown),
         "vaultAccessed":vault,"remoteChecked":false,"valuesVerified":false,"changed":false,"attentionRequired":!ok});
-    if item.is_some() {
-        report["singleItem"] = json!(true);
+    if let Some(selected) = items {
+        report["singleItem"] = json!(selected.len() == 1);
+        if selected.len() > 1 {
+            report["itemCount"] = json!(selected.len());
+        }
         report["excludedPositionCount"] = json!(excluded);
     }
     Ok((report, ok))

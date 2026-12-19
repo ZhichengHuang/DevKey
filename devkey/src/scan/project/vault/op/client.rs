@@ -276,6 +276,68 @@ mod process_tests {
     }
 
     #[test]
+    fn op_ledger_many_process_observes_two_whole_item_passes_without_writes() {
+        use sha2::{Digest, Sha256};
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        let lab = Lab::new();
+        let home = lab.0.canonicalize().unwrap();
+        let program = home.join("simulated-op");
+        fs::write(&program, include_str!("replace/batch_push/many/fixture.py")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let audit = home.join("audit");
+        fs::write(&audit, b"").unwrap();
+        let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let args = [
+            "dev",
+            account,
+            "cccccccccccccccccccccccccc",
+            "--item",
+            "KEY_NAME",
+            "dddddddddddddddddddddddddd",
+            "--include",
+            "staging",
+            "--item",
+            "SECOND",
+            "eeeeeeeeeeeeeeeeeeeeeeeeee",
+        ]
+        .map(String::from);
+        let config = json!({"project":"demo","vault":"Demo Vault","providers":{"Test Provider":{"fields":["KEY_NAME"]},"Beta":{"fields":["SECOND"]}},"targets":{"github":{"owner/repo":{"FIRST":"KEY_NAME","NEXT":"SECOND"}}}});
+        let path = home.join("synced.json");
+        let salt = "b".repeat(32);
+        let entry = json!({"env":"dev","at":"2025-01-01T00:00:00.000Z","fp":&format!("{:x}",Sha256::digest(format!("{salt}\0SYNTHETIC_OLD")))[..8]});
+        let bytes=serde_json::to_vec(&json!({"salt":salt,"entries":{"demo\0github\0owner/repo\0FIRST":entry,"demo\0github\0owner/repo\0NEXT":entry}})).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let cli = Op {
+            account,
+            home: home.clone(),
+            stub: Some(program),
+        };
+        let (report, ok) = replace::ledger::many::inspect_many(
+            &cli,
+            &config,
+            path.to_str().unwrap(),
+            &args,
+            || true,
+            |message| {
+                assert!(
+                    message.contains("staging")
+                        && message.contains("Beta")
+                        && !message.contains("SYNTHETIC")
+                );
+                assert!(fs::read(&audit)?.is_empty());
+                Ok(Zeroizing::new(b"COMPARE ITEMS 2 cccccc".to_vec()))
+            },
+        )
+        .unwrap();
+        assert!(ok && !report.to_string().contains("SYNTHETIC"));
+        assert_eq!(report["itemCount"], 2);
+        assert_eq!(fs::read(&audit).unwrap(), b"getd gete getd gete ");
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert!(!home.join("written").try_exists().unwrap());
+    }
+
+    #[test]
     fn op_ledger_process_reads_only_the_reviewed_item_and_rechecks_other_sections() {
         use sha2::{Digest, Sha256};
         let _lease = super::super::tests::SERIAL.lock().unwrap();
