@@ -742,6 +742,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       network::companion::tests::unrelated_or_changed_targets_do_not_read_proxy_settings \
       checks::preflight_receipt_is_private_and_distinct_from_acceptance \
       checks::only_a_unique_ready_registered_system_target_can_be_inspected \
+      distribution::tests::verification_captures_progress_and_rejects_nonzero_exit \
       checks::installed_check_requires_exact_reviewed_bundle_receipt \
       checks::bound_system_acceptance_requires_the_selected_owner_and_mode; do
     grep -Fxq "test $check ... ok" "$work/tests.log"

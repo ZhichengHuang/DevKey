@@ -105,6 +105,8 @@ export DEVKEY_BUNDLE_SHA256='替换为第 4 步独立核实的 bundle-sha256'
 cargo run --manifest-path xtask/Cargo.toml --locked -- mac-installed-check
 ```
 
+验证器会单独捕获 codesign、stapler 和 spctl 的输出。成功时标准输出只包含安装位置、应用摘要和比对状态三行。任一检查失败都会中止。请依据退出状态和完整结果判断，不要仅搜索一段成功提示。
+
 - 只有命令成功且输出 `reviewed-digest matched` 才确认两份内容一致。未提供变量时会检查安装权限、签名和公证，并明确输出 `reviewed-digest not supplied`，无法据此确认是否装对版本。变量为空、格式错误或不匹配均会停止。
 - 工具只核对固定路径，不接受其他路径。检查根目录、Applications、应用本身和包内各项是否归 root 所有，禁止其他用户写入。仅 Applications 目录可由系统 admin 组（GID 80）写入。检查会拒绝额外文件和链接，并在验签前后核对包内文件身份和内容。
 - 通过已打开文件描述符读取 macOS 扩展 ACL。工具接受无 ACL 或仅包含拒绝项的 ACL。任何允许项（包括只读）或读取失败都会停止。此保守检查不会计算组织的实际组成员或管理策略。遇到例外由管理员独立调查，勿直接清空 ACL 或放宽保护。

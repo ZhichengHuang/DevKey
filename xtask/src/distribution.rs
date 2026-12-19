@@ -214,6 +214,9 @@ pub fn check(app: &Path, team: Option<&str>, stapled: bool) -> Result<()> {
 }
 
 fn signatures(app: &Path, team: Option<&str>, stapled: bool) -> Result<()> {
+    // mac-installed-check emits a strict, machine-readable receipt. Capture
+    // progress from every verifier (including stapler's success message)
+    // without allowing any subprocess to append to that receipt.
     let app = app.canonicalize()?;
     for (target, identifier) in [(app.join(HELPER), HELPER_ID), (app.clone(), APP_ID)] {
         let mut cmd = Command::new(CODESIGN);
@@ -223,7 +226,7 @@ fn signatures(app: &Path, team: Option<&str>, stapled: bool) -> Result<()> {
             // Developer ID intermediate and Developer ID Application leaf.
             cmd.arg(format!(r#"-R=anchor apple generic and identifier "{identifier}" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "{team}""#));
         }
-        run(cmd.arg(&target))?;
+        output(cmd.arg(&target))?;
         let info = output(
             Command::new(CODESIGN)
                 .env("LC_ALL", "C")
@@ -242,15 +245,19 @@ fn signatures(app: &Path, team: Option<&str>, stapled: bool) -> Result<()> {
             "unexpected entitlements for {identifier}"
         );
     }
-    run(Command::new(CODESIGN)
-        .args(["--verify", "--deep", "--strict"])
-        .arg(&app))?;
+    output(
+        Command::new(CODESIGN)
+            .args(["--verify", "--deep", "--strict"])
+            .arg(&app),
+    )?;
     if stapled {
         ensure!(team.is_some(), "preview is not a release");
-        run(Command::new(XCRUN).args(["stapler", "validate"]).arg(&app))?;
-        run(Command::new("/usr/sbin/spctl")
-            .args(["--assess", "--type", "execute", "--verbose=4"])
-            .arg(&app))?;
+        output(Command::new(XCRUN).args(["stapler", "validate"]).arg(&app))?;
+        output(
+            Command::new("/usr/sbin/spctl")
+                .args(["--assess", "--type", "execute", "--verbose=4"])
+                .arg(&app),
+        )?;
     }
     Ok(())
 }
@@ -450,6 +457,24 @@ mod tests {
             Ok(())
         })
     }
+    #[test]
+    fn verification_captures_progress_and_rejects_nonzero_exit() -> Result<()> {
+        let progress = "Processing: test.app\nThe validate action worked!\n";
+        let result = output(Command::new("/bin/sh").args([
+            "-c",
+            r#"printf '%s' "$1"; printf diagnostic >&2"#,
+            "fixture",
+            progress,
+        ]))?;
+        assert_eq!(result.stdout, progress.as_bytes());
+        assert_eq!(result.stderr, b"diagnostic");
+        let failure =
+            output(Command::new("/bin/sh").args(["-c", "echo 'reviewed-digest matched'; exit 1"]))
+                .unwrap_err();
+        assert!(!failure.to_string().contains("matched"));
+        Ok(())
+    }
+
     #[test]
     fn release_signature_requires_exact_team_identity_runtime_and_timestamp() {
         let team = "AA12345678";
