@@ -143,6 +143,26 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                 initial = "# keep\nUNRELATED=local\n" + "".join(f"export {key}=\n" for key in ordered[:26])
                 for file in (plain, refs):
                     file.write_text(initial)
+                # Exercise the same sparse selection on an existing file.
+                # Compare only selected paths against the real CLI requests.
+                template = project / ".env.example"
+                template.write_bytes(blank.read_bytes())
+                template.chmod(0o600)
+                save = root / f"scoped-{stage}-{index}"
+                save.mkdir(mode=0o700)
+                flags = ["--template", template.name]
+                plan = call(project, ["pull-merge-plan", stage, target, *flags], listing)
+                args = [stage, target, str(save), *flags]
+                assert call(project, ["pull-merge", *args, plan["selectionSha256"]], listing)["changed"]
+                assert call(project, ["pull-merge-check", *args], None)["checked"]
+                assert refs.read_text().startswith("# keep\nUNRELATED=local\n")
+                scoped = refs.read_text().splitlines()[2:]
+                assert [line for line in scoped if line.endswith("=")] == [
+                    f"export {name}=" for name in ordered[1:26:2]]
+                assert sorted(line.removeprefix("export ") for line in scoped if not line.endswith("=")) == sorted(
+                    f'{uri.rsplit("/", 1)[1]}="{uri}"' for uri in chosen)
+                assert call(project, ["pull-undo", *args], None)["restored"]
+                assert refs.read_text() == initial
                 recovery = root / f"recovery-{stage}-{index}"
                 recovery.mkdir(mode=0o700)
                 paths.write_text("")
@@ -216,6 +236,7 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                 total += len(locations)
         assert total == 624 and companions == exports == 156
         print("Compared 12 template selections against 312 ShipKey locations in each file.")
+        print("Compared 312 selected merge locations with ShipKey requests, then restored all 12 originals.")
         print("Compared 12 paired pulls against 624 ShipKey locations in both the primary file and .envrc.")
         print("Compared 156 envrc reference paths across three environments and preserved both custom files in each.")
         print("Compared three existing .dev.vars files, 156 placements and independent undo. No absent companion was created.")

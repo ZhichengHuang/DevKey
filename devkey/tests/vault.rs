@@ -2695,3 +2695,229 @@ fn ledger_peer_refuses_aliases_duplicate_flags_and_untrusted_second_input() {
     symlink(&path, &peer).unwrap();
     p.refuses(&args);
 }
+
+const BLANK: &str = ".env.dev.example";
+fn blank(p: &Project, text: &str) {
+    let path = p.0.join(BLANK);
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn pull_template_merge_preserves_unselected_values_and_binds_undo() {
+    use std::os::unix::fs::MetadataExt;
+    let text = "A_CANARY=KEEP_PRIVATE\r\nexport KEY_NAME='' # keep\r\n";
+    let (p, r) = merge_project(text);
+    let path = p.0.join(MERGE_FILE);
+    let id = fs::metadata(&path).unwrap().ino();
+    blank(&p, "KEY_NAME=\n");
+    let dir = r.0.to_str().unwrap();
+    let data = MERGE_LIST.as_bytes();
+    let plan = [
+        "pull-merge-plan",
+        "dev",
+        MERGE_FILE,
+        "--template",
+        BLANK,
+        "--shipkey-list",
+    ];
+    let reviewed: Value = serde_json::from_slice(&p.run(&plan, data, true).stdout).unwrap();
+    assert_eq!(reviewed["selectedPositions"], json!([2]));
+    assert_eq!(reviewed["fillPositions"], json!([2]));
+    assert_eq!(reviewed["appendPositions"], json!([]));
+    assert_eq!(reviewed["conflictPositions"], json!([]));
+    let pin = reviewed["selectionSha256"].as_str().unwrap();
+    assert_eq!(pin.len(), 64);
+    let apply = [
+        "pull-merge",
+        "dev",
+        MERGE_FILE,
+        dir,
+        "--template",
+        BLANK,
+        pin,
+        "--shipkey-list",
+    ];
+    let check = [
+        "pull-merge-check",
+        "dev",
+        MERGE_FILE,
+        dir,
+        "--template",
+        BLANK,
+    ];
+    let undo = ["pull-undo", "dev", MERGE_FILE, dir, "--template", BLANK];
+    blank(&p, "# ignored\nexport KEY_NAME=\"\"\n");
+    let made: Value = serde_json::from_slice(&p.run(&apply, data, true).stdout).unwrap();
+    assert_eq!(made["selectionSha256"], pin);
+    assert_eq!(made["changed"], true);
+    let output = text.replace(
+        "''",
+        "\"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME\"",
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), output);
+    assert_eq!(p.check(&check)["checked"], true);
+    // Editing any unselected assignment after the exchange must block undo.
+    fs::write(&path, output.replace("KEEP_PRIVATE", "new")).unwrap();
+    p.refuses(&undo);
+    fs::write(&path, &output).unwrap();
+    blank(&p, "A_CANARY=\n");
+    p.refuses(&check);
+    p.refuses(&undo);
+    blank(&p, "KEY_NAME=\n");
+    assert_eq!(p.check(&undo)["restored"], true);
+    assert_eq!(fs::metadata(&path).unwrap().ino(), id);
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+    p.refuses(&undo);
+}
+
+#[test]
+fn pull_template_merge_rejects_stale_plans_and_equivalent_recovery_substitution() {
+    let original = "A_CANARY=\"op://Demo Vault/Sample Test API/sample-app-dev/A_CANARY\"\n";
+    let (p, r) = merge_project(original);
+    let target = p.0.join(MERGE_FILE);
+    let dir = r.0.to_str().unwrap();
+    let data = MERGE_LIST.as_bytes();
+    let plan = [
+        "pull-merge-plan",
+        "dev",
+        MERGE_FILE,
+        "--template",
+        BLANK,
+        "--shipkey-list",
+    ];
+    for text in [
+        "",
+        "KEY_NAME=CANARY\n",
+        "KEY_NAME=\nKEY_NAME=",
+        "UNREGISTERED=\n",
+    ] {
+        blank(&p, text);
+        assert!(p.run(&plan, data, false).stdout.is_empty());
+    }
+    blank(&p, "KEY_NAME=\n");
+    let report: Value = serde_json::from_slice(&p.run(&plan, data, true).stdout).unwrap();
+    assert_eq!(report["appendPositions"], json!([2]));
+    let pin = report["selectionSha256"].as_str().unwrap();
+    let apply = [
+        "pull-merge",
+        "dev",
+        MERGE_FILE,
+        dir,
+        "--template",
+        BLANK,
+        pin,
+        "--shipkey-list",
+    ];
+    let incomplete = MERGE_LIST
+        .replace("2 keys", "1 keys")
+        .replace("    · A_CANARY\n", "");
+    p.run(&apply, incomplete.as_bytes(), false);
+    p.run(
+        &[
+            "pull-merge",
+            "dev",
+            MERGE_FILE,
+            dir,
+            "--template",
+            BLANK,
+            "--shipkey-list",
+        ],
+        data,
+        false,
+    );
+    let mut bad = apply;
+    bad[6] = "wrong";
+    p.run(&bad, data, false);
+    fs::write(&target, format!("{original}KEY_NAME=\n")).unwrap();
+    p.run(&apply, data, false);
+    fs::write(&target, original).unwrap();
+    let alternate = ".env.template";
+    fs::copy(p.0.join(BLANK), p.0.join(alternate)).unwrap();
+    let mut other = apply;
+    other[5] = alternate;
+    p.run(&other, data, false);
+    blank(&p, "KEY_NAME=\nA_CANARY=\n");
+    p.run(&apply, data, false);
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    blank(&p, "KEY_NAME=\n");
+    p.run(&apply, data, true);
+    let after = fs::read_to_string(&target).unwrap();
+    // The unselected field was already correct. All of these choices
+    // generate identical final bytes but none identifies the original plan.
+    blank(&p, "KEY_NAME=\nA_CANARY=\n");
+    for action in ["pull-merge-check", "pull-undo"] {
+        let command = [action, "dev", MERGE_FILE, dir, "--template", BLANK];
+        p.refuses(&command);
+        p.refuses(&command[..4]);
+        p.refuses(&[action, "dev", MERGE_FILE, dir, "--template", alternate]);
+        assert_eq!(fs::read_to_string(&target).unwrap(), after);
+    }
+    blank(&p, "KEY_NAME=\n");
+    p.check(&["pull-undo", "dev", MERGE_FILE, dir, "--template", BLANK]);
+    assert_eq!(fs::read_to_string(target).unwrap(), original);
+}
+
+#[test]
+fn pull_template_companion_checks_only_selected_references_and_has_separate_undo() {
+    let (p, r) = merge_project("KEY_NAME=\n");
+    let primary = p.0.join(MERGE_FILE);
+    let file = p.0.join(COMPANION);
+    let dir = r.0.to_str().unwrap();
+    let text = "A_CANARY=\n";
+    fs::write(&file, text).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    blank(&p, "KEY_NAME=\n");
+    let data = MERGE_LIST.as_bytes();
+    let plan = [
+        "pull-merge-plan",
+        "dev",
+        COMPANION,
+        "--template",
+        BLANK,
+        "--from",
+        MERGE_FILE,
+        "--shipkey-list",
+    ];
+    p.run(&plan, data, false);
+    let reference = "KEY_NAME=\"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME\"\n";
+    fs::write(&primary, format!("EXTRA=CANARY\n{reference}")).unwrap();
+    let report: Value = serde_json::from_slice(&p.run(&plan, data, true).stdout).unwrap();
+    assert_eq!(report["primaryChecked"], true);
+    let pin = report["selectionSha256"].as_str().unwrap();
+    let apply = [
+        "pull-merge",
+        "dev",
+        COMPANION,
+        dir,
+        "--template",
+        BLANK,
+        pin,
+        "--from",
+        MERGE_FILE,
+        "--shipkey-list",
+    ];
+    fs::write(&primary, "KEY_NAME=CANARY\n").unwrap();
+    p.run(&apply, data, false);
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    fs::write(&primary, reference).unwrap();
+    p.run(&apply, data, true);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("{text}{reference}")
+    );
+    fs::remove_file(&primary).unwrap();
+    let undo = [
+        "pull-undo",
+        "dev",
+        COMPANION,
+        dir,
+        "--template",
+        BLANK,
+        "--from",
+        MERGE_FILE,
+    ];
+    assert_eq!(p.check(&undo)["primaryChecked"], false);
+    assert_eq!(fs::read_to_string(file).unwrap(), text);
+}

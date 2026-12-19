@@ -209,6 +209,38 @@ def verify_pull(helper, root, env, inventory, detect=None):
             assert b"DEMO_" not in proc.stdout and b"CANARY" not in proc.stdout
         assert dest.stat().st_ino == original and dest.read_bytes() == before
 
+        # Select alternate fields from all three categories. The positions
+        # remain relative to the full 52-field config. Other lines stay intact.
+        partial = root / f"selected-{i}"
+        partial.mkdir(mode=0o700)
+        template = work / ".env.example"
+        template.write_text("".join(f"{key}=\n" for key, _ in reversed(ordered[::2])))
+        template.chmod(0o600)
+        flags = ["--template", template.name]
+        selection = run("pull-merge-plan", env, target, *flags)
+        assert selection["selectedPositions"] == list(range(1, 53, 2))
+        assert selection["fillPositions"] == list(range(1, 27, 2))
+        assert selection["matchedReferences"] == 7
+        assert selection["appendPositions"] == list(range(41, 53, 2))
+        pin = selection["selectionSha256"]
+        assert len(pin) == 64 and dest.read_bytes() == before
+        args = [env, target, str(partial), *flags]
+        assert run("pull-merge", *args, pin)["changed"]
+        scoped = list(lines)
+        for pos in range(0, 26, 2):
+            scoped[pos + 2] = after[pos + 2]
+        scoped += after[42::2]
+        assert dest.read_bytes() == ("\r\n".join(scoped) + "\r\n").encode()
+        assert (partial / "DevKey.swap").read_bytes() == before
+        for name, action in (("pull-merge-check", "checked"), ("pull-undo", "restored")):
+            proc = subprocess.run([helper, "vault", name, *args], cwd=work, env={},
+                                  input=b"", capture_output=True, timeout=10, check=True)
+            assert not proc.stderr and not any(token in proc.stdout for token in
+                                               (b"DEMO_", b"CANARY", b"op://"))
+            result = json.loads(proc.stdout)
+            assert result[action] and result["selectedPositions"] == selection["selectedPositions"]
+        assert dest.stat().st_ino == original and dest.read_bytes() == before
+
 
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
@@ -229,6 +261,7 @@ if __name__ == "__main__":
                         for r in rows)
                     verify_all(binary, Path(d), kind, rows, text.encode())
     print("Verified independent .dev.vars merges and undo for 156 references across three environments.")
+    print("Verified 12 template merges and undo with 156 empty, 84 matching and 72 missing fields.")
     print("Verified 12 reversible merges with 312 empty, 156 matching and 156 missing fields.")
     print("Verified 12 pull destinations and 624 private 1Password references without vault access.")
     print("Verified 520 multi-project entries on both backends, including 208 out-of-scope entries.")

@@ -5,7 +5,7 @@ use crate::scan::project::vault::exchange::{COPY, Locations, inode, read};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, configuration, 0600 file and separate 0700 recovery directory. Inspect both files before retrying.";
+const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, optional template and selection digest, configuration, 0600 file and separate 0700 recovery directory. Inspect both files before retrying.";
 
 struct Change {
     bytes: Zeroizing<Vec<u8>>,
@@ -15,7 +15,73 @@ struct Change {
     matched: usize,
 }
 
-fn prepare(source: &[u8], expected: &Plan<'_>) -> Result<Change> {
+struct Selection<'a> {
+    template: &'a str,
+    fields: Vec<String>,
+    positions: Vec<usize>,
+}
+
+impl<'a> Selection<'a> {
+    fn load(template: &'a str, env: &str, expected: &Plan<'_>) -> Result<Self> {
+        let fields = review::template_fields(env, template)?;
+        // Use the same static export restrictions as a new paired pull.
+        envrc::script(expected, &fields)?;
+        let positions = expected
+            .assignments
+            .keys()
+            .enumerate()
+            .filter_map(|(i, key)| {
+                fields
+                    .binary_search_by(|v| v.as_str().cmp(key))
+                    .is_ok()
+                    .then_some(i + 1)
+            })
+            .collect::<Vec<_>>();
+        ensure!(positions.len() == fields.len(), FAIL);
+        Ok(Self {
+            template,
+            fields,
+            positions,
+        })
+    }
+
+    fn current(&self, env: &str) -> bool {
+        review::template_fields(env, self.template).is_ok_and(|v| v == self.fields)
+    }
+
+    // Public review digest binds the layout and planned effects, never a
+    // hash of possible secret values from the user's file or template.
+    fn digest(
+        &self,
+        env: &str,
+        file: &str,
+        primary: &str,
+        expected: &Plan<'_>,
+        change: &Change,
+        from_cli: bool,
+    ) -> Result<String> {
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(&json!([
+            "devkey.pull.merge.selection.v1",
+            env,
+            file,
+            primary,
+            self.template,
+            from_cli,
+            self.positions,
+            change.filled,
+            change.added
+        ]))?);
+        hash.update(expected.bytes.as_slice());
+        Ok(format!("{:x}", hash.finalize()))
+    }
+}
+
+fn prepare(
+    source: &[u8],
+    expected: &Plan<'_>,
+    selection: Option<&Selection<'_>>,
+) -> Result<Change> {
     // Borrow exact reference strings from the normal pull renderer.
     let mut refs = BTreeMap::new();
     parse_with(&expected.bytes, |_, key, value| {
@@ -24,6 +90,17 @@ fn prepare(source: &[u8], expected: &Plan<'_>) -> Result<Change> {
     .ok()
     .context(FAIL)?;
     ensure!(refs.len() == expected.assignments.len(), FAIL);
+    // Preserve the full inventory numbering, even for sparse selections.
+    let mut positions = Vec::new();
+    let mut position = 0;
+    refs.retain(|_, _| {
+        position += 1;
+        let keep = selection.is_none_or(|s| s.positions.binary_search(&position).is_ok());
+        if keep {
+            positions.push(position);
+        }
+        keep
+    });
     let mut existing = BTreeMap::new();
     let mut folded = BTreeSet::new();
     let mut unique = true;
@@ -43,18 +120,18 @@ fn prepare(source: &[u8], expected: &Plan<'_>) -> Result<Change> {
     };
     let mut fill = BTreeMap::new();
     let mut append = Vec::new();
-    for (i, (&key, &reference)) in refs.iter().enumerate() {
+    for (position, (&key, &reference)) in positions.into_iter().zip(&refs) {
         match existing.get(key).copied() {
             Some((_, value)) if value == reference => change.matched += 1,
             Some((line, "")) => {
-                change.filled.push(i + 1);
+                change.filled.push(position);
                 fill.insert(line, reference);
             }
             None if !folded.contains(&key.to_ascii_lowercase()) => {
-                change.added.push(i + 1);
+                change.added.push(position);
                 append.push((key, reference));
             }
-            _ => change.conflicts.push(i + 1),
+            _ => change.conflicts.push(position),
         }
     }
     if !change.conflicts.is_empty() {
@@ -143,6 +220,18 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
             (args, false)
         }
     };
+    let (args, template, pin) = match args {
+        [args @ .., flag, name] if flag == "--template" && (inspect || check || undo) => {
+            (args, Some(name), None)
+        }
+        [args @ .., flag, name, digest] if flag == "--template" && action == "pull-merge" => {
+            (args, Some(name), Some(digest))
+        }
+        _ => (args, None, None),
+    };
+    let selection = template
+        .map(|name| Selection::load(name, env, &expected))
+        .transpose()?;
     let recovery = match args {
         [] if inspect => None,
         [dir] if !inspect => Some(Path::new(dir)),
@@ -158,15 +247,21 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
     let exact = inventory
         .as_ref()
         .is_none_or(|list| list.unmatched.is_empty() && list.report["additionalEntries"] == 0);
-    // Validate every configured reference, even if the primary already
+    // Validate every selected reference, even if the primary already
     // contained unrelated local assignments. Never copy those assignments.
     // The recovery operation affects only the companion and must still work
     // after the primary has been moved or edited.
     let source = if companion && !check && !undo {
         let input = load(&primary)?;
         ensure!(input.mode == 0o600, FAIL);
-        let main = prepare(&input.bytes, &expected)?;
-        ensure!(main.matched == expected.assignments.len(), FAIL);
+        let main = prepare(&input.bytes, &expected, selection.as_ref())?;
+        ensure!(
+            main.matched
+                == selection
+                    .as_ref()
+                    .map_or(expected.assignments.len(), |s| s.fields.len()),
+            FAIL
+        );
         Some(input.bytes)
     } else {
         None
@@ -174,6 +269,7 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
     let unchanged = || {
         target(env).is_ok_and(|s| s == primary)
             && active().is_ok_and(|v| v.0 == config)
+            && selection.as_ref().is_none_or(|s| s.current(env))
             && source.as_ref().is_none_or(|bytes| {
                 load(&primary).is_ok_and(|input| input.mode == 0o600 && input.bytes == *bytes)
             })
@@ -196,8 +292,19 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         ensure!(input.mode == 0o600, FAIL);
         input.bytes
     };
-    let change = prepare(&original, &expected)?;
+    let change = prepare(&original, &expected, selection.as_ref())?;
     let applicable = exact && change.conflicts.is_empty() && change.bytes != original;
+    let digest = if let Some(s) = &selection
+        && !check
+        && !undo
+        && applicable
+    {
+        let digest = s.digest(env, file, &primary, &expected, &change, from_cli)?;
+        ensure!(inspect || pin == Some(&digest), FAIL);
+        Some(digest)
+    } else {
+        None
+    };
     // A spent, swapped or edited recovery file is not a trusted source
     // even for a positional report. Verify before exposing any counts.
     ensure!(!(undo || check) || applicable, FAIL);
@@ -216,6 +323,15 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
                 env,
                 config
             ]))?);
+            if let Some(s) = &selection {
+                // Preserve legacy recovery records and distinguish templates
+                // even when the resulting bytes happen to be identical.
+                hash.update(serde_json::to_vec(&json!([
+                    "devkey.pull.merge.template.v1",
+                    s.template,
+                    s.positions
+                ]))?);
+            }
             hash.update(Sha256::digest(original.as_slice()));
             hash.update(Sha256::digest(change.bytes.as_slice()));
             let seal = hash.finalize();
@@ -239,6 +355,12 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         "matchedReferences":change.matched,"changed":applicable && !inspect && !check,
         "checked":applicable && check,"restored":applicable && undo,
         "vaultAccessed":false,"valuesVerified":false});
+    if let Some(s) = selection {
+        report["selectedPositions"] = json!(s.positions);
+        if let Some(digest) = digest {
+            report["selectionSha256"] = json!(digest);
+        }
+    }
     if companion {
         report["companionOf"] = json!(primary);
         report["primaryChecked"] = json!(source.is_some());

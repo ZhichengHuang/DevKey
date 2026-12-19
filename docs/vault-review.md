@@ -260,10 +260,47 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 ### 在自己的项目中使用
 
 1. 只在本人有权维护的可信目录执行。暂停自动加载环境文件的程序和其他写入者。先核对 Git 忽略规则、项目、环境和全部引用位置。目标名同[上方表格](#按-shipkey-规则生成环境文件)，已有目标须为本人所有、0600 权限的单链接普通文件。输入输出各限 128 KiB、1024 个赋值。混用大小写的重复变量、语法不完整、链接或冲突都会拒绝。空表示赋值解析后长度为零，引号内的空格有值。
-2. 先运行 pull-merge-plan，人工核对结果后再执行 pull-merge。两步都重新读取清单与当前文件。优先使用仅含名称的单环境 SecretRef JSON，省略 --shipkey-list。分组文本无法核对库名。检查所有上游命令已成功完成，禁止传入完整条目。只有准确匹配全部字段且没有额外字段、没有冲突并确有改动时才可合并。已经全部匹配时不创建备份，返回非零。计划不能锁定下次操作的文件版本。
+2. 先运行 pull-merge-plan，人工核对结果后再执行 pull-merge。两步都重新读取清单与当前文件。优先使用仅含名称的单环境 SecretRef JSON，省略 --shipkey-list。分组文本无法核对库名。检查所有上游命令已成功完成，禁止传入完整条目。清单须准确匹配全部配置字段，不能有额外字段。合并范围内不能有冲突，并且确有改动时才可合并。已经全部匹配时不创建备份，返回非零。计划不能锁定下次操作的文件版本。
 3. 为每一次合并单独准备空的 0700 私有恢复目录。必须是同一文件系统上独立于项目的目录，路径使用可打印 ASCII 绝对路径。请勿使用共享、同步或仓库内目录。确认权限、ACL 和卷支持原子交换。命令通过目录锁和交换前后核对降低冲突风险，无法阻止不遵守锁的编辑器。替换文件权限为 0600，不复制原文件的扩展属性与 ACL。
 4. **恢复目录包含整个原始文件，可能有其他明文密钥**。DevKey.swap 是原件，DevKey.check 是私有完整性摘要。合并后的项目文件也会保留未配置项。不要上传或粘贴其中任何内容。校验摘要不能防御同用户下的恶意程序。输出报告仅含目标文件名、位置与统计，不核验实际密钥。若命令中断或失败，可能已经交换。请保留两处文件，不要自动再次写入。
 5. pull-merge-check 和 pull-undo 无需清单或真实库连接。它们从原件重新计算合并结果，核对项目及恢复目录身份、配置、环境、两份文件和校验摘要。若检查通过且需要撤销，再执行 pull-undo。撤销后项目恢复原件，DevKey.swap 保存合并版本。重复撤销会拒绝。若任一文件、配置或项目类型已经变化或只写入部分恢复文件，停止自动处理，先私下核对两份内容和独立备份，避免丢失合并后的编辑。检查只确认文件状态，无法证明未发生过中断或应用已经重新加载配置。
+
+### 按模板补齐已有文件并撤销
+
+项目可能已经给某些变量指定本机值，只想补齐本次测试需要的引用。把需要的变量以空赋值写进[已审查的空白模板](#按模板选择字段)，在合并计划、写入、核对和撤销四步都指定同一模板。**省略整组模板参数会选择原有的全量合并模式。** 两种模式都要求完整的单环境名称清单。模板模式还执行[静态导出限制](#为-direnv-生成引用文件)，不会改写 .envrc 或模板。
+
+以下示例在新建的临时目录里保留 FIRST 的本地值，只给 SECOND 填入引用。示例用 Python 3 自动读取虚构计划的摘要。真实项目请先遵守[目录与备份要求](#在自己的项目中使用)，人工核对计划后再传入摘要。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  lab="$(mktemp -d)"
+  mkdir "$lab/project" "$lab/recovery"
+  cd "$lab/project"
+  file=.env.development.local
+  template=.env.dev.example
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Sample":{"fields":["FIRST","SECOND"]}}}' >shipkey.json
+  printf '%s\n' 'Found 2 keys:' '' '  Sample (demo.dev)' '    · FIRST' '    · SECOND' >names.txt
+  printf '%s\n' 'FIRST=local' 'SECOND=' >"$file"
+  printf '%s\n' 'SECOND=' >"$template"
+  "$helper" vault pull-merge-plan dev "$file" --template "$template" --shipkey-list <names.txt >plan.json
+  cat plan.json
+  pin=$(python3 -c 'import json; print(json.load(open("plan.json"))["selectionSha256"])')
+  "$helper" vault pull-merge dev "$file" "$lab/recovery" --template "$template" "$pin" --shipkey-list <names.txt
+  grep -qx 'FIRST=local' "$file"
+  grep -qx 'SECOND="op://Demo Vault/Sample/demo-dev/SECOND"' "$file"
+  "$helper" vault pull-merge-check dev "$file" "$lab/recovery" --template "$template"
+  "$helper" vault pull-undo dev "$file" "$lab/recovery" --template "$template"
+  grep -qx 'SECOND=' "$file"
+)
+```
+
+- 计划中的 selectedPositions 与 fillPositions 都应为 [2]。位置始终按**完整配置**的字段名 ASCII 升序从 1 编号。只给选中且为空或缺失的字段填入引用。选中字段已有不同值会阻止本次合并。未选字段即使有本机值也会保留。文件内的重复变量及无效语法仍会阻止合并。
+- 仅在计划可执行时取用 selectionSha256。它绑定环境、目标、主文件、清单格式、完整引用映射、模板文件名、所选位置及填空和追加位置。它不包含本地值，不能判断其他行是否变化，也不锁定目录。用当前目录重新核实后再执行。同一模板用于新建和合并时，两个计划摘要不能互用。
+- 核对和撤销使用同名、同字段集合的模板，无需清单或计划摘要。请私下保存模板和原配置。模板缺失或字段变动时，先核实并恢复原模板。更换模板文件名、移除模板参数或更改合并后的任何一行都会阻止自动撤销。请保留恢复目录，勿覆盖后续编辑。
+- [额外的 .dev.vars](#补齐已有的-devvars) 也可单独使用该模式。在四步的模板参数之后、清单格式选项之前加 `--from "$primary"`。写入前主文件须已包含全部选中引用，未选变量不会复制。该文件须有独立的恢复目录与计划摘要，核对和撤销不依赖主文件内容。
 
 ### 补齐已有的 .dev.vars
 
@@ -296,6 +333,8 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 检查与撤销只核对 .dev.vars 和对应的恢复记录，primaryChecked 为 false。即使主文件已移动或修改，也能单独撤销。项目配置、类型或 .dev.vars 内容发生变化时拒绝自动恢复。不要把一份文件的备份用于另一个文件。
 
 ### 对照原版 pull
+
+模板合并在三种环境、四种项目布局下共 12 组。离线核对 156 个空值、84 个已有匹配引用、72 个缺失字段和逐字节撤销。另从原版 pull 向虚构客户端请求的位置中隔项选取 312 个，核对 DevKey 合并结果并恢复全部原件。这些测试没有访问真实库。
 
 [离线脚本](../checks/vault-selection.py)覆盖 12 次合并和撤销，包括 312 个空值、156 个已有正确引用和 156 个缺失字段。另用 [原版命令对照脚本](../checks/shipkey-pull.py) 在与上文兼容性验证相同的隔离环境执行。脚本只给测试客户端提供虚构名称和合成常量，主文件测试关闭附加 .envrc 与 .dev.vars 同步。分别对照 12 次新建和 12 次已有文件合并，检查文件目标、0600 权限、保留的普通赋值、字段名和引用位置，再撤销 DevKey 的合并。另在 dev、test_2、prod 打开原版附加 .dev.vars 同步，分别测试文件缺失和文件已有两种情况，核对 156 个字段位置、权限和独立撤销。两边写入的内容和追加顺序可以不同。此测试不需要也不验证真实密钥库登录。
 
