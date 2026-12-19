@@ -1045,7 +1045,7 @@ fn codex_discovers_and_calls_devkey() {
             "Codex local revoke: VPN restored, later round refused and encrypted phone readback verified."
         );
 
-        client::probe(tool, &service, false, |scope, action| {
+        client::probe(tool, &service, false, None, |scope, action| {
             let message = signed(&approver, action, &scope.id, &scope.message(action));
             let response = post(&message);
             assert_eq!(
@@ -1057,6 +1057,59 @@ fn codex_discovers_and_calls_devkey() {
                 }
             );
         });
+        // The actual macOS sensor is reserved for the operator-assisted
+        // test. Here the lock checkpoints and phone are both synthetic.
+        use client::Checkpoint;
+        let mut sampled = Vec::new();
+        let mut actions = Vec::new();
+        let locked = client::probe(
+            tool,
+            &service,
+            false,
+            Some(&mut |step| {
+                sampled.push(step);
+                true
+            }),
+            |scope, action| {
+                actions.push(action.to_owned());
+                if action != "lock" {
+                    let response = post(&signed(
+                        &approver,
+                        action,
+                        &scope.id,
+                        &scope.message(action),
+                    ));
+                    assert_eq!(
+                        response["state"],
+                        if action == "once" {
+                            "active"
+                        } else {
+                            "revoked"
+                        }
+                    );
+                }
+            },
+        );
+        assert_eq!(
+            sampled,
+            [
+                Checkpoint::Start,
+                Checkpoint::Waiting,
+                Checkpoint::Approved,
+                Checkpoint::Performing,
+                Checkpoint::Applied,
+                Checkpoint::Revoked,
+                Checkpoint::Finished
+            ]
+        );
+        assert_eq!(actions, ["lock", "once", "revoke"]);
+        assert!(client::locked_recovery(
+            &recovery(&locked.id, &locked.check_code(), true),
+            &locked.id
+        ));
+        println!(
+            "Codex lock rehearsal: seven simulated checkpoints, phone revocation and local SOCKS recovery verified."
+        );
         use network_probe::{End, Plan, Step};
         let profiles: Vec<devkey_protocol::Network> =
             serde_json::from_str(include_str!("../macos/network.example.json")).unwrap();

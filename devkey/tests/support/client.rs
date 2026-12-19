@@ -235,7 +235,16 @@ supports_websockets = false
     exercise(&mut tool);
 }
 
-fn wait_state(tool: &mut Tool<'_>, id: &str, start: i32, from: &str, to: &str, until: u64) {
+fn wait_state(
+    tool: &mut Tool<'_>,
+    scope: &devkey::Scope,
+    start: i32,
+    from: &str,
+    to: &str,
+    until: u64,
+    phone_revoke: bool,
+) {
+    let id = &scope.id;
     for i in 0..310 {
         let name = if from == "waiting" {
             "mac_wait_for_approval"
@@ -243,7 +252,16 @@ fn wait_state(tool: &mut Tool<'_>, id: &str, start: i32, from: &str, to: &str, u
             "mac_status"
         };
         let result = tool(start + i, name, json!({"id":id}), true);
+        assert!(result["scope"] == json!(scope), "request identity changed");
         if result["state"] == to {
+            assert!(
+                result["revokedByPhone"] == phone_revoke,
+                "incorrect revocation source"
+            );
+            assert!(
+                result["remaining"] == if to == "active" { 1 } else { 0 },
+                "unexpected remaining uses"
+            );
             return;
         }
         assert_eq!(result["state"], from, "unexpected approval state");
@@ -277,12 +295,32 @@ pub fn check_events(events: &[Value], id: &str, wake: bool) -> bool {
             .all(|((key, event), row)| row["id"] == *key && row["event"] == *event)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checkpoint {
+    Start,
+    Waiting,
+    Approved,
+    Performing,
+    Applied,
+    Revoked,
+    Finished,
+}
+
 pub fn probe(
     tool: &mut Tool<'_>,
     service: &Path,
     wake: bool,
+    mut lock: Option<&mut dyn FnMut(Checkpoint) -> bool>,
     mut prompt: impl FnMut(&devkey::Scope, &str),
-) {
+) -> devkey::Scope {
+    let locked = lock.is_some();
+    assert!(!locked || !wake);
+    let mut checkpoint = |step| {
+        assert!(
+            lock.as_mut().is_none_or(|check| check(step)),
+            "missing or interrupted lock evidence at {step:?}"
+        );
+    };
     let ops = tool(20, "mac_list_operations", json!({}), true);
     assert_eq!(ops["preview"], true, "requires ordinary user preview");
     let target = ops["network"]
@@ -301,7 +339,9 @@ pub fn probe(
         .unwrap();
     assert!(audit.metadata().unwrap().is_file());
     audit.seek(SeekFrom::End(0)).unwrap();
-    let reason = if wake {
+    let reason = if locked {
+        "Codex 模拟 SOCKS 锁屏验收，执行后请在手机撤销"
+    } else if wake {
         "Codex 模拟 SOCKS 测试，唤醒后恢复"
     } else {
         "Codex 模拟 SOCKS 测试，手机撤销后恢复"
@@ -320,60 +360,104 @@ pub fn probe(
     assert_eq!(scope.reason, reason);
     assert_eq!(scope.project, ops["project"]);
     let id = &scope.id;
-    // A paired user could act before the prompt. Never dispatch a mutation
-    // until the operator has had the opportunity to compare the scope.
-    prompt(&scope, "once");
-    wait_state(tool, id, 30, "waiting", "active", scope.deadline);
-    let query = json!({"step":{"id":id,"callId":"probe"}});
-    let status = tool(399, "get_status", query.clone(), true);
-    assert_eq!(
-        status["step"],
-        json!({"id":id,"callId":"probe","expectedRemaining":1,"receipt":null,"guardRequired":false})
-    );
-    let receipt = tool(
-        400,
-        "mac_perform",
-        json!({"id":id,"callId":"probe","expectedRemaining":1}),
-        true,
-    );
-    assert_eq!(receipt["expectedRemaining"], 1);
-    let recorded = tool(401, "get_status", query, true);
-    assert_eq!(recorded["step"]["receipt"], receipt);
-    assert_eq!(recorded["step"]["guardRequired"], true);
-    assert_eq!(receipt["preview"], true);
-    assert_eq!(receipt["ok"], true);
-    assert_eq!(receipt["state"], "applied");
-    assert_eq!(receipt["auditRecorded"], true);
-    assert!(journal.try_exists().unwrap());
-    prompt(&scope, if wake { "wake" } else { "revoke" });
-    wait_state(
-        tool,
-        id,
-        410,
-        "applied",
-        "revoked",
-        receipt["until"].as_u64().unwrap(),
-    );
-    assert!(!journal.try_exists().unwrap(), "restoration incomplete");
-    tool(
-        800,
-        "mac_perform",
-        json!({"id":id,"callId":"after","expectedRemaining":1}),
-        false,
-    );
-    let done = tool(801, "mac_finish", json!({"id":id}), true);
-    assert_eq!(
-        done,
-        json!({"finished":true,"preview":true,"id":id,"stateBeforeFinish":"revoked",
+    assert!(!id.is_empty() && !scope.session.is_empty() && scope.uid == unsafe { libc::geteuid() });
+    let mut finished = false;
+    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if locked {
+            prompt(&scope, "lock");
+            checkpoint(Checkpoint::Start);
+            // The user has reviewed this ID on the Mac before locking. A phone
+            // decision made before the locked waiting state invalidates the test.
+            let pending = tool(22, "mac_status", json!({"id":id}), true);
+            assert!(
+                pending["scope"] == json!(scope)
+                    && pending["state"] == "waiting"
+                    && pending["remaining"] == 0
+                    && pending["revokedByPhone"] == false
+                    && devkey::now() < scope.deadline,
+                "expected the same pending request after locking, do not approve early"
+            );
+            checkpoint(Checkpoint::Waiting);
+        }
+        // A paired user could act before the prompt. Never dispatch a mutation
+        // until the operator has had the opportunity to compare the scope.
+        prompt(&scope, "once");
+        wait_state(tool, &scope, 30, "waiting", "active", scope.deadline, false);
+        checkpoint(Checkpoint::Approved);
+        let query = json!({"step":{"id":id,"callId":"probe"}});
+        let status = tool(399, "get_status", query.clone(), true);
+        assert_eq!(
+            status["step"],
+            json!({"id":id,"callId":"probe","expectedRemaining":1,"receipt":null,"guardRequired":false})
+        );
+        checkpoint(Checkpoint::Performing);
+        let receipt = tool(
+            400,
+            "mac_perform",
+            json!({"id":id,"callId":"probe","expectedRemaining":1}),
+            true,
+        );
+        assert_eq!(receipt["expectedRemaining"], 1);
+        let recorded = tool(401, "get_status", query, true);
+        assert_eq!(recorded["step"]["receipt"], receipt);
+        assert_eq!(recorded["step"]["guardRequired"], true);
+        assert_eq!(receipt["preview"], true);
+        assert_eq!(receipt["ok"], true);
+        assert_eq!(receipt["state"], "applied");
+        assert_eq!(receipt["auditRecorded"], true);
+        assert!(journal.try_exists().unwrap());
+        checkpoint(Checkpoint::Applied);
+        prompt(&scope, if wake { "wake" } else { "revoke" });
+        wait_state(
+            tool,
+            &scope,
+            410,
+            "applied",
+            "revoked",
+            receipt["until"].as_u64().unwrap(),
+            !wake,
+        );
+        checkpoint(Checkpoint::Revoked);
+        assert!(!journal.try_exists().unwrap(), "restoration incomplete");
+        tool(
+            800,
+            "mac_perform",
+            json!({"id":id,"callId":"after","expectedRemaining":1}),
+            false,
+        );
+        let done = tool(801, "mac_finish", json!({"id":id}), true);
+        assert_eq!(
+            done,
+            json!({"finished":true,"preview":true,"id":id,"stateBeforeFinish":"revoked",
         "auditRecorded":true,"restoredOnFinish":false,"appliedCallId":null})
-    );
-    let events = BufReader::new(audit.take(65537))
-        .lines()
-        .map(|line| serde_json::from_str(&line.unwrap()).expect("invalid event"))
-        .collect::<Vec<Value>>();
-    assert!(
-        check_events(&events, id, wake),
-        "incomplete or concurrent audit sequence"
-    );
+        );
+        finished = true;
+        let events = BufReader::new(audit.take(65537))
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).expect("invalid event"))
+            .collect::<Vec<Value>>();
+        assert!(
+            check_events(&events, id, wake),
+            "incomplete or concurrent audit sequence"
+        );
+        checkpoint(Checkpoint::Finished);
+    }));
+    if let Err(error) = attempt {
+        if !finished {
+            // No unscoped finish: a delayed failure cannot stop a newer task.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tool(802, "mac_finish", json!({"id":id}), true)
+            }));
+        }
+        std::panic::resume_unwind(error);
+    }
     println!("已核实本次模拟审批、单次执行、撤销、恢复、再次执行被拒和审计顺序。");
+    scope
+}
+
+pub fn locked_recovery(report: &Value, id: &str) -> bool {
+    report
+        == &json!({"id":id,"preview":true,"operation":"network.socks","state":"revoked",
+        "progress":{"attempt":1,"recovery":"restored"},"readiness":"ready",
+        "stopped":false,"recoveryRequired":false,"confirmed":true})
 }

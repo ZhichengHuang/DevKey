@@ -120,12 +120,37 @@ DEVKEY_PAIRED_TEST=revoke cargo test --locked --manifest-path devkey/Cargo.toml 
 
 ## Mac 仅锁屏时的补充检查
 
-DevKey 无法解锁 Mac 桌面、登录账户、解锁 FileVault 或代填密码。手机批准的范围仅限申请中的操作。iPhone 锁屏提醒与 Mac 屏幕锁定是两件事。以下步骤尚待真实设备验证，不能用普通自动化测试替代。
+这里验证的是 Mac 已登录、保持唤醒且桌面锁定时的后台审批。DevKey 不能解锁桌面、登录账户、解锁 FileVault 或代填密码。iPhone 锁屏提醒另见[提醒说明](alerts.md)。以下两项都需要人在测试机旁，尚待真机验收。
 
-1. 先完成上面的主动撤销测试。保持 Mac 已登录、接通电源和网络，维持现有锁屏设置。手机前台连接已配对的 Mac。请在电脑旁完成本轮测试。
-2. 再次执行上面的 revoke 测试，核对终端中的新申请、核对码和模拟目标。按 Control + Command + Q 锁定 Mac，确认显示锁屏界面。不要合盖、注销或让 Mac 进入系统睡眠。
-3. 在 iPhone 核实同一申请，限时内批准一次。刷新并等到同一编号出现在「网络测试中」后，在手机撤销并检查结果。全程观察 Mac 是否持续锁定。若要求本机验证，不代填密码，不关闭系统保护。
-4. 本人在 Mac 上按系统方式解锁，核对测试通过、原申请撤销、模拟目标恢复 ready。记录实际锁屏时段和手机结果。若 Mac 意外解锁、进入睡眠、出现身份验证提示、超时或仅在解锁后执行，请记录具体情况，不能判定锁屏审批通过。按下文的异常步骤核实恢复。
+### 先独立检查锁屏标志
+
+在 Apple Silicon Mac 本机已登录的桌面，进入源码根目录，用普通用户的私人交互终端运行以下命令。需要 Rust 和 Xcode 命令行工具。此步不需要安装 DevKey、运行 Codex 或连接手机。保持现有锁屏保护，接通电源，勿合盖、注销或切换用户。
+
+```sh
+DEVKEY_PAIRED_TEST=lock-check cargo test --locked --manifest-path devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
+```
+
+等到终端显示预检提示，在 45 秒内按 Control + Command + Q。看到锁屏界面后等至少 6 秒，再由本人正常解锁。预检在锁定后观测 3 秒。核对终端显示「锁屏标志预检通过」、测试数为 1 且无失败。该结果只表示测试采到了锁屏标志。
+
+### 在锁屏期间审批和撤销
+
+先完成前文的模拟 SOCKS 主动撤销测试，保留同一个 DEVKEY_PAIRED_HELPER，确保目标已恢复 ready。手机前台连接已配对的 Mac。在同一个私人终端执行
+
+```sh
+DEVKEY_PAIRED_TEST=locked cargo test --locked --manifest-path devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
+```
+
+1. 核对终端和手机中的项目、模拟 SOCKS 目标、申请编号、核对码和「锁屏验收」理由。暂勿批准。不要分享这些信息或终端录屏。
+2. 提示出现后 45 秒内按 Control + Command + Q，确认 Mac 显示锁屏界面。等 5 秒再从 iPhone 刷新核对并仅批准一次。锁屏后首次核对时，申请必须仍为 waiting，否则本轮失败，不会执行测试操作。申请本身仍按原定 120 秒超时。
+3. 在手机刷新，看到同一编号处于「网络测试中」后再撤销。确认恢复，等至少 5 秒再由本人在 Mac 上正常解锁。若 Mac 要求额外验证，停止本轮，不代填密码或关闭保护。
+4. 终端必须显示「Mac 锁屏验收通过」、paired_preview 通过且测试数为 1。再运行 check-network，核对模拟 SOCKS 已恢复 ready。记录系统版本、所用提交、采样次数、现场是否持续锁屏及手机结果。若中途解锁、系统睡眠或仅在解锁后执行，即使测试退出码为零也不要记为通过。
+
+### 证据和限制
+
+- 测试通过 CoreGraphics 读取当前用户、控制台会话及锁屏标志。不同 macOS 版本不保证提供 CGSSessionScreenIsLocked。仅接受明确的锁定标志，不能用黑屏、屏保、注销或失去前台会话替代。预检失败时保持系统保护，独立查明原因。采样代码只编入验收测试。
+- 从检测到锁屏开始，独立线程约每 200 毫秒采样一次。同时检查锁定开始、待审批、批准后、执行前、执行后、撤销后、结束并核对审计这 7 个节点。按原申请和核对码独立读取本机恢复结果后再采样。缺失锁定标志、身份或会话变化、时钟异常、采样间隔超过 1 秒都会使本轮失败。采样可能漏掉短暂变化，必须结合现场观察。锁屏标志不参与真实授权。
+- 验收要求手机撤销、恢复记录消失、再次执行被拒、审计顺序正确，且本机复查返回本次模拟 SOCKS 已撤销、恰好一次尝试、已恢复、当前可用。测试失败时会尝试按原编号结束任务，不能假设恢复成功。按下文处理异常。
+- 只运行 `cargo test --locked --manifest-path devkey/Cargo.toml --test paired` 使用虚构信号检查异常路径。Codex 自动化输出的 Codex lock rehearsal 也使用模拟锁屏信号、模拟手机和模拟网络。上述自动化均不能代替本节真机检查。
 
 ## 第二次，Mac 睡眠后自动恢复
 
@@ -142,7 +167,7 @@ DEVKEY_PAIRED_TEST=wake cargo test --locked --manifest-path devkey/Cargo.toml --
 - 测试异常中断时，检查同一手机申请和 Mac 状态。必要时从手机撤销或在 Mac 紧急停止。若显示 recoveryRequired，按[恢复说明](network.md#恢复与限制)处理。不要删除恢复记录。
 - 在内部验收记录写明源码提交、应用摘要、Codex 与系统版本、设备类型、两轮结果、是否观察到 Face ID 及恢复后检查。避免上传原始日志、配对码、个人路径或设备编号。该测试不能自行证明手机密钥驻留 Secure Enclave、网络经公网转发、设备实际睡眠时长或系统代理真实改变，仍需单独记录和实机核验。
 
-自动化命令 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored` 使用真实 Codex 与临时签名密钥，验证同一套撤销检查。普通 `cargo test` 检查日志判定和模拟时钟，跳过真机测试。只看到自动化成功不能填写真机通过。
+自动化命令 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored` 使用真实 Codex 与临时签名密钥，验证同一套撤销检查。普通 `cargo test` 检查日志判定、锁屏证据和模拟时钟，跳过真机测试。只看到自动化成功不能填写真机通过。
 
 ## 真机检查票据申请
 

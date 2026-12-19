@@ -457,6 +457,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "core-foundation",
  "devkey-gateway",
  "devkey-protocol",
  "ed25519-dalek",

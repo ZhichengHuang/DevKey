@@ -246,9 +246,19 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 发送进程在线后，在 5 分钟内从已配对的 iPhone 连接设置开启提醒。可返回 Mac 概览，无需终端。桌面启动的进程最长运行 8 小时，退出 Mac 应用后停止。收到通知仍要手动刷新、核对申请和确认。模拟器包不验证真实推送。真机中断和审批验收见 source/docs/paired.md。
 
+## Mac 锁屏检查
+
+DevKey 不能解锁桌面。仅锁屏时是否能继续后台审批，需要在测试机旁按 source/docs/paired.md 操作。从解压后的 DevKey 目录可先独立检查锁屏标志，无需手机。看到提示后在 45 秒内按 Control + Command + Q，等至少 6 秒再自行解锁。
+
+```sh
+DEVKEY_PAIRED_TEST=lock-check cargo test --locked --manifest-path source/devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
+```
+
+预检成功后，按同一文档中的 locked 步骤测试手机审批与撤销。自动化的 Codex lock rehearsal 使用模拟数据，不代表真机通过。
+
 ## 已配对 iPhone 的联调
 
-参照 source/docs/paired.md 分两轮核验手机主动撤销与 Mac 唤醒恢复。仅在 Apple Silicon Mac 上使用已签名的真机应用、已配对的普通用户预览服务和 Codex CLI 运行。测试会在终端显示申请，请在 iPhone 核实对应的模拟目标、项目和申请编号。休眠会撤销本服务的其他授权，请先结束其他任务。上方的 paired 命令只检查日志判定，真实配对测试默认跳过。网络设置仍为模拟。
+参照 source/docs/paired.md 分两轮核验手机主动撤销与 Mac 唤醒恢复。仅在 Apple Silicon Mac 上使用已签名的真机应用、已配对的普通用户预览服务和 Codex CLI 运行。测试会在终端显示申请，请在 iPhone 核实对应的模拟目标、项目和申请编号。休眠会撤销本服务的其他授权，请先结束其他任务。上方的 paired 命令只检查测试数据，真实配对测试默认跳过。网络设置仍为模拟。
 
 完成预览初始化后，在 Mac「接入设置」点「检查安装文件」，或以普通用户运行安装包里的 `Contents/Helpers/devkey check-install`。预览包应显示仅含预览服务文件。若检测到恢复记录，请核对并结束网络测试，保留记录。此检查只查看文件属性，签名及运行状态另行验证。详见 source/docs/install.md。
 
