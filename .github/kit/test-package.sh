@@ -885,6 +885,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       binding::doctor::tests::doctor_skips_unsafe_config_files_and_never_follows_links \
       services::codex::tests::doctor_messages_reject_wrong_mode_injected_text_and_invalid_exit_status \
       services::codex::tests::reviewed_system_copy_rejects_preview_bad_digests_and_extra_clipboard_data \
+      services::enrollment::tests::enrollment_binds_project_role_order_and_replacement \
+      services::enrollment::tests::enrollment_rejects_unexpected_helper_receipts \
+      services::enrollment::tests::enrollment_requires_visible_current_review_before_initialization \
+      services::enrollment::tests::enrollment_replacement_forgets_confirmation_on_key_edit \
       tests::window; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done

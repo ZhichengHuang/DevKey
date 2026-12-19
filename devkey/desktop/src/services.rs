@@ -6,8 +6,10 @@ mod codex;
 pub(super) use bridge::check as check_bridge;
 #[path = "../../codex_config.rs"]
 mod codex_config;
+mod enrollment;
 #[path = "../../install.rs"]
 mod install;
+pub(super) use enrollment::ReviewedPhone;
 mod maintenance;
 mod readback;
 mod removal;
@@ -146,20 +148,6 @@ fn snippet(binary: &std::path::Path, system: bool, state: &serde_json::Value) ->
     codex_config::render(binary, system, pin, home.as_deref())
         .ok_or_else(|| "请核对辅助程序和预览配置目录的绝对路径".to_string())
 }
-pub fn initialize(project: &str, keys: &str) -> Result<String> {
-    if project.is_empty() || keys.len() > 256 || !keys.contains('.') {
-        return Err("请填写项目名和手机复制的两把公钥".into());
-    }
-    let output = Command::new(helper()?)
-        .args(["init", project, keys])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err("初始化失败。请核对公钥和项目名，已有配置不会被覆盖。".into());
-    }
-    Ok("预览已初始化，点击启用后台服务后复制配对码。".into())
-}
-
 fn describe_checks(state: &serde_json::Value, system: bool) -> Result<String> {
     if state["preview"] != !system {
         return Err("服务模式不匹配，请检查连接".into());
@@ -241,24 +229,6 @@ pub fn revoke_phone(system: bool, id: &str) -> Result<Output> {
         return Err("撤销结果不匹配，请重新核对手机".into());
     }
     phone_state(&state)
-}
-pub fn replace_preview(old: &str, keys: &str) -> Result<Output> {
-    if keys.len() > 256 || !keys.contains('.') {
-        return Err("请在配对栏粘贴新手机的两把公钥".into());
-    }
-    let output = Command::new(helper()?)
-        .args(["replace-phone", old, keys])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(
-            "换机失败。请确认已撤销旧手机、恢复网络并注销后台服务，且两把公钥都是新的。".into(),
-        );
-    }
-    Ok(Output::Phone(
-        String::from_utf8_lossy(&output.stdout).trim().into(),
-        "预览已换机。请核对新手机指纹，再启用服务并复制新配对码。".into(),
-    ))
 }
 fn read_environments(state: &serde_json::Value) -> Result<Vec<String>> {
     let names = state["configuredEnvironments"]
@@ -578,6 +548,16 @@ mod tests {
             }
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn non_mac_preview_cannot_confirm_a_clear_login_domain() {
+        for system in [false, true] {
+            let login = tunnel_login::inspect(system);
+            assert_eq!(login, tunnel_login::Login::default());
+            assert!(!login.clear());
+        }
+    }
+
     #[test]
     fn maintenance_reads_only_status_and_never_echoes_private_details() {
         use std::{

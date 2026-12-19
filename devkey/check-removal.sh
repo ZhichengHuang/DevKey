@@ -14,7 +14,8 @@ if ! log=$(DEVKEY_TEST_REMOVAL_HELPER="$1" cargo test --offline --locked \
   exit 1
 fi
 printf '%s\n' "$log"
-for case_name in removal_survives_real_preview_restart_without_stopping_the_new_process \
+for case_name in removal_enrollment_matches_the_running_preview_before_and_after_replacement \
+    removal_survives_real_preview_restart_without_stopping_the_new_process \
     removal_restores_active_preview_and_confirms_revocation_over_the_encrypted_bridge; do
   grep -Fxq "test $suite::$case_name ... ok" <<< "$log"
 done

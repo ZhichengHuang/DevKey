@@ -251,6 +251,54 @@ impl Lab {
 
 #[test]
 #[ignore = "requires the freshly built, unprivileged preview helper"]
+fn removal_enrollment_matches_the_running_preview_before_and_after_replacement() {
+    use crate::services::{Output, ReviewedPhone};
+    let lab = Lab::new();
+    let public = || {
+        let k = SigningKey::random(&mut OsRng);
+        B64.encode(k.verifying_key().to_encoded_point(false).as_bytes())
+    };
+    let apply = |phone: ReviewedPhone| {
+        let mut cmd = lab.command();
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        phone.run(cmd)
+    };
+    let keys = format!("{}.{}", public(), public());
+    let init = ReviewedPhone::review("Demo", &keys, None).unwrap();
+    let old = init.fingerprint().to_owned();
+    assert!(!lab.0.join("config.json").exists());
+    assert!(matches!(apply(init.clone()), Ok(Output::Message(_))));
+    assert!(apply(init).is_err());
+    let first = lab.launch();
+    let before = lab.status().unwrap();
+    assert_eq!(before["phoneId"], old);
+    let new_keys = format!("{}.{}", public(), public());
+    let replace = ReviewedPhone::review("", &new_keys, Some(&old)).unwrap();
+    let new = replace.fingerprint().to_owned();
+    drop(first);
+    assert!(apply(replace.clone()).is_err());
+    let first = lab.launch();
+    assert!(
+        lab.command()
+            .args(["revoke-phone", &old])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(lab.status().unwrap()["revocationSaved"], true);
+    assert!(apply(replace.clone()).is_err());
+    drop(first);
+    assert!(matches!(apply(replace),Ok(Output::Phone(id,_)) if id == new));
+    let _second = lab.launch();
+    let after = lab.status().unwrap();
+    assert_eq!(after["phoneId"], new);
+    assert_eq!(after["project"], "Demo");
+    assert_eq!(after["phoneRevoked"], false);
+    assert_ne!(before["mac"], after["mac"]);
+}
+
+#[test]
+#[ignore = "requires the freshly built, unprivileged preview helper"]
 fn removal_survives_real_preview_restart_without_stopping_the_new_process() {
     let lab = Lab::new();
     lab.init();

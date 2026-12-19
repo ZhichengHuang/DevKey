@@ -8,19 +8,28 @@ pub fn panel(
     running: Signal<bool>,
     reminders: crate::reminders::Reminders,
 ) -> impl IntoElement {
+    settings(system, running, reminders, signal(String::new()))
+}
+
+pub(crate) fn settings(
+    system: Signal<bool>,
+    running: Signal<bool>,
+    reminders: crate::reminders::Reminders,
+    fingerprint: Signal<String>,
+) -> impl IntoElement {
     let message = signal("首次使用请先配对，已初始化的设备可直接启用。".to_owned());
     let environments = signal(Vec::<String>::new());
     let bridge_host = signal(String::new());
     let qr = signal(None::<devkey_protocol::pairing::Pairing>);
     let project = signal(String::new());
     let keys = signal(String::new());
+    let reviewed = signal(None::<services::ReviewedPhone>);
     let confirm = signal(None::<(Action, String, String)>);
     let config_hash = signal(String::new());
     let network_hash = signal(String::new());
     let maintenance_feedback = signal(false);
     let bridge_feedback = signal(false);
     let codex_feedback = signal(false);
-    let fingerprint = signal(String::new());
     let (tx, rx) = mpsc::channel::<Result<Output, String>>();
     set_interval(Duration::from_millis(120), move || {
         while let Ok(result) = rx.try_recv() {
@@ -100,7 +109,25 @@ pub fn panel(
         } else {
             fingerprint.get()
         };
-        let new_keys = keys.get().trim().to_owned();
+        let applying = action.is_none() || action == Some(Action::ReplacePhone);
+        let candidate = if applying {
+            reviewed.get()
+        } else {
+            reviewed.set(None);
+            None
+        };
+        let old = (action == Some(Action::ReplacePhone)).then_some(id.as_str());
+        if applying
+            && (system
+                || !candidate
+                    .as_ref()
+                    .is_some_and(|c| c.matches(&project.get(), &keys.get(), old)))
+        {
+            reviewed.set(None);
+            confirm.set(None);
+            message.set("请重新核对待登记手机的指纹。".into());
+            return;
+        }
         let previous = confirm.get();
         confirm.set(None);
         if let Some(
@@ -112,7 +139,11 @@ pub fn panel(
                 message.set("请先点击「核对手机」".into());
                 return;
             }
-            let token = (kind, id.clone(), new_keys.clone());
+            let new_id = candidate
+                .as_ref()
+                .map(|c| c.fingerprint().to_owned())
+                .unwrap_or_default();
+            let token = (kind, id.clone(), new_id.clone());
             if previous.as_ref() != Some(&token) {
                 confirm.set(Some(token));
                 message.set(match kind {
@@ -123,7 +154,7 @@ pub fn panel(
                         "将撤销此模式的手机 {id}，停止所有授权并尝试恢复网络。再次点击确认。"
                     ),
                     Action::ReplacePhone => {
-                        format!("将替换已撤销的预览手机 {id}。请确认已粘贴新公钥，再次点击确认。")
+                        format!("将替换已撤销的预览手机 {id}。请核对新手机 {new_id}，再次点击确认。")
                     }
                     _ => "将撤销此模式下所有授权并尝试恢复网络。再次点击确认。".into(),
                 });
@@ -140,11 +171,14 @@ pub fn panel(
             fingerprint.set(String::new());
         }
         let reply = tx.clone();
-        let init = action.is_none().then(|| (project.get(), keys.get()));
+        if applying {
+            reviewed.set(None);
+            keys.set(String::new());
+        }
         running.set(true);
         message.set("正在处理…".into());
         std::thread::spawn(move || {
-            let result = match (action, init) {
+            let result = match (action, candidate) {
                 (Some(Action::ReviewedCopy), _) => {
                     let (config, network) = hashes.unwrap_or_default();
                     services::reviewed_copy(system, config.trim(), network.trim())
@@ -154,9 +188,7 @@ pub fn panel(
                     Err("仅适用于预览网关".into())
                 }
                 (Some(Action::RevokePhone), _) => services::revoke_phone(system, &id),
-                (Some(Action::ReplacePhone), _) if !system => {
-                    services::replace_preview(&id, &new_keys)
-                }
+                (None | Some(Action::ReplacePhone), Some(phone)) if !system => phone.apply(),
                 (Some(Action::ReplacePhone), _) => Err("系统模式需要管理员重新审核".into()),
                 (Some(Action::CheckBridge), _) => services::check_bridge(system, None),
                 (Some(Action::CheckHttps), _) => match pair {
@@ -175,9 +207,6 @@ pub fn panel(
                         .map(Output::Pair)
                 })(),
                 (Some(action), _) => services::run(system, action, reminder_active),
-                (None, Some((project, pair))) if !system => {
-                    services::initialize(project.trim(), pair.trim()).map(Output::Message)
-                }
                 _ => Err("此模式需要管理员配置".into()),
             };
             let _ = reply.send(result);
@@ -203,11 +232,41 @@ pub fn panel(
                 _ => label,
             }))
     };
-    let field = |state: Signal<String>, hint: &'static str| {
+    let review = move |replacement: bool| {
+        if running.get() || system.get() {
+            return;
+        }
+        confirm.set(None);
+        qr.set(None);
+        maintenance_feedback.set(false);
+        bridge_feedback.set(false);
+        codex_feedback.set(false);
+        let old = replacement.then(|| fingerprint.get());
+        match services::ReviewedPhone::review(&project.get(), &keys.get(), old.as_deref()) {
+            Ok(phone) => {
+                reviewed.set(Some(phone));
+                message.set("仅在本机计算了指纹，尚未写入。".into());
+            }
+            Err(note) => {
+                reviewed.set(None);
+                message.set(note);
+            }
+        }
+    };
+    let field = move |state: Signal<String>, hint: &'static str| {
         input()
             .value(move || state.get())
             .placeholder(hint)
-            .on_change(move |v: &str| state.set(v.to_owned()))
+            .on_change(move |v: &str| {
+                if !running.get() {
+                    state.set(v.to_owned());
+                    if reviewed.with(Option::is_some) || confirm.with(Option::is_some) {
+                        message.set("输入已变更，请重新核对。".into());
+                    }
+                    reviewed.set(None);
+                    confirm.set(None);
+                }
+            })
             .px_3()
             .py_2()
             .rounded(px(8.))
@@ -244,7 +303,16 @@ pub fn panel(
     let show_qr = action.clone();
     let env_action = action.clone();
     let init = action.clone();
-    let replace = action.clone();
+    let apply = action.clone();
+    let review_button = move |label: &'static str, replace| {
+        button()
+            .p_3()
+            .items_center()
+            .rounded(px(10.))
+            .bg(move || theme().secondary)
+            .on_press(move || review(replace))
+            .child(text(label))
+    };
     let preview_copy = action.clone();
     let reviewed_copy = action.clone();
     let digest_input = move |state: Signal<String>, hint: &'static str| {
@@ -277,7 +345,32 @@ pub fn panel(
                             .child(text("首次配对").text_size(px(17.)))
                             .child(field(project, "项目名 · 英文字母、数字或 . _ -"))
                             .child(field(keys, "在此粘贴 iPhone 复制的两把公钥"))
-                            .child(view().flex_row().child(init("初始化预览", None)))
+                            .child(review_button("核对首次配对指纹", false))
+                            .child(when(move || !fingerprint.get().is_empty(),
+                                move || review_button("核对换机指纹", true)))
+                            .child(when(move || reviewed.with(Option::is_some), {
+                                let apply = apply.clone();
+                                move || {
+                                    let apply = apply.clone();
+                                    view().gap_2().p_3().rounded(px(10.)).border_1()
+                                        .border_color(move || theme().input)
+                                        .child(text(move || reviewed.get().map(|v| v.description()).unwrap_or_default()))
+                                        .child(text("待登记手机指纹 · 请与 iPhone 显示的四段逐一核对"))
+                                        .child(text(move || reviewed.get().map(|v| v.fingerprint().to_owned()).unwrap_or_default()).text_size(px(17.)))
+                                        .child(when(move || reviewed.with(|v| v.as_ref().is_some_and(|c|c.replacing())), {
+                                            let apply = apply.clone();
+                                            move || view().flex_row().child(apply("更换已撤销的预览手机", Some(Action::ReplacePhone)))
+                                        }).otherwise(move || view().flex_row().child(apply("指纹一致，初始化预览", None))))
+                                        .child(button().p_2().items_center().on_press(move || {
+                                            if !running.get() {
+                                                confirm.set(None);
+                                                reviewed.set(None);
+                                                keys.set(String::new());
+                                                message.set("已取消核对，未写入配置。".into());
+                                            }
+                                        }).child(text("取消核对并清空公钥")))
+                                }
+                            }))
                             .child(text("可选 · 初始化后、启用前创建 DNS、HTTP、HTTPS、SOCKS 和 VPN 模拟目标。不会改变 Mac 设置或覆盖已有文件。")
                                 .text_color(move ||theme().muted_foreground))
                             .child(view().flex_row().child(init("创建网络测试示例", Some(Action::PreviewExamples))))
@@ -288,7 +381,7 @@ pub fn panel(
             .child(text("配对手机").text_size(px(17.)))
             .child(when(
                 move || !fingerprint.get().is_empty(),
-                move || text(move || fingerprint.get()),
+                move || text(move || format!("已登记手机指纹 · {}",fingerprint.get())),
             ))
             .child(
                 view()
@@ -297,14 +390,9 @@ pub fn panel(
                     .child(action("核对手机", Some(Action::InspectPhone)))
                     .child(action("撤销手机", Some(Action::RevokePhone))),
             )
-            .child(when(
-                move || !system.get() && !fingerprint.get().is_empty(),
-                move || {
-                    view()
-                        .flex_row()
-                        .child(replace("更换已撤销的预览手机", Some(Action::ReplacePhone)))
-                },
-            ))
+            .child(when(move || !system.get() && !fingerprint.get().is_empty(),
+                move || text("换机请先撤销旧手机、恢复网络并注销服务，再到上方粘贴新公钥并点「核对换机指纹」。")
+                .text_color(move ||theme().muted_foreground)))
             .child(when(move ||!system.get(),move ||{
                 view().gap_2().child(text("网关环境").text_size(px(17.)))
                     .child(view().flex_row().child(env_action("读取已配置环境",Some(Action::Environments))))

@@ -24,10 +24,10 @@ shasum -a 256 --check SHA256SUMS
 ### 从桌面接入
 
 1. 把应用移到稳定位置，例如用户目录下的 Applications，确认没有另一份 DevKey 正在运行。已手动运行 serve 和 bridge 的用户，先用 stop 检查恢复状态，再退出这两个进程。
-2. 在 [iPhone 测试包](apple.md#iphone) 中选择「复制配对公钥」。按[手机指纹核对步骤](devices.md)确认公钥，在 Mac 的「接入设置」填写项目名和两把公钥，点击「初始化预览」。使用默认的 ~/.devkey 目录，已有配置不会被覆盖。不要给桌面或后台服务设置 DEVKEY_HOME。
+2. 在 [iPhone 测试包](apple.md#iphone) 中选择「复制配对公钥」。在 Mac 的「接入设置」填写项目名和两把公钥，点「核对首次配对指纹」。按[手机指纹核对步骤](devices.md#核对首次配对)确认项目和四段指纹一致，再点「指纹一致，初始化预览」。使用默认的 ~/.devkey 目录，已有配置不会被覆盖。不要给桌面或后台服务设置 DEVKEY_HOME。
 3. 如需模拟五种网络申请，初始化后、启用后台服务前点「创建网络测试示例」。它只会新建 ~/.devkey/network.json。已有策略会保留。如只想登记个别目标，跳过此按钮并按[网络测试](network.md#选择代理开关)准备策略。
 4. 在「接入设置」先[检查安装文件](#检查安装文件)，确认没有待处理的恢复记录后点击「启用后台服务」。macOS 如果提示需要批准，进入「系统设置 → 通用 → 登录项与扩展」核对开发者与应用，在同意后回到应用再次点击启用。注册状态只表示 macOS 是否允许任务运行，授权服务在线状态请看概览。
-5. 服务在线并配置 HTTPS 通道后，可以在接入设置中[显示二维码并用 iPhone 扫码](bridge.md#扫码连接-mac)。也可点击「复制配对码」，把整行交给手机，在手机输入对应域名及配对码，刷新并确认 Mac ID。iPhone 支持[切换最多 8 条连接](bridge.md#在-iphone-切换多台-mac)。同一台 Mac 的预览和系统模式要分别添加。
+5. 服务在线后先点「核对手机」，确认实际登记的指纹与 iPhone 一致。配置 HTTPS 通道后，可以在接入设置中[显示二维码并用 iPhone 扫码](bridge.md#扫码连接-mac)。也可点击「复制配对码」，把整行交给手机，在手机输入对应域名及配对码，刷新并确认 Mac ID。iPhone 支持[切换最多 8 条连接](bridge.md#在-iphone-切换多台-mac)。同一台 Mac 的预览和系统模式要分别添加。
 6. 在「接入 Codex」点「复制 Codex 配置」，核对[绑定配置](codex.md#绑定本机授权服务)中的 mcp-bound、预览模式和绝对路径，将内容合并到 ~/.codex/config.toml。若已存在 mcp_servers.devkey，更新该表，避免重复声明。在项目目录中用 [codex-check 核对当前配置](codex.md#核对-codex-实际配置)，重启 Codex 会话，使用 `codex mcp list` 检查注册。把[调用说明](../devkey/codex/AGENTS.example.md)合并到测试项目的 AGENTS.md。首次接入或升级后按[Codex 只读检查](codex.md#只读检查)核对 get_deployment 和 mac_list_operations 的项目及 preview 标志与预期一致，确认 get_deployment 的 bindingChecked 为 true，再验证 mac_current_task 可用。
 
 退出桌面窗口不会停止后台授权服务和手机桥。可选的[桌面提醒](alerts.md#从-mac-桌面启动)需要应用保持运行。「紧急停止」会撤销授权并尝试恢复网络，服务在本次运行中保持停止状态。需要重新启用时，先停用并注销，再注册。不要同时手动启动同一模式下的服务。
