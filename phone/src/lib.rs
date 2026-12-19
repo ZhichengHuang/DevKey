@@ -13,6 +13,7 @@ mod alerts;
 mod build_id;
 mod confirmation;
 use devkey_protocol::{pairing::ReviewLink, receipt};
+mod inbox;
 mod overview;
 mod release;
 mod review;
@@ -318,8 +319,10 @@ async fn send(url: String, pin: &str, p: &Phone) -> Result<String> {
         .header("Content-Type", "application/json");
     req.follow_redirects = false;
     req.cache = nsh_core::platform::HttpCache::NoStore;
-    let reply = fetch(req).await.map_err(|_| anyhow::anyhow!("Offline"))?;
-    ensure!(reply.status() == 200, "Rejected");
+    let reply = fetch(req)
+        .await
+        .map_err(|_| anyhow::Error::msg(inbox::ReadError::Transport))?;
+    ensure!(reply.status() == 200, inbox::ReadError::Http);
     let raw = reply.text();
     ensure!(raw.len() < 90_000, "oversize reply");
     let envelope = serde_json::from_str(&raw)?;
@@ -565,13 +568,24 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         );
         let (_, id, _) = connection(h, code)?;
         ensure!(inbox.mac == id, "Mac unavailable");
-        if let Some(warning) = inbox.warning() {
-            return Ok(Some(warning.into()));
-        }
         if !scan.matches(h, code, &inbox) {
             return Ok(Some(
                 "连接与扫码时的服务模式或身份不符，未保存。请核对 Mac".into(),
             ));
+        }
+        // A lookup and a warning both skip Keychain commit. Recheck the
+        // stored identity here too, in case it changed during transport.
+        if filter.is_some() || inbox.warning().is_some() {
+            if Book::load().ok().as_ref() != Some(original) {
+                history.clear();
+                return Ok(Some(HISTORY_UNAVAILABLE.into()));
+            }
+            if original.check_reply(h, code, &inbox).is_err() {
+                return Ok(Some("连接身份或服务模式不符，未显示申请。".into()));
+            }
+            if let Some(warning) = inbox.warning() {
+                return Ok(Some(warning.into()));
+            }
         }
         let notice = inbox.pause_notice()?;
         if let Some(link) = filter {
@@ -580,19 +594,18 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             if !original
                 .selected(h, code)
                 .is_some_and(|s| s.verified_mode())
-                || original.check_reply(h, code, &inbox).is_err()
             {
                 return Ok(Some("连接身份或服务模式不符，未显示申请。".into()));
             }
             let preview = inbox.service == "preview";
-            let mut matches: Vec<_> = inbox
-                .grants
-                .into_iter()
-                .filter(|g| g.state == "waiting" && ReviewLink::new(&g.scope, preview) == link)
-                .collect();
-            if matches.len() != 1 || review.open(&mut matches) != 0 {
+            let found = match inbox::find(inbox.grants, preview, link, now()) {
+                Ok(entry) => entry,
+                Err(note) => return Ok(Some(format!("{note}{notice}"))),
+            };
+            let mut matches = vec![found];
+            if review.open(&mut matches) != 0 {
                 return Ok(Some(format!(
-                    "当前连接没有唯一匹配的待审批申请。请核对 Mac、理由和有效期。{notice}"
+                    "无法确认此申请仍在有效期内，请核对设备时间后刷新。{notice}"
                 )));
             }
             choosing.set(true);
@@ -825,10 +838,16 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 };
                 // Bound the transport after signing. A lost reply is ambiguous:
                 // never resend a decision or advance to a different request.
-                let until = nsh_core::time::now() + std::time::Duration::from_secs(45);
+                let limit = if action == "inbox" {
+                    wait::READ_TIMEOUT
+                } else {
+                    std::time::Duration::from_secs(45)
+                };
+                let until = nsh_core::time::now() + limit;
                 let body = wait::bounded(send(url, &pin, &p), until)
                     .await
-                    .context("reply timeout")??;
+                    .filter(|_| nsh_core::time::now() < until)
+                    .context(inbox::ReadError::Timeout)??;
                 ensure!(host.get() == h && mac.get() == code, "Connection changed");
                 if action != "inbox" {
                     recheck_pairing()?;
@@ -914,7 +933,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 history.confirm(prior);
             }
             busy.set(false);
-            status.set(outcome.unwrap_or_else(|_| {
+            status.set(outcome.unwrap_or_else(|error| {
                 if from_list {
                     "未能核实所选决定。请在 Mac 核对原申请，勿重复提交。".into()
                 } else if action == receipt::QUERY {
@@ -929,7 +948,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         entry.scope.check_code()
                     )
                 } else {
-                    "未确认结果，请检查连接、申请状态和设备时间后刷新".into()
+                    inbox::failure(&error).into()
                 }
             }))
         };

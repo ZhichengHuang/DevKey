@@ -11,10 +11,10 @@ use std::{future::poll_fn, pin::pin, task::Poll, time::Duration};
 
 const BUDGET: Duration = Duration::from_secs(120);
 const INTERVAL: Duration = Duration::from_secs(5);
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const LIMIT: usize = 24;
 const ENDED: &str = "等待结束，未收到可处理的申请";
-const TIMEOUT: &str = "读取超时，已停止等待。请检查连接后刷新";
+const TIMEOUT: &str = "读取超时，已停止等待。申请状态未知，请确认 Mac 保持唤醒并检查连接。";
 const FAILED: &str = "未能验证回复，已停止等待。请检查连接和设备时间";
 const INACTIVE: &str = "离开前台，已停止等待";
 const OFFLINE: &str = "网络不可用或已启用低数据模式，已停止等待";
@@ -217,6 +217,9 @@ impl Wait {
                             Err(_) if matches!(mode, Mode::Recovery(_)) => {
                                 return "无法核实网络恢复，已停止跟踪。请在 Mac 核对，勿重复审批。"
                                     .into();
+                            }
+                            Err(error) if error.is::<super::inbox::ReadError>() => {
+                                return format!("已停止等待。{}", super::inbox::failure(&error));
                             }
                             Err(_) => return FAILED.to_owned(),
                             Ok(Update::Empty) => (),

@@ -458,3 +458,22 @@ fn pasted_hint_never_switches_macs_or_queries_another_inbox() -> Result<()> {
     assert!(!app.shows("拒绝") && !app.shows("选择要核对的申请"));
     Ok(())
 }
+
+#[test]
+fn link_read_discards_reply_when_saved_pairing_disappears() -> Result<()> {
+    let (mut app, wire, a, b) = two(3)?;
+    let row = foreground_request(&a)?;
+    select_mac(&mut app, false);
+    app.send_url_scheme(ReviewLink::new(&row.scope, true).url());
+    app.wait_for("刷新并查找申请").unwrap();
+    app.press("刷新并查找申请").unwrap();
+    app.press("test-remove-pairing").unwrap();
+    app.fast_forward(Duration::from_secs(4)).unwrap();
+    app.wait_for("无法核实已保存的连接，已清空查询入口。请解锁设备并重新打开应用。")
+        .unwrap();
+    assert_eq!(wire.requests().len(), 1);
+    assert!(b.lock().unwrap().1.is_empty());
+    assert!(!app.shows("选择要核对的申请") && !app.shows("拒绝"));
+    assert!(!app.screen().texts().join("").contains(&row.scope.id));
+    Ok(())
+}

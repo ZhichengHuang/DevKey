@@ -328,6 +328,7 @@ mod tests {
         ] {
             let mut next = reply().grants.pop().unwrap();
             next.state = state.into();
+            next.remaining = u8::from(state == "active");
             r.grants.push(next);
         }
         let expected = r

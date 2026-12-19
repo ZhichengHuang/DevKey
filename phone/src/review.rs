@@ -263,7 +263,8 @@ impl Window {
 
     fn valid(self, entry: &Entry, at: Stamp) -> bool {
         entry.state != "waiting"
-            || (at.wall >= self.tick.get().wall
+            || (entry.valid_deadline(at.wall)
+                && at.wall >= self.tick.get().wall
                 && self.opened.get().remaining(entry.scope.deadline, at) > 0)
     }
 

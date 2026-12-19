@@ -260,6 +260,13 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::reader::overview::decision_destination_follows_only_the_selected_mac_for_identical_projects \
       tests::reader::picking_similar_requests_only_denies_the_selected_full_id \
       tests::reader::overview::pasted_hint_never_switches_macs_or_queries_another_inbox \
+      tests::reader::lookup::applied_then_revoked_link_does_not_restore_or_confirm_the_network \
+      tests::reader::lookup::approved_and_spent_links_are_read_only_and_never_claim_success \
+      tests::reader::lookup::expired_lookup_distinguishes_authority_expiry_from_local_clock_and_absence \
+      tests::reader::lookup::inbox_deadline_drops_late_lookup_and_never_retries \
+      tests::reader::lookup::inbox_failures_never_advertise_empty_or_show_server_errors \
+      tests::reader::lookup::inbox_rejects_unknown_states_and_impossible_operation_counts \
+      tests::reader::overview::link_read_discards_reply_when_saved_pairing_disappears \
       tests::reader::paste::invalid_pastes_never_contact_mac_or_fall_back \
       tests::reader::paste::paste_clears_on_cancel_settings_and_background \
       tests::reader::paste::pasted_codex_hint_only_reads_one_inbox_then_requires_selection \

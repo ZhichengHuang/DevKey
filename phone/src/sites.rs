@@ -152,6 +152,7 @@ impl Book {
         ensure!(
             inbox.grants.iter().all(|entry| ids.insert(&entry.scope.id)
                 && site.accepts(entry)
+                && super::inbox::consistent(entry)
                 && (entry.scope.operation != "service.restart"
                     || entry.scope.resource == inbox.service)),
             "inconsistent request"

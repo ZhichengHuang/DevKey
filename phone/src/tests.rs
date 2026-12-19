@@ -545,6 +545,7 @@ pub(super) mod reader {
     };
 
     mod delivery;
+    mod lookup;
     mod overview;
     mod paste;
     mod tracking;
@@ -894,8 +895,7 @@ pub(super) mod reader {
         app.send_url_scheme(&link);
         app.wait_for("刷新并查找申请").unwrap();
         app.press("刷新并查找申请").unwrap();
-        app.wait_for("当前连接没有唯一匹配的待审批申请。请核对 Mac、理由和有效期。")
-            .unwrap();
+        app.wait_for("Mac 回复时此申请已拒绝。").unwrap();
         assert!(!app.shows("拒绝") && !app.shows(&label(&b)));
         assert_eq!(network.requests().len(), 3);
         let snapshot = server.lock().unwrap().0.snapshot();
