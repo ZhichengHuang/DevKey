@@ -100,7 +100,7 @@ fn read_file(name: &str) -> Result<Option<Journal>> {
             && uuid::Uuid::parse_str(&j.run)?.to_string() == j.run
             && valid_hash(&j.binding)
             && valid_hash(&j.source)
-            && (2..=LIMIT_TARGETS).contains(&j.targets.len())
+            && j.valid_layout()
             && j.completed <= j.targets.len()
             && (!j.pending || j.completed < j.targets.len())
             && j.targets.iter().all(|entry| valid_hash(&entry.state)
@@ -134,8 +134,18 @@ impl Journal {
             })
         })
     }
+    // Single-target runs always use v5, including preflight and linked runs.
+    // A completed v5 submission must have a post-write metadata receipt.
+    fn valid_layout(&self) -> bool {
+        match self.targets.as_slice() {
+            [only] => only.receipt.is_some() == (self.completed == 1),
+            entries => (2..=LIMIT_TARGETS).contains(&entries.len()),
+        }
+    }
     fn format_version(&self) -> u8 {
-        if self.targets.iter().any(|e| e.previous_worker.is_some()) {
+        if self.targets.len() == 1 {
+            5
+        } else if self.targets.iter().any(|e| e.previous_worker.is_some()) {
             4
         } else if self.rotation.is_some() {
             3
@@ -146,7 +156,7 @@ impl Journal {
         }
     }
     fn save(&self, expected: Option<&Journal>) -> Result<()> {
-        ensure!(self.valid_chain(), STOP);
+        ensure!(self.valid_layout() && self.valid_chain(), STOP);
         available(expected)?;
         let data = serde_json::to_vec(&Record {
             version: self.format_version(),
@@ -265,13 +275,20 @@ struct Scope<'a> {
 
 impl<'a> Scope<'a> {
     fn new(config: &'a Value, args: &'a [String]) -> Result<Self> {
-        let [env, field, account, vault, item, targets @ ..] = args else {
+        // Keep --single in the binding. A truncated multi-target command
+        // must never silently turn into a valid one-target preflight.
+        let single = args.first().is_some_and(|s| s == "--single");
+        let [env, field, account, vault, item, targets @ ..] = &args[usize::from(single)..] else {
             bail!(STOP)
         };
         ensure!(
             valid_id(item)
                 && targets.len().is_multiple_of(6)
-                && (2..=LIMIT_TARGETS).contains(&(targets.len() / 6)),
+                && if single {
+                    targets.len() == 6
+                } else {
+                    (2..=LIMIT_TARGETS).contains(&(targets.len() / 6))
+                },
             STOP
         );
         let target =

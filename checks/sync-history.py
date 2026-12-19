@@ -1,4 +1,4 @@
-"""Exercise only local history reads, using synthetic v1/v2 journals in a private directory."""
+"""Exercise only local history reads, using synthetic v1/v2/v5 journals in a private directory."""
 import hashlib
 import json
 import os
@@ -14,17 +14,19 @@ assert __debug__ and os.getuid() != 0
 helper = Path(sys.argv[1]).resolve(strict=True)
 
 
-def create(root, archived):
+def create(root, archived, single=False):
     run = str(uuid.uuid4())
     targets = [dict(kind="github", action="create", state="1" * 64),
                dict(kind="cloudflare", action="replace", state="2" * 64)]
+    if single:
+        targets = targets[:1]
     if archived:
         for t in targets:
             t["receipt"] = "3" * 64
     journal = dict(run=run, binding="4" * 64, source="5" * 64, targets=targets,
-                   completed=2 if archived else 0, pending=not archived)
+                   completed=len(targets) if archived else 0, pending=not archived)
     digest = hashlib.sha256(json.dumps(journal, separators=(",", ":")).encode()).hexdigest()
-    data = dict(version=2 if archived else 1, checksum=digest, journal=journal)
+    data = dict(version=5 if single else (2 if archived else 1), checksum=digest, journal=journal)
     path = root / (f".devkey-sync-{run}.json" if archived else ".devkey-sync.json")
     path.write_text(json.dumps(data))
     path.chmod(0o600)
@@ -91,8 +93,22 @@ with tempfile.TemporaryDirectory() as temp:
         report = check(project, False)
         assert report["activeRun"] == current and report["uncertain"] == 1
         assert [row["run"] for row in report["runs"]] == [current, archived]
+        one = create(project, True, single=True)
+        report = check(project, False)
+        assert report["completed"] == 2 and report["uncertain"] == 1
+        row, = [row for row in report["runs"] if row["run"] == one]
+        assert row["recordedReceipts"] == len(row["targets"]) == 1
+        assert row["targets"][0]["state"] == "metadata-confirmed"
+        path = project / f".devkey-sync-{one}.json"
+        valid = path.read_text()
+        old = json.loads(valid)
+        old["version"] = 2
+        path.write_text(json.dumps(old))
+        check(project, False, False)
+        path.write_text(valid)
         (project / f".devkey-sync-{archived}.json").chmod(0o644)
         check(project, False, False)
+        print("Verified single-target v5 history alongside v1/v2 and refused a downgraded record.")
         print("Verified sync history across archived and uncertain runs, redaction and unsafe files.")
     else:
         check(project, False, False)

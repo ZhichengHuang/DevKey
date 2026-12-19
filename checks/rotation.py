@@ -95,7 +95,7 @@ def run(helper, root, case, picked):
     assert len(targets) == expected_count
     positions = sum(len(names) for group in picked.values() for names in group.values())
     manual = field != PRIMARY or config["rotation"][field]["rotator"] == "manual"
-    supported = (manual and config["backend"] == "1password" and 2 <= positions <= 8
+    supported = (manual and config["backend"] == "1password" and 1 <= positions <= 8
                  and all(len(names) == len(set(map(str.upper, names)))
                          for names in picked.get("cloudflare", {}).values()))
     assert plan["syncLayout"] == dict(positions=positions, supported=supported)

@@ -1,6 +1,7 @@
 use super::super::tests::{Fake, ID, OLD, target};
 use super::*;
 mod rotation;
+mod single;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -161,11 +162,24 @@ fn sync_run_fixture_child() {
     );
     let mode = std::env::var("DEVKEY_SYNTHETIC_STEP").unwrap();
     let (cfg, _) = active().unwrap();
+    let (one, mode) = if let Some(step) = mode.strip_prefix("gh-one-") {
+        (Some("github"), step)
+    } else if let Some(step) = mode.strip_prefix("cf-one-") {
+        (Some("cloudflare"), step)
+    } else {
+        (None, mode.as_str())
+    };
     let bindings = mode.starts_with("bindings-");
     let mode = mode.trim_start_matches("bindings-");
     let aliases = mode.starts_with("aliases-");
     let mode = mode.trim_start_matches("aliases-").to_owned();
-    let mut a = if aliases || cfg["targets"].get("cloudflare").is_none() {
+    let run = std::env::var("DEVKEY_SYNTHETIC_RUN").unwrap();
+    if mode.starts_with("rotate-") {
+        return finish(rotation::step(&mode, &run));
+    }
+    let mut a = if let Some(kind) = one {
+        single::selection(kind)
+    } else if aliases || cfg["targets"].get("cloudflare").is_none() {
         alias_args(cfg["targets"].get("cloudflare").is_some())
     } else {
         args()
@@ -202,7 +216,6 @@ fn sync_run_fixture_child() {
     if changed {
         op.reads.set(1);
     }
-    let run = std::env::var("DEVKEY_SYNTHETIC_RUN").unwrap();
     let pos = std::env::var("DEVKEY_SYNTHETIC_INDEX").unwrap();
     let site = |entry: &Selection, j: Option<&Journal>| {
         let mut prompts = 0;
@@ -251,7 +264,6 @@ fn sync_run_fixture_child() {
         )
     };
     let response = match mode.as_str() {
-        m if m.starts_with("rotate-") => rotation::step(m, &run),
         "start-linked" | "start-manual" => {
             scope.start(&op, Some((&run, mode == "start-manual")), |e| site(e, None))
         }
@@ -352,6 +364,10 @@ fn sync_run_fixture_child() {
     if changed {
         assert_eq!(op.reads.get(), 1);
     }
+    finish(response);
+}
+
+fn finish(response: Result<Value>) {
     if let Ok(report) = response {
         println!("SYNTHETIC_RECEIPT {report}");
     } else {

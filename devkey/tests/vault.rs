@@ -655,7 +655,7 @@ impl Project {
 fn rotation_alias_layout_counts_names_and_rejects_unsupported_automatic_links() {
     let p = Project::new();
     let mut config = rotation_config();
-    for (count, supported) in [(3, true), (2, true), (1, false), (8, true), (9, false)] {
+    for (count, supported) in [(3, true), (2, true), (1, true), (8, true), (9, false)] {
         if count != 3 {
             let mut mapping = json!({});
             for n in 1..=count {
@@ -670,7 +670,7 @@ fn rotation_alias_layout_counts_names_and_rejects_unsupported_automatic_links() 
             json!({"positions":count,"supported":supported})
         );
     }
-    for (count, supported) in [(1, false), (2, true), (8, true), (9, false)] {
+    for (count, supported) in [(1, true), (2, true), (8, true), (9, false)] {
         let mut mapping = json!({});
         for n in 1..=count {
             mapping[format!("CF_{n}")] = json!("KEY_NAME");
@@ -969,6 +969,8 @@ fn sync_run_rejects_noninteractive_workflows_without_writing_records() {
     let config = fs::read(p.0.join("shipkey.json")).unwrap();
     for args in [
         vec!["sync-run", "start", "dev", "KEY_NAME"],
+        vec!["sync-run", "start", "--single", "dev", "KEY_NAME"],
+        vec!["sync-run", "send", "id", "1", "--single", "dev", "KEY_NAME"],
         vec!["sync-run", "send", "id", "1"],
         vec!["sync-run", "start-rotation", "rotation", "dev", "KEY_NAME"],
         vec![

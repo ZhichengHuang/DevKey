@@ -340,3 +340,36 @@ fn sync_run_rotation_checks_all_worker_receipts_against_the_last_deployment() {
     );
     assert_eq!(p.sent("bindings"), 2);
 }
+
+#[test]
+fn sync_run_single_rotation_requires_full_coverage_and_current_receipt() {
+    let p = Project::new();
+    let rid = p.saved();
+    p.call("gh-one-start-linked", &rid, 0, 26);
+    assert!(!p.0.join(super::FILE).exists());
+    for (prefix, kind, excluded, drift) in [
+        ("gh-one", "github", "cloudflare", "record-updated"),
+        ("cf-one", "cloudflare", "github", "record-deployment-drift"),
+    ] {
+        let p = Project::new();
+        let mut cfg = configured();
+        cfg["targets"].as_object_mut().unwrap().remove(excluded);
+        let rid = p.begin(&cfg, false);
+        p.call("rotate-saved", &rid, 0, 0);
+        let call = |step: &str, id: &str, code| p.call(&format!("{prefix}-{step}"), id, 1, code);
+        let start = call("start-linked", &rid, 0);
+        let run = start["run"].as_str().unwrap();
+        let before = p.rotation();
+        call("record-blocked", run, 26);
+        call("send", run, 0);
+        assert_eq!(call(drift, run, 0)["rotationRecorded"], false);
+        assert_eq!(p.rotation(), before);
+        assert_eq!(call("record-ok", run, 0)["rotationRecorded"], true);
+        assert_eq!(
+            p.rotation()["journal"]["steps"],
+            json!(["saved", "target-1"])
+        );
+        call("record-blocked", run, 26);
+        assert_eq!(p.sent(kind), 1);
+    }
+}

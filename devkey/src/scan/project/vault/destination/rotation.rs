@@ -154,7 +154,7 @@ impl Scope {
     fn supports_link(&self) -> bool {
         self.backend == Backend::Op
             && !self.immediate
-            && (2..=8).contains(&self.sync_positions())
+            && (1..=8).contains(&self.sync_positions())
             && self.targets.iter().all(|t| {
                 t.kind == Target::GitHub
                     || t.names

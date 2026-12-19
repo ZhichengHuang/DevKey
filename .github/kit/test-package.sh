@@ -587,6 +587,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::batch::tests::sync_run_worker_chain_rejects_split_preflight_drift_and_replay \
       scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_checks_all_worker_receipts_against_the_last_deployment \
       scan::project::vault::op::replace::worker::tests::sync_run_worker_create_then_replace_preserves_preceding_binding \
+      scan::project::vault::op::replace::batch::tests::single::sync_run_single_requires_explicit_opt_in_and_exactly_one_destination \
+      scan::project::vault::op::replace::batch::tests::single::sync_run_single_archives_and_reviews_both_destinations_without_replay \
+      scan::project::vault::op::replace::batch::tests::single::sync_run_single_lost_and_interrupted_submissions_stay_uncertain \
+      scan::project::vault::op::replace::batch::tests::single::sync_run_single_rejects_legacy_versions_and_incomplete_receipts \
+      scan::project::vault::op::replace::batch::tests::rotation::sync_run_single_rotation_requires_full_coverage_and_current_receipt \
       scan::project::vault::op::replace::batch::tests::sync_run_requires_distinct_explicit_destinations_for_one_source \
       scan::project::vault::op::replace::batch::tests::sync_run_resumes_only_the_next_target_and_archives_without_replacement \
       scan::project::vault::op::replace::batch::tests::sync_run_crashes_and_lost_replies_require_deliberate_abandonment \

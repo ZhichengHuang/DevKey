@@ -2,7 +2,7 @@
 
 这是 [ShipKey sync](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/targets/github.ts) 的部分 Rust 实现。只用于本人管理的独立私有测试仓库和虚构值。**create 与 replace 会写入真实的仓库级 Actions secret，具有权限的工作流可使用它，直到你删除或替换。** 请使用没有协作者、工作流或第三方自动化的空仓库。不要用于生产。公开的 DevKey 仓库会被拒绝。
 
-只核对配置可用[本地名称检查](destinations.md)。以下命令不经过 Codex、手机、特权服务或 DevKey 云端。Mac 普通用户须在可信终端中操作，不支持重定向。终端检测无法证明操作者在 Mac 前。不要在远程控制、录制、共享或自动化会话中使用。名称与 ID 会出现在进程参数和历史中。多个目标可用[分步同步](sync-run.md)。
+只核对配置可用[本地名称检查](destinations.md)。以下命令不经过 Codex、手机、特权服务或 DevKey 云端。Mac 普通用户须在可信终端中操作，不支持重定向。终端检测无法证明操作者在 Mac 前。不要在远程控制、录制、共享或自动化会话中使用。名称与 ID 会出现在进程参数和历史中。需要留存回执时，请在写入前改用[单目标同步与历史](sync-run.md#单目标同步与历史)。下方直接写入命令不会生成任务记录。多个目标可用[分步同步](sync-run.md)。
 
 ## 准备
 
