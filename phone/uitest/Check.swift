@@ -16,9 +16,18 @@ func recognize(_ languages: [String]) throws -> String {
 }
 
 let text = try recognize(["zh-Hans", "en-US"]) + "\n" + recognize(["en-US"])
-guard text.contains("mac.example.org"),
-      text.contains("3216-B813-4776-254B-CA9E-062A")
-else {
-    print("Missing pairing host or fingerprint in the visible review")
-    exit(1)
+if CommandLine.arguments.dropFirst(2).first == "build-id" {
+    let digits = text.filter { $0.isNumber }
+    guard digits.contains("86752463283746594765283962594837") else {
+        print("Missing development build ID in the visible connection settings")
+        exit(1)
+    }
+    print("Verified all four synthetic development build ID groups in the simulator.")
+} else {
+    guard text.contains("mac.example.org"),
+          text.contains("3216-B813-4776-254B-CA9E-062A")
+    else {
+        print("Missing pairing host or fingerprint in the visible review")
+        exit(1)
+    }
 }

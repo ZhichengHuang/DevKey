@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 mod account;
 mod alerts;
+mod build_id;
 mod confirmation;
 use devkey_protocol::{pairing::ReviewLink, receipt};
 mod overview;
@@ -1182,8 +1183,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     },
                 ))
         };
-        view()
-            .gap_2()
+        let mut panel = view().gap_2();
+        if let Some(id) = build_id::current() {
+            panel = panel.child(build_id::card(id));
+        }
+        panel
             .child(when(
                 move || book.with(|b| !b.all().is_empty()),
                 move || {

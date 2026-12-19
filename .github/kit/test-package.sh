@@ -64,6 +64,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       installed_check_never_accepts_an_alternate_app_or_exposes_invalid_inputs \
       blocked_preflight_is_machine_readable_private_and_never_builds \
       ios_install_rejects_external_inputs_and_noninteractive_use_before_building \
+      ios::tests::development_build_id_is_fresh_preserved_and_cannot_be_preassigned \
+      build_id::tests::only_a_canonical_local_build_id_can_be_shown \
+      build_id::tests::development_id_card_preserves_all_four_groups_without_actions \
       ios::install::tests::core_device_requires_unique_paired_udid_and_unambiguous_identifier \
       ios::install::tests::only_development_team_and_explicit_phone_are_eligible \
       ios::install::tests::install_never_runs_on_cancel_expiry_or_changed_selection \

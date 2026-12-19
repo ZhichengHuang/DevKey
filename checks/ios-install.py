@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import select
 import shutil
 import subprocess
@@ -90,7 +91,7 @@ fn main()->Result<()> {
     return target / "debug" / "devkey-xtask", tools
 
 
-def check(exe, tools, tmp, name):
+def check(exe, tools, tmp, name, seen):
     base = tmp / name
     (base / "project" / "phone").mkdir(parents=True)
     (base / "build").mkdir()
@@ -138,12 +139,19 @@ def check(exe, tools, tmp, name):
         stderr=subprocess.PIPE,
     )
     try:
-        early = name in ["simulator", "duplicate", "wrong-leaf"]
+        early = name in ["simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
         assert select.select([proc.stderr], [], [], 15)[0], "test coordinator did not reach prompt"
         first = proc.stderr.readline()
         if not early:
             assert b"INSTALL" in first, (name, first)
             app = base / "build" / "verify" / "Payload" / "DevKey.app"
+            plist = app / "Info.plist"
+            info = plistlib.loads(plist.read_bytes())
+            marker = info["DevKeyDevelopmentBuildID"]
+            assert re.fullmatch(r"[A-F0-9]{8}(-[A-F0-9]{8}){3}", marker)
+            if name == "changed-id":
+                info["DevKeyDevelopmentBuildID"] = ("B" if marker[0] == "A" else "A") + marker[1:]
+                plist.write_bytes(plistlib.dumps(info))
             if name == "changed-app":
                 (app / "DevKey").write_bytes(b"changed")
             if name == "changed-embedded":
@@ -171,6 +179,9 @@ def check(exe, tools, tmp, name):
             "simulator": 0,
             "duplicate": 1,
             "wrong-leaf": 5,
+            "preassigned-id": 2,
+            "missing-id": 5,
+            "changed-id": 7,
             "cancel": 5,
             "changed-profile": 5,
             "replaced": 6,
@@ -179,8 +190,13 @@ def check(exe, tools, tmp, name):
             "changed-app": 7,
         }
         assert events == sequence[: expected.get(name, len(sequence))], (name, events)
+        ids = [line for line in out.splitlines() if line.startswith(b"Development build ID: ")]
         if early:
-            assert b"INSTALL" not in err
+            assert b"INSTALL" not in err and not ids
+        else:
+            assert ids == [b"Development build ID: " + marker.encode()]
+            assert marker not in seen
+            seen.add(marker)
         assert b"panicked" not in err and b"Traceback" not in err
         assert (proc.returncode == 0) == (name == "ok"), (name, err)
         assert (b"Xcode confirmed installation" in out) == (name == "ok")
@@ -201,12 +217,16 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="devkey-iphone-") as directory:
         tmp = Path(directory).resolve()
         exe, tools = build(Path(__file__).resolve().parents[1], tmp)
+        seen = set()
         for case in [
             "ok",
             "cancel",
             "simulator",
             "duplicate",
             "wrong-leaf",
+            "preassigned-id",
+            "missing-id",
+            "changed-id",
             "replaced",
             "disconnect",
             "changed-app",
@@ -216,5 +236,5 @@ if __name__ == "__main__":
             "broken-receipt",
             "failed-exit",
         ]:
-            check(exe, tools, tmp, case)
-    print("Verified 13 isolated iPhone installation scenarios with synthetic Xcode tools.")
+            check(exe, tools, tmp, case, seen)
+    print("Verified 16 isolated iPhone installation scenarios with synthetic Xcode tools.")

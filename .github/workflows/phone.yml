@@ -83,12 +83,28 @@ jobs:
           shot="$(find "$containers" -name DevKey-Pairing.png -type f)"
           cp "$shot" DevKey-Pairing.png
           xcrun swift "$root/Check.swift" DevKey-Pairing.png
+          # A disposable copy only. Exercise NSBundle's real metadata path
+          # without a developer certificate or a test hook in the app.
+          tmp="$(mktemp -d "$RUNNER_TEMP/build-id.XXXXXXXX")"
+          ditto DevKey.app "$tmp/DevKey.app"
+          plutil -insert DevKeyDevelopmentBuildID -string 86752463-28374659-47652839-62594837 "$tmp/DevKey.app/Info.plist"
+          codesign --force --sign - --timestamp=none "$tmp/DevKey.app"
+          codesign --verify --strict --deep "$tmp/DevKey.app"
+          xcrun simctl terminate "$udid" dev.devkey.phone
+          xcrun simctl install "$udid" "$tmp/DevKey.app"
+          xcrun simctl launch "$udid" dev.devkey.phone
+          sleep 8
+          xcrun simctl io "$udid" screenshot DevKey-BuildID.png
+          xcrun swift "$root/Check.swift" DevKey-BuildID.png build-id
+          shasum -a 256 -c SHA256SUMS
       - name: Preserve a failed review for diagnosis
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: Pairing-diagnostics
-          path: dist/ios-simulator-*/DevKey-Pairing.png
+          path: |
+            dist/ios-simulator-*/DevKey-Pairing.png
+            dist/ios-simulator-*/DevKey-BuildID.png
           if-no-files-found: ignore
           retention-days: 1
       - name: Archive simulator app and verified screens
@@ -100,6 +116,7 @@ jobs:
             dist/ios-simulator-*/SHA256SUMS
             dist/ios-simulator-*/DevKey-Simulator.png
             dist/ios-simulator-*/DevKey-Pairing.png
+            dist/ios-simulator-*/DevKey-BuildID.png
           retention-days: 7
           if-no-files-found: error
           compression-level: 0

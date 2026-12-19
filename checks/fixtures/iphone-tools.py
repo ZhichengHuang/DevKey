@@ -54,12 +54,16 @@ elif exe == "nsh":
         NSFaceIDUsageDescription="test",
         CFBundleURLTypes=[dict(CFBundleURLSchemes=["devkey-pair"], CFBundleURLName=bundle)],
     )
+    if case == "preassigned-id":
+        info["DevKeyDevelopmentBuildID"] = "PRIVATE_TEST_PREASSIGNED"
     (app / "Info.plist").write_bytes(plistlib.dumps(info))
 elif exe == "lipo":
     assert args[-2:] == ["-verify_arch", "arm64"]
 elif exe == "codesign":
     if args[0] == "--force":
         assert "--entitlements" in args
+        info = plistlib.loads((Path(args[-1]) / "Info.plist").read_bytes())
+        assert "DevKeyDevelopmentBuildID" in info
         event("sign")
     elif "--extract-certificates" in args:
         Path("codesign0").write_bytes(b"other" if case == "wrong-leaf" else leaf)
@@ -74,6 +78,11 @@ elif exe == "ditto":
     else:
         assert args[0] == "-x"
         shutil.copytree(base / "build" / "Payload", Path(args[-1]) / "Payload")
+        if case == "missing-id":
+            path = Path(args[-1]) / "Payload" / "DevKey.app" / "Info.plist"
+            info = plistlib.loads(path.read_bytes())
+            del info["DevKeyDevelopmentBuildID"]
+            path.write_bytes(plistlib.dumps(info))
 elif exe == "xcrun":
     assert not any(k.startswith("DEVKEY_") for k in os.environ)
     if args[0] == "xcdevice":

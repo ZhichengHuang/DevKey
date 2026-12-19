@@ -212,7 +212,7 @@ xcrun simctl install booted PhonePreview/DevKey.app
 xcrun simctl launch booted dev.devkey.phone
 ```
 
-3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。按 source/docs/apple.md 配置本机环境后，先在 source 目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check`，确认开发身份、有效期和目标设备，可选 ios 模式只生成 IPA。需要直接安装时，按 source/docs/apple.md 的「从终端安装到指定 iPhone」设置五个变量并运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- ios-install`。确认前核对手机和 Bundle ID，避免覆盖其他应用。本包没有开发描述文件、证书或可安装到真机的 IPA。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。独立校验只限测试池，生产网关不得信任临时测试公钥。
+3. 真机联调需在开发者 Mac 本地签名，参见 source/docs/apple.md、install.md、bridge.md 与 devices.md。请将证书私钥留在钥匙串。按 source/docs/apple.md 配置本机环境后，先在 source 目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- ios-check`，确认开发身份、有效期和目标设备，可选 ios 模式只生成 IPA。需要直接安装时，按 source/docs/apple.md 的「从终端安装到指定 iPhone」设置五个变量并运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- ios-install`。确认前核对手机和 Bundle ID，避免覆盖其他应用。安装后对照 Mac 的 Development build ID 与手机「连接设置」里的四组开发包编号。安装回执丢失时先按 source/docs/apple.md 复查。编号不能代替配对指纹。本包没有开发描述文件、证书或可安装到真机的 IPA。测试网关的手机审批、签发、续期与撤销参见 source/docs/grants.md。独立校验只限测试池，生产网关不得信任临时测试公钥。
 
 准备系统策略时，先按 source/docs/install.md 的「安装前核对系统权限」在私有目录运行 `review-policy`。它不需要管理员密码，不会启动服务或操作网络。核对手机指纹、目标、审批上限及文件摘要。也可按「首次安装已审查的策略」使用 pack-policy 和 verify-policy 离线核对私有副本。上面的 policy 测试使用临时公钥和模拟目标。请勿对预览包使用 sudo。install-policy 仅供管理员在已核验的正式版中首次安装，系统服务另外批准。正式安装后，普通用户应按同一文档的「用已审查的摘要生成配置」运行 --system codex-config --reviewed，确认实际加载的策略与审核记录一致。该步骤需要已签名并完成安装的系统版。
 

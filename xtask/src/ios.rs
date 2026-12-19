@@ -424,7 +424,60 @@ fn sign_and_archive(dir: &Path, identity: &str, rights: &Value) -> Result<PathBu
     Ok(restored)
 }
 
-pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<()> {
+// A local visual comparison after a lost installation receipt. The ID is
+// public metadata, never a credential, device identifier or approval signal.
+const BUILD_KEY: &str = "DevKeyDevelopmentBuildID";
+
+fn verify_build_id(app: &Path, expected: Option<&str>) -> Result<()> {
+    let info = Value::from_file(app.join("Info.plist"))?;
+    let stored = info
+        .as_dictionary()
+        .context("invalid Info.plist")?
+        .get(BUILD_KEY);
+    ensure!(
+        match expected {
+            Some(id) => stored.and_then(Value::as_string) == Some(id),
+            None => stored.is_none(),
+        },
+        "unexpected development build ID"
+    );
+    Ok(())
+}
+
+fn stamp(app: &Path) -> Result<String> {
+    use std::{io::Read, os::unix::fs::MetadataExt};
+    let path = app.join("Info.plist");
+    let meta = fs::symlink_metadata(&path)?;
+    ensure!(
+        meta.is_file() && meta.nlink() == 1 && fs::canonicalize(app)? == app,
+        "unexpected device plist location"
+    );
+    let mut plist = Value::from_file(&path)?;
+    let dict = plist.as_dictionary_mut().context("invalid Info.plist")?;
+    ensure!(
+        !dict.contains_key(BUILD_KEY),
+        "unexpected preassigned build ID"
+    );
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let id = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|part| format!("{:08X}", u32::from_be_bytes(*part)))
+        .collect::<Vec<_>>()
+        .join("-");
+    dict.insert(BUILD_KEY.into(), id.clone().into());
+    let temporary = app.join(".devkey-plist.tmp");
+    let mut out = fs::File::create_new(&temporary)?;
+    plist.to_writer_binary(&mut out)?;
+    out.sync_all()?;
+    fs::rename(temporary, path)?;
+    verify_build_id(app, Some(&id))?;
+    Ok(id)
+}
+
+pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<Option<String>> {
     let mut cmd = Command::new("nsh");
     for name in [
         "DEVKEY_IOS_UDID",
@@ -442,8 +495,9 @@ pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<()> {
         let app = dir.join("DevKey.app");
         inspect(&app, "dev.devkey.phone", false)?;
         verify(&app)?;
+        verify_build_id(&app, None)?;
         println!("{}", app.display());
-        return Ok(());
+        return Ok(None);
     };
     // Native Shell 0.9 signs with all grants from the profile by default.
     // Let it build the device app, then sign only our explicit rights.
@@ -458,9 +512,16 @@ pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<()> {
         !app.join("embedded.mobileprovision").try_exists()?,
         "unexpected embedded profile"
     );
+    let build_id = if d.plan.kind == "development" {
+        Some(stamp(&app)?)
+    } else {
+        verify_build_id(&app, None)?;
+        None
+    };
     fs::write(app.join("embedded.mobileprovision"), &d.profile)?;
     let restored = sign_and_archive(dir, &d.identity, &d.plan.rights)?;
     inspect(&restored, &d.settings.id, true)?;
+    verify_build_id(&restored, build_id.as_deref())?;
     ensure!(
         fs::read(restored.join("embedded.mobileprovision"))? == d.profile,
         "embedded profile mismatch"
@@ -483,7 +544,10 @@ pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<()> {
     let ipa = dir.join("DevKey.ipa");
     fs::rename(dir.join("candidate.ipa"), &ipa)?;
     println!("Verified {} IPA: {}", d.plan.kind, ipa.display());
-    Ok(())
+    if let Some(id) = &build_id {
+        println!("Development build ID: {id}");
+    }
+    Ok(build_id)
 }
 
 #[cfg(test)]

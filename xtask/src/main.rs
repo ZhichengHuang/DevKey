@@ -243,7 +243,7 @@ fn main() -> Result<()> {
             &dir,
             device.context("missing development signing")?,
         ),
-        _ => ios::package(&root, &dir, device.as_ref()),
+        _ => ios::package(&root, &dir, device.as_ref()).map(|_| ()),
     }
 }
 

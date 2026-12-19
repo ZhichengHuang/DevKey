@@ -14,8 +14,7 @@ const XCRUN: &str = "/usr/bin/xcrun";
 const TARGET: &str =
     "Unlock and pair the selected iPhone. Check the exact Identifier and Developer Mode in Xcode.";
 const CHANGED: &str = "Phone, profile or verified app changed. Installation cancelled.";
-const UNCERTAIN: &str =
-    "Install could not be confirmed. Inspect Installed Apps in Xcode before retrying.";
+const UNCERTAIN: &str = "Install could not be confirmed. Compare the development build ID in DevKey and inspect Installed Apps in Xcode before retrying.";
 
 pub(crate) fn ready() -> Result<()> {
     ensure!(
@@ -253,7 +252,7 @@ fn perform(
 pub(crate) fn build_and_install(root: &Path, dir: &Path, device: Device) -> Result<()> {
     let udid = target(&device)?;
     let selected = resolve(dir, udid)?;
-    package(root, dir, Some(&device))?;
+    let build_id = package(root, dir, Some(&device))?.context(CHANGED)?;
     let app = dir.join("verify/Payload/DevKey.app");
     let verified = hash(&app)?;
     let bundle = &device.settings.id;
@@ -276,6 +275,7 @@ pub(crate) fn build_and_install(root: &Path, dir: &Path, device: Device) -> Resu
                 CHANGED
             );
             verify(&app)?;
+            verify_build_id(&app, Some(&build_id)).context(CHANGED)?;
             ensure!(
                 hash(&app)? == verified && SystemTime::now() < device.plan.expires,
                 CHANGED
@@ -291,7 +291,7 @@ pub(crate) fn build_and_install(root: &Path, dir: &Path, device: Device) -> Resu
         bundle,
     )?;
     println!(
-        "Xcode confirmed installation of {bundle}. Open DevKey on the iPhone to check launch and pairing."
+        "Xcode confirmed installation of {bundle}. Compare the development build ID in DevKey on this iPhone before pairing."
     );
     Ok(())
 }

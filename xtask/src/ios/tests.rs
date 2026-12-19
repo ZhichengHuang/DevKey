@@ -195,10 +195,12 @@ fn apple_archive_round_trip_preserves_signed_entitlements() -> Result<()> {
         contents.join("Info.plist"),
         include_bytes!("../../Info.plist"),
     )?;
+    let id = stamp(&contents.canonicalize()?)?;
     let mut test = Dictionary::new();
     test.insert(DEBUG.into(), false.into());
     let restored = sign_and_archive(&dir, "-", &Value::Dictionary(test))?;
     assert!(restored.join("Contents/MacOS/DevKey").is_file());
+    verify_build_id(&restored.join("Contents"), Some(&id))?;
     fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -228,5 +230,49 @@ fn push_requires_explicit_matching_environment_and_profile() -> Result<()> {
         distribution.rights.as_dictionary().unwrap()["aps-environment"].as_string(),
         Some("production")
     );
+    Ok(())
+}
+
+#[test]
+fn development_build_id_is_fresh_preserved_and_cannot_be_preassigned() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let dir = env::temp_dir().join(format!(
+        "dk-id-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&dir)?;
+    let app = dir.canonicalize()?;
+    let path = app.join("Info.plist");
+    let mut first = None;
+    for _ in 0..2 {
+        let mut original = Value::from_reader_xml(include_bytes!("../../Info.plist").as_slice())?;
+        original.to_file_xml(&path)?;
+        verify_build_id(&app, None)?;
+        let id = stamp(&app)?;
+        assert!(
+            id.len() == 35
+                && id.split('-').all(|s| s.len() == 8
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)))
+        );
+        assert!(verify_build_id(&app, first.as_deref()).is_err());
+        assert!(stamp(&app).is_err());
+        verify_build_id(&app, Some(&id))?;
+        original
+            .as_dictionary_mut()
+            .unwrap()
+            .insert(BUILD_KEY.into(), id.clone().into());
+        assert_eq!(original, Value::from_file(&path)?);
+        first = Some(id);
+    }
+    let old = app.join("old.plist");
+    fs::rename(&path, &old)?;
+    symlink(&old, &path)?;
+    assert!(stamp(&app).is_err());
+    fs::remove_file(&path)?;
+    fs::hard_link(&old, &path)?;
+    assert!(stamp(&app).is_err());
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

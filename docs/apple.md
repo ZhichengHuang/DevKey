@@ -112,10 +112,28 @@ cargo run --locked --manifest-path xtask/Cargo.toml -- ios-install
 1. Rust 工具要求 Apple Development 身份、明确的团队和包含指定手机的描述文件。它在 xcdevice 核实该设备是可用的实体 iPhone，再用 devicectl 核对同一 UDID 仅匹配一台已配对设备。不会按名称或列表位置选择，不接收外部安装包、管道输入或免确认参数。
 2. 生成并核验开发 IPA 后，终端显示 Bundle ID 和目标设备标识末六位。请在 Xcode 的 Devices and Simulators 核对完整的 Identifier、所属团队与要替换的应用。确认无误后 120 秒内输入 `INSTALL` 并回车。其他输入取消。不要在确认期间切换 Xcode、手机或描述文件。
 3. 确认后工具复查签名身份、团队、描述文件、有效期、设备标识、应用签名和可执行文件的 SHA-256。检查均通过才用 devicectl 安装本次从 IPA 解包并复核的应用。只尝试一次。成功需要 Xcode 命令正常返回并在 JSON 回执中恰好列出一个符合预期的 Bundle ID。
-4. **未确认结果时先查手机和 Xcode 的 Installed Apps。** 超时、断线或 Xcode 回执格式变化时，应用可能已经安装。不要直接重复执行或删除旧应用。确认尚未安装后再排查签名和连接。若命令在提交前取消，已生成的开发包仍会留在本地。devicectl 报告在读取后清理，意外中断时请按私密数据对待 dist 目录。
+4. **未确认结果时先[核对开发包编号](#核对开发包编号)和 Xcode 的 Installed Apps。** 超时、断线或 Xcode 回执格式变化时，应用可能已经安装。不要直接重复执行或删除旧应用。确认尚未安装后再排查签名和连接。若命令在提交前取消，已生成的开发包仍会留在本地。devicectl 报告在读取后清理，意外中断时请按私密数据对待 dist 目录。
 5. 安装完成后在手机手动打开 DevKey，检查能否复制配对公钥。升级时先对照原指纹，按[更换手机](devices.md)处理任何不符。按[真机联调](paired.md)验证拒绝、批准、撤销和恢复。此命令不会自动启动应用、创建配对、开通推送或修改 Mac 网络。
 
 自动化使用构造的开发身份、设备列表和回执检查拒绝路径。Mac 托管运行器只核对 devicectl 的帮助参数。仍需在实际开发者账户、Xcode 和 iPhone 上验证安装、覆盖升级与中断恢复。
+
+#### 核对开发包编号
+
+使用 Apple Development 身份执行 `ios` 或 `ios-install` 时，工具会在签名前生成随机的 128 位编号，写入本次应用的 Info.plist。解包并核验后，终端在 `Verified development IPA` 下方输出 `Development build ID`。每次重新打包都会更换编号，包括从同一提交再次构建。应用版本号和 Bundle ID 可以不变。
+
+1. 在安装前记下四组各八位的编号。使用 `ios-install` 时，提交前会再次核对编号。出现断线、超时或回执错误时，保留本次 dist 输出，先不要重装。
+2. 在目标 iPhone 上打开 DevKey。首次使用时看连接页面顶部，已有配对时点「连接设置」。按从左至右、从上到下的顺序比较「开发包编号」的四组字符，忽略中间的换行。
+3. 四组一致说明正在运行的应用显示本次包的编号。仍需核对 Xcode 的 Installed Apps、设备和团队。若编号不同、缺失或应用无法启动，保持结果为未确认，先检查是否仍是旧版。不要据此删除应用或丢弃已有配对。
+4. 若终端记录丢失，可用下面的只读命令检查本次私有输出目录。将示例路径替换为当时的目录，使用 `ios` 打包时目录名以 `ios-` 开头。不能确定是哪次构建时，不要按时间猜测。
+
+```sh
+build_dir="dist/ios-install-本次时间戳"
+app="$build_dir/verify/Payload/DevKey.app"
+/usr/bin/codesign --verify --deep --strict "$app" &&
+  /usr/bin/plutil -extract DevKeyDevelopmentBuildID raw "$app/Info.plist"
+```
+
+编号是公开的构建标记，不包含设备号或凭据。它不能证明签名者身份、设备可信性、安装回执送达或审批有效。配对和更新后仍要独立核对手机公钥与 Mac 连接指纹。模拟器归档、分发包和旧版本没有本项标记。自动化额外给一份临时模拟器副本加入虚构编号，重新临时签名并在界面上核对，原始模拟器压缩包保持不变。
 
 #### 在 Linux 复测安装流程
 
@@ -126,7 +144,7 @@ cargo fetch --locked --manifest-path xtask/Cargo.toml
 python3 -I checks/ios-install.py
 ```
 
-[安装流程测试](../checks/ios-install.py)在独立临时目录编译 Rust 安装模块的测试副本。用[虚构的外部工具响应](../checks/fixtures/iphone-tools.py)替换 Xcode、签名及打包命令，直接调用安装流程，不调用正式的命令行入口。13 个场景检查操作顺序、申请取消、选错设备、确认期间换机或掉线、描述文件和应用被替换、回执不符、工具出错和脱敏。只有模拟提交已发生的场景才允许一次安装调用。测试不使用证书、手机或真实 IPA，不能证明特定 Xcode 版本会返回符合预期的设备和安装信息。
+[安装流程测试](../checks/ios-install.py)在独立临时目录编译 Rust 安装模块的测试副本。用[虚构的外部工具响应](../checks/fixtures/iphone-tools.py)替换 Xcode、签名及打包命令，直接调用安装流程，不调用正式的命令行入口。16 个场景检查开发包编号预置、归档后缺失、确认期间变化、操作顺序、申请取消、选错设备、确认期间换机或掉线、描述文件和应用被替换、回执不符、工具出错和脱敏。只有模拟提交已发生的场景才允许一次安装调用。测试不使用证书、手机或真实 IPA，不能证明特定 Xcode 版本会返回符合预期的设备和安装信息。
 
 #### 打包与安装
 
