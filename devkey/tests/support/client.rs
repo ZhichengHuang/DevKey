@@ -300,16 +300,9 @@ pub fn check_events(events: &[Value], id: &str, wake: bool) -> bool {
             .all(|((key, event), row)| row["id"] == *key && row["event"] == *event)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Checkpoint {
-    Start,
-    Waiting,
-    Approved,
-    Performing,
-    Applied,
-    Revoked,
-    Finished,
-}
+#[path = "checkpoint.rs"]
+mod checkpoint;
+pub use checkpoint::Checkpoint;
 
 pub fn probe(
     tool: &mut Tool<'_>,

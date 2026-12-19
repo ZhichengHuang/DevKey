@@ -1,6 +1,6 @@
 //! Test-only evidence, never an authorization source. A lock indication is
 //! optional across OS versions. Only an explicit locked signal counts.
-use super::client::Checkpoint;
+use super::Checkpoint;
 use anyhow::{Context, Result, ensure};
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -264,6 +264,7 @@ impl Watch {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn checkpoint(&mut self, step: Checkpoint) -> bool {
         if step == Checkpoint::Start {
             return self.start().is_ok();
@@ -282,6 +283,7 @@ impl Watch {
         self.close(1)
     }
 
+    #[cfg(test)]
     pub(super) fn finish(self) -> Result<usize> {
         self.close(STEPS.len())
     }

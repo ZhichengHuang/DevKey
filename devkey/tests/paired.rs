@@ -3,6 +3,7 @@
 mod client;
 #[path = "support/locked.rs"]
 mod locked;
+use client::Checkpoint;
 use std::io::IsTerminal;
 
 #[test]
@@ -59,7 +60,7 @@ fn paired_preview() {
         assert_eq!(deployment["preview"], true);
         let mut sample = |step| watch.as_mut().is_some_and(|v| v.checkpoint(step));
         let monitor = if mode == "locked" {
-            Some(&mut sample as &mut dyn FnMut(client::Checkpoint) -> bool)
+            Some(&mut sample as &mut dyn FnMut(Checkpoint) -> bool)
         } else {
             None
         };
@@ -145,7 +146,6 @@ fn locked_readback_requires_one_restored_attempt_on_this_preview() {
 
 #[test]
 fn locked_probe_stops_before_effect_on_early_approval_or_missing_evidence() {
-    use client::Checkpoint;
     use serde_json::{Value, json};
     use std::{
         fs,

@@ -905,6 +905,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       checks::preflight_mismatch_stops_before_phone_or_cleanup; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  cargo test --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check | tee "$work/lock-tool.log"
+  grep -Fxq 'test tests::only_explicit_interactive_observation_by_the_login_user_is_eligible ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test tests::a_missing_baseline_never_prompts_and_failed_samples_are_private ... ok' "$work/lock-tool.log"
+  cargo build --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check
+  python3 -I .github/kit/check-lock-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
   for check in locked::locked_samples_require_same_session_continuity_and_order \
       locked::locked_worker_catches_breaks_between_synchronous_samples \
       locked_readback_requires_one_restored_attempt_on_this_preview \

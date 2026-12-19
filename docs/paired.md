@@ -157,13 +157,21 @@ cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib \
 
 ### 先独立检查锁屏标志
 
-在 Apple Silicon Mac 本机已登录的桌面，进入源码根目录，用普通用户的私人交互终端运行以下命令。需要 Rust 和 Xcode 命令行工具。此步不需要安装 DevKey、运行 Codex 或连接手机。保持现有锁屏保护，接通电源，勿合盖、注销或切换用户。
+在 Apple Silicon Mac 本机已登录的桌面，用普通用户的私人交互终端选择以下任一方式。此步不需要安装 DevKey、运行 Codex 或连接手机。保持现有锁屏保护，接通电源，勿合盖、注销或切换用户。
+
+**直接使用工具包**。从同一提交的 DevKey preview kit 工作流单独下载 DevKey-Tools-macOS-arm64 构件。按[工具包说明](../.github/kit/MAC-TOOLS.md)核对归档和临时签名后，在工具目录运行以下命令。请勿使用 sudo、管道或重定向。如果系统禁止运行，请保留安全设置，使用源码方式。
+
+```sh
+./devkey-lock-check observe
+```
+
+**从源码运行**。需要 Rust 和 Xcode 命令行工具。进入源码根目录运行原有的独立预检测试。两种方式共用同一份[锁屏采样代码](../devkey/tests/support/locked.rs)。
 
 ```sh
 DEVKEY_PAIRED_TEST=lock-check cargo test --locked --manifest-path devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
 ```
 
-等到终端显示预检提示，在 45 秒内按 Control + Command + Q。看到锁屏界面后等至少 6 秒，再由本人正常解锁。预检在锁定后观测 3 秒。核对终端显示「锁屏标志预检通过」、测试数为 1 且无失败。该结果只表示测试采到了锁屏标志。
+等到终端显示预检提示，在 45 秒内按 Control + Command + Q。看到锁屏界面后等至少 6 秒，再由本人正常解锁。预检在锁定后观测 3 秒。核对终端显示「锁屏标志预检通过」和样本数，命令应成功退出。源码测试还需确认测试数为 1 且无失败。该结果只表示测试采到了锁屏标志。
 
 ### 在锁屏期间审批和撤销
 
@@ -180,7 +188,7 @@ DEVKEY_PAIRED_TEST=locked cargo test --locked --manifest-path devkey/Cargo.toml 
 
 ### 证据和限制
 
-- 测试通过 CoreGraphics 读取当前用户、控制台会话及锁屏标志。不同 macOS 版本不保证提供 CGSSessionScreenIsLocked。仅接受明确的锁定标志，不能用黑屏、屏保、注销或失去前台会话替代。预检失败时保持系统保护，独立查明原因。采样代码只编入验收测试。
+- 测试通过 CoreGraphics 读取当前用户、控制台会话及锁屏标志。不同 macOS 版本不保证提供 CGSSessionScreenIsLocked。仅接受明确的锁定标志，不能用黑屏、屏保、注销或失去前台会话替代。预检失败时保持系统保护，独立查明原因。采样代码只编入验收测试和单独的预检工具，授权服务不使用这个标志。
 - 从检测到锁屏开始，独立线程约每 200 毫秒采样一次。同时检查锁定开始、待审批、批准后、执行前、执行后、撤销后、结束并核对审计这 7 个节点。在原 Codex 连接按[本轮编号复查恢复](codex.md#结束后复查最后一轮网络恢复)，再用同一申请、核对码和轮次编号独立读取本机恢复结果后采样。缺失锁定标志、身份或会话变化、时钟异常、采样间隔超过 1 秒都会使本轮失败。采样可能漏掉短暂变化，必须结合现场观察。锁屏标志不参与真实授权。
 - 验收要求手机撤销、恢复记录消失、再次执行被拒、审计顺序正确，且两处复查都确认同一轮模拟 SOCKS 已撤销、恰好一次尝试、已恢复、当前可用。轮次编号可能短暂出现在本机进程参数中，请勿分享。测试失败时会尝试按原编号结束任务，不能假设恢复成功。按下文处理异常。
 - 只运行 `cargo test --locked --manifest-path devkey/Cargo.toml --test paired` 使用虚构信号检查异常路径。Codex 自动化输出的 Codex lock rehearsal 也使用模拟锁屏信号、模拟手机和模拟网络。上述自动化均不能代替本节真机检查。

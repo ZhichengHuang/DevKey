@@ -37,13 +37,23 @@ cargo build --locked --manifest-path deploy/review/Cargo.toml --target-dir "$RUN
 cp deploy/stream/README.md "$stage/STREAM.md"
 cp LICENSE "$stage/"
 printf '%s\n' "$GITHUB_SHA" > "$stage/REVISION"
-for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel; do
-  install -m 0755 "$RUNNER_TEMP/cli/debug/$tool" "$stage/$tool"
+# Share the observer with the paired acceptance test. Do not observe
+# or lock the runner. Only test fixtures and command guards run here.
+cargo test --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" \
+  --example devkey-lock-check | tee "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test locked::mac::session_dictionary_requires_explicit_typed_lock_and_console ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test tests::only_explicit_interactive_observation_by_the_login_user_is_eligible ... ok' "$RUNNER_TEMP/lock-tool.log"
+cargo build --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-lock-check
+tools=(devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check)
+for tool in "${tools[@]}"; do
+  source_dir="$RUNNER_TEMP/cli/debug"
+  if [[ "$tool" == devkey-lock-check ]]; then source_dir="$source_dir/examples"; fi
+  install -m 0755 "$source_dir/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done
 (
   cd "$stage"
-  files=(devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
+  files=("${tools[@]}" LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
   shasum -a 256 "${files[@]}" > SHA256SUMS
   zip -q -X "$out/DevKey-Tools.zip" SHA256SUMS "${files[@]}"
 )
@@ -51,7 +61,7 @@ done
 check=$(mktemp -d "$RUNNER_TEMP/check-tools.XXXXXXXX")
 unzip -q "$out/DevKey-Tools.zip" -d "$check"
 (cd "$check" && shasum -a 256 -c SHA256SUMS)
-for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel; do
+for tool in "${tools[@]}"; do
   test -x "$check/$tool"
   test "$(lipo -archs "$check/$tool")" = arm64
   codesign --verify --strict "$check/$tool"
@@ -59,6 +69,7 @@ for tool in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts
   grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/$tool.sign"
   grep -Fx "Identifier=dev.devkey.preview.$tool" "$RUNNER_TEMP/$tool.sign"
 done
+python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check"
 python3 -I checks/tunnel.py "$check"
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I checks/pair-terminal.py
 python3 -I .github/kit/check-tools.py "$check"
