@@ -41,6 +41,9 @@ fn delivery_filter_never_credits_an_approval_from_a_revoke_with_the_same_id() ->
     app.wait_for(ALL).unwrap();
     assert!(app.shows(&row("允许一次")) && app.shows("未确认送达"));
     assert!(!app.shows(CONFIRMED) && !app.shows(&row("撤销")));
+    assert!(!app.shows(&format!(
+        "跟踪此申请的网络恢复 · {code} · network.vpn\n申请 {id}"
+    )));
     app.press(ALL).unwrap();
     app.wait_for(&row("撤销")).unwrap();
     app.press(FILTER).unwrap();

@@ -100,6 +100,10 @@ impl Last {
         )
     }
 
+    pub fn track_subject(&self) -> String {
+        format!("{} · {}\n申请 {}", self.code, self.operation, self.id)
+    }
+
     pub fn track_label(&self) -> String {
         format!("跟踪网络恢复 · {}", self.code)
     }

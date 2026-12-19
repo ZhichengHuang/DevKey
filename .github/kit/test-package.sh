@@ -268,6 +268,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   # Require the scoped readback and phone UI checks to run, even if a
   # future test filter, ignore marker or rename changes test discovery.
   for check in confirmation::history::tests::bounds_same_code_entries_by_signed_decision_and_site \
+      confirmation::history::tests::newer_signed_decision_disables_only_its_own_history_tracker \
+      tests::reader::tracking::interrupted_history_tracking_requires_a_new_selection_and_drops_late_results \
+      tests::reader::tracking::lost_approval_can_be_followed_from_pending_filter_without_resigning \
+      tests::reader::tracking::older_network_approval_can_be_followed_without_moving_the_shortcut \
       confirmation::history::tests::lookup_and_duplicate_packets_cannot_extend_either_deadline \
       tests::reader::history_expires_and_browsing_clears_pending_controls \
       tests::reader::history_never_substitutes_an_old_receipt_after_cancelled_signing \

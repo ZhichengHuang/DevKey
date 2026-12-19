@@ -541,6 +541,7 @@ pub(super) mod reader {
     mod delivery;
     mod overview;
     mod paste;
+    mod tracking;
 
     const MAC: &str = "00000000-0000-4000-8000-000000000001";
     thread_local! {
@@ -1262,13 +1263,20 @@ pub(super) mod reader {
             app.press("允许一次 · 60 秒内开始").unwrap();
             app.wait_for(&label).unwrap();
             app.press(&label).unwrap();
-            app.wait_for("正在查询网络恢复 · 前台最多 2 分钟").unwrap();
+            app.wait_for(&format!(
+                "正在查询网络恢复 · 前台最多 2 分钟\n{} · network.vpn\n申请 {}",
+                entry.scope.check_code(),
+                entry.scope.id
+            ))
+            .unwrap();
             assert_eq!(transport.requests().len(), 3);
             match end {
                 "timeout" => {
                     app.fast_forward(Duration::from_secs(10)).unwrap();
-                    app.wait_for("网络恢复查询超时，已停止跟踪。请核实上次决定，勿重复审批。")
-                        .unwrap();
+                    app.wait_for(
+                        "网络恢复查询超时，已停止跟踪。请在最近决定中核实原申请，记录失效时在 Mac 检查。勿重复审批。",
+                    )
+                    .unwrap();
                 }
                 "background" => background_and_return(&mut app),
                 _ => (),
@@ -1304,7 +1312,7 @@ pub(super) mod reader {
         for _ in 1..24 {
             app.fast_forward(Duration::from_secs(5)).unwrap();
         }
-        app.wait_for("跟踪结束，尚未确认任务结束。请核实上次决定或在 Mac 检查。")
+        app.wait_for("跟踪结束，尚未确认任务结束。请在最近决定中核实原申请或在 Mac 检查。")
             .unwrap();
         app.fast_forward(Duration::from_secs(15)).unwrap();
         assert_eq!(transport.requests().len(), 26);

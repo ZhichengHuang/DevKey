@@ -15,11 +15,23 @@ struct Record {
     decision: Last,
     // Historical receipt only. Never cache live authority or recovery status.
     received: bool,
+    // A later signed decision for this request permanently retires the
+    // tracking button, even if that later entry is pruned on a clock change.
+    superseded: bool,
     created: u64,
     deadline: Instant,
 }
 
 impl Record {
+    fn trackable(&self, wall: u64, instant: Instant) -> bool {
+        let d = &self.decision;
+        !self.superseded
+            && self.valid(wall, instant)
+            && d.network
+            && d.receipt_preview.is_some()
+            && matches!(d.action.as_str(), "once" | devkey_protocol::NETWORK_ROUNDS)
+    }
+
     fn valid(&self, wall: u64, instant: Instant) -> bool {
         wall >= self.created && wall - self.created < TTL && instant < self.deadline
     }
@@ -39,6 +51,14 @@ impl Entries {
             self.shortcut = false;
         }
         self.records.retain(|r| r.valid(wall, instant));
+    }
+
+    fn trackable(&self, decision: &Last, pending_only: bool) -> bool {
+        self.records.iter().any(|r| {
+            r.decision == *decision
+                && (!pending_only || !r.received)
+                && r.trackable(crate::now(), nsh_core::time::now())
+        })
     }
 
     fn unconfirmed(&self) -> usize {
@@ -69,11 +89,17 @@ impl Entries {
             self.shortcut = self.records[0].decision == decision;
             return;
         }
+        for record in &mut self.records {
+            if record.decision.id == decision.id {
+                record.superseded = true;
+            }
+        }
         self.records.insert(
             0,
             Record {
                 decision,
                 received: false,
+                superseded: false,
                 created: wall,
                 deadline: instant + Duration::from_secs(TTL),
             },
@@ -194,14 +220,14 @@ impl History {
         })
     }
     pub(crate) fn network_approval(self) -> Option<Last> {
-        self.latest().filter(|item| {
-            item.receipt_preview.is_some()
-                && matches!(
-                    item.action.as_str(),
-                    "once" | devkey_protocol::NETWORK_ROUNDS
-                )
-                && self.contains(item)
-        })
+        self.latest()
+            .filter(|item| self.can_track(item, &item.site))
+    }
+
+    pub(crate) fn can_track(self, prior: &Last, site: &Site) -> bool {
+        site.verified_mode()
+            && prior.site == *site
+            && self.entries.with(|e| e.trackable(prior, false))
     }
 
     pub(crate) fn contains(self, prior: &Last) -> bool {
@@ -311,6 +337,7 @@ impl History {
         selected: impl Fn() -> Option<Site> + Copy + 'static,
         browse: impl Fn() + Copy + 'static,
         verify: impl Fn(Last) + Copy + 'static,
+        track: impl Fn(Last) + Copy + 'static,
     ) -> impl IntoElement {
         let shortcut = move || {
             button()
@@ -365,6 +392,9 @@ impl History {
                 } else {
                     "未确认送达"
                 };
+                let follow = r
+                    .trackable(crate::now(), nsh_core::time::now())
+                    .then(|| r.decision.clone());
                 let decision = r.decision;
                 let label = decision.summary();
                 list = list.child(
@@ -388,6 +418,34 @@ impl History {
                                 .child(text(label)),
                         ),
                 );
+                if let Some(prior) = follow {
+                    let label = format!("跟踪此申请的网络恢复 · {}", prior.track_subject());
+                    list = list.child(
+                        button()
+                            .p_2()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(move || theme().input)
+                            .disabled(move || busy.get())
+                            .on_press(move || {
+                                if busy.get()
+                                    || !self.browsing()
+                                    || self.pending_only.get() != pending_only
+                                {
+                                    return;
+                                }
+                                // A stale tap must not follow a replacement row or
+                                // a record that disappeared from the current filter.
+                                if !self.entries.with(|e| e.trackable(&prior, pending_only)) {
+                                    self.prune(status);
+                                    return;
+                                }
+                                self.close();
+                                track(prior.clone());
+                            })
+                            .child(text(label)),
+                    );
+                }
             }
             list
         };
@@ -496,6 +554,43 @@ mod tests {
             receipt_preview: Some(true),
         }
     }
+    #[test]
+    fn newer_signed_decision_disables_only_its_own_history_tracker() {
+        let mut e = Entries::default();
+        let start = Instant::now();
+        let first = decision(1);
+        let mut second = decision(2);
+        second.action = devkey_protocol::NETWORK_ROUNDS.into();
+        e.remember(first.clone(), 100, start);
+        e.remember(second.clone(), 101, start);
+        assert!(e.records.iter().all(|r| r.trackable(101, start)));
+        let mut revoke = first.clone();
+        revoke.action = "revoke".into();
+        revoke.digest = decision(3).digest;
+        e.remember(revoke, 105, start);
+        assert!(!e.records[0].trackable(105, start));
+        assert!(e.records[1].trackable(105, start));
+        assert!(!e.records[2].trackable(105, start));
+        // Even a clock rollback pruning just the new revoke cannot restore a shortcut.
+        e.prune(102, start);
+        assert!(!e.shortcut);
+        assert!(e.records[0].trackable(102, start));
+        assert!(!e.records[1].trackable(102, start));
+        assert!(!e.records[0].trackable(701, start));
+        assert!(!e.records[0].trackable(102, start + Duration::from_secs(TTL)));
+        for case in ["legacy", "service", "rejected"] {
+            let mut d = decision(7);
+            match case {
+                "legacy" => d.receipt_preview = None,
+                "service" => d.network = false,
+                _ => d.action = "deny".into(),
+            }
+            let mut list = Entries::default();
+            list.remember(d, 100, start);
+            assert!(!list.records[0].trackable(101, start));
+        }
+    }
+
     #[test]
     fn bounds_same_code_entries_by_signed_decision_and_site() {
         let mut e = Entries::default();

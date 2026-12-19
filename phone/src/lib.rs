@@ -678,14 +678,15 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     };
     let start_tracking = move |prior: confirmation::Last| {
         let verify = move |decision: &confirmation::Last| {
+            let site = saved_site().context("no verified site")?;
             ensure!(
                 !busy.get()
                     && can_wait()
-                    && history.network_approval().as_ref() == Some(decision)
+                    && history.can_track(decision, &site)
                     && Book::load()? == book.get(),
                 "decision or pairing changed"
             );
-            saved_site().context("no verified site")
+            Ok(site)
         };
         if waiting.running() || busy.get() || !can_wait() {
             return;
@@ -1449,7 +1450,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                         .items_center()
                                         .bg(move || theme().secondary)
                                         .on_press(move || {
-                                            if let Some(prior) = decision.clone() {
+                                            if let Some(prior) = decision.clone()
+                                                && history.network_approval().as_ref()
+                                                    == Some(&prior)
+                                            {
                                                 start_tracking(prior);
                                             }
                                         })
@@ -1473,6 +1477,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                         status.set("按核对码、决定和完整编号选择记录。".into());
                                     },
                                     move |prior| run(receipt::QUERY, Some(prior), None),
+                                    start_tracking,
                                 )
                             },
                         ))
