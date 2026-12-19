@@ -1,10 +1,12 @@
 //! Catalog approvals stay separate from Mac permissions and login proofs.
+mod saved;
 use super::*;
 use devkey_cloud::{
     grants::{Claim, Decision, REVIEW, Receipt, ReviewStatus, client_fingerprint},
     sessions::session_id,
 };
 use nsh_core::{platform::Lifecycle, time::Instant};
+pub(super) use saved::Saved;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
@@ -31,7 +33,12 @@ pub(super) struct Review {
 // Only keep the fields needed for a short-lived receipt, never the prompt.
 #[derive(Clone, PartialEq)]
 pub(super) struct Tracked {
-    pub(super) query: ReviewStatus,
+    query: ReviewStatus,
+    session: String,
+    owner: String,
+    seen: u64,
+    opened: Instant,
+    acknowledged: bool,
     paid: bool,
     code: String,
 }
@@ -43,8 +50,15 @@ impl Tracked {
             "模型列表授权 cg-"
         };
         format!(
-            "{title}{}\n核对码 {}\n仅领取前可撤回。关闭页面将清除本机回执。",
-            self.query.ticket, self.code
+            "{title}{}\n核对码 {}\n客户端 {}\n{}仅领取前可撤回。",
+            self.query.ticket,
+            self.code,
+            self.query.device,
+            if self.acknowledged {
+                ""
+            } else {
+                "提交回复未确认，以最新查询为准。"
+            }
         )
     }
 }
@@ -223,7 +237,7 @@ impl Panel {
             }
             Action::OpenLookup(_) | Action::CloseLookup(_) => {
                 self.inventory.set(None);
-                self.dismiss_grant();
+                self.close_review();
                 self.confirm.set(None);
                 if let Action::OpenLookup(pinned) = action {
                     self.lookup.set(Some(Lookup {
@@ -276,7 +290,7 @@ impl Panel {
                 }
                 (None, None)
             };
-            self.dismiss_grant();
+            self.close_review();
             self.confirm.set(None);
             let epoch = self.epoch.get();
             self.info.set(
@@ -337,7 +351,7 @@ impl Panel {
         };
         let Some(r) = self.grant.get() else { return };
         if r.remaining(now()) == 0 {
-            self.dismiss_grant();
+            self.close_review();
             self.info.set("申请已过期，请重新查询。".into());
             return;
         }
@@ -345,7 +359,7 @@ impl Panel {
             self.confirm.set(Some(action));
             return;
         }
-        self.dismiss_grant();
+        self.close_review();
         let epoch = self.epoch.get();
         let Ok(d) = r.decision(&s, approve) else {
             self.info.set("未签名或已过期，请重新核对申请。".into());
@@ -377,8 +391,20 @@ impl Panel {
             if self.epoch.get() == epoch {
                 // Even if the response is lost, let the approving session
                 // check this exact ticket. Never retain the original prompt.
-                if approve && lifecycle() == Lifecycle::Active && s.expires > now() {
+                if approve
+                    && lifecycle() == Lifecycle::Active
+                    && s.expires > now()
+                    && r.remaining(now()) > 0
+                    && self
+                        .current
+                        .with(|v| v.as_ref().is_some_and(|current| Rc::ptr_eq(current, &s)))
+                {
                     self.last_review.set(Some(Tracked {
+                        session: d.session_id.clone(),
+                        owner: d.claim.owner.clone(),
+                        seen: r.seen,
+                        opened: r.opened,
+                        acknowledged: accepted.is_ok(),
                         paid: d.claim.generation.is_some(),
                         code: d.claim.code(&s.origin),
                         query: ReviewStatus {
@@ -403,19 +429,14 @@ impl Panel {
         });
     }
     pub(super) fn approval_status(self, s: Rc<Session>, action: Action) {
-        let Some(Tracked {
-            query: mut q, paid, ..
-        }) = self.last_review.get()
-        else {
+        let Some(tracked) = self.last_review.get() else {
             return;
         };
-        if self.busy.get()
-            || lifecycle() != Lifecycle::Active
-            || s.expires <= now()
-            || !q.current(now())
-        {
+        if self.busy.get() || lifecycle() != Lifecycle::Active || !tracked.valid_for(&s) {
             return;
         }
+        let mut q = tracked.query.clone();
+        let paid = tracked.paid;
         if matches!(action, Action::WithdrawApproval(_)) && self.confirm.get() != Some(action) {
             self.confirm.set(Some(action));
             self.info.set(
@@ -448,7 +469,7 @@ impl Panel {
                 );
                 let ack: Receipt = serde_json::from_str(&body)?;
                 ensure!(
-                    ack.ticket == q.ticket && q.current(now()) && s.expires > now(),
+                    ack.ticket == q.ticket && tracked.valid_for(&s),
                     "unexpected receipt"
                 );
                 Ok::<_, anyhow::Error>(ack.state)
@@ -456,6 +477,13 @@ impl Panel {
             .await;
             self.busy.set(false);
             if self.epoch.get() != epoch || lifecycle() != Lifecycle::Active {
+                return;
+            }
+            if !self
+                .current
+                .with(|v| v.as_ref().is_some_and(|current| Rc::ptr_eq(current, &s)))
+                || !self.last_review.with(|v| v.as_ref() == Some(&tracked))
+            {
                 return;
             }
             let (terminal, note) = match result.as_deref() {
@@ -471,12 +499,21 @@ impl Panel {
                 _ => (false, "未确认申请状态，请重新查询。"),
             };
             if terminal {
-                self.last_review.set(None)
+                self.saved.update(|saved| saved.remove(&tracked));
+                self.close_review();
             }
             self.info.set(note.into());
         });
     }
     pub(crate) fn dismiss_grant(self) {
+        if !self.saved.with(Saved::empty) {
+            self.saved.set(Saved::default());
+            self.info.set("已清除暂存回执，未改变云端批准状态。".into());
+        }
+        self.close_review();
+    }
+
+    fn close_review(self) {
         self.epoch.update(|n| *n = n.wrapping_add(1));
         if self.lookup.with(Option::is_some) {
             self.lookup.set(None);
@@ -506,7 +543,7 @@ impl Panel {
                 let remaining = r.remaining(now());
                 seconds.set(remaining);
                 if remaining == 0 {
-                    self.dismiss_grant();
+                    self.close_review();
                     self.info.set("申请已过期，请重新查询。".into());
                 }
             }
@@ -623,8 +660,15 @@ mod tests {
         state: &str,
         reply_ticket: &str,
     ) -> (Headless, Arc<StubNetwork>) {
-        let mut cfg = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<GrantScreen>());
-        cfg.clock = nsh_core::time::Clock::manual(std::time::UNIX_EPOCH);
+        open_account(routes(c, ack, ticket, state, reply_ticket))
+    }
+    fn routes(
+        c: &Claim,
+        ack: &str,
+        ticket: &str,
+        state: &str,
+        reply_ticket: &str,
+    ) -> Vec<(String, StubResponse)> {
         let mut pending = StubResponse::default();
         pending.status = 200;
         pending.body = serde_json::to_vec(c).unwrap();
@@ -647,14 +691,16 @@ mod tests {
             state: state.into(),
         })
         .unwrap();
-        let network = Arc::new(
-            StubNetwork::new([
-                (format!("POST {SITE}/v1/{kind}/next"), pending),
-                (format!("POST {SITE}/v1/{kind}/decide"), result),
-                (format!("POST {SITE}/v1/{kind}/status"), reply),
-            ])
-            .with_clock(cfg.clock.clone()),
-        );
+        vec![
+            (format!("POST {SITE}/v1/{kind}/next"), pending),
+            (format!("POST {SITE}/v1/{kind}/decide"), result),
+            (format!("POST {SITE}/v1/{kind}/status"), reply),
+        ]
+    }
+    fn open_account(routes: Vec<(String, StubResponse)>) -> (Headless, Arc<StubNetwork>) {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<GrantScreen>());
+        cfg.clock = nsh_core::time::Clock::manual(std::time::UNIX_EPOCH);
+        let network = Arc::new(StubNetwork::new(routes).with_clock(cfg.clock.clone()));
         cfg.network = Some(network.clone());
         let mut app = Headless::start(cfg).unwrap();
         app.first_render().unwrap();
@@ -751,6 +797,7 @@ mod tests {
         assert!(net.requests().is_empty());
     }
     mod pinned;
+    mod recent;
 
     fn review_and_sign(c: Claim, approve: bool) -> Decision {
         review_with_pin(c, approve, None)

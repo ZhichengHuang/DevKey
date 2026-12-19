@@ -363,6 +363,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的「从 Codex 申请云端模型列表」。在可信主机上使用原设备指纹启动 devkey_cloud。离线查询、申请和联网核对手机决定可以分别测试。只查远程结果需站点单独启用 GRANT_WATCH 并仅额外放行 POST /v1/grants/watch。命令行 watch 不领取授权，wait 会在获批后实际读取。若显式开启 --allow-model-read，当前 Codex 连接可领取本次获批申请并读取一次模型列表，可能产生费用。
 
+在 iPhone 的「独立部署账号」页面提交批准后，可以点「暂存回执并返回」，在同一前台会话核对最多 8 笔模型列表和计费生成回执。暂存不会阻止客户端领取。收起页面或切到后台会清空列表，未确认的批准仍需在原站点核实。详见 source/deploy/grant/README.md 的「暂存多笔云端回执」。
+
 可选的云端模型申请见 source/deploy/grant/README.md。独立的 Rust 命令需要从源码编译。先在隔离环境复测账号与网关，再登记设备。手机在独立部署账号设置中核对请求，批准后仅允许指定测试池的模型列表读取。签发默认关闭。升级已启用签发的站点时，先更新账号 Worker，按包内说明额外允许 POST /v1/grants/status，再更新手机。手机只可撤回当前回执中尚未领取的授权。关闭回执不会撤回。使用专用密钥并选择一种撤销方式。实时检查见 source/edge/LIVE.md，需要额外账号库索引和私有状态服务绑定。原 KV 模式需另行维护撤销快照。用 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --live 在 source 目录复测时，按签发指南先准备 Rust 和 Node 依赖。此处的手机批准无法操作 Mac 系统。
 
 小范围试用可先将 D1 迁移至 0004，部署时将 REGISTRATION 设为 approved。新用户在真机「独立部署账号设置」中填入账号域名，点「复制本站账号 ID」。管理员核实身份和完整 ID 后，可按 source/deploy/admin/README.md 编译 devkey-accounts，先在本地演练，再选择线上账号操作。管理命令依赖 Wrangler 4.173.1 和对应的设备计划，支持查询、15 分钟注册批准、取消待用批准和停用。也可按账号包内说明使用 D1 控制台。用户再点「注册并登录」。换机会创建新账号，旧账号停用和 Mac 撤销配对需分别处理。

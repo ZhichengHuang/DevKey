@@ -205,6 +205,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       cleanup::tests::cleanup_rejects_mismatched_and_inconsistent_reports \
       inbox::tests::sealed_review_binds_site_row_target_and_key \
       inbox::tests::review_storage_hides_length_and_plain_hash \
+      account::grants::saved::tests::bounded_slots_reject_session_owner_scope_and_time_changes \
+      account::grants::tests::recent::saved_cloud_receipts_keep_separate_tickets_and_require_fresh_withdrawal \
+      account::grants::tests::recent::saved_receipts_clear_on_background_expiry_or_manual_removal_without_requests \
+      account::grants::tests::recent::saved_receipt_expiry_does_not_close_a_new_paid_review \
+      account::grants::tests::recent::matching_ticket_text_never_merges_paid_and_catalog_or_drops_unknown_results \
       account::grants::tests::catalog_receipt_is_bound_to_the_visible_request_and_scope \
       account::grants::tests::uncertain_catalog_decision_checks_only_the_original_ticket_without_resigning \
       account::grants::tests::paid_status_clears_prompt_and_never_confirms_a_spent_or_swapped_ticket \

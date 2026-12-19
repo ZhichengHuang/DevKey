@@ -30,6 +30,8 @@ enum Action {
     CloseLookup(u64),
     NextGrant,
     NextStream,
+    KeepApproval(u64),
+    ForgetApproval(u64),
     CheckApproval(u64),
     WithdrawApproval(u64),
     Decide(bool, u64),
@@ -189,6 +191,7 @@ pub(super) struct Panel {
     grant: Signal<Option<grants::Review>>,
     invitation: Signal<Option<invitations::Screen>>,
     last_review: Signal<Option<grants::Tracked>>,
+    saved: Signal<grants::Saved>,
     epoch: Signal<u64>,
 }
 impl Panel {
@@ -205,6 +208,7 @@ impl Panel {
             grant: signal(None),
             invitation: signal(None),
             last_review: signal(None),
+            saved: signal(grants::Saved::default()),
             epoch: signal(0),
             info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
         };
@@ -215,12 +219,7 @@ impl Panel {
         });
         set_interval(Duration::from_secs(5), move || {
             panel.expire_code();
-            if panel
-                .last_review
-                .with(|q| q.as_ref().is_some_and(|q| !q.query.current(now())))
-            {
-                panel.dismiss_grant();
-            }
+            panel.expire_reviews();
             if !panel.busy.get()
                 && panel
                     .current
@@ -275,6 +274,10 @@ impl Panel {
             if let Some(s) = self.current.get() {
                 self.manage_invite(s, action)
             }
+            return;
+        }
+        if let Action::KeepApproval(epoch) | Action::ForgetApproval(epoch) = action {
+            self.file_review(epoch, matches!(action, Action::KeepApproval(_)));
             return;
         }
         if let Action::CheckApproval(epoch) | Action::WithdrawApproval(epoch) = action {
@@ -445,7 +448,11 @@ impl Panel {
                                   .child(text(move||self.last_review.with(|q|q.as_ref().map(grants::Tracked::label).unwrap_or_default())))
                                   .child(control("查询领取状态",Action::CheckApproval(epoch)))
                                   .child(control("撤回本次批准",Action::WithdrawApproval(epoch)))
+                                  .child(text("仅在当前账号页面暂存，收起或退到后台即清除。"))
+                                  .child(control("暂存回执并返回",Action::KeepApproval(epoch)))
+                                  .child(control("移除本机这笔回执",Action::ForgetApproval(epoch)))
                             }))
+                            .child(when(move||self.show_saved(),move||self.saved_panel()))
                             .child(when(move||self.invitation.with(Option::is_none),move||control("邀请新客户端",Action::Invitations)))
                             .child(when(move||self.invitation.with(Option::is_some),move||self.invitation_card()))
                             .child(control("查看其他会话", Action::Review))
