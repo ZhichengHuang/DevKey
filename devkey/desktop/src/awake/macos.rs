@@ -35,6 +35,7 @@ impl Assertion {
         (status == 0).then(|| Self(id))
     }
 
+    // Always paired with the independent deadline in Control::refresh.
     pub(super) fn active(&self) -> bool {
         self.level() == Some(kIOPMAssertionLevelOn as i32)
     }
@@ -65,29 +66,76 @@ impl Drop for Assertion {
     }
 }
 
+// AssertLevel in an assertion's properties can retain its creation
+// value after TimeoutActionTurnOff. IOPMCopyAssertionsByProcess lists
+// *active* assertions. Inspect only our PID and never log the dictionary.
+#[cfg(test)]
+fn active_count() -> usize {
+    use objc2_core_foundation::{CFArray, CFDictionary, CFRetained};
+    use std::ptr::{self, NonNull};
+
+    let mut raw = ptr::null();
+    // SAFETY: writable out pointer. A successful Copy transfers ownership.
+    assert_eq!(
+        unsafe { objc2_io_kit::IOPMCopyAssertionsByProcess(&mut raw) },
+        0
+    );
+    let ptr = NonNull::new(raw.cast_mut()).expect("missing active assertion table");
+    let table = unsafe { CFRetained::from_raw(ptr) };
+    // SAFETY: the API specifies CFNumber PIDs and arrays of property dictionaries.
+    type Properties = CFDictionary<CFString, CFType>;
+    let by_pid = unsafe { table.cast_unchecked::<CFNumber, CFArray<Properties>>() };
+    let pid = CFNumber::new_i32(std::process::id() as i32);
+    let Some(items) = by_pid.get(&pid) else {
+        return 0;
+    };
+    items
+        .iter()
+        .filter(|item| {
+            item.get(&CFString::from_str("AssertName"))
+                .is_some_and(|v| {
+                    v.downcast_ref::<CFString>()
+                        .is_some_and(|name| name.to_string() == NAME)
+                })
+        })
+        .count()
+}
+
 #[test]
 #[ignore = "briefly requests real idle sleep prevention on a test Mac"]
 fn idle_assertion_releases_early_and_times_out_without_ui_polling() {
     assert!(Assertion::acquire(Duration::ZERO).is_none());
     assert!(Assertion::acquire(Duration::from_secs(3601)).is_none());
-    let manual = Assertion::acquire(Duration::from_secs(10)).expect("create timed assertion");
+    assert_eq!(active_count(), 0);
+    // Keep a second assertion as a positive control across the timeout:
+    // an unavailable or empty list must never pass for a successful expiry.
+    let manual = Assertion::acquire(Duration::from_secs(15)).expect("create timed assertion");
     assert!(manual.active(), "read back system idle assertion");
-    let id = manual.0;
-    assert!(manual.release());
-    assert!(IOPMAssertionCopyProperties(id).is_none(), "manual release");
-
+    assert_eq!(active_count(), 1);
     let timed = Assertion::acquire(Duration::from_secs(2)).expect("create short assertion");
     assert!(timed.active());
+    assert_eq!(active_count(), 2);
     // No Rust timer, UI event or explicit release until after the OS deadline.
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(
-        timed.level(),
-        Some(objc2_io_kit::kIOPMAssertionLevelOff as i32),
-        "OS did not confirm timeout"
+        active_count(),
+        1,
+        "only the positive control should remain active"
     );
     assert!(timed.release());
+    assert_eq!(
+        active_count(),
+        1,
+        "short assertion must already have been inactive"
+    );
+    let id = manual.0;
+    assert!(manual.release());
+    assert!(IOPMAssertionCopyProperties(id).is_none(), "manual release");
+    assert_eq!(active_count(), 0);
     let dropped = Assertion::acquire(Duration::from_secs(10)).expect("create drop assertion");
     let id = dropped.0;
+    assert_eq!(active_count(), 1);
     drop(dropped);
     assert!(IOPMAssertionCopyProperties(id).is_none(), "owner teardown");
+    assert_eq!(active_count(), 0);
 }

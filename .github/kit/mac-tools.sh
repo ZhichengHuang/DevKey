@@ -4,7 +4,8 @@ set -euo pipefail
 test "$(uname -m)" = arm64
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 # The kit is assembled on Linux. Exercise the actual macOS idle sleep
-# timeout on this runner, separately from headless UI tests.
+# timeout on this runner. The test keeps a second, still-active assertion
+# as a positive control and releases both before continuing.
 test "$(uname -s)" = Darwin
 power_test=awake::macos::idle_assertion_releases_early_and_times_out_without_ui_polling
 cargo test --locked --manifest-path devkey/desktop/Cargo.toml --target-dir "$RUNNER_TEMP/cli" \
