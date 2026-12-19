@@ -275,6 +275,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   echo 'Verified recent decision history, expiry, signature cancellation and scoped encrypted readback.'
   for check in network_evidence_is_domain_separated_bounded_and_read_only \
+      local_network_recovery_requires_matching_history_and_current_baseline \
+      recovery_check::tests::recovery_requires_exact_binding_and_positive_evidence \
       network_readback_tracks_wake_expiry_disconnect_and_missing_restore_log \
       recovery_retry_updates_only_its_own_decisions_even_after_disconnect \
       sites::tests::network_receipt_requires_matching_mode_attempt_and_decision \
@@ -843,6 +845,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   grep -Fxq 'Codex local revoke: VPN restored, later round refused and encrypted phone readback verified.' "$work/codex.log"
   echo 'Verified scoped Mac revocation and recovery without stopping unrelated tasks.'
+  grep -Fxq 'Codex recovery: local readback verified after 25 simulated network tasks.' "$work/codex.log"
   # Keep the blank operator checklist separate from simulation results.
   test "$(wc -l < docs/network-results.csv)" -eq 26
   for target in dns http https socks vpn; do

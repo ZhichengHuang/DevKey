@@ -118,6 +118,8 @@ DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Carg
 
 ## 失败或断线时
 
+仍有原申请编号与最新核对码时，用普通用户[核对该申请的恢复记录及当前设置](network.md#断线后按申请核对恢复)，务必使用 --system。即使查到恢复成功，仍要独立复核，并保持意外中断的验收项为未通过。
+
 若服务曾重启，按[重启后核对网络恢复](network.md#重启后核对网络恢复)查看本机提示。先确认 preview 为 false。记录启动时是否更改设置和审计是否完整，再独立核对当前设置。旧任务不能继续，意外中断的实机场景不得记为通过。
 
 - 在 Mac 检查系统设置和 `"$helper" --system status`。手机可达时撤销原申请。如仍未恢复或状态不确定，在 Mac 点击紧急停止，或运行 `"$helper" --system stop`。这会停止该服务的所有授权。请同时核对[停止命令的退出码和保存状态](install.md#从命令行确认停止)。

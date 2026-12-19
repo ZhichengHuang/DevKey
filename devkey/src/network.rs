@@ -281,7 +281,7 @@ fn read_journal(dir: &Path) -> Result<Option<Network>> {
     Ok(Some(target))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Readiness {
     Ready,

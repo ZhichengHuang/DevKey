@@ -1019,6 +1019,25 @@ fn codex_discovers_and_calls_devkey() {
             false
         );
         readback();
+        let recovery = |id: &str, code: &str, success: bool| {
+            let out = command(bin)
+                .args(["check-network-recovery", id, code])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.success(), success, "{:?}", out.stderr);
+            let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(r["id"], id);
+            assert_eq!(r["confirmed"], success);
+            assert_eq!(r["readiness"], "ready");
+            assert_eq!(r["preview"], true);
+            r
+        };
+        let vpn_report = recovery(&vpn.id, &vpn.check_code(), true);
+        assert_eq!(vpn_report["state"], "revoked");
+        assert_eq!(
+            vpn_report["progress"],
+            json!({"attempt":1,"recovery":"restored"})
+        );
         assert!(!revoke(&vpn.check_code()).status.success());
         let audit = fs::read_to_string(service.join("audit.jsonl")).unwrap();
         assert_eq!(audit.matches("local_revoke").count(), 1);
@@ -1052,6 +1071,7 @@ fn codex_discovers_and_calls_devkey() {
                 End::BetweenRevoke,
             ] {
                 let mut steps = Vec::new();
+                let mut binding = None;
                 Plan {
                     preview: true,
                     mac,
@@ -1075,6 +1095,7 @@ fn codex_discovers_and_calls_devkey() {
                         Ok(())
                     },
                     |scope, action| {
+                        binding = Some((scope.id.clone(), scope.check_code()));
                         post(&signed(
                             &approver,
                             action,
@@ -1122,10 +1143,31 @@ fn codex_discovers_and_calls_devkey() {
                         ]
                     );
                 }
+                let (id, code) = binding.unwrap();
+                let report = recovery(&id, &code, end != End::Deny);
+                assert_eq!(report["operation"], target.operation());
+                assert_eq!(
+                    report["state"],
+                    match end {
+                        End::Deny => "denied",
+                        End::Rounds | End::Finish => "finished",
+                        End::Revoke | End::BetweenRevoke => "revoked",
+                    }
+                );
+                assert_eq!(
+                    report["progress"],
+                    match end {
+                        End::Deny => json!({"attempt":0,"recovery":"noRecord"}),
+                        End::Rounds => json!({"attempt":3,"recovery":"restored"}),
+                        _ => json!({"attempt":1,"recovery":"restored"}),
+                    }
+                );
                 println!("Codex preview {} {end:?} passed", target.operation());
                 seq += 1000;
             }
         }
+
+        println!("Codex recovery: local readback verified after 25 simulated network tasks.");
 
         // Simulate losing local request state between two build steps.
         // Only a fresh callId should consume another restart.

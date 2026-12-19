@@ -18,6 +18,7 @@ pub use discovery::{discovery_tool, system_capabilities};
 mod environments;
 pub mod issuer;
 mod receipts;
+pub use receipts::RecoveryCheck;
 mod tickets;
 use devkey_protocol::catalog as models;
 use devkey_protocol::receipt;
@@ -744,7 +745,7 @@ impl<H: Handler> Manager<H> {
             g.cloud_signature = (status == "active" && p.action == models::ACTION)
                 .then(|| zeroize::Zeroizing::new(p.signature.clone()));
         }
-        self.recent.remember(&p, at, None, g.progress);
+        self.recent.remember(&p, at, None, Some(g));
         self.restore_if_idle();
         ensure!(
             !self.recovery_required(),

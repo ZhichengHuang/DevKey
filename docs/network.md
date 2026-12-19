@@ -132,6 +132,23 @@ Mac 服务比较包含睡眠时间和仅在清醒时推进的两种时钟。两�
 
 [已配对设备验收](paired.md)提供 Codex、iPhone 主动撤销和实际睡眠的两轮联调命令。安装公证版后可按[系统网络实机验收](system-network.md)分别核验五种网络操作的拒绝、正常结束和手机撤销，再检查[多轮启用与轮次间撤销](system-network.md#多轮启用与轮次间撤销)。mac_status 的 revokedByPhone 字段仅在对应申请已通过手机撤销签名验证并执行撤销时为 true。
 
+## 断线后按申请核对恢复
+
+申请获批后，在 Mac 上记下原任务的完整 `grant.scope.id` 和最新的 `grant.checkCode`。修改理由后核对码会变。关掉 Codex 或丢失结束回复后，可用原登录用户在另一个终端检查，不需要再次审批。预览示例为
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+"$helper" check-network-recovery "${request_id:?原申请编号}" "${check_code:?核对码}"
+```
+
+已安装并验收的系统版用 `"$helper" --system check-network-recovery "$request_id" "$check_code"`。不要用预览结果判断真实设置。这里用的是申请核对码，例如 ABCD-1234，不能使用每轮的 roundCheck。
+
+- 退出码为 0 时，确认返回的 id、operation 和 preview 都符合预期。confirmed 为 true 要求该申请已结束、到期、撤销或用尽，最后一次尝试有已记入审计的恢复记录，服务未停止且无待恢复项，重新读取的同一登记目标为 ready。它只证明检查时的设置和该条恢复记录，不能证明启用成功、所有审计齐全或流量符合预期。
+- 有报告但退出码非零时，分别看 progress 和 readiness。attempt 为最后一次尝试的序号。recovery 为 noRecord、pending、needsRecovery 或 restoredWithoutLog 都不能确认恢复。即使是 restored，若另一轮仍可执行、有别的网络任务、设置又被更改或无法读取，仍须停下检查。拒绝或从未启用的申请也不会显示恢复成功。
+- 找不到匹配记录、服务重启、超时或输入有误时可能没有 JSON。按手机决定时间最多保留 10 分钟，所有类别合计最近 64 个决定，重启或解除手机配对后可能提前失效。不要据此重发申请。先检查本机 status、check-network 和系统设置。如有异常，按下方恢复说明处理。
+
+命令仅经本地套接字核对原目标。不会提交操作、接管会话或延长授权。核对码用于区分申请版本，不具备授权能力。服务正常的到期和休眠回收仍会执行。完整的结束回执只在原连接和对应的重试窗口内可查。
+
 ## 重启后核对网络恢复
 
 如果 Mac 授权服务在网络测试中意外退出，先核对系统设置。重新启动后，在 Mac 概览的「本机授权」查看「本次启动」提示。也可在对应模式的本机终端查看 `devkey status` 或 `devkey --system status` 的 `startupRecovery`。该记录只说明本次启动时的处理结果，不能用来确认此刻的网络设置，不能恢复旧授权或继续原来的轮次。

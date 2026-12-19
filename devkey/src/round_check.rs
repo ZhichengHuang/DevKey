@@ -75,25 +75,35 @@ fn validate(req: &Value, reply: Value, minimum: u64, at: u64) -> Result<Value> {
 
 pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<Value> {
     let (req, minimum) = parse(args, !system)?;
+    let (reply, at) = checked_exchange(sock, system, &req, FAILED).await?;
+    validate(&req, reply, minimum, at)
+}
+
+pub(super) async fn checked_exchange(
+    sock: &Path,
+    system: bool,
+    req: &Value,
+    failed: &'static str,
+) -> Result<(Value, u64)> {
     let start = continuous_time()?;
     let before = now();
     let reply = timeout(LIMIT, async {
         let mut peer = BufReader::new(UnixStream::connect(sock).await?);
         ensure!(
             peer.get_ref().peer_cred()?.uid() == if system { 0 } else { uid() },
-            FAILED
+            failed
         );
         exchange(&mut peer, req.clone()).await
     })
     .await
-    .context(FAILED)??;
+    .context(failed)??;
     let at = now();
-    let elapsed = continuous_time()?.checked_sub(start).context(FAILED)?;
+    let elapsed = continuous_time()?.checked_sub(start).context(failed)?;
     ensure!(
         elapsed <= LIMIT && at >= before && (at - before).abs_diff(elapsed.as_secs()) <= 1,
-        FAILED
+        failed
     );
-    validate(&req, reply, minimum, at)
+    Ok((reply, at))
 }
 
 #[cfg(test)]

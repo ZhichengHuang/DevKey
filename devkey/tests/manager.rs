@@ -3134,6 +3134,11 @@ fn network_evidence_is_domain_separated_bounded_and_read_only() {
     restart.phone(packet, at).unwrap();
     assert!(
         restart
+            .check_network_recovery(&first.id, &first.check_code(), true, at)
+            .is_err()
+    );
+    assert!(
+        restart
             .phone(network_lookup(&first.mac, &digest, at), at)
             .is_err()
     );
@@ -3209,6 +3214,12 @@ fn network_readback_tracks_wake_expiry_disconnect_and_missing_restore_log() {
                 "restored"
             }
         );
+        let local = m
+            .check_network_recovery(&s.id, &s.check_code(), true, at)
+            .unwrap();
+        assert_eq!(local.state, expected);
+        assert_eq!(json!(local.progress), proof["progress"]);
+        assert_eq!(local.confirmed(), !matches!(end, "stop" | "audit"), "{end}");
         assert!(!d.0.load(Ordering::SeqCst));
         assert!(!dir.0.join("pending-network.json").exists());
         m.finish("a");
@@ -3247,6 +3258,20 @@ fn recovery_retry_updates_only_its_own_decisions_even_after_disconnect() {
     let previous = m.phone(q(), t).unwrap();
     assert_eq!(previous["progress"]["recovery"], "restored");
     assert_eq!(previous["decision"]["recoveryRequired"], true);
+    for scope in [&s, &next] {
+        let r = m
+            .check_network_recovery(&scope.id, &scope.check_code(), true, t)
+            .unwrap();
+        assert!(!r.confirmed() && r.recovery_required);
+        assert_eq!(
+            json!(r.progress)["recovery"],
+            if scope.id == s.id {
+                "restored"
+            } else {
+                "needsRecovery"
+            }
+        );
+    }
     for action in ["once", "revoke"] {
         let proof = m.phone(next_query(action), t).unwrap();
         assert_eq!(proof["progress"]["recovery"], "needsRecovery");
@@ -4306,4 +4331,45 @@ fn review_links_bound_to_pending_session_mode_and_unchanged_reason() {
     assert_ne!(changed["review"]["url"], url);
     assert_eq!(changed["review"]["deadline"], old.deadline);
     assert!(lookup(&mut m, old.deadline).is_err());
+}
+
+#[test]
+fn local_network_recovery_requires_matching_history_and_current_baseline() {
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let (mut m, s, t) = round_task(&dir, &driver, Fake::default());
+    let code = s.check_code();
+    let args = json!({"id":s.id,"callId":"first"});
+    m.local("a", "mac_perform", args.clone(), t).unwrap();
+    m.local("a", "mac_restore_network", args, t).unwrap();
+    let before = m.snapshot();
+    assert!(m.check_network_recovery(&random(), &code, true, t).is_err());
+    assert!(m.check_network_recovery(&s.id, &code, false, t).is_err());
+    assert!(m.check_network_recovery(&s.id, "stale", true, t).is_err());
+    let r = m.check_network_recovery(&s.id, &code, true, t).unwrap();
+    assert_eq!(json!(r.progress)["recovery"], "restored");
+    assert!(!r.confirmed());
+    assert_eq!(json!(r.readiness), "busy");
+    assert_eq!(before, m.snapshot());
+    m.finish("a");
+    let before = m.snapshot();
+    for (on, error, expected) in [
+        (false, false, "ready"),
+        (true, false, "already_active"),
+        (true, true, "unknown"),
+    ] {
+        driver.0.store(on, Ordering::SeqCst);
+        driver.1.store(error, Ordering::SeqCst);
+        let current = m
+            .check_network_recovery(&s.id, &code, true, t + 599)
+            .unwrap();
+        assert_eq!(json!(current.readiness), expected);
+        assert_eq!(current.confirmed(), expected == "ready");
+        assert_eq!(driver.0.load(Ordering::SeqCst), on);
+        assert_eq!(m.snapshot(), before);
+    }
+    assert!(
+        m.check_network_recovery(&s.id, &code, true, t + 600)
+            .is_err()
+    );
 }

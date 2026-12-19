@@ -347,6 +347,9 @@ fn codex_to_bridge_and_back() {
         ("network.dns", "broken_config"),
         ("network.vpn", "broken_policy"),
         ("network.http", "disconnect"),
+        ("network.https", "disconnect"),
+        ("network.socks", "disconnect"),
+        ("network.dns", "disconnect"),
         ("network.https", "crash"),
         ("network.dns", "terminate"),
     ] {
@@ -435,7 +438,19 @@ fn codex_to_bridge_and_back() {
             json!({"decision":received,"preview":true,"progress":{"attempt":1,"recovery":"pending"}})
         );
         post(addr, &detail, 403);
+        let local_check = |code: &str| {
+            command()
+                .args(["check-network-recovery", &s.id, code])
+                .output()
+                .unwrap()
+        };
         if exit == "disconnect" {
+            let current = local_check(&s.check_code());
+            assert!(!current.status.success());
+            let r: Value = serde_json::from_slice(&current.stdout).unwrap();
+            assert_eq!(r["confirmed"], false);
+            assert_eq!(r["progress"]["recovery"], "pending");
+            assert_eq!(r["readiness"], "busy");
             let mut parallel = spawn(&["mcp"]);
             assert!(parallel.tool("mac_current_task", json!({}))["grant"].is_null());
             drop(mcp);
@@ -445,6 +460,20 @@ fn codex_to_bridge_and_back() {
                 post(addr, &progress(), 200)["progress"]["recovery"],
                 "restored"
             );
+            let out = local_check(&s.check_code());
+            assert!(out.status.success(), "{op}: {:?}", out.stderr);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+                json!({
+                    "id":s.id,"operation":op,"preview":true,"state":"finished","confirmed":true,
+                    "progress":{"attempt":1,"recovery":"restored"},"readiness":"ready",
+                    "stopped":false,"recoveryRequired":false
+                })
+            );
+            let mut wrong = s.check_code();
+            wrong.replace_range(0..1, if wrong.starts_with('F') { "0" } else { "F" });
+            let mismatch = local_check(&wrong);
+            assert!(!mismatch.status.success() && mismatch.stdout.is_empty());
             mcp = spawn(&["mcp"]);
             assert!(mcp.tool("mac_current_task", json!({}))["grant"].is_null());
             continue;
@@ -516,6 +545,8 @@ fn codex_to_bridge_and_back() {
             post(addr, &decision, 403);
             post(addr, &query(), 403);
             post(addr, &progress(), 403);
+            let lost = local_check(&s.check_code());
+            assert!(!lost.status.success() && lost.stdout.is_empty());
             mcp = spawn(&["mcp"]);
             assert!(mcp.tool("mac_current_task", json!({}))["grant"].is_null());
             continue;
@@ -559,7 +590,7 @@ fn codex_to_bridge_and_back() {
     assert!(authority.0.wait().unwrap().success());
     drop(mcp);
     let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
-    assert_eq!(audit.matches("network_restored").count(), 5);
+    assert_eq!(audit.matches("network_restored").count(), 8);
     assert_eq!(audit.matches("network_baseline_confirmed").count(), 4);
 }
 

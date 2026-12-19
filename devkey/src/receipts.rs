@@ -1,7 +1,7 @@
 //! Short-lived, in-memory decision confirmations. They never contain the
 //! signed request, its reason, provider tokens or the caller's execution log.
-use super::{Grant, Handler, Manager, Phone};
-use anyhow::{Context, Result};
+use super::{Grant, Handler, Manager, Network, Phone, Readiness};
+use anyhow::{Context, Result, ensure};
 use devkey_protocol::receipt::{self, Confirmation, NetworkConfirmation, Progress};
 use std::{collections::VecDeque, time::Instant};
 
@@ -14,6 +14,8 @@ struct Decision {
     action: String,
     pause_saved: Option<bool>,
     network: Option<Progress>,
+    // Same immutable policy target as the controller, never a client argument.
+    local: Option<(String, Network)>,
     terminal: Option<&'static str>,
     created: u64,
     start: Instant,
@@ -34,7 +36,7 @@ impl Recent {
         p: &Phone,
         at: u64,
         pause_saved: Option<bool>,
-        network: Option<Progress>,
+        grant: Option<&Grant>,
     ) {
         if self.0.len() == CAPACITY {
             self.0.pop_front();
@@ -44,7 +46,11 @@ impl Recent {
             id: p.id.clone(),
             action: p.action.clone(),
             pause_saved,
-            network,
+            network: grant.and_then(|g| g.progress),
+            local: grant.filter(|g| g.progress.is_some()).and_then(|g| {
+                let (target, _) = Network::parse(&g.scope.operation, &g.scope.resource)?;
+                Some((g.check_code.clone(), target))
+            }),
             terminal: None,
             created: at,
             start: Instant::now(),
@@ -103,5 +109,80 @@ impl<H: Handler> Manager<H> {
             })?);
         }
         Ok(serde_json::to_value(decision)?)
+    }
+}
+
+/// Only for the local socket. Keep history and the current baseline separate.
+/// Do not expose the target, signature, digest, reason or originating session.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryCheck {
+    pub id: String,
+    pub check_code: String,
+    pub preview: bool,
+    pub operation: String,
+    pub state: String,
+    pub progress: Progress,
+    pub readiness: Readiness,
+    pub stopped: bool,
+    pub recovery_required: bool,
+}
+
+impl RecoveryCheck {
+    pub fn confirmed(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "finished" | "expired" | "revoked" | "spent"
+        ) && (1..=devkey_protocol::MAX_NETWORK_ROUNDS).contains(&self.progress.attempt)
+            && self.progress.recovery == receipt::Recovery::Restored
+            && self.readiness == Readiness::Ready
+            && !self.stopped
+            && !self.recovery_required
+    }
+}
+
+impl<H: Handler> Manager<H> {
+    /// The display code selects the signed revision. It grants no authority.
+    pub fn check_network_recovery(
+        &mut self,
+        id: &str,
+        code: &str,
+        preview: bool,
+        at: u64,
+    ) -> Result<RecoveryCheck> {
+        const MISSING: &str = "no matching recent network decision";
+        self.tick(at);
+        ensure!(preview == (self.config.service == "preview"), MISSING);
+        let lookup =
+            |item: &&Decision| item.id == id && item.local.as_ref().is_some_and(|(c, _)| c == code);
+        let target = self
+            .recent
+            .0
+            .iter()
+            .rev()
+            .find(lookup)
+            .and_then(|d| d.local.as_ref())
+            .context(MISSING)?
+            .1
+            .clone();
+        let readiness = self.network_readiness(&target);
+        // The platform getter can block past the receipt's lifetime.
+        self.recent.expire(self.handler.wall_time().max(at));
+        let item = self.recent.0.iter().rev().find(lookup).context(MISSING)?;
+        let state = item
+            .terminal
+            .or_else(|| self.grants.get(id).map(|g| g.state))
+            .context(MISSING)?;
+        Ok(RecoveryCheck {
+            id: id.into(),
+            check_code: code.into(),
+            preview,
+            operation: target.operation().into(),
+            state: state.into(),
+            progress: item.network.context(MISSING)?,
+            readiness,
+            stopped: self.stopped,
+            recovery_required: self.recovery_required(),
+        })
     }
 }
