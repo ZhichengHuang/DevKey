@@ -214,7 +214,7 @@ fn bitwarden_batch_matches_shipkey_combined() {
             let Object(mut note): Object<Item> = serde_json::from_value(expected.clone()).unwrap();
             t.validate(&note).unwrap();
             check(&note, &selection).unwrap();
-            apply(&mut note, selection).unwrap();
+            apply(&mut note, &selection).unwrap();
             t.validate(&note).unwrap();
             expected["fields"][0]["value"] = json!("SYNTHETIC_ONLY");
             expected["fields"].as_array_mut().unwrap().push(json!({

@@ -7,8 +7,7 @@ use std::path::Path;
 
 const STOP: &str = "Bitwarden stopped before submission. Check consent, the CLI, account, folder, unique title and field, configuration and pending creation record.";
 const PENDING: &str = "Bitwarden creation is unconfirmed. Do not resubmit. Inspect the account, sync separately and use bw-recover to check the existing receipt.";
-const EDIT_PENDING: &str =
-    "An edit needs review. Use bw-verify-edit for a single edit or bw-verify-push for a batch.";
+const EDIT_PENDING: &str = "An edit needs review. Use bw-verify-edit for a single edit, bw-verify-push for one batch or bw-verify-many for multiple notes.";
 use super::CREATE_RECORD as RECORD;
 
 pub(super) struct Target<'a> {

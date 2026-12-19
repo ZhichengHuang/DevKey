@@ -615,6 +615,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
       scan::project::vault::bw::ledger::tests::bitwarden_ledger_selects_exact_values_across_notes_and_scopes \
       scan::project::vault::bw::ledger::tests::bitwarden_ledger_rejects_ambiguous_or_unreadable_fields \
+      scan::project::vault::bw::edit::batch::many::tests::bitwarden_many_resumes_only_after_exact_recovery \
+      scan::project::vault::bw::edit::batch::many::tests::bitwarden_many_preflights_every_note_and_stops_on_late_change \
+      scan::project::vault::bw::edit::batch::many::tests::bitwarden_many_binds_distinct_notes_and_limits_fields \
       scan::project::vault::bw::edit::batch::tests::bitwarden_batch_once_preserves_unselected_and_blocks_drift \
       scan::project::vault::bw::edit::batch::tests::bitwarden_batch_recovery_requires_all_values_and_exact_scope \
       scan::project::vault::bw::edit::batch::tests::bitwarden_batch_rejects_ambiguous_sources_and_mixed_scopes \

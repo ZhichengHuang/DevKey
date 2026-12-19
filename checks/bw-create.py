@@ -30,6 +30,14 @@ def drive(helper, home, digest, replies, success=False, recover=False, edit=None
     if batch:
         args[4] = ".env.dev"
         args.extend(["update:DEMO_TEST", "add:DEMO_EXTRA"])
+    many = edit in ("bw-push-many", "bw-verify-many")
+    if many:
+        args = [str(helper), "vault", edit, "dev", ".env.dev", user, folder, digest]
+        for i in (1, 2, 3):
+            verb = "add" if i == 2 else "update"
+            args.extend(["--item", f"68b73687-5007-4e1f-8291-c872c2857e1{i}", f"{verb}:KEY_{i}"])
+            if i == 1:
+                args.append("add:EXTRA")
     env = dict(HOME=str(home), BW_SESSION="FAKE_SESSION", PATH="/usr/bin:/bin", NODE_OPTIONS="BAD")
     pid, master = pty.fork()
     if pid == 0:
@@ -65,6 +73,14 @@ def drive(helper, home, digest, replies, success=False, recover=False, edit=None
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == (0 if success else 1)
         assert not any(k in output for k in [b"FAKE_SESSION", b"PRIVATE_", b"SYNTHETIC_ONLY"])
         lines = [json.loads(l) for l in output.splitlines() if l.startswith(b"{")]
+        if many:
+            assert len(lines) == 1
+            report = lines[0]
+            assert report["complete"] == success and report["verifyOnly"] == (edit == "bw-verify-many")
+            assert [r["fieldCount"] for r in report["notes"]] == [2, 1, 1]
+            assert [r["position"] for r in report["notes"]] == [1, 2, 3]
+            assert not any(v in json.dumps(report) for v in ("KEY_", "EXTRA", user, folder, ".env.dev"))
+            return report
         if success and batch:
             assert lines == [dict(backend="bitwarden", submitted=not recover,
                                   recovered=recover, selectedFieldsVerified=2,
@@ -180,6 +196,47 @@ def check_batch(helper, home, sha, mode):
     assert "create item" not in calls and "PRIVATE_" not in calls and "SYNTHETIC_ONLY" not in calls
 
 
+def check_many(helper, home):
+    folder = home / ".local/bin"
+    folder.mkdir(parents=True)
+    folder.chmod(0o700)
+    folder.parent.chmod(0o700)
+    exe = folder / "bw"
+    exe.write_bytes((fixture.parents[1] / "edit/batch/many/fixture.py").read_bytes())
+    exe.chmod(0o700)
+    sha = hashlib.sha256(exe.read_bytes()).hexdigest()
+    project = home / "project"
+    project.mkdir(mode=0o700)
+    providers = {f"Note {i}": dict(fields=[f"KEY_{i}"]) for i in (1, 2, 3)}
+    providers["Note 1"]["fields"].append("EXTRA")
+    (project / "shipkey.json").write_text(json.dumps(dict(config, providers=providers)))
+    source = project / ".env.dev"
+    data = b"KEY_1=PRIVATE_NEW_1\nKEY_2=PRIVATE_NEW_2\nKEY_3=PRIVATE_NEW_3\nEXTRA=PRIVATE_MORE\n"
+    source.write_bytes(data)
+    source.chmod(0o600)
+    (home / "mode").write_text("lost")
+    record = folder.parent / "devkey-bw-edit.pending"
+
+    def review(action, answers, states, count, recovered=None):
+        result = drive(helper, home, sha, answers, success=count == 3, edit=action)
+        assert [r["state"] for r in result["notes"]] == states
+        assert result["verifiedSubmissions"] == states.count("verified")
+        assert result["recoveredPosition"] == recovered
+        calls = (home / "calls").read_text().splitlines()
+        assert [l[-1] for l in calls if l.startswith("edit item ")] == [str(i + 1) for i in range(count)]
+        assert not any("PRIVATE_" in l for l in calls)
+        assert source.read_bytes() == data
+
+    review("bw-push-many", [answers[0], b"PUSH NOTES 3 6c801a"],
+           ["verified", "unconfirmed", "not-submitted"], 2)
+    assert record.is_file()
+    review("bw-verify-many", answers[:1], ["matches", "matches", "different"], 2, 2)
+    assert not record.exists()
+    review("bw-push-many", [answers[0], b"PUSH NOTES 1 6c801a"], ["matches", "matches", "verified"], 3)
+    review("bw-push-many", answers[:1], ["matches"] * 3, 3)
+    assert not record.exists()
+
+
 if __name__ == "__main__":
     if not __debug__ or sys.platform != "darwin" or os.geteuid() == 0 or len(sys.argv) != 2:
         sys.exit("Run on a Mac as a regular user: python3 -I checks/bw-create.py HELPER")
@@ -195,3 +252,6 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             check(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve(), mode, editing=True)
     print("Verified Bitwarden Mac batch from private dotenv, cancellation, link refusal, drift and full read-only recovery.")
+    with tempfile.TemporaryDirectory() as temp:
+        check_many(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve())
+    print("Verified Bitwarden Mac three-note push, partial progress, reconciliation and no repeat edits.")

@@ -2,7 +2,7 @@ name: DevKey checks
 on:
   push:
     branches: [main]
-    paths: ['checks/bw-create.py', 'devkey/src/scan/project/vault/bw/edit/fixture.py', 'devkey/src/scan/project/vault/bw/create/fixture.py', 'checks/bw-list.py', 'checks/envrc.py', 'checks/sync-history.py', 'checks/ledger-status.py', 'checks/rotation.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
+    paths: ['checks/bw-create.py', 'devkey/src/scan/project/vault/bw/edit/batch/many/fixture.py', 'devkey/src/scan/project/vault/bw/edit/fixture.py', 'devkey/src/scan/project/vault/bw/create/fixture.py', 'checks/bw-list.py', 'checks/envrc.py', 'checks/sync-history.py', 'checks/ledger-status.py', 'checks/rotation.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
   workflow_dispatch:
 permissions:
   contents: read

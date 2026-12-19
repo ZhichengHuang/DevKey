@@ -9,7 +9,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub(in crate::scan::project::vault) mod batch;
 
 const STOP: &str = "Bitwarden stopped before edit. Check the configuration, CLI, identity, personal Secure Note, hidden fields, current version and consent.";
-const PENDING: &str = "Edit not confirmed. Do not resubmit. Inspect and sync the vault separately, then use bw-verify-edit for a single edit or bw-verify-push for a batch.";
+const PENDING: &str = "Edit not confirmed. Do not resubmit. Inspect and sync the vault separately, then use bw-verify-edit for a single edit, bw-verify-push for one batch or bw-verify-many for multiple notes.";
 const CREATE_PENDING: &str =
     "Resolve the existing Bitwarden creation with bw-recover before editing.";
 

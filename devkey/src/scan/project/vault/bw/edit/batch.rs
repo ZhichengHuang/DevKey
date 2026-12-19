@@ -2,11 +2,15 @@
 //! MIT, Copyright (c) 2026 chekusu, Inc. No dotenv rewriting or secret journal.
 use super::*;
 
+pub(in crate::scan::project::vault) mod many;
+
 const INVALID: &str = "Bitwarden batch stopped. Check the selected private environment file, distinct add:FIELD or update:FIELD arguments, personal note, account and confirmations.";
 
 #[derive(Serialize)]
 pub(super) struct Spec<'a> {
     file: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_plan: Option<String>,
     pub(super) changes: Vec<(Action, String)>,
 }
 
@@ -15,6 +19,19 @@ fn prepare<'a>(config: &'a Value, args: &'a [String]) -> Result<Edit<'a>> {
         bail!(INVALID)
     };
     ensure!((2..=8).contains(&changes.len()), INVALID);
+    group(config, stage, file, user, folder, id, changes)
+}
+
+fn group<'a>(
+    config: &'a Value,
+    stage: &str,
+    file: &'a str,
+    user: &'a str,
+    folder: &'a str,
+    id: &'a str,
+    changes: &[String],
+) -> Result<Edit<'a>> {
+    ensure!((1..=8).contains(&changes.len()), INVALID);
     reference::scoped(stage, file)?;
     ensure!(push::scope(file, stage)? == push::Scope::Specific, INVALID);
     let (_, first) = changes[0].split_once(':').context(INVALID)?;
@@ -36,6 +53,7 @@ fn prepare<'a>(config: &'a Value, args: &'a [String]) -> Result<Edit<'a>> {
     }
     target.batch = Some(Spec {
         file,
+        group_plan: None,
         changes: selected,
     });
     Ok(target)
@@ -105,7 +123,7 @@ fn check(item: &Item, selected: &[Choice]) -> Result<String> {
     Ok(summary)
 }
 
-fn apply(expected: &mut Item, selected: Vec<Choice>) -> Result<()> {
+fn apply(expected: &mut Item, selected: &[Choice]) -> Result<()> {
     for field in selected {
         expected.change(field.name, field.action, key(field.value.as_bytes())?)?;
     }
@@ -189,7 +207,7 @@ fn execute_batch(
     );
     let mut expected = t.fetch(cli, &account)?;
     ensure!(item == expected && unchanged(), INVALID);
-    apply(&mut expected, selected)?;
+    apply(&mut expected, &selected)?;
     t.submit(cli, &account, expected, &dir, unchanged)?;
     Ok(
         json!({"backend":"bitwarden","submitted":true,"recovered":false,"selectedFieldsVerified":count,"otherContentsVerified":true,"sourceChanged":false}),
