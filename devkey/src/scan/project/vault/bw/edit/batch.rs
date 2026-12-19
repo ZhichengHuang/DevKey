@@ -68,30 +68,13 @@ struct Choice<'a> {
 
 impl Spec<'_> {
     fn select<'a>(&'a self, source: &'a Input) -> Result<Vec<Choice<'a>>> {
-        ensure!(matches!(source.mode, 0o400 | 0o600), INVALID);
-        let mut entries = BTreeMap::new();
-        let mut unique = BTreeSet::new();
-        let (rows, _) = parse_with(&source.bytes, |line, name, value| {
-            unique.insert(name.to_ascii_lowercase());
-            entries.insert(name, (line, value));
-        })
-        .map_err(|_| anyhow::anyhow!(INVALID))?;
-        ensure!(rows.len() == unique.len(), INVALID);
+        let entries = push::batch_entries(source)?;
         self.changes
             .iter()
             .map(|(action, name)| {
                 let (_, field) = name.split_once('.').context(INVALID)?;
                 let &(line, value) = entries.get(field).context(INVALID)?;
-                ensure!(
-                    (1..=512).contains(&value.len())
-                        && !value
-                            .get(..5)
-                            .is_some_and(|p| p.eq_ignore_ascii_case("op://"))
-                        && value
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_./:+~=-".contains(&b)),
-                    INVALID
-                );
+                push::check_literal(value)?;
                 Ok(Choice {
                     action: *action,
                     name,

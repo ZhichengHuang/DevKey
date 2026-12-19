@@ -1,5 +1,6 @@
 """Compare ShipKey's dedicated field update with the Rust test receiver."""
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -59,6 +60,49 @@ def compare(bun, checkout, directory, scenario=None):
     assert (directory / "calls").read_text() == "GEG"
 
 
+BATCH = """
+import {mergeConcealedFields, itemTitle} from "./packages/core/src/backends/onepassword.ts";
+const rows=JSON.parse(await Bun.stdin.text());
+const result=rows.map(({title, field, item})=>{
+  if (item.title !== itemTitle(title)) throw new Error("title");
+  return mergeConcealedFields(item, item.title, item.sections[0].label, [
+    {field, value:"SYNTHETIC_CHANGE"}, {field:"EXTRA",value:"SYNTHETIC_EXTRA"}]);
+});
+console.log(JSON.stringify(result));
+"""
+
+
+def batches(bun, checkout, directory):
+    # Same input, field order, metadata and expected output as the Rust
+    # op_push_matches_shipkey_combined_fields test. Only the added ID varies.
+    table = Path(__file__).resolve().parent / "fixtures/vault.tsv"
+    rows = []
+    for stage in ("dev", "test_2", "prod"):
+        for line in table.read_text().splitlines():
+            title, field, reference, _ = line.split("\t")
+            section = dict(id="s"*13, label="example-devkey-" + stage)
+            item = dict(title=reference.split("/")[3], id="d"*26, version=7, category="API_CREDENTIAL",
+                        vault=dict(id="c"*26, name="Demo Vault"), tags=["test-tag"], favorite=True,
+                        updated_at="2026-01-01", sections=[section], fields=[
+                            dict(id="notesPlain", label="notesPlain", type="STRING", purpose="NOTES"),
+                            dict(id="f"*13, label=field, type="CONCEALED", section=section,
+                                 value="SYNTHETIC_OLD_42")])
+            rows.append(dict(title=title, field=field, item=item))
+    payload = subprocess.check_output([bun, "--no-env-file", "--no-install", "-e", BATCH],
+                                      cwd=checkout, env=dict(PATH=str(directory), HOME=str(directory)),
+                                      input=json.dumps(rows).encode(), timeout=30)
+    results = json.loads(payload)
+    assert len(rows) == len(results) == 156
+    for case, result in zip(rows, results):
+        expected = case["item"]
+        expected["fields"][1]["value"] = "SYNTHETIC_CHANGE"
+        added = result["fields"][2]["id"]
+        assert re.fullmatch("[a-z2-7]{13}", added) and added not in ("s"*13, "f"*13)
+        expected["fields"].append(dict(id=added, label="EXTRA", type="CONCEALED",
+                                       value="SYNTHETIC_EXTRA", section=expected["sections"][0]))
+        assert result == expected
+
+
 if __name__ == "__main__":
     if not __debug__ or os.geteuid() == 0 or len(sys.argv) != 3:
         sys.exit("Run as a regular user: python3 -I checks/shipkey-replace.py BUN SHIPKEY_CHECKOUT")
@@ -69,3 +113,6 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as d:
             compare(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), Path(d), scenario)
     print("Verified ShipKey 5f0f7d6 field update, field addition and section addition against the shared receiver.")
+    with tempfile.TemporaryDirectory() as d:
+        batches(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), Path(d))
+    print("Verified 156 combined 1Password updates and additions against ShipKey 5f0f7d6.")

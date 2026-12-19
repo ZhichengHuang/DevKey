@@ -615,6 +615,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
       scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::op::client::process_tests::op_push_process_submits_one_template_even_when_the_response_is_lost \
+      scan::project::vault::op::replace::batch_push::tests::op_push_preserves_other_contents_and_checks_post_write_version \
+      scan::project::vault::op::replace::batch_push::tests::op_push_uncertain_write_can_only_verify_exact_selection_and_layout \
+      scan::project::vault::op::replace::batch_push::tests::op_push_refuses_unsafe_inputs_and_cross_item_requests \
+      scan::project::vault::op::replace::batch_push::tests::op_push_merges_up_to_eight_changes_and_rejects_overflow \
+      scan::project::vault::op::replace::batch_push::tests::op_push_matches_shipkey_combined_fields \
       scan::project::vault::op::replace::ledger::tests::op_ledger_requires_approval_stable_account_item_and_records \
       scan::project::vault::op::replace::ledger::tests::op_ledger_compares_sixty_shipkey_positions_without_exporting_values \
       scan::project::vault::op::client::process_tests::op_ledger_process_reads_only_the_reviewed_item_and_rechecks_other_sections \

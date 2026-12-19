@@ -335,6 +335,88 @@ mod process_tests {
     }
 
     #[test]
+    fn op_push_process_submits_one_template_even_when_the_response_is_lost() {
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        for mode in ["batch", "batch-lost"] {
+            let lab = Lab::new();
+            let home = lab.0.canonicalize().unwrap();
+            let program = home.join("simulated-op");
+            fs::write(&program, include_str!("replace/fields_fixture.py")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(home.join("scenario"), mode).unwrap();
+            let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let args = [
+                "dev",
+                ".env.dev",
+                account,
+                "cccccccccccccccccccccccccc",
+                "dddddddddddddddddddddddddd",
+                "update:KEY_NAME",
+                "add:EXTRA",
+                "--preserve",
+                "staging",
+            ]
+            .map(String::from);
+            let config = json!({"project":"demo","vault":"Demo Vault","providers":{"Test (Provider)":{"fields":["KEY_NAME","PEER","EXTRA"]}}});
+            let cli = Op {
+                account,
+                home: home.clone(),
+                stub: Some(program),
+            };
+            let batch = replace::batch_push::Batch::new(&config, &args).unwrap();
+            let submit = |verify| {
+                batch.execute(
+                    &cli,
+                    &home,
+                    verify,
+                    || {
+                        Ok(Input {
+                            mode: 0o600,
+                            bytes: Zeroizing::new(
+                                b"KEY_NAME=SYNTHETIC_NEW_42\nEXTRA=SYNTHETIC_EXTRA\n".to_vec(),
+                            ),
+                        })
+                    },
+                    || true,
+                    |message| {
+                        assert!(!message.contains("SYNTHETIC"));
+                        let text = if message.contains("Type READ") {
+                            assert!(message.contains("staging"));
+                            if verify {
+                                "READ dddddd 8"
+                            } else {
+                                "READ dddddd 7"
+                            }
+                        } else {
+                            assert!(!verify);
+                            "PUSH 2 dddddd 7"
+                        };
+                        Ok(Zeroizing::new(text.as_bytes().to_vec()))
+                    },
+                )
+            };
+            let outcome = submit(false);
+            let report = if mode == "batch-lost" {
+                assert!(!outcome.unwrap_err().to_string().contains("SYNTHETIC"));
+                assert!(submit(false).is_err());
+                submit(true).unwrap()
+            } else {
+                outcome.unwrap()
+            };
+            assert_eq!(report["submitted"], mode == "batch");
+            assert_eq!(report["selectedFieldsVerified"], 2);
+            assert_eq!(
+                fs::read_to_string(home.join("calls"))
+                    .unwrap()
+                    .matches('E')
+                    .count(),
+                1
+            );
+            assert!(!home.join(".devkey-op-push.pending").exists());
+        }
+    }
+
+    #[test]
     fn multiple_fields_process_preserves_other_sections_and_refuses_uncertain_results() {
         let _lease = super::super::tests::SERIAL.lock().unwrap();
         for mode in [

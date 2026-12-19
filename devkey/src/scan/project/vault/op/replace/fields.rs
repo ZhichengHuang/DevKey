@@ -275,12 +275,13 @@ pub(in crate::scan::project::vault) fn run(
     let scope = Scope::new(&config, &t, env, add, extra).map_err(|_| anyhow::anyhow!(REFUSED))?;
     ensure!(valid_id(id), REFUSED);
     let cli = client::Op::local(account).map_err(|_| anyhow::anyhow!(REFUSED))?;
+    let _guard = batch_push::guard_single(&cli.home)?;
     let result = execute(
         &cli,
         &t,
         id,
         &scope,
-        || active().ok().is_some_and(|v| v.0 == config),
+        || batch_push::missing(&cli.home) && active().ok().is_some_and(|v| v.0 == config),
         crate::model_key::hidden_prompt,
     )?;
     println!("{result}");

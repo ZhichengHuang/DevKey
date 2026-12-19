@@ -4,6 +4,7 @@ use super::*;
 use serde::{Deserialize, Deserializer, Serializer};
 
 pub(in crate::scan::project::vault) mod batch;
+pub(in crate::scan::project::vault) mod batch_push;
 pub(in crate::scan::project::vault) mod fields;
 pub(in crate::scan::project::vault) mod github;
 pub(in crate::scan::project::vault) mod ledger;
@@ -351,11 +352,12 @@ pub(in crate::scan::project::vault) fn run(
     let t = Target::from_config(&config, backend, env, field, account, vault)
         .map_err(|_| anyhow::anyhow!(STOP))?;
     let cli = client::Op::local(account).map_err(|_| anyhow::anyhow!(STOP))?;
+    let _guard = batch_push::guard_single(&cli.home)?;
     let report = execute(
         &cli,
         &t,
         id,
-        || active().ok().is_some_and(|v| v.0 == config),
+        || batch_push::missing(&cli.home) && active().ok().is_some_and(|v| v.0 == config),
         crate::model_key::hidden_prompt,
     )?;
     println!("{report}");

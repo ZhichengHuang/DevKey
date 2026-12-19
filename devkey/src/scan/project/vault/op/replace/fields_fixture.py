@@ -14,7 +14,7 @@ account, vault, item = "a"*26, "c"*26, "d"*26
 assert sys.argv[1:5] == ["--account", account, "--cache=false", "--format=json"]
 args = sys.argv[5:]
 mode = (home / "scenario").read_text()
-assert mode in ("add", "section", "update", "drift", "changed", "corrupt", "lost")
+assert mode in ("batch", "batch-lost", "add", "section", "update", "drift", "changed", "corrupt", "lost")
 marker = home / "generated"
 version = 8 if marker.exists() else 7
 metadata = dict(id=item, version=version, title="Test Provider", vault=dict(id=vault, name="Demo Vault"),
@@ -47,6 +47,8 @@ def sample(generated):
             fields.append(field(generated[0], "KEY_NAME", target, new))
     else:
         fields.append(field("f"*13, "KEY_NAME", dev, new if changed else old))
+    if changed and mode.startswith("batch"):
+        fields.append(field(generated[0], "EXTRA", dev, "SYNTHETIC_EXTRA"))
     return dict(**metadata, created_at="2026-01-01", updated_at="2026-01-02", sections=groups, fields=fields)
 
 
@@ -73,7 +75,7 @@ elif args == ["item", "edit", item, "--vault", vault]:
     assert len(raw) <= 32768 and old.encode() not in raw
     template = json.loads(raw)
     generated = []
-    if mode in ("add", "section"):
+    if mode in ("add", "section", "batch", "batch-lost"):
         generated.append(template["fields"][-1]["id"])
         if mode == "section":
             generated.append(template["sections"][-1]["id"])
@@ -87,7 +89,7 @@ else:
     raise SystemExit(1)
 with calls.open("a") as out:
     out.write(step)
-if step == "E" and mode == "lost":
+if step == "E" and mode in ("lost", "batch-lost"):
     raise SystemExit(1)
 print("SYNTHETIC_STDERR", file=sys.stderr)
 print(json.dumps(result))

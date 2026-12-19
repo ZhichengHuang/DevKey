@@ -41,6 +41,37 @@ pub(super) fn scope(file: &str, env: &str) -> Result<Scope> {
     })
 }
 
+// Both vault writers reject case collisions anywhere in the source
+// and borrow only explicit, environment-specific literal values.
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn batch_entries(source: &Input) -> Result<BTreeMap<&str, (usize, &str)>> {
+    ensure!(matches!(source.mode, 0o400 | 0o600), INPUT);
+    let mut entries = BTreeMap::new();
+    let mut unique = BTreeSet::new();
+    let (rows, _) = parse_with(&source.bytes, |line, name, value| {
+        unique.insert(name.to_ascii_lowercase());
+        entries.insert(name, (line, value));
+    })
+    .map_err(|_| anyhow::anyhow!(INPUT))?;
+    ensure!(rows.len() == unique.len(), INPUT);
+    Ok(entries)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn check_literal(value: &str) -> Result<()> {
+    ensure!(
+        (1..=512).contains(&value.len())
+            && !value
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("op://"))
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_./:+~=-".contains(&b)),
+        INPUT
+    );
+    Ok(())
+}
+
 struct Source<'a> {
     file: &'a str,
     index: usize,

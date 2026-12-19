@@ -19,8 +19,9 @@ def verify(helper, project):
     bw_create = ("bw-create", "bw-recover")
     bw_edit = ("bw-add-field", "bw-update-field", "bw-verify-edit")
     bw_batch = ("bw-push", "bw-verify-push")
+    op_batch = ("op-push", "op-verify-push")
     bw_many = ("bw-push-many", "bw-verify-many")
-    for action in (*bw_many, *bw_batch, "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+    for action in (*bw_many, *bw_batch, *op_batch, "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action in ("op-replace", "op-ledger-status") else []
         if action in bw_create or action in bw_edit:
             extra = ["invalid"] * (2 if action in bw_edit else 1)
@@ -33,7 +34,7 @@ def verify(helper, project):
         if action in bw_many:
             args = [action, "dev", ".env.dev", "invalid", "invalid", "invalid",
                     "--item", "invalid", "add:ONE", "--item", "invalid", "update:TWO"]
-        if action in bw_batch:
+        if action in bw_batch or action in op_batch:
             args = [action, "dev", ".env.dev", "invalid", "invalid", "invalid", "invalid", "add:ONE", "update:TWO"]
         if action == "bw-ledger-status":
             args = [action, "dev", "invalid", "invalid", "invalid"]
@@ -78,6 +79,11 @@ def verify(helper, project):
                 elif action in bw_many:
                     if sys.platform == "darwin":
                         assert b"Bitwarden multi-note operation stopped" in output
+                    else:
+                        assert b"macOS" in output
+                elif action in op_batch:
+                    if sys.platform == "darwin":
+                        assert b"1Password batch stopped" in output
                     else:
                         assert b"macOS" in output
                 elif action in bw_batch:
@@ -138,3 +144,4 @@ if __name__ == "__main__":
     print("Verified 14 partial terminal refusals and two invalid scopes for Bitwarden batch push and verification.")
     print("Verified 14 partial terminal refusals and two invalid scopes for multi-note Bitwarden operations.")
     print("Verified seven partial terminal refusals and one invalid scope for 1Password ledger comparisons.")
+    print("Verified 14 partial terminal refusals and two invalid scopes for 1Password batches.")

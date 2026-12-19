@@ -19,7 +19,7 @@ pub(super) fn target() -> Target<'static> {
     }
 }
 
-fn item(version: u64, secret: &str) -> Value {
+pub(super) fn item(version: u64, secret: &str) -> Value {
     let section = json!({"id":"sssssssssssss","label":"demo-dev"});
     json!({"title":"Test Provider","id":ID,"version":version,"category":"API_CREDENTIAL",
         "vault":{"id":VAULT,"name":"Demo Vault"},"tags":["test-tag"],"favorite":true,
