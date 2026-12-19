@@ -51,3 +51,41 @@ impl Snapshot {
             && self.waiting <= LIMIT
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn counts_require_a_single_nonce_and_an_exact_reply() {
+        let nonce = "A".repeat(43);
+        let request = json!({"count_nonce":nonce}).to_string();
+        let read = CountRequest::parse(request.as_bytes()).unwrap();
+        for wrong in [
+            json!([nonce]).to_string(),
+            json!({"count_nonce":nonce,"ticket":nonce}).to_string(),
+            json!({"count_nonce":nonce,"owner":"other"}).to_string(),
+            json!({"count_nonce":format!("{nonce}=")}).to_string(),
+            format!(r#"{{"count_nonce":"{nonce}","count_nonce":"{nonce}"}}"#),
+            "{}".into(),
+        ] {
+            assert!(CountRequest::parse(wrong.as_bytes()).is_none());
+        }
+
+        let mut reply = json!({"owner":"a","session_id":"s","queue":"paid","count_nonce":nonce,"waiting":LIMIT});
+        let valid = |value| {
+            serde_json::from_value::<Snapshot>(value)
+                .is_ok_and(|snapshot| snapshot.matches("a", "s", Queue::Paid, &read))
+        };
+        assert!(valid(reply.clone()));
+        for invalid in [json!(-1), json!(LIMIT + 1), json!("0"), json!(null)] {
+            reply["waiting"] = invalid;
+            assert!(!valid(reply.clone()));
+        }
+        reply["waiting"] = json!(0);
+        assert!(valid(reply.clone()));
+        reply["details"] = json!("extra");
+        assert!(!valid(reply));
+    }
+}
