@@ -103,6 +103,28 @@ def batches(bun, checkout, directory):
         assert result == expected
 
 
+MANY = """
+import {OnePasswordBackend} from "./packages/core/src/backends/onepassword.ts";
+await new OnePasswordBackend().writeMany(JSON.parse(await Bun.stdin.text()));
+"""
+
+
+def many(bun, checkout, directory):
+    # Only the shared synthetic receiver and cat are on PATH. The official CLI
+    # must never be discovered, even when the host already has an account.
+    src = Path(__file__).resolve().parents[1] / "devkey/src/scan/project/vault/op/replace/batch_push/many/fixture.py"
+    op = directory / "op"
+    shutil.copyfile(src, op)
+    op.chmod(0o700)
+    (directory / "cat").symlink_to("/bin/cat")
+    rows = [dict(ref=dict(project="demo", env="dev", vault="Demo Vault", provider=name, field=key),
+                 value="SYNTHETIC_" + key) for name, key in [("Test Provider", "KEY_NAME"), ("Beta", "SECOND")]]
+    subprocess.run([bun, "--no-env-file", "--no-install", "-e", MANY], cwd=checkout,
+                   env=dict(PATH=str(directory), HOME=str(directory)), input=json.dumps(rows).encode(),
+                   check=True, timeout=30)
+    assert (directory / "written").read_text() == "de"
+
+
 if __name__ == "__main__":
     if not __debug__ or os.geteuid() == 0 or len(sys.argv) != 3:
         sys.exit("Run as a regular user: python3 -I checks/shipkey-replace.py BUN SHIPKEY_CHECKOUT")
@@ -116,3 +138,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         batches(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), Path(d))
     print("Verified 156 combined 1Password updates and additions against ShipKey 5f0f7d6.")
+    with tempfile.TemporaryDirectory() as d:
+        many(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), Path(d))
+    print("Verified ShipKey 5f0f7d6 writeMany against the same two whole items, order and stdin pipes.")

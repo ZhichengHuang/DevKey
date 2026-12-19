@@ -335,6 +335,63 @@ mod process_tests {
     }
 
     #[test]
+    fn op_push_many_process_preserves_sections_and_verifies_lost_reply() {
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        let lab = Lab::new();
+        let home = lab.0.canonicalize().unwrap();
+        let program = home.join("simulated-op");
+        fs::write(&program, include_str!("replace/batch_push/many/fixture.py")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let args = [
+            "dev",
+            ".env.dev",
+            account,
+            "cccccccccccccccccccccccccc",
+            "--item",
+            "dddddddddddddddddddddddddd",
+            "update:KEY_NAME",
+            "--preserve",
+            "staging",
+            "--item",
+            "eeeeeeeeeeeeeeeeeeeeeeeeee",
+            "update:SECOND",
+        ]
+        .map(String::from);
+        let config = json!({"project":"demo","vault":"Demo Vault","providers":{"Test Provider":{"fields":["KEY_NAME"]},"Beta":{"fields":["SECOND"]}}});
+        let cli = Op {
+            account,
+            home: home.clone(),
+            stub: Some(program),
+        };
+        let plan = replace::batch_push::many::Many::new(&config, &args).unwrap();
+        let run = |verify| {
+            plan.execute(&cli,&home,verify,||Ok(Input{mode:0o600,bytes:Zeroizing::new(b"KEY_NAME=SYNTHETIC_KEY_NAME\nSECOND=SYNTHETIC_SECOND\nNOT_SENT=SYNTHETIC_LOCAL\n".to_vec())}),||true,|msg|{
+            assert!(!msg.contains("SYNTHETIC"));
+            let text=if msg.contains("Type READ"){
+                assert!(msg.contains("staging"));
+                "READ ITEMS 2 cccccc"
+            }else{
+                assert!(!verify);
+                "PUSH ITEMS 2 cccccc"
+            };
+            Ok(Zeroizing::new(text.as_bytes().to_vec()))
+        })
+        };
+        let report = run(false).unwrap();
+        assert_eq!(report["items"][0]["state"], "verified");
+        assert_eq!(report["items"][1]["state"], "unconfirmed");
+        assert!(!report.to_string().contains("SYNTHETIC"));
+        assert!(run(false).is_err());
+        let verified = run(true).unwrap();
+        assert_eq!(verified["complete"], true);
+        assert_eq!(verified["recoveredPosition"], 2);
+        assert_eq!(verified["verifiedSubmissions"], 0);
+        assert_eq!(fs::read(home.join("written")).unwrap(), b"de");
+        assert!(!home.join(".devkey-op-push.pending").try_exists().unwrap());
+    }
+
+    #[test]
     fn op_push_process_submits_one_template_even_when_the_response_is_lost() {
         let _lease = super::super::tests::SERIAL.lock().unwrap();
         for mode in ["batch", "batch-lost"] {

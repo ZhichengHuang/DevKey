@@ -112,6 +112,22 @@ impl Scope {
         id: &str,
         version: u64,
     ) -> Result<Option<usize>> {
+        let (index, count) = self.inspect(item, t, id, version)?;
+        ensure!(
+            count + usize::from(self.add) <= LIMIT_FIELDS && self.add == index.is_none(),
+            REFUSED
+        );
+        Ok(index)
+    }
+
+    // A read-only comparison can also report a missing field.
+    pub(super) fn inspect(
+        &self,
+        item: &Template,
+        t: &Target,
+        id: &str,
+        version: u64,
+    ) -> Result<(Option<usize>, usize)> {
         ensure!(
             item.id == id
                 && item.title == t.item
@@ -172,12 +188,10 @@ impl Scope {
             }
         }
         ensure!(
-            populated.len() == groups.len()
-                && seen.len() + usize::from(self.add) <= LIMIT_FIELDS
-                && self.add == index.is_none(),
+            populated.len() == groups.len() && seen.len() <= LIMIT_FIELDS,
             REFUSED
         );
-        Ok(index)
+        Ok((index, seen.len()))
     }
 
     pub(super) fn append(&self, item: &mut Template, t: &Target, value: Secret) -> Result<()> {

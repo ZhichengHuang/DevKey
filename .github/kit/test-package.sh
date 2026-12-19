@@ -615,6 +615,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
       scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::op::client::process_tests::op_push_many_process_preserves_sections_and_verifies_lost_reply \
+      scan::project::vault::op::replace::batch_push::many::tests::op_push_many_checks_every_group_before_writing_and_stops_on_drift \
+      scan::project::vault::op::replace::batch_push::many::tests::op_push_many_enforces_distinct_groups_and_total_limits \
+      scan::project::vault::op::replace::batch_push::many::tests::op_push_many_recovers_only_bound_item_and_resumes_without_replay \
       scan::project::vault::op::client::process_tests::op_push_process_submits_one_template_even_when_the_response_is_lost \
       scan::project::vault::op::replace::batch_push::tests::op_push_preserves_other_contents_and_checks_post_write_version \
       scan::project::vault::op::replace::batch_push::tests::op_push_uncertain_write_can_only_verify_exact_selection_and_layout \

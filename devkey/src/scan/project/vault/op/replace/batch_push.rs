@@ -1,12 +1,13 @@
 //! ShipKey 5f0f7d6 mergeConcealedFields, MIT, Copyright (c) 2026 chekusu, Inc.
 //! One item, explicit add/update intents and a read-only recovery path.
 use super::*;
+pub(in crate::scan::project::vault) mod many;
 use pending::Record;
 use std::path::Path;
 
 const MARKER: &str = ".devkey-op-push.pending";
 const REFUSED: &str = "1Password batch stopped. Check the private environment file, selection, sections, item, account and confirmations.";
-const PENDING: &str = "1Password batch not confirmed. Do not submit again. Inspect the vault and use op-verify-push with the same arguments.";
+const PENDING: &str = "1Password batch not confirmed. Do not submit again. Inspect the vault and use the corresponding op-verify-push or op-verify-many with the same arguments.";
 
 fn lock(home: &Path) -> Result<File> {
     ensure!(home.is_absolute() && home.canonicalize()? == home, REFUSED);
@@ -35,6 +36,24 @@ pub(super) fn guard_single(home: &Path) -> Result<Option<File>> {
     Ok(((m.dev(), m.ino()) != (cwd.dev(), cwd.ino())).then_some(dir))
 }
 
+fn lock_project(dir: &File) -> Result<File> {
+    let project = File::open(".")?;
+    let metadata = project.metadata()?;
+    let root = dir.metadata()?;
+    if (metadata.dev(), metadata.ino()) != (root.dev(), root.ino()) {
+        project.try_lock()?;
+    }
+
+    Ok(project)
+}
+
+struct Prepared {
+    summary: String,
+    original_len: usize,
+    expected: Template,
+    bytes: Zeroizing<Vec<u8>>,
+}
+
 struct Change<'a> {
     target: Target<'a>,
     scope: fields::Scope,
@@ -44,6 +63,9 @@ struct Change<'a> {
 pub(in crate::scan::project::vault::op) struct Batch<'a> {
     config: &'a Value,
     args: &'a [String],
+    id: &'a str,
+    specs: &'a [String],
+    group_plan: Option<String>,
     changes: Vec<Change<'a>>,
     other: &'a [String],
 }
@@ -53,7 +75,20 @@ impl<'a> Batch<'a> {
         config: &'a Value,
         args: &'a [String],
     ) -> Result<Self> {
-        let [env, file, account, vault, id, rest @ ..] = args else {
+        let [_, _, _, _, id, rest @ ..] = args else {
+            bail!(REFUSED)
+        };
+        Self::group(config, args, id, rest, 2)
+    }
+
+    fn group(
+        config: &'a Value,
+        args: &'a [String],
+        id: &'a str,
+        rest: &'a [String],
+        minimum: usize,
+    ) -> Result<Self> {
+        let [env, file, account, vault, ..] = args else {
             bail!(REFUSED)
         };
         reference::scoped(env, file)?;
@@ -65,7 +100,7 @@ impl<'a> Batch<'a> {
             .iter()
             .position(|s| s == "--preserve")
             .unwrap_or(rest.len());
-        ensure!((2..=8).contains(&n), REFUSED);
+        ensure!((minimum..=8).contains(&n), REFUSED);
         let (specs, other) = rest.split_at(n);
         let backend = Backend::read(config)?;
         let mut changes: Vec<Change> = Vec::new();
@@ -89,6 +124,9 @@ impl<'a> Batch<'a> {
         Ok(Self {
             config,
             args,
+            id,
+            specs,
+            group_plan: None,
             changes,
             other,
         })
@@ -99,7 +137,7 @@ impl<'a> Batch<'a> {
     fn binding(&self, user: &str, previous: u64) -> Result<String> {
         let project = fs::metadata(".")?;
         let t = &self.changes[0].target;
-        Ok(crate::policy::digest(&serde_json::to_vec(&(
+        let base = crate::policy::digest(&serde_json::to_vec(&(
             "devkey.op.push.v1",
             project.dev(),
             project.ino(),
@@ -109,7 +147,16 @@ impl<'a> Batch<'a> {
             t.vault,
             &t.item,
             &t.section,
-        ))?))
+        ))?);
+        match &self.group_plan {
+            None => Ok(base),
+            Some(plan) => Ok(crate::policy::digest(&serde_json::to_vec(&(
+                "devkey.op.push.many.v1",
+                base,
+                plan,
+                self.id,
+            ))?)),
+        }
     }
 
     fn receipt(&self, item: &Template, user: &str, previous: u64) -> Result<Record> {
@@ -139,7 +186,7 @@ impl<'a> Batch<'a> {
             let &(line, value) = entries.get(target.field).context(REFUSED)?;
             push::check_literal(value)?;
             let secret = Secret(Zeroizing::new(value.to_owned()));
-            let index = scope.validate(item, target, &self.args[4], version)?;
+            let index = scope.validate(item, target, self.id, version)?;
             if let Some(i) = index {
                 ensure!(
                     !add && item.fields[i].value.as_ref() != Some(&secret),
@@ -160,7 +207,7 @@ impl<'a> Batch<'a> {
             let t = &change.target;
             let scope = fields::Scope::new(self.config, t, &self.args[0], false, self.other)?;
             let i = scope
-                .validate(item, t, &self.args[4], version)?
+                .validate(item, t, self.id, version)?
                 .context(PENDING)?;
             let f = &item.fields[i];
             let &(_, v) = entries.get(t.field).context(PENDING)?;
@@ -178,6 +225,63 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
+    fn prepare(&self, mut expected: Template, source: &Input, version: u64) -> Result<Prepared> {
+        let original_len = expected.fields.len();
+        let summary = self.merge(&mut expected, source, version)?;
+        let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_ITEM * 2));
+        serde_json::to_writer(&mut *bytes, &expected)?;
+        ensure!(bytes.len() <= MAX_ITEM, REFUSED);
+
+        Ok(Prepared {
+            summary,
+            original_len,
+            expected,
+            bytes,
+        })
+    }
+
+    fn submit(
+        &self,
+        cli: &impl Editor,
+        (dir, path): (&File, &Path),
+        identity: &Identity,
+        prepared: Prepared,
+        source: &Input,
+        unchanged: impl Fn() -> bool,
+    ) -> Result<u64> {
+        let Prepared {
+            original_len,
+            expected,
+            bytes,
+            ..
+        } = prepared;
+        let t = &self.changes[0].target;
+        let id = self.id;
+        let version = identity.version;
+        let r = self.receipt(&expected, &identity.user, version)?;
+
+        r.arm(dir, path)?;
+        ensure!(unchanged(), PENDING);
+        cli.edit(t.vault_id, id, &bytes)?;
+        drop(bytes);
+        let identity = Identity {
+            user: identity.user.clone(),
+            version: version + 1,
+        };
+        let mut actual = read_template(cli, t, id, &identity)?;
+        self.verify_values(&actual, source, identity.version)?;
+        // Only newly appended fields may receive generated references.
+        for f in actual.fields.iter_mut().skip(original_len) {
+            f.reference = None;
+        }
+        ensure!(
+            expected.matches_result(actual) && locate(cli, t, id)? == identity && unchanged(),
+            PENDING
+        );
+        r.finish(dir, path)?;
+        Ok(identity.version)
+    }
+
     pub(in crate::scan::project::vault::op) fn execute(
         &self,
         cli: &impl Editor,
@@ -192,13 +296,13 @@ impl<'a> Batch<'a> {
             let t = &self.changes[0].target;
             let count = self.changes.len();
             let file = &self.args[1];
-            let id = &self.args[4];
+            let id = self.id;
             let path = home.join(MARKER);
             let dir = lock(home)?;
             pending = verify || !missing(home);
             ensure!(verify || !pending, PENDING);
             let record = verify.then(|| Record::read(&path)).transpose()?;
-            let mut identity = locate(cli, t, id)?;
+            let identity = locate(cli, t, id)?;
             let version = identity.version;
             if let Some(r) = &record {
                 let binding = self.binding(&identity.user, version - 1)?;
@@ -218,7 +322,7 @@ impl<'a> Batch<'a> {
             } else {
                 "review one batch"
             };
-            let selection = self.args[5..5 + count].join(", ");
+            let selection = self.specs.join(", ");
             let answer = prompt(&format!(
                 "1Password account {}\nVault {} ({})\nAPI Credential {} ({id}), version {version}\nSection {}, other permitted environments {:?}\nSelected fields: {selection}\nRead {file} and the WHOLE item including values to {purpose}. Type {phrase} (hidden): ",
                 t.account,
@@ -237,12 +341,7 @@ impl<'a> Batch<'a> {
             let unchanged = || {
                 stable() && read().is_ok_and(|s| s.mode == source.mode && s.bytes == source.bytes)
             };
-            let project = File::open(".")?;
-            let metadata = project.metadata()?;
-            let root = dir.metadata()?;
-            if (metadata.dev(), metadata.ino()) != (root.dev(), root.ino()) {
-                project.try_lock()?;
-            }
+            let _project = lock_project(&dir)?;
             ensure!(unchanged(), REFUSED);
             let before = read_template(cli, t, id, &identity)?;
             ensure!(unchanged(), REFUSED);
@@ -259,12 +358,10 @@ impl<'a> Batch<'a> {
                 return Ok(version);
             }
             // Check the full combined shape before asking permission to submit.
-            let mut expected = read_template(cli, t, id, &identity)?;
+            let expected = read_template(cli, t, id, &identity)?;
             ensure!(expected == before && unchanged(), REFUSED);
-            let summary = self.merge(&mut expected, &source, version)?;
-            let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_ITEM * 2));
-            serde_json::to_writer(&mut *bytes, &expected)?;
-            ensure!(bytes.len() <= MAX_ITEM, REFUSED);
+            let prepared = self.prepare(expected, &source, version)?;
+            let summary = &prepared.summary;
             let phrase = format!("PUSH {count} {suffix} {version}");
             let answer = prompt(&format!(
                 "{summary}Submit the entire item once, preserving all other fields. Leave {file} unchanged. Stop other writers first. Type {phrase} (hidden): "
@@ -277,25 +374,8 @@ impl<'a> Batch<'a> {
                     && unchanged(),
                 REFUSED
             );
-            let r = self.receipt(&expected, &identity.user, version)?;
             pending = true;
-            r.arm(&dir, &path)?;
-            ensure!(unchanged(), PENDING);
-            cli.edit(t.vault_id, id, &bytes)?;
-            drop(bytes);
-            identity.version += 1;
-            let mut actual = read_template(cli, t, id, &identity)?;
-            self.verify_values(&actual, &source, identity.version)?;
-            // Only newly appended fields may receive generated references.
-            for f in actual.fields.iter_mut().skip(before.fields.len()) {
-                f.reference = None;
-            }
-            ensure!(
-                expected.matches_result(actual) && locate(cli, t, id)? == identity && unchanged(),
-                PENDING
-            );
-            r.finish(&dir, &path)?;
-            Ok(identity.version)
+            self.submit(cli, (&dir, &path), &identity, prepared, &source, unchanged)
         };
         let version =
             perform().map_err(|_| anyhow::anyhow!(if pending { PENDING } else { REFUSED }))?;
