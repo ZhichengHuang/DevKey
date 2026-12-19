@@ -7,14 +7,16 @@ pub fn panel(
     system: Signal<bool>,
     running: Signal<bool>,
     reminders: crate::reminders::Reminders,
+    awake: crate::awake::Control,
 ) -> impl IntoElement {
-    settings(system, running, reminders, signal(String::new()))
+    settings(system, running, reminders, awake, signal(String::new()))
 }
 
 pub(crate) fn settings(
     system: Signal<bool>,
     running: Signal<bool>,
     reminders: crate::reminders::Reminders,
+    awake: crate::awake::Control,
     fingerprint: Signal<String>,
 ) -> impl IntoElement {
     let message = signal("首次使用请先配对，已初始化的设备可直接启用。".to_owned());
@@ -162,6 +164,7 @@ pub(crate) fn settings(
             }
         }
         if matches!(action, Some(Action::Disable | Action::RevokePhone)) {
+            awake.stop();
             reminders.stop(system);
         }
         if action == Some(Action::Environments) {
@@ -414,6 +417,7 @@ pub(crate) fn settings(
                     .child(action("启用后台服务", Some(Action::Enable)))
                     .child(action("检查注册状态", Some(Action::Inspect))),
             )
+            .child(awake.panel(running))
             .child(reminders.panel(system.get(),running))
             .child(text("扫码连接 iPhone").text_size(px(17.)))
             .child(view().flex_row().child(action("检查本机手机桥",Some(Action::CheckBridge))))

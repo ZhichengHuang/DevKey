@@ -1,4 +1,5 @@
 //! The UI can register bundled helpers and revoke access, but cannot approve requests.
+mod awake;
 mod qr;
 mod recovery;
 mod reminders;
@@ -157,6 +158,7 @@ fn describe(system: bool, state: Option<Value>) -> (String, String, Vec<Card>) {
 pub fn App() -> impl IntoElement {
     let system = signal(false);
     let reminders = reminders::Reminders::new();
+    let awake = awake::Control::new();
     let confirm = signal(false);
     let settings = signal(false);
     let running = signal(false);
@@ -167,6 +169,9 @@ pub fn App() -> impl IntoElement {
     let lookup = recovery::lookup::Panel::new();
     let (tx, rx) = mpsc::channel::<(bool, String, String, Vec<Card>)>();
     let pending = signal(false);
+    // Headless window tests must never stop or inspect the operator's daemon.
+    #[cfg(test)]
+    let request = |_: bool, _: &str| None;
     let send = std::rc::Rc::new(move |mode: bool, stop: bool| {
         if pending.get() && !stop {
             return;
@@ -242,6 +247,7 @@ pub fn App() -> impl IntoElement {
                                     return;
                                 }
                                 settings.set(false);
+                                awake.stop();
                                 let next = !system.get();
                                 system.set(next);
                                 confirm.set(false);
@@ -266,7 +272,7 @@ pub fn App() -> impl IntoElement {
                     if system.get() {
                         "系统模式   /   macOS"
                     } else {
-                        "预览模式   /   不会执行系统操作"
+                        "预览模式   /   模拟网络和服务操作"
                     }
                 })
                 .text_color(move || theme().muted_foreground),
@@ -283,12 +289,13 @@ pub fn App() -> impl IntoElement {
             .child(
                 when(
                     move || settings.get(),
-                    move || setup::panel(system, running, reminders),
+                    move || setup::panel(system, running, reminders, awake),
                 )
                 .otherwise(move || {
                     view()
                         .flex_1()
                         .gap_3()
+                        .child(awake.summary())
                         .child(when(
                             move || !reminders.summary(system.get()).is_empty(),
                             move || text(move || reminders.summary(system.get())),
@@ -361,6 +368,7 @@ pub fn App() -> impl IntoElement {
                         controls.reset();
                         lookup.close();
                         if confirm.get() {
+                            awake.stop();
                             reminders.stop(system.get());
                             stop(system.get(), true);
                             confirm.set(false)

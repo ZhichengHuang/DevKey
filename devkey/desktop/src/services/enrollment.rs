@@ -291,6 +291,7 @@ mod tests {
             signal(false),
             signal(false),
             crate::reminders::Reminders::new(),
+            crate::awake::Control::new(),
             signal(OLD.to_owned()),
         )
     }

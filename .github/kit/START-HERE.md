@@ -252,6 +252,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## Mac 锁屏检查
 
+默认关闭的「接入设置 → 锁屏期间继续开发」可让 Mac 在 15 分钟或 1 小时内避免空闲睡眠。预览模式也会实际影响耗电。可以正常锁屏、熄屏和手动停止。操作前请阅读 source/docs/paired.md 的「限时保持唤醒」，该开关不会延长手机批准的权限。
+
 DevKey 不能解锁桌面。仅锁屏时是否能继续后台审批，需要在测试机旁按 source/docs/paired.md 操作。从解压后的 DevKey 目录可先独立检查锁屏标志，无需手机。看到提示后在 45 秒内按 Control + Command + Q，等至少 6 秒再自行解锁。
 
 ```sh
