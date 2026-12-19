@@ -38,16 +38,20 @@ def build(checkout, tmp):
         mock.write_text("#!" + sys.executable + " -I\n" + FAKE)
         mock.chmod(0o700)
     # Use the production signing and install modules, substituting only external tool paths.
+    # Copy the distribution submodules as a tree. The iOS coordinator also
+    # compiles the Mac distribution module, even though it never calls Apple.
+    src = checkout / "xtask/src"
+    distribution = sorted((src / "distribution").rglob("*.rs"))
     for name in [
         "ios.rs",
         "ios/install.rs",
         "preflight.rs",
         "distribution.rs",
-        "distribution/installed.rs",
+        *(file.relative_to(src).as_posix() for file in distribution),
     ]:
         file = source / name
-        file.parent.mkdir(exist_ok=True)
-        text = (checkout / "xtask/src" / name).read_text()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        text = (src / name).read_text()
         for exe in ["security", "xcrun", "codesign", "lipo", "ditto"]:
             text = text.replace('"/usr/bin/' + exe + '"', json.dumps(str(tools / exe)))
         if name in ("ios.rs", "ios/install.rs"):

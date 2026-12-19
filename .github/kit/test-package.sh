@@ -37,7 +37,11 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  for crate in devkey devkey/desktop phone cloud gateway edge xtask deploy deploy/admin deploy/tunnel deploy/catalog deploy/pools deploy/review deploy/grant deploy/stream; do
+  # Exercise the isolated install build as soon as the xtask dependencies
+  # are cached, before building the larger application crates.
+  cargo test --locked --manifest-path xtask/Cargo.toml | tee -a "$work/tests.log"
+  python3 -I checks/ios-install.py
+  for crate in devkey devkey/desktop phone cloud gateway edge deploy deploy/admin deploy/tunnel deploy/catalog deploy/pools deploy/review deploy/grant deploy/stream; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac
     echo "Testing $crate"
@@ -109,7 +113,6 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   # Keep the stop session open across a real, isolated preview restart.
   cargo build --locked --offline --manifest-path devkey/Cargo.toml --bin devkey
   bash devkey/check-removal.sh "$CARGO_TARGET_DIR/debug/devkey" | tee "$work/removal.log"
-  python3 -I checks/ios-install.py
   echo 'Verified Apple preflight targets, redacted reports and separate custom subdomains.'
   # Use the archived accounts ZIP as data. The phone UI runs headlessly
   # with a test-only key. No production identity or deployment is available.
