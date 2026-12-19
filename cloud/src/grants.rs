@@ -29,6 +29,18 @@ fn digest(domain: &str, parts: &[&str]) -> String {
     }
     B64.encode(hash.finalize())
 }
+
+/// Public comparison value for a previously enrolled catalog client.
+/// Keep the trailing separator of the original devkey-grant cloud-pin format.
+/// This is not an authentication credential or proof of registration.
+pub fn client_fingerprint(resource: &str, owner: &str, device: &str) -> Option<String> {
+    if ![resource, owner, device].into_iter().all(id) {
+        return None;
+    }
+    let encoded = digest("devkey.cloud.client.v1", &[resource, owner, device, ""]);
+    Some(format!("dc1-{encoded}"))
+}
+
 fn host(value: &str) -> bool {
     value.len() <= 200
         && value.contains('.')
@@ -431,6 +443,23 @@ mod tests {
             k,
         )
     }
+    #[test]
+    fn client_fingerprint_preserves_the_original_cli_format() {
+        let [resource, owner, device] = [1u8, 2, 3].map(|n| B64.encode([n; 32]));
+        let pin = client_fingerprint(&resource, &owner, &device);
+        // Independently computed from the original NUL-terminated v1 fields.
+        assert_eq!(
+            pin.as_deref(),
+            Some("dc1-WUXuZpxvenz1g06-5etMmYLnIEGwf7MH_qGSIr0SYUI")
+        );
+        assert_ne!(pin, client_fingerprint(&resource, &device, &owner));
+        for invalid in ["", "test", "dc1-abc"] {
+            assert!(client_fingerprint(invalid, &owner, &device).is_none());
+            assert!(client_fingerprint(&resource, invalid, &device).is_none());
+            assert!(client_fingerprint(&resource, &owner, invalid).is_none());
+        }
+    }
+
     #[test]
     fn cloud_catalog_token_is_strictly_scoped_and_time_bounded() {
         let (mut c, k) = fixture();

@@ -2,7 +2,6 @@
 //! No user-supplied paths, repository names, credentials or shell fragments.
 use super::*;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -49,20 +48,8 @@ pub(super) fn route(bytes: &[u8], owner: Option<&str>) -> Result<String> {
 
 // A public fingerprint, never a credential. Generate it from independently
 // verified enrollment data, outside the container where it will be checked.
-fn fingerprint(resource: &str, owner: &str, device: &str) -> Result<String> {
-    if !grants::id(owner) || !grants::id(device) {
-        return Err(INVALID);
-    }
-    let mut digest = Sha256::new();
-    for field in ["devkey.cloud.client.v1", resource, owner, device] {
-        digest.update(field.as_bytes());
-        digest.update([0]);
-    }
-    Ok(format!("dc1-{}", B64.encode(digest.finalize())))
-}
-
 pub(super) fn pin(bytes: &[u8], owner: &str, device: &str) -> Result<String> {
-    fingerprint(&route(bytes, None)?, owner, device)
+    grants::client_fingerprint(&route(bytes, None)?, owner, device).ok_or(INVALID)
 }
 
 pub(super) const CHANGED: &str = "Cannot verify the original cloud client. Check the private directory, route, account and device fingerprint. Do not initialize or enroll another device automatically.";
@@ -70,11 +57,12 @@ pub(super) const CHANGED: &str = "Cannot verify the original cloud client. Check
 pub(super) fn verify(profile: &Profile, key: &SigningKey, expected: &str) -> Result<()> {
     let client = Enrollment::new(profile, key)?;
     client.verify(&profile.site, &profile.owner, &client.device)?;
-    let actual = fingerprint(
+    let actual = grants::client_fingerprint(
         &profile.target.resource(&profile.site),
         &profile.owner,
         &client.device,
-    )?;
+    )
+    .ok_or(CHANGED)?;
     if expected != actual {
         return Err(CHANGED);
     }

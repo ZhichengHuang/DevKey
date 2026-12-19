@@ -221,6 +221,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       read::tests::grant_client_limits_qualified_models_to_reviewed_provider \
       grants::tests::cloud_client_signature_and_pickup_cannot_cross_sites \
       grants::tests::cloud_catalog_token_is_strictly_scoped_and_time_bounded \
+      grants::tests::client_fingerprint_preserves_the_original_cli_format \
+      account::grants::tests::pinned::pinned_lookup_requires_both_fields_and_forgets_them_on_background \
+      account::grants::tests::pinned::pinned_lookup_rejects_same_name_device_and_route_swaps_before_display \
+      account::grants::tests::pinned::pinned_decision_checks_client_again_before_signing \
+      account::grants::tests::pinned::pinned_lookup_signs_only_the_reviewed_request_after_confirmation \
       account::grants::tests::exact_lookup_rejects_swapped_claims_without_fallback_or_signing \
       account::grants::tests::lookup_is_explicit_scope_bound_and_cleared_on_background \
       account::grants::tests::catalog_review_signs_exact_site_session_and_confirmation \

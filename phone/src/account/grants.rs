@@ -1,14 +1,30 @@
 //! Catalog approvals stay separate from Mac permissions and login proofs.
 use super::*;
 use devkey_cloud::{
-    grants::{Claim, Decision, REVIEW, Receipt, ReviewStatus},
+    grants::{Claim, Decision, REVIEW, Receipt, ReviewStatus, client_fingerprint},
     sessions::session_id,
 };
 use nsh_core::{platform::Lifecycle, time::Instant};
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Catalog,
+    Paid,
+    Pinned,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Lookup {
+    ticket: String,
+    // Some("") is a required but unfilled fingerprint. Never downgrade to
+    // an ordinary lookup because a value is missing or incorrectly pasted.
+    pub(super) fingerprint: Option<String>,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Review {
     claim: Claim,
+    expected_client: Option<String>,
     seen: u64,
     opened: Instant,
 }
@@ -52,10 +68,20 @@ impl Review {
         );
         Ok(Self {
             claim,
+            expected_client: None,
             seen: at,
             opened: nsh_core::time::now(),
         })
     }
+    fn client_matches(&self, origin: &str) -> bool {
+        self.expected_client.as_ref().is_none_or(|expected| {
+            let c = &self.claim;
+            c.generation.is_none()
+                && client_fingerprint(&c.target.resource(origin), &c.owner, &c.device).as_ref()
+                    == Some(expected)
+        })
+    }
+
     fn remaining(&self, at: u64) -> u64 {
         let current = nsh_core::time::now();
         if current < self.opened || at < self.seen {
@@ -74,7 +100,8 @@ impl Review {
             s.expires > at
                 && self.remaining(at) > 0
                 && self.claim.valid(&s.origin, at)
-                && self.claim.owner == s.id,
+                && self.claim.owner == s.id
+                && self.client_matches(&s.origin),
             "review expired"
         );
         let hash = session_hash(&s.origin, &s.secret).context("session")?;
@@ -134,6 +161,56 @@ impl Session {
     }
 }
 impl Panel {
+    pub(super) fn lookup_field(
+        self,
+        epoch: u64,
+        fingerprint: bool,
+        pinned: bool,
+    ) -> impl IntoElement {
+        input()
+            .value(move || {
+                self.lookup.with(|v| {
+                    v.as_ref()
+                        .and_then(|v| {
+                            if fingerprint {
+                                v.fingerprint.clone()
+                            } else {
+                                Some(v.ticket.clone())
+                            }
+                        })
+                        .unwrap_or_default()
+                })
+            })
+            .placeholder(if fingerprint {
+                "客户端指纹 dc1-…"
+            } else if pinned {
+                "模型列表授权编号 cg-…"
+            } else {
+                "授权编号或计费申请编号"
+            })
+            .on_change(move |value: &str| {
+                if self.busy.get() || self.epoch.get() != epoch {
+                    return;
+                }
+                self.lookup.update(|state| {
+                    if let Some(form) = state
+                        && form.fingerprint.is_some() == pinned
+                    {
+                        if fingerprint {
+                            form.fingerprint = Some(value.to_owned());
+                        } else {
+                            form.ticket = value.to_owned();
+                        }
+                    }
+                });
+            })
+            .p_3()
+            .border_1()
+            .border_color(move || theme().input)
+            .text_color(move || theme().foreground)
+            .rounded(px(10.))
+    }
+
     pub(in crate::account) fn review_grant(self, s: Rc<Session>, action: Action) {
         if self.busy.get() || lifecycle() != Lifecycle::Active || s.expires <= now() {
             return;
@@ -144,12 +221,15 @@ impl Panel {
             {
                 return;
             }
-            Action::OpenLookup | Action::CloseLookup(_) => {
+            Action::OpenLookup(_) | Action::CloseLookup(_) => {
                 self.inventory.set(None);
                 self.dismiss_grant();
                 self.confirm.set(None);
-                if action == Action::OpenLookup {
-                    self.lookup.set(Some(String::new()));
+                if let Action::OpenLookup(pinned) = action {
+                    self.lookup.set(Some(Lookup {
+                        ticket: String::new(),
+                        fingerprint: pinned.then(String::new),
+                    }));
                     self.info.set(format!("{}\n账号 {}", s.origin, s.id));
                 }
                 return;
@@ -161,12 +241,15 @@ impl Panel {
             action,
             Action::NextGrant | Action::NextStream | Action::Lookup(..)
         ) {
-            let paid = matches!(action, Action::NextStream | Action::Lookup(true, _));
-            let wanted = if let Action::Lookup(..) = action {
+            let paid = matches!(action, Action::NextStream | Action::Lookup(Kind::Paid, _));
+            let (wanted, expected_client) = if let Action::Lookup(kind, _) = action {
                 let Some(input) = self.lookup.get() else {
                     return;
                 };
-                let Some(ticket) = lookup_ticket(&input, paid) else {
+                if (kind == Kind::Pinned) != input.fingerprint.is_some() {
+                    return;
+                }
+                let Some(ticket) = lookup_ticket(&input.ticket, paid) else {
                     self.info.set(
                         if paid {
                             "请填写计费申请的完整 43 位编号。"
@@ -177,12 +260,21 @@ impl Panel {
                     );
                     return;
                 };
-                Some(ticket.to_owned())
+                let pin = input.fingerprint.as_deref().map(str::trim);
+                if pin.is_some_and(|value| {
+                    !value
+                        .strip_prefix("dc1-")
+                        .is_some_and(devkey_cloud::grants::id)
+                }) {
+                    self.info.set("请填写以 dc1- 开头的完整客户端指纹。".into());
+                    return;
+                }
+                (Some(ticket.to_owned()), pin.map(str::to_owned))
             } else {
                 if self.lookup.with(Option::is_some) {
                     return;
                 }
-                None
+                (None, None)
             };
             self.dismiss_grant();
             self.confirm.set(None);
@@ -201,11 +293,13 @@ impl Panel {
                     let (status, body) =
                         send(s.grant_request(paid, None, wanted.as_deref())?).await?;
                     ensure!(status == 200, "no pending catalog read");
-                    let review = Review::load(&s, &body, now(), paid)?;
+                    let mut review = Review::load(&s, &body, now(), paid)?;
                     ensure!(
                         wanted.as_ref().is_none_or(|id| id == &review.claim.ticket),
                         "wrong ticket"
                     );
+                    review.expected_client = expected_client.clone();
+                    ensure!(review.client_matches(&s.origin), "wrong client");
                     Ok::<_, anyhow::Error>(review)
                 }
                 .await;
@@ -219,6 +313,9 @@ impl Panel {
                             .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
                         self.grant.set(Some(r));
                     }
+                    Err(_) if expected_client.is_some() => self.info.set(
+                        "未能同时核实申请和客户端。请核对原编号、指纹、站点、设备和有效期。".into(),
+                    ),
                     Err(_) if wanted.is_some() => self.info.set(
                         "未找到匹配的待批申请。请核对本站、账号、类型、编号、有效期和服务版本。"
                             .into(),
@@ -444,6 +541,8 @@ impl Panel {
                 }))
         };
         view().gap_2().p_3().rounded(px(12.)).bg(move||theme().secondary)
+            .child(when(move || self.grant.with(|r| r.as_ref().is_some_and(|r| r.expected_client.is_some())),
+                move || text("客户端指纹匹配 · 仍需核对本次申请与目标")))
             .child(text(move||{
                 let Some(r)=self.grant.get() else{return String::new()};
                 let Some(s)=self.current.get() else{return String::new()};
@@ -651,7 +750,13 @@ mod tests {
         app.wait_for("查看云端模型申请").unwrap();
         assert!(net.requests().is_empty());
     }
+    mod pinned;
+
     fn review_and_sign(c: Claim, approve: bool) -> Decision {
+        review_with_pin(c, approve, None)
+    }
+
+    fn review_with_pin(c: Claim, approve: bool, expected: Option<&str>) -> Decision {
         let (mut app, net) = ready(
             &c,
             if approve { "approved" } else { "denied" },
@@ -659,7 +764,12 @@ mod tests {
             "withdrawn",
             &c.ticket,
         );
-        find(&mut app, c.generation.is_some(), &c.ticket);
+        if let Some(expected) = expected {
+            pinned::fill_pinned(&mut app, &c.ticket, expected);
+            app.press("核对指纹并查找").unwrap();
+        } else {
+            find(&mut app, c.generation.is_some(), &c.ticket);
+        }
         let paid = c.generation.is_some();
         let first = if paid {
             "已核对，批准一次计费生成"
@@ -672,6 +782,10 @@ mod tests {
             "确认签名批准"
         };
         app.wait_for(first).unwrap();
+        assert_eq!(
+            app.shows("客户端指纹匹配 · 仍需核对本次申请与目标"),
+            expected.is_some()
+        );
         let displayed = app.screen().texts().join("\n");
         for field in [
             c.code(SITE),
@@ -761,7 +875,12 @@ mod tests {
             "deny" => false,
             _ => panic!("unknown test case"),
         };
-        let d = review_and_sign(c, approve);
+        let d = if c.generation.is_none() {
+            let expected = std::env::var("DEVKEY_TEST_CATALOG_PIN").unwrap();
+            review_with_pin(c, approve, Some(&expected))
+        } else {
+            review_and_sign(c, approve)
+        };
         println!(
             "TEST_CATALOG_DECISION={}",
             serde_json::to_string(&d).unwrap()

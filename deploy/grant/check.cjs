@@ -291,9 +291,14 @@ async function run(scenario){
           code=short.slice(0,6)+"-"+short.slice(6,12);
           let decision;
           if(live){
+            // Use the enrolled client and original route, not the returned inbox fields.
+            const pin=execFileSync(cli,["cloud-pin",owner,enrollment.device],{
+              input:JSON.stringify({site,target}),encoding:"utf8",timeout:4000
+            }).trim();
+            assert.equal(pin,"dc1-"+hash(["devkey.cloud.client.v1",resource,owner,enrollment.device,""].join("\0")));
             const result=spawnSync(ui,["account::grants::tests::catalog_worker_decision","--exact","--ignored","--nocapture"],
               {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim),
-                DEVKEY_TEST_CATALOG_DECISION:approve||withdraw?"approve":"deny"}});
+                DEVKEY_TEST_CATALOG_PIN:pin,DEVKEY_TEST_CATALOG_DECISION:approve||withdraw?"approve":"deny"}});
             assert.equal(result.status,0,"phone fixture failed");
             decision=JSON.parse(result.stdout.match(/TEST_CATALOG_DECISION=(.+)/)[1]);
             assert.deepEqual(decision.claim,claim);
