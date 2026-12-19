@@ -3,6 +3,9 @@
 mod client;
 #[path = "support/network_probe.rs"]
 mod network_probe;
+#[cfg(target_os = "macos")]
+#[path = "../examples/support/preview.rs"]
+mod preview;
 mod support;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use p256::ecdsa::SigningKey;
@@ -20,6 +23,14 @@ use support::{encrypted, signed};
 fn codex_discovers_and_calls_devkey() {
     let bundled = env::var("DEVKEY_TEST_HELPER").ok();
     let bin = bundled.as_deref().unwrap_or(env!("CARGO_BIN_EXE_devkey"));
+
+    #[cfg(target_os = "macos")]
+    if let Some(path) = &bundled {
+        let helper = std::path::Path::new(path).canonicalize().unwrap();
+        let app = helper.ancestors().nth(3).unwrap();
+        assert_eq!(preview::helper(app).unwrap(), helper);
+        println!("Paired preview guard accepted the archived app and helper.");
+    }
 
     // Separate process and profile, no socket and no outbound query. Both
     // errors are local validation failures, regardless of network access.
@@ -406,6 +417,11 @@ fn codex_discovers_and_calls_devkey() {
         let check = json!({"operation":"network.dns","resource":dns["resource"]});
         let audit = service.join("audit.jsonl");
         let before = fs::read(&audit).unwrap();
+        let (project, target) = client::preview_ready(tool);
+        assert_eq!(project, "Codex");
+        assert!(target.starts_with("preview|"));
+        assert_eq!(fs::read(&audit).unwrap(), before);
+        println!("Codex paired preflight: bound simulated SOCKS ready without changing the audit.");
         tool(
             56000,
             "mac_check_network",

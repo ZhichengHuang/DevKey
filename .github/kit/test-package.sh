@@ -908,8 +908,13 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo test --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check | tee "$work/lock-tool.log"
   grep -Fxq 'test tests::only_explicit_interactive_observation_by_the_login_user_is_eligible ... ok' "$work/lock-tool.log"
   grep -Fxq 'test tests::a_missing_baseline_never_prompts_and_failed_samples_are_private ... ok' "$work/lock-tool.log"
-  cargo build --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check
+  cargo test --locked --offline --manifest-path devkey/Cargo.toml --example devkey-paired-check | tee "$work/paired-tool.log"
+  grep -Fxq 'test paired::preview_check_is_read_only_and_rejects_unbound_or_changed_targets ... ok' "$work/paired-tool.log"
+  grep -Fxq 'test tests::private_preview_socket_must_belong_to_the_user ... ok' "$work/paired-tool.log"
+  grep -Fxq 'test preview::signature_must_have_one_matching_identifier_and_one_adhoc_marker ... ok' "$work/paired-tool.log"
+  cargo build --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check --example devkey-paired-check
   python3 -I .github/kit/check-lock-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
+  python3 -I .github/kit/check-paired-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-paired-check"
   for check in locked::locked_samples_require_same_session_continuity_and_order \
       locked::locked_worker_catches_breaks_between_synchronous_samples \
       locked_readback_requires_one_restored_attempt_on_this_preview \
@@ -917,6 +922,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       wake_evidence_requires_the_exact_cause_and_request; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  grep -Fxq 'Codex paired preflight: bound simulated SOCKS ready without changing the audit.' "$work/codex.log"
   grep -Fxq 'Codex lock rehearsal: seven simulated checkpoints, phone revocation and local SOCKS recovery verified.' "$work/codex.log"
   grep -Fxq 'Codex network preflight: wrong target rejected, clean baseline without a request, current task preserved.' "$work/codex.log"
   for check in bridge_check::tests::bridge_check_is_single_use_short_lived_session_bound_and_bounded \

@@ -105,6 +105,11 @@ supports_websockets = false
         .args(["app-server", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(if cfg!(test) {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .unwrap();
     let mut input = app.stdin.take().unwrap();
@@ -146,6 +151,7 @@ supports_websockets = false
         .expect("DevKey registration");
     assert!(server["toolsError"].is_null(), "{}", server["toolsError"]);
     let tools = server["tools"].as_object().unwrap();
+    #[cfg(test)]
     println!(
         "Tools reported by Codex: {:?}",
         tools.keys().collect::<Vec<_>>()
@@ -304,6 +310,50 @@ pub fn check_events(events: &[Value], id: &str, wake: bool) -> bool {
 mod checkpoint;
 pub use checkpoint::Checkpoint;
 
+// Both the standalone read-only check and every operator-assisted round
+// use this exact bound connection. This does not check phone reachability.
+pub fn preview_ready(tool: &mut Tool<'_>) -> (String, String) {
+    let deploy = tool(19, "get_deployment", json!({}), true);
+    assert!(
+        deploy["bindingChecked"] == true
+            && deploy["preview"] == true
+            && deploy["scope"] == "macConnection"
+            && deploy["approvalMethod"] == "pairedIPhone"
+            && deploy["app"] == true
+            && deploy["phoneRevoked"] == false
+            && deploy["stopped"] == false
+            && deploy["recoveryRequired"] == false
+    );
+    let project = deploy["name"].as_str().filter(|s| !s.is_empty()).unwrap();
+    let ops = tool(20, "mac_list_operations", json!({}), true);
+    let policy = &ops["approvalPolicy"]["operations"]["network.socks"];
+    assert!(
+        ops["preview"] == true && ops["project"] == project && policy["effect"] == "simulation"
+    );
+    let mut targets = ops["network"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["operation"] == "network.socks");
+    let target = targets
+        .next()
+        .expect("register a SOCKS preview target in network.json");
+    let resource = target["resource"].as_str().unwrap();
+    assert!(targets.next().is_none() && resource.starts_with("preview|"));
+    let ready = tool(
+        18,
+        "mac_check_network",
+        json!({"operation":"network.socks","resource":resource}),
+        true,
+    );
+    assert_eq!(
+        ready,
+        json!({"project":project, "preview":true, "scope":"macConnection",
+        "operation":"network.socks","resource":resource,"readiness":"ready"})
+    );
+    (project.to_owned(), resource.to_owned())
+}
+
 pub fn probe(
     tool: &mut Tool<'_>,
     service: &Path,
@@ -319,15 +369,7 @@ pub fn probe(
             "missing or interrupted lock evidence at {step:?}"
         );
     };
-    let ops = tool(20, "mac_list_operations", json!({}), true);
-    assert_eq!(ops["preview"], true, "requires ordinary user preview");
-    let target = ops["network"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|v| v["operation"] == "network.socks")
-        .expect("register a SOCKS preview target in network.json");
-    assert!(target["resource"].as_str().unwrap().starts_with("preview|"));
+    let (project, resource) = preview_ready(tool);
     let journal = service.join("pending-network.json");
     assert!(!journal.try_exists().unwrap(), "finish other tests first");
     let mut audit = fs::OpenOptions::new()
@@ -354,9 +396,9 @@ pub fn probe(
     let scope: devkey::Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
     assert_eq!(grant["checkCode"], scope.check_code());
     assert_eq!(scope.operation, "network.socks");
-    assert_eq!(scope.resource, target["resource"]);
+    assert_eq!(scope.resource, resource);
     assert_eq!(scope.reason, reason);
-    assert_eq!(scope.project, ops["project"]);
+    assert_eq!(scope.project, project);
     let id = &scope.id;
     assert!(!id.is_empty() && !scope.session.is_empty() && scope.uid == unsafe { libc::geteuid() });
     let mut finished = false;

@@ -4,6 +4,7 @@ mod client;
 #[path = "support/locked.rs"]
 mod locked;
 use client::Checkpoint;
+#[cfg(test)]
 use std::io::IsTerminal;
 
 #[test]
@@ -21,24 +22,20 @@ fn paired_preview() {
         mode.as_str(),
         "revoke" | "wake" | "locked" | "lock-check"
     ));
-    let mut watch = if matches!(mode.as_str(), "locked" | "lock-check") {
+    if matches!(mode.as_str(), "locked" | "lock-check") {
         assert!(
             std::io::stdin().is_terminal()
                 && std::io::stdout().is_terminal()
                 && std::io::stderr().is_terminal(),
             "use a private interactive terminal"
         );
-        Some(locked::Watch::new().expect("cannot establish lock test baseline"))
-    } else {
-        None
-    };
+    }
     if mode == "lock-check" {
         eprintln!(
             "只检查 Mac 锁屏标志，不提交审批申请。45 秒内按 Control + Command + Q，看到锁屏后等待至少 6 秒，再由本人解锁。"
         );
-        let count = watch
-            .take()
-            .unwrap()
+        let count = locked::Watch::new()
+            .expect("cannot establish lock test baseline")
             .preflight()
             .expect("lock indication was missing, inconsistent or interrupted");
         println!("锁屏标志预检通过，累计 {count} 个样本。未运行 Codex 或手机审批。");
@@ -46,25 +43,33 @@ fn paired_preview() {
     }
     let helper =
         std::env::var("DEVKEY_PAIRED_HELPER").expect("supply the absolute installed helper path");
-    assert!(std::path::Path::new(&helper).ends_with("DevKey.app/Contents/Helpers/devkey"));
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".devkey");
+    run_preview(&mode, &helper, &home);
+}
+
+pub fn run_preview(mode: &str, helper: &str, home: &std::path::Path) {
+    assert!(matches!(mode, "check" | "locked" | "wake" | "revoke"));
+    assert!(std::path::Path::new(helper).ends_with("DevKey.app/Contents/Helpers/devkey"));
+    let mut watch = (mode == "locked")
+        .then(|| locked::Watch::new().expect("cannot establish lock test baseline"));
     assert!(
         home.join("control.sock").try_exists().unwrap(),
         "start the paired preview first"
     );
     let mut session = client::Session::new();
     let session_home = session.home.clone();
-    client::run(&mut session, &helper, &home, |tool| {
-        let deployment = tool(19, "get_deployment", serde_json::json!({}), true);
-        assert_eq!(deployment["bindingChecked"], true);
-        assert_eq!(deployment["preview"], true);
+    client::run(&mut session, helper, home, |tool| {
+        if mode == "check" {
+            client::preview_ready(tool);
+            return;
+        }
         let mut sample = |step| watch.as_mut().is_some_and(|v| v.checkpoint(step));
         let monitor = if mode == "locked" {
             Some(&mut sample as &mut dyn FnMut(Checkpoint) -> bool)
         } else {
             None
         };
-        let (scope, pin) = client::probe(tool, &home, mode == "wake", monitor, |scope, action| {
+        let (scope, pin) = client::probe(tool, home, mode == "wake", monitor, |scope, action| {
             match action {
                 "lock" => eprintln!(
                     "请先核对项目 {}、核对码 {}、申请 {}、目标 {} 和理由「{}」。暂勿批准。45 秒内按 Control + Command + Q 锁定 Mac，看到锁屏后等 5 秒再从 iPhone 仅批准本次。看到网络测试中后撤销。待恢复并等 5 秒再自行解锁。",
@@ -89,7 +94,7 @@ fn paired_preview() {
         });
         if let Some(watch) = watch {
             client::check_locked_round(
-                client::command(&session_home, &helper).env("DEVKEY_HOME", &home),
+                client::command(&session_home, helper).env("DEVKEY_HOME", home),
                 &scope,
                 &pin,
             );
@@ -174,8 +179,8 @@ fn locked_probe_stops_before_effect_on_early_approval_or_missing_evidence() {
         let mut checkpoints = Vec::new();
         let mut tool = |seq: i32, name: &str, args: Value, _ok: bool| -> Value {
             match name {
-                "mac_list_operations" => {
-                    json!({"preview":true,"project":"demo","network":[{"operation":"network.socks","resource":"preview|local"}]})
+                "get_deployment" | "mac_list_operations" | "mac_check_network" => {
+                    preview_reply(name)
                 }
                 "mac_request_network" => {
                     let scope = devkey::Scope {
@@ -275,5 +280,86 @@ fn locked_probe_stops_before_effect_on_early_approval_or_missing_evidence() {
             _ => Checkpoint::Applied,
         };
         assert_eq!(checkpoints.last(), Some(&last), "{failure}");
+    }
+}
+
+#[cfg(test)]
+fn preview_reply(name: &str) -> serde_json::Value {
+    use serde_json::json;
+    match name {
+        "get_deployment" => json!({"bindingChecked":true,"preview":true,"scope":"macConnection",
+            "name":"demo","approvalMethod":"pairedIPhone","app":true,"phoneRevoked":false,
+            "stopped":false,"recoveryRequired":false}),
+        "mac_list_operations" => json!({"project":"demo","preview":true,
+            "approvalPolicy":{"operations":{"network.socks":{"effect":"simulation"}}},
+            "network":[{"operation":"network.socks","resource":"preview|local"}]}),
+        "mac_check_network" => json!({"project":"demo","preview":true,"scope":"macConnection",
+            "operation":"network.socks","resource":"preview|local","readiness":"ready"}),
+        _ => panic!("unexpected tool"),
+    }
+}
+
+#[test]
+fn preview_check_is_read_only_and_rejects_unbound_or_changed_targets() {
+    use serde_json::json;
+    let mut calls = Vec::new();
+    client::preview_ready(&mut |_, name, args, ok| {
+        assert!(ok);
+        calls.push(name.to_owned());
+        assert_eq!(
+            args,
+            if name == "mac_check_network" {
+                json!({"operation":"network.socks","resource":"preview|local"})
+            } else {
+                json!({})
+            }
+        );
+        preview_reply(name)
+    });
+    assert_eq!(
+        calls,
+        ["get_deployment", "mac_list_operations", "mac_check_network"]
+    );
+    for (stage, key, value) in [
+        (0, "/bindingChecked", json!(false)),
+        (0, "/preview", json!(false)),
+        (0, "/app", json!(false)),
+        (0, "/phoneRevoked", json!(true)),
+        (0, "/stopped", json!(true)),
+        (0, "/recoveryRequired", json!(true)),
+        (0, "/approvalMethod", json!(null)),
+        (0, "/scope", json!("other")),
+        (
+            1,
+            "/approvalPolicy/operations/network.socks/effect",
+            json!("system"),
+        ),
+        (1, "/project", json!("other")),
+        (1, "/preview", json!(false)),
+        (1, "/network/0/resource", json!("system|local")),
+        (
+            1,
+            "/network",
+            json!([{"operation":"network.socks","resource":"preview|local"},
+            {"operation":"network.socks","resource":"preview|other"}]),
+        ),
+        (2, "/readiness", json!("busy")),
+        (2, "/preview", json!(false)),
+        (2, "/resource", json!("preview|other")),
+        (2, "/project", json!("other")),
+    ] {
+        let count = std::cell::Cell::new(0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client::preview_ready(&mut |_, name, _, _| {
+                count.set(count.get() + 1);
+                let mut reply = preview_reply(name);
+                if calls[stage] == name {
+                    *reply.pointer_mut(key).unwrap() = value.clone();
+                }
+                reply
+            })
+        }));
+        assert!(result.is_err(), "{key}");
+        assert_eq!(count.get(), stage + 1);
     }
 }

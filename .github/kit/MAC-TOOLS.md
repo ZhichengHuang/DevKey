@@ -5,15 +5,16 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check; do
+for name in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-七份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+八份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
+- devkey-paired-check 用于[核对已配对的预览服务](#核对已配对的预览服务)。可选择只检查本机，或由本人使用 iPhone 参与模拟网络测试。
 - devkey-lock-check 用于[只读检查 Mac 锁屏标志](#只读检查-mac-锁屏标志)，无需先安装应用、配对手机或运行 Codex。
 - devkey-site 用于生成和核对本机 Cloudflare Tunnel、WAF 和账号服务配置，见 SITE.md。先在工具目录设置 `tool="$(pwd -P)/devkey-site"`，即可跳过编译。prepare 和 check 不读取隧道凭据，不绑定 DNS，也不会发布服务。
 - devkey-tunnel app 离线查看 iPhone 开发安装指引。app --qr 只显示公开指南，app --json 只说明版本支持范围。
@@ -28,7 +29,7 @@ done
 - devkey-review 用于手机批准后导出指定的账号包副本，见 REVIEW.md。选用 GitHub Actions 身份验证时请按 OIDC.md 另建目录。模板 devkey-export.yml.example 默认未启用。export-oidc 和 stage-worker 会在批准后临时监听本机回环端口。只有按 OIDC.md 新建 init-stage 规则、由手机专门批准并提供签发权限的 stage-worker 可以申请临时令牌，写入一个隔离的 Cloudflare Worker 候选版本。停机、升级或卸载前请运行 stage-pending 查未决项。按 OIDC.md 用 stage-audit 只读比对，人工核对后用 stage-revoke 撤销指定临时令牌，再查 stage-status。请勿把令牌值当作 ID。
 - 各工具的使用说明保留源码版相对链接。可在完整包 source 目录查看对应文档，或按 REVISION 打开 https://github.com/ZhichengHuang/DevKey 中同一提交。委托第三方管理网关时请另行核实其数据及费用政策。
 
-升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，先核实隧道登录项已经移除，再删除六个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
+升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，先核实隧道登录项已经移除，再删除工具目录中的八个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
 
 
 ## 只读检查 Mac 锁屏标志
@@ -42,3 +43,26 @@ done
 看到提示后，在 45 秒内按 Control + Command + Q。看到锁屏界面后保持锁屏至少 6 秒，再由本人正常解锁。请勿合盖、睡眠、切换用户或注销。程序在看到明确的锁屏标志后连续采样 3 秒，输出结果和样本数。它不会锁定或解锁 Mac，不读取密码，不写入 DevKey 配置，也不启动手机桥或访问网络。
 
 通过仅代表本次系统持续报告锁屏。若预检失败，请核对操作时机和本机登录状态。部分 macOS 版本可能不提供此标志，不能用熄屏代替。保持系统安全设置。需要验证锁屏时的手机审批和模拟网络恢复，请另按同版本预览包 source/docs/paired.md 操作。
+
+## 核对已配对的预览服务
+
+使用同一提交、已核对来源的临时签名 DevKey.app 和工具包。要求 Apple Silicon 测试 Mac 已登录，普通用户的预览服务运行在默认私有目录 ~/.devkey，已登记一个模拟 SOCKS 目标和本人的测试 iPhone。另需可信的 Codex CLI，自动化使用 0.177.3。请核对 PATH 内所有目录及命令来源。不要通过 sudo、管道或重定向运行。
+
+在工具目录内的私人终端设置实际应用路径。工具核对应用和辅助程序的临时签名与标识，拒绝系统包和链接。签名无法证明发布者身份。工具使用一次性的 Codex 配置，不要求安装 Rust，无需模型密钥。
+
+```sh
+app="$HOME/Applications/DevKey.app"
+command -v codex
+codex --version
+./devkey-paired-check check "$app"
+```
+
+check 会经 Codex 核对本地绑定、手机登记状态、预览模式、模拟目标和就绪状态，不会提交申请或确认手机在线。先在手机刷新，核实是同一台 Mac。需要实际审批时，请先读完整预览包 source/docs/paired.md。在隔离账户结束其他任务，每次只选择一个模式，将命令中的 check 替换为对应名称。
+
+| 模式 | 需本人完成的步骤 |
+| --- | --- |
+| revoke | 逐项核对项目、编号、核对码、目标和理由，只批准本次。等待终端提示后从手机撤销。 |
+| locked | 先通过 revoke 和锁屏标志预检。看到申请提示后本人锁屏，保持 Mac 唤醒，手机批准一次并撤销，确认恢复后等 5 秒再自行解锁。 |
+| wake | 只批准本次。等提示后手动睡眠约 15 秒再唤醒，不要主动撤销。睡眠会使该服务的其他有效授权失效。 |
+
+三项均使用模拟 SOCKS，不修改真实代理。任何一项失败或中断，请在 Mac 复核状态，必要时撤销并检查恢复，勿直接重试。请勿分享终端输出。工具不能解锁 Mac 或替代手机批准。

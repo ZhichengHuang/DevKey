@@ -6,7 +6,7 @@
 
 ## 开始前
 
-- 使用 Apple Silicon Mac、稳定版 Rust、Xcode 命令行工具和支持 app-server 的 Codex CLI。自动化使用 Codex CLI 0.177.3。请核对本机版本。
+- 使用 Apple Silicon Mac 和支持 app-server 的可信 Codex CLI。选择从源码运行时另需稳定版 Rust 和 Xcode 命令行工具。自动化使用 Codex CLI 0.177.3。请核对本机版本。
 - 使用同版本的 Mac 应用和已签名的 iPhone 应用。按[安装说明](install.md)在普通用户下初始化，按[配对说明](bridge.md)接通手机和 Mac，确认 iPhone 刷新时显示预期的 Mac。真机包见 [Apple 构建](apple.md)。模拟器截图无法证明设备配对或 Face ID。
 - 使用默认的 `~/.devkey`。在启动预览服务前按[网络说明](network.md)登记模拟 SOCKS。空白预览配置可在初始化后点击「创建网络测试示例」，其中包含 [SOCKS 示例策略](../devkey/macos/network.example.json)。不要覆盖现有策略。检查 `check-network` 返回的 preview 为 true、stopped 和 recoveryRequired 为 false，且 socks 条目为 ready。
 - 在隔离测试账户进行，先结束其他 DevKey 任务。休眠会使本服务的其他有效授权一并失效。不要在测试时并发操作或轮转日志。全程请保留 Mac 本地控制权。
@@ -17,6 +17,28 @@ export DEVKEY_PAIRED_HELPER="$HOME/Applications/DevKey.app/Contents/Helpers/devk
 "$DEVKEY_PAIRED_HELPER" check-network
 codex --version
 ```
+
+## 使用预编译工具
+
+从同一提交的 DevKey preview kit 工作流下载 DevKey-Tools-macOS-arm64，按[工具包说明](../.github/kit/MAC-TOOLS.md#核对已配对的预览服务)核对来源、摘要和临时签名。在私人终端进入工具目录，确认 PATH 只包含可信的绝对路径。工具只接受预览应用的实际绝对路径、当前用户的私有默认目录和控制套接字，不接受系统包。不要使用 sudo 或重定向。
+
+```sh
+app="$HOME/Applications/DevKey.app"
+command -v codex
+./devkey-paired-check check "$app"
+```
+
+看到「本地预检通过」表示临时 Codex 连接核对了服务绑定、手机登记未被撤销、未紧急停止、无需恢复、目标是唯一的模拟 SOCKS 且当前就绪。预检只调用 get_deployment、mac_list_operations 和 mac_check_network，不提交审批。请在 iPhone 独立刷新核对 Mac，预检无法确认在线或 Face ID。
+
+以下命令可分别替代本文对应段落中的 Cargo 命令。**每条都会申请一次模拟测试**，请先读相应步骤，再逐项执行。两种入口共用[验收流程](../devkey/tests/paired.rs)，均会在申请前重新预检。每轮核对结果并确认恢复后，才可开始下一轮。
+
+| 验收步骤 | 工具目录下的命令 |
+| --- | --- |
+| [手机主动撤销](#第一次手机批准后主动撤销) | `./devkey-paired-check revoke "$app"` |
+| [锁屏期间审批](#在锁屏期间审批和撤销) | `./devkey-paired-check locked "$app"` |
+| [睡眠后恢复](#第二次mac-睡眠后自动恢复) | `./devkey-paired-check wake "$app"` |
+
+预编译工具成功时应显示相应模式的核对结果，并正常退出。下文的测试计数只适用于 Cargo。工具出错会隐藏原始回复。若无法确认结果，请按[异常处理](#如何判断证据)核实 Mac 和手机，勿直接重试。若系统阻止运行，请保持系统安全设置并按源码方式验收。
 
 ## 真机检查前台等待
 
@@ -127,7 +149,7 @@ DEVKEY_PAIRED_TEST=revoke cargo test --locked --manifest-path devkey/Cargo.toml 
 
 1. 等终端打印申请，在前台等待结果中或手动刷新后对照核对码、完整的申请编号、项目、服务名、127.0.0.1 端口和理由。手机必须显示「模拟测试」。出现意外目标或「修改 Mac 网络」时拒绝并结束。
 2. 在 120 秒内批准一次。等待终端提示撤销后再刷新，在「网络测试中」找到同一申请并撤销。首次请求可能触发生物识别，取消时测试应无法执行。
-3. 终端需显示 `paired_preview ... ok` 且测试数为 1。再次运行 check-network，核对模拟目标回到 ready。
+3. 工具应显示「已核对本次手机撤销和模拟 SOCKS 恢复」，源码测试需显示 `paired_preview ... ok` 且测试数为 1。再次运行 check-network，核对模拟目标回到 ready。
 
 ## Mac 仅锁屏时的补充检查
 
@@ -184,11 +206,11 @@ DEVKEY_PAIRED_TEST=locked cargo test --locked --manifest-path devkey/Cargo.toml 
 1. 核对终端和手机中的项目、模拟 SOCKS 目标、申请编号、核对码和「锁屏验收」理由。暂勿批准。不要分享这些信息或终端录屏。
 2. 提示出现后 45 秒内按 Control + Command + Q，确认 Mac 显示锁屏界面。等 5 秒再从 iPhone 刷新核对并仅批准一次。锁屏后首次核对时，申请必须仍为 waiting，否则本轮失败，不会执行测试操作。申请本身仍按原定 120 秒超时。
 3. 在手机刷新，看到同一编号处于「网络测试中」后再撤销。确认恢复，等至少 5 秒再由本人在 Mac 上正常解锁。若 Mac 要求额外验证，停止本轮，不代填密码或关闭保护。
-4. 终端必须显示「Mac 锁屏验收通过」、paired_preview 通过且测试数为 1。再运行 check-network，核对模拟 SOCKS 已恢复 ready。本人正常解锁后，可在 10 分钟内用原编号和核对码[从 Mac 概览复查](network.md#在-mac-概览核对)，核对模拟 SOCKS、已撤销及模拟恢复结论。若记录已失效，单独标记这项复查未完成。记录系统版本、所用提交、采样次数、现场是否持续锁屏及手机结果。若中途解锁、系统睡眠或仅在解锁后执行，即使测试退出码为零也不要记为通过。
+4. 终端必须显示「Mac 锁屏验收通过」。源码方式还需 paired_preview 通过且测试数为 1。再运行 check-network，核对模拟 SOCKS 已恢复 ready。本人正常解锁后，可在 10 分钟内用原编号和核对码[从 Mac 概览复查](network.md#在-mac-概览核对)，核对模拟 SOCKS、已撤销及模拟恢复结论。若记录已失效，单独标记这项复查未完成。记录系统版本、所用提交、采样次数、现场是否持续锁屏及手机结果。若中途解锁、系统睡眠或仅在解锁后执行，即使测试退出码为零也不要记为通过。
 
 ### 证据和限制
 
-- 测试通过 CoreGraphics 读取当前用户、控制台会话及锁屏标志。不同 macOS 版本不保证提供 CGSSessionScreenIsLocked。仅接受明确的锁定标志，不能用黑屏、屏保、注销或失去前台会话替代。预检失败时保持系统保护，独立查明原因。采样代码只编入验收测试和单独的预检工具，授权服务不使用这个标志。
+- 测试通过 CoreGraphics 读取当前用户、控制台会话及锁屏标志。不同 macOS 版本不保证提供 CGSSessionScreenIsLocked。仅接受明确的锁定标志，不能用黑屏、屏保、注销或失去前台会话替代。预检失败时保持系统保护，独立查明原因。采样代码只编入验收测试和独立验收工具，授权服务不使用这个标志。
 - 从检测到锁屏开始，独立线程约每 200 毫秒采样一次。同时检查锁定开始、待审批、批准后、执行前、执行后、撤销后、结束并核对审计这 7 个节点。在原 Codex 连接按[本轮编号复查恢复](codex.md#结束后复查最后一轮网络恢复)，再用同一申请、核对码和轮次编号独立读取本机恢复结果后采样。缺失锁定标志、身份或会话变化、时钟异常、采样间隔超过 1 秒都会使本轮失败。采样可能漏掉短暂变化，必须结合现场观察。锁屏标志不参与真实授权。
 - 验收要求手机撤销、恢复记录消失、再次执行被拒、审计顺序正确，且两处复查都确认同一轮模拟 SOCKS 已撤销、恰好一次尝试、已恢复、当前可用。轮次编号可能短暂出现在本机进程参数中，请勿分享。测试失败时会尝试按原编号结束任务，不能假设恢复成功。按下文处理异常。
 - 只运行 `cargo test --locked --manifest-path devkey/Cargo.toml --test paired` 使用虚构信号检查异常路径。Codex 自动化输出的 Codex lock rehearsal 也使用模拟锁屏信号、模拟手机和模拟网络。上述自动化均不能代替本节真机检查。

@@ -264,7 +264,6 @@ impl Watch {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(super) fn checkpoint(&mut self, step: Checkpoint) -> bool {
         if step == Checkpoint::Start {
             return self.start().is_ok();
@@ -277,13 +276,13 @@ impl Watch {
 
     // Exercise the actual observer before requiring Codex or an iPhone.
     // A successful sensor check cannot satisfy any approval checkpoint.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn preflight(mut self) -> Result<usize> {
         self.start()?;
         thread::sleep(Duration::from_secs(3));
         self.close(1)
     }
 
-    #[cfg(test)]
     pub(super) fn finish(self) -> Result<usize> {
         self.close(STEPS.len())
     }

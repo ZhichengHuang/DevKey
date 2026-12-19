@@ -43,11 +43,15 @@ cargo test --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP
   --example devkey-lock-check | tee "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test locked::mac::session_dictionary_requires_explicit_typed_lock_and_console ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test tests::only_explicit_interactive_observation_by_the_login_user_is_eligible ... ok' "$RUNNER_TEMP/lock-tool.log"
-cargo build --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-lock-check
-tools=(devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check)
+cargo test --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-paired-check | tee "$RUNNER_TEMP/paired-tool.log"
+grep -Fxq 'test paired::preview_check_is_read_only_and_rejects_unbound_or_changed_targets ... ok' "$RUNNER_TEMP/paired-tool.log"
+grep -Fxq 'test tests::private_preview_socket_must_belong_to_the_user ... ok' "$RUNNER_TEMP/paired-tool.log"
+grep -Fxq 'test preview::signature_must_have_one_matching_identifier_and_one_adhoc_marker ... ok' "$RUNNER_TEMP/paired-tool.log"
+cargo build --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-lock-check --example devkey-paired-check
+tools=(devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
 for tool in "${tools[@]}"; do
   source_dir="$RUNNER_TEMP/cli/debug"
-  if [[ "$tool" == devkey-lock-check ]]; then source_dir="$source_dir/examples"; fi
+  if [[ "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
   install -m 0755 "$source_dir/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done
@@ -70,6 +74,7 @@ for tool in "${tools[@]}"; do
   grep -Fx "Identifier=dev.devkey.preview.$tool" "$RUNNER_TEMP/$tool.sign"
 done
 python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check"
+python3 -I .github/kit/check-paired-tool.py "$check/devkey-paired-check"
 python3 -I checks/tunnel.py "$check"
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I checks/pair-terminal.py
 python3 -I .github/kit/check-tools.py "$check"
