@@ -3,6 +3,7 @@
 mod grants;
 mod invitations;
 mod manage;
+mod summary;
 use super::{enclave, now, origin};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -11,6 +12,7 @@ use devkey_cloud::{SESSION_SECONDS, SessionInfo, session_hash};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
 use std::{rc::Rc, time::Duration};
+pub(crate) use summary::Reader;
 use zeroize::Zeroizing;
 
 #[derive(PartialEq)]

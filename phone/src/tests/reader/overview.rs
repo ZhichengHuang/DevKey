@@ -1,13 +1,13 @@
 // Two encrypted Mac authorities, one iPhone reader, no live network.
 use super::*;
 
-const OTHER: &str = "00000000-0000-4000-8000-000000000002";
+pub(super) const OTHER: &str = "00000000-0000-4000-8000-000000000002";
 const START: &str = "汇总全部申请";
 const FULL: &str = "本次快照 · 已统计 2/2 个连接 · 待审批 2 条";
 const PARTIAL: &str = "仅统计 1/2 个连接 · 已核实待审批 1 条";
 
 #[component]
-fn MultiMac() -> impl IntoElement {
+pub(super) fn MultiMac() -> impl IntoElement {
     ENABLED.set(true);
     EMPTY_START.set(true);
     let site = |host: &str, mac: &str, seed| {

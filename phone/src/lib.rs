@@ -76,6 +76,28 @@ mod enclave {
             Ok(())
         }
     }
+    #[cfg(test)]
+    pub fn login(
+        site: &str,
+        timestamp: u64,
+        session_hash: String,
+        enroll: bool,
+    ) -> anyhow::Result<devkey_cloud::Login> {
+        use super::{B64, Engine};
+        use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+        let key = SigningKey::from_slice(&[8; 32])?;
+        let mut proof = devkey_cloud::Login {
+            public_key: B64.encode(key.verifying_key().to_encoded_point(false).as_bytes()),
+            timestamp,
+            session_hash,
+            enroll,
+            signature: String::new(),
+        };
+        let signature: Signature = key.sign(proof.message(site).as_bytes());
+        proof.signature = B64.encode(signature.to_der());
+        Ok(proof)
+    }
+    #[cfg(not(test))]
     pub fn login(_: &str, _: u64, _: String, _: bool) -> anyhow::Result<devkey_cloud::Login> {
         anyhow::bail!("Requires iPhone")
     }
@@ -506,7 +528,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         },
         can_find,
     );
-    let overview = overview::Overview::new(book, move || {
+    let overview = overview::Overview::new(book, panel, move || {
         settings.get()
             && !adding.get()
             && !accounts.get()

@@ -147,6 +147,9 @@ pub(super) async fn handle(
             receipt(c, "pending")
         }
         NEXT => {
+            if let Some(request) = grants::summary::CountRequest::parse(&body) {
+                return summary::read(&db, origin, &hash, None, request).await;
+            }
             let Some(ticket) = catalog::next_ticket(&body) else {
                 return denied();
             };

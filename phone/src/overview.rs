@@ -1,7 +1,8 @@
 //! One user-initiated pass over previously verified Mac connections.
 //! A summary never becomes an approval target or a saved inbox.
-use super::{Book, Inbox, sites::Site, wait};
+use super::{Book, Inbox, account, sites::Site, wait};
 use anyhow::{Result, ensure};
+use devkey_cloud::grants::summary::{LIMIT, Queue};
 use nsh_base::{button, theme};
 use nsh_core::{prelude::*, time::now};
 use std::time::Duration;
@@ -91,7 +92,10 @@ impl Summary {
 pub(super) struct Overview {
     owner: Owner,
     book: Signal<Book>,
-    visible: Signal<bool>,
+    account: account::Panel,
+    multiple: Signal<bool>,
+    combined: Signal<bool>,
+    cloud: Signal<String>,
     running: Signal<bool>,
     rows: Signal<Vec<(Site, Summary)>>,
     message: Signal<String>,
@@ -99,25 +103,37 @@ pub(super) struct Overview {
 }
 
 impl Overview {
-    pub fn new(book: Signal<Book>, allowed: impl Fn() -> bool + 'static) -> Self {
+    pub fn new(
+        book: Signal<Book>,
+        account: account::Panel,
+        allowed: impl Fn() -> bool + 'static,
+    ) -> Self {
         let view = Self {
             owner: Owner::current(),
             book,
-            visible: signal(false),
+            account,
+            multiple: signal(false),
+            combined: signal(false),
+            cloud: signal(String::new()),
             running: signal(false),
             rows: signal(Vec::new()),
             message: signal(String::new()),
             task: stored(None),
         };
         effect(move || {
-            let visible = allowed()
-                && book.with(|b| b.all().iter().filter(|s| s.verified_mode()).count() > 1);
+            let count = if allowed() {
+                book.with(|b| b.all().iter().filter(|s| s.verified_mode()).count())
+            } else {
+                0
+            };
+            let combined = count > 0 && account.queue_reader().is_some();
             let interrupted = wait::interruption().is_some();
             untracked(|| {
-                view.visible.set(visible);
-                if !visible || interrupted {
+                if (count < 2 && !combined) || interrupted || view.combined.get() != combined {
                     view.clear();
                 }
+                view.multiple.set(count > 1);
+                view.combined.set(combined);
             });
         });
         view
@@ -129,33 +145,40 @@ impl Overview {
         }
         self.running.set(false);
         self.rows.set(Vec::new());
+        self.cloud.set(String::new());
         self.message.set(String::new());
     }
 
-    fn current(self, original: &Book) -> bool {
-        self.visible.get()
-            && self.running.get()
+    fn current(self, original: &Book, reader: Option<&account::Reader>) -> bool {
+        reader.map_or_else(
+            || self.multiple.get(),
+            |r| self.combined.get() && r.current(self.account),
+        ) && self.running.get()
             && wait::interruption().is_none()
             && self.book.with(|b| b == original)
             && Book::load().is_ok_and(|b| &b == original)
     }
 
-    async fn collect(self, original: Book) -> Result<()> {
+    async fn collect(self, original: Book, reader: Option<account::Reader>) -> Result<()> {
         let sites = original
             .all()
             .iter()
             .filter(|s| s.verified_mode())
             .collect::<Vec<_>>();
-        ensure!((2..=super::sites::LIMIT).contains(&sites.len()));
-        let expires = now() + LIFETIME;
+        let min = if reader.is_some() { 1 } else { 2 };
+        ensure!((min..=super::sites::LIMIT).contains(&sites.len()));
+        let lifetime = reader
+            .as_ref()
+            .map_or(LIFETIME, |r| LIFETIME.min(r.remaining()));
+        let expires = now() + lifetime;
         let (mut pending, mut checked) = (0, 0);
         for (index, site) in sites.iter().copied().enumerate() {
-            ensure!(self.current(&original) && now() < expires);
+            ensure!(self.current(&original, reader.as_ref()) && now() < expires);
             self.message
                 .set(format!("正在汇总 · {}/{}", index + 1, sites.len()));
             let until = (now() + PER_SITE).min(expires);
             let reply = wait::bounded(wait::read(site.clone()), until).await;
-            ensure!(self.current(&original) && now() < expires);
+            ensure!(self.current(&original, reader.as_ref()) && now() < expires);
             let summary = reply
                 .filter(|_| now() < until)
                 .and_then(Result::ok)
@@ -167,7 +190,27 @@ impl Overview {
             }
             self.rows.update(|rows| rows.push((site.clone(), summary)));
         }
-        self.message.set(if checked == 0 {
+        if let Some(reader) = reader.as_ref() {
+            let mut lines = vec![reader.site()?];
+            for (queue, label) in [
+                (Queue::Catalog, "模型列表待审批"),
+                (Queue::Paid, "计费生成待核对"),
+            ] {
+                ensure!(self.current(&original, Some(reader)) && now() < expires);
+                self.message.set(format!("正在查询云端 · {label}"));
+                let until = (now() + PER_SITE).min(expires);
+                let reply = wait::bounded(reader.read(queue), until).await;
+                ensure!(self.current(&original, Some(reader)) && now() < expires);
+                let value = match reply.filter(|_| now() < until) {
+                    Some(Ok(LIMIT)) => format!("{LIMIT}+ 条"),
+                    Some(Ok(count)) => format!("{count} 条"),
+                    _ => "未核实".into(),
+                };
+                lines.push(format!("{label} {value}"));
+            }
+            self.cloud.set(lines.join("\n"));
+        }
+        let mac = if checked == 0 {
             "未取得可统计的申请，请逐项核对连接".into()
         } else if checked != sites.len() {
             format!(
@@ -179,22 +222,36 @@ impl Overview {
                 "本次快照 · 已统计 {checked}/{} 个连接 · 待审批 {pending} 条",
                 sites.len()
             )
+        };
+        self.message.set(if reader.is_some() {
+            format!("Mac · {mac}")
+        } else {
+            mac
         });
         self.running.set(false);
         timer_until(expires).await;
         self.rows.set(Vec::new());
+        self.cloud.set(String::new());
         self.message.set("快照已过期，请重新汇总".into());
         Ok(())
     }
 
-    fn toggle(self) {
+    fn toggle(self, include_cloud: bool) {
         if self.running.get() {
             self.clear();
             return;
         }
-        if !self.visible.get() {
+        let reader = if include_cloud && self.combined.get() {
+            let Some(reader) = self.account.queue_reader() else {
+                self.clear();
+                return;
+            };
+            Some(reader)
+        } else if !include_cloud && self.multiple.get() {
+            None
+        } else {
             return;
-        }
+        };
         self.clear();
         if wait::interruption().is_some() {
             self.message
@@ -205,9 +262,10 @@ impl Overview {
         let original = self.book.get();
         let task = self.owner.run(|| {
             spawn(async move {
-                if self.collect(original).await.is_err() {
+                if self.collect(original, reader).await.is_err() {
                     self.running.set(false);
                     self.rows.set(Vec::new());
+                    self.cloud.set(String::new());
                     self.message.set(CHANGED.into());
                 }
             })
@@ -227,29 +285,61 @@ impl Overview {
     }
 
     pub fn panel(self) -> impl IntoElement {
+        let control = move |label: &'static str, combined| {
+            button()
+                .p_3()
+                .rounded(px(10.))
+                .bg(move || theme().secondary)
+                .on_press(move || self.toggle(combined))
+                .child(text(label))
+        };
+        let start = move || {
+            view()
+                .gap_2()
+                .child(when(
+                    move || self.combined.get(),
+                    move || control("汇总 Mac 与云端", true),
+                ))
+                .child(when(
+                    move || self.multiple.get(),
+                    move || {
+                        when(
+                            move || self.combined.get(),
+                            move || control("只汇总 Mac 申请", false),
+                        )
+                        .otherwise(move || control("汇总全部申请", false))
+                    },
+                ))
+        };
+        let cloud = move || {
+            view()
+                .gap_2()
+                .child(when(
+                    move || !self.cloud.with(String::is_empty),
+                    move || text(move || self.cloud.get()),
+                ))
+                .child(
+                    text("云端只统计当前账号的排队记录，未核验申请正文。请到独立部署账号设置逐条核对。")
+                        .text_color(move || theme().muted_foreground),
+                )
+        };
         when(
-            move || self.visible.get(),
+            move || self.multiple.get() || self.combined.get(),
             move || {
                 view()
                     .gap_2()
                     .child(
-                        button()
-                            .p_3()
-                            .rounded(px(10.))
-                            .bg(move || theme().secondary)
-                            .on_press(move || self.toggle())
-                            .child(text(move || {
-                                if self.running.get() {
-                                    "停止汇总"
-                                } else {
-                                    "汇总全部申请"
-                                }
-                            })),
+                        when(
+                            move || self.running.get(),
+                            move || control("停止汇总", false),
+                        )
+                        .otherwise(start),
                     )
                     .child(when(
                         move || !self.message.with(String::is_empty),
                         move || text(move || self.message.get()).font_weight(FontWeight::SEMIBOLD),
                     ))
+                    .child(when(move || self.combined.get(), cloud))
                     .child(
                         text("只读查询已验证的连接。快照最多保留 1 分钟，点选连接后请刷新申请。")
                             .text_color(move || theme().muted_foreground),

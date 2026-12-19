@@ -97,6 +97,12 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
       if(status)assert.equal(response.status,status,scenario+" "+path+" status "+response.status);
       return {status:response.status,body};
     };
+    const summary=async waiting=>{
+      const count_nonce=b64(randomBytes(32));
+      const session_id=b64(Buffer.from(hash("devkey.session.label.v1\0",site,"\0",Buffer.from(session_hash,"base64url")),"base64url").subarray(0,16));
+      const reply=await post("streams/next",{count_nonce},true,200);
+      assert.deepEqual(JSON.parse(reply.body),{owner,session_id,count_nonce,queue:"paid",waiting});
+    };
     const sql=(op,...args)=>execFileSync(cli,[op,site,owner,enrollment.device,...args],{encoding:"utf8",input:JSON.stringify(enrollment),timeout:5000}).trim();
     const control=(...args)=>spent.prepare(execFileSync(cli,["control-text",model,...args],
       {encoding:"utf8",input:JSON.stringify({site,owner,target}),timeout:5000}).trim()).first();
@@ -155,6 +161,11 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
             assert.notEqual(row.resource,resource);
             await post(path,data,false,403);
             if(scenario==="openai"){
+              await summary(1);
+              await post("streams/next",{count_nonce:b64(randomBytes(32)),ticket:c.ticket},true,403);
+              await db.prepare("UPDATE review_access SET enabled=0").run();
+              await summary(0);
+              await db.prepare("UPDATE review_access SET enabled=1").run();
               // Reject a legacy row, altered ciphertext, and a swapped lookup.
               const edit=async(value,digest)=>db.prepare("UPDATE review_requests SET details=?, resource=?")
                 .bind(value,digest).run();
@@ -162,6 +173,7 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
                 [row.details.slice(0,90)+(row.details[90]==="A"?"B":"A")+row.details.slice(91),row.resource],
                 [row.details,resource]]){
                 await edit(value,digest);
+                await summary(1); // count metadata only, full review must still reject
                 const rejected=await post("streams/next",{},true,403);
                 assert(!rejected.body.includes(prompt));
               }
@@ -197,6 +209,10 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
           await post("streams/decide",{...decision,claim:altered},true,403);
           await post("streams/decide",{...decision,approve:!decision.approve},true,403);
           const ack=JSON.parse((await post("streams/decide",decision,true,200)).body);
+          if(scenario==="openai"){
+            await summary(0);
+            console.log("Verified scoped paid counts without opening review details.");
+          }
           assert.equal(ack.state,scenario==="deny"?"denied":"approved");
           await post("streams/decide",decision,true,403);
           assert.equal((await db.prepare("SELECT details FROM review_requests").first()).details,null);

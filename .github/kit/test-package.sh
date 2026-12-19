@@ -279,6 +279,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::reader::paste::stale_paste_cannot_display_a_similar_request \
       tests::reader::foreground_background_clears_controls_until_explicit_refresh \
       tests::reader::foreground_background_keeps_sent_decision_and_revocation_available \
+      tests::reader::combined::combined_counts_require_a_tap_and_leave_each_authority_unchanged \
+      tests::reader::combined::unknown_and_unbound_counts_never_appear_as_zero \
+      tests::reader::combined::late_counts_do_not_survive_interruption_or_reopen_an_account \
+      tests::reader::combined::short_login_bounds_the_combined_snapshot \
       overview::tests::only_bound_consistent_replies_contribute_counts_and_limited_codes \
       tests::reader::overview::interruption_cancels_remaining_reads_and_never_resumes \
       tests::reader::overview::pairing_change_during_read_discards_the_snapshot_and_stops \
@@ -425,10 +429,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
     node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
+    grep -Fxq 'Verified 15 scoped catalog count requests.' "$work/grants.log"
     grep -Fxq 'Verified 123 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
+    grep -Fxq 'Verified scoped paid counts without opening review details.' "$work/paid-review.log"
     grep -Fxq 'Verified encrypted D1 review and rejection of plaintext, tampered and swapped rows.' "$work/paid-review.log"
     grep -Fxq 'Verified live D1 revocation after the first gateway stream chunk.' "$work/paid-review.log"
     for scenario in openai off no-cleanup; do

@@ -3,6 +3,7 @@ mod enrollment;
 mod invitations;
 mod oauth;
 mod reviewed;
+mod summary;
 mod windows;
 use super::*;
 use worker::*;

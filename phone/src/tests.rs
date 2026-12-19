@@ -544,6 +544,7 @@ pub(super) mod reader {
         time::Duration,
     };
 
+    mod combined;
     mod delivery;
     mod lookup;
     mod overview;
@@ -692,6 +693,11 @@ pub(super) mod reader {
         let handler: StubHandler = Arc::new(move |req, reply| {
             assert!(!req.follow_redirects);
             assert_eq!(req.cache, HttpCache::NoStore);
+            assert!(
+                !req.headers
+                    .iter()
+                    .any(|(h, _)| h.eq_ignore_ascii_case("Authorization"))
+            );
             let HttpBody::Bytes(data) = req.body else {
                 panic!("missing encrypted request")
             };

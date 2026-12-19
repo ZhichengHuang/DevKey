@@ -94,7 +94,7 @@ async function run(){
     assert.equal(reply.status,404);
   }finally{await legacy.dispose()}
   const mf=new Miniflare(options(root,{...bindings,GRANT_WATCH:"catalog-test"},opts));
-  let count=0;
+  let count=0,counts=0;
   try{
     const db=await mf.getD1Database("DB");
     for(const name of readdirSync(resolve(root,"migrations")).sort()){
@@ -109,7 +109,7 @@ async function run(){
       if(session)headers.authorization="Bearer "+session.secret;
       const url=site+"/v1/"+(path==="session"||path==="logout"?path:"grants/"+path);
       const reply=await mf.dispatchFetch(url,{method:"POST",headers,body:JSON.stringify(data)});
-      count++;
+      if(Object.hasOwn(data,'count_nonce'))counts++;else count++;
       assert.equal(reply.headers.get("cache-control"),"no-store");
       const body=await reply.text();
       if(status)assert.equal(reply.status,status,path+" HTTP "+reply.status+" at "+count);
@@ -118,6 +118,11 @@ async function run(){
       return JSON.parse(body);
     }
     for(const [u,s] of [[alice,sa],[bob,sb],[alice,sa2]])assert.equal((await call("session",s.proof)).account_id,u.id);
+    const nonce=()=>({count_nonce:b64(randomBytes(32))});
+    async function summary(s,user,waiting){
+      const query=nonce();
+      assert.deepEqual(await call("next",query,s),{...query,owner:user.id,session_id:s.label,queue:"catalog",waiting});
+    }
     async function watch(r,state){
       const query=r.watch();
       assert.deepEqual(await call("watch",query),{ticket:r.claim.ticket,nonce:query.nonce,state});
@@ -133,6 +138,12 @@ async function run(){
     await call("request",request(alice,client).proof,null,403);
     await call("next",{},sb,403);
     await call("next",{owner:alice.id},sa,403);
+    await summary(sa,alice,1);
+    await summary(sb,bob,0);
+    await call("next",nonce(),null,403);
+    for(const bad of [{count_nonce:""},{...nonce(),ticket:a.claim.ticket},{...nonce(),owner:bob.id}]){
+      await call("next",bad,sa,403);
+    }
     await call("request",b.proof);
     await watch(a,"pending");
     const check=a.watch();
@@ -153,6 +164,22 @@ async function run(){
     const second=user(),c=request(alice,second);
     await add(alice,second);
     assert.equal((await call("request",c.proof)).state,"pending");
+    await summary(sa2,alice,2);
+    await summary(sb,bob,1);
+    // Exercise the real SQL boundary and exclude old targets and expired rows.
+    await db.prepare(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<101)
+      INSERT INTO devices(owner,device,public_key) SELECT ?1,'fixture/'||n,'fixture' FROM ids`).bind(bob.id).run();
+    await db.prepare(`INSERT INTO catalog_grants(owner,device,ticket,resource,issued,expires,state)
+      SELECT d.owner,d.device,g.ticket,g.resource,g.issued,g.expires,'pending' FROM devices d
+      JOIN catalog_grants g ON d.owner=g.owner WHERE d.owner=?1 AND d.device LIKE 'fixture/%'`).bind(bob.id).run();
+    await summary(sb,bob,100);
+    await db.prepare("UPDATE catalog_grants SET resource=?1 WHERE owner=?2 AND device LIKE 'fixture/%'")
+      .bind(b64(randomBytes(32)),bob.id).run();
+    await summary(sb,bob,1);
+    await db.prepare(`UPDATE catalog_grants SET resource=(SELECT resource FROM catalog_grants WHERE owner=?1 AND device=?2),
+      issued=unixepoch()-180,expires=unixepoch() WHERE owner=?1 AND device LIKE 'fixture/%'`).bind(bob.id,other.device).run();
+    await summary(sb,bob,1);
+    await db.prepare("DELETE FROM devices WHERE owner=?1 AND device LIKE 'fixture/%'").bind(bob.id).run();
     const first=await call("next",{},sa);
     assert([a.claim.ticket,c.claim.ticket].includes(first.ticket));
     const later=first.ticket===a.claim.ticket?c.claim:a.claim;
@@ -173,6 +200,7 @@ async function run(){
     await replaceTicket(c.claim.ticket);
     await db.prepare("UPDATE devices SET revoked=1 WHERE owner=? AND device=?").bind(alice.id,second.device).run();
     await call("next",{ticket:c.claim.ticket},sa,403);
+    await summary(sa,alice,1);
     await call("watch",c.watch(),null,403);
     assert.deepEqual(await call("next",{},sa),a.claim);
     await call("collect",{...a.pickup,secret:b.pickup.secret},null,403);
@@ -188,6 +216,7 @@ async function run(){
     await call("decide",{...decision,claim:b.claim},sa,403);
     await call("decide",{...decision,claim:{...a.claim,target:{...target,provider:"anthropic"}}},sa,403);
     assert.equal((await call("decide",decision,sa)).state,"approved");
+    await summary(sa,alice,0);
     await call("decide",a.decide(alice,sa,false),sa,403);
     await call("next",{},sa,403);
     await call("next",{ticket:a.claim.ticket},sa,403);
@@ -244,6 +273,7 @@ async function run(){
       if(kind==="session")await call("logout",{},s);
       else await db.prepare(({client:"UPDATE devices SET revoked=1 WHERE owner=?",account:"UPDATE accounts SET disabled=1 WHERE id=?",
         expiry:"UPDATE catalog_grants SET approved_until=unixepoch() WHERE owner=?"})[kind]).bind(u.id).run();
+      if(kind==="session"||kind==="account")await call("next",nonce(),s,403);
       if(kind==="session"||kind==="account")await call("status",query(r.claim,true),s,403);
       else assert.equal((await call("status",query(r.claim),s)).state,"inactive");
       if(kind==="client"||kind==="account")await call("watch",r.watch(),null,403);
@@ -253,6 +283,7 @@ async function run(){
     const rows=JSON.stringify((await db.prepare("SELECT * FROM catalog_grants").all()).results);
     assert(!rows.includes("sk1.")&&!rows.includes(a.pickup.secret)&&!rows.includes(sa.secret));
     if(process.argv[3])await read(token,a.claim.ticket,resolve(process.argv[3]));
+    console.log("Verified "+counts+" scoped catalog count requests.");
     console.log("Verified "+count+" isolated account and catalog grant requests.");
   }finally{await mf.dispose()}
 }
