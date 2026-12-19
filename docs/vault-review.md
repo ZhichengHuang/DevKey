@@ -205,7 +205,26 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 4. `pull-set` 先检查两份文件，依次补缺，主文件在前，.envrc 在后。新建权限为 0600。现有文件必须是本人所有、权限为 0600 的单链接普通文件且与预期字节完全相同。自定义、空白、不同字段集合和符号链接均会阻止操作。检查现有文件可能在内存中接触已有内容。原有普通项目的额外 .dev.vars 保持不变。
 5. **两次写入不具备整体原子性。** 中途停止时请保留现场。用原参数执行 `pull-set-check`，仅检查，不补写。缺文件时退出码非零，primaryPresent 和 envrcPresent 标明缺少哪一份。内容、摘要、权限或清单不符时可能没有 JSON 输出，先人工核实。确认已有文件正确后，用原摘要和清单重跑 `pull-set`，只补缺失项。两份都匹配时复查会报告 checked 和 complete 为 true。重复执行不会替换已有文件。回退时核对创建时的 primaryCreated 和 envrcCreated，只移出本轮新建且仍符合预期的文件。
 
-执行 `python3 -I checks/pull-set.py /absolute/path/to/devkey` 可离线复测 12 组目标、每份文件共 312 个选中字段及 24 次单文件缺失后的续办。另用 `checks/shipkey-pull.py` 和原版命令、虚构 op 对照了每份文件共 624 个引用位置，未访问真实密钥库。
+### 用空白模板同时选择两份文件的字段
+
+项目已有经过审查的空白模板时，可以用 `--template FILE` 代替全部字段参数。这样命令行不用逐个列出变量名。先按[选择规则](#按模板选择字段)逐项核对模板中每个名称，确认来源、配置、账号和用途。仍需检查 Git 忽略规则，停用自动加载并使用同一份完整清单。不要让不可信的仓库决定导出哪些字段。
+
+在上面的临时目录示例中，把从第一条 `pull-set-plan` 到 `pull-set-check` 的命令替换成以下内容。这里为虚构数据新建了模板。真实项目请保留已有模板，先人工核实模板和计划，再填写审核过的摘要。
+
+```sh
+printf '%s\n' 'DEMO_ONE=' >.env.dev.example
+"$helper" vault pull-set-plan dev --template .env.dev.example <names.json >plan.json
+cat plan.json
+pin=$(python3 -c 'import json; print(json.load(open("plan.json"))["sha256"])')
+"$helper" vault pull-set dev "$pin" --template .env.dev.example <names.json
+"$helper" vault pull-set-check dev "$pin" --template .env.dev.example <names.json
+```
+
+- 核对 templateSelected 为 true、fields 为 1。三步也可以统一在模板名后加 `--shipkey-list` 并输入原版单环境清单。不能把模板和手写字段混用。
+- 摘要包含选择方式、模板文件名和两份预期输出。更换模板名、增加或换掉字段、切换到显式字段或切换清单格式都需重新审查。只改顺序、注释或等价的空值写法不影响摘要。显式字段模式原有摘要仍可用。
+- 读取清单后和每次补写前后，程序重新检查模板。模板必须是本人所有的单链接普通文件，组和其他用户不可写。重复、未配置、带值、环境不符及不符合静态导出限制的字段会中止操作。程序不执行模板或复制注释。仍应避免其他进程并发改动。中断后先用原模板和摘要复查，勿删除现有文件重试。
+
+执行 `python3 -I checks/pull-set.py /absolute/path/to/devkey` 可离线复测 12 组目标、每份文件共 312 个选中字段及 24 次单文件缺失后的续办。`checks/shipkey-pull.py` 使用原版命令和虚构 op 核对引用位置。全量选择时每份文件共对照 624 个位置，12 组空白模板各选取一半字段时每份共对照 312 个位置。两项测试均未访问真实密钥库。
 
 ## 合并已有环境文件并撤销
 

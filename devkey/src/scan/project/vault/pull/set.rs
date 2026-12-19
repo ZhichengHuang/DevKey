@@ -4,7 +4,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-const FAIL: &str = "Reference set not confirmed. Check the selected fields, inventory, target, digest and both private files. A partial write may remain. Inspect before retrying. No existing file is replaced.";
+const FAIL: &str = "Reference set not confirmed. Check the selected fields or blank template, inventory, target, digest and both private files. A partial write may remain. Inspect before retrying. No existing file is replaced.";
 const RC: &str = ".envrc";
 
 fn matches(path: &str, expected: &[u8]) -> Result<bool> {
@@ -44,6 +44,13 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
         ("pull-set" | "pull-set-check", [pin, fields @ ..]) => (Some(pin), fields),
         _ => bail!(FAIL),
     };
+    let template = match fields {
+        [flag, file] if flag == "--template" => Some((file, review::template_fields(env, file)?)),
+        _ => None,
+    };
+    let fields = template
+        .as_ref()
+        .map_or(fields, |(_, keys)| keys.as_slice());
     let primary = target(env)?;
     let (config, backend) = active()?;
     ensure!(backend == Backend::Op, FAIL);
@@ -63,15 +70,22 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
         backend,
         &selected,
     )?;
-    let hash = digest(&[
+    let format = [from_cli as u8];
+    let mut parts: Vec<&[u8]> = vec![
         env.as_bytes(),
-        &[from_cli as u8],
+        &format,
         &expected.bytes,
         primary.as_bytes(),
         &bytes,
         RC.as_bytes(),
         &rc,
-    ]);
+    ];
+    // Preserve explicit-field plans byte for byte. A template plan must
+    // identify the same file as well as the same effective selection.
+    if let Some((file, _)) = &template {
+        parts.extend([b"--template".as_slice(), file.as_bytes()]);
+    }
+    let hash = digest(&parts);
     ensure!(pin.is_none_or(|p| *p == hash), FAIL);
     let inventory = review::read_inventory(&config, backend, env, &expected, from_cli)?;
     ensure!(
@@ -82,6 +96,9 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
     let inspect = || -> Result<[bool; 2]> {
         ensure!(active()?.0 == config && target(env)? == primary, FAIL);
         let present = [matches(&primary, &bytes)?, matches(RC, &rc)?];
+        if let Some((file, keys)) = &template {
+            ensure!(review::template_fields(env, file)? == *keys, FAIL);
+        }
         ensure!(target(env)? == primary && active()?.0 == config, FAIL);
         Ok(present)
     };
@@ -106,7 +123,7 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
     let complete = after == [true, true];
     Ok((
         json!({
-            "target":primary, "secondary":RC, "sha256":hash, "fields":selected.len(),
+            "target":primary, "secondary":RC, "templateSelected":template.is_some(), "sha256":hash, "fields":selected.len(),
             "primaryPresent":after[0], "envrcPresent":after[1],
             "primaryCreated":apply && !before[0], "envrcCreated":apply && !before[1],
             "complete":complete, "checked":check && complete,

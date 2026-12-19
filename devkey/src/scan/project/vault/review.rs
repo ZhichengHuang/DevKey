@@ -303,12 +303,7 @@ fn current(file: &str, bytes: &[u8], config: &Value) -> Result<()> {
     Ok(())
 }
 
-fn local(action: &str, env: &str, file: &str) -> Result<(Value, bool)> {
-    let (config, backend) = active()?;
-    let plan = plan(&config, backend, env)?;
-    let vault = config["vault"].as_str().context(FILE)?;
-    let project = config["project"].as_str().context(FILE)?;
-    let selecting = action != "inspect";
+fn local_input(env: &str, file: &str, selecting: bool) -> Result<Input> {
     ensure!(allowed_name(file) && template(file) == selecting, FILE);
     let source = if selecting {
         file.strip_suffix(".example")
@@ -323,6 +318,32 @@ fn local(action: &str, env: &str, file: &str) -> Result<(Value, bool)> {
     );
     let input = load(file)?;
     ensure!(input.mode & 0o022 == 0, FILE);
+    Ok(input)
+}
+
+// Only carry the canonical field selection across the inventory read.
+// The pull renderer enforces the configuration and shell-specific allowlist.
+pub(super) fn template_fields(env: &str, file: &str) -> Result<Vec<String>> {
+    let input = local_input(env, file, true)?;
+    let (rows, keys) = parse(&input.bytes).ok().context(FILE)?;
+    ensure!(
+        !rows.is_empty()
+            && rows.len() == keys.len()
+            && rows.iter().all(|row| row.kind == Kind::Empty),
+        FILE
+    );
+    let mut fields: Vec<_> = keys.into_keys().map(str::to_owned).collect();
+    fields.sort_unstable();
+    Ok(fields)
+}
+
+fn local(action: &str, env: &str, file: &str) -> Result<(Value, bool)> {
+    let (config, backend) = active()?;
+    let plan = plan(&config, backend, env)?;
+    let vault = config["vault"].as_str().context(FILE)?;
+    let project = config["project"].as_str().context(FILE)?;
+    let selecting = action != "inspect";
+    let input = local_input(env, file, selecting)?;
     let mut lines = Vec::new();
     let mut matched = 0;
     let (rows, keys) = parse_with(&input.bytes, |line, key, value| {

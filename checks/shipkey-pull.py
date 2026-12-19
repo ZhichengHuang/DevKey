@@ -116,6 +116,27 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                 assert (paired / target).read_bytes() == refs.read_bytes()
                 assert sorted((paired / ".envrc").read_text().splitlines()[1:]) == sorted(
                     f"export {uri.rsplit('/', 1)[1]}='{uri}'" for uri in locations)
+                # Select alternating entries from the actual upstream request
+                # list. Only the selected paths should reach the paired output.
+                subset = keys[::2]
+                assert len(subset) == 26
+                blank = paired / ".env.example"
+                blank.write_text("".join(f"{name}=\n" for name in reversed(subset)))
+                blank.chmod(0o600)
+                (paired / target).unlink()
+                (paired / ".envrc").unlink()
+                opts = ["--template", blank.name]
+                plan = call(paired, ["pull-set-plan", stage, *opts], listing)
+                assert plan["templateSelected"] and plan["fields"] == len(subset)
+                opts.insert(0, plan["sha256"])
+                assert call(paired, ["pull-set", stage, *opts], listing)["complete"]
+                assert call(paired, ["pull-set-check", stage, *opts], listing)["checked"]
+                chosen = [uri for uri in locations if uri.rsplit("/", 1)[1] in subset]
+                assert len(chosen) == 26
+                assert sorted((paired / target).read_text().splitlines()) == sorted(
+                    f'{uri.rsplit("/", 1)[1]}="{uri}"' for uri in chosen)
+                assert sorted((paired / ".envrc").read_text().splitlines()[1:]) == sorted(
+                    f"export {uri.rsplit('/', 1)[1]}='{uri}'" for uri in chosen)
                 # Readable placeholders only. Compare final assignments,
                 # not byte layout or the order of appended variables.
                 ordered = sorted(uri.rsplit("/", 1)[1] for uri in locations)
@@ -194,6 +215,7 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                     exports += len(locations)
                 total += len(locations)
         assert total == 624 and companions == exports == 156
+        print("Compared 12 template selections against 312 ShipKey locations in each file.")
         print("Compared 12 paired pulls against 624 ShipKey locations in both the primary file and .envrc.")
         print("Compared 156 envrc reference paths across three environments and preserved both custom files in each.")
         print("Compared three existing .dev.vars files, 156 placements and independent undo. No absent companion was created.")

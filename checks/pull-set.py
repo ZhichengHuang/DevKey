@@ -56,7 +56,7 @@ def main():
 
                 before = set(root.iterdir())
                 plan = call("pull-set-plan", *fields)
-                assert not plan["complete"] and plan["fields"] == 26
+                assert not plan["complete"] and plan["fields"] == 26 and not plan["templateSelected"]
                 assert set(root.iterdir()) == before
                 pin = plan["sha256"]
                 # Compute the plan independently, including the unselected
@@ -143,6 +143,77 @@ def main():
                     assert fixed["envrcCreated"] == (missing == rc)
                     assert identity(kept) == unchanged and identity(missing)[2] == original[2]
                     assert call("pull-set-check", pin, *fields)["checked"]
+
+                # Use the same selection from a reviewed, empty dotenv template.
+                # Pin the filename separately from the rendered files and mode.
+                template = root / f".env.{suffix}.example"
+                other = root / ".dev.vars.template"
+                opts = ("--template", template.name)
+                blank = "".join(f"{key}=\n" for key in fields)
+                template.write_text(blank)
+                template.chmod(0o600)
+                other.write_text(blank)
+                other.chmod(0o600)
+                primary.unlink()
+                rc.unlink()
+                chosen = call("pull-set-plan", *opts)
+                assert chosen["templateSelected"] and chosen["fields"] == 26
+                for part in (b"--template", template.name.encode()):
+                    digest.update(len(part).to_bytes(8, "big"))
+                    digest.update(part)
+                review = chosen["sha256"]
+                assert digest.hexdigest() == review and review != pin
+                for args in [fields, ("--template", other.name), (*opts, fields[0]),
+                             ("--template",), ("--template", "./" + template.name)]:
+                    assert call("pull-set", review, *args, code=1) is None
+                assert call("pull-set", pin, *opts, code=1) is None
+                wrong = root / ".env.other.example"
+                wrong.write_text(blank)
+                assert call("pull-set-plan", "--template", wrong.name, code=1) is None
+                for bad in ("", "# CANARY\n", "UNKNOWN_NAME=\n", blank + fields[0] + "=\n",
+                            fields[0] + "=CANARY\n", blank + "echo CANARY\n"):
+                    template.write_text(bad)
+                    assert call("pull-set-plan", *opts, code=1) is None
+                template.write_text(blank)
+                template.chmod(0o620)
+                assert call("pull-set", review, *opts, code=1) is None
+                template.unlink()
+                template.symlink_to(other.name)
+                assert call("pull-set", review, *opts, code=1) is None
+                template.unlink()
+                os.link(other, template)
+                assert call("pull-set", review, *opts, code=1) is None
+                template.unlink()
+                assert not primary.exists() and not rc.exists()
+                template.write_text("# CANARY\n" + "".join(
+                    f'export {key}=""\n' for key in reversed(fields)))
+                template.chmod(0o600)
+                assert call("pull-set-plan", *opts)["sha256"] == review
+                made = call("pull-set", review, *opts)
+                assert made["primaryCreated"] and made["envrcCreated"] and made["complete"]
+                assert primary.read_bytes() == render(fields) and rc.read_bytes() == script
+                assert call("pull-set-check", review, *opts)["checked"]
+                kept_id = identity(primary)
+                rc.unlink()
+                template.write_text(blank.replace(fields[0], names[1], 1))
+                assert call("pull-set", review, *opts, code=1) is None
+                assert not rc.exists() and identity(primary) == kept_id
+                template.write_text(blank)
+                grouped = f"Found {len(inventory)} keys:\n\n" + "".join(
+                    f'  {r["provider"]} (example-devkey.{env})\n    · {r["field"]}\n'
+                    for r in inventory)
+                cli = (*opts, "--shipkey-list")
+                data = grouped.encode()
+                assert call("pull-set", review, *cli, data=data, code=1) is None
+                assert not rc.exists()
+                text_plan = call("pull-set-plan", *cli, data=data)
+                assert not text_plan["vaultNameCompared"] and text_plan["sha256"] != review
+                done = call("pull-set", text_plan["sha256"], *cli, data=data)
+                assert done["envrcCreated"] and not done["primaryCreated"]
+                assert call("pull-set-check", text_plan["sha256"], *cli, data=data)["checked"]
+                assert rc.read_bytes() == script and identity(primary) == kept_id
+                assert template.read_text() == other.read_text() == blank
+    print("Verified 12 blank template plans with JSON and ShipKey lists, including changed selections and partial resumes.")
     print("Verified 12 two-file pull plans, 312 selected references per file and 24 partial resumes.")
 
 
