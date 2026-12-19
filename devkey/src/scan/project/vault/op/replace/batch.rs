@@ -285,10 +285,7 @@ impl<'a> Scope<'a> {
         let mut gh_pin = None;
         let mut aliases = BTreeSet::new();
         let mut scripts = BTreeMap::new();
-        for group in targets.chunks_exact(6) {
-            let [flag, action, dest, first, second, last] = group else {
-                bail!(STOP)
-            };
+        for [flag, action, dest, first, second, last] in targets.as_chunks::<6>().0 {
             ensure!(matches!(action.as_str(), "create" | "replace"), STOP);
             // Give each target exactly the same arguments as its single-target CLI.
             let mut previous_worker = None;
@@ -466,8 +463,7 @@ impl<'a> Scope<'a> {
 pub(super) fn visit<D: sync::Destination>(
     dest: &D,
     action: &str,
-    t: &Target,
-    item: &str,
+    source_item: (&Target, &str),
     config: &Value,
     op: &impl Editor,
     journal: Option<&Journal>,
@@ -477,8 +473,7 @@ pub(super) fn visit<D: sync::Destination>(
         return sync::execute(
             dest,
             action,
-            t,
-            item,
+            source_item,
             op,
             Some(j),
             || active().is_ok_and(|v| v.0 == *config),

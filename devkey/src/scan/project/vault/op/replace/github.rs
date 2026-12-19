@@ -318,8 +318,7 @@ fn execute(
     sync::execute(
         &Actions(r, gh),
         r.action,
-        &r.target,
-        r.item_id,
+        (&r.target, r.item_id),
         op,
         None,
         unchanged,
@@ -348,8 +347,7 @@ pub(super) fn visit(
     batch::visit(
         &Actions(&r, &gh),
         r.action,
-        &r.target,
-        r.item_id,
+        (&r.target, r.item_id),
         config,
         op,
         journal,

@@ -6,9 +6,11 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import uuid
 
 REVISION = "5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac"
 STAGES = ("dev", "test_2", "prod")
+bw_check = runpy.run_path(str(Path(__file__).with_name("bw-list.py")))
 selection = runpy.run_path(str(Path(__file__).with_name("vault-selection.py")))
 
 # Exercise upstream's list API and CLI. These snippets only call the
@@ -51,7 +53,9 @@ def fixtures(root):
         (root / f"fields-{i}.json").write_text(json.dumps(dict(fields=fields)))
         names = [dict(name=custom.replace("-dev.", f"-{stage}.")) for stage in stages]
         names.extend([dict(name="other-prod.IGNORED"), dict(name="invalid")])
-        bw.append(dict(id=str(i), name=title, folderId="test", fields=names))
+        bw.append(dict(id=str(uuid.UUID(int=i+1)), name=title, type=2,
+                       folderId=bw_check["FOLDER"],
+                       fields=[dict(n, type=1, value="CANARY") for n in names]))
     (root / "op.json").write_text(json.dumps(op))
     (root / "bw.json").write_text(json.dumps(bw))
     for command, body in [
@@ -64,10 +68,10 @@ esac"""),
         ("bw", """case "$1 ${2-}" in
 "--version ") echo "fixture";;
 "status ") echo '{"status":"unlocked"}';;
-"list folders") echo '[{"id":"test","name":"Demo Vault"}]';;
+"list folders") echo '[{"id":"FOLDER_ID","name":"Demo Vault"}]';;
 "list items") /bin/cat "$HOME/bw.json";;
 *) exit 1;;
-esac"""),
+esac""".replace("FOLDER_ID", bw_check["FOLDER"])),
     ]:
         executable = root / command
         executable.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
@@ -103,6 +107,17 @@ def compare(helper, bun, checkout, root):
         if env == "dev":
             selection["verify_all"](helper, work, kind, batches[i // 3],
                                     upstream(LIST, ALL="1", REPO=str(work)))
+        if kind == "bitwarden":
+            # Feed the same CLI input to both backends. Verify the grouping
+            # against the actual upstream output, including bracketed names.
+            home = root / ("bw-" + env)
+            home.mkdir(mode=0o700)
+            config = dict(bw_check["CONFIG"], providers={
+                r["provider"]: {"fields": [r["field"]]} for r in inventory})
+            checked = bw_check["verify"](helper, home, json.loads((root / "bw.json").read_bytes()),
+                                         stage=env, config=config)
+            assert checked["matchedFields"] == checked["requiredFields"] == len(inventory)
+            assert checked["additionalEntries"] == 0
         text = upstream(LIST, STAGE=env, REPO=str(work))
         assert text.startswith(b"Found 52 keys:\n\n") and text.count(b"    ") == 52
         res = subprocess.run([helper, "vault", "inventory", env, "--shipkey-list"],
@@ -121,3 +136,4 @@ if __name__ == "__main__":
     print("Verified 12 original ShipKey detectEnvFile choices and 624 reference placements.")
     print("Verified 520 original ShipKey API and list --all entries across two synthetic inventories.")
     print("Verified original ShipKey list API and CLI with six synthetic inventories and 312 entries.")
+    print("Verified 156 Bitwarden field placements directly against ShipKey list in three environments.")

@@ -375,7 +375,13 @@ fn execute(
 ) -> Result<Value> {
     let r = worker.r;
     sync::execute(
-        worker, r.action, &r.target, r.item_id, op, None, unchanged, prompt,
+        worker,
+        r.action,
+        (&r.target, r.item_id),
+        op,
+        None,
+        unchanged,
+        prompt,
     )
 }
 
@@ -410,8 +416,7 @@ pub(super) fn visit(
     batch::visit(
         &worker,
         r.action,
-        &r.target,
-        r.item_id,
+        (&r.target, r.item_id),
         config,
         op,
         journal,

@@ -545,6 +545,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/bw-list.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/reference.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/plugin-cleanup.py
@@ -611,6 +612,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
       scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::bw::tests::bitwarden_metadata_requires_unique_named_members \
+      scan::project::vault::bw::tests::only_current_config_can_start_or_report_a_bitwarden_list \
       scan::project::vault::op::client::process_tests::op_list_process_requests_only_metadata_and_returns_counts \
       scan::project::vault::op::tests::op_list_distinguishes_six_states_and_only_shows_local_titles_on_request \
       scan::project::vault::op::tests::op_list_refuses_drift_bad_scope_and_incomplete_or_inconsistent_lists \

@@ -22,8 +22,7 @@ pub(super) trait Destination {
 pub(super) fn execute<D: Destination>(
     dest: &D,
     action: &str,
-    t: &Target,
-    item_id: &str,
+    (t, item_id): (&Target, &str),
     op: &impl Editor,
     run: Option<&batch::Journal>,
     mut unchanged: impl FnMut() -> bool,

@@ -355,8 +355,7 @@ fn sync_run_aliases_stop_before_prompts_when_the_list_cannot_fit_all_names() {
             batch::visit(
                 &Actions(&r, &gh),
                 r.action,
-                &r.target,
-                r.item_id,
+                (&r.target, r.item_id),
                 &cfg,
                 &op,
                 None,

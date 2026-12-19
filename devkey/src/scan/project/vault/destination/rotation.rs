@@ -215,7 +215,7 @@ impl Scope {
             ensure!(
                 uuid::Uuid::parse_str(run)?.to_string() == *run
                     && self.supports_link()
-                    && j.steps.len() >= self.targets.len() + 1,
+                    && j.steps.len() > self.targets.len(),
                 STALE
             );
         }

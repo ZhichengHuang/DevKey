@@ -68,7 +68,7 @@
 | ShipKey | DevKey 已有部分 | 尚缺部分 |
 | --- | --- | --- |
 | scan | [扫描项目、模板及 Git 暴露](scan.md)，生成和合并配置草稿 | 所有真实项目的目标推断与原地配置更新兼容性 |
-| list | [按项目和环境核对已有名称清单](vault-review.md#一次核对多个环境)，支持原版 list 和 list --all 输出。Mac 可用 [op-list](vault-review.md#在-mac-上核对-1password-项目条目) 直接比对配置标题与 1Password 活跃、归档清单，已用虚构客户端验证 | 真实账号验收、直接跨项目枚举分区和字段、Bitwarden 直连 |
+| list | [按项目和环境核对已有名称清单](vault-review.md#一次核对多个环境)，支持原版 list 和 list --all 输出。Mac 可用 [op-list](vault-review.md#在-mac-上核对-1password-项目条目) 直接比对配置标题与 1Password 活跃、归档清单，已用虚构客户端验证。[bw-list](bw-list.md) 能直接核对专用 Bitwarden 个人文件夹中的隐藏字段，三个环境与上游对照了 156 个虚构字段 | 真实账号验收、直接跨项目枚举分区和字段、Bitwarden 组织共享库 |
 | set | 1Password [新建](op-create.md)、[替换](op-replace.md)、[多字段编辑](op-fields.md)，需逐项确认 | 真实库写入联调、Bitwarden 写入及跨项目批量操作 |
 | push | [多文件选择、冲突检测、生成映射](push.md)和[单字段引用迁移及回退](reference.md) | 批量上传原值和多字段自动改写 .env |
 | pull | [按模板选择字段](vault-review.md)，[按环境和 Wrangler 配置生成并检查 1Password 引用文件](vault-review.md#按-shipkey-规则生成环境文件)，[补齐空值或缺失项并可撤销](vault-review.md#合并已有环境文件并撤销)，可[单独补齐已有的 .dev.vars](vault-review.md#补齐已有的-devvars)、[生成及核对仅含选定引用的 .envrc](vault-review.md#为-direnv-生成引用文件) | 批量取值、已有值覆盖、自动同步多个文件和进入目录自动读取密钥 |

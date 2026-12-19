@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['checks/cloud-mcp.py', 'integrations/codex/**', 'checks/codex-plugin.py', 'checks/rebuild-edge-kit.sh', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
+    paths: ['checks/bw-list.py', 'checks/cloud-mcp.py', 'integrations/codex/**', 'checks/codex-plugin.py', 'checks/rebuild-edge-kit.sh', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
 permissions:
   contents: read
   actions: read
@@ -58,6 +58,7 @@ jobs:
           python3 -I checks/vault-selection.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
+          python3 -I checks/bw-list.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/reference.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
           python3 -I checks/codex-doctor.py "$CARGO_TARGET_DIR/debug/devkey"

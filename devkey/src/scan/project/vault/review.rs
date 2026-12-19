@@ -134,7 +134,7 @@ pub(super) fn read_inventory(
     let input;
     let pairs = if from_cli {
         let scope = format!("{}.{env}", config["project"].as_str().context(LIST)?);
-        scoped(grouped(&buf, &scope)?, &config, env)?
+        scoped(grouped(&buf, &scope)?, config, env)?
     } else {
         input = draft::unique_json(&buf)?;
         json_pairs(&input, config, env)?
