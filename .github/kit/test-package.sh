@@ -390,7 +390,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq 'Verified pinned MCP window status, cooldown and stop without spending.' "$work/window.log"
     grep -Fxq 'Verified signed early stop and retirement of the live catalog ticket.' "$work/window.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
-    for scenario in normal ack pending token read deny mcp-oauth mcp-wag mcp-read mcp-denied mcp-withdraw mcp-lost mcp-drop mcp-swap; do
+    for scenario in normal ack pending token read deny mcp-http mcp-oauth mcp-wag mcp-read mcp-denied mcp-withdraw mcp-lost mcp-drop mcp-swap; do
       grep -Fxq "Verified isolated catalog recovery: recover-$scenario" "$work/catalog-recovery.log"
     done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"

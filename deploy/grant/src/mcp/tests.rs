@@ -271,6 +271,13 @@ pub(crate) fn fixture_stdio(dir: &Path, pin: &str, http: read::Transport) {
         );
         session.mount = Some(mount::Mount::new(dir, path).unwrap());
     }
+    if env::var("DEVKEY_GRANT_TEST_CASE").as_deref() == Ok("recover-mcp-http") {
+        session.model_read = false;
+        session.require_wag = true;
+        session.exchange = true;
+        let bearer = remote::credential(io::stdin().lock()).unwrap();
+        return remote::serve(session, 0, bearer).unwrap();
+    }
     session
         .serve(io::stdin().lock(), io::stdout().lock())
         .unwrap();

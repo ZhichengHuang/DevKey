@@ -1,5 +1,9 @@
-"""Check cloud-client stdio with throwaway identities, optionally using Codex app-server."""
+"""Check cloud-client stdio and HTTP with throwaway identities, optionally using Codex app-server."""
 import argparse
+import contextlib
+import http.client
+import secrets
+import socket
 import base64
 import errno
 import json
@@ -14,6 +18,7 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
 parser.add_argument("--codex", action="store_true")
+parser.add_argument("--http-only", action="store_true")
 options = parser.parse_args()
 if not __debug__:
     parser.error("run without -O")
@@ -32,7 +37,127 @@ def timeout(*_):
 signal.signal(signal.SIGALRM, timeout)
 
 
-def exercise(work, allow, watch, read, window, codex, mounted, wag):
+def start_remote(stack, work, env, args, private, allow, watch, codex):
+    # Fresh bearer per listener. It must never appear in argv, TOML or tool output.
+    key = secrets.token_hex(32)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    prefix = [binary, *args[:args.index("mcp")], "mcp-http", str(port)]
+    flags = args[args.index("mcp")+1:]
+    if not codex:
+        for extra in [["--allow-model-read"], ["--allow-window-status"], ["--require-wag"],
+                      ["--allow-request"], ["--exchange-wag"], ["--allow-watch"]*2]:
+            bad = subprocess.run(prefix+extra, input=key+"\n", capture_output=True, text=True,
+                                 cwd=work, env=env, timeout=3)
+            assert bad.returncode and not bad.stdout and key not in bad.stderr
+    child = subprocess.Popen(prefix+flags, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, cwd=work, env=env)
+
+    def stop():
+        child.terminate()
+        out, err = child.communicate(timeout=5)
+        assert not out and key not in err and "client.key" not in err
+
+    stack.callback(stop)
+    child.stdin.write(key+"\n")
+    child.stdin.close()
+    child.stdin = None
+    url = f"http://127.0.0.1:{port}/mcp"
+    signal.alarm(8)
+    try:
+        assert child.stderr.readline().strip() == f"DevKey MCP listening on {url}"
+    finally:
+        signal.alarm(0)
+    if codex:
+        env["DEVKEY_TEST_MCP_TOKEN"] = key
+        return f'url = "{url}"\nbearer_token_env_var = "DEVKEY_TEST_MCP_TOKEN"'
+
+    def send(method, params=None, *, sid=None, code=200, verb="POST", headers=(), notify=False, raw=None):
+        msg = dict(jsonrpc="2.0", method=method, params=params or {})
+        if not notify:
+            msg["id"] = 1
+        body = (raw or json.dumps(msg)) if verb == "POST" else None
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.putrequest(verb, "/mcp", skip_host=True)
+            defaults = {"Host": f"127.0.0.1:{port}", "Authorization": "Bearer "+key,
+                        "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+            if sid:
+                defaults["Mcp-Session-Id"] = sid
+            if body:
+                defaults["Content-Length"] = str(len(body))
+            for name, value in headers:
+                if value is None:
+                    defaults.pop(name)
+            for name, value in [*defaults.items(), *headers]:
+                if value is not None:
+                    conn.putheader(name, value)
+            conn.endheaders(body.encode() if body else None)
+            reply = conn.getresponse()
+            assert reply.status == code, (reply.status, code)
+            data = reply.read().decode()
+            assert key not in data and reply.getheader("Cache-Control") == "no-store"
+            if code >= 400:
+                assert not data
+            return reply.getheader("Mcp-Session-Id"), json.loads(data) if data else {}
+        finally:
+            conn.close()
+
+    init = dict(clientInfo=dict(name="test", version="1"), capabilities={}, protocolVersion="2025-06-18")
+    for extra, code in [
+        ([("Authorization", None)], 401), ([("Origin", "https://browser.example.org")], 403),
+        ([("Host", None), ("Host", "example.org")], 403),
+        ([("Authorization", None), ("Authorization", "Bearer "+"1"*64)], 401),
+        ([("Authorization", "Bearer other")], 400), ([("Cookie", "x=y")], 403),
+        ([("Transfer-Encoding", "chunked")], 403), ([("Content-Length", "90")], 400),
+        ([("X-Forwarded-Host", "example.org")], 403)]:
+        send("initialize", init, headers=extra, code=code)
+    send("", verb="GET", code=405)
+    send("tools/list", code=400)
+    send("initialize", raw='{"id":1, "id":2}', code=400)
+    send("initialize", raw='[{}]', code=400)
+
+    def connect():
+        sid, data = send("initialize", init)
+        assert len(sid) == 43 and sid not in json.dumps(data)
+        assert data["result"]["protocolVersion"] == init["protocolVersion"]
+        send("notifications/initialized", sid=sid, notify=True, code=202)
+        return sid
+
+    a, b = connect(), connect()
+    assert a != b
+    send("tools/list", sid="unknown", code=404)
+    send("tools/list", sid=a, headers=[("MCP-Protocol-Version", "2025-11-25")], code=400)
+    send("tools/list", sid=a, headers=[("Authorization", None)], code=401)
+    expected = {"get_deployment", "list_capabilities", "get_status"}
+    if allow:
+        expected.add("request_grant")
+    if watch:
+        expected.add("wait_for_approval")
+    assert {v["name"] for v in send("tools/list", sid=a)[1]["result"]["tools"]} == expected
+
+    def tool(sid, name, args=None, fail=False):
+        result = send("tools/call", dict(name=name, arguments=args or {}), sid=sid)[1]["result"]
+        assert result["isError"] == fail
+        return result.get("structuredContent", {})
+
+    caps = tool(a, "list_capabilities")
+    assert not any(caps[k] for k in ("collect", "macOperations", "gatewayRead", "returnsCredentials"))
+    assert caps["oauthExchange"] == caps["catalogRequestEnabled"] == allow
+    tool(a, "read_approved_models", fail=True)
+    if allow:
+        guard = tool(a, "get_status")["requestGuard"]
+        assert guard != tool(b, "get_status")["requestGuard"]
+        tool(b, "request_grant", dict(requestGuard=guard, environment="demo", provider="openai"), True)
+        assert "requestGuard" not in tool(a, "get_status")
+    send("", verb="DELETE", sid=a)
+    send("tools/list", sid=a, code=404)
+    assert tool(b, "get_status")["state"] == "empty" and not (private/"catalog-request.json").exists()
+    print("Verified loopback HTTP MCP", allow, watch)
+
+
+def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stack):
     home = work / "isolated home"
     config = home / "codex"
     config.mkdir(mode=0o700, parents=True)
@@ -81,6 +206,11 @@ def exercise(work, allow, watch, read, window, codex, mounted, wag):
                          input="", text=True, capture_output=True, timeout=5)
     assert bad.returncode and not bad.stdout
     command = [binary, *args]
+    transport = f"command = {json.dumps(str(binary))}\nargs = {json.dumps(args)}"
+    if remote:
+        transport = start_remote(stack, work, env, args, private, allow, watch, codex)
+        if not codex:
+            return
     if codex:
         (config/"config.toml").write_text(f'''model_provider = "devkey-test"
 [model_providers.devkey-test]
@@ -90,8 +220,7 @@ wire_api = "responses"
 supports_websockets = false
 
 [mcp_servers.{server}]
-command = {json.dumps(str(binary))}
-args = {json.dumps(args)}
+{transport}
 ''')
         command = ["codex", "app-server", "--stdio"]
 
@@ -110,6 +239,7 @@ args = {json.dumps(args)}
                 reply = json.loads(line)
                 if reply.get("id") == i and "method" not in reply:
                     assert "error" not in reply, method
+                    assert not remote or env["DEVKEY_TEST_MCP_TOKEN"] not in line
                     assert all(s not in line for s in (owner, device, pin, "client.key", "sk1."))
                     return reply["result"]
             raise RuntimeError(method)
@@ -134,7 +264,7 @@ args = {json.dumps(args)}
                 rpc(None, "initialized", {})
                 status = rpc(2, "mcpServerStatus/list", dict(serverName=server, detail="toolsAndAuthOnly"))
                 registered = next(s for s in status["data"] if s["name"] == server)
-                assert not registered.get("toolsError")
+                assert not registered.get("toolsError") and registered["tools"]
                 tools = registered["tools"]
                 thread = rpc(3, "thread/start", dict(ephemeral=True, cwd=str(work), sandbox="read-only",
                                                      approvalPolicy="never"))["thread"]["id"]
@@ -184,7 +314,7 @@ args = {json.dumps(args)}
             if window or not codex:
                 tool(11, "get_window_status", dict(provider="gemini"), fail=True)
             assert not (private/"catalog-request.json").exists()
-            print("Verified", "Codex" if codex else "stdio", "cloud MCP", "separate" if mounted else "local", wag or "device", sorted(tools))
+            print("Verified", "Codex HTTP" if remote else "Codex" if codex else "stdio", "cloud MCP", "separate" if mounted else "local", wag or "device", sorted(tools))
         finally:
             signal.alarm(0)
             proc.stdin.close()
@@ -208,18 +338,31 @@ def clean_fixture(work):
             time.sleep(0.05 * (attempt + 1))
 
 
+def configurations():
+    if not options.http_only:
+        for enabled, observe, read in [(False, False, False), (True, False, False), (False, True, False),
+                                        (True, True, False), (True, True, True)]:
+            modes = [(False, False), (True, False)]
+            if enabled:
+                modes.extend([(False, "direct"), (False, "oauth")])
+            for window, wag in modes:
+                for mounted in (False, True):
+                    yield enabled, observe, read, window, mounted, wag, False
+    for allow in (False, True):
+        for watch in (False, True):
+            yield allow, watch, False, False, watch, "oauth" if allow else None, True
+
+
 for use_codex in ([False, True] if options.codex else [False]):
-    for enabled, observe, read in [(False, False, False), (True, False, False), (False, True, False),
-                                   (True, True, False), (True, True, True)]:
-        for window, wag in [(False, False), (True, False)] + ([(False, "direct"), (False, "oauth")] if enabled else []):
-            for mounted in [False, True]:
-                with tempfile.TemporaryDirectory() as tmp:
-                    work = Path(tmp).resolve() / "fixture"
-                    work.mkdir(mode=0o700)
-                    try:
-                        exercise(work, enabled, observe, read, window, use_codex, mounted, wag)
-                    finally:
-                        keys = work / "private volume"
-                        if keys.is_dir():
-                            keys.chmod(0o700)
-                        clean_fixture(work)
+    for enabled, observe, read, window, mounted, wag, remote in configurations():
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve() / "fixture"
+            work.mkdir(mode=0o700)
+            try:
+                with contextlib.ExitStack() as stack:
+                    exercise(work, enabled, observe, read, window, use_codex, mounted, wag, remote, stack)
+            finally:
+                keys = work / "private volume"
+                if keys.is_dir():
+                    keys.chmod(0o700)
+                clean_fixture(work)

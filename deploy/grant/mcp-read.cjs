@@ -13,6 +13,17 @@ module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,stat
   const closed=once(child,"close");
   let errors="";
   child.stderr.on("data",c=>errors+=c);
+  if(scenario==="recover-mcp-http"){
+    try{
+      await require("./mcp-http.cjs")({child,profile,pin,wag,state,status,sequence});
+    }finally{
+      child.kill();
+      const [,signal]=await closed;
+      assert.equal(signal,"SIGTERM");
+      assert(!errors.includes(profile.owner)&&!errors.includes("dkw1.")&&!errors.includes("sk1."));
+    }
+    return;
+  }
   const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
   let serial=0;
   async function rpc(method,params,notify=false){

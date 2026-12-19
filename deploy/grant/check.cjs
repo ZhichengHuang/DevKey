@@ -62,7 +62,7 @@ async function run(scenario){
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
   let windowTest;
   const recovering=scenario.startsWith("recover-");
-  const oauth=scenario==="recover-mcp-oauth";
+  const oauth=scenario==="recover-mcp-oauth"||scenario==="recover-mcp-http";
   const wag=oauth||scenario==="recover-mcp-wag"?require("./workload.cjs")({site,owner,resource,b64,hash,cli,oauth}):null;
   const withdraw=scenario==="withdraw";
   const approve=!withdraw&&scenario!=="deny"&&scenario!=="recover-deny"&&scenario!=="recover-mcp-denied";
@@ -380,7 +380,7 @@ async function run(scenario){
       await require("./recovery.cjs")({scenario,server,cli,wag,profile:{site,owner,target},compile,sequence,
         state:()=>({code,gid,calls,failed,deniedAfterRevocation})});
       const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
-      const expected=({"recover-mcp-withdraw":"denied","recover-mcp-swap":"approved"})[scenario];
+      const expected=({"recover-mcp-http":"approved","recover-mcp-withdraw":"denied","recover-mcp-swap":"approved"})[scenario];
       assert.equal(row.state,expected||(approve?"collected":"denied"));
       console.log("Verified isolated catalog recovery: "+scenario);
       return;
@@ -426,7 +426,7 @@ if(repeat||mode==="--window"){
   require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
     .catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--recovery"){
-  (async()=>{for(const name of ["mcp-oauth","mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
+  (async()=>{for(const name of ["mcp-http","mcp-oauth","mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
 }else (async()=>{for(const scenario of live?["withdraw","in-flight","ticket","sessions","deny","logout","device","account",
     "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,5 +1,6 @@
-//! Stdio bridge to a single independently pinned cloud client. Never
+//! Stdio and loopback HTTP bridges to a single independently pinned cloud client. Never
 //! expose a token. Redemption requires explicit opt-in and phone approval. No URL, key or path comes from MCP.
+pub(super) mod remote;
 use super::*;
 use serde_json::{Value, json};
 use std::{

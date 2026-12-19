@@ -10,6 +10,8 @@ devkey-cloud = { path = "../../cloud" }
 base64 = "0.22"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["alloc", "zeroize"] }
 hmac = "0.12"
+httparse = "1.10"
+subtle = "2.6"
 sha2 = "0.10"
 libc = "0.2"
 p256 = { version = "0.13", features = ["ecdsa"] }

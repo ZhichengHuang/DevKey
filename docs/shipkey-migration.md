@@ -31,6 +31,8 @@
 
 另可在受信任的云开发主机启动 [devkey_cloud](../deploy/grant/README.md#从-codex-申请云端模型列表)。它复用 get_deployment、list_capabilities 和 get_status，另可显式打开 request_grant，通过原设备签名向独立站点申请一次测试模型列表。可单独开启 [wait_for_approval](../deploy/grant/README.md#只查远程审批结果) 查询手机决定，这一步不会消耗授权。手机审批后可由操作者领取，也可预先开启 [read_approved_models](../deploy/grant/README.md#由-codex-读取一次获批的模型列表)，限制为本连接提交的一笔申请、一次读取，最多显示 50 个模型 ID。[get_window_status](../deploy/grant/README.md#核对设备时段和剩余次数) 可单独查询手机开启的五分钟授权、剩余次数与两端占用时间，使用时段仍需显式执行 read-window。本机 stdio 可要求[平台工作负载断言](../deploy/grant/README.md#平台工作负载断言)，在专用站点核验平台与设备双签名。仅覆盖一次测试模型列表申请，尚无托管远程 MCP 服务。
 
+可让另一台可信机器上的 Codex [经 SSH 连接 HTTP MCP](../deploy/grant/README.md#通过-ssh-连接远程-mcp)。三个查询工具默认可用，可选 request_grant 和 wait_for_approval。只支持一个已登记的设备和固定测试模型列表。申请必须启用一次性 OAuth 兑换，远程工具不提供模型读取。
+
 可在源码根目录用 Codex CLI 0.177.3 执行 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture`。核对三段工具清单和测试结果。完整差异见[迁移验收表](acceptance.md#shipkey-迁移)。
 
 ## iPhone 上还能做哪些事
