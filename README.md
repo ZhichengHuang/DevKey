@@ -82,7 +82,7 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 - [Mac 上的多字段条目编辑](docs/op-fields.md)可向已有的 1Password 测试条目增加一个字段或更新一个已有值。其他环境需明确列出，提交完整条目后逐项回读。
 - [可撤销的单字段引用迁移](docs/reference.md)支持先离线检查，再在 Mac 终端核对专用 1Password 条目。原文件会保存在项目外的私有目录，仍含明文。
 - [密钥轮换进度](docs/rotation.md) 可按字段找出 GitHub 和 Workers 中受影响的名称，记录分发进度、测试与撤销结果，支持中断后继续。可[复查本轮同步回执后一次登记目标进度](docs/rotation.md#用本轮同步回执登记目标)。实际生成、测试和撤销由使用者完成。
-- [原版同步记录](docs/ledger-status.md) 用 `vault ledger-status` 离线核对 ShipKey 记录的时间、环境和目标位置。可显式选择一个本地环境文件比较短指纹。
+- [原版同步记录](docs/ledger-status.md) 用 `vault ledger-status` 离线核对 ShipKey 记录的时间、环境和目标位置。可显式选择一个本地环境文件比较短指纹。另有只读命令 [bw-ledger-status](docs/ledger-status.md#直接比较-bitwarden-中的当前值)，用 Bitwarden 当前值批量核对历史记录，限私人终端，不查询线上值。
 - [项目状态报告](docs/project-status.md) 用 `vault project-status dev` 一次核对库字段、全部 GitHub 和 Worker 名称，按序号追踪别名受哪个缺项影响。
 - [GitHub Actions 和 Workers 目标检查](docs/destinations.md) 支持来源字段重命名，按名称清单定位缺项。不会修改目标或验证远程密钥值。另有 [Mac 单项同步](docs/github-sync.md)，可在两次确认后把专用 1Password 测试条目的隐藏字段提交到本人私有仓库，仅用隔离服务验过加密写入。还可[提交一个绑定到现有 Worker](docs/worker-sync.md)，会影响当前部署，仅在隔离服务中验过。另有 [Mac 多目标分步同步](docs/sync-run.md)，支持 2 到 8 个明确选择的名称位置，包括[同一 GitHub 私有仓库的多个别名](docs/sync-run.md#同一仓库的多个别名)和[同一 Worker 的多个绑定](docs/sync-run.md#同一-worker-的多个绑定)，结果不明时停止。可[汇总本地同步历史](docs/sync-run.md#汇总本地同步历史)，再[按任务编号查看归档并复查元数据变化](docs/sync-run.md#查看归档与核对变化)。
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从默认钥匙串获取。可[在 Mac 终端离线新增、替换和移除测试密钥](docs/catalog.md#在-mac-管理模型密钥)。读取支持 CLI、Codex 和[单次本机 HTTP 请求](docs/catalog.md#让本机-http-客户端读取一次)。默认关闭，不支持通用转发。

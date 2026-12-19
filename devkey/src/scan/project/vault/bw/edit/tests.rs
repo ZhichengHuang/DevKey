@@ -132,7 +132,7 @@ fn bitwarden_edit_refuses_drift_conflict_and_redaction() {
         lines[3] = other;
         assert!(lab.attempt(Action::Update, &lines, false).is_err());
     }
-    let creating = lab.0.join(".local").join(create::RECORD);
+    let creating = lab.0.join(".local").join(CREATE_RECORD);
     symlink(lab.0.join("missing"), creating).unwrap();
     assert_eq!(
         lab.attempt(Action::Update, &ANSWERS[..1], false)

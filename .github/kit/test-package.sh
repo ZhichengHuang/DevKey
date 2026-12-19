@@ -546,6 +546,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   python3 -I checks/rotation.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/op-terminal.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/bw-list.py "$CARGO_TARGET_DIR/debug/devkey"
+  python3 -I checks/ledger-status.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/reference.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/push.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/plugin-cleanup.py
@@ -612,6 +613,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
       scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::bw::ledger::tests::bitwarden_ledger_selects_exact_values_across_notes_and_scopes \
+      scan::project::vault::bw::ledger::tests::bitwarden_ledger_rejects_ambiguous_or_unreadable_fields \
       scan::project::vault::bw::edit::tests::bitwarden_edit_preserves_notes_order_and_other_environments \
       scan::project::vault::bw::edit::tests::bitwarden_edit_refuses_drift_conflict_and_redaction \
       scan::project::vault::bw::edit::tests::bitwarden_edit_recovery_is_read_only_and_version_bound \

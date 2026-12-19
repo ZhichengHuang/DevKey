@@ -72,7 +72,7 @@
 | set | 1Password [新建](op-create.md)、[替换](op-replace.md)、[多字段编辑](op-fields.md)，需逐项确认。Bitwarden 支持[首次创建单字段个人安全笔记及核实中断结果](bw-create.md)，用虚构数据对照上游 156 组创建请求。[追加或替换一个隐藏字段](bw-edit.md)对照了 312 组已有笔记变更，支持中断后只读核对目标值 | 真实库写入联调、含附件或其他项目的笔记、自动创建文件夹及跨项目批量操作 |
 | push | [多文件选择、冲突检测、生成映射](push.md)和[单字段引用迁移及回退](reference.md) | 批量上传原值和多字段自动改写 .env |
 | pull | [按模板选择字段](vault-review.md)，[按环境和 Wrangler 配置生成并检查 1Password 引用文件](vault-review.md#按-shipkey-规则生成环境文件)，[补齐空值或缺失项并可撤销](vault-review.md#合并已有环境文件并撤销)，可[单独补齐已有的 .dev.vars](vault-review.md#补齐已有的-devvars)、[生成及核对仅含选定引用的 .envrc](vault-review.md#为-direnv-生成引用文件) | 批量取值、已有值覆盖、自动同步多个文件和进入目录自动读取密钥 |
-| status | [项目状态报告](project-status.md)关联库字段、别名与目标名称。可[核对原版 synced.json 的时间和环境，并与本地文件比较短指纹](ledger-status.md)，也可[汇总跨任务历史](sync-run.md#汇总本地同步历史)并标出同一配置的记录。[指定任务复查](sync-run.md#查看归档与核对变化)对比来源版本和 GitHub、Worker 元数据，可查归档 | 读取当前密钥库值并判定过期、单目标写入历史和跨机器变更追踪。名称齐全不能证明值一致 |
+| status | [项目状态报告](project-status.md)关联库字段、别名与目标名称。可[核对原版 synced.json 的时间和环境，并与本地文件比较短指纹](ledger-status.md)，可[读取 Bitwarden 专用文件夹的当前值并批量比较短指纹](ledger-status.md#直接比较-bitwarden-中的当前值)，已对照 60 个虚构目标位置。也可[汇总跨任务历史](sync-run.md#汇总本地同步历史)并标出同一配置的记录。[指定任务复查](sync-run.md#查看归档与核对变化)对比来源版本和 GitHub、Worker 元数据，可查归档 | 1Password 当前值对照、真实 Bitwarden 账号验收、单目标写入历史和跨机器变更追踪。名称齐全不能证明值一致 |
 | sync | [检查来源与目标名称](destinations.md)，标出缺项。Mac 可[单项同步到个人私有仓库](github-sync.md)，也可向[已有 Worker 提交一个绑定](worker-sync.md)，[2 到 8 个位置分步同步](sync-run.md)可按序续办，支持[同一 GitHub 仓库的多个别名](sync-run.md#同一仓库的多个别名)和[同一 Worker 的多个绑定](sync-run.md#同一-worker-的多个绑定)，逐次核对最新部署，模拟中断后阻止重发 | 真实账号端到端验收、组织与跨字段同步。两种目标均无法回读密钥值 |
 | rotate | [轮换范围、进度、恢复与归档](rotation.md)，手动轮换可[关联分步同步并复查后登记全部目标](rotation.md#用本轮同步回执登记目标) | 服务商自动生成和撤销、密钥库自动更新、真实多绑定发布及端到端验证 |
 

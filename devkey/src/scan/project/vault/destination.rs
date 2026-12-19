@@ -3,7 +3,7 @@
 //! Never read a value from a vault, spawn a CLI or treat a name match as sync.
 use super::*;
 
-mod ledger;
+pub(super) mod ledger;
 pub(super) use ledger::run as ledger_status;
 mod status;
 pub(super) use status::run as project_status;

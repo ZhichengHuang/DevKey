@@ -1,6 +1,6 @@
 //! Local adapter for the custom-field layout in ShipKey 5f0f7d6
 //! packages/core/src/backends/bitwarden.ts (MIT, Copyright (c) 2026 chekusu, Inc.).
-//! The official client includes values even for "list". Decode only metadata.
+//! The official client includes values even for "list". bw-list decodes only metadata.
 use super::*;
 use serde::{
     Deserialize, Deserializer,
@@ -13,7 +13,8 @@ use std::{env, io::BufRead, path::PathBuf, process::Command, time::Duration};
 pub(super) mod create;
 #[cfg(any(test, target_os = "macos"))]
 pub(super) mod edit;
-#[cfg(any(test, target_os = "macos"))]
+pub(super) mod ledger;
+const CREATE_RECORD: &str = "devkey-bw-create.pending";
 const EDIT_RECORD: &str = "devkey-bw-edit.pending";
 
 const FAILED: &str = "Bitwarden check stopped. Verify the local CLI digest, unlocked user, dedicated folder, personal Secure Notes and active configuration. No vault write requested.";

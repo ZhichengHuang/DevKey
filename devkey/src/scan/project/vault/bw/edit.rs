@@ -338,7 +338,7 @@ fn execute(
     let path = root.join(EDIT_RECORD);
     let dir = File::open(&root)?;
     dir.try_lock()?;
-    ensure!(missing(&root.join(create::RECORD)), CREATE_PENDING);
+    ensure!(missing(&root.join(CREATE_RECORD)), CREATE_PENDING);
     if action != Action::Verify {
         ensure!(missing(&path), PENDING);
     }

@@ -1,8 +1,11 @@
-"""Compare offline DevKey results with ShipKey syncTarget and buildStatus using only fixtures."""
+"""Compare offline and Bitwarden DevKey results with ShipKey syncTarget and buildStatus using only fixtures."""
 import hashlib
 import json
 import os
 from pathlib import Path
+import pty
+import select
+import time
 import subprocess
 import sys
 import tempfile
@@ -128,6 +131,155 @@ def verify(helper, row, expected):
     assert files == {p.name: p.read_bytes() for p in root.iterdir()}
 
 
+
+USER = "1194ff34-5ab1-4000-8093-c64fbbd2b359"
+FOLDER = "62b0293a-f456-475f-ac46-0b08b26c801a"
+BW = """#!/bin/sh
+set -eu
+test "$PWD" = /
+test "$BW_SESSION" = CANARY
+test "$PATH" = /usr/bin:/bin
+test "$BW_NOINTERACTION" = true
+test -z "${NODE_OPTIONS-}${SHIPKEY_LEDGER-}"
+echo CANARY >&2
+case "$*" in
+    status) key=status ;;
+    'list folders') key=folders ;;
+    'list items --folderid UUID') key=items ;;
+    *) echo forbidden >> "$HOME/seen"; exit 5 ;;
+esac
+if test -f "$HOME/$key.seen"; then key=$key-again; fi
+echo "$key" >> "$HOME/seen"
+: > "$HOME/$key.seen"
+if test "$key" = items && test -f "$HOME/drift"; then
+    echo ' ' >> "$HOME/.shipkey/synced.json"
+fi
+/bin/cat "$HOME/$key.json"
+""".replace("UUID", FOLDER)
+
+
+def terminal(helper, root, home, stage, digest, cancel):
+    args = [helper, "vault", "bw-ledger-status", stage, USER, FOLDER, digest]
+    environment = dict(HOME=str(home), PATH=str(root), BW_SESSION="CANARY",
+                       NODE_OPTIONS="CANARY", SHIPKEY_LEDGER="CANARY")
+    answer = ("cancel\n" if cancel else f"COMPARE {stage} 6c801a\n").encode()
+    denied = subprocess.run(args, cwd=root, env=environment, input=answer, capture_output=True, timeout=8)
+    assert denied.returncode == 1 and not denied.stdout and b"terminal" in denied.stderr
+    assert not (home / "seen").exists()
+    master, slave = pty.openpty()
+    try:
+        raw = bytearray()
+        with subprocess.Popen(args, cwd=root, env=environment,
+                              stdin=slave, stdout=slave, stderr=slave) as child:
+            deadline = time.monotonic() + 25
+            answered = False
+            try:
+                while True:
+                    assert time.monotonic() < deadline and len(raw) < 65536
+                    if select.select([master], [], [], 0.04)[0]:
+                        raw.extend(os.read(master, 8192))
+                        if not answered and b"to compare records." in raw:
+                            assert not (home / "seen").exists()
+                            os.write(master, answer)
+                            answered = True
+                    elif child.poll() is not None:
+                        break
+            finally:
+                if child.poll() is None:
+                    child.kill()
+            assert answered
+            return child.wait(), raw
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def vault(helper, row, expected, home, mode="normal"):
+    ledger = Path(row["path"])
+    root = ledger.parent
+    stage = row["env"]
+    folder = home / ".local/bin"
+    folder.mkdir(parents=True)
+    for d in (folder, folder.parent):
+        d.chmod(0o700)
+    exe = folder / "bw"
+    exe.write_text(BW)
+    exe.chmod(0o700)
+    digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+    record = home / ".shipkey/synced.json"
+    record.parent.mkdir(mode=0o700)
+    record.write_bytes(ledger.read_bytes())
+    record.chmod(0o600)
+    data = json.loads(record.read_bytes())
+    status = dict(userId=USER, serverUrl=None, status="unlocked", lastSync="2026-01-01")
+    folders = [dict(name="Synthetic", id=FOLDER)]
+    fields = [dict(name=f"fixture-{stage}.{k}", type=1, value=v) for k, v in row["local"].items()]
+    fields.append(dict(name="fixture-qa.ALPHA", type=1, value="CANARY-OTHER-ENV"))
+    item = dict(object="item", name="Example", id="68b73687-5007-4e1f-8291-c872c2857e11",
+                folderId=FOLDER, type=2, secureNote=dict(type=0), reprompt=0, fields=fields,
+                notes="CANARY", passwordHistory=[dict(password="CANARY")])
+    final = dict(item)
+    if mode == "race":
+        final["revisionDate"] = "2026-01-02"
+    if mode == "redacted":
+        fields[0]["value"] = None
+    if mode == "ambiguous":
+        fields.append(fields[0])
+    if mode == "misplaced":
+        item["name"] = "Another"
+    if mode == "absent":
+        fields.pop(0)
+    if mode == "drift":
+        (home / "drift").touch()
+    if mode == "pending":
+        (folder.parent / "devkey-bw-edit.pending").touch()
+    if mode == "no-records":
+        record.write_text(json.dumps(dict(salt=data["salt"], entries={})))
+    if mode == "linked":
+        record.rename(home / "other")
+        record.symlink_to(home / "other")
+    files = dict(status=status, folders=folders, items=[item])
+    for k, value in files.items():
+        (home / (k + ".json")).write_text(json.dumps(value))
+        after = [final] if k == "items" else value
+        if k == "status" and mode == "switch":
+            after = dict(status, userId=FOLDER)
+        (home / (k + "-again.json")).write_text(json.dumps(after))
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    snapshot = record.read_bytes()
+    code, raw = terminal(helper, root, home, stage, digest, mode == "cancel")
+    assert before == {p.name: p.read_bytes() for p in root.iterdir()}
+    assert record.read_bytes() == snapshot + (b" \n" if mode == "drift" else b"")
+    for token in ["CANARY", "Alias", "ALPHA", "BETA", "owner/demo", "demo-worker", data["salt"],
+                  *(r["fp"] for r in data["entries"].values())]:
+        assert token.encode() not in raw
+    seen = home / "seen"
+    calls = seen.read_text().splitlines() if seen.exists() else []
+    assert "forbidden" not in calls
+    reports = [json.loads(line) for line in raw.splitlines() if line.startswith(b"{")]
+    if mode not in ("normal", "absent"):
+        assert not reports and code == 1, mode
+        if mode in ("pending", "no-records", "linked", "cancel"):
+            assert not calls
+        return
+    assert calls == ["status", "folders", "items", "status-again", "folders-again",
+                     "items-again", "status-again", "folders-again"]
+    report, = reports
+    assert report["vaultAccessed"] and not any(report[k] for k in
+        ("localFileCompared", "remoteChecked", "valuesVerified", "changed"))
+    rows = [r for d in report["destinations"] for r in d["entries"]]
+    assert not any("localComparison" in r for r in rows)
+    if mode == "absent":
+        assert [r["vaultComparison"] == "absent" for r in rows] == [False, True, True, False]
+        assert report["uncomparedCount"] == 2 and code == 1
+        return
+    states = {"same-short-fingerprint": "in_sync", "different-short-fingerprint": "stale", None: "unknown"}
+    assert [states[r.get("vaultComparison")] for r in rows] == expected
+    assert report["differentCount"] == expected.count("stale")
+    assert report["uncomparedCount"] == expected.count("unknown")
+    assert report["attentionRequired"] == (code == 1) == (expected != ["in_sync"] * 4)
+
+
 assert __debug__ and os.getuid() != 0 and len(sys.argv) in (2, 4)
 with tempfile.TemporaryDirectory() as temp:
     rows = [synthetic(Path(temp), b, e, m) for b in ("1password", "bitwarden")
@@ -136,6 +288,16 @@ with tempfile.TemporaryDirectory() as temp:
     expected = upstream(*sys.argv[2:], rows) if real else [offline(r) for r in rows]
     assert len(expected) == len(rows) == 30
     for row, states in zip(rows, expected):
-        verify(Path(sys.argv[1]).resolve(strict=True), row, states)
+        helper = Path(sys.argv[1]).resolve(strict=True)
+        verify(helper, row, states)
+        if row["config"]["backend"] == "bitwarden":
+            with tempfile.TemporaryDirectory() as home:
+                vault(helper, row, states, Path(home).resolve())
+            if row["env"] == "dev" and row["mode"] == "same":
+                for mode in ("absent", "cancel", "race", "switch", "pending", "drift", "linked",
+                             "redacted", "ambiguous", "misplaced", "no-records"):
+                    with tempfile.TemporaryDirectory() as home:
+                        vault(helper, row, states, Path(home).resolve(), mode)
+    print("Verified 60 Bitwarden destination positions and 11 isolation, uncertainty and refusal scenarios.")
     print("Verified 120 destination positions in 30 synthetic projects against",
           "ShipKey syncTarget and buildStatus." if real else "offline ledger fixtures.")

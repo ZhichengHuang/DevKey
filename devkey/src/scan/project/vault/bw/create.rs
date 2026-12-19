@@ -8,7 +8,7 @@ use std::path::Path;
 const STOP: &str = "Bitwarden stopped before submission. Check consent, the CLI, account, folder, unique title and field, configuration and pending creation record.";
 const PENDING: &str = "Bitwarden creation is unconfirmed. Do not resubmit. Inspect the account, sync separately and use bw-recover to check the existing receipt.";
 const EDIT_PENDING: &str = "An edit needs review. Use bw-verify-edit.";
-pub(super) const RECORD: &str = "devkey-bw-create.pending";
+use super::CREATE_RECORD as RECORD;
 
 pub(super) struct Target<'a> {
     pub(super) user: &'a str,

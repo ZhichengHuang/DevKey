@@ -115,6 +115,10 @@ fn comparison(v: Option<&str>, salt: &str, fp: &str) -> &'static str {
     {
         return "unsupported";
     }
+    compare_raw(value, salt, fp)
+}
+
+fn compare_raw(value: &str, salt: &str, fp: &str) -> &'static str {
     let mut h = Sha256::new();
     h.update(salt.as_bytes());
     h.update([0]);
@@ -139,9 +143,69 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
         _ => bail!(INVALID),
     };
     let (config, backend) = active()?;
+    let data = read_ledger(path)?;
+    let ledger = draft::unique_json(&data.bytes)?;
+    validate(&ledger)?;
+    let input = file.map(|name| local(env, name)).transpose()?;
+    let values = input.as_ref().map(|i| literals(&i.bytes)).transpose()?;
+    let result = summarize(&config, backend, env, &ledger, values.as_ref(), false)?;
+    if let (Some(name), Some(snapshot)) = (file, &input) {
+        ensure!(local(env, name)?.bytes == snapshot.bytes, INVALID);
+    }
+    ensure!(
+        read_ledger(path)?.bytes == data.bytes && active()?.0 == config,
+        INVALID
+    );
+    Ok(result)
+}
+
+// The adapter owns any CLI activity. Keep the original ledger snapshot across
+// CLI reads and comparison. Only position numbers and outcomes leave here.
+pub(in crate::scan::project::vault) fn bitwarden(
+    config: &Value,
+    env: &str,
+    path: &str,
+    collect: impl FnOnce() -> Result<BTreeMap<String, Zeroizing<String>>>,
+) -> Result<(Value, bool)> {
+    ensure!(Backend::read(config)? == Backend::Bw, INVALID);
+    let data = read_ledger(path)?;
+    let ledger = draft::unique_json(&data.bytes)?;
+    let (_, entries) = validate(&ledger)?;
     let project = config["project"].as_str().context(INVALID)?;
-    let plan = plan(&config, backend, env)?;
-    let targets = configured(&config, backend, env, &plan)?;
+    let scope = plan(config, Backend::Bw, env)?;
+    let mappings = configured(config, Backend::Bw, env, &scope)?;
+    // Do not read secret values if no destination has comparable evidence.
+    ensure!(
+        mappings
+            .iter()
+            .any(|target| target.selection.original_names.iter().any(|name| {
+                let key = format!("{project}\0{}\0{}\0{name}", target.kind, target.dest);
+                entries.get(&key).is_some_and(|r| r["env"] == env)
+            })),
+        INVALID
+    );
+    let fields = collect()?;
+    let values = fields
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let result = summarize(config, Backend::Bw, env, &ledger, Some(&values), true)?;
+    ensure!(read_ledger(path)?.bytes == data.bytes, INVALID);
+    Ok(result)
+}
+
+fn summarize(
+    config: &Value,
+    backend: Backend,
+    env: &str,
+    ledger: &Value,
+    values: Option<&BTreeMap<&str, &str>>,
+    vault: bool,
+) -> Result<(Value, bool)> {
+    let (salt, entries) = validate(ledger)?;
+    let project = config["project"].as_str().context(INVALID)?;
+    let plan = plan(config, backend, env)?;
+    let targets = configured(config, backend, env, &plan)?;
     ensure!(!targets.is_empty(), INVALID);
     let positions: BTreeMap<_, _> = plan
         .assignments
@@ -149,11 +213,6 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
         .enumerate()
         .map(|(i, f)| (*f, i + 1))
         .collect();
-    let data = read_ledger(path)?;
-    let ledger = draft::unique_json(&data.bytes)?;
-    let (salt, entries) = validate(&ledger)?;
-    let input = file.map(|name| local(env, name)).transpose()?;
-    let values = input.as_ref().map(|i| literals(&i.bytes)).transpose()?;
     let mut destinations = Vec::new();
     let mut complete = true;
     let mut differences = 0;
@@ -177,13 +236,19 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
             let mut row = json!({"position":i+1,"sourceFieldPosition":positions[source.as_str()],"record":state});
             if let Some(r) = entry.filter(|_| state == "recorded") {
                 row["syncedAt"] = r["at"].clone();
-                if let Some(values) = &values {
-                    let result = comparison(
-                        values.get(source.as_str()).copied(),
-                        salt,
-                        r["fp"].as_str().context(INVALID)?,
-                    );
-                    row["localComparison"] = json!(result);
+                if let Some(values) = values {
+                    let value = values.get(source.as_str()).copied();
+                    let fp = r["fp"].as_str().context(INVALID)?;
+                    let result = if vault {
+                        value.map_or("absent", |v| compare_raw(v, salt, fp))
+                    } else {
+                        comparison(value, salt, fp)
+                    };
+                    row[if vault {
+                        "vaultComparison"
+                    } else {
+                        "localComparison"
+                    }] = json!(result);
                     match result {
                         "same-short-fingerprint" => {}
                         "different-short-fingerprint" => differences += 1,
@@ -201,18 +266,11 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
         destinations
             .push(json!({"target":target.kind,"destinationPosition":target.index,"entries":rows}));
     }
-    if let (Some(name), Some(snapshot)) = (file, &input) {
-        ensure!(local(env, name)?.bytes == snapshot.bytes, INVALID);
-    }
-    ensure!(
-        read_ledger(path)?.bytes == data.bytes && active()?.0 == config,
-        INVALID
-    );
     let ok = complete && differences == 0 && unknown == 0;
     Ok((
-        json!({"destinations":destinations,"allRecordsFound":complete,"localFileCompared":file.is_some(),
-        "differentCount":file.map(|_|differences),"uncomparedCount":file.map(|_|unknown),
-        "vaultAccessed":false,"remoteChecked":false,"valuesVerified":false,"changed":false,"attentionRequired":!ok}),
+        json!({"destinations":destinations,"allRecordsFound":complete,"localFileCompared":values.is_some() && !vault,
+        "differentCount":values.map(|_|differences),"uncomparedCount":values.map(|_|unknown),
+        "vaultAccessed":vault,"remoteChecked":false,"valuesVerified":false,"changed":false,"attentionRequired":!ok}),
         ok,
     ))
 }

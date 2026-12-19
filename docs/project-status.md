@@ -4,7 +4,7 @@
 
 这是离线只读检查。命令只接收名称和范围信息，不调用密钥库、GitHub、Wrangler 或项目脚本，不读取环境文件，也不记录密钥指纹。**即便退出码为 0，值是否一致、清单是否完整、来源身份是否可信仍需单独核实。** 不要用这份结果授权部署、轮换或删除。
 
-如果手上有原版 synced.json，可以用 [ledger-status 核对历史时间与本地文件](ledger-status.md)。要核对某次多目标任务，另用 [sync-run status 和 review](sync-run.md#查看归档与核对变化)。前者可离线查归档。后者需本人在 Mac 上联网复查来源版本和目标元数据，不会读取密码库字段值。
+如果手上有原版 synced.json，可以用 [ledger-status 核对历史时间与本地文件](ledger-status.md)。如使用 Bitwarden 专用文件夹，可在本机终端[比较当前字段与原版历史记录](ledger-status.md#直接比较-bitwarden-中的当前值)。要核对某次多目标任务，另用 [sync-run status 和 review](sync-run.md#查看归档与核对变化)。前者可离线查归档。后者需本人在 Mac 上联网复查来源版本和目标元数据，不会读取密码库字段值。
 
 ## 用虚构数据试跑
 
