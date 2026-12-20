@@ -787,7 +787,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       scan::project::vault::bw::create::tests::bitwarden_create_single_hidden_field_and_receipt \
       scan::project::vault::bw::create::tests::bitwarden_absence_requires_all_states_and_stable_identity \
       scan::project::vault::bw::create::tests::bitwarden_unconfirmed_create_only_rechecks_the_original_receipt \
-      scan::project::vault::bw::create::tests::bitwarden_cancel_config_drift_lock_and_unsafe_record_stop_before_submission \
+      scan::project::vault::bw::create::tests::bitwarden_cancel_and_config_drift_stop_before_submission \
+      scan::project::vault::bw::create::tests::bitwarden_busy_directory_fails_with_would_block_before_submission \
+      scan::project::vault::bw::create::tests::bitwarden_unsafe_receipt_stops_create_and_recovery \
       scan::project::vault::bw::tests::bitwarden_metadata_requires_unique_named_members \
       scan::project::vault::bw::tests::only_current_config_can_start_or_report_a_bitwarden_list \
       scan::project::vault::op::client::process_tests::op_list_process_requests_only_metadata_and_returns_counts \

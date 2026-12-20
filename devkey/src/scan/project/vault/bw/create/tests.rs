@@ -138,24 +138,63 @@ fn bitwarden_unconfirmed_create_only_rechecks_the_original_receipt() {
 }
 
 #[test]
-fn bitwarden_cancel_config_drift_lock_and_unsafe_record_stop_before_submission() {
+fn bitwarden_cancel_and_config_drift_stop_before_submission() {
     let lab = Lab::new("ok");
     assert!(lab.attempt(false, &["cancel"], false).is_err());
     assert!(!lab.0.join("calls").exists());
-    assert!(lab.attempt(false, &[ANSWERS[0], "cancel"], false).is_err());
+    // Each case needs an uncontended directory at the start. An unrelated
+    // concurrent fork can retain the previous flock until exec, making
+    // later failures look like validation errors or breaking lock setup.
     let mut mismatch = ANSWERS;
     mismatch[3] = "other";
-    assert!(lab.attempt(false, &mismatch, false).is_err());
-    assert!(lab.attempt(false, &ANSWERS, true).is_err());
-    let dir = File::open(lab.0.join(".local")).unwrap();
+    for (answers, drift) in [
+        (&[ANSWERS[0], "cancel"][..], false),
+        (&mismatch[..], false),
+        (&ANSWERS[..], true),
+    ] {
+        let lab = Lab::new("ok");
+        assert_eq!(
+            lab.attempt(false, answers, drift).unwrap_err().to_string(),
+            STOP
+        );
+        assert_eq!(lab.submits(), 0);
+        assert!(!lab.record().exists());
+    }
+}
+
+#[test]
+fn bitwarden_busy_directory_fails_with_would_block_before_submission() {
+    let busy = Lab::new("ok");
+    let dir = File::open(busy.0.join(".local")).unwrap();
     dir.try_lock().unwrap();
-    assert!(lab.attempt(false, &ANSWERS[..1], false).is_err());
-    drop(dir);
-    symlink(lab.0.join("missing"), lab.record()).unwrap();
-    assert!(lab.attempt(true, &ANSWERS[..1], false).is_err());
-    assert!(lab.attempt(false, &ANSWERS, false).is_err());
-    assert_eq!(lab.submits(), 0);
-    assert!(!lab.0.join("missing").exists());
+    let error = busy.attempt(false, &ANSWERS[..1], false).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<std::fs::TryLockError>(),
+        Some(std::fs::TryLockError::WouldBlock)
+    ));
+    assert_eq!(busy.submits(), 0);
+    assert!(!busy.record().exists());
+}
+
+#[test]
+fn bitwarden_unsafe_receipt_stops_create_and_recovery() {
+    for recover in [true, false] {
+        let lab = Lab::new("ok");
+        symlink(lab.0.join("missing"), lab.record()).unwrap();
+        let error = lab.attempt(recover, &ANSWERS[..1], false).unwrap_err();
+        if recover {
+            assert_eq!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::raw_os_error),
+                Some(libc::ELOOP)
+            );
+        } else {
+            assert_eq!(error.to_string(), PENDING);
+        }
+        assert_eq!(lab.submits(), 0);
+        assert!(!lab.0.join("missing").exists());
+    }
 }
 
 #[test]
