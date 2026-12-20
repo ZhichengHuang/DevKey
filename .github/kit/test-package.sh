@@ -49,7 +49,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       signing_process_reaps_on_timeout_and_never_retries_or_echoes_stderr; do
     grep -Fxq "test signing::tests::$check ... ok" "$work/tests.log"
   done
+  cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check | tee "$work/visibility.log"
+  grep -Fxq 'test tests::exact_visibility_is_redacted_and_never_claims_signing ... ok' "$work/visibility.log"
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
+  grep -Fxq 'Verified 11 isolated signing visibility cases without codesign.' "$work/ios-install.log"
   for check in chain-ok chain-query-lock chain-slow-profile chain-slow-identity \
       chain-large-identity chain-duplicate-identity chain-initial-lock chain-unknown chain-relock chain-locked chain-swap chain-absent chain-changed; do
     grep -Fxq "$check passed" "$work/ios-install.log"

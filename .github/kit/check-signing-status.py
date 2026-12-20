@@ -9,9 +9,9 @@ import tempfile
 
 if not (__debug__ and sys.platform == "darwin" and os.geteuid() != 0 and
         os.environ.get("GITHUB_ACTIONS") == "true" and
-        os.environ.get("DEVKEY_CI_HOST") == "github-hosted" and len(sys.argv) == 3):
+        os.environ.get("DEVKEY_CI_HOST") == "github-hosted" and len(sys.argv) == 4):
     sys.exit("Requires a disposable GitHub-hosted Mac.")
-binary, observer = (Path(p).resolve(strict=True) for p in sys.argv[1:])
+binary, observer, probe = (Path(p).resolve(strict=True) for p in sys.argv[1:])
 environment = {k: v for k, v in os.environ.items() if not k.startswith("DEVKEY_")}
 
 
@@ -26,6 +26,23 @@ def settings():
     return security("default-keychain", "-d", "user"), security("list-keychains", "-d", "user")
 
 
+def check_probe(env, state):
+    for target, label in [("mac", "Developer ID Application: PRIVATE_FIXTURE (TESTTEAM01)"),
+                          ("ios", "Apple Development: PRIVATE_FIXTURE")]:
+        inputs = dict(env)
+        inputs[f"DEVKEY_{target.upper()}_IDENTITY"] = label
+        result = subprocess.run([probe, target], env=inputs, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=40)
+        assert result.returncode == 2 and not result.stderr
+        assert b"PRIVATE" not in result.stdout
+        assert json.loads(result.stdout) == {
+            "signingKeychain": state,
+            "identity": "missing" if state == "unlocked" else "notChecked",
+            "signingTested": False,
+        }
+    print("Verified archived signing visibility on Mac for", state)
+
+
 def check(selected, expected):
     env = environment.copy()
     if selected is not None:
@@ -36,6 +53,7 @@ def check(selected, expected):
                                 capture_output=True, timeout=10)
         assert not result.stderr and result.returncode == (0 if expected == "unlocked" else 2), expected
         assert json.loads(result.stdout) == {"signingKeychain": expected, "signingTested": False}, expected
+    check_probe(env, expected)
     assert settings() == before, "status changed default or search list"
     print("Verified signing-status", expected)
 
@@ -74,6 +92,11 @@ def check_codex(path, expected):
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
     assert settings() == before, "observer changed default or search list"
 
+
+for args in [[], ["mac", "PRIVATE_CANARY"], ["ios", "PRIVATE_CANARY"], ["PRIVATE_CANARY"]]:
+    result = subprocess.run([probe, *args], env=environment, input=b"", capture_output=True, timeout=5)
+    assert result.returncode == 1 and not result.stdout
+    assert b"--help" in result.stderr and b"PRIVATE_CANARY" not in result.stderr
 
 with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
     path = Path(tmp).resolve() / "Empty fixture.keychain-db"

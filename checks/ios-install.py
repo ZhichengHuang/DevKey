@@ -105,14 +105,62 @@ fn main()->Result<()> {
     ios::install::build_and_install(&root,&out,ios::Device::check(&root)?)
 }
 """)
+    # Compile the standalone command against the same isolated path substitutions
+    # and metadata stub. Never offer an alternate executable path in production.
+    examples = tmp / "examples"
+    examples.mkdir()
+    probe = "devkey-signing-check.rs"
+    text = (checkout / "xtask/examples" / probe).read_text()
+    guard = 'cfg!(all(target_os = "macos", target_arch = "aarch64"))'
+    assert text.count(guard) == 1
+    (examples / probe).write_text(text.replace(guard, "true"))
     # This is a synthetic fixture binary. Never reuse or overwrite the real xtask target.
     target = tmp / "target"
     subprocess.run(
-        ["cargo", "build", "--quiet", "--locked", "--offline", "--target-dir", target],
+        ["cargo", "build", "--quiet", "--locked", "--offline", "--bins", "--examples", "--target-dir", target],
         cwd=tmp,
         check=True,
     )
     return target / "debug" / "devkey-xtask", tools
+
+
+def check_probe(exe, tmp):
+    probe = exe.parent / "examples" / "devkey-signing-check"
+    cases = [
+        ("chain-ok", "ios", "unlocked", "visible"),
+        ("chain-mac", "mac", "unlocked", "visible"),
+        ("chain-absent", "ios", "unlocked", "missing"),
+        ("chain-duplicate-identity", "ios", "unlocked", "ambiguous"),
+        ("chain-initial-lock", "ios", "locked", "notChecked"),
+        ("chain-query-lock", "ios", "locked", "notChecked"),
+        ("chain-unknown", "ios", "unavailable", "notChecked"),
+        ("chain-large-identity", "ios", "unlocked", "unavailable"),
+        ("chain-slow-identity", "mac", "unlocked", "timedOut"),
+        ("chain-bad-label", "mac", "unlocked", "invalidLabel"),
+        ("chain-unselected", "mac", "notSelected", "notChecked"),
+    ]
+    for case, target, state, outcome in cases:
+        base = tmp / "probe" / case
+        base.mkdir(parents=True)
+        keychain = base / "PRIVATE_TEST_keys with spaces.keychain-db"
+        keychain.write_bytes(b"fixture")
+        keychain.chmod(0o600)
+        label = LABEL if target == "ios" else "Developer ID Application: PRIVATE_TEST"
+        env = dict(PATH="/usr/bin:/bin", HOME=str(base), TRIAL=str(base), TARGET=UDID,
+                   CORE=CORE, BUNDLE=BUNDLE, LABEL=label)
+        if case != "chain-unselected":
+            env["DEVKEY_SIGNING_KEYCHAIN"] = str(keychain)
+        env[f"DEVKEY_{target.upper()}_IDENTITY"] = "bad" if case == "chain-bad-label" else label
+        result = subprocess.run([probe, target], cwd=base, env=env, input=b"", capture_output=True, timeout=12)
+        assert not result.stderr and result.returncode == (0 if outcome == "visible" else 2), case
+        assert json.loads(result.stdout) == {
+            "signingKeychain": state, "identity": outcome, "signingTested": False
+        }, case
+        assert b"PRIVATE" not in result.stdout and not (base / "events").exists(), case
+        seen = (base / "queries").read_text().splitlines() if (base / "queries").exists() else []
+        assert seen == (["find-identity"] if state == "unlocked" and outcome != "invalidLabel"
+                        or case == "chain-query-lock" else []), case
+    print("Verified 11 isolated signing visibility cases without codesign.")
 
 
 QUERY_FAILURES = {
@@ -284,6 +332,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="devkey-iphone-") as directory:
         tmp = Path(directory).resolve()
         exe, tools = build(Path(__file__).resolve().parents[1], tmp)
+        check_probe(exe, tmp)
         seen = set()
         cases = [
             "ok",

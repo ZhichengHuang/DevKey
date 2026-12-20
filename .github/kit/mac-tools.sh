@@ -64,10 +64,13 @@ grep -Fxq 'test paired::preview_check_is_read_only_and_rejects_unbound_or_change
 grep -Fxq 'test tests::private_preview_socket_must_belong_to_the_user ... ok' "$RUNNER_TEMP/paired-tool.log"
 grep -Fxq 'test preview::signature_must_have_one_matching_identifier_and_one_adhoc_marker ... ok' "$RUNNER_TEMP/paired-tool.log"
 cargo build --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-lock-check --example devkey-paired-check
-tools=(devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
+cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check | tee "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test tests::skip_lookup_on_unsafe_files_or_bad_labels_and_discard_stale_results ... ok' "$RUNNER_TEMP/visibility.log"
+cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check
+tools=(devkey-signing-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
 for tool in "${tools[@]}"; do
   source_dir="$RUNNER_TEMP/cli/debug"
-  if [[ "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
+  if [[ "$tool" == devkey-signing-check || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
   install -m 0755 "$source_dir/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done
@@ -94,7 +97,7 @@ python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check"
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --screen-only
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --screen-only
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex
-PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-signing-status.py "$RUNNER_TEMP/cli/debug/devkey-xtask" "$check/devkey-lock-check"
+PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-signing-status.py "$RUNNER_TEMP/cli/debug/devkey-xtask" "$check/devkey-lock-check" "$check/devkey-signing-check"
 python3 -I .github/kit/check-paired-tool.py "$check/devkey-paired-check"
 python3 -I checks/tunnel.py "$check"
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I checks/pair-terminal.py

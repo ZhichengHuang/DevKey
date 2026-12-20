@@ -5,15 +5,16 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check; do
+for name in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-paired-check; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-八份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+九份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
+- devkey-signing-check 可[检查指定签名身份](#检查指定签名身份)，只对选定的已解锁文件查询，不执行签名。
 - devkey-paired-check 用于[核对已配对的预览服务](#核对已配对的预览服务)。可选择只检查本机，或由本人使用 iPhone 参与模拟网络测试。
 - devkey-lock-check 用于[检查测试中断](#检查测试中断)和[只读检查 Mac 锁屏标志](#只读检查-mac-锁屏标志)，无需先安装应用、配对手机或运行 Codex。
 - devkey-site 用于生成和核对本机 Cloudflare Tunnel、WAF 和账号服务配置，见 SITE.md。先在工具目录设置 `tool="$(pwd -P)/devkey-site"`，即可跳过编译。prepare 和 check 不读取隧道凭据，不绑定 DNS，也不会发布服务。
@@ -82,6 +83,36 @@ tool_timeout_sec = 315
 ```
 
 用 get_signing_keychain_status 传空对象检查，只返回 signingKeychain 与 signingTested=false。服务启动时绑定文件，不接受工具参数指定或替换路径。观察到文件被更换、路径改指别处或文件权限不再安全时，该连接持续报告 invalid。人工核对后重启连接。关闭功能时改回 `args = ["mcp"]`，移除对应的 env_vars 配置并重启 Codex。报告可能保留在会话记录中，工具不会列出证书、密钥、路径或用户标识。
+
+### 检查指定签名身份
+
+锁屏后打包失败，先在实际构建账户中核实使用的是哪一份钥匙串。若已有独立文件，且已解锁，可用工具包中的 `devkey-signing-check` 检查签名身份在该文件中是否可见。无需安装 App、配置 Team ID、连接 iPhone 或启动 Codex。
+
+使用和打包相同的普通用户及启动环境。在私人终端或受信的构建配置中设置以下变量，不要把真实姓名、路径或证书信息写入项目或聊天。不要输入密码。只设置当前目标所需的变量。
+
+| 变量 | 如何填写 |
+| --- | --- |
+| DEVKEY_SIGNING_KEYCHAIN | 构建实际选用的本机文件钥匙串绝对路径。必须由当前用户独占、可读，不接受文件链接或组和其他用户可访问的文件 |
+| DEVKEY_MAC_IDENTITY | Mac 证书的完整名称，以 Developer ID Application、Apple Development 或 Apple Distribution 加英文冒号和空格开头 |
+| DEVKEY_IOS_IDENTITY | iOS 证书的完整名称，以 Apple Development 或 Apple Distribution 加英文冒号和空格开头 |
+
+在工具目录按目标运行其中一条。可以在已有签名步骤前检查返回码，非零时停止该步骤。工具不会替项目选择钥匙串、证书或修改签名设置。
+
+```sh
+./devkey-signing-check mac
+./devkey-signing-check ios
+```
+
+| 结果 | 下一步 |
+| --- | --- |
+| signingKeychain 为 locked | 本人回到构建用户的会话，在「钥匙串访问」检查指定文件。桌面解锁后该文件仍可能锁定 |
+| signingKeychain 为 notSelected、invalid 或 unavailable | 检查实际路径、文件归属和权限。未选文件时不会自动搜索其他钥匙串 |
+| identity 为 invalidLabel | 核对目标和完整身份名称，不能用指纹或部分名称 |
+| identity 为 missing 或 ambiguous | 在指定文件中核对有效期、同名证书和配套私钥。没有唯一匹配时不会自行选取 |
+| identity 为 timedOut 或 unavailable | 查询超时或未能确定结果。检查构建进程所在的登录会话和系统提示 |
+| identity 为 visible | 系统在该文件中列出一个名称完全匹配的有效身份。若仍无法打包，检查私钥访问提示、签名配置和构建账户 |
+
+仅 `unlocked` 与 `visible` 同时出现时返回 0。检查未通过返回 2，不支持的系统、用户或参数返回 1。跳过或丢弃查询时 identity 为 notChecked。只在指定文件报告 unlocked 时运行系统的 `security find-identity -v -p codesigning` 并附加该文件路径，限制查询为 30 秒，前后复核文件及锁定状态。输出不含名称、指纹和路径。查询不执行签名或解锁，`signingTested` 始终为 false。不能凭报告确认私钥可无交互使用、证书与描述文件匹配或应用可以发布。命令独立于 MCP 和手机审批。检查结束后清除仅为本次检查临时设置的变量。
 
 ## 对比锁屏前后的钥匙串
 

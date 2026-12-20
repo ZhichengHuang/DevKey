@@ -1,7 +1,7 @@
 //! The optional file keychain is a selector, never an unlock request.
 //! Leave the caller's default keychain, search list and ACLs alone.
+#[path = "signing/keychain.rs"]
 mod keychain;
-use crate::ios::select_identity;
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use keychain::{Keychain, State};
 use std::{
@@ -16,6 +16,47 @@ use std::{
 
 const TIMEOUT: &str = "codesign timed out. Check the original Mac for a pending keychain prompt and verify timestamp service connectivity before rebuilding. Discard this build.";
 const WAITING: &str = "Still waiting for codesign. Check the original Mac session for a private key prompt. Do not send passwords to the build or agent.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdentityIssue {
+    Missing,
+    Ambiguous,
+}
+
+impl std::fmt::Display for IdentityIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "no matching valid signing identity with private key in Keychain",
+            Self::Ambiguous => "ambiguous signing identity in Keychain",
+        })
+    }
+}
+impl std::error::Error for IdentityIssue {}
+
+// Apple's security find-identity and codesign use SHA-1 as an identity
+// selector. Trust and validity are checked by the platform. After signing
+// we also compare the complete DER leaf with the profile certificate.
+pub(crate) fn select_identity(list: &str, label: &str) -> Result<String> {
+    let mut matches = list.lines().filter_map(|line| {
+        let (before, name) = line.trim().split_once('"')?;
+        let mut columns = before.split_whitespace();
+        let index = columns.next()?.strip_suffix(')')?;
+        let hash = columns.next()?;
+        if columns.next().is_some()
+            || index.is_empty()
+            || !index.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        (name.strip_suffix('"') == Some(label)
+            && hash.len() == 40
+            && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_uppercase())
+    });
+    let hash = matches.next().ok_or(IdentityIssue::Missing)?;
+    ensure!(matches.next().is_none(), IdentityIssue::Ambiguous);
+    Ok(hash)
+}
 
 impl Keychain {
     pub(crate) fn configured(root: &Path) -> Result<Self> {
@@ -315,4 +356,5 @@ fn poll(
 }
 
 #[cfg(test)]
+#[path = "signing/tests.rs"]
 mod tests;

@@ -73,27 +73,8 @@ impl Settings {
     }
 }
 
-// Apple's security find-identity and codesign use SHA-1 as an identity
-// selector. Trust and validity are checked by the platform. After signing
-// we also compare the complete DER leaf with the profile certificate.
-pub(crate) fn select_identity(list: &str, label: &str) -> Result<String> {
-    let mut matches = list.lines().filter_map(|line| {
-        let (before, name) = line.trim().split_once('"')?;
-        let hash = before.split_whitespace().last()?;
-        (name.strip_suffix('"') == Some(label)
-            && hash.len() == 40
-            && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| hash.to_ascii_uppercase())
-    });
-    let hash = matches
-        .next()
-        .context("no matching valid signing identity with private key in Keychain")?;
-    ensure!(
-        matches.next().is_none(),
-        "ambiguous signing identity in Keychain"
-    );
-    Ok(hash)
-}
+#[cfg(test)]
+use crate::signing::select_identity;
 
 fn strings<'a>(dict: &'a Dictionary, field: &str) -> Result<Vec<&'a str>> {
     let items = dict

@@ -278,6 +278,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 xtask 查询身份和解析 iPhone 描述文件各限 30 秒。所选钥匙串在查询结束时已锁定会停止打包。按 source/docs/apple.md 的「签名时卡住或失败」检查后再启动新构建。
 
+要核对已解锁的指定钥匙串中是否有唯一匹配的有效签名身份，请按 source/docs/apple.md 的「检查指定签名身份」运行 devkey-signing-check mac 或 ios。该命令不签名。
+
 排查锁屏期间签名中断时，先在目标 Mac 的私人终端运行同版本工具包中的 `./devkey-lock-check observe-signing 10`，根据提示由本人锁屏，约 15 秒后解锁原会话。工具只比较三个时点的文件锁定状态。选择独立文件和解释读数请见 source/docs/remote-desktop.md。
 
 需要 Codex 等候本人解锁时，可按 source/docs/remote-desktop.md 接入可选的 devkey_desktop，先查询再等待，工具不会控制桌面。打包或屏幕共享测试中断时，在目标 Mac 使用同版本工具包中的 `./devkey-lock-check status` 分开核对桌面和默认文件钥匙串。已暂停的测试可用 `./devkey-lock-check wait-clear 300` 等候本人解锁，再手动核对原窗口。源码构建和真机验收步骤见 source/docs/remote-desktop.md。
@@ -345,7 +347,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## Apple Silicon 命令行工具包
 
-同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。八个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
+同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check、devkey-signing-check 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。八个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
 
 ## 独立的文本流测试
 
