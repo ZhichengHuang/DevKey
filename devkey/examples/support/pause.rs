@@ -4,9 +4,9 @@ use super::locked;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-const GAP: Duration = Duration::from_secs(2);
-const STABLE: Duration = Duration::from_secs(2);
-const POLL: Duration = Duration::from_millis(250);
+pub(super) const GAP: Duration = Duration::from_secs(2);
+pub(super) const STABLE: Duration = Duration::from_secs(2);
+pub(super) const POLL: Duration = Duration::from_millis(250);
 const LOST: &str = "无法持续确认原控制台会话，请人工核对桌面。";
 const TIMEOUT: &str = "等待已超时，请保持测试暂停并检查原桌面。";
 const BASELINE: &str = "未观察到明确的初始锁屏标志，请人工核对桌面。";

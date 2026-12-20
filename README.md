@@ -22,6 +22,8 @@
 
 打包出现钥匙串提示或远程 UI 测试停在锁屏时，可[从 iPhone 或另一台 Mac 连接原桌面](docs/remote-desktop.md)，由本人完成 macOS 认证。借助[目标机只读检查](docs/remote-desktop.md#检查桌面与钥匙串)，可分别查看桌面和默认文件钥匙串状态，还可让[本机 Codex 等候解锁](docs/remote-desktop.md#让-codex-等候解锁)。DevKey 的 Mac 发布包和 iPhone 真机包可[指定独立签名钥匙串](docs/apple.md#使用独立签名钥匙串)。其他项目可用[独立命令或 Codex 在打包前检查](docs/apple.md#其他项目打包前检查)。
 
+要查明打包时哪个钥匙串处于锁定状态，可在构建机运行 [`./devkey-lock-check observe-signing 10`](docs/remote-desktop.md#比较锁屏前后的签名钥匙串)，对比锁屏前、锁屏期间和返回原会话后的读数。
+
 要让 Codex 在锁屏期间继续运行，可在 Mac 的「接入设置 → 锁屏期间继续开发」[保持唤醒 15 分钟或 1 小时](docs/paired.md#限时保持唤醒)。默认关闭。开启后仍可锁屏和熄屏，预览模式也会实际影响 Mac 的空闲睡眠和耗电。它不会延长审批或测试权限。
 
 需要在 iPhone 上接收审批通知时，先[准备开发者密钥和签名 iPhone](docs/alerts.md)，再从 Mac「接入设置 → iPhone 审批提醒」[启动桌面提醒](docs/alerts.md#从-mac-桌面启动)。保持应用运行，在手机端开启提醒即可，无需保留终端。提醒默认关闭，通知内容固定，审批仍需手动刷新并核对。实际送达尚待验证。

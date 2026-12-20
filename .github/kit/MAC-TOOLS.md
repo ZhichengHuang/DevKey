@@ -79,6 +79,12 @@ tool_timeout_sec = 315
 
 用 get_signing_keychain_status 传空对象检查，只返回 signingKeychain 与 signingTested=false。服务启动时绑定文件，不接受工具参数指定或替换路径。观察到文件被更换、路径改指别处或文件权限不再安全时，该连接持续报告 invalid。人工核对后重启连接。关闭功能时改回 `args = ["mcp"]`，移除对应的 env_vars 配置并重启 Codex。报告可能保留在会话记录中，工具不会列出证书、密钥、路径或用户标识。
 
+## 对比锁屏前后的钥匙串
+
+在实际构建用户的私人终端执行 `./devkey-lock-check observe-signing 10`。如构建使用独立文件，沿用上文的 DEVKEY_SIGNING_KEYCHAIN。看到提示后 45 秒内按 Control + Command + Q。等待约 15 秒，由本人解锁原会话。保持唤醒，避免切换用户。参数是锁屏后的采样延时，允许 10 至 600 秒。
+
+比较 beforeLock、whileLocked 和 afterClear 中的默认文件和指定签名文件。notSelected 表示未指定独立文件。文件解锁也不代表能用私钥。若原会话已恢复而文件仍锁定，请本人检查「钥匙串访问」。工具不读取条目、不执行签名，也不恢复测试。请勿使用管道、重定向或 sudo。
+
 ## 只读检查 Mac 锁屏标志
 
 在 Apple Silicon 测试 Mac 本机登录，先按本页开头核对归档、架构和签名。在工具目录内打开普通用户的私人终端。请勿使用 sudo、管道或输出重定向。

@@ -66,6 +66,8 @@ iPhone 开发包将上方的 release 换为 iphone。只核对描述文件和身
 
 指定独立文件后，preflight release 和 preflight iphone 会列出 signing-keychain。若失败，先处理此项，重新运行预检后再看开发者身份。xtask 查询身份前、编译后每次调用签名程序前均会重新检查，发现锁定、状态不明或文件变化时停止。检查与签名之间仍可能发生锁定。此机制仅覆盖由 DevKey 构建工具直接启动的签名步骤，不会接管其他项目的 Xcode 构建。
 
+如果仅在桌面锁屏期间失败，可在打包用户的终端沿用相同的 DEVKEY_SIGNING_KEYCHAIN，用 [observe-signing 比较三个时点的文件状态](remote-desktop.md#比较锁屏前后的签名钥匙串)。此命令不查询证书，也不会使用私钥。
+
 ### 其他项目打包前检查
 
 在 Apple Silicon Mac 上使用已核对的 devkey-lock-check，无需编译 DevKey 源码。把下面的检查放在自己的构建脚本中，按实际安装位置和独立钥匙串路径调整。紧邻签名步骤执行可缩短检查后再次锁定的时间窗口。

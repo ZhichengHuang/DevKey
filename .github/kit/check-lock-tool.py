@@ -17,21 +17,25 @@ with tempfile.TemporaryDirectory() as temp:
     help_text = run("--help")
     assert help_text.returncode == 0 and not help_text.stderr
     assert "./devkey-lock-check observe" in help_text.stdout
+    assert "./devkey-lock-check observe-signing 10" in help_text.stdout
     assert "不会解锁" in help_text.stdout and "不能证明手机审批" in help_text.stdout
     assert "./devkey-lock-check status" in help_text.stdout and "wait-clear 300" in help_text.stdout
     assert "./devkey-lock-check mcp" in help_text.stdout
     assert "signing-status" in help_text.stdout and "mcp --signing-keychain" in help_text.stdout
     for args in [["mcp", "--signing-keychain", canary], ["signing-status", canary], ["mcp", canary], ["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
+                 ["observe-signing"], ["observe-signing", canary], ["observe-signing", "10", canary],
+                 ["observe-signing", "9"], ["observe-signing", "601"], ["observe-signing", "010"],
                  ["wait-clear"], ["wait-clear", "9"], ["wait-clear", "601"],
                  ["wait-clear", "+10"], ["wait-clear", "030"], [], ["unlock"], ["--system", "observe"], ["observe", canary],
                  ["--help", canary], [canary]]:
         bad = run(*args)
         assert bad.returncode == 1 and not bad.stdout
         assert "--help" in bad.stderr and canary not in bad.stderr
-    redirected = run("observe")
-    assert redirected.returncode == 1 and not redirected.stdout
-    assert "45 秒" not in redirected.stderr and "预检通过" not in redirected.stderr
-    assert ("私人交互终端" if sys.platform == "darwin" else "Apple Silicon Mac") in redirected.stderr
+    for args in [["observe"], ["observe-signing", "10"]]:
+        redirected = run(*args)
+        assert redirected.returncode == 1 and not redirected.stdout
+        assert "45 秒" not in redirected.stderr and "预检通过" not in redirected.stderr
+        assert ("私人交互终端" if sys.platform == "darwin" else "Apple Silicon Mac") in redirected.stderr
     assert not list(Path(temp).iterdir())
     if sys.platform != "darwin":
         for args in [["status"], ["signing-status"], ["wait-clear", "10"]]:

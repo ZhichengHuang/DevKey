@@ -9,6 +9,8 @@ mod locked;
 
 use checkpoint::Checkpoint;
 use std::{ffi::OsString, process::ExitCode};
+#[path = "support/cycle.rs"]
+mod cycle;
 #[path = "support/desktop.rs"]
 mod desktop;
 #[path = "../../xtask/src/signing/keychain.rs"]
@@ -20,6 +22,7 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 在 Apple Silicon Mac 的私人终端中用普通用户运行 ./devkey-lock-check observe
 由本人锁屏并正常解锁。工具只观察当前控制台会话，不会解锁、申请权限或启动 Codex。
 预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
+./devkey-lock-check observe-signing 10  在私人终端比较锁屏前、锁屏期间和返回后的钥匙串状态。锁屏采样延时为 10 至 600 秒。
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
 ./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
 ./devkey-lock-check signing-status  只读检查 DEVKEY_SIGNING_KEYCHAIN 指定的独立钥匙串。
@@ -31,6 +34,7 @@ status、signing-status 和 wait-clear 适合直接从脚本调用。只有起�
 enum Command {
     Help,
     Observe,
+    ObserveSigning(u64),
     Status,
     SigningStatus,
     Mcp { signing: bool },
@@ -47,14 +51,18 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         }
         [arg] if arg == "signing-status" => Ok(Command::SigningStatus),
         [arg] if arg == "status" => Ok(Command::Status),
-        [arg, seconds] if arg == "wait-clear" => {
+        [arg, seconds] if arg == "wait-clear" || arg == "observe-signing" => {
             if let Some(s) = seconds.to_str()
                 && s.len() <= 3
                 && !s.starts_with('0')
                 && s.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(n @ 10..=600) = s.parse()
             {
-                return Ok(Command::Wait(n));
+                return Ok(if arg == "wait-clear" {
+                    Command::Wait(n)
+                } else {
+                    Command::ObserveSigning(n)
+                });
             }
             Err("请使用 ./devkey-lock-check --help 核对等待秒数。")
         }
@@ -116,6 +124,7 @@ fn run() -> Result<ExitCode, &'static str> {
         Command::Mcp { signing } => return desktop::run(signing).map(|_| ExitCode::SUCCESS),
         Command::Status => return pause::status().map(|_| ExitCode::SUCCESS),
         Command::Wait(seconds) => return pause::wait(seconds).map(|_| ExitCode::SUCCESS),
+        Command::ObserveSigning(seconds) => return cycle::run(seconds).map(|_| ExitCode::SUCCESS),
         Command::Observe => terminal::require_terminal()?,
     }
     let count = observe(
@@ -187,6 +196,10 @@ mod tests {
         assert_eq!(command(&["status".into()]), Ok(Command::Status));
         for limit in [10, 300, 600] {
             assert_eq!(
+                command(&["observe-signing".into(), limit.to_string().into()]),
+                Ok(Command::ObserveSigning(limit))
+            );
+            assert_eq!(
                 command(&["wait-clear".into(), limit.to_string().into()]),
                 Ok(Command::Wait(limit))
             );
@@ -199,6 +212,8 @@ mod tests {
             );
         }
         for args in [
+            vec!["observe-signing"],
+            vec!["observe-signing", "10", "CANARY"],
             vec!["wait-clear"],
             vec!["wait-clear", "30", "CANARY"],
             vec!["status", "CANARY"],
