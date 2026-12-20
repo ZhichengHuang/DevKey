@@ -2,7 +2,10 @@
 //! memory. No entry is ever used as a path, executed or unpacked on disk.
 use anyhow::{Context, Result, ensure};
 use devkey_protocol::deployment::digest;
-use std::io::{Cursor, Read};
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Read},
+};
 use zip::ZipArchive;
 const FILES: [&str; 12] = [
     "SHA256SUMS",
@@ -20,6 +23,11 @@ const FILES: [&str; 12] = [
 ];
 
 pub(super) fn check(data: &[u8], sha: &str) -> Result<()> {
+    inspect(data, sha).map(|_| ())
+}
+
+pub(super) fn inspect(data: &[u8], sha: &str) -> Result<BTreeMap<&'static str, String>> {
+    let mut hashes = BTreeMap::new();
     ensure!(
         data.len() >= 22 && data.len() <= super::LIMIT as usize,
         "bad size"
@@ -94,7 +102,9 @@ pub(super) fn check(data: &[u8], sha: &str) -> Result<()> {
         if *name == "REVISION" {
             ensure!(bytes == format!("{sha}\n").as_bytes(), "wrong revision");
         }
-        expected.push_str(&format!("{}  {name}\n", digest(&bytes)));
+        let hash = digest(&bytes);
+        expected.push_str(&format!("{hash}  {name}\n"));
+        hashes.insert(*name, hash);
     }
     ensure!(
         manifest == expected.as_bytes()
@@ -102,5 +112,5 @@ pub(super) fn check(data: &[u8], sha: &str) -> Result<()> {
             && header as u64 == archive.central_directory_start(),
         "package mismatch"
     );
-    Ok(())
+    Ok(hashes)
 }

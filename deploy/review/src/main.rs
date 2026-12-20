@@ -2,6 +2,7 @@
 //! request an expiring Worker credential. Never execute archive contents.
 mod cloudflare;
 use cloudflare::recovery;
+mod compare;
 mod github;
 mod oidc;
 mod package;
@@ -29,6 +30,7 @@ devkey-review stage-pending DIR
 devkey-review stage-audit DIR ID < private-pipe
 devkey-review stage-revoke DIR ID TOKEN_ID < private-pipe
 devkey-review check-oidc-keys
+devkey-review compare-accounts OLD_REV OLD_SHA256 OLD_ZIP NEW_REV NEW_SHA256 NEW_ZIP
 devkey-review export-oidc DIR ID RUN ACTIONS_ZIP
 devkey-review check-github|request-github DIR RUN ACTIONS_ZIP
 devkey-review export-github DIR ID RUN ACTIONS_ZIP
@@ -235,15 +237,14 @@ fn pending_list(roots: &[String]) -> Result<String> {
     inbox::encode(&lines, end)
 }
 
-fn run() -> Result<()> {
-    let args = env::args_os()
+fn arguments() -> Result<Vec<String>> {
+    env::args_os()
         .skip(1)
         .map(|s| {
             s.into_string()
                 .map_err(|_| anyhow::anyhow!("invalid arguments"))
         })
-        .collect::<Result<Vec<_>>>()?;
-    execute(&args, github::verify, oidc::Exchange::wait)
+        .collect()
 }
 fn execute(
     args: &[String],
@@ -549,8 +550,18 @@ impl std::fmt::Display for GithubFailure {
         f.write_str("Review failed. GitHub verification did not complete. Check the public run, first attempt, original Actions ZIP, expiry, network and clock.")
     }
 }
-fn main() {
-    if let Err(error) = run() {
+fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    // Comparisons have no gate state, even on failure.
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("compare-accounts")) {
+        return arguments().and_then(|args| compare::run(&args[1..])).unwrap_or_else(|_| {
+            eprintln!("Comparison failed. Verify both revisions, SHA-256 values and original inner accounts ZIP files.");
+            ExitCode::FAILURE
+        });
+    }
+    if let Err(error) =
+        arguments().and_then(|args| execute(&args, github::verify, oidc::Exchange::wait))
+    {
         // Never echo untrusted input, signatures or local paths.
         if error.to_string() == HELP {
             eprintln!("{HELP}");
@@ -567,6 +578,7 @@ fn main() {
                 "Review failed. Check the rule, time, files and status before continuing. An export may already be spent."
             );
         }
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }

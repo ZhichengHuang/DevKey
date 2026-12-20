@@ -92,6 +92,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::requires_successful_local_receipt_in_exact_mode \
       tests::private_reads_refuse_links_permissions_and_oversize \
       tests::planned_online_checks_stop_on_plan_changes_and_do_not_forward_credentials \
+      compare_accounts_distinguishes_worker_template_and_revision_conflicts \
+      compare_accounts_detects_rewritten_migrations_even_when_both_packages_agree \
+      compare_accounts_rejects_unpinned_or_unsafe_inputs_without_disclosure \
       first_install::tests::only_the_target_user_can_observe_the_exact_reviewed_network \
       policy_network::tests::every_target_must_match_and_observation_details_stay_private \
       candidate_network_cli_is_read_only_and_rejects_unreviewed_inputs \
@@ -141,6 +144,20 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     DEVKEY_REVIEW_SHA=$(awk '$1=="DevKey-accounts.zip"{print $2}' "$kit/BUILDS")
     export DEVKEY_REVIEW_SHA
     [[ "$DEVKEY_REVIEW_SHA" =~ ^[0-9a-f]{40}$ ]]
+    inner_sha=$(awk '$2=="./DevKey-accounts.zip"{print $1}' "$kit/SHA256SUMS")
+    pinned=("$DEVKEY_REVIEW_SHA" "$inner_sha" "$DEVKEY_REVIEW_ZIP")
+    "$DEVKEY_REVIEW_BIN" compare-accounts "${pinned[@]}" "${pinned[@]}" > "$work/comparison.json"
+    python3 -I - "$work/comparison.json" "$inner_sha" <<'PYTHON'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as stream:
+    check = json.load(stream)
+assert check['current'] == check['candidate']
+assert check['current']['sha256'] == sys.argv[2]
+assert check['current']['migrationMismatches'] == check['changedFiles'] == []
+assert check['expectedMigration'] == '0004_catalog_grants.sql'
+assert check['databaseChecked'] is check['deploymentAuthorized'] is check['stop'] is False
+print('Verified offline accounts comparison against the archived Worker and four migrations.')
+PYTHON
     cargo test --locked --offline --manifest-path phone/Cargo.toml --lib offline_review_with_cli \
       -- --ignored --nocapture | tee -a "$work/tests.log"
     # Run a second review with the same archived inputs. Only test code

@@ -1,5 +1,9 @@
 use std::io::Write;
 pub fn package(revision: &str, replacement: &str, extra: bool) -> Vec<u8> {
+    customized(revision, &[("README.md", replacement)], extra)
+}
+
+pub fn customized(revision: &str, changes: &[(&str, &str)], extra: bool) -> Vec<u8> {
     use devkey_protocol::deployment::digest;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
     let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -23,9 +27,25 @@ pub fn package(revision: &str, replacement: &str, extra: bool) -> Vec<u8> {
     ] {
         let text = match name {
             "REVISION" => format!("{revision}\n"),
-            "README.md" => replacement.to_string(),
+            "migrations/0001_accounts.sql" => {
+                include_str!("../../../../cloud/migrations/0001_accounts.sql").to_string()
+            }
+            "migrations/0002_sessions.sql" => {
+                include_str!("../../../../cloud/migrations/0002_sessions.sql").to_string()
+            }
+            "migrations/0003_registration_approvals.sql" => {
+                include_str!("../../../../cloud/migrations/0003_registration_approvals.sql")
+                    .to_string()
+            }
+            "migrations/0004_catalog_grants.sql" => {
+                include_str!("../../../../cloud/migrations/0004_catalog_grants.sql").to_string()
+            }
             _ => format!("synthetic {name}"),
         };
+        let text = changes
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map_or(text, |(_, value)| value.to_string());
         manifest.push_str(&format!("{}  {name}\n", digest(text.as_bytes())));
         entries.push((name, text));
     }

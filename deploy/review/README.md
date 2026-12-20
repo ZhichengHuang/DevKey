@@ -6,6 +6,36 @@
 
 可选择[在发布机核对 GitHub 来源](#在发布机核对-github-来源)，以免手填运行、提交和内部包摘要。此模式需联网，使用独立目录。原有离线流程保持可用。
 
+## 离线对比两个账号服务版本
+
+适用于升级或回滚前的人工核对。准备正在使用的原始发布包与待评估的包。先从可信的 GitHub 运行记录核实各自的来源和外层构件 SHA-256。不要根据待检查文件自行填写预期摘要。以下命令无需手机、发布审批目录或云凭据，不联网、不解压到磁盘、不执行包内代码，也不更改部署。
+
+使用两个已验证的完整预览包时，将解压后的两个 DevKey 目录分别放在 current 和 candidate 下。先确认 current 的账号组件确实对应现网记录。使用可信的新版 devkey-review 工具，在这两个目录的上一级运行以下命令。脚本读取 BUILDS 的**第二列**作为组件提交，读取外部 SHA256SUMS 的对应条目作为内层 ZIP 摘要。BUILDS 的最后一列是 GitHub 外层构件的摘要，不能用于内层文件。
+
+```sh
+(
+  set -eu
+  for dir in current/DevKey candidate/DevKey; do
+    (cd "$dir" && shasum -a 256 -c SHA256SUMS >/dev/null)
+  done
+  revision() { awk '$1=="DevKey-accounts.zip"{print $2}' "$1/BUILDS"; }
+  checksum() { awk '$2=="./DevKey-accounts.zip"{print $1}' "$1/SHA256SUMS"; }
+  ./devkey-review compare-accounts \
+    "$(revision current/DevKey)" "$(checksum current/DevKey)" current/DevKey/DevKey-accounts.zip \
+    "$(revision candidate/DevKey)" "$(checksum candidate/DevKey)" candidate/DevKey/DevKey-accounts.zip
+)
+```
+
+若分别使用两个独立的账号构件，只解开最外层，按同样顺序传入每一版的工作流提交、外部 SHA256SUMS 中的摘要和 DevKey-accounts.zip 路径。提交为 40 位小写十六进制，摘要为 64 位。两包均须符合当前包含 0001 至 0004 的发布格式，单包最多 8 MiB。
+
+| 退出码 | 处理 |
+| --- | --- |
+| 0 | 检查 JSON 中的 changedFiles。workerChanged 表示 JS 或 WASM 变化，templateChanged 指模板变化，buildMetadataChanged 指 build/package.json 变化。即使列表为空，也要另外核对现网站点、版本方向和 D1 |
+| 1 | 无有效报告。检查参数、来源、摘要、文件类型和格式。更早的三份迁移包需要单独人工核对，不能重打包使检查通过 |
+| 2 | 停止升级。查看 current 和 candidate 各自的 migrationMismatches，以及 revisionConflict。两包包含同样被改写的 SQL，或同一提交包含不同文件内容，都会触发此项 |
+
+changedFiles 比较除内部清单外的文件内容，忽略 ZIP 时间戳。migrationsChanged 只比较两包差异，另将每一包与编译进本工具的四份 SQL 逐一比对。stop 仅反映以上冲突。工具不验证 Git 提交先后或在线来源，不读取生产配置和数据库，也不影响任何独立发布命令。databaseChecked 和 deploymentAuthorized 均为 false。继续前按[升级和回滚步骤](../../cloud/PACKAGE.md#升级回滚与停用)完成备份、预演和实际站点核对。
+
 ## 先运行本地联调
 
 从可信来源取得开发验证包，在解压后的 DevKey 目录使用稳定版 Rust。首次编译要下载依赖。Linux 的写入中断测试还需要 util-linux 中的 prlimit。此段使用临时目录、Native Shell 无界面测试和固定测试密钥。仓库、运行编号和站点是演示值，提交与 ZIP 来自验证包。它会把两个测试站点的申请编入清单，在手机界面选择第二个站点，确认另一个站点无法登记这份决定。随后批准一次，确认第二次导出被拒，再针对同一提交重新申请并拒绝，检查之后无法再申请。没有真实生物识别，也不执行包内代码。
