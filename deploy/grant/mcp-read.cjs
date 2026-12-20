@@ -5,7 +5,7 @@ const {spawn}=require("node:child_process");
 const {once}=require("node:events");
 const {createInterface}=require("node:readline");
 
-module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,status,sequence})=>{
+module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,status,sequence,verifyLookup,codex})=>{
   const child=spawn(binary,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
     timeout:30000,env:{...process.env,DEVKEY_GRANT_TEST_PROFILE:JSON.stringify(profile),
       DEVKEY_GRANT_TEST_PIN:pin,DEVKEY_GRANT_TEST_STEP:"mcp",DEVKEY_GRANT_TEST_CASE:scenario,
@@ -15,7 +15,7 @@ module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,stat
   child.stderr.on("data",c=>errors+=c);
   if(scenario==="recover-mcp-http"){
     try{
-      await require("./mcp-http.cjs")({child,profile,pin,wag,state,status,sequence});
+      await require("./mcp-http.cjs")({child,profile,pin,wag,state,status,sequence,verifyLookup,codex});
     }finally{
       child.kill();
       const [,signal]=await closed;
@@ -64,7 +64,9 @@ module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,stat
     const {grantId}=receipt;
     assert.equal(grantId,state().gid);
     assert.deepEqual(receipt,status());
+    await verifyLookup(tool,receipt);
     const approval=await tool("wait_for_approval",{grantId});
+    await tool("get_status",{reviewId:grantId},true);
     assert.equal(state().calls,0);
     assert.equal(approval.remoteState,scenario==="recover-mcp-denied"?"denied":"approved");
     assert.equal(approval.readPerformed,false);

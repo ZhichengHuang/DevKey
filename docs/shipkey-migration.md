@@ -52,7 +52,7 @@
 | 原版命令 | DevKey 当前做到哪一步 |
 | --- | --- |
 | keys | `$devkey:keys` 只读核对当前连接的目标、等待状态与可用次数。不能领取并复用原版环境令牌 |
-| approve-link | `$devkey:approve-link` 只读定位当前待批申请。Mac 可[显示申请二维码](bridge.md#扫码查找指定申请)，已配对 iPhone 也可[粘贴本人 Codex 会话的查找链接](bridge.md#从-codex-粘贴申请链接)，手动刷新后核对。再次打开原链接可[查看仍保留的申请状态](bridge.md#重新打开申请链接时怎么看结果)。另可用 devkey-grant review-link 从原设备离线生成云端模型列表查找链接。尚不解析原版日志或网页链接，不提供浏览器审批 |
+| approve-link | `$devkey:approve-link` 只读定位当前待批申请。Mac 可[显示申请二维码](bridge.md#扫码查找指定申请)，已配对 iPhone 也可[粘贴本人 Codex 会话的查找链接](bridge.md#从-codex-粘贴申请链接)，手动刷新后核对。再次打开原链接可[查看仍保留的申请状态](bridge.md#重新打开申请链接时怎么看结果)。云端模型列表可用同一插件[从原 devkey_cloud 连接取回链接](../deploy/grant/README.md#从原-codex-连接取得链接)，也可用 devkey-grant review-link 在原设备生成。尚不解析原版日志或网页链接，不提供浏览器审批 |
 | app | `$devkey:app` 提供安装说明，[devkey-tunnel app](../deploy/tunnel/README.md#查看-iphone-安装指南) 离线显示公开指南二维码或 JSON。支持[安装预检和指定设备开发安装](apple.md#从终端安装到指定-iphone)，缺直接分发、按部署发现应用和网页审批通用链接 |
 | pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
 | gateway | `$devkey:gateway` 只读查询本机测试池。独立客户端支持[六家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |

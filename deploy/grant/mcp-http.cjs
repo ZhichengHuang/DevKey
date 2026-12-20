@@ -5,13 +5,16 @@ const {randomBytes}=require("node:crypto");
 const {request}=require("node:http");
 const {createInterface}=require("node:readline");
 
-module.exports=async({child,profile,pin,wag,state,status,sequence})=>{
+module.exports=async({child,profile,pin,wag,state,status,sequence,verifyLookup,codex})=>{
   const token=randomBytes(32).toString("hex");
   const log=createInterface({input:child.stderr})[Symbol.asyncIterator]();
   child.stdin.end(token+"\n");
   const line=(await log.next()).value;
   const found=/^DevKey MCP listening on http:\/\/127\.0\.0\.1:(\d+)\/mcp$/.exec(line);
   assert(found,"No loopback listener");
+  if(codex) return require("./codex-link.cjs")({
+    token,port:found[1],profile,pin,wag,state,status,sequence,verifyLookup
+  });
   let id=0,sid;
   async function rpc(method,params,notify=false){
     const body=JSON.stringify({jsonrpc:"2.0",id:notify?undefined:++id,method,params});
@@ -54,9 +57,21 @@ module.exports=async({child,profile,pin,wag,state,status,sequence})=>{
   const {grantId}=receipt;
   assert.equal(grantId,state().gid);
   assert.deepEqual(receipt,status());
+  // Discovery and thread channels share a server, but only the original
+  // submitter may request a link even if the other knows the full ID.
+  const ownerChannel=sid;
+  sid=undefined;
+  await rpc("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"observer",version:"1"}});
+  await rpc("notifications/initialized",{},true);
+  assert.notEqual(sid,ownerChannel);
+  assert.deepEqual(await tool("get_status"),receipt);
+  await tool("get_status",{reviewId:grantId},true);
+  sid=ownerChannel;
+  await verifyLookup(tool,receipt);
   await tool("request_grant",args,true);
   const decision=await tool("wait_for_approval",{grantId});
   assert.equal(decision.remoteState,"approved");
+  await tool("get_status",{reviewId:grantId},true);
   assert.equal(decision.readPerformed,false);
   assert(!decision.readGuard);
   await tool("read_approved_models",{grantId,readGuard:requestGuard},true);

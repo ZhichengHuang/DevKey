@@ -302,7 +302,7 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 
 1. 本人明确要求发起新申请后，让 Codex 先核实 devkey_cloud 的环境和服务商。仅在没有记录或旧记录过期时，get_status 才返回 60 秒有效的 requestGuard。这是防误重试的随机值，无法代替手机签名。
 2. 在同一连接调用一次 request_grant，传入刚核对的 environment、provider 和 requestGuard。请 Codex 显示完整 grantId、核对码和期限。每个进程只允许尝试一次，即使参数错误也会消耗机会。新连接仍受原设备的申请记录和锁约束。
-3. 在 iPhone 上[按编号查找待批申请](#按编号查找待批申请)，独立核对站点、环境、客户端、路径和核对码再决定。回执丢失时只查 get_status，按[中断恢复](#分步申请和中断恢复)核对原记录，不要自动重发或删除文件。
+3. 在 iPhone 上[按编号查找待批申请](#按编号查找待批申请)，或[从原 Codex 连接取得链接](#从原-codex-连接取得链接)。独立核对站点、环境、客户端、路径和核对码再决定。回执丢失时只查 get_status，按[中断恢复](#分步申请和中断恢复)核对原记录，不要自动重发或删除文件。
 4. 确实需要读取时，由操作者在原设备执行 `devkey-grant cloud-client "$dir" "$PIN" wait "$GRANT_ID"`。获批后会实际访问服务商，可能产生费用。也可以在启动前按下文显式开启[一次模型列表读取](#由-codex-读取一次获批的模型列表)。两种方式只能选择一个。这里不提供计费生成、时段授权或 Mac 管理工具。
 
 若站点已开启[远程审批查询](#只查远程审批结果)，还可在 args 末尾加 `"--allow-watch"`，重启 Codex 后调用 wait_for_approval，参数 grantId 必须是原设备当前的完整编号。它与 --allow-request 独立。只加 --allow-watch 可查询已有申请，不能新增。两者都开时，例如下方的 args 行。
@@ -625,6 +625,17 @@ node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --window-repeat
 ## 用 iPhone 扫码或粘贴模型列表查找链接
 
 这个入口只定位当前独立站点的模型列表授权。需要同版本的 devkey-grant 和 iPhone 应用，以及支持[按编号查找](#按编号查找待批申请)的账号 Worker。无需新增路由或数据库迁移。Mac 本地审批使用[另一种查找链接](../../docs/bridge.md#扫码查找指定申请)。计费生成、发布和设备登记不使用这个入口。
+
+### 从原 Codex 连接取得链接
+
+若已通过 devkey_cloud 提交模型列表申请且仍在原连接，可使用插件 0.11.0。仅在自己可控制的私有对话里明确提出下列要求。对话可能留存链接，若不便留存请使用下节的本机二维码。
+
+`$devkey:approve-link 请在本次私有对话中显示刚才通过 devkey_cloud 申请的云端模型列表查找链接，不重提或领取。`
+
+- 需要原服务已经启用 `--allow-request`，HTTP 模式还要求 `--exchange-wag`。核对 list_capabilities 中的 catalogReviewLinkEnabled。默认只读模式不提供链接，不必为查找额外启用轮询或读取。
+- 插件要求在同一对话中看到成功的 request_grant 回执。先以空参数调用 get_deployment、list_capabilities 和 get_status，核对站点、环境、服务商、网关路径、完整编号、核对码和期限。普通状态和提交回执均不带链接。仅向 get_status 单独传入 reviewId，值为原回执的完整 grantId，使用返回的 review.url。
+- 服务按 MCP 连接核验提交记录。HTTP 使用原协商会话。请勿共享连接或对话。新连接、记录改变或被占用、申请过期、已观察到远端作出决定时都不能取回。没有原回执时请[按编号核实](#按编号查找待批申请)，不要重新提交。
+- 结果中 scope 为 cloudCatalog，localOnly 为 true，remoteChecked 为 false。取链接不会联网、签名、领取或延长原来的 180 秒。链接只供查找，无法证明来源或远端仍在等待。复制完整链接，按下文「在手机核对」操作。
 
 ### 从已经发出的申请取得链接
 

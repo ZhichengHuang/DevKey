@@ -15,8 +15,8 @@ const hash=(...parts)=>{const h=createHash("sha256");for(const p of parts)h.upda
 const issuer=generateKeyPairSync("ed25519"),signer=generateKeyPairSync("ed25519");
 const [accounts,edge,mode]=process.argv.slice(2);
 const repeat=mode==="--window-repeat";
-const live=repeat||mode==="--window"||mode==="--enrollment"||mode==="--live"||mode==="--reviewed"||mode==="--recovery";
-assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --window-repeat, --window, --enrollment, --live, --recovery or --reviewed");
+const live=mode==="--codex-link"||repeat||mode==="--window"||mode==="--enrollment"||mode==="--live"||mode==="--reviewed"||mode==="--recovery";
+assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --codex-link, --window-repeat, --window, --enrollment, --live, --recovery or --reviewed");
 // Match only the non-iOS fixture in phone/src/lib.rs.
 function testPhone(){
   const crypto=require("node:crypto"),ec=crypto.createECDH("prime256v1"),d=Buffer.alloc(32,8);
@@ -296,7 +296,8 @@ async function run(scenario){
               input:JSON.stringify({site,target}),encoding:"utf8",timeout:4000
             }).trim();
             assert.equal(pin,"dc1-"+hash(["devkey.cloud.client.v1",resource,owner,enrollment.device,""].join("\0")));
-            const useLink=scenario==="recover-normal"||scenario==="recover-deny";
+            const useLink=["recover-normal","recover-deny","recover-mcp-http",
+              "recover-mcp-read","recover-mcp-denied"].includes(scenario);
             if(useLink)assert(lookupLink);
             const result=spawnSync(ui,["account::grants::tests::catalog_worker_decision","--exact","--ignored","--nocapture"],
               {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim),
@@ -385,11 +386,13 @@ async function run(scenario){
     if(!live)await (await runtime.getKVNamespace("REVOCATIONS","gateway")).put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
     server.listen(0,"127.0.0.1");await once(server,"listening");
     if(recovering){
-      await require("./recovery.cjs")({scenario,server,cli,wag,profile:{site,owner,target},compile,sequence,
+      await require("./recovery.cjs")({scenario,server,cli,wag,profile:{site,owner,target},compile,sequence,codex:mode==="--codex-link",
         onLink:url=>{lookupLink=url;},state:()=>({code,gid,calls,failed,deniedAfterRevocation})});
       const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
       const expected=({"recover-mcp-http":"approved","recover-mcp-withdraw":"denied","recover-mcp-swap":"approved"})[scenario];
       assert.equal(row.state,expected||(approve?"collected":"denied"));
+      if(["recover-mcp-http","recover-mcp-read","recover-mcp-denied"].includes(scenario))
+        console.log("Verified session-bound catalog link through phone decision: "+scenario);
       console.log("Verified isolated catalog recovery: "+scenario);
       return;
     }
@@ -432,6 +435,9 @@ if(repeat||mode==="--window"){
   run("invite").then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--reviewed"){
   require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
+    .catch(e=>{console.error(e);process.exitCode=1});
+}else if(mode==="--codex-link"){
+  run("recover-mcp-http").then(()=>console.log("Verified private catalog link from Codex through a signed phone decision."))
     .catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--recovery"){
   (async()=>{for(const name of ["mcp-http","mcp-oauth","mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()

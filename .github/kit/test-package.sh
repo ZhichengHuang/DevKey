@@ -229,6 +229,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grants::tests::client_fingerprint_preserves_the_original_cli_format \
       grants::link::tests::catalog_links_are_canonical_account_specific_untrusted_filters \
       read::catalog::tests::lookup_link_matches_only_the_current_submitted_catalog_without_mutations \
+      read::catalog::tests::session_review_requires_the_original_submitted_receipt_under_lock \
+      mcp::tests::review_link_requires_this_submission_and_does_not_spend_the_request_guard \
+      mcp::tests::review_link_expires_on_either_clock_and_rejects_another_id \
       account::grants::tests::locator::pasted_catalog_link_drops_late_results_after_background \
       account::grants::tests::locator::delivered_catalog_link_never_fetches_or_signs_and_never_replaces_a_draft \
       account::grants::tests::locator::catalog_link_is_bound_to_the_active_account_before_any_network_request \
@@ -479,7 +482,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq 'Verified Native Shell and Rust live grant case: window' "$work/window.log"
     grep -Fxq 'Verified pinned MCP window status, cooldown and stop without spending.' "$work/window.log"
     grep -Fxq 'Verified signed early stop and retirement of the live catalog ticket.' "$work/window.log"
+    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --codex-link | tee "$work/catalog-link.log"
+    grep -Fxq 'Verified private catalog link from Codex through a signed phone decision.' "$work/catalog-link.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
+    for scenario in mcp-http mcp-read mcp-denied; do
+      grep -Fxq "Verified session-bound catalog link through phone decision: recover-$scenario" "$work/catalog-recovery.log"
+    done
     for scenario in normal ack pending token read deny mcp-http mcp-oauth mcp-wag mcp-read mcp-denied mcp-withdraw mcp-lost mcp-drop mcp-swap; do
       grep -Fxq "Verified isolated catalog recovery: recover-$scenario" "$work/catalog-recovery.log"
     done

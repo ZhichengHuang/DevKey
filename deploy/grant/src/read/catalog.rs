@@ -194,6 +194,37 @@ impl<'a> Client<'a> {
     }
 }
 
+// Return only a locator and comparison fields. Reconstruct the entire
+// original receipt while holding the journal lock so that a resumed wait,
+// another submission, or a different client cannot inherit this lookup.
+pub(crate) fn session_review(
+    dir: &Path,
+    p: &Profile,
+    key: &SigningKey,
+    receipt: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    let _lock = lock(dir)?;
+    let client = Client::new(dir, p, key)?;
+    let at = now()?;
+    let r = client.read(at)?.ok_or(MISMATCH)?;
+    if r.stage != Stage::Submitted {
+        return Err(MISMATCH);
+    }
+    let (c, _) = client.recover(&r)?;
+    let current: serde_json::Value = decode(client.summary(&r, &c, at).as_bytes())?;
+    if &current != receipt {
+        return Err(MISMATCH);
+    }
+    let link = CatalogLink::new(&p.site, &c, at).ok_or(MISMATCH)?;
+    Ok(json!({
+        "localOnly":true, "remoteChecked":false, "scope":"cloudCatalog",
+        "site":p.site, "environment":c.target.environment, "provider":c.target.provider,
+        "audience":c.audience(),
+        "review":{"id":current["grantId"],"checkCode":current["checkCode"],
+                  "deadline":current["deadline"],"url":link.url()}
+    }))
+}
+
 // Validate a present record without deriving a pickup secret or rendering
 // a status report. A new client may legitimately have no record.
 pub(crate) fn verify_record(dir: &Path, p: &Profile, key: &SigningKey) -> Result<()> {
@@ -730,6 +761,63 @@ mod tests {
             link(&format!("cg-{}", client.recover(&stale).unwrap().0.ticket)),
             Err(MISMATCH)
         );
+    }
+
+    #[test]
+    fn session_review_requires_the_original_submitted_receipt_under_lock() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let client = client(&d, &p, &key);
+        let at = now().unwrap();
+        let mut r = record(at - 1);
+        let guard = lock(&d.0).unwrap();
+        client.publish(&guard, &mut r, Stage::Submitted).unwrap();
+        let (claim, secret) = client.recover(&r).unwrap();
+        let receipt: serde_json::Value = decode(client.summary(&r, &claim, at).as_bytes()).unwrap();
+        let review = |receipt: &serde_json::Value| session_review(&d.0, &p, &key, receipt);
+        assert_eq!(review(&receipt), Err(BUSY));
+        drop(guard);
+        let snapshot = fs::read(d.0.join(FILE)).unwrap();
+        let response = review(&receipt).unwrap();
+        assert_eq!(
+            response["review"]["url"],
+            CatalogLink::new(&p.site, &claim, at).unwrap().url()
+        );
+        for hidden in [secret.as_str(), &r.nonce, &r.tag, &claim.device, &p.owner] {
+            assert!(!response.to_string().contains(hidden));
+        }
+        for field in [
+            "site",
+            "environment",
+            "checkCode",
+            "deadline",
+            "issued",
+            "grantId",
+            "audience",
+            "state",
+            "canWait",
+        ] {
+            let mut changed = receipt.clone();
+            changed[field] = json!(null);
+            assert_eq!(review(&changed), Err(MISMATCH));
+        }
+        assert_eq!(snapshot, fs::read(d.0.join(FILE)).unwrap());
+        for stage in [
+            Stage::Unconfirmed,
+            Stage::Waiting,
+            Stage::Reading,
+            Stage::Denied,
+            Stage::Read,
+        ] {
+            client.publish(&lock(&d.0).unwrap(), &mut r, stage).unwrap();
+            assert_eq!(review(&receipt), Err(MISMATCH));
+        }
+        let mut other = record(at);
+        client
+            .publish(&lock(&d.0).unwrap(), &mut other, Stage::Submitted)
+            .unwrap();
+        assert_eq!(review(&receipt), Err(MISMATCH));
     }
 
     #[test]

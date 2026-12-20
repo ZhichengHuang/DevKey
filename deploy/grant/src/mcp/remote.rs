@@ -14,6 +14,7 @@ struct Channel {
     version: String,
     phase: u8,
     guard: Option<Guard>,
+    review: Option<Review>,
 }
 
 struct Server<'a> {
@@ -324,6 +325,7 @@ impl Server<'_> {
                 phase,
                 version: negotiated.to_string(),
                 guard: None,
+                review: None,
             });
             return Ok(out);
         }
@@ -331,11 +333,13 @@ impl Server<'_> {
         let c = &mut self.channels[i];
         let notify =
             rpc.get("id").is_none() && rpc["method"] == "notifications/initialized" && c.phase == 1;
-        // Bind the one-time request guard to the exact negotiated channel.
+        // Bind both the request guard and its private lookup to this channel.
         // The attempt counter and polling budget remain process-wide.
         self.backend.guard = c.guard.take();
+        self.backend.review = c.review.take();
         let reply = self.backend.handle(rpc, &mut c.phase);
         c.guard = self.backend.guard.take();
+        c.review = self.backend.review.take();
         match reply {
             Some(value) => Ok(response(200, None, Some(&value))),
             None if notify && c.phase == 2 => Ok(response(202, None, None)),

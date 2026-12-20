@@ -36,6 +36,31 @@ impl Guard {
     }
 }
 
+// Local evidence only. No new token, remote poll or authority is needed
+// to find a request that this exact MCP connection just submitted.
+struct Review {
+    receipt: Value,
+    started: Instant,
+    wall: SystemTime,
+}
+
+impl Review {
+    fn matches(&self, id: &str) -> bool {
+        let Some(deadline) = self.receipt["deadline"].as_u64() else {
+            return false;
+        };
+        let Ok(start) = self.wall.duration_since(SystemTime::UNIX_EPOCH) else {
+            return false;
+        };
+        let ttl = Duration::from_secs(deadline)
+            .saturating_sub(start)
+            .min(Duration::from_secs(grants::REVIEW));
+        self.receipt["grantId"] == id
+            && self.started.elapsed() < ttl
+            && self.wall.elapsed().is_ok_and(|elapsed| elapsed < ttl)
+    }
+}
+
 struct Session<'a> {
     dir: &'a Path,
     pin: &'a str,
@@ -48,6 +73,10 @@ struct Session<'a> {
     exchange: bool,
     window_checks: Option<u8>,
     submitted: Option<String>,
+    review: Option<Review>,
+    // One submission per process. A terminal watch result on any HTTP
+    // channel retires the originating channel's lookup as well.
+    review_closed: bool,
     approved: Option<Guard>,
     queries: u8,
     guard: Option<Guard>,
@@ -70,8 +99,16 @@ fn tools(allow: bool, watch: bool, model_read: bool, window_status: bool) -> Val
             "Check the last local catalog record. Never infer a remote decision. Only use requestGuard for an explicitly requested NEW catalog review.",
         ),
     ] {
+        let (description, properties) = if allow && name == "get_status" {
+            (
+                "With no arguments check the local record. Only for an explicit private link request, set reviewId to this connection's original submitted grantId. Never infer a remote decision, follow the link, or resubmit.",
+                json!({"reviewId":{"type":"string","pattern":"^cg-[A-Za-z0-9_-]{43}$"}}),
+            )
+        } else {
+            (description, json!({}))
+        };
         list.push(json!({"name":name,"description":description,
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+            "inputSchema":{"type":"object","properties":properties,"additionalProperties":false},
             "annotations":{"readOnlyHint":true,"openWorldHint":false,"idempotentHint":true,"destructiveHint":false}}));
     }
     if allow {
@@ -116,6 +153,8 @@ impl<'a> Session<'a> {
             exchange: false,
             window_checks: None,
             submitted: None,
+            review: None,
+            review_closed: false,
             approved: None,
             queries: 0,
             guard: None,
@@ -153,6 +192,10 @@ impl<'a> Session<'a> {
         // A read attempt consumes the opportunity before any side effect.
         let permit = if redeem {
             self.submitted = None;
+            if self.model_read {
+                self.review = None;
+                self.review_closed = true;
+            }
             Some(self.approved.take().ok_or(FAILED)?)
         } else {
             if name == "wait_for_approval" {
@@ -173,7 +216,10 @@ impl<'a> Session<'a> {
         if !params.as_object().is_some_and(|m| {
             m.keys()
                 .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
-        }) || (!submit && !redeem && name != "wait_for_approval" && args != json!({}))
+        }) || (!submit
+            && !redeem
+            && !matches!(name, "wait_for_approval" | "get_status")
+            && args != json!({}))
         {
             return Err(INVALID);
         }
@@ -193,9 +239,21 @@ impl<'a> Session<'a> {
                 "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
                 "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})),
             "list_capabilities" => Ok(
-                json!({"oauthExchange":self.exchange,"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
+                json!({"oauthExchange":self.exchange,"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":false,"catalogRequestEnabled":self.allow,"catalogReviewLinkEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
                 "collect":self.model_read,"gatewayRead":self.model_read,"returnsCredentials":false,"paidGeneration":false,"macOperations":false}),
             ),
+            "get_status" if args != json!({}) => {
+                let id = args["reviewId"].as_str().ok_or(INVALID)?;
+                if !self.allow || self.review_closed || args != json!({"reviewId":id}) {
+                    return Err(INVALID);
+                }
+                let review = self
+                    .review
+                    .as_ref()
+                    .filter(|r| r.matches(id))
+                    .ok_or(FAILED)?;
+                read::catalog::session_review(self.dir, &p, &key, &review.receipt)
+            }
             "get_status" => {
                 let mut state = catalog("status")?;
                 if self.allow
@@ -243,7 +301,12 @@ impl<'a> Session<'a> {
                         state["readGuard"] = json!(approval.token);
                         self.approved = Some(approval);
                     }
-                    if state["remoteState"] != "pending" || attempt == 3 {
+                    if state["remoteState"] != "pending" {
+                        self.review = None;
+                        self.review_closed = true;
+                        return Ok(state);
+                    }
+                    if attempt == 3 {
                         return Ok(state);
                     }
                 }
@@ -259,6 +322,8 @@ impl<'a> Session<'a> {
                 }
                 // The CLI acquires the same exclusive device lock and checks
                 // for any recent submission again before signing.
+                let started = Instant::now();
+                let wall = SystemTime::now();
                 let receipt = catalog(if self.exchange {
                     "request-oauth"
                 } else if self.require_wag {
@@ -266,9 +331,17 @@ impl<'a> Session<'a> {
                 } else {
                     "request"
                 })?;
-                if self.model_read && receipt["state"] == "submitted" && receipt["canWait"] == true
-                {
-                    self.submitted = Some(receipt["grantId"].as_str().ok_or(FAILED)?.to_owned());
+                if receipt["state"] == "submitted" && receipt["canWait"] == true {
+                    if self.model_read {
+                        self.submitted =
+                            Some(receipt["grantId"].as_str().ok_or(FAILED)?.to_owned());
+                    }
+                    self.review_closed = false;
+                    self.review = Some(Review {
+                        receipt: receipt.clone(),
+                        started,
+                        wall,
+                    });
                 }
                 Ok(receipt)
             }

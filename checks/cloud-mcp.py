@@ -294,9 +294,15 @@ supports_websockets = false
             assert caps["catalogRequestEnabled"] == allow and caps["phoneReviewRequired"]
             assert caps["collect"] == caps["gatewayRead"] == read
             assert not any(caps[k] for k in ("returnsCredentials", "paidGeneration", "macOperations"))
+            assert caps["catalogReviewLinkEnabled"] == allow
+            if not codex:
+                assert ("reviewId" in tools["get_status"]["inputSchema"]["properties"]) == allow
             status = tool(6, "get_status")
             assert status["state"] == "empty" and status["localOnly"]
-            assert ("requestGuard" in status) == allow
+            assert ("requestGuard" in status) == allow and "review" not in status
+            if allow or not codex:
+                tool(60, "get_status", dict(reviewId="cg-"+owner), fail=True)
+                assert tool(61, "get_status") == status
             if allow:
                 bad_args = dict(environment="demo", provider="gemini", requestGuard=status["requestGuard"])
                 if wag:

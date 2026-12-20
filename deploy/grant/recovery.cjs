@@ -7,7 +7,7 @@ const {mkdtempSync,chmodSync,renameSync,writeFileSync,readFileSync,readdirSync,r
 const {tmpdir}=require("node:os");
 const {join}=require("node:path");
 
-module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state,onLink})=>{
+module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state,onLink,codex})=>{
   const binary=compile(".",["test","--no-run"]);
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-"));
   const observe=["recover-normal","recover-ack","recover-deny"].includes(scenario);
@@ -107,7 +107,31 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state,onL
         chmodSync(keys,0o500);
         assert.equal(status().state,"empty");
       }
-      await require("./mcp-read.cjs")({dir,keys,pin,profile,scenario,server,binary,state,status,sequence,wag});
+      const verifyLookup=async(tool,receipt)=>{
+        const {grantId,checkCode,deadline,environment,audience}=receipt;
+        assert(!receipt.review && !JSON.stringify(receipt).includes("devkey-pair:"));
+        const snapshot=()=>readFileSync(join(dir,"catalog-request.json"));
+        const before=snapshot();
+        const calls=[...sequence];
+        const remote=state().calls;
+        const params={reviewId:grantId};
+        await tool("get_status",{reviewId:grantId+"x"},true);
+        await tool("get_status",{...params,site:profile.site},true);
+        const result=await tool("get_status",params);
+        const args=keys?["--key-dir",keys]:[];
+        const local=client("cloud-client",pin,...args,"review-link",grantId);
+        assert.equal(local.status,0);
+        assert.deepEqual(result,{localOnly:true,remoteChecked:false,scope:"cloudCatalog",
+          site:profile.site,environment,provider:profile.target.provider,audience,
+          review:{id:grantId,checkCode,deadline,url:local.stdout.trim()}});
+        assert.deepEqual(await tool("get_status",params),result);
+        assert.deepEqual(await tool("get_status"),receipt);
+        assert.deepEqual(snapshot(),before);
+        assert.deepEqual(sequence,calls);
+        assert.equal(state().calls,remote);
+        onLink(result.review.url);
+      };
+      await require("./mcp-read.cjs")({dir,keys,pin,profile,scenario,server,binary,state,status,sequence,wag,verifyLookup,codex});
       if(wag)assert(!readFileSync(join(dir,"catalog-request.json"),"utf8").includes("dkw1."));
       if(wag)assert(!readFileSync(join(dir,"catalog-request.json"),"utf8").includes(wag.assertion));
       return;

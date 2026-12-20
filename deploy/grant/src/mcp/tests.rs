@@ -31,11 +31,26 @@ pub(crate) fn fixture_request(dir: &Path, pin: &str, http: read::Transport, lost
         if lost { "unconfirmed" } else { "submitted" }
     );
     assert!(state.get("requestGuard").is_none());
-    if !lost {
+    let query = json!({"name":"get_status","arguments":{"reviewId":state["grantId"]}});
+    if lost {
+        assert!(session.call(&query).is_err());
+    } else {
+        let review = session.call(&query).unwrap();
+        assert_eq!(review["review"]["id"], state["grantId"]);
+        assert_eq!(review["review"]["checkCode"], state["checkCode"]);
+        assert_eq!(review["review"]["deadline"], state["deadline"]);
+        assert_eq!(review["remoteChecked"], false);
+        assert_eq!(review["localOnly"], true);
+        assert!(
+            grants::link::CatalogLink::parse(review["review"]["url"].as_str().unwrap()).is_some()
+        );
+        assert_eq!(session.call(&query).unwrap(), review);
+        assert_eq!(session.call(&status).unwrap(), state);
         assert_eq!(reply["result"]["structuredContent"], state);
     }
     let mut fresh = Session::new(dir, pin, true, false, http);
     assert_eq!(fresh.call(&status).unwrap(), state);
+    assert!(fresh.call(&query).is_err());
     assert!(fresh.call(&params).is_err());
 }
 
@@ -423,4 +438,67 @@ fn separate_key_rechecks_both_directories_before_submission() {
         f.no_request();
         spare.no_request();
     }
+}
+
+#[test]
+fn review_link_requires_this_submission_and_does_not_spend_the_request_guard() {
+    let f = Temp::new();
+    let id = format!("cg-{}", B64.encode([1; 32]));
+    for allow in [false, true] {
+        let mut session = f.session(allow);
+        let advertised = tools(allow, false, false, false);
+        let status = advertised["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "get_status")
+            .unwrap();
+        assert_eq!(
+            status["inputSchema"]["properties"]
+                .get("reviewId")
+                .is_some(),
+            allow
+        );
+        assert_eq!(status["annotations"]["openWorldHint"], false);
+        assert_eq!(status["annotations"]["readOnlyHint"], true);
+        let ordinary = json!({"name":"get_status"});
+        let before = session.call(&ordinary).unwrap();
+        for args in [
+            json!({"reviewId":id}),
+            json!({"reviewId":null}),
+            json!({"grantId":id}),
+            json!({"reviewId":id,"host":"untrusted"}),
+            json!({"reviewId":"bad"}),
+            json!([]),
+        ] {
+            let request = json!({"name":"get_status","arguments":args});
+            assert!(session.call(&request).is_err());
+        }
+        assert_eq!(session.call(&ordinary).unwrap(), before);
+        assert!(!session.attempted && session.review.is_none() && session.queries == 0);
+        f.no_request();
+    }
+}
+
+#[test]
+fn review_link_expires_on_either_clock_and_rejects_another_id() {
+    let wall = SystemTime::now();
+    let deadline = wall
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 120;
+    let mut review = Review {
+        receipt: json!({"deadline":deadline,"grantId":"original"}),
+        started: Instant::now(),
+        wall,
+    };
+    assert!(review.matches("original") && !review.matches("other"));
+    review.started -= Duration::from_secs(121);
+    assert!(!review.matches("original"));
+    review.started = Instant::now();
+    review.wall = wall + Duration::from_secs(1_000);
+    assert!(!review.matches("original"));
+    review.wall = wall - Duration::from_secs(grants::REVIEW + 1);
+    assert!(!review.matches("original"));
 }
