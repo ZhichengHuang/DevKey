@@ -34,7 +34,10 @@ impl Tracked {
         } else {
             "模型列表"
         };
-        format!("{kind} · {}", self.code)
+        match &self.code {
+            Some(code) => format!("{kind} · {code}"),
+            None => format!("{kind} · 编号 {}", self.query.ticket),
+        }
     }
 }
 
@@ -46,14 +49,14 @@ impl Saved {
             .0
             .iter()
             .flatten()
-            .find(|r| !r.paid && r.query.ticket == entry.query.ticket)
+            .find(|r| r.paid == entry.paid && r.query.ticket == entry.query.ticket)
         {
             None => Some(entry),
             Some(r)
                 if r.owner == entry.owner
                     && r.session == entry.session
                     && r.query == entry.query
-                    && r.code == entry.code =>
+                    && (r.code == entry.code || (entry.paid && entry.code.is_none())) =>
             {
                 Some(r.clone())
             }
@@ -245,8 +248,20 @@ mod tests {
             opened: nsh_core::time::now(),
             acknowledged: true,
             paid: false,
-            code: "0123-4567".into(),
+            code: Some("0123-4567".into()),
         };
+        let mut receipts = Saved::default();
+        let catalog = make(1);
+        receipts.keep(catalog.clone()).unwrap();
+        let mut paid = catalog.clone();
+        paid.paid = true;
+        let mut recovered = paid.clone();
+        recovered.code = None;
+        assert!(receipts.recover(recovered.clone()) == Some(recovered.clone()));
+        receipts.keep(paid.clone()).unwrap();
+        assert!(receipts.recover(recovered.clone()) == Some(paid));
+        recovered.query.issued -= 1;
+        assert!(receipts.recover(recovered).is_none());
         let mut saved = Saved::default();
         for i in 0..LIMIT {
             saved.keep(make(i as u8)).unwrap();

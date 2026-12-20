@@ -1,6 +1,9 @@
-//! Foreground discovery of uncollected catalog receipts by the deciding session.
+//! Foreground discovery of uncollected receipts by the deciding session.
 //! No generation, grant token, pickup secret, decision or withdrawal in this protocol.
-use super::{Claim, LIFETIME, REVIEW, Target, id, summary::Position};
+use super::{
+    Claim, LIFETIME, REVIEW, ReviewStatus, Target, id,
+    summary::{Position, Queue},
+};
 use serde::{Deserialize, Serialize};
 
 pub const SIZE: usize = 6;
@@ -36,12 +39,35 @@ pub struct Entry {
     pub approved_until: u64,
 }
 
+impl Entry {
+    pub fn status(&self) -> ReviewStatus {
+        ReviewStatus {
+            ticket: self.ticket.clone(),
+            device: self.device.clone(),
+            issued: self.issued,
+            withdraw: false,
+        }
+    }
+}
+
+// Preserve the original catalog wire format. Paid pages must explicitly
+// identify their queue. The approved prompt and original target are gone.
+fn catalog() -> Queue {
+    Queue::Catalog
+}
+fn is_catalog(q: &Queue) -> bool {
+    *q == Queue::Catalog
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
     pub owner: String,
     pub session_id: String,
-    pub target: Target,
+    #[serde(default = "catalog", skip_serializing_if = "is_catalog")]
+    pub queue: Queue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
     pub unclaimed_nonce: String,
     pub position: Position,
     pub entries: Vec<Entry>,
@@ -50,10 +76,13 @@ pub struct Page {
 
 impl Page {
     pub fn claim(&self, index: usize) -> Option<Claim> {
+        if self.queue != Queue::Catalog {
+            return None;
+        }
         let entry = self.entries.get(index)?;
         Some(Claim {
             owner: self.owner.clone(),
-            target: self.target.clone(),
+            target: self.target.clone()?,
             generation: None,
             ticket: entry.ticket.clone(),
             device: entry.device.clone(),
@@ -72,6 +101,7 @@ impl Page {
     pub fn matches(
         &self,
         query: &Query,
+        queue: Queue,
         origin: &str,
         owner: &str,
         session: &str,
@@ -84,11 +114,16 @@ impl Page {
             && id(owner)
             && self.session_id == session
             && crate::sessions::valid_id(session)
-            && self.target.valid(origin)
+            && self.queue == queue
+            && match (&self.target, queue) {
+                (Some(t), Queue::Catalog) => t.valid(origin),
+                (None, Queue::Paid) => super::site(origin),
+                _ => false,
+            }
             && self.entries.len() <= SIZE
             && (!self.more || self.entries.len() == SIZE)
             && self.entries.iter().enumerate().all(|(i, e)| {
-                self.claim(i).is_some_and(|claim| claim.valid(origin, at))
+                e.status().current(at)
                     && e.approved_until > at
                     && e.approved_until - at <= LIFETIME
                     && e.approved_until <= e.issued + REVIEW
@@ -139,7 +174,8 @@ mod tests {
             },
         };
         let mut page = Page {
-            target,
+            queue: Queue::Catalog,
+            target: Some(target),
             owner: owner.clone(),
             session_id: session.clone(),
             position: query.position.clone(),
@@ -154,15 +190,29 @@ mod tests {
                 .collect(),
             more: true,
         };
-        let valid = |p: &Page| p.matches(&query, origin, &owner, &session, at);
+        let valid = |p: &Page| p.matches(&query, Queue::Catalog, origin, &owner, &session, at);
         assert!(valid(&page));
+        let mut paid = page.clone();
+        paid.queue = Queue::Paid;
+        let paid_valid = |p: &Page| p.matches(&query, Queue::Paid, origin, &owner, &session, at);
+        assert!(!paid_valid(&page) && !paid_valid(&paid));
+        paid.target = None;
+        assert!(paid_valid(&paid) && !valid(&paid) && paid.claim(0).is_none());
+        let bytes = serde_json::to_vec(&paid).unwrap();
+        assert!(bytes.len() <= 2048);
+        let mut value = serde_json::to_value(&paid).unwrap();
+        assert_eq!(value["queue"], "paid");
+        assert!(value.get("target").is_none());
+        value.as_object_mut().unwrap().remove("queue");
+        let ambiguous: Page = serde_json::from_value(value).unwrap();
+        assert!(!paid_valid(&ambiguous) && !valid(&ambiguous));
         assert!(serde_json::to_vec(&page).unwrap().len() <= 2048);
-        assert!(!page.matches(&query, origin, &owner, &session, at + 60));
+        assert!(!page.matches(&query, Queue::Catalog, origin, &owner, &session, at + 60));
         let next = Query {
             unclaimed_nonce: query.unclaimed_nonce.clone(),
             position: page.next().unwrap(),
         };
-        assert!(!page.matches(&next, origin, &owner, &session, at));
+        assert!(!page.matches(&next, Queue::Catalog, origin, &owner, &session, at));
         page.entries.swap(2, 3);
         assert!(!valid(&page));
         page.entries.clear();

@@ -47,6 +47,43 @@ const worker=(root,bindings,settings)=>({
   modules:[{type:"ESModule",path:resolve(root,"build/index.js")},{type:"CompiledWasm",path:resolve(root,"build/index_bg.wasm")}],
   modulesRoot:resolve(root,"build"),compatibilityDate:"2026-03-01",bindings,...settings
 });
+async function recoverReceipt(expected,phonePost,paid=false) {
+  const child=spawn(ui,["account::grants::tests::unclaimed::recover_and_withdraw_with_worker",
+      "--exact","--ignored","--nocapture"],{env:{...process.env,DEVKEY_TEST_UNCLAIMED:paid?"paid-d1":"local-d1"},
+      timeout:20000,stdio:["pipe","pipe","inherit"]});
+  const done=once(child,"close");
+  const lines=require("node:readline").createInterface({input:child.stdout});
+  let step=0,verified=false;
+  try {
+    for await (const line of lines) {
+      if(line.includes("TEST_RECOVERED=ok"))verified=true;
+      const match=line.match(/TEST_RECEIPT=(next|status) (.+)/);
+      if(!match)continue;
+      const [,path,raw]=match,req=JSON.parse(raw);
+      if(step===0){
+        assert.equal(path,"next");
+        assert.deepEqual(Object.keys(req).sort(),["position","unclaimed_nonce"]);
+        assert.deepEqual(req.position,{direction:"first"});
+      }else{
+        assert.equal(step,1);
+        assert.equal(path,"status");
+        assert.deepEqual(req,expected);
+      }
+      const res=await phonePost((paid?"streams/":"grants/")+path,req);
+      if(step++===0)assert.equal(res.entries[0].ticket,expected.ticket);
+      else assert.deepEqual(res,{ticket:expected.ticket,state:"withdrawn"});
+      child.stdin.write(JSON.stringify(res)+"\n");
+    }
+    assert.equal((await done)[0],0);
+    assert(verified&&step===2);
+    console.log(paid?"Verified Native Shell paid receipt recovery and withdrawal with local D1.":"Verified Native Shell recovery and confirmed withdrawal with local D1.");
+  } finally {
+    lines.close();
+    child.stdin.end();
+    if(child.exitCode===null)child.kill();
+    await done;
+  }
+}
 async function run(scenario){
   const provider=scenario.startsWith("provider-")?scenario.slice(9):"openai";
   const gemini=provider==="gemini",anthropic=provider==="anthropic";
@@ -118,43 +155,6 @@ async function run(scenario){
     const response=await runtime.dispatchFetch(site+"/v1/"+path,{method:"POST",headers,body:JSON.stringify(value)});
     assert.equal(response.status,200,path);return response.json();
   };
-  async function recoverReceipt(expected) {
-    const child=spawn(ui,["account::grants::tests::unclaimed::recover_and_withdraw_with_worker",
-        "--exact","--ignored","--nocapture"],{env:{...process.env,DEVKEY_TEST_UNCLAIMED:"local-d1"},
-        timeout:20000,stdio:["pipe","pipe","inherit"]});
-    const done=once(child,"close");
-    const lines=require("node:readline").createInterface({input:child.stdout});
-    let step=0,verified=false;
-    try {
-      for await (const line of lines) {
-        if(line.includes("TEST_RECOVERED=ok"))verified=true;
-        const match=line.match(/TEST_RECEIPT=(next|status) (.+)/);
-        if(!match)continue;
-        const [,path,raw]=match,req=JSON.parse(raw);
-        if(step===0){
-          assert.equal(path,"next");
-          assert.deepEqual(Object.keys(req).sort(),["position","unclaimed_nonce"]);
-          assert.deepEqual(req.position,{direction:"first"});
-        }else{
-          assert.equal(step,1);
-          assert.equal(path,"status");
-          assert.deepEqual(req,expected);
-        }
-        const res=await phonePost("grants/"+path,req);
-        if(step++===0)assert.equal(res.entries[0].ticket,expected.ticket);
-        else assert.deepEqual(res,{ticket:expected.ticket,state:"withdrawn"});
-        child.stdin.write(JSON.stringify(res)+"\n");
-      }
-      assert.equal((await done)[0],0);
-      assert(verified&&step===2);
-      console.log("Verified Native Shell recovery and confirmed withdrawal with local D1.");
-    } finally {
-      lines.close();
-      child.stdin.end();
-      if(child.exitCode===null)child.kill();
-      await done;
-    }
-  }
   async function otherSession(otherUser){
     const pair=otherUser?generateKeyPairSync("ec",{namedCurve:"prime256v1"}):phone;
     const public_key=pair.publicKey.export({format:"der",type:"spki"}).subarray(-65).toString("base64");
@@ -361,7 +361,7 @@ async function run(scenario){
             assert.equal(pressed.status,0,"phone withdrawal fixture failed");
             const q=JSON.parse(pressed.stdout.match(/TEST_WITHDRAW=(.+)/)[1]);
             assert.deepEqual(q,{...check,withdraw:true});
-            await recoverReceipt(q);
+            await recoverReceipt(q,phonePost);
             assert.deepEqual(await phonePost("grants/status",check),{ticket,state:"denied"});
           }
         }
@@ -472,7 +472,7 @@ if(repeat||mode==="--window"){
 }else if(mode==="--enrollment"){
   run("invite").then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--reviewed"){
-  require("./reviewed.cjs")({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
+  require("./reviewed.cjs")({recoverReceipt,accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
     .catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--codex-link"){
   run("recover-mcp-http").then(()=>console.log("Verified private catalog link from Codex through a signed phone decision."))

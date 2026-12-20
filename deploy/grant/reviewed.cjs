@@ -21,7 +21,7 @@ function assertDenied(reply,ticket){
   assert.deepEqual(JSON.parse(reply.body),{ticket,state:"denied"});
 }
 
-module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile}){
+module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile}){
   const ticket="OK"+"A".repeat(41);
   const denied=fields=>({status:200,body:JSON.stringify({ticket,state:"denied",...fields})});
   assertDenied(denied({}),ticket);
@@ -102,6 +102,19 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
       const session_id=b64(Buffer.from(hash("devkey.session.label.v1\0",site,"\0",Buffer.from(session_hash,"base64url")),"base64url").subarray(0,16));
       const reply=await post("streams/next",{count_nonce},true,200);
       assert.deepEqual(JSON.parse(reply.body),{owner,session_id,count_nonce,queue:"paid",waiting});
+    };
+    const unclaimed=async (rows=[],session=raw,position={direction:"first"},more=false)=>{
+      const unclaimed_nonce=b64(randomBytes(32));
+      const sessionHash=hash("devkey.session.secret.v1\0",site,"\0",session);
+      const session_id=b64(Buffer.from(hash("devkey.session.label.v1\0",site,"\0",Buffer.from(sessionHash,"base64url")),"base64url").subarray(0,16));
+      const reply=await post("streams/next",{unclaimed_nonce,position},true,200,b64(session));
+      const page=JSON.parse(reply.body);
+      const entries=rows.map(({ticket,device,issued},i)=>{
+        const {approved_until}=page.entries[i];
+        assert(approved_until>issued&&approved_until<=issued+180);
+        return {ticket,device,issued,approved_until};
+      });
+      assert.deepEqual(page,{owner,session_id,queue:"paid",unclaimed_nonce,position,entries,more});
     };
     const sql=(op,...args)=>execFileSync(cli,[op,site,owner,enrollment.device,...args],{encoding:"utf8",input:JSON.stringify(enrollment),timeout:5000}).trim();
     const control=(...args)=>spent.prepare(execFileSync(cli,["control-text",model,...args],
@@ -205,6 +218,16 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
               await more(anchor("before",original),200,earlier.slice(1),true);
               await db.prepare("UPDATE review_access SET enabled=0 WHERE device=?").bind(earlier[8].device).run();
               await more(anchor("after",earlier[7]),200);
+              await db.prepare("UPDATE review_requests SET state='approved',approval_session=?,approved_until=unixepoch()+60 WHERE ticket<>?")
+                .bind(session_hash,c.ticket).run();
+              await unclaimed(earlier.slice(0,6),raw,{direction:"first"},true);
+              const after=anchor("after",earlier[5]);
+              await unclaimed(earlier.slice(6,8),raw,after);
+              await db.prepare("UPDATE review_requests SET state='spent' WHERE ticket=?").bind(earlier[5].ticket).run();
+              await unclaimed(earlier.slice(6,8),raw,after);
+              await db.prepare("UPDATE review_access SET enabled=0 WHERE device=?").bind(earlier[6].device).run();
+              await unclaimed([earlier[7]],raw,after);
+              console.log("Verified unclaimed paid paging after collection and access changes.");
               await db.prepare("DELETE FROM devices WHERE owner=? AND public_key='fixture'").bind(owner).run();
               assert.equal(calls,0);
               await post("streams/next",{list_nonce:b64(randomBytes(32)),ticket:c.ticket},true,403);
@@ -244,6 +267,7 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
             const denied=await post("streams/next",{ticket:c.ticket},true,403,b64(other));
             assert(!denied.body.includes(prompt));
           }
+          if(scenario==="withdraw")await unclaimed();
           const claim=JSON.parse((await post("streams/next",{},true,200)).body);assert.deepEqual(claim,c);
           const found=await post("streams/next",{ticket:c.ticket},true,200);
           assert.deepEqual(JSON.parse(found.body),c);
@@ -276,18 +300,30 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
           await post("streams/status",{...query,withdraw:true,device:b64(randomBytes(32))},true,403);
           await post("streams/status",{...query,withdraw:true,issued:c.issued-1},true,403);
           await post("streams/status",{...query,withdraw:true},false,403);
+          if(scenario==="deny")await unclaimed();
+          if(["openai","device","account","disable","logout","expired","withdraw","withdraw-race"].includes(scenario)){
+            await unclaimed([c]);
+          }
           if(scenario==="withdraw"||scenario==="withdraw-race"){
             const other=randomBytes(32),digest=hash("devkey.session.secret.v1\0",site,"\0",other);
             const msg=["devkey.session.v1",site,"login",pub,digest,timestamp].join("\n");
             await post("session",{timestamp,session_hash:digest,enroll:false,public_key:pub,signature:signature(msg)},false,200);
             await post("streams/status",{...query,withdraw:true},true,403,b64(other));
+            await unclaimed([],other);
             const pressed=spawnSync(ui,["account::grants::tests::withdrawal_with_worker","--exact","--ignored","--nocapture"],
               {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim)}});
             assert.equal(pressed.status,0,"phone withdrawal fixture failed");
             const q=JSON.parse(pressed.stdout.match(/TEST_WITHDRAW=(.+)/)[1]);
             assert.deepEqual(q,{...query,withdraw:true});query=q;
             if(scenario==="withdraw"){
-              assert.deepEqual(await status(query),{ticket:c.ticket,state:"withdrawn"});
+              const invalid={unclaimed_nonce:b64(randomBytes(32)),position:{direction:"first"}};
+              await post("streams/next",invalid,false,403);
+              for(const change of [{withdraw:true},{unclaimed_nonce:"bad"},{owner},{position:{direction:"before",issued:c.issued,device:c.device}}]){
+                await post("streams/next",{...invalid,...change},true,403);
+              }
+              await recoverReceipt(query,async (path,request)=>JSON.parse((await post(path,request,true,200)).body),true);
+              await unclaimed();
+              assert.equal(calls,0);
               assert.deepEqual(await status(query),{ticket:c.ticket,state:"denied"});
             }
           }
@@ -297,6 +333,10 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
           if(scenario==="disable")assert.equal((await db.prepare(sql("disable-text")).first()).device,c.device);
           if(scenario==="logout")await post("logout",{},true,200);
           if(scenario==="expired")await db.prepare("UPDATE review_requests SET approved_until=unixepoch()").run();
+          if(["device","disable","expired"].includes(scenario))await unclaimed();
+          if(["logout","account"].includes(scenario)){
+            await post("streams/next",{unclaimed_nonce:b64(randomBytes(32)),position:{direction:"first"}},true,403);
+          }
           if(scenario==="revoked")await kv.put("revoked",JSON.stringify({at:Date.now()-10,revoked:[gid]}));
           if(scenario==="live-block")assert.equal((await control("block",c.ticket)).ticket,c.ticket);
           if(scenario==="live-paused"){
@@ -323,6 +363,7 @@ module.exports=async function({accounts,edge,worker,issuer,limit,owner,site,b64,
             assert.deepEqual(replies.map(r=>r.status).sort(),[200,403]);reply=replies.find(r=>r.status===200);
           }else reply=await post(path,data,false,success||["deny","retire","withdraw"].includes(scenario)?200:403);
           if(success||!["deny","retire","withdraw","withdraw-race"].includes(scenario))await post(path,data,false,403);
+          if(["openai","withdraw-race"].includes(scenario))await unclaimed();
           if(success){
             await exerciseGateway(true);
             assert.deepEqual(JSON.parse((await post("streams/status",{...query,withdraw:true},true,200)).body),{ticket:c.ticket,state:"spent"});

@@ -1,7 +1,10 @@
 //! Only the original, still-live login can recover a receipt. Paging and
 //! selecting a row never send a decision, a withdrawal or a pickup.
 use super::*;
-use devkey_cloud::grants::{summary::Position, unclaimed::Page};
+use devkey_cloud::grants::{
+    summary::{Position, Queue},
+    unclaimed::Page,
+};
 
 #[derive(Clone, PartialEq)]
 pub(in crate::account) struct Unclaimed {
@@ -58,7 +61,7 @@ impl Panel {
         }
     }
 
-    fn list_unclaimed(self, next: Option<&Unclaimed>) {
+    fn list_unclaimed(self, queue: Queue, next: Option<&Unclaimed>) {
         if lifecycle() != Lifecycle::Active || !self.can_browse_receipts() {
             return;
         }
@@ -66,7 +69,10 @@ impl Panel {
             return;
         };
         let (position, expected) = if let Some(previous) = next {
-            if !self.unclaimed.with(|v| v.as_ref() == Some(previous)) || !previous.current(&s) {
+            if queue != previous.page.queue
+                || !self.unclaimed.with(|v| v.as_ref() == Some(previous))
+                || !previous.current(&s)
+            {
                 self.expire_unclaimed();
                 return;
             }
@@ -82,11 +88,17 @@ impl Panel {
         self.inventory.set(None);
         let epoch = self.epoch.get();
         self.busy.set(true);
-        self.info.set("正在核对本次登录批准的模型列表授权…".into());
+        self.info.set(
+            match queue {
+                Queue::Catalog => "正在核对本次登录批准的模型列表授权…",
+                Queue::Paid => "正在核对本次登录批准的计费生成…",
+            }
+            .into(),
+        );
         let opened = nsh_core::time::now();
         let seen = now();
         self.launch(async move {
-            let result = reader.unclaimed(position).await;
+            let result = reader.unclaimed(queue, position).await;
             self.busy.set(false);
             if lifecycle() != Lifecycle::Active
                 || self.epoch.get() != epoch
@@ -99,8 +111,15 @@ impl Panel {
             {
                 let view = Unclaimed { page, opened, seen };
                 if view.current(&s) {
-                    self.info
-                        .set("仅显示本次登录批准且查询时仍可领取的模型列表授权。".into());
+                    self.info.set(
+                        match queue {
+                            Queue::Catalog => "仅显示本次登录批准且查询时仍可领取的模型列表授权。",
+                            Queue::Paid => {
+                                "仅显示本次登录批准且尚未领取的计费申请。请比对完整编号和客户端。"
+                            }
+                        }
+                        .into(),
+                    );
                     self.unclaimed.set(Some(view));
                     return;
                 }
@@ -118,27 +137,37 @@ impl Panel {
         {
             return;
         }
-        let (Some(s), Some(c)) = (self.current.get(), list.page.claim(index)) else {
+        let (Some(s), Some(row)) = (self.current.get(), list.page.entries.get(index)) else {
             return;
         };
-        if !list.current(&s) || !c.valid(&s.origin, now()) {
+        let query = row.status();
+        if !list.current(&s) || !query.current(now()) {
             self.expire_unclaimed();
             return;
         }
+        // Never reconstruct a paid claim or derive its check code from a
+        // catalog request. Only an exact local receipt may have that code.
+        let (code, description) = match list.page.queue {
+            Queue::Catalog => {
+                let Some(c) = list.page.claim(index).filter(|c| c.valid(&s.origin, now())) else {
+                    return;
+                };
+                (
+                    Some(c.code(&s.origin)),
+                    format!("{} · 环境 {}", c.target.audience(), c.target.environment),
+                )
+            }
+            Queue::Paid => (None, "计费生成 · 无法从回执还原原始模型和正文".to_owned()),
+        };
         let entry = Tracked {
             session: list.page.session_id.clone(),
-            owner: c.owner.clone(),
+            owner: list.page.owner.clone(),
             seen: list.seen,
             opened: list.opened,
             acknowledged: true,
-            paid: false,
-            code: c.code(&s.origin),
-            query: ReviewStatus {
-                ticket: c.ticket,
-                device: c.device,
-                issued: c.issued,
-                withdraw: false,
-            },
+            paid: list.page.queue == Queue::Paid,
+            code,
+            query,
         };
         let Some(entry) = self
             .saved
@@ -153,11 +182,8 @@ impl Panel {
         self.confirm.set(None);
         self.last_review.set(Some(entry));
         self.info.set(format!(
-            "{}\n账号 {}\n{} · 环境 {}\n已打开回执，领取状态可能已变化。",
-            s.origin,
-            s.id,
-            list.page.target.audience(),
-            list.page.target.environment
+            "{}\n账号 {}\n{description}\n已打开回执，领取状态可能已变化。",
+            s.origin, s.id
         ));
     }
 
@@ -170,8 +196,19 @@ impl Panel {
                     .rounded(px(10.))
                     .bg(move || theme().primary)
                     .disabled(move || self.busy.get())
-                    .on_press(move || self.list_unclaimed(None))
+                    .on_press(move || self.list_unclaimed(Queue::Catalog, None))
                     .child(text("查看未领取授权").text_color(move || theme().primary_foreground)),
+            )
+            .child(
+                button()
+                    .p_3()
+                    .rounded(px(10.))
+                    .bg(move || theme().primary)
+                    .disabled(move || self.busy.get())
+                    .on_press(move || self.list_unclaimed(Queue::Paid, None))
+                    .child(
+                        text("查看未领取计费批准").text_color(move || theme().primary_foreground),
+                    ),
             )
             .child(when(
                 move || self.unclaimed.with(Option::is_some),
@@ -184,15 +221,26 @@ impl Panel {
                     let site = self
                         .current
                         .with(|s| s.as_ref().map(|s| s.origin.clone()).unwrap_or_default());
-                    rows = rows.child(text(format!(
-                        "站点 {site}\n{}\n环境 {} · 账号 {}\n签发公钥 {}",
-                        target.audience(),
-                        target.environment,
-                        list.page.owner,
-                        target.issuer
-                    )));
+                    let paid = list.page.queue == Queue::Paid;
+                    rows = rows.child(text(match target {
+                        Some(target) => format!(
+                            "站点 {site}\n{}\n环境 {} · 账号 {}\n签发公钥 {}",
+                            target.audience(),
+                            target.environment,
+                            list.page.owner,
+                            target.issuer
+                        ),
+                        None => format!(
+                            "计费生成 · 站点 {site}\n账号 {}\n这里只能核对或撤回，无法重新提交。",
+                            list.page.owner
+                        ),
+                    }));
                     if list.page.entries.is_empty() {
-                        rows = rows.child(text("此页没有仍可领取的授权。"));
+                        rows = rows.child(text(if paid {
+                            "此页没有未领取的计费批准。"
+                        } else {
+                            "此页没有仍可领取的授权。"
+                        }));
                     }
                     if list.page.more {
                         let prior = list.clone();
@@ -200,14 +248,26 @@ impl Panel {
                             button()
                                 .p_2()
                                 .disabled(move || self.busy.get())
-                                .on_press(move || self.list_unclaimed(Some(&prior)))
-                                .child(text("下一页未领取授权")),
+                                .on_press(move || {
+                                    self.list_unclaimed(prior.page.queue, Some(&prior))
+                                })
+                                .child(text(if paid {
+                                    "下一页未领取计费批准"
+                                } else {
+                                    "下一页未领取授权"
+                                })),
                         );
                     }
                     for (i, e) in list.page.entries.iter().enumerate() {
                         let selected = list.clone();
+                        let prefix = if paid { "计费申请 " } else { "cg-" };
+                        let action = if paid {
+                            "核对未领取计费批准"
+                        } else {
+                            "核对未领取授权"
+                        };
                         rows = rows
-                            .child(text(format!("cg-{}\n客户端 {}", e.ticket, e.device)))
+                            .child(text(format!("{prefix}{}\n客户端 {}", e.ticket, e.device)))
                             .child(
                                 button()
                                     .p_2()
@@ -215,7 +275,7 @@ impl Panel {
                                     .bg(move || theme().background)
                                     .disabled(move || self.busy.get())
                                     .on_press(move || self.select_unclaimed(&selected, i))
-                                    .child(text(format!("核对未领取授权 {}", i + 1))),
+                                    .child(text(format!("{action} {}", i + 1))),
                             );
                     }
                     rows.child(

@@ -173,7 +173,7 @@ pub(super) async fn unclaimed(
     db: &D1Database,
     origin: &str,
     hash: &str,
-    target: crate::grants::Target,
+    target: Option<crate::grants::Target>,
     query: crate::grants::unclaimed::Query,
 ) -> Result<Response> {
     use crate::grants::{
@@ -193,19 +193,42 @@ pub(super) async fn unclaimed(
         Position::After { issued, device } => (*issued, device.as_str()),
         _ => return denied(),
     };
-    let rows = db.prepare(
+    // Fixed SQL fragments only. Paid approval clears the encrypted prompt.
+    // Never load the lookup tag or present the current model as the original.
+    let (queue, table, scope) = match &target {
+        Some(_) => (Queue::Catalog, "catalog_grants", "AND g.resource=?5"),
+        None => (
+            Queue::Paid,
+            "review_requests",
+            "AND EXISTS(SELECT 1 FROM review_access x WHERE x.owner=g.owner AND x.device=g.device AND x.enabled=1)",
+        ),
+    };
+    let sql=format!(
         "SELECT s.owner,g.ticket,g.device,g.issued,g.approved_until
          FROM sessions s JOIN accounts a ON a.id=s.owner
-         LEFT JOIN catalog_grants g ON g.owner=s.owner AND g.approval_session=s.session_hash
-           AND g.state='approved' AND g.resource=?2 AND g.issued<=unixepoch()
+         LEFT JOIN {table} g ON g.owner=s.owner AND g.approval_session=s.session_hash
+           AND g.state='approved' {scope} AND g.issued<=unixepoch()
            AND g.expires>unixepoch() AND g.approved_until>unixepoch()
-           AND (g.issued,g.device)>(?3,?4)
+           AND (g.issued,g.device)>(?2,?3)
            AND EXISTS(SELECT 1 FROM devices d WHERE d.owner=g.owner AND d.device=g.device AND d.revoked=0)
          WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch()
            AND s.expires>unixepoch() AND a.disabled=0
-         ORDER BY g.issued,g.device LIMIT ?5"
-    ).bind(&[hash.into(),target.resource(origin).into(),(issued as f64).into(),device.into(),
-             ((SIZE+1) as f64).into()])?.all().await?.results::<Row>()?;
+         ORDER BY g.issued,g.device LIMIT ?4");
+    let mut args = vec![
+        hash.into(),
+        (issued as f64).into(),
+        device.into(),
+        ((SIZE + 1) as f64).into(),
+    ];
+    if let Some(t) = &target {
+        args.push(t.resource(origin).into());
+    }
+    let rows = db
+        .prepare(&sql)
+        .bind(&args)?
+        .all()
+        .await?
+        .results::<Row>()?;
     let (Some(first), Some(session_id)) = (rows.first(), sessions::session_id(origin, hash)) else {
         return denied();
     };
@@ -231,6 +254,7 @@ pub(super) async fn unclaimed(
     let page = Page {
         owner,
         session_id,
+        queue,
         target,
         unclaimed_nonce: query.unclaimed_nonce.clone(),
         position: query.position.clone(),
@@ -239,6 +263,7 @@ pub(super) async fn unclaimed(
     };
     if !page.matches(
         &query,
+        queue,
         origin,
         &page.owner,
         &page.session_id,

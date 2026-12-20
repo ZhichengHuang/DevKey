@@ -57,7 +57,7 @@ pub(super) struct Tracked {
     opened: Instant,
     acknowledged: bool,
     paid: bool,
-    code: String,
+    code: Option<String>,
 }
 impl Tracked {
     pub(super) fn label(&self) -> String {
@@ -67,9 +67,12 @@ impl Tracked {
             "模型列表授权 cg-"
         };
         format!(
-            "{title}{}\n核对码 {}\n客户端 {}\n{}仅领取前可撤回。",
+            "{title}{}\n{}\n客户端 {}\n{}仅领取前可撤回。",
             self.query.ticket,
-            self.code,
+            self.code
+                .as_ref()
+                .map(|code| format!("核对码 {code}"))
+                .unwrap_or_else(|| "未保留正文和核对码，请比对完整编号。".into()),
             self.query.device,
             if self.acknowledged {
                 ""
@@ -493,7 +496,7 @@ impl Panel {
                         opened: r.opened,
                         acknowledged: accepted.is_ok(),
                         paid: d.claim.generation.is_some(),
-                        code: d.claim.code(&s.origin),
+                        code: Some(d.claim.code(&s.origin)),
                         query: ReviewStatus {
                             ticket: d.claim.ticket.clone(),
                             device: d.claim.device.clone(),

@@ -85,6 +85,7 @@ impl Reader {
     }
     pub(super) async fn unclaimed(
         &self,
+        queue: Queue,
         position: Position,
     ) -> Result<devkey_cloud::grants::unclaimed::Page> {
         use devkey_cloud::grants::unclaimed::{Page, Query};
@@ -92,19 +93,19 @@ impl Reader {
             unclaimed_nonce: nonce()?,
             position,
         };
-        let (owner, label, body) = self
-            .request(Queue::Catalog, serde_json::to_vec(&query)?)
-            .await?;
+        let (owner, label, body) = self.request(queue, serde_json::to_vec(&query)?).await?;
         let shape: serde_json::Value = serde_json::from_str(&body)?;
         ensure!(
-            shape["target"].is_object()
-                && shape["position"].is_object()
+            match queue {
+                Queue::Catalog => shape["target"].is_object() && shape.get("queue").is_none(),
+                Queue::Paid => shape.get("target").is_none() && shape["queue"] == "paid",
+            } && shape["position"].is_object()
                 && shape["entries"]
                     .as_array()
                     .is_some_and(|entries| entries.iter().all(serde_json::Value::is_object))
         );
         let page: Page = serde_json::from_str(&body)?;
-        ensure!(page.matches(&query, &self.site()?, &owner, &label, now()));
+        ensure!(page.matches(&query, queue, &self.site()?, &owner, &label, now()));
         Ok(page)
     }
     pub(crate) fn open(&self, panel: Panel, queue: Queue, entry: Entry) {

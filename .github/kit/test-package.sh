@@ -248,6 +248,8 @@ PYTHON
       inbox::tests::sealed_review_binds_site_row_target_and_key \
       inbox::tests::review_storage_hides_length_and_plain_hash \
       account::grants::saved::tests::bounded_slots_reject_session_owner_scope_and_time_changes \
+      account::grants::tests::unclaimed::paid_unclaimed_paging_and_background_never_send_decisions \
+      account::grants::tests::unclaimed::paid_receipt_recovery_has_no_prompt_or_fabricated_code_and_only_uses_stream_status \
       account::grants::tests::unclaimed::opening_an_unclaimed_receipt_is_offline_and_withdrawal_needs_two_taps \
       account::grants::tests::unclaimed::unclaimed_pages_never_accept_swaps_or_fall_back_to_pending \
       account::grants::tests::unclaimed::unclaimed_pages_clear_on_navigation_background_and_expiry \
@@ -523,6 +525,8 @@ PYTHON
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
+    grep -Fxq 'Verified unclaimed paid paging after collection and access changes.' "$work/paid-review.log"
+    grep -Fxq 'Verified Native Shell paid receipt recovery and withdrawal with local D1.' "$work/paid-review.log"
     grep -Fxq 'Verified both paid inbox page boundaries and access revocation.' "$work/paid-review.log"
     grep -Fxq 'Verified paid inbox metadata isolation before full review.' "$work/paid-review.log"
     grep -Fxq 'Verified scoped paid counts without opening review details.' "$work/paid-review.log"

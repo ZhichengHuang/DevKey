@@ -323,7 +323,7 @@ pub(super) async fn handle(
         }
         NEXT => {
             if let Some(query) = grants::unclaimed::Query::parse(&body) {
-                return summary::unclaimed(&db, origin, &hash, target, query).await;
+                return summary::unclaimed(&db, origin, &hash, Some(target), query).await;
             }
             if let Some(request) = grants::summary::ListRequest::parse(&body) {
                 return summary::list(&db, origin, &hash, Some(&resource), request).await;
