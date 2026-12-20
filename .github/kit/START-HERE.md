@@ -367,7 +367,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 手动部署时可将 DevKey-accounts.zip 解压到新目录，按照其中的 README.md 校验并预检部署。需要 Node.js 24 与 Wrangler。默认关闭注册，无预设的生产域名。旧站点升级前先把模板中的 [[ratelimits]] 表合入实际配置，核对 AUTH_LIMIT 绑定和独立 namespace_id。缺少该绑定会导致注册与登录返回 503。默认在单个边缘节点上，同一站点的每个 IPv4 地址或 IPv6 /64 网络每分钟共用 30 次注册和登录额度。超限后手机提示稍后再试，退出账号仍可用。远程部署会修改所选 Cloudflare 账户的资源。账号服务与 Mac 配对独立。恢复备份后先清空待注册批准、撤销历史会话并核对停用记录，详见账号包内的备份恢复演练。
 
-在上线前按 source/deploy/admin/README.md 运行 check-site，核对迁移、表结构、触发器和五项汇总。恢复到独立隔离库后另用 check-restore，并提供原快照及停用记录核实的三个预期数值。两项检查都不会自动修改数据库、配置或流量。最多 4096 个账号的小型站点可加 --roster-stdin，通过文件重定向提供独立的私有名单。只有看到 roster=verified 才表示每个账号、注册公钥及停用状态也已核对。详情见 source/deploy/admin/README.md。
+账号域名证书就绪后，按 source/deploy/admin/README.md 执行 check-https，验证两个入口对空请求的拒绝响应。上线前还需运行 check-site，核对迁移、表结构、触发器和五项汇总。恢复到独立隔离库后另用 check-restore，并提供原快照及停用记录核实的三个预期数值。两项检查都不会自动修改数据库、配置或流量。最多 4096 个账号的小型站点可加 --roster-stdin，通过文件重定向提供独立的私有名单。只有看到 roster=verified 才表示每个账号、注册公钥及停用状态也已核对。详情见 source/deploy/admin/README.md。
 
 新客户端也可使用管理员或指定的 iPhone 账号发放的十分钟一次性登记码。手机管理默认关闭，需额外核对 GRANT_INVITERS 名单和路径，见 source/deploy/grant/README.md。首次使用需额外建表并启用邀请路径。已开启手机发码的站点可先升级账号 Worker，再升级手机。点「邀请新客户端」中的「查看邀请登记设备」可分页核对和撤销当前目标的旧设备。不得将登记码写进云端初始化设置。恢复副本上应移除可选的 catalog_invites 表，旧授权不得随备份恢复。
 

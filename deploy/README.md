@@ -36,7 +36,7 @@ cat "$plan/hosts.tsv"
 
 核对 mac-test.example.org 仅指向预览桥，accounts-test.example.org 仅用于账号 Worker。工具会同步生成隧道配置、Worker 自定义域名与 AUDIENCE、主机清单及访问规则。系统桥需要独立隧道，建议另用 system-test。切换域名必须重新核实 DNS 归属、证书、配对、客户端站点、批准名单来源和其他外部配置。已部署实例应先备份，请勿原地改写旧计划。
 
-后续每次 check 和 devkey-accounts 管理操作都要带上原来的子域名参数。下文使用默认主机名的 cloudflared、路由和注册示例，应先按 hosts.tsv 改为实际值。**不要把原默认域名直接用于已改名的计划。** 先验证规则和隔离数据库，再考虑上线。生成和核对计划都不会访问 Cloudflare 或查询域名是否已占用。
+后续每次 check 和 devkey-accounts 管理操作都要带上原来的子域名参数。下文使用默认主机名的 cloudflared、路由和注册示例，应先按 hosts.tsv 改为实际值。**不要把原默认域名直接用于已改名的计划。** 先验证规则和隔离数据库，再考虑上线。生成和核对计划都不会访问 Cloudflare 或查询域名是否已占用。账号 Worker 部署后，可用同一组参数执行[公开 HTTPS 检查](admin/README.md#检查公开-https-入口)，确认登录和会话列表都拒绝空请求。
 
 ### 一台 Mac 的预览桥
 

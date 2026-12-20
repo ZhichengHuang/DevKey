@@ -196,7 +196,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   # Run the account operator binary only with a private SQLite test double.
   cargo build --locked --offline --manifest-path deploy/Cargo.toml
   cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
-  for check in tests::inspection_refuses_incomplete_inconsistent_or_untrusted_results \
+  for check in https::tests::public_paths_require_two_exact_anonymous_rejections \
+      https::tests::changed_plan_stops_before_between_and_after_public_requests \
+      tests::inspection_refuses_incomplete_inconsistent_or_untrusted_results \
       tests::inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions \
       tests::restore_distinguishes_missing_rows_and_remaining_session_or_approval \
       tests::restore_requires_closed_plan_and_canonical_expected_totals; do

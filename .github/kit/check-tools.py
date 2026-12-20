@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "hostname: mac-test.example.org" in (plan / "preview-studio/tunnel.yml").read_text()
     config = (plan / "accounts/wrangler.toml").read_text()
     assert 'AUDIENCE = "https://accounts-test.example.org"' in config and 'REGISTRATION = "closed"' in config
-    # No Wrangler is on PATH. Both refusals must happen before any process
+    # No Wrangler is on PATH. These refusals must happen before any process
     # or network request, including a read for the wrong site.
     admin = root / "devkey-accounts"
     args = ["example.org", plan,
@@ -137,7 +137,11 @@ with tempfile.TemporaryDirectory() as tmp:
             "--subdomain", "mac-test",
             "--accounts", "test-worker", "test-d1", "b1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2", "19101",
             "--subdomain", "accounts-test"]
+    changed = subprocess.run([admin, "check-https", "--remote", *args[:-1], "wrong"],
+                             input=b"", capture_output=True, env={"PATH": str(plan)}, timeout=10)
+    assert changed.returncode and not changed.stdout and b"Configuration missing" in changed.stderr
     for action, data, message in [
+            (["check-https", "--local"], b"", b"Usage"),
             (["check-site", "--local", "--roster-stdin"], b"devkey-roster-v1 https://wrong.example.org 0\n", b"Invalid roster"),
             (["approve", "--local"], b"", b"Approval requires"),
             (["approve", "--remote"], b"", b"Remote changes require")]:

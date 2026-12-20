@@ -19,7 +19,7 @@ done
 - devkey-site 用于生成和核对本机 Cloudflare Tunnel、WAF 和账号服务配置，见 SITE.md。先在工具目录设置 `tool="$(pwd -P)/devkey-site"`，即可跳过编译。prepare 和 check 不读取隧道凭据，不绑定 DNS，也不会发布服务。
 - devkey-tunnel app 离线查看 iPhone 开发安装指引。app --qr 只显示公开指南，app --json 只说明版本支持范围。
 - devkey-tunnel 的隧道命令仅接受带 --private-home 的独立单桥计划，要求配套的 DevKey.app 支持 bridge-check --private。旧版 TCP 登录项需要先停用并迁移。请按 TUNNEL.md 先检查、再做前台验收，最后按需生成用户登录项。前台运行后，verify-https、pair 和 wait-inbox 会访问已核实的计划域名。pair 在本人终端显示二维码，wait-inbox 等待新签名刷新。升级或移除工具前先停用隧道登录项。
-- devkey-accounts 是独立站点管理员工具。先按 ACCOUNTS.md 安装 Node.js 24 和 Wrangler 4.173.1，在工具目录设置 `site="$(pwd -P)/devkey-site"` 与 `admin="$(pwd -P)/devkey-accounts"` 即可跳过两条 cargo build 命令和编译路径设置。再回到完整包的 DevKey 目录，按「本地演练」验证 D1 初始化、批准及撤回。不要将管理程序交给 Codex 或在生产库使用示例 ID。
+- devkey-accounts 是独立站点管理员工具。在工具目录设置 `site="$(pwd -P)/devkey-site"` 与 `admin="$(pwd -P)/devkey-accounts"` 即可跳过两条 cargo build 命令和编译路径设置。已部署站点可直接按 ACCOUNTS.md 运行 check-https 核对公开入口。管理数据库前先安装 Node.js 24 和 Wrangler 4.173.1，再回到完整包的 DevKey 目录，按「本地演练」验证 D1 初始化、批准及撤回。不要将管理程序交给 Codex 或在生产库使用示例 ID。
 - `./devkey-grant cloud-setup --platform codex --ref "$(cat REVISION)" < route.json` 生成 Linux 安装计划。请先按 GRANT.md 核对公开路由与安装位置，不要在镜像中存放密钥。已有登记时请按 GRANT.md 的「重建后核实原客户端」使用独立保存的指纹，避免重复登记。check 只核对本机，probe 可在本站启用登记查询时联网检查登记与网关，不发起授权。
 - `./devkey-grant review-link DIR GRANT_ID --qr` 在本人终端离线显示已提交的模型列表查找码。省略 --qr 可输出专用链接。先在 iPhone 核对当前登录站点，按 GRANT.md 选择扫码或粘贴。打开链接不会批准申请。
 - `./devkey-grant status DIR` 离线检查模型列表申请。按 GRANT.md 核对原编号后，wait 可继续等待并在获批后读取。不要重新提交或用于计费文本。
