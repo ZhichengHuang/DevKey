@@ -118,6 +118,43 @@ async function run(scenario){
     const response=await runtime.dispatchFetch(site+"/v1/"+path,{method:"POST",headers,body:JSON.stringify(value)});
     assert.equal(response.status,200,path);return response.json();
   };
+  async function recoverReceipt(expected) {
+    const child=spawn(ui,["account::grants::tests::unclaimed::recover_and_withdraw_with_worker",
+        "--exact","--ignored","--nocapture"],{env:{...process.env,DEVKEY_TEST_UNCLAIMED:"local-d1"},
+        timeout:20000,stdio:["pipe","pipe","inherit"]});
+    const done=once(child,"close");
+    const lines=require("node:readline").createInterface({input:child.stdout});
+    let step=0,verified=false;
+    try {
+      for await (const line of lines) {
+        if(line.includes("TEST_RECOVERED=ok"))verified=true;
+        const match=line.match(/TEST_RECEIPT=(next|status) (.+)/);
+        if(!match)continue;
+        const [,path,raw]=match,req=JSON.parse(raw);
+        if(step===0){
+          assert.equal(path,"next");
+          assert.deepEqual(Object.keys(req).sort(),["position","unclaimed_nonce"]);
+          assert.deepEqual(req.position,{direction:"first"});
+        }else{
+          assert.equal(step,1);
+          assert.equal(path,"status");
+          assert.deepEqual(req,expected);
+        }
+        const res=await phonePost("grants/"+path,req);
+        if(step++===0)assert.equal(res.entries[0].ticket,expected.ticket);
+        else assert.deepEqual(res,{ticket:expected.ticket,state:"withdrawn"});
+        child.stdin.write(JSON.stringify(res)+"\n");
+      }
+      assert.equal((await done)[0],0);
+      assert(verified&&step===2);
+      console.log("Verified Native Shell recovery and confirmed withdrawal with local D1.");
+    } finally {
+      lines.close();
+      child.stdin.end();
+      if(child.exitCode===null)child.kill();
+      await done;
+    }
+  }
   async function otherSession(otherUser){
     const pair=otherUser?generateKeyPairSync("ec",{namedCurve:"prime256v1"}):phone;
     const public_key=pair.publicKey.export({format:"der",type:"spki"}).subarray(-65).toString("base64");
@@ -324,7 +361,7 @@ async function run(scenario){
             assert.equal(pressed.status,0,"phone withdrawal fixture failed");
             const q=JSON.parse(pressed.stdout.match(/TEST_WITHDRAW=(.+)/)[1]);
             assert.deepEqual(q,{...check,withdraw:true});
-            assert.deepEqual(await phonePost("grants/status",q),{ticket,state:"withdrawn"});
+            await recoverReceipt(q);
             assert.deepEqual(await phonePost("grants/status",check),{ticket,state:"denied"});
           }
         }

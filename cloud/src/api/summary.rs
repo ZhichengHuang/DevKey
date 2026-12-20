@@ -165,3 +165,86 @@ pub(super) async fn list(
         })
     }
 }
+
+// A left join distinguishes a valid empty inbox from an invalid login.
+// Apply the same time, session and device gates as collection. Never select
+// a grant from another session even when it belongs to the same owner.
+pub(super) async fn unclaimed(
+    db: &D1Database,
+    origin: &str,
+    hash: &str,
+    target: crate::grants::Target,
+    query: crate::grants::unclaimed::Query,
+) -> Result<Response> {
+    use crate::grants::{
+        summary::Position,
+        unclaimed::{Entry, Page, SIZE},
+    };
+    #[derive(Deserialize)]
+    struct Row {
+        owner: String,
+        ticket: Option<String>,
+        device: Option<String>,
+        issued: Option<u64>,
+        approved_until: Option<u64>,
+    }
+    let (issued, device) = match &query.position {
+        Position::First {} => (0, ""),
+        Position::After { issued, device } => (*issued, device.as_str()),
+        _ => return denied(),
+    };
+    let rows = db.prepare(
+        "SELECT s.owner,g.ticket,g.device,g.issued,g.approved_until
+         FROM sessions s JOIN accounts a ON a.id=s.owner
+         LEFT JOIN catalog_grants g ON g.owner=s.owner AND g.approval_session=s.session_hash
+           AND g.state='approved' AND g.resource=?2 AND g.issued<=unixepoch()
+           AND g.expires>unixepoch() AND g.approved_until>unixepoch()
+           AND (g.issued,g.device)>(?3,?4)
+           AND EXISTS(SELECT 1 FROM devices d WHERE d.owner=g.owner AND d.device=g.device AND d.revoked=0)
+         WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch()
+           AND s.expires>unixepoch() AND a.disabled=0
+         ORDER BY g.issued,g.device LIMIT ?5"
+    ).bind(&[hash.into(),target.resource(origin).into(),(issued as f64).into(),device.into(),
+             ((SIZE+1) as f64).into()])?.all().await?.results::<Row>()?;
+    let (Some(first), Some(session_id)) = (rows.first(), sessions::session_id(origin, hash)) else {
+        return denied();
+    };
+    let owner = first.owner.clone();
+    let more = rows.len() > SIZE;
+    let mut entries = Vec::new();
+    for row in rows.iter().take(SIZE) {
+        match (&row.ticket, &row.device, row.issued, row.approved_until) {
+            (Some(ticket), Some(device), Some(issued), Some(approved_until))
+                if row.owner == owner =>
+            {
+                entries.push(Entry {
+                    ticket: ticket.clone(),
+                    device: device.clone(),
+                    issued,
+                    approved_until,
+                })
+            }
+            (None, None, None, None) if rows.len() == 1 => {}
+            _ => return denied(),
+        }
+    }
+    let page = Page {
+        owner,
+        session_id,
+        target,
+        unclaimed_nonce: query.unclaimed_nonce.clone(),
+        position: query.position.clone(),
+        entries,
+        more,
+    };
+    if !page.matches(
+        &query,
+        origin,
+        &page.owner,
+        &page.session_id,
+        catalog::timestamp(),
+    ) {
+        return denied();
+    }
+    Response::from_json(&page)
+}

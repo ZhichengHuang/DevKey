@@ -1,6 +1,7 @@
 //! Catalog approvals stay separate from Mac permissions and login proofs.
 mod link;
 mod saved;
+mod unclaimed;
 use super::*;
 use devkey_cloud::grants::link::CatalogLink;
 use devkey_cloud::{
@@ -9,6 +10,7 @@ use devkey_cloud::{
 };
 use nsh_core::{platform::Lifecycle, time::Instant};
 pub(super) use saved::Saved;
+pub(super) use unclaimed::Unclaimed;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
@@ -599,6 +601,10 @@ impl Panel {
     }
 
     fn close_review(self) {
+        if self.unclaimed.with(Option::is_some) {
+            self.unclaimed.set(None);
+            self.info.set("已关闭未领取授权列表。".into());
+        }
         self.epoch.update(|n| *n = n.wrapping_add(1));
         if self.lookup.with(Option::is_some) {
             self.lookup.set(None);
@@ -895,6 +901,7 @@ mod tests {
     mod locator;
     mod pinned;
     mod recent;
+    mod unclaimed;
 
     fn review_and_sign(c: Claim, approve: bool) -> Decision {
         review_with_pin(c, approve, None)

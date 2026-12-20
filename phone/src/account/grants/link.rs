@@ -12,6 +12,7 @@ impl Panel {
             || self.grant.with(Option::is_some)
             || self.invitation.with(Option::is_some)
             || self.last_review.with(Option::is_some)
+            || self.unclaimed.with(Option::is_some)
             || self.confirm.with(Option::is_some)
             || self.inventory.with(Option::is_some)
             || !self.saved.with(Saved::empty)

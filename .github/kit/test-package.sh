@@ -248,6 +248,9 @@ PYTHON
       inbox::tests::sealed_review_binds_site_row_target_and_key \
       inbox::tests::review_storage_hides_length_and_plain_hash \
       account::grants::saved::tests::bounded_slots_reject_session_owner_scope_and_time_changes \
+      account::grants::tests::unclaimed::opening_an_unclaimed_receipt_is_offline_and_withdrawal_needs_two_taps \
+      account::grants::tests::unclaimed::unclaimed_pages_never_accept_swaps_or_fall_back_to_pending \
+      account::grants::tests::unclaimed::unclaimed_pages_clear_on_navigation_background_and_expiry \
       account::grants::tests::recent::saved_cloud_receipts_keep_separate_tickets_and_require_fresh_withdrawal \
       account::grants::tests::recent::saved_receipts_clear_on_background_expiry_or_manual_removal_without_requests \
       account::grants::tests::recent::saved_receipt_expiry_does_not_close_a_new_paid_review \
@@ -512,6 +515,7 @@ PYTHON
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::page_is_bounded_ordered_and_unambiguous ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::paged_reads_bind_direction_and_preserve_legacy_first_page ... ok' "$work/tests.log"
+    grep -Fxq 'Verified 19 unclaimed catalog receipt requests.' "$work/grants.log"
     grep -Fxq 'Verified 20 catalog page requests with changing membership.' "$work/grants.log"
     grep -Fxq 'Verified 15 isolated catalog inbox requests.' "$work/grants.log"
     grep -Fxq 'Verified 15 scoped catalog count requests.' "$work/grants.log"
@@ -545,6 +549,7 @@ PYTHON
     grep -Fxq 'Verified Native Shell and Rust live grant case: window' "$work/window.log"
     grep -Fxq 'Verified CLI fingerprint and local invitation selection before window approval.' "$work/window.log"
     grep -Fxq 'Verified pinned MCP window status, cooldown and stop without spending.' "$work/window.log"
+    grep -Fxq 'Verified unclaimed window visibility, session isolation and unchanged budget.' "$work/window.log"
     grep -Fxq 'Verified signed early stop and retirement of the live catalog ticket.' "$work/window.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --codex-link | tee "$work/catalog-link.log"
     grep -Fxq 'Verified private catalog link from Codex through a signed phone decision.' "$work/catalog-link.log"
@@ -556,6 +561,7 @@ PYTHON
       grep -Fxq "Verified isolated catalog recovery: recover-$scenario" "$work/catalog-recovery.log"
     done
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"
+    grep -Fxq 'Verified Native Shell recovery and confirmed withdrawal with local D1.' "$work/live-client.log"
     for scenario in ticket sessions deny withdraw logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini; do
       grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"
     done

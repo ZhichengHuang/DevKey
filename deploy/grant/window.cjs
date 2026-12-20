@@ -23,6 +23,18 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
   };
   const state=()=>db.prepare("SELECT opened,closed,uses,ticket FROM catalog_windows WHERE owner=? AND device=? AND resource=?")
     .bind(owner,device,resource).first();
+  async function listUnclaimed(token){
+    const q={unclaimed_nonce:b64(require("node:crypto").randomBytes(32)),position:{direction:"first"}};
+    const reply=await post("next",q,token);
+    assert.equal(reply.status,200);
+    const data=JSON.parse(reply.body);
+    assert.equal(data.unclaimed_nonce,q.unclaimed_nonce);
+    assert.equal(data.owner,owner);
+    assert.deepEqual(data.target,target);
+    assert.equal(data.more,false);
+    if(token===secret)assert.equal(data.session_id,session_id);
+    return data.entries;
+  }
   async function sign(step){
     const pin=execFileSync(cli,["cloud-pin",owner,device],{
       input:JSON.stringify({site,target}),encoding:"utf8",timeout:4000
@@ -166,6 +178,12 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
       assert.deepEqual(JSON.parse(reply.body),{ticket:c.ticket,state:"approved"});
       const saved=await state();
       assert.equal(saved.uses,++uses);assert.equal(saved.ticket,c.ticket);
+      const pending=await listUnclaimed(secret);
+      assert.equal(pending.length,1);
+      const {approved_until}=pending[0];
+      assert(approved_until>c.issued&&approved_until<=opened+300);
+      assert.deepEqual(pending,[{ticket:c.ticket,device,issued:c.issued,approved_until}]);
+      assert.deepEqual(await listUnclaimed(sibling),[]);
       const snapshot=await post("window-status",statusProof);
       assert.equal(snapshot.status,200);
       const budget=JSON.parse(snapshot.body);
@@ -184,6 +202,8 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
       await reject(request,proof);
       const r=await db.prepare("SELECT state,approval_session,approved_until FROM catalog_grants WHERE owner=?").bind(owner).first();
       assert.deepEqual(r,{state:"denied",approval_session:null,approved_until:null});
+      assert.deepEqual(await listUnclaimed(secret),[]);
+      console.log("Verified unclaimed window visibility, session isolation and unchanged budget.");
       console.log("Verified signed early stop and retirement of the live catalog ticket.");
     }
   };

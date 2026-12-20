@@ -94,7 +94,7 @@ async function run(){
     assert.equal(reply.status,404);
   }finally{await legacy.dispose()}
   const mf=new Miniflare(options(root,{...bindings,GRANT_WATCH:"catalog-test"},opts));
-  let count=0,counts=0,pages=0,windows=0;
+  let count=0,counts=0,pages=0,windows=0,receipts=0;
   try{
     const db=await mf.getD1Database("DB");
     for(const name of readdirSync(resolve(root,"migrations")).sort()){
@@ -107,10 +107,12 @@ async function run(){
     async function call(path,data,session,status=200){
       const headers={"content-type":"application/json","cf-connecting-ip":path==="watch"?"192.0.2.4":path==="status"?"192.0.2.2":path==="next"?"192.0.2.3":"192.0.2.1"};
       if(Object.hasOwn(data,"position"))headers["cf-connecting-ip"]="192.0.2.5";
+      if(Object.hasOwn(data,"unclaimed_nonce"))headers["cf-connecting-ip"]="192.0.2.6";
       if(session)headers.authorization="Bearer "+session.secret;
       const url=site+"/v1/"+(path==="session"||path==="logout"?path:"grants/"+path);
       const reply=await mf.dispatchFetch(url,{method:"POST",headers,body:JSON.stringify(data)});
-      if(Object.hasOwn(data,"position"))windows++;
+      if(Object.hasOwn(data,"unclaimed_nonce"))receipts++;
+      else if(Object.hasOwn(data,"position"))windows++;
       else if(Object.hasOwn(data,"list_nonce"))pages++;
       else if(Object.hasOwn(data,"count_nonce"))counts++;
       else count++;
@@ -229,6 +231,19 @@ async function run(){
     const query=({ticket,device,issued},withdraw=false)=>({ticket,device,issued,withdraw});
     const q=query(a.claim,true);
     await call("status",q,sa,403); // pending
+    const unclaimed=(position={direction:"first"})=>({unclaimed_nonce:b64(randomBytes(32)),position});
+    async function lookupActive(session,user,expected,position,more=false){
+      const request=unclaimed(position);
+      const result=await call("next",request,session);
+      assert(Buffer.byteLength(JSON.stringify(result))<=2048);
+      const entries=expected.map(({ticket,device,issued},i)=>{
+        const {approved_until}=result.entries[i];
+        assert(approved_until>now()&&approved_until<=now()+60&&approved_until<=issued+180);
+        return {ticket,device,issued,approved_until};
+      });
+      assert.deepEqual(result,{...request,owner:user.id,session_id:session.label,target,entries,more});
+    }
+    await lookupActive(sa,alice,[]);
     const decision=a.decide(alice,sa);
     await call("decide",decision,sb,403);
     await call("decide",decision,sa2,403);
@@ -238,6 +253,14 @@ async function run(){
     await call("decide",{...decision,claim:{...a.claim,target:{...target,provider:"anthropic"}}},sa,403);
     assert.equal((await call("decide",decision,sa)).state,"approved");
     await summary(sa,alice,0);
+    await lookupActive(sa,alice,[a.claim]);
+    await lookupActive(sa2,alice,[]);
+    await lookupActive(sb,bob,[]);
+    await call("next",unclaimed(),null,403);
+    for(const wrong of [{...unclaimed(),withdraw:true},{...unclaimed(),unclaimed_nonce:"invalid"},
+      {...unclaimed(),owner:alice.id},unclaimed({direction:"before",device:a.claim.device,issued:a.claim.issued})]){
+      await call("next",wrong,sa,403);
+    }
     await call("next",list(),sa,403);
     await call("decide",a.decide(alice,sa,false),sa,403);
     await call("next",{},sa,403);
@@ -249,6 +272,7 @@ async function run(){
     }
     await db.prepare("UPDATE catalog_grants SET resource=? WHERE owner=?").bind(b.claim.ticket,alice.id).run();
     await call("status",q,sa,403);
+    await lookupActive(sa,alice,[]);
     await db.prepare("UPDATE catalog_grants SET resource=? WHERE owner=?").bind(resource,alice.id).run();
     assert.deepEqual(await call("status",query(a.claim),sa),{ticket:q.ticket,state:"approved"});
     await watch(a,"approved");
@@ -260,6 +284,7 @@ async function run(){
       assert.deepEqual(await call("status",query(a.claim,withdraw),sa),{ticket:q.ticket,state:"collected"});
     }
     await watch(a,"collected");
+    await lookupActive(sa,alice,[]);
     const parts=token.split(".");
     assert.equal(parts.length,3);assert.equal(parts[0],"sk1");
     assert(verify(null,Buffer.from(parts.slice(0,2).join(".")),issuer.publicKey,Buffer.from(parts[2],"base64url")));
@@ -286,6 +311,7 @@ async function run(){
       assert.deepEqual(receipt,{ticket:cancel.ticket,state:collected?"collected":"withdrawn"});
       assert.deepEqual(await withdraw(),{ticket:cancel.ticket,state:collected?"collected":"denied"});
       await call("decide",r.decide(alice,sa),sa,403);
+      await lookupActive(sa,alice,[]);
     }
     for(const kind of ["client","session","account","expiry"]){
       const c=user(),u=user(),s=session(u),r=request(u,c);
@@ -299,12 +325,30 @@ async function run(){
         await call("next",nonce(),s,403);
         await call("next",list(),s,403);
       }
+      if(kind==="session"||kind==="account")await call("next",unclaimed(),s,403);
+      else await lookupActive(s,u,[]);
       if(kind==="session"||kind==="account")await call("status",query(r.claim,true),s,403);
       else assert.equal((await call("status",query(r.claim),s)).state,"inactive");
       if(kind==="client"||kind==="account")await call("watch",r.watch(),null,403);
       else await watch(r,"inactive");
       await call("collect",r.pickup,null,403);
     }
+    // Equal issue times, exactly six entries per page. An already collected
+    // boundary must not prevent the next query from seeing the last entry.
+    const activeRows=[], activeAt=now()-2;
+    for(let i=0;i<7;i++){
+      const device=user(),ticket=b64(randomBytes(32));
+      await add(alice,device);
+      await db.prepare(`INSERT INTO catalog_grants(owner,device,ticket,resource,issued,expires,state,approval_session,approved_until)
+        SELECT owner,?1,?2,resource,?3,?3+180,'approved',approval_session,unixepoch()+60 FROM catalog_grants
+        WHERE owner=?4 AND device=?5`).bind(device.device,ticket,activeAt,alice.id,client.device).run();
+      activeRows.push({ticket,device:device.device,issued:activeAt});
+    }
+    activeRows.sort((a,b)=>a.device<b.device?-1:1);
+    await lookupActive(sa,alice,activeRows.slice(0,6),undefined,true);
+    await db.prepare("UPDATE catalog_grants SET state='collected' WHERE owner=? AND device=?")
+      .bind(alice.id,activeRows[5].device).run();
+    await lookupActive(sa,alice,activeRows.slice(6),{direction:"after",device:activeRows[5].device,issued:activeAt});
     const batch=[];
     const issued=now()-15;
     for(let i=0;i<18;i++){
@@ -353,6 +397,7 @@ async function run(){
     assert(!rows.includes("sk1.")&&!rows.includes(a.pickup.secret)&&!rows.includes(sa.secret));
     if(process.argv[3])await read(token,a.claim.ticket,resolve(process.argv[3]));
     console.log("Verified "+counts+" scoped catalog count requests.");
+    console.log("Verified "+receipts+" unclaimed catalog receipt requests.");
     console.log("Verified "+count+" isolated account and catalog grant requests.");
   }finally{await mf.dispose()}
 }

@@ -18,7 +18,7 @@ def verified(name, expected):
         raise SystemExit(f"Unexpected input digest for {name}. Review the source before updating its pin.")
     return data.decode()
 
-source = verified("cloud/check-grants.cjs", "4d5e0eac9456fff1b29ba53a09cd8bba0ff5171b36f8616f79a6dee06d1be9d6")
+source = verified("cloud/check-grants.cjs", "51e7e4059c8fb2e5fab7273a71090673d82fe04fb66ff2fd5249af945c3e7ff2")
 if fixture_only:
     print("Verified the pinned local catalog fixture.")
     sys.exit(0)
@@ -83,6 +83,7 @@ with tempfile.TemporaryDirectory() as directory:
                                 stdout=subprocess.PIPE, text=True, timeout=90)
         lines = result.stdout.splitlines()
         assert lines.count(f"ShipKey 5f0f7d6 checked seven grant cases for {provider}") == 1
+        assert lines.count("Verified 19 unclaimed catalog receipt requests.") == 1
         assert lines.count("Verified 20 catalog page requests with changing membership.") == 1
         assert lines.count("Verified 15 isolated catalog inbox requests.") == 1
         assert lines.count("Verified 15 scoped catalog count requests.") == 1

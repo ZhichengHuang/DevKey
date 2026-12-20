@@ -192,6 +192,7 @@ pub(super) struct Panel {
     lookup: Signal<Option<grants::Lookup>>,
     grant: Signal<Option<grants::Review>>,
     invitation: Signal<Option<invitations::Screen>>,
+    unclaimed: Signal<Option<grants::Unclaimed>>,
     last_review: Signal<Option<grants::Tracked>>,
     saved: Signal<grants::Saved>,
     epoch: Signal<u64>,
@@ -209,6 +210,7 @@ impl Panel {
             lookup: signal(None),
             grant: signal(None),
             invitation: signal(None),
+            unclaimed: signal(None),
             last_review: signal(None),
             saved: signal(grants::Saved::default()),
             epoch: signal(0),
@@ -222,6 +224,7 @@ impl Panel {
         set_interval(Duration::from_secs(5), move || {
             panel.expire_code();
             panel.expire_reviews();
+            panel.expire_unclaimed();
             if !panel.busy.get()
                 && panel
                     .current
@@ -459,6 +462,7 @@ impl Panel {
                                   .child(control("暂存回执并返回",Action::KeepApproval(epoch)))
                                   .child(control("移除本机这笔回执",Action::ForgetApproval(epoch)))
                             }))
+                            .child(when(move|| self.can_browse_receipts(),move|| self.receipts_panel()))
                             .child(when(move||self.show_saved(),move||self.saved_panel()))
                             .child(when(move||self.invitation.with(Option::is_none),move||control("邀请新客户端",Action::Invitations)))
                             .child(when(move||self.invitation.with(Option::is_some),move||self.invitation_card()))

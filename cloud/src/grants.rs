@@ -13,6 +13,7 @@ pub mod enrollment;
 pub mod invitations;
 pub mod link;
 pub mod summary;
+pub mod unclaimed;
 pub mod windows;
 pub mod workload;
 

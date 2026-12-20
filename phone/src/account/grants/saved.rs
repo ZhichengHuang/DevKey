@@ -39,6 +39,28 @@ impl Tracked {
 }
 
 impl Saved {
+    // Prefer an exact existing receipt. Never use a ticket alone to select
+    // a saved device or copy a withdrawal intent from a previous screen.
+    pub(super) fn recover(&self, entry: Tracked) -> Option<Tracked> {
+        match self
+            .0
+            .iter()
+            .flatten()
+            .find(|r| !r.paid && r.query.ticket == entry.query.ticket)
+        {
+            None => Some(entry),
+            Some(r)
+                if r.owner == entry.owner
+                    && r.session == entry.session
+                    && r.query == entry.query
+                    && r.code == entry.code =>
+            {
+                Some(r.clone())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn empty(&self) -> bool {
         self.0.iter().all(Option::is_none)
     }
@@ -136,6 +158,7 @@ impl Panel {
 
     pub(in crate::account) fn show_saved(self) -> bool {
         !self.saved.with(Saved::empty)
+            && self.unclaimed.with(Option::is_none)
             && self.last_review.with(Option::is_none)
             && self.lookup.with(Option::is_none)
             && self.grant.with(Option::is_none)

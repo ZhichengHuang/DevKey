@@ -105,6 +105,12 @@ node cloud/check-grants.cjs /path/to/unpacked/accounts /path/to/unpacked/edge
 
 可选[一次性登记码](../deploy/grant/README.md#一次性登记码)允许管理员为指定账号和路由临时开放一台设备登记。默认关闭，需单独建表。设备登记与每次模型读取审批分开执行。
 
+## 核对尚未领取的批准
+
+[找回未领取的模型列表授权](../deploy/grant/README.md#找回未领取的模型列表授权)沿用 POST /v1/grants/next。请求带本次登录、独立随机数 unclaimed_nonce 和翻页位置。每页最多 6 笔，限同一审批会话、当前签发目标和仍有效的客户端。原登录失效时拒绝查询。列表不含令牌，撤回仍通过单笔 status 接口确认。
+
+check-grants.cjs 另发 19 次请求，验证不同账号和同账号不同登录之间的隔离、翻页边界、领取与撤回后的可见性及非法请求拒绝。
+
 ## 云端模型列表的目标
 
 每套签发配置只选一家。GRANT_PROVIDER、网关和状态服务的 PROVIDER、池文档及客户端的 provider 应完全相同。可选 openai、anthropic、deepseek、xai、openrouter 和 gemini。审批与票据固定完整 HTTPS 地址，路径为 `/<provider>/v1/models`，Gemini 使用 `/gemini/v1beta/models`。配置更换时先停签并停用旧入口，等待旧授权失效，重新核验网关、签发公钥和池的专属绑定。客户端和手机均需使用支持该服务商的版本。只支持读取第一页。配置详情见同版本网关包 README.md 和 LIVE.md。
