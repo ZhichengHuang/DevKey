@@ -318,6 +318,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       overview::shortcuts::tests::shortcut_deadline_uses_both_clocks_and_original_snapshot_limit \
       overview::shortcuts::tests::shortcut_never_uses_an_ambiguous_label_even_beyond_the_visible_three \
       tests::reader::overview::shortcut_targets_only_the_original_mac_and_scope_after_manual_refresh \
+      overview::shortcuts::tests::shortcut_pages_prioritize_expiry_and_ignore_stale_offsets \
+      tests::reader::overview::shortcut_paging_reaches_all_32_requests_offline_before_one_targeted_refresh \
+      tests::reader::overview::shortcut_paging_never_extends_the_snapshot_or_survives_a_pairing_change \
       tests::reader::overview::shortcut_never_falls_back_on_revision_or_replacement \
       tests::reader::overview::shortcut_drops_expired_snapshots_and_changed_saved_pairings \
       tests::reader::combined::combined_shortcut_clears_cloud_list_and_only_refreshes_selected_mac \

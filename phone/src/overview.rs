@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use devkey_cloud::grants::summary::{LIMIT, Queue};
 use nsh_base::{button, theme};
 use nsh_core::{prelude::*, time::now};
-use shortcuts::{Hint, Snapshot};
+use shortcuts::{Hint, PAGE, Snapshot};
 use std::time::Duration;
 
 const PER_SITE: Duration = Duration::from_secs(5);
@@ -17,7 +17,7 @@ const CHANGED: &str = "无法核实已保存的连接，请重新打开应用核
 #[derive(Clone, PartialEq)]
 enum Summary {
     Counts {
-        waiting: usize,
+        offset: usize,
         active: usize,
         codes: Vec<Hint>,
         paused: bool,
@@ -38,13 +38,12 @@ fn summarize(book: &Book, site: &Site, inbox: Inbox, at: u64) -> Result<Summary>
             "暂停记录未完全保存，请在 Mac 重试，暂勿重启",
         ));
     }
-    let (mut waiting, mut active) = (0, 0);
+    let mut active = 0;
     let mut codes = Vec::<Hint>::new();
     for entry in &inbox.grants {
         match entry.state.as_str() {
             "waiting" => {
                 ensure!(entry.valid_deadline(at));
-                waiting += 1;
                 Hint::record(&mut codes, &entry.scope, inbox.service == "preview");
             }
             "active" | "applied" => active += 1,
@@ -52,8 +51,9 @@ fn summarize(book: &Book, site: &Site, inbox: Inbox, at: u64) -> Result<Summary>
             _ => anyhow::bail!("unknown state"),
         }
     }
+    Hint::order(&mut codes);
     Ok(Summary::Counts {
-        waiting,
+        offset: 0,
         active,
         codes,
         paused: !inbox.paused.is_empty(),
@@ -66,20 +66,25 @@ impl Summary {
             Self::Unavailable => "未能核实，请单独刷新".into(),
             Self::Warning(note) => note.to_string(),
             Self::Counts {
-                waiting,
+                offset,
                 active,
                 codes,
                 paused,
             } => {
+                let waiting = codes.len();
                 let mut line = format!("待审批 {waiting} · 已批准或执行中 {active}");
                 if !codes.is_empty() {
-                    line.push_str(if *waiting > codes.len() {
-                        "\n前 3 个核对码 "
+                    if waiting > PAGE {
+                        line.push_str(&format!(
+                            "\n核对码 {}–{} / {waiting} · ",
+                            offset + 1,
+                            (offset + PAGE).min(waiting)
+                        ));
                     } else {
-                        "\n核对码 "
-                    });
+                        line.push_str("\n核对码 ");
+                    }
                     line.push_str(
-                        &codes
+                        &Hint::visible(codes, *offset)
                             .iter()
                             .map(|h| h.code.as_str())
                             .collect::<Vec<_>>()
@@ -199,8 +204,8 @@ impl Overview {
                 .and_then(Result::ok)
                 .and_then(|inbox| summarize(&original, site, inbox, super::now()).ok())
                 .unwrap_or(Summary::Unavailable);
-            if let Summary::Counts { waiting, .. } = &summary {
-                pending += waiting;
+            if let Summary::Counts { codes, .. } = &summary {
+                pending += codes.len();
                 checked += 1;
             }
             self.rows.update(|rows| rows.push((site.clone(), summary)));
@@ -377,7 +382,7 @@ impl Overview {
                     ))
                     .child(when(move || self.combined.get(), cloud))
                     .child(
-                        text("快照最多保留 1 分钟。点「定位」后仍需刷新并核对完整申请。")
+                        text("快照保留最多 1 分钟。每台 Mac 按到期时间分组显示，点「定位」后仍需刷新核对。")
                             .text_color(move || theme().muted_foreground),
                     )
             },
@@ -457,18 +462,21 @@ mod tests {
             next.remaining = u8::from(state == "active");
             r.grants.push(next);
         }
-        let expected = r
+        let mut expected = r
             .grants
             .iter()
-            .take(3)
+            .filter(|e| e.state == "waiting")
             .map(|e| Hint::new(&e.scope, true))
             .collect::<Vec<_>>();
+        Hint::order(&mut expected);
         let summary = check(r)?;
+        assert!(summary.label().contains("核对码 1–3 / 4"));
+        assert!(!summary.label().contains(&expected[3].code));
         assert!(!summary.label().contains("CANARY"));
         assert!(
             summary
                 == Summary::Counts {
-                    waiting: 4,
+                    offset: 0,
                     active: 1,
                     codes: expected,
                     paused: false

@@ -597,3 +597,98 @@ fn shortcut_drops_expired_snapshots_and_changed_saved_pairings() -> Result<()> {
     }
     Ok(())
 }
+
+fn queued(server: &Server, count: usize) -> Result<Vec<Entry>> {
+    let mut entries = (0..count)
+        .map(|_| foreground_request(server))
+        .collect::<Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| (e.scope.deadline, e.scope.check_code()));
+    Ok(entries)
+}
+
+#[test]
+fn shortcut_paging_reaches_all_32_requests_offline_before_one_targeted_refresh() -> Result<()> {
+    let (mut app, wire, a, b) = two(0)?;
+    let neighbor = foreground_request(&a)?;
+    let entries = queued(&b, 32)?;
+    app.press(START).unwrap();
+    app.wait_for(&shortcut(&entries[0])).unwrap();
+    assert!(!app.shows("上一组核对码"));
+    for (page, group) in entries.chunks(3).enumerate() {
+        if page != 0 {
+            app.press("下一组核对码").unwrap();
+            app.wait_for(&shortcut(&group[0])).unwrap();
+        }
+        assert!(app.shows(&shortcut(&neighbor)));
+        for (i, entry) in entries.iter().enumerate() {
+            assert_eq!(
+                app.shows(&shortcut(entry)),
+                i / 3 == page,
+                "page {page}, item {i}"
+            );
+        }
+        assert_eq!(wire.requests().len(), 2);
+        assert!(!app.shows("拒绝"));
+    }
+    assert!(!app.shows("下一组核对码"));
+    app.press("上一组核对码").unwrap();
+    app.wait_for(&shortcut(&entries[27])).unwrap();
+    assert!(!app.shows(&shortcut(&entries[31])));
+    app.press("下一组核对码").unwrap();
+    let last = &entries[31];
+    app.wait_for(&shortcut(last)).unwrap();
+    app.press(&shortcut(last)).unwrap();
+    app.wait_for("刷新并查找申请").unwrap();
+    assert_eq!(wire.requests().len(), 2);
+    app.press("刷新并查找申请").unwrap();
+    app.wait_for("选择要核对的申请").unwrap();
+    assert!(app.shows(&format!(
+        "{} · 等待审批\nDemo · service.restart\n申请 {}",
+        last.scope.check_code(),
+        last.scope.id
+    )));
+    assert!(!app.shows("拒绝"));
+    assert_eq!(wire.requests().len(), 3);
+    assert_eq!(a.lock().unwrap().1.len(), 1);
+    assert_eq!(b.lock().unwrap().1.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn shortcut_paging_never_extends_the_snapshot_or_survives_a_pairing_change() -> Result<()> {
+    for reset in ["expiry", "background", "pairing", "refresh"] {
+        let (mut app, wire, _a, b) = two(0)?;
+        let entries = queued(&b, 4)?;
+        let first = shortcut(&entries[0]);
+        let last = shortcut(&entries[3]);
+        app.press(START).unwrap();
+        app.wait_for("下一组核对码").unwrap();
+        app.fast_forward(Duration::from_secs(55)).unwrap();
+        app.press("下一组核对码").unwrap();
+        app.wait_for(&last).unwrap();
+        assert!(!app.shows(&first));
+        match reset {
+            "expiry" => {
+                app.fast_forward(Duration::from_secs(5)).unwrap();
+                app.wait_for("快照已过期，请重新汇总").unwrap();
+            }
+            "background" => background_and_return(&mut app),
+            "pairing" => {
+                app.press("test-remove-pairing").unwrap();
+                app.press("上一组核对码").unwrap();
+                app.wait_for("申请已过期或连接有变化，请重新汇总。")
+                    .unwrap();
+            }
+            _ => {
+                app.press(START).unwrap();
+                app.wait_for(&first).unwrap();
+            }
+        }
+        assert_eq!(
+            wire.requests().len(),
+            if reset == "refresh" { 4 } else { 2 }
+        );
+        assert!(!app.shows("上一组核对码") && !app.shows(&last) && !app.shows("拒绝"));
+    }
+    Ok(())
+}

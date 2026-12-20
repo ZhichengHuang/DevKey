@@ -4,6 +4,8 @@ use super::*;
 use devkey_protocol::{Scope, pairing::ReviewLink};
 use nsh_core::time::Instant;
 
+pub(super) const PAGE: usize = 3;
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Hint {
     pub(super) code: String,
@@ -28,9 +30,21 @@ impl Hint {
             prior.link = None;
             hint.link = None;
         }
-        if rows.len() < 3 {
-            rows.push(hint);
-        }
+        // Book::check_reply bounds the entire inbox at 32 entries.
+        rows.push(hint);
+    }
+
+    pub(super) fn visible(rows: &[Self], offset: usize) -> &[Self] {
+        let rest = rows.get(offset..).unwrap_or_default();
+        &rest[..rest.len().min(PAGE)]
+    }
+
+    pub(super) fn order(rows: &mut [Self]) {
+        rows.sort_by(|a, b| {
+            a.deadline
+                .cmp(&b.deadline)
+                .then_with(|| a.code.cmp(&b.code))
+        });
     }
 }
 
@@ -57,25 +71,73 @@ impl Snapshot {
 }
 
 impl Overview {
-    fn checked(self, site: &Site, hint: &Hint, expires: Instant) -> bool {
+    // Reject stale controls even if the user has since paged the same Mac.
+    // Pairing changes invalidate all rows, not just the active page.
+    fn checked(self, site: &Site, offset: usize, hint: Option<&Hint>, expires: Instant) -> bool {
         let Some(snapshot) = self.snapshot.get() else {
             return false;
         };
-        !self.running.get()
-            && expires == snapshot.expires
-            && wait::interruption().is_none()
+        if self.running.get()
+            || expires != snapshot.expires
+            || !self.rows.with(|rows| {
+                rows.iter().any(|(target, row)| {
+                    let Summary::Counts {
+                        codes,
+                        offset: start,
+                        ..
+                    } = row
+                    else {
+                        return false;
+                    };
+                    target == site
+                        && *start == offset
+                        && hint.is_none_or(|h| Hint::visible(codes, offset).contains(h))
+                })
+            })
+        {
+            return false;
+        }
+        let valid = wait::interruption().is_none()
             && snapshot.reader.as_ref().map_or_else(
                 || self.multiple.get(),
                 |reader| self.combined.get() && reader.current(self.account),
             )
             && self.book.with(|book| *book == snapshot.original)
-            && self.rows.with(|rows| {
-                rows.iter().any(|(s, row)| {
-                    s == site && matches!(row, Summary::Counts {codes, ..} if codes.contains(hint))
-                })
-            })
             && Book::load().is_ok_and(|book| book == snapshot.original)
-            && snapshot.fresh(hint.deadline, now(), crate::now())
+            && snapshot.fresh(hint.map_or(u64::MAX, |h| h.deadline), now(), crate::now());
+        if !valid {
+            self.clear();
+            self.message
+                .set("申请已过期或连接有变化，请重新汇总。".into());
+        }
+        valid
+    }
+
+    fn turn(self, site: &Site, offset: usize, expires: Instant, forward: bool) {
+        if !self.checked(site, offset, None, expires) {
+            return;
+        }
+        self.rows.update(|rows| {
+            let Some((
+                _,
+                Summary::Counts {
+                    codes,
+                    offset: start,
+                    ..
+                },
+            )) = rows.iter_mut().find(|(s, _)| s == site)
+            else {
+                return;
+            };
+            let next = if forward {
+                offset.checked_add(PAGE)
+            } else {
+                offset.checked_sub(PAGE)
+            };
+            if let Some(next) = next.filter(|&v| v < codes.len()) {
+                *start = next;
+            }
+        });
     }
 
     pub(crate) fn shortcuts(
@@ -93,11 +155,22 @@ impl Overview {
             };
             let hints = self.rows.with(|rows| {
                 rows.iter().find_map(|(s, summary)| match summary {
-                    Summary::Counts { codes, .. } if s == &site => Some(codes.clone()),
+                    Summary::Counts { codes, offset, .. } if s == &site => {
+                        Some((*offset, codes.len(), Hint::visible(codes, *offset).to_vec()))
+                    }
                     _ => None,
                 })
             });
-            for hint in hints.unwrap_or_default() {
+            let Some((offset, total, hints)) = hints else {
+                return panel;
+            };
+            if hints.iter().any(|h| h.link.is_none()) {
+                panel = panel.child(
+                    text("有重复核对码。请点选此 Mac，刷新后按完整编号核对。")
+                        .text_color(move || theme().muted_foreground),
+                );
+            }
+            for hint in hints {
                 let Some(link) = hint.link.clone() else {
                     continue;
                 };
@@ -109,22 +182,32 @@ impl Overview {
                         .rounded(px(10.))
                         .bg(move || theme().background)
                         .on_press(move || {
-                            if !self.checked(&target, &hint, expires) {
-                                if !self
-                                    .snapshot
-                                    .with(|s| s.as_ref().is_some_and(|s| s.expires == expires))
-                                {
-                                    return;
-                                }
-                                self.clear();
-                                self.message
-                                    .set("申请已过期或连接有变化，请重新汇总。".into());
-                                return;
+                            if self.checked(&target, offset, Some(&hint), expires) {
+                                stage(target.clone(), link.clone(), &hint.code);
                             }
-                            stage(target.clone(), link.clone(), &hint.code);
                         })
                         .child(text(label)),
                 );
+            }
+            if total > PAGE {
+                let mut actions = view().flex_row().gap_2();
+                for (forward, label, available) in [
+                    (false, "上一组核对码", offset > 0),
+                    (true, "下一组核对码", offset + PAGE < total),
+                ] {
+                    if available {
+                        let target = site.clone();
+                        actions = actions.child(
+                            button()
+                                .p_2()
+                                .rounded(px(10.))
+                                .bg(move || theme().secondary)
+                                .on_press(move || self.turn(&target, offset, expires, forward))
+                                .child(text(label)),
+                        );
+                    }
+                }
+                panel = panel.child(actions);
             }
             panel
         })
@@ -154,6 +237,27 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_pages_prioritize_expiry_and_ignore_stale_offsets() {
+        let entries = [(103, "C"), (102, "D"), (102, "A"), (100, "B")];
+        let mut rows = entries.map(|(deadline, code)| Hint {
+            deadline,
+            code: code.into(),
+            link: None,
+        });
+        Hint::order(&mut rows);
+        assert_eq!(
+            Hint::visible(&rows, 0)
+                .iter()
+                .map(|r| r.code.as_str())
+                .collect::<Vec<_>>(),
+            ["B", "A", "D"]
+        );
+        assert_eq!(Hint::visible(&rows, PAGE)[0].code, "C");
+        assert!(Hint::visible(&rows, 2 * PAGE).is_empty());
+        assert!(Hint::visible(&rows, usize::MAX).is_empty());
+    }
+
+    #[test]
     fn shortcut_never_uses_an_ambiguous_label_even_beyond_the_visible_three() {
         let mut rows = Vec::new();
         let mut scope = Scope {
@@ -175,8 +279,8 @@ mod tests {
         scope.id = "4".into();
         rows[0].code = scope.check_code();
         Hint::record(&mut rows, &scope, true);
-        assert_eq!(rows.len(), 3);
-        assert!(rows[0].link.is_none());
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].link.is_none() && rows[3].link.is_none());
         assert!(rows[1].link.is_some() && rows[2].link.is_some());
     }
 }
