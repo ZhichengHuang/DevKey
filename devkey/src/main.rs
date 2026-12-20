@@ -180,12 +180,14 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
                 devkey::continuous_time()?,
             )
         }
-        Some("begin-lock-hint" | "lock-hint") => shared.hints.lock().await.accept(
-            session,
-            &req,
-            &manager.snapshot(),
-            devkey::continuous_time()?,
-        ),
+        Some("begin-lock-hint" | "begin-lock-hint-alert" | "lock-hint") => {
+            shared.hints.lock().await.accept(
+                session,
+                &req,
+                &manager.snapshot(),
+                devkey::continuous_time()?,
+            )
+        }
         Some("phone") => {
             let packet: Envelope = serde_json::from_value(req["body"].clone())?;
             let (data, reply) = shared.identity.open(&packet)?;
@@ -200,12 +202,27 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             }
             let phone: devkey::Phone = serde_json::from_slice(&data)?;
             let inbox = phone.action == "inbox";
-            let mut response = manager.phone(phone, now())?;
+            let mut response = if phone.action == devkey_protocol::alerts::LOCK_ACTION {
+                let nonce = shared
+                    .hints
+                    .lock()
+                    .await
+                    .arm(devkey::continuous_time()?, |challenge| {
+                        manager.verify_lock_alert(&phone, challenge, now())
+                    })?;
+                json!({"mac":manager.config.mac,"nonce":nonce,"id":phone.id,"armed":true})
+            } else {
+                manager.phone(phone, now())?
+            };
             if inbox {
                 let read = devkey::continuous_time().ok();
                 shared.checks.lock().await.last_read = read;
                 if let Some(at) = read {
-                    shared.hints.lock().await.attach(&mut response, at);
+                    shared.hints.lock().await.attach(
+                        &mut response,
+                        at,
+                        manager.supports_lock_alert(),
+                    );
                 }
             }
             Ok(serde_json::to_value(
@@ -245,6 +262,29 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             loaded.reply(&shared.codex_binding, &manager.snapshot())
         }
         Some("status") => Ok(local_status(&manager)),
+        Some(kind @ ("reminder-desktop" | "reminder")) if req["noticeVersion"] == 1 => {
+            let desktop = kind == "reminder-desktop";
+            let mut hints = shared.hints.lock().await;
+            let eligible = devkey::continuous_time()
+                .ok()
+                .and_then(|at| hints.eligible(at));
+            let response = manager.poll_reminder(
+                serde_json::from_value(req["sender"].clone())?,
+                at,
+                desktop,
+                true,
+                eligible,
+            )?;
+            let delivery = if desktop {
+                &response["delivery"]
+            } else {
+                &response
+            };
+            if delivery["notice"] == true {
+                hints.spend();
+            }
+            Ok(response)
+        }
         Some("reminder-desktop") => {
             manager.desktop_reminder(serde_json::from_value(req["sender"].clone())?, at)
         }

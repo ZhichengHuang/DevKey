@@ -21,6 +21,7 @@ use tokio_rustls::{
 };
 use zeroize::Zeroizing;
 
+const NOTICE: &str = r#"{"aps":{"alert":{"title":"DevKey","body":"有新提示。请打开 DevKey 并刷新。"},"sound":"default"}}"#;
 const ALERT: &str = r#"{"aps":{"alert":{"title":"DevKey","body":"有待核对的申请。请打开 DevKey 并刷新。"},"sound":"default"}}"#;
 
 struct Provider {
@@ -94,7 +95,14 @@ impl Provider {
                 .header("apns-push-type", "alert")
                 .header("apns-priority", "10")
                 .header("apns-expiration", "0")
-                .header("apns-collapse-id", "devkey-waiting-v1")
+                .header(
+                    "apns-collapse-id",
+                    if delivery["notice"] == true {
+                        "devkey-notice-v1"
+                    } else {
+                        "devkey-waiting-v1"
+                    },
+                )
                 .header("content-type", "application/json")
                 .body(())?,
         )
@@ -138,7 +146,12 @@ impl Provider {
             None => self.connect().await?.ready().await?,
         };
         let (reply, mut stream) = tx.send_request(self.request(delivery, now())?, false)?;
-        stream.send_data(Bytes::from_static(ALERT.as_bytes()), true)?;
+        let body = if delivery["notice"] == true {
+            NOTICE
+        } else {
+            ALERT
+        };
+        stream.send_data(Bytes::from_static(body.as_bytes()), true)?;
         let status = reply.await?.status().as_u16();
         if status == 200 {
             *connection = Some(tx);
@@ -204,11 +217,7 @@ pub async fn run(sock: &Path, args: &[String], desktop: Option<bool>) -> Result<
             .await
             .unwrap_or_default();
         let service = state["service"].as_str().unwrap_or_default();
-        let valid = if system {
-            service == "network-only" || service.starts_with("devkey.test.")
-        } else {
-            service == "preview"
-        };
+        let valid = devkey_protocol::pairing::system_service(service) == Some(system);
         if !valid
             || state["phoneRevoked"] != false
             || state["stopped"] != false
@@ -242,7 +251,12 @@ pub async fn run(sock: &Path, args: &[String], desktop: Option<bool>) -> Result<
         "reminder"
     };
     loop {
-        let reply = match one(sock, json!({"kind":kind,"sender":&provider.sender})).await {
+        let reply = match one(
+            sock,
+            json!({"kind":kind,"sender":&provider.sender,"noticeVersion":1}),
+        )
+        .await
+        {
             Ok(value) => value,
             Err(_) if attached => return event(UNAVAILABLE),
             Err(_) => bail!("alert sender unavailable, check service status or another sender"),

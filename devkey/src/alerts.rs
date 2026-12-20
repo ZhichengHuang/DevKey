@@ -17,6 +17,7 @@ pub(super) struct Channel {
     offer: Offer,
     token: Option<Zeroizing<String>>,
     alive_until: u64,
+    notices: bool,
     next: u64,
     seen: HashMap<String, usize>,
 }
@@ -77,17 +78,73 @@ impl<H: Handler> Manager<H> {
         Ok(json!({"nonce":nonce,"until":a.offer.until,"mac":self.config.mac}))
     }
 
+    pub fn supports_lock_alert(&self) -> bool {
+        self.alerts.as_ref().is_some_and(|a| a.notices)
+    }
+
+    // Returns the enrollment identity. Changing/closing it invalidates the
+    // separate consent kept by the ephemeral local publisher.
+    pub fn verify_lock_alert(&mut self, p: &Phone, challenge: &str, at: u64) -> Result<String> {
+        self.tick(at);
+        ensure!(
+            self.supports_lock_alert()
+                && !self.recovery_required()
+                && p.action == devkey_protocol::alerts::LOCK_ACTION,
+            "unavailable"
+        );
+        let offer = self
+            .offer()
+            .filter(|v| v.until > at)
+            .context("not enrolled")?;
+        let (time, session) = p.id.split_once(':').context("bad lock reminder")?;
+        ensure!(
+            session == challenge && at.abs_diff(time.parse()?) <= 30,
+            "stale reminder"
+        );
+        verify(
+            &self.config.approver,
+            &offer.lock_message(&self.config.mac, &p.id)?,
+            &p.signature,
+        )?;
+        Ok(offer.nonce.clone())
+    }
+
     /// Same sender check as the CLI. Only the helper receives delivery details.
     pub fn desktop_reminder(&mut self, sender: Sender, at: u64) -> Result<Value> {
-        let delivery = self.reminder(sender, at)?;
-        let enrolled = self.offer().is_some_and(|a| a.until > at);
-        Ok(json!({"enrolled":enrolled, "delivery":delivery}))
+        self.poll_reminder(sender, at, true, false, None)
     }
 
     /// Private Unix socket endpoint only. Never mounted on MCP or the phone bridge.
     pub fn reminder(&mut self, sender: Sender, at: u64) -> Result<Value> {
+        self.poll_reminder(sender, at, false, false, None)
+    }
+
+    pub fn poll_reminder(
+        &mut self,
+        sender: Sender,
+        at: u64,
+        desktop: bool,
+        notices: bool,
+        lock_enrollment: Option<&str>,
+    ) -> Result<Value> {
+        let delivery = self.delivery(sender, at, notices, lock_enrollment)?;
+        if !desktop {
+            return Ok(delivery);
+        }
+        let enrolled = self.offer().is_some_and(|a| a.until > at);
+        Ok(json!({"enrolled":enrolled, "delivery":delivery}))
+    }
+
+    fn delivery(
+        &mut self,
+        sender: Sender,
+        at: u64,
+        notices: bool,
+        lock_enrollment: Option<&str>,
+    ) -> Result<Value> {
         self.tick(at);
         ensure!(!self.stopped && !self.phone_revoked, "sender unavailable");
+        let recovering = self.recovery_required();
         ensure!(
             Uuid::parse_str(&sender.instance)?.to_string() == sender.instance
                 && valid_topic(&sender.topic, &sender.environment),
@@ -106,9 +163,11 @@ impl<H: Handler> Manager<H> {
             sender,
             alive_until: 0,
             token: None,
+            notices,
             seen: HashMap::new(),
             next: 0,
         });
+        a.notices = notices;
         a.alive_until = at.saturating_add(30);
         let Some(token) = &a.token else {
             return Ok(Value::Null);
@@ -129,6 +188,17 @@ impl<H: Handler> Manager<H> {
             }
         }
         if expiry == 0 {
+            // Ordinary approval requests take priority and keep their own payload.
+            if notices
+                && !recovering
+                && lock_enrollment == Some(a.offer.nonce.as_str())
+                && a.offer.until > at
+            {
+                a.next = at.saturating_add(10);
+                return Ok(
+                    json!({"token":token.as_str(),"until":a.offer.until.min(at.saturating_add(8)), "notice":true}),
+                );
+            }
             return Ok(Value::Null);
         }
         a.next = at.saturating_add(10);

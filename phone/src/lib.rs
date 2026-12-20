@@ -231,6 +231,10 @@ impl ScreenLockHint {
 struct Inbox {
     #[serde(default, rename = "screenLockHint")]
     lock_hint: Option<ScreenLockHint>,
+    #[serde(default, rename = "lockAlertChallenge")]
+    lock_alert_challenge: Option<String>,
+    #[serde(default, rename = "lockAlertArmed")]
+    lock_alert_armed: bool,
     #[serde(default)]
     alerts: Option<devkey_protocol::alerts::Offer>,
     #[serde(rename = "pausedEnvironments", default)]

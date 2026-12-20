@@ -62,12 +62,23 @@ async fn http2_alert_has_no_identifiers_or_approval_action_in_payload() -> Resul
             json!({"aps":{"alert":{"title":"DevKey","body":"有待核对的申请。请打开 DevKey 并刷新。"},"sound":"default"}})
         );
         tx.send_response(http::Response::new(()), true).unwrap();
+        let (req, mut tx) = server.accept().await.unwrap().unwrap();
+        assert_eq!(req.headers()["apns-collapse-id"], "devkey-notice-v1");
+        assert_eq!(req.headers()["apns-expiration"], "0");
+        let body = req.into_body().data().await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"aps":{"alert":{"title":"DevKey","body":"有新提示。请打开 DevKey 并刷新。"},"sound":"default"}})
+        );
+        tx.send_response(http::Response::new(()), true).unwrap();
         while server.accept().await.is_some() {}
     });
     let (tx, conn) = h2::client::handshake(client).await?;
     let drive = tokio::spawn(conn);
     let mut conn = Some(tx);
     assert_eq!(p.send(&mut conn, &job).await?, 200);
+    let notice = json!({"token":"ff0011","until":at+8,"notice":true});
+    assert_eq!(p.send(&mut conn, &notice).await?, 200);
     drop(conn);
     drive.abort();
     h.await?;

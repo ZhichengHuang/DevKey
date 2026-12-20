@@ -999,6 +999,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       services::enrollment::tests::enrollment_rejects_unexpected_helper_receipts \
       services::enrollment::tests::enrollment_requires_visible_current_review_before_initialization \
       services::enrollment::tests::enrollment_replacement_forgets_confirmation_on_key_edit \
+      lock_hint::tests::lock_hint_accepts_only_the_matching_real_service_mode \
+      lock_hint::tests::lock_notice_requires_fresh_baseline_and_continuous_samples \
+      lock_notice_requires_both_opt_ins_and_is_spent_before_delivery \
+      alerts::lock_notice_yields_to_grants_and_cannot_follow_a_new_registration \
+      notify::tests::http2_alert_has_no_identifiers_or_approval_action_in_payload \
+      tests::reader::lock_notice_requires_active_enrollment_and_separate_phone_consent \
       lock_hint::tests::lock_hint_requires_bound_live_publisher_and_never_extends_its_window \
       lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected \
       lock_hint::tests::sends_only_lock_bit_after_handshake_and_stops_on_session_change \

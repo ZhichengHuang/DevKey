@@ -6,6 +6,23 @@ use sha2::{Digest, Sha256};
 pub const SCHEME: &str = "devkey-pair";
 const PREFIX: &str = "devkey-pair://mac/v1/";
 
+/// Map an actual configured service name to its wire mode. "system"
+/// itself is a mode label, never a valid network or launchd target.
+pub fn system_service(service: &str) -> Option<bool> {
+    match service {
+        "preview" => Some(false),
+        "network-only" => Some(true),
+        s if s.starts_with("devkey.test.")
+            && (13..=90).contains(&s.len())
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) =>
+        {
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pairing {
     host: String,

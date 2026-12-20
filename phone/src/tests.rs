@@ -581,6 +581,7 @@ pub(super) mod reader {
         ensure!(ENABLED.get(), "Requires iPhone");
         assert!(if decision {
             input.starts_with(b"devkey.alerts.v1\n")
+                || input.starts_with(b"devkey.lock-alert.v1\n")
                 || ["deny", "once", "revoke", devkey_protocol::NETWORK_ROUNDS]
                     .iter()
                     .any(|action| {
@@ -701,6 +702,8 @@ pub(super) mod reader {
         let server = Arc::new(Mutex::new((manager, Vec::<String>::new())));
         let state = server.clone();
         let identity = wire::Identity::load(&[seed; 32])?;
+        let challenge = random();
+        let armed = std::sync::OnceLock::new();
         let handler: StubHandler = Arc::new(move |req, reply| {
             assert!(!req.follow_redirects);
             assert_eq!(req.cache, HttpCache::NoStore);
@@ -727,6 +730,7 @@ pub(super) mod reader {
                     | receipt::NETWORK_QUERY
                     | devkey_protocol::NETWORK_ROUNDS
                     | devkey_protocol::alerts::ACTION
+                    | devkey_protocol::alerts::LOCK_ACTION
             ));
             let inbox = p.action == "inbox";
             let delayed = p.action == "once";
@@ -737,7 +741,15 @@ pub(super) mod reader {
                 p.action.as_str(),
                 receipt::QUERY | receipt::NETWORK_QUERY | receipt::RESTART_QUERY
             );
-            let mut result = match manager.phone(p, now()) {
+            let response = if p.action == devkey_protocol::alerts::LOCK_ACTION {
+                assert_eq!(hint, Some("absent"));
+                let nonce = manager.verify_lock_alert(&p, &challenge, now()).unwrap();
+                armed.set(nonce.clone()).unwrap();
+                Ok(json!({"nonce":nonce,"mac":manager.config.mac,"id":p.id,"armed":true}))
+            } else {
+                manager.phone(p, now())
+            };
+            let mut result = match response {
                 Ok(result) => result,
                 Err(e) if is_readback || (delayed && e.to_string() == "invalid signature") => {
                     let mut response = StubResponse::default();
@@ -749,6 +761,19 @@ pub(super) mod reader {
             };
             if inbox && let Some(hint) = hint {
                 result["screenLockHint"] = json!(hint);
+                if hint == "absent"
+                    && result["alerts"]["until"]
+                        .as_u64()
+                        .is_some_and(|t| t > now())
+                {
+                    match armed.get() {
+                        Some(nonce) if result["alerts"]["nonce"] == nonce.as_str() => {
+                            result["lockAlertArmed"] = json!(true)
+                        }
+                        None => result["lockAlertChallenge"] = json!(challenge),
+                        _ => (),
+                    }
+                }
             }
             let mut res = StubResponse::default();
             res.status = 200;
@@ -778,6 +803,75 @@ pub(super) mod reader {
         app.first_render().unwrap();
         app.pause_clock().unwrap();
         Ok((app, network))
+    }
+
+    #[component]
+    fn DelayedLockNotice() -> impl IntoElement {
+        ENABLED.set(true);
+        view().flex_1().child(screen(Book::load())).child(
+            view()
+                .on_press(|| DELAY_SIGNATURE.set(true))
+                .child(text("delay-on-sign")),
+        )
+    }
+
+    #[test]
+    fn lock_notice_requires_active_enrollment_and_separate_phone_consent() -> Result<()> {
+        let (server, route) = mock_mac_with_hint(
+            MAC,
+            7,
+            None,
+            Duration::ZERO,
+            (0, Duration::ZERO),
+            Some("absent"),
+        )?;
+        let (mut app, network) = start_screen(
+            nsh_engine::Root::of::<DelayedLockNotice>(),
+            [("POST https://watch.example.org/devkey/v2".into(), route)],
+        )?;
+        let sender = devkey::alerts::Sender {
+            instance: random(),
+            topic: "test.example.devkey".into(),
+            environment: "development".into(),
+        };
+        assert!(
+            server
+                .lock()
+                .unwrap()
+                .0
+                .poll_reminder(sender, now(), false, true, None)?
+                .is_null()
+        );
+        let arm = "本次共享锁屏时提醒一次";
+        app.press("连接设置").unwrap();
+        app.wait_for(arm).unwrap();
+        app.press(arm).unwrap();
+        app.wait_for("请先开启审批提醒，再为本次共享登记锁屏提醒。")
+            .unwrap();
+        app.press("开启提醒 · 最长 8 小时").unwrap();
+        app.wait_for("已登记此 Mac 的提醒，最长 8 小时。收到后请手动刷新申请。")
+            .unwrap();
+        let count = network.requests().len();
+        app.press("delay-on-sign").unwrap();
+        app.press(arm).unwrap();
+        app.wait_for("未确认提醒设置，请检查连接并查询提醒状态。")
+            .unwrap();
+        assert_eq!(network.requests().len(), count + 1);
+        app.press(arm).unwrap();
+        app.wait_for("已开启本次共享的锁屏提醒，最多一次。收到后请手动刷新。")
+            .unwrap();
+        app.press("查询提醒状态").unwrap();
+        app.wait_for("已登记审批提醒，本次共享的锁屏提醒尚未发送。")
+            .unwrap();
+        app.press(arm).unwrap();
+        app.wait_for("本次共享已开启一次提醒，无需重复登记。")
+            .unwrap();
+        assert_eq!(network.requests().len(), count + 5);
+        app.press("关闭此 Mac 的提醒").unwrap();
+        app.wait_for("已关闭此 Mac 的提醒。已发出的通知仍可能到达。")
+            .unwrap();
+        assert_eq!(server.lock().unwrap().0.snapshot()["grants"], json!([]));
+        Ok(())
     }
 
     #[test]

@@ -5,11 +5,7 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::Value;
 
 pub fn mode_matches(system: bool, mode: &str) -> bool {
-    if system {
-        mode == "network-only" || mode.starts_with("devkey.test.")
-    } else {
-        mode == "preview"
-    }
+    devkey_protocol::pairing::system_service(mode) == Some(system)
 }
 
 pub fn build(system: bool, host: &str, code: &str, state: &Value) -> Result<Pairing, String> {

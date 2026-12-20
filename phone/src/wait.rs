@@ -275,6 +275,8 @@ mod tests {
                             Ok(Inbox {
                                 alerts: None,
                                 lock_hint: None,
+                                lock_alert_armed: false,
+                                lock_alert_challenge: None,
                                 paused: vec![],
                                 mac: "fixture".into(),
                                 service: "preview".into(),

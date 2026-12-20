@@ -1894,7 +1894,65 @@ fn cli_stop_requires_a_clear_journal_even_after_a_clean_response() {
 
 #[test]
 fn lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected() {
-    use std::os::unix::net::UnixStream;
+    lock_fixture(|_home, mac, _reader, approver, post, inbox, sock| {
+        use std::os::unix::net::UnixStream;
+        let state = inbox();
+        assert!(state.get("screenLockHint").is_none());
+        let mut peer = BufReader::new(UnixStream::connect(sock).unwrap());
+        let mut send = |v: Value| {
+            writeln!(peer.get_mut(), "{v}").unwrap();
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let hint = json!({"kind":"lock-hint","locked":true});
+        assert!(send(hint.clone()).get("error").is_some());
+        let begin =
+            json!({"kind":"begin-lock-hint","service":"preview","phoneId":state["phoneId"]});
+        assert_eq!(send(begin)["result"]["accepted"], true);
+        assert!(inbox().get("screenLockHint").is_none());
+        assert_eq!(send(hint)["result"]["accepted"], true);
+        let signed_read = inbox();
+        assert_eq!(signed_read["screenLockHint"], "locked");
+        assert_eq!(signed_read["grants"], state["grants"]);
+        assert!(
+            send(json!({"kind":"status"}))["result"]
+                .get("screenLockHint")
+                .is_none()
+        );
+        let nonce = format!("{}:{}", now(), random());
+        post(
+            &signed(
+                approver,
+                "inbox",
+                &nonce,
+                &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+            ),
+            403,
+        );
+        assert_eq!(
+            send(json!({"kind":"lock-hint","locked":false}))["result"]["accepted"],
+            true
+        );
+        let absent = inbox();
+        assert_eq!(absent["screenLockHint"], "absent");
+        assert_eq!(absent.to_string().len(), signed_read.to_string().len());
+        drop(peer);
+        wait_for(|| inbox().get("screenLockHint").is_none());
+    });
+}
+
+fn lock_fixture(
+    test: impl FnOnce(
+        &Home,
+        &str,
+        &SigningKey,
+        &SigningKey,
+        &dyn Fn(&Value, u16) -> Value,
+        &dyn Fn() -> Value,
+        &std::path::Path,
+    ),
+) {
     let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
     let make_key = || SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
     let reader = make_key();
@@ -1930,46 +1988,117 @@ fn lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected() {
         )
     };
 
-    let state = inbox();
-    assert!(state.get("screenLockHint").is_none());
-    let mut peer = BufReader::new(UnixStream::connect(&sock).unwrap());
-    let mut send = |v: Value| {
-        writeln!(peer.get_mut(), "{v}").unwrap();
-        let mut line = String::new();
-        peer.read_line(&mut line).unwrap();
-        serde_json::from_str::<Value>(&line).unwrap()
-    };
-    let hint = json!({"kind":"lock-hint","locked":true});
-    assert!(send(hint.clone()).get("error").is_some());
-    let begin = json!({"kind":"begin-lock-hint","service":"preview","phoneId":state["phoneId"]});
-    assert_eq!(send(begin)["result"]["accepted"], true);
-    assert!(inbox().get("screenLockHint").is_none());
-    assert_eq!(send(hint)["result"]["accepted"], true);
-    let signed_read = inbox();
-    assert_eq!(signed_read["screenLockHint"], "locked");
-    assert_eq!(signed_read["grants"], state["grants"]);
-    assert!(
-        send(json!({"kind":"status"}))["result"]
-            .get("screenLockHint")
-            .is_none()
-    );
-    let nonce = format!("{}:{}", now(), random());
-    post(
-        &signed(
-            &approver,
-            "inbox",
-            &nonce,
-            &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
-        ),
-        403,
-    );
-    assert_eq!(
-        send(json!({"kind":"lock-hint","locked":false}))["result"]["accepted"],
-        true
-    );
-    let absent = inbox();
-    assert_eq!(absent["screenLockHint"], "absent");
-    assert_eq!(absent.to_string().len(), signed_read.to_string().len());
-    drop(peer);
-    wait_for(|| inbox().get("screenLockHint").is_none());
+    test(&home, mac, &reader, &approver, &post, &inbox, &sock);
+}
+
+#[test]
+fn lock_notice_requires_both_opt_ins_and_is_spent_before_delivery() {
+    use devkey_protocol::alerts::{ACTION, LOCK_ACTION, Offer};
+    use std::os::unix::net::UnixStream;
+    lock_fixture(|home, mac, reader, approver, post, inbox, sock| {
+        let session = || {
+            let mut peer = BufReader::new(UnixStream::connect(sock).unwrap());
+            move |v: Value| {
+                writeln!(peer.get_mut(), "{v}").unwrap();
+                let mut line = String::new();
+                peer.read_line(&mut line).unwrap();
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                assert!(reply.get("result").is_some());
+                reply["result"].clone()
+            }
+        };
+        let mut poll = session();
+        let sender =
+            json!({"instance":random(),"topic":"org.example.test","environment":"development"});
+        let mut legacy = session();
+        let mut old_sender = || legacy(json!({"kind":"reminder-desktop","sender":sender}));
+        let mut next =
+            || poll(json!({"kind":"reminder-desktop","noticeVersion":1,"sender":sender}));
+        assert_eq!(old_sender()["enrolled"], false);
+        let token = "fb".repeat(32);
+        let register = |token: &str| {
+            let offer: Offer = serde_json::from_value(inbox()["alerts"].clone()).unwrap();
+            let id = format!("{}:{token}", now());
+            post(
+                &signed(approver, ACTION, &id, &offer.message(mac, &id).unwrap()),
+                200,
+            );
+        };
+        register(&token);
+        let state = inbox();
+        assert!(state.get("lockAlertChallenge").is_none());
+        let sample = |locked| json!({"kind":"lock-hint","locked":locked});
+        let share = |kind: &str| {
+            let mut send = session();
+            assert_eq!(
+                send(json!({"kind":kind,"service":"preview","phoneId":state["phoneId"]}))["accepted"],
+                true
+            );
+            send(sample(false));
+            send
+        };
+        let quiet = share("begin-lock-hint");
+        assert!(inbox().get("lockAlertChallenge").is_none());
+        drop(quiet);
+        wait_for(|| inbox().get("screenLockHint").is_none());
+        let mut send = share("begin-lock-hint-alert");
+        assert!(inbox().get("lockAlertChallenge").is_none());
+        assert_eq!(next()["enrolled"], true);
+        let ask = |key: &SigningKey, at: u64| {
+            let view = inbox();
+            let offer: Offer = serde_json::from_value(view["alerts"].clone()).unwrap();
+            let session = view["lockAlertChallenge"].as_str().unwrap();
+            let id = format!("{at}:{session}");
+            signed(
+                key,
+                LOCK_ACTION,
+                &id,
+                &offer.lock_message(mac, &id).unwrap(),
+            )
+        };
+        post(&ask(reader, now()), 403);
+        post(&ask(approver, now() - 35), 403);
+        let stale = ask(approver, now());
+        assert_eq!(old_sender()["enrolled"], true);
+        post(&stale, 403);
+        assert_eq!(next()["enrolled"], true);
+        drop(send);
+        wait_for(|| inbox().get("screenLockHint").is_none());
+        send = share("begin-lock-hint-alert");
+        post(&stale, 403);
+        let current = ask(approver, now());
+        send(sample(true));
+        post(&current, 403);
+        send(sample(false));
+        assert_eq!(post(&current, 200)["armed"], true);
+        post(&current, 403);
+        assert_eq!(inbox()["lockAlertArmed"], true);
+        send(sample(true));
+        assert!(next()["delivery"].is_null());
+        send(sample(false));
+        assert!(next()["delivery"].is_null());
+        send(sample(true));
+        sleep(Duration::from_millis(2050));
+        send(sample(true));
+        let notice = next();
+        assert_eq!(notice["delivery"]["token"], token);
+        assert_eq!(notice["delivery"]["notice"], true);
+        assert_eq!(notice["delivery"].as_object().unwrap().len(), 3);
+        assert!(next()["delivery"].is_null());
+        assert!(inbox().get("lockAlertArmed").is_none());
+        assert!(inbox().get("lockAlertChallenge").is_none());
+        assert_eq!(inbox()["grants"], state["grants"]);
+        post(&current, 403);
+        drop(send);
+        wait_for(|| inbox().get("screenLockHint").is_none());
+        let _fresh = share("begin-lock-hint-alert");
+        let prior = ask(approver, now());
+        register("off");
+        post(&prior, 403);
+        register(&token);
+        post(&prior, 403);
+        assert!(inbox().get("lockAlertArmed").is_none());
+        let log = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
+        assert!(!log.contains(&token) && !log.contains("lock-alert"));
+    });
 }

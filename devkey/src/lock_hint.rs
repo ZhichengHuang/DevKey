@@ -7,7 +7,15 @@ use std::time::Duration;
 const LIMIT: Duration = Duration::from_secs(900);
 const FRESH: Duration = Duration::from_secs(5);
 
+enum Alert {
+    Off,
+    Offered(String),
+    Armed(String),
+}
+
 struct Session {
+    alert: Alert,
+    locked_since: Option<Duration>,
     owner: String,
     start: Duration,
     last: Duration,
@@ -48,16 +56,30 @@ impl Publisher {
                 && state["recoveryRequired"] == false,
             "service not ready"
         );
-        if req["kind"] == "begin-lock-hint" {
+        let alert = req["kind"] == "begin-lock-hint-alert";
+        if req["kind"] == "begin-lock-hint" || alert {
+            let mode = match state["service"]
+                .as_str()
+                .and_then(devkey_protocol::pairing::system_service)
+            {
+                Some(true) => "system",
+                Some(false) => "preview",
+                None => anyhow::bail!("invalid service"),
+            };
             ensure!(
                 self.0.is_none()
                     && state["phoneId"].is_string()
-                    && matches!(state["service"].as_str(), Some("preview" | "system"))
                     && req
-                        == &json!({"kind":"begin-lock-hint","phoneId":state["phoneId"],"service":state["service"]}),
+                        == &json!({"kind":req["kind"],"phoneId":state["phoneId"],"service":mode}),
                 "cannot start lock hint"
             );
             self.0 = Some(Session {
+                alert: if alert {
+                    Alert::Offered(devkey::random())
+                } else {
+                    Alert::Off
+                },
+                locked_since: None,
                 owner: owner.into(),
                 start: at,
                 last: at,
@@ -76,14 +98,61 @@ impl Publisher {
             );
             // The desktop samples after the preceding acknowledgment. Bound
             // freshness by that earlier instant, including transport stalls.
+            if locked {
+                s.locked_since.get_or_insert(at);
+            } else {
+                s.locked_since = None;
+            }
             s.hint = Some((s.last, locked));
             s.last = at;
         }
         Ok(json!({"accepted":true}))
     }
 
+    // The signed request must match this Mac sharing window and the
+    // current registration. A second request never rearms a spent notice.
+    pub fn arm(
+        &mut self,
+        at: Duration,
+        verify: impl FnOnce(&str) -> Result<String>,
+    ) -> Result<String> {
+        self.expire(at);
+        let Some(s) = self.0.as_mut() else {
+            anyhow::bail!("no session")
+        };
+        let Alert::Offered(challenge) = &s.alert else {
+            anyhow::bail!("not offered")
+        };
+        ensure!(
+            matches!(s.hint,Some((time,false)) if at-time<FRESH),
+            "need fresh baseline"
+        );
+        let enrollment = verify(challenge)?;
+        s.alert = Alert::Armed(enrollment.clone());
+        Ok(enrollment)
+    }
+
+    pub fn eligible(&mut self, at: Duration) -> Option<&str> {
+        self.expire(at);
+        let s = self.0.as_ref()?;
+        if let Alert::Armed(nonce) = &s.alert
+            && let Some((time, true)) = s.hint
+            && at - time < FRESH
+            && s.last - s.locked_since? >= Duration::from_secs(2)
+        {
+            return Some(nonce);
+        }
+        None
+    }
+
+    pub fn spend(&mut self) {
+        if let Some(s) = &mut self.0 {
+            s.alert = Alert::Off;
+        }
+    }
+
     // Called only after a successful signed inbox read, before encryption.
-    pub fn attach(&mut self, inbox: &mut Value, at: Duration) {
+    pub fn attach(&mut self, inbox: &mut Value, at: Duration, notices: bool) {
         self.expire(at);
         if inbox["stopped"] != false
             || inbox["phoneRevoked"] != false
@@ -92,9 +161,19 @@ impl Publisher {
             self.0 = None;
             return;
         }
-        if let Some((start, locked)) = self.0.as_ref().and_then(|s| s.hint)
+        if let Some(s) = &self.0
+            && let Some((start, locked)) = s.hint
             && at - start < FRESH
         {
+            if notices && inbox["alerts"]["until"].as_u64().is_some_and(|t| t > 0) {
+                match &s.alert {
+                    Alert::Offered(challenge) => inbox["lockAlertChallenge"] = json!(challenge),
+                    Alert::Armed(nonce) if inbox["alerts"]["nonce"] == nonce.as_str() => {
+                        inbox["lockAlertArmed"] = json!(true);
+                    }
+                    _ => (),
+                }
+            }
             // Equal-length values avoid disclosing the bit via packet length.
             inbox["screenLockHint"] = json!(if locked { "locked" } else { "absent" });
         }
@@ -106,15 +185,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lock_notice_requires_fresh_baseline_and_continuous_samples() {
+        let state = json!({"phoneId":"A","service":"network-only","phoneRevoked":false,"stopped":false,"recoveryRequired":false});
+        let begin = json!({"kind":"begin-lock-hint-alert","phoneId":"A","service":"system"});
+        let at = Duration::from_secs;
+        let mut p = Publisher::default();
+        p.accept("test", &begin, &state, at(0)).unwrap();
+        let sample = |p: &mut Publisher, t, locked: bool| {
+            p.accept(
+                "test",
+                &json!({"kind":"lock-hint","locked":locked}),
+                &state,
+                at(t),
+            )
+            .unwrap();
+        };
+        assert!(p.arm(at(0), |_| unreachable!()).is_err());
+        sample(&mut p, 3, false);
+        assert!(p.arm(at(5), |_| unreachable!()).is_err());
+        sample(&mut p, 5, false);
+        p.arm(at(5), |_| Ok("enrollment".into())).unwrap();
+        sample(&mut p, 6, true);
+        assert_eq!(p.eligible(at(8)), None); // elapsed time alone is insufficient
+        sample(&mut p, 8, false);
+        sample(&mut p, 9, true);
+        sample(&mut p, 10, true);
+        assert_eq!(p.eligible(at(10)), None);
+        sample(&mut p, 11, true);
+        assert_eq!(p.eligible(at(11)), Some("enrollment"));
+        assert_eq!(p.eligible(at(15)), None);
+        assert_eq!(p.eligible(at(16)), None);
+        assert!(p.0.is_none());
+    }
+
+    #[test]
+    fn lock_hint_accepts_only_the_matching_real_service_mode() {
+        for (service, expected) in [
+            ("network-only", Some("system")),
+            ("devkey.test.local-server", Some("system")),
+            ("preview", Some("preview")),
+            ("system", None),
+            ("devkey.test.", None),
+            ("devkey.test.a/b", None),
+            ("other", None),
+            ("", None),
+        ] {
+            let state = json!({"phoneId":"A","service":service,"phoneRevoked":false,"stopped":false,"recoveryRequired":false});
+            for mode in [
+                "preview",
+                "system",
+                "network-only",
+                "devkey.test.local-server",
+            ] {
+                let begin = json!({"kind":"begin-lock-hint","phoneId":"A","service":mode});
+                let accepted = Publisher::default()
+                    .accept("test", &begin, &state, Duration::ZERO)
+                    .is_ok();
+                assert_eq!(accepted, Some(mode) == expected, "{service}/{mode}");
+            }
+        }
+    }
+
+    #[test]
     fn lock_hint_requires_bound_live_publisher_and_never_extends_its_window() {
-        let state = json!({"phoneId":"A","service":"system","phoneRevoked":false,"stopped":false,"recoveryRequired":false});
+        let state = json!({"phoneId":"A","service":"network-only","phoneRevoked":false,"stopped":false,"recoveryRequired":false});
         let begin = json!({"kind":"begin-lock-hint","phoneId":"A","service":"system"});
         let hint = json!({"kind":"lock-hint","locked":true});
         let mut p = Publisher::default();
         let at = Duration::from_secs;
         let view = |p: &mut Publisher, t| {
             let mut v = state.clone();
-            p.attach(&mut v, at(t));
+            p.attach(&mut v, at(t), false);
             v["screenLockHint"].clone()
         };
         for (field, value) in [
@@ -148,7 +289,7 @@ mod tests {
             assert!(p.accept("a", &begin, &stale, at(1)).is_err());
             p.accept("a", &begin, &state, at(1)).unwrap();
             p.accept("a", &hint, &state, at(1)).unwrap();
-            p.attach(&mut stale, at(2));
+            p.attach(&mut stale, at(2), false);
             assert!(stale.get("screenLockHint").is_none());
             assert!(view(&mut p, 2).is_null());
         }

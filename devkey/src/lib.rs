@@ -113,14 +113,7 @@ impl Config {
             "invalid Mac, project or UID"
         );
         ensure!(
-            label(&self.service)
-                && if system {
-                    !self.restart_enabled()
-                        || (self.service.starts_with("devkey.test.")
-                            && self.service.len() > "devkey.test.".len())
-                } else {
-                    self.service == "preview"
-                },
+            devkey_protocol::pairing::system_service(&self.service) == Some(system),
             "invalid service"
         );
         ensure!(

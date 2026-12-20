@@ -1732,6 +1732,42 @@ mod alerts {
         }
     }
     #[test]
+    fn lock_notice_yields_to_grants_and_cannot_follow_a_new_registration() {
+        let (mut m, s, t) = setup(Fake::default());
+        let client = random();
+        let token = "deadbeef";
+        let poll = |m: &mut Manager<Fake>, at, enrollment: &str| {
+            m.poll_reminder(sender(&client), at, false, true, Some(enrollment))
+                .unwrap()
+        };
+        assert!(poll(&mut m, t, "").is_null());
+        let first = offer(&mut m, t);
+        m.phone(change(&first, &s.mac, t, token, 2), t).unwrap();
+        let active = offer(&mut m, t);
+        assert_eq!(
+            poll(&mut m, t, &active.nonce),
+            json!({"token":token,"until":s.deadline})
+        );
+        assert!(poll(&mut m, t + 9, &active.nonce).is_null());
+        assert_eq!(
+            poll(&mut m, t + 10, &active.nonce),
+            json!({"token":token,"until":t+18,"notice":true})
+        );
+        m.phone(change(&active, &s.mac, t + 11, "off", 2), t + 11)
+            .unwrap();
+        assert!(poll(&mut m, t + 20, &active.nonce).is_null());
+        let off = offer(&mut m, t + 20);
+        m.phone(change(&off, &s.mac, t + 20, token, 2), t + 20)
+            .unwrap();
+        assert_eq!(
+            poll(&mut m, t + 20, &active.nonce),
+            json!({"token":token,"until":s.deadline})
+        );
+        assert!(poll(&mut m, t + 30, &active.nonce).is_null());
+        assert_eq!(m.snapshot()["grants"][0]["state"], "waiting");
+    }
+
+    #[test]
     fn registration_requires_fresh_approval_and_never_leaks_to_status_or_codex() {
         let (mut m, s, t) = setup(Fake::default());
         let client = random();

@@ -125,17 +125,10 @@ impl Book {
         self.check(host, code)?;
         let (_, id, _) = connection(host, code)?;
         ensure!(inbox.mac == id, "Mac unavailable");
-        let mode = match inbox.service.as_str() {
-            "preview" => Mode::Preview,
-            "network-only" => Mode::System,
-            s if s.starts_with("devkey.test.")
-                && (13..=90).contains(&s.len())
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
-            {
-                Mode::System
-            }
-            _ => anyhow::bail!("invalid service"),
+        let mode = match devkey_protocol::pairing::system_service(&inbox.service) {
+            Some(false) => Mode::Preview,
+            Some(true) => Mode::System,
+            None => anyhow::bail!("invalid service"),
         };
         if let Some(old) = self.selected(host, code).and_then(|site| site.mode) {
             ensure!(mode == old, "service mode changed");
@@ -265,6 +258,8 @@ mod tests {
         Inbox {
             alerts: None,
             lock_hint: None,
+            lock_alert_armed: false,
+            lock_alert_challenge: None,
             mac: mac.clone(),
             service: if preview { "preview" } else { "network-only" }.into(),
             stopped: false,

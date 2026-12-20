@@ -55,3 +55,30 @@ impl Offer {
         ))
     }
 }
+
+/// Optional one-shot consent for a *current* desktop sharing session.
+/// Never registers a token, changes the offer or extends a deadline.
+pub const LOCK_ACTION: &str = "lock-alert-v1";
+
+impl Offer {
+    pub fn lock_message(&self, mac: &str, id: &str) -> Result<String> {
+        let (time, session) = id
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("missing session"))?;
+        let uuid =
+            |s: &str| uuid::Uuid::parse_str(s).is_ok_and(|u| !u.is_nil() && u.to_string() == s);
+        let sent = time.parse::<u64>()?;
+        ensure!(
+            self.valid()
+                && uuid(mac)
+                && uuid(session)
+                && sent.to_string() == time
+                && sent < self.until,
+            "invalid lock reminder"
+        );
+        Ok(format!(
+            "devkey.lock-alert.v1\n{mac}\n{}\n{}\n{}\n{}\n{id}",
+            self.nonce, self.topic, self.environment, self.until
+        ))
+    }
+}

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use devkey_protocol::{
     Phone,
-    alerts::{ACTION, LIFETIME},
+    alerts::{ACTION, LIFETIME, LOCK_ACTION},
 };
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
@@ -26,6 +26,7 @@ mod ios {
 #[derive(Clone, Copy)]
 enum Action {
     Check,
+    LockOnce,
     Enable,
     Disable,
 }
@@ -50,11 +51,62 @@ async fn exchange(site: Site, book: Book, action: Action) -> Result<&'static str
     ensure!(offer.valid(), "unexpected offer");
     let enable = match action {
         Action::Check => {
-            return Ok(if offer.until > now() {
+            return Ok(if offer.until > now() && inbox.lock_alert_armed {
+                "已登记审批提醒，本次共享的锁屏提醒尚未发送。"
+            } else if offer.until > now() {
                 "已登记提醒，实际送达取决于 Apple 和设备设置。"
             } else {
                 "Mac 发送进程在线，尚未登记提醒。"
             });
+        }
+        Action::LockOnce => {
+            let at = now();
+            if offer.until <= at {
+                return Ok("请先开启审批提醒，再为本次共享登记锁屏提醒。");
+            }
+            if inbox.lock_alert_armed {
+                return Ok("本次共享已开启一次提醒，无需重复登记。");
+            }
+            let Some(challenge) = inbox.lock_alert_challenge else {
+                return Ok(
+                    "请在 Mac 核对手机后选择「共享 15 分钟并允许一次提醒」。每次共享最多提醒一次。",
+                );
+            };
+            if inbox.lock_hint != Some(crate::ScreenLockHint::NoLockSignal) {
+                return Ok("请先核对原桌面，在 Mac 锁屏前开启本次提醒。");
+            }
+            let active = || lifecycle() == nsh_core::platform::Lifecycle::Active;
+            verify()?;
+            ensure!(active(), "inactive");
+            let id = format!("{at}:{challenge}");
+            let message = offer.lock_message(&mac, &id)?;
+            let started = nsh_core::time::now();
+            let signature = B64.encode(enclave::sign(true, message.as_bytes())?);
+            verify()?;
+            let after = now();
+            ensure!(
+                active()
+                    && (at..=at + 30).contains(&after)
+                    && after < offer.until
+                    && nsh_core::time::now() < started + Duration::from_secs(30),
+                "stale signature"
+            );
+            let signed = Phone {
+                action: LOCK_ACTION.into(),
+                id,
+                signature,
+            };
+            let reply: serde_json::Value = serde_json::from_str(&send(url, &pin, &signed).await?)?;
+            verify()?;
+            ensure!(
+                active()
+                    && reply["mac"] == mac
+                    && reply["id"] == signed.id
+                    && reply["nonce"] == offer.nonce
+                    && reply["armed"] == true,
+                "unexpected acknowledgment"
+            );
+            return Ok("已开启本次共享的锁屏提醒，最多一次。收到后请手动刷新。");
         }
         Action::Enable => true,
         Action::Disable => false,
@@ -135,5 +187,7 @@ pub(super) fn panel(
         .child(text("仅限自己的 Mac。开启会将 Apple 设备令牌加密发给此 Mac，由它向 Apple 发送通用提醒。通知不能批准操作。").text_color(move||theme().muted_foreground))
         .child(control("查询提醒状态",Action::Check))
         .child(control("开启提醒 · 最长 8 小时",Action::Enable))
+        .child(text("锁屏提醒仅在本次共享期间有效。Apple 会收到通用通知和发送时间。").text_color(move||theme().muted_foreground))
+        .child(control("本次共享锁屏时提醒一次",Action::LockOnce))
         .child(control("关闭此 Mac 的提醒",Action::Disable))
 }

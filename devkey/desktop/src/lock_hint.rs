@@ -22,10 +22,15 @@ fn accepted(peer: &mut BufReader<UnixStream>, request: Value) -> Option<()> {
     .then_some(())
 }
 
-fn publish(
-    stream: UnixStream,
+struct Target {
     system: bool,
     phone: String,
+    alert: bool,
+}
+
+fn publish(
+    stream: UnixStream,
+    target: Target,
     mut sample: impl FnMut() -> Option<(u32, bool)>,
     ready: Sender<()>,
     stop: Receiver<()>,
@@ -40,10 +45,15 @@ fn publish(
         .ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
     let mut peer = BufReader::new(stream);
-    let service = if system { "system" } else { "preview" };
+    let service = if target.system { "system" } else { "preview" };
+    let kind = if target.alert {
+        "begin-lock-hint-alert"
+    } else {
+        "begin-lock-hint"
+    };
     accepted(
         &mut peer,
-        json!({"kind":"begin-lock-hint","phoneId":phone,"service":service}),
+        json!({"kind":kind,"phoneId":target.phone,"service":service}),
     )?;
     let mut first = true;
     while matches!(stop.try_recv(), Err(TryRecvError::Empty)) && start.elapsed() < LIMIT {
@@ -72,7 +82,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(system: bool, phone: String) -> Option<Self> {
+    fn start(target: Target) -> Option<Self> {
         if cfg!(test) || !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return None;
         }
@@ -81,7 +91,7 @@ impl Worker {
         if uid == 0 || uid != effective {
             return None;
         }
-        let path = crate::home(system)?.join("control.sock");
+        let path = crate::home(target.system)?.join("control.sock");
         let (cancel, stop) = mpsc::channel();
         let (ready, rx) = mpsc::channel();
         std::thread::Builder::new()
@@ -89,8 +99,7 @@ impl Worker {
                 if let Ok(stream) = UnixStream::connect(path) {
                     publish(
                         stream,
-                        system,
-                        phone,
+                        target,
                         || crate::console::current(uid),
                         ready,
                         stop,
@@ -119,6 +128,7 @@ enum State {
 pub(crate) struct Control {
     worker: Stored<Option<Worker>>,
     state: Signal<State>,
+    alert: Signal<bool>,
 }
 
 impl Control {
@@ -126,6 +136,7 @@ impl Control {
         let this = Self {
             worker: stored(None),
             state: signal(State::Off),
+            alert: signal(false),
         };
         set_interval(Duration::from_millis(500), move || {
             let result = this.worker.with(|w| w.as_ref().map(|x| x.ready.try_recv()));
@@ -160,7 +171,11 @@ impl Control {
                     .gap_2()
                     .child(text(move || {
                         if self.state.get() == State::Sharing {
-                            "正在向配对手机共享锁屏提示 · 最长 15 分钟"
+                            if self.alert.get() {
+                                "共享中 · 最长 15 分钟。请在 iPhone 单独开启本次锁屏提醒。"
+                            } else {
+                                "正在向配对手机共享锁屏提示 · 最长 15 分钟"
+                            }
                         } else {
                             "正在核对锁屏提示接收方…"
                         }
@@ -183,12 +198,17 @@ impl Control {
         busy: Signal<bool>,
         phone: Signal<String>,
     ) -> impl IntoElement {
-        let start = move || {
+        let start = move |alert: bool| {
             let id = phone.get();
             if busy.get() || self.active() || id.is_empty() {
                 return;
             }
-            if let Some(w) = Worker::start(system.get(), id) {
+            if let Some(w) = Worker::start(Target {
+                system: system.get(),
+                phone: id,
+                alert,
+            }) {
+                self.alert.set(alert);
                 self.worker.replace(Some(w));
                 self.state.set(State::Starting);
             } else {
@@ -208,8 +228,21 @@ impl Control {
                         .bg(move || theme().secondary)
                         .rounded(px(9.))
                         .disabled(move || busy.get())
-                        .on_press(start)
+                        .on_press(move || start(false))
                         .child(text("向此手机共享锁屏提示 15 分钟")),
+                )
+                .child(
+                    text("也可允许配对手机为本次共享开启一次通用推送。需另行登记审批提醒。")
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    button()
+                        .p_2()
+                        .bg(move || theme().secondary)
+                        .rounded(px(9.))
+                        .disabled(move || busy.get())
+                        .on_press(move || start(true))
+                        .child(text("共享 15 分钟并允许一次提醒")),
                 )
         };
         let message = move || match self.state.get() {
@@ -242,8 +275,11 @@ mod tests {
             let mut samples = [(51, false), (51, true), (51, false), (52, true)].into_iter();
             publish(
                 a,
-                true,
-                "A".into(),
+                Target {
+                    system: true,
+                    phone: "A".into(),
+                    alert: false,
+                },
                 || samples.next(),
                 ready,
                 receiver,
@@ -294,20 +330,23 @@ mod tests {
             >()))
             .unwrap();
         let start = "向此手机共享锁屏提示 15 分钟";
+        let notice = "共享 15 分钟并允许一次提醒";
         let stop = "停止共享锁屏提示";
         app.wait_for("pair").unwrap();
-        assert!(!app.shows(start) && !app.shows(stop));
+        assert!(!app.shows(start) && !app.shows(stop) && !app.shows(notice));
         app.press("pair").unwrap();
         app.wait_for(start).unwrap();
+        app.wait_for(notice).unwrap();
         assert!(!app.shows(stop));
         app.press(start).unwrap();
         app.wait_for("锁屏提示共享已到期或中断。请检查当前用户、服务和手机指纹。")
             .unwrap();
         app.press("active").unwrap();
         app.wait_for(stop).unwrap();
-        assert!(!app.shows(start));
+        assert!(!app.shows(start) && !app.shows(notice));
         app.press(stop).unwrap();
         app.wait_for(start).unwrap();
+        app.wait_for(notice).unwrap();
         assert!(!app.shows(stop));
     }
 }
