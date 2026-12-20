@@ -24,21 +24,29 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
   const state=()=>db.prepare("SELECT opened,closed,uses,ticket FROM catalog_windows WHERE owner=? AND device=? AND resource=?")
     .bind(owner,device,resource).first();
   async function sign(step){
+    const pin=execFileSync(cli,["cloud-pin",owner,device],{
+      input:JSON.stringify({site,target}),encoding:"utf8",timeout:4000
+    }).trim();
+    assert.equal(pin,"dc1-"+hash(["devkey.cloud.client.v1",resource,owner,device,""].join("\0")));
     const proc=spawn(ui,["account::invitations::tests::invitation_with_worker","--exact","--ignored","--nocapture"],
-      {env:{...process.env,DEVKEY_TEST_INVITE_STEP:step,DEVKEY_TEST_INVITE_DEVICE:device,DEVKEY_TEST_USES:String(uses)},stdio:["pipe","pipe","ignore"],timeout:15000});
+      {env:{...process.env,DEVKEY_TEST_DEVICE_PIN:pin,DEVKEY_TEST_INVITE_STEP:step,DEVKEY_TEST_INVITE_DEVICE:device,DEVKEY_TEST_USES:String(uses)},stdio:["pipe","pipe","ignore"],timeout:15000});
     const done=once(proc,"close");
-    let n=0;
+    const expected=step==="open"?["initial","page","detail","status","signature"]:["initial","status","signature"];
     try{
       for await(const line of createInterface({input:proc.stdout})){
         if(!line.startsWith("POST_INVITE="))continue;
         const q=JSON.parse(line.slice("POST_INVITE=".length));
-        n++;
-        if(n===1)assert.deepEqual(q,{});
-        if(n===2){
+        assert(!line.includes(pin));
+        const phase=expected.shift();
+        assert(phase);
+        if(phase==="initial")assert.deepEqual(q,{});
+        if(phase==="page")assert.deepEqual(q,{devices_after:""});
+        if(phase==="detail")assert.deepEqual(q,{lookup:invitation.invite});
+        if(phase==="status"){
           assert.deepEqual(q,{window_for:invitation.invite,device});
           await reject("invite",q,foreign);
         }
-        if(n===3){
+        if(phase==="signature"){
           assert.deepEqual(q.change,step==="open"?"open":{stop:opened});
           assert.equal(q.resource,resource);
           assert.equal(q.device,device);
@@ -52,21 +60,24 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
         const data=JSON.parse(result.body);
         assert.equal(data.owner,owner);
         assert.equal(data.session_id,session_id);
-        if(n===1){
+        if(phase==="page"){
+          assert.deepEqual(data.devices.map(r=>r.device),[device]);
+          assert.deepEqual(data.target,target);
+        }else if(phase==="initial"||phase==="detail"){
           assert.equal(data.current.device,device);
           assert.deepEqual(data.target,target);
         }else{
           assert.equal(data.device,device);
           assert.equal(data.invite,invitation.invite);
           assert.equal(data.resource,resource);
-          assert.equal(data.opened,(step==="open")===(n===3)?opened:0);
-          assert.equal(data.uses,n===2&&step==="stop"?uses:0);
+          assert.equal(data.opened,(step==="open")===(phase==="signature")?opened:0);
+          assert.equal(data.uses,phase==="status"&&step==="stop"?uses:0);
         }
-        if(n===3)await reject("invite",q,secret);
+        if(phase==="signature")await reject("invite",q,secret);
         proc.stdin.write(result.body.toString("utf8")+"\n");
       }
       assert.equal((await done)[0],0);
-      assert.equal(n,3);
+      assert.equal(expected.length,0);
     }finally{
       proc.stdin.end();
       if(proc.exitCode===null)proc.kill();
@@ -78,6 +89,7 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
     async open(id){
       device=id;
       await sign("open");
+      console.log("Verified CLI fingerprint and local invitation selection before window approval.");
       assert.deepEqual(await state(),{opened,closed:0,uses:0,ticket:null});
       console.log("Verified phone confirmation, session binding and window signature separation.");
     },

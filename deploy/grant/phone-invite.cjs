@@ -40,9 +40,9 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
   assert.deepEqual((await post(first)).devices,[]);
   let code,invite,head,cursor;
   const transcript=[];
-  async function act(step,device=""){
+  async function act(step,device="",pin=""){
     const child=spawn(ui,["account::invitations::tests::invitation_with_worker","--exact","--ignored","--nocapture"],
-      {env:{...process.env,DEVKEY_TEST_INVITE_STEP:step,DEVKEY_TEST_INVITE_DEVICE:device},
+      {env:{...process.env,DEVKEY_TEST_INVITE_STEP:step,DEVKEY_TEST_INVITE_DEVICE:device,DEVKEY_TEST_DEVICE_PIN:pin},
        stdio:["pipe","pipe","ignore"],timeout:15000});
     const done=once(child,"close");
     const changes=[];
@@ -54,6 +54,7 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
           continue;
         }
         if(!line.startsWith("POST_INVITE="))continue;
+        if(pin)assert(!line.includes(pin));
         const q=JSON.parse(line.slice("POST_INVITE=".length));
         if(q.change){
           assert.equal(q.resource,resource);
@@ -118,7 +119,7 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
   assert(transcript.every(line=>!line.includes(seed)));
   const check="SELECT state,device FROM catalog_invites WHERE invite='"+invite+"'";
   assert.equal((await post({lookup:invite})).state,"pending");
-  return {seed,code:code+"\n",check,withdraw:async device=>{
+  return {seed,code:code+"\n",check,withdraw:async (device,pin)=>{
     const redeemed=await post({lookup:invite});
     assert.equal(redeemed.device,device);
     // Four same-second invitations occupy page one. Add two more
@@ -144,7 +145,9 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
       }
     }
     head.sort().reverse();
-    await act("revoke",device);
+    assert.equal(pin,"dc1-"+hash(["devkey.cloud.client.v1",resource,owner,device,""].join("\0")));
+    await act("revoke",device,pin);
+    console.log("Verified local fingerprint filtering across invitation pages before revocation.");
     const last=await post({devices_after:cursor});
     assert.equal(last.devices[0].state,"revoked");
     assert.equal(last.devices[0].device,device);

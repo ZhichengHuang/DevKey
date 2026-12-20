@@ -255,6 +255,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       account::grants::tests::locator::catalog_link_is_bound_to_the_active_account_before_any_network_request \
       account::grants::tests::locator::catalog_link_rechecks_the_full_request_before_display_and_signature \
       account::grants::tests::locator::catalog_link_requires_manual_confirmation_to_approve_or_deny \
+      account::invitations::tests::local_device_filter_never_sends_a_pin_or_falls_back_to_a_different_device \
+      account::invitations::tests::filtered_device_rechecks_the_selected_record_and_refuses_a_swapped_device \
       account::grants::tests::pinned::pinned_lookup_requires_both_fields_and_forgets_them_on_background \
       account::grants::tests::pinned::pinned_lookup_rejects_same_name_device_and_route_swaps_before_display \
       account::grants::tests::pinned::pinned_decision_checks_client_again_before_signing \
@@ -507,9 +509,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     grep -Fxq 'Verified pinned client before and after revocation: phone-invite' "$work/catalog-join.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: phone-invite' "$work/catalog-join.log"
     grep -Fxq 'Verified invitation isolation, expiry, cancellation, disabled accounts, concurrent redemption and revocation.' "$work/catalog-join.log"
+    grep -Fxq 'Verified local fingerprint filtering across invitation pages before revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified paged device history, tied timestamps, account and route isolation and older device revocation.' "$work/catalog-join.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --window | tee "$work/window.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: window' "$work/window.log"
+    grep -Fxq 'Verified CLI fingerprint and local invitation selection before window approval.' "$work/window.log"
     grep -Fxq 'Verified pinned MCP window status, cooldown and stop without spending.' "$work/window.log"
     grep -Fxq 'Verified signed early stop and retirement of the live catalog ticket.' "$work/window.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --codex-link | tee "$work/catalog-link.log"

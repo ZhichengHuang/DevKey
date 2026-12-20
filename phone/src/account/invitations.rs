@@ -1,5 +1,6 @@
 //! Only a confirmed iPhone action can mint or export a fresh code. No
 //! secret is displayed, saved, sent to the Worker, or put in a grant.
+mod filter;
 mod history;
 mod window;
 use super::*;
@@ -13,6 +14,7 @@ use devkey_cloud::{
     },
     sessions::session_id,
 };
+use filter::Filter;
 use nsh_core::platform::Lifecycle;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -26,6 +28,9 @@ pub(super) enum Step {
     Devices,
     More,
     Select(usize),
+    FindDevice,
+    ApplyFilter,
+    ClearFilter,
     InspectWindow,
     OpenWindow,
     EndWindow,
@@ -35,6 +40,7 @@ pub(super) enum Step {
 pub(super) struct Screen {
     overview: Overview,
     history: Option<Page>,
+    filter: Option<Filter>,
     window: Option<Info>,
     code: Option<Rc<Zeroizing<String>>>,
 }
@@ -51,11 +57,7 @@ impl Screen {
             t.issuer
         );
         if let Some(page) = &self.history {
-            let note = if page.devices.is_empty() {
-                "暂无通过邀请登记的设备。"
-            } else {
-                "按邀请签发时间从新到旧。选择设备后会重新核对状态。"
-            };
+            let note = self.filter_note(page, site);
             return format!("{scope}\n邀请登记记录 · 仅当前目标\n{note}");
         }
         let Some(r) = &o.current else {
@@ -68,7 +70,7 @@ impl Screen {
                 "创建起 10 分钟内可用一次，仅本次页面可复制。持码者可抢先登记，关闭页面不会自动取消。"
             }
             State::Pending => "无法重新导出已发出的码。若原码丢失，请先取消再创建。",
-            State::Used => "已登记。请与客户端核对下方完整设备指纹。",
+            State::Used => "已登记。请核对完整设备编号和客户端指纹，同名环境可能有多台设备。",
             State::Revoked => "设备已撤销。请另行核对已签发令牌。",
             State::Cancelled => "登记码已取消。",
             State::Expired => "登记码已过期。",
@@ -76,7 +78,13 @@ impl Screen {
         let device = if r.device.is_empty() {
             String::new()
         } else {
-            format!("\n设备 {}", r.device)
+            let verified = if self.filter.is_some() && self.visible(site, r) {
+                " · 已匹配原指纹"
+            } else {
+                ""
+            };
+            let pin = filter::fingerprint(site, o, r).unwrap_or_default();
+            format!("\n设备 {}\n客户端指纹{verified}\n{pin}", r.device)
         };
         let extra = self
             .window
@@ -88,7 +96,13 @@ impl Screen {
 
     fn permit(&self, step: Step) -> bool {
         if let Some(page) = &self.history {
+            let editing = matches!(self.filter, Some(Filter::Editing(_)));
+            if editing {
+                return matches!(step, Step::Close | Step::ApplyFilter | Step::ClearFilter);
+            }
             return match step {
+                Step::FindDevice => self.filter.is_none() && !page.devices.is_empty(),
+                Step::ClearFilter => self.filter.is_some(),
                 Step::Close | Step::Devices => true,
                 Step::More => page.more,
                 Step::Select(i) => i < page.devices.len(),
@@ -99,8 +113,12 @@ impl Screen {
         let state = r.map(|x| x.state);
         match step {
             Step::Devices => self.code.is_none(),
-            Step::More | Step::Select(_) => false,
-            Step::Create => state != Some(State::Pending),
+            Step::More
+            | Step::Select(_)
+            | Step::FindDevice
+            | Step::ApplyFilter
+            | Step::ClearFilter => false,
+            Step::Create => self.filter.is_none() && state != Some(State::Pending),
             Step::Copy => {
                 self.code.is_some()
                     && r.is_some_and(|x| {
@@ -293,7 +311,17 @@ impl Panel {
                     self.dismiss_grant();
                     return;
                 }
+                if !current.bound(&s) {
+                    self.dismiss_grant();
+                    self.info
+                        .set("无法核对原客户端，请重新查看登记设备。".into());
+                    return;
+                }
                 let step = match step {
+                    Step::FindDevice | Step::ApplyFilter | Step::ClearFilter => {
+                        self.edit_filter(current, step);
+                        return;
+                    }
                     Step::Devices | Step::More => {
                         self.browse(s, current, step == Step::More, epoch);
                         return;
@@ -309,6 +337,9 @@ impl Panel {
                         let Some(row) = page.devices.get(i) else {
                             return;
                         };
+                        if !current.visible(&s.origin, row) {
+                            return;
+                        }
                         current.overview.current = Some(row.clone());
                         Step::Check
                     }
@@ -427,12 +458,15 @@ impl Panel {
                 } else {
                     None
                 };
-                Ok::<_, anyhow::Error>(Screen {
+                let screen = Screen {
                     overview,
+                    filter: prior.and_then(|p| p.filter),
                     code,
                     history: None,
                     window: None,
-                })
+                };
+                ensure!(screen.bound(&s), "client mismatch");
+                Ok::<_, anyhow::Error>(screen)
             }
             .await;
             self.busy.set(false);
@@ -535,6 +569,18 @@ impl Panel {
                 "确认签名结束本次授权",
             ))
             .child(control(Step::Revoke, "撤销此登记设备", "确认签名撤销设备"))
+            .child(control(
+                Step::FindDevice,
+                "按原客户端指纹查找",
+                "按原客户端指纹查找",
+            ))
+            .child(self.filter_field(epoch))
+            .child(control(
+                Step::ApplyFilter,
+                "仅显示匹配设备",
+                "仅显示匹配设备",
+            ))
+            .child(control(Step::ClearFilter, "取消指纹筛选", "取消指纹筛选"))
             .child(self.device_rows(epoch))
             .child(control(Step::More, "查看更早的设备", "查看更早的设备"))
             .child(when(

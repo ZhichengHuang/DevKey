@@ -83,7 +83,7 @@ async function run(scenario){
     GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d},
     {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts-test"},ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102")},
       outboundService:()=>{throw Error("unexpected network call")}});
-  let calls=0,code,enrollment,gid,lookupLink,failed=false,deniedAfterRevocation=false;
+  let calls=0,code,enrollment,originalPin,gid,lookupLink,failed=false,deniedAfterRevocation=false;
   const gateway=worker(edge,{...shared,CATALOG_STATE:live?"account-pool":"pool-catalog",
     POOL_SIGNER_ED25519:signer.publicKey.export({format:"jwk"}).x,
     POOL_ALLOW_PAID:"false",POOL_ORIGIN:"test",[slot]:"only_synthetic_secret",
@@ -223,7 +223,7 @@ async function run(scenario){
           if(timed){
             await windowTest.stop();
           }else if(mobile){
-            await invitation.withdraw(enrollment.device);
+            await invitation.withdraw(enrollment.device,originalPin);
           }else if(scenario==="device"||invitation){
             const row=await db.prepare(deviceSql("revoke")).first();
             assert.equal(row.device,enrollment.device);
@@ -296,6 +296,7 @@ async function run(scenario){
               input:JSON.stringify({site,target}),encoding:"utf8",timeout:4000
             }).trim();
             assert.equal(pin,"dc1-"+hash(["devkey.cloud.client.v1",resource,owner,enrollment.device,""].join("\0")));
+            if(mobile)originalPin=pin;
             const useLink=["recover-normal","recover-deny","recover-mcp-http",
               "recover-mcp-read","recover-mcp-denied"].includes(scenario);
             if(useLink)assert(lookupLink);

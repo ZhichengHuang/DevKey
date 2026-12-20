@@ -4,7 +4,7 @@
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
-相对上述基线，上游增加了[同名环境和密钥保管提示](https://github.com/chekusu/shipkey/compare/5f0f7d6...3eba713)以及[iOS 产品申请链接定位](https://github.com/chekusu/shipkey-ios/compare/4833ccf...bb01b91)。DevKey 已支持[按编号查找云端模型申请](../deploy/grant/README.md#按编号查找待批申请)。对于同名环境的模型列表申请，还可[在手机上同时核对原客户端指纹](../deploy/grant/README.md#在-iphone-上同时核对客户端指纹)。DevKey 在云端安装计划提醒同名环境的身份风险，支持[核实原客户端](../deploy/grant/README.md#重建后核实原客户端)。尚无原版环境密钥的保存与替换、服务端别名检测和产品令牌链接互通。
+相对上述基线，上游增加了[同名环境和密钥保管提示](https://github.com/chekusu/shipkey/compare/5f0f7d6...3eba713)以及[iOS 产品申请链接定位](https://github.com/chekusu/shipkey-ios/compare/4833ccf...bb01b91)。DevKey 已支持[按编号查找云端模型申请](../deploy/grant/README.md#按编号查找待批申请)。对于同名环境的模型列表申请，还可[在手机上同时核对原客户端指纹](../deploy/grant/README.md#在-iphone-上同时核对客户端指纹)。iPhone 可[按原指纹筛选邀请登记设备](../deploy/grant/README.md#按原客户端指纹查找)，在开启五分钟模型列表授权或撤销前复核设备。DevKey 在云端安装计划提醒同名环境的身份风险，支持[核实原客户端](../deploy/grant/README.md#重建后核实原客户端)。尚无原版环境密钥的保存与替换、服务端别名检测和产品令牌链接互通。
 
 ## 从使用场景判断
 

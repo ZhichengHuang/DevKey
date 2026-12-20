@@ -148,6 +148,7 @@ fn wrong_session_origin_scope_and_expired_code_fail_closed() {
     let prior = Screen {
         overview: original.clone(),
         history: None,
+        filter: None,
         window: None,
         code: None,
     };
@@ -202,6 +203,19 @@ fn invitation_with_worker() {
             app.wait_for("查看环境授权").unwrap();
             let device = std::env::var("DEVKEY_TEST_INVITE_DEVICE").unwrap();
             assert!(app.screen().texts().join("").contains(&device));
+            if mode == "open" {
+                app.press("查看邀请登记设备").unwrap();
+                app.wait_for("按原客户端指纹查找").unwrap();
+                let pin = std::env::var("DEVKEY_TEST_DEVICE_PIN").unwrap();
+                apply_filter(&mut app, &pin);
+                let row = format!("查看设备 1 · 已登记\n{device}");
+                app.wait_for(&row).unwrap();
+                assert_eq!(net.requests().len(), 2);
+                app.press(&row).unwrap();
+                app.wait_for("查看环境授权").unwrap();
+                let detail = app.screen().texts().join("");
+                assert!(detail.contains("已匹配原指纹") && detail.contains(&pin));
+            }
             assert!(!app.shows("允许此设备使用五分钟") && !app.shows("结束环境授权"));
             app.press("查看环境授权").unwrap();
             if mode == "open" {
@@ -233,7 +247,7 @@ fn invitation_with_worker() {
                 app.wait_for("已确认结束本次环境授权。").unwrap();
                 assert!(app.shows("允许此设备使用五分钟"));
             }
-            assert_eq!(net.requests().len(), 3);
+            assert_eq!(net.requests().len(), if mode == "open" { 5 } else { 3 });
         }
         "issue" => {
             confirm(&mut app, &net, "取消本次邀请", "确认签名取消邀请");
@@ -250,6 +264,11 @@ fn invitation_with_worker() {
             app.wait_for("查看更早的设备").unwrap();
             assert!(!app.shows("撤销此登记设备"));
             assert!(!app.screen().texts().join("").contains(&device));
+            let pin = std::env::var("DEVKEY_TEST_DEVICE_PIN").unwrap();
+            apply_filter(&mut app, &pin);
+            app.wait_for("查看更早的设备").unwrap();
+            assert!(app.screen().texts().join("").contains("本页没有匹配"));
+            assert_eq!(net.requests().len(), 2);
             app.press("查看更早的设备").unwrap();
             let row = format!("查看设备 1 · 已登记\n{device}");
             app.wait_for(&row).unwrap();
@@ -257,6 +276,8 @@ fn invitation_with_worker() {
             app.press(&row).unwrap();
             app.wait_for("撤销此登记设备").unwrap();
             assert!(app.screen().texts().join("").contains(&device));
+            assert!(app.screen().texts().join("").contains(&pin));
+            assert!(app.screen().texts().join("").contains("已匹配原指纹"));
             confirm(&mut app, &net, "撤销此登记设备", "确认签名撤销设备");
             app.wait_for("请核对本站邀请和设备状态。").unwrap();
             assert!(app.screen().texts().join("").contains("设备已撤销。"));
@@ -424,4 +445,142 @@ fn background_drops_unconfirmed_window_and_swapped_device_never_offers_approval(
         assert_eq!(network.requests().len(), 2);
         assert!(app.shows("邀请新客户端") && !app.shows("确认签名开启五分钟授权"));
     }
+}
+
+fn apply_filter(app: &mut Headless, pin: &str) {
+    app.press("按原客户端指纹查找").unwrap();
+    app.wait_for("仅显示匹配设备").unwrap();
+    assert!(!app.shows("刷新并回到最新"));
+    if !pin.is_empty() {
+        app.type_text("text:原客户端指纹 dc1-…", pin).unwrap();
+    }
+    app.press("仅显示匹配设备").unwrap();
+}
+
+fn device(n: u8) -> Record {
+    let issued = now() - 1000;
+    let key = catalog::key(&URL_SAFE_NO_PAD.encode([n; 32])).unwrap();
+    Record {
+        device: URL_SAFE_NO_PAD.encode([n + 10; 32]),
+        invite: URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()),
+        issued,
+        expires: issued + 600,
+        state: State::Used,
+    }
+}
+
+fn filter_fixture(changed: bool) -> (Headless, Arc<StubNetwork>, String, String, String) {
+    let f = fixture();
+    let mut rows = vec![device(1), device(2)];
+    rows.sort_by(|a, b| b.invite.cmp(&a.invite));
+    let first = format!("查看设备 1 · 已登记\n{}", rows[0].device);
+    let second = format!("查看设备 2 · 已登记\n{}", rows[1].device);
+    let pin = filter::fingerprint(SITE, &f, &rows[1]).unwrap();
+    let (mut app, net) = open(move |body| {
+        assert!(!body.contains("dc1-"));
+        if body == "{}" {
+            return serde_json::to_string(&f).unwrap();
+        }
+        if body.contains("devices_after") {
+            return serde_json::to_string(&Page {
+                owner: f.owner.clone(),
+                session_id: f.session_id.clone(),
+                target: f.target.clone(),
+                devices_after: String::new(),
+                devices: rows.clone(),
+                more: false,
+            })
+            .unwrap();
+        }
+        if body.contains("window_for") {
+            return serde_json::to_string(&Info {
+                owner: f.owner.clone(),
+                session_id: f.session_id.clone(),
+                resource: f.target.resource(SITE),
+                device: rows[1].device.clone(),
+                invite: rows[1].invite.clone(),
+                opened: 0,
+                uses: 0,
+            })
+            .unwrap();
+        }
+        let q: Lookup = serde_json::from_str(body).unwrap();
+        assert_eq!(q.lookup, rows[1].invite);
+        let mut selected = rows[1].clone();
+        if changed {
+            selected.device = rows[0].device.clone()
+        }
+        serde_json::to_string(&Overview {
+            current: Some(selected),
+            ..f.clone()
+        })
+        .unwrap()
+    });
+    app.wait_for("查看邀请登记设备").unwrap();
+    app.press("查看邀请登记设备").unwrap();
+    app.wait_for(&second).unwrap();
+    (app, net, pin, first, second)
+}
+
+#[test]
+fn local_device_filter_never_sends_a_pin_or_falls_back_to_a_different_device() {
+    let (mut app, net, pin, first, second) = filter_fixture(false);
+    for invalid in [
+        "",
+        &pin[4..],
+        &format!("{pin}x"),
+        &format!("dc1-{}", "Z".repeat(43)),
+    ] {
+        apply_filter(&mut app, invalid);
+        app.wait_for("请填写以 dc1- 开头的完整客户端指纹。")
+            .unwrap();
+        assert!(!app.shows(&first) && !app.shows(&second));
+        app.press("取消指纹筛选").unwrap();
+        app.wait_for(&first).unwrap();
+    }
+    let mut other = fixture();
+    other.target.gateway = "another.example.org".into();
+    let mismatched = filter::fingerprint(SITE, &other, &device(2)).unwrap();
+    apply_filter(&mut app, &mismatched);
+    app.wait_for("刷新并回到最新").unwrap();
+    assert!(app.screen().texts().join("").contains("本页没有匹配"));
+    assert!(!app.shows(&first) && !app.shows(&second));
+    app.press("取消指纹筛选").unwrap();
+    app.wait_for(&first).unwrap();
+    apply_filter(&mut app, &pin);
+    app.wait_for(&second).unwrap();
+    assert!(!app.shows(&first) && !app.shows("查看环境授权"));
+    assert_eq!(net.requests().len(), 2);
+    app.press(&second).unwrap();
+    app.wait_for("查看环境授权").unwrap();
+    assert!(app.screen().texts().join("").contains(&pin));
+    assert!(!app.shows("创建一次性登记码"));
+    app.press("查看环境授权").unwrap();
+    app.wait_for("允许此设备使用五分钟").unwrap();
+    app.press("允许此设备使用五分钟").unwrap();
+    app.wait_for("确认签名开启五分钟授权").unwrap();
+    assert!(app.screen().texts().join("").contains("已匹配原指纹"));
+    app.set_environment("leave", |e| e.lifecycle = Lifecycle::Background)
+        .unwrap();
+    app.set_environment("return", |e| e.lifecycle = Lifecycle::Active)
+        .unwrap();
+    app.wait_for("邀请新客户端").unwrap();
+    assert!(!app.shows("确认签名开启五分钟授权"));
+    assert!(!app.screen().texts().join("").contains(&pin));
+    assert_eq!(net.requests().len(), 4);
+    assert!(app.screen().clipboard().is_none());
+}
+
+#[test]
+fn filtered_device_rechecks_the_selected_record_and_refuses_a_swapped_device() {
+    let (mut app, net, pin, first, second) = filter_fixture(true);
+    apply_filter(&mut app, &pin);
+    app.wait_for(&second).unwrap();
+    assert!(!app.shows(&first));
+    app.press(&second).unwrap();
+    app.wait_for("未确认邀请状态。请核对站点授权，再打开邀请查询。不会自动重试。")
+        .unwrap();
+    assert!(!app.shows("查看环境授权") && !app.shows("撤销此登记设备"));
+    assert!(!app.screen().texts().join("").contains(&pin));
+    assert_eq!(net.requests().len(), 3);
 }

@@ -44,6 +44,8 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 在受信任的专属云开发主机上，可将[设备密钥和可写申请记录分开存放](deploy/grant/README.md#独立只读密钥目录)。独立测试站点可额外要求[平台签发的短期工作负载断言](deploy/grant/README.md#平台工作负载断言)，可直接提交或先做[一次性 OAuth 兑换](deploy/grant/README.md#一次性-oauth-兑换)，两种方式都需要设备签名和手机审批。Codex 可用 [devkey_cloud](deploy/grant/README.md#从-codex-申请云端模型列表) 离线核对绑定的环境和申请记录。可独立开启申请和[只读等待手机审批](deploy/grant/README.md#只查远程审批结果)，也可显式启用[手机批准后由 Codex 读取一次](deploy/grant/README.md#由-codex-读取一次获批的模型列表)。还可单独[查询五分钟授权剩余次数和最早可用时间](deploy/grant/README.md#核对设备时段和剩余次数)，查询不消耗授权。仅限测试模型列表，读取可能产生费用。
 
+在同名环境里管理多台云端客户端时，可在 iPhone 上[按原客户端指纹查找](deploy/grant/README.md#按原客户端指纹查找)。手机在本地筛选邀请登记记录，选择后再向独立站点核对设备。
+
 独立测试网关支持[分步申请和中断恢复](deploy/grant/README.md#分步申请和中断恢复)。终端断线后先用 `devkey-grant status DIR` 核对本地记录。指定原编号的 wait 在获批后会实际读取，不要用它只查状态。
 
 插件 0.13.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。

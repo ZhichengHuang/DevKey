@@ -89,8 +89,12 @@ impl Panel {
         let mut rows = view().gap_2();
         for i in 0..LIMIT {
             let row = move || {
-                self.invitation
-                    .with(|v| v.as_ref()?.history.as_ref()?.devices.get(i).cloned())
+                let s = self.current.get()?;
+                self.invitation.with(|v| {
+                    let screen = v.as_ref()?;
+                    let row = screen.history.as_ref()?.devices.get(i)?;
+                    screen.visible(&s.origin, row).then(|| row.clone())
+                })
             };
             rows = rows.child(when(
                 move || row().is_some(),
