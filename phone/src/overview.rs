@@ -1,6 +1,7 @@
 //! One user-initiated pass over previously verified Mac connections.
 //! A summary never becomes an approval target or a saved inbox.
 mod listing;
+mod screens;
 mod shortcuts;
 use super::{Book, Inbox, account, sites::Site, wait};
 use anyhow::{Result, ensure};
@@ -118,6 +119,7 @@ pub(super) struct Overview {
     listing: listing::Listing,
     snapshot: Signal<Option<Snapshot>>,
     running: Signal<bool>,
+    screens: Signal<Option<screens::Selection>>,
     rows: Signal<Vec<(Site, Summary)>>,
     message: Signal<String>,
     task: Stored<Option<Spawned<()>>>,
@@ -139,6 +141,7 @@ impl Overview {
             listing: listing::Listing::new(),
             snapshot: signal(None),
             running: signal(false),
+            screens: signal(None),
             rows: signal(Vec::new()),
             message: signal(String::new()),
             task: stored(None),
@@ -163,7 +166,7 @@ impl Overview {
     }
 
     pub fn running(self) -> bool {
-        self.running.get()
+        self.running.get() || self.comparing()
     }
 
     pub fn clear(self) {
@@ -171,6 +174,7 @@ impl Overview {
             task.cancel();
         }
         self.running.set(false);
+        self.screens.set(None);
         self.rows.set(Vec::new());
         self.snapshot.set(None);
         self.listing.reset();
@@ -284,6 +288,9 @@ impl Overview {
     }
 
     fn toggle(self, include_cloud: bool) {
+        if self.comparing() {
+            return;
+        }
         if self.running.get() {
             self.clear();
             return;
@@ -334,6 +341,11 @@ impl Overview {
     }
 
     pub fn panel(self, accounts: Signal<bool>) -> impl IntoElement {
+        when(move || self.comparing(), move || self.screen_panel())
+            .otherwise(move || self.normal_panel(accounts))
+    }
+
+    fn normal_panel(self, accounts: Signal<bool>) -> impl IntoElement {
         let control = move |label: &'static str, combined| {
             button()
                 .p_3()
@@ -359,6 +371,7 @@ impl Overview {
                         .otherwise(move || control("汇总全部申请", false))
                     },
                 ))
+                .child(self.open_screens())
         };
         let cloud = move || {
             view()

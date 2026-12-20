@@ -673,6 +673,17 @@ pub(super) mod reader {
         delayed_read: (usize, Duration),
         hint: Option<&'static str>,
     ) -> Result<(Server, StubRoute)> {
+        mock_mac_with_hints(id, seed, controller, delay, delayed_read, move |_| hint)
+    }
+
+    fn mock_mac_with_hints(
+        id: &str,
+        seed: u8,
+        controller: Option<devkey::network::Controller>,
+        delay: Duration,
+        delayed_read: (usize, Duration),
+        hints: impl Fn(usize) -> Option<&'static str> + Send + Sync + 'static,
+    ) -> Result<(Server, StubRoute)> {
         let public = |n| {
             B64.encode(
                 SigningKey::from_slice(&[n; 32])
@@ -736,6 +747,7 @@ pub(super) mod reader {
             let delayed = p.action == "once";
             let mut lock = state.lock().unwrap();
             let (manager, nonces) = &mut *lock;
+            let hint = hints(nonces.len() + 1);
             nonces.push(p.id.clone());
             let is_readback = matches!(
                 p.action.as_str(),

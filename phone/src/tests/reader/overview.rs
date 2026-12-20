@@ -1,4 +1,5 @@
 // Two encrypted Mac authorities, one iPhone reader, no live network.
+mod screens;
 use super::*;
 
 pub(super) const OTHER: &str = "00000000-0000-4000-8000-000000000002";

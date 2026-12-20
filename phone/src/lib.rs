@@ -1360,7 +1360,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                     select(Some(site))
                 }),
             )
-            .child(when(move || !history.showing_activity(), connections))
+            .child(when(
+                move || !history.showing_activity() && !overview.comparing(),
+                connections,
+            ))
             .child(
                 when(
                     move || adding.get(),

@@ -1072,6 +1072,11 @@ PYTHON
       lock_hint::tests::sharing_control_is_opt_in_requires_phone_and_preserves_stop \
       tests::reader::overview::desktop_help_before_pairing_ignores_links_and_leaves_setup_intact \
       tests::reader::overview::desktop_help_discards_stale_review_and_never_connects_or_approves \
+      tests::reader::overview::screens::two_mac_watch_distinguishes_transient_locks_and_never_approves \
+      tests::reader::overview::screens::two_mac_watch_stops_on_missing_hints_or_late_replies \
+      tests::reader::overview::screens::two_mac_watch_interruptions_discard_both_results_without_restart \
+      tests::reader::overview::screens::two_mac_watch_has_a_fixed_budget_and_drops_old_observations \
+      tests::reader::overview::screens::two_mac_watch_contacts_only_the_chosen_pair_and_preserves_original_selection \
       tests::reader::overview::lock_hint_is_per_verified_site_transient_and_cannot_approve \
       awake::tests::idle_deadline_never_extends_or_restarts_after_clock_drift \
       awake::tests::owner_can_stop_from_overview_and_mode_switch_ends_idle_hold \
