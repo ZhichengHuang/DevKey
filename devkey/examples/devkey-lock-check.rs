@@ -28,6 +28,7 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
 ./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
 ./devkey-lock-check signing-status  只读检查 DEVKEY_SIGNING_KEYCHAIN 指定的独立钥匙串。
+./devkey-lock-check mcp --screen-watch  两次查询间限时观察本机锁屏标志，最长 5 分钟，不查询钥匙串。
 ./devkey-lock-check mcp --screen-only  仅提供 get_screen_status 和 wait_for_lock_clear，不查询钥匙串。
 ./devkey-lock-check mcp --signing-keychain  允许 Codex 查询启动时指定的独立文件状态。
 ./devkey-lock-check mcp  为本机 Codex 提供只读状态和等待，使用标准输入输出。
@@ -53,6 +54,7 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg, flag] if arg == "mcp" && flag == "--signing-keychain" => {
             Ok(Command::Mcp(Mode::Signing))
         }
+        [arg, flag] if arg == "mcp" && flag == "--screen-watch" => Ok(Command::Mcp(Mode::Watch)),
         [arg, flag] if arg == "mcp" && flag == "--screen-only" => Ok(Command::Mcp(Mode::Screen)),
         [arg] if arg == "screen-status" => Ok(Command::ScreenStatus),
         [arg] if arg == "signing-status" => Ok(Command::SigningStatus),
@@ -213,6 +215,10 @@ mod tests {
             command(&["mcp".into(), "--screen-only".into()]),
             Ok(Command::Mcp(Mode::Screen))
         );
+        assert_eq!(
+            command(&["mcp".into(), "--screen-watch".into()]),
+            Ok(Command::Mcp(Mode::Watch))
+        );
         for limit in [10, 300, 600] {
             assert_eq!(
                 command(&["observe-signing".into(), limit.to_string().into()]),
@@ -241,6 +247,8 @@ mod tests {
             vec!["mcp", "--screen-only", "--signing-keychain"],
             vec!["mcp", "--signing-keychain", "--screen-only"],
             vec!["mcp", "--screen-only", "CANARY"],
+            vec!["mcp", "--screen-watch", "--signing-keychain"],
+            vec!["mcp", "--screen-only", "--screen-watch"],
             vec!["mcp", "--signing-keychain", "CANARY"],
             vec!["signing-status", "CANARY"],
         ] {

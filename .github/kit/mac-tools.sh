@@ -53,6 +53,10 @@ grep -Fxq 'test pause::tests::timeouts_include_os_calls_and_reject_suspension_or
 grep -Fxq 'test desktop::tests::calls_bind_the_original_console_and_never_accept_commands ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::screen_only_mode_rejects_both_keychain_tools_and_never_probes_them ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::one_screen_cannot_start_a_wait_for_the_other_mac ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::idle_watch_detects_a_transient_lock_and_latches_session_loss ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::watch_cannot_reuse_a_previous_lock_or_see_the_other_console ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::interval::tests::expired_or_interrupted_intervals_never_claim_continuity ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::interval::tests::samples_do_not_extend_the_deadline_or_erase_a_lock ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::screen_only_session_loss_during_wait_requires_a_new_connection ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::signing_requires_opt_in_and_never_reads_the_default_or_an_argument ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::signing_rejects_retargeted_parent_until_reconnect ... ok' "$RUNNER_TEMP/lock-tool.log"
@@ -95,7 +99,9 @@ done
 python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check" --runner-status
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check"
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --screen-only
+python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --screen-watch
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --screen-only
+PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --screen-watch
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-signing-status.py "$RUNNER_TEMP/cli/debug/devkey-xtask" "$check/devkey-lock-check" "$check/devkey-signing-check"
 python3 -I .github/kit/check-paired-tool.py "$check/devkey-paired-check"

@@ -10,6 +10,9 @@ use tokio::{
     time::Instant,
 };
 
+#[path = "interval.rs"]
+mod interval;
+
 const LIMIT: usize = 16384;
 const CHECK: &str = "请先在同一连接调用 get_desktop_status，确认当前会话明确锁屏。";
 const CHANGED: &str = "无法确认原桌面，请保持暂停，人工核对后重新连接。";
@@ -20,11 +23,16 @@ pub(super) enum Mode {
     Standard,
     Signing,
     Screen,
+    Watch,
 }
 
 impl Mode {
+    fn screen(self) -> bool {
+        matches!(self, Self::Screen | Self::Watch)
+    }
+
     fn status(self) -> &'static str {
-        if self == Self::Screen {
+        if self.screen() {
             "get_screen_status"
         } else {
             "get_desktop_status"
@@ -33,7 +41,9 @@ impl Mode {
 }
 
 fn tools(mode: Mode) -> Value {
-    let description = if mode == Mode::Screen {
+    let description = if mode == Mode::Watch {
+        "Read this Mac's lock signal. A stable check starts up to five minutes of local sampling. interval describes the previous interval. Pause input and capture on lockObserved, a coverage gap or unknown status. Never automatically resume."
+    } else if mode == Mode::Screen {
         "Read only this Mac's console lock signal. No signal does not prove that the original desktop is usable. Pause input and screen capture before the owner authenticates."
     } else {
         "Read this Mac's screen lock signal and default file keychain flags only. No signal does not prove the UI or signing key is usable. Pause automation before the owner authenticates."
@@ -95,6 +105,7 @@ struct Observer {
     session: Option<u32>,
     locked: bool,
     waiting: Option<Wait>,
+    interval: interval::Interval,
 }
 impl Observer {
     fn call(
@@ -120,23 +131,24 @@ impl Observer {
             }
             Some(name) if name == self.mode.status() && args.is_none_or(|v| v == &json!({})) => {
                 self.locked = false;
-                let before = read();
+                let before = self.interval.read(read);
                 // Screen observers never touch Security.framework, including
                 // when the caller inherited a signing keychain selection.
-                let chain = if self.mode == Mode::Screen {
-                    None
-                } else {
-                    keychain()
-                };
-                let after = read();
-                if let Some((session, locked)) = before.filter(|_| before == after) {
+                let chain = if self.mode.screen() { None } else { keychain() };
+                let after = self.interval.read(read);
+                let stable = before.filter(|_| before == after);
+                if let Some((session, locked)) = stable {
                     if *self.session.get_or_insert(session) != session {
                         return Some(failure(CHANGED));
                     }
                     self.locked = locked;
                 }
-                Some(success(if self.mode == Mode::Screen {
-                    pause::screen_snapshot(before, after)
+                Some(success(if self.mode.screen() {
+                    let mut snapshot = pause::screen_snapshot(before, after);
+                    if self.mode == Mode::Watch {
+                        self.interval.report(&mut snapshot, stable);
+                    }
+                    snapshot
                 } else {
                     pause::snapshot(before, chain, after)
                 }))
@@ -148,9 +160,12 @@ impl Observer {
                 if params["arguments"] != json!({"seconds":seconds}) {
                     return invalid;
                 }
+                if self.mode == Mode::Watch && self.locked && !self.interval.tick(read) {
+                    self.locked = false;
+                }
                 let Some(session) = self.session.filter(|_| std::mem::take(&mut self.locked))
                 else {
-                    return Some(failure(if self.mode == Mode::Screen {
+                    return Some(failure(if self.mode.screen() {
                         "请先在同一连接调用 get_screen_status，确认当前会话明确锁屏。"
                     } else {
                         CHECK
@@ -169,7 +184,7 @@ impl Observer {
                     tracker,
                     next: Instant::now(),
                 };
-                if let Some(done) = wait.sample(read) {
+                if let Some(done) = wait.sample(&mut || self.interval.read(read)) {
                     return Some(done);
                 }
                 self.waiting = Some(wait);
@@ -206,7 +221,7 @@ async fn serve(
     let mut original = None;
     let mut lost = false;
     let mut read = || {
-        if mode != Mode::Screen {
+        if !mode.screen() {
             return read();
         }
         if lost {
@@ -225,17 +240,25 @@ async fn serve(
     let mut buf = Vec::new();
     loop {
         let mut source = (&mut input).take((LIMIT - buf.len()) as u64);
-        let next = observer.waiting.as_ref().map(|w| w.next);
+        let next = observer
+            .waiting
+            .as_ref()
+            .map(|w| w.next)
+            .or_else(|| observer.interval.next());
         tokio::select! {
             n = source.read_until(b'\n', &mut buf) => {
                 if n? == 0 {return Ok(())}
                 if buf.last() != Some(&b'\n') { return Err(io::ErrorKind::InvalidData.into()); }
             }
             _ = async { if let Some(t) = next {tokio::time::sleep_until(t).await} }, if next.is_some() => {
-                if let Some(wait) = observer.waiting.as_mut()
-                    && let Some(result) = wait.sample(&mut read) {
-                    send(&mut out,json!({"jsonrpc":"2.0","id":wait.id,"result":result})).await?;
-                    observer.waiting = None;
+                if let Some(wait) = observer.waiting.as_mut() {
+                    let result = wait.sample(&mut || observer.interval.read(&mut read));
+                    if let Some(result) = result {
+                        send(&mut out,json!({"jsonrpc":"2.0","id":wait.id,"result":result})).await?;
+                        observer.waiting = None;
+                    }
+                } else if !observer.interval.tick(&mut read) {
+                    observer.locked = false;
                 }
                 continue;
             }

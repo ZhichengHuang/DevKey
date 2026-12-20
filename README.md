@@ -24,7 +24,7 @@ iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphon
 
 打包出现钥匙串提示或远程 UI 测试停在锁屏时，可[从 iPhone 或另一台 Mac 连接原桌面](docs/remote-desktop.md)，由本人完成 macOS 认证。借助[目标机只读检查](docs/remote-desktop.md#检查桌面与钥匙串)，可分别查看桌面和默认文件钥匙串状态，还可让[本机 Codex 等候解锁](docs/remote-desktop.md#让-codex-等候解锁)。DevKey 的 Mac 发布包和 iPhone 真机包可[指定独立签名钥匙串](docs/apple.md#使用独立签名钥匙串)。其他项目可用[独立命令或 Codex 在打包前检查](docs/apple.md#其他项目打包前检查)。
 
-跨 Mac 做 UI 测试时可[仅查询各自的锁屏信号](docs/remote-desktop.md#跨-mac-测试只查锁屏)。使用 `./devkey-lock-check screen-status`，或为 Codex 启用 `mcp --screen-only`，无需读取钥匙串状态。
+跨 Mac 做 UI 测试时可[仅查询各自的锁屏信号](docs/remote-desktop.md#跨-mac-测试只查锁屏)。使用 `./devkey-lock-check screen-status`，或为 Codex 启用 `mcp --screen-only`，无需读取钥匙串状态。等待另一台 Mac 解锁时，可选用 [mcp --screen-watch](docs/remote-desktop.md#在两次查询之间观察锁屏) 了解两次查询间是否观察到锁屏。
 
 要查明打包时哪个钥匙串处于锁定状态，可在构建机运行 [`./devkey-lock-check observe-signing 10`](docs/remote-desktop.md#比较锁屏前后的签名钥匙串)，对比锁屏前、锁屏期间和返回原会话后的读数。若独立钥匙串已解锁，还可用 [devkey-signing-check](docs/apple.md#检查指定签名身份) 核对所选签名身份是否唯一可见。
 
@@ -52,7 +52,7 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 独立测试网关支持[分步申请和中断恢复](deploy/grant/README.md#分步申请和中断恢复)。终端断线后先用 `devkey-grant status DIR` 核对本地记录。指定原编号的 wait 在获批后会实际读取，不要用它只查状态。
 
-插件 0.14.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
+插件 0.15.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
 
 同时收到多条申请时，可在 iPhone 上按[核对码选择任务](docs/bridge.md#按核对码选择申请)，再核实完整编号、目标和理由。审批按钮上方的[本次决定发往](docs/bridge.md#核对本次决定的接收方)会列出服务模式、域名和 Mac ID，可与原配对指纹比对。详情会显示[审批倒计时](docs/bridge.md#审批倒计时与切换应用)。切到后台后要重新刷新，当前申请到期不会自动选中下一条。如果手机没有收到审批回复，点[核实上次决定](docs/bridge.md#核实上次决定)，可以在 Codex 结束任务后短时间内核对 Mac 收到的决定。已经处理了下一条申请时，可从[最近决定](docs/bridge.md#在手机核实最近决定)选回原记录，或[只看未确认送达](docs/bridge.md#筛选未确认送达的决定)。同一台 Mac 还有多条未确认决定时，可[一次核实送达](docs/bridge.md#一次核实多条未确认决定)。确认送达后仍需核实当前授权和执行结果。默认打开连接设置即清空查询入口。可选择[切换时按连接保留最近决定](docs/bridge.md#切换连接时保留最近决定)，仅存于内存，每条连接最多 8 项，每项最多 10 分钟。有至少两条已验证连接时，可[离线查看各台 Mac 的未确认送达数](docs/bridge.md#汇总各台-mac-的最近决定)，点选一条连接后再核实决定。网络测试可[在手机核对网络恢复](docs/bridge.md#在手机核对网络恢复)，区分模拟与系统设置。
 

@@ -14,6 +14,8 @@
 
 跨 Mac 测试已启用仅查锁屏模式时，先暂停两端自动输入和录制，分别用已核实的 devkey_screen_a、devkey_screen_b 调用 get_screen_status，参数为空对象。仅在报告 locked 的连接上调用一次 wait_for_lock_clear，参数为 {"seconds":120}。任一端缺失、断开或读数未知时保持暂停。不要用 A 的状态推断 B，也不要启动其他远程命令、读取钥匙串或自行升级到更大权限。返回 lockSignalCleared 后仍需用户确认和只读核对。
 
+如果已配置 --screen-watch，分别保留两端首次读数。等候任一端后重新查询两端。interval 为 firstCheck 表示没有前一段记录，expired、interrupted 或 lockObserved 为 true 时保持暂停，说明是哪台 Mac 曾锁屏或无法连续观察。只有当前 screen 为 locked 时才可在原连接等候。sampled 且未见锁屏也不能据此恢复输入。不得自行开启监测或改变连接配置。
+
 仅在已配置 devkey_desktop 且需要排查本机 UI 测试或桌面中断时使用。先暂停自动输入、录屏和截图，保存最后一个已确认的步骤。用 get_desktop_status 传空对象检查当前 Mac。它看不到屏幕共享另一端的桌面。screen 为 locked 时说明需要用户本人连接原会话并完成认证，在同一连接用 wait_for_lock_clear 传 {"seconds":120} 等待一次。不要获取、保存或填入登录凭据。不能暂停其他测试进程时，先提示用户处理。
 
 未知、超时、取消或会话变化时保留暂停状态。锁屏标志消失不代表可继续输入。请等用户确认已回到原桌面，再核对窗口和最后一步结果，先做只读断言并复查授权。不要盲目重放提交或签名。默认文件钥匙串状态不能证明特定私钥可用。

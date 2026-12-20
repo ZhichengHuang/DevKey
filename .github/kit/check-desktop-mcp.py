@@ -10,7 +10,9 @@ import sys
 tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 signing = "--signing" in sys.argv[2:]
-screen = "--screen-only" in sys.argv[2:]
+watch = "--screen-watch" in sys.argv[2:]
+screen = "--screen-only" in sys.argv[2:] or watch
+flag = "--screen-watch" if watch else "--screen-only"
 assert not (screen and signing)
 reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
@@ -18,6 +20,19 @@ assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
 server = "devkey_screen_a" if screen else "devkey_desktop"
 signal.alarm(60)
 fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
+def check_screen(data, first=True):
+    expected = {"screen": data["screen"], "uiTested": False, "resumeAllowed": False}
+    assert data["screen"] in ("unknown", "locked", "noLockSignal")
+    if watch:
+        if first:
+            assert data["interval"] == ("interrupted" if data["screen"] == "unknown" else "firstCheck")
+            assert not data["lockObserved"]
+        else:
+            assert data["interval"] in ("sampled", "interrupted")
+            assert isinstance(data["lockObserved"], bool)
+        expected.update(interval=data["interval"], lockObserved=data["lockObserved"])
+    assert data == expected
+
 with fixture() as root:
     home = root / "private"
     home.mkdir(mode=0o700)
@@ -28,7 +43,7 @@ with fixture() as root:
         args.append("--signing-keychain")
         env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
     if screen:
-        args.append("--screen-only")
+        args.append(flag)
         env["DEVKEY_SIGNING_KEYCHAIN"] = str(root / "PRIVATE_CANARY")
     command = [tool, *args]
     if codex:
@@ -52,7 +67,7 @@ tool_timeout_sec = 315
                 config.write(f"""
 [mcp_servers.devkey_screen_b]
 command = {json.dumps(str(tool))}
-args = ["mcp", "--screen-only"]
+args = ["mcp", "{flag}"]
 tool_timeout_sec = 315
 """)
         command = ["codex", "app-server", "--stdio"]
@@ -128,7 +143,11 @@ tool_timeout_sec = 315
                     assert v == result["structuredContent"]
                 assert v["screen"] in ("unknown", "locked", "noLockSignal")
                 if screen:
-                    assert v == {"screen": v["screen"], "uiTested": False, "resumeAllowed": False}
+                    check_screen(v)
+                    if watch:
+                        second = call(18, reader, {})
+                        assert not second.get("isError")
+                        check_screen(json.loads(second["content"][0]["text"]), first=False)
                 else:
                     assert set(v) == {"screen", "defaultFileKeychain", "uiTested", "signingTested"}
                     assert v["defaultFileKeychain"] in ("unknown", "locked", "unlocked")
@@ -146,7 +165,7 @@ tool_timeout_sec = 315
                     assert not read_b.get("isError")
                     view = json.loads(read_b["content"][0]["text"])
                     assert view["screen"] in ("unknown", "locked", "noLockSignal")
-                    assert view == {"screen": view["screen"], "uiTested": False, "resumeAllowed": False}
+                    check_screen(view)
                 else:
                     assert read_b["isError"]
                 print("Verified two screen-only MCP servers on one Codex host.")
@@ -158,4 +177,4 @@ tool_timeout_sec = 315
                 proc.kill()
                 proc.wait()
 signal.alarm(0)
-print("Verified", "screen-only" if screen else "three" if signing else "two", "read-only desktop tools and platform checks via", "Codex" if codex else "stdio")
+print("Verified", "screen-watch" if watch else "screen-only" if screen else "three" if signing else "two", "read-only desktop tools and platform checks via", "Codex" if codex else "stdio")

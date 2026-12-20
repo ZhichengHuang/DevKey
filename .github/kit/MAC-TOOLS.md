@@ -60,6 +60,14 @@ tool_timeout_sec = 315
 
 先暂停自动输入和录制。用 get_desktop_status 传空对象检查本机。仅在 locked 时，在同一连接用 wait_for_lock_clear 传 `{"seconds":120}`，支持 10 至 300 秒。由本人通过屏幕共享解锁。超时、取消或会话变化时保持暂停，解锁后先人工核对原窗口。工具不负责停止其他进程或恢复输入。
 
+### 跨 Mac 等待时观察本机锁屏
+
+为选定连接将 args 改为 `["mcp", "--screen-watch"]`，重启连接。首次稳定调用 get_screen_status 后，本机最多观察 5 分钟。下一次稳定查询返回上一段记录并重新计时。两台 Mac 要各自配置、分别读取。仍使用原来的两个工具，不读取钥匙串。
+
+- interval 为 firstCheck 表示没有前一段记录。sampled 表示按间隔采样，可能漏掉短暂变化。expired 表示观察已到期。interrupted 表示观察中断，切换用户或会话丢失后请核实原桌面并重连。
+- 若 lockObserved 为 true，本段曾看到锁屏信号，即使 screen 已是 noLockSignal 也需查明哪台机器中断。仅当前 screen 为 locked 时才可在该连接等待。
+- 等待结束后分别读两端。任何结果都不自动恢复输入。停止时断开连接，改回 --screen-only 后重新启动。完整配置与验收见 source/docs/remote-desktop.md。
+
 ### 其他项目打包前检查
 
 在 Apple Silicon Mac 上使用已核对的 devkey-lock-check，无需编译 DevKey 源码。把下面的检查放在自己的构建脚本中，按实际安装位置和独立钥匙串路径调整。紧邻签名步骤执行可缩短检查后再次锁定的时间窗口。

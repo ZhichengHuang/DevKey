@@ -22,8 +22,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert "./devkey-lock-check status" in help_text.stdout and "wait-clear 300" in help_text.stdout
     assert "./devkey-lock-check mcp" in help_text.stdout
     assert "signing-status" in help_text.stdout and "mcp --signing-keychain" in help_text.stdout
+    assert "mcp --screen-watch" in help_text.stdout
     assert "mcp --screen-only" in help_text.stdout and "screen-status" in help_text.stdout
-    for args in [["mcp", "--screen-only", "--signing-keychain"], ["mcp", "--signing-keychain", "--screen-only"],
+    for args in [["mcp", "--screen-watch", "--signing-keychain"], ["mcp", "--screen-watch", canary],
+                 ["mcp", "--screen-watch", "--screen-only"], ["mcp", "--screen-only", "--signing-keychain"], ["mcp", "--signing-keychain", "--screen-only"],
                  ["mcp", "--screen-only", canary], ["screen-status", canary], ["mcp", "--signing-keychain", canary], ["signing-status", canary], ["mcp", canary], ["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
                  ["observe-signing"], ["observe-signing", canary], ["observe-signing", "10", canary],
                  ["observe-signing", "9"], ["observe-signing", "601"], ["observe-signing", "010"],

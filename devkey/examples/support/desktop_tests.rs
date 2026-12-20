@@ -388,3 +388,127 @@ fn one_screen_cannot_start_a_wait_for_the_other_mac() {
     );
     assert!(a.waiting.is_some() && b.waiting.is_some());
 }
+
+#[tokio::test]
+async fn idle_watch_detects_a_transient_lock_and_latches_session_loss() {
+    use std::cell::Cell;
+    use tokio::sync::mpsc;
+    let clear = Some((918273, false));
+    let (client, server) = duplex(8192);
+    let (r, w) = tokio::io::split(server);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sample = Cell::new(clear);
+    let observer = serve(
+        BufReader::new(r),
+        w,
+        Ok(501),
+        Mode::Watch,
+        || {
+            let value = sample.get();
+            tx.send(value).unwrap();
+            value
+        },
+        || panic!("must not query any keychain"),
+    );
+    let host = async {
+        let mut client = BufReader::new(client);
+        let status = json!({"name":"get_screen_status","arguments":{}});
+        let expected = [
+            ("noLockSignal", "firstCheck", false),
+            ("noLockSignal", "sampled", true),
+            ("noLockSignal", "sampled", false),
+            ("unknown", "interrupted", false),
+            ("unknown", "interrupted", false),
+        ];
+        send(client.get_mut(), request(0, "initialize", json!({})))
+            .await
+            .unwrap();
+        client.read_line(&mut String::new()).await.unwrap();
+        assert!(rx.try_recv().is_err());
+        for (i, (screen, interval, locked)) in expected.into_iter().enumerate() {
+            let msg = request(i as i32 + 1, "tools/call", status.clone()).to_string();
+            client
+                .get_mut()
+                .write_all(&msg.as_bytes()[..8])
+                .await
+                .unwrap();
+            if i == 1 || i == 3 {
+                // While a partial frame is buffered, wait for an actual idle
+                // tick, then restore the original sample before requesting status.
+                let next = if i == 1 { LOCK } else { Some((91, false)) };
+                sample.set(next);
+                while rx.recv().await.unwrap() != next {}
+                sample.set(clear);
+            }
+            client
+                .get_mut()
+                .write_all(format!("{}\n", &msg[8..]).as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            client.read_line(&mut line).await.unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(
+                reply["result"],
+                success(json!({
+                    "screen":screen,"interval":interval,"lockObserved":locked,
+                    "uiTested":false,"resumeAllowed":false
+                }))
+            );
+            assert!(!line.contains("918273"));
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(7), async {
+        tokio::join!(observer, host).0.unwrap()
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn watch_cannot_reuse_a_previous_lock_or_see_the_other_console() {
+    let mut a = Observer {
+        mode: Mode::Watch,
+        ..Observer::default()
+    };
+    let mut b = Observer {
+        mode: Mode::Watch,
+        ..Observer::default()
+    };
+    let clear = Some((918273, false));
+    let status = json!({"name":"get_screen_status","arguments":{}});
+    assert_eq!(tools(Mode::Watch)["tools"].as_array().unwrap().len(), 2);
+    assert!(!tools(Mode::Watch).to_string().contains("keychain"));
+    for params in [
+        json!({"name":"get_desktop_status"}),
+        json!({"name":"get_signing_keychain_status"}),
+        json!({"name":"get_screen_status","arguments":{"host":"PRIVATE"}}),
+    ] {
+        assert_eq!(
+            a.call(&json!(1), &params, &mut || panic!(), &mut || panic!())
+                .unwrap()["isError"],
+            true
+        );
+        assert!(a.interval.next().is_none());
+    }
+    let read = |o: &mut Observer, sample: Sample| {
+        o.call(&json!(2), &status, &mut || sample, &mut || panic!())
+            .unwrap()["structuredContent"]
+            .clone()
+    };
+    assert_eq!(read(&mut a, LOCK)["screen"], "locked");
+    assert_eq!(read(&mut b, clear)["interval"], "firstCheck");
+    assert!(!a.interval.tick(&mut || clear));
+    assert_eq!(
+        a.call(&json!(3), &wait(), &mut || LOCK, &mut || panic!())
+            .unwrap()["isError"],
+        true
+    );
+    assert_eq!(read(&mut a, LOCK)["lockObserved"], true);
+    assert_eq!(read(&mut b, clear)["lockObserved"], false);
+    assert!(
+        a.call(&json!(4), &wait(), &mut || LOCK, &mut || panic!())
+            .is_none()
+    );
+    assert!(b.waiting.is_none());
+}
