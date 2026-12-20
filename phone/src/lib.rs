@@ -1165,6 +1165,21 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         }))
                 },
             ));
+            list = list.child(overview.shortcuts(index, move |site, link, code| {
+                if settings.get()
+                    && !accounts.get()
+                    && !release_open.get()
+                    && !forget_pending.get()
+                    && !adding.get()
+                    && select(Some(site))
+                    && can_find()
+                {
+                    scan.find.set(Some(link));
+                    status.set(format!(
+                        "已选择核对码 {code}。请核对 Mac 后刷新，尚未批准。"
+                    ));
+                }
+            }));
         }
         let forget = move || {
             if busy.get() {

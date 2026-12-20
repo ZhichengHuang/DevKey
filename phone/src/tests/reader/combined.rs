@@ -628,3 +628,24 @@ fn paging_never_extends_the_original_snapshot_or_restarts_after_interruption() -
     }
     Ok(())
 }
+
+#[test]
+fn combined_shortcut_clears_cloud_list_and_only_refreshes_selected_mac() -> Result<()> {
+    let (mut app, network, mac) = signed_in(false, "")?;
+    let entry = foreground_request(&mac)?;
+    app.press(START).unwrap();
+    let control = format!("定位 · {}", entry.scope.check_code());
+    app.wait_for(&control).unwrap();
+    assert!(app.shows("列出模型列表申请"));
+    let reads = network.requests().len();
+    app.press(&control).unwrap();
+    app.wait_for("刷新并查找申请").unwrap();
+    assert_eq!(network.requests().len(), reads);
+    assert!(!app.shows("列出模型列表申请") && !app.shows("拒绝"));
+    app.press("刷新并查找申请").unwrap();
+    app.wait_for("选择要核对的申请").unwrap();
+    assert_eq!(network.requests().len(), reads + 1);
+    assert_eq!(mac.lock().unwrap().1.len(), 2);
+    assert!(!app.shows("拒绝"));
+    Ok(())
+}

@@ -477,3 +477,123 @@ fn link_read_discards_reply_when_saved_pairing_disappears() -> Result<()> {
     assert!(!app.screen().texts().join("").contains(&row.scope.id));
     Ok(())
 }
+
+fn shortcut(e: &Entry) -> String {
+    format!("定位 · {}", e.scope.check_code())
+}
+
+#[test]
+fn shortcut_targets_only_the_original_mac_and_scope_after_manual_refresh() -> Result<()> {
+    let (mut app, wire, a, b) = two(0)?;
+    let other = foreground_request(&a)?;
+    let first = foreground_request(&b)?;
+    let chosen = foreground_request(&b)?;
+    app.press(START).unwrap();
+    app.wait_for(&shortcut(&chosen)).unwrap();
+    assert!(app.shows(&shortcut(&first)) && app.shows(&shortcut(&other)));
+    for row in [&first, &other, &chosen] {
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|v| v.contains(&row.scope.id))
+        );
+    }
+    app.press(&shortcut(&chosen)).unwrap();
+    app.wait_for("刷新并查找申请").unwrap();
+    assert_eq!(wire.requests().len(), 2);
+    assert!(!app.shows("拒绝") && !app.shows(&shortcut(&first)));
+    app.press("刷新并查找申请").unwrap();
+    app.wait_for("选择要核对的申请").unwrap();
+    let item = |row: &Entry| {
+        format!(
+            "{} · 等待审批\nDemo · service.restart\n申请 {}",
+            row.scope.check_code(),
+            row.scope.id
+        )
+    };
+    assert!(app.shows(&item(&chosen)));
+    assert!(!app.shows(&item(&first)) && !app.shows(&item(&other)) && !app.shows("拒绝"));
+    assert_eq!(wire.requests().len(), 3);
+    app.press(&item(&chosen)).unwrap();
+    app.wait_for(&format!("核对码 {}", chosen.scope.check_code()))
+        .unwrap();
+    app.press("拒绝").unwrap();
+    app.wait_for(&format!(
+        "Mac 已确认 · 已拒绝 · 核对码 {}。请刷新查看状态",
+        chosen.scope.check_code()
+    ))
+    .unwrap();
+    assert_eq!(wire.requests().len(), 4);
+    assert_eq!(a.lock().unwrap().1.len(), 1);
+    let guard = b.lock().unwrap();
+    assert_eq!(guard.1[2], chosen.scope.id);
+    assert!(
+        guard.0.snapshot()["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["scope"]["id"] == first.scope.id && v["state"] == "waiting")
+    );
+    Ok(())
+}
+
+#[test]
+fn shortcut_never_falls_back_on_revision_or_replacement() -> Result<()> {
+    for changed in [true, false] {
+        let (mut app, wire, _a, b) = two(0)?;
+        let original = foreground_request(&b)?;
+        app.press(START).unwrap();
+        app.wait_for(&shortcut(&original)).unwrap();
+        if changed {
+            b.lock().unwrap().0.local(
+                &original.scope.session,
+                "mac_update_reason",
+                json!({"id":original.scope.id,"expectedRevision":0,"reason":"new build"}),
+                now(),
+            )?;
+        } else {
+            b.lock().unwrap().0.finish(&original.scope.session);
+        }
+        let extra = foreground_request(&b)?;
+        app.press(&shortcut(&original)).unwrap();
+        app.wait_for("刷新并查找申请").unwrap();
+        assert_eq!(wire.requests().len(), 2);
+        app.press("刷新并查找申请").unwrap();
+        app.wait_for("当前连接没有唯一匹配的待审批申请。请核对 Mac、理由和有效期。")
+            .unwrap();
+        assert!(!app.shows("拒绝") && !app.shows("选择要核对的申请"));
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains(&extra.scope.id))
+        );
+        assert_eq!(wire.requests().len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn shortcut_drops_expired_snapshots_and_changed_saved_pairings() -> Result<()> {
+    for cause in ["expiry", "background", "changed"] {
+        let (mut app, wire, _a, b) = two(0)?;
+        let original = foreground_request(&b)?;
+        let control = shortcut(&original);
+        app.press(START).unwrap();
+        app.wait_for(&control).unwrap();
+        match cause {
+            "expiry" => app.fast_forward(Duration::from_secs(60)).unwrap(),
+            "background" => background_and_return(&mut app),
+            _ => {
+                app.press("test-remove-pairing").unwrap();
+                app.press(&control).unwrap();
+                app.wait_for("申请已过期或连接有变化，请重新汇总。")
+                    .unwrap();
+            }
+        }
+        assert!(!app.shows(&control) && !app.shows("刷新并查找申请") && !app.shows("拒绝"));
+        assert_eq!(wire.requests().len(), 2);
+    }
+    Ok(())
+}

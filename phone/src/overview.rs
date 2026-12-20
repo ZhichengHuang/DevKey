@@ -1,11 +1,13 @@
 //! One user-initiated pass over previously verified Mac connections.
 //! A summary never becomes an approval target or a saved inbox.
 mod listing;
+mod shortcuts;
 use super::{Book, Inbox, account, sites::Site, wait};
 use anyhow::{Result, ensure};
 use devkey_cloud::grants::summary::{LIMIT, Queue};
 use nsh_base::{button, theme};
 use nsh_core::{prelude::*, time::now};
+use shortcuts::{Hint, Snapshot};
 use std::time::Duration;
 
 const PER_SITE: Duration = Duration::from_secs(5);
@@ -17,7 +19,7 @@ enum Summary {
     Counts {
         waiting: usize,
         active: usize,
-        codes: Vec<String>,
+        codes: Vec<Hint>,
         paused: bool,
     },
     Warning(&'static str),
@@ -37,15 +39,13 @@ fn summarize(book: &Book, site: &Site, inbox: Inbox, at: u64) -> Result<Summary>
         ));
     }
     let (mut waiting, mut active) = (0, 0);
-    let mut codes = Vec::new();
+    let mut codes = Vec::<Hint>::new();
     for entry in &inbox.grants {
         match entry.state.as_str() {
             "waiting" => {
                 ensure!(entry.valid_deadline(at));
                 waiting += 1;
-                if codes.len() < 3 {
-                    codes.push(entry.scope.check_code());
-                }
+                Hint::record(&mut codes, &entry.scope, inbox.service == "preview");
             }
             "active" | "applied" => active += 1,
             "denied" | "expired" | "revoked" | "spent" | "verified" | "failed" => (),
@@ -78,7 +78,13 @@ impl Summary {
                     } else {
                         "\n核对码 "
                     });
-                    line.push_str(&codes.join("、"));
+                    line.push_str(
+                        &codes
+                            .iter()
+                            .map(|h| h.code.as_str())
+                            .collect::<Vec<_>>()
+                            .join("、"),
+                    );
                 }
                 if *paused {
                     line.push_str("\n有暂停的环境，请在 Mac 核对");
@@ -98,6 +104,7 @@ pub(super) struct Overview {
     combined: Signal<bool>,
     cloud: Signal<String>,
     listing: listing::Listing,
+    snapshot: Signal<Option<Snapshot>>,
     running: Signal<bool>,
     rows: Signal<Vec<(Site, Summary)>>,
     message: Signal<String>,
@@ -118,6 +125,7 @@ impl Overview {
             combined: signal(false),
             cloud: signal(String::new()),
             listing: listing::Listing::new(),
+            snapshot: signal(None),
             running: signal(false),
             rows: signal(Vec::new()),
             message: signal(String::new()),
@@ -148,6 +156,7 @@ impl Overview {
         }
         self.running.set(false);
         self.rows.set(Vec::new());
+        self.snapshot.set(None);
         self.listing.reset();
         self.cloud.set(String::new());
         self.message.set(String::new());
@@ -174,7 +183,9 @@ impl Overview {
         let lifetime = reader
             .as_ref()
             .map_or(LIFETIME, |r| LIFETIME.min(r.remaining()));
-        let expires = now() + lifetime;
+        let started = now();
+        let wall = super::now();
+        let expires = started + lifetime;
         let (mut pending, mut checked) = (0, 0);
         for (index, site) in sites.iter().copied().enumerate() {
             ensure!(self.current(&original, reader.as_ref()) && now() < expires);
@@ -239,9 +250,17 @@ impl Overview {
         } else {
             mac
         });
+        self.snapshot.set(Some(Snapshot {
+            original,
+            reader,
+            started,
+            wall,
+            expires,
+        }));
         self.running.set(false);
         timer_until(expires).await;
         self.rows.set(Vec::new());
+        self.snapshot.set(None);
         self.listing.reset();
         self.cloud.set(String::new());
         self.message.set("快照已过期，请重新汇总".into());
@@ -277,6 +296,7 @@ impl Overview {
                 if self.collect(original, reader).await.is_err() {
                     self.running.set(false);
                     self.rows.set(Vec::new());
+                    self.snapshot.set(None);
                     self.listing.reset();
                     self.cloud.set(String::new());
                     self.message.set(CHANGED.into());
@@ -357,7 +377,7 @@ impl Overview {
                     ))
                     .child(when(move || self.combined.get(), cloud))
                     .child(
-                        text("只读查询已验证的连接。快照最多保留 1 分钟，点选连接后请刷新申请。")
+                        text("快照最多保留 1 分钟。点「定位」后仍需刷新并核对完整申请。")
                             .text_color(move || theme().muted_foreground),
                     )
             },
@@ -441,7 +461,7 @@ mod tests {
             .grants
             .iter()
             .take(3)
-            .map(|e| e.scope.check_code())
+            .map(|e| Hint::new(&e.scope, true))
             .collect::<Vec<_>>();
         let summary = check(r)?;
         assert!(!summary.label().contains("CANARY"));

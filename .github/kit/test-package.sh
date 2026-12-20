@@ -315,6 +315,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::reader::overview::pairing_change_during_read_discards_the_snapshot_and_stops \
       tests::reader::overview::stopped_macs_are_not_counted_as_empty_or_pending \
       tests::reader::overview::summary_never_grants_and_selected_mac_needs_a_fresh_read \
+      overview::shortcuts::tests::shortcut_deadline_uses_both_clocks_and_original_snapshot_limit \
+      overview::shortcuts::tests::shortcut_never_uses_an_ambiguous_label_even_beyond_the_visible_three \
+      tests::reader::overview::shortcut_targets_only_the_original_mac_and_scope_after_manual_refresh \
+      tests::reader::overview::shortcut_never_falls_back_on_revision_or_replacement \
+      tests::reader::overview::shortcut_drops_expired_snapshots_and_changed_saved_pairings \
+      tests::reader::combined::combined_shortcut_clears_cloud_list_and_only_refreshes_selected_mac \
       tests::reader::overview::timeout_is_partial_late_results_are_discarded_and_snapshot_expires \
       tests::reader::foreground_cancelled_refresh_cannot_replace_a_newer_inbox \
       tests::reader::foreground_expiry_during_signing_discards_signature_before_transport \
