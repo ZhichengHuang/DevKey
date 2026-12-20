@@ -55,6 +55,30 @@ tool_timeout_sec = 315
 
 先暂停自动输入和录制。用 get_desktop_status 传空对象检查本机。仅在 locked 时，在同一连接用 wait_for_lock_clear 传 `{"seconds":120}`，支持 10 至 300 秒。由本人通过屏幕共享解锁。超时、取消或会话变化时保持暂停，解锁后先人工核对原窗口。工具不负责停止其他进程或恢复输入。
 
+### 其他项目打包前检查
+
+在 Apple Silicon Mac 上使用已核对的 devkey-lock-check，无需编译 DevKey 源码。把下面的检查放在自己的构建脚本中，按实际安装位置和独立钥匙串路径调整。紧邻签名步骤执行可缩短检查后再次锁定的时间窗口。
+
+```sh
+export DEVKEY_SIGNING_KEYCHAIN="$HOME/Library/Keychains/DevKeyBuild.keychain-db"
+"$HOME/Tools/DevKey/devkey-lock-check" signing-status || exit 1
+# 从这里继续项目已有的签名步骤
+```
+
+只有指定文件报告 unlocked 时命令才返回 0。locked、notSelected、invalid 或 unavailable 返回 2。其他错误同样应停止。可在「钥匙串访问」中由构建用户手动核对并解锁，再重新检查。这个环境变量仅供 DevKey 选择文件，不会替 Xcode 或第三方脚本选择签名身份。确保项目实际使用同一个文件，私钥仍可能要求单独确认。若使用普通系统搜索列表，请勿添加这个需要指定文件的步骤。
+
+**可选的 Codex 接入**。将下表合并到用户配置。已有 devkey_desktop 表时更新原表，不要重复添加。用同一终端设置上述环境变量并启动新的 Codex 进程。桌面应用从其他环境启动时可能看不到变量。直接运行 `mcp` 保留原来的两个桌面工具，即使已设置环境变量也不会额外提供此查询。
+
+```toml
+[mcp_servers.devkey_desktop]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--signing-keychain"]
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
+tool_timeout_sec = 315
+```
+
+用 get_signing_keychain_status 传空对象检查，只返回 signingKeychain 与 signingTested=false。服务启动时绑定文件，不接受工具参数指定或替换路径。观察到文件被更换、路径改指别处或文件权限不再安全时，该连接持续报告 invalid。人工核对后重启连接。关闭功能时改回 `args = ["mcp"]`，移除对应的 env_vars 配置并重启 Codex。报告可能保留在会话记录中，工具不会列出证书、密钥、路径或用户标识。
+
 ## 只读检查 Mac 锁屏标志
 
 在 Apple Silicon 测试 Mac 本机登录，先按本页开头核对归档、架构和签名。在工具目录内打开普通用户的私人终端。请勿使用 sudo、管道或输出重定向。

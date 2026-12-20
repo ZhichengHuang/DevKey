@@ -1,104 +1,29 @@
 //! The optional file keychain is a selector, never an unlock request.
 //! Leave the caller's default keychain, search list and ACLs alone.
-mod status;
+mod keychain;
 use crate::ios::select_identity;
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use keychain::{Keychain, State};
 use std::{
-    env, fs,
+    env,
     io::{ErrorKind, Read},
-    os::{fd::AsRawFd, unix::fs::MetadataExt},
-    path::{Path, PathBuf},
+    os::fd::AsRawFd,
+    path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-const SETTING: &str = "DEVKEY_SIGNING_KEYCHAIN";
-const INVALID: &str = "DEVKEY_SIGNING_KEYCHAIN must name an existing, private, user-owned keychain file outside the checkout (absolute path, no file links)";
-const CHANGED: &str = "signing keychain changed, stop and repeat preflight";
 const TIMEOUT: &str = "codesign timed out. Check the original Mac for a pending keychain prompt and verify timestamp service connectivity before rebuilding. Discard this build.";
 const WAITING: &str = "Still waiting for codesign. Check the original Mac session for a private key prompt. Do not send passwords to the build or agent.";
 
-#[derive(PartialEq)]
-struct File {
-    path: PathBuf,
-    dev: u64,
-    ino: u64,
-}
-
-fn metadata(path: &Path) -> Result<fs::Metadata> {
-    let m = path.symlink_metadata().ok().context(INVALID)?;
-    ensure!(
-        m.is_file()
-            && m.nlink() == 1
-            && m.uid() == unsafe { libc::geteuid() }
-            && m.mode() & 0o077 == 0
-            && m.mode() & 0o400 != 0,
-        INVALID
-    );
-    Ok(m)
-}
-
-#[derive(Default, PartialEq)]
-pub(crate) struct Keychain(Option<File>);
-
 impl Keychain {
     pub(crate) fn configured(root: &Path) -> Result<Self> {
-        Self::resolve(root, env::var_os(SETTING).as_deref().map(Path::new))
-    }
-
-    fn resolve(root: &Path, supplied: Option<&Path>) -> Result<Self> {
-        let Some(path) = supplied else {
-            return Ok(Self::default());
-        };
-        ensure!(
-            path.is_absolute()
-                && path
-                    .to_str()
-                    .is_some_and(|s| !s.chars().any(char::is_control)),
-            INVALID
-        );
-        let m = metadata(path)?;
-        let path = path.canonicalize().ok().context(INVALID)?;
-        ensure!(
-            !path.starts_with(root.canonicalize().ok().context(INVALID)?),
-            INVALID
-        );
-        let result = Self(Some(File {
-            path,
-            dev: m.dev(),
-            ino: m.ino(),
-        }));
-        result.check()?;
-        Ok(result)
-    }
-
-    fn check(&self) -> Result<()> {
-        if let Some(file) = &self.0 {
-            let m = metadata(&file.path)?;
-            ensure!(m.dev() == file.dev && m.ino() == file.ino, CHANGED);
-        }
-        Ok(())
-    }
-
-    fn state(&self, read: impl FnOnce(&File) -> Option<bool>) -> Result<State> {
-        let Some(file) = &self.0 else {
-            // The search list can contain several keychains. The default
-            // file's status alone cannot determine signing readiness.
-            return Ok(State::NotSelected);
-        };
-        self.check()?;
-        let unlocked = read(file);
-        self.check()?;
-        Ok(match unlocked {
-            Some(true) => State::Unlocked,
-            Some(false) => State::Locked,
-            None => State::Unavailable,
-        })
+        Self::from_env(Some(root))
     }
 
     fn ready(&self) -> Result<()> {
-        match self.state(status::unlocked)? {
+        match self.inspect()? {
             State::NotSelected | State::Unlocked => Ok(()),
             State::Locked => bail!(
                 "selected signing keychain is locked. Unlock it in Keychain Access as the build user, then repeat preflight."
@@ -159,20 +84,9 @@ impl Keychain {
     }
 }
 
-/// No file paths, identity labels or raw Security errors enter the report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum State {
-    NotSelected,
-    Invalid,
-    Unavailable,
-    Locked,
-    Unlocked,
-}
-
 pub(crate) fn selected(root: &Path) -> State {
     Keychain::configured(root)
-        .and_then(|keychain| keychain.state(status::unlocked))
+        .and_then(|keychain| keychain.inspect())
         .unwrap_or(State::Invalid)
 }
 

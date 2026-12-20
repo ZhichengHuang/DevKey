@@ -60,6 +60,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
     for name in [
         "ios.rs",
         "signing.rs",
+        "signing/keychain.rs",
         "ios/install.rs",
         "preflight.rs",
         "distribution.rs",

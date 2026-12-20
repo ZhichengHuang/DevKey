@@ -1,6 +1,6 @@
 //! Opt-in local stdio observer. No connection to an approval service or remote host.
 use super::{
-    locked,
+    SigningProbe, locked,
     pause::{self, Sample, Tracker},
 };
 use serde_json::{Value, json};
@@ -14,16 +14,22 @@ const LIMIT: usize = 16384;
 const CHECK: &str = "请先在同一连接调用 get_desktop_status，确认当前会话明确锁屏。";
 const CHANGED: &str = "无法确认原桌面，请保持暂停，人工核对后重新连接。";
 
-fn tools() -> Value {
+fn tools(signing: bool) -> Value {
     let annotations = json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false});
-    json!({"tools":[
-        {"name":"get_desktop_status","annotations":annotations,
+    let mut items = vec![
+        json!({"name":"get_desktop_status","annotations":annotations,
          "description":"Read this Mac's screen lock signal and default file keychain flags only. No signal does not prove the UI or signing key is usable. Pause automation before the owner authenticates.",
-         "inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-        {"name":"wait_for_lock_clear","annotations":annotations,
+         "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
+        json!({"name":"wait_for_lock_clear","annotations":annotations,
          "description":"After get_desktop_status reports locked, wait for the owner to unlock the same local session. Never unlocks or resumes a task. Keep input and capture paused until the owner confirms the desktop and you verify the original window and last action.",
-         "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}}
-    ]})
+         "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}}),
+    ];
+    if signing {
+        items.push(json!({"name":"get_signing_keychain_status","annotations":annotations,
+            "description":"Check the one local signing keychain configured by the operator at startup. No path input. Only unlocked passes this metadata check. It does not prove a signing identity or private key is usable, and grants no authority to sign.",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+    }
+    json!({"tools":items})
 }
 
 fn success(v: Value) -> Value {
@@ -61,6 +67,7 @@ impl Wait {
 // session ID private and reject switches, even between separate tool calls.
 #[derive(Default)]
 struct Observer {
+    signing: Option<SigningProbe>,
     session: Option<u32>,
     locked: bool,
     waiting: Option<Wait>,
@@ -79,6 +86,12 @@ impl Observer {
         let args = params.get("arguments");
         let invalid = Some(failure("工具或参数无效。"));
         match params["name"].as_str() {
+            Some("get_signing_keychain_status") if args.is_none_or(|v| v == &json!({})) => {
+                match self.signing.as_mut() {
+                    Some(probe) => Some(success(probe.read().report())),
+                    None => invalid,
+                }
+            }
             Some("get_desktop_status") if args.is_none_or(|v| v == &json!({})) => {
                 self.locked = false;
                 let before = read();
@@ -138,10 +151,14 @@ async fn serve(
     mut input: impl AsyncBufRead + Unpin,
     mut out: impl AsyncWrite + Unpin,
     operator: Result<u32, &'static str>,
+    signing: bool,
     mut read: impl FnMut() -> Sample,
     mut keychain: impl FnMut() -> Option<bool>,
 ) -> io::Result<()> {
-    let mut observer = Observer::default();
+    let mut observer = Observer {
+        signing: (operator.is_ok() && signing).then(SigningProbe::configured),
+        ..Observer::default()
+    };
     let mut initialized = false;
     let mut buf = Vec::new();
     loop {
@@ -204,7 +221,7 @@ async fn serve(
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"devkey-desktop","version":env!("CARGO_PKG_VERSION")}})
             }
             Some("ping") => json!({}),
-            Some("tools/list") if initialized => tools(),
+            Some("tools/list") if initialized => tools(signing),
             Some("tools/call") if initialized => match operator {
                 Err(note) => failure(note),
                 Ok(_) => match observer.call(id, params, &mut read, &mut keychain) {
@@ -221,7 +238,7 @@ async fn serve(
     }
 }
 
-pub(super) fn run() -> Result<(), &'static str> {
+pub(super) fn run(signing: bool) -> Result<(), &'static str> {
     let operator = pause::operator();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -232,6 +249,7 @@ pub(super) fn run() -> Result<(), &'static str> {
             BufReader::new(tokio::io::stdin()),
             tokio::io::stdout(),
             operator,
+            signing,
             || locked::current(operator.ok()?),
             pause::default_keychain,
         ))

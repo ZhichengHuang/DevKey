@@ -189,10 +189,7 @@ fn main() -> Result<()> {
         .canonicalize()?;
     if mode == "signing-status" {
         let state = signing::selected(&root);
-        println!(
-            "{}",
-            serde_json::json!({"signingKeychain":state, "signingTested":false})
-        );
+        println!("{}", state.report());
         if state != signing::State::Unlocked {
             std::process::exit(2);
         }

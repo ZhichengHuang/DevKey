@@ -48,6 +48,8 @@ grep -Fxq 'test pause::tests::independent_screen_and_keychain_reports_never_impl
 grep -Fxq 'test pause::tests::wait_needs_initial_lock_and_stable_clear_in_the_same_session ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test pause::tests::timeouts_include_os_calls_and_reject_suspension_or_clock_failure ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::calls_bind_the_original_console_and_never_accept_commands ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::signing_requires_opt_in_and_never_reads_the_default_or_an_argument ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::signing_rejects_retargeted_parent_until_reconnect ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::cancelled_wait_consumes_lock_and_does_not_reply_or_replay ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::stable_clear_preserves_partial_ping_and_never_resumes_input ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test tests::status_and_wait_never_accept_a_command_or_path ... ok' "$RUNNER_TEMP/lock-tool.log"
@@ -84,6 +86,7 @@ done
 python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check" --runner-status
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check"
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex
+PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-signing-status.py "$RUNNER_TEMP/cli/debug/devkey-xtask" "$check/devkey-lock-check"
 python3 -I .github/kit/check-paired-tool.py "$check/devkey-paired-check"
 python3 -I checks/tunnel.py "$check"
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I checks/pair-terminal.py

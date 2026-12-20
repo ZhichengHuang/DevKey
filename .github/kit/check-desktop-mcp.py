@@ -8,7 +8,8 @@ import sys
 import tempfile
 
 tool = Path(sys.argv[1]).resolve(strict=True)
-codex = sys.argv[2:] == ["--codex"]
+codex = "--codex" in sys.argv[2:]
+signing = "--signing" in sys.argv[2:]
 mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
 server = "devkey_desktop"
@@ -19,7 +20,11 @@ with tempfile.TemporaryDirectory() as directory:
     home.mkdir(mode=0o700)
     env = dict(HOME=os.environ["HOME"] if mac else str(root),
                PATH=os.environ["PATH"], CODEX_HOME=str(home), NO_COLOR="1")
-    command = [tool, "mcp"]
+    args = ["mcp"]
+    if signing:
+        args.append("--signing-keychain")
+        env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
+    command = [tool, *args]
     if codex:
         (home / "config.toml").write_text(f'''model_provider = "devkey-test"
 [model_providers.devkey-test]
@@ -30,7 +35,8 @@ supports_websockets = false
 
 [mcp_servers.devkey_desktop]
 command = {json.dumps(str(tool))}
-args = ["mcp"]
+args = {json.dumps(args)}
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
 tool_timeout_sec = 315
 ''')
         command = ["codex", "app-server", "--stdio"]
@@ -72,7 +78,21 @@ tool_timeout_sec = 315
                 assert init["serverInfo"]["name"] == "devkey-desktop"
                 rpc(None, "notifications/initialized", {})
                 tools = {item["name"]: item for item in rpc(2, "tools/list", {})["tools"]}
-            assert set(tools) == {"get_desktop_status", "wait_for_lock_clear"}
+            signing_tool = "get_signing_keychain_status"
+            assert set(tools) == {"get_desktop_status", "wait_for_lock_clear"} | ({signing_tool} if signing else set())
+            if signing:
+                assert call(7, signing_tool, {"path": "PRIVATE_CANARY"})["isError"]
+                check = call(8, signing_tool, {})
+                if mac:
+                    assert not check.get("isError")
+                    expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
+                    report = json.loads(check["content"][0]["text"])
+                    assert report == {"signingKeychain": expected, "signingTested": False}, expected
+                    print("Verified signing metadata via Codex" if codex else "Verified signing metadata via stdio", expected)
+                else:
+                    assert check["isError"]
+            elif not codex:
+                assert call(7, signing_tool, {})["isError"]
             for item in tools.values():
                 assert item["inputSchema"]["additionalProperties"] is False
                 assert item["annotations"]["readOnlyHint"] is True
@@ -98,4 +118,4 @@ tool_timeout_sec = 315
                 proc.kill()
                 proc.wait()
 signal.alarm(0)
-print("Verified two read-only desktop tools and platform checks via", "Codex" if codex else "stdio")
+print("Verified", "three" if signing else "two", "read-only desktop tools and platform checks via", "Codex" if codex else "stdio")

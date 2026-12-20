@@ -49,13 +49,13 @@ mod mac {
 
     fn decode(session: &CFDictionary<CFString, CFType>) -> Option<Reading> {
         let number = |name: &str| -> Option<u32> {
-            let n = session.find(&CFString::new(name))?.downcast::<CFNumber>()?;
+            let n = session.find(CFString::new(name))?.downcast::<CFNumber>()?;
             n.to_i64()?.try_into().ok()
         };
         let flag = |name: &str| -> Option<bool> {
             Some(
                 session
-                    .find(&CFString::new(name))?
+                    .find(CFString::new(name))?
                     .downcast::<CFBoolean>()?
                     .into(),
             )

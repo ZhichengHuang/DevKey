@@ -92,9 +92,16 @@ async fn cancelled_wait_consumes_lock_and_does_not_reply_or_replay() {
     ]);
     let bytes = msgs.iter().map(|m| format!("{m}\n")).collect::<String>();
     let mut output = Vec::new();
-    serve(bytes.as_bytes(), &mut output, Ok(501), || LOCK, || None)
-        .await
-        .unwrap();
+    serve(
+        bytes.as_bytes(),
+        &mut output,
+        Ok(501),
+        false,
+        || LOCK,
+        || None,
+    )
+    .await
+    .unwrap();
     let replies = String::from_utf8(output)
         .unwrap()
         .lines()
@@ -116,6 +123,7 @@ async fn cancelled_wait_consumes_lock_and_does_not_reply_or_replay() {
             &large[..],
             &mut Vec::new(),
             Ok(501),
+            false,
             || panic!(),
             || panic!()
         )
@@ -133,6 +141,7 @@ async fn stable_clear_preserves_partial_ping_and_never_resumes_input() {
         BufReader::new(r),
         w,
         Ok(501),
+        false,
         || {
             reads += 1;
             Some((918273, reads <= 3))
@@ -177,4 +186,68 @@ async fn stable_clear_preserves_partial_ping_and_never_resumes_input() {
     })
     .await
     .unwrap();
+}
+
+#[test]
+fn signing_requires_opt_in_and_never_reads_the_default_or_an_argument() {
+    use crate::keychain::Keychain;
+    let name = "get_signing_keychain_status";
+    assert!(!tools(false).to_string().contains(name));
+    assert!(tools(true).to_string().contains(name));
+    let call = |o: &mut Observer, args: Value| {
+        let req = json!({"name":name,"arguments":args});
+        o.call(&json!(1), &req, &mut || panic!(), &mut || panic!())
+            .unwrap()
+    };
+    let mut o = Observer::default();
+    assert_eq!(call(&mut o, json!({}))["isError"], true);
+    o.signing = Some(SigningProbe(Some(Keychain::default())));
+    for invalid in [
+        json!({"path":"PRIVATE"}),
+        json!({"unlock":true}),
+        json!([]),
+        Value::Null,
+    ] {
+        let v = call(&mut o, invalid);
+        assert_eq!(v["isError"], true);
+        assert!(!v.to_string().contains("PRIVATE"));
+    }
+    assert_eq!(
+        call(&mut o, json!({})),
+        success(json!({"signingKeychain":"notSelected","signingTested":false}))
+    );
+    o.signing = Some(SigningProbe(None));
+    assert_eq!(
+        call(&mut o, json!({})),
+        success(json!({"signingKeychain":"invalid","signingTested":false}))
+    );
+}
+
+#[test]
+fn signing_rejects_retargeted_parent_until_reconnect() {
+    use crate::keychain::{Keychain, State};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+    let root = std::env::temp_dir().join(format!("devkey-probe-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    for name in ["original", "replacement"] {
+        let parent = root.join(name);
+        fs::create_dir(&parent).unwrap();
+        let file = parent.join("empty");
+        fs::write(&file, b"").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let alias = root.join("current");
+    symlink(root.join("original"), &alias).unwrap();
+    let selected = Keychain::resolve(None, Some(&alias.join("empty"))).unwrap();
+    let mut probe = SigningProbe(Some(selected));
+    fs::remove_file(&alias).unwrap();
+    symlink(root.join("replacement"), &alias).unwrap();
+    assert_eq!(probe.read(), State::Invalid);
+    fs::remove_file(&alias).unwrap();
+    symlink(root.join("original"), &alias).unwrap();
+    assert_eq!(probe.read(), State::Invalid);
+    fs::remove_dir_all(root).unwrap();
 }

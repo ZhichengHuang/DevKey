@@ -117,7 +117,7 @@ scope 固定为 macConnection。name 和 env 使用 Mac 的项目标签。同名
 
 ## 防止旧申请重复弹窗
 
-升级前先结束任务，确认临时网络设置已经恢复。新参数改变了工具绑定摘要。一起更新 Mac 服务和 MCP 辅助程序，按[绑定说明](#绑定本机授权服务)重新生成并合并 codex-config，重启 Codex 连接。更新插件至 0.12.0 或合并新版项目说明。仅升级工具无需重新配对手机。
+升级前先结束任务，确认临时网络设置已经恢复。新参数改变了工具绑定摘要。一起更新 Mac 服务和 MCP 辅助程序，按[绑定说明](#绑定本机授权服务)重新生成并合并 codex-config，重启 Codex 连接。更新插件至 0.13.0 或合并新版项目说明。仅升级工具无需重新配对手机。
 
 1. 仅在用户明确需要新任务时，用同一个 devkey 连接调用 get_status，参数为 `{}`。核对 task 与 mac_current_task 的 grant 都为空，且没有结果不明的旧操作。此时 get_status 返回 requestGuard，重复查询不会更换它。
 2. 原样传给一次 mac_request、mac_request_network、provider_request_models 或 request_capability。例如完成下方目标检查后，mac_request_network 的参数为

@@ -11,6 +11,8 @@ use checkpoint::Checkpoint;
 use std::{ffi::OsString, process::ExitCode};
 #[path = "support/desktop.rs"]
 mod desktop;
+#[path = "../../xtask/src/signing/keychain.rs"]
+mod keychain;
 #[path = "support/pause.rs"]
 mod pause;
 
@@ -20,15 +22,18 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
 ./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
+./devkey-lock-check signing-status  只读检查 DEVKEY_SIGNING_KEYCHAIN 指定的独立钥匙串。
+./devkey-lock-check mcp --signing-keychain  允许 Codex 查询启动时指定的独立文件状态。
 ./devkey-lock-check mcp  为本机 Codex 提供只读状态和等待，使用标准输入输出。
-只有 status 和 wait-clear 适合直接从脚本调用。只有起初明确锁屏才可等待。退出后请先核对窗口，工具不会恢复操作。";
+status、signing-status 和 wait-clear 适合直接从脚本调用。只有起初明确锁屏才可等待。退出后请先核对窗口，工具不会恢复操作。";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Help,
     Observe,
     Status,
-    Mcp,
+    SigningStatus,
+    Mcp { signing: bool },
     Wait(u64),
 }
 
@@ -36,7 +41,11 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
     match args {
         [arg] if arg == "--help" => Ok(Command::Help),
         [arg] if arg == "observe" => Ok(Command::Observe),
-        [arg] if arg == "mcp" => Ok(Command::Mcp),
+        [arg] if arg == "mcp" => Ok(Command::Mcp { signing: false }),
+        [arg, flag] if arg == "mcp" && flag == "--signing-keychain" => {
+            Ok(Command::Mcp { signing: true })
+        }
+        [arg] if arg == "signing-status" => Ok(Command::SigningStatus),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg, seconds] if arg == "wait-clear" => {
             if let Some(s) = seconds.to_str()
@@ -69,16 +78,44 @@ fn observe<T>(
     sample(watcher).map_err(|_|"未能连续确认锁屏标志。请检查是否及时锁屏、过早解锁、发生睡眠或切换了用户。部分 macOS 版本可能不提供此标志。")
 }
 
-fn run() -> Result<(), &'static str> {
+// Resolve once at startup. The observer neither operates on a checkout
+// nor accepts paths from MCP. An invalid initial selection stays invalid.
+struct SigningProbe(Option<keychain::Keychain>);
+
+impl SigningProbe {
+    fn configured() -> Self {
+        Self(keychain::Keychain::from_env(None).ok())
+    }
+    fn read(&mut self) -> keychain::State {
+        if let Some(Ok(state)) = self.0.as_ref().map(|k| k.inspect()) {
+            return state;
+        }
+        // A file swap or unsafe mode invalidates this connection's selection.
+        self.0 = None;
+        keychain::State::Invalid
+    }
+}
+
+fn run() -> Result<ExitCode, &'static str> {
     let args = std::env::args_os().skip(1).take(3).collect::<Vec<_>>();
     match command(&args)? {
         Command::Help => {
             println!("{HELP}");
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
-        Command::Mcp => return desktop::run(),
-        Command::Status => return pause::status(),
-        Command::Wait(seconds) => return pause::wait(seconds),
+        Command::SigningStatus => {
+            pause::operator()?;
+            let state = SigningProbe::configured().read();
+            println!("{}", state.report());
+            return Ok(if state == keychain::State::Unlocked {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            });
+        }
+        Command::Mcp { signing } => return desktop::run(signing).map(|_| ExitCode::SUCCESS),
+        Command::Status => return pause::status().map(|_| ExitCode::SUCCESS),
+        Command::Wait(seconds) => return pause::wait(seconds).map(|_| ExitCode::SUCCESS),
         Command::Observe => terminal::require_terminal()?,
     }
     let count = observe(
@@ -91,12 +128,12 @@ fn run() -> Result<(), &'static str> {
         locked::Watch::preflight,
     )?;
     println!("锁屏标志预检通过，累计 {count} 个样本。未运行 Codex 或手机审批。");
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(note) => {
             eprintln!("{note}");
             ExitCode::FAILURE
@@ -135,7 +172,18 @@ mod tests {
     }
     #[test]
     fn status_and_wait_never_accept_a_command_or_path() {
-        assert_eq!(command(&["mcp".into()]), Ok(Command::Mcp));
+        assert_eq!(
+            command(&["mcp".into()]),
+            Ok(Command::Mcp { signing: false })
+        );
+        assert_eq!(
+            command(&["mcp".into(), "--signing-keychain".into()]),
+            Ok(Command::Mcp { signing: true })
+        );
+        assert_eq!(
+            command(&["signing-status".into()]),
+            Ok(Command::SigningStatus)
+        );
         assert_eq!(command(&["status".into()]), Ok(Command::Status));
         for limit in [10, 300, 600] {
             assert_eq!(
@@ -155,6 +203,8 @@ mod tests {
             vec!["wait-clear", "30", "CANARY"],
             vec!["status", "CANARY"],
             vec!["mcp", "CANARY"],
+            vec!["mcp", "--signing-keychain", "CANARY"],
+            vec!["signing-status", "CANARY"],
         ] {
             assert!(
                 !command(&args.into_iter().map(OsString::from).collect::<Vec<_>>())

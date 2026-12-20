@@ -1,4 +1,6 @@
+use super::keychain::CHANGED;
 use super::*;
+use std::{fs, path::PathBuf};
 use std::{
     os::unix::fs::{PermissionsExt, symlink},
     time::{SystemTime, UNIX_EPOCH},
@@ -25,7 +27,7 @@ impl Fixture {
         file
     }
     fn pick(&self, path: &Path) -> Result<Keychain> {
-        Keychain::resolve(&self.0.join("repo"), Some(path))
+        Keychain::resolve(Some(&self.0.join("repo")), Some(path))
     }
 }
 impl Drop for Fixture {
@@ -59,7 +61,7 @@ fn lookup_and_sign_use_one_keychain_without_changing_default_search() -> Result<
     );
     assert!(chain.command("-").is_err());
     assert!(chain.command("Apple Development: PRIVATE").is_err());
-    let system = Keychain::resolve(&fixture.0, None)?;
+    let system = Keychain::resolve(Some(&fixture.0), None)?;
     assert_eq!(
         names(&system.lookup()),
         ["find-identity", "-v", "-p", "codesigning"]
