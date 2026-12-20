@@ -26,6 +26,38 @@
 - **从 iPhone 连接**。用支持 macOS 屏幕共享和 Mac 用户认证的远程桌面客户端，例如第三方应用 [Screens](https://edovia.com/en/screens/)。先连私网，再用目标 Mac 的私网地址建立控制连接。若与已有共享连接冲突，先暂停测试，核实用户和显示器，避免误建新桌面。
 - **确认原会话**。若仍显示锁屏，核对机器和用户名，由本人在 macOS 登录界面输入该账户的登录密码。若已经看到原桌面，核实原项目、窗口和测试进度。客户端自身的 Face ID 验证与 Mac 账户认证是两道不同的检查。
 
+## 检查桌面与钥匙串
+
+在实际运行测试或构建的 Apple Silicon Mac 上，用相同的普通用户、相同的启动环境执行。A 机的读数无法代表共享窗口里的 B 机。先[核对工具包](../.github/kit/MAC-TOOLS.md)，进入解压目录。也可在源码根目录执行 `cargo build --locked --manifest-path devkey/Cargo.toml --example devkey-lock-check`，再进入 devkey/target/debug/examples。自设 CARGO_TARGET_DIR 时使用该目录下的 debug/examples。
+
+```sh
+./devkey-lock-check status
+```
+
+命令输出一行 JSON。退出码 0 只代表报告已生成。它不会请求密码、列出身份、查询钥匙串条目或尝试签名。以下是示例数据。
+
+```json
+{"defaultFileKeychain":"unlocked","screen":"locked","signingTested":false,"uiTested":false}
+```
+
+| 字段 | 怎么看 |
+| --- | --- |
+| screen | locked 表示看到锁屏。noLockSignal 表示未看到锁屏标志，无法证明桌面可操作。unknown 表示会话缺失、不属于当前用户或前后读数不同等情况 |
+| defaultFileKeychain | 当前进程默认文件钥匙串的状态为 locked、unlocked 或 unknown。实际签名可能使用其他钥匙串、硬件密钥或受单独保护的私钥 |
+| signingTested、uiTested | 均为 false。不要用状态查询代替签名测试、窗口核对或用户授权 |
+
+### 在 UI 测试暂停后等候
+
+让测试进程先暂停输入、录制和截图，保存最后一个已确认的步骤。只有已看到锁屏时，才在同一台机器的测试进程中执行下面的命令。若为首次人工验收，可提前在测试终端运行 `sleep 15 && ./devkey-lock-check wait-clear 300`，在 15 秒内按 Control + Command + Q，保持锁屏至少 5 秒，再由本人正常解锁。
+
+```sh
+./devkey-lock-check wait-clear 300
+```
+
+- 参数为 10 至 600 秒的十进制整数。启动时必须看到本用户已登录的控制台明确报告锁屏。每隔约 250 毫秒采样。只有同一会话连续至少 2 秒没有报告锁屏才返回 0，并输出 `{"screen":"lockSignalCleared","uiTested":false}`。再次锁屏会重置这 2 秒，不延长总时限。
+- 系统可能不提供锁屏标志。缺少初始证据、检测到会话切换、读取失败、较长的采样中断或超时均返回非零。保留暂停状态并人工核对，不循环重试。此命令不读取钥匙串，也不控制其他进程。
+- 成功仅表示锁屏信号已经消失。由本人确认已回到原用户和测试窗口，再用只读方式核对当前界面和上一步结果，最后决定是否继续。不要直接串联点击、提交、授权或发布命令。执行前应重新核对 DevKey 授权是否仍有效。
+
 ## 解锁后仍卡住
 
 **打包签名**。先看第一个错误和实际运行打包的用户。桌面锁定、钥匙串锁定和私钥要求单独确认是三种情况。若出现钥匙串提示，请核实请求程序、要签的应用和证书。在实际打包用户的终端用下面的命令查看可见签名身份。不要公开输出中的个人信息。

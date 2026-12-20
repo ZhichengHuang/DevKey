@@ -1,4 +1,6 @@
-"""Exercise a trusted preview binary without ever observing a console."""
+"""Only the hosted Mac job requests one metadata-only status snapshot."""
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,7 +18,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert help_text.returncode == 0 and not help_text.stderr
     assert "./devkey-lock-check observe" in help_text.stdout
     assert "不会解锁" in help_text.stdout and "不能证明手机审批" in help_text.stdout
-    for args in [[], ["unlock"], ["--system", "observe"], ["observe", canary],
+    assert "./devkey-lock-check status" in help_text.stdout and "wait-clear 300" in help_text.stdout
+    for args in [["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
+                 ["wait-clear"], ["wait-clear", "9"], ["wait-clear", "601"],
+                 ["wait-clear", "+10"], ["wait-clear", "030"], [], ["unlock"], ["--system", "observe"], ["observe", canary],
                  ["--help", canary], [canary]]:
         bad = run(*args)
         assert bad.returncode == 1 and not bad.stdout
@@ -26,4 +31,22 @@ with tempfile.TemporaryDirectory() as temp:
     assert "45 秒" not in redirected.stderr and "预检通过" not in redirected.stderr
     assert ("私人交互终端" if sys.platform == "darwin" else "Apple Silicon Mac") in redirected.stderr
     assert not list(Path(temp).iterdir())
-print("Verified lock observer help, six argument refusals and noninteractive refusal.")
+    if sys.platform != "darwin":
+        for args in [["status"], ["wait-clear", "10"]]:
+            denied = run(*args)
+            assert denied.returncode == 1 and not denied.stdout and "Apple Silicon Mac" in denied.stderr
+    if sys.argv[2:] == ["--runner-status"]:
+        assert sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true"
+        # Do not log the result or query identities. A runner may have no
+        # interactive console or no default file keychain.
+        r = subprocess.run([tool, "status"], cwd=temp, env={"HOME": os.environ["HOME"], "PATH": "/usr/bin:/bin"},
+                           input="", capture_output=True, encoding="utf-8", timeout=10)
+        assert r.returncode == 0 and not r.stderr
+        result = json.loads(r.stdout)
+        assert result["screen"] in ["unknown", "locked", "noLockSignal"]
+        assert result["defaultFileKeychain"] in ["unknown", "locked", "unlocked"]
+        assert result["uiTested"] is False and result["signingTested"] is False
+        assert set(result) == {"screen", "defaultFileKeychain", "uiTested", "signingTested"}
+        assert r.stdout == json.dumps(result, separators=(",", ":")) + "\n"
+        print("Verified packaged Apple Silicon status output without identities or sign requests.")
+print("Verified lock observer help, strict arguments and noninteractive observation refusal.")

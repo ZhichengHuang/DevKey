@@ -37,12 +37,17 @@ cargo build --locked --manifest-path deploy/review/Cargo.toml --target-dir "$RUN
 cp deploy/stream/README.md "$stage/STREAM.md"
 cp LICENSE "$stage/"
 printf '%s\n' "$GITHUB_SHA" > "$stage/REVISION"
-# Share the observer with the paired acceptance test. Do not observe
-# or lock the runner. Only test fixtures and command guards run here.
+# Test lock transitions with fixtures. After signature verification the
+# packaged status command checks metadata once without locking the runner.
 cargo test --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" \
   --example devkey-lock-check | tee "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test locked::mac::session_dictionary_requires_explicit_typed_lock_and_console ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test tests::only_explicit_interactive_observation_by_the_login_user_is_eligible ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test locked::owner_check_hides_foreign_and_invalid_consoles ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test pause::tests::independent_screen_and_keychain_reports_never_imply_readiness ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test pause::tests::wait_needs_initial_lock_and_stable_clear_in_the_same_session ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test pause::tests::timeouts_include_os_calls_and_reject_suspension_or_clock_failure ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test tests::status_and_wait_never_accept_a_command_or_path ... ok' "$RUNNER_TEMP/lock-tool.log"
 cargo test --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-paired-check | tee "$RUNNER_TEMP/paired-tool.log"
 grep -Fxq 'test paired::preview_check_is_read_only_and_rejects_unbound_or_changed_targets ... ok' "$RUNNER_TEMP/paired-tool.log"
 grep -Fxq 'test tests::private_preview_socket_must_belong_to_the_user ... ok' "$RUNNER_TEMP/paired-tool.log"
@@ -73,7 +78,7 @@ for tool in "${tools[@]}"; do
   grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/$tool.sign"
   grep -Fx "Identifier=dev.devkey.preview.$tool" "$RUNNER_TEMP/$tool.sign"
 done
-python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check"
+python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check" --runner-status
 python3 -I .github/kit/check-paired-tool.py "$check/devkey-paired-check"
 python3 -I checks/tunnel.py "$check"
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I checks/pair-terminal.py

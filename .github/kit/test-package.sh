@@ -922,6 +922,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   cargo test --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check | tee "$work/lock-tool.log"
   grep -Fxq 'test tests::only_explicit_interactive_observation_by_the_login_user_is_eligible ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test locked::owner_check_hides_foreign_and_invalid_consoles ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test pause::tests::independent_screen_and_keychain_reports_never_imply_readiness ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test pause::tests::wait_needs_initial_lock_and_stable_clear_in_the_same_session ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test pause::tests::timeouts_include_os_calls_and_reject_suspension_or_clock_failure ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test tests::status_and_wait_never_accept_a_command_or_path ... ok' "$work/lock-tool.log"
   grep -Fxq 'test tests::a_missing_baseline_never_prompts_and_failed_samples_are_private ... ok' "$work/lock-tool.log"
   cargo test --locked --offline --manifest-path devkey/Cargo.toml --example devkey-paired-check | tee "$work/paired-tool.log"
   grep -Fxq 'test paired::preview_check_is_read_only_and_rejects_unbound_or_changed_targets ... ok' "$work/paired-tool.log"

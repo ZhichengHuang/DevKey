@@ -1,4 +1,4 @@
-//! Test-only evidence, never an authorization source. A lock indication is
+//! Diagnostic evidence, never an authorization source. A lock indication is
 //! optional across OS versions. Only an explicit locked signal counts.
 use super::Checkpoint;
 use anyhow::{Context, Result, ensure};
@@ -133,6 +133,33 @@ fn read() -> Option<Reading> {
     None
 }
 
+// Do not expose another user's state. The audit session identifier stays
+// in memory so the caller can reject switches even within the same account.
+fn owned(reading: Option<Reading>, uid: u32) -> Option<(u32, bool)> {
+    let r = reading?;
+    (uid != 0 && r.console.uid == uid && r.console.session != 0)
+        .then_some((r.console.session, r.locked))
+}
+
+pub(super) fn current(uid: u32) -> Option<(u32, bool)> {
+    owned(read(), uid)
+}
+
+#[test]
+fn owner_check_hides_foreign_and_invalid_consoles() {
+    let sample = |uid, session| {
+        Some(Reading {
+            console: Console { uid, session },
+            locked: true,
+        })
+    };
+    assert_eq!(owned(sample(501, 7), 501), Some((7, true)));
+    assert_eq!(owned(sample(502, 7), 501), None);
+    assert_eq!(owned(sample(501, 0), 501), None);
+    assert_eq!(owned(sample(0, 7), 0), None);
+    assert_eq!(owned(None, 501), None);
+}
+
 struct Evidence {
     sensor: fn() -> Option<Reading>,
     console: Console,
@@ -200,16 +227,12 @@ pub(super) struct Watch {
 }
 impl Watch {
     pub(super) fn new() -> Result<Self> {
-        let initial = read().context("cannot establish an active macOS console session")?;
-        ensure!(
-            !initial.locked
-                && initial.console.uid == unsafe { libc::geteuid() }
-                && initial.console.uid != 0
-                && initial.console.session > 0,
-            "start at your own signed-in desktop"
-        );
+        let uid = unsafe { libc::geteuid() };
+        let (session, locked) =
+            current(uid).context("cannot establish an active macOS console session")?;
+        ensure!(!locked, "start at your own signed-in desktop");
         Ok(Self {
-            console: initial.console,
+            console: Console { uid, session },
             worker: None,
         })
     }

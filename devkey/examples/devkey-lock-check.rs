@@ -9,22 +9,41 @@ mod locked;
 
 use checkpoint::Checkpoint;
 use std::{ffi::OsString, process::ExitCode};
+#[path = "support/pause.rs"]
+mod pause;
 
 const HELP: &str = "DevKey · Mac 锁屏标志预检
 在 Apple Silicon Mac 的私人终端中用普通用户运行 ./devkey-lock-check observe
 由本人锁屏并正常解锁。工具只观察当前控制台会话，不会解锁、申请权限或启动 Codex。
-预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。";
+预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
+./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
+./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
+后两项支持测试脚本。只有起初明确锁屏才可等待。退出后请先核对窗口，工具不会恢复操作。";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Help,
     Observe,
+    Status,
+    Wait(u64),
 }
 
 fn command(args: &[OsString]) -> Result<Command, &'static str> {
     match args {
         [arg] if arg == "--help" => Ok(Command::Help),
         [arg] if arg == "observe" => Ok(Command::Observe),
+        [arg] if arg == "status" => Ok(Command::Status),
+        [arg, seconds] if arg == "wait-clear" => {
+            if let Some(s) = seconds.to_str()
+                && s.len() <= 3
+                && !s.starts_with('0')
+                && s.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n @ 10..=600) = s.parse()
+            {
+                return Ok(Command::Wait(n));
+            }
+            Err("请使用 ./devkey-lock-check --help 核对等待秒数。")
+        }
         _ => Err("请使用 ./devkey-lock-check --help 查看用法。"),
     }
 }
@@ -46,12 +65,16 @@ fn observe<T>(
 }
 
 fn run() -> Result<(), &'static str> {
-    let args = std::env::args_os().skip(1).take(2).collect::<Vec<_>>();
-    if command(&args)? == Command::Help {
-        println!("{HELP}");
-        return Ok(());
+    let args = std::env::args_os().skip(1).take(3).collect::<Vec<_>>();
+    match command(&args)? {
+        Command::Help => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Command::Status => return pause::status(),
+        Command::Wait(seconds) => return pause::wait(seconds),
+        Command::Observe => terminal::require_terminal()?,
     }
-    terminal::require_terminal()?;
     let count = observe(
         locked::Watch::new,
         || {
@@ -104,6 +127,35 @@ mod tests {
             assert!(eligible(supported, uid, euid, [true; 3]).is_err());
         }
     }
+    #[test]
+    fn status_and_wait_never_accept_a_command_or_path() {
+        assert_eq!(command(&["status".into()]), Ok(Command::Status));
+        for limit in [10, 300, 600] {
+            assert_eq!(
+                command(&["wait-clear".into(), limit.to_string().into()]),
+                Ok(Command::Wait(limit))
+            );
+        }
+        for arg in ["", "-1", "0", "9", "+10", "010", "601", "10 ", "CANARY"] {
+            assert!(
+                !command(&["wait-clear".into(), arg.into()])
+                    .unwrap_err()
+                    .contains("CANARY")
+            );
+        }
+        for args in [
+            vec!["wait-clear"],
+            vec!["wait-clear", "30", "CANARY"],
+            vec!["status", "CANARY"],
+        ] {
+            assert!(
+                !command(&args.into_iter().map(OsString::from).collect::<Vec<_>>())
+                    .unwrap_err()
+                    .contains("CANARY")
+            );
+        }
+    }
+
     #[test]
     fn a_missing_baseline_never_prompts_and_failed_samples_are_private() {
         let failure =

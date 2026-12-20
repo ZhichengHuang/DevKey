@@ -15,7 +15,7 @@ done
 八份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
 - devkey-paired-check 用于[核对已配对的预览服务](#核对已配对的预览服务)。可选择只检查本机，或由本人使用 iPhone 参与模拟网络测试。
-- devkey-lock-check 用于[只读检查 Mac 锁屏标志](#只读检查-mac-锁屏标志)，无需先安装应用、配对手机或运行 Codex。
+- devkey-lock-check 用于[检查测试中断](#检查测试中断)和[只读检查 Mac 锁屏标志](#只读检查-mac-锁屏标志)，无需先安装应用、配对手机或运行 Codex。
 - devkey-site 用于生成和核对本机 Cloudflare Tunnel、WAF 和账号服务配置，见 SITE.md。先在工具目录设置 `tool="$(pwd -P)/devkey-site"`，即可跳过编译。prepare 和 check 不读取隧道凭据，不绑定 DNS，也不会发布服务。
 - devkey-tunnel app 离线查看 iPhone 开发安装指引。app --qr 只显示公开指南，app --json 只说明版本支持范围。
 - devkey-tunnel 的隧道命令仅接受带 --private-home 的独立单桥计划，要求配套的 DevKey.app 支持 bridge-check --private。旧版 TCP 登录项需要先停用并迁移。请按 TUNNEL.md 先检查、再做前台验收，最后按需生成用户登录项。前台运行后，verify-https、pair 和 wait-inbox 会访问已核实的计划域名。pair 在本人终端显示二维码，wait-inbox 等待新签名刷新。升级或移除工具前先停用隧道登录项。
@@ -32,6 +32,15 @@ done
 
 升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，先核实隧道登录项已经移除，再删除工具目录中的八个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
 
+
+## 检查测试中断
+
+在实际运行测试的 Mac 上，以任务用户运行。下面两个命令可供脚本使用，不需要管理员权限。
+
+- `./devkey-lock-check status` 输出一行 JSON。screen 为 locked、noLockSignal 或 unknown。defaultFileKeychain 为 locked、unlocked 或 unknown。状态查询不会读取条目或请求签名，退出码 0 只表示报告已生成。
+- `./devkey-lock-check wait-clear 300` 用于已经因锁屏暂停的 UI 测试。初始状态必须明确锁屏。指定 10 至 600 秒的时限。原会话连续至少 2 秒未报告锁屏时返回 0，报告 lockSignalCleared。读取失败、切换会话、长时间中断或超时时保持测试暂停并人工核对。
+
+两条命令都无法证明 UI 可用或签名会成功。先核对原窗口和任务进度，工具不会自动解锁或重放输入。详见同一提交的预览包 source/docs/remote-desktop.md。
 
 ## 只读检查 Mac 锁屏标志
 
