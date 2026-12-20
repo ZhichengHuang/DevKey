@@ -347,6 +347,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::reader::history_expires_and_browsing_clears_pending_controls \
       tests::reader::history_never_substitutes_an_old_receipt_after_cancelled_signing \
       confirmation::history::tests::retained_history_requires_every_binding_field_and_prunes_forgotten_sites \
+      tests::reader::overview::retained_history_activity_filters_pending_before_explicit_lookup \
+      tests::reader::overview::retained_history_activity_rechecks_pairing_lifecycle_and_expiry_offline \
+      tests::reader::overview::retained_history_activity_does_not_interrupt_or_restart_inbox_reads \
       tests::reader::overview::retained_history_for_another_mac_survives_removal_of_its_neighbor \
       tests::reader::overview::retained_history_only_queries_the_reselected_mac_after_explicit_choice \
       tests::reader::overview::retained_history_never_extends_deadline_or_survives_lost_pairing \

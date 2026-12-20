@@ -1,6 +1,6 @@
 # ShipKey 迁移进度
 
-核对日期为 2026 年 12 月 19 日（北京时间）。本次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.9.1。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
+上游核对日期为 2026 年 12 月 19 日（北京时间）。初次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.9.1。本文还记录了后续增加的[桌面与签名状态检查](remote-desktop.md)和[多连接决定汇总](../phone/src/confirmation/history/activity.rs)。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
@@ -41,7 +41,7 @@
 | --- | --- |
 | [授权、部署、设备配对、节点初始化四类 HTTPS 链接](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/ApprovalLink.swift) | [扫码核对 Mac](bridge.md#扫码连接-mac)可打开 DevKey 专用配对页，支持保存最多 8 条连接。模型列表已有[专用查找链接和二维码](../deploy/grant/README.md#用-iphone-扫码或粘贴模型列表查找链接)。云端模型列表和单次计费生成可在已登录站点[按完整编号查找待批申请](../deploy/grant/README.md#按编号查找待批申请)，查找与签名分开。另有[申请查找码](bridge.md#扫码查找指定申请)，只定位已配对 Mac 的待批申请。原版四类链接不能直接导入。发布审批另走离线流程 |
 | [系统 Passkey 和本机审批密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | [iOS 签名代码](../phone/src/enclave.rs)使用 Secure Enclave 和当前生物识别集合。缺少系统 Passkey 选择、第三方密码管理器作为签名来源，以及原版签发服务的挑战验证。真机生物识别待测 |
-| [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 支持[汇总最多 8 条 Mac 连接的申请](bridge.md#汇总多台-mac-的申请)，按连接查看数量和核对码、[在每台 Mac 的快照中分组浏览并定位单笔申请](bridge.md#从汇总定位一笔-mac-申请)并重新核对后审批、[筛选未确认送达的决定](bridge.md#筛选未确认送达的决定)、[逐条核实多次丢失回复的决定](bridge.md#一次核实多条未确认决定)、查看单条决定和恢复结果。可选[切换时临时保留各连接的决定](bridge.md#切换连接时保留最近决定)，每条连接 8 项，最长 10 分钟。独立部署账号可在同一前台会话[暂存和逐笔核实 8 笔云端回执](../deploy/grant/README.md#暂存多笔云端回执)，覆盖模型列表和计费生成。可[同时查看 Mac 和当前账号两个队列的数量](bridge.md#同时查看-mac-与云端的待处理数量)，可[在两个队列中分别翻页、点选并重新查询详情](bridge.md#从汇总选择一笔云端申请)。尚缺跨账号逐项收件箱、离线发布汇总、完整历史、产品令牌审批和节点邀请安装 |
+| [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 支持[汇总最多 8 条 Mac 连接的申请](bridge.md#汇总多台-mac-的申请)，按连接查看数量和核对码、[在每台 Mac 的快照中分组浏览并定位单笔申请](bridge.md#从汇总定位一笔-mac-申请)并重新核对后审批、[筛选未确认送达的决定](bridge.md#筛选未确认送达的决定)、[逐条核实多次丢失回复的决定](bridge.md#一次核实多条未确认决定)、查看单条决定和恢复结果。可选[切换时临时保留各连接的决定](bridge.md#切换连接时保留最近决定)，每条连接 8 项，最长 10 分钟。支持[离线汇总各台 Mac 的决定数与未确认数并按连接打开详情](bridge.md#汇总各台-mac-的最近决定)。独立部署账号可在同一前台会话[暂存和逐笔核实 8 笔云端回执](../deploy/grant/README.md#暂存多笔云端回执)，覆盖模型列表和计费生成。可[同时查看 Mac 和当前账号两个队列的数量](bridge.md#同时查看-mac-与云端的待处理数量)，可[在两个队列中分别翻页、点选并重新查询详情](bridge.md#从汇总选择一笔云端申请)。尚缺跨账号逐项收件箱、离线发布汇总、完整历史、产品令牌审批和节点邀请安装 |
 | [登记、解除和移除其他设备](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/DeviceClient.swift) | [Mac 端撤销和换机](devices.md)已有流程。另可用 [iPhone 管理当前目标的客户端邀请](../deploy/grant/README.md#iphone-创建和撤销邀请)，支持[分页核对和撤销此前登记的设备](../deploy/grant/README.md#查看此前登记的设备)。手工登记和已归档记录仍由管理员处理。同一服务还不能用多部审批手机统一管理。注销账号会话不会解除 Mac 配对 |
 | [连接密钥库、断开和规划服务商密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/Views/VaultView.swift) | Mac 有本地字段管理和轮换计划，尚无手机端连接密钥库并自动同步网关的流程。[上游说明](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/README.md)也将自动创建服务商密钥的 Agent 列为未完成，不能凭界面推断端到端可用 |
 
@@ -86,5 +86,7 @@
 ## DevKey 新增的 Mac 权限管理
 
 预登记的服务重启和 DNS、HTTP、HTTPS、SOCKS、VPN 测试属于 DevKey 的本机扩展。多轮网络权限限定同一目标，最多 5 分钟、3 轮。同一次启用期间，[本机脚本可以逐组核对设置和剩余时间](network.md#脚本在每组测试前核对本轮设置)。预览用模拟配置测试 5 类网络各 5 个场景。断线后可[从 Native Shell 概览核对原申请的恢复记录与当前设置](network.md#在-mac-概览核对)。[命令行停止](install.md#从命令行确认停止)会检查网络恢复和撤销记录是否已保存。Mac 预览版不含系统特权服务，不能消除所有 sudo 或系统隐私授权提示。
+
+另可配置只读的 [devkey_desktop](remote-desktop.md#让-codex-等候解锁)。Codex 可以查看锁屏信号、等候本人解锁，并检查指定签名钥匙串的锁定状态。远程恢复桌面要通过已获准的屏幕共享连接，由本人完成 Mac 登录。钥匙串已解锁也不代表签名私钥已允许使用。
 
 真机验收顺序为[开发签名和指定 iPhone 安装](apple.md#从终端安装到指定-iphone)、[加密配对](bridge.md)、[用户级审批与撤销](paired.md)、[Mac 签名与公证](release.md)、[隔离网络实测](system-network.md)。每一步单独记录结果。模拟器或普通用户预览通过后，真实网络变更仍需单独验收。

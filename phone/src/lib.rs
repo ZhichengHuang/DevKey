@@ -459,6 +459,9 @@ pub fn App() -> impl IntoElement {
     screen(Book::load())
 }
 
+const HISTORY_UNAVAILABLE: &str =
+    "无法核实已保存的连接，已清空查询入口。请解锁设备并重新打开应用。";
+
 fn screen(loaded: Result<Book>) -> impl IntoElement {
     let unavailable = loaded.is_err();
     let book = signal(loaded.unwrap_or_default());
@@ -488,8 +491,6 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         .to_owned(),
     );
     let review = review::Window::watch(rows, choosing, pause_confirm, busy, status);
-    const HISTORY_UNAVAILABLE: &str =
-        "无法核实已保存的连接，已清空查询入口。请解锁设备并重新打开应用。";
     let history = confirmation::History::new(status, busy, book);
     let waiting = wait::Wait::new(status);
     let saved_site = move || {
@@ -541,7 +542,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             }
         },
     );
-    let overview = overview::Overview::new(book, panel, move || {
+    let managing = move || {
         settings.get()
             && !adding.get()
             && !accounts.get()
@@ -549,6 +550,17 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             && !busy.get()
             && !forget_pending.get()
             && !unavailable
+    };
+    let overview = overview::Overview::new(book, panel, move || {
+        managing() && !history.showing_activity()
+    });
+    let can_view_activity = move || {
+        managing() && !overview.running() && lifecycle() == nsh_core::platform::Lifecycle::Active
+    };
+    effect(move || {
+        if !can_view_activity() {
+            untracked(move || history.hide_activity());
+        }
     });
     let reset = move || {
         overview.clear();
@@ -1139,7 +1151,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 .unwrap_or_default()
         })
     };
-    let pairing = move || {
+    let connections = move || {
         let mut list = view().gap_2();
         for index in 0..sites::LIMIT {
             list = list.child(when(
@@ -1181,6 +1193,9 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 }
             }));
         }
+        list
+    };
+    let pairing = move || {
         let forget = move || {
             if busy.get() {
                 return;
@@ -1262,7 +1277,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         }
         panel
             .child(when(
-                move || book.with(|b| !b.all().is_empty()),
+                move || !history.showing_activity() && book.with(|b| !b.all().is_empty()),
                 move || {
                     text(move || {
                         book.with(|b| format!("选择连接 · {}/{}", b.all().len(), sites::LIMIT))
@@ -1271,7 +1286,12 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 },
             ))
             .child(overview.panel(accounts))
-            .child(list)
+            .child(
+                history.activity_panel(book, status, can_view_activity, move |site| {
+                    select(Some(site))
+                }),
+            )
+            .child(when(move || !history.showing_activity(), connections))
             .child(
                 when(
                     move || adding.get(),
@@ -1283,7 +1303,13 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         .otherwise(form)
                     },
                 )
-                .otherwise(manage),
+                .otherwise(move || {
+                    when(
+                        move || history.showing_activity(),
+                        move || history.retention(busy, status),
+                    )
+                    .otherwise(manage)
+                }),
             )
     };
     let decisions = move || {

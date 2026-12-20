@@ -155,6 +155,10 @@ impl Overview {
         view
     }
 
+    pub fn running(self) -> bool {
+        self.running.get()
+    }
+
     pub fn clear(self) {
         if let Some(task) = self.task.replace(None) {
             task.cancel();

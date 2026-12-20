@@ -1,5 +1,6 @@
-//! Signed decision lookups stay in memory. Only the selected connection is visible.
+//! Signed decision lookups stay in memory. Only the selected connection exposes details.
 //! The complete signed decision is never retained or replayed.
+mod activity;
 mod batch;
 use super::Last;
 use crate::sites::{Book, LIMIT, Site};
@@ -157,6 +158,7 @@ pub(crate) struct History {
     entries: Signal<Entries>,
     keep: Signal<bool>,
     inactive: Stored<Inactive>,
+    activity: Signal<Option<std::rc::Rc<activity::Snapshot>>>,
     open: Signal<bool>,
     pending_only: Signal<bool>,
 }
@@ -168,6 +170,7 @@ impl History {
             entries: signal(Entries::default()),
             keep: signal(false),
             inactive: stored(Inactive::default()),
+            activity: signal(None),
             open: signal(false),
             pending_only: signal(false),
         };
@@ -179,6 +182,7 @@ impl History {
         let before = data.records.len();
         let (wall, instant) = (crate::now(), nsh_core::time::now());
         self.inactive.with(|groups| groups.prune(wall, instant));
+        self.refresh_activity();
         data.prune(wall, instant);
         if data.records.len() != before {
             if data.records.is_empty() && self.browsing() {
@@ -327,6 +331,7 @@ impl History {
         self.open.get()
     }
     pub(crate) fn close(self) {
+        self.hide_activity();
         self.open.set(false);
         self.pending_only.set(false);
     }
