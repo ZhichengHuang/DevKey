@@ -32,6 +32,7 @@ if exe == "security":
         sys.stdout.buffer.write((base / "stub.mobileprovision").read_bytes())
     else:
         assert not any(k.startswith("DEVKEY_") for k in os.environ)
+        assert case not in ("chain-initial-lock", "chain-unknown")
         assert args == ["find-identity", "-v", "-p", "codesigning"] + ([str(chain)] if selected else [])
         if case == "chain-absent":
             sys.exit(0)

@@ -162,3 +162,34 @@ fn signing_process_reaps_on_timeout_and_never_retries_or_echoes_stderr() -> Resu
     execute(&mut verbose, Duration::from_secs(10))?;
     Ok(())
 }
+
+#[test]
+fn keychain_read_checks_the_selected_file_on_both_sides_and_skips_search_list() -> Result<()> {
+    assert_eq!(Keychain::default().state(|_| panic!())?, State::NotSelected);
+    let fixture = Fixture::new();
+    let path = fixture.fake("PRIVATE FILE.keychain-db");
+    let chain = fixture.pick(&path)?;
+    for (reading, state) in [
+        (Some(true), State::Unlocked),
+        (Some(false), State::Locked),
+        (None, State::Unavailable),
+    ] {
+        assert_eq!(
+            chain.state(|f| {
+                assert_eq!(f.path, path);
+                reading
+            })?,
+            state
+        );
+    }
+    let err = chain
+        .state(|f| {
+            fs::rename(&f.path, fixture.0.join("old")).unwrap();
+            fixture.fake("PRIVATE FILE.keychain-db");
+            Some(true)
+        })
+        .unwrap_err();
+    assert_eq!(err.to_string(), CHANGED);
+    assert!(chain.state(|_| panic!()).is_err());
+    Ok(())
+}

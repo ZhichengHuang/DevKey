@@ -1,5 +1,6 @@
 //! The optional file keychain is a selector, never an unlock request.
 //! Leave the caller's default keychain, search list and ACLs alone.
+mod status;
 use crate::ios::select_identity;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -80,6 +81,34 @@ impl Keychain {
         Ok(())
     }
 
+    fn state(&self, read: impl FnOnce(&File) -> Option<bool>) -> Result<State> {
+        let Some(file) = &self.0 else {
+            // The search list can contain several keychains. The default
+            // file's status alone cannot determine signing readiness.
+            return Ok(State::NotSelected);
+        };
+        self.check()?;
+        let unlocked = read(file);
+        self.check()?;
+        Ok(match unlocked {
+            Some(true) => State::Unlocked,
+            Some(false) => State::Locked,
+            None => State::Unavailable,
+        })
+    }
+
+    fn ready(&self) -> Result<()> {
+        match self.state(status::unlocked)? {
+            State::NotSelected | State::Unlocked => Ok(()),
+            State::Locked => bail!(
+                "selected signing keychain is locked. Unlock it in Keychain Access as the build user, then repeat preflight."
+            ),
+            State::Invalid | State::Unavailable => bail!(
+                "cannot verify selected signing keychain status. Check the file and build user in Keychain Access, then repeat preflight."
+            ),
+        }
+    }
+
     fn lookup(&self) -> Command {
         let mut cmd = Command::new("/usr/bin/security");
         cmd.args(["find-identity", "-v", "-p", "codesigning"]);
@@ -90,7 +119,7 @@ impl Keychain {
     }
 
     pub(crate) fn identity(&self, label: &str) -> Result<String> {
-        self.check()?;
+        self.ready()?;
         let out = clean(&mut self.lookup())
             .output()
             .context("cannot query signing identities")?;
@@ -124,9 +153,27 @@ impl Keychain {
     pub(crate) fn sign(&self, identity: &str, options: impl FnOnce(&mut Command)) -> Result<()> {
         let mut cmd = self.command(identity)?;
         options(&mut cmd);
+        self.ready()?;
         execute(&mut cmd, Duration::from_secs(300))?;
         self.check()
     }
+}
+
+/// No file paths, identity labels or raw Security errors enter the report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum State {
+    NotSelected,
+    Invalid,
+    Unavailable,
+    Locked,
+    Unlocked,
+}
+
+pub(crate) fn selected(root: &Path) -> State {
+    Keychain::configured(root)
+        .and_then(|keychain| keychain.state(status::unlocked))
+        .unwrap_or(State::Invalid)
 }
 
 fn clean(cmd: &mut Command) -> &mut Command {

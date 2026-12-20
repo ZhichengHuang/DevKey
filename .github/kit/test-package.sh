@@ -41,13 +41,14 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   # are cached, before building the larger application crates.
   cargo test --locked --manifest-path xtask/Cargo.toml | tee -a "$work/tests.log"
   for check in lookup_and_sign_use_one_keychain_without_changing_default_search \
+      keychain_read_checks_the_selected_file_on_both_sides_and_skips_search_list \
       no_fallback_on_missing_shared_or_replaced_keychain \
       diagnostic_classes_do_not_expose_keys_or_assume_a_locked_screen \
       signing_process_reaps_on_timeout_and_never_retries_or_echoes_stderr; do
     grep -Fxq "test signing::tests::$check ... ok" "$work/tests.log"
   done
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
-  for check in chain-ok chain-locked chain-swap chain-absent chain-changed; do
+  for check in chain-ok chain-initial-lock chain-unknown chain-relock chain-locked chain-swap chain-absent chain-changed; do
     grep -Fxq "$check passed" "$work/ios-install.log"
   done
   for crate in devkey devkey/desktop phone cloud gateway edge deploy deploy/admin deploy/tunnel deploy/catalog deploy/pools deploy/review deploy/grant deploy/stream; do
@@ -59,6 +60,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   for check in preflight::tests::require_one_available_physical_iphone_with_exact_identifier \
       preflight::tests::simulator_requires_available_iphone_type_and_ios_runtime \
       preflight::tests::checks_each_target_independently_without_disclosing_device_data \
+      preflight::tests::selected_keychain_blocks_identity_checks_only_for_signed_targets \
       preflight::tests::toolchain_versions_match_build_inputs \
       distribution::installed::tests::bundle_digest_pins_exact_release_bytes_and_ignores_copy_metadata \
       distribution::installed::tests::installed_custody_requires_root_and_limits_admin_writes_to_applications \

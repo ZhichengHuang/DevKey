@@ -40,6 +40,7 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight release
 
 ```sh
 export DEVKEY_SIGNING_KEYCHAIN="$HOME/Library/Keychains/DevKeyBuild.keychain-db"
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- signing-status
 cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight release
 ```
 
@@ -48,6 +49,22 @@ iPhone 开发包将上方的 release 换为 iphone。只核对描述文件和身
 - 指定文件后，身份查询和 codesign 使用同一个路径，按完整名称选出唯一的有效证书指纹。文件不可用、身份缺失或重复时停止，不自动改用个人钥匙串。在同一次构建中检查文件归属、权限、设备号和文件编号。安装确认时再次核对。它不能检测所有原地内容变更，仍需使用受信的构建目录和用户。
 - 预检不会签名。找到身份无法证明锁屏时可无交互使用私钥。工具不解锁钥匙串，不修改默认钥匙串、搜索列表或访问控制。系统仍负责证书信任、私钥授权和时间戳服务。应用自身的钥匙串权限和公证配置保持独立。
 - 这项设置适用于 mac-release、ios、ios-check、ios-install 和对应的签名预检。Mac 临时签名预览和模拟器不需要它。结束后运行 `unset DEVKEY_SIGNING_KEYCHAIN`，后续命令将使用系统原有的身份搜索范围。空字符串会按无效路径拒绝。
+
+### 单独检查签名钥匙串状态
+
+在构建用户的同一个终端运行上面的 signing-status。该命令仅检查 DEVKEY_SIGNING_KEYCHAIN 指定的本地文件，不需要提供 Team ID 或连接 iPhone。不会列出身份或条目，不要求输入密码。返回的 signingTested 固定为 false。
+
+| signingKeychain | 退出码 | 怎么处理 |
+| --- | --- | --- |
+| unlocked | 0 | 文件报告已解锁。继续核对身份和描述文件。私钥仍可能单独要求授权 |
+| locked | 2 | 在原构建用户的桌面打开「钥匙串访问」，核对并手动解锁该文件。重新运行预检 |
+| unavailable | 2 | 无法确认状态或系统实际打开的文件。核对当前会话、文件格式和实际数据库路径 |
+| invalid | 2 | 检查绝对路径、文件权限、归属和文件是否被替换 |
+| notSelected | 2 | 未配置独立文件。此结果无法说明默认钥匙串的状态，不影响使用系统搜索列表构建 |
+
+构建脚本应同时检查退出码和状态。其他非零退出码表示命令未能正常完成。不要将密码交给代理或写入环境变量。需要远程登录时按[屏幕共享说明](remote-desktop.md#连接并解锁)回到原会话。只解锁桌面可能仍需另外解锁独立文件。
+
+指定独立文件后，preflight release 和 preflight iphone 会列出 signing-keychain。若失败，先处理此项，重新运行预检后再看开发者身份。xtask 查询身份前、编译后每次调用签名程序前均会重新检查，发现锁定、状态不明或文件变化时停止。检查与签名之间仍可能发生锁定。此机制仅覆盖由 DevKey 构建工具直接启动的签名步骤，不会接管其他项目的 Xcode 构建。
 
 ### 签名时卡住或失败
 
@@ -176,7 +193,7 @@ cargo fetch --locked --manifest-path xtask/Cargo.toml
 python3 -I checks/ios-install.py
 ```
 
-[安装流程测试](../checks/ios-install.py)在独立临时目录编译 Rust 安装模块的测试副本。用[虚构的外部工具响应](../checks/fixtures/iphone-tools.py)替换 Xcode、签名及打包命令，直接调用安装流程，不调用正式的命令行入口。21 个场景检查独立钥匙串选择、缺少身份、需要交互、签名前及确认期间换文件、开发包编号预置、归档后缺失、确认期间变化、操作顺序、申请取消、选错设备、确认期间换机或掉线、描述文件和应用被替换、回执不符、工具出错和脱敏。只有模拟提交已发生的场景才允许一次安装调用。测试不使用证书、手机或真实 IPA，不能证明特定 Xcode 版本会返回符合预期的设备和安装信息。
+[安装流程测试](../checks/ios-install.py)在独立临时目录编译 Rust 安装模块的测试副本。用[虚构的外部工具响应](../checks/fixtures/iphone-tools.py)替换 Xcode、签名及打包命令，并用模拟读数替换系统钥匙串状态查询，直接调用安装流程，不调用正式的命令行入口。24 个场景检查独立钥匙串选择、初始锁定、状态不明、打包后重新锁定、缺少身份、需要交互、签名前及确认期间换文件、开发包编号预置、归档后缺失、确认期间变化、操作顺序、申请取消、选错设备、确认期间换机或掉线、描述文件和应用被替换、回执不符、工具出错和脱敏。只有模拟提交已发生的场景才允许一次安装调用。测试不使用证书、手机或真实 IPA，不能证明特定 Xcode 版本会返回符合预期的设备和安装信息。
 
 #### 打包与安装
 

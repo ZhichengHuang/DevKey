@@ -133,3 +133,34 @@ fn notary_status_refuses_missing_and_extra_arguments_before_apple_calls() {
         assert!(err.contains(message) && !err.contains("private-test"));
     }
 }
+
+#[test]
+fn signing_status_rejects_inline_paths_and_never_prints_file_names() {
+    let exe = env!("CARGO_BIN_EXE_devkey-xtask");
+    let marker = "PRIVATE_CHAIN_NAME";
+    let out = Command::new(exe)
+        .args(["signing-status", marker])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(marker));
+    let out = Command::new(exe)
+        .arg("signing-status")
+        .env("DEVKEY_SIGNING_KEYCHAIN", marker)
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(marker));
+    if cfg!(target_os = "macos") {
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stderr.is_empty());
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"signingKeychain":"invalid","signingTested":false})
+        );
+    } else {
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+    }
+}

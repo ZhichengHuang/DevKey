@@ -84,7 +84,7 @@ fn checks_each_target_independently_without_disclosing_device_data() -> Result<(
         let mut required = vec!["macos", "xcode", "sdk", "rust-target"];
         required.extend(extra);
         let mut calls = Vec::new();
-        let ok = report(target, true, |id| {
+        let ok = report(target, true, State::NotSelected, |id| {
             calls.push(id.to_owned());
             id != "connected" || connected(&json!([phone()]).to_string(), TARGET)
         })?;
@@ -102,7 +102,7 @@ fn checks_each_target_independently_without_disclosing_device_data() -> Result<(
             assert!(!text.contains(hidden));
         }
         for failed in &required {
-            let blocked = report(target, true, |c| c != *failed)?;
+            let blocked = report(target, true, State::NotSelected, |c| c != *failed)?;
             assert_eq!(blocked["passed"], false);
             assert!(blocked.get("next").is_none());
             let errors = blocked["checks"]
@@ -115,12 +115,12 @@ fn checks_each_target_independently_without_disclosing_device_data() -> Result<(
             assert_eq!(errors[0]["check"], *failed);
             assert!(errors[0]["action"].as_str().is_some_and(|s| !s.is_empty()));
         }
-        let unsupported = report(target, false, |_| unreachable!())?;
+        let unsupported = report(target, false, State::NotSelected, |_| unreachable!())?;
         assert_eq!(unsupported["passed"], false);
         assert!(unsupported.get("next").is_none());
         assert_eq!(unsupported["checks"].as_array().unwrap().len(), 1);
     }
-    assert!(report("mac-notarize", true, |_| unreachable!()).is_err());
+    assert!(report("mac-notarize", true, State::NotSelected, |_| unreachable!()).is_err());
     Ok(())
 }
 
@@ -147,6 +147,40 @@ fn hosted_apple_silicon_runner_passes_preview_preflight() -> Result<()> {
     if env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
         let preview = check("preview")?;
         assert_eq!(preview["passed"], true, "{preview}");
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_keychain_blocks_identity_checks_only_for_signed_targets() -> Result<()> {
+    for target in ["iphone", "release", "preview", "simulator"] {
+        for state in [
+            State::Unlocked,
+            State::Locked,
+            State::Invalid,
+            State::Unavailable,
+        ] {
+            let mut identity = false;
+            let result = report(target, true, state, |id| {
+                identity |= matches!(id, "development" | "developer-id");
+                true
+            })?;
+            let signed = matches!(target, "iphone" | "release");
+            let passes = !signed || state == State::Unlocked;
+            assert_eq!(result["passed"], passes);
+            assert_eq!(result.get("next").is_some(), passes);
+            assert_eq!(identity, signed && passes);
+            let entry = result["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["check"] == "signing-keychain");
+            assert_eq!(entry.is_some(), signed);
+            if !passes {
+                let message = entry.unwrap()["action"].as_str().unwrap();
+                assert_eq!(message.contains("已锁定"), state == State::Locked);
+            }
+        }
     }
     Ok(())
 }

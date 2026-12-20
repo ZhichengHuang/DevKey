@@ -156,6 +156,7 @@ fn main() -> Result<()> {
     }
     let input = match mode {
         "mac"
+        | "signing-status"
         | "mac-release"
         | "mac-installed-check"
         | "ios"
@@ -171,7 +172,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected preflight TARGET, mac, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
+            "expected preflight TARGET, signing-status, mac, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");
@@ -186,6 +187,17 @@ fn main() -> Result<()> {
         .parent()
         .unwrap()
         .canonicalize()?;
+    if mode == "signing-status" {
+        let state = signing::selected(&root);
+        println!(
+            "{}",
+            serde_json::json!({"signingKeychain":state, "signingTested":false})
+        );
+        if state != signing::State::Unlocked {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     if let Some(app) = input.as_deref() {
         match mode {
             "mac-verify" => {

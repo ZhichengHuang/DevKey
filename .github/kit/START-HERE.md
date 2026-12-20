@@ -256,7 +256,7 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## 打包时使用独立签名钥匙串
 
-构建 Mac 发布包或 iPhone 真机包时，可用 DEVKEY_SIGNING_KEYCHAIN 指定仓库外、仅构建用户可读写的钥匙串文件绝对路径。工具不会解锁钥匙串。签名卡住或缺少身份时，按 source/docs/apple.md 的「使用独立签名钥匙串」核对原用户会话和访问权限。预览包无需配置。
+构建 Mac 发布包或 iPhone 真机包时，可用 DEVKEY_SIGNING_KEYCHAIN 指定仓库外、仅构建用户可读写的钥匙串文件绝对路径。可执行 `cargo run --quiet --locked --manifest-path source/xtask/Cargo.toml -- signing-status`，只核对指定文件。构建工具在每次签名前复查，不能确认已解锁就停止。它不会解锁钥匙串。签名卡住或缺少身份时，按 source/docs/apple.md 的「使用独立签名钥匙串」核对原用户会话和访问权限。预览包无需配置。
 
 ## Mac 锁屏检查
 

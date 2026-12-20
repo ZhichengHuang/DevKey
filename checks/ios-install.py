@@ -38,7 +38,21 @@ def build(checkout, tmp):
         mock = tools / command
         mock.write_text("#!" + sys.executable + " -I\n" + FAKE)
         mock.chmod(0o700)
-    # Use the production signing and install modules, substituting only external tool paths.
+    # Replace only the OS metadata reader and external tool paths. Production
+    # has no flag or environment switch for supplying status readings.
+    (source / "signing").mkdir()
+    (source / "signing/status.rs").write_text(r"""
+pub(super) fn unlocked(file: &super::File) -> Option<bool> {
+    let base = file.path.parent().unwrap();
+    match base.file_name().unwrap().to_str().unwrap() {
+        "chain-initial-lock" => Some(false),
+        "chain-unknown" => None,
+        "chain-relock" => Some(!base.join("events").exists() ||
+            !std::fs::read_to_string(base.join("events")).unwrap().contains("package")),
+        _ => Some(true),
+    }
+}
+""")
     # Copy the distribution submodules as a tree. The iOS coordinator also
     # compiles the Mac distribution module, even though it never calls Apple.
     src = checkout / "xtask/src"
@@ -146,7 +160,7 @@ def check(exe, tools, tmp, name, seen):
         stderr=subprocess.PIPE,
     )
     try:
-        early = name in ["chain-locked", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
+        early = name in ["chain-initial-lock", "chain-relock", "chain-unknown", "chain-locked", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
         assert select.select([proc.stderr], [], [], 15)[0], "test coordinator did not reach prompt"
         first = proc.stderr.readline()
         if not early:
@@ -189,6 +203,9 @@ def check(exe, tools, tmp, name, seen):
         ]
         expected = {
             "chain-absent": 0,
+            "chain-initial-lock": 0,
+            "chain-unknown": 0,
+            "chain-relock": 2,
             "chain-swap": 2,
             "chain-locked": 3,
             "chain-changed": 5,
@@ -207,6 +224,10 @@ def check(exe, tools, tmp, name, seen):
         }
         assert events == sequence[: expected.get(name, len(sequence))], (name, events)
         ids = [line for line in out.splitlines() if line.startswith(b"Development build ID: ")]
+        if name in ["chain-initial-lock", "chain-relock", "chain-unknown"]:
+            assert not (base / "build" / "candidate.ipa").exists()
+            message = b"cannot verify selected" if name == "chain-unknown" else b"signing keychain is locked"
+            assert message in err
         if name == "chain-locked":
             assert b"requires user interaction" in err and b"errSecInteractionNotAllowed" not in err
             assert not (base / "build"/ "candidate.ipa").exists()
@@ -241,9 +262,12 @@ if __name__ == "__main__":
         tmp = Path(directory).resolve()
         exe, tools = build(Path(__file__).resolve().parents[1], tmp)
         seen = set()
-        for case in [
+        cases = [
             "ok",
             "chain-ok",
+            "chain-initial-lock",
+            "chain-unknown",
+            "chain-relock",
             "chain-locked",
             "chain-swap",
             "chain-absent",
@@ -263,6 +287,7 @@ if __name__ == "__main__":
             "wrong-receipt",
             "broken-receipt",
             "failed-exit",
-        ]:
+        ]
+        for case in cases:
             check(exe, tools, tmp, case, seen)
-    print("Verified 21 isolated iPhone installation scenarios with synthetic Xcode tools.")
+    print(f"Verified {len(cases)} isolated iPhone installation scenarios with synthetic Xcode tools.")

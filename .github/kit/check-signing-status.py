@@ -1,0 +1,61 @@
+"""Exercise real Security.framework metadata on a disposable hosted Mac only."""
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+
+if not (__debug__ and sys.platform == "darwin" and os.geteuid() != 0 and
+        os.environ.get("GITHUB_ACTIONS") == "true" and
+        os.environ.get("DEVKEY_CI_HOST") == "github-hosted" and len(sys.argv) == 2):
+    sys.exit("Requires a disposable GitHub-hosted Mac.")
+binary = Path(sys.argv[1]).resolve(strict=True)
+environment = {k: v for k, v in os.environ.items() if not k.startswith("DEVKEY_")}
+
+
+def security(*args):
+    result = subprocess.run(["/usr/bin/security", *args], env=environment, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=15)
+    assert result.returncode == 0, args[0]
+    return result.stdout
+
+
+def settings():
+    return security("default-keychain", "-d", "user"), security("list-keychains", "-d", "user")
+
+
+def check(selected, expected):
+    env = environment.copy()
+    if selected is not None:
+        env["DEVKEY_SIGNING_KEYCHAIN"] = str(selected)
+    before = settings()
+    result = subprocess.run([binary, "signing-status"], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=10)
+    assert not result.stderr and result.returncode == (0 if expected == "unlocked" else 2), expected
+    assert json.loads(result.stdout) == {"signingKeychain": expected, "signingTested": False}, expected
+    assert settings() == before, "status changed default or search list"
+    print("Verified signing-status", expected)
+
+
+with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
+    path = Path(tmp).resolve() / "Empty fixture.keychain-db"
+    check(None, "notSelected")
+    check(path, "invalid")
+    # This newly created empty test file never holds an identity or an item.
+    # No existing keychain is ever a target of these fixture operations.
+    password = secrets.token_hex(24)
+    security("create-keychain", "-p", password, str(path))
+    try:
+        assert path.is_file() and not path.is_symlink()
+        path.chmod(0o600)
+        security("unlock-keychain", "-p", password, str(path))
+        check(path, "unlocked")
+        security("lock-keychain", str(path))
+        check(path, "locked")
+        check(path, "locked")
+        security("unlock-keychain", "-p", password, str(path))
+        check(path, "unlocked")
+    finally:
+        security("delete-keychain", str(path))

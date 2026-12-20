@@ -1,6 +1,9 @@
 //! Read-only Apple build and device checks. Never serialize environment
 //! values, subprocess output, device names, signing labels or local paths.
-use crate::{distribution, ios};
+use crate::{
+    distribution, ios,
+    signing::{self, State},
+};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -123,7 +126,12 @@ fn developer_id() -> bool {
         })
 }
 
-fn report(target: &str, apple: bool, mut test: impl FnMut(&str) -> bool) -> Result<Value> {
+fn report(
+    target: &str,
+    apple: bool,
+    selection: State,
+    mut test: impl FnMut(&str) -> bool,
+) -> Result<Value> {
     ensure!(
         matches!(target, "preview" | "release" | "simulator" | "iphone"),
         "expected preview, simulator, iphone or release"
@@ -142,7 +150,28 @@ fn report(target: &str, apple: bool, mut test: impl FnMut(&str) -> bool) -> Resu
         "请在 Apple Silicon Mac 的原生 arm64 终端运行。",
     );
     if apple {
-        let mut check = |id: &str, fix: &str| add(id, test(id), fix);
+        let signed = matches!(target, "iphone" | "release");
+        let check_identity = matches!(selection, State::NotSelected | State::Unlocked);
+        if signed && selection != State::NotSelected {
+            add(
+                "signing-keychain",
+                check_identity,
+                match selection {
+                    State::Locked => {
+                        "独立签名钥匙串已锁定。请用构建用户在「钥匙串访问」中解锁该文件后重新预检。"
+                    }
+                    State::Invalid => {
+                        "核对 DEVKEY_SIGNING_KEYCHAIN 指向的文件、归属和权限。请勿在构建中途更换文件。"
+                    }
+                    _ => "无法确认所选文件钥匙串的状态。请在构建用户会话中检查该文件是否可用。",
+                },
+            );
+        }
+        let mut check = |id: &str, fix: &str| {
+            if check_identity || !matches!(id, "developer-id" | "development") {
+                add(id, test(id), fix);
+            }
+        };
         check("macos", "需要 macOS 14 或以上版本。");
         check(
             "xcode",
@@ -213,45 +242,46 @@ pub fn check(target: &str) -> Result<Value> {
     };
     let xcrun = |args: &[&str]| probe("/usr/bin/xcrun", args);
     let device = env::var("DEVKEY_IOS_UDID").unwrap_or_default();
-    report(
-        target,
-        cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        |id| match id {
-            "macos" => {
-                probe("/usr/bin/sw_vers", &["-productVersion"]).is_some_and(|s| modern_macos(&s))
-            }
-            "xcode" => {
-                probe("/usr/bin/xcodebuild", &["-version"]).is_some_and(|s| s.starts_with("Xcode "))
-            }
-            "sdk" => {
-                xcrun(&["--sdk", sdk, "--show-sdk-path"]).is_some_and(|p| Path::new(&p).is_dir())
-            }
-            "rust-target" => installed(triple),
-            "native-shell" => probe("nsh", &["--version"]).is_some_and(|s| nsh(&s)),
-            "iphone-simulator" => xcrun(&["simctl", "list", "devices", "available", "-j"])
-                .is_some_and(|s| simulator(&s)),
-            "team" => distribution::expected_team().is_ok(),
-            "udid" => udid(&device),
-            "development" => {
-                distribution::expected_team().is_ok()
-                    && udid(&device)
-                    && Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .parent()
-                        .and_then(|p| p.canonicalize().ok())
-                        .is_some_and(|p| ios::Device::development_ready(&p))
-            }
-            "connected" => {
-                udid(&device)
-                    && xcrun(&["xcdevice", "list", "--timeout", "5"])
-                        .is_some_and(|s| connected(&s, &device))
-            }
-            "developer-id" => developer_id(),
-            "notary-tools" => ["notarytool", "stapler"]
-                .iter()
-                .all(|bin| xcrun(&["--find", bin]).is_some_and(|p| Path::new(&p).is_file())),
-            _ => false,
-        },
-    )
+    let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let selection = if apple && matches!(target, "iphone" | "release") {
+        signing::selected(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
+    } else {
+        State::NotSelected
+    };
+    report(target, apple, selection, |id| match id {
+        "macos" => {
+            probe("/usr/bin/sw_vers", &["-productVersion"]).is_some_and(|s| modern_macos(&s))
+        }
+        "xcode" => {
+            probe("/usr/bin/xcodebuild", &["-version"]).is_some_and(|s| s.starts_with("Xcode "))
+        }
+        "sdk" => xcrun(&["--sdk", sdk, "--show-sdk-path"]).is_some_and(|p| Path::new(&p).is_dir()),
+        "rust-target" => installed(triple),
+        "native-shell" => probe("nsh", &["--version"]).is_some_and(|s| nsh(&s)),
+        "iphone-simulator" => {
+            xcrun(&["simctl", "list", "devices", "available", "-j"]).is_some_and(|s| simulator(&s))
+        }
+        "team" => distribution::expected_team().is_ok(),
+        "udid" => udid(&device),
+        "development" => {
+            distribution::expected_team().is_ok()
+                && udid(&device)
+                && Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .and_then(|p| p.canonicalize().ok())
+                    .is_some_and(|p| ios::Device::development_ready(&p))
+        }
+        "connected" => {
+            udid(&device)
+                && xcrun(&["xcdevice", "list", "--timeout", "5"])
+                    .is_some_and(|s| connected(&s, &device))
+        }
+        "developer-id" => developer_id(),
+        "notary-tools" => ["notarytool", "stapler"]
+            .iter()
+            .all(|bin| xcrun(&["--find", bin]).is_some_and(|p| Path::new(&p).is_file())),
+        _ => false,
+    })
 }
 
 #[cfg(test)]

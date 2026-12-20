@@ -80,6 +80,13 @@ jobs:
           PATH="$tools:$PATH" python3 -I checks/cloud-mcp.py "$RUNNER_TEMP/cli/debug/devkey-grant" --codex
           PATH="$tools:$PATH" python3 -I checks/codex-plugin.py "$RUNNER_TEMP/cli/debug/devkey"
           echo "DEVKEY_CODEX_DIR=$tools" >> "$GITHUB_ENV"
+      - name: Verify selected keychain status with an empty temporary file on the hosted Mac
+        env:
+          DEVKEY_CI_HOST: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
+          python3 -I .github/kit/check-signing-status.py "$RUNNER_TEMP/cli/debug/devkey-xtask"
       - name: Verify the unpacked ad hoc arm64 CLI preview
         run: bash .github/kit/mac-tools.sh
       - name: Archive the separate Mac CLI preview
