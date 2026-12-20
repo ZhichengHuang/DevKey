@@ -364,3 +364,75 @@ fn oidc_gate_requires_a_separate_receiver_and_forbids_legacy_exports() {
     assert_eq!(fs::read(&state).unwrap(), before);
     assert_eq!(ok(call(&gate, "open", &[], "")), "[]");
 }
+
+#[test]
+fn offline_list_emits_only_pending_requests_and_no_partial_output() {
+    use devkey_protocol::deployment::inbox;
+    let t = Trial::start();
+    let sibling = t.dir.with_file_name("second");
+    let second = sibling.to_str().unwrap();
+    let public = public_key(key().verifying_key().to_encoded_point(false).as_bytes()).unwrap();
+    ok(call(
+        &sibling,
+        "init",
+        &["owner/project", "second.test", "preview"],
+        &public,
+    ));
+    let request = ok(call(&sibling, "request", &[SHA, "52", "1", &t.zip], ""));
+    let other = Request::parse(&request).unwrap();
+    let list = || call(&t.dir, "inbox", &[second], "");
+    let text = ok(list());
+    let rows = inbox::parse(&text, other.created).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0.id, t.id);
+    assert_eq!(rows[1].0, other);
+    assert!(!text.contains("dk-decision-1") && !text.contains(t.dir.to_str().unwrap()));
+    assert_eq!(t.status(), "pending");
+    refused(call(&t.dir, "inbox", &[second, second], ""));
+    refused(call(&t.dir, "inbox", &["relative"], ""));
+    let lock = fs::File::open(sibling.join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    refused(list());
+    drop(lock);
+    ok(t.record());
+    let remaining = ok(list());
+    assert_eq!(
+        inbox::parse(&remaining, other.created).unwrap(),
+        vec![(other.clone(), None)]
+    );
+    assert!(!remaining.contains(&t.id));
+    ok(call(&sibling, "cancel", &[&other.id], ""));
+    refused(list());
+    assert_eq!(t.status(), "approved");
+}
+
+#[test]
+fn offline_list_rejects_conflicting_gate_identity() {
+    let t = Trial::start();
+    for different_key in [false, true] {
+        let sibling = t.dir.with_file_name(if different_key {
+            "wrong-key"
+        } else {
+            "same-site"
+        });
+        let host = if different_key {
+            "other.test"
+        } else {
+            "example.test"
+        };
+        let signing = if different_key {
+            SigningKey::from_slice(&[7; 32]).unwrap()
+        } else {
+            key()
+        };
+        let public =
+            public_key(signing.verifying_key().to_encoded_point(false).as_bytes()).unwrap();
+        ok(call(
+            &sibling,
+            "init",
+            &["owner/project", host, "preview"],
+            &public,
+        ));
+        refused(call(&t.dir, "inbox", &[sibling.to_str().unwrap()], ""));
+    }
+}

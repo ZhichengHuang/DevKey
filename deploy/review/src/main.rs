@@ -35,6 +35,7 @@ devkey-review export-github DIR ID RUN ACTIONS_ZIP
 devkey-review request DIR SHA RUN ATTEMPT ZIP
 devkey-review record DIR < decision
 devkey-review open DIR
+devkey-review inbox DIR [DIR ...]
 devkey-review status|cancel DIR ID
 devkey-review export DIR ID SHA RUN ATTEMPT ZIP";
 const LIMIT: u64 = 8 * 1024 * 1024;
@@ -161,6 +162,79 @@ fn load(dir: &Path) -> Result<Gate> {
     gate.validate(now()?)?;
     Ok(gate)
 }
+fn check_path(dir: &Path) -> Result<()> {
+    ensure!(
+        dir.is_absolute()
+            && dir.parent().is_some()
+            && dir
+                .components()
+                .all(|part| !matches!(part, std::path::Component::ParentDir)),
+        "expected absolute gate path"
+    );
+    Ok(())
+}
+
+fn gate_lock(dir: &Path) -> Result<File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join("lock"))?;
+    private(&lock.metadata()?, false)?;
+    Ok(lock)
+}
+
+// Never contact a provider or emit a receipt. Take the same locks as record
+// without blocking another operator, then build one complete clipboard value.
+fn pending_list(roots: &[String]) -> Result<String> {
+    use devkey_protocol::deployment::inbox;
+    use std::collections::HashSet;
+    ensure!((1..=inbox::MAX).contains(&roots.len()), "gate count");
+    let mut locks = Vec::new();
+    let mut gates = Vec::new();
+    let mut sites = HashSet::new();
+    let mut reviewer = None;
+    for root in roots {
+        let dir = Path::new(root);
+        check_path(dir)?;
+        ensure!(dir.canonicalize()? == dir, "canonical path required");
+        private(&fs::symlink_metadata(dir)?, true)?;
+        let lock = gate_lock(dir)?;
+        lock.try_lock()?;
+        locks.push(lock);
+        let gate = load(dir)?;
+        let rule = gate.rule();
+        ensure!(
+            sites.insert(rule.host)
+                && reviewer.get_or_insert(rule.reviewer.clone()) == &rule.reviewer,
+            "duplicate site or mixed reviewers"
+        );
+        gates.push((dir, gate));
+    }
+    let at = now()?;
+    let mut lines = Vec::new();
+    for (dir, mut gate) in gates {
+        ensure!(gate.last <= at, "clock rollback");
+        if gate.last < at {
+            gate.last = at;
+            save(dir, &gate)?;
+        }
+        for view in gate.open_reviews()? {
+            if view["status"] == "pending" {
+                lines.push(
+                    view["request"]
+                        .as_str()
+                        .context("missing request")?
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    let end = now()?;
+    ensure!(end >= at, "clock rollback");
+    inbox::encode(&lines, end)
+}
+
 fn run() -> Result<()> {
     let args = env::args_os()
         .skip(1)
@@ -193,14 +267,11 @@ fn execute_with<C: cloudflare::Api>(
         bail!(HELP)
     };
     let dir = Path::new(root);
-    ensure!(
-        dir.is_absolute()
-            && dir.parent().is_some()
-            && dir
-                .components()
-                .all(|part| !matches!(part, std::path::Component::ParentDir)),
-        "expected absolute gate path"
-    );
+    if action == "inbox" {
+        println!("{}", pending_list(&args[1..]).context(InboxFailure)?);
+        return Ok(());
+    }
+    check_path(dir)?;
     if let ("init", [repo, host, worker]) = (action.as_str(), rest) {
         return init(dir, repo, host, worker, None, None, None);
     }
@@ -295,12 +366,7 @@ fn execute_with<C: cloudflare::Api>(
         ("request", args) | ("export", [_, args @ ..]) => Some(build(args)?),
         _ => None,
     };
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join("lock"))?;
-    private(&lock.metadata()?, false)?;
+    let lock = gate_lock(dir)?;
     if verified_rule.is_some() {
         // A blocked writer must not allow an old remote check to be used later.
         lock.try_lock()?;
@@ -456,6 +522,13 @@ fn execute_with<C: cloudflare::Api>(
     Ok(())
 }
 #[derive(Debug)]
+struct InboxFailure;
+impl std::fmt::Display for InboxFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Review failed. No complete inbox. Use open on each gate and check for 1 to 8 pending requests, distinct sites, the same reviewer and no busy gates.")
+    }
+}
+#[derive(Debug)]
 struct RecoveryFailure;
 impl std::fmt::Display for RecoveryFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -481,6 +554,8 @@ fn main() {
         // Never echo untrusted input, signatures or local paths.
         if error.to_string() == HELP {
             eprintln!("{HELP}");
+        } else if error.is::<InboxFailure>() {
+            eprintln!("{InboxFailure}");
         } else if error.is::<RecoveryFailure>() {
             eprintln!("{RecoveryFailure}");
         } else if error.is::<StageFailure>() {

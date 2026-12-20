@@ -155,6 +155,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     cmp "$1" "$DEVKEY_REVIEW_ZIP"
   )
   for check in release::tests::offline_review_with_cli \
+      offline_list_rejects_ambiguous_sites_mixed_keys_and_incomplete_copies \
+      offline_list_emits_only_pending_requests_and_no_partial_output \
+      offline_list_rejects_conflicting_gate_identity \
+      release::tests::queue::offline_list_selection_resets_consent_and_only_signs_the_displayed_item \
+      release::tests::queue::offline_list_invalid_expired_or_backgrounded_never_leaves_controls \
       release::tests::staging_uses_distinct_consent_and_binds_every_cloud_resource \
       oidc::tests::phone_stages_only_reviewed_bytes_after_durable_consumption \
       cloudflare::recovery::tests::lost_issue_recovers_by_exact_identity_without_repeating_upload \

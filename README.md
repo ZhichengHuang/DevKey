@@ -69,7 +69,7 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，使用原申请
 - [iPhone 客户端](phone) 支持[保存和切换最多 8 条 Mac 连接](docs/bridge.md#在-iphone-切换多台-mac)、[汇总各连接的申请和核对码](docs/bridge.md#汇总多台-mac-的申请)、[按到期时间分组查看并定位一笔 Mac 申请](docs/bridge.md#从汇总定位一笔-mac-申请)、手动配对、刷新申请、[在前台等待新申请](docs/bridge.md#在前台等待申请)、单次批准、会话批准、拒绝和撤销。使用 Secure Enclave，审批密钥要求当前设备的生物识别。Mac 端可[核对、撤销或更换配对手机](docs/devices.md)。系统换机需管理员在 Mac 本地离线核对新旧指纹。真机验证尚未完成。
 - [签名协议](protocol/src/lib.rs) 使用独立的 P-256 读取密钥和审批密钥。Mac 验证签名，手机无需接收 Mac 管理员密码。
 - [Codex 测试网关授权](docs/grant-mcp.md)提供可选的 request_grant。iPhone 单独批准一次本机校验，Mac 完成签发、验签与注销，Codex 只拿到结果和会话票据。
-- [iPhone 离线发布审批](deploy/review/README.md)可核对账号 Worker 的发布目标、GitHub 提交和构件摘要，签名后仅允许发布端导出一次指定 ZIP。审批使用独立密钥，手动传递申请与签名。发布端可选[核对 GitHub 公开构建](deploy/review/README.md#在发布机核对-github-来源)，申请与导出各核对一次。可选用 [GitHub Actions OIDC](deploy/review/OIDC.md) 核验同一提交的手动导出任务。这些导出模式均不签发云凭据。
+- [iPhone 离线发布审批](deploy/review/README.md)可核对账号 Worker 的发布目标、GitHub 提交和构件摘要，签名后仅允许发布端导出一次指定 ZIP。审批使用独立密钥，手动传递申请与签名。同一审批人可[汇总多个站点的待审申请](deploy/review/README.md#汇总多个站点的待审申请)，在手机逐笔选择。发布端可选[核对 GitHub 公开构建](deploy/review/README.md#在发布机核对-github-来源)，申请与导出各核对一次。可选用 [GitHub Actions OIDC](deploy/review/OIDC.md) 核验同一提交的手动导出任务。这些导出模式均不签发云凭据。
 - [在隔离的 Cloudflare Worker 上传候选版本](deploy/review/OIDC.md#上传单个-worker-的候选版本)需另建规则并重新审批。手机核对账号、脚本 ID、D1 和限流配置，发布机核实 GitHub Actions 身份后才申请最长 120 秒的单脚本权限。只上传关闭注册的账号版本，回读后撤销临时令牌，不切换流量。[中断恢复](deploy/review/OIDC.md#找回未回收的临时令牌)可离线列出待查申请、只读比对账号中的令牌，再按明确 ID 单笔撤销。已做模拟联调，真实云端待验收。
 - [部署审批查询](docs/deploy-status.md)为已有 ShipKey 站点提供独立的只读 MCP 服务。Codex 可按链接或编号查看指定仓库的 GitHub 部署审批。默认不启用，不会签发部署令牌。
 - [手机批准云端读取](edge/PHONE.md)让 Codex 通过 Mac 申请一次模型列表，由独立 Worker 使用服务商密钥。手机核对网关和目标后签名，D1 限制一个编号只能提交一次。默认停用，管理员可用 [离线登记工具](deploy/catalog/README.md) 核对身份和目标。

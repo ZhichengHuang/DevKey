@@ -367,7 +367,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 若需使用自己的域名，在验证包根目录按 source/deploy/README.md 生成站点模板。Rust 工具会为账号服务、Mac 预览桥与可选系统桥生成分开的配置和边缘规则草案，拒绝覆盖旧目录。只做手机配对审批时无须启用账号注册。已有隧道 UUID 时可用 prepare 只生成指定 Mac 的预览桥，多台 Mac 须使用独立隧道。启用前用相同参数运行 check，再用 cloudflared 检查跨主机和跨模式请求。工具只做离线检查，不读取隧道凭据或发布服务。
 
-可选的 iPhone 离线发布审批见 source/deploy/review/README.md。第一段命令会检查发布工具的并发、到期、撤销和构件校验。要用当前包的账号 ZIP 和无界面手机测试签名，请执行该文档的首段联调命令。它仅管理导出的副本，不会直接上线或签发云端凭据。若要在发布端对照 GitHub 公开构建，请按同一文档的 init-github 流程建立单独的目录，并从账号构建页面下载原始构件。验证包内的账号 ZIP 是内部文件，不能代替原始构件。需要另核验导出工作流身份时，请参照 source/deploy/review/OIDC.md 从 init-oidc 开始。手动工作流仅作为模板提供。
+可选的 iPhone 离线发布审批见 source/deploy/review/README.md。多站点可按「汇总多个站点的待审申请」运行 devkey-review inbox。手机点「粘贴待审清单」后逐笔选择，签名只交回对应目录。第一段命令会检查发布工具的并发、到期、撤销和构件校验。要用当前包的账号 ZIP 和无界面手机测试签名，请执行该文档的首段联调命令。它仅管理导出的副本，不会直接上线或签发云端凭据。若要在发布端对照 GitHub 公开构建，请按同一文档的 init-github 流程建立单独的目录，并从账号构建页面下载原始构件。验证包内的账号 ZIP 是内部文件，不能代替原始构件。需要另核验导出工作流身份时，请参照 source/deploy/review/OIDC.md 从 init-oidc 开始。手动工作流仅作为模板提供。
 
 仅限隔离测试的 Cloudflare 候选版本流程见 source/deploy/review/OIDC.md 的 init-stage。上传和导出不能共用批准。stage-worker 会申请临时权限，向已有 Worker 上传一个关闭注册的版本，再尝试撤销临时令牌。不会切换流量。请先通过模拟测试并核实账号、脚本、预览入口和隔离数据库。中断后先运行 stage-pending，按 OIDC.md 单独执行 stage-audit 和 stage-revoke。禁止用旧审批重新上传。
 

@@ -4,6 +4,8 @@ use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use sha2::{Digest, Sha256};
 
+pub mod inbox;
+
 pub const WORKFLOW: &str = ".github/workflows/accounts.yml";
 pub const BRANCH: &str = "refs/heads/main";
 pub const PENDING: u64 = 900;

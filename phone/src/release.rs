@@ -1,10 +1,12 @@
 //! Separate offline panel. Never send a decision through a Mac bridge or
 //! accept a signing payload from the pasteboard without rebuilding it.
+mod list;
 use super::{enclave, now};
 use anyhow::{Result, ensure};
 use devkey_protocol::deployment::{
     APPROVED, BRANCH, Decision, Receipt, Request, Stage, WORKFLOW, digest,
 };
+use list::List;
 use nsh_base::{button, theme};
 use nsh_core::{platform::Lifecycle, prelude::*, time::Instant};
 
@@ -23,12 +25,7 @@ fn fingerprint(create: bool) -> Result<(String, String)> {
 impl Review {
     fn load(text: &str) -> Result<Self> {
         let text = text.strip_suffix('\n').unwrap_or(text);
-        let (request, stage) = if text.starts_with("dk-stage-1:") {
-            let (stage, request) = Stage::parse(text)?;
-            (request, Some(stage))
-        } else {
-            (Request::parse(text)?, None)
-        };
+        let (request, stage) = devkey_protocol::deployment::inbox::item(text)?;
         let seen = now();
         ensure!(
             request.pending_at(seen) && request.rule.reviewer == fingerprint(false)?.1,
@@ -99,14 +96,25 @@ fn wrap(value: &str) -> String {
 pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
     let owner = Owner::current();
     let row = signal(None::<Review>);
+    let queue = signal(None::<List>);
     let busy = signal(false);
     let confirming = signal(false);
     let epoch = signal(0u64);
     let note = signal(String::new());
-    let clear = move || {
+    let destination = signal(None::<String>);
+    let deselect = move || {
         row.set(None);
         confirming.set(false);
         epoch.set(epoch.get().wrapping_add(1));
+    };
+    let clear = move || {
+        destination.set(None);
+        queue.set(None);
+        deselect();
+    };
+    let expired = move || {
+        clear();
+        note.set("清单已到期或无法核对，请重新取得待审清单。".into());
     };
     effect(move || {
         if lifecycle() == Lifecycle::Background {
@@ -122,45 +130,69 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
         if let Some(task) = timer.replace(None) {
             task.cancel();
         }
-        if let Some(review) = row.get() {
-            remaining.set(review.remaining(now()));
-            timer.replace(Some(owner.run(|| {
-                set_interval(std::time::Duration::from_secs(1), move || {
-                    if row.get().as_ref() != Some(&review) {
-                        return;
-                    }
-                    let left = review.remaining(now()).min(remaining.get());
-                    remaining.set(left);
-                    if left == 0 {
-                        clear();
-                        note.set("发布申请已到期，请在发布端核对状态。".into());
-                    }
-                })
-            })));
-        }
-    });
-    let active = move || open.get() && lifecycle() == Lifecycle::Active;
-    let paste = move || {
-        if !active() || busy.get() {
+        let generation = epoch.get();
+        let selected = row.get();
+        let entries = queue.get();
+        if selected.is_none() && entries.is_none() {
             return;
         }
-        clear();
-        let current = epoch.get();
-        note.set(String::new());
-        busy.set(true);
-        owner.run(|| {
-            spawn(async move {
-                let value = clipboard_text().await;
-                if active() && current == epoch.get() {
-                    match Review::load(&value) {
-                        Ok(review) => row.set(Some(review)),
-                        Err(_) => note.set("无法核对申请，请检查格式、审批公钥和两端时间。".into()),
+        // While browsing, retire the whole snapshot on the first expiry.
+        // An open detail has its own deadline. Going back rechecks the list.
+        let left = move || match &selected {
+            Some(review) => review.remaining(now()),
+            None => entries.as_ref().map_or(0, List::left),
+        };
+        remaining.set(left());
+        timer.replace(Some(owner.run(|| {
+            set_interval(std::time::Duration::from_secs(1), move || {
+                if generation != epoch.get() {
+                    return;
+                }
+                let seconds = left().min(remaining.get());
+                remaining.set(seconds);
+                if seconds == 0 {
+                    if row.get().is_some() {
+                        clear();
+                        note.set("发布申请已到期，请在发布端核对状态。".into());
+                    } else {
+                        expired();
                     }
                 }
-                busy.set(false);
             })
-        });
-    };
+        })));
+    });
+    let active = move || open.get() && lifecycle() == Lifecycle::Active;
+    let paste =
+        move |multiple: bool| {
+            if !active() || busy.get() || row.get().is_some() || queue.get().is_some() {
+                return;
+            }
+            clear();
+            let current = epoch.get();
+            note.set(String::new());
+            busy.set(true);
+            owner.run(|| {
+                spawn(async move {
+                    let value = clipboard_text().await;
+                    if active() && current == epoch.get() {
+                        if multiple {
+                            match List::load(&value) {
+                                Ok(list) => queue.set(Some(list)),
+                                Err(_) => note
+                                    .set("无法核对完整清单。请检查格式、期限与专用公钥。".into()),
+                            }
+                        } else {
+                            match Review::load(&value) {
+                                Ok(review) => row.set(Some(review)),
+                                Err(_) => note
+                                    .set("无法核对申请，请检查格式、审批公钥和两端时间。".into()),
+                            }
+                        }
+                    }
+                    busy.set(false);
+                })
+            });
+        };
     let key = move || {
         if !active() || busy.get() {
             return;
@@ -187,6 +219,7 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
         });
     };
     let decision = move |review: Review, action: Decision| {
+        let generation = epoch.get();
         let approve = action == Decision::Approve;
         let stage = review.stage.is_some();
         button()
@@ -202,7 +235,11 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
             })
             .disabled(move || busy.get())
             .on_press(move || {
-                if busy.get() || !active() || row.get().as_ref() != Some(&review) {
+                if busy.get()
+                    || !active()
+                    || epoch.get() != generation
+                    || row.get().as_ref() != Some(&review)
+                {
                     return;
                 }
                 busy.set(true);
@@ -210,8 +247,18 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                     busy.set(false);
                     return;
                 }
+                // Once signed, show where this one receipt belongs. Retain no
+                // other requests or copy of the signature in application state.
+                let target = queue.with(Option::is_some).then(|| {
+                    format!(
+                        "交回原发布目录 · {}\n{}",
+                        wrap(&review.request.rule.host),
+                        wrap(&review.request.id)
+                    )
+                });
                 let signed = review.decide(action);
-                let same = active() && row.get().as_ref() == Some(&review);
+                let same =
+                    active() && generation == epoch.get() && row.get().as_ref() == Some(&review);
                 clear();
                 let current = epoch.get();
                 if let Ok(value) = signed
@@ -226,6 +273,7 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                                     note.set(if matches!(result, ClipboardWrite::Failed) {
                                         "决定未复制，请在发布端核实。".into()
                                     } else {
+                                        destination.set(target);
                                         format!(
                                             "已复制{kind}签名。请通过可信渠道交给发布端并核实状态。"
                                         )
@@ -265,8 +313,13 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
             .child(text("账号服务发布").text_size(px(24.)).font_weight(FontWeight::SEMIBOLD))
             .child(text("离线核对 DevKey-accounts.zip。请独立核对来源、权限、目标和摘要。普通导出只生成副本，候选版本审批会授权上传到 Cloudflare。"))
             .child(text(move || note.get()))
+            .child(when(move || destination.with(Option::is_some),
+                move || text(move || destination.get().unwrap_or_default())))
             .child(dynamic(move ||{
                 let mut body=view().gap_3();
+                let generation = epoch.get();
+                let current = move || active() && !busy.get() && generation == epoch.get();
+                let cancel = move || { if current() {clear();} };
                 if let Some(review)=row.get(){
                     let r=&review.request;
                     if let Some(scope)=&review.stage{
@@ -289,16 +342,38 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                     if review.stage.is_some() && !confirming.get(){
                         let expected=review.clone();
                         body=body.child(button().p_3().disabled(move ||busy.get()).on_press(move ||{
-                            if active() && !busy.get() && row.get().as_ref()==Some(&expected){confirming.set(true)}
+                            if current() && expected.live(now()) && row.get().as_ref()==Some(&expected){confirming.set(true)}
                         }).child(text("已核对账号和脚本，继续")));
                     }else{
                         body=body.child(decision(review.clone(),Decision::Approve));
                     }
                     body=body.child(decision(review,Decision::Reject))
-                        .child(button().p_3().disabled(move ||busy.get()).on_press(move ||{if !busy.get(){clear();}}).child(text("取消核对")));
+                        .child(button().p_3().disabled(move ||busy.get()).on_press(cancel).child(text("取消核对")));
+                    if queue.with(Option::is_some) {
+                        body=body.child(button().p_2().disabled(move ||busy.get()).on_press(move || {
+                            if !current(){return;}
+                            if queue.with(|q|q.as_ref().is_some_and(List::current)) {
+                                deselect();
+                            } else {
+                                expired();
+                            }
+                        }).child(text("返回待审清单")));
+                    }
+                }else if let Some(list) = queue.get(){
+                    body=body.child(list.panel(remaining,move |review|{
+                        if !current() || row.with(Option::is_some){return;}
+                        if !queue.with(|q|q.as_ref().is_some_and(List::current)){
+                            expired();
+                            return;
+                        }
+                        deselect();
+                        row.set(Some(review));
+                    })).child(button().p_3().on_press(cancel).child(text("清空待审清单")));
                 }else{
                     body=body.child(button().p_3().rounded(px(10.)).bg(move || theme().secondary)
-                        .disabled(move ||busy.get()).on_press(paste).child(text("粘贴发布申请")))
+                        .disabled(move ||busy.get()).on_press(move ||paste(false)).child(text("粘贴发布申请")))
+                        .child(button().p_3().rounded(px(10.)).bg(move ||theme().secondary)
+                            .disabled(move ||busy.get()).on_press(move ||paste(true)).child(text("粘贴待审清单")))
                         .child(button().p_3().disabled(move ||busy.get()).on_press(key).child(text("复制专用发布公钥")));
                 }
                 body
@@ -307,6 +382,7 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
 
 #[cfg(test)]
 pub(super) mod tests {
+    mod queue;
     use super::*;
     use devkey_protocol::deployment::{Rule, public_key};
     use p256::ecdsa::{
@@ -622,10 +698,15 @@ pub(super) mod tests {
                 && !dir.try_exists()?,
             "new private gate required"
         );
-        let invoke = |action: &str, args: &[&str], value: &str, ok: bool| -> Result<String> {
+        let call = |target: &std::path::Path,
+                    action: &str,
+                    args: &[&str],
+                    value: &str,
+                    ok: bool|
+         -> Result<String> {
             let mut proc = Command::new(&cli)
                 .arg(action)
-                .arg(&dir)
+                .arg(target)
                 .args(args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -638,6 +719,9 @@ pub(super) mod tests {
                 "unexpected {action} outcome"
             );
             Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
+        };
+        let invoke = |action: &str, args: &[&str], value: &str, ok: bool| {
+            call(&dir, action, args, value, ok)
         };
         let mut app =
             nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
@@ -665,12 +749,30 @@ pub(super) mod tests {
         );
         let zip = artifact.to_str().unwrap();
         let sha = env::var("DEVKEY_REVIEW_SHA")?;
+        let other = dir.join("other-site");
+        call(
+            &other,
+            "init",
+            &["owner/project", "other.example.org", "staging"],
+            key,
+            true,
+        )?;
+        let second = call(&other, "request", &[&sha, "178", "2", zip], "", true)?;
         for approve in [true, false] {
             let request = invoke("request", &[&sha, "178", "2", zip], "", true)?;
             let r = Request::parse(&request)?;
             assert_eq!(r.artifact, digest(&fs::read(&artifact)?));
-            app.set_clipboard(Some(request));
-            app.press("粘贴发布申请").unwrap();
+            if approve {
+                let list = call(&other, "inbox", &[dir.to_str().unwrap()], "", true)?;
+                assert!(list.ends_with(&format!("{second}\n{request}")));
+                app.set_clipboard(Some(list));
+                app.press("粘贴待审清单").unwrap();
+                app.wait_for("离线待审 · 2 个站点 · 2 条申请").unwrap();
+                app.press(&queue::label(&r, false)).unwrap();
+            } else {
+                app.set_clipboard(Some(request));
+                app.press("粘贴发布申请").unwrap();
+            }
             app.wait_for("签名批准此构件").unwrap();
             app.press(if approve {
                 "签名批准此构件"
@@ -684,6 +786,7 @@ pub(super) mod tests {
             ))
             .unwrap();
             let receipt = app.screen().clipboard().unwrap();
+            call(&other, "record", &[], receipt, false)?;
             let state: serde_json::Value =
                 serde_json::from_str(&invoke("record", &[], receipt, true)?)?;
             assert_eq!(
@@ -702,6 +805,7 @@ pub(super) mod tests {
                 invoke("request", &[&sha, "179", "1", zip], "", false)?;
             }
         }
+        assert!(call(&other, "inbox", &[], "", true)?.ends_with(&second));
         println!(
             "Verified offline iPhone UI and review CLI with test keys, denial, one export and replay refusal."
         );
