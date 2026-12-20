@@ -6,6 +6,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 
 if not (__debug__ and sys.platform == "darwin" and os.geteuid() != 0 and
         os.environ.get("GITHUB_ACTIONS") == "true" and
@@ -53,6 +54,11 @@ def check(selected, expected):
                                 capture_output=True, timeout=10)
         assert not result.stderr and result.returncode == (0 if expected == "unlocked" else 2), expected
         assert json.loads(result.stdout) == {"signingKeychain": expected, "signingTested": False}, expected
+    if expected in ("invalid", "notSelected"):
+        result = subprocess.run([observer, "wait-signing", "10"], env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=5)
+        assert result.returncode == 1 and not result.stdout
+        assert selected is None or os.fsencode(selected) not in result.stderr
     check_probe(env, expected)
     assert settings() == before, "status changed default or search list"
     print("Verified signing-status", expected)
@@ -93,6 +99,35 @@ def check_codex(path, expected):
     assert settings() == before, "observer changed default or search list"
 
 
+def check_wait(path, release):
+    before = settings()
+    script = Path(__file__).with_name("check-desktop-mcp.py")
+    fixture = dict(environment, DEVKEY_FIXTURE_CHAIN=str(path), DEVKEY_FIXTURE_STATUS="locked",
+                   DEVKEY_FIXTURE_WAIT="empty-file")
+    env = dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path))
+    timeout = subprocess.run([observer, "wait-signing", "10"], env=env, stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=20)
+    assert timeout.returncode == 1 and not timeout.stdout and "超时" in timeout.stderr.decode()
+    assert os.fsencode(path) not in timeout.stderr
+    with subprocess.Popen([sys.executable, "-I", script, observer, "--codex", "--signing"],
+                          env=fixture, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True) as child:
+        assert child.stdout.readline().strip() == "Waiting for empty fixture"
+        with subprocess.Popen([observer, "wait-signing", "20"], env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli:
+            time.sleep(1)
+            assert cli.poll() is None and child.poll() is None
+            start = time.monotonic()
+            release()
+            result, errors = cli.communicate(timeout=25)
+            assert time.monotonic() - start >= 2 and not errors and cli.returncode == 0
+            assert json.loads(result) == {
+                "signingKeychain": "unlocked", "signingTested": False, "resumeAllowed": False}
+        output, _ = child.communicate(timeout=35)
+        assert child.returncode == 0 and "Verified one signing wait via Codex" in output
+    assert settings() == before, "wait changed default or search list"
+    print("Verified timeout and owner-driven signing keychain wait via archived CLI and Codex.")
+
+
 for args in [[], ["mac", "PRIVATE_CANARY"], ["ios", "PRIVATE_CANARY"], ["PRIVATE_CANARY"]]:
     result = subprocess.run([probe, *args], env=environment, input=b"", capture_output=True, timeout=5)
     assert result.returncode == 1 and not result.stdout
@@ -117,7 +152,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         check_release(path, locked=True)
         check_codex(path, "locked")
         check(path, "locked")
-        security("unlock-keychain", "-p", password, str(path))
+        check_wait(path, lambda: security("unlock-keychain", "-p", password, str(path)))
         check(path, "unlocked")
         check_codex(path, "unlocked")
     finally:

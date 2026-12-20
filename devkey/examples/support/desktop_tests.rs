@@ -63,7 +63,7 @@ fn calls_bind_the_original_console_and_never_accept_commands() {
         o.waiting
             .as_mut()
             .unwrap()
-            .sample(&mut || Some((2, false)))
+            .sample(&mut || Some((2, false)), &mut None)
             .unwrap()["isError"],
         true
     );
@@ -511,4 +511,58 @@ fn watch_cannot_reuse_a_previous_lock_or_see_the_other_console() {
             .is_none()
     );
     assert!(b.waiting.is_none());
+}
+
+#[test]
+fn signing_wait_is_scoped_bounded_and_consumes_only_a_real_lock_check() {
+    let name = "wait_for_signing_keychain";
+    let invoke = |o: &mut Observer, args: Value| {
+        o.call(
+            &json!(1),
+            &json!({"name":name,"arguments":args}),
+            &mut || panic!(),
+            &mut || panic!(),
+        )
+    };
+    let good = json!({"seconds":10});
+    for mode in [Mode::Standard, Mode::Screen, Mode::Watch] {
+        assert!(!tools(mode).to_string().contains(name));
+        let mut o = Observer {
+            mode,
+            locked: true,
+            signing_locked: true,
+            ..Default::default()
+        };
+        assert_eq!(invoke(&mut o, good.clone()).unwrap()["isError"], true);
+    }
+    assert!(tools(Mode::Signing).to_string().contains(name));
+    let mut o = Observer {
+        mode: Mode::Signing,
+        signing: Some(SigningProbe(None)),
+        locked: true,
+        ..Default::default()
+    };
+    let missing = invoke(&mut o, good.clone()).unwrap();
+    assert_eq!(missing["isError"], true);
+    assert!(missing.to_string().contains("get_signing_keychain_status"));
+    o.signing_locked = true;
+    for args in [
+        json!({}),
+        json!({"seconds":9}),
+        json!({"seconds":301}),
+        json!({"seconds":"10"}),
+        json!({"seconds":10,"path":"PRIVATE"}),
+        json!({"seconds":10,"unlock":true}),
+    ] {
+        let r = invoke(&mut o, args).unwrap();
+        assert_eq!(r["isError"], true);
+        assert!(!r.to_string().contains("PRIVATE"));
+        assert!(o.signing_locked);
+    }
+    // Simulate a file that has become invalid after the prior locked read.
+    let failed = invoke(&mut o, good.clone()).unwrap();
+    assert_ne!(failed, missing);
+    assert_eq!(failed["isError"], true);
+    assert!(!o.signing_locked && !o.locked && o.waiting.is_none());
+    assert_eq!(invoke(&mut o, good).unwrap(), missing);
 }

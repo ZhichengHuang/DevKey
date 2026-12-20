@@ -1,7 +1,10 @@
 //! Opt-in local stdio observer. No connection to an approval service or remote host.
 use super::{
-    SigningProbe, locked,
+    SigningProbe,
+    keychain::State,
+    locked,
     pause::{self, Sample, Tracker},
+    signing_wait::{self, SigningWait},
 };
 use serde_json::{Value, json};
 use std::{io, time::Duration};
@@ -61,6 +64,9 @@ fn tools(mode: Mode) -> Value {
         items.push(json!({"name":"get_signing_keychain_status","annotations":annotations,
             "description":"Check the one local signing keychain configured by the operator at startup. No path input. Only unlocked passes this metadata check. It does not prove a signing identity or private key is usable, and grants no authority to sign.",
             "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+        items.push(json!({"name":"wait_for_signing_keychain","annotations":annotations,
+            "description":"After get_signing_keychain_status reports locked on this connection, wait once for stable unlocked metadata on that same configured file. The owner authenticates separately. Never signs, unlocks, or resumes. Recheck the intended artifact, identity and previous result before continuing.",
+            "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}}));
     }
     json!({"tools":items})
 }
@@ -72,28 +78,51 @@ fn failure(reason: &'static str) -> Value {
     json!({"content":[{"type":"text","text":reason}],"isError":true})
 }
 
+enum Condition {
+    Desktop { session: u32, tracker: Tracker },
+    Signing(SigningWait),
+}
 struct Wait {
     id: Value,
-    session: u32,
-    tracker: Tracker,
+    condition: Condition,
     next: Instant,
 }
 impl Wait {
-    fn sample(&mut self, read: &mut impl FnMut() -> Sample) -> Option<Value> {
-        match self.tracker.poll(
-            || devkey::continuous_time().ok(),
-            || read().filter(|s| s.0 == self.session),
-        ) {
+    fn sample(
+        &mut self,
+        read: &mut impl FnMut() -> Sample,
+        signing: &mut Option<SigningProbe>,
+    ) -> Option<Value> {
+        let result = match &mut self.condition {
+            Condition::Desktop { session, tracker } => tracker.poll(
+                || devkey::continuous_time().ok(),
+                || read().filter(|s| s.0 == *session),
+            ),
+            Condition::Signing(wait) => match signing.as_mut() {
+                Some(probe) => wait.poll(probe),
+                None => Err("无法核实独立签名钥匙串。"),
+            },
+        };
+        match result {
             Ok(Some(delay)) => {
                 self.next = Instant::now() + delay;
                 None
             }
-            Ok(None) => Some(success(
-                json!({"screen":"lockSignalCleared","uiTested":false,"resumeAllowed":false}),
-            )),
+            Ok(None) => Some(success(match self.condition {
+                Condition::Desktop { .. } => {
+                    json!({"screen":"lockSignalCleared","uiTested":false,"resumeAllowed":false})
+                }
+                Condition::Signing(_) => signing_wait::report(),
+            })),
             Err(note) => Some(failure(note)),
         }
     }
+}
+
+fn limit(params: &Value) -> Option<u64> {
+    let seconds = params["arguments"]["seconds"].as_u64()?;
+    ((10..=300).contains(&seconds) && params["arguments"] == json!({"seconds":seconds}))
+        .then_some(seconds)
 }
 
 // A locked snapshot is usable for one wait only. Keep the first stable
@@ -104,6 +133,7 @@ struct Observer {
     signing: Option<SigningProbe>,
     session: Option<u32>,
     locked: bool,
+    signing_locked: bool,
     waiting: Option<Wait>,
     interval: interval::Interval,
 }
@@ -125,7 +155,11 @@ impl Observer {
                 if self.mode == Mode::Signing && args.is_none_or(|v| v == &json!({})) =>
             {
                 match self.signing.as_mut() {
-                    Some(probe) => Some(success(probe.read().report())),
+                    Some(probe) => {
+                        let state = probe.read();
+                        self.signing_locked = state == State::Locked;
+                        Some(success(state.report()))
+                    }
                     None => invalid,
                 }
             }
@@ -153,13 +187,25 @@ impl Observer {
                     pause::snapshot(before, chain, after)
                 }))
             }
-            Some("wait_for_lock_clear") => {
-                let Some(seconds @ 10..=300) = params["arguments"]["seconds"].as_u64() else {
+            Some("wait_for_signing_keychain") if self.mode == Mode::Signing => {
+                let Some(seconds) = limit(params) else {
                     return invalid;
                 };
-                if params["arguments"] != json!({"seconds":seconds}) {
-                    return invalid;
+                if !std::mem::take(&mut self.signing_locked) {
+                    return Some(failure(
+                        "请先在同一连接调用 get_signing_keychain_status，确认独立钥匙串已锁定。",
+                    ));
                 }
+                let tracker = match SigningWait::start(seconds) {
+                    Ok(t) => t,
+                    Err(e) => return Some(failure(e)),
+                };
+                self.begin(id, Condition::Signing(tracker), read)
+            }
+            Some("wait_for_lock_clear") => {
+                let Some(seconds) = limit(params) else {
+                    return invalid;
+                };
                 if self.mode == Mode::Watch && self.locked && !self.interval.tick(read) {
                     self.locked = false;
                 }
@@ -178,20 +224,32 @@ impl Observer {
                     Ok(t) => t,
                     Err(e) => return Some(failure(e)),
                 };
-                let mut wait = Wait {
-                    id: id.clone(),
-                    session,
-                    tracker,
-                    next: Instant::now(),
-                };
-                if let Some(done) = wait.sample(&mut || self.interval.read(read)) {
-                    return Some(done);
-                }
-                self.waiting = Some(wait);
-                None
+                self.begin(id, Condition::Desktop { session, tracker }, read)
             }
             _ => invalid,
         }
+    }
+
+    fn begin(
+        &mut self,
+        id: &Value,
+        condition: Condition,
+        read: &mut impl FnMut() -> Sample,
+    ) -> Option<Value> {
+        let mut wait = Wait {
+            id: id.clone(),
+            condition,
+            next: Instant::now(),
+        };
+        // A change in one resource says nothing about the other. Require
+        // a fresh snapshot before any subsequent wait, including on cancel.
+        self.locked = false;
+        self.signing_locked = false;
+        if let Some(done) = wait.sample(&mut || self.interval.read(read), &mut self.signing) {
+            return Some(done);
+        }
+        self.waiting = Some(wait);
+        None
     }
 }
 
@@ -252,7 +310,7 @@ async fn serve(
             }
             _ = async { if let Some(t) = next {tokio::time::sleep_until(t).await} }, if next.is_some() => {
                 if let Some(wait) = observer.waiting.as_mut() {
-                    let result = wait.sample(&mut || observer.interval.read(&mut read));
+                    let result = wait.sample(&mut || observer.interval.read(&mut read), &mut observer.signing);
                     if let Some(result) = result {
                         send(&mut out,json!({"jsonrpc":"2.0","id":wait.id,"result":result})).await?;
                         observer.waiting = None;

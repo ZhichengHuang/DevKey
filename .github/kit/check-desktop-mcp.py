@@ -110,8 +110,11 @@ tool_timeout_sec = 315
                 rpc(None, "notifications/initialized", {})
                 tools = {item["name"]: item for item in rpc(2, "tools/list", {})["tools"]}
             signing_tool = "get_signing_keychain_status"
-            assert set(tools) == {reader, "wait_for_lock_clear"} | ({signing_tool} if signing else set())
+            signing_wait = "wait_for_signing_keychain"
+            assert set(tools) == {reader, "wait_for_lock_clear"} | ({signing_tool, signing_wait} if signing else set())
             if signing:
+                assert call(20, signing_wait, {"seconds": 10})["isError"]
+                assert call(21, signing_wait, {"seconds": 10, "path": "PRIVATE_CANARY"})["isError"]
                 assert call(7, signing_tool, {"path": "PRIVATE_CANARY"})["isError"]
                 check = call(8, signing_tool, {})
                 if mac:
@@ -119,11 +122,24 @@ tool_timeout_sec = 315
                     expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
                     report = json.loads(check["content"][0]["text"])
                     assert report == {"signingKeychain": expected, "signingTested": False}, expected
+                    if os.environ.get("DEVKEY_FIXTURE_WAIT") == "empty-file":
+                        assert codex and expected == "locked"
+                        # Only the parent controls the disposable empty file.
+                        print("Waiting for empty fixture", flush=True)
+                        result = call(22, signing_wait, {"seconds": 20})
+                        assert not result.get("isError")
+                        assert json.loads(result["content"][0]["text"]) == {
+                            "signingKeychain": "unlocked", "signingTested": False, "resumeAllowed": False}
+                        assert call(23, signing_wait, {"seconds": 10})["isError"]
+                        print("Verified one signing wait via Codex")
+                    elif expected != "locked":
+                        assert call(22, signing_wait, {"seconds": 10})["isError"]
                     print("Verified signing metadata via Codex" if codex else "Verified signing metadata via stdio", expected)
                 else:
                     assert check["isError"]
             elif not codex:
                 assert call(7, signing_tool, {})["isError"]
+                assert call(20, signing_wait, {"seconds": 10})["isError"]
             if screen:
                 assert "keychain" not in json.dumps(tools).lower()
                 if not codex:
@@ -177,4 +193,4 @@ tool_timeout_sec = 315
                 proc.kill()
                 proc.wait()
 signal.alarm(0)
-print("Verified", "screen-watch" if watch else "screen-only" if screen else "three" if signing else "two", "read-only desktop tools and platform checks via", "Codex" if codex else "stdio")
+print("Verified", "screen-watch" if watch else "screen-only" if screen else "four" if signing else "two", "read-only desktop tools and platform checks via", "Codex" if codex else "stdio")

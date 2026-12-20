@@ -22,9 +22,12 @@ with tempfile.TemporaryDirectory() as temp:
     assert "./devkey-lock-check status" in help_text.stdout and "wait-clear 300" in help_text.stdout
     assert "./devkey-lock-check mcp" in help_text.stdout
     assert "signing-status" in help_text.stdout and "mcp --signing-keychain" in help_text.stdout
+    assert "./devkey-lock-check wait-signing 300" in help_text.stdout
     assert "mcp --screen-watch" in help_text.stdout
     assert "mcp --screen-only" in help_text.stdout and "screen-status" in help_text.stdout
-    for args in [["mcp", "--screen-watch", "--signing-keychain"], ["mcp", "--screen-watch", canary],
+    for args in [["wait-signing"], ["wait-signing", "10", canary], ["wait-signing", canary],
+                 ["wait-signing", "0"], ["wait-signing", "601"], ["wait-signing", "010"],
+                 ["mcp", "--screen-watch", "--signing-keychain"], ["mcp", "--screen-watch", canary],
                  ["mcp", "--screen-watch", "--screen-only"], ["mcp", "--screen-only", "--signing-keychain"], ["mcp", "--signing-keychain", "--screen-only"],
                  ["mcp", "--screen-only", canary], ["screen-status", canary], ["mcp", "--signing-keychain", canary], ["signing-status", canary], ["mcp", canary], ["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
                  ["observe-signing"], ["observe-signing", canary], ["observe-signing", "10", canary],
@@ -42,7 +45,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert ("私人交互终端" if sys.platform == "darwin" else "Apple Silicon Mac") in redirected.stderr
     assert not list(Path(temp).iterdir())
     if sys.platform != "darwin":
-        for args in [["status"], ["screen-status"], ["signing-status"], ["wait-clear", "10"]]:
+        for args in [["status"], ["screen-status"], ["signing-status"], ["wait-signing", "10"], ["wait-clear", "10"]]:
             denied = run(*args)
             assert denied.returncode == 1 and not denied.stdout and "Apple Silicon Mac" in denied.stderr
     if sys.argv[2:] == ["--runner-status"]:

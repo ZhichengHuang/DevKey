@@ -18,6 +18,8 @@ use desktop::Mode;
 mod keychain;
 #[path = "support/pause.rs"]
 mod pause;
+#[path = "support/signing_wait.rs"]
+mod signing_wait;
 
 const HELP: &str = "DevKey · Mac 锁屏标志预检
 在 Apple Silicon Mac 的私人终端中用普通用户运行 ./devkey-lock-check observe
@@ -28,11 +30,12 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
 ./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
 ./devkey-lock-check signing-status  只读检查 DEVKEY_SIGNING_KEYCHAIN 指定的独立钥匙串。
+./devkey-lock-check wait-signing 300  最多等候指定独立钥匙串稳定解锁，时限为 10 至 600 秒。不读取条目或执行签名。
 ./devkey-lock-check mcp --screen-watch  两次查询间限时观察本机锁屏标志，最长 5 分钟，不查询钥匙串。
 ./devkey-lock-check mcp --screen-only  仅提供 get_screen_status 和 wait_for_lock_clear，不查询钥匙串。
-./devkey-lock-check mcp --signing-keychain  允许 Codex 查询启动时指定的独立文件状态。
+./devkey-lock-check mcp --signing-keychain  允许 Codex 查询并等待启动时指定的独立文件状态。
 ./devkey-lock-check mcp  为本机 Codex 提供只读状态和等待，使用标准输入输出。
-status、signing-status 和 wait-clear 适合直接从脚本调用。只有起初明确锁屏才可等待。退出后请先核对窗口，工具不会恢复操作。";
+status、signing-status 和 wait-clear 适合直接从脚本调用。wait-clear 需要起初明确锁屏。退出后请先核对窗口，工具不会恢复操作。";
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -41,6 +44,7 @@ enum Command {
     ObserveSigning(u64),
     Status,
     SigningStatus,
+    WaitSigning(u64),
     ScreenStatus,
     Mcp(Mode),
     Wait(u64),
@@ -59,7 +63,9 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg] if arg == "screen-status" => Ok(Command::ScreenStatus),
         [arg] if arg == "signing-status" => Ok(Command::SigningStatus),
         [arg] if arg == "status" => Ok(Command::Status),
-        [arg, seconds] if arg == "wait-clear" || arg == "observe-signing" => {
+        [arg, seconds]
+            if arg == "wait-clear" || arg == "observe-signing" || arg == "wait-signing" =>
+        {
             if let Some(s) = seconds.to_str()
                 && s.len() <= 3
                 && !s.starts_with('0')
@@ -68,6 +74,8 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
             {
                 return Ok(if arg == "wait-clear" {
                     Command::Wait(n)
+                } else if arg == "wait-signing" {
+                    Command::WaitSigning(n)
                 } else {
                     Command::ObserveSigning(n)
                 });
@@ -118,6 +126,9 @@ fn run() -> Result<ExitCode, &'static str> {
         Command::Help => {
             println!("{HELP}");
             return Ok(ExitCode::SUCCESS);
+        }
+        Command::WaitSigning(seconds) => {
+            return signing_wait::run(seconds).map(|_| ExitCode::SUCCESS);
         }
         Command::SigningStatus => {
             pause::operator()?;
@@ -221,6 +232,10 @@ mod tests {
         );
         for limit in [10, 300, 600] {
             assert_eq!(
+                command(&["wait-signing".into(), limit.to_string().into()]),
+                Ok(Command::WaitSigning(limit))
+            );
+            assert_eq!(
                 command(&["observe-signing".into(), limit.to_string().into()]),
                 Ok(Command::ObserveSigning(limit))
             );
@@ -251,6 +266,10 @@ mod tests {
             vec!["mcp", "--screen-only", "--screen-watch"],
             vec!["mcp", "--signing-keychain", "CANARY"],
             vec!["signing-status", "CANARY"],
+            vec!["wait-signing", "10", "CANARY"],
+            vec!["wait-signing", "9"],
+            vec!["wait-signing", "601"],
+            vec!["wait-signing", "010"],
         ] {
             assert!(
                 !command(&args.into_iter().map(OsString::from).collect::<Vec<_>>())
