@@ -18,6 +18,8 @@
 
 **DevKey 无法解锁 Mac 桌面、登录账户或解锁 FileVault。** iPhone 只批准预先登记的操作。离开 Mac 屏幕后，可从本人私有 Codex 会话[复制查找链接到 iPhone](docs/bridge.md#从-codex-粘贴申请链接)定位待审申请。离开电脑后需要继续测试时，可先用 [lock-check 独立检查锁屏标志](docs/paired.md#先独立检查锁屏标志)，再用 [locked 验证锁屏期间的审批、撤销与恢复](docs/paired.md#在锁屏期间审批和撤销)。两项均需真机验收。
 
+打包出现钥匙串提示或远程 UI 测试停在锁屏时，可[从 iPhone 或另一台 Mac 连接原桌面](docs/remote-desktop.md)，由本人完成 macOS 认证。
+
 要让 Codex 在锁屏期间继续运行，可在 Mac 的「接入设置 → 锁屏期间继续开发」[保持唤醒 15 分钟或 1 小时](docs/paired.md#限时保持唤醒)。默认关闭。开启后仍可锁屏和熄屏，预览模式也会实际影响 Mac 的空闲睡眠和耗电。它不会延长审批或测试权限。
 
 需要 iPhone 锁屏提醒时，先[准备开发者密钥和签名 iPhone](docs/alerts.md)，再从 Mac「接入设置 → iPhone 审批提醒」[启动桌面提醒](docs/alerts.md#从-mac-桌面启动)。保持应用运行，在手机端开启提醒即可，无需保留终端。提醒默认关闭，通知内容固定，审批仍需手动刷新并核对。实际送达尚待验证。
