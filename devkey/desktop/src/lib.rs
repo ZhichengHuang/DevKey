@@ -1,5 +1,8 @@
 //! The UI can register bundled helpers and revoke access, but cannot approve requests.
 mod awake;
+#[path = "../../console.rs"]
+mod console;
+mod lock_hint;
 mod qr;
 mod recovery;
 mod reminders;
@@ -159,6 +162,7 @@ pub fn App() -> impl IntoElement {
     let system = signal(false);
     let reminders = reminders::Reminders::new();
     let awake = awake::Control::new();
+    let lock_hint = lock_hint::Control::new();
     let confirm = signal(false);
     let settings = signal(false);
     let running = signal(false);
@@ -248,6 +252,7 @@ pub fn App() -> impl IntoElement {
                                 }
                                 settings.set(false);
                                 awake.stop();
+                                lock_hint.stop();
                                 let next = !system.get();
                                 system.set(next);
                                 confirm.set(false);
@@ -289,13 +294,14 @@ pub fn App() -> impl IntoElement {
             .child(
                 when(
                     move || settings.get(),
-                    move || setup::panel(system, running, reminders, awake),
+                    move || setup::panel(system, running, reminders, awake, lock_hint),
                 )
                 .otherwise(move || {
                     view()
                         .flex_1()
                         .gap_3()
                         .child(awake.summary())
+                        .child(lock_hint.summary())
                         .child(when(
                             move || !reminders.summary(system.get()).is_empty(),
                             move || text(move || reminders.summary(system.get())),
@@ -369,6 +375,7 @@ pub fn App() -> impl IntoElement {
                         lookup.close();
                         if confirm.get() {
                             awake.stop();
+                            lock_hint.stop();
                             reminders.stop(system.get());
                             stop(system.get(), true);
                             confirm.set(false)

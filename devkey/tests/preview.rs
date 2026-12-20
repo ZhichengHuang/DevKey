@@ -1891,3 +1891,85 @@ fn cli_stop_requires_a_clear_journal_even_after_a_clean_response() {
     fs::remove_file(journal).unwrap();
     assert!(run(&["stop"]).status.success());
 }
+
+#[test]
+fn lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected() {
+    use std::os::unix::net::UnixStream;
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let make_key = || SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let reader = make_key();
+    let approver = make_key();
+    let public = |k: &SigningKey| B64.encode(k.verifying_key().to_encoded_point(false).as_bytes());
+    let pair = format!("{}.{}", public(&reader), public(&approver));
+    assert!(
+        home.command()
+            .args(["init", "LockHint", &pair])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _server = home.spawn(&["serve"]);
+    let sock = home.0.join("control.sock");
+    wait_for(|| sock.exists());
+    let mut bridge = home.spawn(&["bridge", "0"]);
+    let addr = bridge.line().parse().unwrap();
+    let pairing =
+        String::from_utf8(home.command().arg("pairing").output().unwrap().stdout).unwrap();
+    let (mac, pin) = pairing.trim().split_once('.').unwrap();
+    let post = |body: &Value, code| support::encrypted(pin, addr, body, code);
+    let inbox = || {
+        let nonce = format!("{}:{}", now(), random());
+        post(
+            &signed(
+                &reader,
+                "inbox",
+                &nonce,
+                &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+            ),
+            200,
+        )
+    };
+
+    let state = inbox();
+    assert!(state.get("screenLockHint").is_none());
+    let mut peer = BufReader::new(UnixStream::connect(&sock).unwrap());
+    let mut send = |v: Value| {
+        writeln!(peer.get_mut(), "{v}").unwrap();
+        let mut line = String::new();
+        peer.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let hint = json!({"kind":"lock-hint","locked":true});
+    assert!(send(hint.clone()).get("error").is_some());
+    let begin = json!({"kind":"begin-lock-hint","service":"preview","phoneId":state["phoneId"]});
+    assert_eq!(send(begin)["result"]["accepted"], true);
+    assert!(inbox().get("screenLockHint").is_none());
+    assert_eq!(send(hint)["result"]["accepted"], true);
+    let signed_read = inbox();
+    assert_eq!(signed_read["screenLockHint"], "locked");
+    assert_eq!(signed_read["grants"], state["grants"]);
+    assert!(
+        send(json!({"kind":"status"}))["result"]
+            .get("screenLockHint")
+            .is_none()
+    );
+    let nonce = format!("{}:{}", now(), random());
+    post(
+        &signed(
+            &approver,
+            "inbox",
+            &nonce,
+            &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+        ),
+        403,
+    );
+    assert_eq!(
+        send(json!({"kind":"lock-hint","locked":false}))["result"]["accepted"],
+        true
+    );
+    let absent = inbox();
+    assert_eq!(absent["screenLockHint"], "absent");
+    assert_eq!(absent.to_string().len(), signed_read.to_string().len());
+    drop(peer);
+    wait_for(|| inbox().get("screenLockHint").is_none());
+}

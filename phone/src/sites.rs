@@ -264,6 +264,7 @@ mod tests {
         };
         Inbox {
             alerts: None,
+            lock_hint: None,
             mac: mac.clone(),
             service: if preview { "preview" } else { "network-only" }.into(),
             stopped: false,

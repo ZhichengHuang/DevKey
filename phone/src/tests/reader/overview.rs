@@ -829,3 +829,67 @@ fn retained_history_activity_does_not_interrupt_or_restart_inbox_reads() -> Resu
     assert_eq!(wire.requests().len(), 2);
     Ok(())
 }
+
+#[test]
+fn lock_hint_is_per_verified_site_transient_and_cannot_approve() -> Result<()> {
+    let route = |id, seed, hint| {
+        mock_mac_with_hint(
+            id,
+            seed,
+            None,
+            Duration::ZERO,
+            (0, Duration::ZERO),
+            Some(hint),
+        )
+    };
+    let (a, first) = route(MAC, 7, "locked")?;
+    let (b, second) = route(OTHER, 8, "absent")?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<MultiMac>(),
+        [
+            ("POST https://watch.example.org/devkey/v2".into(), first),
+            ("POST https://second.example.org/devkey/v2".into(), second),
+        ],
+    )?;
+    let locked = "上次读取时 Mac 报告锁屏。请本人连接原桌面解锁。";
+    let unclear = "上次读取时未见锁屏信号。请核对原桌面，暂勿自动恢复测试。";
+    app.press("刷新申请").unwrap();
+    app.wait_for(locked).unwrap();
+    app.wait_for("已验证 Mac · 暂无可处理的申请").unwrap();
+    assert!(!app.shows(unclear));
+    background_and_return(&mut app);
+    assert!(!app.shows(locked));
+    app.press("刷新申请").unwrap();
+    app.wait_for(locked).unwrap();
+    app.fast_forward(Duration::from_secs(31)).unwrap();
+    assert!(!app.shows(locked));
+    let one = foreground_request(&a)?;
+    let two = foreground_request(&b)?;
+    app.press("连接设置").unwrap();
+    app.press(START).unwrap();
+    app.wait_for(FULL).unwrap();
+    let a_row = format!(
+        "{}\n{locked}",
+        label("watch.example.org", MAC, &one.scope.check_code())
+    );
+    let b_row = format!(
+        "{}\n{unclear}",
+        label("second.example.org", OTHER, &two.scope.check_code())
+    );
+    app.wait_for(&a_row).unwrap();
+    app.wait_for(&b_row).unwrap();
+    assert!(!app.shows("拒绝"));
+    app.press(&b_row).unwrap();
+    assert!(!app.shows(unclear) && !app.shows(locked));
+    app.press("刷新申请").unwrap();
+    app.wait_for(unclear).unwrap();
+    assert!(!app.shows(locked));
+    app.press("连接设置").unwrap();
+    assert!(!app.shows(unclear));
+    assert_eq!(wire.requests().len(), 5);
+    for server in [&a, &b] {
+        let guard = server.lock().unwrap();
+        assert_eq!(guard.0.snapshot()["grants"][0]["state"], "waiting");
+    }
+    Ok(())
+}

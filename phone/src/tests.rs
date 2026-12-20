@@ -661,6 +661,17 @@ pub(super) mod reader {
         delay: Duration,
         delayed_read: (usize, Duration),
     ) -> Result<(Server, StubRoute)> {
+        mock_mac_with_hint(id, seed, controller, delay, delayed_read, None)
+    }
+
+    fn mock_mac_with_hint(
+        id: &str,
+        seed: u8,
+        controller: Option<devkey::network::Controller>,
+        delay: Duration,
+        delayed_read: (usize, Duration),
+        hint: Option<&'static str>,
+    ) -> Result<(Server, StubRoute)> {
         let public = |n| {
             B64.encode(
                 SigningKey::from_slice(&[n; 32])
@@ -726,7 +737,7 @@ pub(super) mod reader {
                 p.action.as_str(),
                 receipt::QUERY | receipt::NETWORK_QUERY | receipt::RESTART_QUERY
             );
-            let result = match manager.phone(p, now()) {
+            let mut result = match manager.phone(p, now()) {
                 Ok(result) => result,
                 Err(e) if is_readback || (delayed && e.to_string() == "invalid signature") => {
                     let mut response = StubResponse::default();
@@ -736,6 +747,9 @@ pub(super) mod reader {
                 }
                 Err(e) => panic!("Unexpected failure: {e}"),
             };
+            if inbox && let Some(hint) = hint {
+                result["screenLockHint"] = json!(hint);
+            }
             let mut res = StubResponse::default();
             res.status = 200;
             if delayed {

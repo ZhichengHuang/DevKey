@@ -21,6 +21,7 @@ enum Summary {
         active: usize,
         codes: Vec<Hint>,
         paused: bool,
+        desktop: Option<&'static str>,
     },
     Warning(&'static str),
     Unavailable,
@@ -57,6 +58,7 @@ fn summarize(book: &Book, site: &Site, inbox: Inbox, at: u64) -> Result<Summary>
         active,
         codes,
         paused: !inbox.paused.is_empty(),
+        desktop: inbox.lock_hint.and_then(crate::ScreenLockHint::label),
     })
 }
 
@@ -70,6 +72,7 @@ impl Summary {
                 active,
                 codes,
                 paused,
+                desktop,
             } => {
                 let waiting = codes.len();
                 let mut line = format!("待审批 {waiting} · 已批准或执行中 {active}");
@@ -93,6 +96,10 @@ impl Summary {
                 }
                 if *paused {
                     line.push_str("\n有暂停的环境，请在 Mac 核对");
+                }
+                if let Some(hint) = desktop {
+                    line.push('\n');
+                    line.push_str(hint);
                 }
                 line
             }
@@ -483,7 +490,8 @@ mod tests {
                     offset: 0,
                     active: 1,
                     codes: expected,
-                    paused: false
+                    paused: false,
+                    desktop: None,
                 }
         );
         Ok(())

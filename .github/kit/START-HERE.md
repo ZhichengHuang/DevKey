@@ -264,6 +264,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## Mac 锁屏检查
 
+要区分哪台 Mac 锁屏，可在目标机的「接入设置」点「核对手机」，比对指纹后点「向此手机共享锁屏提示 15 分钟」。已配对的真机版 iPhone 应用可通过「刷新申请」查看上次读取时的锁屏信号。没有提示或未见信号时仍需人工核对。预览包内的 iOS 模拟器版本不能代替真机。详见 source/docs/remote-desktop.md。
+
 需要 Codex 等候本人解锁时，可按 source/docs/remote-desktop.md 接入可选的 devkey_desktop，先查询再等待，工具不会控制桌面。打包或屏幕共享测试中断时，在目标 Mac 使用同版本工具包中的 `./devkey-lock-check status` 分开核对桌面和默认文件钥匙串。已暂停的测试可用 `./devkey-lock-check wait-clear 300` 等候本人解锁，再手动核对原窗口。源码构建和真机验收步骤见 source/docs/remote-desktop.md。
 
 默认关闭的「接入设置 → 锁屏期间继续开发」可让 Mac 在 15 分钟或 1 小时内避免空闲睡眠。预览模式也会实际影响耗电。可以正常锁屏、熄屏和手动停止。操作前请阅读 source/docs/paired.md 的「限时保持唤醒」，该开关不会延长手机批准的权限。

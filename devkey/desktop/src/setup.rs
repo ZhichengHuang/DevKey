@@ -8,8 +8,16 @@ pub fn panel(
     running: Signal<bool>,
     reminders: crate::reminders::Reminders,
     awake: crate::awake::Control,
+    lock_hint: crate::lock_hint::Control,
 ) -> impl IntoElement {
-    settings(system, running, reminders, awake, signal(String::new()))
+    settings(
+        system,
+        running,
+        reminders,
+        awake,
+        lock_hint,
+        signal(String::new()),
+    )
 }
 
 pub(crate) fn settings(
@@ -17,6 +25,7 @@ pub(crate) fn settings(
     running: Signal<bool>,
     reminders: crate::reminders::Reminders,
     awake: crate::awake::Control,
+    lock_hint: crate::lock_hint::Control,
     fingerprint: Signal<String>,
 ) -> impl IntoElement {
     let message = signal("首次使用请先配对，已初始化的设备可直接启用。".to_owned());
@@ -165,6 +174,7 @@ pub(crate) fn settings(
         }
         if matches!(action, Some(Action::Disable | Action::RevokePhone)) {
             awake.stop();
+            lock_hint.stop();
             reminders.stop(system);
         }
         if action == Some(Action::Environments) {
@@ -393,6 +403,7 @@ pub(crate) fn settings(
                     .child(action("核对手机", Some(Action::InspectPhone)))
                     .child(action("撤销手机", Some(Action::RevokePhone))),
             )
+            .child(lock_hint.panel(system, running, fingerprint))
             .child(when(move || !system.get() && !fingerprint.get().is_empty(),
                 move || text("换机请先撤销旧手机、恢复网络并注销服务，再到上方粘贴新公钥并点「核对换机指纹」。")
                 .text_color(move ||theme().muted_foreground)))

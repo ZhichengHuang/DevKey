@@ -32,6 +32,7 @@ mod grant_mcp;
 mod install;
 #[cfg(test)]
 mod install_tests;
+mod lock_hint;
 mod mcp_input;
 mod model_key;
 mod models_http;
@@ -116,6 +117,7 @@ struct Server {
     authority: Arc<Mutex<Manager<Executor>>>,
     identity: Identity,
     checks: Mutex<bridge_check::Checks>,
+    hints: Mutex<lock_hint::Publisher>,
 }
 type Shared = Arc<Server>;
 
@@ -178,6 +180,12 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
                 devkey::continuous_time()?,
             )
         }
+        Some("begin-lock-hint" | "lock-hint") => shared.hints.lock().await.accept(
+            session,
+            &req,
+            &manager.snapshot(),
+            devkey::continuous_time()?,
+        ),
         Some("phone") => {
             let packet: Envelope = serde_json::from_value(req["body"].clone())?;
             let (data, reply) = shared.identity.open(&packet)?;
@@ -192,9 +200,13 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             }
             let phone: devkey::Phone = serde_json::from_slice(&data)?;
             let inbox = phone.action == "inbox";
-            let response = manager.phone(phone, now())?;
+            let mut response = manager.phone(phone, now())?;
             if inbox {
-                shared.checks.lock().await.last_read = devkey::continuous_time().ok();
+                let read = devkey::continuous_time().ok();
+                shared.checks.lock().await.last_read = read;
+                if let Some(at) = read {
+                    shared.hints.lock().await.attach(&mut response, at);
+                }
             }
             Ok(serde_json::to_value(
                 reply.seal(&serde_json::to_vec(&response)?)?,
@@ -360,6 +372,7 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
         Ok(())
     }
     .await;
+    shared.hints.lock().await.close(&session);
     shared.checks.lock().await.close(&session);
     shared.authority.lock().await.finish(&session);
     result
@@ -504,6 +517,7 @@ async fn serve(home: &Path, system: bool) -> Result<()> {
         authority: Arc::new(Mutex::new(manager)),
         identity,
         checks: Mutex::default(),
+        hints: Mutex::default(),
     });
     let watchdog = shared.clone();
     tokio::spawn(async move {

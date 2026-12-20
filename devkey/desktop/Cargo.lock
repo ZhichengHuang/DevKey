@@ -639,6 +639,7 @@ name = "devkey-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "core-foundation",
  "devkey-protocol",
  "libc",
  "nsh-base",

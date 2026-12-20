@@ -207,8 +207,30 @@ struct Paused {
     saved: bool,
 }
 
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum ScreenLockHint {
+    Locked,
+    #[serde(rename = "absent")]
+    NoLockSignal,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ScreenLockHint {
+    fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Locked => Some("上次读取时 Mac 报告锁屏。请本人连接原桌面解锁。"),
+            Self::NoLockSignal => Some("上次读取时未见锁屏信号。请核对原桌面，暂勿自动恢复测试。"),
+            Self::Unknown => None,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Inbox {
+    #[serde(default, rename = "screenLockHint")]
+    lock_hint: Option<ScreenLockHint>,
     #[serde(default)]
     alerts: Option<devkey_protocol::alerts::Offer>,
     #[serde(rename = "pausedEnvironments", default)]
@@ -493,6 +515,27 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let review = review::Window::watch(rows, choosing, pause_confirm, busy, status);
     let history = confirmation::History::new(status, busy, book);
     let waiting = wait::Wait::new(status);
+    // Transient advice only, independent of every approval and lookup.
+    let desktop = signal(None::<(&'static str, nsh_core::time::Instant)>);
+    effect(move || {
+        if lifecycle() != nsh_core::platform::Lifecycle::Active
+            || settings.get()
+            || release_open.get()
+            || accounts.get()
+            || busy.get()
+            || waiting.running()
+        {
+            desktop.set(None);
+        }
+    });
+    set_interval(std::time::Duration::from_secs(1), move || {
+        if desktop
+            .get()
+            .is_some_and(|(_, end)| nsh_core::time::now() >= end)
+        {
+            desktop.set(None);
+        }
+    });
     let saved_site = move || {
         book.with(|b| {
             b.selected(&host.get(), &mac.get())
@@ -679,6 +722,19 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         book.set(verified);
         adding.set(false);
         settings.set(false);
+        if !waiting.running() && lifecycle() == nsh_core::platform::Lifecycle::Active {
+            desktop.set(
+                inbox
+                    .lock_hint
+                    .and_then(ScreenLockHint::label)
+                    .map(|label| {
+                        (
+                            label,
+                            nsh_core::time::now() + std::time::Duration::from_secs(30),
+                        )
+                    }),
+            );
+        }
         let mut list: Vec<_> = inbox
             .grants
             .into_iter()
@@ -1591,6 +1647,15 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                             },
                         ))
                         .child(text(move || status.get()))
+                        .child(when(
+                            move || desktop.get().is_some(),
+                            move || {
+                                text(move || {
+                                    desktop.get().map(|(message, _)| message).unwrap_or("")
+                                })
+                                .text_color(move || theme().muted_foreground)
+                            },
+                        ))
                         .child(when(
                             move || !settings.get() && !scan.finding(),
                             move || {

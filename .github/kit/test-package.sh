@@ -994,6 +994,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       services::enrollment::tests::enrollment_rejects_unexpected_helper_receipts \
       services::enrollment::tests::enrollment_requires_visible_current_review_before_initialization \
       services::enrollment::tests::enrollment_replacement_forgets_confirmation_on_key_edit \
+      lock_hint::tests::lock_hint_requires_bound_live_publisher_and_never_extends_its_window \
+      lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected \
+      lock_hint::tests::sends_only_lock_bit_after_handshake_and_stops_on_session_change \
+      lock_hint::tests::sharing_control_is_opt_in_requires_phone_and_preserves_stop \
+      tests::reader::overview::lock_hint_is_per_verified_site_transient_and_cannot_approve \
       awake::tests::idle_deadline_never_extends_or_restarts_after_clock_drift \
       awake::tests::owner_can_stop_from_overview_and_mode_switch_ends_idle_hold \
       tests::window; do
