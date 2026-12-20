@@ -7,6 +7,8 @@ mod mcp;
 mod mount;
 mod read;
 mod terminal_qr;
+const TTY: &str = "Use a private interactive terminal, without redirection, SSH or Codex.";
+
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},

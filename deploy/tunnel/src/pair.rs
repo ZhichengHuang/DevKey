@@ -6,9 +6,10 @@ use qrcodegen::{QrCode, QrCodeEcc};
 #[path = "../../grant/src/terminal_qr.rs"]
 mod terminal_qr;
 #[cfg(test)]
-use terminal_qr::{TTY, decode};
+use terminal_qr::decode;
 pub(super) use terminal_qr::{cells, terminal};
 
+const TTY: &str = "Use a private interactive Mac terminal, without redirection, SSH or Codex.";
 const INVALID: &str =
     "Cannot confirm the Mac pairing identity. Recheck the service and phone registration.";
 const SMALL: &str = "Enlarge the terminal or use the Mac app to show the pairing QR.";

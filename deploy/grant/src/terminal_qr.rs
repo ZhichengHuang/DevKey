@@ -7,8 +7,7 @@ use std::{
 };
 type Result<T> = std::result::Result<T, &'static str>;
 
-pub(super) const TTY: &str =
-    "Use a private interactive terminal, without redirection, SSH or Codex.";
+use super::TTY;
 const INK: &str = "\x1b[0;38;2;0;0;0;48;2;255;255;255m";
 const RESET: &str = "\x1b[0m";
 
