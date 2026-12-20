@@ -71,6 +71,8 @@ unzip -q "$out/DevKey-edge.zip" -d "$work/install"
   grep -Fxq 'Verified 156 isolated streaming requests with scoped sk1 and mid-stream revocation.' "$work/extra-stream-cases"
   node check-phone.cjs | tee "$work/phone-cases"
   grep -Fxq 'Verified 58 isolated phone gateway requests with P-256 and D1.' "$work/phone-cases"
+  node check.cjs --federated | tee "$work/federated-cases"
+  grep -Fxq 'Verified 110 federated catalog binding requests with synthetic signatures and revocations.' "$work/federated-cases"
   node check.cjs | tee "$work/cases"
   grep -Fxq 'Verified 100 isolated Worker requests with synthetic signatures and revocations.' "$work/cases"
   sha256sum --check SHA256SUMS

@@ -1,6 +1,6 @@
 # DevKey 网关 · Cloudflare Worker
 
-开发预览，提供十一个互斥的网关模式和一个独立的私有状态服务。六种模型列表模式仅支持读取，其中[签名密钥池](POOL.md)在独立实例内按短期授权选择一个成员。[D1 热更新模式](REGISTRY.md)允许管理员在同一部署下轮换已登记的成员。[账号实时检查](LIVE.md)可将两种测试池接入手机审批会话，退出后由网关直接核查 D1，无需轮询发布 KV。可选的[文本生成流](STREAM.md)可选 OpenAI、xAI、DeepSeek 或 OpenRouter。[实时文本 WebSocket](REALTIME.md)仅支持 OpenAI。两类请求都会向服务商发送输入并可能产生费用，使用独立主机、签发方和密钥。使用 Mac 和 iPhone 时请按 [手机签名与 D1 单次读取](PHONE.md) 操作。下文为使用单一服务商密钥的 sk1 模式。每个 Worker 只绑定一个独立签发方、一把 Ed25519 公钥、一个环境和一个服务商。只返回模型 ID。默认关闭，不公开 workers.dev 或预览地址。启用后，持有有效授权的客户端可重复读取，服务商会收到真实 HTTPS 请求和专用 API 凭据。不要接入生产密钥。
+开发预览，提供十二个互斥的网关模式和一个独立的私有状态服务。七种模型列表模式仅支持读取，OpenAI 与 Anthropic 可选用 [Cloudflare 联合凭据](#cloudflare-联合凭据)，其中[签名密钥池](POOL.md)在独立实例内按短期授权选择一个成员。[D1 热更新模式](REGISTRY.md)允许管理员在同一部署下轮换已登记的成员。[账号实时检查](LIVE.md)可将两种测试池接入手机审批会话，退出后由网关直接核查 D1，无需轮询发布 KV。可选的[文本生成流](STREAM.md)可选 OpenAI、xAI、DeepSeek 或 OpenRouter。[实时文本 WebSocket](REALTIME.md)仅支持 OpenAI。两类请求都会向服务商发送输入并可能产生费用，使用独立主机、签发方和密钥。使用 Mac 和 iPhone 时请按 [手机签名与 D1 单次读取](PHONE.md) 操作。下文为使用单一服务商密钥的 sk1 模式。每个 Worker 只绑定一个独立签发方、一把 Ed25519 公钥、一个环境和一个服务商。只返回模型 ID。默认关闭，不公开 workers.dev 或预览地址。启用后，持有有效授权的客户端可重复读取，服务商会收到真实 HTTPS 请求和专用 API 凭据。不要接入生产密钥。
 
 此 Worker 使用 Rust 实现，复用 DevKey 的 sk1 校验器。它不签发授权，不接受账号 Worker 的会话，不提供手机配对或 Mac 管理权限。需要独立管理的兼容签发方和专用撤销源。**请勿信任 DevKey 本地预览服务的公钥。** sk1 没有独立的测试池标志。把测试公钥配置到这里会把它提升为受信签发方。
 
@@ -54,6 +54,7 @@ node check-pool.cjs &&
   wrangler deploy --dry-run --config wrangler.stream.example.toml --outdir "$tools/dry-stream" &&
   node check-phone.cjs &&
   wrangler deploy --dry-run --config wrangler.phone.example.toml --outdir "$tools/dry-phone" &&
+  node check.cjs --federated &&
   node check.cjs &&
   wrangler deploy --dry-run --config wrangler.example.toml --outdir "$tools/dry"
 ```
@@ -112,3 +113,38 @@ wrangler deploy --config wrangler.toml
 8. 升级前停用旧实例，核对新包、兼容规则与最新撤销数据，再按上述流程验证。回滚时保留最新撤销源和当前信任边界，禁止恢复旧凭据。卸载时先停用和撤销，核对服务商用量，移除专用域名和 Worker，最后按保留要求处理仅供本实例使用的 KV。确认签发方已停止向该受众签发权限。
 
 另有默认停用的[手机单次审批私有网关](STREAM.md#手机审批的一次性私有实例)。仅供受控计费测试，需独立的签发方、服务绑定、D1 已用票据表及限额凭据。切勿在只读实例开启。
+
+## Cloudflare 联合凭据
+
+`federated-catalog` 适用于不希望在 Worker 中保存 OpenAI 或 Anthropic 长期密钥的独立部署。客户端继续使用上表的短期 sk1、主机受众、路径和撤销源。授权成功后，Rust 只通过选定绑定访问固定的 `GET /v1/models`。Cloudflare 负责交换、缓存和附加上游凭据。该模式不连接密钥池、手机单次读取、付费生成或实时接口。每个服务商使用一个独立实例。
+
+1. 按上节第 1 到 5 步创建停用实例，记下永久 Worker ID。跳过第 6 步的静态密钥设置。不要在实例上保存服务商密钥或把同名普通 Service Binding 用作线上联合凭据。代码只能检查绑定的 fetch 接口，实际类型由部署配置保证。
+2. 在服务商侧仅信任 `https://oidc.cloudflare.com/accounts/<ACCOUNT_ID>/federated`，将主体精确限定为 `worker:<WORKER_ID>`、execution 限定为 `deployed`。禁止通配符和预览部署。限制谁能更新此 Worker 的代码和配置。
+3. 在私有配置文件末尾追加下面两段中的一段。按服务商返回值替换所有示例 ID，保留原前缀。账号、服务商、主机、签发方、快照、权限与额度确认无误后，在已有的 `[vars]` 内设置对应的 `PROVIDER`，再将 `CATALOG_STATE` 改为 `"federated-catalog"`。
+
+[OpenAI 配置说明](https://developers.cloudflare.com/workers/configuration/federated-credentials/openai/)对应 `PROVIDER = "openai"`。为独立项目的服务账号仅授予 List models 的 Read 权限。
+
+```toml
+[[federated_credentials]]
+binding = "OPENAI_FEDERATED"
+provider = "openai"
+identity_provider_id = "<IDENTITY_PROVIDER_ID>"
+service_account_id = "<SERVICE_ACCOUNT_ID>"
+```
+
+[Anthropic 配置说明](https://developers.cloudflare.com/workers/configuration/federated-credentials/anthropic/)对应 `PROVIDER = "anthropic"`。**workspace:inference 同时允许付费推理。** 必须使用独立受限工作区和预算，去掉 workspace:developer。若只接受服务商侧严格只读权限，请勿启用此选项。
+
+```toml
+[[federated_credentials]]
+binding = "ANTHROPIC_FEDERATED"
+provider = "anthropic"
+organization_id = "00000000-0000-0000-0000-000000000000"
+federation_rule_id = "fdrl_01example"
+workspace_id = "wrkspc_01example"
+```
+
+先执行 `wrangler deploy --dry-run --config wrangler.toml`，确认仅显示预期的一个联合凭据绑定。试编译不验证服务商权限。再按上节第 5 步部署，执行第 6 步的客户端测试。无授权应返回 403，正确授权返回 200 和模型 ID，POST、生成接口和带查询参数的地址应返回 404。核对服务商审计中没有推理调用。撤销 sk1 后按第 7 步核对各节点。绑定缺失、配置错误或交换失败均应停止读取，不能改用旧密钥重试。缺失或无效绑定通常返回 503，上游请求失败返回 502。
+
+停用、回滚或卸载时先阻断入口、停用 Worker、撤销服务商信任，核对已签发的短期凭据到期或失效后移除绑定，再按第 8 步清理。只移除信任规则可能无法立即撤回已缓存的授权。
+
+离线可运行 `node check.cjs --federated` 或 `node check.cjs --federated /path/to/trusted/shipkey`。110 次请求覆盖两家服务商的路由、撤销、过期、限流、响应过滤、绑定缺失或错配和旧密钥共存。workerd 以本地服务模拟绑定的 fetch 接口，禁止直接外连。没有验证真实的 OIDC 交换、平台缓存、费用或权限回收时延。

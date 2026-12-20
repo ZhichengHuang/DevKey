@@ -1,4 +1,4 @@
-use super::{Page, Provider, Route, body_limit, filter_for, valid_key};
+use super::{Page, Provider, Route, body_limit, filter_page, valid_key};
 use futures_util::{
     StreamExt,
     future::{Either, select},
@@ -30,7 +30,7 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
         "realtime-text" => return realtime::serve(req, env, ctx).await,
         "phone" => return phone::serve(req, env).await,
         "grant-status" => return live::serve(req, env).await,
-        "enabled" => false,
+        "enabled" | "federated-catalog" => false,
         "pool-catalog" | "pool-registry" | "account-pool" | "account-registry" => true,
         _ => return failure(503),
     };
@@ -58,6 +58,14 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     };
     let Some(route) = route else {
         return Response::error("unavailable", 503);
+    };
+    let federated = if mode == "federated-catalog" {
+        let Some(binding) = Federated::new(env, route.provider) else {
+            return failure(503);
+        };
+        Some(binding)
+    } else {
+        None
     };
     // Public liveness only for the test catalog pools. Never invoke the
     // private status service, select a secret or contact a provider here.
@@ -184,7 +192,11 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
         .await;
     }
     let provider = route.provider;
-    let page = match read_page(provider, env).await? {
+    let result = match federated {
+        Some(binding) => fetch_catalog(provider, Source::Federated(binding), None).await?,
+        None => read_page(provider, env).await?,
+    };
+    let page = match result {
         Ok(page) => page,
         Err(error) => return Ok(error),
     };
@@ -253,32 +265,89 @@ async fn error_prefix(response: &mut Response) -> Result<Zeroizing<Vec<u8>>> {
     Ok(body)
 }
 
+// The Workers Rust SDK has no typed federated_credentials binding. Use
+// only its documented fetch(url, init) surface, never raw token exchange.
+struct Federated {
+    binding: wasm_bindgen::JsValue,
+    fetch: js_sys::Function,
+}
+
+impl Federated {
+    fn new(env: &Env, provider: Provider) -> Option<Self> {
+        use wasm_bindgen::JsCast;
+        let name = match provider {
+            Provider::Openai => "OPENAI_FEDERATED",
+            Provider::Anthropic => "ANTHROPIC_FEDERATED",
+            _ => return None,
+        };
+        let binding = js_sys::Reflect::get(env, &name.into()).ok()?;
+        let fetch = js_sys::Reflect::get(&binding, &"fetch".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        Some(Self { binding, fetch })
+    }
+
+    async fn send(
+        &self,
+        provider: Provider,
+        init: &RequestInit,
+        signal: &AbortSignal,
+    ) -> Result<Response> {
+        use wasm_bindgen::JsCast;
+        let options = web_sys::RequestInit::from(init);
+        options.set_signal(Some(signal));
+        let promise = self
+            .fetch
+            .call2(&self.binding, &provider.endpoint().into(), &options)?
+            .dyn_into::<js_sys::Promise>()?;
+        let response = wasm_bindgen_futures::JsFuture::from(promise).await?;
+        Ok(Response::from(response.dyn_into::<web_sys::Response>()?))
+    }
+}
+
+enum Source<'a> {
+    Static(&'a str),
+    Federated(Federated),
+}
+
 async fn upstream(
     provider: Provider,
-    key: &str,
+    source: Source<'_>,
     signal: &AbortSignal,
     tag: Option<crate::cooldown::Tag>,
 ) -> Result<Option<Page>> {
     let headers = Headers::new();
     headers.set("accept", "application/json")?;
     headers.set("accept-encoding", "identity")?;
-    match provider {
-        Provider::Gemini => headers.set("x-goog-api-key", key)?,
-        Provider::Openai | Provider::Xai | Provider::Deepseek | Provider::Openrouter => {
-            headers.set("authorization", &Zeroizing::new(format!("Bearer {key}")))?
-        }
-        Provider::Anthropic => {
-            headers.set("x-api-key", key)?;
-            headers.set("anthropic-version", "2023-06-01")?;
-        }
+    if provider == Provider::Anthropic {
+        headers.set("anthropic-version", "2023-06-01")?;
     }
+    let key = match &source {
+        Source::Static(key) => {
+            match provider {
+                Provider::Gemini => headers.set("x-goog-api-key", key)?,
+                Provider::Openai | Provider::Xai | Provider::Deepseek | Provider::Openrouter => {
+                    headers.set("authorization", &Zeroizing::new(format!("Bearer {key}")))?
+                }
+                Provider::Anthropic => headers.set("x-api-key", key)?,
+            }
+            Some(*key)
+        }
+        Source::Federated(_) => None,
+    };
     let mut init = RequestInit::new();
     init.with_method(Method::Get)
         .with_headers(headers)
         .with_redirect(RequestRedirect::Manual)
         .with_cache(CacheMode::NoStore);
-    let request = Request::new_with_init(provider.endpoint(), &init)?;
-    let mut response = Fetch::Request(request).send_with_signal(signal).await?;
+    let mut response = match source {
+        Source::Static(_) => {
+            let request = Request::new_with_init(provider.endpoint(), &init)?;
+            Fetch::Request(request).send_with_signal(signal).await?
+        }
+        Source::Federated(binding) => binding.send(provider, &init, signal).await?,
+    };
     let status = response.status_code();
     if status != 200 {
         if let Some(tag) = tag
@@ -333,7 +402,7 @@ async fn upstream(
     if expected.is_some_and(|n| n != body.len()) {
         return Ok(None);
     }
-    Ok(filter_for(provider, &body, key))
+    Ok(filter_page(provider, &body, key))
 }
 
 mod live;
@@ -351,9 +420,17 @@ async fn fetch_key(
     if !valid_key(key) {
         return Ok(Err(failure(503)?));
     }
+    fetch_catalog(provider, Source::Static(key), tag).await
+}
+
+async fn fetch_catalog(
+    provider: Provider,
+    source: Source<'_>,
+    tag: Option<crate::cooldown::Tag>,
+) -> Result<std::result::Result<Page, Response>> {
     let controller = AbortController::default();
     let signal = controller.signal();
-    let fetch = Box::pin(upstream(provider, key, &signal, tag));
+    let fetch = Box::pin(upstream(provider, source, &signal, tag));
     let timer = Box::pin(Delay::from(Duration::from_secs(12)));
     let page = match select(fetch, timer).await {
         Either::Left((Ok(Some(page)), _)) => page,

@@ -39,6 +39,7 @@ async function publish(kv, revoked) {
   }
 }
 
+const federated = process.argv[2] === "--federated";
 let checked = 0;
 async function test(provider, variant) {
   const requests = [];
@@ -48,7 +49,38 @@ async function test(provider, variant) {
   const bindings = {GATEWAY_HOST:host, CATALOG_STATE:"enabled", ENVIRONMENT:"demo", PROVIDER:provider,
     ISSUER_ED25519:issuer, OPENAI_API_KEY:keys.openai, ANTHROPIC_API_KEY:keys.anthropic};
   if (variant==="disabled") bindings.CATALOG_STATE="disabled";
-  if (variant==="missing") delete bindings[provider.toUpperCase()+"_API_KEY"];
+  const receive = async req => {
+    requests.push(req);
+    const headers = {"content-type":"application/json; charset=utf-8","x-leak":secret,"set-cookie":"test=never"};
+    switch (mode) {
+      case "redirect": return new Response("",{status:302,headers:{location:"https://other.invalid/"}});
+      case "error": return new Response(secret,{status:401});
+      case "echo": return new Response(JSON.stringify({data:[{id:"echo-"+(federated?"sk-placeholder":secret)}]}),{headers});
+      case "large": return new Response(" ".repeat(524288)+JSON.stringify(sample),{headers});
+      case "malformed": return new Response('{"data":[],"data":[]}',{headers});
+      case "wrong-type": return new Response(JSON.stringify(sample),{headers:{"content-type":"text/plain"}});
+      case "expire": await new Promise(done=>setTimeout(done,2200)); break;
+      case "revoke": await publish(kv,[gid]); break;
+      case "rollback": await kv.put("revoked",JSON.stringify({revoked:[],at:Date.now()-60000})); break;
+      case "outage": await kv.delete("revoked"); break;
+    }
+    return new Response(JSON.stringify({...sample,extra:secret}),{headers});
+  };
+  // Emulate only the documented fetch interface. No real OIDC or network access.
+  const serviceBindings = {};
+  let direct = 0;
+  if (federated) {
+    if (variant!=="disabled") bindings.CATALOG_STATE="federated-catalog";
+    const slot = provider.toUpperCase()+"_FEDERATED";
+    if (variant==="wrong") serviceBindings[other.toUpperCase()+"_FEDERATED"]=receive;
+    else if (variant==="malformed") bindings[slot]="invalid";
+    else if (variant!=="missing") serviceBindings[slot]=receive;
+    if (variant==="unsupported") bindings.PROVIDER="gemini";
+    if (variant==="normal") {
+      delete bindings.OPENAI_API_KEY;
+      delete bindings.ANTHROPIC_API_KEY;
+    }
+  } else if (variant==="missing") delete bindings[provider.toUpperCase()+"_API_KEY"];
   const mf = new Miniflare(convertV4MiniflareOptions({
     modules:[{type:"ESModule",path:resolve("build/index.js")},{type:"CompiledWasm",path:resolve("build/index_bg.wasm")}],
     modulesRoot:resolve("build"), compatibilityDate:"2026-03-01",
@@ -56,23 +88,11 @@ async function test(provider, variant) {
     ratelimits:{INGRESS_LIMIT:{namespace_id:"10763",simple:{limit:variant==="ingress"?1:60,period:60}},
       CATALOG_LIMIT:{namespace_id:"10762",simple:{limit:variant==="limited"?1:30,period:60}}},
     bindings,
-    outboundService: async req => {
-      requests.push(req);
-      const headers = {"content-type":"application/json; charset=utf-8","x-leak":secret,"set-cookie":"test=never"};
-      switch (mode) {
-        case "redirect": return new Response("",{status:302,headers:{location:"https://other.invalid/"}});
-        case "error": return new Response(secret,{status:401});
-        case "echo": return new Response(JSON.stringify({data:[{id:"echo-"+secret}]}),{headers});
-        case "large": return new Response(" ".repeat(524288)+JSON.stringify(sample),{headers});
-        case "malformed": return new Response('{"data":[],"data":[]}',{headers});
-        case "wrong-type": return new Response(JSON.stringify(sample),{headers:{"content-type":"text/plain"}});
-        case "expire": await new Promise(done=>setTimeout(done,2200)); break;
-        case "revoke": await publish(kv,[gid]); break;
-        case "rollback": await kv.put("revoked",JSON.stringify({revoked:[],at:Date.now()-60000})); break;
-        case "outage": await kv.delete("revoked"); break;
-      }
-      return new Response(JSON.stringify({...sample,extra:secret}),{headers});
-    }
+    serviceBindings,
+    outboundService: federated ? async () => {
+      direct++;
+      return new Response("unexpected direct fetch",{status:500});
+    } : receive
   }));
   try {
     kv = await mf.getKVNamespace("REVOCATIONS");
@@ -87,15 +107,17 @@ async function test(provider, variant) {
       assert.equal(result.headers.get("cache-control"),"no-store");
       assert.equal(result.headers.get("x-content-type-options"),"nosniff");
       for(const name of ["x-leak","set-cookie","location","authorization","x-api-key"]) assert(!result.headers.has(name));
+      assert.equal(direct,0);
       assert.equal(requests.length-before,calls);
       if (calls) {
         const req=requests[before], h=req.headers;
         assert.equal(req.url,"https://api."+provider+".com/v1/models");
         assert.equal(req.method,"GET");
-        assert.equal(h.get("authorization"),provider==="openai"?"Bearer "+secret:null);
-        assert.equal(h.get("x-api-key"),provider==="anthropic"?secret:null);
+        assert.equal(h.get("authorization"),!federated&&provider==="openai"?"Bearer "+secret:null);
+        assert.equal(h.get("x-api-key"),!federated&&provider==="anthropic"?secret:null);
         assert.equal(h.get("anthropic-version"),provider==="anthropic"?"2023-06-01":null);
         assert(!h.has("x-private-header"));
+        if (federated) assert(!JSON.stringify([...h]).includes(secret));
         assert(!JSON.stringify([...h]).includes(grant));
         assert(!JSON.stringify([...h]).includes(keys[other]));
       }
@@ -108,7 +130,11 @@ async function test(provider, variant) {
     if(variant==="limited"||variant==="ingress")await require("./check-window.cjs").sameMinute();
     if (variant!=="normal") {
       await publish(kv,[]);
-      if (variant==="ingress") {
+      if (variant==="legacy-present") {
+        await attempt(200,1);
+        mode="error";
+        await attempt(502,1);
+      } else if (variant==="ingress") {
         await attempt(403,0,{authorization:"Bearer sk1.invalid"});
         await attempt(429);
       } else if (variant==="limited") {
@@ -167,8 +193,8 @@ async function test(provider, variant) {
 }
 
 async function main() {
-  if(process.argv[2]) {
-    const root=process.argv[2];
+  if(federated ? process.argv[3] : process.argv[2]) {
+    const root=process.argv[federated ? 3 : 2];
     const crypto=await loadSource(root,"crypto.ts","65ae1adb1dcbac694259566581fce35da7413d9647dd5cf83333dbc60a930bfb");
     const store=await loadSource(root,"revoked-store.ts","ab004983be75c70f25b420270e9edd2305695dcfc44df2179072d1953acd35ac");
     const key=await crypto.importSigningKey(privateKey.export({type:"pkcs8",format:"der"}).toString("base64"));
@@ -177,7 +203,9 @@ async function main() {
   }
   for(const p of Object.keys(keys)) {
     for(const v of ["normal","missing","disabled","limited","ingress"]) await test(p,v);
+    if(federated) for(const v of ["wrong","malformed","unsupported","legacy-present"]) await test(p,v);
   }
-  console.log("Verified "+checked+" isolated Worker requests with "+(upstream?"ShipKey 5f0f7d6":"synthetic")+" signatures and revocations.");
+  const kind=federated?" federated catalog binding requests with ":" isolated Worker requests with ";
+  console.log("Verified "+checked+kind+(upstream?"ShipKey 5f0f7d6":"synthetic")+" signatures and revocations.");
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

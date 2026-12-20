@@ -93,3 +93,13 @@ with tempfile.TemporaryDirectory() as directory:
 # Exercise the actual pinned WagServer against a separate local D1 schema.
 subprocess.run(["node", Path(__file__).with_name("shipkey-oauth.cjs"), upstream, accounts],
                check=True, timeout=90)
+
+# The standalone gateway also accepts the pinned reference issuer, independently
+# of the provider binding that supplies outbound credentials.
+catalog = Path("edge/check.cjs").resolve(strict=True)
+result = subprocess.run(["node", catalog, "--federated", upstream], cwd=edge,
+                        check=True, stdout=subprocess.PIPE, text=True, timeout=120)
+assert result.stdout.splitlines() == [
+    "Verified 110 federated catalog binding requests with ShipKey 5f0f7d6 signatures and revocations."
+]
+print(result.stdout, end="", flush=True)

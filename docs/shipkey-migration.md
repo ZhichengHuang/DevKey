@@ -1,10 +1,12 @@
 # ShipKey 迁移进度
 
-上游核对日期为 2026 年 12 月 19 日（北京时间）。初次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.9.1。本文还记录了后续增加的[桌面与签名状态检查](remote-desktop.md)和[多连接决定汇总](../phone/src/confirmation/history/activity.rs)。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
+上游核对日期为 2026 年 12 月 20 日（北京时间）。初次检查覆盖 [DevKey 基础服务 4b7757e](https://github.com/ZhichengHuang/DevKey/tree/4b7757e)、[iPhone 申请汇总](../phone/src/overview.rs) 和本地 Codex 插件 0.9.1。本文还记录了后续增加的[桌面与签名状态检查](remote-desktop.md)和[多连接决定汇总](../phone/src/confirmation/history/activity.rs)。上游版本为 [ShipKey 主仓 5f0f7d6](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)、[iOS 1.0.4](https://github.com/chekusu/shipkey-ios/tree/4833ccf3f810c56abfa81bb0777962f17507300c) 和 [Agent 插件 b877c61](https://github.com/chekusu/shipkey-agent-plugin/tree/b877c61e9cc47b3305494831db7303a4023a4843)。对独立仓库核对了源码和命令说明，未运行上游 App 或接入上游签发服务。
 
 **DevKey 当前可以做本地 Codex 权限审批预览，尚不能整体替换 ShipKey。** 工具同名、能解析一种令牌、用虚构数据通过测试，分别代表不同程度的兼容。不要把原来的令牌、私钥、配对记录或站点配置直接搬进 DevKey。
 
 相对上述基线，上游增加了[同名环境和密钥保管提示](https://github.com/chekusu/shipkey/compare/5f0f7d6...3eba713)以及[iOS 产品申请链接定位](https://github.com/chekusu/shipkey-ios/compare/4833ccf...bb01b91)。DevKey 已支持[按编号查找云端模型申请](../deploy/grant/README.md#按编号查找待批申请)。对于同名环境的模型列表申请，还可[在手机上同时核对原客户端指纹](../deploy/grant/README.md#在-iphone-上同时核对客户端指纹)。iPhone 可[按原指纹筛选邀请登记设备](../deploy/grant/README.md#按原客户端指纹查找)，在开启五分钟模型列表授权或撤销前复核设备。DevKey 在云端安装计划提醒同名环境的身份风险，支持[核实原客户端](../deploy/grant/README.md#重建后核实原客户端)。手机发码前可[核对同一目标的有效邀请登记设备数量](../deploy/grant/README.md#创建前核对已有设备)，服务端在写入时复核。尚无原版环境密钥的保存与替换、跨目标的同名环境检测和产品令牌链接互通。
+
+12 月 20 日继续核对了 [ShipKey fd684ea](https://github.com/chekusu/shipkey/commit/fd684eaa9b794d3bbb7e4123eeae60d37c3d989d) 的 Cloudflare 联合凭据和 [iOS 1.0.5 的版本调整](https://github.com/chekusu/shipkey-ios/compare/bb01b91...ba6e925)。DevKey 的 [Rust 联合凭据模式](../edge/README.md#cloudflare-联合凭据)限 OpenAI、Anthropic 的独立模型列表读取，缺少绑定时拒绝请求。[110 次隔离请求](edge-compatibility.md#联合凭据)覆盖原版签名与撤销，尚未验证真实服务商交换、池内凭据选择或付费推理。
 
 ## 从使用场景判断
 

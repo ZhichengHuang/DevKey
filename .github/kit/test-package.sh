@@ -490,6 +490,8 @@ PYTHON
         tests::interrupted_streams_and_credential_echoes_never_release_text; do
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
+    (cd "$work/independent/edge"; node "$kit/source/edge/check.cjs" --federated) | tee "$work/federated.log"
+    grep -Fxq 'Verified 110 federated catalog binding requests with synthetic signatures and revocations.' "$work/federated.log"
     node deploy/stream/check.cjs "$work/independent/edge" | tee "$work/stream-client.log"
     grep -Fxq 'Verified 32 Rust stream client cases with four isolated gateway targets and 20 simulated forwards.' "$work/stream-client.log"
     cp edge/account-ticket.sql "$work/independent/edge/"

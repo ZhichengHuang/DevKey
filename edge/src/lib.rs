@@ -183,7 +183,14 @@ struct GeminiModel {
 }
 
 pub fn filter_for(provider: Provider, bytes: &[u8], key: &str) -> Option<Page> {
-    if bytes.len() > body_limit(provider) || !valid_key(key) {
+    if !valid_key(key) {
+        return None;
+    }
+    filter_page(provider, bytes, Some(key))
+}
+
+fn filter_page(provider: Provider, bytes: &[u8], key: Option<&str>) -> Option<Page> {
+    if bytes.len() > body_limit(provider) {
         return None;
     }
     let data = if provider == Provider::Gemini {
@@ -197,13 +204,39 @@ pub fn filter_for(provider: Provider, bytes: &[u8], key: &str) -> Option<Page> {
         page.data
     };
     if data.len() > provider.model_limit()
-        || data
-            .iter()
-            .any(|m| !provider.valid_model(&m.id) || m.id.contains(key))
+        || data.iter().any(|m| {
+            !provider.valid_model(&m.id)
+                || match key {
+                    Some(key) => m.id.contains(key),
+                    // A managed credential is opaque. Reject recognizable fragments
+                    // even if embedded after a model prefix.
+                    None => ["sk-", "sk1.", "eyJ"]
+                        .iter()
+                        .any(|prefix| m.id.contains(prefix)),
+                }
+        })
     {
         return None;
     }
     Some(Page { data })
+}
+
+#[cfg(test)]
+#[test]
+fn opaque_catalog_filters_credential_fragments_and_metadata() {
+    for provider in [Provider::Openai, Provider::Anthropic] {
+        for id in ["echo-sk-example", "demo.sk1.payload", "prefix-eyJhbGci"] {
+            let payload = json!({"data":[{"id":"ok"},{"id":id}]}).to_string();
+            assert!(filter_page(provider, payload.as_bytes(), None).is_none());
+        }
+        let body = br#"{"extra":"never","data":[{"id":"demo-v1","extra":"never"}]}"#;
+        let page = filter_page(provider, body, None).unwrap();
+        assert_eq!(
+            serde_json::to_value(page).unwrap(),
+            json!({"data":[{"id":"demo-v1"}]})
+        );
+        assert!(filter_for(provider, body, "").is_none());
+    }
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -11,6 +11,12 @@
 - [账号站点签发](../deploy/grant/README.md)可用于单独部署的测试模型池。客户端以 P-256 申请，iPhone 另行签署决定，账号站点以 Ed25519 签发完整路径的 sk1。领取只有一次，授权最长 60 秒。请勿把此签发公钥用于其他模式。
 - 使用上游兼容 KV 快照时，发行方和撤销快照必须独立配置。模型列表请求不会向 iPhone 新发一条 Mac 权限申请。现有 Mac 测试签发器不能作为线上信任源。
 
+## 联合凭据
+
+[上游 fd684ea](https://github.com/chekusu/shipkey/commit/fd684eaa9b794d3bbb7e4123eeae60d37c3d989d) 增加了 Cloudflare 联合凭据。DevKey 要求显式选择 [federated-catalog](../edge/README.md#cloudflare-联合凭据)。该模式仅允许单一 OpenAI 或 Anthropic 目标的模型列表请求。缺少绑定时，上游可以使用静态凭据，DevKey 会拒绝请求。已有静态模式和密钥池不会自动切换。服务商的令牌交换由平台负责，Worker 不读取交换所得的令牌。Anthropic 的服务账号权限仍可包含推理。
+
+在解包的网关目录运行 `node check.cjs --federated /path/to/trusted/shipkey`，脚本先核对 crypto.ts 与 revoked-store.ts 的 SHA-256。这两个文件在 5f0f7d6 和 fd684ea 中内容相同，输出沿用固定的 5f0f7d6 基线。110 次请求使用上游签名与撤销函数、本地 KV 和模拟绑定，核对主机与路径、凭据隔离、限流、错误、过期和中途撤销。测试不运行新版 ShipKey 网关，不计入下述双网关对照数。线上须另验 OIDC 信任、服务商权限和撤销时延。
+
 ## 四家新增服务商的 64 组对照
 
 先按下方复测要求准备固定提交的 ShipKey 源码及验证过的 DevKey 网关解压目录。使用同一原版签名函数和两份独立 workerd 实例执行以下命令。
