@@ -2,7 +2,9 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用 Mac 权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.11.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+插件 0.12.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+
+0.12.0 增加[桌面状态和等待](remote-desktop.md#让-codex-等候解锁)说明。只排查桌面中断时，可独立配置 devkey_desktop，不必启用审批服务。升级插件不会自动配置这个接口。
 
 0.11.0 支持在已独立配置的 devkey_cloud 原连接上[查找刚提交的模型列表申请](../deploy/grant/README.md#从原-codex-连接取得链接)。使用前请同步更新 devkey-grant 和手机应用。
 
@@ -23,6 +25,7 @@
 | [配对引导](../integrations/codex/plugins/devkey/skills/pair/SKILL.md) | `$devkey:pair 只读核对 Demo 预览服务是否适合继续配对，告诉我接下来如何在自己的 Mac 上扫码。` |
 | [查看权限](../integrations/codex/plugins/devkey/skills/keys/SKILL.md) | `$devkey:keys 只读核对我绑定的项目和模式，列出代理测试目标以及本连接正在等待的申请。` |
 | [只申请一项](../integrations/codex/plugins/devkey/skills/need/SKILL.md) | `$devkey:need 仅在项目 Demo 的预览模式下，为 Wi-Fi 上登记的 network.https 申请一次权限。理由是核对模拟 HTTPS 代理恢复。收到审批结果后停止，不执行。` |
+| [桌面中断](remote-desktop.md#让-codex-等候解锁) | `$devkey:devkey 仅用已接入的 devkey_desktop 检查本机锁屏状态。如果明确锁屏，等待我解锁 120 秒，不恢复 UI 操作。` |
 | [执行和恢复](../integrations/codex/plugins/devkey/skills/devkey/SKILL.md) | `$devkey:devkey 在原连接检查刚才已获批的 Demo 预览任务。编号与我指定的一致后，只执行一次模拟 HTTPS 测试，完成后核实恢复。不新建申请。` |
 
 先查再申请。示例中的项目、模式和目标请换成自己已经核对的值。执行示例还需要提供完整原申请编号。keys 不读取密钥值，也不领取凭据。need 仅适用于明确的新申请，按原连接的当前任务核对结果，不能给整个环境增加持久权限。只想核对状态时，请单独选 keys。要连续完成申请、执行和恢复，可从一开始就使用综合入口。
