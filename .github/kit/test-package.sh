@@ -1037,6 +1037,8 @@ PYTHON
       lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected \
       lock_hint::tests::sends_only_lock_bit_after_handshake_and_stops_on_session_change \
       lock_hint::tests::sharing_control_is_opt_in_requires_phone_and_preserves_stop \
+      tests::reader::overview::desktop_help_before_pairing_ignores_links_and_leaves_setup_intact \
+      tests::reader::overview::desktop_help_discards_stale_review_and_never_connects_or_approves \
       tests::reader::overview::lock_hint_is_per_verified_site_transient_and_cannot_approve \
       awake::tests::idle_deadline_never_extends_or_restarts_after_clock_drift \
       awake::tests::owner_can_stop_from_overview_and_mode_switch_ends_idle_hold \

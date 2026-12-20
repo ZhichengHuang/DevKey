@@ -12,6 +12,7 @@ mod account;
 mod alerts;
 mod build_id;
 mod confirmation;
+mod desktop_help;
 use devkey_protocol::{pairing::ReviewLink, receipt};
 mod inbox;
 mod overview;
@@ -498,6 +499,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let return_to = signal(None::<sites::Site>);
     let (saved_host, saved_code) = first.map(|s| (s.host, s.code)).unwrap_or_default();
     let release_open = signal(false);
+    let help_open = signal(false);
     let accounts = signal(false);
     let panel = account::Panel::new();
     let host = signal(saved_host);
@@ -553,6 +555,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             && !settings.get()
             && !adding.get()
             && !accounts.get()
+            && !help_open.get()
             && !release_open.get()
             && !history.browsing()
             && !waiting.running()
@@ -567,6 +570,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 && adding.get()
                 && settings.get()
                 && !busy.get()
+                && !help_open.get()
                 && !release_open.get()
                 && !accounts.get()
                 && !waiting.running()
@@ -579,6 +583,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             // Never open a panel or change the active Mac/account on delivery.
             if accounts.get()
                 && !busy.get()
+                && !help_open.get()
                 && !release_open.get()
                 && !history.browsing()
                 && !waiting.running()
@@ -593,6 +598,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         settings.get()
             && !adding.get()
             && !accounts.get()
+            && !help_open.get()
             && !release_open.get()
             && !busy.get()
             && !forget_pending.get()
@@ -759,6 +765,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         !scan.finding()
             && !unavailable
             && !settings.get()
+            && !help_open.get()
             && !release_open.get()
             && !accounts.get()
             && !history.browsing()
@@ -828,7 +835,8 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let run = move |action: &'static str,
                     lookup: Option<confirmation::Last>,
                     filter: Option<ReviewLink>| {
-        if scan.editing()
+        if help_open.get()
+            || scan.editing()
             || scan.find.get() != filter
             || (filter.is_some() && (action != "inbox" || !can_find()))
         {
@@ -1240,6 +1248,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             list = list.child(overview.shortcuts(index, move |site, link, code| {
                 if settings.get()
                     && !accounts.get()
+                    && !help_open.get()
                     && !release_open.get()
                     && !forget_pending.get()
                     && !adding.get()
@@ -1479,6 +1488,29 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 }).otherwise(move || action("暂停此环境的全部网关授权",PAUSE_ENVIRONMENT))
             }))
     };
+    // While a review is visible, only offer guidance alongside a verified
+    // desktop hint. Opening it discards the snapshot, never the approval log.
+    let can_help = move || {
+        lifecycle() == nsh_core::platform::Lifecycle::Active
+            && !help_open.get()
+            && !release_open.get()
+            && !busy.get()
+            && !accounts.get()
+            && !unavailable
+            && !scan.finding()
+            && !scan.visible()
+            && !waiting.running()
+            && !history.browsing()
+            && if settings.get() {
+                adding.get()
+                    && book.with(|b| b.all().is_empty())
+                    && host.get().is_empty()
+                    && mac.get().is_empty()
+            } else {
+                saved_site().is_some()
+            }
+            && (desktop.get().is_some() || rows.with(Vec::is_empty))
+    };
     let mac_screen = move || {
         view()
             .flex_1()
@@ -1689,6 +1721,28 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                 .otherwise(decisions)
                             },
                         ))
+                        .child(when(can_help, move || {
+                            button()
+                                .p_3()
+                                .rounded(px(12.))
+                                .items_center()
+                                .bg(move || theme().secondary)
+                                .on_press(move || {
+                                    if !can_help() {
+                                        return;
+                                    }
+                                    desktop.set(None);
+                                    rows.set(vec![]);
+                                    choosing.set(false);
+                                    pause_confirm.set(None);
+                                    if !settings.get() {
+                                        status
+                                            .set("请重新核对 Mac 和原桌面，手动刷新申请。".into());
+                                    }
+                                    help_open.set(true);
+                                })
+                                .child(text("查看 Mac 解锁方法"))
+                        }))
                         .child(
                             button()
                                 .p_3()
@@ -1740,7 +1794,13 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         move || release_open.get(),
         move || release::page(release_open),
     )
-    .otherwise(mac_screen)
+    .otherwise(move || {
+        when(
+            move || help_open.get(),
+            move || desktop_help::page(help_open),
+        )
+        .otherwise(mac_screen)
+    })
 }
 
 #[cfg(test)]

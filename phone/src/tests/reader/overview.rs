@@ -893,3 +893,80 @@ fn lock_hint_is_per_verified_site_transient_and_cannot_approve() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn desktop_help_discards_stale_review_and_never_connects_or_approves() -> Result<()> {
+    let (a, first) = mock_mac_with_hint(
+        MAC,
+        7,
+        None,
+        Duration::ZERO,
+        (0, Duration::ZERO),
+        Some("locked"),
+    )?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<MultiMac>(),
+        [("POST https://watch.example.org/devkey/v2".into(), first)],
+    )?;
+    let help = "查看 Mac 解锁方法";
+    let back = "返回并重新核对";
+    let approve = "允许一次 · 60 秒内开始";
+    let locked = "上次读取时 Mac 报告锁屏。请本人连接原桌面解锁。";
+    let entry = foreground_request(&a)?;
+    // Read the instructions even if the Mac is unreachable.
+    app.wait_for(help).unwrap();
+    app.press(help).unwrap();
+    app.wait_for("确认目标机").unwrap();
+    assert!(!app.shows("刷新申请"));
+    app.press(back).unwrap();
+    app.wait_for("刷新申请").unwrap();
+    assert!(wire.requests().is_empty());
+    app.press("刷新申请").unwrap();
+    app.wait_for(locked).unwrap();
+    app.wait_for(approve).unwrap();
+    app.press(help).unwrap();
+    app.wait_for("回到原会话").unwrap();
+    assert!(!app.shows(approve) && !app.shows("拒绝") && !app.shows(locked));
+    app.press("打包与签名").unwrap();
+    app.wait_for("核对钥匙串提示").unwrap();
+    app.press("跨 Mac 测试").unwrap();
+    app.wait_for("A 通过共享窗口操作 B").unwrap();
+    app.send_url_scheme(ReviewLink::new(&entry.scope, true).url());
+    background_and_return(&mut app);
+    app.wait_for("先核对，再恢复").unwrap();
+    app.press(back).unwrap();
+    app.wait_for("请重新核对 Mac 和原桌面，手动刷新申请。")
+        .unwrap();
+    assert!(!app.shows("刷新并查找申请") && !app.shows(approve) && !app.shows(locked));
+    assert_eq!(wire.requests().len(), 1);
+    app.press("刷新申请").unwrap();
+    app.wait_for(locked).unwrap();
+    app.wait_for(approve).unwrap();
+    assert_eq!(wire.requests().len(), 2);
+    assert_eq!(
+        a.lock().unwrap().0.snapshot()["grants"][0]["state"],
+        "waiting"
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_help_before_pairing_ignores_links_and_leaves_setup_intact() -> Result<()> {
+    let (mut app, wire) = start_screen(nsh_engine::Root::of::<FirstRun>(), [])?;
+    let help = "查看 Mac 解锁方法";
+    let code = format!("{MAC}.{}", wire::Identity::load(&[7; 32])?.public());
+    let pair = devkey_protocol::pairing::Pairing::new("watch.example.org", &code, false)?;
+    app.press(help).unwrap();
+    app.wait_for("从 iPhone 连接").unwrap();
+    app.send_url_scheme(&pair.url());
+    app.fast_forward(Duration::from_secs(1)).unwrap();
+    app.press("返回并重新核对").unwrap();
+    app.wait_for("首次使用请复制公钥，在 Mac 上完成配对")
+        .unwrap();
+    assert!(!app.shows(&pair.summary()));
+    app.send_url_scheme(&pair.url());
+    app.wait_for(&pair.summary()).unwrap();
+    assert!(!app.shows(help));
+    assert!(wire.requests().is_empty());
+    Ok(())
+}
