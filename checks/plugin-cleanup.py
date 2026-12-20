@@ -8,12 +8,36 @@ from unittest.mock import patch
 
 
 def verify():
-    clean = runpy.run_path(str(Path(__file__).with_name("codex-plugin.py")))["clean_fixture"]
+    helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / ".github/kit/codex-fixture.py"))
+    clean = helpers["clean_fixture"]
     real_remove = shutil.rmtree
     with tempfile.TemporaryDirectory() as parent:
         root = Path(parent)
         neighbor = root / "sentinel"
         neighbor.write_bytes(b"unchanged")
+        # Failure inside an MCP check must not repeat or disappear on cleanup.
+        count = 0
+
+        def late_write(path, *args, **kwargs):
+            nonlocal count
+            if Path(path).name == "h":
+                count += 1
+                if count == 1:
+                    (path / "plugins").mkdir()
+                    raise OSError(errno.ENOTEMPTY, "late plugin cache")
+            return real_remove(path, *args, **kwargs)
+
+        with patch("shutil.rmtree", late_write):
+            try:
+                with helpers["fixture"](dir=root) as private:
+                    assert private.parent.parent == root.resolve()
+                    raise RuntimeError("MCP error")
+            except RuntimeError as error:
+                assert str(error) == "MCP error"
+            else:
+                raise AssertionError("lost MCP failure")
+        assert count == 2 and list(root.iterdir()) == [neighbor]
+
         for code, failures, expected_calls, success in [
             (errno.ENOTEMPTY, 0, 1, True),
             (errno.ENOTEMPTY, 1, 2, True),
@@ -52,4 +76,4 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run with assertions enabled.")
     verify()
-    print("Verified six plugin cleanup cases with bounded retries and error propagation.")
+    print("Verified six plugin cleanup cases with bounded retries and error propagation. Verified failed MCP check is never retried.")

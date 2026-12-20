@@ -2,10 +2,10 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import subprocess
 import sys
-import tempfile
 
 tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
@@ -14,8 +14,8 @@ mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
 server = "devkey_desktop"
 signal.alarm(60)
-with tempfile.TemporaryDirectory() as directory:
-    root = Path(directory)
+fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
+with fixture() as root:
     home = root / "private"
     home.mkdir(mode=0o700)
     env = dict(HOME=os.environ["HOME"] if mac else str(root),
