@@ -47,12 +47,20 @@ pub(super) fn default_keychain() -> Option<bool> {
     None
 }
 
-pub(super) fn snapshot(before: Sample, unlocked: Option<bool>, after: Sample) -> Value {
-    let screen = match after {
+fn screen_label(before: Sample, after: Sample) -> &'static str {
+    match after {
         Some((_, true)) if before == after => "locked",
         Some((_, false)) if before == after => "noLockSignal",
         _ => "unknown",
-    };
+    }
+}
+
+pub(super) fn screen_snapshot(before: Sample, after: Sample) -> Value {
+    json!({"screen":screen_label(before,after),"uiTested":false,"resumeAllowed":false})
+}
+
+pub(super) fn snapshot(before: Sample, unlocked: Option<bool>, after: Sample) -> Value {
+    let screen = screen_label(before, after);
     let chain = match unlocked {
         Some(true) => "unlocked",
         Some(false) => "locked",

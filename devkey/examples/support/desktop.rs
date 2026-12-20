@@ -14,17 +14,40 @@ const LIMIT: usize = 16384;
 const CHECK: &str = "请先在同一连接调用 get_desktop_status，确认当前会话明确锁屏。";
 const CHANGED: &str = "无法确认原桌面，请保持暂停，人工核对后重新连接。";
 
-fn tools(signing: bool) -> Value {
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    #[default]
+    Standard,
+    Signing,
+    Screen,
+}
+
+impl Mode {
+    fn status(self) -> &'static str {
+        if self == Self::Screen {
+            "get_screen_status"
+        } else {
+            "get_desktop_status"
+        }
+    }
+}
+
+fn tools(mode: Mode) -> Value {
+    let description = if mode == Mode::Screen {
+        "Read only this Mac's console lock signal. No signal does not prove that the original desktop is usable. Pause input and screen capture before the owner authenticates."
+    } else {
+        "Read this Mac's screen lock signal and default file keychain flags only. No signal does not prove the UI or signing key is usable. Pause automation before the owner authenticates."
+    };
     let annotations = json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false});
     let mut items = vec![
-        json!({"name":"get_desktop_status","annotations":annotations,
-         "description":"Read this Mac's screen lock signal and default file keychain flags only. No signal does not prove the UI or signing key is usable. Pause automation before the owner authenticates.",
+        json!({"name":mode.status(),"annotations":annotations,
+         "description":description,
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"wait_for_lock_clear","annotations":annotations,
-         "description":"After get_desktop_status reports locked, wait for the owner to unlock the same local session. Never unlocks or resumes a task. Keep input and capture paused until the owner confirms the desktop and you verify the original window and last action.",
+         "description":format!("After {} reports locked, wait for the owner to unlock the same local session. Never unlocks or resumes a task. Keep input and capture paused until the owner confirms the desktop and you verify the original window and last action.", mode.status()),
          "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}}),
     ];
-    if signing {
+    if mode == Mode::Signing {
         items.push(json!({"name":"get_signing_keychain_status","annotations":annotations,
             "description":"Check the one local signing keychain configured by the operator at startup. No path input. Only unlocked passes this metadata check. It does not prove a signing identity or private key is usable, and grants no authority to sign.",
             "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
@@ -67,6 +90,7 @@ impl Wait {
 // session ID private and reject switches, even between separate tool calls.
 #[derive(Default)]
 struct Observer {
+    mode: Mode,
     signing: Option<SigningProbe>,
     session: Option<u32>,
     locked: bool,
@@ -86,16 +110,24 @@ impl Observer {
         let args = params.get("arguments");
         let invalid = Some(failure("工具或参数无效。"));
         match params["name"].as_str() {
-            Some("get_signing_keychain_status") if args.is_none_or(|v| v == &json!({})) => {
+            Some("get_signing_keychain_status")
+                if self.mode == Mode::Signing && args.is_none_or(|v| v == &json!({})) =>
+            {
                 match self.signing.as_mut() {
                     Some(probe) => Some(success(probe.read().report())),
                     None => invalid,
                 }
             }
-            Some("get_desktop_status") if args.is_none_or(|v| v == &json!({})) => {
+            Some(name) if name == self.mode.status() && args.is_none_or(|v| v == &json!({})) => {
                 self.locked = false;
                 let before = read();
-                let chain = keychain();
+                // Screen observers never touch Security.framework, including
+                // when the caller inherited a signing keychain selection.
+                let chain = if self.mode == Mode::Screen {
+                    None
+                } else {
+                    keychain()
+                };
                 let after = read();
                 if let Some((session, locked)) = before.filter(|_| before == after) {
                     if *self.session.get_or_insert(session) != session {
@@ -103,7 +135,11 @@ impl Observer {
                     }
                     self.locked = locked;
                 }
-                Some(success(pause::snapshot(before, chain, after)))
+                Some(success(if self.mode == Mode::Screen {
+                    pause::screen_snapshot(before, after)
+                } else {
+                    pause::snapshot(before, chain, after)
+                }))
             }
             Some("wait_for_lock_clear") => {
                 let Some(seconds @ 10..=300) = params["arguments"]["seconds"].as_u64() else {
@@ -114,7 +150,11 @@ impl Observer {
                 }
                 let Some(session) = self.session.filter(|_| std::mem::take(&mut self.locked))
                 else {
-                    return Some(failure(CHECK));
+                    return Some(failure(if self.mode == Mode::Screen {
+                        "请先在同一连接调用 get_screen_status，确认当前会话明确锁屏。"
+                    } else {
+                        CHECK
+                    }));
                 };
                 let tracker = match Tracker::new(
                     Duration::from_secs(seconds),
@@ -151,13 +191,35 @@ async fn serve(
     mut input: impl AsyncBufRead + Unpin,
     mut out: impl AsyncWrite + Unpin,
     operator: Result<u32, &'static str>,
-    signing: bool,
+    mode: Mode,
     mut read: impl FnMut() -> Sample,
     mut keychain: impl FnMut() -> Option<bool>,
 ) -> io::Result<()> {
     let mut observer = Observer {
-        signing: (operator.is_ok() && signing).then(SigningProbe::configured),
+        mode,
+        signing: (operator.is_ok() && mode == Mode::Signing).then(SigningProbe::configured),
         ..Observer::default()
+    };
+    // Screen-only connections may originate from another test host. Bind
+    // the first observed console, including reads made while waiting. After
+    // an observed loss or switch never adopt a new session on this pipe.
+    let mut original = None;
+    let mut lost = false;
+    let mut read = || {
+        if mode != Mode::Screen {
+            return read();
+        }
+        if lost {
+            return None;
+        }
+        let sample = read();
+        match sample {
+            Some((id, _)) if *original.get_or_insert(id) == id => sample,
+            _ => {
+                lost = original.is_some();
+                None
+            }
+        }
     };
     let mut initialized = false;
     let mut buf = Vec::new();
@@ -221,7 +283,7 @@ async fn serve(
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"devkey-desktop","version":env!("CARGO_PKG_VERSION")}})
             }
             Some("ping") => json!({}),
-            Some("tools/list") if initialized => tools(signing),
+            Some("tools/list") if initialized => tools(mode),
             Some("tools/call") if initialized => match operator {
                 Err(note) => failure(note),
                 Ok(_) => match observer.call(id, params, &mut read, &mut keychain) {
@@ -238,7 +300,7 @@ async fn serve(
     }
 }
 
-pub(super) fn run(signing: bool) -> Result<(), &'static str> {
+pub(super) fn run(mode: Mode) -> Result<(), &'static str> {
     let operator = pause::operator();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -249,7 +311,7 @@ pub(super) fn run(signing: bool) -> Result<(), &'static str> {
             BufReader::new(tokio::io::stdin()),
             tokio::io::stdout(),
             operator,
-            signing,
+            mode,
             || locked::current(operator.ok()?),
             pause::default_keychain,
         ))

@@ -22,7 +22,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert "./devkey-lock-check status" in help_text.stdout and "wait-clear 300" in help_text.stdout
     assert "./devkey-lock-check mcp" in help_text.stdout
     assert "signing-status" in help_text.stdout and "mcp --signing-keychain" in help_text.stdout
-    for args in [["mcp", "--signing-keychain", canary], ["signing-status", canary], ["mcp", canary], ["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
+    assert "mcp --screen-only" in help_text.stdout and "screen-status" in help_text.stdout
+    for args in [["mcp", "--screen-only", "--signing-keychain"], ["mcp", "--signing-keychain", "--screen-only"],
+                 ["mcp", "--screen-only", canary], ["screen-status", canary], ["mcp", "--signing-keychain", canary], ["signing-status", canary], ["mcp", canary], ["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
                  ["observe-signing"], ["observe-signing", canary], ["observe-signing", "10", canary],
                  ["observe-signing", "9"], ["observe-signing", "601"], ["observe-signing", "010"],
                  ["wait-clear"], ["wait-clear", "9"], ["wait-clear", "601"],
@@ -38,7 +40,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert ("私人交互终端" if sys.platform == "darwin" else "Apple Silicon Mac") in redirected.stderr
     assert not list(Path(temp).iterdir())
     if sys.platform != "darwin":
-        for args in [["status"], ["signing-status"], ["wait-clear", "10"]]:
+        for args in [["status"], ["screen-status"], ["signing-status"], ["wait-clear", "10"]]:
             denied = run(*args)
             assert denied.returncode == 1 and not denied.stdout and "Apple Silicon Mac" in denied.stderr
     if sys.argv[2:] == ["--runner-status"]:
@@ -54,5 +56,11 @@ with tempfile.TemporaryDirectory() as temp:
         assert result["uiTested"] is False and result["signingTested"] is False
         assert set(result) == {"screen", "defaultFileKeychain", "uiTested", "signingTested"}
         assert r.stdout == json.dumps(result, separators=(",", ":")) + "\n"
+        r = run("screen-status")
+        assert r.returncode == 0 and not r.stderr
+        v = json.loads(r.stdout)
+        assert v["screen"] in ("unknown", "locked", "noLockSignal")
+        assert v == {"screen": v["screen"], "uiTested": False, "resumeAllowed": False}
+        print("Verified Apple Silicon screen-status with no keychain fields.")
         print("Verified packaged Apple Silicon status output without identities or sign requests.")
 print("Verified lock observer help, strict arguments and noninteractive observation refusal.")

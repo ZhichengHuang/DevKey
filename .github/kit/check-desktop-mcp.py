@@ -10,9 +10,12 @@ import sys
 tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 signing = "--signing" in sys.argv[2:]
+screen = "--screen-only" in sys.argv[2:]
+assert not (screen and signing)
+reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
-server = "devkey_desktop"
+server = "devkey_screen_a" if screen else "devkey_desktop"
 signal.alarm(60)
 fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
 with fixture() as root:
@@ -24,6 +27,9 @@ with fixture() as root:
     if signing:
         args.append("--signing-keychain")
         env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
+    if screen:
+        args.append("--screen-only")
+        env["DEVKEY_SIGNING_KEYCHAIN"] = str(root / "PRIVATE_CANARY")
     command = [tool, *args]
     if codex:
         (home / "config.toml").write_text(f'''model_provider = "devkey-test"
@@ -33,12 +39,22 @@ base_url = "http://127.0.0.1:1/v1"
 wire_api = "responses"
 supports_websockets = false
 
-[mcp_servers.devkey_desktop]
+[mcp_servers.{server}]
 command = {json.dumps(str(tool))}
 args = {json.dumps(args)}
 env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
 tool_timeout_sec = 315
 ''')
+        if screen:
+            # Two local processes under separate names, never a real SSH
+            # connection or evidence of a second physical desktop.
+            with (home / "config.toml").open("a") as config:
+                config.write(f"""
+[mcp_servers.devkey_screen_b]
+command = {json.dumps(str(tool))}
+args = ["mcp", "--screen-only"]
+tool_timeout_sec = 315
+""")
         command = ["codex", "app-server", "--stdio"]
     with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True) as proc:
@@ -58,9 +74,9 @@ tool_timeout_sec = 315
                     return reply["result"]
             raise RuntimeError(method)
 
-        def call(number, name, args):
+        def call(number, name, args, endpoint=server):
             if codex:
-                return rpc(number, "mcpServer/tool/call", dict(threadId=thread, server=server,
+                return rpc(number, "mcpServer/tool/call", dict(threadId=thread, server=endpoint,
                                                              tool=name, arguments=args))
             return rpc(number, "tools/call", dict(name=name, arguments=args))
 
@@ -79,7 +95,7 @@ tool_timeout_sec = 315
                 rpc(None, "notifications/initialized", {})
                 tools = {item["name"]: item for item in rpc(2, "tools/list", {})["tools"]}
             signing_tool = "get_signing_keychain_status"
-            assert set(tools) == {"get_desktop_status", "wait_for_lock_clear"} | ({signing_tool} if signing else set())
+            assert set(tools) == {reader, "wait_for_lock_clear"} | ({signing_tool} if signing else set())
             if signing:
                 assert call(7, signing_tool, {"path": "PRIVATE_CANARY"})["isError"]
                 check = call(8, signing_tool, {})
@@ -93,23 +109,47 @@ tool_timeout_sec = 315
                     assert check["isError"]
             elif not codex:
                 assert call(7, signing_tool, {})["isError"]
+            if screen:
+                assert "keychain" not in json.dumps(tools).lower()
+                if not codex:
+                    assert call(9, "get_desktop_status", {})["isError"]
+                for number, arg in enumerate(["command", "host"], start=10):
+                    assert call(number, reader, {arg: "PRIVATE_CANARY"})["isError"]
             for item in tools.values():
                 assert item["inputSchema"]["additionalProperties"] is False
                 assert item["annotations"]["readOnlyHint"] is True
             assert call(4, "wait_for_lock_clear", {"seconds": 10})["isError"]
-            assert call(5, "get_desktop_status", {"path": "PRIVATE_CANARY"})["isError"]
-            result = call(6, "get_desktop_status", {})
+            assert call(5, reader, {"path": "PRIVATE_CANARY"})["isError"]
+            result = call(6, reader, {})
             if mac:
                 assert not result.get("isError")
                 v = json.loads(result["content"][0]["text"])
                 if not codex or result.get("structuredContent") is not None:
                     assert v == result["structuredContent"]
-                assert set(v) == {"screen", "defaultFileKeychain", "uiTested", "signingTested"}
                 assert v["screen"] in ("unknown", "locked", "noLockSignal")
-                assert v["defaultFileKeychain"] in ("unknown", "locked", "unlocked")
-                assert v["uiTested"] is False and v["signingTested"] is False
+                if screen:
+                    assert v == {"screen": v["screen"], "uiTested": False, "resumeAllowed": False}
+                else:
+                    assert set(v) == {"screen", "defaultFileKeychain", "uiTested", "signingTested"}
+                    assert v["defaultFileKeychain"] in ("unknown", "locked", "unlocked")
+                    assert v["uiTested"] is False and v["signingTested"] is False
             else:
                 assert result["isError"] and "Apple Silicon Mac" in result["content"][0]["text"]
+            if screen and codex:
+                status_b = rpc(15, "mcpServerStatus/list", dict(serverName="devkey_screen_b", detail="toolsAndAuthOnly"))
+                tools_b = next(s for s in status_b["data"] if s["name"] == "devkey_screen_b")["tools"]
+                assert set(tools_b) == {reader, "wait_for_lock_clear"}
+                # No wait on B may rely on A's status.
+                assert call(16, "wait_for_lock_clear", {"seconds": 10}, "devkey_screen_b")["isError"]
+                read_b = call(17, reader, {}, "devkey_screen_b")
+                if mac:
+                    assert not read_b.get("isError")
+                    view = json.loads(read_b["content"][0]["text"])
+                    assert view["screen"] in ("unknown", "locked", "noLockSignal")
+                    assert view == {"screen": view["screen"], "uiTested": False, "resumeAllowed": False}
+                else:
+                    assert read_b["isError"]
+                print("Verified two screen-only MCP servers on one Codex host.")
         finally:
             proc.stdin.close()
             try:
@@ -118,4 +158,4 @@ tool_timeout_sec = 315
                 proc.kill()
                 proc.wait()
 signal.alarm(0)
-print("Verified", "three" if signing else "two", "read-only desktop tools and platform checks via", "Codex" if codex else "stdio")
+print("Verified", "screen-only" if screen else "three" if signing else "two", "read-only desktop tools and platform checks via", "Codex" if codex else "stdio")

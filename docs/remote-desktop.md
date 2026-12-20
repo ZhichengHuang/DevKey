@@ -117,9 +117,61 @@
 - 系统可能不提供锁屏标志。缺少初始证据、检测到会话切换、读取失败、较长的采样中断或超时均返回非零。保留暂停状态并人工核对，不循环重试。此命令不读取钥匙串，也不控制其他进程。
 - 成功仅表示锁屏信号已经消失。由本人确认已回到原用户和测试窗口，再用只读方式核对当前界面和上一步结果，最后决定是否继续。不要直接串联点击、提交、授权或发布命令。执行前应重新核对 DevKey 授权是否仍有效。
 
+## 跨 Mac 测试只查锁屏
+
+A 上的 Codex 通过屏幕共享窗口操作 B 时，先在两台机器的实际测试账户分别检查。运行 `./devkey-lock-check screen-status`，只读当前用户的控制台锁屏信号，不查询任何钥匙串。成功生成报告时退出码为 0，下面是锁屏时的示例。
+
+```json
+{"screen":"locked","uiTested":false,"resumeAllowed":false}
+```
+
+`unknown` 表示当前进程无法确认，可能未取得图形控制台、账户不匹配或两次读数不同。`noLockSignal` 表示未见锁屏信号。三种结果都不允许自动继续输入。诊断无需管理员权限、屏幕录制权限或任何密码。
+
+### 配置各自的观察进程
+
+在 A 的 Codex 配置中加入下面这段。将程序路径替换为已核实的绝对路径。若在 B 也运行 Codex，可在 B 上使用同样配置，把表名改为 devkey_screen_b。单台机器只能读取自己的桌面。若已配置下文完整的 devkey_desktop 且不希望暴露钥匙串状态，请禁用该旧配置并重启 Codex。新增一个只读连接不能减少其他连接的权限。
+
+```toml
+[mcp_servers.devkey_screen_a]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--screen-only"]
+tool_timeout_sec = 315
+```
+
+此模式只提供 `get_screen_status {}` 与 `wait_for_lock_clear {"seconds":120}`。不接受主机、路径、用户、密码或命令参数，不读取 DEVKEY_SIGNING_KEYCHAIN 选定的文件。与 --signing-keychain 互斥。首次得到有效控制台读数后绑定该会话。观察到原会话消失或切换后，旧连接只会报告 unknown，需人工核实并重新建立连接。只在调用和等待期间采样，两次调用间的短暂变化可能无法发现。
+
+### 可选地从 A 查询 B
+
+仅当已有本人管理的私网 SSH 通道，且远端账号就是 B 的测试桌面用户时考虑此选项。优先使用**服务端已限制为运行这一个观察命令**的独立连接，禁用终端、转发和任意远端命令。先通过可信渠道独立核对主机指纹。不要为了这项检查开放公网端口、扩大登录权限或向 Agent 提供 SSH 私钥、密码。没有这样的通道时，沿用 B 上本地观察或配对手机提示即可。
+
+在 B 上安装同一版本工具。由管理员核实 B 上的固定执行命令为 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-only`，按实际路径调整。A 上使用已验证且受自己控制的 SSH 配置别名 devkey-ui-b。下面是 A 上额外的 Codex 配置示例。两端填写同一条固定命令，B 仍须在服务端限制该连接。客户端显式指定程序，避免未指定命令时进入普通 shell。使用无空格和 shell 特殊字符的固定绝对路径，勿将工具参数、用户输入或秘密拼入命令。
+
+```toml
+[mcp_servers.devkey_screen_b]
+command = "/usr/bin/ssh"
+args = [
+  "-T", "-a", "-x", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+  "-oClearAllForwardings=yes", "-oPermitLocalCommand=no",
+  "-oControlPath=none", "-oConnectTimeout=8",
+  "-oServerAliveInterval=15", "-oServerAliveCountMax=2", "devkey-ui-b",
+  "/Users/tester/Tools/DevKey/devkey-lock-check", "mcp", "--screen-only"
+]
+startup_timeout_sec = 20
+tool_timeout_sec = 315
+```
+
+**需要两台真机验收。** SSH 与屏幕共享是不同连接。即使能连接 B，macOS 也可能不向 SSH 进程提供图形会话。若报告 unknown、工具未加载或目标归属不清，请停用该入口，在 B 的测试用户桌面本地查看。不要用 sudo 重试。修改 VPN 或路由前要另备恢复通道。停止使用时删除对应的 Codex 配置并重启，既有的远程访问权限须另外管理。
+
+### 中断时如何操作
+
+1. 停止两端的自动点击、输入、截图和录屏，保存最后一步确认结果。分别在 devkey_screen_a 和 devkey_screen_b 上调用 get_screen_status。核对连接名，A 的读数无法证明 B 可用。
+2. 哪台明确报告 locked，就在该连接上调用一次 wait_for_lock_clear。等待时限 10 至 300 秒。只有在同一连接先读到锁屏且开始等待时仍然锁屏才可等待。断线、取消或超时时保持暂停。
+3. 由本人通过[屏幕共享连接原桌面](#连接并解锁)并完成认证。等待返回 lockSignalCleared 仅表示同一控制台的锁屏信号已连续消失至少两秒。复查两台主机、窗口与焦点，先对上一步结果做只读核对，再决定是否继续。
+4. 首次演练时分别只锁 B、只锁 A，然后测试 B 连接中断和切换用户，逐项核对结果。记录系统版本和现象，不记录密码、屏幕内容或设备标识。自动化仅验证同机的两个 Codex 服务和模拟控制台变化，无法替代此演练。
+
 ## 让 Codex 等候解锁
 
-在**实际运行 UI 测试的 Mac** 上使用。若 A 的 Codex 通过屏幕共享控制 B，在 A 接入只能看到 A 的状态。要检查 B，可在 B 的测试用户会话中运行 Codex 和工具，或由本人直接连接 B。不要将此标准输入输出服务公开到网络。
+在**实际运行 UI 测试的 Mac** 上使用。若 A 的 Codex 通过屏幕共享控制 B，在 A 接入只能看到 A 的状态。要检查 B，可在 B 的测试用户会话中运行 Codex 和工具，或由本人直接连接 B。已有受限私网通道时可查看[跨 Mac 测试只查锁屏](#跨-mac-测试只查锁屏)。不要将此标准输入输出服务公开到网络。
 
 1. 核对 [Apple Silicon 工具包](../.github/kit/MAC-TOOLS.md) 后，把 devkey-lock-check 放到本人控制的固定目录。它与 DevKey.app 中的辅助程序分别发布。
 2. 将下列内容合并到该用户的 Codex 配置文件（一般为 ~/.codex/config.toml）。将 command 替换为已核对的可执行文件绝对路径，保留原有 DevKey 配置。此功能默认关闭。使用期间 Codex 能获知本机锁屏提示和默认文件钥匙串的锁定状态，结果可能进入会话记录。

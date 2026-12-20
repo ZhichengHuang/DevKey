@@ -13,6 +13,7 @@ use std::{ffi::OsString, process::ExitCode};
 mod cycle;
 #[path = "support/desktop.rs"]
 mod desktop;
+use desktop::Mode;
 #[path = "../../xtask/src/signing/keychain.rs"]
 mod keychain;
 #[path = "support/pause.rs"]
@@ -23,9 +24,11 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 由本人锁屏并正常解锁。工具只观察当前控制台会话，不会解锁、申请权限或启动 Codex。
 预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
 ./devkey-lock-check observe-signing 10  在私人终端比较锁屏前、锁屏期间和返回后的钥匙串状态。锁屏采样延时为 10 至 600 秒。
+./devkey-lock-check screen-status  仅检查当前用户的控制台锁屏标志，不查询钥匙串。
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
 ./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
 ./devkey-lock-check signing-status  只读检查 DEVKEY_SIGNING_KEYCHAIN 指定的独立钥匙串。
+./devkey-lock-check mcp --screen-only  仅提供 get_screen_status 和 wait_for_lock_clear，不查询钥匙串。
 ./devkey-lock-check mcp --signing-keychain  允许 Codex 查询启动时指定的独立文件状态。
 ./devkey-lock-check mcp  为本机 Codex 提供只读状态和等待，使用标准输入输出。
 status、signing-status 和 wait-clear 适合直接从脚本调用。只有起初明确锁屏才可等待。退出后请先核对窗口，工具不会恢复操作。";
@@ -37,7 +40,8 @@ enum Command {
     ObserveSigning(u64),
     Status,
     SigningStatus,
-    Mcp { signing: bool },
+    ScreenStatus,
+    Mcp(Mode),
     Wait(u64),
 }
 
@@ -45,10 +49,12 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
     match args {
         [arg] if arg == "--help" => Ok(Command::Help),
         [arg] if arg == "observe" => Ok(Command::Observe),
-        [arg] if arg == "mcp" => Ok(Command::Mcp { signing: false }),
+        [arg] if arg == "mcp" => Ok(Command::Mcp(Mode::Standard)),
         [arg, flag] if arg == "mcp" && flag == "--signing-keychain" => {
-            Ok(Command::Mcp { signing: true })
+            Ok(Command::Mcp(Mode::Signing))
         }
+        [arg, flag] if arg == "mcp" && flag == "--screen-only" => Ok(Command::Mcp(Mode::Screen)),
+        [arg] if arg == "screen-status" => Ok(Command::ScreenStatus),
         [arg] if arg == "signing-status" => Ok(Command::SigningStatus),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg, seconds] if arg == "wait-clear" || arg == "observe-signing" => {
@@ -121,7 +127,15 @@ fn run() -> Result<ExitCode, &'static str> {
                 ExitCode::from(2)
             });
         }
-        Command::Mcp { signing } => return desktop::run(signing).map(|_| ExitCode::SUCCESS),
+        Command::Mcp(mode) => return desktop::run(mode).map(|_| ExitCode::SUCCESS),
+        Command::ScreenStatus => {
+            let uid = pause::operator()?;
+            println!(
+                "{}",
+                pause::screen_snapshot(locked::current(uid), locked::current(uid))
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Status => return pause::status().map(|_| ExitCode::SUCCESS),
         Command::Wait(seconds) => return pause::wait(seconds).map(|_| ExitCode::SUCCESS),
         Command::ObserveSigning(seconds) => return cycle::run(seconds).map(|_| ExitCode::SUCCESS),
@@ -181,19 +195,24 @@ mod tests {
     }
     #[test]
     fn status_and_wait_never_accept_a_command_or_path() {
-        assert_eq!(
-            command(&["mcp".into()]),
-            Ok(Command::Mcp { signing: false })
-        );
+        assert_eq!(command(&["mcp".into()]), Ok(Command::Mcp(Mode::Standard)));
         assert_eq!(
             command(&["mcp".into(), "--signing-keychain".into()]),
-            Ok(Command::Mcp { signing: true })
+            Ok(Command::Mcp(Mode::Signing))
         );
         assert_eq!(
             command(&["signing-status".into()]),
             Ok(Command::SigningStatus)
         );
         assert_eq!(command(&["status".into()]), Ok(Command::Status));
+        assert_eq!(
+            command(&["screen-status".into()]),
+            Ok(Command::ScreenStatus)
+        );
+        assert_eq!(
+            command(&["mcp".into(), "--screen-only".into()]),
+            Ok(Command::Mcp(Mode::Screen))
+        );
         for limit in [10, 300, 600] {
             assert_eq!(
                 command(&["observe-signing".into(), limit.to_string().into()]),
@@ -218,6 +237,10 @@ mod tests {
             vec!["wait-clear", "30", "CANARY"],
             vec!["status", "CANARY"],
             vec!["mcp", "CANARY"],
+            vec!["screen-status", "CANARY"],
+            vec!["mcp", "--screen-only", "--signing-keychain"],
+            vec!["mcp", "--signing-keychain", "--screen-only"],
+            vec!["mcp", "--screen-only", "CANARY"],
             vec!["mcp", "--signing-keychain", "CANARY"],
             vec!["signing-status", "CANARY"],
         ] {

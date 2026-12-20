@@ -270,6 +270,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 在 iPhone 首次配对的空白页面、已配对连接的空闲页面或当前锁屏提示下方，可点「查看 Mac 解锁方法」。分别查看连接原桌面、打包与签名或跨 Mac 测试的步骤。打开说明会清除手机当前显示的申请，返回后请手动刷新。请使用私网和已授权的屏幕共享客户端，由本人在目标 Mac 的系统登录界面认证。
 
+在两台 Mac 上分别运行 `./devkey-lock-check screen-status`，或为 Codex 配置 `mcp --screen-only`，只读锁屏信号，不查询钥匙串。连接设置和验收步骤见 source/docs/remote-desktop.md 的「跨 Mac 测试只查锁屏」。
+
 要区分哪台 Mac 锁屏，可在目标机的「接入设置」点「核对手机」，比对指纹后点「向此手机共享锁屏提示 15 分钟」。已配对的真机版 iPhone 应用可通过「刷新申请」查看上次读取时的锁屏信号。没有提示或未见信号时仍需人工核对。预览包内的 iOS 模拟器版本不能代替真机。详见 source/docs/remote-desktop.md。
 
 普通共享不发送通知。需要在 Mac 锁屏时接收一次通用提醒，可先按 source/docs/alerts.md 登记审批提醒。在目标 Mac 选择「共享 15 分钟并允许一次提醒」，在 iPhone 的「连接设置」点「本次共享锁屏时提醒一次」。请在锁屏前完成两端确认。收到后手动刷新并核对目标机，实际送达待真机验收。

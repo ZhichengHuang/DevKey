@@ -36,14 +36,17 @@ done
 
 ## 检查测试中断
 
-在实际运行测试的 Mac 上，以任务用户运行。下面两个命令可供脚本使用，不需要管理员权限。
+在实际运行测试的 Mac 上，以任务用户运行。下面三个命令可供脚本使用，不需要管理员权限。
 
+- `./devkey-lock-check screen-status` 只报告 screen、uiTested=false 和 resumeAllowed=false。无需读取钥匙串。
 - `./devkey-lock-check status` 输出一行 JSON。screen 为 locked、noLockSignal 或 unknown。defaultFileKeychain 为 locked、unlocked 或 unknown。状态查询不会读取条目或请求签名，退出码 0 只表示报告已生成。
 - `./devkey-lock-check wait-clear 300` 用于已经因锁屏暂停的 UI 测试。初始状态必须明确锁屏。指定 10 至 600 秒的时限。原会话连续至少 2 秒未报告锁屏时返回 0，报告 lockSignalCleared。读取失败、切换会话、长时间中断或超时时保持测试暂停并人工核对。
 
-两条命令都无法证明 UI 可用或签名会成功。先核对原窗口和任务进度，工具不会自动解锁或重放输入。详见同一提交的预览包 source/docs/remote-desktop.md。
+三条命令都无法证明 UI 可用或签名会成功。先核对原窗口和任务进度，工具不会自动解锁或重放输入。详见同一提交的预览包 source/docs/remote-desktop.md。
 
 ### 让 Codex 等候解锁
+
+只需观察 UI 测试时，把下方 args 换为 `["mcp", "--screen-only"]`。这时只有 get_screen_status 和 wait_for_lock_clear，无法调用 get_desktop_status 或 get_signing_keychain_status。两台 Mac 的独立配置与中断恢复见 source/docs/remote-desktop.md 的「跨 Mac 测试只查锁屏」。
 
 在实际运行测试的 Mac 上将以下表合并到 Codex 用户配置，替换绝对路径后重启 Codex。此功能默认关闭，启用后 Codex 可见上述两项状态。
 

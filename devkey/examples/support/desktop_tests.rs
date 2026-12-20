@@ -96,7 +96,7 @@ async fn cancelled_wait_consumes_lock_and_does_not_reply_or_replay() {
         bytes.as_bytes(),
         &mut output,
         Ok(501),
-        false,
+        Mode::Standard,
         || LOCK,
         || None,
     )
@@ -123,7 +123,7 @@ async fn cancelled_wait_consumes_lock_and_does_not_reply_or_replay() {
             &large[..],
             &mut Vec::new(),
             Ok(501),
-            false,
+            Mode::Standard,
             || panic!(),
             || panic!()
         )
@@ -141,7 +141,7 @@ async fn stable_clear_preserves_partial_ping_and_never_resumes_input() {
         BufReader::new(r),
         w,
         Ok(501),
-        false,
+        Mode::Standard,
         || {
             reads += 1;
             Some((918273, reads <= 3))
@@ -192,8 +192,8 @@ async fn stable_clear_preserves_partial_ping_and_never_resumes_input() {
 fn signing_requires_opt_in_and_never_reads_the_default_or_an_argument() {
     use crate::keychain::Keychain;
     let name = "get_signing_keychain_status";
-    assert!(!tools(false).to_string().contains(name));
-    assert!(tools(true).to_string().contains(name));
+    assert!(!tools(Mode::Standard).to_string().contains(name));
+    assert!(tools(Mode::Signing).to_string().contains(name));
     let call = |o: &mut Observer, args: Value| {
         let req = json!({"name":name,"arguments":args});
         o.call(&json!(1), &req, &mut || panic!(), &mut || panic!())
@@ -201,6 +201,7 @@ fn signing_requires_opt_in_and_never_reads_the_default_or_an_argument() {
     };
     let mut o = Observer::default();
     assert_eq!(call(&mut o, json!({}))["isError"], true);
+    o.mode = Mode::Signing;
     o.signing = Some(SigningProbe(Some(Keychain::default())));
     for invalid in [
         json!({"path":"PRIVATE"}),
@@ -250,4 +251,140 @@ fn signing_rejects_retargeted_parent_until_reconnect() {
     symlink(root.join("original"), &alias).unwrap();
     assert_eq!(probe.read(), State::Invalid);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn screen_only_mode_rejects_both_keychain_tools_and_never_probes_them() {
+    let mut observer = Observer {
+        mode: Mode::Screen,
+        // Reject even a mistakenly configured probe.
+        signing: Some(SigningProbe(None)),
+        ..Observer::default()
+    };
+    let names = tools(Mode::Screen);
+    assert!(!names.to_string().contains("keychain"));
+    assert_eq!(names["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(names["tools"][0]["name"], "get_screen_status");
+    assert_eq!(names["tools"][1]["name"], "wait_for_lock_clear");
+    for params in [
+        status(),
+        json!({"name":"get_signing_keychain_status","arguments":{}}),
+        json!({"name":"get_screen_status","arguments":{"host":"PRIVATE"}}),
+        json!({"name":"get_screen_status","arguments":{"command":"PRIVATE"}}),
+        json!({"name":"get_screen_status","arguments":{"path":"PRIVATE"}}),
+        json!({"name":"unlock"}),
+        wait(),
+    ] {
+        let result = observer
+            .call(&json!(1), &params, &mut || panic!(), &mut || panic!())
+            .unwrap();
+        assert_eq!(result["isError"], true);
+        assert!(!result.to_string().contains("PRIVATE"));
+    }
+    let clear = Some((918273, false));
+    for (before, after, label) in [
+        (None, None, "unknown"),
+        (LOCK, clear, "unknown"),
+        (clear, clear, "noLockSignal"),
+        (LOCK, LOCK, "locked"),
+    ] {
+        let mut data = [before, after].into_iter();
+        let result = observer
+            .call(
+                &json!(2),
+                &json!({"name":"get_screen_status"}),
+                &mut || data.next().unwrap(),
+                &mut || panic!(),
+            )
+            .unwrap();
+        assert_eq!(
+            result,
+            success(json!({"screen":label,"uiTested":false,"resumeAllowed":false}))
+        );
+        assert!(!result.to_string().contains("918273"));
+    }
+    assert!(
+        observer
+            .call(&json!(3), &wait(), &mut || LOCK, &mut || panic!())
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn screen_only_session_loss_during_wait_requires_a_new_connection() {
+    let read = json!({"name":"get_screen_status","arguments":{}});
+    let messages = [
+        request(1, "initialize", json!({})),
+        request(2, "tools/call", read.clone()),
+        request(3, "tools/call", wait()),
+        request(4, "tools/call", read),
+        request(5, "tools/call", wait()),
+    ]
+    .iter()
+    .map(|m| format!("{m}\n"))
+    .collect::<String>();
+    for change in [None, Some((999, true))] {
+        let mut out = Vec::new();
+        let mut samples = [LOCK, LOCK, change].into_iter();
+        serve(
+            messages.as_bytes(),
+            &mut out,
+            Ok(501),
+            Mode::Screen,
+            || samples.next().expect("must stop after session loss"),
+            || panic!(),
+        )
+        .await
+        .unwrap();
+        let raw = String::from_utf8(out).unwrap();
+        assert!(!raw.contains("918273") && !raw.contains("keychain"));
+        let replies = raw
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["result"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 5);
+        assert_eq!(replies[1]["structuredContent"]["screen"], "locked");
+        assert_eq!(replies[2]["isError"], true);
+        assert_eq!(replies[3]["structuredContent"]["screen"], "unknown");
+        assert_eq!(replies[4]["isError"], true);
+    }
+}
+
+#[test]
+fn one_screen_cannot_start_a_wait_for_the_other_mac() {
+    let create = || Observer {
+        mode: Mode::Screen,
+        ..Observer::default()
+    };
+    let (mut a, mut b) = (create(), create());
+    let read = |o: &mut Observer, sample| {
+        let request = json!({"name":"get_screen_status","arguments":{}});
+        o.call(&json!(1), &request, &mut || sample, &mut || panic!())
+            .unwrap()
+    };
+    assert_eq!(read(&mut a, LOCK)["structuredContent"]["screen"], "locked");
+    let second = Some((81, false));
+    assert_eq!(
+        read(&mut b, second)["structuredContent"]["screen"],
+        "noLockSignal"
+    );
+    assert_eq!(
+        b.call(&json!(2), &wait(), &mut || panic!(), &mut || panic!())
+            .unwrap()["isError"],
+        true
+    );
+    assert!(
+        a.call(&json!(2), &wait(), &mut || LOCK, &mut || panic!())
+            .is_none()
+    );
+    let locked_b = Some((81, true));
+    assert_eq!(
+        read(&mut b, locked_b)["structuredContent"]["screen"],
+        "locked"
+    );
+    assert!(
+        b.call(&json!(3), &wait(), &mut || locked_b, &mut || panic!())
+            .is_none()
+    );
+    assert!(a.waiting.is_some() && b.waiting.is_some());
 }
