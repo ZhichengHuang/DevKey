@@ -114,11 +114,13 @@ fn developer_id() -> bool {
     let Ok(name) = distribution::identity(&team) else {
         return false;
     };
-    probe(
-        "/usr/bin/security",
-        &["find-identity", "-v", "-p", "codesigning"],
-    )
-    .is_some_and(|identities| ios::select_identity(&identities, &name).is_ok())
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .is_some_and(|root| {
+            crate::signing::Keychain::configured(root)
+                .and_then(|keychain| keychain.identity(&name))
+                .is_ok()
+        })
 }
 
 fn report(target: &str, apple: bool, mut test: impl FnMut(&str) -> bool) -> Result<Value> {
@@ -167,7 +169,7 @@ fn report(target: &str, apple: bool, mut test: impl FnMut(&str) -> bool) -> Resu
                 );
                 check(
                     "development",
-                    "核对 DEVKEY_IOS_ID、DEVKEY_IOS_IDENTITY 和 DEVKEY_IOS_PROFILE，运行 ios-check 查看详细原因。",
+                    "核对 DEVKEY_IOS_ID、DEVKEY_IOS_IDENTITY 和 DEVKEY_IOS_PROFILE 及可选的 DEVKEY_SIGNING_KEYCHAIN，运行 ios-check 查看详细原因。",
                 );
                 check(
                     "connected",
@@ -178,7 +180,7 @@ fn report(target: &str, apple: bool, mut test: impl FnMut(&str) -> bool) -> Resu
                 check("team", "核对 DEVKEY_APPLE_TEAM_ID。");
                 check(
                     "developer-id",
-                    "在本机钥匙串核对唯一有效的 Developer ID Application 身份和私钥，设置 DEVKEY_MAC_IDENTITY。",
+                    "核对 DEVKEY_MAC_IDENTITY 以及所选钥匙串中的唯一有效 Developer ID Application 身份和私钥。使用独立钥匙串时检查 DEVKEY_SIGNING_KEYCHAIN。",
                 );
                 check(
                     "notary-tools",

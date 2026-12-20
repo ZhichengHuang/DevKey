@@ -1,0 +1,164 @@
+use super::*;
+use std::{
+    os::unix::fs::{PermissionsExt, symlink},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const HASH: &str = "0001020304050607080900010203040506070809";
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("devkey-selection-{}-{nonce}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        fs::create_dir(dir.join("repo")).unwrap();
+        Self(dir)
+    }
+    fn fake(&self, name: &str) -> PathBuf {
+        let file = self.0.join(name);
+        fs::write(&file, b"not a keychain").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        file
+    }
+    fn pick(&self, path: &Path) -> Result<Keychain> {
+        Keychain::resolve(&self.0.join("repo"), Some(path))
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn lookup_and_sign_use_one_keychain_without_changing_default_search() -> Result<()> {
+    let fixture = Fixture::new();
+    let path = fixture.fake("PRIVATE FILE.keychain-db");
+    let chain = fixture.pick(&path)?;
+    let lookup = chain.lookup();
+    let sign = chain.command(HASH)?;
+    assert_eq!(lookup.get_program(), "/usr/bin/security");
+    assert_eq!(sign.get_program(), "/usr/bin/codesign");
+    let names = |cmd: &Command| {
+        cmd.get_args()
+            .map(|s| s.to_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let filename = path.to_str().unwrap();
+    assert_eq!(
+        names(&lookup),
+        ["find-identity", "-v", "-p", "codesigning", filename]
+    );
+    assert_eq!(
+        names(&sign),
+        ["--force", "--sign", HASH, "--keychain", filename]
+    );
+    assert!(chain.command("-").is_err());
+    assert!(chain.command("Apple Development: PRIVATE").is_err());
+    let system = Keychain::resolve(&fixture.0, None)?;
+    assert_eq!(
+        names(&system.lookup()),
+        ["find-identity", "-v", "-p", "codesigning"]
+    );
+    assert_eq!(names(&system.command("-")?), ["--force", "--sign", "-"]);
+    Ok(())
+}
+
+#[test]
+fn no_fallback_on_missing_shared_or_replaced_keychain() -> Result<()> {
+    let f = Fixture::new();
+    let file = f.fake("PRIVATE");
+    let bound = f.pick(&file)?;
+    let alias = f.0.join("alias");
+    symlink(&file, &alias)?;
+    for invalid in [
+        PathBuf::new(),
+        PathBuf::from("PRIVATE"),
+        f.0.join("missing"),
+        alias,
+        f.0.clone(),
+        f.fake("repo/PRIVATE"),
+        f.fake("PRIVATE\n"),
+    ] {
+        let err = f.pick(&invalid).err().unwrap();
+        assert!(!format!("{err:#}").contains("PRIVATE"));
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640))?;
+    assert!(bound.command(HASH).is_err());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    fs::hard_link(&file, f.0.join("second"))?;
+    assert!(bound.check().is_err());
+    fs::remove_file(f.0.join("second"))?;
+    bound.check()?;
+    fs::rename(&file, f.0.join("original"))?;
+    assert!(bound.check().is_err());
+    f.fake("PRIVATE");
+    assert!(bound != f.pick(&file)?);
+    assert!(
+        bound
+            .sign(HASH, |_| panic!("never sign with a replacement"))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn diagnostic_classes_do_not_expose_keys_or_assume_a_locked_screen() {
+    for (msg, expected) in [
+        (
+            "User interaction is not allowed.",
+            "requires user interaction",
+        ),
+        ("errSecInteractionNotAllowed", "requires user interaction"),
+        ("User canceled", "cancelled"),
+        ("no identity found", "cannot locate"),
+        (
+            "Warning: unable to build chain to self-signed root\nerrSecInternalComponent",
+            "certificate trust",
+        ),
+        (
+            "The timestamp service is not available.",
+            "timestamp service",
+        ),
+        ("errSecInternalComponent", "does not establish"),
+        ("other error", "codesign failed"),
+    ] {
+        let result = diagnostic(format!("PRIVATE.keychain-db: {msg}").as_bytes());
+        assert!(result.contains(expected));
+        assert!(!result.contains("PRIVATE"));
+    }
+    assert!(!diagnostic(b"\xffPRIVATE\n").contains("PRIVATE"));
+}
+
+#[test]
+fn signing_process_reaps_on_timeout_and_never_retries_or_echoes_stderr() -> Result<()> {
+    // Fixed local subprocess fixtures only. No Apple tools, keys or prompts.
+    let f = Fixture::new();
+    let mut blocked = Command::new("/bin/sh");
+    blocked
+        .current_dir(&f.0)
+        .args(["-c", "echo once >> count; exec /bin/sleep 30"]);
+    let start = Instant::now();
+    let err = execute(&mut blocked, Duration::from_secs(1)).unwrap_err();
+    assert_eq!(err.to_string(), TIMEOUT);
+    assert!(start.elapsed() < Duration::from_secs(15));
+    assert_eq!(fs::read(f.0.join("count"))?, b"once\n");
+
+    let mut failed = Command::new("/bin/sh");
+    failed.args([
+        "-c",
+        "echo PRIVATE; echo 'PRIVATE: errSecInteractionNotAllowed' >&2; exit 1",
+    ]);
+    let err = execute(&mut failed, Duration::from_secs(5)).unwrap_err();
+    assert!(err.to_string().contains("requires user interaction"));
+    assert!(!format!("{err:#}").contains("PRIVATE"));
+
+    let mut verbose = Command::new("/bin/sh");
+    verbose.args(["-c", "printf '%100000s' PRIVATE >&2; exit 0"]);
+    execute(&mut verbose, Duration::from_secs(10))?;
+    Ok(())
+}

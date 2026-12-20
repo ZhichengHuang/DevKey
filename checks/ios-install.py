@@ -45,6 +45,7 @@ def build(checkout, tmp):
     distribution = sorted((src / "distribution").rglob("*.rs"))
     for name in [
         "ios.rs",
+        "signing.rs",
         "ios/install.rs",
         "preflight.rs",
         "distribution.rs",
@@ -55,7 +56,7 @@ def build(checkout, tmp):
         text = (src / name).read_text()
         for exe in ["security", "xcrun", "codesign", "lipo", "ditto"]:
             text = text.replace('"/usr/bin/' + exe + '"', json.dumps(str(tools / exe)))
-        if name in ("ios.rs", "ios/install.rs"):
+        if name in ("ios.rs", "ios/install.rs", "signing.rs"):
             assert '"/usr/bin/' not in text or (
                 "/usr/bin/id" in text and text.count('"/usr/bin/') == 1
             )
@@ -65,6 +66,7 @@ def build(checkout, tmp):
 mod distribution;
 mod preflight;
 mod ios;
+mod signing;
 use anyhow::{Result,ensure};
 use std::{path::Path,process::Command};
 const TARGET:&str="aarch64-apple-darwin";
@@ -130,6 +132,11 @@ def check(exe, tools, tmp, name, seen):
         DEVKEY_IOS_UDID=UDID,
         DEVKEY_APPLE_TEAM_ID=TEAM,
     )
+    keychain = base / "PRIVATE_TEST_keys with spaces.keychain-db"
+    if name.startswith("chain-"):
+        keychain.write_bytes(b"fixture")
+        keychain.chmod(0o600)
+        env["DEVKEY_SIGNING_KEYCHAIN"] = str(keychain)
     proc = subprocess.Popen(
         [exe],
         cwd=base,
@@ -139,7 +146,7 @@ def check(exe, tools, tmp, name, seen):
         stderr=subprocess.PIPE,
     )
     try:
-        early = name in ["simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
+        early = name in ["chain-locked", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
         assert select.select([proc.stderr], [], [], 15)[0], "test coordinator did not reach prompt"
         first = proc.stderr.readline()
         if not early:
@@ -156,12 +163,17 @@ def check(exe, tools, tmp, name, seen):
                 (app / "DevKey").write_bytes(b"changed")
             if name == "changed-embedded":
                 (app / "embedded.mobileprovision").write_bytes(b"changed")
+            if name == "chain-changed":
+                keychain.rename(base / "old")
+                keychain.write_bytes(b"fixture")
+                keychain.chmod(0o600)
             if name == "changed-profile":
                 profile.write_bytes(profile.read_bytes() + b"\n")
         out, err = proc.communicate(b"NO\n" if name == "cancel" else b"INSTALL\n", timeout=15)
         err = first + err
         events = (base / "events").read_text().splitlines() if (base / "events").exists() else []
-        submitted = name in ["ok", "wrong-receipt", "broken-receipt", "failed-exit"]
+        success = name in ["ok", "chain-ok"]
+        submitted = success or name in ["wrong-receipt", "broken-receipt", "failed-exit"]
         assert events.count("install") == int(submitted), (name, events)
         # A failed subprocess or unrelated early error must not masquerade
         # as refusing the phone swap, cancelled prompt or changed app.
@@ -176,6 +188,10 @@ def check(exe, tools, tmp, name, seen):
             "install",
         ]
         expected = {
+            "chain-absent": 0,
+            "chain-swap": 2,
+            "chain-locked": 3,
+            "chain-changed": 5,
             "simulator": 0,
             "duplicate": 1,
             "wrong-leaf": 5,
@@ -191,6 +207,13 @@ def check(exe, tools, tmp, name, seen):
         }
         assert events == sequence[: expected.get(name, len(sequence))], (name, events)
         ids = [line for line in out.splitlines() if line.startswith(b"Development build ID: ")]
+        if name == "chain-locked":
+            assert b"requires user interaction" in err and b"errSecInteractionNotAllowed" not in err
+            assert not (base / "build"/ "candidate.ipa").exists()
+        if name == "chain-absent":
+            assert b"no matching valid signing identity" in err
+        if name == "chain-swap":
+            assert b"signing keychain changed" in err
         if early:
             assert b"INSTALL" not in err and not ids
         else:
@@ -198,9 +221,9 @@ def check(exe, tools, tmp, name, seen):
             assert marker not in seen
             seen.add(marker)
         assert b"panicked" not in err and b"Traceback" not in err
-        assert (proc.returncode == 0) == (name == "ok"), (name, err)
-        assert (b"Xcode confirmed installation" in out) == (name == "ok")
-        assert (b"Install could not be confirmed" in err) == (submitted and name != "ok")
+        assert (proc.returncode == 0) == success, (name, err)
+        assert (b"Xcode confirmed installation" in out) == success
+        assert (b"Install could not be confirmed" in err) == (submitted and not success)
         for hidden in [UDID.encode(), CORE.encode(), b"PRIVATE_TEST_", b"PRIVATE_TEST_PHONE"]:
             assert hidden not in out + err
         assert not list((base / "build").glob("*.json"))
@@ -220,6 +243,11 @@ if __name__ == "__main__":
         seen = set()
         for case in [
             "ok",
+            "chain-ok",
+            "chain-locked",
+            "chain-swap",
+            "chain-absent",
+            "chain-changed",
             "cancel",
             "simulator",
             "duplicate",
@@ -237,4 +265,4 @@ if __name__ == "__main__":
             "failed-exit",
         ]:
             check(exe, tools, tmp, case, seen)
-    print("Verified 16 isolated iPhone installation scenarios with synthetic Xcode tools.")
+    print("Verified 21 isolated iPhone installation scenarios with synthetic Xcode tools.")

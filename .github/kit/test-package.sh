@@ -40,7 +40,16 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   # Exercise the isolated install build as soon as the xtask dependencies
   # are cached, before building the larger application crates.
   cargo test --locked --manifest-path xtask/Cargo.toml | tee -a "$work/tests.log"
-  python3 -I checks/ios-install.py
+  for check in lookup_and_sign_use_one_keychain_without_changing_default_search \
+      no_fallback_on_missing_shared_or_replaced_keychain \
+      diagnostic_classes_do_not_expose_keys_or_assume_a_locked_screen \
+      signing_process_reaps_on_timeout_and_never_retries_or_echoes_stderr; do
+    grep -Fxq "test signing::tests::$check ... ok" "$work/tests.log"
+  done
+  python3 -I checks/ios-install.py | tee "$work/ios-install.log"
+  for check in chain-ok chain-locked chain-swap chain-absent chain-changed; do
+    grep -Fxq "$check passed" "$work/ios-install.log"
+  done
   for crate in devkey devkey/desktop phone cloud gateway edge deploy deploy/admin deploy/tunnel deploy/catalog deploy/pools deploy/review deploy/grant deploy/stream; do
     args=()
     case "$crate" in devkey/desktop|phone) args=(--lib);; esac

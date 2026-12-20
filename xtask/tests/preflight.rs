@@ -13,6 +13,10 @@ fn blocked_preflight_is_machine_readable_private_and_never_builds() {
                 "DEVKEY_IOS_PROFILE",
                 "/Users/private-test/Documents/test.mobileprovision",
             )
+            .env(
+                "DEVKEY_SIGNING_KEYCHAIN",
+                "/Users/private-test/Build.keychain-db",
+            )
             .env("DEVKEY_IOS_IDENTITY", "Apple Development: private-test")
             .env(
                 "DEVKEY_MAC_IDENTITY",

@@ -29,6 +29,8 @@ rustup target add aarch64-apple-darwin
 cargo test --manifest-path xtask/Cargo.toml --locked
 ```
 
+若使用[独立签名钥匙串](apple.md#使用独立签名钥匙串)，先在当前构建环境设置 DEVKEY_SIGNING_KEYCHAIN。mac-release 与预检都要求按完整名称找到唯一有效身份，签名时使用选中证书的指纹。公证仍使用单独配置的凭据。
+
 下列 Team ID 和姓名仅作示例，必须替换为可信团队和本机列出的完整身份。
 
 ```sh

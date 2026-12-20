@@ -2,6 +2,7 @@
 mod distribution;
 mod ios;
 mod preflight;
+mod signing;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -64,14 +65,20 @@ fn stage(bins: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
 }
 fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
     let team = release.then(distribution::expected_team).transpose()?;
-    let identity = match team.as_deref() {
-        Some(team) => distribution::identity(team)?,
-        None => "-".to_owned(),
+    let (keychain, identity) = match team.as_deref() {
+        Some(team) => {
+            let keychain = signing::Keychain::configured(root)?;
+            let identity = keychain.identity(&distribution::identity(team)?)?;
+            (keychain, identity)
+        }
+        None => (signing::Keychain::default(), "-".to_owned()),
     };
     let target = root.join("target/apple");
     for manifest in ["devkey/Cargo.toml", "devkey/desktop/Cargo.toml"] {
         let mut cmd = Command::new("cargo");
         cmd.current_dir(root)
+            .env_remove("DEVKEY_SIGNING_KEYCHAIN")
+            .env_remove("DEVKEY_MAC_IDENTITY")
             .env("MACOSX_DEPLOYMENT_TARGET", "14.0")
             .args([
                 "build",
@@ -107,17 +114,17 @@ fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
             .args(["-verify_arch", "arm64"]))?;
     }
     for file in [contents.join("Helpers/devkey"), app.clone()] {
-        let mut sign = Command::new("/usr/bin/codesign");
-        sign.args(["--force", "--sign", &identity]);
-        if file != app {
-            sign.args(["--identifier", distribution::HELPER_ID]);
-        }
-        if release {
-            sign.args(["--options", "runtime", "--timestamp"]);
-        } else {
-            sign.arg("--timestamp=none");
-        }
-        run(sign.arg(&file))?;
+        keychain.sign(&identity, |sign| {
+            if file != app {
+                sign.args(["--identifier", distribution::HELPER_ID]);
+            }
+            if release {
+                sign.args(["--options", "runtime", "--timestamp"]);
+            } else {
+                sign.arg("--timestamp=none");
+            }
+            sign.arg(&file);
+        })?;
     }
     distribution::check(&app, team.as_deref(), false)?;
     distribution::archive(

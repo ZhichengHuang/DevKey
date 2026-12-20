@@ -51,6 +51,7 @@ fn only_development_team_and_explicit_phone_are_eligible() {
             push: None,
         },
         profile: vec![],
+        keychain: crate::signing::Keychain::default(),
         identity: String::new(),
         plan: Plan {
             kind: "development",

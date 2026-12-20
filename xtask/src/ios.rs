@@ -1,7 +1,7 @@
 //! Device signing stays local. The provisioning profile is a ceiling on
 //! privileges, not the set of entitlements to copy into the executable.
 pub(crate) mod install;
-use crate::{distribution, run};
+use crate::{distribution, run, signing::Keychain};
 use anyhow::{Context, Result, bail, ensure};
 use plist::{Dictionary, Value};
 use sha1::{Digest, Sha1};
@@ -245,6 +245,7 @@ fn plan(
 pub struct Device {
     settings: Settings,
     profile: Vec<u8>,
+    keychain: Keychain,
     identity: String,
     plan: Plan,
 }
@@ -270,10 +271,8 @@ impl Device {
         let decoded = Value::from_reader_xml(xml.as_slice())
             .ok()
             .context("invalid provisioning plist")?;
-        let identities =
-            output(Command::new(SECURITY).args(["find-identity", "-v", "-p", "codesigning"]))
-                .context("cannot read signing identities")?;
-        let identity = select_identity(std::str::from_utf8(&identities)?, &settings.identity)?;
+        let keychain = Keychain::configured(root)?;
+        let identity = keychain.identity(&settings.identity)?;
         let plan = plan(
             &settings,
             decoded.as_dictionary().context("invalid profile")?,
@@ -283,6 +282,7 @@ impl Device {
         Ok(Self {
             settings,
             profile,
+            keychain,
             identity,
             plan,
         })
@@ -388,20 +388,20 @@ fn check_rights(bytes: &[u8], expected: &Value) -> Result<()> {
     Ok(())
 }
 
-fn sign_and_archive(dir: &Path, identity: &str, rights: &Value) -> Result<PathBuf> {
+fn sign_and_archive(
+    dir: &Path,
+    keychain: &Keychain,
+    identity: &str,
+    rights: &Value,
+) -> Result<PathBuf> {
     let app = dir.join("Payload/DevKey.app");
     let ent = dir.join("DevKey.entitlements");
     rights.to_file_xml(&ent)?;
-    run(Command::new(SIGN)
-        .args([
-            "--force",
-            "--sign",
-            identity,
-            "--generate-entitlement-der",
-            "--entitlements",
-        ])
-        .arg(ent)
-        .arg(&app))?;
+    keychain.sign(identity, |sign| {
+        sign.args(["--generate-entitlement-der", "--entitlements"])
+            .arg(ent)
+            .arg(&app);
+    })?;
     verify(&app)?;
     let archive = dir.join("candidate.ipa");
     run(Command::new("/usr/bin/ditto")
@@ -481,6 +481,7 @@ pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<Optio
     let mut cmd = Command::new("nsh");
     for name in [
         "DEVKEY_IOS_UDID",
+        "DEVKEY_SIGNING_KEYCHAIN",
         "DEVKEY_IOS_IDENTITY",
         "DEVKEY_IOS_PROFILE",
         "DEVKEY_IOS_PUSH",
@@ -519,7 +520,7 @@ pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<Optio
         None
     };
     fs::write(app.join("embedded.mobileprovision"), &d.profile)?;
-    let restored = sign_and_archive(dir, &d.identity, &d.plan.rights)?;
+    let restored = sign_and_archive(dir, &d.keychain, &d.identity, &d.plan.rights)?;
     inspect(&restored, &d.settings.id, true)?;
     verify_build_id(&restored, build_id.as_deref())?;
     ensure!(

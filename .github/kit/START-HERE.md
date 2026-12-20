@@ -254,6 +254,10 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 发送进程在线后，在 5 分钟内从已配对的 iPhone 连接设置开启提醒。可返回 Mac 概览，无需终端。桌面启动的进程最长运行 8 小时，退出 Mac 应用后停止。收到通知仍要手动刷新、核对申请和确认。模拟器包不验证真实推送。真机中断和审批验收见 source/docs/paired.md。
 
+## 打包时使用独立签名钥匙串
+
+构建 Mac 发布包或 iPhone 真机包时，可用 DEVKEY_SIGNING_KEYCHAIN 指定仓库外、仅构建用户可读写的钥匙串文件绝对路径。工具不会解锁钥匙串。签名卡住或缺少身份时，按 source/docs/apple.md 的「使用独立签名钥匙串」核对原用户会话和访问权限。预览包无需配置。
+
 ## Mac 锁屏检查
 
 打包或屏幕共享测试中断时，在目标 Mac 使用同版本工具包中的 `./devkey-lock-check status` 分开核对桌面和默认文件钥匙串。已暂停的测试可用 `./devkey-lock-check wait-clear 300` 等候本人解锁，再手动核对原窗口。源码构建和真机验收步骤见 source/docs/remote-desktop.md。

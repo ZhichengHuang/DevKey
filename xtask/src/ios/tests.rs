@@ -198,7 +198,7 @@ fn apple_archive_round_trip_preserves_signed_entitlements() -> Result<()> {
     let id = stamp(&contents.canonicalize()?)?;
     let mut test = Dictionary::new();
     test.insert(DEBUG.into(), false.into());
-    let restored = sign_and_archive(&dir, "-", &Value::Dictionary(test))?;
+    let restored = sign_and_archive(&dir, &Keychain::default(), "-", &Value::Dictionary(test))?;
     assert!(restored.join("Contents/MacOS/DevKey").is_file());
     verify_build_id(&restored.join("Contents"), Some(&id))?;
     fs::remove_dir_all(dir)?;

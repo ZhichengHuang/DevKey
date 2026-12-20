@@ -17,6 +17,8 @@ bundle = os.environ["BUNDLE"]
 core = os.environ["CORE"]
 name = os.environ["LABEL"]
 leaf = b"public fixture, not a signing certificate"
+chain = base / "PRIVATE_TEST_keys with spaces.keychain-db"
+selected = case.startswith("chain-")
 
 
 def event(tag):
@@ -29,13 +31,17 @@ if exe == "security":
         assert args[-1] == str(base / "stub.mobileprovision")
         sys.stdout.buffer.write((base / "stub.mobileprovision").read_bytes())
     else:
-        assert args == ["find-identity", "-v", "-p", "codesigning"]
+        assert not any(k.startswith("DEVKEY_") for k in os.environ)
+        assert args == ["find-identity", "-v", "-p", "codesigning"] + ([str(chain)] if selected else [])
+        if case == "chain-absent":
+            sys.exit(0)
         print("  1) " + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
 elif exe == "nsh":
     assert args[:5] == ["package", "--target", "ios", "--id", bundle]
     assert not any(
         k in os.environ
         for k in [
+            "DEVKEY_SIGNING_KEYCHAIN",
             "DEVKEY_IOS_IDENTITY",
             "DEVKEY_IOS_PROFILE",
             "DEVKEY_APPLE_TEAM_ID",
@@ -43,6 +49,10 @@ elif exe == "nsh":
         ]
     )
     event("package")
+    if case == "chain-swap":
+        chain.rename(base / "old")
+        chain.write_bytes(b"fixture")
+        chain.chmod(0o600)
     app = Path(args[-1]) / "DevKey.app"
     app.mkdir()
     (app / "DevKey").write_bytes(b"synthetic-devkey")
@@ -61,10 +71,16 @@ elif exe == "lipo":
     assert args[-2:] == ["-verify_arch", "arm64"]
 elif exe == "codesign":
     if args[0] == "--force":
-        assert "--entitlements" in args
+        assert not any(k.startswith("DEVKEY_") for k in os.environ)
+        assert args[:3] == ["--force", "--sign", hashlib.sha1(leaf).hexdigest().upper()]
+        assert args[3:-2] == (["--keychain", str(chain)] if selected else []) + [
+            "--generate-entitlement-der", "--entitlements"
+        ]
         info = plistlib.loads((Path(args[-1]) / "Info.plist").read_bytes())
         assert "DevKeyDevelopmentBuildID" in info
         event("sign")
+        if case == "chain-locked":
+            sys.exit("PRIVATE_TEST_keys: errSecInteractionNotAllowed")
     elif "--extract-certificates" in args:
         Path("codesign0").write_bytes(b"other" if case == "wrong-leaf" else leaf)
     elif "--entitlements" in args:

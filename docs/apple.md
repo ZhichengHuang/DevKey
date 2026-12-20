@@ -31,6 +31,38 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight release
 - 真机测试请按下文「iPhone 真机」设置全部五项环境变量，使用 Apple Development 身份并连接解锁手机。已有 ios-check 仍支持不指定设备的检查和分发签名。预检通过不代表已安装或 Face ID 可用。release 使用[正式发行指南](release.md)中的 DEVKEY_APPLE_TEAM_ID 和 DEVKEY_MAC_IDENTITY，仅检查公证工具的可用性，不登录公证服务，也不验证凭据或票据。
 - 预检不签名，不安装或启动服务，不更改网络。报告仅列检查项、布尔结果、固定操作提示与构建命令名，不输出身份、路径、设备编号、设备名或原始工具输出。若分享诊断，只分享 JSON。不要分享环境变量、钥匙串内容、描述文件或终端历史。
 
+## 使用独立签名钥匙串
+
+如果希望把构建身份和个人登录钥匙串分开，可在受信的构建账号中准备一个专用的本地文件钥匙串。只放入此次发布需要的证书与配套私钥，并通过「钥匙串访问」核对访问权限。仅对已审查的代码运行签名作业。不要把私钥导出到仓库，不要给所有应用开放私钥访问。此设置适用于 DevKey 的 xtask，其他项目和 Xcode 不会自动采用。
+
+1. 选择真实的钥匙串文件，替换下面示例中的文件名。请用构建用户拥有、仅本人可读写、位于仓库外的普通文件绝对路径。不要使用符号链接或多重硬链接。不要设置密码环境变量。首次授权请本人在原 Mac 用户会话中完成。
+2. 按目标配置已有的 Team ID、完整签名身份等变量。保持预检和构建在同一受信环境。按需执行对应预检。
+
+```sh
+export DEVKEY_SIGNING_KEYCHAIN="$HOME/Library/Keychains/DevKeyBuild.keychain-db"
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight release
+```
+
+iPhone 开发包将上方的 release 换为 iphone。只核对描述文件和身份时可运行 ios-check。通过预检后按下文构建 iPhone 包或按[发布步骤](release.md)运行 mac-release。
+
+- 指定文件后，身份查询和 codesign 使用同一个路径，按完整名称选出唯一的有效证书指纹。文件不可用、身份缺失或重复时停止，不自动改用个人钥匙串。在同一次构建中检查文件归属、权限、设备号和文件编号。安装确认时再次核对。它不能检测所有原地内容变更，仍需使用受信的构建目录和用户。
+- 预检不会签名。找到身份无法证明锁屏时可无交互使用私钥。工具不解锁钥匙串，不修改默认钥匙串、搜索列表或访问控制。系统仍负责证书信任、私钥授权和时间戳服务。应用自身的钥匙串权限和公证配置保持独立。
+- 这项设置适用于 mac-release、ios、ios-check、ios-install 和对应的签名预检。Mac 临时签名预览和模拟器不需要它。结束后运行 `unset DEVKEY_SIGNING_KEYCHAIN`，后续命令将使用系统原有的身份搜索范围。空字符串会按无效路径拒绝。
+
+### 签名时卡住或失败
+
+xtask 直接发起的每个 codesign 签名步骤在等待约 15 秒后提示检查原会话。如果进程仍在运行，5 分钟后停止该次签名，不自动重试。此时不要使用本轮构建目录里的中间文件。超时仅针对签名步骤，编译、证书查询和公证等流程有各自的行为。
+
+| 现象 | 建议核对 |
+| --- | --- |
+| requires user interaction | 在[原用户桌面](remote-desktop.md)检查是否有待确认的私钥访问请求。先核实请求程序、证书和目标。SSH 或后台进程可能无法显示提示 |
+| cannot locate 或 no matching valid signing identity | 核对所选钥匙串、配套私钥、证书有效期和完整身份名称 |
+| certificate trust 或 errSecInternalComponent | 检查证书链、时间和私钥权限。单凭 errSecInternalComponent 无法判断钥匙串是否锁定 |
+| timestamp service 或 timed out | 先检查原桌面，再排查代理、VPN 和时间戳服务连通性。保留发布签名要求 |
+| signing keychain changed | 确认构建期间是否更换了钥匙串文件，核实后从预检开始重建 |
+
+先在机器旁用开发证书和低风险项目验证一次签名。记录同一用户、同一启动方式在锁屏前后的结果，核对失败时没有继续安装。不要为了测试而提交公证或分发。devkey-lock-check status 只报告默认文件钥匙串，不能代表此处另外选择的文件。
+
 ## Mac 预览
 
 mac 模式生成仅供本机测试的 ad hoc 签名 DevKey.app 和 DevKey.zip。每次构建写入新的 dist 子目录，失败时目录内可能有未签名的中间文件，仅使用成功退出时打印的路径。打包程序检查 plist、ARM64 架构、内嵌 CLI 和主应用签名。它不会安装守护进程，也不申请管理员权限。
@@ -144,7 +176,7 @@ cargo fetch --locked --manifest-path xtask/Cargo.toml
 python3 -I checks/ios-install.py
 ```
 
-[安装流程测试](../checks/ios-install.py)在独立临时目录编译 Rust 安装模块的测试副本。用[虚构的外部工具响应](../checks/fixtures/iphone-tools.py)替换 Xcode、签名及打包命令，直接调用安装流程，不调用正式的命令行入口。16 个场景检查开发包编号预置、归档后缺失、确认期间变化、操作顺序、申请取消、选错设备、确认期间换机或掉线、描述文件和应用被替换、回执不符、工具出错和脱敏。只有模拟提交已发生的场景才允许一次安装调用。测试不使用证书、手机或真实 IPA，不能证明特定 Xcode 版本会返回符合预期的设备和安装信息。
+[安装流程测试](../checks/ios-install.py)在独立临时目录编译 Rust 安装模块的测试副本。用[虚构的外部工具响应](../checks/fixtures/iphone-tools.py)替换 Xcode、签名及打包命令，直接调用安装流程，不调用正式的命令行入口。21 个场景检查独立钥匙串选择、缺少身份、需要交互、签名前及确认期间换文件、开发包编号预置、归档后缺失、确认期间变化、操作顺序、申请取消、选错设备、确认期间换机或掉线、描述文件和应用被替换、回执不符、工具出错和脱敏。只有模拟提交已发生的场景才允许一次安装调用。测试不使用证书、手机或真实 IPA，不能证明特定 Xcode 版本会返回符合预期的设备和安装信息。
 
 #### 打包与安装
 
