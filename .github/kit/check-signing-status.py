@@ -40,6 +40,32 @@ def check(selected, expected):
     print("Verified signing-status", expected)
 
 
+def check_release(path, locked):
+    # Use the same disposable empty keychain. No build, codesign invocation,
+    # developer certificate or access to an existing signing key is required.
+    team = "TESTTEAM01"
+    env = dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path), DEVKEY_APPLE_TEAM_ID=team,
+               DEVKEY_MAC_IDENTITY=f"Developer ID Application: PRIVATE_FIXTURE ({team})")
+    before = settings()
+    result = subprocess.run([binary, "preflight", "release"], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=90)
+    assert result.returncode == 2 and not result.stderr
+    assert all(secret not in result.stdout for secret in (b"PRIVATE_FIXTURE", team.encode(), os.fsencode(path)))
+    report = json.loads(result.stdout)
+    assert report["target"] == "release" and report["passed"] is False and "next" not in report
+    checks = {row["check"]: row for row in report["checks"]}
+    assert checks["team"]["passed"] is True
+    assert checks["signing-keychain"]["passed"] == (not locked)
+    if locked:
+        assert "已锁定" in checks["signing-keychain"]["action"]
+        assert "developer-id" not in checks
+    else:
+        assert checks["developer-id"]["passed"] is False
+        assert "DEVKEY_MAC_IDENTITY" in checks["developer-id"]["action"]
+    assert settings() == before, "release preflight changed default or search list"
+    print("Verified release preflight with", "locked" if locked else "unlocked empty", "keychain")
+
+
 def check_codex(path, expected):
     before = settings()
     script = Path(__file__).with_name("check-desktop-mcp.py")
@@ -62,8 +88,10 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         path.chmod(0o600)
         security("unlock-keychain", "-p", password, str(path))
         check(path, "unlocked")
+        check_release(path, locked=False)
         security("lock-keychain", str(path))
         check(path, "locked")
+        check_release(path, locked=True)
         check_codex(path, "locked")
         check(path, "locked")
         security("unlock-keychain", "-p", password, str(path))

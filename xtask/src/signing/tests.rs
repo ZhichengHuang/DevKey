@@ -195,3 +195,64 @@ fn keychain_read_checks_the_selected_file_on_both_sides_and_skips_search_list() 
     assert!(chain.state(|_| panic!()).is_err());
     Ok(())
 }
+
+#[test]
+fn signing_queries_require_complete_bounded_output_and_hide_private_data() -> Result<()> {
+    let run = |script: &str, task| {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        capture(&mut cmd, task, Duration::from_secs(8))
+    };
+    for task in [Task::Identities, Task::Profile] {
+        let bytes = run(
+            "if read -r secret; then exit 3; fi; printf '%100000s' PRIVATE >&2; printf '%100000s' OK",
+            task,
+        )?;
+        assert_eq!(bytes.len(), 100000);
+        assert!(bytes.ends_with(b"OK"));
+        let err = run("echo PRIVATE >&2; echo PRIVATE; exit 1", task).unwrap_err();
+        assert!(!format!("{err:#}").contains("PRIVATE"));
+        assert!(err.to_string().contains(if task == Task::Identities {
+            "signing identities"
+        } else {
+            "provisioning profile"
+        }));
+    }
+    // Reaching the boundary is valid, returning a truncated success is not.
+    let exact = run("printf '%1048576s' OK", Task::Identities)?;
+    assert_eq!(exact.len(), IDENTITY_BYTES);
+    assert!(exact.ends_with(b"OK"));
+    let err = run("echo PRIVATE; printf '%1048576s' tail", Task::Identities).unwrap_err();
+    assert!(err.to_string().contains("output limit"));
+    assert!(!format!("{err:#}").contains("PRIVATE"));
+    Ok(())
+}
+
+#[test]
+fn signing_query_timeout_reaps_once_even_with_a_valid_prefix_or_closed_pipe() -> Result<()> {
+    let fixture = Fixture::new();
+    for (task, script, expected) in [
+        (
+            Task::Identities,
+            "echo once >> identities; echo PRIVATE; exec /bin/sleep 30",
+            "identity lookup timed out",
+        ),
+        (
+            Task::Profile,
+            "echo once >> profile; echo PRIVATE; exec 1>&-; exec /bin/sleep 30",
+            "profile decoding timed out",
+        ),
+    ] {
+        let mut blocked = Command::new("/bin/sh");
+        blocked.current_dir(&fixture.0).args(["-c", script]);
+        let start = Instant::now();
+        let err = capture(&mut blocked, task, Duration::from_secs(1)).unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(err.to_string().contains(expected));
+        assert!(!format!("{err:#}").contains("PRIVATE"));
+    }
+    for file in ["identities", "profile"] {
+        assert_eq!(fs::read(fixture.0.join(file))?, b"once\n");
+    }
+    Ok(())
+}

@@ -12,7 +12,6 @@ use std::{
     time::SystemTime,
 };
 
-const SECURITY: &str = "/usr/bin/security";
 const SIGN: &str = "/usr/bin/codesign";
 const APP_ID: &str = "application-identifier";
 const TEAM: &str = "com.apple.developer.team-identifier";
@@ -262,8 +261,7 @@ impl Device {
             "use a provisioning profile outside the repository"
         );
         let profile = fs::read(&path)?;
-        let xml = output(Command::new(SECURITY).args(["cms", "-D", "-i"]).arg(&path))
-            .context("cannot decode provisioning profile")?;
+        let xml = crate::signing::decode_profile(&path)?;
         ensure!(
             profile == fs::read(&path)?,
             "profile changed during preflight"
@@ -287,13 +285,11 @@ impl Device {
             plan,
         })
     }
-    // Preflight reports only a boolean, without exporting local profile data.
-    pub(crate) fn development_ready(root: &Path) -> bool {
-        Self::load(root).is_ok_and(|device| {
-            device.plan.kind == "development"
-                && device.settings.team.is_some()
-                && device.settings.device.is_some()
-        })
+    pub(crate) fn development_ready(root: &Path) -> Result<bool> {
+        let device = Self::load(root)?;
+        Ok(device.plan.kind == "development"
+            && device.settings.team.is_some()
+            && device.settings.device.is_some())
     }
     pub fn check(root: &Path) -> Result<Self> {
         let device = Self::load(root)?;

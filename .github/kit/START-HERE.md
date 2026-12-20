@@ -274,6 +274,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 普通共享不发送通知。需要在 Mac 锁屏时接收一次通用提醒，可先按 source/docs/alerts.md 登记审批提醒。在目标 Mac 选择「共享 15 分钟并允许一次提醒」，在 iPhone 的「连接设置」点「本次共享锁屏时提醒一次」。请在锁屏前完成两端确认。收到后手动刷新并核对目标机，实际送达待真机验收。
 
+xtask 查询身份和解析 iPhone 描述文件各限 30 秒。所选钥匙串在查询结束时已锁定会停止打包。按 source/docs/apple.md 的「签名时卡住或失败」检查后再启动新构建。
+
 排查锁屏期间签名中断时，先在目标 Mac 的私人终端运行同版本工具包中的 `./devkey-lock-check observe-signing 10`，根据提示由本人锁屏，约 15 秒后解锁原会话。工具只比较三个时点的文件锁定状态。选择独立文件和解释读数请见 source/docs/remote-desktop.md。
 
 需要 Codex 等候本人解锁时，可按 source/docs/remote-desktop.md 接入可选的 devkey_desktop，先查询再等待，工具不会控制桌面。打包或屏幕共享测试中断时，在目标 Mac 使用同版本工具包中的 `./devkey-lock-check status` 分开核对桌面和默认文件钥匙串。已暂停的测试可用 `./devkey-lock-check wait-clear 300` 等候本人解锁，再手动核对原窗口。源码构建和真机验收步骤见 source/docs/remote-desktop.md。

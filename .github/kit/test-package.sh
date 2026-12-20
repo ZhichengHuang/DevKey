@@ -44,11 +44,14 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       keychain_read_checks_the_selected_file_on_both_sides_and_skips_search_list \
       no_fallback_on_missing_shared_or_replaced_keychain \
       diagnostic_classes_do_not_expose_keys_or_assume_a_locked_screen \
+      signing_queries_require_complete_bounded_output_and_hide_private_data \
+      signing_query_timeout_reaps_once_even_with_a_valid_prefix_or_closed_pipe \
       signing_process_reaps_on_timeout_and_never_retries_or_echoes_stderr; do
     grep -Fxq "test signing::tests::$check ... ok" "$work/tests.log"
   done
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
-  for check in chain-ok chain-initial-lock chain-unknown chain-relock chain-locked chain-swap chain-absent chain-changed; do
+  for check in chain-ok chain-query-lock chain-slow-profile chain-slow-identity \
+      chain-large-identity chain-duplicate-identity chain-initial-lock chain-unknown chain-relock chain-locked chain-swap chain-absent chain-changed; do
     grep -Fxq "$check passed" "$work/ios-install.log"
   done
   for crate in devkey devkey/desktop phone cloud gateway edge deploy deploy/admin deploy/tunnel deploy/catalog deploy/pools deploy/review deploy/grant deploy/stream; do
@@ -60,6 +63,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   for check in preflight::tests::require_one_available_physical_iphone_with_exact_identifier \
       preflight::tests::simulator_requires_available_iphone_type_and_ios_runtime \
       preflight::tests::checks_each_target_independently_without_disclosing_device_data \
+      preflight::tests::signing_query_hints_are_typed_and_never_publish_tool_text \
       preflight::tests::selected_keychain_blocks_identity_checks_only_for_signed_targets \
       preflight::tests::toolchain_versions_match_build_inputs \
       distribution::installed::tests::bundle_digest_pins_exact_release_bytes_and_ignores_copy_metadata \

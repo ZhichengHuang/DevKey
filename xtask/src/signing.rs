@@ -25,9 +25,7 @@ impl Keychain {
     fn ready(&self) -> Result<()> {
         match self.inspect()? {
             State::NotSelected | State::Unlocked => Ok(()),
-            State::Locked => bail!(
-                "selected signing keychain is locked. Unlock it in Keychain Access as the build user, then repeat preflight."
-            ),
+            State::Locked => bail!(QueryIssue::Locked),
             State::Invalid | State::Unavailable => bail!(
                 "cannot verify selected signing keychain status. Check the file and build user in Keychain Access, then repeat preflight."
             ),
@@ -45,16 +43,11 @@ impl Keychain {
 
     pub(crate) fn identity(&self, label: &str) -> Result<String> {
         self.ready()?;
-        let out = clean(&mut self.lookup())
-            .output()
-            .context("cannot query signing identities")?;
-        ensure!(
-            out.status.success(),
-            "cannot query signing identities. Check the selected keychain in the original build session."
-        );
-        self.check()?;
+        let out = capture(&mut self.lookup(), Task::Identities, QUERY_LIMIT)?;
+        // File identity alone cannot detect a relock during the query.
+        self.ready()?;
         select_identity(
-            std::str::from_utf8(&out.stdout)
+            std::str::from_utf8(&out)
                 .ok()
                 .context("invalid identity listing")?,
             label,
@@ -137,67 +130,187 @@ fn diagnostic(raw: &[u8]) -> &'static str {
     }
 }
 
+const QUERY_LIMIT: Duration = Duration::from_secs(30);
+const IDENTITY_BYTES: usize = 1024 * 1024;
+const PROFILE_BYTES: usize = 32 * 1024 * 1024;
+
+// Only these typed failures can specialize a public preflight action.
+// Never classify by searching a path, certificate label or subprocess log.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum QueryIssue {
+    Locked,
+    IdentityTimeout,
+    ProfileTimeout,
+    Oversize,
+    Incomplete,
+}
+
+impl std::fmt::Display for QueryIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Locked => "selected signing keychain is locked. Unlock it in Keychain Access as the build user, then repeat preflight.",
+            Self::IdentityTimeout => "signing identity lookup timed out. Check the original build user's keychain session before repeating preflight.",
+            Self::ProfileTimeout => "provisioning profile decoding timed out. Check the local profile and Apple security tools before repeating preflight.",
+            Self::Oversize => "Apple signing query exceeded output limit",
+            Self::Incomplete => "incomplete Apple signing query output",
+        })
+    }
+}
+impl std::error::Error for QueryIssue {}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Task {
+    Identities,
+    Profile,
+    Sign,
+}
+
+impl Task {
+    fn maximum(self) -> usize {
+        match self {
+            Self::Identities => IDENTITY_BYTES,
+            Self::Profile => PROFILE_BYTES,
+            Self::Sign => 65536,
+        }
+    }
+
+    fn timeout(self) -> anyhow::Error {
+        match self {
+            Self::Identities => QueryIssue::IdentityTimeout.into(),
+            Self::Profile => QueryIssue::ProfileTimeout.into(),
+            Self::Sign => anyhow::anyhow!(TIMEOUT),
+        }
+    }
+}
+
+pub(crate) fn decode_profile(path: &Path) -> Result<Vec<u8>> {
+    capture(
+        Command::new("/usr/bin/security")
+            .args(["cms", "-D", "-i"])
+            .arg(path),
+        Task::Profile,
+        QUERY_LIMIT,
+    )
+}
+
 fn execute(cmd: &mut Command, limit: Duration) -> Result<()> {
+    capture(cmd, Task::Sign, limit).map(|_| ())
+}
+
+// Each task needs exactly one stream. Do not let the other stream fill
+// a pipe or inherit the terminal. Never parse a prefix of a lookup result:
+// a second matching signing identity could follow it.
+fn capture(cmd: &mut Command, task: Task, limit: Duration) -> Result<Vec<u8>> {
     let start = Instant::now();
-    let mut child = clean(cmd)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("start codesign")?;
+    let cmd = clean(cmd);
+    if task == Task::Sign {
+        cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+    } else {
+        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+    }
+    let mut child = cmd.spawn().context("cannot start Apple signing tool")?;
     let mut message = Vec::new();
-    let result = poll(&mut child, start, limit, &mut message);
+    let result = if task == Task::Sign {
+        child
+            .stderr
+            .take()
+            .context("missing codesign diagnostics")
+            .and_then(|pipe| poll(&mut child, pipe, task, start, limit, &mut message))
+    } else {
+        child
+            .stdout
+            .take()
+            .context("missing Apple tool output")
+            .and_then(|pipe| poll(&mut child, pipe, task, start, limit, &mut message))
+    };
     if result.is_err() {
-        // Never retry a signing operation or leave it running after timeout.
         let _ = child.kill();
         let _ = child.wait();
     }
     let status = result?;
-    ensure!(status.success(), "{} ({status})", diagnostic(&message));
-    Ok(())
+    if !status.success() {
+        match task {
+            Task::Identities => bail!(
+                "cannot query signing identities. Check the selected keychain in the original build session."
+            ),
+            Task::Profile => bail!("cannot decode provisioning profile"),
+            Task::Sign => bail!("{} ({status})", diagnostic(&message)),
+        }
+    }
+    Ok(message)
 }
 
 fn poll(
     child: &mut Child,
+    mut pipe: impl Read + AsRawFd,
+    task: Task,
     start: Instant,
     limit: Duration,
     message: &mut Vec<u8>,
 ) -> Result<ExitStatus> {
-    let mut pipe = child
-        .stderr
-        .take()
-        .context("missing codesign diagnostics")?;
     let fd = pipe.as_raw_fd();
     // SAFETY: the pipe is owned here for the entire call. Only the read
     // end is changed. Never wait for EOF from a lingering descendant.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     ensure!(
         flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } != -1,
-        "cannot monitor codesign"
+        "cannot monitor Apple signing tool"
     );
     let mut warned = false;
+    let mut buffer = [0; 4096];
     loop {
-        let status = child.try_wait().context("check codesign")?;
-        // A bounded batch keeps timeouts effective even with a noisy child.
-        let mut buffer = [0; 4096];
-        for _ in 0..16 {
-            match pipe.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => message.extend_from_slice(&buffer[..n.min(65536 - message.len())]),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => bail!("cannot read codesign diagnostics"),
-            }
-        }
-        if let Some(status) = status {
-            return Ok(status);
-        }
         let elapsed = start.elapsed();
-        ensure!(elapsed < limit, TIMEOUT);
+        ensure!(elapsed < limit, task.timeout());
         if !warned && elapsed >= Duration::from_secs(15) {
             warned = true;
-            eprintln!("{WAITING}");
+            eprintln!(
+                "{}",
+                match task {
+                    Task::Sign => WAITING,
+                    Task::Identities =>
+                        "Still waiting for signing identity lookup. Check the original Mac session.",
+                    Task::Profile => "Still waiting for provisioning profile decoding.",
+                }
+            );
         }
-        thread::sleep(Duration::from_millis(50).min(limit - elapsed));
+        let status = child.try_wait().context("check Apple signing tool")?;
+        match pipe.read(&mut buffer) {
+            Ok(0) => {
+                if let Some(status) = status {
+                    return Ok(status);
+                }
+            }
+            Ok(n) => {
+                let remaining = task.maximum() - message.len();
+                ensure!(task == Task::Sign || n <= remaining, QueryIssue::Oversize);
+                message.extend_from_slice(&buffer[..n.min(remaining)]);
+                continue;
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if let Some(status) = status {
+                    ensure!(task == Task::Sign, QueryIssue::Incomplete);
+                    return Ok(status);
+                }
+                // Wait for readable data without charging every pipe-sized
+                // fragment a fixed sleep. Check the deadline again on wake.
+                let mut descriptor = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let ms = (limit - elapsed).as_millis().min(50) as libc::c_int;
+                // SAFETY: one initialized descriptor, owned pipe still open.
+                if unsafe { libc::poll(&mut descriptor, 1, ms) } < 0
+                    && std::io::Error::last_os_error().kind() != ErrorKind::Interrupted
+                {
+                    bail!("cannot wait for Apple signing tool");
+                }
+                continue;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => bail!("cannot read Apple signing tool output"),
+        }
+        thread::sleep(Duration::from_millis(10).min(limit - elapsed));
     }
 }
 

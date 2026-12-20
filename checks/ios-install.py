@@ -38,7 +38,7 @@ def build(checkout, tmp):
         mock = tools / command
         mock.write_text("#!" + sys.executable + " -I\n" + FAKE)
         mock.chmod(0o700)
-    # Replace only the OS metadata reader and external tool paths. Production
+    # Stub the OS metadata reader and external tool paths. Production
     # has no flag or environment switch for supplying status readings.
     (source / "signing").mkdir()
     (source / "signing/status.rs").write_text(r"""
@@ -46,6 +46,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
     let base = file.path.parent().unwrap();
     match base.file_name().unwrap().to_str().unwrap() {
         "chain-initial-lock" => Some(false),
+        "chain-query-lock" => Some(!base.join("locked").exists()),
         "chain-unknown" => None,
         "chain-relock" => Some(!base.join("events").exists() ||
             !std::fs::read_to_string(base.join("events")).unwrap().contains("package")),
@@ -71,6 +72,12 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         text = (src / name).read_text()
         for exe in ["security", "xcrun", "codesign", "lipo", "ditto"]:
             text = text.replace('"/usr/bin/' + exe + '"', json.dumps(str(tools / exe)))
+        if name == "signing.rs":
+            # Shorten the deadline in this isolated copy only. There is
+            # no production override and no change to the poll loop.
+            limit = "const QUERY_LIMIT: Duration = Duration::from_secs(30);"
+            assert text.count(limit) == 1
+            text = text.replace(limit, limit.replace("(30)", "(3)"))
         if name in ("ios.rs", "ios/install.rs", "signing.rs"):
             assert '"/usr/bin/' not in text or (
                 "/usr/bin/id" in text and text.count('"/usr/bin/') == 1
@@ -106,6 +113,15 @@ fn main()->Result<()> {
         check=True,
     )
     return target / "debug" / "devkey-xtask", tools
+
+
+QUERY_FAILURES = {
+    "chain-query-lock": b"signing keychain is locked",
+    "chain-slow-profile": b"profile decoding timed out",
+    "chain-slow-identity": b"identity lookup timed out",
+    "chain-large-identity": b"query exceeded output limit",
+    "chain-duplicate-identity": b"ambiguous signing identity",
+}
 
 
 def check(exe, tools, tmp, name, seen):
@@ -161,7 +177,7 @@ def check(exe, tools, tmp, name, seen):
         stderr=subprocess.PIPE,
     )
     try:
-        early = name in ["chain-initial-lock", "chain-relock", "chain-unknown", "chain-locked", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
+        early = name in QUERY_FAILURES or name in ["chain-initial-lock", "chain-relock", "chain-unknown", "chain-locked", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
         assert select.select([proc.stderr], [], [], 15)[0], "test coordinator did not reach prompt"
         first = proc.stderr.readline()
         if not early:
@@ -203,6 +219,7 @@ def check(exe, tools, tmp, name, seen):
             "install",
         ]
         expected = {
+            **dict.fromkeys(QUERY_FAILURES, 0),
             "chain-absent": 0,
             "chain-initial-lock": 0,
             "chain-unknown": 0,
@@ -229,6 +246,11 @@ def check(exe, tools, tmp, name, seen):
             assert not (base / "build" / "candidate.ipa").exists()
             message = b"cannot verify selected" if name == "chain-unknown" else b"signing keychain is locked"
             assert message in err
+        if name in QUERY_FAILURES:
+            assert QUERY_FAILURES[name] in err, (name, err)
+            queries = (base / "queries").read_text().splitlines()
+            assert queries == (["cms"] if name == "chain-slow-profile" else ["cms", "find-identity"])
+            assert not any((base / "build").iterdir())
         if name == "chain-locked":
             assert b"requires user interaction" in err and b"errSecInteractionNotAllowed" not in err
             assert not (base / "build"/ "candidate.ipa").exists()
@@ -266,6 +288,7 @@ if __name__ == "__main__":
         cases = [
             "ok",
             "chain-ok",
+            *QUERY_FAILURES,
             "chain-initial-lock",
             "chain-unknown",
             "chain-relock",

@@ -86,7 +86,7 @@ fn checks_each_target_independently_without_disclosing_device_data() -> Result<(
         let mut calls = Vec::new();
         let ok = report(target, true, State::NotSelected, |id| {
             calls.push(id.to_owned());
-            id != "connected" || connected(&json!([phone()]).to_string(), TARGET)
+            Ok(id != "connected" || connected(&json!([phone()]).to_string(), TARGET))
         })?;
         assert_eq!(ok["passed"], true);
         assert_eq!(ok["next"], next);
@@ -102,7 +102,7 @@ fn checks_each_target_independently_without_disclosing_device_data() -> Result<(
             assert!(!text.contains(hidden));
         }
         for failed in &required {
-            let blocked = report(target, true, State::NotSelected, |c| c != *failed)?;
+            let blocked = report(target, true, State::NotSelected, |c| Ok(c != *failed))?;
             assert_eq!(blocked["passed"], false);
             assert!(blocked.get("next").is_none());
             let errors = blocked["checks"]
@@ -163,7 +163,7 @@ fn selected_keychain_blocks_identity_checks_only_for_signed_targets() -> Result<
             let mut identity = false;
             let result = report(target, true, state, |id| {
                 identity |= matches!(id, "development" | "developer-id");
-                true
+                Ok(true)
             })?;
             let signed = matches!(target, "iphone" | "release");
             let passes = !signed || state == State::Unlocked;
@@ -180,6 +180,51 @@ fn selected_keychain_blocks_identity_checks_only_for_signed_targets() -> Result<
                 let message = entry.unwrap()["action"].as_str().unwrap();
                 assert_eq!(message.contains("已锁定"), state == State::Locked);
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn signing_query_hints_are_typed_and_never_publish_tool_text() -> Result<()> {
+    for (target, id) in [("release", "developer-id"), ("iphone", "development")] {
+        for (cause, expected) in [
+            (Some(QueryIssue::Locked), "已锁定"),
+            (Some(QueryIssue::IdentityTimeout), "身份查询超时"),
+            (Some(QueryIssue::ProfileTimeout), "描述文件解析超时"),
+            (Some(QueryIssue::Oversize), "输出超限"),
+            (Some(QueryIssue::Incomplete), "输出不完整"),
+            (
+                None,
+                if target == "release" {
+                    "DEVKEY_MAC_IDENTITY"
+                } else {
+                    "DEVKEY_IOS_PROFILE"
+                },
+            ),
+        ] {
+            let report = report(target, true, State::Unlocked, |check| {
+                if check != id {
+                    return Ok(true);
+                }
+                let raw = "PRIVATE_TEST signing identity lookup timed out /Users/private-test";
+                Err(match cause {
+                    Some(issue) => anyhow::Error::new(issue).context(raw),
+                    None => anyhow::anyhow!(raw),
+                })
+            })?;
+            assert_eq!(report["passed"], false);
+            assert!(report.get("next").is_none());
+            let failed = report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["check"] == id)
+                .unwrap();
+            assert_eq!(failed["passed"], false);
+            assert!(failed["action"].as_str().unwrap().contains(expected));
+            assert!(!report.to_string().contains("PRIVATE_TEST"));
+            assert!(!report.to_string().contains("/Users/"));
         }
     }
     Ok(())

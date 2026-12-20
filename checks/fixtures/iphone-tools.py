@@ -7,6 +7,7 @@ import plistlib
 import json
 import shutil
 import hashlib
+import time
 
 base = Path(os.environ["TRIAL"])
 case = base.name
@@ -27,16 +28,33 @@ def event(tag):
 
 
 if exe == "security":
+    assert not any(k.startswith("DEVKEY_") for k in os.environ)
+    assert sys.stdin.buffer.read(1) == b""
+    with open(base / "queries", "a") as log:
+        print(args[0], file=log)
     if args[0] == "cms":
         assert args[-1] == str(base / "stub.mobileprovision")
         sys.stdout.buffer.write((base / "stub.mobileprovision").read_bytes())
+        if case == "chain-slow-profile":
+            sys.stdout.flush()
+            os.close(1)
+            time.sleep(30)
     else:
-        assert not any(k.startswith("DEVKEY_") for k in os.environ)
         assert case not in ("chain-initial-lock", "chain-unknown")
         assert args == ["find-identity", "-v", "-p", "codesigning"] + ([str(chain)] if selected else [])
         if case == "chain-absent":
             sys.exit(0)
         print("  1) " + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
+        if case == "chain-query-lock":
+            (base / "locked").touch()
+        if case == "chain-slow-identity":
+            sys.stdout.flush()
+            time.sleep(30)
+        if case == "chain-large-identity":
+            print("X" * 1048576)
+        if case == "chain-duplicate-identity":
+            print("X" * 100000)
+            print('  2) ' + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
 elif exe == "nsh":
     assert args[:5] == ["package", "--target", "ios", "--id", bundle]
     assert not any(
@@ -72,7 +90,6 @@ elif exe == "lipo":
     assert args[-2:] == ["-verify_arch", "arm64"]
 elif exe == "codesign":
     if args[0] == "--force":
-        assert not any(k.startswith("DEVKEY_") for k in os.environ)
         assert args[:3] == ["--force", "--sign", hashlib.sha1(leaf).hexdigest().upper()]
         assert args[3:-2] == (["--keychain", str(chain)] if selected else []) + [
             "--generate-entitlement-der", "--entitlements"
