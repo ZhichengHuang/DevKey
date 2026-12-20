@@ -12,9 +12,9 @@ const TIMEOUT: &str = "等待已超时，请保持测试暂停并检查原桌面
 const BASELINE: &str = "未观察到明确的初始锁屏标志，请人工核对桌面。";
 const CLOCK: &str = "无法核对等待时间。";
 
-type Sample = Option<(u32, bool)>;
+pub(super) type Sample = Option<(u32, bool)>;
 
-fn operator() -> Result<u32, &'static str> {
+pub(super) fn operator() -> Result<u32, &'static str> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err("此工具需要 Apple Silicon Mac。");
     }
@@ -27,7 +27,7 @@ fn operator() -> Result<u32, &'static str> {
 }
 
 #[cfg(target_os = "macos")]
-fn default_keychain() -> Option<bool> {
+pub(super) fn default_keychain() -> Option<bool> {
     use security_framework::os::macos::keychain::SecKeychain;
     #[link(name = "Security", kind = "framework")]
     unsafe extern "C" {
@@ -43,11 +43,11 @@ fn default_keychain() -> Option<bool> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn default_keychain() -> Option<bool> {
+pub(super) fn default_keychain() -> Option<bool> {
     None
 }
 
-fn snapshot(before: Sample, unlocked: Option<bool>, after: Sample) -> Value {
+pub(super) fn snapshot(before: Sample, unlocked: Option<bool>, after: Sample) -> Value {
     let screen = match after {
         Some((_, true)) if before == after => "locked",
         Some((_, false)) if before == after => "noLockSignal",
@@ -71,46 +71,73 @@ pub(super) fn status() -> Result<(), &'static str> {
 
 // Time brackets include every OS query. Do not carry a partial clear
 // interval across a re-lock, a sleep gap or an audit session change.
+pub(super) struct Tracker {
+    deadline: Duration,
+    last_start: Duration,
+    last_end: Duration,
+    session: Option<u32>,
+    clear: Option<Duration>,
+}
+
+impl Tracker {
+    pub(super) fn new(limit: Duration, start: Option<Duration>) -> Result<Self, &'static str> {
+        let start = start.ok_or(CLOCK)?;
+        Ok(Self {
+            deadline: start.checked_add(limit).ok_or(CLOCK)?,
+            last_start: start,
+            last_end: start,
+            session: None,
+            clear: None,
+        })
+    }
+
+    // Some(delay) requests another sample. None means stable absence of
+    // the lock signal, never permission to send input to this desktop.
+    pub(super) fn poll(
+        &mut self,
+        mut now: impl FnMut() -> Option<Duration>,
+        mut sample: impl FnMut() -> Sample,
+    ) -> Result<Option<Duration>, &'static str> {
+        let begin = now().ok_or(CLOCK)?;
+        if begin >= self.deadline {
+            return Err(TIMEOUT);
+        }
+        let (id, locked) = sample().ok_or(LOST)?;
+        let end = now().ok_or(CLOCK)?;
+        if end >= self.deadline {
+            return Err(TIMEOUT);
+        }
+        if begin < self.last_end || end < begin || end.saturating_sub(self.last_start) > GAP {
+            return Err(LOST);
+        }
+        if self.session.is_none() && !locked {
+            return Err(BASELINE);
+        }
+        if *self.session.get_or_insert(id) != id {
+            return Err(LOST);
+        }
+        if locked {
+            self.clear = None;
+        } else if begin.saturating_sub(*self.clear.get_or_insert(end)) >= STABLE {
+            return Ok(None);
+        }
+        self.last_start = begin;
+        self.last_end = end;
+        Ok(Some(POLL.min(self.deadline - end)))
+    }
+}
+
 fn track(
     limit: Duration,
     mut now: impl FnMut() -> Option<Duration>,
     mut sample: impl FnMut() -> Sample,
     mut sleep: impl FnMut(Duration),
 ) -> Result<(), &'static str> {
-    let start = now().ok_or(CLOCK)?;
-    let deadline = start.checked_add(limit).ok_or(CLOCK)?;
-    let mut last_start = start;
-    let mut last_end = start;
-    let mut session = None;
-    let mut clear = None;
-    loop {
-        let begin = now().ok_or(CLOCK)?;
-        if begin >= deadline {
-            return Err(TIMEOUT);
-        }
-        let (id, locked) = sample().ok_or(LOST)?;
-        let end = now().ok_or(CLOCK)?;
-        if end >= deadline {
-            return Err(TIMEOUT);
-        }
-        if begin < last_end || end < begin || end.saturating_sub(last_start) > GAP {
-            return Err(LOST);
-        }
-        if session.is_none() && !locked {
-            return Err(BASELINE);
-        }
-        if *session.get_or_insert(id) != id {
-            return Err(LOST);
-        }
-        if locked {
-            clear = None;
-        } else if begin.saturating_sub(*clear.get_or_insert(end)) >= STABLE {
-            return Ok(());
-        }
-        last_start = begin;
-        last_end = end;
-        sleep(POLL.min(deadline - end));
+    let mut tracker = Tracker::new(limit, now())?;
+    while let Some(delay) = tracker.poll(&mut now, &mut sample)? {
+        sleep(delay);
     }
+    Ok(())
 }
 
 pub(super) fn wait(seconds: u64) -> Result<(), &'static str> {

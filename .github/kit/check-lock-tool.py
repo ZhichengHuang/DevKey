@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert "./devkey-lock-check observe" in help_text.stdout
     assert "不会解锁" in help_text.stdout and "不能证明手机审批" in help_text.stdout
     assert "./devkey-lock-check status" in help_text.stdout and "wait-clear 300" in help_text.stdout
-    for args in [["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
+    assert "./devkey-lock-check mcp" in help_text.stdout
+    for args in [["mcp", canary], ["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
                  ["wait-clear"], ["wait-clear", "9"], ["wait-clear", "601"],
                  ["wait-clear", "+10"], ["wait-clear", "030"], [], ["unlock"], ["--system", "observe"], ["observe", canary],
                  ["--help", canary], [canary]]:

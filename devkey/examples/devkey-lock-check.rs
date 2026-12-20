@@ -1,5 +1,5 @@
 //! Standalone observer for an operator's test Mac. Deliberately separate
-//! from the app, privileged helper, Codex client and phone signing code.
+//! from the app, privileged helper, approval service and phone signing code.
 #[path = "../tests/support/checkpoint.rs"]
 mod checkpoint;
 // The standalone observer does not drive the approval checkpoints.
@@ -9,6 +9,8 @@ mod locked;
 
 use checkpoint::Checkpoint;
 use std::{ffi::OsString, process::ExitCode};
+#[path = "support/desktop.rs"]
+mod desktop;
 #[path = "support/pause.rs"]
 mod pause;
 
@@ -18,13 +20,15 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
 ./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
-后两项支持测试脚本。只有起初明确锁屏才可等待。退出后请先核对窗口，工具不会恢复操作。";
+./devkey-lock-check mcp  为本机 Codex 提供只读状态和等待，使用标准输入输出。
+只有 status 和 wait-clear 适合直接从脚本调用。只有起初明确锁屏才可等待。退出后请先核对窗口，工具不会恢复操作。";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Help,
     Observe,
     Status,
+    Mcp,
     Wait(u64),
 }
 
@@ -32,6 +36,7 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
     match args {
         [arg] if arg == "--help" => Ok(Command::Help),
         [arg] if arg == "observe" => Ok(Command::Observe),
+        [arg] if arg == "mcp" => Ok(Command::Mcp),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg, seconds] if arg == "wait-clear" => {
             if let Some(s) = seconds.to_str()
@@ -71,6 +76,7 @@ fn run() -> Result<(), &'static str> {
             println!("{HELP}");
             return Ok(());
         }
+        Command::Mcp => return desktop::run(),
         Command::Status => return pause::status(),
         Command::Wait(seconds) => return pause::wait(seconds),
         Command::Observe => terminal::require_terminal()?,
@@ -129,6 +135,7 @@ mod tests {
     }
     #[test]
     fn status_and_wait_never_accept_a_command_or_path() {
+        assert_eq!(command(&["mcp".into()]), Ok(Command::Mcp));
         assert_eq!(command(&["status".into()]), Ok(Command::Status));
         for limit in [10, 300, 600] {
             assert_eq!(
@@ -147,6 +154,7 @@ mod tests {
             vec!["wait-clear"],
             vec!["wait-clear", "30", "CANARY"],
             vec!["status", "CANARY"],
+            vec!["mcp", "CANARY"],
         ] {
             assert!(
                 !command(&args.into_iter().map(OsString::from).collect::<Vec<_>>())

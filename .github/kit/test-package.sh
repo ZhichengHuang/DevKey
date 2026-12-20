@@ -946,6 +946,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test pause::tests::independent_screen_and_keychain_reports_never_imply_readiness ... ok' "$work/lock-tool.log"
   grep -Fxq 'test pause::tests::wait_needs_initial_lock_and_stable_clear_in_the_same_session ... ok' "$work/lock-tool.log"
   grep -Fxq 'test pause::tests::timeouts_include_os_calls_and_reject_suspension_or_clock_failure ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test desktop::tests::calls_bind_the_original_console_and_never_accept_commands ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test desktop::tests::cancelled_wait_consumes_lock_and_does_not_reply_or_replay ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test desktop::tests::stable_clear_preserves_partial_ping_and_never_resumes_input ... ok' "$work/lock-tool.log"
   grep -Fxq 'test tests::status_and_wait_never_accept_a_command_or_path ... ok' "$work/lock-tool.log"
   grep -Fxq 'test tests::a_missing_baseline_never_prompts_and_failed_samples_are_private ... ok' "$work/lock-tool.log"
   cargo test --locked --offline --manifest-path devkey/Cargo.toml --example devkey-paired-check | tee "$work/paired-tool.log"
@@ -954,6 +957,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test preview::signature_must_have_one_matching_identifier_and_one_adhoc_marker ... ok' "$work/paired-tool.log"
   cargo build --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check --example devkey-paired-check
   python3 -I .github/kit/check-lock-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
+  python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
+  python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex
   python3 -I .github/kit/check-paired-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-paired-check"
   for check in locked::locked_samples_require_same_session_continuity_and_order \
       locked::locked_worker_catches_breaks_between_synchronous_samples \

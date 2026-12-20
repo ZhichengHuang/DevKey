@@ -79,6 +79,7 @@ jobs:
           python3 -I checks/plugin-cleanup.py
           PATH="$tools:$PATH" python3 -I checks/cloud-mcp.py "$RUNNER_TEMP/cli/debug/devkey-grant" --codex
           PATH="$tools:$PATH" python3 -I checks/codex-plugin.py "$RUNNER_TEMP/cli/debug/devkey"
+          echo "DEVKEY_CODEX_DIR=$tools" >> "$GITHUB_ENV"
       - name: Verify the unpacked ad hoc arm64 CLI preview
         run: bash .github/kit/mac-tools.sh
       - name: Archive the separate Mac CLI preview

@@ -38,7 +38,7 @@ cp deploy/stream/README.md "$stage/STREAM.md"
 cp LICENSE "$stage/"
 printf '%s\n' "$GITHUB_SHA" > "$stage/REVISION"
 # Test lock transitions with fixtures. After signature verification the
-# packaged status command checks metadata once without locking the runner.
+# packaged CLI and stdio server check metadata without locking the runner.
 cargo test --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" \
   --example devkey-lock-check | tee "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test locked::mac::session_dictionary_requires_explicit_typed_lock_and_console ... ok' "$RUNNER_TEMP/lock-tool.log"
@@ -47,6 +47,9 @@ grep -Fxq 'test locked::owner_check_hides_foreign_and_invalid_consoles ... ok' "
 grep -Fxq 'test pause::tests::independent_screen_and_keychain_reports_never_imply_readiness ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test pause::tests::wait_needs_initial_lock_and_stable_clear_in_the_same_session ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test pause::tests::timeouts_include_os_calls_and_reject_suspension_or_clock_failure ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::calls_bind_the_original_console_and_never_accept_commands ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::cancelled_wait_consumes_lock_and_does_not_reply_or_replay ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::stable_clear_preserves_partial_ping_and_never_resumes_input ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test tests::status_and_wait_never_accept_a_command_or_path ... ok' "$RUNNER_TEMP/lock-tool.log"
 cargo test --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-paired-check | tee "$RUNNER_TEMP/paired-tool.log"
 grep -Fxq 'test paired::preview_check_is_read_only_and_rejects_unbound_or_changed_targets ... ok' "$RUNNER_TEMP/paired-tool.log"
@@ -79,6 +82,8 @@ for tool in "${tools[@]}"; do
   grep -Fx "Identifier=dev.devkey.preview.$tool" "$RUNNER_TEMP/$tool.sign"
 done
 python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check" --runner-status
+python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check"
+PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex
 python3 -I .github/kit/check-paired-tool.py "$check/devkey-paired-check"
 python3 -I checks/tunnel.py "$check"
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I checks/pair-terminal.py

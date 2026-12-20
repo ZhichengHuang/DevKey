@@ -42,6 +42,19 @@ done
 
 两条命令都无法证明 UI 可用或签名会成功。先核对原窗口和任务进度，工具不会自动解锁或重放输入。详见同一提交的预览包 source/docs/remote-desktop.md。
 
+### 让 Codex 等候解锁
+
+在实际运行测试的 Mac 上将以下表合并到 Codex 用户配置，替换绝对路径后重启 Codex。此功能默认关闭，启用后 Codex 可见上述两项状态。
+
+```toml
+[mcp_servers.devkey_desktop]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp"]
+tool_timeout_sec = 315
+```
+
+先暂停自动输入和录制。用 get_desktop_status 传空对象检查本机。仅在 locked 时，在同一连接用 wait_for_lock_clear 传 `{"seconds":120}`，支持 10 至 300 秒。由本人通过屏幕共享解锁。超时、取消或会话变化时保持暂停，解锁后先人工核对原窗口。工具不负责停止其他进程或恢复输入。
+
 ## 只读检查 Mac 锁屏标志
 
 在 Apple Silicon 测试 Mac 本机登录，先按本页开头核对归档、架构和签名。在工具目录内打开普通用户的私人终端。请勿使用 sudo、管道或输出重定向。
