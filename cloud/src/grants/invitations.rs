@@ -31,7 +31,10 @@ fn invite_key(value: &str) -> bool {
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Change {
+    // Legacy signed requests are still understood by upgraded servers.
     Create,
+    #[serde(rename = "create_checked")]
+    CreateChecked(u32),
     Cancel,
     Revoke,
     Open,
@@ -52,15 +55,19 @@ pub struct Command {
 }
 impl Command {
     pub fn message(&self, site: &str) -> String {
-        let stop;
+        let scoped;
         let verb = match self.change {
             Change::Create => "create",
+            Change::CreateChecked(count) => {
+                scoped = format!("create-after-active-count-v1-{count}");
+                &scoped
+            }
             Change::Cancel => "cancel",
             Change::Revoke => "revoke",
             Change::Open => "open-catalog-only-300-seconds-two-issues-v1",
             Change::Stop(opened) => {
-                stop = format!("stop-catalog-only-v1-{opened}");
-                &stop
+                scoped = format!("stop-catalog-only-v1-{opened}");
+                &scoped
             }
         };
         format!(
@@ -94,6 +101,25 @@ impl Command {
             && self.ready(site, public, now)
             && signed(site, public, &self.signature, &self.message(site))
     }
+}
+
+/// Read only the number of live invitation enrollments for one catalog target.
+/// Worker and phone bind the result to the requested resource and session.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InspectActive {
+    pub active_for: String,
+    pub nonce: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveCount {
+    pub owner: String,
+    pub session_id: String,
+    pub resource: String,
+    pub nonce: String,
+    pub active: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,6 +235,14 @@ mod tests {
         assert!(!c.ready(site, &public, 1000));
         c.device.clear();
         assert!(c.ready(site, &public, 1000) && !valid(&c, 1000));
+        c.change = Change::CreateChecked(2);
+        let sig: Signature = key.sign(c.message(site).as_bytes());
+        c.signature = STANDARD.encode(sig.to_der());
+        assert!(valid(&c, 1000));
+        c.change = Change::Create;
+        assert!(!valid(&c, 1000));
+        c.change = Change::CreateChecked(1);
+        assert!(!valid(&c, 1000));
         c.invite = B64.encode([0; 32]);
         assert!(!c.ready(site, &public, 1000));
     }

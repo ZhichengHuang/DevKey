@@ -2,6 +2,7 @@
 //! secret is displayed, saved, sent to the Worker, or put in a grant.
 mod filter;
 mod history;
+mod preflight;
 mod window;
 use super::*;
 use devkey_cloud::grants::invitations::history::Page;
@@ -20,6 +21,8 @@ use nsh_core::platform::Lifecycle;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Step {
     Create,
+    Issue,
+    Back,
     Check,
     Copy,
     Cancel,
@@ -39,6 +42,7 @@ pub(super) enum Step {
 #[derive(Clone, PartialEq)]
 pub(super) struct Screen {
     overview: Overview,
+    preview: Option<preflight::Preview>,
     history: Option<Page>,
     filter: Option<Filter>,
     window: Option<Info>,
@@ -56,6 +60,9 @@ impl Screen {
             t.environment,
             t.issuer
         );
+        if let Some(preview) = &self.preview {
+            return format!("{scope}\n{}", preview.note());
+        }
         if let Some(page) = &self.history {
             let note = self.filter_note(page, site);
             return format!("{scope}\n邀请登记记录 · 仅当前目标\n{note}");
@@ -95,6 +102,9 @@ impl Screen {
     }
 
     fn permit(&self, step: Step) -> bool {
+        if self.preview.is_some() {
+            return matches!(step, Step::Close | Step::Issue | Step::Back);
+        }
         if let Some(page) = &self.history {
             let editing = matches!(self.filter, Some(Filter::Editing(_)));
             if editing {
@@ -114,6 +124,8 @@ impl Screen {
         match step {
             Step::Devices => self.code.is_none(),
             Step::More
+            | Step::Issue
+            | Step::Back
             | Step::Select(_)
             | Step::FindDevice
             | Step::ApplyFilter
@@ -154,12 +166,18 @@ fn secret() -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(buf.as_slice())))
 }
 
-fn sign(s: &Session, o: &Overview, step: Step, seed: Option<&str>) -> Result<Command> {
+fn sign(s: &Session, current: &Screen, step: Step, seed: Option<&str>) -> Result<Command> {
+    let o = &current.overview;
     let (change, invite, device) = match (step, seed, o.current.as_ref()) {
-        (Step::Create, Some(seed), _) => {
+        (Step::Issue, Some(seed), _) => {
+            let active = current
+                .preview
+                .as_ref()
+                .context("missing review")?
+                .count(s, o)?;
             let key = catalog::key(seed).context("invalid seed")?;
             (
-                Change::Create,
+                Change::CreateChecked(active),
                 URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()),
                 String::new(),
             )
@@ -234,7 +252,9 @@ fn checked(
             ensure!(
                 r.invite == c.invite
                     && match c.change {
-                        Change::Create => r.state == State::Pending && r.issued == c.issued,
+                        Change::Create => false,
+                        Change::CreateChecked(_) =>
+                            r.state == State::Pending && r.issued == c.issued,
                         Change::Cancel => r.state == State::Cancelled,
                         Change::Open | Change::Stop(_) => false,
                         Change::Revoke => r.state == State::Revoked && r.device == c.device,
@@ -260,7 +280,26 @@ fn checked(
 }
 
 impl Panel {
+    fn reset_preview(self, note: &str) {
+        self.confirm.set(None);
+        self.invitation.update(|value| {
+            if let Some(v) = value {
+                v.preview = None
+            }
+        });
+        self.info.set(note.into());
+    }
+
     pub(super) fn expire_code(self) {
+        if !self.busy.get()
+            && self.invitation.with(|s| {
+                s.as_ref()
+                    .and_then(|s| s.preview.as_ref())
+                    .is_some_and(|v| !v.live())
+            })
+        {
+            self.reset_preview("设备数量核对已过期，请重新查询。");
+        }
         if self.invitation.with(|s| {
             s.as_ref()
                 .and_then(|v| v.window.as_ref())
@@ -318,6 +357,14 @@ impl Panel {
                     return;
                 }
                 let step = match step {
+                    Step::Create => {
+                        self.inspect_active(s, current, epoch);
+                        return;
+                    }
+                    Step::Back => {
+                        self.reset_preview("已取消本次创建。");
+                        return;
+                    }
                     Step::FindDevice | Step::ApplyFilter | Step::ClearFilter => {
                         self.edit_filter(current, step);
                         return;
@@ -345,13 +392,11 @@ impl Panel {
                     }
                     _ => step,
                 };
-                if step != Step::Check && self.confirm.get() != Some(action) {
+                if !matches!(step, Step::Check | Step::Issue) && self.confirm.get() != Some(action)
+                {
                     self.confirm.set(Some(action));
                     self.info.set(
                         match step {
-                            Step::Create => {
-                                "请确认账号和目标。持码者可以登记一台长期使用的客户端。"
-                            }
                             Step::Copy => {
                                 "将覆盖本机剪贴板，最多保留 60 秒。仅粘贴到可信的私密渠道。"
                             }
@@ -377,7 +422,7 @@ impl Panel {
                 if step == Step::Check {
                     (Some(current), None, None)
                 } else {
-                    let seed = if step == Step::Create {
+                    let seed = if step == Step::Issue {
                         match secret() {
                             Ok(seed) => Some(seed),
                             Err(_) => {
@@ -388,15 +433,15 @@ impl Panel {
                     } else {
                         None
                     };
-                    let Ok(cmd) = sign(
-                        &s,
-                        &current.overview,
-                        step,
-                        seed.as_ref().map(|s| s.as_str()),
-                    ) else {
+                    let Ok(cmd) = sign(&s, &current, step, seed.as_ref().map(|s| s.as_str()))
+                    else {
                         self.info.set("未签名，请重新核对。".into());
                         return;
                     };
+                    if step == Step::Issue && !current.preview.as_ref().is_some_and(|v| v.live()) {
+                        self.reset_preview("设备数量核对已过期，未提交。请重新查询。");
+                        return;
+                    }
                     (Some(current), Some(cmd), seed)
                 }
             }
@@ -460,6 +505,7 @@ impl Panel {
                 };
                 let screen = Screen {
                     overview,
+                    preview: None,
                     filter: prior.and_then(|p| p.filter),
                     code,
                     history: None,
@@ -553,7 +599,13 @@ impl Panel {
                 self.invitation
                     .with(|v| v.as_ref().map(|x| x.label(&s.origin)).unwrap_or_default())
             }))
-            .child(control(Step::Create, "创建一次性登记码", "确认签名并创建"))
+            .child(control(
+                Step::Create,
+                "创建一次性登记码",
+                "创建一次性登记码",
+            ))
+            .child(control(Step::Back, "返回核对设备", "返回核对设备"))
+            .child(control(Step::Issue, "确认签名并创建", "确认签名并创建"))
             .child(control(Step::Copy, "复制登记码到本机", "确认覆盖剪贴板"))
             .child(control(Step::Check, "核对登记状态", "核对登记状态"))
             .child(control(Step::Cancel, "取消本次邀请", "确认签名取消邀请"))

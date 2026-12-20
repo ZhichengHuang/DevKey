@@ -2,8 +2,14 @@ use super::*;
 use crate::grants::invitations::history::{Browse, LIMIT, Page};
 use crate::grants::{
     self, Target,
-    invitations::{self, Change, Command, Lookup, Overview, Record},
+    invitations::{self, ActiveCount, Change, Command, InspectActive, Lookup, Overview, Record},
 };
+
+// Keep the preflight and INSERT predicates identical. A device can have
+// several historical invitation rows, but is counted only once.
+const ACTIVE: &str = "(SELECT COUNT(DISTINCT i.device) FROM catalog_invites i
+    JOIN devices d ON d.owner=i.owner AND d.device=i.device
+    WHERE i.owner=?1 AND i.resource=?2 AND i.state='used' AND d.revoked=0)";
 
 #[derive(Deserialize)]
 pub(super) struct Account {
@@ -36,6 +42,40 @@ pub(super) async fn handle(
         return denied();
     }
     let resource = target.resource(site);
+    if let Ok(q) = serde_json::from_slice::<InspectActive>(body) {
+        if q.active_for != resource || !grants::id(&q.nonce) {
+            return denied();
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            active: u32,
+        }
+        // No authenticated zero for a closed session or disabled account.
+        let sql = format!(
+            "SELECT {ACTIVE} AS active FROM sessions s JOIN accounts a ON s.owner=a.id
+            WHERE s.session_hash=?3 AND s.owner=?1 AND s.revoked=0 AND s.issued<=unixepoch()
+              AND s.expires>unixepoch() AND a.disabled=0"
+        );
+        let Some(row) = db
+            .prepare(&sql)
+            .bind(&[
+                a.owner.as_str().into(),
+                resource.as_str().into(),
+                hash.into(),
+            ])?
+            .first::<Row>(None)
+            .await?
+        else {
+            return denied();
+        };
+        return Response::from_json(&ActiveCount {
+            owner: a.owner,
+            session_id: session,
+            resource,
+            nonce: q.nonce,
+            active: row.active,
+        });
+    }
     if let Ok(q) = serde_json::from_slice::<grants::windows::Inspect>(body) {
         return windows::manage(env, &a, &session, &resource, hash, q, None).await;
     }
@@ -122,12 +162,18 @@ pub(super) async fn handle(
                 let q=grants::windows::Inspect{window_for:cmd.invite.clone(),device:cmd.device.clone()};
                 return windows::manage(env,&a,&session,&resource,hash,q,Some(&cmd)).await;
             },
-            Change::Create=>format!(
-                "INSERT INTO catalog_invites(owner,resource,invite,issued,expires)
-                 SELECT ?1,?2,?3,?4,?4+600 WHERE {live}
-                 AND NOT EXISTS(SELECT 1 FROM catalog_invites WHERE owner=?1 AND resource=?2
-                   AND state='pending' AND expires>unixepoch())
-                 ON CONFLICT(invite) DO NOTHING RETURNING invite"),
+            Change::Create | Change::CreateChecked(_) => {
+                let check=if let Change::CreateChecked(count)=cmd.change {
+                    args.push((count as f64).into());
+                    format!(" AND {ACTIVE}=?7")
+                } else {String::new()};
+                format!(
+                    "INSERT INTO catalog_invites(owner,resource,invite,issued,expires)
+                     SELECT ?1,?2,?3,?4,?4+600 WHERE {live}{check}
+                     AND NOT EXISTS(SELECT 1 FROM catalog_invites WHERE owner=?1 AND resource=?2
+                       AND state='pending' AND expires>unixepoch())
+                     ON CONFLICT(invite) DO NOTHING RETURNING invite")
+            },
             Change::Cancel=>format!(
                 "UPDATE catalog_invites SET state='cancelled'
                  WHERE owner=?1 AND resource=?2 AND invite=?3 AND state='pending' AND expires>unixepoch()

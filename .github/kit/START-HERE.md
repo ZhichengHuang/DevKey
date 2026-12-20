@@ -60,6 +60,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 多个项目可选用 source/docs/codex-plugin.md 中的本地插件。插件只提供操作说明，需另行绑定。安装时保留已核实的 source 目录。
 
+如果已启用手机邀请，先更新账号 Worker，再安装新版手机端。点「创建一次性登记码」先核对同一账号和目标下仍保留邀请记录的有效登记数。若是重建环境，点「返回核对设备」查原客户端。需要新增时再点「确认签名并创建」。见 source/deploy/grant/README.md 的「创建前核对已有设备」。
+
 在同名环境下管理多台云端客户端时，可按 source/deploy/grant/README.md 的「按原客户端指纹查找」核对设备。在 iPhone 的「邀请新客户端 → 查看邀请登记设备」输入独立保存的 dc1- 指纹，按页筛选，再选择设备重新核对。筛选不签名，撤销和五分钟授权仍需另行确认。
 
 可选的五分钟环境授权仅面向指定的已登记客户端。默认关闭，需独立建表、配置 GRANT_WINDOWS 名单、开启精确路径并使用实时网关。详见 source/deploy/grant/README.md。普通申请仍逐次批准。设备端查询剩余次数时需站点另开 GRANT_WINDOW_STATUS 和 POST /v1/grants/window-status。使用带原指纹的 cloud-client 命令和 window-status，或为 Codex 单独开启 --allow-window-status。查询不会消耗授权。恢复副本须移除 catalog_windows。

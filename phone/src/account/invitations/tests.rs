@@ -39,8 +39,8 @@ fn open(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> (Headless, 
         let body = std::str::from_utf8(&buf).unwrap();
         assert!(!body.contains("dk1."));
         let mut out = StubResponse::default();
-        out.status = 200;
         out.body = handler(body).into_bytes();
+        out.status = if out.body == b"DENIED\n" { 403 } else { 200 };
         reply.send(out);
     }));
     let network = Arc::new(
@@ -60,7 +60,10 @@ fn confirm(app: &mut Headless, net: &StubNetwork, start: &str, finish: &str) {
     let n = net.requests().len();
     app.press(start).unwrap();
     app.wait_for(finish).unwrap();
-    assert_eq!(net.requests().len(), n);
+    assert_eq!(
+        net.requests().len(),
+        n + usize::from(start == "创建一次性登记码")
+    );
     app.press(finish).unwrap();
 }
 
@@ -97,12 +100,80 @@ fn fixture() -> Overview {
     }
 }
 
+fn count_reply(o: &Overview, query: &str, active: u32) -> serde_json::Value {
+    let inspect: catalog::invitations::InspectActive = serde_json::from_str(query).unwrap();
+    assert!(catalog::id(&inspect.nonce));
+    assert_eq!(inspect.active_for, o.target.resource(SITE));
+    serde_json::json!({"owner":o.owner,"session_id":o.session_id,"resource":inspect.active_for,"nonce":inspect.nonce,"active":active})
+}
+
+#[test]
+fn invitation_preflight_rejects_swaps_and_never_falls_back_to_legacy_creation() {
+    for key in [
+        "owner",
+        "session_id",
+        "resource",
+        "nonce",
+        "active",
+        "legacy",
+        "extra",
+    ] {
+        let (mut app, net) = open(move |body| {
+            let o = fixture();
+            if body == "{}" {
+                return serde_json::to_string(&o).unwrap();
+            }
+            let mut reply = count_reply(&o, body, 2);
+            if key == "legacy" {
+                return serde_json::to_string(&o).unwrap();
+            }
+            reply[key] = serde_json::json!(URL_SAFE_NO_PAD.encode([1; 32]));
+            reply.to_string()
+        });
+        app.wait_for("创建一次性登记码").unwrap();
+        app.press("创建一次性登记码").unwrap();
+        app.wait_for("无法核对已有设备。请检查网络、账号和站点版本。未签名或创建登记码。")
+            .unwrap();
+        assert!(!app.shows("确认签名并创建") && !app.shows("复制登记码到本机"));
+        assert_eq!(net.requests().len(), 2);
+    }
+}
+
+#[test]
+fn invitation_preflight_requires_fresh_confirmation_and_clears_on_background() {
+    let (mut app, net) = setup(false);
+    for action in ["return", "expire", "leave"] {
+        app.wait_for("创建一次性登记码").unwrap();
+        app.press("创建一次性登记码").unwrap();
+        app.wait_for("确认签名并创建").unwrap();
+        let text = app.screen().texts().join("");
+        assert!(text.contains("登记设备 · 2 台") && text.contains("不会替换或撤销旧设备"));
+        assert!(!app.shows("复制登记码到本机") && !app.shows("查看邀请登记设备"));
+        match action {
+            "return" => app.press("返回核对设备").unwrap(),
+            "expire" => app.fast_forward(Duration::from_secs(65)).unwrap(),
+            _ => {
+                app.set_environment("leave", |e| e.lifecycle = Lifecycle::Background)
+                    .unwrap();
+                app.set_environment("return", |e| e.lifecycle = Lifecycle::Active)
+                    .unwrap();
+            }
+        }
+        assert!(!app.shows("确认签名并创建"));
+    }
+    assert_eq!(net.requests().len(), 4);
+    assert!(app.screen().clipboard().is_none());
+}
+
 fn setup(swapped: bool) -> (Headless, Arc<StubNetwork>) {
     let state = std::sync::Mutex::new(fixture());
     open(move |body| {
         let mut o = state.lock().unwrap();
+        if body.contains("active_for") {
+            return count_reply(&o, body, 2).to_string();
+        }
         if let Ok(c) = serde_json::from_str::<Command>(body) {
-            assert!(c.change == Change::Create);
+            assert!(c.change == Change::CreateChecked(2));
             o.current = Some(Record {
                 invite: if swapped {
                     o.target.issuer.clone()
@@ -147,13 +218,22 @@ fn wrong_session_origin_scope_and_expired_code_fail_closed() {
     let original = fixture();
     let prior = Screen {
         overview: original.clone(),
+        preview: None,
         history: None,
         filter: None,
         window: None,
         code: None,
     };
     let s = session();
-    let c = sign(&s, &original, Step::Create, Some(&secret().unwrap())).unwrap();
+    assert!(sign(&s, &prior, Step::Issue, Some(&secret().unwrap())).is_err());
+    let c = sign_command(
+        &s,
+        &original,
+        Change::CreateChecked(0),
+        original.target.issuer.clone(),
+        String::new(),
+    )
+    .unwrap();
     let mut ack = original;
     ack.current = Some(Record {
         invite: c.invite.clone(),
@@ -248,6 +328,17 @@ fn invitation_with_worker() {
                 assert!(app.shows("允许此设备使用五分钟"));
             }
             assert_eq!(net.requests().len(), if mode == "open" { 5 } else { 3 });
+        }
+        "stale" => {
+            app.wait_for("创建一次性登记码").unwrap();
+            app.press("创建一次性登记码").unwrap();
+            app.wait_for("确认签名并创建").unwrap();
+            assert!(app.screen().texts().join("").contains("登记设备 · 4 台"));
+            app.press("确认签名并创建").unwrap();
+            app.wait_for("未确认邀请状态。请核对站点授权，再打开邀请查询。不会自动重试。")
+                .unwrap();
+            assert!(!app.shows("复制登记码到本机") && app.screen().clipboard().is_none());
+            assert_eq!(net.requests().len(), 3);
         }
         "issue" => {
             confirm(&mut app, &net, "取消本次邀请", "确认签名取消邀请");
