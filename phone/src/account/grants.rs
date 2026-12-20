@@ -1,6 +1,8 @@
 //! Catalog approvals stay separate from Mac permissions and login proofs.
+mod link;
 mod saved;
 use super::*;
+use devkey_cloud::grants::link::CatalogLink;
 use devkey_cloud::{
     grants::{Claim, Decision, REVIEW, Receipt, ReviewStatus, client_fingerprint},
     sessions::session_id,
@@ -13,10 +15,22 @@ pub(super) enum Kind {
     Catalog,
     Paid,
     Pinned,
+    Link,
+}
+
+// A single query source, so a link can never silently become a lookup
+// for the first request, another ticket, or a paid generation.
+pub(super) enum Source {
+    Next,
+    Ticket(String),
+    Pinned(String, String),
+    Row(devkey_cloud::grants::summary::Entry),
+    Link(CatalogLink),
 }
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Lookup {
+    pub(super) kind: Kind,
     ticket: String,
     // Some("") is a required but unfilled fingerprint. Never downgrade to
     // an ordinary lookup because a value is missing or incorrectly pasted.
@@ -27,6 +41,7 @@ pub(super) struct Lookup {
 pub(super) struct Review {
     claim: Claim,
     expected_client: Option<String>,
+    link: Option<CatalogLink>,
     seen: u64,
     opened: Instant,
 }
@@ -83,6 +98,7 @@ impl Review {
         Ok(Self {
             claim,
             expected_client: None,
+            link: None,
             seen: at,
             opened: nsh_core::time::now(),
         })
@@ -115,7 +131,11 @@ impl Review {
                 && self.remaining(at) > 0
                 && self.claim.valid(&s.origin, at)
                 && self.claim.owner == s.id
-                && self.client_matches(&s.origin),
+                && self.client_matches(&s.origin)
+                && self
+                    .link
+                    .as_ref()
+                    .is_none_or(|l| l.matches(&s.origin, &self.claim, at)),
             "review expired"
         );
         let hash = session_hash(&s.origin, &s.secret).context("session")?;
@@ -179,7 +199,7 @@ impl Panel {
         self,
         epoch: u64,
         fingerprint: bool,
-        pinned: bool,
+        kind: Kind,
     ) -> impl IntoElement {
         input()
             .value(move || {
@@ -197,7 +217,9 @@ impl Panel {
             })
             .placeholder(if fingerprint {
                 "客户端指纹 dc1-…"
-            } else if pinned {
+            } else if kind == Kind::Link {
+                "模型列表查找链接"
+            } else if kind == Kind::Pinned {
                 "模型列表授权编号 cg-…"
             } else {
                 "授权编号或计费申请编号"
@@ -208,12 +230,16 @@ impl Panel {
                 }
                 self.lookup.update(|state| {
                     if let Some(form) = state
-                        && form.fingerprint.is_some() == pinned
+                        && form.kind == kind
                     {
                         if fingerprint {
                             form.fingerprint = Some(value.to_owned());
                         } else {
-                            form.ticket = value.to_owned();
+                            form.ticket = if kind == Kind::Link && value.len() > 180 {
+                                String::new()
+                            } else {
+                                value.to_owned()
+                            };
                         }
                     }
                 });
@@ -225,14 +251,7 @@ impl Panel {
             .rounded(px(10.))
     }
 
-    pub(super) fn fetch_review(
-        self,
-        s: Rc<Session>,
-        paid: bool,
-        wanted: Option<String>,
-        expected_client: Option<String>,
-        selected: Option<devkey_cloud::grants::summary::Entry>,
-    ) {
+    pub(super) fn fetch_review(self, s: Rc<Session>, paid: bool, source: Source) {
         if self.busy.get() || lifecycle() != Lifecycle::Active || s.expires <= now() {
             return;
         }
@@ -250,32 +269,54 @@ impl Panel {
         );
         self.busy.set(true);
         self.launch(async move {
+            let current = || {
+                self.epoch.get() == epoch
+                    && lifecycle() == Lifecycle::Active
+                    && self
+                        .current
+                        .with(|v| v.as_ref().is_some_and(|current| Rc::ptr_eq(current, &s)))
+            };
             let next = async {
-                let (status, body) = send(s.grant_request(paid, None, wanted.as_deref())?).await?;
+                ensure!(current(), "account view closed");
+                let wanted = match &source {
+                    Source::Next => None,
+                    Source::Ticket(id) | Source::Pinned(id, _) => Some(id.as_str()),
+                    Source::Row(row) => Some(row.ticket.as_str()),
+                    Source::Link(link) => {
+                        ensure!(
+                            !paid && link.for_account(&s.origin, &s.id, now()),
+                            "wrong catalog lookup"
+                        );
+                        Some(link.ticket())
+                    }
+                };
+                let (status, body) = send(s.grant_request(paid, None, wanted)?).await?;
                 ensure!(status == 200, "no pending catalog read");
                 let mut review = Review::load(&s, &body, now(), paid)?;
                 ensure!(
-                    wanted.as_ref().is_none_or(|id| id == &review.claim.ticket),
+                    wanted.is_none_or(|id| id == review.claim.ticket),
                     "wrong ticket"
                 );
-                ensure!(
-                    selected
-                        .as_ref()
-                        .is_none_or(|entry| entry.matches(&review.claim)),
-                    "changed entry"
-                );
-                review.expected_client = expected_client.clone();
-                ensure!(review.client_matches(&s.origin), "wrong client");
+                match &source {
+                    Source::Row(row) => ensure!(row.matches(&review.claim), "changed entry"),
+                    Source::Pinned(_, pin) => {
+                        review.expected_client = Some(pin.clone());
+                        ensure!(review.client_matches(&s.origin), "wrong client");
+                    }
+                    Source::Link(link) => {
+                        ensure!(
+                            link.matches(&s.origin, &review.claim, now()),
+                            "wrong catalog reply"
+                        );
+                        review.link = Some(link.clone());
+                    }
+                    Source::Next | Source::Ticket(_) => {}
+                }
                 Ok::<_, anyhow::Error>(review)
             }
             .await;
             self.busy.set(false);
-            if self.epoch.get() != epoch
-                || lifecycle() != Lifecycle::Active
-                || !self
-                    .current
-                    .with(|v| v.as_ref().is_some_and(|current| Rc::ptr_eq(current, &s)))
-            {
+            if !current() {
                 return;
             }
             match next {
@@ -284,13 +325,16 @@ impl Panel {
                         .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
                     self.grant.set(Some(r));
                 }
-                Err(_) if selected.is_some() => self
+                Err(_) if matches!(source, Source::Link(_)) => self.info.set(
+                    "无法核实链接对应的模型列表申请。请在原客户端核对状态，勿重复提交。".into(),
+                ),
+                Err(_) if matches!(source, Source::Row(_)) => self
                     .info
                     .set("无法核实所选申请，可能已变化或失效。请重新汇总。".into()),
-                Err(_) if expected_client.is_some() => self.info.set(
+                Err(_) if matches!(source, Source::Pinned(..)) => self.info.set(
                     "未能同时核实申请和客户端。请核对原编号、指纹、站点、设备和有效期。".into(),
                 ),
-                Err(_) if wanted.is_some() => self.info.set(
+                Err(_) if matches!(source, Source::Ticket(_)) => self.info.set(
                     "未找到匹配的待批申请。请核对本站、账号、类型、编号、有效期和服务版本。".into(),
                 ),
                 Err(_) => self.info.set(
@@ -319,12 +363,17 @@ impl Panel {
                 self.inventory.set(None);
                 self.close_review();
                 self.confirm.set(None);
-                if let Action::OpenLookup(pinned) = action {
+                if let Action::OpenLookup(kind) = action {
                     self.lookup.set(Some(Lookup {
                         ticket: String::new(),
-                        fingerprint: pinned.then(String::new),
+                        kind,
+                        fingerprint: (kind == Kind::Pinned).then(String::new),
                     }));
-                    self.info.set(format!("{}\n账号 {}", s.origin, s.id));
+                    if kind == Kind::Link {
+                        self.info.set("核对模型列表查找链接".into());
+                    } else {
+                        self.info.set(format!("{}\n账号 {}", s.origin, s.id));
+                    }
                 }
                 return;
             }
@@ -336,10 +385,16 @@ impl Panel {
             Action::NextGrant | Action::NextStream | Action::Lookup(..)
         ) {
             let paid = matches!(action, Action::NextStream | Action::Lookup(Kind::Paid, _));
-            let (wanted, expected_client) = if let Action::Lookup(kind, _) = action {
+            let source = if let Action::Lookup(kind, _) = action {
                 let Some(input) = self.lookup.get() else {
                     return;
                 };
+                if input.kind == Kind::Link || kind == Kind::Link {
+                    if input.kind == Kind::Link && kind == Kind::Link {
+                        self.find_catalog(s, &input.ticket);
+                    }
+                    return;
+                }
                 if (kind == Kind::Pinned) != input.fingerprint.is_some() {
                     return;
                 }
@@ -363,14 +418,17 @@ impl Panel {
                     self.info.set("请填写以 dc1- 开头的完整客户端指纹。".into());
                     return;
                 }
-                (Some(ticket.to_owned()), pin.map(str::to_owned))
+                match pin {
+                    Some(pin) => Source::Pinned(ticket.to_owned(), pin.to_owned()),
+                    None => Source::Ticket(ticket.to_owned()),
+                }
             } else {
                 if self.lookup.with(Option::is_some) {
                     return;
                 }
-                (None, None)
+                Source::Next
             };
-            self.fetch_review(s, paid, wanted, expected_client, None);
+            self.fetch_review(s, paid, source);
             return;
         }
         let Action::Decide(approve, _) = action else {
@@ -605,6 +663,8 @@ impl Panel {
                 }))
         };
         view().gap_2().p_3().rounded(px(12.)).bg(move||theme().secondary)
+            .child(when(move || self.grant.with(|r| r.as_ref().is_some_and(|r| r.link.is_some())),
+                move || text("申请与链接一致 · 请另行核对来源和核对码")))
             .child(when(move || self.grant.with(|r| r.as_ref().is_some_and(|r| r.expected_client.is_some())),
                 move || text("客户端指纹匹配 · 仍需核对本次申请与目标")))
             .child(text(move||{
@@ -659,6 +719,13 @@ mod tests {
     fn GrantScreen() -> impl IntoElement {
         let panel = Panel::new();
         panel.current.set(Some(Rc::new(session())));
+        crate::scan::Scan::listen(
+            signal(crate::Book::default()),
+            signal(String::new()),
+            || false,
+            || false,
+            move |link| panel.receive_catalog(link),
+        );
         panel.view()
     }
     fn start(c: &Claim, ack: &str, ticket: &str) -> (Headless, Arc<StubNetwork>) {
@@ -725,7 +792,9 @@ mod tests {
         ]
     }
     fn open_account(routes: Vec<(String, StubResponse)>) -> (Headless, Arc<StubNetwork>) {
-        let mut cfg = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<GrantScreen>());
+        let mut cfg = nsh_engine::EngineConfig::new(
+            nsh_engine::Root::of::<GrantScreen>().url_schemes([devkey_protocol::pairing::SCHEME]),
+        );
         cfg.clock = nsh_core::time::Clock::manual(std::time::UNIX_EPOCH);
         let network = Arc::new(StubNetwork::new(routes).with_clock(cfg.clock.clone()));
         cfg.network = Some(network.clone());
@@ -823,6 +892,7 @@ mod tests {
         app.wait_for("查看云端模型申请").unwrap();
         assert!(net.requests().is_empty());
     }
+    mod locator;
     mod pinned;
     mod recent;
 
@@ -831,6 +901,15 @@ mod tests {
     }
 
     fn review_with_pin(c: Claim, approve: bool, expected: Option<&str>) -> Decision {
+        review_source(c, approve, expected, None)
+    }
+
+    fn review_source(
+        c: Claim,
+        approve: bool,
+        expected: Option<&str>,
+        url: Option<&str>,
+    ) -> Decision {
         let (mut app, net) = ready(
             &c,
             if approve { "approved" } else { "denied" },
@@ -838,7 +917,14 @@ mod tests {
             "withdrawn",
             &c.ticket,
         );
-        if let Some(expected) = expected {
+        if let Some(url) = url {
+            app.send_url_scheme(url);
+            app.wait_for("核对链接并查找").unwrap();
+            assert!(net.requests().is_empty());
+            app.press("核对链接并查找").unwrap();
+            app.wait_for("申请与链接一致 · 请另行核对来源和核对码")
+                .unwrap();
+        } else if let Some(expected) = expected {
             pinned::fill_pinned(&mut app, &c.ticket, expected);
             app.press("核对指纹并查找").unwrap();
         } else {
@@ -951,7 +1037,15 @@ mod tests {
         };
         let d = if c.generation.is_none() {
             let expected = std::env::var("DEVKEY_TEST_CATALOG_PIN").unwrap();
-            review_with_pin(c, approve, Some(&expected))
+            if let Ok(url) = std::env::var("DEVKEY_TEST_CATALOG_LINK") {
+                assert_eq!(
+                    expected,
+                    client_fingerprint(&c.target.resource(SITE), &c.owner, &c.device).unwrap()
+                );
+                review_source(c, approve, None, Some(&url))
+            } else {
+                review_with_pin(c, approve, Some(&expected))
+            }
         } else {
             review_and_sign(c, approve)
         };

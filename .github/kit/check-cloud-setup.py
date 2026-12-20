@@ -132,7 +132,8 @@ with tempfile.TemporaryDirectory() as tmp:
     print("Verified cloud client continuity, identity changes, missing keys and offline-only checks.")
     def check_resume(cmd):
         # Construct a valid journal for this disposable identity independently.
-        # The command may only report local eligibility, never the claim or IDs.
+        # check-resume only reports eligibility. review-link can return
+        # the public ID and the two domain-separated lookup tags below.
         journal = client_dir / "catalog-request.json"
 
         def b64(raw):
@@ -163,15 +164,28 @@ with tempfile.TemporaryDirectory() as tmp:
                     ok, requestMatched=True, state=stage, deadline=deadline, canWait=True)
             else:
                 run(*cmd, "check-resume", gid, fail=True)
+            if stage in ("submitted", "waiting"):
+                issued = str(deadline - 180)
+                message = "\n".join(["devkey.cloud.catalog.request.v1", route["site"], owner,
+                                     device, gid[3:], issued, resource])
+                request = b64(hashlib.sha256(("devkey.catalog.lookup.claim.v1\0"+message).encode()).digest())
+                fields = ["devkey.catalog.lookup.account.v1", route["site"], owner, gid[3:], issued, request]
+                account = b64(hashlib.sha256("\0".join(fields).encode()).digest())
+                assert run(*cmd, "review-link", gid) == f"devkey-pair://catalog/v1/{issued}/{gid[3:]}/{request}/{account}"
+                run(*cmd, "review-link", gid, "--qr", fail=True)
+            else:
+                run(*cmd, "review-link", gid, fail=True)
             assert journal.read_bytes() == before
         gid, _ = fixture("submitted", 181)
         run(*cmd, "check-resume", gid, fail=True)
+        run(*cmd, "review-link", gid, fail=True)
         gid, _ = fixture("submitted")
         for tail in [[], [gid[3:]], [gid+"x"], ["cg-"+owner], [gid, "--gateway-report"]]:
             run(*cmd, "check-resume", *tail, fail=True)
+            run(*cmd, "review-link", *tail, fail=True)
         for malformed in ["{}", journal.read_text().replace("submitted", "waiting")]:
             journal.write_text(malformed)
-            for tail in [("check",), ("check-resume", gid), ("status",), ("mcp",)]:
+            for tail in [("check",), ("check-resume", gid), ("review-link", gid), ("status",), ("mcp",)]:
                 run(*cmd, *tail, fail=True)
             assert journal.read_text() == malformed
         journal.unlink()

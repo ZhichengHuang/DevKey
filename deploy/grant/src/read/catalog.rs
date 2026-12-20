@@ -2,6 +2,7 @@
 //! requests, bearer tokens, model output and paid prompts out of the journal.
 mod window;
 use super::*;
+use grants::link::CatalogLink;
 use hmac::{Hmac, Mac};
 use serde_json::json;
 use sha2::Sha256;
@@ -83,6 +84,23 @@ impl<'a> Client<'a> {
             "enrollmentChecked":false, "permissionChecked":false
         })
         .to_string())
+    }
+
+    // Release the journal lock before waiting for the user to hide a QR.
+    // A local receipt says submitted, never that the server is still waiting.
+    fn lookup_link(&self, id: &str) -> Result<(CatalogLink, u64)> {
+        let _lock = lock(self.dir)?;
+        let at = now()?;
+        let r = self.read(at)?.ok_or(MISMATCH)?;
+        if !matches!(r.stage, Stage::Submitted | Stage::Waiting) {
+            return Err(MISMATCH);
+        }
+        let (c, _) = self.recover(&r)?;
+        self.require_resumable(&r, &c, id, at)?;
+        Ok((
+            CatalogLink::new(&self.profile.site, &c, at).ok_or(MISMATCH)?,
+            c.issued + REVIEW,
+        ))
     }
 
     // Lengths and alphabets are validated before use. Separate domains
@@ -262,6 +280,18 @@ fn assertion(dir: &Path, site: &str, at: u64, exchange: bool) -> Result<Zeroizin
     Ok(Zeroizing::new(jwt.to_string()))
 }
 
+fn render_link(link: &CatalogLink, (cols, rows): (usize, usize)) -> Result<String> {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let qr = QrCode::encode_text(&link.url(), QrCodeEcc::Medium).map_err(|_| INVALID)?;
+    let width = qr.size() as usize + 8;
+    if cols <= width.max(65) || rows < width.div_ceil(2) + 3 {
+        return Err("Enlarge the terminal to show the catalog lookup QR.");
+    }
+    let mut screen = terminal_qr::cells(&qr);
+    screen.push_str("Catalog lookup only. Check the account and original request.\r\nEnter to hide (up to 60 s). Hiding does not revoke the request.");
+    Ok(screen)
+}
+
 pub(crate) fn run(
     dir: &Path,
     p: &Profile,
@@ -293,6 +323,26 @@ pub(crate) fn run(
         };
         let (c, _) = client.recover(&r)?;
         return Ok(client.summary(&r, &c, at));
+    }
+    if mode == "review-link" {
+        let [id, options @ ..] = args else {
+            return Err(USAGE);
+        };
+        if options.is_empty() {
+            return Ok(client.lookup_link(id)?.0.url());
+        }
+        if options != ["--qr"] {
+            return Err(USAGE);
+        }
+        let size = terminal_qr::terminal()?;
+        let (link, deadline) = client.lookup_link(id)?;
+        let screen = render_link(&link, size)?;
+        let remaining = deadline.saturating_sub(now()?);
+        if remaining == 0 {
+            return Err(MISMATCH);
+        }
+        terminal_qr::display(&screen, remaining.min(60))?;
+        return Ok(String::new());
     }
     if let ("check-resume", [id]) = (mode, args) {
         return client.check_resume(id);
@@ -617,6 +667,67 @@ mod tests {
         assert!(s["expired"] == true && s["canWait"] == false);
         assert_eq!(
             call("wait", &[s["grantId"].as_str().unwrap().into()]),
+            Err(MISMATCH)
+        );
+    }
+
+    #[test]
+    fn lookup_link_matches_only_the_current_submitted_catalog_without_mutations() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let client = client(&d, &p, &key);
+        let at = now().unwrap();
+        let mut r = record(at - 2);
+        let (c, secret) = client.recover(&r).unwrap();
+        let id = format!("cg-{}", c.ticket);
+        let link = |id: &str| {
+            run(
+                &d.0,
+                &p,
+                &key,
+                Transport::default(),
+                "review-link",
+                &[id.into()],
+            )
+        };
+        assert_eq!(link(&id), Err(MISMATCH));
+        for stage in [
+            Stage::Submitted,
+            Stage::Waiting,
+            Stage::Unconfirmed,
+            Stage::Denied,
+            Stage::Reading,
+            Stage::Read,
+        ] {
+            let guard = lock(&d.0).unwrap();
+            client.publish(&guard, &mut r, stage).unwrap();
+            assert_eq!(link(&id), Err(BUSY));
+            drop(guard);
+            let before = fs::read(d.0.join(FILE)).unwrap();
+            assert_eq!(link(&c.ticket), Err(MISMATCH));
+            assert_eq!(link(&format!("cg-{}", p.owner)), Err(MISMATCH));
+            if matches!(stage, Stage::Submitted | Stage::Waiting) {
+                let url = link(&id).unwrap();
+                let hint = CatalogLink::parse(&url).unwrap();
+                assert!(hint.matches(&p.site, &c, at));
+                assert!(!url.contains(secret.as_str()) && !url.contains(&r.nonce));
+                let screen = render_link(&hint, (100, 50)).unwrap();
+                let (n, decoded) = terminal_qr::decode(&screen);
+                assert_eq!(decoded, url);
+                assert!(render_link(&hint, (n, 50)).is_err());
+                assert!(render_link(&hint, (100, 10)).is_err());
+            } else {
+                assert_eq!(link(&id), Err(MISMATCH));
+            }
+            assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
+        }
+        let mut stale = record(at - REVIEW);
+        client
+            .publish(&lock(&d.0).unwrap(), &mut stale, Stage::Submitted)
+            .unwrap();
+        assert_eq!(
+            link(&format!("cg-{}", client.recover(&stale).unwrap().0.ticket)),
             Err(MISMATCH)
         );
     }

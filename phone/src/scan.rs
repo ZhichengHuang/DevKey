@@ -20,6 +20,7 @@ impl Scan {
         status: Signal<String>,
         available: impl Fn() -> bool + 'static,
         can_find: impl Fn() -> bool + 'static,
+        catalog: impl Fn(devkey_cloud::grants::link::CatalogLink) + 'static,
     ) -> Self {
         let scan = Self {
             candidate: signal(None),
@@ -43,6 +44,10 @@ impl Scan {
                 // Never replace the code the user is reviewing, a manual
                 // draft, or a saved connection. Ignore unsolicited links.
                 if scan.visible() || scan.finding() {
+                    continue;
+                }
+                if let Some(link) = devkey_cloud::grants::link::CatalogLink::parse(&url) {
+                    catalog(link);
                     continue;
                 }
                 if let Some(link) = ReviewLink::parse(&url) {

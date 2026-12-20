@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 pub mod enrollment;
 pub mod invitations;
+pub mod link;
 pub mod summary;
 pub mod windows;
 pub mod workload;

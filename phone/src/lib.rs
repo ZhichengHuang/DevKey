@@ -527,6 +527,19 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 && rows.with(Vec::is_empty)
         },
         can_find,
+        move |link| {
+            // Never open a panel or change the active Mac/account on delivery.
+            if accounts.get()
+                && !busy.get()
+                && !release_open.get()
+                && !history.browsing()
+                && !waiting.running()
+                && !forget_pending.get()
+                && rows.with(Vec::is_empty)
+            {
+                panel.receive_catalog(link);
+            }
+        },
     );
     let overview = overview::Overview::new(book, panel, move || {
         settings.get()

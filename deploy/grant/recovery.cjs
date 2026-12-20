@@ -7,7 +7,7 @@ const {mkdtempSync,chmodSync,renameSync,writeFileSync,readFileSync,readdirSync,r
 const {tmpdir}=require("node:os");
 const {join}=require("node:path");
 
-module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state})=>{
+module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state,onLink})=>{
   const binary=compile(".",["test","--no-run"]);
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"devkey-grant-test-"));
   const observe=["recover-normal","recover-ack","recover-deny"].includes(scenario);
@@ -33,6 +33,19 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state})=>
           deadline:info.deadline,canWait:true,enrollmentChecked:false,permissionChecked:false
         });
       }else assert.equal(check.stdout,"");
+      const lookup=client("cloud-client",pin,...args,"review-link",info.grantId);
+      if(["submitted","waiting"].includes(info.state)&&!info.expired){
+        assert.equal(lookup.status,0);
+        assert.equal(lookup.stderr,"");
+        assert.match(lookup.stdout,/^devkey-pair:\/\/catalog\/v1\/[0-9]+(\/[a-zA-Z0-9_-]{43}){3}\n$/);
+        assert(!lookup.stdout.includes(profile.site)&&!lookup.stdout.includes(profile.owner));
+        if(!keys)assert.deepEqual(client("review-link",info.grantId).stdout,lookup.stdout);
+        const piped=client("cloud-client",pin,...args,"review-link",info.grantId,"--qr");
+        assert.equal(piped.status,1);assert.equal(piped.stdout,"");
+        if(scenario==="recover-normal"||scenario==="recover-deny")onLink(lookup.stdout.trim());
+      }else{
+        assert.equal(lookup.status,1);assert.equal(lookup.stdout,"");
+      }
       assert.deepEqual(readFileSync(join(dir,"catalog-request.json")),before);
     }
     return info;

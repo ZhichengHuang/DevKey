@@ -39,7 +39,7 @@
 
 | ShipKey iOS 的入口 | DevKey 对应进度 |
 | --- | --- |
-| [授权、部署、设备配对、节点初始化四类 HTTPS 链接](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/ApprovalLink.swift) | [扫码核对 Mac](bridge.md#扫码连接-mac)可打开 DevKey 专用配对页，支持保存最多 8 条连接。云端模型列表和单次计费生成可在已登录站点[按完整编号查找待批申请](../deploy/grant/README.md#按编号查找待批申请)，查找与签名分开。另有[申请查找码](bridge.md#扫码查找指定申请)，只定位已配对 Mac 的待批申请。原版四类链接不能直接导入。发布审批另走离线流程 |
+| [授权、部署、设备配对、节点初始化四类 HTTPS 链接](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/ApprovalLink.swift) | [扫码核对 Mac](bridge.md#扫码连接-mac)可打开 DevKey 专用配对页，支持保存最多 8 条连接。模型列表已有[专用查找链接和二维码](../deploy/grant/README.md#用-iphone-扫码或粘贴模型列表查找链接)。云端模型列表和单次计费生成可在已登录站点[按完整编号查找待批申请](../deploy/grant/README.md#按编号查找待批申请)，查找与签名分开。另有[申请查找码](bridge.md#扫码查找指定申请)，只定位已配对 Mac 的待批申请。原版四类链接不能直接导入。发布审批另走离线流程 |
 | [系统 Passkey 和本机审批密钥](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | [iOS 签名代码](../phone/src/enclave.rs)使用 Secure Enclave 和当前生物识别集合。缺少系统 Passkey 选择、第三方密码管理器作为签名来源，以及原版签发服务的挑战验证。真机生物识别待测 |
 | [多站点收件箱、活动记录、产品请求、推送与节点安装](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/App/AppModel.swift) | 支持[汇总最多 8 条 Mac 连接的申请](bridge.md#汇总多台-mac-的申请)，按连接查看数量和核对码，进入单条连接刷新后审批、[筛选未确认送达的决定](bridge.md#筛选未确认送达的决定)、[逐条核实多次丢失回复的决定](bridge.md#一次核实多条未确认决定)、查看单条决定和恢复结果。可选[切换时临时保留各连接的决定](bridge.md#切换连接时保留最近决定)，每条连接 8 项，最长 10 分钟。独立部署账号可在同一前台会话[暂存和逐笔核实 8 笔云端回执](../deploy/grant/README.md#暂存多笔云端回执)，覆盖模型列表和计费生成。可[同时查看 Mac 和当前账号两个队列的数量](bridge.md#同时查看-mac-与云端的待处理数量)，可[在两个队列中分别翻页、点选并重新查询详情](bridge.md#从汇总选择一笔云端申请)。尚缺跨账号逐项收件箱、离线发布汇总、完整历史、产品令牌审批和节点邀请安装 |
 | [登记、解除和移除其他设备](https://github.com/chekusu/shipkey-ios/blob/9c0b38d2e5e09bab7b566f8312c59e20cbaeb105/Kit/Sources/ShipkeyKit/DeviceClient.swift) | [Mac 端撤销和换机](devices.md)已有流程。另可用 [iPhone 管理当前目标的客户端邀请](../deploy/grant/README.md#iphone-创建和撤销邀请)，支持[分页核对和撤销此前登记的设备](../deploy/grant/README.md#查看此前登记的设备)。手工登记和已归档记录仍由管理员处理。同一服务还不能用多部审批手机统一管理。注销账号会话不会解除 Mac 配对 |
@@ -52,7 +52,7 @@
 | 原版命令 | DevKey 当前做到哪一步 |
 | --- | --- |
 | keys | `$devkey:keys` 只读核对当前连接的目标、等待状态与可用次数。不能领取并复用原版环境令牌 |
-| approve-link | `$devkey:approve-link` 只读定位当前待批申请。Mac 可[显示申请二维码](bridge.md#扫码查找指定申请)，已配对 iPhone 也可[粘贴本人 Codex 会话的查找链接](bridge.md#从-codex-粘贴申请链接)，手动刷新后核对。再次打开原链接可[查看仍保留的申请状态](bridge.md#重新打开申请链接时怎么看结果)。尚不解析原版日志或网页链接，不提供浏览器审批 |
+| approve-link | `$devkey:approve-link` 只读定位当前待批申请。Mac 可[显示申请二维码](bridge.md#扫码查找指定申请)，已配对 iPhone 也可[粘贴本人 Codex 会话的查找链接](bridge.md#从-codex-粘贴申请链接)，手动刷新后核对。再次打开原链接可[查看仍保留的申请状态](bridge.md#重新打开申请链接时怎么看结果)。另可用 devkey-grant review-link 从原设备离线生成云端模型列表查找链接。尚不解析原版日志或网页链接，不提供浏览器审批 |
 | app | `$devkey:app` 提供安装说明，[devkey-tunnel app](../deploy/tunnel/README.md#查看-iphone-安装指南) 离线显示公开指南二维码或 JSON。支持[安装预检和指定设备开发安装](apple.md#从终端安装到指定-iphone)，缺直接分发、按部署发现应用和网页审批通用链接 |
 | pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
 | gateway | `$devkey:gateway` 只读查询本机测试池。独立客户端支持[六家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |

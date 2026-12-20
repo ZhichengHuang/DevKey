@@ -88,13 +88,7 @@ impl Reader {
             && entry.current(now())
             && let Some(session) = self.0.upgrade()
         {
-            panel.fetch_review(
-                session,
-                queue == Queue::Paid,
-                Some(entry.ticket.clone()),
-                None,
-                Some(entry),
-            );
+            panel.fetch_review(session, queue == Queue::Paid, grants::Source::Row(entry));
         }
     }
 }

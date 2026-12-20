@@ -83,7 +83,7 @@ async function run(scenario){
     GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d},
     {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts-test"},ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102")},
       outboundService:()=>{throw Error("unexpected network call")}});
-  let calls=0,code,enrollment,gid,failed=false,deniedAfterRevocation=false;
+  let calls=0,code,enrollment,gid,lookupLink,failed=false,deniedAfterRevocation=false;
   const gateway=worker(edge,{...shared,CATALOG_STATE:live?"account-pool":"pool-catalog",
     POOL_SIGNER_ED25519:signer.publicKey.export({format:"jwk"}).x,
     POOL_ALLOW_PAID:"false",POOL_ORIGIN:"test",[slot]:"only_synthetic_secret",
@@ -296,8 +296,11 @@ async function run(scenario){
               input:JSON.stringify({site,target}),encoding:"utf8",timeout:4000
             }).trim();
             assert.equal(pin,"dc1-"+hash(["devkey.cloud.client.v1",resource,owner,enrollment.device,""].join("\0")));
+            const useLink=scenario==="recover-normal"||scenario==="recover-deny";
+            if(useLink)assert(lookupLink);
             const result=spawnSync(ui,["account::grants::tests::catalog_worker_decision","--exact","--ignored","--nocapture"],
               {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim),
+                ...(useLink?{DEVKEY_TEST_CATALOG_LINK:lookupLink}:{}),
                 DEVKEY_TEST_CATALOG_PIN:pin,DEVKEY_TEST_CATALOG_DECISION:approve||withdraw?"approve":"deny"}});
             assert.equal(result.status,0,"phone fixture failed");
             decision=JSON.parse(result.stdout.match(/TEST_CATALOG_DECISION=(.+)/)[1]);
@@ -383,7 +386,7 @@ async function run(scenario){
     server.listen(0,"127.0.0.1");await once(server,"listening");
     if(recovering){
       await require("./recovery.cjs")({scenario,server,cli,wag,profile:{site,owner,target},compile,sequence,
-        state:()=>({code,gid,calls,failed,deniedAfterRevocation})});
+        onLink:url=>{lookupLink=url;},state:()=>({code,gid,calls,failed,deniedAfterRevocation})});
       const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
       const expected=({"recover-mcp-http":"approved","recover-mcp-withdraw":"denied","recover-mcp-swap":"approved"})[scenario];
       assert.equal(row.state,expected||(approve?"collected":"denied"));

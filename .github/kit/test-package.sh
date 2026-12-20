@@ -227,6 +227,13 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       grants::tests::cloud_client_signature_and_pickup_cannot_cross_sites \
       grants::tests::cloud_catalog_token_is_strictly_scoped_and_time_bounded \
       grants::tests::client_fingerprint_preserves_the_original_cli_format \
+      grants::link::tests::catalog_links_are_canonical_account_specific_untrusted_filters \
+      read::catalog::tests::lookup_link_matches_only_the_current_submitted_catalog_without_mutations \
+      account::grants::tests::locator::pasted_catalog_link_drops_late_results_after_background \
+      account::grants::tests::locator::delivered_catalog_link_never_fetches_or_signs_and_never_replaces_a_draft \
+      account::grants::tests::locator::catalog_link_is_bound_to_the_active_account_before_any_network_request \
+      account::grants::tests::locator::catalog_link_rechecks_the_full_request_before_display_and_signature \
+      account::grants::tests::locator::catalog_link_requires_manual_confirmation_to_approve_or_deny \
       account::grants::tests::pinned::pinned_lookup_requires_both_fields_and_forgets_them_on_background \
       account::grants::tests::pinned::pinned_lookup_rejects_same_name_device_and_route_swaps_before_display \
       account::grants::tests::pinned::pinned_decision_checks_client_again_before_signing \
