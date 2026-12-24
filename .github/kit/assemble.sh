@@ -5,6 +5,17 @@ export TZ=UTC LC_ALL=C
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}" "${RUNNER_TEMP:?}"
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+# Only the explicit reproduction command can consume a local input set.
+# The normal build always starts with an empty directory.
+inputs="$RUNNER_TEMP/kit-inputs"
+reproduce=false
+if (( $# == 0 )); then
+  mkdir -m 700 "$inputs"
+elif [[ $# == 1 && $1 == --reproduce && -d "$inputs" ]]; then
+  reproduce=true
+else
+  exit 2
+fi
 work="$(mktemp -d "$RUNNER_TEMP/kit.XXXXXXXX")"
 kit="$work/DevKey"
 out="$RUNNER_TEMP/output"
@@ -22,14 +33,25 @@ collect() {
   local workflow="$1" prefix="$2" member="$3" dest="$4"
   shift 4
   local run sha id digest file wanted entry meta actual
-  case "${DEVKEY_FRESH_KIT:-false}" in
-    true) current_build "$workflow" "$prefix" ;;
-    false) match_build "$workflow" "$prefix" "$@" ;;
-    *) exit 1 ;;
-  esac
-  read -r run sha id digest < "$work/selected"
-  file="$work/$workflow.zip"
-  gh api "$api/artifacts/$id/zip" > "$file"
+  file="$inputs/$workflow.zip"
+  if [[ "$reproduce" == true ]]; then
+    read -r run sha digest < "$inputs/$workflow.pin"
+    [[ "$run" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[a-f0-9]{40}$ &&
+       "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+    git merge-base --is-ancestor "$sha" HEAD
+    git diff --quiet "$sha" HEAD -- ".github/workflows/$workflow.yml" "$@" || {
+      echo "Build inputs differ for $workflow at $sha" >&2
+      exit 1
+    }
+  else
+    case "${DEVKEY_FRESH_KIT:-false}" in
+      true) current_build "$workflow" "$prefix" ;;
+      false) match_build "$workflow" "$prefix" "$@" ;;
+      *) exit 1 ;;
+    esac
+    read -r run sha id digest < "$work/selected"
+    gh api "$api/artifacts/$id/zip" > "$file"
+  fi
   printf '%s  %s\n' "${digest#sha256:}" "$file" | sha256sum --check
   # Read only known entries as data, never extract paths supplied by ZIPs.
   entry="$(unzip -Z1 "$file" | awk -F/ -v name="$member" '$NF==name{print}')"

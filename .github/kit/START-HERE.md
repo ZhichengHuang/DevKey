@@ -4,6 +4,8 @@
 
 上传前，GitHub 在 Linux 下重新解压验证包，与对应的 Git 提交逐文件核对源码，再运行 Rust 回归和 Codex CLI 模拟联调。查看组包工作流的 Test the unpacked source with Codex before upload 步骤，或参照 source/docs/acceptance.md 在 Linux 复测。下面的命令适用于本地开发验收。
 
+若要保留本次构建的复核材料，可在组件到期前按 source/docs/acceptance.md 的「按发布清单复现验证包」从可信的完整 Git 仓库下载原始构件，离线重新组装并比较整个 ZIP。
+
 ## 在 Mac 上选择测试范围
 
 使用稳定版 Rust。从本目录运行以下命令，按目标将 preview 替换为 simulator、iphone 或 release。运行首条命令会核对文件完整性，需先确认全部通过。预检缺项时退出码为 2，按 action 处理。详细说明见 source/docs/apple.md。真机与正式发行需要在自己的 Mac 上另备签名身份，不能用本包中的模拟器应用或 Mac 预览代替。

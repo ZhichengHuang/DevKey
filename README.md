@@ -8,6 +8,8 @@
 
 打开 [DevKey preview kit](https://github.com/ZhichengHuang/DevKey/actions/workflows/kit.yml)，在最近一次成功运行的 Artifacts 中下载 ZIP。解开外层归档，运行 `shasum -a 256 -c SHA256SUMS`，再解开 DevKey-preview-kit.zip，查看 START-HERE.md。包含普通用户版 Mac 应用、iPhone 模拟器应用与截图、独立账号服务、网关、源码和测试指引。模拟器包无法安装到真机。不同运行的组件来源见包内 BUILDS。构件保留七天。首次在自己的仓库构建或下载过期时，在 main 手动运行该工作流，保留 rebuild 勾选即可[一次重新生成全部组件](docs/acceptance.md#重新生成验证包)。
 
+需要长期保留验证依据时，请在四个组件构件到期前[按发布清单下载原始构件并离线复核](docs/acceptance.md#按发布清单复现验证包)。同一提交的多次构建可能产生不同的 ZIP。
+
 ## Mac 快速开始
 
 首次在 Mac 测试时，先在源码根目录运行 `cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight preview`。可选 [simulator、iphone 和 release](docs/apple.md#按测试目标预检)，分别核对模拟器、已连接的 iPhone 和 Mac 发布条件。报告不输出签名身份和设备编号。

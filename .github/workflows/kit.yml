@@ -152,7 +152,22 @@ jobs:
           DEVKEY_PHONE_ARTIFACT: ${{ needs.build_phone.outputs.artifact_id }}
           DEVKEY_EDGE_ARTIFACT: ${{ needs.build_edge.outputs.artifact_id }}
           DEVKEY_ACCOUNTS_ARTIFACT: ${{ needs.build_accounts.outputs.artifact_id }}
-        run: bash .github/kit/assemble.sh
+        run: |
+          set -euo pipefail
+          bash .github/kit/assemble.sh
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # Exercise the same pinned acquisition path used by operators.
+            digest=$(cut -d' ' -f1 "$RUNNER_TEMP/output/SHA256SUMS")
+            python3 -I .github/kit/reproduce.py "$RUNNER_TEMP/output/DevKey-preview-kit.zip" \
+              "$digest" "$RUNNER_TEMP/recorded-archives" --repository "$GITHUB_REPOSITORY" --download
+          fi
+      - name: Reproduce from the offline archive set without a GitHub token
+        run: |
+          set -euo pipefail
+          python3 -I .github/kit/check-reproduce.py
+          digest=$(cut -d' ' -f1 "$RUNNER_TEMP/output/SHA256SUMS")
+          python3 -I .github/kit/reproduce.py "$RUNNER_TEMP/output/DevKey-preview-kit.zip" \
+            "$digest" "$RUNNER_TEMP/kit-inputs" --repository "$GITHUB_REPOSITORY"
       - name: Prepare Rust and pinned Linux Codex CLI for the unpacked kit
         run: |
           rustup default stable
