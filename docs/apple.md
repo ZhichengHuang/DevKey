@@ -31,6 +31,40 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight release
 - 真机测试请按下文「iPhone 真机」设置全部五项环境变量，使用 Apple Development 身份并连接解锁手机。已有 ios-check 仍支持不指定设备的检查和分发签名。预检通过不代表已安装或 Face ID 可用。release 使用[正式发行指南](release.md)中的 DEVKEY_APPLE_TEAM_ID 和 DEVKEY_MAC_IDENTITY，仅检查公证工具的可用性，不登录公证服务，也不验证凭据或票据。
 - 预检不签名，不安装或启动服务，不更改网络。报告仅列检查项、布尔结果、固定操作提示与构建命令名，不输出身份、路径、设备编号、设备名或原始工具输出。若分享诊断，只分享 JSON。不要分享环境变量、钥匙串内容、描述文件或终端历史。
 
+## 锁屏期间预构建
+
+当 Codex 只需要确认 **DevKey 能否编译和组装** 时，可以先运行预构建。普通构建用户必须已登录，Mac 需要保持唤醒。请用自己信任的源码和本机工具链。这里会实际编译，首次运行可能下载依赖、执行构建脚本并占用较多磁盘空间。第一次请在机器旁完成 Xcode 初始化和依赖准备。此功能不改变锁屏、钥匙串或睡眠策略。
+
+按目标运行其中一条命令。在完整预览包中先进入 DevKey/source。
+
+```sh
+cargo run --locked --manifest-path xtask/Cargo.toml -- prebuild mac
+cargo run --locked --manifest-path xtask/Cargo.toml -- prebuild iphone
+```
+
+| 目标 | 实际执行 | 本人准备签名时 |
+| --- | --- | --- |
+| mac | 用正式构建相同的 release 模式编译 ARM64 助手和桌面程序，组装临时应用并检查 plist、启动项和两份可执行文件架构 | 运行 `preflight release`，通过后按[发布指南](release.md)单独运行 `mac-release` |
+| iphone | 用 Native Shell 0.9.0 编译真机目标，核对平台、Bundle ID、配对链接、Face ID 说明、ARM64 架构及无预置描述文件或开发包编号 | 开发测试时连接目标设备，运行 `preflight iphone`，通过后按[真机步骤](#iphone-真机)单独运行 `ios` |
+
+预构建不需要签名身份、开发者团队、描述文件或连接真机。iPhone 默认使用 `dev.devkey.phone`，可以显式设置公开的 `DEVKEY_IOS_ID` 匹配日后打包的标识。xtask 不查找签名身份，不调用应用签名、安装、公证或上传步骤。Apple 链接器可能为二进制添加临时签名。xtask 启动编译及检查子进程时移除 `DEVKEY_*` 变量并关闭标准输入。其他环境变量仍可能被工具读取，请勿在构建环境存放密码。编译器和第三方工具的日志可能包含本地路径。
+
+成功时退出码为 0，末行包含 `prebuild mac passed` 或 `prebuild iphone passed`。编译与结构检查使用独立临时目录，正常完成或返回错误时清理。强制终止、断电或目录被替换时可能残留 `devkey-prebuild-*` 目录，里面的文件不可安装或发布。预构建不产生 dist 交付包。Cargo 和 Native Shell 可保留编译缓存，正式构建时仍会在新目录中按当前源码和配置重新执行构建、签名检查与打包。请确保源码、缓存和构建工具均由受信任的用户管理。工具链、配置或源码变化时可能重新编译。
+
+下面是一条给本机 Codex 的示例指令。
+
+> 只在已核对的 DevKey 源码中运行 prebuild mac，报告编译和结构检查结果。遇到密码或钥匙串提示就停下，不要执行签名、安装、送审或桌面操作。
+
+**其他 Xcode 工程**　上述命令只认识 DevKey。若项目支持不签名的编译检查，可在单独的构建目录执行下例，将示例工程和 Scheme 换成自己核实的名称。只用于编译检查，保留原项目的正式签名设置。脚本阶段、插件和私有依赖可能另外需要凭据。不要在签名或安装流程中沿用此选项。
+
+```sh
+xcodebuild -project MyApp.xcodeproj -scheme MyApp -configuration Debug \
+  -destination 'generic/platform=macOS' -derivedDataPath "$HOME/Library/Developer/Xcode/MyApp-CompileOnly" \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+**锁屏实测**　先在保持唤醒且已登录的开发机执行一次预构建，再由本人锁屏，从已在运行的同一用户构建进程重复。记录命令、退出码和是否出现交互提示。保持锁屏时不要访问桌面或执行签名。恢复后确认没有新增 dist 包，再按需要核对[签名身份与控制台](#一次排查锁屏和打包中断)。CI 使用不可用的签名配置，不能证明特定 Mac 锁屏时的睡眠、网络和工具链行为。
+
 ## 使用独立签名钥匙串
 
 如果希望把构建身份和个人登录钥匙串分开，可在受信的构建账号中准备一个专用的本地文件钥匙串。只放入此次发布需要的证书与配套私钥，并通过「钥匙串访问」核对访问权限。仅对已审查的代码运行签名作业。不要把私钥导出到仓库，不要给所有应用开放私钥访问。此设置适用于 DevKey 的 xtask，其他项目和 Xcode 不会自动采用。

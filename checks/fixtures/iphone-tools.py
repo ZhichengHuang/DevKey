@@ -56,7 +56,14 @@ if exe == "security":
             print("X" * 100000)
             print('  2) ' + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
 elif exe == "nsh":
-    assert args[:5] == ["package", "--target", "ios", "--id", bundle]
+    if case.startswith("prebuild-"):
+        assert sys.stdin.buffer.read(1) == b""
+        assert not any(k.startswith("DEVKEY_") for k in os.environ)
+        if args == ["--version"]:
+            event("version")
+            print("nsh 0.8.0" if case == "prebuild-bad-version" else "nsh 0.9.0")
+            sys.exit(0)
+    assert len(args) == 7 and args[:-1] == ["package", "--target", "ios", "--id", bundle, "--out"]
     assert not any(
         k in os.environ
         for k in [
@@ -83,11 +90,20 @@ elif exe == "nsh":
         NSFaceIDUsageDescription="test",
         CFBundleURLTypes=[dict(CFBundleURLSchemes=["devkey-pair"], CFBundleURLName=bundle)],
     )
-    if case == "preassigned-id":
+    if case == "prebuild-compile-error":
+        sys.exit(7)
+    if case == "prebuild-embedded":
+        (app / "embedded.mobileprovision").write_bytes(b"fixture")
+    if case in ("preassigned-id","prebuild-stamped"):
         info["DevKeyDevelopmentBuildID"] = "PRIVATE_TEST_PREASSIGNED"
     (app / "Info.plist").write_bytes(plistlib.dumps(info))
 elif exe == "lipo":
     assert args[-2:] == ["-verify_arch", "arm64"]
+    if case.startswith("prebuild-"):
+        assert not any(k.startswith("DEVKEY_") for k in os.environ)
+        event("arch")
+        if case == "prebuild-bad-arch":
+            sys.exit(1)
 elif exe == "codesign":
     if args[0] == "--force":
         assert args[:3] == ["--force", "--sign", hashlib.sha1(leaf).hexdigest().upper()]

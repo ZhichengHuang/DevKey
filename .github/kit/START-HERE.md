@@ -260,6 +260,10 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 发送进程在线后，在 5 分钟内从已配对的 iPhone 连接设置开启提醒。可返回 Mac 概览，无需终端。桌面启动的进程最长运行 8 小时，退出 Mac 应用后停止。收到通知仍要手动刷新、核对申请和确认。模拟器包不验证真实推送。真机中断和审批验收见 source/docs/paired.md。
 
+## 不使用签名身份先编译
+
+在 Apple Silicon Mac 的 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- prebuild mac`。真机目标改用 `prebuild iphone`，需要 Native Shell 0.9.0 和 aarch64-apple-ios。两条命令会编译、检查布局并清理临时应用，可复用构建缓存，不输出可安装的包。仅从受信任的源码运行。正式签名和锁屏复测详见 source/docs/apple.md 的「锁屏期间预构建」。
+
 ## 打包时使用独立签名钥匙串
 
 构建 Mac 发布包或 iPhone 真机包时，可用 DEVKEY_SIGNING_KEYCHAIN 指定仓库外、仅构建用户可读写的钥匙串文件绝对路径。可执行 `cargo run --quiet --locked --manifest-path source/xtask/Cargo.toml -- signing-status`，只核对指定文件。构建工具在每次签名前复查，不能确认已解锁就停止。它不会解锁钥匙串。签名卡住或缺少身份时，按 source/docs/apple.md 的「使用独立签名钥匙串」核对原用户会话和访问权限。预览包无需配置。

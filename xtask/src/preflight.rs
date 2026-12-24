@@ -12,20 +12,21 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn probe(bin: &str, args: &[&str]) -> Option<String> {
+// Compilation and packaging have no need for DevKey signing settings.
+// Keep toolchain variables (PATH, SDKROOT, Cargo profiles) unchanged.
+pub(crate) fn tool(bin: &str) -> Command {
     let mut cmd = Command::new(bin);
-    // Only the local signing checks need information about the developer.
     for (key, _) in env::vars_os() {
         if key.as_encoded_bytes().starts_with(b"DEVKEY_") {
             cmd.env_remove(key);
         }
     }
-    let out = cmd
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn probe(bin: &str, args: &[&str]) -> Option<String> {
+    let out = tool(bin).args(args).stderr(Stdio::null()).output().ok()?;
     if !out.status.success() || out.stdout.len() > 4 * 1024 * 1024 {
         return None;
     }
@@ -55,6 +56,10 @@ fn modern_macos(s: &str) -> bool {
         && parts.next().is_some_and(|p| p.parse::<u16>().is_ok())
         && parts.all(|p| p.parse::<u16>().is_ok())
 }
+pub(crate) fn native_shell() -> bool {
+    probe("nsh", &["--version"]).is_some_and(|s| nsh(&s))
+}
+
 fn nsh(s: &str) -> bool {
     let mut words = s.split_ascii_whitespace();
     words.next() == Some("nsh") && words.next() == Some("0.9.0")
@@ -278,7 +283,7 @@ pub fn check(target: &str) -> Result<Value> {
                 xcrun(&["--sdk", sdk, "--show-sdk-path"]).is_some_and(|p| Path::new(&p).is_dir())
             }
             "rust-target" => installed(triple),
-            "native-shell" => probe("nsh", &["--version"]).is_some_and(|s| nsh(&s)),
+            "native-shell" => native_shell(),
             "iphone-simulator" => xcrun(&["simctl", "list", "devices", "available", "-j"])
                 .is_some_and(|s| simulator(&s)),
             "team" => distribution::expected_team().is_ok(),

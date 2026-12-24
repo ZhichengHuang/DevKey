@@ -71,6 +71,12 @@ jobs:
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin \
             --bin devkey signed_op_package_identity_and_unrelated_binary_refusal -- --ignored | tee "$lab/log"
           grep -Fq 'signed_op_package_identity_and_unrelated_binary_refusal ... ok' "$lab/log"
+      - name: Compile both release targets without Developer ID or a selected keychain
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_LTO: "off"
+        run: bash xtask/check-prebuild.sh mac
       - name: Verify ad hoc Mac bundle and headless UI
         run: |
           cargo run --manifest-path xtask/Cargo.toml --locked -- mac

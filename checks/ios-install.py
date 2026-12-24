@@ -64,6 +64,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         "signing/keychain.rs",
         "ios/install.rs",
         "preflight.rs",
+        "prebuild.rs",
         "distribution.rs",
         *(file.relative_to(src).as_posix() for file in distribution),
     ]:
@@ -87,6 +88,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
 #![allow(dead_code)]
 mod distribution;
 mod preflight;
+mod prebuild;
 mod ios;
 mod signing;
 use anyhow::{Result,ensure};
@@ -99,8 +101,14 @@ fn run(cmd: &mut Command) -> Result<()> {
     ensure!(cmd.status()?.success(),"mock returned failure");
     Ok(())
 }
+fn build_mac(_: &Path, _: &Path, _: bool) -> Result<std::path::PathBuf> {
+    panic!("unexpected Mac build in iPhone harness")
+}
 fn main()->Result<()> {
     let root=Path::new("project").canonicalize()?;
+    if std::env::args().nth(1).as_deref()==Some("prebuild") {
+        return prebuild::run(&root,prebuild::Target::Iphone);
+    }
     let out=Path::new("build").canonicalize()?;
     ios::install::build_and_install(&root,&out,ios::Device::check(&root)?)
 }
@@ -130,6 +138,45 @@ fn main()->Result<()> {
         check=True,
     )
     return target / "debug" / "devkey-xtask", tools
+
+
+def check_prebuild(exe, tools, tmp):
+    # A selected signing keychain cannot be inspected in this fixture.
+    # A normal device preflight must stop on it, the cache-only build must
+    # not even invoke the status reader. Keep the descriptor paths invalid.
+    cases = {
+        "default": ["version","package","arch"],
+        "custom": ["version","package","arch"],
+        "bad-version": ["version"],
+        "bad-id": ["version"],
+        "bad-arch": ["version","package","arch"],
+        "embedded": ["version","package","arch"],
+        "stamped": ["version","package","arch"],
+        "compile-error": ["version","package"],
+    }
+    for name, expected in cases.items():
+        base = tmp / ("prebuild-" + name)
+        (base / "project" / "phone").mkdir(parents=True)
+        temp = base / "temporary path"
+        temp.mkdir()
+        values = dict(PATH=str(tools), HOME=str(base), TRIAL=str(base), TMPDIR=str(temp),
+                      TARGET=UDID, CORE=CORE, LABEL=LABEL, BUNDLE="dev.devkey.phone" if name == "default" else BUNDLE,
+                      DEVKEY_MAC_IDENTITY="PRIVATE_TEST_MAC", DEVKEY_NOTARY_PROFILE="PRIVATE_TEST_NOTARY",
+                      DEVKEY_IOS_IDENTITY=LABEL, DEVKEY_APPLE_TEAM_ID=TEAM, DEVKEY_IOS_UDID=UDID,
+                      DEVKEY_IOS_PROFILE="PRIVATE_TEST_MISSING", DEVKEY_SIGNING_KEYCHAIN="PRIVATE_TEST_INVALID")
+        if name != "default":
+            values["DEVKEY_IOS_ID"] = "--sign.private" if name == "bad-id" else BUNDLE
+        result = subprocess.run([exe, "prebuild"], cwd=base, env=values, input=b"no-interaction",
+                                capture_output=True, timeout=15)
+        ok = name in ("default","custom")
+        assert result.returncode == (0 if ok else 1), (name,result.stderr[:160])
+        assert (base / "events").read_text().splitlines() == expected, name
+        assert not (base / "queries").exists() and not (base / "project" / "dist").exists()
+        assert not list(temp.iterdir()), name
+        assert (b"prebuild iphone passed" in result.stdout) == ok
+        for marker in ["PRIVATE_TEST", UDID, TEAM, "--sign.private"]:
+            assert marker.encode() not in result.stdout + result.stderr
+    print(f"Verified {len(cases)} device prebuild cases without signing, profile lookup or install.")
 
 
 def check_probe(exe, tmp):
@@ -372,6 +419,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="devkey-iphone-") as directory:
         tmp = Path(directory).resolve()
         exe, tools = build(Path(__file__).resolve().parents[1], tmp)
+        check_prebuild(exe, tools, tmp)
         check_probe(exe, tmp)
         seen = set()
         cases = [

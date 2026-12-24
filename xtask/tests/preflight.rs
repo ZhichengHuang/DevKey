@@ -164,3 +164,28 @@ fn signing_status_rejects_inline_paths_and_never_prints_file_names() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn prebuild_refuses_unknown_targets_and_external_app_or_command_arguments() {
+    let exe = env!("CARGO_BIN_EXE_devkey-xtask");
+    for args in [
+        &["prebuild"][..],
+        &["prebuild", "mac-release"],
+        &["prebuild", "ios-install"],
+        &["prebuild", "mac", "/tmp/private-test.app"],
+        &["prebuild", "iphone", "--sign", "private-test"],
+        &["prebuild", "iphone", "--run"],
+        &["prebuild", "private-test"],
+    ] {
+        let out = Command::new(exe)
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains("expected mac or iphone") || error.contains("unexpected arguments"));
+        assert!(!error.contains("private-test"));
+    }
+}

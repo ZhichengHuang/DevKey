@@ -1,6 +1,7 @@
 //! Apple builds. Only mac-notarize submits to Apple. Only ios-install writes to a phone. No key export or root operations.
 mod distribution;
 mod ios;
+mod prebuild;
 mod preflight;
 mod signing;
 use anyhow::{Context, Result, bail, ensure};
@@ -63,22 +64,13 @@ fn stage(bins: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
     fs::copy(bins.join("devkey-desktop"), contents.join("MacOS/DevKey"))?;
     Ok(app)
 }
-fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
-    let team = release.then(distribution::expected_team).transpose()?;
-    let (keychain, identity) = match team.as_deref() {
-        Some(team) => {
-            let keychain = signing::Keychain::configured(root)?;
-            let identity = keychain.identity(&distribution::identity(team)?)?;
-            (keychain, identity)
-        }
-        None => (signing::Keychain::default(), "-".to_owned()),
-    };
+// Shared by prebuild and the normal build. No identity, signing or archive
+// operation is reachable from this stage.
+fn build_mac(root: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
     let target = root.join("target/apple");
     for manifest in ["devkey/Cargo.toml", "devkey/desktop/Cargo.toml"] {
-        let mut cmd = Command::new("cargo");
+        let mut cmd = preflight::tool("cargo");
         cmd.current_dir(root)
-            .env_remove("DEVKEY_SIGNING_KEYCHAIN")
-            .env_remove("DEVKEY_MAC_IDENTITY")
             .env("MACOSX_DEPLOYMENT_TARGET", "14.0")
             .args([
                 "build",
@@ -100,19 +92,34 @@ fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
         .join(if release { "release" } else { "debug" });
     let app = stage(&bins, dir, release)?;
     let contents = app.join("Contents");
-    run(Command::new("/usr/bin/plutil")
+    run(preflight::tool("/usr/bin/plutil")
         .arg("-lint")
         .arg(contents.join("Info.plist")))?;
     for (name, _) in services(release) {
-        run(Command::new("/usr/bin/plutil")
+        run(preflight::tool("/usr/bin/plutil")
             .arg("-lint")
             .arg(contents.join("Library").join(name)))?;
     }
     for file in ["Helpers/devkey", "MacOS/DevKey"] {
-        run(Command::new("/usr/bin/lipo")
+        run(preflight::tool("/usr/bin/lipo")
             .arg(contents.join(file))
             .args(["-verify_arch", "arm64"]))?;
     }
+    Ok(app)
+}
+
+fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
+    let team = release.then(distribution::expected_team).transpose()?;
+    let (keychain, identity) = match team.as_deref() {
+        Some(team) => {
+            let keychain = signing::Keychain::configured(root)?;
+            let identity = keychain.identity(&distribution::identity(team)?)?;
+            (keychain, identity)
+        }
+        None => (signing::Keychain::default(), "-".to_owned()),
+    };
+    let app = build_mac(root, dir, release)?;
+    let contents = app.join("Contents");
     for file in [contents.join("Helpers/devkey"), app.clone()] {
         keychain.sign(&identity, |sign| {
             if file != app {
@@ -154,6 +161,20 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if mode == "prebuild" {
+        let target = args.next().context("expected mac or iphone")?;
+        ensure!(args.next().is_none(), "unexpected arguments");
+        let target = prebuild::Target::parse(target.to_str().context("invalid target")?)?;
+        ensure!(
+            cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            "prebuild requires an Apple Silicon Mac with Xcode"
+        );
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .canonicalize()?;
+        return prebuild::run(&root, target);
+    }
     let input = match mode {
         "mac"
         | "signing-status"
@@ -172,7 +193,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected preflight TARGET, signing-status, mac, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
+            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");

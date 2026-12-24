@@ -55,6 +55,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test build_status::tests::console_changes_never_imply_visibility_or_resume_permission ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::only_one_explicit_empty_call_can_run_the_probe ... ok' "$work/visibility.log"
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
+  grep -Fxq 'Verified 8 device prebuild cases without signing, profile lookup or install.' "$work/ios-install.log"
   grep -Fxq 'Verified 11 isolated signing visibility cases without codesign.' "$work/ios-install.log"
   grep -Fxq 'Verified 23 combined CLI and MCP diagnostics under a simulated lock without signing.' "$work/ios-install.log"
   for check in chain-ok chain-query-lock chain-slow-profile chain-slow-identity \
@@ -84,6 +85,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       distribution::notary::tests::uncertain_upload_never_retries_or_waits \
       notary_status_refuses_missing_and_extra_arguments_before_apple_calls \
       installed_check_never_accepts_an_alternate_app_or_exposes_invalid_inputs \
+      prebuild::tests::private_staging_is_fresh_and_cleaned_after_success_or_failure \
+      prebuild_refuses_unknown_targets_and_external_app_or_command_arguments \
       blocked_preflight_is_machine_readable_private_and_never_builds \
       ios_install_rejects_external_inputs_and_noninteractive_use_before_building \
       ios::tests::development_build_id_is_fresh_preserved_and_cannot_be_preassigned \

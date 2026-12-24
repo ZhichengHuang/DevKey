@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           rustup default stable
-          rustup target add aarch64-apple-ios-sim
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
           xcodebuild -version
           cd "$RUNNER_TEMP"
           curl --fail --silent --show-error --location --retry 3 --proto '=https' \
@@ -48,6 +48,8 @@ jobs:
           tar -xzf nsh.tar.gz
           "$RUNNER_TEMP/nsh/bin/nsh" --version
           echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+      - name: Stage and inspect the device target without a signing account or iPhone
+        run: bash xtask/check-prebuild.sh iphone
       - name: Build and validate the simulator app
         run: |
           cargo run --locked --manifest-path xtask/Cargo.toml -- ios-simulator

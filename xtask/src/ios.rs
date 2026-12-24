@@ -44,6 +44,18 @@ struct Settings {
     push: Option<String>,
 }
 
+fn validate_id(id: &str) -> Result<()> {
+    ensure!(
+        id.len() <= 255
+            && !id.starts_with('-')
+            && id.contains('.')
+            && id.split('.').all(|part| !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+        "invalid DEVKEY_IOS_ID"
+    );
+    Ok(())
+}
+
 impl Settings {
     fn read() -> Result<Self> {
         Ok(Self {
@@ -55,13 +67,7 @@ impl Settings {
         })
     }
     fn development(&self) -> Result<bool> {
-        ensure!(
-            self.id.len() <= 255
-                && self.id.contains('.')
-                && self.id.split('.').all(|part| !part.is_empty()
-                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
-            "invalid DEVKEY_IOS_ID"
-        );
+        validate_id(&self.id)?;
         let dev = self.identity.starts_with("Apple Development: ");
         ensure!(
             (dev || self.identity.starts_with("Apple Distribution: "))
@@ -347,7 +353,7 @@ fn inspect(app: &Path, id: &str, device: bool) -> Result<()> {
         !app.join("PlugIns").try_exists()? && !app.join("Frameworks").try_exists()?,
         "nested iOS code requires separate signing review"
     );
-    run(Command::new("/usr/bin/lipo")
+    run(crate::preflight::tool("/usr/bin/lipo")
         .arg(app.join("DevKey"))
         .args(["-verify_arch", "arm64"]))
 }
@@ -454,22 +460,45 @@ fn stamp(app: &Path) -> Result<String> {
     Ok(id)
 }
 
-pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<Option<String>> {
-    let mut cmd = Command::new("nsh");
-    for name in [
-        "DEVKEY_IOS_UDID",
-        "DEVKEY_SIGNING_KEYCHAIN",
-        "DEVKEY_IOS_IDENTITY",
-        "DEVKEY_IOS_PROFILE",
-        "DEVKEY_IOS_PUSH",
-        "DEVKEY_APPLE_TEAM_ID",
-    ] {
-        cmd.env_remove(name);
-    }
+fn native_shell(root: &Path) -> Command {
+    let mut cmd = crate::preflight::tool("nsh");
     cmd.current_dir(root.join("phone"))
         .args(["package", "--target"]);
+    cmd
+}
+
+// Native Shell 0.9 returns the device bundle without developer signing
+// when neither --sign nor --profile is supplied. Never request --run.
+fn build_device(root: &Path, dir: &Path, id: &str) -> Result<PathBuf> {
+    validate_id(id)?;
+    let staging = dir.join("Payload");
+    fs::create_dir(&staging)?;
+    run(native_shell(root)
+        .args(["ios", "--id", id, "--out"])
+        .arg(&staging))?;
+    let app = staging.join("DevKey.app");
+    inspect(&app, id, true)?;
+    ensure!(
+        !app.join("embedded.mobileprovision").try_exists()?,
+        "unexpected embedded profile"
+    );
+    verify_build_id(&app, None)?;
+    Ok(app)
+}
+
+pub(crate) fn prebuild(root: &Path, dir: &Path) -> Result<()> {
+    ensure!(
+        crate::preflight::native_shell(),
+        "expected Native Shell 0.9.0"
+    );
+    let id = optional("DEVKEY_IOS_ID")?;
+    build_device(root, dir, id.as_deref().unwrap_or("dev.devkey.phone"))?;
+    Ok(())
+}
+
+pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<Option<String>> {
     let Some(d) = device else {
-        run(cmd.args(["ios-simulator", "--out"]).arg(dir))?;
+        run(native_shell(root).args(["ios-simulator", "--out"]).arg(dir))?;
         let app = dir.join("DevKey.app");
         inspect(&app, "dev.devkey.phone", false)?;
         verify(&app)?;
@@ -477,23 +506,10 @@ pub fn package(root: &Path, dir: &Path, device: Option<&Device>) -> Result<Optio
         println!("{}", app.display());
         return Ok(None);
     };
-    // Native Shell 0.9 signs with all grants from the profile by default.
-    // Let it build the device app, then sign only our explicit rights.
-    let staging = dir.join("Payload");
-    fs::create_dir(&staging)?;
-    run(cmd
-        .args(["ios", "--id", &d.settings.id, "--out"])
-        .arg(&staging))?;
-    let app = staging.join("DevKey.app");
-    inspect(&app, &d.settings.id, true)?;
-    ensure!(
-        !app.join("embedded.mobileprovision").try_exists()?,
-        "unexpected embedded profile"
-    );
+    let app = build_device(root, dir, &d.settings.id)?;
     let build_id = if d.plan.kind == "development" {
         Some(stamp(&app)?)
     } else {
-        verify_build_id(&app, None)?;
         None
     };
     fs::write(app.join("embedded.mobileprovision"), &d.profile)?;

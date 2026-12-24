@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `mac` | 本地源码 | ad hoc 预览包，只含两个当前用户服务 |
 | `mac-preview-check` | 解压后的预览应用 | 检查文件、两个 ARM64 可执行文件、ad hoc 签名和预览服务 |
+| [`prebuild mac`](apple.md#锁屏期间预构建) | 受信任的源码、Xcode 和 Rust | 先编译 release 目标并检查布局，清理临时应用，不需要 Developer ID |
 | `mac-release` | 发布身份、Team ID、源码 | 生成已签名的候选应用和 DevKey-candidate.zip，未公证 |
 | `mac-candidate-check` | Team ID、未装订的候选应用 | 校验发行签名、时间戳、Hardened Runtime、服务及附带文件 |
 | `mac-notarize` | 候选应用、Team ID 和钥匙串配置名称 | 向 Apple 送审，保存编号，等待接受，装订，在最终 ZIP 上复验 |
