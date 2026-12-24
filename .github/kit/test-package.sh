@@ -510,6 +510,9 @@ PYTHON
         live::tests::live_checks_require_exact_signed_scope_deadline_and_fresh_challenge; do
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
+    for test in request_cli_checks_scope_and_revocations route_exceptions_require_the_matching_issuer_and_never_override_revocation malformed_configuration_and_ambiguous_request_paths_are_refused; do
+      grep -Fxq "test requests::$test ... ok" "$work/tests.log"
+    done
     python3 -I checks/shipkey-issuer.py --check-fixture
     node cloud/check-grants.cjs "$account_worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"

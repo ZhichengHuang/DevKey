@@ -89,7 +89,8 @@ mod native {
             use Error::RevocationsUnavailable as Unavailable;
             let start = Instant::now();
             let before = clock().ok_or(Unavailable)?;
-            let (pool, claims, key) = self.verified(token, environment, provider, before)?;
+            let (rule, claims, key) = self.verified(token, environment, provider, before)?;
+            let pool = rule.origin;
             if pool != Pool::Test {
                 return Err(Error::Denied);
             }

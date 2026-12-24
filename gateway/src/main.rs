@@ -1,4 +1,4 @@
-use devkey_gateway::{Gateway, MAX_POLICY, MAX_STORE, MAX_TOKEN, Pool};
+use devkey_gateway::{Gateway, MAX_POLICY, MAX_STORE, MAX_TOKEN, Pool, Request, RequestGateway};
 use std::{
     env,
     fs::File,
@@ -17,6 +17,17 @@ fn check() -> Option<Pool> {
     if online {
         args.remove(0);
     }
+    let route = if args.first().is_some_and(|s| s == "--request") {
+        if online || args.len() != 7 {
+            return None;
+        }
+        let path = args.pop()?;
+        let method = args.pop()?;
+        args.remove(0);
+        Some((method, path))
+    } else {
+        None
+    };
     let [policy, store, environment, provider]: [String; 4] = args.try_into().ok()?;
     let input = io::stdin();
     if input.is_terminal() {
@@ -41,9 +52,10 @@ fn check() -> Option<Pool> {
             .ok()?;
         Some(buf)
     };
-    let gateway = Gateway::from_policy(&read(policy, MAX_POLICY)?).ok()?;
+    let policy = read(policy, MAX_POLICY)?;
     if online {
-        return gateway
+        return Gateway::from_policy(&policy)
+            .ok()?
             .authorize_online(token, &environment, &provider, &store)
             .ok();
     }
@@ -54,7 +66,20 @@ fn check() -> Option<Pool> {
         .as_millis()
         .try_into()
         .ok()?;
-    gateway
+    if let Some((method, path)) = route {
+        let request = Request {
+            environment: &environment,
+            provider: &provider,
+            method: &method,
+            path: &path,
+        };
+        return RequestGateway::from_policy(&policy)
+            .ok()?
+            .authorize(token, request, Some(&revocations), now)
+            .ok();
+    }
+    Gateway::from_policy(&policy)
+        .ok()?
         .authorize(token, &environment, &provider, Some(&revocations), now)
         .ok()
 }

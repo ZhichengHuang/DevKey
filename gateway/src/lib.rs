@@ -5,6 +5,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 
+mod request;
+pub use request::{Request, RequestGateway};
 pub mod status;
 
 pub const MAX_TOKEN: usize = 8192;
@@ -93,6 +95,11 @@ impl Gateway {
             return Err(Configuration);
         }
         let rules: Vec<Rule> = serde_json::from_slice(bytes).map_err(|_| Configuration)?;
+        Self::from_rules(rules)
+    }
+
+    fn from_rules(rules: Vec<Rule>) -> Result<Self, Error> {
+        use Error::Configuration;
         if !(1..=8).contains(&rules.len()) {
             return Err(Configuration);
         }
@@ -131,8 +138,13 @@ impl Gateway {
         store: Option<&[u8]>,
         now_ms: u64,
     ) -> Result<Pool, Error> {
+        let (rule, claims, _) = self.verified(token, environment, provider, now_ms)?;
+        Self::check_store(&claims, store, now_ms)?;
+        Ok(rule.origin)
+    }
+
+    fn check_store(claims: &Claims, store: Option<&[u8]>, now_ms: u64) -> Result<(), Error> {
         use Error::{Denied, RevocationsUnavailable};
-        let (pool, claims, _) = self.verified(token, environment, provider, now_ms)?;
         let bytes = store
             .filter(|s| s.len() <= MAX_STORE)
             .ok_or(RevocationsUnavailable)?;
@@ -152,7 +164,7 @@ impl Gateway {
         if list.revoked.contains(&claims.gid) || list.environments.contains(&claims.env) {
             return Err(Denied);
         }
-        Ok(pool)
+        Ok(())
     }
 
     /// Verify against a live issuer record instead of a published snapshot.
@@ -166,9 +178,9 @@ impl Gateway {
         now_ms: u64,
         is_active: impl FnOnce(&str) -> Option<bool>,
     ) -> Result<Pool, Error> {
-        let (pool, claims, _) = self.verified(token, environment, provider, now_ms)?;
+        let (rule, claims, _) = self.verified(token, environment, provider, now_ms)?;
         match is_active(&claims.gid) {
-            Some(true) => Ok(pool),
+            Some(true) => Ok(rule.origin),
             Some(false) => Err(Error::Denied),
             None => Err(Error::RevocationsUnavailable),
         }
@@ -180,7 +192,7 @@ impl Gateway {
         environment: &str,
         provider: &str,
         now_ms: u64,
-    ) -> Result<(Pool, Claims, &VerifyingKey), Error> {
+    ) -> Result<(&Rule, Claims, &VerifyingKey), Error> {
         use Error::Denied;
         if token.len() > MAX_TOKEN {
             return Err(Denied);
@@ -212,6 +224,6 @@ impl Gateway {
         {
             return Err(Denied);
         }
-        Ok((rule.origin, claims, key))
+        Ok((rule, claims, key))
     }
 }

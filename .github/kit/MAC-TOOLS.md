@@ -5,15 +5,16 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-paired-check; do
+for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-paired-check; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-九份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+十份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
+- devkey-grant-check 用于核对 ShipKey 短期令牌。按 GATEWAY.md 使用 --request 逐个检查方法、服务路径和来源范围，结果不触发调用。
 - devkey-signing-check 可[检查指定签名身份](#检查指定签名身份)，只对选定的已解锁文件查询，不执行签名。
 - devkey-paired-check 用于[核对已配对的预览服务](#核对已配对的预览服务)。可选择只检查本机，或由本人使用 iPhone 参与模拟网络测试。
 - devkey-lock-check 用于[检查测试中断](#检查测试中断)和[只读检查 Mac 锁屏标志](#只读检查-mac-锁屏标志)，无需先安装应用、配对手机或运行 Codex。
@@ -32,7 +33,7 @@ done
 - devkey-review 用于手机批准后导出指定的账号包副本，见 REVIEW.md。同一发布公钥的多个站点可以用 inbox 生成离线待审清单，逐笔核对和签名。选用 GitHub Actions 身份验证时请按 OIDC.md 另建目录。模板 devkey-export.yml.example 默认未启用。export-oidc 和 stage-worker 会在批准后临时监听本机回环端口。只有按 OIDC.md 新建 init-stage 规则、由手机专门批准并提供签发权限的 stage-worker 可以申请临时令牌，写入一个隔离的 Cloudflare Worker 候选版本。停机、升级或卸载前请运行 stage-pending 查未决项。按 OIDC.md 用 stage-audit 只读比对，人工核对后用 stage-revoke 撤销指定临时令牌，再查 stage-status。请勿把令牌值当作 ID。
 - 各工具的使用说明保留源码版相对链接。可在完整包 source 目录查看对应文档，或按 REVISION 打开 https://github.com/ZhichengHuang/DevKey 中同一提交。委托第三方管理网关时请另行核实其数据及费用政策。
 
-升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，先核实隧道登录项已经移除，再删除工具目录中的八个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
+升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，先核实隧道登录项已经移除，再删除工具目录中的十个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
 
 
 ## 检查测试中断

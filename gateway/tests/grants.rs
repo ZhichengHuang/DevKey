@@ -319,3 +319,228 @@ fn online_cli_never_sends_bearer_or_reuses_a_receipt() {
         assert!(listener.accept().is_err());
     }
 }
+
+mod requests {
+    use super::*;
+    use devkey_gateway::{Request, RequestGateway};
+
+    fn request_policy() -> (Value, SigningKey, SigningKey) {
+        let trusted = SigningKey::from_bytes(&[91; 32]);
+        let limited = SigningKey::from_bytes(&[92; 32]);
+        let mut issuer = policy(&public(&trusted))[0].clone();
+        issuer["providers"] = json!(["openai", "openai-media"]);
+        let value = json!({"issuers":[issuer,policy(&public(&limited))[0]],"routes":[{
+            "provider":"openai",
+            "allow":[{"methods":["POST","GET"],"path":"/v1/"}],
+            "deny":[{"origins":["test"],"unless":"openai-media","path":"/v1/images"},
+                    {"path":"/v1/images/admin"}]
+        }]});
+        (value, trusted, limited)
+    }
+
+    fn request() -> Request<'static> {
+        Request {
+            environment: "demo",
+            provider: "openai",
+            method: "POST",
+            path: "/v1/images/generations",
+        }
+    }
+
+    #[test]
+    fn route_exceptions_require_the_matching_issuer_and_never_override_revocation() {
+        let (policy, trusted, limited) = request_policy();
+        let g = RequestGateway::from_policy(&bytes(policy.clone())).unwrap();
+        assert!(Gateway::from_policy(&bytes(policy)).is_err());
+        let req = request();
+        let mut grant = claims();
+        grant["p"] = json!(["openai", "openai-media"]);
+        let token = sign(&trusted, grant.clone());
+        assert_eq!(
+            g.authorize(&token, req, Some(&store()), NOW),
+            Ok(Pool::Test)
+        );
+        for denied in [sign(&limited, grant.clone()), sign(&trusted, claims())] {
+            assert_eq!(
+                g.authorize_live(&denied, req, NOW, |_| panic!("no store read")),
+                Err(Error::Denied)
+            );
+        }
+        grant["p"] = json!(["openai-media"]);
+        assert_eq!(
+            g.authorize(&sign(&trusted, grant), req, Some(&store()), NOW),
+            Err(Error::Denied)
+        );
+        for other in [
+            Request {
+                path: "/v1/IMAGES/admin",
+                ..req
+            },
+            Request {
+                provider: "openai-media",
+                ..req
+            },
+            Request {
+                method: "DELETE",
+                ..req
+            },
+            Request {
+                environment: "prod",
+                ..req
+            },
+        ] {
+            assert_eq!(
+                g.authorize(&token, other, Some(&store()), NOW),
+                Err(Error::Denied)
+            );
+        }
+        let revoked = bytes(json!({"at":NOW,"revoked":["cg-fixture000123"]}));
+        assert_eq!(
+            g.authorize(&token, req, Some(&revoked), NOW),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            g.authorize(&token, req, None, NOW),
+            Err(Error::RevocationsUnavailable)
+        );
+        assert_eq!(
+            g.authorize_live(&token, req, NOW, |_| None),
+            Err(Error::RevocationsUnavailable)
+        );
+        assert_eq!(
+            g.authorize_live(&token, req, NOW, |_| Some(false)),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            g.authorize_live(&token, req, NOW, |id| Some(id == "cg-fixture000123")),
+            Ok(Pool::Test)
+        );
+    }
+
+    #[test]
+    fn malformed_configuration_and_ambiguous_request_paths_are_refused() {
+        let (policy, key, _) = request_policy();
+        for (field, value) in [
+            ("path", json!("//host")),
+            ("path", json!("/v1/../x")),
+            ("methods", Value::Null),
+            ("methods", json!([])),
+            ("methods", json!(["PUT", "TRACE"])),
+            ("origins", json!([])),
+            ("origins", json!(["unknown"])),
+            ("origins", Value::Null),
+            ("unless", Value::Null),
+            ("unless", json!("openai")),
+            ("unless", json!("unknown-scope")),
+            ("typo", json!(1)),
+        ] {
+            let mut invalid = policy.clone();
+            invalid["routes"][0]["deny"][0][field] = value;
+            assert!(
+                RequestGateway::from_policy(&bytes(invalid)).is_err(),
+                "{field}"
+            );
+        }
+        for routes in [json!([]), json!([policy["routes"][0], policy["routes"][0]])] {
+            let mut bad = policy.clone();
+            bad["routes"] = routes;
+            assert!(RequestGateway::from_policy(&bytes(bad)).is_err());
+        }
+        let g = RequestGateway::from_policy(&bytes(policy)).unwrap();
+        let token = sign(&key, claims());
+        for path in [
+            "/v1/%69mages",
+            "/v1//images",
+            "/v1/models#frag",
+            "/v1/models?k=x",
+            "/v1/./images",
+            "/v1/models;param",
+            "/v1/..",
+            "/v1/\\images",
+            "/v1/images",
+            "/v1/ImAgEsOther",
+            "/V1/models",
+        ] {
+            assert_eq!(
+                g.authorize(&token, Request { path, ..request() }, Some(&store()), NOW),
+                Err(Error::Denied),
+                "{path}"
+            );
+        }
+    }
+    fn exercise_cli(binary: &std::path::Path) {
+        let (policy, key, _) = request_policy();
+        let home = tempfile::tempdir().unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        fs::write(home.path().join("rules"), bytes(policy)).unwrap();
+        let store = home.path().join("store");
+        fs::write(&store, bytes(json!({"at":now,"revoked":[]}))).unwrap();
+        let mut grant = claims();
+        grant["iat"] = json!(now / 1000);
+        grant["exp"] = json!(now / 1000 + 90);
+        let normal = sign(&key, grant.clone());
+        grant["p"] = json!(["openai", "openai-media"]);
+        let scoped = sign(&key, grant);
+        let run = |token: &str, path: Option<&str>, ok: bool| {
+            let mut cmd = Command::new(binary);
+            if path.is_some() {
+                cmd.arg("--request");
+            }
+            cmd.args(["rules", "store", "demo", "openai"]);
+            if let Some(p) = path {
+                cmd.args(["POST", p]);
+            }
+            let mut child = cmd
+                .current_dir(home.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(token.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.success(), ok);
+            if ok {
+                assert_eq!(output.stdout, b"allowed test\n");
+                assert!(output.stderr.is_empty());
+            } else {
+                assert_eq!(output.stderr, b"denied\n");
+                assert!(output.stdout.is_empty());
+            }
+        };
+        let media = Some("/v1/images/generations");
+        run(&normal, media, false);
+        run(&scoped, media, true);
+        run(&scoped, Some("/v1/images/admin"), false);
+        run(&scoped, None, false);
+        fs::write(
+            store,
+            bytes(json!({"at":now,"revoked":["cg-fixture000123"]})),
+        )
+        .unwrap();
+        run(&scoped, media, false);
+    }
+
+    #[test]
+    fn request_cli_checks_scope_and_revocations() {
+        exercise_cli(std::path::Path::new(env!(
+            "CARGO_BIN_EXE_devkey-grant-check"
+        )));
+    }
+
+    #[test]
+    #[ignore = "requires the trusted, verified CLI artifact from this build"]
+    fn archived_request_checker() {
+        let path = std::path::PathBuf::from(std::env::var_os("DEVKEY_ARCHIVED_CHECKER").unwrap());
+        assert!(path.is_absolute() && path.is_file() && !path.is_symlink());
+        exercise_cli(&path);
+    }
+}

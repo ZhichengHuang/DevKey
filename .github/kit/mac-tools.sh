@@ -79,7 +79,9 @@ grep -Fxq 'test build_status::tests::discovery_and_invalid_frames_never_touch_th
 grep -Fxq 'test build_status::tests::console_changes_never_imply_visibility_or_resume_permission ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_status::tests::only_one_explicit_empty_call_can_run_the_probe ... ok' "$RUNNER_TEMP/visibility.log"
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check
-tools=(devkey-signing-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
+cargo build --locked --manifest-path gateway/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --bin devkey-grant-check
+cp gateway/README.md "$stage/GATEWAY.md"
+tools=(devkey-grant-check devkey-signing-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
 for tool in "${tools[@]}"; do
   source_dir="$RUNNER_TEMP/cli/debug"
   if [[ "$tool" == devkey-signing-check || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
@@ -88,7 +90,7 @@ for tool in "${tools[@]}"; do
 done
 (
   cd "$stage"
-  files=("${tools[@]}" LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
+  files=("${tools[@]}" LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GATEWAY.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
   shasum -a 256 "${files[@]}" > SHA256SUMS
   zip -q -X "$out/DevKey-Tools.zip" SHA256SUMS "${files[@]}"
 )
@@ -104,6 +106,9 @@ for tool in "${tools[@]}"; do
   grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/$tool.sign"
   grep -Fx "Identifier=dev.devkey.preview.$tool" "$RUNNER_TEMP/$tool.sign"
 done
+DEVKEY_ARCHIVED_CHECKER="$check/devkey-grant-check" cargo test --locked --manifest-path gateway/Cargo.toml \
+  --target-dir "$RUNNER_TEMP/cli" --test grants -- --ignored --exact requests::archived_request_checker | tee "$RUNNER_TEMP/checker.log"
+grep -Fxq 'test requests::archived_request_checker ... ok' "$RUNNER_TEMP/checker.log"
 python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check" --runner-status
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check"
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --screen-only

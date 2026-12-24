@@ -2,7 +2,7 @@
 
 这是 Rust 校验库和本地诊断工具，适用于已配置可信签发方的单个网关。它不读取提供商密钥，不接受 Mac 管理员密码，不签发令牌，也不转发请求。
 
-另有[普通用户预览签发器](../docs/grants.md)，在 Mac 端复用手机审批并调用本库的 authorize_live，通过实时记录确认授权。它只开放本机测试密钥池。下文的独立诊断工具支持本地快照和[实时签名校验](#实时签名校验)两种独立模式。
+另有[普通用户预览签发器](../docs/grants.md)，在 Mac 端复用手机审批并调用本库的 authorize_live，通过实时记录确认授权。它只开放本机测试密钥池。下文的独立诊断工具支持本地快照、[按方法和路径校验](#按请求方法和路径核对权限)和[实时签名校验](#实时签名校验)。
 
 ## 验证
 
@@ -41,6 +41,50 @@ gateway/target/release/devkey-grant-check rules.json revocations.json demo opena
 - 仅接受 ShipKey 的 `sk1` Ed25519 签名，严格要求 `iat`、`exp` 和 `aud`。签名时间和到期时间按 Unix 秒计算，不提供时钟宽限。部署方需校准时钟。只接受明确列出的环境和服务。以验签成功的公钥决定权限和密钥池，令牌不得指定池。账号会话和 Mac 审批签名无法用作网关授权。
 - 撤销文件使用上游 KV 格式，例如 `{"at":1700000050000,"revoked":["cg-fixture000123"],"environments":["retired"]}`。可选的 environments 是 DevKey 扩展，会拒绝整个环境。at 是签发方发布时的 Unix 毫秒。示例已过期。文件须由可信签发方至少每分钟从真实撤销记录重新发布，不能仅更新时间。应保留已撤销 ID 至令牌到期。缺失、格式异常、时间超前或超过 120 秒都会拒绝。无时间戳的 HTTP 响应不适用。
 - 撤销快照没有独立签名。部署方必须保证数据来源、文件完整性和发布顺序，避免恢复旧快照。新撤销在刷新前可能尚未生效。每次调用重新校验。文件大小限制为策略 64 KiB、撤销 1 MiB、令牌 8 KiB。
+
+## 按请求方法和路径核对权限
+
+用于判断某个短期授权是否能按指定方法访问**一个确定的目标**。例如开发池默认不能申请生成图片。只有获准签发额外范围的那把密钥在同一份授权里签入了 `openai-media`，才解除这一条限制。能使用普通模型接口或来自别的环境的单独授权都不够。
+
+Mac 工具包中进入已核对的工具目录，从上游进程用管道传入一个测试令牌。以下示例只展示接收端。不要把令牌放进命令、环境变量、聊天或日志。
+
+```sh
+./devkey-grant-check --request routes.json revocations.json demo openai POST /v1/images/generations
+```
+
+请求策略使用单独的 JSON 对象。以下为示例，公钥占位符必须替换。撤销快照的格式、时效和结果输出与上面的本地快照诊断一致。此处不接受旧版的签发方数组，旧命令也不会接受该对象。
+
+```json
+{
+  "issuers": [{
+    "key": "REPLACE_WITH_VERIFIED_ISSUER_PUBLIC_KEY",
+    "gidPrefix": "cg-",
+    "audience": "https://gateway.example",
+    "providers": ["openai", "openai-media"],
+    "environments": ["demo"],
+    "maxSeconds": 300,
+    "origin": "test"
+  }],
+  "routes": [{
+    "provider": "openai",
+    "allow": [
+      {"methods":["GET"], "path":"/v1/models"},
+      {"methods":["POST"], "path":"/v1/images/generations"}
+    ],
+    "deny": [
+      {"path":"/v1/images", "origins":["test"], "unless":"openai-media"},
+      {"path":"/v1/images/generations/private"}
+    ]
+  }]
+}
+```
+
+- 服务和例外范围都必须在验签公钥对应的 providers 和令牌的 p 中。origin 只认该公钥对应的 test 或 prod。令牌不能自选来源。额外范围不能作为服务路由，必须由可信签发方在完成相应审批后签入。校验器本身不核实手机是否在场。
+- allow 至少一条，deny 必须显式提供，可以为空。先应用所有拒绝规则，拒绝优先。unless 只跳过当前规则，其余拒绝和允许条件仍生效。缺少 origins 或 methods 时该条件不受限。路径采用前缀匹配，允许区分大小写，拒绝忽略 ASCII 大小写。前缀也能匹配更长的同名前缀，需在调用方单独限制精确端点。
+- 使用大写 GET、HEAD、POST、PUT、PATCH、DELETE、OPTIONS。路径从服务根开始，不带域名、服务名或查询参数。只接受最多 1024 字节的 ASCII 字母、数字、斜杠及 `-._~:`，拒绝编码路径、重复斜杠及相对路径段。每条策略最多 32 个服务，每个服务最多各 64 条允许和拒绝规则。
+- 网关端使用 Rust 的 `RequestGateway::from_policy` 和 `authorize`，或用 `authorize_live` 对接可信的实时记录。只传入实际路由对应的 Request，不允许客户端选择策略、撤销源或重写方法和路径。每个请求重新校验。该类型没有省略路径的接口，命令行的 --online 不能和 --request 合并。
+
+对照 [ShipKey 5d4e805 的路由规则](https://github.com/chekusu/shipkey/blob/5d4e8054c4bb3d16a0e588d61c81d75d4acb7e45/packages/gateway/src/providers.ts)，本实现强制显式允许列表和已知来源，未提供通用 HTTP 转发、媒体生成或自动签发付费范围。该工具不会修改现有 Cloudflare Worker 的固定路由。对照测试使用上游的临时签发、验签和规则代码，无需上游密钥。
 
 ## 实时签名校验
 
