@@ -48,7 +48,16 @@ wrangler d1 execute "$spent" --local --config "$private" --file "$source/edge/re
 
 手机仍逐笔确认原文、模型和预算。领取成功后，账号 Worker 在原有的单次 rg- 票据上签入精确的 `p`，例如 `["openai","devkey-reviewed-text-v1"]`。客户端不能选择范围，私有票据也不会交给客户端。旧模式仅接受单个服务商。范围名不能单独使用，也不授予其他服务、桌面访问或管理员权限。
 
-私有网关按 [ShipKey 请求规则](../../gateway/README.md#按请求方法和路径核对权限)限制为已配置的 prod 签发公钥和固定 POST 路径。OpenRouter 的上游为 `/api/v1/chat/completions`，其余三家为 `/v1/chat/completions`。网关地址仍包含服务商前缀。新模式通过 unless 要求专用范围，另外核对唯一受众、精确的权限列表、原始正文摘要、时限和撤销状态。D1 和 KV 均执行相同的范围检查。信任边界是账号 Worker 和专用签发密钥，网关不会独立验证手机生物识别。
+私有网关按 [ShipKey 请求规则](../../gateway/README.md#按请求方法和路径核对权限)限制为已配置的 prod 签发公钥和固定 POST 路径。下表仅列出网关访问服务商的出站地址，不要加入账号服务的入站规则。私有网关的受众地址仍包含服务商前缀。
+
+| 服务商 | 固定出站地址 |
+| --- | --- |
+| OpenAI | `https://api.openai.com/v1/chat/completions` |
+| xAI | `https://api.x.ai/v1/chat/completions` |
+| DeepSeek | `https://api.deepseek.com/v1/chat/completions` |
+| OpenRouter | `https://openrouter.ai/api/v1/chat/completions` |
+
+新模式通过 unless 要求专用范围，另外核对唯一受众、精确的权限列表、原始正文摘要、时限和撤销状态。D1 和 KV 均执行相同的范围检查。信任边界是账号 Worker 和专用签发密钥，网关不会独立验证手机生物识别。
 
 **切换与回退**　先停止接收新申请，关闭账号计费，等待在途请求结束及原申请失效（至少 180 秒），核查两端的清理和控制状态。保持原有核销记录，先切网关，再启用对应的账号模式。模式不配套会拒绝转发，账号端可能已将申请标为已领取。不要重试原票据或自动改用旧模式。重新核对状态与上游用量后，再发起新的审批。回退时也要关闭并排空两端。无需为切换格式修改 D1 表或重装手机。
 
