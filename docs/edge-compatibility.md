@@ -11,6 +11,18 @@
 - [账号站点签发](../deploy/grant/README.md)可用于单独部署的测试模型池。客户端以 P-256 申请，iPhone 另行签署决定，账号站点以 Ed25519 签发完整路径的 sk1。领取只有一次，授权最长 60 秒。请勿把此签发公钥用于其他模式。
 - 使用上游兼容 KV 快照时，发行方和撤销快照必须独立配置。模型列表请求不会向 iPhone 新发一条 Mac 权限申请。现有 Mac 测试签发器不能作为线上信任源。
 
+## 单次计费审批的 72 次请求
+
+仅测原版签名格式和 DevKey 私有网关的接收行为。固定 [ShipKey 5d4e805](https://github.com/chekusu/shipkey/commit/5d4e8054c4bb3d16a0e588d61c81d75d4acb7e45)，校验 token.ts 摘要并在内存中加载 signGrantToken。用临时密钥签署符合 [DevKey 单次审批约定](../deploy/grant/REVIEWED.md#按审批范围限制私有网关) 的票据。原版签发服务不会因此自动支持 DevKey 的审批协议。
+
+准备 Node 24 和 Miniflare 5.20261208.1，从同版本 DevKey 源码根目录运行。ROUTE_REFERENCE 是该 ShipKey 提交的检出目录，EDGE_DIR 是已验证的网关包解压目录。无需 Cloudflare 或服务商凭据。
+
+```sh
+node checks/shipkey-reviewed.cjs "$ROUTE_REFERENCE" "$EDGE_DIR"
+```
+
+四家服务商分别核验 D1 实时撤销和 KV 快照。每组使用同一张未核销票据，先拒绝缺范围、多范围、数组受众、仅主机受众、错误环境、错误前缀和超过 60 秒有效期，再核对一笔有效请求和一次重放。每组仅核销一次，只有模拟上游收到一次正确的 POST。此检查不经过手机或账号服务，完整审批另跑[双 Worker 联调](../deploy/grant/REVIEWED.md#先在本地验收)。
+
 ## 联合凭据
 
 [上游 fd684ea](https://github.com/chekusu/shipkey/commit/fd684eaa9b794d3bbb7e4123eeae60d37c3d989d) 增加了 Cloudflare 联合凭据。DevKey 要求显式选择 [federated-catalog](../edge/README.md#cloudflare-联合凭据)。该模式仅允许单一 OpenAI 或 Anthropic 目标的模型列表请求。缺少绑定时，上游可以使用静态凭据，DevKey 会拒绝请求。已有静态模式和密钥池不会自动切换。服务商的令牌交换由平台负责，Worker 不读取交换所得的令牌。Anthropic 的服务账号权限仍可包含推理。

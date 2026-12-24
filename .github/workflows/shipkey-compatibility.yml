@@ -67,6 +67,8 @@ jobs:
           git diff --exit-code -- cloud/Cargo.lock
           (cd edge && bash rebuild.sh "$RUNNER_TEMP/isolated")
           cargo build --locked --manifest-path deploy/pools/Cargo.toml --target-dir "$RUNNER_TEMP/pools"
+      - name: Verify one-shot scoped streams with the pinned ShipKey signer and local workerd
+        run: node checks/shipkey-reviewed.cjs route-reference "$RUNNER_TEMP/isolated/edge"
       - name: Compare grant verification for six providers
         run: python3 -I checks/shipkey-issuer.py upstream cloud "$RUNNER_TEMP/isolated/edge"
       - name: Compare model routes, streams and realtime text
