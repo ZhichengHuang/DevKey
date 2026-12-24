@@ -12,6 +12,8 @@
 
 用户明确要求检查独立签名钥匙串时，仅用已启用的 devkey_desktop 的 get_signing_keychain_status，参数为空对象。不传路径、身份或凭据。若工具缺失或 signingKeychain 不是 unlocked，暂停依赖该钥匙串的步骤。请用户在构建账户中核对文件和锁定状态。不得改用默认钥匙串或请求自动解锁。unlocked 只说明该文件报告已解锁，不能确认项目实际选择了它、签名可用或已获得发布许可。
 
+用户明确要求核对签名钥匙串自动锁定设置时，只调用已启用的 devkey_signing_policy 的 get_signing_keychain_policy 一次，参数为空对象。policyChecked 为 false 时将设置报告为未知。电脑睡眠与桌面锁屏分开判断，超时秒数不表示剩余时间。不自动改变设置、解锁或恢复签名。
+
 用户明确要求等候独立签名钥匙串时，先暂停自动输入、截图和录制。仅在 devkey_desktop 的 get_signing_keychain_status 刚返回 locked 时，向同一连接的 wait_for_signing_keychain 传入 seconds，按要求等待一次，默认 120 秒，范围 10 至 300 秒。工具缺失、取消、断开、超时或结果不明时保持暂停，不循环查询。解锁由用户本人完成。即使返回 unlocked，也只报告文件状态，不自动签名、重试构建、发布或恢复桌面操作。
 
 跨 Mac 测试已启用仅查锁屏模式时，先暂停两端自动输入和录制，分别用已核实的 devkey_screen_a、devkey_screen_b 调用 get_screen_status，参数为空对象。仅在报告 locked 的连接上调用一次 wait_for_lock_clear，参数为 {"seconds":120}。任一端缺失、断开或读数未知时保持暂停。不要用 A 的状态推断 B，也不要启动其他远程命令、读取钥匙串或自行升级到更大权限。返回 lockSignalCleared 后仍需用户确认和只读核对。

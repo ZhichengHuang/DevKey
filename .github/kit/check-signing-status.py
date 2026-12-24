@@ -44,6 +44,22 @@ def check_probe(env, state):
     print("Verified archived signing visibility on Mac for", state)
 
 
+def check_policy(env, state, enabled=True):
+    # Exercise the archived CLI only against the fixture below.
+    result = subprocess.run([observer, "signing-policy"], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=10)
+    known = state == "unlocked"
+    assert not result.stderr and result.returncode == (0 if known else 2), state
+    assert json.loads(result.stdout) == {
+        "signingKeychain": state, "policyChecked": known,
+        "lockOnSleep": enabled if known else None,
+        "idleLockEnabled": enabled if known else None,
+        "idleLockSeconds": 3671 if known and enabled else None,
+        "signingTested": False, "resumeAllowed": False,
+    }, state
+    print("Verified read-only auto-lock settings", state, "enabled" if known and enabled else "no interval")
+
+
 def check(selected, expected):
     env = environment.copy()
     if selected is not None:
@@ -59,6 +75,7 @@ def check(selected, expected):
                                 capture_output=True, timeout=5)
         assert result.returncode == 1 and not result.stdout
         assert selected is None or os.fsencode(selected) not in result.stderr
+    check_policy(env, expected)
     check_probe(env, expected)
     assert settings() == before, "status changed default or search list"
     print("Verified signing-status", expected)
@@ -95,6 +112,8 @@ def check_codex(path, expected):
     script = Path(__file__).with_name("check-desktop-mcp.py")
     env = dict(environment, DEVKEY_FIXTURE_CHAIN=str(path), DEVKEY_FIXTURE_STATUS=expected)
     subprocess.run([sys.executable, "-I", script, observer, "--codex", "--signing"], env=env,
+                   stdin=subprocess.DEVNULL, check=True, timeout=75)
+    subprocess.run([sys.executable, "-I", script, observer, "--codex", "--signing-policy"], env=env,
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
     assert settings() == before, "observer changed default or search list"
 
@@ -145,6 +164,11 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         assert path.is_file() and not path.is_symlink()
         path.chmod(0o600)
         security("unlock-keychain", "-p", password, str(path))
+        # Only change the new disposable empty fixture. The shipped tool
+        # has no setter. Verify both disabled and distinct nondefault values.
+        security("set-keychain-settings", str(path))
+        check_policy(dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path)), "unlocked", enabled=False)
+        security("set-keychain-settings", "-l", "-u", "-t", "3671", str(path))
         check(path, "unlocked")
         check_release(path, locked=False)
         security("lock-keychain", str(path))

@@ -92,6 +92,38 @@ tool_timeout_sec = 315
 
 用 get_signing_keychain_status 传空对象检查，只返回 signingKeychain 与 signingTested=false。服务启动时绑定文件，不接受工具参数指定或替换路径。观察到文件被更换、路径改指别处或文件权限不再安全时，该连接持续报告 invalid。人工核对后重启连接。关闭功能时改回 `args = ["mcp"]`，移除对应的 env_vars 配置并重启 Codex。报告可能保留在会话记录中，工具不会列出证书、密钥、路径或用户标识。
 
+### 检查签名钥匙串的自动锁定设置
+
+如果离开一段时间后才出现签名提示，先在实际构建账户中确认项目确实使用这份独立文件。本人解锁文件后，在工具目录运行以下命令。路径仅为示例，请使用已有的私有文件。
+
+```sh
+export DEVKEY_SIGNING_KEYCHAIN="$HOME/Library/Keychains/DevKeyBuild.keychain-db"
+./devkey-lock-check signing-policy
+```
+
+示例输出
+
+```json
+{"signingKeychain":"unlocked","policyChecked":true,"lockOnSleep":true,"idleLockEnabled":true,"idleLockSeconds":900,"signingTested":false,"resumeAllowed":false}
+```
+
+- **lockOnSleep** 指 Mac 进入睡眠时锁定该文件。单独按 Control + Command + Q 锁屏不能验证睡眠策略。
+- **idleLockEnabled** 指是否启用超时锁定。启用时 idleLockSeconds 是配置的秒数，示例中为 15 分钟，无法推算还剩多久。关闭时秒数为 null。
+- **policyChecked** 为 false 时，以上三项都是 null，不能按已关闭处理。若 signingKeychain 为 locked，请本人在原构建会话核对钥匙串。若为 unlocked，可能是系统不支持读取设置。文件身份或权限变化后需要重新核对并重启工具。
+
+只有读到设置才返回 0。无法确认返回 2，参数或平台不符返回 1。命令不会读取默认钥匙串、签名身份或密码，不改变锁定设置，也不授权签名或重试。先记录设置，再用 observe-signing 观察保持唤醒时的手动锁屏，分别核对中断时间、文件状态和实际构建日志。若文件始终解锁，另查身份是否可见、私钥访问是否需要本人交互。单次设置快照无法证明中断原因。
+
+需要 Codex 代查时，使用独立的本地标准输入输出服务。用配置好 DEVKEY_SIGNING_KEYCHAIN 的终端启动 Codex，按安装位置替换绝对路径。此模式只开放一个工具，不会提供桌面、等待或签名操作。已有桌面观察服务可以保留。
+
+```toml
+[mcp_servers.devkey_signing_policy]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--signing-policy"]
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
+```
+
+> 只调用一次 devkey_signing_policy 的 get_signing_keychain_policy，参数为空对象。报告文件是否锁定、睡眠时是否锁定和超时秒数。不确定的项目标为未知，不改变设置，不解锁，不自动重试打包。
+
 ### 等待独立签名钥匙串解锁
 
 适用于构建进程已暂停、你能回到原构建账户处理的情况。若桌面锁住，可先用屏幕共享连接原桌面并亲自登录。按上文设置 DEVKEY_SIGNING_KEYCHAIN。在调用签名程序前从原构建账户执行一次以下命令。

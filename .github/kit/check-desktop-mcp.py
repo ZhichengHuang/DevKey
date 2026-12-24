@@ -9,11 +9,12 @@ import sys
 
 tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
+policy = "--signing-policy" in sys.argv[2:]
 signing = "--signing" in sys.argv[2:]
 watch = "--screen-watch" in sys.argv[2:]
 screen = "--screen-only" in sys.argv[2:] or watch
 flag = "--screen-watch" if watch else "--screen-only"
-assert not (screen and signing)
+assert sum([screen, signing, policy]) <= 1
 reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
@@ -39,8 +40,8 @@ with fixture() as root:
     env = dict(HOME=os.environ["HOME"] if mac else str(root),
                PATH=os.environ["PATH"], CODEX_HOME=str(home), NO_COLOR="1")
     args = ["mcp"]
-    if signing:
-        args.append("--signing-keychain")
+    if signing or policy:
+        args.append("--signing-policy" if policy else "--signing-keychain")
         env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
     if screen:
         args.append(flag)
@@ -111,6 +112,35 @@ tool_timeout_sec = 315
                 tools = {item["name"]: item for item in rpc(2, "tools/list", {})["tools"]}
             signing_tool = "get_signing_keychain_status"
             signing_wait = "wait_for_signing_keychain"
+            policy_tool = "get_signing_keychain_policy"
+            if policy:
+                assert set(tools) == {policy_tool}
+                assert tools[policy_tool]["annotations"]["readOnlyHint"] is True
+                assert tools[policy_tool]["inputSchema"]["additionalProperties"] is False
+                assert call(40, policy_tool, {"path": "PRIVATE_CANARY"})["isError"]
+                assert call(41, policy_tool, {"lockOnSleep": False})["isError"]
+                if not codex:
+                    for n, other in enumerate([reader, "get_screen_status", signing_tool, signing_wait], 42):
+                        assert call(n, other, {})["isError"]
+                check = call(46, policy_tool, {})
+                if mac:
+                    expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
+                    known = expected == "unlocked"
+                    assert not check.get("isError")
+                    report = json.loads(check["content"][0]["text"])
+                    assert report == {"signingKeychain": expected, "policyChecked": known,
+                                      "lockOnSleep": True if known else None,
+                                      "idleLockEnabled": True if known else None,
+                                      "idleLockSeconds": 3671 if known else None,
+                                      "signingTested": False, "resumeAllowed": False}
+                    if not codex or check.get("structuredContent") is not None:
+                        assert report == check["structuredContent"]
+                else:
+                    assert check["isError"] and "Apple Silicon Mac" in check["content"][0]["text"]
+                print("Verified isolated signing policy via", "Codex" if codex else "stdio")
+                sys.exit(0)
+            if not codex:
+                assert call(40, policy_tool, {})["isError"]
             assert set(tools) == {reader, "wait_for_lock_clear"} | ({signing_tool, signing_wait} if signing else set())
             if signing:
                 assert call(20, signing_wait, {"seconds": 10})["isError"]

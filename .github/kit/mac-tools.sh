@@ -62,6 +62,8 @@ grep -Fxq 'test desktop::tests::signing_wait_is_scoped_bounded_and_consumes_only
 grep -Fxq 'test signing_wait::tests::relock_restarts_stability_without_extending_the_deadline ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test signing_wait::tests::failures_and_sleep_never_count_as_a_stable_keychain ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::signing_requires_opt_in_and_never_reads_the_default_or_an_argument ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test signing_policy::tests::separate_sleep_timeout_and_unknown_without_assuming_signing_access ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::policy_only_has_no_desktop_or_default_keychain_access ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::signing_rejects_retargeted_parent_until_reconnect ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::cancelled_wait_consumes_lock_and_does_not_reply_or_replay ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::stable_clear_preserves_partial_ping_and_never_resumes_input ... ok' "$RUNNER_TEMP/lock-tool.log"

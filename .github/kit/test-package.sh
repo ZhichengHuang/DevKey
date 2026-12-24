@@ -1013,6 +1013,8 @@ PYTHON
   grep -Fxq 'test signing_wait::tests::relock_restarts_stability_without_extending_the_deadline ... ok' "$work/lock-tool.log"
   grep -Fxq 'test signing_wait::tests::failures_and_sleep_never_count_as_a_stable_keychain ... ok' "$work/lock-tool.log"
   grep -Fxq 'test desktop::tests::signing_requires_opt_in_and_never_reads_the_default_or_an_argument ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test signing_policy::tests::separate_sleep_timeout_and_unknown_without_assuming_signing_access ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test desktop::tests::policy_only_has_no_desktop_or_default_keychain_access ... ok' "$work/lock-tool.log"
   grep -Fxq 'test desktop::tests::signing_rejects_retargeted_parent_until_reconnect ... ok' "$work/lock-tool.log"
   grep -Fxq 'test desktop::tests::cancelled_wait_consumes_lock_and_does_not_reply_or_replay ... ok' "$work/lock-tool.log"
   grep -Fxq 'test desktop::tests::stable_clear_preserves_partial_ping_and_never_resumes_input ... ok' "$work/lock-tool.log"
@@ -1025,6 +1027,8 @@ PYTHON
   cargo build --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check --example devkey-paired-check
   python3 -I .github/kit/check-lock-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
+  python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --signing-policy
+  python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex --signing-policy
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --screen-only
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --screen-watch
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex --screen-only

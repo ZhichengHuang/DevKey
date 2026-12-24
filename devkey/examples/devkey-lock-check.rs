@@ -18,6 +18,8 @@ use desktop::Mode;
 mod keychain;
 #[path = "support/pause.rs"]
 mod pause;
+#[path = "support/signing_policy.rs"]
+mod signing_policy;
 #[path = "support/signing_wait.rs"]
 mod signing_wait;
 
@@ -30,6 +32,8 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
 ./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
 ./devkey-lock-check signing-status  只读检查 DEVKEY_SIGNING_KEYCHAIN 指定的独立钥匙串。
+./devkey-lock-check signing-policy  只读检查指定独立钥匙串的睡眠和超时锁定设置。
+./devkey-lock-check mcp --signing-policy  仅向本机 Codex 提供独立钥匙串的锁定设置检查。
 ./devkey-lock-check wait-signing 300  最多等候指定独立钥匙串稳定解锁，时限为 10 至 600 秒。不读取条目或执行签名。
 ./devkey-lock-check mcp --screen-watch  两次查询间限时观察本机锁屏标志，最长 5 分钟，不查询钥匙串。
 ./devkey-lock-check mcp --screen-only  仅提供 get_screen_status 和 wait_for_lock_clear，不查询钥匙串。
@@ -44,6 +48,7 @@ enum Command {
     ObserveSigning(u64),
     Status,
     SigningStatus,
+    SigningPolicy,
     WaitSigning(u64),
     ScreenStatus,
     Mcp(Mode),
@@ -61,6 +66,8 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg, flag] if arg == "mcp" && flag == "--screen-watch" => Ok(Command::Mcp(Mode::Watch)),
         [arg, flag] if arg == "mcp" && flag == "--screen-only" => Ok(Command::Mcp(Mode::Screen)),
         [arg] if arg == "screen-status" => Ok(Command::ScreenStatus),
+        [arg, flag] if arg == "mcp" && flag == "--signing-policy" => Ok(Command::Mcp(Mode::Policy)),
+        [arg] if arg == "signing-policy" => Ok(Command::SigningPolicy),
         [arg] if arg == "signing-status" => Ok(Command::SigningStatus),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg, seconds]
@@ -129,6 +136,16 @@ fn run() -> Result<ExitCode, &'static str> {
         }
         Command::WaitSigning(seconds) => {
             return signing_wait::run(seconds).map(|_| ExitCode::SUCCESS);
+        }
+        Command::SigningPolicy => {
+            pause::operator()?;
+            let report = SigningProbe::configured().policy();
+            println!("{report}");
+            return Ok(if report["policyChecked"] == true {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            });
         }
         Command::SigningStatus => {
             pause::operator()?;

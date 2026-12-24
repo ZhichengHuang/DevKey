@@ -244,12 +244,18 @@ fn signing_rejects_retargeted_parent_until_reconnect() {
     symlink(root.join("original"), &alias).unwrap();
     let selected = Keychain::resolve(None, Some(&alias.join("empty"))).unwrap();
     let mut probe = SigningProbe(Some(selected));
+    let mut policy = SigningProbe(Some(
+        Keychain::resolve(None, Some(&alias.join("empty"))).unwrap(),
+    ));
     fs::remove_file(&alias).unwrap();
     symlink(root.join("replacement"), &alias).unwrap();
     assert_eq!(probe.read(), State::Invalid);
+    assert_eq!(policy.policy()["signingKeychain"], "invalid");
+    assert!(policy.0.is_none());
     fs::remove_file(&alias).unwrap();
     symlink(root.join("original"), &alias).unwrap();
     assert_eq!(probe.read(), State::Invalid);
+    assert_eq!(policy.policy()["signingKeychain"], "invalid");
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -565,4 +571,51 @@ fn signing_wait_is_scoped_bounded_and_consumes_only_a_real_lock_check() {
     assert_eq!(failed["isError"], true);
     assert!(!o.signing_locked && !o.locked && o.waiting.is_none());
     assert_eq!(invoke(&mut o, good).unwrap(), missing);
+}
+
+#[test]
+fn policy_only_has_no_desktop_or_default_keychain_access() {
+    let name = "get_signing_keychain_policy";
+    let query = json!({"name": name, "arguments": {}});
+    let call = |o: &mut Observer, p: &Value| {
+        o.call(&json!(1), p, &mut || panic!("desktop"), &mut || {
+            panic!("default keychain")
+        })
+        .unwrap()
+    };
+    for mode in [Mode::Standard, Mode::Signing, Mode::Watch, Mode::Screen] {
+        let mut o = Observer {
+            mode,
+            ..Observer::default()
+        };
+        assert!(!tools(mode).to_string().contains(name));
+        assert_eq!(call(&mut o, &query)["isError"], true);
+    }
+    let mut o = Observer {
+        mode: Mode::Policy,
+        signing: Some(SigningProbe(Some(crate::keychain::Keychain::default()))),
+        ..Observer::default()
+    };
+    assert_eq!(tools(o.mode)["tools"].as_array().unwrap().len(), 1);
+    for bad in [
+        status(),
+        wait(),
+        json!({"name":"get_screen_status"}),
+        json!({"name":"get_signing_keychain_status"}),
+        json!({"name":"wait_for_signing_keychain","arguments":{"seconds":30}}),
+        json!({"name":name,"arguments":{"path":"PRIVATE"}}),
+        json!({"name":name,"arguments":{"lockOnSleep":false}}),
+        json!({"name":name,"arguments":null}),
+    ] {
+        let reply = call(&mut o, &bad);
+        assert_eq!(reply["isError"], true);
+        assert!(!reply.to_string().contains("PRIVATE"));
+    }
+    let result = call(&mut o, &query);
+    assert_eq!(
+        result["structuredContent"]["signingKeychain"],
+        "notSelected"
+    );
+    assert_eq!(result["structuredContent"]["policyChecked"], false);
+    assert!(o.waiting.is_none() && o.session.is_none() && !o.signing_locked);
 }

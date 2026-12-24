@@ -25,6 +25,7 @@ pub(super) enum Mode {
     #[default]
     Standard,
     Signing,
+    Policy,
     Screen,
     Watch,
 }
@@ -44,6 +45,14 @@ impl Mode {
 }
 
 fn tools(mode: Mode) -> Value {
+    if mode == Mode::Policy {
+        return json!({"tools":[{
+            "name":"get_signing_keychain_policy",
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},
+            "description":"Read sleep and timeout lock settings of one operator-selected file keychain. No path input. Sleep is distinct from screen lock. Null settings are unknown unless idleLockEnabled is false. This does not test signing, unlock, change settings or permit resuming.",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
+        }]});
+    }
     let description = if mode == Mode::Watch {
         "Read this Mac's lock signal. A stable check starts up to five minutes of local sampling. interval describes the previous interval. Pause input and capture on lockObserved, a coverage gap or unknown status. Never automatically resume."
     } else if mode == Mode::Screen {
@@ -150,6 +159,18 @@ impl Observer {
         }
         let args = params.get("arguments");
         let invalid = Some(failure("工具或参数无效。"));
+        // Policy mode has no console, default keychain, or wait tools.
+        if self.mode == Mode::Policy {
+            return match self.signing.as_mut() {
+                Some(probe)
+                    if params["name"] == "get_signing_keychain_policy"
+                        && args.is_none_or(|v| v == &json!({})) =>
+                {
+                    Some(success(probe.policy()))
+                }
+                _ => invalid,
+            };
+        }
         match params["name"].as_str() {
             Some("get_signing_keychain_status")
                 if self.mode == Mode::Signing && args.is_none_or(|v| v == &json!({})) =>
@@ -270,7 +291,8 @@ async fn serve(
 ) -> io::Result<()> {
     let mut observer = Observer {
         mode,
-        signing: (operator.is_ok() && mode == Mode::Signing).then(SigningProbe::configured),
+        signing: (operator.is_ok() && matches!(mode, Mode::Signing | Mode::Policy))
+            .then(SigningProbe::configured),
         ..Observer::default()
     };
     // Screen-only connections may originate from another test host. Bind

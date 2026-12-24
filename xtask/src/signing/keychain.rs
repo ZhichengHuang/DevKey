@@ -1,7 +1,7 @@
 //! Shared metadata reader for the build coordinator and standalone observer.
 //! No command execution, identity lookup, password input or signing.
 #[path = "status.rs"]
-mod status;
+pub(super) mod status;
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,

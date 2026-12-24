@@ -9,6 +9,17 @@ pub(super) fn unlocked(_: &File) -> Option<bool> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn unlocked(file: &File) -> Option<bool> {
+    with_verified(file, |_, unlocked| unlocked)
+}
+
+/// Scope a metadata read to the same verified Security.framework object,
+/// while interactive prompts are disabled. The caller also pins the file
+/// before and after the read with Keychain::state.
+#[cfg(target_os = "macos")]
+pub(crate) fn with_verified<T>(
+    file: &File,
+    read: impl FnOnce(&security_framework::os::macos::keychain::SecKeychain, bool) -> T,
+) -> Option<T> {
     use core_foundation::base::TCFType;
     use security_framework::os::macos::keychain::SecKeychain;
     use std::{
@@ -55,5 +66,5 @@ pub(super) fn unlocked(file: &File) -> Option<bool> {
         return None;
     }
     const UNLOCKED: u32 = 1; // kSecUnlockStateStatus
-    Some(status & UNLOCKED != 0)
+    Some(read(&chain, status & UNLOCKED != 0))
 }
