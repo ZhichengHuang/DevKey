@@ -18,7 +18,7 @@ jobs:
   simulator:
     outputs:
       artifact_id: ${{ steps.component.outputs.artifact-id }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       CARGO_PROFILE_RUNNER_LTO: "off"

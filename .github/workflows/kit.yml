@@ -36,7 +36,7 @@ jobs:
     uses: ./.github/workflows/accounts.yml
   review-mac:
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: read
     timeout-minutes: 15
