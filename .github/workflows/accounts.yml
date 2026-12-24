@@ -44,39 +44,21 @@ jobs:
           cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
           cargo test --locked
           cargo build --locked --example local-proof
-          worker-build --release --no-opt
           git diff --exit-code -- Cargo.lock
       - name: Assemble and unpack the standalone Worker
         shell: bash
         run: |
           set -euo pipefail
-          export TZ=UTC LC_ALL=C
+          if [[ $(rustc --version) != 'rustc 1.100.1 (20ddd0171 2026-11-25)' ]]; then
+            rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+            export RUSTUP_TOOLCHAIN=1.100.1
+          fi
           epoch="$(git show -s --format=%ct "$GITHUB_SHA")"
-          stage="$(mktemp -d)"
+          bash rebuild.sh "$RUNNER_TEMP/account-build" "$GITHUB_SHA" "$epoch"
           out="$RUNNER_TEMP/devkey-artifacts"
           unpack="$RUNNER_TEMP/devkey-install"
-          mkdir -p "$stage/build" "$stage/migrations" "$out" "$unpack"
-          cp build/{index.js,index_bg.wasm,package.json} "$stage/build/"
-          cp migrations/*.sql "$stage/migrations/"
-          cp ../LICENSE "$stage/"
-          cp PACKAGE.md "$stage/README.md"
-          printf '%s\n' "$GITHUB_SHA" > "$stage/REVISION"
-          sed '/^\[build\]$/d; /^command = "worker-build /d' wrangler.example.toml > "$stage/wrangler.example.toml"
-          (
-            cd "$stage"
-            grep -qx 'REGISTRATION = "closed"' wrangler.example.toml
-            grep -qx 'name = "AUTH_LIMIT"' wrangler.example.toml
-            grep -Fqx 'simple = { limit = 30, period = 60 }' wrangler.example.toml
-            grep -qx 'workers_dev = false' wrangler.example.toml
-            grep -qx 'preview_urls = false' wrangler.example.toml
-            if grep -qE 'worker-build|^\[build\]' wrangler.example.toml; then exit 1; fi
-            files=(LICENSE REVISION README.md wrangler.example.toml build/* migrations/*.sql)
-            sha256sum "${files[@]}" > SHA256SUMS
-            chmod 0644 SHA256SUMS "${files[@]}"
-            touch -d "@$epoch" SHA256SUMS "${files[@]}"
-            zip -q -X "$out/DevKey-accounts.zip" SHA256SUMS "${files[@]}"
-          )
-          (cd "$out" && sha256sum DevKey-accounts.zip > SHA256SUMS)
+          mkdir "$out" "$unpack"
+          cp "$RUNNER_TEMP/account-build/out/"{DevKey-accounts.zip,SHA256SUMS} "$out/"
           unzip -q "$out/DevKey-accounts.zip" -d "$unpack"
           (
             cd "$unpack"

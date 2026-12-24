@@ -342,6 +342,19 @@ DevKey-edge.zip 包含预编译的 Rust Worker，与 DevKey-accounts.zip 分开�
 
 如需核验 ShipKey v1 配置，进入 source 目录按 deploy/pools/README.md 构建 devkey-pools。verify 检查公钥、版本时间、服务商和来源，preview 用模拟的可用和冷却位置预演顺序。不要输入 API 密钥或实际授权令牌。pin 会额外核对目标 Worker 的绑定名，输出签名信封的 SHA-256。工具不会上传文件或改变任何实例。
 
+## 从整包源码重编账号服务
+
+先独立核对工作流、BUILDS 和整包摘要。使用可信的 Linux x86_64 环境，按 source/cloud/README.md 准备 Rust 1.100.1、wasm32-unknown-unknown、worker-build 0.9.0、Bash、GNU coreutils 和 zip。在解压后的 DevKey 目录运行以下命令。
+
+```bash
+work=$(mktemp -d)
+export RUSTUP_TOOLCHAIN=1.100.1
+cargo build --locked --manifest-path source/deploy/review/Cargo.toml --target-dir "$work/tools"
+bash source/checks/rebuild-accounts-kit.sh "$work/new-build" "$work/tools/debug/devkey-review"
+```
+
+成功时显示 Verified independent account Worker rebuild 和账号组件提交号。检查的是两个内部 ZIP 的文件内容，忽略封装时间。Rust 工具核对每份清单、Wasm、JavaScript、构建信息、四份迁移、配置模板、说明和许可证。任何内容变化都会失败。不会执行下载的 Worker、访问数据库或授权部署。组件来源可能早于组包提交，请以 BUILDS 中 DevKey-accounts.zip 对应的版本为准。
+
 ## 从整包源码重编网关
 
 如需在独立的 Linux x86_64 主机核对网关，先验证整包来源、BUILDS 和文件摘要。按 source/edge/README.md 准备 Rust 1.100.1、wasm32-unknown-unknown 和 worker-build 0.9.0。另需 Python 3.11 或更高版本、Bash 和 GNU coreutils。在本目录运行以下命令，使用整包中的源码和新的临时目标目录。

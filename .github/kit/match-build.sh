@@ -1,5 +1,5 @@
 # Sourced by assemble.sh with errexit and pipefail. All components share one
-# deadline so the 35-minute job still has time to verify the resulting kit.
+# deadline so the 45-minute job still has time to verify the resulting kit.
 match_deadline=$((SECONDS + 1020))
 
 matching_runs() {

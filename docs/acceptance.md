@@ -96,7 +96,9 @@ unzip -q /path/to/outer-artifact.zip -d "$RUNNER_TEMP/output"
 bash .github/kit/test-package.sh
 ```
 
-检查输出中的 `test codex_discovers_and_calls_devkey ... ok` 和末行 `Rechecked source, manifest and ZIP after regression tests.`。真实 Mac 应用和 iPhone 模拟器的运行证据分别见 BUILDS 所指的 Apple 工作流。真机和系统服务测试仍需独立执行。
+检查输出中的 `Verified independent account Worker rebuild`、`test codex_discovers_and_calls_devkey ... ok` 和末行 `Rechecked source, manifest and ZIP after regression tests.`。真实 Mac 应用和 iPhone 模拟器的运行证据分别见 BUILDS 所指的 Apple 工作流。真机和系统服务测试仍需独立执行。
+
+也可以[只重编账号服务](../.github/kit/START-HERE.md#从整包源码重编账号服务)。[复核脚本](../checks/rebuild-accounts-kit.sh)按同一组件提交号重新打包，调用 Rust compare-accounts 校验两份归档及四份迁移。归档时间允许不同，包内文件内容必须一致。
 
 ## ShipKey 迁移
 

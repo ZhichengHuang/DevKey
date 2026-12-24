@@ -10,6 +10,24 @@
 
 [账号服务工作流](https://github.com/ZhichengHuang/DevKey/actions/workflows/accounts.yml)在隔离的 Linux 运行器上先构建 Rust Worker，在空目录解压预编译包，验证每个文件摘要、默认设置和 Wrangler 部署预检，再用解压后的 Worker、本地 HTTPS 和临时 D1 执行迁移与注册测试。它验证两个不同密钥对应不同账号、重复注册的幂等性、禁用账号无法重新激活、关闭注册后现有账号仍可验证，以及错误签名、格式与请求大小限制。它还验证单次登录证明、防止跨账号查询、退出单个或所有会话、过期、账号停用和重新启用后的旧会话失效。工作流还会导出包含两个账号和三个有效会话的本地快照，导入全新的隔离数据库，核对迁移和触发器、模拟追加停用、清除待注册批准、撤销旧会话并重新验证账号状态。可以从 GitHub Actions 手动运行，无需 Cloudflare 凭据。测试不会部署到公网，不覆盖真实 DNS、WAF 或生产 D1。
 
+## 从源码复核账号包
+
+以下操作在可信 Linux x86_64 上运行，只需公开源码和构建工具。先核对提交与工作流来源。若下载的是完整开发验证包，按包内 START-HERE.md 的「从整包源码重编账号服务」执行。
+
+单独下载账号服务时，先用外层 SHA256SUMS 校验内部 DevKey-accounts.zip，再从 GitHub 核对对应的完整提交号。在一份干净、可信且与该组件同一提交的源码根目录执行。依赖 Rust 1.100.1、worker-build 0.9.0、Bash、GNU coreutils 和 Info-ZIP。首次安装需要联网。
+
+```bash
+rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+export RUSTUP_TOOLCHAIN=1.100.1
+cargo install --locked worker-build --version 0.9.0
+work=$(mktemp -d)
+revision=$(git rev-parse HEAD)
+bash cloud/rebuild.sh "$work/fresh" "$revision" "$(git show -s --format=%ct HEAD)"
+cmp /path/to/DevKey-accounts.zip "$work/fresh/out/DevKey-accounts.zip"
+```
+
+构建脚本在新目录中复制编译所需文件，以锁文件核对依赖，将 Cargo 注册表路径统一为 /cargo。第三个参数指定 Git 提交时间，用于复现归档时间。它不验证调用方传入的提交号和本地源码是否一致。脚本不会加载本地开发配置、登录 Cloudflare 或运行包内的代码。若有差异，请停止发布，核对源码、工具版本和构建路径。旧版归档没有统一 Cargo 路径，请使用同版构建说明。
+
 ## 本地验证
 
 安装 Rust、worker-build 0.9.0 和 Wrangler 4。在 cloud 目录下执行以下命令。wrangler.local.toml 只用于本机回环地址，使用测试库和虚构的 D1 ID，不要部署它。

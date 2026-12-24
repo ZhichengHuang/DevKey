@@ -482,14 +482,8 @@ PYTHON
   python3 -I .github/kit/check-registry.py
   (cd "$kit"; bash source/checks/rebuild-edge-kit.sh "$work/independent")
   # Execute only locally rebuilt Workers. Never execute scripts from component ZIPs.
-  cp -R cloud "$work/account-worker"
-  (
-    cd "$work/account-worker"
-    if [[ -n "${DEVKEY_EDGE_TOOLCHAIN:-}" ]]; then export RUSTUP_TOOLCHAIN="$DEVKEY_EDGE_TOOLCHAIN"; fi
-    export CARGO_TARGET_DIR="$work/independent/target"
-    worker-build --release --no-opt
-    cmp Cargo.lock "$kit/source/cloud/Cargo.lock"
-  )
+  (cd "$kit"; bash source/checks/rebuild-accounts-kit.sh "$work/accounts-rebuild" "$CARGO_TARGET_DIR/debug/devkey-review")
+  account_worker="$work/accounts-rebuild/cloud"
   (
     export NODE_PATH="${NODE_PATH:-$RUNNER_TEMP/worker-tools/node_modules}"
     for check in paid_routes_pin_provider_path_secret_and_token_field \
@@ -513,7 +507,7 @@ PYTHON
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
     python3 -I checks/shipkey-issuer.py --check-fixture
-    node cloud/check-grants.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grants.log"
+    node cloud/check-grants.cjs "$account_worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::page_is_bounded_ordered_and_unambiguous ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::paged_reads_bind_direction_and_preserve_legacy_first_page ... ok' "$work/tests.log"
@@ -523,7 +517,7 @@ PYTHON
     grep -Fxq 'Verified 15 scoped catalog count requests.' "$work/grants.log"
     grep -Fxq 'Verified 123 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
-    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
+    node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
     grep -Fxq 'Verified unclaimed paid paging after collection and access changes.' "$work/paid-review.log"
     grep -Fxq 'Verified Native Shell paid receipt recovery and withdrawal with local D1.' "$work/paid-review.log"
@@ -540,7 +534,7 @@ PYTHON
         live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
-    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"
+    node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: invite' "$work/catalog-join.log"
     grep -Fxq 'Verified pinned client before and after revocation: invite' "$work/catalog-join.log"
     grep -Fxq 'Verified pinned client before and after revocation: phone-invite' "$work/catalog-join.log"
@@ -549,7 +543,7 @@ PYTHON
     grep -Fxq 'Verified invitation count isolation, signed review and atomic refusal after a device change.' "$work/catalog-join.log"
     grep -Fxq 'Verified local fingerprint filtering across invitation pages before revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified paged device history, tied timestamps, account and route isolation and older device revocation.' "$work/catalog-join.log"
-    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --window | tee "$work/window.log"
+    node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --window | tee "$work/window.log"
     grep -Fxq 'Verified snapshot-bound window and quota checks before spending.' "$work/window.log"
     grep -Fxq 'Verified one MCP window read, another connection refused and no replay.' "$work/window.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: window' "$work/window.log"
@@ -557,21 +551,21 @@ PYTHON
     grep -Fxq 'Verified pinned MCP window status, cooldown and stop without spending.' "$work/window.log"
     grep -Fxq 'Verified unclaimed window visibility, session isolation and unchanged budget.' "$work/window.log"
     grep -Fxq 'Verified signed early stop and retirement of the live catalog ticket.' "$work/window.log"
-    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --codex-link | tee "$work/catalog-link.log"
+    node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --codex-link | tee "$work/catalog-link.log"
     grep -Fxq 'Verified private catalog link from Codex through a signed phone decision.' "$work/catalog-link.log"
-    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
+    node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
     for scenario in mcp-http mcp-read mcp-denied; do
       grep -Fxq "Verified session-bound catalog link through phone decision: recover-$scenario" "$work/catalog-recovery.log"
     done
     for scenario in normal ack pending token read deny mcp-http mcp-oauth mcp-wag mcp-read mcp-denied mcp-withdraw mcp-lost mcp-drop mcp-swap; do
       grep -Fxq "Verified isolated catalog recovery: recover-$scenario" "$work/catalog-recovery.log"
     done
-    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --live | tee "$work/live-client.log"
+    node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --live | tee "$work/live-client.log"
     grep -Fxq 'Verified Native Shell recovery and confirmed withdrawal with local D1.' "$work/live-client.log"
     for scenario in ticket sessions deny withdraw logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini; do
       grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"
     done
-    node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" | tee "$work/grant-client.log"
+    node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" | tee "$work/grant-client.log"
     grep -Fxq 'Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.' "$work/grant-client.log"
   )
   for check in cooldown::tests::cooldown_never_shortens_and_is_bounded pool_verdict_status_and_quota_boundaries \
