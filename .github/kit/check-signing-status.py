@@ -44,20 +44,32 @@ def check_probe(env, state):
     print("Verified archived signing visibility on Mac for", state)
 
 
-def check_policy(env, state, enabled=True):
+def check_policy(env, state, enabled=True, sleep=True):
     # Exercise the archived CLI only against the fixture below.
     result = subprocess.run([observer, "signing-policy"], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=10)
     known = state == "unlocked"
     assert not result.stderr and result.returncode == (0 if known else 2), state
-    assert json.loads(result.stdout) == {
+    if known:
+        # Compare with Apple's own view of this empty fixture. The system
+        # tool includes a path in its diagnostic. Never log that output.
+        info = subprocess.run(["/usr/bin/security", "show-keychain-info", env["DEVKEY_SIGNING_KEYCHAIN"]],
+                              env=environment, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        assert info.returncode == 0
+        text = info.stderr + info.stdout
+        assert (b" lock-on-sleep" in text) == sleep
+        assert (b" timeout=3671s" if enabled else b" no-timeout") in text
+    report = json.loads(result.stdout)
+    expected = {
         "signingKeychain": state, "policyChecked": known,
-        "lockOnSleep": enabled if known else None,
+        "lockOnSleep": sleep if known else None,
         "idleLockEnabled": enabled if known else None,
         "idleLockSeconds": 3671 if known and enabled else None,
         "signingTested": False, "resumeAllowed": False,
-    }, state
-    print("Verified read-only auto-lock settings", state, "enabled" if known and enabled else "no interval")
+    }
+    assert report == expected, (state, [k for k in expected if report.get(k) != expected[k]])
+    print("Verified read-only auto-lock settings", state,
+          ("sleep" if sleep else "no sleep", "timeout" if enabled else "no timeout") if known else "unknown")
 
 
 def check(selected, expected):
@@ -166,9 +178,10 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         security("unlock-keychain", "-p", password, str(path))
         # Only change the new disposable empty fixture. The shipped tool
         # has no setter. Verify both disabled and distinct nondefault values.
-        security("set-keychain-settings", str(path))
-        check_policy(dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path)), "unlocked", enabled=False)
-        security("set-keychain-settings", "-l", "-u", "-t", "3671", str(path))
+        for sleep, timer in [(False, False), (True, False), (False, True), (True, True)]:
+            flags = (["-l"] if sleep else []) + (["-u", "-t", "3671"] if timer else [])
+            security("set-keychain-settings", *flags, str(path))
+            check_policy(dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path)), "unlocked", timer, sleep)
         check(path, "unlocked")
         check_release(path, locked=False)
         security("lock-keychain", str(path))
