@@ -264,6 +264,7 @@ PYTHON
       account::grants::tests::catalog_receipt_is_bound_to_the_visible_request_and_scope \
       account::grants::tests::uncertain_catalog_decision_checks_only_the_original_ticket_without_resigning \
       account::grants::tests::paid_status_clears_prompt_and_never_confirms_a_spent_or_swapped_ticket \
+      chat::reviewed_scope_is_exact_for_both_revocation_sources \
       chat::reviewed_ticket_requires_the_exact_canonical_body \
       account::grants::tests::paid_review_requires_matching_inbox_and_visible_terms \
       read::enroll::tests::invite_seed_stays_local_and_proofs_bind_both_keys \
@@ -538,7 +539,8 @@ PYTHON
     done
     for scenario in openai xai deepseek openrouter race deny off no-access disable logout expired in-flight truncated revoked device account retire wrong-key no-store reused-key no-cleanup withdraw withdraw-race \
         live-openai live-openrouter live-xai live-deepseek live-empty live-missing live-paused live-block \
-        live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream; do
+        live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream \
+        scoped-{,live-}{openai,xai,deepseek,openrouter,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"

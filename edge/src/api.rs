@@ -22,9 +22,16 @@ async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
 
 async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     let mode = env.var("CATALOG_STATE")?.to_string();
-    let reviewed = mode.strip_prefix("review-");
-    if let Some(target) = crate::chat::Target::from_mode(reviewed.unwrap_or(&mode)) {
-        return stream::serve(req, env, target, reviewed.is_some()).await;
+    use devkey_catalog_routes::stream::ReviewGrant;
+    let (name, grant) = if let Some(name) = mode.strip_prefix("scoped-review-") {
+        (name, Some(ReviewGrant::Scoped))
+    } else if let Some(name) = mode.strip_prefix("review-") {
+        (name, Some(ReviewGrant::Legacy))
+    } else {
+        (mode.as_str(), None)
+    };
+    if let Some(target) = crate::chat::Target::from_mode(name) {
+        return stream::serve(req, env, target, grant).await;
     }
     let pooled = match mode.as_str() {
         "realtime-text" => return realtime::serve(req, env, ctx).await,

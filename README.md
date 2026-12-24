@@ -91,7 +91,7 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，使用原申请
 - [手机批准云端读取](edge/PHONE.md)让 Codex 通过 Mac 申请一次模型列表，由独立 Worker 使用服务商密钥。手机核对网关和目标后签名，D1 限制一个编号只能提交一次。默认停用，管理员可用 [离线登记工具](deploy/catalog/README.md) 核对身份和目标。
 - 独立部署者升级账号服务前可[离线对比两个账号服务版本](deploy/review/README.md#离线对比两个账号服务版本)，核对 Worker、模板和四份 D1 迁移脚本。
 - [Apple Silicon 命令行工具预览](.github/kit/MAC-TOOLS.md)在同一预览包工作流中单独提供。包含 devkey-site、[devkey-tunnel](deploy/tunnel/README.md)、devkey-accounts、devkey-review、devkey-grant、devkey-stream、[锁屏预检工具](docs/paired.md#先独立检查锁屏标志)和[Codex 与 iPhone 联调工具](docs/paired.md#使用预编译工具)，均为临时签名。可[为各项服务指定独立子域名](deploy/README.md#使用指定测试域名)，先做本地演练。受管隧道仅使用当前用户的私有 Unix 套接字，旧 TCP 登录项须[重新生成](deploy/tunnel/README.md#从-tcp-计划升级)。
-- [iPhone 批准一次计费生成](deploy/grant/REVIEWED.md)支持四家服务商。Mac 使用 devkey-grant 离线核对并申请，手机确认原文、模型和输出上限。私有网关核验正文并拒绝重复提交。新实例可用 [D1 实时撤销](deploy/grant/REVIEWED.md#私有网关实时撤销)封禁单笔或暂停整个实例，免维护 KV 快照。默认停用，待审正文加密存储，过期自动清理。原审批会话可以在领取前查询或撤回批准。
+- [iPhone 批准一次计费生成](deploy/grant/REVIEWED.md)支持四家服务商。Mac 使用 devkey-grant 离线核对并申请，手机确认原文、模型和输出上限。私有网关核验正文并拒绝重复提交。可[启用专用审批范围](deploy/grant/REVIEWED.md#按审批范围限制私有网关)，仅允许指定签发方和服务商的固定 POST 请求。新实例可用 [D1 实时撤销](deploy/grant/REVIEWED.md#私有网关实时撤销)封禁单笔或暂停整个实例，免维护 KV 快照。默认停用，待审正文加密存储，过期自动清理。原审批会话可以在领取前查询或撤回批准。
 - [受限文本流](edge/STREAM.md)使用单独的 sk1 签发方和完整路径受众，每批输出前复查授权。可能收费，默认关闭。只读授权无法请求生成。[Rust 客户端](deploy/stream/README.md)支持 OpenAI、xAI、DeepSeek 和 OpenRouter，已与上游做[60 组流式对照](docs/edge-compatibility.md#60-组文本流对照)。
 - [实时文本 WebSocket](edge/REALTIME.md)每条连接只接受一次 OpenAI 文本生成，逐条复核授权，空闲时也检查撤销。使用独立签发方和专用模型，可能收费，默认关闭。见[11 组上游对照](docs/edge-compatibility.md#11-组实时连接对照)。
 - [从整包源码重编网关](docs/edge-compatibility.md#从整包复核)可在独立的 Linux 主机核对 ZIP 里的 Wasm、JavaScript 和包描述文件，不需要线上服务凭据。

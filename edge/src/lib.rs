@@ -1,5 +1,12 @@
 //! Mutually exclusive routes. Model reads and paid text streams require separate authority.
-use devkey_gateway::{Gateway, Pool};
+use devkey_catalog_routes::stream::ReviewGrant;
+use devkey_gateway::{Gateway, Pool, RequestGateway};
+
+enum Authority {
+    Standard(Gateway),
+    Reviewed(RequestGateway, chat::Target, ReviewGrant),
+}
+
 pub use devkey_pool_rules::Pinned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -11,7 +18,7 @@ pub struct Route {
     provider: Provider,
     path: String,
     environment: String,
-    gateway: Gateway,
+    gateway: Authority,
     expected: Pool,
 }
 impl Route {
@@ -59,7 +66,7 @@ impl Route {
         Some(Self {
             provider,
             environment: environment.to_owned(),
-            gateway,
+            gateway: Authority::Standard(gateway),
             path,
             expected,
         })
@@ -80,13 +87,23 @@ impl Route {
         snapshot: Option<&[u8]>,
         now: u64,
     ) -> Result<(), devkey_gateway::Error> {
-        match self.gateway.authorize(
-            token,
-            &self.environment,
-            self.provider.name(),
-            snapshot,
-            now,
-        )? {
+        let pool = match &self.gateway {
+            Authority::Standard(g) => g.authorize(
+                token,
+                &self.environment,
+                self.provider.name(),
+                snapshot,
+                now,
+            )?,
+            Authority::Reviewed(g, target, _) => {
+                let pool =
+                    g.authorize(token, target.operation(&self.environment), snapshot, now)?;
+                self.review_claims(token)
+                    .ok_or(devkey_gateway::Error::Denied)?;
+                pool
+            }
+        };
+        match pool {
             actual if actual == self.expected => Ok(()),
             _ => Err(devkey_gateway::Error::Denied),
         }

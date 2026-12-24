@@ -18,7 +18,7 @@ python3 -I .github/kit/check-grant-client.py
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --reviewed
 ```
 
-预期 39 条 Verified one-shot review，其中 16 条使用网关 D1 实时撤销或检验错误配置。使用本地 workerd、D1、KV、真实服务绑定和 Rust 客户端的测试回环通道，服务商、用户身份、手机网络与生物识别均为模拟。Native Shell 在无窗口环境中操作审批页面，测试签名交给实际账号 Worker 验证。含四个目标、并发领取、篡改正文或预算、重复提交、异账号、审批期间及处理期间撤销、错误签发密钥、断流、原审批会话单笔撤回、并发领取和撤回、密钥缺失或复用、篡改存储、定时清理与恢复检查。不得把测试夹具中的密钥用于部署。
+预期 53 条 Verified one-shot review，其中 23 条使用网关 D1 实时撤销或检验错误配置。使用本地 workerd、D1、KV、真实服务绑定和 Rust 客户端的测试回环通道，服务商、用户身份、手机网络与生物识别均为模拟。Native Shell 在无窗口环境中操作审批页面，测试签名交给实际账号 Worker 验证。含四个目标、并发领取、篡改正文或预算、重复提交、异账号、审批期间及处理期间撤销、错误签发密钥、断流、原审批会话单笔撤回、并发领取和撤回、密钥缺失或复用、篡改存储、定时清理与恢复检查。不得把测试夹具中的密钥用于部署。
 
 ## 为隔离测试站点准备两套 Worker
 
@@ -27,7 +27,7 @@ node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --reviewed
 3. 参照[管理员准备](README.md#站点管理员准备)，在可信终端用 `devkey-grant issuer-key "$HOME/devkey-review-issuer"` 新建独立签发密钥。仅将 issuer.seed 经 Wrangler Secret 输入账号 Worker 的 REVIEW_SEED。公钥写入 REVIEW_PUBLIC_KEY 和 REVIEW_ISSUER_ED25519。禁止复用读权限、池、直接流式模式或任何其他站点的签发密钥。模型、环境、签名主机在两份配置中逐项相同。仅向网关提供对应的服务商 Secret。另用 `devkey-grant storage-key "$HOME/devkey-review-storage"` 生成独立的 256 位存储密钥。新建目录权限 0700，review.key 文件权限 0600，文件内容为未加密的 Base64URL。请存放在管理员专用加密卷上，避开仓库、同步目录和共享终端。只通过 Wrangler Secret 的标准输入将其提供给账号 Worker 的 REVIEW_STORE_KEY。切勿将此密钥复制给客户端、网关或数据库。严禁复用签发密钥。
 4. 新模板在私有网关使用 REVIEW_REVOCATION 为 d1-live。按下节核实控制记录，无需 KV 或定时发布空快照。只要网关未初始化、处于暂停、控制表不可用、版本变化或目标不符，当前请求均不能继续。请勿在这个模式绑定 REVOCATIONS。旧模式兼容与切换见下节。
 5. 先保持 disabled，在两份构建目录分别运行 `wrangler deploy --dry-run --config wrangler.toml`。下面的数据库命令只影响 Wrangler 的本地副本。变量指向已核对的配置、数据库名和完整源码目录。实际部署必须在目标环境重新执行并验证迁移，先上线关闭状态的私有网关，再配置账号服务和私有绑定。只给账号站点开放正常登录和 POST `/v1/streams/request`、`/v1/streams/next`、`/v1/streams/decide`、`/v1/streams/collect`、`/v1/streams/status` 五个路径。关闭重定向、缓存和内容日志。使用受控注册和 HTTPS。
-6. 两个专用模板均须保留 REVIEW_CLEANUP 为 expired-only 及每分钟一次的 Cron。先完成附加表安装。通过 Cloudflare 触发记录确认两端分别有成功执行，并核对下方状态检查。即使计费关闭也应保留清理，直至确认旧申请和票据已过期且清空。核对登记及限额后才将私有网关 CATALOG_STATE 改为下表模式，最后将账号 REVIEW_STATE 改为 paid-once。启用前先演练停用与恢复。
+6. 两个专用模板均须保留 REVIEW_CLEANUP 为 expired-only 及每分钟一次的 Cron。先完成附加表安装。通过 Cloudflare 触发记录确认两端分别有成功执行，并核对下方状态检查。即使计费关闭也应保留清理，直至确认旧申请和票据已过期且清空。核对登记及限额后才将私有网关 CATALOG_STATE 改为下表模式，最后将账号 REVIEW_STATE 改为同一列对应的模式。启用前先演练停用与恢复。
 
 ```bash
 wrangler d1 migrations apply "$db" --local --config "$config"
@@ -35,18 +35,30 @@ wrangler d1 execute "$db" --local --config "$config" --file "$source/cloud/revie
 wrangler d1 execute "$spent" --local --config "$private" --file "$source/edge/review-spent.sql"
 ```
 
-| REVIEW_PROVIDER | CATALOG_STATE | 网关 Secret |
-| --- | --- | --- |
-| openai | review-chat-stream | REVIEW_STREAM_OPENAI_API_KEY |
-| xai | review-chat-xai | REVIEW_STREAM_XAI_API_KEY |
-| deepseek | review-chat-deepseek | REVIEW_STREAM_DEEPSEEK_API_KEY |
-| openrouter | review-chat-openrouter | REVIEW_STREAM_OPENROUTER_API_KEY |
+## 按审批范围限制私有网关
+
+先确定账号端的 REVIEW_STATE，再用同一列选择私有网关的 CATALOG_STATE。两端的模板默认均为 disabled。新建实例建议使用 paid-once-scoped。
+
+| REVIEW_PROVIDER | paid-once-scoped 对应的网关模式 | paid-once 对应的网关模式 | 网关 Secret |
+| --- | --- | --- | --- |
+| openai | scoped-review-chat-stream | review-chat-stream | REVIEW_STREAM_OPENAI_API_KEY |
+| xai | scoped-review-chat-xai | review-chat-xai | REVIEW_STREAM_XAI_API_KEY |
+| deepseek | scoped-review-chat-deepseek | review-chat-deepseek | REVIEW_STREAM_DEEPSEEK_API_KEY |
+| openrouter | scoped-review-chat-openrouter | review-chat-openrouter | REVIEW_STREAM_OPENROUTER_API_KEY |
+
+手机仍逐笔确认原文、模型和预算。领取成功后，账号 Worker 在原有的单次 rg- 票据上签入精确的 `p`，例如 `["openai","devkey-reviewed-text-v1"]`。客户端不能选择范围，私有票据也不会交给客户端。旧模式仅接受单个服务商。范围名不能单独使用，也不授予其他服务、桌面访问或管理员权限。
+
+私有网关按 [ShipKey 请求规则](../../gateway/README.md#按请求方法和路径核对权限)限制为已配置的 prod 签发公钥和固定 POST 路径。OpenRouter 的上游为 `/api/v1/chat/completions`，其余三家为 `/v1/chat/completions`。网关地址仍包含服务商前缀。新模式通过 unless 要求专用范围，另外核对唯一受众、精确的权限列表、原始正文摘要、时限和撤销状态。D1 和 KV 均执行相同的范围检查。信任边界是账号 Worker 和专用签发密钥，网关不会独立验证手机生物识别。
+
+**切换与回退**　先停止接收新申请，关闭账号计费，等待在途请求结束及原申请失效（至少 180 秒），核查两端的清理和控制状态。保持原有核销记录，先切网关，再启用对应的账号模式。模式不配套会拒绝转发，账号端可能已将申请标为已领取。不要重试原票据或自动改用旧模式。重新核对状态与上游用量后，再发起新的审批。回退时也要关闭并排空两端。无需为切换格式修改 D1 表或重装手机。
+
+本地验收的 14 个 scoped 用例覆盖四家服务商的两种撤销方式、两种混用方向、KV 封禁和首段输出后的 D1 撤销。成功场景会先向私有网关提交已签名但范围缺失、错误、重排、重复、超额或受众为数组的票据，确认服务商调用和票据核销都为零，再核对有效票据最多转发一次。
 
 环境为小写字母、数字或连字符，首尾不得为连字符，最多 48 字符。模型格式、上游地址、OpenRouter 限制见 [STREAM.md](../../edge/STREAM.md)。所有占位域名、密钥及 example-text 均需替换。模板保留关闭注册，新账号需要先按站点注册流程获准。
 
 ## 私有网关实时撤销
 
-仅适用于上述四种 review-chat 模式。每个网关数据库只绑定一个完整 POST 地址、环境、签发公钥和模型。账号站点必须独占该签发密钥。管理动作作用于同一实例的**所有账号**，与 profile.json 的 owner 无关。日常禁用单个设备或某个账号请操作账号库。管理工具不会连接 Cloudflare，仅根据已验证的公开配置生成单条 SQL。拥有网关库写权限即能改变控制状态，须限制管理员和 API 令牌权限。
+适用于上表两列中的私有网关模式。每个网关数据库只绑定一个完整 POST 地址、环境、签发公钥和模型。账号站点必须独占该签发密钥。管理动作作用于同一实例的**所有账号**，与 profile.json 的 owner 无关。日常禁用单个设备或某个账号请操作账号库。管理工具不会连接 Cloudflare，仅根据已验证的公开配置生成单条 SQL。拥有网关库写权限即能改变控制状态，须限制管理员和 API 令牌权限。
 
 ### 初始化与恢复
 

@@ -37,13 +37,19 @@ pub(super) async fn handle(
     origin: &str,
     path: &str,
 ) -> Result<Response> {
+    let grant = match env
+        .var("REVIEW_STATE")
+        .ok()
+        .map(|v| v.to_string())
+        .as_deref()
+    {
+        Some("paid-once") => stream::ReviewGrant::Legacy,
+        Some("paid-once-scoped") => stream::ReviewGrant::Scoped,
+        _ => return Response::error("Not found", 404),
+    };
     if !matches!(path, REQUEST | NEXT | DECIDE | COLLECT | STATUS)
         || req.method() != Method::Post
         || req.url()?.as_str() != format!("{origin}{path}")
-        || env
-            .var("REVIEW_STATE")
-            .ok()
-            .is_none_or(|s| s.to_string() != "paid-once")
     {
         return Response::error("Not found", 404);
     }
@@ -256,7 +262,8 @@ pub(super) async fn handle(
               .bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),resource.as_str().into(),(c.issued as f64).into()])?
               .first::<u64>(Some("approved_until")).await? else{return denied()};
             let start = timestamp();
-            let Some((token, wire)) = grants::stream_dispatch(origin, c, &key, start, until) else {
+            let Some((token, wire)) = grants::stream_dispatch(origin, c, &key, start, until, grant)
+            else {
                 return denied();
             };
             let headers = Headers::new();

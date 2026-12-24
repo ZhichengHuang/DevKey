@@ -38,8 +38,18 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
   const cases=[...Object.keys(endpoints),"race","deny","off","no-access","disable","logout","expired","in-flight","truncated","revoked","device","account","retire","withdraw","withdraw-race","wrong-key","no-store","reused-key","no-cleanup"];
   cases.push("live-openai","live-openrouter","live-xai","live-deepseek","live-empty","live-missing","live-paused",
     "live-block","live-pause-flight","live-block-flight","live-version-flight","live-wrong-model","live-dual","live-typo","live-future","live-midstream");
-  for(const scenario of cases) {
+  // Exercise the actual issuer and private gateway together and in both
+  // mixed-version orders. The phone always approves the original operation.
+  for(const prefix of ["","live-"]){
+    for(const name of [...Object.keys(endpoints),"legacy-issuer","legacy-edge"]){
+      cases.push("scoped-"+prefix+name);
+    }
+  }
+  cases.push("scoped-revoked","scoped-live-midstream");
+  for(const testCase of cases) {
+    const scoped=testCase.startsWith("scoped-"),scenario=testCase.replace(/^scoped-/,"");
     const live=scenario.startsWith("live-"),route=scenario.replace(/^live-/,"");
+    const scopedIssuer=scoped&&route!=="legacy-issuer",scopedEdge=scoped&&route!=="legacy-edge";
     const useKV=!live||["live-dual","live-typo"].includes(scenario);
     const provider=endpoints[route]?route:"openai",model=provider==="openrouter"?"org/example-text":"example-text";
     const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
@@ -52,7 +62,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     const early=["no-access","off","no-store","reused-key","no-cleanup"].includes(scenario);
     const storage=scenario==="reused-key"?issuer.privateKey.export({format:"jwk"}).d:b64(randomBytes(32));
     let query,db,kv,spent,release,code,calls=0,requests=0,enrollment,gid,problem;
-    const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":"paid-once",
+    const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":scopedIssuer?"paid-once-scoped":"paid-once",
       REVIEW_CLEANUP:scenario==="no-cleanup"?"off":"expired-only",
       ...(scenario==="no-store"?{}:{REVIEW_STORE_KEY:storage}),
       REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,REVIEW_PROVIDER:provider,
@@ -62,7 +72,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
         outboundService:()=>{throw Error("unexpected account egress")}});
     const gateway=worker(edge,{GATEWAY_HOST:target.gateway,ENVIRONMENT:"demo",CHAT_MODEL:model,
       ...(live?{REVIEW_REVOCATION:scenario==="live-typo"?"d1-typo":"d1-live"}:{}),
-      REVIEW_CLEANUP:"expired-only",CATALOG_STATE:"review-chat-"+(provider==="openai"?"stream":provider),REVIEW_ISSUER_ED25519:target.issuer,
+      REVIEW_CLEANUP:"expired-only",CATALOG_STATE:(scopedEdge?"scoped-":"")+"review-chat-"+(provider==="openai"?"stream":provider),REVIEW_ISSUER_ED25519:target.issuer,
       ["REVIEW_STREAM_"+provider.toUpperCase()+"_API_KEY"]:"only_synthetic_secret"},
       {name:"gateway",routes:["catalog.example.org/*"],d1Databases:{REVIEW_SPENT:"spent"},kvNamespaces:useKV?["REVOCATIONS"]:[],
         ratelimits:{CHAT_LIMIT:limit("20103"),INGRESS_LIMIT:limit("20104")},
@@ -119,10 +129,11 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     const sql=(op,...args)=>execFileSync(cli,[op,site,owner,enrollment.device,...args],{encoding:"utf8",input:JSON.stringify(enrollment),timeout:5000}).trim();
     const control=(...args)=>spent.prepare(execFileSync(cli,["control-text",model,...args],
       {encoding:"utf8",input:JSON.stringify({site,owner,target}),timeout:5000}).trim()).first();
-    async function exerciseGateway(replay){
+    async function exerciseGateway(replay,override){
       // Only the test issuer can construct this internal request.
       const now=Math.floor(Date.now()/1000);
-      const payload={v:1,gid,env:"demo",p:[provider],aud:audience,iat:now,exp:now+55};
+      const p=scopedEdge?[provider,"devkey-reviewed-text-v1"]:[provider];
+      const payload={v:1,gid,env:"demo",p,aud:audience,iat:now,exp:now+55,...override};
       const prefix="sk1."+b64(JSON.stringify(payload));
       const bearer=prefix+"."+b64(sign(null,Buffer.from(prefix),issuer.privateKey));
       const response=await runtime.dispatchFetch(audience,{method:"POST",body:JSON.stringify(replay?wire:{...wire,[field]:31}),
@@ -345,6 +356,17 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
             assert.equal(await control("resume",paused.version),null);
           }
           if(scenario==="live-midstream")await exerciseGateway(true);
+          if(success&&scoped){
+            // Same unspent ticket and matching prompt. Valid signature but
+            // missing, reordered, added or duplicated authority must fail.
+            const scope="devkey-reviewed-text-v1";
+            for(const p of [[provider],[provider,"other"],[scope,provider],[provider,scope,scope],[provider,scope,"other"]]){
+              await exerciseGateway(true,{p});
+            }
+            await exerciseGateway(true,{aud:[audience]});
+            assert.equal(calls,0);
+            assert.equal((await spent.prepare("SELECT count(*) AS n FROM review_spent").first()).n,0);
+          }
           if(success)await exerciseGateway(false);
         }else{
           assert.equal(requests,3);
@@ -479,7 +501,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
         }
         console.log("Verified expiry sweep: "+scenario);
       }
-      console.log("Verified one-shot review: "+scenario);
+      console.log("Verified one-shot review: "+testCase);
     }finally{server.close();await runtime.dispose()}
   }
 };

@@ -900,7 +900,7 @@ mod tests {
                 | "wrong-key" | "no-access" | "disable" | "logout" | "in-flight" | "truncated"
                 | "expired" | "revoked" | "empty" | "missing" | "paused" | "block"
                 | "pause-flight" | "block-flight" | "version-flight" | "wrong-model" | "dual"
-                | "typo" | "future" | "midstream" => {
+                | "typo" | "future" | "midstream" | "legacy-issuer" | "legacy-edge" => {
                     assert_eq!(result.unwrap_err(), LOST)
                 }
                 _ => panic!("unknown case"),

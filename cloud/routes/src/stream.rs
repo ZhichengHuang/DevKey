@@ -7,6 +7,25 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+/// Private issuer-to-gateway grant contract. The phone always approves the
+/// same exact body and budget. A client cannot choose either grant format.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReviewGrant {
+    Legacy,
+    Scoped,
+}
+
+pub const REVIEW_SCOPE: &str = "devkey-reviewed-text-v1";
+
+impl ReviewGrant {
+    pub fn providers(self, provider: &str) -> Vec<&str> {
+        match self {
+            Self::Legacy => vec![provider],
+            Self::Scoped => vec![provider, REVIEW_SCOPE],
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Generation {

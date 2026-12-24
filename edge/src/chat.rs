@@ -1,6 +1,9 @@
 //! Narrow, opt-in sk1 route. Neither model-list authority can request generation.
-use crate::{Provider, Route};
+use crate::{Authority, Provider, Route};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use devkey_catalog_routes::stream::{REVIEW_SCOPE, ReviewGrant};
 use devkey_gateway::Gateway;
+use devkey_gateway::{Request, RequestGateway};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub const PATH: &str = "/openai/v1/chat/completions";
@@ -63,9 +66,63 @@ impl Target {
         devkey_catalog_routes::stream::model_valid(self.provider(), model)
     }
     pub fn reviewed(self, host: &str, environment: &str, issuer: &str) -> Option<Route> {
+        self.review_route(host, environment, issuer, ReviewGrant::Legacy)
+    }
+
+    // The private Worker always constructs a POST to endpoint(). The
+    // service-binding audience lacks OpenRouter's upstream /api prefix.
+    pub(super) fn operation(self, environment: &str) -> Request<'_> {
+        let endpoint = self.endpoint();
+        let path = endpoint
+            .strip_prefix("https://")
+            .and_then(|s| s.find('/').map(|i| &s[i..]))
+            .unwrap_or("");
+        Request {
+            environment,
+            provider: self.provider().name(),
+            method: "POST",
+            path,
+        }
+    }
+
+    pub fn review_route(
+        self,
+        host: &str,
+        environment: &str,
+        issuer: &str,
+        grant: ReviewGrant,
+    ) -> Option<Route> {
+        if !devkey_protocol::grant::valid_host(host) || !devkey_protocol::grant::name(environment) {
+            return None;
+        }
         let provider = self.provider();
-        let path = format!("/{}/v1/chat/completions", provider.name());
-        scoped_route(host, environment, issuer, provider, &path, "rg-")
+        let path = format!("https://{host}/{}/v1/chat/completions", provider.name());
+        let allowed = if self == Self::Openrouter {
+            "/api/v1/chat/completions"
+        } else {
+            "/v1/chat/completions"
+        };
+        // ShipKey filters match prefixes. Also pin the complete outbound path.
+        if self.operation(environment).path != allowed {
+            return None;
+        }
+        let deny = match grant {
+            ReviewGrant::Legacy => json!([]),
+            ReviewGrant::Scoped => json!([{"path":"/","unless":REVIEW_SCOPE}]),
+        };
+        let rules = json!({
+            "issuers":[{"key":issuer,"gidPrefix":"rg-","audience":path,"maxSeconds":60,"origin":"prod",
+                "providers":grant.providers(provider.name()),"environments":[environment]}],
+            "routes":[{"provider":provider,"allow":[{"path":allowed,"origins":["prod"],"methods":["POST"]}],"deny":deny}]
+        });
+        let gateway = RequestGateway::from_policy(&serde_json::to_vec(&rules).ok()?).ok()?;
+        Some(Route {
+            expected: devkey_gateway::Pool::Prod,
+            provider,
+            environment: environment.into(),
+            path,
+            gateway: Authority::Reviewed(gateway, self, grant),
+        })
     }
 }
 
@@ -79,29 +136,19 @@ pub(crate) fn paid_route(
     provider: Provider,
     path: &str,
 ) -> Option<Route> {
-    scoped_route(host, environment, issuer, provider, path, "cg-")
-}
-fn scoped_route(
-    host: &str,
-    environment: &str,
-    issuer: &str,
-    provider: Provider,
-    path: &str,
-    prefix: &str,
-) -> Option<Route> {
     if !devkey_protocol::grant::valid_host(host) || !devkey_protocol::grant::name(environment) {
         return None;
     }
     // Audience must explicitly include the paid operation, not just the site.
     let path = format!("https://{host}{path}");
-    let rules = json!([{"key":issuer,"gidPrefix":prefix,"audience":path,
-        "providers":[provider],"environments":[environment],"maxSeconds":if prefix=="rg-"{60}else{120},"origin":"prod"}]);
+    let rules = json!([{"key":issuer,"gidPrefix":"cg-","audience":path,
+        "providers":[provider],"environments":[environment],"maxSeconds":120,"origin":"prod"}]);
     Some(Route {
         expected: devkey_gateway::Pool::Prod,
         provider,
         environment: environment.into(),
         path,
-        gateway: Gateway::from_policy(&serde_json::to_vec(&rules).ok()?).ok()?,
+        gateway: Authority::Standard(Gateway::from_policy(&serde_json::to_vec(&rules).ok()?).ok()?),
     })
 }
 
@@ -353,26 +400,61 @@ impl TextGuard {
     }
 }
 
-/// Call only after Lease has verified the token and selected the reviewed
-/// route. A broad credential cannot be used for a reviewed request.
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn reviewed_ticket(token: &str, body: &str) -> Option<(String, u64)> {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-    #[derive(Deserialize)]
-    struct Scope {
-        gid: String,
-        exp: u64,
-        p: [String; 1],
-        aud: String,
+#[derive(Deserialize)]
+pub(super) struct Signed {
+    gid: String,
+    exp: u64,
+    iat: u64,
+    p: Vec<String>,
+    aud: String,
+}
+
+impl Route {
+    // Called only after sk1 verification. Both D1 and KV enforce a single
+    // exact audience and the complete, ordered provider/scope pair.
+    pub(super) fn review_claims(&self, token: &str) -> Option<Signed> {
+        let Authority::Reviewed(_, _, grant) = &self.gateway else {
+            return None;
+        };
+        let raw = B64.decode(token.split('.').nth(1)?).ok()?;
+        let s: Signed = serde_json::from_slice(&raw).ok()?;
+        let (ticket, digest) = s.gid.strip_prefix("rg-")?.split_once('.')?;
+        (s.aud == self.path
+            && s.p == grant.providers(self.provider.name())
+            && s.iat < s.exp
+            && [ticket, digest]
+                .iter()
+                .all(|v| v.len() == 43 && B64.decode(v).is_ok()))
+        .then_some(s)
     }
-    let raw = B64.decode(token.split('.').nth(1)?).ok()?;
-    let s: Scope = serde_json::from_slice(&raw).ok()?;
-    if s.p[0].is_empty() || s.aud.is_empty() {
-        return None;
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn review_live(&self, token: &str, now: u64) -> Option<(String, u64, u64)> {
+        let Authority::Reviewed(g, target, _) = &self.gateway else {
+            return None;
+        };
+        let mut result = None;
+        let pool = g
+            .authorize_live(token, target.operation(&self.environment), now, |gid| {
+                let s = self.review_claims(token)?;
+                if gid != s.gid {
+                    return Some(false);
+                }
+                let (ticket, _) = gid.strip_prefix("rg-")?.split_once('.')?;
+                result = Some((ticket.to_owned(), s.iat, s.exp));
+                Some(true)
+            })
+            .ok()?;
+        (pool == self.expected).then_some(result)?
     }
-    let (ticket, _) = s.gid.strip_prefix("rg-")?.split_once('.')?;
-    (devkey_catalog_routes::stream::grant_id(ticket, body)? == s.gid)
-        .then(|| (ticket.to_string(), s.exp))
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn reviewed_ticket(&self, token: &str, body: &str) -> Option<(String, u64)> {
+        let s = self.review_claims(token)?;
+        let (ticket, _) = s.gid.strip_prefix("rg-")?.split_once('.')?;
+        (devkey_catalog_routes::stream::grant_id(ticket, body)? == s.gid)
+            .then(|| (ticket.to_string(), s.exp))
+    }
 }
 
 #[test]
@@ -394,13 +476,93 @@ fn reviewed_ticket_requires_the_exact_canonical_body() {
         let canonical = request_for(target, raw.as_bytes(), model).unwrap();
         assert_eq!(raw, canonical);
         let gid = devkey_catalog_routes::stream::grant_id(&ticket, &raw).unwrap();
-        let payload = json!({"gid":gid,"exp":110,"aud":"example","p":[target.provider().name()]});
+        let key = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+        let route = target
+            .reviewed(
+                "review.example.org",
+                "demo",
+                &B64.encode(key.verifying_key().as_bytes()),
+            )
+            .unwrap();
+        let payload =
+            json!({"gid":gid,"iat":55,"exp":110,"aud":route.path,"p":[target.provider().name()]});
         let token = format!("sk1.{}.test", B64.encode(payload.to_string()));
         assert_eq!(
-            reviewed_ticket(&token, &canonical),
+            route.reviewed_ticket(&token, &canonical),
             Some((ticket.clone(), 110))
         );
-        assert!(reviewed_ticket(&token, &canonical.replace("OK", "NO")).is_none());
-        assert!(reviewed_ticket(&token, &canonical.replace("24", "25")).is_none());
+        assert!(
+            route
+                .reviewed_ticket(&token, &canonical.replace("OK", "NO"))
+                .is_none()
+        );
+        assert!(
+            route
+                .reviewed_ticket(&token, &canonical.replace("24", "25"))
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn reviewed_scope_is_exact_for_both_revocation_sources() {
+    use ed25519_dalek::{Signer, SigningKey};
+    let signer = SigningKey::from_bytes(&[37; 32]);
+    let public = B64.encode(signer.verifying_key().as_bytes());
+    let ticket = B64.encode([45; 32]);
+    let gid = devkey_catalog_routes::stream::grant_id(&ticket, "body").unwrap();
+    let snapshot = br#"{"at":55000,"revoked":[]}"#;
+    let revoked = json!({"at":55000,"revoked":[gid]}).to_string();
+    for target in [
+        Target::Openai,
+        Target::Xai,
+        Target::Deepseek,
+        Target::Openrouter,
+    ] {
+        let provider = target.provider().name();
+        let route = |g| {
+            target
+                .review_route("review.example.org", "demo", &public, g)
+                .unwrap()
+        };
+        let legacy = route(ReviewGrant::Legacy);
+        let scoped = route(ReviewGrant::Scoped);
+        let token = |p: Value, aud: Value| {
+            let data = json!({"v":1,"iat":55,"exp":115,"env":"demo","gid":gid,"p":p,"aud":aud});
+            let message = format!("sk1.{}", B64.encode(data.to_string()));
+            format!(
+                "{}.{}",
+                message,
+                B64.encode(signer.sign(message.as_bytes()).to_bytes())
+            )
+        };
+        let scopes = json!([provider, "devkey-reviewed-text-v1"]);
+        let signed = token(scopes.clone(), json!(scoped.path));
+        assert_eq!(scoped.check(&signed, Some(snapshot), 55000), Ok(()));
+        assert_eq!(
+            scoped.review_live(&signed, 55000),
+            Some((ticket.clone(), 55, 115))
+        );
+        assert!(
+            scoped
+                .check(&signed, Some(revoked.as_bytes()), 55000)
+                .is_err()
+        );
+        assert!(scoped.review_live(&signed, 115000).is_none());
+        let refused = |route: &Route, token: &str| {
+            assert!(route.check(token, Some(snapshot), 55000).is_err());
+            assert!(route.review_live(token, 55000).is_none());
+        };
+        refused(&legacy, &signed);
+        refused(&scoped, &token(scopes, json!([scoped.path])));
+        for p in [
+            json!([provider]),
+            json!([provider, "other"]),
+            json!([REVIEW_SCOPE, provider]),
+            json!([provider, REVIEW_SCOPE, REVIEW_SCOPE]),
+            json!([provider, REVIEW_SCOPE, "other"]),
+        ] {
+            refused(&scoped, &token(p, json!(scoped.path)));
+        }
     }
 }

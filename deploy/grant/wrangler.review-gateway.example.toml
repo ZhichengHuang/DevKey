@@ -14,6 +14,7 @@ REVIEW_CLEANUP = "expired-only"
 # Private primary D1 only. Initialize and verify control-text before enabling.
 # To retain legacy snapshots instead, remove this setting and bind REVOCATIONS.
 REVIEW_REVOCATION = "d1-live"
+# Optional paired mode. scoped-review-chat-* requires paid-once-scoped on the account Worker.
 CATALOG_STATE = "disabled"
 GATEWAY_HOST = "review.example.org"
 ENVIRONMENT = "demo"

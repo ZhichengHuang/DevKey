@@ -14,6 +14,7 @@ crons = ["* * * * *"]
 REVIEW_CLEANUP = "expired-only"
 AUDIENCE = "https://accounts.example.org"
 REGISTRATION = "closed"
+# Optional paired mode. paid-once-scoped requires scoped-review-chat-* on the private gateway.
 REVIEW_STATE = "disabled"
 REVIEW_GATEWAY = "review.example.org"
 REVIEW_ENVIRONMENT = "demo"

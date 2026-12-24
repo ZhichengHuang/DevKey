@@ -77,8 +77,10 @@ impl Check {
     ) -> Option<Self> {
         // Validate the signature before asking the private service about any ticket.
         let mut signed = None;
-        let verified = route
-            .gateway
+        let super::Authority::Standard(gateway) = &route.gateway else {
+            return None;
+        };
+        let verified = gateway
             .authorize_live(
                 token,
                 &route.environment,

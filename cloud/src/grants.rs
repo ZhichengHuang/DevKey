@@ -398,6 +398,7 @@ pub(crate) fn stream_dispatch(
     key: &SigningKey,
     now: u64,
     until: u64,
+    grant: devkey_catalog_routes::stream::ReviewGrant,
 ) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
     if !c.valid(origin, now)
         || c.target.issuer != B64.encode(key.verifying_key().as_bytes())
@@ -413,7 +414,7 @@ pub(crate) fn stream_dispatch(
             .wire(Provider::parse(&c.target.provider)?)?,
     );
     let gid = devkey_catalog_routes::stream::grant_id(&c.ticket, &body)?;
-    let claims = serde_json::json!({"v":1,"gid":gid,"env":c.target.environment,"p":[c.target.provider],"aud":c.audience(),"iat":now,"exp":until});
+    let claims = serde_json::json!({"v":1,"gid":gid,"env":c.target.environment,"p":grant.providers(&c.target.provider),"aud":c.audience(),"iat":now,"exp":until});
     let input = format!("sk1.{}", B64.encode(serde_json::to_vec(&claims).ok()?));
     let sig = key.sign(input.as_bytes());
     Some((
@@ -515,19 +516,30 @@ mod tests {
 
     #[test]
     fn reviewed_request_binds_prompt_budget_and_purpose() {
+        use devkey_catalog_routes::stream::ReviewGrant::{Legacy, Scoped};
         let (mut c, k) = fixture();
         let secret = B64.encode([1; 32]);
         c.ticket = stream_ticket(ORIGIN, &secret).unwrap();
         assert_ne!(ticket(ORIGIN, &secret).unwrap(), c.ticket);
-        assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1061).is_none());
+        assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1061, Legacy).is_none());
         c.generation = Some(Generation {
             model: "example-text".into(),
             text: "只回复 OK".into(),
             max_tokens: 32,
         });
         assert!(token(ORIGIN, &c, &k, 1001, 1061).is_none());
-        assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1062).is_none());
-        let (bearer, wire) = stream_dispatch(ORIGIN, &c, &k, 1001, 1061).unwrap();
+        assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1062, Legacy).is_none());
+        let (bearer, wire) = stream_dispatch(ORIGIN, &c, &k, 1001, 1061, Legacy).unwrap();
+        let (scoped, same) = stream_dispatch(ORIGIN, &c, &k, 1001, 1061, Scoped).unwrap();
+        assert_eq!(wire, same);
+        let payload = |token: &str| {
+            let data = B64.decode(token.split('.').nth(1).unwrap()).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&data).unwrap()
+        };
+        let mut expected = payload(&bearer);
+        assert_eq!(expected["p"], serde_json::json!(["openai"]));
+        expected["p"] = serde_json::json!(["openai", "devkey-reviewed-text-v1"]);
+        assert_eq!(payload(&scoped), expected);
         assert!(wire.contains("max_completion_tokens"));
         let original = c.code(ORIGIN);
         for bad in [
@@ -542,12 +554,14 @@ mod tests {
             &"a".repeat(241),
         ] {
             c.generation.as_mut().unwrap().text = bad.into();
-            assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1061).is_none());
+            assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1061, Legacy).is_none());
         }
         c.generation.as_mut().unwrap().text = "只回复 NO".into();
         assert_ne!(c.code(ORIGIN), original);
         assert_ne!(
-            stream_dispatch(ORIGIN, &c, &k, 1001, 1061).unwrap().0,
+            stream_dispatch(ORIGIN, &c, &k, 1001, 1061, Legacy)
+                .unwrap()
+                .0,
             bearer
         );
         c.generation.as_mut().unwrap().text = "只回复 OK".into();

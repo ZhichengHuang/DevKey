@@ -89,7 +89,10 @@ impl Lease {
         })
     }
     pub(super) async fn spend(&self, env: &Env, body: &str) -> std::result::Result<(), u16> {
-        let (ticket, expires) = crate::chat::reviewed_ticket(&self.token, body).ok_or(403u16)?;
+        let (ticket, expires) = self
+            .route
+            .reviewed_ticket(&self.token, body)
+            .ok_or(403u16)?;
         if let Source::Live(live) = &self.source {
             return live.query(&self.route, true).await.map(|_| ());
         }

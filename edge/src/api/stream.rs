@@ -61,8 +61,9 @@ pub(super) async fn serve(
     mut req: Request,
     env: &Env,
     target: chat::Target,
-    reviewed: bool,
+    grant: Option<devkey_catalog_routes::stream::ReviewGrant>,
 ) -> Result<Response> {
+    let reviewed = grant.is_some();
     if reviewed && !sweeping(env) {
         return failure(503);
     }
@@ -72,11 +73,12 @@ pub(super) async fn serve(
     }
     let host = env.var("GATEWAY_HOST")?.to_string();
     let environment = env.var("ENVIRONMENT")?.to_string();
-    let route = if reviewed {
-        target.reviewed(
+    let route = if let Some(format) = grant {
+        target.review_route(
             &host,
             &environment,
             &env.var("REVIEW_ISSUER_ED25519")?.to_string(),
+            format,
         )
     } else {
         target.route(

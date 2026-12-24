@@ -1,7 +1,6 @@
 //! Live control for a single private reviewed gateway. No request can
 //! initialize the policy or switch its authority. Use primary D1 reads.
 use super::*;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 
 pub(super) fn live(env: &Env) -> std::result::Result<bool, u16> {
     let mode = js_sys::Reflect::get(env, &"REVIEW_REVOCATION".into()).map_err(|_| 503u16)?;
@@ -14,15 +13,6 @@ pub(super) fn live(env: &Env) -> std::result::Result<bool, u16> {
         return Err(503);
     }
     Ok(true)
-}
-
-#[derive(serde::Deserialize)]
-struct Signed {
-    gid: String,
-    aud: String,
-    p: [String; 1],
-    iat: u64,
-    exp: u64,
 }
 
 pub(super) struct Control {
@@ -53,36 +43,7 @@ impl Control {
     ) -> std::result::Result<Self, u16> {
         // First authenticate the immutable ticket, scope and deadline.
         // No lease exists until the separate live check below succeeds.
-        let mut verified = None;
-        let pool = route
-            .gateway
-            .authorize_live(
-                token,
-                &route.environment,
-                route.provider.name(),
-                now,
-                |gid| {
-                    let raw = B64.decode(token.split('.').nth(1)?).ok()?;
-                    let s: Signed = serde_json::from_slice(&raw).ok()?;
-                    let (ticket, digest) = gid.strip_prefix("rg-")?.split_once('.')?;
-                    if s.gid != gid
-                        || s.p[0] != route.provider.name()
-                        || s.aud != route.path
-                        || [ticket, digest]
-                            .iter()
-                            .any(|v| v.len() != 43 || B64.decode(v).is_err())
-                    {
-                        return Some(false);
-                    }
-                    verified = Some((ticket.to_string(), s.iat, s.exp));
-                    Some(true)
-                },
-            )
-            .map_err(|_| 403u16)?;
-        if pool != route.expected {
-            return Err(403);
-        }
-        let (ticket, issued, expires) = verified.ok_or(403u16)?;
+        let (ticket, issued, expires) = route.review_live(token, now).ok_or(403u16)?;
         let mut control = Self {
             db: env.d1("REVIEW_SPENT").map_err(|_| 503u16)?,
             issuer: env
