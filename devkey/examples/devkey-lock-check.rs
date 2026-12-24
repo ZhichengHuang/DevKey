@@ -28,6 +28,7 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 由本人锁屏并正常解锁。工具只观察当前控制台会话，不会解锁、申请权限或启动 Codex。
 预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
 ./devkey-lock-check observe-signing 10  在私人终端比较锁屏前、锁屏期间和返回后的钥匙串状态。锁屏采样延时为 10 至 600 秒。
+./devkey-lock-check watch-screen 120  只读观察 10 至 300 秒。锁屏、中断或到期即结束，测试程序需自行暂停。
 ./devkey-lock-check screen-status  仅检查当前用户的控制台锁屏标志，不查询钥匙串。
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
 ./devkey-lock-check wait-clear 300  等待原会话锁屏标志消失，时限为 10 至 600 秒。
@@ -35,7 +36,7 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 ./devkey-lock-check signing-policy  只读检查指定独立钥匙串的睡眠和超时锁定设置。
 ./devkey-lock-check mcp --signing-policy  仅向本机 Codex 提供独立钥匙串的锁定设置检查。
 ./devkey-lock-check wait-signing 300  最多等候指定独立钥匙串稳定解锁，时限为 10 至 600 秒。不读取条目或执行签名。
-./devkey-lock-check mcp --screen-watch  两次查询间限时观察本机锁屏标志，最长 5 分钟，不查询钥匙串。
+./devkey-lock-check mcp --screen-watch  两次查询间限时观察本机锁屏标志，最长 5 分钟，可用 wait_for_screen_interruption 等待中断，不查询钥匙串。
 ./devkey-lock-check mcp --screen-only  仅提供 get_screen_status 和 wait_for_lock_clear，不查询钥匙串。
 ./devkey-lock-check mcp --signing-keychain  允许 Codex 查询并等待启动时指定的独立文件状态。
 ./devkey-lock-check mcp  为本机 Codex 提供只读状态和等待，使用标准输入输出。
@@ -51,6 +52,7 @@ enum Command {
     SigningPolicy,
     WaitSigning(u64),
     ScreenStatus,
+    WatchScreen(u64),
     Mcp(Mode),
     Wait(u64),
 }
@@ -71,15 +73,21 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg] if arg == "signing-status" => Ok(Command::SigningStatus),
         [arg] if arg == "status" => Ok(Command::Status),
         [arg, seconds]
-            if arg == "wait-clear" || arg == "observe-signing" || arg == "wait-signing" =>
+            if arg == "watch-screen"
+                || arg == "wait-clear"
+                || arg == "observe-signing"
+                || arg == "wait-signing" =>
         {
             if let Some(s) = seconds.to_str()
                 && s.len() <= 3
                 && !s.starts_with('0')
                 && s.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(n @ 10..=600) = s.parse()
+                && (arg != "watch-screen" || n <= 300)
             {
-                return Ok(if arg == "wait-clear" {
+                return Ok(if arg == "watch-screen" {
+                    Command::WatchScreen(n)
+                } else if arg == "wait-clear" {
                     Command::Wait(n)
                 } else if arg == "wait-signing" {
                     Command::WaitSigning(n)
@@ -158,6 +166,7 @@ fn run() -> Result<ExitCode, &'static str> {
             });
         }
         Command::Mcp(mode) => return desktop::run(mode).map(|_| ExitCode::SUCCESS),
+        Command::WatchScreen(seconds) => return desktop::watch_screen(seconds).map(ExitCode::from),
         Command::ScreenStatus => {
             let uid = pause::operator()?;
             println!(
@@ -247,6 +256,12 @@ mod tests {
             command(&["mcp".into(), "--screen-watch".into()]),
             Ok(Command::Mcp(Mode::Watch))
         );
+        for limit in [10, 120, 300] {
+            assert_eq!(
+                command(&["watch-screen".into(), limit.to_string().into()]),
+                Ok(Command::WatchScreen(limit))
+            );
+        }
         for limit in [10, 300, 600] {
             assert_eq!(
                 command(&["wait-signing".into(), limit.to_string().into()]),
@@ -275,6 +290,11 @@ mod tests {
             vec!["wait-clear", "30", "CANARY"],
             vec!["status", "CANARY"],
             vec!["mcp", "CANARY"],
+            vec!["watch-screen"],
+            vec!["watch-screen", "010"],
+            vec!["watch-screen", "9"],
+            vec!["watch-screen", "301"],
+            vec!["watch-screen", "10", "CANARY"],
             vec!["screen-status", "CANARY"],
             vec!["mcp", "--screen-only", "--signing-keychain"],
             vec!["mcp", "--signing-keychain", "--screen-only"],

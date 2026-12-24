@@ -23,6 +23,8 @@ with tempfile.TemporaryDirectory() as temp:
     assert "./devkey-lock-check mcp" in help_text.stdout
     assert "signing-status" in help_text.stdout and "mcp --signing-keychain" in help_text.stdout
     assert "./devkey-lock-check wait-signing 300" in help_text.stdout
+    assert "watch-screen 120" in help_text.stdout
+    assert "wait_for_screen_interruption" in help_text.stdout
     assert "mcp --screen-watch" in help_text.stdout
     assert "mcp --screen-only" in help_text.stdout and "screen-status" in help_text.stdout
     assert "mcp --signing-policy" in help_text.stdout and " signing-policy " in help_text.stdout
@@ -35,6 +37,8 @@ with tempfile.TemporaryDirectory() as temp:
                  ["mcp", "--screen-only", canary], ["screen-status", canary], ["mcp", "--signing-keychain", canary], ["signing-status", canary], ["mcp", canary], ["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
                  ["observe-signing"], ["observe-signing", canary], ["observe-signing", "10", canary],
                  ["observe-signing", "9"], ["observe-signing", "601"], ["observe-signing", "010"],
+                 ["watch-screen"], ["watch-screen", "9"], ["watch-screen", "301"], ["watch-screen", "010"],
+                 ["watch-screen", "10", canary], ["watch-screen", canary],
                  ["wait-clear"], ["wait-clear", "9"], ["wait-clear", "601"],
                  ["wait-clear", "+10"], ["wait-clear", "030"], [], ["unlock"], ["--system", "observe"], ["observe", canary],
                  ["--help", canary], [canary]]:
@@ -48,7 +52,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert ("私人交互终端" if sys.platform == "darwin" else "Apple Silicon Mac") in redirected.stderr
     assert not list(Path(temp).iterdir())
     if sys.platform != "darwin":
-        for args in [["status"], ["signing-policy"], ["screen-status"], ["signing-status"], ["wait-signing", "10"], ["wait-clear", "10"]]:
+        for args in [["watch-screen","10"], ["status"], ["signing-policy"], ["screen-status"], ["signing-status"], ["wait-signing", "10"], ["wait-clear", "10"]]:
             denied = run(*args)
             assert denied.returncode == 1 and not denied.stdout and "Apple Silicon Mac" in denied.stderr
     if sys.argv[2:] == ["--runner-status"]:
@@ -69,6 +73,22 @@ with tempfile.TemporaryDirectory() as temp:
         v = json.loads(r.stdout)
         assert v["screen"] in ("unknown", "locked", "noLockSignal")
         assert v == {"screen": v["screen"], "uiTested": False, "resumeAllowed": False}
+        watch = subprocess.run([tool, "watch-screen", "10"], cwd=temp,
+                               env={"HOME": temp, "PATH": "/usr/bin:/bin"}, input="",
+                               capture_output=True, encoding="utf-8", timeout=20)
+        assert not watch.stderr
+        rows = [json.loads(line) for line in watch.stdout.splitlines()]
+        assert 1 <= len(rows) <= 2
+        if len(rows) == 2:
+            assert rows[0] == dict(event="watching", uiTested=False, resumeAllowed=False)
+        last = rows[-1]
+        assert watch.returncode == {"lockObserved": 2, "interrupted": 3, "timeout": 4}[last["event"]]
+        assert isinstance(last["lockObserved"], bool)
+        if last["event"] != "interrupted":
+            assert last["lockObserved"] == (last["event"] == "lockObserved")
+        assert last == dict(event=last["event"], uiTested=False, resumeAllowed=False,
+                            lockObserved=last["lockObserved"])
+        print("Verified Apple Silicon watch-screen event", last["event"])
         print("Verified Apple Silicon screen-status with no keychain fields.")
         print("Verified packaged Apple Silicon status output without identities or sign requests.")
 print("Verified lock observer help, strict arguments and noninteractive observation refusal.")

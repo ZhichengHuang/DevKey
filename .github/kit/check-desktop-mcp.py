@@ -16,6 +16,7 @@ screen = "--screen-only" in sys.argv[2:] or watch
 flag = "--screen-watch" if watch else "--screen-only"
 build = "mac" if "--build-mac" in sys.argv[2:] else "ios" if "--build-ios" in sys.argv[2:] else None
 assert sum([screen, signing, policy, bool(build)]) <= 1
+event_tool = "wait_for_screen_interruption"
 reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
@@ -173,7 +174,16 @@ tool_timeout_sec = 315
                 sys.exit(0)
             if not codex:
                 assert call(40, policy_tool, {})["isError"]
-            assert set(tools) == {reader, "wait_for_lock_clear"} | ({signing_tool, signing_wait} if signing else set())
+            expected_tools = {reader, "wait_for_lock_clear"}
+            if watch:
+                expected_tools.add(event_tool)
+            assert set(tools) == expected_tools | ({signing_tool, signing_wait} if signing else set())
+            if watch:
+                assert tools[event_tool]["inputSchema"]["required"] == ["seconds"]
+                assert call(51, event_tool, {"seconds": 10})["isError"]
+                assert call(52, event_tool, {"seconds": 10, "command": "PRIVATE_CANARY"})["isError"]
+            elif not codex:
+                assert call(53, event_tool, {"seconds": 10})["isError"]
             if signing:
                 assert call(20, signing_wait, {"seconds": 10})["isError"]
                 assert call(21, signing_wait, {"seconds": 10, "path": "PRIVATE_CANARY"})["isError"]
@@ -223,6 +233,20 @@ tool_timeout_sec = 315
                 if screen:
                     check_screen(v)
                     if watch:
+                        if v["screen"] == "noLockSignal":
+                            # On a hosted Mac with an observable console, wait for
+                            # at most ten seconds. Never lock the runner.
+                            event = call(54, event_tool, {"seconds": 10})
+                            assert not event.get("isError")
+                            report = json.loads(event["content"][0]["text"])
+                            assert report["event"] in ("lockObserved", "interrupted", "timeout")
+                            assert set(report) == {"event", "lockObserved", "uiTested", "resumeAllowed"}
+                            assert report["uiTested"] is False and report["resumeAllowed"] is False
+                            assert isinstance(report["lockObserved"], bool)
+                            if report["event"] == "lockObserved":
+                                assert report["lockObserved"]
+                            print("Observed hosted Mac interruption result", report["event"])
+                        assert call(55, event_tool, {"seconds": 10})["isError"]
                         second = call(18, reader, {})
                         assert not second.get("isError")
                         check_screen(json.loads(second["content"][0]["text"]), first=False)
@@ -235,7 +259,10 @@ tool_timeout_sec = 315
             if screen and codex:
                 status_b = rpc(15, "mcpServerStatus/list", dict(serverName="devkey_screen_b", detail="toolsAndAuthOnly"))
                 tools_b = next(s for s in status_b["data"] if s["name"] == "devkey_screen_b")["tools"]
-                assert set(tools_b) == {reader, "wait_for_lock_clear"}
+                assert set(tools_b) == expected_tools
+                if watch:
+                    assert call(56, event_tool, {"seconds": 10}, "devkey_screen_b")["isError"]
+                    print("Verified separate screen interruption waits on two Codex connections.")
                 # No wait on B may rely on A's status.
                 assert call(16, "wait_for_lock_clear", {"seconds": 10}, "devkey_screen_b")["isError"]
                 read_b = call(17, reader, {}, "devkey_screen_b")

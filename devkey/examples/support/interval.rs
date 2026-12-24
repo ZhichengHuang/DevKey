@@ -13,6 +13,8 @@ pub(super) struct Interval {
     stopped: Option<&'static str>,
     saw_lock: bool,
     saw_clear: bool,
+    // A stable no-lock status arms one event wait. Idle ticks never rearm it.
+    can_wait: bool,
 }
 
 struct Active {
@@ -92,13 +94,46 @@ impl Interval {
         sample
     }
 
+    pub(super) fn take_wait(&mut self) -> bool {
+        std::mem::take(&mut self.can_wait)
+    }
+
+    // The wait observes the existing interval. It must not renew the
+    // five-minute deadline, erase a transient lock or start a new interval.
+    pub(super) fn interruption(
+        &mut self,
+        deadline: Duration,
+        mut clock: impl FnMut() -> Option<Duration>,
+        mut read: impl FnMut() -> Sample,
+    ) -> Option<Value> {
+        let start = clock();
+        let mut at = start;
+        if self.valid_start(start) && !self.saw_lock && start.is_some_and(|t| t < deadline) {
+            let sample = read();
+            at = clock();
+            self.record(start, sample, at);
+        }
+        let event = if let Some(reason) = self.stopped {
+            reason
+        } else if self.active.is_none() || at.is_none() {
+            "interrupted"
+        } else if self.saw_lock {
+            "lockObserved"
+        } else if at.is_some_and(|t| t >= deadline) {
+            "timeout"
+        } else {
+            return None;
+        };
+        Some(json!({"event":event,"lockObserved":self.saw_lock,
+                    "uiTested":false,"resumeAllowed":false}))
+    }
+
     pub(super) fn report(&mut self, snapshot: &mut Value, stable: Sample) {
         self.finish(snapshot, stable, now());
     }
 
-    fn finish(&mut self, snapshot: &mut Value, stable: Sample, at: Option<Duration>) {
-        self.valid_start(at);
-        let next = at.zip(stable).and_then(|(at, (_, locked))| {
+    fn start(at: Option<Duration>, stable: Sample) -> Option<Self> {
+        at.zip(stable).and_then(|(at, (_, locked))| {
             Some(Self {
                 active: Some(Active {
                     deadline: at.checked_add(LIMIT)?,
@@ -108,9 +143,15 @@ impl Interval {
                 }),
                 saw_lock: locked,
                 saw_clear: !locked,
+                can_wait: !locked,
                 ..Self::default()
             })
-        });
+        })
+    }
+
+    fn finish(&mut self, snapshot: &mut Value, stable: Sample, at: Option<Duration>) {
+        self.valid_start(at);
+        let next = Self::start(at, stable);
         let coverage = if next.is_none() {
             "interrupted"
         } else if self.active.is_some() {
@@ -124,6 +165,43 @@ impl Interval {
             stopped: Some("interrupted"),
             ..Self::default()
         });
+    }
+}
+
+// Script-facing JSON lines. A missing first sample or a different session
+// ends observation. Never print session IDs, invoke a command or resume UI.
+pub(super) fn watch(
+    limit: Duration,
+    mut clock: impl FnMut() -> Option<Duration>,
+    mut read: impl FnMut() -> Sample,
+    mut sleep: impl FnMut(Duration),
+    mut output: impl std::io::Write,
+) -> std::io::Result<u8> {
+    let start = clock();
+    let first = start.and_then(|_| read());
+    let mut interval = Interval::start(start, first).unwrap_or_default();
+    let deadline = start.and_then(|t| t.checked_add(limit)).unwrap_or_default();
+    let mut announced = false;
+    loop {
+        if let Some(report) = interval.interruption(deadline, &mut clock, || {
+            let session = first?.0;
+            read().filter(|s| s.0 == session)
+        }) {
+            writeln!(output, "{report}")?;
+            output.flush()?;
+            return Ok(match report["event"].as_str() {
+                Some("lockObserved") => 2,
+                Some("timeout") => 4,
+                _ => 3,
+            });
+        }
+        if !announced {
+            let ready = json!({"event":"watching","uiTested":false,"resumeAllowed":false});
+            writeln!(output, "{ready}")?;
+            output.flush()?;
+            announced = true;
+        }
+        sleep(POLL);
     }
 }
 
@@ -173,5 +251,133 @@ mod tests {
         assert_eq!(view, json!({"interval":"expired","lockObserved":true}));
         interval.finish(&mut view, CLEAR, Some(LIMIT + POLL));
         assert_eq!(view, json!({"interval":"sampled","lockObserved":false}));
+    }
+    #[test]
+    fn event_wait_honors_both_deadlines_and_coverage_gaps() {
+        let seconds = Duration::from_secs;
+        let init = || {
+            let mut interval = Interval::default();
+            interval.finish(&mut json!({}), CLEAR, Some(Duration::ZERO));
+            assert!(interval.take_wait());
+            assert!(!interval.take_wait());
+            interval
+        };
+        let mut interval = init();
+        for n in 1..10 {
+            assert!(
+                interval
+                    .interruption(seconds(10), || Some(seconds(n)), || CLEAR)
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            interval
+                .interruption(seconds(10), || Some(seconds(10)), || panic!())
+                .unwrap(),
+            json!({"event":"timeout","lockObserved":false,"uiTested":false,"resumeAllowed":false})
+        );
+        assert!(interval.next().is_some());
+        assert!(!interval.take_wait());
+        for (at, expected) in [
+            (Some(seconds(3)), "interrupted"),
+            (None, "interrupted"),
+            (Some(LIMIT), "expired"),
+        ] {
+            let mut interval = init();
+            let report = interval
+                .interruption(seconds(310), || at, || panic!())
+                .unwrap();
+            assert_eq!(report["event"], expected);
+            assert!(interval.next().is_none());
+            assert!(!interval.take_wait());
+        }
+        for (end, expected) in [
+            (Some(seconds(2)), "timeout"),
+            (Some(seconds(3)), "interrupted"),
+            (None, "interrupted"),
+        ] {
+            let mut interval = init();
+            let mut clock = [Some(seconds(1)), end].into_iter();
+            let report = interval
+                .interruption(seconds(2), || clock.next().unwrap(), || CLEAR)
+                .unwrap();
+            assert_eq!(report["event"], expected);
+            assert_eq!(report["resumeAllowed"], false);
+        }
+        let mut interval = init();
+        interval.record(Some(seconds(1)), LOCK, Some(seconds(1)));
+        let report = interval
+            .interruption(seconds(310), || Some(LIMIT), || panic!())
+            .unwrap();
+        assert_eq!(report["event"], "expired");
+        assert_eq!(report["lockObserved"], true);
+    }
+    #[test]
+    fn script_watch_reports_once_and_stops_on_the_original_console() {
+        use std::cell::Cell;
+        for (samples, event, code, started) in [
+            (vec![None], "interrupted", 3, false),
+            (vec![LOCK], "lockObserved", 2, false),
+            (vec![CLEAR, LOCK], "lockObserved", 2, false),
+            (vec![CLEAR, Some((9, false))], "interrupted", 3, false),
+            (vec![CLEAR, CLEAR, None], "interrupted", 3, true),
+            (vec![CLEAR, CLEAR, Some((9, true))], "interrupted", 3, true),
+            (vec![CLEAR, CLEAR, CLEAR, LOCK], "lockObserved", 2, true),
+            (vec![CLEAR; 41], "timeout", 4, true),
+            (vec![CLEAR; 1201], "expired", 3, true),
+        ] {
+            let mut output = Vec::new();
+            let at = Cell::new(Duration::ZERO);
+            let limit = if event == "expired" {
+                LIMIT
+            } else {
+                Duration::from_secs(10)
+            };
+            let mut samples = samples.into_iter();
+            assert_eq!(
+                watch(
+                    limit,
+                    || Some(at.get()),
+                    || samples.next().unwrap(),
+                    |d| at.set(at.get() + d),
+                    &mut output
+                )
+                .unwrap(),
+                code
+            );
+            assert!(samples.next().is_none());
+            let lines = std::str::from_utf8(&output)
+                .unwrap()
+                .lines()
+                .map(|v| serde_json::from_str::<Value>(v).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), if started { 2 } else { 1 });
+            if started {
+                assert_eq!(
+                    lines[0],
+                    json!({"event":"watching","uiTested":false,"resumeAllowed":false})
+                );
+            }
+            assert_eq!(
+                lines.last().unwrap(),
+                &json!({"event":event,"lockObserved":event=="lockObserved","uiTested":false,"resumeAllowed":false})
+            );
+        }
+        let mut out = Vec::new();
+        assert_eq!(
+            watch(LIMIT, || None, || panic!(), |_| panic!(), &mut out).unwrap(),
+            3
+        );
+        let mut full = [0u8; 0];
+        assert!(
+            watch(
+                LIMIT,
+                || Some(Duration::ZERO),
+                || CLEAR,
+                |_| panic!(),
+                &mut full[..]
+            )
+            .is_err()
+        );
     }
 }

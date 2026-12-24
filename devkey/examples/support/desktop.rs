@@ -69,6 +69,11 @@ fn tools(mode: Mode) -> Value {
          "description":format!("After {} reports locked, wait for the owner to unlock the same local session. Never unlocks or resumes a task. Keep input and capture paused until the owner confirms the desktop and you verify the original window and last action.", mode.status()),
          "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}}),
     ];
+    if mode == Mode::Watch {
+        items.push(json!({"name":"wait_for_screen_interruption","annotations":annotations,
+            "description":"After get_screen_status reports noLockSignal, wait once on this connection for a sampled lock or loss of coverage. Timeout and expiry do not prove continuity. Stop input and capture on interruption, then recheck both Macs. This tool cannot pause or resume other processes.",
+            "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}}));
+    }
     if mode == Mode::Signing {
         items.push(json!({"name":"get_signing_keychain_status","annotations":annotations,
             "description":"Check the one local signing keychain configured by the operator at startup. No path input. Only unlocked passes this metadata check. It does not prove a signing identity or private key is usable, and grants no authority to sign.",
@@ -90,6 +95,7 @@ fn failure(reason: &'static str) -> Value {
 enum Condition {
     Desktop { session: u32, tracker: Tracker },
     Signing(SigningWait),
+    Interruption { session: u32, deadline: Duration },
 }
 struct Wait {
     id: Value,
@@ -101,28 +107,39 @@ impl Wait {
         &mut self,
         read: &mut impl FnMut() -> Sample,
         signing: &mut Option<SigningProbe>,
+        interval: &mut interval::Interval,
     ) -> Option<Value> {
-        let result = match &mut self.condition {
-            Condition::Desktop { session, tracker } => tracker.poll(
-                || devkey::continuous_time().ok(),
-                || read().filter(|s| s.0 == *session),
+        let (result, report): (_, fn() -> Value) = match &mut self.condition {
+            Condition::Desktop { session, tracker } => (
+                tracker.poll(
+                    || devkey::continuous_time().ok(),
+                    || interval.read(read).filter(|s| s.0 == *session),
+                ),
+                || json!({"screen":"lockSignalCleared","uiTested":false,"resumeAllowed":false}),
             ),
-            Condition::Signing(wait) => match signing.as_mut() {
-                Some(probe) => wait.poll(probe),
-                None => Err("无法核实独立签名钥匙串。"),
-            },
+            Condition::Interruption { session, deadline } => {
+                let event = interval.interruption(
+                    *deadline,
+                    || devkey::continuous_time().ok(),
+                    || read().filter(|s| s.0 == *session),
+                );
+                self.next = Instant::now() + pause::POLL;
+                return event.map(success);
+            }
+            Condition::Signing(wait) => (
+                match signing.as_mut() {
+                    Some(probe) => wait.poll(probe),
+                    None => Err("无法核实独立签名钥匙串。"),
+                },
+                signing_wait::report,
+            ),
         };
         match result {
             Ok(Some(delay)) => {
                 self.next = Instant::now() + delay;
                 None
             }
-            Ok(None) => Some(success(match self.condition {
-                Condition::Desktop { .. } => {
-                    json!({"screen":"lockSignalCleared","uiTested":false,"resumeAllowed":false})
-                }
-                Condition::Signing(_) => signing_wait::report(),
-            })),
+            Ok(None) => Some(success(report())),
             Err(note) => Some(failure(note)),
         }
     }
@@ -223,6 +240,23 @@ impl Observer {
                 };
                 self.begin(id, Condition::Signing(tracker), read)
             }
+            Some("wait_for_screen_interruption") if self.mode == Mode::Watch => {
+                let Some(seconds) = limit(params) else {
+                    return invalid;
+                };
+                let Some(session) = self.session.filter(|_| self.interval.take_wait()) else {
+                    return Some(failure(
+                        "请先在同一连接调用 get_screen_status，确认读数为 noLockSignal。",
+                    ));
+                };
+                let Some(deadline) = devkey::continuous_time()
+                    .ok()
+                    .and_then(|t| t.checked_add(Duration::from_secs(seconds)))
+                else {
+                    return Some(failure("无法核对等待时间，请保持暂停。"));
+                };
+                self.begin(id, Condition::Interruption { session, deadline }, read)
+            }
             Some("wait_for_lock_clear") => {
                 let Some(seconds) = limit(params) else {
                     return invalid;
@@ -266,7 +300,7 @@ impl Observer {
         // a fresh snapshot before any subsequent wait, including on cancel.
         self.locked = false;
         self.signing_locked = false;
-        if let Some(done) = wait.sample(&mut || self.interval.read(read), &mut self.signing) {
+        if let Some(done) = wait.sample(read, &mut self.signing, &mut self.interval) {
             return Some(done);
         }
         self.waiting = Some(wait);
@@ -332,7 +366,7 @@ async fn serve(
             }
             _ = async { if let Some(t) = next {tokio::time::sleep_until(t).await} }, if next.is_some() => {
                 if let Some(wait) = observer.waiting.as_mut() {
-                    let result = wait.sample(&mut || observer.interval.read(&mut read), &mut observer.signing);
+                    let result = wait.sample(&mut read, &mut observer.signing, &mut observer.interval);
                     if let Some(result) = result {
                         send(&mut out,json!({"jsonrpc":"2.0","id":wait.id,"result":result})).await?;
                         observer.waiting = None;
@@ -401,6 +435,18 @@ async fn serve(
         };
         send(&mut out, json!({"jsonrpc":"2.0","id":id,"result":result})).await?;
     }
+}
+
+pub(super) fn watch_screen(seconds: u64) -> Result<u8, &'static str> {
+    let uid = pause::operator()?;
+    interval::watch(
+        Duration::from_secs(seconds),
+        || devkey::continuous_time().ok(),
+        || locked::current(uid),
+        std::thread::sleep,
+        std::io::stdout().lock(),
+    )
+    .map_err(|_| "锁屏观察输出中断，请暂停测试。")
 }
 
 pub(super) fn run(mode: Mode) -> Result<(), &'static str> {

@@ -28,7 +28,7 @@ iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphon
 
 在 iPhone 上可[对照两台 Mac 的锁屏提示](docs/remote-desktop.md#在-iphone-对照两台-mac-锁屏)。两端分别开启限时共享后，在「连接设置」点「对照两台 Mac 锁屏」，选好 A 和 B，单次核对或连续观察最多 1 分钟。点「停止观察并查看解锁方法」可清空读数并暂留两台 Mac 的选择 5 分钟，由本人认证后返回手动复查。
 
-跨 Mac 做 UI 测试时可[仅查询各自的锁屏信号](docs/remote-desktop.md#跨-mac-测试只查锁屏)。使用 `./devkey-lock-check screen-status`，或为 Codex 启用 `mcp --screen-only`，无需读取钥匙串状态。等待另一台 Mac 解锁时，可选用 [mcp --screen-watch](docs/remote-desktop.md#在两次查询之间观察锁屏) 了解两次查询间是否观察到锁屏。
+跨 Mac 做 UI 测试时可[仅查询各自的锁屏信号](docs/remote-desktop.md#跨-mac-测试只查锁屏)。使用 `./devkey-lock-check screen-status`，或为 Codex 启用 `mcp --screen-only`，无需读取钥匙串状态。等待另一台 Mac 解锁时，可选用 [mcp --screen-watch](docs/remote-desktop.md#在两次查询之间观察锁屏) 了解两次查询间是否观察到锁屏。也可[等待锁屏或观察中断](docs/remote-desktop.md#等待锁屏或观察中断)，其他测试程序可从 `./devkey-lock-check watch-screen 120` 逐行读取通知。测试程序需要自己停止输入与录制。
 
 锁屏期间可以让 Codex [先编译 DevKey 并检查应用结构](docs/apple.md#锁屏期间预构建)。在源码根目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- prebuild mac`，iPhone 真机目标改用 `prebuild iphone`。不需要签名身份，保留编译缓存，确认签名条件后再单独打包。
 
@@ -62,7 +62,7 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 打包被独立签名钥匙串锁定打断时，可[让 Codex 等候本人解锁](docs/apple.md#等待独立签名钥匙串解锁)，无需反复查询。桌面锁屏请另按[远程连接步骤](docs/remote-desktop.md#连接并解锁)进入原会话。
 
-插件 0.18.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
+插件 0.19.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
 
 在独立部署的账号页，iPhone 切到后台丢失回执时，可在原登录下[找回未领取的模型列表授权](deploy/grant/README.md#找回未领取的模型列表授权)，逐笔核对并确认撤回。也可以单独[找回未领取的计费批准](deploy/grant/REVIEWED.md#找回未领取的计费批准)。已被客户端领取的令牌或计费申请不能在这里撤销。
 

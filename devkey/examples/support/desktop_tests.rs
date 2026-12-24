@@ -63,7 +63,7 @@ fn calls_bind_the_original_console_and_never_accept_commands() {
         o.waiting
             .as_mut()
             .unwrap()
-            .sample(&mut || Some((2, false)), &mut None)
+            .sample(&mut || Some((2, false)), &mut None, &mut o.interval)
             .unwrap()["isError"],
         true
     );
@@ -483,7 +483,7 @@ fn watch_cannot_reuse_a_previous_lock_or_see_the_other_console() {
     };
     let clear = Some((918273, false));
     let status = json!({"name":"get_screen_status","arguments":{}});
-    assert_eq!(tools(Mode::Watch)["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(tools(Mode::Watch)["tools"].as_array().unwrap().len(), 3);
     assert!(!tools(Mode::Watch).to_string().contains("keychain"));
     for params in [
         json!({"name":"get_desktop_status"}),
@@ -618,4 +618,205 @@ fn policy_only_has_no_desktop_or_default_keychain_access() {
     );
     assert_eq!(result["structuredContent"]["policyChecked"], false);
     assert!(o.waiting.is_none() && o.session.is_none() && !o.signing_locked);
+}
+
+fn interruption() -> Value {
+    json!({"name":"wait_for_screen_interruption","arguments":{"seconds":10}})
+}
+
+#[test]
+fn interruption_is_per_connection_and_never_consumes_or_creates_unlock_waits() {
+    let clear = Some((918273, false));
+    let watch = || Observer {
+        mode: Mode::Watch,
+        ..Observer::default()
+    };
+    let status = json!({"name":"get_screen_status","arguments":{}});
+    let no_read = |observer: &mut Observer, params: Value| {
+        let v = observer
+            .call(
+                &json!(1),
+                &params,
+                &mut || panic!("unexpected sample"),
+                &mut || panic!(),
+            )
+            .unwrap();
+        assert_eq!(v["isError"], true);
+        assert!(!v.to_string().contains("PRIVATE"));
+    };
+    for mode in [Mode::Standard, Mode::Signing, Mode::Screen, Mode::Policy] {
+        assert!(
+            !tools(mode)
+                .to_string()
+                .contains("wait_for_screen_interruption")
+        );
+        no_read(
+            &mut Observer {
+                mode,
+                ..Observer::default()
+            },
+            interruption(),
+        );
+    }
+    let (mut a, mut b) = (watch(), watch());
+    no_read(&mut a, interruption());
+    a.call(&json!(2), &status, &mut || clear, &mut || panic!())
+        .unwrap();
+    no_read(&mut b, interruption());
+    b.call(&json!(3), &status, &mut || LOCK, &mut || panic!())
+        .unwrap();
+    no_read(&mut b, interruption());
+    assert!(
+        b.call(&json!(4), &wait(), &mut || LOCK, &mut || panic!())
+            .is_none()
+    );
+    for args in [
+        json!({}),
+        json!({"seconds":9}),
+        json!({"seconds":301}),
+        json!({"seconds":"20"}),
+        json!({"seconds":10,"host":"PRIVATE"}),
+        json!({"seconds":10,"command":"PRIVATE"}),
+    ] {
+        no_read(
+            &mut a,
+            json!({"name":"wait_for_screen_interruption","arguments":args}),
+        );
+    }
+    // A transient lock between the status and wait is already sufficient.
+    a.interval.tick(&mut || LOCK);
+    a.interval.tick(&mut || clear);
+    let result = a
+        .call(
+            &json!(5),
+            &interruption(),
+            &mut || panic!(),
+            &mut || panic!(),
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        success(
+            json!({"event":"lockObserved","lockObserved":true,"uiTested":false,"resumeAllowed":false})
+        )
+    );
+    no_read(&mut a, interruption());
+    no_read(&mut a, wait());
+    let report = a
+        .call(&json!(6), &status, &mut || clear, &mut || panic!())
+        .unwrap();
+    assert_eq!(report["structuredContent"]["lockObserved"], true);
+    assert_eq!(report["structuredContent"]["screen"], "noLockSignal");
+    assert!(b.waiting.is_some());
+}
+
+#[tokio::test]
+async fn interruption_reports_lock_or_loss_before_next_status_without_rebinding() {
+    let clear = Some((918273, false));
+    for signal in [LOCK, None, Some((999, true))] {
+        let (client, server) = duplex(8192);
+        let (r, w) = tokio::io::split(server);
+        let mut samples = [clear, clear, clear, signal].into_iter();
+        let observer = serve(
+            BufReader::new(r),
+            w,
+            Ok(501),
+            Mode::Watch,
+            || samples.next().unwrap_or(clear),
+            || panic!(),
+        );
+        let host = async {
+            let mut client = BufReader::new(client);
+            let status = json!({"name":"get_screen_status","arguments":{}});
+            for req in [
+                request(1, "initialize", json!({})),
+                request(2, "tools/call", status.clone()),
+                request(3, "tools/call", interruption()),
+                request(4, "ping", json!({})),
+            ] {
+                send(client.get_mut(), req).await.unwrap();
+            }
+            let mut messages = std::collections::BTreeMap::new();
+            for _ in 0..4 {
+                let mut line = String::new();
+                client.read_line(&mut line).await.unwrap();
+                assert!(!line.contains("918273") && !line.contains("999"));
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                messages.insert(reply["id"].as_u64().unwrap(), reply["result"].clone());
+            }
+            assert_eq!(messages[&4], json!({}));
+            let observed = signal == LOCK;
+            assert_eq!(
+                messages[&3],
+                success(json!({
+                    "event":if observed {"lockObserved"} else {"interrupted"},
+                    "lockObserved":observed,"uiTested":false,"resumeAllowed":false
+                }))
+            );
+            send(client.get_mut(), request(5, "tools/call", status))
+                .await
+                .unwrap();
+            let mut line = String::new();
+            client.read_line(&mut line).await.unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            let report = &reply["result"]["structuredContent"];
+            assert_eq!(
+                report["screen"],
+                if observed { "noLockSignal" } else { "unknown" }
+            );
+            assert_eq!(report["lockObserved"], observed);
+        };
+        tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(observer, host).0.unwrap()
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancelled_interruption_needs_a_fresh_status_and_never_sends_a_late_reply() {
+    let status = json!({"name":"get_screen_status","arguments":{}});
+    let bytes = [
+        request(1, "initialize", json!({})),
+        request(2, "tools/call", status.clone()),
+        request(3, "tools/call", interruption()),
+        request(4, "tools/call", status.clone()),
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}),
+        request(5, "tools/call", interruption()),
+        request(6, "tools/call", status),
+        request(7, "tools/call", interruption()),
+    ]
+    .iter()
+    .map(|v| format!("{v}\n"))
+    .collect::<String>();
+    let mut out = Vec::new();
+    serve(
+        bytes.as_bytes(),
+        &mut out,
+        Ok(501),
+        Mode::Watch,
+        || Some((918273, false)),
+        || panic!(),
+    )
+    .await
+    .unwrap();
+    let replies = std::str::from_utf8(&out)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        replies
+            .iter()
+            .map(|v| v["id"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2, 4, 5, 6]
+    );
+    assert_eq!(replies[2]["result"]["isError"], true);
+    assert_eq!(replies[3]["result"]["isError"], true);
+    assert_eq!(
+        replies[4]["result"]["structuredContent"]["interval"],
+        "sampled"
+    );
 }

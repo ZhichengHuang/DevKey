@@ -63,10 +63,11 @@ tool_timeout_sec = 315
 
 ### 跨 Mac 等待时观察本机锁屏
 
-为选定连接将 args 改为 `["mcp", "--screen-watch"]`，重启连接。首次稳定调用 get_screen_status 后，本机最多观察 5 分钟。下一次稳定查询返回上一段记录并重新计时。两台 Mac 要各自配置、分别读取。仍使用原来的两个工具，不读取钥匙串。
+为选定连接将 args 改为 `["mcp", "--screen-watch"]`，重启连接。首次稳定调用 get_screen_status 后，本机最多观察 5 分钟。下一次稳定查询返回上一段记录并重新计时。两台 Mac 要各自配置、分别读取。此模式增加 wait_for_screen_interruption，不读取钥匙串。
 
 - interval 为 firstCheck 表示没有前一段记录。sampled 表示按间隔采样，可能漏掉短暂变化。expired 表示观察已到期。interrupted 表示观察中断，切换用户或会话丢失后请核实原桌面并重连。
-- 若 lockObserved 为 true，本段曾看到锁屏信号，即使 screen 已是 noLockSignal 也需查明哪台机器中断。仅当前 screen 为 locked 时才可在该连接等待。
+- 若 lockObserved 为 true，本段曾看到锁屏信号，即使 screen 已是 noLockSignal 也需查明哪台机器中断。仅当前 screen 为 locked 时才可在该连接等待解锁。
+- 当前为 noLockSignal 时，在同一连接用 wait_for_screen_interruption 传 `{"seconds":120}` 等待一次锁屏或观察中断。不会延长五分钟时限。其他测试脚本可独立运行 `./devkey-lock-check watch-screen 120`，逐行处理 JSON。退出码 2 表示观察到锁屏，3 表示观察中断或达到五分钟上限，4 表示等待到期，1 表示错误。任何结束情况都需测试端暂停。
 - 等待结束后分别读两端。任何结果都不自动恢复输入。停止时断开连接，改回 --screen-only 后重新启动。完整配置与验收见 source/docs/remote-desktop.md。
 
 ### 其他项目打包前检查
