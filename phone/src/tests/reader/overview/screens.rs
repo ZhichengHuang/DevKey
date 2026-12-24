@@ -257,3 +257,170 @@ fn two_mac_watch_contacts_only_the_chosen_pair_and_preserves_original_selection(
     assert_eq!(b.lock().unwrap().1.len(), 1);
     Ok(())
 }
+
+const HELP: &str = "停止观察并查看解锁方法";
+const BACK: &str = "返回并重新核对";
+const ONCE: &str = "仅核对一次";
+
+#[test]
+fn two_mac_handoff_returns_to_same_pair_without_refresh_or_approval() -> Result<()> {
+    let (mut app, wire, a, b) = setup(0, Some("absent"))?;
+    foreground_request(&a)?;
+    foreground_request(&b)?;
+    app.press(START_WATCH).unwrap();
+    app.wait_for(&snapshot(1, LOCK, CLEAR)).unwrap();
+    app.press(HELP).unwrap();
+    app.wait_for("选择 devkey-b").unwrap();
+    assert!(app.screen().opened_urls().is_empty());
+    let ui = app.screen().texts().join("");
+    assert!(ui.contains("已停止观察并清空读数"));
+    for hidden in [
+        MAC,
+        OTHER,
+        "watch.example.org",
+        "second.example.org",
+        LOCK,
+        CLEAR,
+        "允许一次",
+        "review build",
+    ] {
+        assert!(!ui.contains(hidden), "{hidden}");
+    }
+    // Deliberately choose B, even though A was the one reporting a lock.
+    app.press("选择 devkey-b").unwrap();
+    assert!(app.screen().opened_urls().is_empty());
+    app.press("确认打开 Screens").unwrap();
+    app.wait_for("已交给系统处理。请在 Screens 核实原桌面，DevKey 无法确认连接或解锁。")
+        .unwrap();
+    background_and_return(&mut app);
+    app.fast_forward(Duration::from_secs(70)).unwrap();
+    app.press(BACK).unwrap();
+    app.wait_for(&format!("已选 A · {}", first())).unwrap();
+    app.wait_for(&format!("已选 B · {}", second())).unwrap();
+    assert!(!app.shows(STOP) && !app.screen().texts().join("").contains(LOCK));
+    assert_eq!(wire.requests().len(), 2);
+    app.press(ONCE).unwrap();
+    app.wait_for(&format!(
+        "单次核对 · 请保持测试暂停\n\nA · {}\n{CLEAR}\n\nB · {}\n{LOCK}",
+        first(),
+        second()
+    ))
+    .unwrap();
+    app.fast_forward(Duration::from_secs(11)).unwrap();
+    app.wait_for("单次核对已结束，读数已清空。请核对原窗口、焦点和上一步结果。")
+        .unwrap();
+    assert!(app.shows(OPEN));
+    assert!(!app.screen().texts().join("").contains(LOCK));
+    assert_eq!(wire.requests().len(), 4);
+    assert_eq!(app.screen().opened_urls(), ["screens://devkey-b"]);
+    for mac in [a, b] {
+        let guard = mac.lock().unwrap();
+        assert_eq!(guard.0.snapshot()["grants"][0]["state"], "waiting");
+        assert_eq!(guard.1.len(), 2);
+        assert_ne!(guard.1[0], guard.1[1]);
+    }
+    Ok(())
+}
+
+#[test]
+fn two_mac_handoff_rejects_expired_changed_and_unavailable_pairs() -> Result<()> {
+    use nsh_core::platform::{Network, NetworkKind};
+    for reason in ["timeout", "changed", "offline", "low-data"] {
+        let (mut app, wire, _, _) = setup(0, Some("absent"))?;
+        app.press(ONCE).unwrap();
+        app.wait_for(HELP).unwrap();
+        app.press(HELP).unwrap();
+        app.wait_for(BACK).unwrap();
+        match reason {
+            "timeout" => app.fast_forward(Duration::from_secs(301)).unwrap(),
+            "changed" => app.press("test-remove-pairing").unwrap(),
+            _ => app
+                .set_environment("connection", |env| {
+                    env.network = if reason == "low-data" {
+                        Network::new(NetworkKind::Cellular).constrained(true)
+                    } else {
+                        Network::new(NetworkKind::None)
+                    }
+                })
+                .unwrap(),
+        }
+        app.press(BACK).unwrap();
+        app.wait_for(OPEN).unwrap();
+        app.set_environment("restore", |env| {
+            env.network = Network::new(NetworkKind::Wifi)
+        })
+        .unwrap();
+        app.fast_forward(Duration::from_secs(8)).unwrap();
+        assert!(!app.shows(ONCE) && !app.shows(STOP), "{reason}");
+        if reason == "changed" {
+            app.wait_for("无法核实已保存的连接，请重新打开应用核对。")
+                .unwrap();
+        }
+        assert!(app.screen().opened_urls().is_empty());
+        assert_eq!(wire.requests().len(), 2, "{reason}");
+    }
+    Ok(())
+}
+
+#[test]
+fn two_mac_handoff_drops_late_reply_and_preserves_reversed_order() -> Result<()> {
+    let (mut app, wire, _, _) = setup(4, Some("absent"))?;
+    app.press(&format!("已选 A · {}", first())).unwrap();
+    app.press(&format!("选择 · {}", first())).unwrap();
+    app.wait_for(&format!("已选 B · {}", first())).unwrap();
+    app.press(START_WATCH).unwrap();
+    app.wait_for(HELP).unwrap();
+    app.press(HELP).unwrap();
+    app.wait_for(BACK).unwrap();
+    app.press(BACK).unwrap();
+    app.fast_forward(Duration::from_secs(12)).unwrap();
+    app.wait_for(&format!("已选 A · {}", second())).unwrap();
+    app.wait_for(&format!("已选 B · {}", first())).unwrap();
+    assert!(!app.shows(HELP) && !app.screen().texts().join("").contains(LOCK));
+    assert_eq!(wire.requests().len(), 2);
+    assert!(app.screen().opened_urls().is_empty());
+    app.press("返回连接列表").unwrap();
+    app.press(OPEN).unwrap();
+    app.wait_for(&format!("选择 · {}", second())).unwrap();
+    app.wait_for(&format!("选择 · {}", first())).unwrap();
+    Ok(())
+}
+
+#[test]
+fn two_mac_single_check_revalidates_after_return_and_never_retries() -> Result<()> {
+    for action in ["change-before-read", "timeout", "leave", "missing"] {
+        let delay = if action == "timeout" { 7 } else { 0 };
+        let hint = (action != "missing").then_some("absent");
+        let (mut app, wire, _, _) = setup(delay, hint)?;
+        if action == "change-before-read" {
+            app.press(START_WATCH).unwrap();
+            app.wait_for(&snapshot(1, LOCK, CLEAR)).unwrap();
+            app.press(HELP).unwrap();
+            app.wait_for(BACK).unwrap();
+            app.press(BACK).unwrap();
+            app.wait_for(ONCE).unwrap();
+            app.press("test-remove-pairing").unwrap();
+        }
+        app.press(ONCE).unwrap();
+        match action {
+            "leave" => {
+                app.wait_for(HELP).unwrap();
+                background_and_return(&mut app);
+            }
+            "change-before-read" => app
+                .wait_for("无法核实已保存的连接，请重新打开应用核对。")
+                .unwrap(),
+            _ => {
+                app.wait_for(HELP).unwrap();
+                app.fast_forward(Duration::from_secs(6)).unwrap();
+                assert!(app.screen().texts().join("").contains(LOST));
+            }
+        }
+        app.fast_forward(Duration::from_secs(70)).unwrap();
+        app.wait_for(OPEN).unwrap();
+        assert_eq!(wire.requests().len(), 2, "{action}");
+        assert!(!app.shows(HELP) && !app.screen().texts().join("").contains(LOCK));
+        assert!(app.screen().opened_urls().is_empty());
+    }
+    Ok(())
+}

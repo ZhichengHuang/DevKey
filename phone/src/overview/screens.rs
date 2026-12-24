@@ -5,10 +5,28 @@ use crate::ScreenLockHint;
 use nsh_core::time::Instant;
 use std::{future::poll_fn, pin::pin, task::Poll};
 
-const ROUNDS: usize = 12;
 const BREAK: Duration = Duration::from_secs(5);
 const ENDED: &str = "观察已结束。请重新核对两台 Mac 的原桌面。";
 const LOST: &str = "已停止观察。至少一台 Mac 无法核实，请检查共享、网络和原会话。";
+
+const ROUNDS: usize = 12;
+const RETURN_LIMIT: Duration = Duration::from_secs(300);
+const DISPLAY: Duration = Duration::from_secs(10);
+const CHECKED: &str = "单次核对已结束，读数已清空。请核对原窗口、焦点和上一步结果。";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Once,
+    Watch,
+}
+
+// In-memory only. Neither lock readings nor approval records survive the
+// transition. The offline help page and Screens receive no pairing data.
+pub(super) struct ReturnPair {
+    selection: Selection,
+    start: Instant,
+    wall: u64,
+}
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Selection {
@@ -132,7 +150,76 @@ impl Overview {
         })
     }
 
-    fn compare(self) {
+    pub(crate) fn has_return_pair(self) -> bool {
+        self.return_pair.with(|p| p.is_some())
+    }
+
+    fn desktop_help(self) {
+        let Some(selection) = self.screens.get() else {
+            return;
+        };
+        if self.help.get() || !self.running.get() || selection.sites.len() != 2 {
+            return;
+        }
+        if !self.current(&selection.original, None) {
+            self.clear();
+            self.message.set(CHANGED.into());
+            return;
+        }
+        self.clear();
+        let start = now();
+        self.return_pair.replace(Some(ReturnPair {
+            selection,
+            start,
+            wall: crate::now(),
+        }));
+        self.owner.run(move || {
+            set_timeout(RETURN_LIMIT, move || {
+                if self
+                    .return_pair
+                    .with(|v| v.as_ref().is_some_and(|r| r.start == start))
+                {
+                    self.return_pair.replace(None);
+                }
+            });
+        });
+        self.help.set(true);
+    }
+
+    // Invoked only after normal visibility and connectivity checks are
+    // recomputed. Restoring a picker cannot start a network request.
+    pub(super) fn restore_pair(self) {
+        let Some(ReturnPair {
+            selection,
+            start,
+            wall,
+        }) = self.return_pair.replace(None)
+        else {
+            return;
+        };
+        let time = now();
+        let at = crate::now();
+        if !self.multiple.get()
+            || self.running()
+            || wait::interruption().is_some()
+            || time < start
+            || time >= start + RETURN_LIMIT
+            || at
+                .checked_sub(wall)
+                .is_none_or(|v| v >= RETURN_LIMIT.as_secs())
+        {
+            return;
+        }
+        if self.book.with(|b| *b != selection.original)
+            || !Book::load().is_ok_and(|b| b == selection.original)
+        {
+            self.message.set(CHANGED.into());
+            return;
+        }
+        self.screens.set(Some(selection));
+    }
+
+    fn compare(self, mode: Mode) {
         let Some(selection) = self.screens.get() else {
             return;
         };
@@ -154,7 +241,7 @@ impl Overview {
         self.running.set(true);
         let task = self.owner.run(|| {
             spawn(async move {
-                let result = self.observe(book, sites).await;
+                let result = self.observe(book, sites, mode).await;
                 self.running.set(false);
                 self.screens.set(None);
                 self.message.set(result.unwrap_or(CHANGED).into());
@@ -163,7 +250,7 @@ impl Overview {
         self.task.replace(Some(task));
     }
 
-    async fn observe(self, book: Book, sites: [Site; 2]) -> Result<&'static str> {
+    async fn observe(self, book: Book, sites: [Site; 2], mode: Mode) -> Result<&'static str> {
         let start = now();
         let wall = crate::now();
         let expires = start + LIFETIME;
@@ -177,17 +264,23 @@ impl Overview {
             previous = at;
             Ok(now() < expires && at - wall < LIFETIME.as_secs())
         };
-        for i in 1..=ROUNDS {
+        let rounds = if mode == Mode::Once { 1 } else { ROUNDS };
+        for i in 1..=rounds {
             if !active()? {
                 break;
             }
-            self.message
-                .set(format!("正在读取两台 Mac · 第 {i}/{ROUNDS} 次"));
+            self.message.set(match mode {
+                Mode::Once => "正在核对两台 Mac · 仅读取一次".into(),
+                Mode::Watch => format!("正在读取两台 Mac · 第 {i}/{ROUNDS} 次"),
+            });
             let pair = both(&book, &sites, (now() + PER_SITE).min(expires)).await;
             if !active()? {
                 break;
             }
-            let mut lines = vec![format!("第 {i}/{ROUNDS} 次读取 · 请保持测试暂停")];
+            let mut lines = vec![match mode {
+                Mode::Once => "单次核对 · 请保持测试暂停".into(),
+                Mode::Watch => format!("第 {i}/{ROUNDS} 次读取 · 请保持测试暂停"),
+            }];
             for index in 0..2 {
                 seen[index] |= pair[index] == Reading::Locked;
                 lines.push(format!(
@@ -200,10 +293,14 @@ impl Overview {
             if pair.iter().any(|v| !v.valid()) {
                 lines.push(LOST.into());
                 self.message.set(lines.join("\n\n"));
-                timer_until(expires.min(now() + Duration::from_secs(10))).await;
+                timer_until(expires.min(now() + DISPLAY)).await;
                 return Ok(LOST);
             }
             self.message.set(lines.join("\n\n"));
+            if mode == Mode::Once {
+                timer_until(expires.min(now() + DISPLAY)).await;
+                return Ok(CHECKED);
+            }
             timer_until(expires.min(now() + BREAK)).await;
         }
         Ok(ENDED)
@@ -269,10 +366,34 @@ impl Overview {
                         })),
                 );
             }
-            list.child(text("只读两台 Mac 的加密收件箱，每台最多 12 次。离开前台即停止。不会批准、解锁或恢复输入。"))
-                .child(button().p_3().rounded(px(10.)).bg(move||theme().primary)
-                    .disabled(move||self.screens.with(|v|v.as_ref().is_none_or(|s|s.sites.len()!=2)))
-                    .on_press(move||self.compare()).child(text("开始观察 · 最多 1 分钟").text_color(move||theme().primary_foreground)))
+            let action = move |label: &'static str, mode| {
+                button()
+                    .p_3()
+                    .rounded(px(10.))
+                    .bg(move || {
+                        if mode == Mode::Once {
+                            theme().primary
+                        } else {
+                            theme().secondary
+                        }
+                    })
+                    .disabled(move || {
+                        self.screens
+                            .with(|v| v.as_ref().is_none_or(|s| s.sites.len() != 2))
+                    })
+                    .on_press(move || self.compare(mode))
+                    .child(text(label).text_color(move || {
+                        if mode == Mode::Once {
+                            theme().primary_foreground
+                        } else {
+                            theme().foreground
+                        }
+                    }))
+            };
+            let note = "单次核对仅查询两台 Mac 各一次，结果最多显示 10 秒。连续观察每台最多查询 12 次。离开前台即停止，不会批准、解锁或恢复输入。";
+            list.child(text(note))
+                .child(action("仅核对一次", Mode::Once))
+                .child(action("开始观察 · 最多 1 分钟", Mode::Watch))
         };
         view()
             .gap_2()
@@ -293,7 +414,16 @@ impl Overview {
             .child(
                 when(
                     move || self.running.get(),
-                    move || text(move || self.message.get()).font_weight(FontWeight::SEMIBOLD),
+                    move || {
+                        let help = button().p_3().rounded(px(10.)).bg(move || theme().secondary)
+                            .on_press(move || self.desktop_help())
+                            .child(text("停止观察并查看解锁方法"));
+                        let note = "清空读数，暂留两台 Mac 的选择 5 分钟。返回后请手动核对。A、B 顺序与 Screens 保存名称无关。";
+                        view().gap_2()
+                            .child(text(move || self.message.get()).font_weight(FontWeight::SEMIBOLD))
+                            .child(help)
+                            .child(text(note).text_color(move||theme().muted_foreground))
+                    },
                 )
                 .otherwise(picker),
             )

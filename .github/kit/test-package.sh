@@ -1081,6 +1081,10 @@ PYTHON
       lock_hint::tests::sharing_control_is_opt_in_requires_phone_and_preserves_stop \
       tests::reader::overview::desktop_help_before_pairing_ignores_links_and_leaves_setup_intact \
       tests::reader::overview::desktop_help_discards_stale_review_and_never_connects_or_approves \
+      tests::reader::overview::screens::two_mac_handoff_returns_to_same_pair_without_refresh_or_approval \
+      tests::reader::overview::screens::two_mac_handoff_rejects_expired_changed_and_unavailable_pairs \
+      tests::reader::overview::screens::two_mac_handoff_drops_late_reply_and_preserves_reversed_order \
+      tests::reader::overview::screens::two_mac_single_check_revalidates_after_return_and_never_retries \
       tests::reader::overview::screens::two_mac_watch_distinguishes_transient_locks_and_never_approves \
       tests::reader::overview::screens::two_mac_watch_stops_on_missing_hints_or_late_replies \
       tests::reader::overview::screens::two_mac_watch_interruptions_discard_both_results_without_restart \

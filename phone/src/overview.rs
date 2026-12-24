@@ -120,6 +120,8 @@ pub(super) struct Overview {
     snapshot: Signal<Option<Snapshot>>,
     running: Signal<bool>,
     screens: Signal<Option<screens::Selection>>,
+    help: Signal<bool>,
+    return_pair: Stored<Option<screens::ReturnPair>>,
     rows: Signal<Vec<(Site, Summary)>>,
     message: Signal<String>,
     task: Stored<Option<Spawned<()>>>,
@@ -129,6 +131,7 @@ impl Overview {
     pub fn new(
         book: Signal<Book>,
         account: account::Panel,
+        help: Signal<bool>,
         allowed: impl Fn() -> bool + 'static,
     ) -> Self {
         let view = Self {
@@ -142,6 +145,8 @@ impl Overview {
             snapshot: signal(None),
             running: signal(false),
             screens: signal(None),
+            help,
+            return_pair: stored(None),
             rows: signal(Vec::new()),
             message: signal(String::new()),
             task: stored(None),
@@ -154,12 +159,16 @@ impl Overview {
             };
             let combined = count > 0 && account.queue_reader().is_some();
             let interrupted = wait::interruption().is_some();
+            let in_help = help.get();
             untracked(|| {
                 if (count < 2 && !combined) || interrupted || view.combined.get() != combined {
                     view.clear();
                 }
                 view.multiple.set(count > 1);
                 view.combined.set(combined);
+                if !in_help {
+                    view.restore_pair();
+                }
             });
         });
         view

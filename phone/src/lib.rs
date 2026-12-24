@@ -604,7 +604,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             && !forget_pending.get()
             && !unavailable
     };
-    let overview = overview::Overview::new(book, panel, move || {
+    let overview = overview::Overview::new(book, panel, help_open, move || {
         managing() && !history.showing_activity()
     });
     let can_view_activity = move || {
@@ -1800,7 +1800,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     .otherwise(move || {
         when(
             move || help_open.get(),
-            move || desktop_help::page(help_open),
+            move || desktop_help::page(help_open, overview.has_return_pair()),
         )
         .otherwise(mac_screen)
     })

@@ -68,7 +68,7 @@ impl Topic {
     }
 }
 
-pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
+pub(super) fn page(open: Signal<bool>, from_comparison: bool) -> impl IntoElement {
     let topic = signal(Topic::Connect);
     let mut choices = view().gap_2();
     for item in [Topic::Connect, Topic::Build, Topic::Ui] {
@@ -118,6 +118,10 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                     .child(text(
                         "先暂停自动输入、截图和录屏。DevKey 不解锁桌面，请勿在这里输入密码。",
                     ))
+                    .child(when(
+                        move || from_comparison,
+                        || text("已停止观察并清空读数。5 分钟内返回可核对原来两台 Mac，需手动点击「仅核对一次」。请独立核对 Screens 中的连接。"),
+                    ))
                     .child(choices)
                     .child(dynamic(move || {
                         let mut steps = view().gap_3();
@@ -136,7 +140,7 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                         move || screens::panel(open),
                     ))
                     .child(
-                        text("已配对时，返回后请手动刷新申请。")
+                        text(if from_comparison { "返回后若选择已失效，请重新选定两台 Mac。" } else { "已配对时，返回后请手动刷新申请。" })
                             .text_color(move || theme().muted_foreground),
                     ),
             ),
