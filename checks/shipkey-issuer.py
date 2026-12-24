@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory() as directory:
         "anthropic": "https://api.anthropic.com/v1/models",
         "xai": "https://api.x.ai/v1/models",
         "deepseek": "https://api.deepseek.com/v1/models",
+        "elevenlabs": "https://api.elevenlabs.io/v1/models",
         "openrouter": "https://openrouter.ai/api/v1/models",
         "gemini": "https://generativelanguage.googleapis.com/v1beta/models",
     }
@@ -70,6 +71,10 @@ with tempfile.TemporaryDirectory() as directory:
             header = "x-api-key" if provider == "anthropic" else "x-goog-api-key"
             program = program.replace('get("authorization"),"Bearer synthetic_service_credential"',
                                       f'get("{header}"),"synthetic_service_credential"')
+        if provider == "elevenlabs":
+            program = (program.replace('get("authorization"),"Bearer synthetic_service_credential"',
+                                      'get("xi-api-key"),"synthetic_service_credential"')
+                       .replace('{"data":[{"id":"example"}]}','[{"model_id":"example"}]'))
         if provider == "gemini":
             program = (program.replace("/gemini/v1/models", "/gemini/v1beta/models")
                        .replace('{"data":[{"id":"example"}]}','{"models":[{"name":"models/example"}]}')
@@ -89,7 +94,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert lines.count("Verified 15 scoped catalog count requests.") == 1
         assert lines.count("Verified 123 isolated account and catalog grant requests.") == 1
         print(result.stdout, end="", flush=True)
-    print("Verified 42 ShipKey grant checks across six providers.")
+    print("Verified 49 ShipKey grant checks across seven providers.")
 
 # Exercise the actual pinned WagServer against a separate local D1 schema.
 subprocess.run(["node", Path(__file__).with_name("shipkey-oauth.cjs"), upstream, accounts],

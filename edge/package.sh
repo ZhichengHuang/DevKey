@@ -54,7 +54,7 @@ unzip -q "$out/DevKey-edge.zip" -d "$work/install"
   node check-live.cjs | tee "$work/live-cases"
   grep -Fxq 'Verified 140 live account pool requests, 184 private checks and 36 single forwards.' "$work/live-cases"
   node check-live.cjs --providers | tee "$work/provider-cases"
-  grep -Fxq 'Verified 328 live account pool requests, 400 private checks and 88 single forwards.' "$work/provider-cases"
+  grep -Fxq 'Verified 410 live account pool requests, 500 private checks and 110 single forwards.' "$work/provider-cases"
   wrangler d1 migrations apply POOL_DB --local --config wrangler.registry.example.toml
   node check-cooldown.cjs | tee "$work/cooldown-cases"
   grep -Fxq 'Verified 66 isolated cooldown requests and 56 single forwards.' "$work/cooldown-cases"

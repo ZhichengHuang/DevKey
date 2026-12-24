@@ -162,7 +162,7 @@ simple = { limit = 60, period = 60 }
 
 ## 云端模型列表的目标
 
-每套签发配置只选一家。GRANT_PROVIDER、网关和状态服务的 PROVIDER、池文档及客户端的 provider 应完全相同。可选 openai、anthropic、deepseek、xai、openrouter 和 gemini。审批与票据固定完整 HTTPS 地址，路径为 `/<provider>/v1/models`，Gemini 使用 `/gemini/v1beta/models`。配置更换时先停签并停用旧入口，等待旧授权失效，重新核验网关、签发公钥和池的专属绑定。客户端和手机均需使用支持该服务商的版本。只支持读取第一页。配置详情见同版本网关包 README.md 和 LIVE.md。
+每套签发配置只选一家。GRANT_PROVIDER、网关和状态服务的 PROVIDER、池文档及客户端的 provider 应完全相同。可选 openai、anthropic、deepseek、xai、openrouter、gemini 和 elevenlabs。审批与票据固定完整 HTTPS 地址，路径为 `/<provider>/v1/models`，Gemini 使用 `/gemini/v1beta/models`。配置更换时先停签并停用旧入口，等待旧授权失效，重新核验网关、签发公钥和池的专属绑定。客户端和手机均需使用支持该服务商的版本。只支持读取第一页。配置详情见同版本网关包 README.md 和 LIVE.md。
 
 ## 可选的单次计费文本审批
 

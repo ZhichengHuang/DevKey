@@ -35,11 +35,12 @@ const revoked="cg-00000000000000001234";
 const endpoints={
   openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
   xai:"https://api.x.ai/v1/models",deepseek:"https://api.deepseek.com/v1/models",
-  openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models"
+  elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models"
 };
 const path=p=>p==="gemini"?"/v1beta/models":"/v1/models";
 const model=p=>({gemini:"models/synthetic-model",openrouter:"org/synthetic-model:free"})[p]??"synthetic-model";
-const page=(p,raw)=>raw&&p==="gemini"?{models:[{name:model(p)}]}:{data:[{id:model(p)}]};
+const page=(p,raw)=>raw&&p==="elevenlabs"?[{model_id:model(p),description:"not returned"}]:
+  raw&&p==="gemini"?{models:[{name:model(p)}]}:{data:[{id:model(p)}]};
 const results={allowed:0,denied:0,stricter:0};
 
 function instance(provider, issuer, original, calls) {
@@ -61,7 +62,7 @@ function instance(provider, issuer, original, calls) {
       INGRESS_LIMIT:{namespace_id:"10763",simple:{limit:60,period:60}}},
     outboundService:async req=>{
       calls.push([req.method, req.url, req.headers.get("authorization"), req.headers.get("x-api-key"),
-        req.headers.get("anthropic-version"),req.headers.get("x-goog-api-key")]);
+        req.headers.get("anthropic-version"),req.headers.get("x-goog-api-key"),req.headers.get("xi-api-key")]);
       return new Response(JSON.stringify(page(provider,true)),{headers:{"content-type":"application/json"}});
     }
   }));
@@ -98,13 +99,36 @@ async function compare(api, key, provider) {
       if(kind==="allowed") {
         assert.deepEqual(from[0],from[1]);
         assert.deepEqual(from[1][0],["GET",endpoints[provider],
-          ["anthropic","gemini"].includes(provider)?null:"Bearer synthetic_key_"+provider,
+          ["anthropic","gemini","elevenlabs"].includes(provider)?null:"Bearer synthetic_key_"+provider,
           provider==="anthropic" ? "synthetic_key_anthropic" : null,
           provider==="anthropic" ? "2023-06-01" : null,
-          provider==="gemini" ? "synthetic_key_gemini" : null]);
+          provider==="gemini" ? "synthetic_key_gemini" : null,
+          provider==="elevenlabs" ? "synthetic_key_elevenlabs" : null]);
       }
       from.forEach(list=>list.length=0);
       results[kind]++;
+    }
+    if(provider==="elevenlabs"){
+      await check("allowed",{},"GET","","xi-api-key");
+      // A valid SDK grant does not permit a second credential, a different
+      // resource or an operation with side effects. These are DevKey-only.
+      const grant=await api.signGatewayToken(key,{v:1,gid:"cg-11111111111111111111",env:"demo",
+        iat:now-1,exp:now+180,p:[provider],aud,kid:key.kid});
+      for(const [method,address,headers] of [
+        ["GET",url,{authorization:"Bearer "+grant}],
+        ["GET",url,{"x-api-key":grant}],
+        ["GET",url,{"xi-api-key":"synthetic_service_key"}],
+        ["GET",aud+"/elevenlabs/v1/voices",{}],
+        ["POST",aud+"/elevenlabs/v1/text-to-speech/synthetic",{}],
+        ["GET",aud+"/elevenlabs/v1/convai/conversation",{upgrade:"websocket"}]
+      ]){
+        const reply=await workers[1].dispatchFetch(address,{method,
+          headers:{"cf-connecting-ip":"192.0.2.1","xi-api-key":grant,...headers}});
+        assert([400,403,404].includes(reply.status));
+        await reply.text();
+        assert.equal(from[1].length,0);
+      }
+      console.log("Verified 6 additional ElevenLabs refusals with no provider calls.");
     }
     await check("allowed");
     await check("allowed",{aud:["https://unused.invalid",aud]});
@@ -372,6 +396,12 @@ async function main() {
     return;
   }
   if(process.argv[4]==="--stream")return compareStream(api,key);
+  if(process.argv[4]==="--elevenlabs"){
+    await compare(api,key,"elevenlabs");
+    assert.deepEqual(results,{allowed:3,denied:8,stricter:6});
+    console.log("Verified 17 ElevenLabs comparisons: 3 matching forwards, 8 shared denials and 6 extra DevKey refusals.");
+    return;
+  }
   if(process.argv[4]==="--providers"){
     for(const p of ["xai","deepseek","openrouter","gemini"])await compare(api,key,p);
     assert.deepEqual(results,{allowed:8,denied:32,stricter:24});

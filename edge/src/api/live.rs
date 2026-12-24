@@ -108,6 +108,10 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
         "content-encoding",
         "proxy-authorization",
         "x-api-key",
+        "xi-api-key",
+        "x-goog-api-key",
+        "x-browser-use-api-key",
+        "api-key",
     ] {
         if headers.has(name)? {
             return failure(403);

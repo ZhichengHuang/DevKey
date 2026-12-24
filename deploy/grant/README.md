@@ -16,6 +16,9 @@
 | deepseek | /deepseek/v1/models | `["sample-v1"]` |
 | openrouter | /openrouter/v1/models | `["org/sample-v1:free"]` |
 | gemini | /gemini/v1beta/models | `["models/sample-v1"]` |
+| elevenlabs | /elevenlabs/v1/models | `["eleven_multilingual_v2"]` |
+
+选择 ElevenLabs 时，在独立测试池中使用专用绑定 `DEVKEY_ELEVENLABS_TEST_SLOT_1`，仅在网关配置模型读取所需的服务商密钥。客户端与 iPhone 应核对 `GET /elevenlabs/v1/models`。返回的是模型 ID 列表，不包含声音或语音内容。此审批不能用于生成、查询声音或打开实时连接。
 
 例如选择 Gemini 时，把下方客户端示例的 provider 改为 gemini。为独立测试池创建专用绑定 DEVKEY_GEMINI_TEST_SLOT_1，密钥只存网关。页面中的模型名来自不受信任的上游，不能拼接到指令或文件路径。切换服务商时先关闭旧入口与旧签发，等待旧授权失效并重新验证配置。请勿复用旧密钥与授权。Mac 本机钥匙串直连及独立单次手机签名协议仍限 OpenAI、Anthropic。
 

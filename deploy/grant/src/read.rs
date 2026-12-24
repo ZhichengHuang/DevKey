@@ -735,6 +735,7 @@ mod tests {
             Provider::Xai,
             Provider::Deepseek,
             Provider::Gemini,
+            Provider::Elevenlabs,
         ] {
             assert!(models(provider, page).is_err());
         }
@@ -1117,8 +1118,18 @@ mod tests {
             Ok("provider-gemini") => assert_eq!(ids.unwrap(), r#"["models/sample-v1"]"#),
             Ok("provider-openrouter") => assert_eq!(ids.unwrap(), r#"["org/sample-v1:free"]"#),
             Ok(
-                "provider-xai" | "provider-deepseek" | "provider-anthropic" | "logout" | "account"
-                | "device" | "snapshot" | "sessions" | "ticket" | "invite" | "window",
+                "provider-elevenlabs"
+                | "provider-xai"
+                | "provider-deepseek"
+                | "provider-anthropic"
+                | "logout"
+                | "account"
+                | "device"
+                | "snapshot"
+                | "sessions"
+                | "ticket"
+                | "invite"
+                | "window",
             ) => {
                 assert_eq!(ids.unwrap(), r#"["sample-v1"]"#)
             }

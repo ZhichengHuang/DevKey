@@ -92,7 +92,6 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
         "transfer-encoding",
         "proxy-authorization",
         "x-goog-api-key",
-        "xi-api-key",
         "x-browser-use-api-key",
         "api-key",
         "x-http-method-override",
@@ -108,13 +107,18 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     }
     let auth = Zeroizing::new(h.get("authorization")?);
     let api = Zeroizing::new(h.get("x-api-key")?);
+    let xi = Zeroizing::new(h.get("xi-api-key")?);
     let token = if health {
-        if auth.is_some() || api.is_some() {
+        if auth.is_some() || api.is_some() || xi.is_some() {
             return Response::error("invalid request", 400);
         }
         None
     } else {
-        let Some(token) = route.provider.credential(auth.as_deref(), api.as_deref()) else {
+        let Some(token) =
+            route
+                .provider
+                .catalog_credential(auth.as_deref(), api.as_deref(), xi.as_deref())
+        else {
             return Response::error("denied", 403);
         };
         Some(token)
@@ -333,6 +337,7 @@ async fn upstream(
     let key = match &source {
         Source::Static(key) => {
             match provider {
+                Provider::Elevenlabs => headers.set("xi-api-key", key)?,
                 Provider::Gemini => headers.set("x-goog-api-key", key)?,
                 Provider::Openai | Provider::Xai | Provider::Deepseek | Provider::Openrouter => {
                     headers.set("authorization", &Zeroizing::new(format!("Bearer {key}")))?

@@ -582,6 +582,7 @@ mod tests {
             "deepseek",
             "xai",
             "gemini",
+            "elevenlabs",
             "openrouter",
         ] {
             c.target.provider = name.into();

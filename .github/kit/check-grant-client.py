@@ -202,6 +202,7 @@ with tempfile.TemporaryDirectory() as scratch:
         "anthropic": "https://api.anthropic.com/v1/models",
         "xai": "https://api.x.ai/v1/models",
         "deepseek": "https://api.deepseek.com/v1/models",
+        "elevenlabs": "https://api.elevenlabs.io/v1/models",
         "openrouter": "https://openrouter.ai/api/v1/models",
         "gemini": "https://generativelanguage.googleapis.com/v1beta/models",
     }.items():
@@ -348,12 +349,12 @@ with tempfile.TemporaryDirectory() as scratch:
     key.rename(root / "original")
     run("status",client,fail=True)
     assert run("inspect", client) == run("inspect", data=profile)
-    print("Verified offline routing inspection for six providers without device key access.")
+    print("Verified offline routing inspection for seven providers without device key access.")
     run("gateway", client)
     run("gateway", "unknown", client, fail=True)
     run("gateway", "check", client, "https://canary.example.org", fail=True)
     run("read", client, "--canary", fail=True)
-    print("Verified six configured routes with no claims of live access or returned credentials.")
+    print("Verified seven configured routes with no claims of live access or returned credentials.")
     key.symlink_to(root / "original")
     run("public", client, fail=True)
 print("Verified private grant files, pinned enrollment, disabled account and irreversible device revocation.")

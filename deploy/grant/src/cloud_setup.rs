@@ -388,12 +388,13 @@ mod tests {
     }
 
     #[test]
-    fn cloud_route_binds_the_profile_and_all_six_provider_paths() {
+    fn cloud_route_binds_the_profile_and_all_catalog_provider_paths() {
         let mut seen = std::collections::HashSet::new();
         for provider in [
             "openai",
             "anthropic",
             "gemini",
+            "elevenlabs",
             "xai",
             "deepseek",
             "openrouter",

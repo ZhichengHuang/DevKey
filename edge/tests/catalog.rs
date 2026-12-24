@@ -172,6 +172,7 @@ fn catalog_only_presets_are_fixed_and_separate_from_phone_proofs() {
     for (name, endpoint) in [
         ("xai", "https://api.x.ai/v1/models"),
         ("deepseek", "https://api.deepseek.com/v1/models"),
+        ("elevenlabs", "https://api.elevenlabs.io/v1/models"),
         ("openrouter", "https://openrouter.ai/api/v1/models"),
         (
             "gemini",
@@ -238,5 +239,74 @@ fn catalog_models_validate_qualified_names_and_page_shapes() {
         r#"{"models":[{"name":"models/a","name":"models/b"}]}"#,
     ] {
         assert!(filter_for(Provider::Gemini, bad.as_bytes(), KEY).is_none());
+    }
+}
+
+#[test]
+fn elevenlabs_accepts_one_grant_and_only_for_its_own_catalog() {
+    let p = Provider::Elevenlabs;
+    let grant = "sk1.fixture.test";
+    let header = "Bearer sk1.fixture.test";
+    assert_eq!(p.catalog_credential(None, None, Some(grant)), Some(grant));
+    assert_eq!(p.catalog_credential(Some(header), None, None), Some(grant));
+    for other in [
+        Provider::Openai,
+        Provider::Gemini,
+        Provider::Anthropic,
+        Provider::Deepseek,
+        Provider::Openrouter,
+        Provider::Xai,
+    ] {
+        assert!(other.catalog_credential(None, None, Some(grant)).is_none());
+        assert!(!route("elevenlabs").matches(&other.audience(HOST)));
+    }
+    assert!(
+        p.catalog_credential(Some(header), None, Some(grant))
+            .is_none()
+    );
+    assert!(
+        p.catalog_credential(None, Some(grant), Some(grant))
+            .is_none()
+    );
+    for bad in [KEY, header, "sk1.a.b, sk1.c.d", "sk1.a.\nb"] {
+        assert!(p.catalog_credential(None, None, Some(bad)).is_none());
+    }
+    assert!(!devkey_catalog_routes::stream::model_valid(
+        p,
+        "eleven_multilingual_v2"
+    ));
+}
+
+#[test]
+fn elevenlabs_accepts_bounded_object_arrays_and_only_returns_ids() {
+    let read = |bytes: &[u8]| devkey_edge::filter_for(Provider::Elevenlabs, bytes, KEY);
+    let raw = serde_json::to_vec(&json!([
+        {"model_id":"eleven_multilingual_v2","name":KEY,"languages":[{"name":KEY}]},
+        {"model_id":"eleven_flash_v2_5","can_do_text_to_speech":true}
+    ]))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(read(&raw).unwrap()).unwrap(),
+        json!({
+            "data":[{"id":"eleven_multilingual_v2"},{"id":"eleven_flash_v2_5"}]
+        })
+    );
+    assert!(filter(&raw, KEY).is_none());
+    for bad in [
+        r#"{"data":[{"id":"a"}]}"#,
+        r#"{"models":[{"model_id":"a"}]}"#,
+        r#"[["a"]]"#,
+        r#"[{"id":"a"}]"#,
+        r#"[{"model_id":"a","model_id":"b"}]"#,
+        r#"[{"model_id":"a"},{"model_id":null}]"#,
+        r#"[{"model_id":"x/y"}]"#,
+        r#"[{"model_id":"sk1.malformed"}]"#,
+        r#"[{"model_id":"prefix_synthetic_12345678"}]"#,
+    ] {
+        assert!(read(bad.as_bytes()).is_none());
+    }
+    for n in [0, 512, 513, 2049] {
+        let rows = serde_json::to_vec(&vec![json!({"model_id":"demo"}); n]).unwrap();
+        assert_eq!(read(&rows).is_some(), n <= 512);
     }
 }

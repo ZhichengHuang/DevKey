@@ -86,11 +86,11 @@ async function recoverReceipt(expected,phonePost,paid=false) {
 }
 async function run(scenario,windowRead=false){
   const provider=scenario.startsWith("provider-")?scenario.slice(9):"openai";
-  const gemini=provider==="gemini",anthropic=provider==="anthropic";
+  const gemini=provider==="gemini",anthropic=provider==="anthropic",eleven=provider==="elevenlabs";
   const upstream={
     openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
     deepseek:"https://api.deepseek.com/v1/models",xai:"https://api.x.ai/v1/models",
-    gemini:"https://generativelanguage.googleapis.com/v1beta/models",openrouter:"https://openrouter.ai/api/v1/models"
+    gemini:"https://generativelanguage.googleapis.com/v1beta/models",elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models"
   }[provider];
   const slot="DEVKEY_"+provider.toUpperCase()+"_TEST_SLOT_1";
   const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
@@ -130,13 +130,14 @@ async function run(scenario,windowRead=false){
       outboundService:async req=>{
         assert.equal(req.url,upstream);
         const secret="only_synthetic_secret";
-        assert.equal(req.headers.get("authorization"),gemini||anthropic?null:"Bearer "+secret);
+        assert.equal(req.headers.get("authorization"),gemini||anthropic||eleven?null:"Bearer "+secret);
         assert.equal(req.headers.get("x-api-key"),anthropic?secret:null);
         assert.equal(req.headers.get("x-goog-api-key"),gemini?secret:null);
+        assert.equal(req.headers.get("xi-api-key"),eleven?secret:null);
         calls++;
         if(inFlight)assert.equal((await phonePost("logout",{})).signed_out,true);
         const id=provider==="openrouter"?"org/sample-v1:free":"sample-v1";
-        const page=gemini?{models:[{name:"models/"+id}],nextPageToken:secret}:{data:[{id,extra:secret}]};
+        const page=eleven?[{model_id:id,description:secret}]:gemini?{models:[{name:"models/"+id}],nextPageToken:secret}:{data:[{id,extra:secret}]};
         if(scenario==="recover-mcp-read"||wag){
           page.data=Array.from({length:55},(_,i)=>({id:"sample-v"+(100+i),extra:secret}));
         }
@@ -491,4 +492,4 @@ if(repeat||mode==="--window"){
   (async()=>{for(const name of ["mcp-http","mcp-oauth","mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
 }else (async()=>{for(const scenario of live?["withdraw","in-flight","ticket","sessions","deny","logout","device","account",
-    "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});
+    "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini","provider-elevenlabs"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

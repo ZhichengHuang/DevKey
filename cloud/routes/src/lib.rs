@@ -11,6 +11,7 @@ pub enum Provider {
     Deepseek,
     Openrouter,
     Gemini,
+    Elevenlabs,
 }
 
 pub const MAX_TOKEN: usize = 8192;
@@ -24,6 +25,7 @@ impl Provider {
             Self::Deepseek,
             Self::Openrouter,
             Self::Gemini,
+            Self::Elevenlabs,
         ]
         .into_iter()
         .find(|p| p.name() == value)
@@ -36,6 +38,7 @@ impl Provider {
             Self::Deepseek => "deepseek",
             Self::Openrouter => "openrouter",
             Self::Gemini => "gemini",
+            Self::Elevenlabs => "elevenlabs",
         }
     }
     pub fn audience(self, host: &str) -> String {
@@ -49,6 +52,7 @@ impl Provider {
             Self::Xai => "https://api.x.ai/v1/models",
             Self::Deepseek => "https://api.deepseek.com/v1/models",
             Self::Openrouter => "https://openrouter.ai/api/v1/models",
+            Self::Elevenlabs => "https://api.elevenlabs.io/v1/models",
             Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/models",
         }
     }
@@ -60,6 +64,7 @@ impl Provider {
             Self::Deepseek => "DEEPSEEK_API_KEY",
             Self::Openrouter => "OPENROUTER_API_KEY",
             Self::Gemini => "GEMINI_API_KEY",
+            Self::Elevenlabs => "ELEVENLABS_API_KEY",
         }
     }
     pub fn model_limit(self) -> usize {
@@ -83,9 +88,19 @@ impl Provider {
             }
     }
     pub fn credential<'a>(self, auth: Option<&'a str>, api: Option<&'a str>) -> Option<&'a str> {
-        let token = match (self, auth, api) {
-            (_, Some(v), None) => v.strip_prefix("Bearer ")?,
-            (Self::Anthropic, None, Some(v)) => v,
+        self.catalog_credential(auth, api, None)
+    }
+    /// SDK-specific headers may carry a grant only on their own catalog route.
+    pub fn catalog_credential<'a>(
+        self,
+        auth: Option<&'a str>,
+        api: Option<&'a str>,
+        xi: Option<&'a str>,
+    ) -> Option<&'a str> {
+        let token = match (self, auth, api, xi) {
+            (_, Some(v), None, None) => v.strip_prefix("Bearer ")?,
+            (Self::Anthropic, None, Some(v), None) => v,
+            (Self::Elevenlabs, None, None, Some(v)) => v,
             _ => return None,
         };
         (token.len() <= MAX_TOKEN

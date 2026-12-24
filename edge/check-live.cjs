@@ -17,11 +17,11 @@ const worker=(bindings,extra)=>new Miniflare(convertV4MiniflareOptions({
 let requests=0,forwards=0,checks=0;
 async function run(provider,registry){
   const site="https://accounts.example.org",host="models.example.org";
-  const gemini=provider==="gemini",anthropic=provider==="anthropic";
+  const gemini=provider==="gemini",anthropic=provider==="anthropic",eleven=provider==="elevenlabs";
   const aud="https://"+host+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
   const prefix=gemini?"models/":provider==="openrouter"?"org/":"";
   const upstream={xai:"https://api.x.ai/v1/models",deepseek:"https://api.deepseek.com/v1/models",
-    openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models",
+    elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models",
     openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models"}[provider];
   const issuer=publicKey(auth),poolSigner=publicKey(signer);
   const base={ACCOUNT_SITE:site,GATEWAY_HOST:host,ENVIRONMENT:"demo",PROVIDER:provider,POOL_ISSUER_ED25519:issuer};
@@ -34,7 +34,7 @@ async function run(provider,registry){
     POOL_REGISTRY_ID:deployed,POOL_MINIMUM_AT_MS:String(stamp)};
   const ticket=rand(),session=rand(),resource=createHash("sha256")
     .update(["devkey.cloud.catalog.test.v1",site,aud,"demo",issuer].join("\0")).digest("base64url");
-  let action,interrupt,replay;
+  let action,interrupt,replay,accepted;
   const nonces=new Set(),seen=[];
   async function service(req){
     checks++;
@@ -54,7 +54,10 @@ async function run(provider,registry){
     if(action==="redirect")return new Response(null,{status:307,headers:{location:"https://external.invalid/"}});
     if(action==="slow")await new Promise(r=>setTimeout(r,2650));
     const res=await status.dispatchFetch(req.url,{method:"POST",headers,body:JSON.stringify(payload)});
-    if(res.status===204&&!replay)replay=Object.fromEntries(res.headers);
+    if(res.status===204&&!replay){
+      accepted={url:req.url,body:JSON.stringify(payload)};
+      replay=Object.fromEntries(res.headers);
+    }
     if(res.status===204&&interrupt&&action==="after-check")await interrupt();
     return new Response(null,{status:res.status,headers:Object.fromEntries(res.headers)});
   }
@@ -68,13 +71,14 @@ async function run(provider,registry){
         if(interrupt&&action==="during")await interrupt();
         const h=req.headers,key=bindings[slot];
         assert.equal(req.method,"GET");
-        assert.equal(h.get("authorization"),gemini||anthropic?null:"Bearer "+key);
+        assert.equal(h.get("authorization"),gemini||anthropic||eleven?null:"Bearer "+key);
         assert.equal(h.get("x-api-key"),anthropic?key:null);
         assert.equal(h.get("x-goog-api-key"),gemini?key:null);
+        assert.equal(h.get("xi-api-key"),eleven?key:null);
         assert.equal(h.get("anthropic-version"),anthropic?"2023-06-01":null);
         assert(!h.has("x-private")&&!JSON.stringify([...h]).includes("sk1."));
         const id=prefix+(action==="key"?key:"test-model");
-        const page=gemini?{models:[{name:id,extra:key}],nextPageToken:key}:{data:[{id,extra:key}]};
+        const page=eleven?[{model_id:id,description:key}]:gemini?{models:[{name:id,extra:key}],nextPageToken:key}:{data:[{id,extra:key}]};
         const body=action==="malformed"?{data:[["test-model"]]}:page;
         return new Response(JSON.stringify(body),{headers:{"content-type":"application/json","x-extra":key}});
       }
@@ -93,7 +97,7 @@ async function run(provider,registry){
       assert.deepEqual([checks,forwards],before);
     }
     await probe(200);
-    for(const name of ["authorization","x-api-key","cookie","origin","x-goog-api-key"])
+    for(const name of ["authorization","x-api-key","cookie","origin","x-goog-api-key","xi-api-key"])
       await probe(400,{[name]:"synthetic"});
     await probe(404,{},health+"?query");
     await probe(404,{},health+"/");
@@ -144,6 +148,15 @@ async function run(provider,registry){
     await check(503); // missing index
     await sql(readFileSync("account-ticket.sql","utf8"));
     await check(200,1);
+    // Repeat a valid internal status query with an extraneous vendor key.
+    // These direct refusal probes are separate from the gateway checks.
+    for(const name of ["xi-api-key","x-goog-api-key","x-browser-use-api-key","api-key"]){
+      const denied=await status.dispatchFetch(accepted.url,{method:"POST",
+        headers:{"content-type":"application/json",[name]:"synthetic"},body:accepted.body});
+      assert.equal(denied.status,403);
+      assert(!denied.headers.has("x-devkey-active"));
+      assert(!(await denied.text()).includes("synthetic"));
+    }
     for(const change of [{p:[provider,"another"]},{aud:[aud]},{exp:exp+1},{gid:"cg-short"},{env:"other"}]){
       const before=checks;
       await check(403,0,change);
@@ -199,7 +212,7 @@ async function run(provider,registry){
 const extended=process.argv[2]==="--providers";
 assert(process.argv.length===(extended?3:2));
 (async()=>{
-  const providers=extended?["deepseek","xai","openrouter","gemini"]:["openai","anthropic"];
+  const providers=extended?["deepseek","xai","openrouter","gemini","elevenlabs"]:["openai","anthropic"];
   for(const p of providers)for(const registry of [false,true])await run(p,registry);
   console.log("Verified "+requests+" live account pool requests, "+checks+" private checks and "+forwards+" single forwards.");
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -199,6 +199,15 @@ struct GeminiModel {
     name: String,
 }
 
+// GET /v1/models returns a top-level array. Never forward languages,
+// capabilities, descriptions, or any other provider-supplied metadata.
+#[derive(Deserialize)]
+struct ElevenPage(#[serde(deserialize_with = "bounded")] Vec<ElevenModel>);
+#[derive(Deserialize)]
+struct ElevenModel {
+    model_id: String,
+}
+
 pub fn filter_for(provider: Provider, bytes: &[u8], key: &str) -> Option<Page> {
     if !valid_key(key) {
         return None;
@@ -210,7 +219,13 @@ fn filter_page(provider: Provider, bytes: &[u8], key: Option<&str>) -> Option<Pa
     if bytes.len() > body_limit(provider) {
         return None;
     }
-    let data = if provider == Provider::Gemini {
+    let data = if provider == Provider::Elevenlabs {
+        let ElevenPage(models) = serde_json::from_slice(bytes).ok()?;
+        models
+            .into_iter()
+            .map(|m| Model { id: m.model_id })
+            .collect()
+    } else if provider == Provider::Gemini {
         let Object(page): Object<GeminiPage> = serde_json::from_slice(bytes).ok()?;
         page.models
             .into_iter()
