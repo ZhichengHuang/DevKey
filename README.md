@@ -6,7 +6,7 @@
 
 ## 下载整套开发验证包
 
-打开 [DevKey preview kit](https://github.com/ZhichengHuang/DevKey/actions/workflows/kit.yml)，在最近一次成功运行的 Artifacts 中下载 ZIP。解开外层归档，运行 `shasum -a 256 -c SHA256SUMS`，再解开 DevKey-preview-kit.zip，查看 START-HERE.md。包含普通用户版 Mac 应用、iPhone 模拟器应用与截图、独立账号服务、网关、源码和测试指引。模拟器包无法安装到真机。不同运行的组件来源见包内 BUILDS。构件保留七天，[维护者可重新生成](docs/acceptance.md#重新生成验证包)。
+打开 [DevKey preview kit](https://github.com/ZhichengHuang/DevKey/actions/workflows/kit.yml)，在最近一次成功运行的 Artifacts 中下载 ZIP。解开外层归档，运行 `shasum -a 256 -c SHA256SUMS`，再解开 DevKey-preview-kit.zip，查看 START-HERE.md。包含普通用户版 Mac 应用、iPhone 模拟器应用与截图、独立账号服务、网关、源码和测试指引。模拟器包无法安装到真机。不同运行的组件来源见包内 BUILDS。构件保留七天。首次在自己的仓库构建或下载过期时，在 main 手动运行该工作流，保留 rebuild 勾选即可[一次重新生成全部组件](docs/acceptance.md#重新生成验证包)。
 
 ## Mac 快速开始
 

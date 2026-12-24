@@ -1,6 +1,12 @@
 name: DevKey preview kit
 on:
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build all four components at this commit, even if previous artifacts expired
+        type: boolean
+        required: true
+        default: true
   push:
     branches: [main]
     paths: ['checks/ledger-status.py', 'checks/bw-list.py', 'checks/cloud-mcp.py', 'integrations/codex/**', 'checks/codex-plugin.py', 'checks/rebuild-edge-kit.sh', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
@@ -8,6 +14,26 @@ permissions:
   contents: read
   actions: read
 jobs:
+  build_check:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rebuild
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check.yml
+  build_phone:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rebuild
+    permissions:
+      contents: read
+    uses: ./.github/workflows/phone.yml
+  build_edge:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rebuild
+    permissions:
+      contents: read
+    uses: ./.github/workflows/edge.yml
+  build_accounts:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rebuild
+    permissions:
+      contents: read
+    uses: ./.github/workflows/accounts.yml
   review-mac:
     if: github.ref == 'refs/heads/main'
     runs-on: macos-15
@@ -98,8 +124,19 @@ jobs:
           retention-days: 7
           compression-level: 0
   assemble:
-    needs: review-mac
-    if: github.ref == 'refs/heads/main'
+    needs: [review-mac, build_check, build_phone, build_edge, build_accounts]
+    # A failed fresh component must never fall back to an older artifact.
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.review-mac.result == 'success' &&
+      (
+        (github.event_name == 'workflow_dispatch' && inputs.rebuild &&
+         needs.build_check.result == 'success' && needs.build_phone.result == 'success' &&
+         needs.build_edge.result == 'success' && needs.build_accounts.result == 'success') ||
+        ((github.event_name == 'push' || !inputs.rebuild) &&
+         needs.build_check.result == 'skipped' && needs.build_phone.result == 'skipped' &&
+         needs.build_edge.result == 'skipped' && needs.build_accounts.result == 'skipped')
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -110,6 +147,11 @@ jobs:
       - name: Match build inputs and verify archived payloads
         env:
           GH_TOKEN: ${{ github.token }}
+          DEVKEY_FRESH_KIT: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild }}
+          DEVKEY_CHECK_ARTIFACT: ${{ needs.build_check.outputs.artifact_id }}
+          DEVKEY_PHONE_ARTIFACT: ${{ needs.build_phone.outputs.artifact_id }}
+          DEVKEY_EDGE_ARTIFACT: ${{ needs.build_edge.outputs.artifact_id }}
+          DEVKEY_ACCOUNTS_ARTIFACT: ${{ needs.build_accounts.outputs.artifact_id }}
         run: bash .github/kit/assemble.sh
       - name: Prepare Rust and pinned Linux Codex CLI for the unpacked kit
         run: |

@@ -61,3 +61,31 @@ match_build() {
     sleep 30
   done
 }
+
+# Manual full rebuilds use only the verified upload ID exported by each
+# successful reusable job. The caller is still running, so its run cannot
+# appear in the completed-success list above.
+current_build() {
+  local workflow="$1" prefix="$2" id digest
+  case "$workflow" in
+    check) id="${DEVKEY_CHECK_ARTIFACT:-}" ;;
+    phone) id="${DEVKEY_PHONE_ARTIFACT:-}" ;;
+    edge) id="${DEVKEY_EDGE_ARTIFACT:-}" ;;
+    accounts) id="${DEVKEY_ACCOUNTS_ARTIFACT:-}" ;;
+    *) return 1 ;;
+  esac
+  [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main &&
+     "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ &&
+     "$GITHUB_REPOSITORY_ID" =~ ^[1-9][0-9]*$ && "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+  digest=$(gh api "$api/artifacts/$id" | jq -ers \
+    --arg id "$id" --arg name "$prefix-$GITHUB_SHA" --arg sha "$GITHUB_SHA" \
+    --arg repo "$GITHUB_REPOSITORY_ID" --arg run "$GITHUB_RUN_ID" '
+      select(length==1) | .[0] |
+      select((.id|tostring)==$id and .name==$name and .expired==false and
+        (.workflow_run.id|tostring)==$run and .workflow_run.head_sha==$sha and
+        .workflow_run.head_branch=="main" and
+        (.workflow_run.repository_id|tostring)==$repo and
+        (.workflow_run.head_repository_id|tostring)==$repo) | .digest') || return 1
+  [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+  printf '%s %s %s %s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$id" "$digest" > "$work/selected"
+}

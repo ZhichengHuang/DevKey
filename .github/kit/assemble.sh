@@ -22,7 +22,11 @@ collect() {
   local workflow="$1" prefix="$2" member="$3" dest="$4"
   shift 4
   local run sha id digest file wanted entry meta actual
-  match_build "$workflow" "$prefix" "$@"
+  case "${DEVKEY_FRESH_KIT:-false}" in
+    true) current_build "$workflow" "$prefix" ;;
+    false) match_build "$workflow" "$prefix" "$@" ;;
+    *) exit 1 ;;
+  esac
   read -r run sha id digest < "$work/selected"
   file="$work/$workflow.zip"
   gh api "$api/artifacts/$id/zip" > "$file"

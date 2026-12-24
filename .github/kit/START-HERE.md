@@ -1,6 +1,6 @@
 # DevKey 开发验证包
 
-适用 Apple Silicon Mac 和 macOS 14 及以上。先在新目录解压 GitHub Actions 的外层构件，核对内部 ZIP 的摘要，再解压进入 DevKey 目录。这里包含公开源码、Mac 普通用户预览、iPhone 模拟器应用、启动及配对核对截图、独立账号服务及网关。BUILDS 记录每个组件的原始提交、工作流和外层构件摘要。各组件可来自不同提交，组包时已比较对应的构建输入。
+适用 Apple Silicon Mac 和 macOS 14 及以上。先在新目录解压 GitHub Actions 的外层构件，核对内部 ZIP 的摘要，再解压进入 DevKey 目录。这里包含公开源码、Mac 普通用户预览、iPhone 模拟器应用、启动及配对核对截图、独立账号服务及网关。BUILDS 记录每个组件的原始提交、工作流和外层构件摘要。手动运行 DevKey preview kit 并保留 rebuild 勾选时，四个组件来自同一次运行和同一提交。复用已有构件时，各组件可来自构建输入一致的不同提交。
 
 上传前，GitHub 在 Linux 下重新解压验证包，与对应的 Git 提交逐文件核对源码，再运行 Rust 回归和 Codex CLI 模拟联调。查看组包工作流的 Test the unpacked source with Codex before upload 步骤，或参照 source/docs/acceptance.md 在 Linux 复测。下面的命令适用于本地开发验收。
 

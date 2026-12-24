@@ -4,10 +4,17 @@ on:
     branches: [main]
     paths: ['cloud/routes/**', 'edge/**', 'gateway/**', 'protocol/**', '.github/workflows/edge.yml', 'LICENSE']
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact_id:
+        description: Verified component upload for this run
+        value: ${{ jobs.edge.outputs.artifact_id }}
 permissions:
   contents: read
 jobs:
   edge:
+    outputs:
+      artifact_id: ${{ steps.component.outputs.artifact-id }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -59,6 +66,7 @@ jobs:
           DEVKEY_EDGE_TEST_DIR="$RUNNER_TEMP/phone-test" cargo test --locked --manifest-path ../phone/Cargo.toml --lib phone_catalog_mac_approval_and_optional_worker -- --nocapture | tee "$RUNNER_TEMP/interop"
           grep -Fxq 'Verified Rust phone approval in the unpacked Worker.' "$RUNNER_TEMP/interop"
       - name: Archive only the verified files
+        id: component
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: DevKey-edge-${{ github.sha }}

@@ -4,13 +4,20 @@ on:
     branches: [main]
     paths: ['checks/pull-set.py', 'checks/bw-create.py', 'devkey/src/scan/project/vault/bw/edit/batch/many/fixture.py', 'devkey/src/scan/project/vault/bw/edit/fixture.py', 'devkey/src/scan/project/vault/bw/create/fixture.py', 'checks/bw-list.py', 'checks/envrc.py', 'checks/sync-history.py', 'checks/ledger-status.py', 'checks/rotation.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact_id:
+        description: Verified component upload for this run
+        value: ${{ jobs.apple.outputs.artifact_id }}
 permissions:
   contents: read
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   apple:
+    outputs:
+      artifact_id: ${{ steps.component.outputs.artifact-id }}
     runs-on: macos-15
     timeout-minutes: 40
     env:
@@ -169,6 +176,7 @@ jobs:
           shasum -a 256 DevKey.zip > SHA256SUMS
           cat SHA256SUMS
       - name: Archive ad hoc preview for testing
+        id: component
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: DevKey-macOS-arm64-preview-${{ github.sha }}

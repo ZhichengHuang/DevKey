@@ -90,3 +90,72 @@ for scenario in completed older missing stale delayed pending lag never timeout 
   if [[ "$scenario" = never ]]; then test "$(cat "$work/waited")" = 3; fi
 done
 echo 'Verified build matching, bounded queue handling and refusal of unverified artifacts.'
+
+# A manual rebuild must be tied to this run's exact successful job outputs.
+# Do not consult older runs even if one of the outputs is missing.
+(
+  GITHUB_EVENT_NAME=workflow_dispatch
+  GITHUB_REF=refs/heads/main
+  GITHUB_RUN_ID=55
+  GITHUB_REPOSITORY_ID=66
+  GITHUB_SHA="$head"
+  DEVKEY_CHECK_ARTIFACT=71
+  DEVKEY_PHONE_ARTIFACT=72
+  DEVKEY_EDGE_ARTIFACT=73
+  DEVKEY_ACCOUNTS_ARTIFACT=74
+  gh() {
+    [[ "$1" == api && "$2" == "$api/artifacts/$expected" ]] || return 3
+    if [[ "$scenario" == failure ]]; then return 8; fi
+    jq -nc --arg id "$expected" --arg name "$prefix-$head" --arg sha "$head" \
+      --arg digest "$digest_fixture" --arg scenario "$scenario" '
+        {id:($id|tonumber),name:$name,digest:$digest,expired:false,
+          workflow_run:{id:55,repository_id:66,head_repository_id:66,head_sha:$sha,head_branch:"main"}}
+        | if $scenario=="wrong-id" then .id=75
+          elif $scenario=="wrong-run" then .workflow_run.id=56
+          elif $scenario=="wrong-repo" then .workflow_run.repository_id=67
+          elif $scenario=="fork" then .workflow_run.head_repository_id=67
+          elif $scenario=="branch" then .workflow_run.head_branch="feature"
+          elif $scenario=="revision" then .workflow_run.head_sha="unbuilt"
+          elif $scenario=="wrong-name" then .name="different"
+          elif $scenario=="expired" then .expired=true
+          elif $scenario=="missing" then del(.workflow_run)
+          elif $scenario=="duplicate" then .,.
+          elif $scenario=="digest" then .digest="bad"
+          else . end'
+  }
+  digest_fixture="$digest"
+  for component in check phone edge accounts; do
+    case "$component" in
+      check) expected=71 ;;
+      phone) expected=72 ;;
+      edge) expected=73 ;;
+      accounts) expected=74 ;;
+    esac
+    for scenario in ok wrong-id wrong-run wrong-repo fork branch revision wrong-name expired missing duplicate digest failure; do
+      work="$base/fresh-$component-$scenario"
+      mkdir "$work"
+      if current_build "$component" Example; then
+        test "$scenario" = ok
+        test "$(cat "$work/selected")" = "55 $head $expected $digest_fixture"
+      else
+        test "$scenario" != ok
+        test ! -e "$work/selected"
+      fi
+    done
+  done
+  work="$base/invalid-output"
+  mkdir "$work"
+  scenario=ok
+  for DEVKEY_ACCOUNTS_ARTIFACT in "" 0 1e2 "../74" "74/zip" "74 75"; do
+    if current_build accounts Example; then exit 1; fi
+  done
+  DEVKEY_ACCOUNTS_ARTIFACT=74
+  if current_build unknown Example; then exit 1; fi
+  GITHUB_EVENT_NAME=push
+  if current_build accounts Example; then exit 1; fi
+  GITHUB_EVENT_NAME=workflow_dispatch
+  GITHUB_REF=refs/heads/other
+  if current_build accounts Example; then exit 1; fi
+  test ! -e "$work/selected"
+)
+echo 'Verified current-run artifact selection for all four fresh builds and refusal of mismatches.'
