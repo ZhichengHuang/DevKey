@@ -1023,6 +1023,16 @@ mod tests {
             )
             .unwrap();
             save(&dir.join("client.key"), &[9; 32]).unwrap();
+            if std::env::var("DEVKEY_WINDOW_MCP").as_deref() == Ok("yes") {
+                let pin = checked_pin.as_ref().unwrap();
+                crate::mcp::tests::fixture_window_read(&dir, pin, http);
+                crate::mcp::tests::fixture_window(&dir, pin, http, "inactive", 0);
+                for file in ["client.json", "client.key", "catalog-request.json"] {
+                    fs::remove_file(dir.join(file)).unwrap();
+                }
+                fs::remove_dir(&dir).unwrap();
+                return;
+            }
             crate::mcp::tests::fixture_window(
                 &dir,
                 checked_pin.as_ref().unwrap(),

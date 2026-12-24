@@ -366,6 +366,7 @@ pub(crate) fn fixture_window(dir: &Path, pin: &str, http: read::Transport, state
     );
     let before = s.call(&json!({"name":"get_status"})).unwrap();
     let v = s.call(&q).unwrap();
+    assert!(v.get("windowGuard").is_none());
     assert_eq!(v["windowState"], state);
     assert_eq!(v["remainingUses"], uses);
     assert_eq!(v["grantRequested"], false);
@@ -446,7 +447,7 @@ fn review_link_requires_this_submission_and_does_not_spend_the_request_guard() {
     let id = format!("cg-{}", B64.encode([1; 32]));
     for allow in [false, true] {
         let mut session = f.session(allow);
-        let advertised = tools(allow, false, false, false);
+        let advertised = tools(allow, false, false, false, false);
         let status = advertised["tools"]
             .as_array()
             .unwrap()
@@ -501,4 +502,104 @@ fn review_link_expires_on_either_clock_and_rejects_another_id() {
     assert!(!review.matches("original"));
     review.wall = wall - Duration::from_secs(grants::REVIEW + 1);
     assert!(!review.matches("original"));
+}
+
+// Exercise the actual MCP dispatch against both packaged Workers. Only
+// invoked by the loopback-only grant_client_with_packaged_workers test.
+pub(crate) fn fixture_window_read(dir: &Path, pin: &str, http: read::Transport) {
+    assert!(http.loopback.is_some());
+    let mut s = Session::new(dir, pin, false, false, http);
+    s.window_checks = Some(4);
+    s.window_read = true;
+    let state = s.call(&json!({"name":"get_window_status"})).unwrap();
+    assert_eq!(state["windowState"], "available");
+    assert_eq!(state["remainingUses"], 2);
+    assert!(state["windowGuard"].as_str().is_some_and(grants::id));
+    let rpc = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+        "name":"read_window_models","arguments":{"windowGuard":state["windowGuard"],
+        "provider":state["provider"],"environment":state["environment"]}}});
+    let mut phase = 2;
+    // A new process cannot use this connection's permit.
+    let mut other = Session::new(dir, pin, false, false, http);
+    other.window_read = true;
+    other.window_checks = Some(4);
+    assert_eq!(
+        other.handle(rpc.clone(), &mut phase).unwrap()["result"]["isError"],
+        true
+    );
+    assert!(!dir.join("catalog-request.json").exists());
+    let reply = s.handle(rpc.clone(), &mut phase).unwrap();
+    let local = s.call(&json!({"name":"get_status"})).unwrap();
+    assert_eq!(local["state"], "read");
+    let expected = model_list(
+        local["grantId"].as_str().unwrap(),
+        "openai",
+        vec!["sample-v1".into()],
+    );
+    assert_eq!(reply["result"]["structuredContent"], expected);
+    assert_eq!(reply["result"]["content"][0]["text"], expected.to_string());
+    assert_eq!(
+        s.handle(rpc, &mut phase).unwrap()["result"]["isError"],
+        true
+    );
+    assert!(s.window_permit.is_none());
+    println!("Verified one MCP window read, another connection refused and no replay.");
+}
+
+#[test]
+fn window_read_never_retries_after_bad_input_a_stale_offer_or_a_new_status_query() {
+    let f = Temp::new();
+    for case in [
+        "expired", "rollback", "provider", "target", "token", "extra", "refresh", "identity",
+    ] {
+        let mut s = f.session(false);
+        s.window_read = true;
+        s.window_checks = Some(4);
+        let mut guard = Guard::new(json!({"environment":"demo","provider":"openai"})).unwrap();
+        let permit = read::catalog::window::Permit::fixture(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
+        let mut args = guard.prior.clone();
+        args["windowGuard"] = json!(guard.token);
+        let valid = json!({"name":"read_window_models","arguments":args});
+        match case {
+            "expired" => guard.created -= Duration::from_secs(15),
+            "rollback" => guard.wall_time += Duration::from_secs(100),
+            "provider" => args["provider"] = json!("gemini"),
+            "target" => args["environment"] = json!("other"),
+            "token" => args["windowGuard"] = json!("invalid"),
+            "extra" => args["url"] = json!("other"),
+            "identity" => s.pin = "dc1-invalid",
+            _ => {}
+        }
+        s.window_permit = Some((guard, permit));
+        if case == "refresh" {
+            assert!(
+                s.call(&json!({"name":"get_window_status","arguments":{"other":1}}))
+                    .is_err()
+            );
+            assert!(s.window_permit.is_none());
+        }
+        assert!(
+            s.call(&json!({"name":"read_window_models","arguments":args}))
+                .is_err()
+        );
+        assert!(s.window_permit.is_none() && s.attempted);
+        assert!(s.call(&valid).is_err());
+        f.no_request();
+    }
+}
+
+#[test]
+fn models_expose_only_the_first_fifty_identifiers() {
+    let model_ids: Vec<_> = (0..52).map(|i| format!("id-{i}")).collect();
+    let result = model_list("original", "openai", model_ids.clone());
+    assert_eq!(
+        result,
+        json!({"grantId":"original","provider":"openai","models":&model_ids[..50],
+        "modelsInPage":52,"truncated":true,"readPerformed":true})
+    );
 }

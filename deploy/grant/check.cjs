@@ -84,7 +84,7 @@ async function recoverReceipt(expected,phonePost,paid=false) {
     await done;
   }
 }
-async function run(scenario){
+async function run(scenario,windowRead=false){
   const provider=scenario.startsWith("provider-")?scenario.slice(9):"openai";
   const gemini=provider==="gemini",anthropic=provider==="anthropic";
   const upstream={
@@ -97,7 +97,7 @@ async function run(scenario){
   const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
-  let windowTest;
+  let windowTest,observedAt;
   const recovering=scenario.startsWith("recover-");
   const oauth=scenario==="recover-mcp-oauth"||scenario==="recover-mcp-http";
   const wag=oauth||scenario==="recover-mcp-wag"?require("./workload.cjs")({site,owner,resource,b64,hash,cli,oauth}):null;
@@ -227,6 +227,7 @@ async function run(scenario){
         const query=JSON.parse(Buffer.concat(chunks));
         const prior=calls;
         reply=await windowTest.inspect(query);
+        if(windowRead&&observedAt===undefined)observedAt=JSON.parse(reply.body).at;
         assert.equal(calls,prior);
         sequence.push("status");
       }else if(url===audience){
@@ -304,6 +305,7 @@ async function run(scenario){
         if(wag&&!oauth&&path===submit)await wag.check(receive,db,JSON.parse(body));
         if(oauth&&path===submit)reply=await wag.submit(receive,db,body,req.headers.authorization);
         else if(timed&&path===submit){
+          if(windowRead)assert.equal(JSON.parse(body).claim.issued,observedAt);
           ({reply,code}=await windowTest.issue(JSON.parse(body)));
         }else reply=await receive(url,{method:"POST",headers:{...headers,"content-type":"application/json"},body});
         if(path==="watch"){
@@ -436,7 +438,7 @@ async function run(scenario){
     }
     const child=spawn("cargo",["test","--manifest-path",resolve(__dirname,"Cargo.toml"),"--offline","--locked",
       "grant_client_with_packaged_workers","--","--ignored","--nocapture"],{
-      env:{...process.env,DEVKEY_GRANT_TEST_CASE:mobile?"invite":scenario,DEVKEY_WINDOW_REPEAT:repeat?"yes":"no",DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
+      env:{...process.env,DEVKEY_GRANT_TEST_CASE:mobile?"invite":scenario,DEVKEY_WINDOW_MCP:windowRead?"yes":"no",DEVKEY_WINDOW_REPEAT:repeat?"yes":"no",DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
         DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:repeat?310000:100000});
     if(invitation)child.stdin.end(invitation.code);
     let output="";
@@ -449,6 +451,14 @@ async function run(scenario){
     assert.equal(calls,repeat?2:Number(approve));
     const row=await db.prepare("SELECT state FROM catalog_grants WHERE owner=?").bind(owner).first();
     assert.equal(row.state,approve&&!timed&&scenario!=="ticket"?"collected":"denied");
+    if(windowRead){
+      const message="Verified one MCP window read, another connection refused and no replay.";
+      assert(output.includes(message)&&output.includes("Verified read-only environment snapshot: inactive (0)"));
+      assert(!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));
+      assert(!output.includes(invitation.seed)&&!output.includes("dk1."));
+      console.log(message);
+      return;
+    }
     if(timed){
       for(const mark of ["available (2)","inactive (0)",...(repeat?["cooldown (1)","available (1)"]:[])])
         assert(output.includes("Verified read-only environment snapshot: "+mark));
@@ -468,7 +478,7 @@ async function run(scenario){
   }finally{server.close();await runtime.dispose()}
 }
 if(repeat||mode==="--window"){
-  run("window").catch(e=>{console.error(e);process.exitCode=1});
+  run("window").then(()=>repeat?undefined:run("window",true)).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--enrollment"){
   run("invite").then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--reviewed"){

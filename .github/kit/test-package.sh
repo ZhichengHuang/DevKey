@@ -550,6 +550,8 @@ PYTHON
     grep -Fxq 'Verified local fingerprint filtering across invitation pages before revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified paged device history, tied timestamps, account and route isolation and older device revocation.' "$work/catalog-join.log"
     node deploy/grant/check.cjs "$work/account-worker" "$work/independent/edge" --window | tee "$work/window.log"
+    grep -Fxq 'Verified snapshot-bound window and quota checks before spending.' "$work/window.log"
+    grep -Fxq 'Verified one MCP window read, another connection refused and no replay.' "$work/window.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: window' "$work/window.log"
     grep -Fxq 'Verified CLI fingerprint and local invitation selection before window approval.' "$work/window.log"
     grep -Fxq 'Verified pinned MCP window status, cooldown and stop without spending.' "$work/window.log"

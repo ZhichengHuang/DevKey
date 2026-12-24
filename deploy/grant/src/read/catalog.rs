@@ -1,6 +1,6 @@
 //! One local recovery record per device. Keep pickup credentials, signed
 //! requests, bearer tokens, model output and paid prompts out of the journal.
-mod window;
+pub(crate) mod window;
 use super::*;
 use grants::link::CatalogLink;
 use hmac::{Hmac, Mac};
@@ -345,7 +345,7 @@ pub(crate) fn run(
         );
     }
     if mode == "window-status" && args.is_empty() {
-        return window::inspect(&client, http);
+        return window::inspect(&client, http).map(|(summary, _)| summary.to_string());
     }
     if mode == "status" && args.is_empty() {
         let at = now()?;

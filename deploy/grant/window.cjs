@@ -111,8 +111,9 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
       assert.equal(q.owner,owner);assert.equal(q.device,device);assert.equal(q.resource,resource);
       const message=["devkey.catalog.window.status.v1",owner,device,resource,q.issued,q.nonce].join("\n");
       const binding=hash("devkey.catalog.window.snapshot.v1\0",message);
+      let reply;
       const check=async()=>{
-        const reply=await post(path,q);
+        reply=await post(path,q);
         assert.equal(reply.status,200);
         const data=JSON.parse(reply.body);
         assert.equal(data.binding,binding);
@@ -141,7 +142,7 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
       assert.equal(view.opened,before.closed?0:opened);
       assert.equal(view.uses,before.closed?0:uses);
       assert.deepEqual(await state(),before);
-      return post(path,q);
+      return reply;
     },
     async issue(q){
       proof=q;
@@ -153,6 +154,23 @@ module.exports=async function({cli,ui,db,site,owner,target,resource,invitation,o
       await reject(request,{...q,signature:""});
       await reject(request,{...q,claim:{...c,generation:null}});
       await reject(request,{...q,claim:{...c,target:{...c.target,environment:"other"}}});
+      if("opened" in q){
+        assert.equal(q.opened,opened);
+        assert.equal(q.uses,uses);
+        await reject(request,{...q,uses:1});
+        await reject(request,{...q,opened:opened-1});
+        const {opened:_,uses:__,...legacy}=q;
+        await reject(request,legacy);
+        // A still-live replacement or a different non-exhausted budget
+        // must fail the atomic update even though the signature is valid.
+        await db.prepare("UPDATE catalog_windows SET opened=opened-1").run();
+        await reject(request,q);
+        await db.prepare("UPDATE catalog_windows SET opened=opened+1,uses=1").run();
+        await reject(request,q);
+        assert.deepEqual(await state(),{opened,closed:0,uses:1,ticket:null});
+        await db.prepare("UPDATE catalog_windows SET uses=0").run();
+        console.log("Verified snapshot-bound window and quota checks before spending.");
+      }
       // Perturb the isolated database, restoring each condition before
       // the next case. Every refused request must leave the budget intact.
       if(!uses)for(const [sql,restore] of [

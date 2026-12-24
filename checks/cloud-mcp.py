@@ -46,7 +46,7 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     prefix = [binary, *args[:args.index("mcp")], "mcp-http", str(port)]
     flags = args[args.index("mcp")+1:]
     if not codex:
-        for extra in [["--allow-model-read"], ["--allow-window-status"], ["--require-wag"],
+        for extra in [["--allow-model-read"], ["--allow-window-status"], ["--allow-window-read"], ["--allow-window-status", "--allow-window-read"], ["--require-wag"],
                       ["--allow-request"], ["--exchange-wag"], ["--allow-watch"]*2]:
             bad = subprocess.run(prefix+extra, input=key+"\n", capture_output=True, text=True,
                                  cwd=work, env=env, timeout=3)
@@ -146,6 +146,7 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     assert not any(caps[k] for k in ("collect", "macOperations", "gatewayRead", "returnsCredentials"))
     assert caps["oauthExchange"] == caps["catalogRequestEnabled"] == allow
     tool(a, "read_approved_models", fail=True)
+    tool(a, "read_window_models", fail=True)
     if allow:
         guard = tool(a, "get_status")["requestGuard"]
         assert guard != tool(b, "get_status")["requestGuard"]
@@ -157,7 +158,7 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     print("Verified loopback HTTP MCP", allow, watch)
 
 
-def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stack):
+def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stack, spend):
     home = work / "isolated home"
     config = home / "codex"
     config.mkdir(mode=0o700, parents=True)
@@ -191,6 +192,12 @@ def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stac
             duplicate = subprocess.run([binary, *args, "--allow-window-status"], env=env, cwd=work,
                                        input="", text=True, capture_output=True, timeout=5)
             assert duplicate.returncode and not duplicate.stdout
+    if spend:
+        args.append("--allow-window-read")
+    if not codex and (spend or not window or allow or watch):
+        invalid = subprocess.run([binary, *args, "--allow-window-read"], env=env, cwd=work,
+                                 input="", text=True, capture_output=True, timeout=5)
+        assert invalid.returncode and not invalid.stdout
     if wag:
         args.append("--exchange-wag" if wag == "oauth" else "--require-wag")
     if not codex and (wag or not allow or window):
@@ -282,6 +289,8 @@ supports_websockets = false
                 expected.add("read_approved_models")
             if window:
                 expected.add("get_window_status")
+            if spend:
+                expected.add("read_window_models")
             assert set(tools) == expected
             assert tool(4, "get_deployment")["environment"] == "demo"
             caps = tool(5, "list_capabilities")
@@ -289,10 +298,10 @@ supports_websockets = false
             assert caps["oauthExchange"] == (wag == "oauth")
             assert caps["separateKeyDirectory"] == mounted
             assert str(keys) not in json.dumps(caps)
-            assert caps["windowStatusEnabled"] == window and caps["windowRead"] is False
+            assert caps["windowStatusEnabled"] == window and caps["windowRead"] == spend
             assert caps["watchEnabled"] == watch
             assert caps["catalogRequestEnabled"] == allow and caps["phoneReviewRequired"]
-            assert caps["collect"] == caps["gatewayRead"] == read
+            assert caps["collect"] == caps["gatewayRead"] == (read or spend)
             assert not any(caps[k] for k in ("returnsCredentials", "paidGeneration", "macOperations"))
             assert caps["catalogReviewLinkEnabled"] == allow
             if not codex:
@@ -319,6 +328,10 @@ supports_websockets = false
                 tool(10, "read_approved_models", dict(grantId="cg-"+owner, readGuard=owner), fail=True)
             if window or not codex:
                 tool(11, "get_window_status", dict(provider="gemini"), fail=True)
+            if spend or not codex:
+                tool(12, "read_window_models", dict(environment="demo",provider="openai",windowGuard=owner), fail=True)
+            if spend:
+                tool(13, "read_window_models", fail=True)
             assert not (private/"catalog-request.json").exists()
             print("Verified", "Codex HTTP" if remote else "Codex" if codex else "stdio", "cloud MCP", "separate" if mounted else "local", wag or "device", sorted(tools))
         finally:
@@ -353,20 +366,22 @@ def configurations():
                 modes.extend([(False, "direct"), (False, "oauth")])
             for window, wag in modes:
                 for mounted in (False, True):
-                    yield enabled, observe, read, window, mounted, wag, False
+                    yield enabled, observe, read, window, mounted, wag, False, False
+        for mounted in (False, True):
+            yield False, False, False, True, mounted, False, False, True
     for allow in (False, True):
         for watch in (False, True):
-            yield allow, watch, False, False, watch, "oauth" if allow else None, True
+            yield allow, watch, False, False, watch, "oauth" if allow else None, True, False
 
 
 for use_codex in ([False, True] if options.codex else [False]):
-    for enabled, observe, read, window, mounted, wag, remote in configurations():
+    for enabled, observe, read, window, mounted, wag, remote, spend in configurations():
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve() / "fixture"
             work.mkdir(mode=0o700)
             try:
                 with contextlib.ExitStack() as stack:
-                    exercise(work, enabled, observe, read, window, use_codex, mounted, wag, remote, stack)
+                    exercise(work, enabled, observe, read, window, use_codex, mounted, wag, remote, stack, spend)
             finally:
                 keys = work / "private volume"
                 if keys.is_dir():

@@ -1,10 +1,27 @@
 //! Device-signed snapshot. Neither the server nor the local journal is
-//! modified. Only the separate read-window operation can spend a use.
+//! modified. Only a separate explicit operation can spend a use.
 use super::*;
 use grants::windows::{DURATION, MAX_USES, Query, Snapshot};
 use serde_json::Value;
 
-pub(super) fn inspect(client: &Client<'_>, http: Transport) -> Result<String> {
+// Held in memory by one local MCP connection. No field comes from tool input.
+pub(crate) struct Permit {
+    issued: u64,
+    opened: u64,
+    uses: u8,
+    prior: Option<String>,
+}
+
+pub(crate) fn offer(
+    dir: &Path,
+    p: &Profile,
+    key: &SigningKey,
+    http: Transport,
+) -> Result<(Value, Option<Permit>)> {
+    inspect(&Client::new(dir, p, key)?, http)
+}
+
+pub(super) fn inspect(client: &Client<'_>, http: Transport) -> Result<(Value, Option<Permit>)> {
     let p = client.profile;
     let at = now()?;
     // Never contact the server when local evidence is corrupt.
@@ -43,9 +60,98 @@ pub(super) fn inspect(client: &Client<'_>, http: Transport) -> Result<String> {
         return Err(INVALID);
     }
     let local = current
+        .as_ref()
         .map(|r| r.issued + REVIEW)
         .filter(|end| *end > checked);
-    Ok(summary(&snapshot, checked, local, p).to_string())
+    let report = summary(&snapshot, checked, local, p);
+    let permit =
+        (report["windowState"] == "available" && snapshot.at <= checked).then_some(Permit {
+            issued: snapshot.at,
+            opened: snapshot.opened,
+            uses: snapshot.uses,
+            prior: original,
+        });
+    Ok((
+        report,
+        permit.filter(|p| p.check(checked, current.as_ref()).is_ok()),
+    ))
+}
+
+impl Permit {
+    #[cfg(test)]
+    pub(crate) fn fixture(issued: u64) -> Self {
+        Self {
+            issued,
+            opened: issued - 1,
+            uses: 0,
+            prior: None,
+        }
+    }
+
+    fn check(&self, at: u64, old: Option<&Record>) -> Result<()> {
+        if at < self.issued
+            || at - self.issued >= 15
+            || at >= self.opened + DURATION
+            || old.map(|r| &r.tag) != self.prior.as_ref()
+            || old.is_some_and(|r| self.issued.saturating_sub(r.issued) < REVIEW)
+        {
+            return Err(MISMATCH);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_once(
+        self,
+        dir: &Path,
+        p: &Profile,
+        key: &SigningKey,
+        http: Transport,
+    ) -> Result<(String, Vec<String>)> {
+        let lock = lock(dir)?;
+        let client = Client::new(dir, p, key)?;
+        let started = Instant::now();
+        let old = client.read(now()?)?;
+        self.check(now()?, old.as_ref())?;
+        // Bind the exact window and use count, even if the next window
+        // is opened with a phone clock slightly behind the server clock.
+        let mut record = Record {
+            issued: self.issued,
+            nonce: random()?.to_string(),
+            stage: Stage::Unconfirmed,
+            tag: String::new(),
+        };
+        let (claim, secret) = client.recover(&record)?;
+        client.publish(&lock, &mut record, Stage::Unconfirmed)?;
+        self.check(now()?, old.as_ref())?;
+        let mut proof = grants::windows::BoundRequest {
+            claim: claim.clone(),
+            public_key: client.enrollment.public_key.clone(),
+            opened: self.opened,
+            uses: self.uses,
+            signature: String::new(),
+        };
+        let signature: Signature = key.sign(proof.message(&p.site).as_bytes());
+        proof.signature = STANDARD.encode(signature.to_der());
+        let body = Zeroizing::new(serde_json::to_vec(&proof).map_err(|_| INVALID)?);
+        let reply = http.call(
+            &format!("{}/v1/grants/window-request", p.site),
+            Some(&body),
+            None,
+        )?;
+        let receipt: Receipt = decode(&reply)?;
+        if receipt.ticket != claim.ticket || receipt.state != "approved" {
+            return Err(DENIED);
+        }
+        client.publish(&lock, &mut record, Stage::Submitted)?;
+        client.publish(&lock, &mut record, Stage::Waiting)?;
+        let ids = poll(p, &http, &claim, &secret, started, Poll::Once, |stage| {
+            client.publish(&lock, &mut record, stage)
+        })?;
+        Ok((
+            format!("cg-{}", claim.ticket),
+            serde_json::from_str(&ids).map_err(|_| LOST)?,
+        ))
+    }
 }
 
 fn summary(view: &Snapshot, checked: u64, local: Option<u64>, p: &Profile) -> Value {
@@ -81,6 +187,33 @@ fn summary(view: &Snapshot, checked: u64, local: Option<u64>, p: &Profile) -> Va
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_shot_read_rejects_clock_changes_expiry_and_changed_journal() {
+        let mut permit = Permit::fixture(1000);
+        assert!(permit.check(1000, None).is_ok());
+        assert!(permit.check(1014, None).is_ok());
+        assert!(permit.check(1015, None).is_err());
+        assert!(permit.check(999, None).is_err());
+        permit.opened = 708;
+        assert!(permit.check(1007, None).is_ok());
+        assert!(permit.check(1008, None).is_err());
+        let mut prior = Record {
+            issued: 820,
+            tag: "original".into(),
+            nonce: String::new(),
+            stage: Stage::Read,
+        };
+        assert!(permit.check(1000, Some(&prior)).is_err());
+        permit.prior = Some(prior.tag.clone());
+        assert!(permit.check(1000, None).is_err());
+        assert!(permit.check(1000, Some(&prior)).is_ok());
+        prior.issued += 1;
+        assert!(permit.check(1001, Some(&prior)).is_err());
+        prior.issued -= 1;
+        prior.tag = "replaced".into();
+        assert!(permit.check(1000, Some(&prior)).is_err());
+    }
+
     #[test]
     fn earliest_read_respects_both_clocks_and_both_cooldowns() {
         let p = super::super::tests::profile();

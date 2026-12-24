@@ -87,6 +87,7 @@ pub(in crate::mcp) fn serve(
     bearer: Zeroizing<Vec<u8>>,
 ) -> Result<()> {
     if backend.model_read
+        || backend.window_read
         || backend.window_checks.is_some()
         || backend.allow != backend.exchange
         || backend.exchange != backend.require_wag

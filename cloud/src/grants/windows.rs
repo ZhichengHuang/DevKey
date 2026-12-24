@@ -58,6 +58,48 @@ pub fn valid(origin: &str, r: &Request, now: u64) -> bool {
         && signed(origin, &r.public_key, &r.signature, &message(origin, c))
 }
 
+/// A separate signed form for an interactive client acting on a particular
+/// snapshot. Neither removing nor changing the preconditions yields a valid
+/// ordinary window request. Older servers reject the extra fields.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoundRequest {
+    pub claim: super::Claim,
+    pub public_key: String,
+    pub signature: String,
+    pub opened: u64,
+    pub uses: u8,
+}
+
+impl BoundRequest {
+    pub fn message(&self, origin: &str) -> String {
+        format!(
+            "devkey.catalog.environment.snapshot.read.v1\n{}\n{}\n{}",
+            self.opened,
+            self.uses,
+            self.claim.message(origin)
+        )
+    }
+
+    pub fn valid(&self, origin: &str, now: u64) -> bool {
+        let c = &self.claim;
+        self.opened > 0
+            && self.opened <= c.issued
+            && self.uses < MAX_USES
+            && c.generation.is_none()
+            && c.valid(origin, now)
+            && now - self.opened < DURATION
+            && now - c.issued < 15
+            && device(origin, &self.public_key).as_ref() == Some(&c.device)
+            && signed(
+                origin,
+                &self.public_key,
+                &self.signature,
+                &self.message(origin),
+            )
+    }
+}
+
 /// This device proof authorizes only a snapshot, never a grant or a
 /// window change. The resource and device already bind the site.
 #[derive(Serialize, Deserialize)]
@@ -166,6 +208,33 @@ mod tests {
         r.signature = sign(&message(SITE, &r.claim));
         assert!(!r.valid(SITE, 1001) && valid(SITE, &r, 1030));
         assert!(!valid(SITE, &r, 1031) && !valid(SITE, &r, 999));
+        let mut fixed = BoundRequest {
+            claim: r.claim.clone(),
+            public_key: r.public_key.clone(),
+            signature: r.signature.clone(),
+            opened: 820,
+            uses: 1,
+        };
+        assert!(!fixed.valid(SITE, 1001));
+        fixed.signature = sign(&fixed.message(SITE));
+        assert!(fixed.valid(SITE, 1014) && !fixed.valid(SITE, 1015));
+        assert!(!fixed.valid(SITE, 999));
+        assert!(serde_json::from_value::<Request>(serde_json::to_value(&fixed).unwrap()).is_err());
+        r.signature = fixed.signature.clone();
+        assert!(!valid(SITE, &r, 1001) && !r.valid(SITE, 1001));
+        fixed.uses = 0;
+        assert!(!fixed.valid(SITE, 1001));
+        fixed.uses = 1;
+        fixed.opened += 1;
+        assert!(!fixed.valid(SITE, 1001));
+        fixed.opened = 701;
+        fixed.signature = sign(&fixed.message(SITE));
+        assert!(!fixed.valid(SITE, 1001));
+        fixed.opened = 820;
+        fixed.uses = MAX_USES;
+        fixed.signature = sign(&fixed.message(SITE));
+        assert!(!fixed.valid(SITE, 1001));
+        r.signature = sign(&message(SITE, &r.claim));
         r.claim.target.environment = "production".into();
         assert!(!valid(SITE, &r, 1001));
         r.claim.generation = Some(crate::grants::Generation {

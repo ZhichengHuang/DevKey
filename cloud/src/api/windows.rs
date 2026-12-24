@@ -195,14 +195,31 @@ pub(super) async fn request(
     {
         return denied();
     }
-    let Ok(r) = serde_json::from_slice::<grants::Request>(body) else {
-        return denied();
-    };
-    let c = &r.claim;
-    if c.target != *target
-        || !enabled(env, &c.owner)
-        || !windows::valid(origin, &r, catalog::timestamp())
+    let at = catalog::timestamp();
+    let (c, public, opened, uses) = if shape.get("opened").is_some() || shape.get("uses").is_some()
     {
+        let Ok(r) = serde_json::from_slice::<windows::BoundRequest>(body) else {
+            return denied();
+        };
+        if env
+            .var("GRANT_WINDOW_STATUS")
+            .ok()
+            .is_none_or(|v| v.to_string() != "catalog-test")
+            || !r.valid(origin, at)
+        {
+            return denied();
+        }
+        (r.claim, r.public_key, r.opened, r.uses)
+    } else {
+        let Ok(r) = serde_json::from_slice::<grants::Request>(body) else {
+            return denied();
+        };
+        if !windows::valid(origin, &r, at) {
+            return denied();
+        }
+        (r.claim, r.public_key, 0, 0)
+    };
+    if c.target != *target || !enabled(env, &c.owner) {
         return denied();
     }
     let db = env.d1("DB")?;
@@ -215,10 +232,13 @@ pub(super) async fn request(
         c.ticket.as_str().into(),
         (c.issued as f64).into(),
         tag.as_str().into(),
-        r.public_key.as_str().into(),
+        public.as_str().into(),
+        (opened as f64).into(),
+        (uses as f64).into(),
     ];
     let spend=db.prepare("UPDATE catalog_windows SET ticket=?4,marker=?6,uses=uses+1
       WHERE owner=?1 AND device=?2 AND resource=?3 AND closed=0 AND uses<2 AND (ticket IS NULL OR ticket<>?4)
+      AND (?8=0 OR (opened=?8 AND uses=?9 AND unixepoch()<?5+15))
       AND unixepoch() BETWEEN ?5 AND ?5+30 AND ?5>=opened AND unixepoch()<opened+300
       AND NOT EXISTS(SELECT 1 FROM catalog_grants WHERE owner=?1 AND device=?2 AND expires>unixepoch())
       AND EXISTS(SELECT 1 FROM accounts a JOIN sessions s ON s.owner=a.id JOIN devices d ON d.owner=a.id
@@ -245,5 +265,5 @@ pub(super) async fn request(
     if saved.len() != 1 || saved[0].ticket != c.ticket {
         return denied();
     }
-    catalog::receipt(c, "approved")
+    catalog::receipt(&c, "approved")
 }
