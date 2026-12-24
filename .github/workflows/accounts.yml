@@ -50,6 +50,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export TZ=UTC LC_ALL=C
+          epoch="$(git show -s --format=%ct "$GITHUB_SHA")"
           stage="$(mktemp -d)"
           out="$RUNNER_TEMP/devkey-artifacts"
           unpack="$RUNNER_TEMP/devkey-install"
@@ -70,6 +72,8 @@ jobs:
             if grep -qE 'worker-build|^\[build\]' wrangler.example.toml; then exit 1; fi
             files=(LICENSE REVISION README.md wrangler.example.toml build/* migrations/*.sql)
             sha256sum "${files[@]}" > SHA256SUMS
+            chmod 0644 SHA256SUMS "${files[@]}"
+            touch -d "@$epoch" SHA256SUMS "${files[@]}"
             zip -q -X "$out/DevKey-accounts.zip" SHA256SUMS "${files[@]}"
           )
           (cd "$out" && sha256sum DevKey-accounts.zip > SHA256SUMS)
