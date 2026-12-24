@@ -292,6 +292,8 @@ xtask 查询身份和解析 iPhone 描述文件各限 30 秒。所选钥匙串�
 
 默认关闭的「接入设置 → 锁屏期间继续开发」可让 Mac 在 15 分钟或 1 小时内避免空闲睡眠。预览模式也会实际影响耗电。可以正常锁屏、熄屏和手动停止。操作前请阅读 source/docs/paired.md 的「限时保持唤醒」，该开关不会延长手机批准的权限。
 
+真机 iPhone 可在「查看 Mac 解锁方法 → 连接原桌面」中选择 Screens 已保存的 devkey-a 或 devkey-b。确认后由外部客户端连接，本人核对并认证。断开后可能重新锁屏，详见 source/docs/remote-desktop.md。包内模拟器应用无法在真机上安装。
+
 DevKey 不能解锁桌面。已配对的普通用户预览服务可使用同版本独立工具包的 devkey-paired-check，先按 source/docs/paired.md 进行本地只读预检，再选择手动验收方式。仅锁屏时是否能继续后台审批，需要在测试机旁按 source/docs/paired.md 操作。可先独立检查锁屏标志，无需手机。若已单独下载同版本 Apple Silicon 工具包并按其 README.md 核对，可直接在工具目录执行 `./devkey-lock-check observe`，无需编译。也可在解压后的 DevKey 目录运行下方源码命令。看到提示后在 45 秒内按 Control + Command + Q，等至少 6 秒再自行解锁。
 
 ```sh

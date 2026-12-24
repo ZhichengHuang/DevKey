@@ -1,5 +1,6 @@
-//! Offline instructions only. No host, request, credentials or callbacks
-//! into a remote desktop client are passed to this page.
+//! Offline guidance with an optional, owner-confirmed handoff.
+//! No pairing, review, credential or network state is passed to this page.
+mod screens;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -32,7 +33,7 @@ impl Topic {
                 ),
                 (
                     "回到原会话",
-                    "选择运行任务的用户和已有桌面。若仍显示锁屏，核对机器与用户名后，由本人在系统登录界面认证。确认原窗口和进度，再决定是否继续。",
+                    "选择运行任务的用户和已有桌面。若仍显示锁屏，核对机器与用户名后，由本人在系统登录界面认证。断开共享后可能重新锁屏，请复查原窗口和进度。",
                 ),
             ],
             Self::Build => [
@@ -130,8 +131,12 @@ pub(super) fn page(open: Signal<bool>) -> impl IntoElement {
                         }
                         steps
                     }))
+                    .child(when(
+                        move || topic.get() == Topic::Connect,
+                        move || screens::panel(open),
+                    ))
                     .child(
-                        text("此页仅提供离线说明。已配对时，返回后请手动刷新申请。")
+                        text("已配对时，返回后请手动刷新申请。")
                             .text_color(move || theme().muted_foreground),
                     ),
             ),

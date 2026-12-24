@@ -971,3 +971,105 @@ fn desktop_help_before_pairing_ignores_links_and_leaves_setup_intact() -> Result
     assert!(wire.requests().is_empty());
     Ok(())
 }
+
+#[test]
+fn desktop_screens_requires_fresh_explicit_confirmation_in_foreground() -> Result<()> {
+    let (mut app, wire) = start_screen(nsh_engine::Root::of::<FirstRun>(), [])?;
+    let help = "查看 Mac 解锁方法";
+    let choose = "选择 devkey-a";
+    let confirm = "确认打开 Screens";
+    app.press(help).unwrap();
+    app.wait_for(choose).unwrap();
+    for reason in ["cancel", "timeout", "background", "topic", "close"] {
+        app.press(choose).unwrap();
+        app.wait_for("text:screens://devkey-a").unwrap();
+        assert!(app.shows(confirm));
+        match reason {
+            "cancel" => app.press("取消连接").unwrap(),
+            "timeout" => app.fast_forward(Duration::from_secs(31)).unwrap(),
+            "background" => background_and_return(&mut app),
+            "topic" => {
+                app.press("打包与签名").unwrap();
+                app.wait_for("核对钥匙串提示").unwrap();
+                assert!(!app.shows(choose) && !app.shows(confirm));
+                app.press("连接原桌面").unwrap();
+            }
+            _ => {
+                app.press("返回并重新核对").unwrap();
+                app.wait_for(help).unwrap();
+                app.press(help).unwrap();
+            }
+        }
+        app.wait_for(choose).unwrap();
+        assert!(!app.shows(confirm), "{reason}");
+        assert!(app.screen().opened_urls().is_empty());
+    }
+    assert!(wire.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn desktop_screens_failure_never_sends_a_fallback_or_uses_an_incoming_link() -> Result<()> {
+    let (mut app, wire) = start_screen(nsh_engine::Root::of::<FirstRun>(), [])?;
+    app.fail_open_urls("screens://devkey-b").unwrap();
+    app.press("查看 Mac 解锁方法").unwrap();
+    app.press("选择 devkey-b").unwrap();
+    app.wait_for("text:screens://devkey-b").unwrap();
+    let code = format!("{MAC}.{}", wire::Identity::load(&[7; 32])?.public());
+    let pair = devkey_protocol::pairing::Pairing::new("watch.example.org", &code, false)?;
+    app.send_url_scheme(&pair.url());
+    app.fast_forward(Duration::from_secs(1)).unwrap();
+    assert!(app.screen().opened_urls().is_empty());
+    app.press("确认打开 Screens").unwrap();
+    app.wait_for("无法打开 Screens。请检查是否已安装，或手动打开受信任的屏幕共享客户端。")
+        .unwrap();
+    app.fast_forward(Duration::from_secs(60)).unwrap();
+    assert_eq!(app.screen().opened_urls(), ["screens://devkey-b"]);
+    assert!(!app.shows("确认打开 Screens") && !app.shows(&pair.summary()));
+    app.press("重新选择连接").unwrap();
+    app.wait_for("选择 devkey-a").unwrap();
+    assert!(wire.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn desktop_screens_only_hands_off_saved_name_and_never_resumes_review() -> Result<()> {
+    let (server, first) = mock_mac_with_hint(
+        MAC,
+        7,
+        None,
+        Duration::ZERO,
+        (0, Duration::ZERO),
+        Some("locked"),
+    )?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<MultiMac>(),
+        [("POST https://watch.example.org/devkey/v2".into(), first)],
+    )?;
+    foreground_request(&server)?;
+    let approve = "允许一次 · 60 秒内开始";
+    app.press("刷新申请").unwrap();
+    app.wait_for(approve).unwrap();
+    assert!(app.screen().opened_urls().is_empty());
+    app.press("查看 Mac 解锁方法").unwrap();
+    app.press("选择 devkey-a").unwrap();
+    app.wait_for("text:screens://devkey-a").unwrap();
+    assert!(!app.shows(approve));
+    assert!(app.screen().opened_urls().is_empty());
+    app.press("确认打开 Screens").unwrap();
+    app.wait_for("已交给系统处理。请在 Screens 核实原桌面，DevKey 无法确认连接或解锁。")
+        .unwrap();
+    background_and_return(&mut app);
+    app.wait_for("选择 devkey-a").unwrap();
+    app.press("返回并重新核对").unwrap();
+    app.wait_for("请重新核对 Mac 和原桌面，手动刷新申请。")
+        .unwrap();
+    assert!(!app.shows(approve));
+    assert_eq!(app.screen().opened_urls(), ["screens://devkey-a"]);
+    assert_eq!(wire.requests().len(), 1);
+    assert_eq!(
+        server.lock().unwrap().0.snapshot()["grants"][0]["state"],
+        "waiting"
+    );
+    Ok(())
+}
