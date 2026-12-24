@@ -51,6 +51,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check | tee "$work/visibility.log"
   grep -Fxq 'test tests::exact_visibility_is_redacted_and_never_claims_signing ... ok' "$work/visibility.log"
+  grep -Fxq 'test signing::tests::concurrent_keychain_fixtures_are_isolated_on_the_same_clock_tick ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::discovery_and_invalid_frames_never_touch_the_keychain ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::console_changes_never_imply_visibility_or_resume_permission ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::only_one_explicit_empty_call_can_run_the_probe ... ok' "$work/visibility.log"

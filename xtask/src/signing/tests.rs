@@ -3,6 +3,7 @@ use super::*;
 use std::{fs, path::PathBuf};
 use std::{
     os::unix::fs::{PermissionsExt, symlink},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -10,11 +11,17 @@ const HASH: &str = "0001020304050607080900010203040506070809";
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = env::temp_dir().join(format!("devkey-selection-{}-{nonce}", std::process::id()));
+        Self::at(SystemTime::now())
+    }
+    fn at(now: SystemTime) -> Self {
+        // Parallel tests can see the same clock tick on macOS.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let nonce = now.duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!(
+            "devkey-selection-{}-{nonce}-{id}",
+            std::process::id()
+        ));
         fs::create_dir(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();
         fs::create_dir(dir.join("repo")).unwrap();
@@ -34,6 +41,26 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn concurrent_keychain_fixtures_are_isolated_on_the_same_clock_tick() {
+    let tick = SystemTime::now();
+    let fixtures = std::thread::scope(|scope| {
+        let workers = (0..8)
+            .map(|_| scope.spawn(|| Fixture::at(tick)))
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let paths = fixtures
+        .iter()
+        .map(|f| f.fake("same.keychain-db"))
+        .collect::<Vec<_>>();
+    drop(fixtures);
+    assert!(paths.iter().all(|path| !path.exists()));
 }
 
 #[test]
