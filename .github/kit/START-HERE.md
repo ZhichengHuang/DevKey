@@ -74,13 +74,13 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 新版 Mac 概览支持「手机查找」。更新手机应用，在已验证的对应连接下用系统相机扫描申请码，再点「刷新并查找申请」。详见 source/docs/bridge.md。插件的 `$devkey:approve-link` 查找 Mac 申请时只核对当前等待的申请，链接不会批准或执行。无法扫码时，可在本人私有对话里明确要求显示查找链接，复制后打开已配对的 iPhone，在对应 Mac 首页点「粘贴申请链接」和「检查链接格式」。确认当前连接后再刷新查找。重新打开同一链接时，已处理的申请若仍保留，手机只显示状态说明。超时表示申请状态未知。请通过「最近决定」或原 Codex 会话核实，勿重复提交。
 
-云端模型列表申请需要另行接入 devkey_cloud。插件 0.17.0 可在提交成功的原私有对话中用 `$devkey:approve-link` 明确要求显示云端模型列表查找链接。复制到 iPhone「独立部署账号设置」中的「粘贴模型列表查找链接」，在原账号下核对后再决定。详见 source/deploy/grant/README.md。
+云端模型列表申请需要另行接入 devkey_cloud。插件 0.18.0 可在提交成功的原私有对话中用 `$devkey:approve-link` 明确要求显示云端模型列表查找链接。复制到 iPhone「独立部署账号设置」中的「粘贴模型列表查找链接」，在原账号下核对后再决定。详见 source/deploy/grant/README.md。
 
 新版插件的 `$devkey:gateway` 用于查询另行接入的本机测试池。独立客户端的配置、公开标记及本次获批读取回执见 source/deploy/grant/README.md。新网关只在已启用的测试来源池模式开放 /healthz，旧网关可能不支持。
 
 尚未安装手机应用时，可在 Codex 选择 `$devkey:app`。在单独核验的 Mac 工具包目录中运行 `./devkey-tunnel app --qr` 也可扫码查看公开指南。实际签名、安装请按 source/docs/apple.md 操作。
 
-如从旧版升级，先结束原任务并确认网络恢复。同步更新 Mac 服务与 MCP 辅助程序，重新生成并合并 codex-config，更新插件至 0.17.0 或合并新版项目说明，重启 Codex。按 source/docs/codex.md 核对空闲连接上的 requestGuard 和结束后的 get_status.finishId。可在包根运行 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager proposals::，验证四个入口、跨连接拒绝、失败预检和只读回执。
+如从旧版升级，先结束原任务并确认网络恢复。同步更新 Mac 服务与 MCP 辅助程序，重新生成并合并 codex-config，更新插件至 0.18.0 或合并新版项目说明，重启 Codex。按 source/docs/codex.md 核对空闲连接上的 requestGuard 和结束后的 get_status.finishId。可在包根运行 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager proposals::，验证四个入口、跨连接拒绝、失败预检和只读回执。
 
 在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，确认 get_deployment 中的 bindingChecked 为 true。旧的 mcp 入口未绑定，仅建议用于只读诊断。预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
 
@@ -284,6 +284,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 xtask 查询身份和解析 iPhone 描述文件各限 30 秒。所选钥匙串在查询结束时已锁定会停止打包。按 source/docs/apple.md 的「签名时卡住或失败」检查后再启动新构建。
 
+打包中断时，按 source/docs/apple.md 的「一次排查锁屏和打包中断」同时核对控制台、独立钥匙串和签名身份。仅在需要 Codex 检查时另行配置 devkey_build。
+
 要核对已解锁的指定钥匙串中是否有唯一匹配的有效签名身份，请按 source/docs/apple.md 的「检查指定签名身份」运行 devkey-signing-check mac 或 ios。该命令不签名。
 
 排查锁屏期间签名中断时，先在目标 Mac 的私人终端运行同版本工具包中的 `./devkey-lock-check observe-signing 10`，根据提示由本人锁屏，约 15 秒后解锁原会话。工具只比较三个时点的文件锁定状态。选择独立文件和解释读数请见 source/docs/remote-desktop.md。
@@ -368,7 +370,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## Apple Silicon 命令行工具包
 
-同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check、devkey-signing-check 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。八个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
+同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check、devkey-signing-check 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。九个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
 
 ## 独立的文本流测试
 

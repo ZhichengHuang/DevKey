@@ -28,6 +28,8 @@ iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphon
 
 跨 Mac 做 UI 测试时可[仅查询各自的锁屏信号](docs/remote-desktop.md#跨-mac-测试只查锁屏)。使用 `./devkey-lock-check screen-status`，或为 Codex 启用 `mcp --screen-only`，无需读取钥匙串状态。等待另一台 Mac 解锁时，可选用 [mcp --screen-watch](docs/remote-desktop.md#在两次查询之间观察锁屏) 了解两次查询间是否观察到锁屏。
 
+打包中断后，可用 [devkey-signing-check diagnose mac 或 ios](docs/apple.md#一次排查锁屏和打包中断) 在同一次检查中区分桌面锁屏、独立钥匙串锁定和签名身份不可见，也可由本机 Codex 单次检查。
+
 延迟一段时间后才打包失败时，可用 [signing-policy 查看独立钥匙串的睡眠和超时锁定设置](docs/apple.md#检查签名钥匙串的自动锁定设置)。要查明打包时哪个钥匙串处于锁定状态，可在构建机运行 [`./devkey-lock-check observe-signing 10`](docs/remote-desktop.md#比较锁屏前后的签名钥匙串)，对比锁屏前、锁屏期间和返回原会话后的读数。若独立钥匙串已解锁，还可用 [devkey-signing-check](docs/apple.md#检查指定签名身份) 核对所选签名身份是否唯一可见。
 
 要让 Codex 在锁屏期间继续运行，可在 Mac 的「接入设置 → 锁屏期间继续开发」[保持唤醒 15 分钟或 1 小时](docs/paired.md#限时保持唤醒)。默认关闭。开启后仍可锁屏和熄屏，预览模式也会实际影响 Mac 的空闲睡眠和耗电。它不会延长审批或测试权限。
@@ -56,7 +58,7 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 打包被独立签名钥匙串锁定打断时，可[让 Codex 等候本人解锁](docs/apple.md#等待独立签名钥匙串解锁)，无需反复查询。桌面锁屏请另按[远程连接步骤](docs/remote-desktop.md#连接并解锁)进入原会话。
 
-插件 0.17.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
+插件 0.18.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
 
 在独立部署的账号页，iPhone 切到后台丢失回执时，可在原登录下[找回未领取的模型列表授权](deploy/grant/README.md#找回未领取的模型列表授权)，逐笔核对并确认撤回。也可以单独[找回未领取的计费批准](deploy/grant/REVIEWED.md#找回未领取的计费批准)。已被客户端领取的令牌或计费申请不能在这里撤销。
 

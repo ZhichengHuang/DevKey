@@ -109,6 +109,14 @@ fn main()->Result<()> {
     # and metadata stub. Never offer an alternate executable path in production.
     examples = tmp / "examples"
     examples.mkdir()
+    (examples / "support").mkdir()
+    shutil.copyfile(checkout / "xtask/examples/support/build_status.rs", examples / "support/build_status.rs")
+    # The fixture is Linux-only. Replace just the console sensor with an
+    # explicit stable lock signal. Its private session ID must never escape.
+    (tmp.parent / "devkey").mkdir()
+    (tmp.parent / "devkey/console.rs").write_text(
+        "pub(super) fn current(_: u32) -> Option<(u32, bool)> { Some((483713, true)) }"
+    )
     probe = "devkey-signing-check.rs"
     text = (checkout / "xtask/examples" / probe).read_text()
     guard = 'cfg!(all(target_os = "macos", target_arch = "aarch64"))'
@@ -139,28 +147,60 @@ def check_probe(exe, tmp):
         ("chain-bad-label", "mac", "unlocked", "invalidLabel"),
         ("chain-unselected", "mac", "notSelected", "notChecked"),
     ]
-    for case, target, state, outcome in cases:
-        base = tmp / "probe" / case
-        base.mkdir(parents=True)
-        keychain = base / "PRIVATE_TEST_keys with spaces.keychain-db"
-        keychain.write_bytes(b"fixture")
-        keychain.chmod(0o600)
-        label = LABEL if target == "ios" else "Developer ID Application: PRIVATE_TEST"
-        env = dict(PATH="/usr/bin:/bin", HOME=str(base), TRIAL=str(base), TARGET=UDID,
-                   CORE=CORE, BUNDLE=BUNDLE, LABEL=label)
-        if case != "chain-unselected":
-            env["DEVKEY_SIGNING_KEYCHAIN"] = str(keychain)
-        env[f"DEVKEY_{target.upper()}_IDENTITY"] = "bad" if case == "chain-bad-label" else label
-        result = subprocess.run([probe, target], cwd=base, env=env, input=b"", capture_output=True, timeout=12)
-        assert not result.stderr and result.returncode == (0 if outcome == "visible" else 2), case
-        assert json.loads(result.stdout) == {
-            "signingKeychain": state, "identity": outcome, "signingTested": False
-        }, case
-        assert b"PRIVATE" not in result.stdout and not (base / "events").exists(), case
-        seen = (base / "queries").read_text().splitlines() if (base / "queries").exists() else []
-        assert seen == (["find-identity"] if state == "unlocked" and outcome != "invalidLabel"
-                        or case == "chain-query-lock" else []), case
+    for mode in ["probe", "diagnose", "mcp"]:
+        extra = [("chain-file-replaced", "mac", "invalid", "notChecked")] if mode == "mcp" else []
+        for case, target, state, outcome in cases + extra:
+            base = tmp / mode / case
+            base.mkdir(parents=True)
+            keychain = base / "PRIVATE_TEST_keys with spaces.keychain-db"
+            keychain.write_bytes(b"fixture")
+            keychain.chmod(0o600)
+            label = LABEL if target == "ios" else "Developer ID Application: PRIVATE_TEST"
+            env = dict(PATH="/usr/bin:/bin", HOME=str(base), TRIAL=str(base), TARGET=UDID,
+                       CORE=CORE, BUNDLE=BUNDLE, LABEL=label)
+            if case != "chain-unselected":
+                env["DEVKEY_SIGNING_KEYCHAIN"] = str(keychain)
+            env[f"DEVKEY_{target.upper()}_IDENTITY"] = "bad" if case == "chain-bad-label" else label
+            expected = dict(signingKeychain=state, identity=outcome, signingTested=False)
+            if mode != "probe":
+                expected.update(target=target, screen="locked", resumeAllowed=False, uiTested=False)
+            if mode == "mcp":
+                def request(n, method, **params):
+                    return json.dumps(dict(jsonrpc="2.0", id=n, method=method, params=params)) + "\n"
+
+                def call(n, **args):
+                    return request(n, "tools/call", name="get_build_signing_status", arguments=args)
+
+                with subprocess.Popen([probe, mode, target], cwd=base, env=env, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                    proc.stdin.write(request(1, "initialize"))
+                    proc.stdin.flush()
+                    assert select.select([proc.stdout], [], [], 6)[0]
+                    init = proc.stdout.readline()
+                    assert "PRIVATE" not in init and json.loads(init)["id"] == 1
+                    assert not (base / "queries").exists()
+                    if case == "chain-file-replaced":
+                        keychain.rename(base / "original")
+                        keychain.write_bytes(b"replacement")
+                        keychain.chmod(0o600)
+                    output, errors = proc.communicate(call(2, path="PRIVATE") + call(3) + call(4), timeout=12)
+                    assert proc.returncode == 0 and not errors
+                    assert "PRIVATE" not in output and "483713" not in output
+                    bad, good, replay = [json.loads(row)["result"] for row in output.splitlines()]
+                    assert bad["isError"] and not good["isError"] and replay["isError"]
+                    assert json.loads(good["content"][0]["text"]) == good["structuredContent"] == expected, case
+            else:
+                args = [probe, target] if mode == "probe" else [probe, mode, target]
+                result = subprocess.run(args, cwd=base, env=env, input=b"", capture_output=True, timeout=12)
+                assert not result.stderr and result.returncode == (0 if mode == "probe" and outcome == "visible" else 2), case
+                assert json.loads(result.stdout) == expected, case
+                assert b"PRIVATE" not in result.stdout and b"483713" not in result.stdout
+            assert not (base / "events").exists(), case
+            seen = (base / "queries").read_text().splitlines() if (base / "queries").exists() else []
+            assert seen == (["find-identity"] if state == "unlocked" and outcome != "invalidLabel"
+                            or case == "chain-query-lock" else []), case
     print("Verified 11 isolated signing visibility cases without codesign.")
+    print("Verified 23 combined CLI and MCP diagnostics under a simulated lock without signing.")
 
 
 QUERY_FAILURES = {

@@ -1,9 +1,9 @@
 ---
 name: devkey
-description: 用户明确指定 DevKey 时，按需用 devkey_screen_a 或 devkey_screen_b 查询对应的锁屏信号，通过 devkey_signing_policy 核对签名钥匙串的自动锁定设置，用独立配置的 devkey_desktop 只读检查签名钥匙串或排查本机桌面中断，或通过已绑定的本地 devkey MCP 检查 Mac 权限和 iPhone 审批，按请求处理允许的服务重启、VPN、DNS、代理测试与恢复或模型列表。不要为一般开发任务主动申请权限。
+description: 用户明确指定 DevKey 时，按需用 devkey_screen_a 或 devkey_screen_b 查询对应的锁屏信号，用 devkey_build 排查打包中断，通过 devkey_signing_policy 核对签名钥匙串的自动锁定设置，用独立配置的 devkey_desktop 只读检查签名钥匙串或排查本机桌面中断，或通过已绑定的本地 devkey MCP 检查 Mac 权限和 iPhone 审批，按请求处理允许的服务重启、VPN、DNS、代理测试与恢复或模型列表。不要为一般开发任务主动申请权限。
 ---
 
-只使用用户已经独立配置的服务。仅查锁屏时使用 devkey_screen_a 或 devkey_screen_b。用户明确要求同时检查本机钥匙串状态时才使用 devkey_desktop。核对签名钥匙串自动锁定设置时仅用 devkey_signing_policy。上述工具只读，无需连接审批服务。其余操作只使用已绑定的 devkey 服务。若未连接，请说明需要先按 DevKey 安装说明核对本机绑定。不要安装服务、修改配置或通过 shell 模拟工具。只读请求不得发起申请、执行操作、更改或结束任务。
+只使用用户已经独立配置的服务。仅查锁屏时使用 devkey_screen_a 或 devkey_screen_b。用户明确要求同时检查本机钥匙串状态时才使用 devkey_desktop。核对签名钥匙串自动锁定设置时仅用 devkey_signing_policy。用户明确请求合并检查桌面、签名文件和身份时使用 devkey_build。上述工具只读，无需连接审批服务。其余操作只使用已绑定的 devkey 服务。若未连接，请说明需要先按 DevKey 安装说明核对本机绑定。不要安装服务、修改配置或通过 shell 模拟工具。只读请求不得发起申请、执行操作、更改或结束任务。
 
 ## 使用本机 DevKey
 
@@ -18,6 +18,8 @@ description: 用户明确指定 DevKey 时，按需用 devkey_screen_a 或 devke
 ### 桌面中断
 
 用户明确要求检查独立签名钥匙串时，仅用已启用的 devkey_desktop 的 get_signing_keychain_status，参数为空对象。不传路径、身份或凭据。若工具缺失或 signingKeychain 不是 unlocked，暂停依赖该钥匙串的步骤。请用户在构建账户中核对文件和锁定状态。不得改用默认钥匙串或请求自动解锁。unlocked 只说明该文件报告已解锁，不能确认项目实际选择了它、签名可用或已获得发布许可。
+
+用户明确要求一次排查锁屏与打包中断时，只向已配置的 devkey_build 调用一次 get_build_signing_status，参数为空对象。先核对返回的 target，分别说明 screen、signingKeychain 和 identity。unknown 或 notChecked 保持未知。visible 不能证明私钥可用。不要自动重连、恢复输入、签名、重试构建或发布，不要求用户提供身份名称、路径或密码。
 
 用户明确要求核对签名钥匙串自动锁定设置时，只调用已启用的 devkey_signing_policy 的 get_signing_keychain_policy 一次，参数为空对象。policyChecked 为 false 时将设置报告为未知。电脑睡眠与桌面锁屏分开判断，超时秒数不表示剩余时间。不自动改变设置、解锁或恢复签名。
 

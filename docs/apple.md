@@ -176,9 +176,52 @@ env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
 | identity 为 timedOut 或 unavailable | 查询超时或未能确定结果。检查构建进程所在的登录会话和系统提示 |
 | identity 为 visible | 系统在该文件中列出一个名称完全匹配的有效身份。若仍无法打包，检查私钥访问提示、签名配置和构建账户 |
 
-仅 `unlocked` 与 `visible` 同时出现时返回 0。检查未通过返回 2，不支持的系统、用户或参数返回 1。跳过或丢弃查询时 identity 为 notChecked。只在指定文件报告 unlocked 时运行系统的 `security find-identity -v -p codesigning` 并附加该文件路径，限制查询为 30 秒，前后复核文件及锁定状态。输出不含名称、指纹和路径。查询不执行签名或解锁，`signingTested` 始终为 false。不能凭报告确认私钥可无交互使用、证书与描述文件匹配或应用可以发布。命令独立于 MCP 和手机审批。检查结束后清除仅为本次检查临时设置的变量。
+仅 `unlocked` 与 `visible` 同时出现时返回 0。检查未通过返回 2，不支持的系统、用户或参数返回 1。跳过或丢弃查询时 identity 为 notChecked。只在指定文件报告 unlocked 时运行系统的 `security find-identity -v -p codesigning` 并附加该文件路径，限制查询为 30 秒，前后复核文件及锁定状态。输出不含名称、指纹和路径。查询不执行签名或解锁，`signingTested` 始终为 false。不能凭报告确认私钥可无交互使用、证书与描述文件匹配或应用可以发布。上述两条命令不启动 MCP，也不发起手机审批。检查结束后清除仅为本次检查临时设置的变量。
 
 从源码独立编译可执行 `cargo build --locked --manifest-path xtask/Cargo.toml --example devkey-signing-check`，默认产物为 `xtask/target/debug/examples/devkey-signing-check`。安装时单独放到受信工具目录。升级前核对同提交构件及摘要并替换旧文件，卸载时移除该可执行文件和相关脚本调用即可，无后台服务或账号数据。
+
+### 一次排查锁屏和打包中断
+
+在实际打包的 Mac 上，使用构建账户并沿用上文的独立钥匙串和身份变量。先暂停自动输入、截图和录制。选择一条命令，mac 表示打包 Mac 应用，ios 表示在这台 Mac 上打包 iPhone 应用。
+
+```sh
+./devkey-signing-check diagnose mac
+./devkey-signing-check diagnose ios
+```
+
+例如，下面的结果说明目标 Mac 报告了锁屏信号，但构建账户的独立钥匙串仍已解锁，且能找到一个匹配身份。
+
+```json
+{"target":"mac","screen":"locked","signingKeychain":"unlocked","identity":"visible","signingTested":false,"uiTested":false,"resumeAllowed":false}
+```
+
+| 读数 | 本人下一步核对 |
+| --- | --- |
+| screen 为 locked | 若需要操作桌面，回到该 Mac 的原登录会话完成系统认证。另查签名日志是否有私钥交互提示 |
+| screen 为 unknown | 无法读取属于构建用户的控制台，或两次采样不同。不要使用其他账户的桌面代替 |
+| signingKeychain 为 locked | 签名文件已锁定。即使 screen 为 noLockSignal，也需本人单独检查文件 |
+| identity 为 notChecked | 这次没有可靠的身份列表。先检查文件状态，不能据此推断证书丢失 |
+| 文件已解锁但身份不可见 | 按上表区分名称错误、缺少身份、重名和系统查询失败 |
+
+查询前后各采一次控制台信号，无法发现采样之间的短暂变化。noLockSignal 仅表示两次均未见锁屏标志。同一用户的控制台会话变化会使屏幕读数失效，独立文件的检查结果单独报告。只查询指定文件，系统仍可能显示提示。不读取屏幕内容或默认钥匙串。
+
+diagnose 仅在 noLockSignal、unlocked 和 visible 同时出现时返回 0。其他报告返回 2，参数或平台不符返回 1。退出码不会授权恢复。需要单独检查后台打包的签名身份，继续用原有 mac 或 ios 命令，避免把桌面状态作为后台签名的前置条件。
+
+**从 Codex 发起一次检查**。在可信的本地 Codex 配置中填写工具的绝对路径。从具有相应环境变量的构建终端启动 Codex。若不希望 Codex 进程继承身份名称和私有路径，直接在独立终端运行上面的命令，只共享脱敏结果。
+
+```toml
+[mcp_servers.devkey_build]
+command = "/Users/you/Tools/DevKey/devkey-signing-check"
+args = ["mcp", "mac"]
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN", "DEVKEY_MAC_IDENTITY"]
+tool_timeout_sec = 45
+```
+
+检查 iPhone 构建时把 mac 改为 ios，同时将 DEVKEY_MAC_IDENTITY 改为 DEVKEY_IOS_IDENTITY。用完移除这段配置并重启 Codex。不要设置任何密码变量。
+
+> 只用 devkey_build 的 get_build_signing_status 检查一次，参数为空对象。报告打包目标、Mac 屏幕信号、签名文件状态和身份可见性。不要自动解锁、重启连接、重试打包或发布。
+
+该服务只用本地标准输入输出。启动时固定文件和身份，每个进程至多执行一次有效请求。再次调用会拒绝，超时或断开后请核对原会话。重新连接会启动新进程，不是全局次数限制。报告不含用户名、会话编号、文件路径、身份名称或证书指纹。
 
 ### 签名时卡住或失败
 

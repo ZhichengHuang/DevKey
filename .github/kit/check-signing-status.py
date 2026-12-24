@@ -41,6 +41,13 @@ def check_probe(env, state):
             "identity": "missing" if state == "unlocked" else "notChecked",
             "signingTested": False,
         }
+        combined = subprocess.run([probe, "diagnose", target], env=inputs, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=40)
+        assert combined.returncode == 2 and not combined.stderr and b"PRIVATE" not in combined.stdout
+        report = json.loads(combined.stdout)
+        assert report["screen"] in ("unknown", "locked", "noLockSignal")
+        assert report == dict(json.loads(result.stdout), target=target, screen=report["screen"],
+                              uiTested=False, resumeAllowed=False)
     print("Verified archived signing visibility on Mac for", state)
 
 
@@ -127,6 +134,9 @@ def check_codex(path, expected):
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
     subprocess.run([sys.executable, "-I", script, observer, "--codex", "--signing-policy"], env=env,
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
+    for flag in ["--build-mac", "--build-ios"]:
+        subprocess.run([sys.executable, "-I", script, probe, "--codex", flag], env=env,
+                       stdin=subprocess.DEVNULL, check=True, timeout=75)
     assert settings() == before, "observer changed default or search list"
 
 
@@ -159,7 +169,8 @@ def check_wait(path, release):
     print("Verified timeout and owner-driven signing keychain wait via archived CLI and Codex.")
 
 
-for args in [[], ["mac", "PRIVATE_CANARY"], ["ios", "PRIVATE_CANARY"], ["PRIVATE_CANARY"]]:
+for args in [[], ["mcp"], ["diagnose"], ["mcp", "mac", "PRIVATE_CANARY"],
+             ["diagnose", "ios", "PRIVATE_CANARY"], ["mcp", "PRIVATE_CANARY"], ["mac", "PRIVATE_CANARY"], ["ios", "PRIVATE_CANARY"], ["PRIVATE_CANARY"]]:
     result = subprocess.run([probe, *args], env=environment, input=b"", capture_output=True, timeout=5)
     assert result.returncode == 1 and not result.stdout
     assert b"--help" in result.stderr and b"PRIVATE_CANARY" not in result.stderr

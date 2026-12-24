@@ -75,6 +75,9 @@ grep -Fxq 'test preview::signature_must_have_one_matching_identifier_and_one_adh
 cargo build --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-lock-check --example devkey-paired-check
 cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check | tee "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test tests::skip_lookup_on_unsafe_files_or_bad_labels_and_discard_stale_results ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test build_status::tests::discovery_and_invalid_frames_never_touch_the_keychain ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test build_status::tests::console_changes_never_imply_visibility_or_resume_permission ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test build_status::tests::only_one_explicit_empty_call_can_run_the_probe ... ok' "$RUNNER_TEMP/visibility.log"
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check
 tools=(devkey-signing-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
 for tool in "${tools[@]}"; do

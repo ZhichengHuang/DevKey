@@ -14,11 +14,14 @@ signing = "--signing" in sys.argv[2:]
 watch = "--screen-watch" in sys.argv[2:]
 screen = "--screen-only" in sys.argv[2:] or watch
 flag = "--screen-watch" if watch else "--screen-only"
-assert sum([screen, signing, policy]) <= 1
+build = "mac" if "--build-mac" in sys.argv[2:] else "ios" if "--build-ios" in sys.argv[2:] else None
+assert sum([screen, signing, policy, bool(build)]) <= 1
 reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
 server = "devkey_screen_a" if screen else "devkey_desktop"
+if build:
+    server = "devkey_build"
 signal.alarm(60)
 fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
 def check_screen(data, first=True):
@@ -40,6 +43,13 @@ with fixture() as root:
     env = dict(HOME=os.environ["HOME"] if mac else str(root),
                PATH=os.environ["PATH"], CODEX_HOME=str(home), NO_COLOR="1")
     args = ["mcp"]
+    allowed = ["DEVKEY_SIGNING_KEYCHAIN"]
+    if build:
+        args.append(build)
+        env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
+        var = f"DEVKEY_{build.upper()}_IDENTITY"
+        env[var] = "Apple Development: PRIVATE_CANARY"
+        allowed.append(var)
     if signing or policy:
         args.append("--signing-policy" if policy else "--signing-keychain")
         env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
@@ -58,7 +68,7 @@ supports_websockets = false
 [mcp_servers.{server}]
 command = {json.dumps(str(tool))}
 args = {json.dumps(args)}
-env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
+env_vars = {json.dumps(allowed)}
 tool_timeout_sec = 315
 ''')
         if screen:
@@ -107,12 +117,34 @@ tool_timeout_sec = 315
                                                       approvalPolicy="never"))["thread"]["id"]
             else:
                 init = rpc(1, "initialize", dict(clientInfo=info, capabilities={}, protocolVersion="2025-06-18"))
-                assert init["serverInfo"]["name"] == "devkey-desktop"
+                assert init["serverInfo"]["name"] == ("devkey-signing-check" if build else "devkey-desktop")
                 rpc(None, "notifications/initialized", {})
                 tools = {item["name"]: item for item in rpc(2, "tools/list", {})["tools"]}
             signing_tool = "get_signing_keychain_status"
             signing_wait = "wait_for_signing_keychain"
             policy_tool = "get_signing_keychain_policy"
+            if build:
+                probe = "get_build_signing_status"
+                assert set(tools) == {probe}
+                assert tools[probe]["annotations"]["readOnlyHint"] is True
+                assert tools[probe]["inputSchema"]["additionalProperties"] is False
+                assert call(40, probe, {"path": "PRIVATE_CANARY"})["isError"]
+                assert call(41, probe, {"target": "ios"})["isError"]
+                check = call(42, probe, {})
+                assert not check.get("isError")
+                expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
+                report = json.loads(check["content"][0]["text"])
+                assert report["screen"] in ("locked", "noLockSignal", "unknown")
+                assert report == {
+                    "target": build, "screen": report["screen"], "signingKeychain": expected,
+                    "identity": "missing" if expected == "unlocked" else "notChecked",
+                    "signingTested": False, "uiTested": False, "resumeAllowed": False}
+                if not codex or check.get("structuredContent") is not None:
+                    assert report == check["structuredContent"]
+                assert call(43, probe, {})["isError"]
+                print("Verified combined signing diagnosis and no replay", build, expected,
+                      "via Codex" if codex else "via stdio")
+                sys.exit(0)
             if policy:
                 assert set(tools) == {policy_tool}
                 assert tools[policy_tool]["annotations"]["readOnlyHint"] is True

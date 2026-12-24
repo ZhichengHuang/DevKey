@@ -1,8 +1,13 @@
-//! Standalone, opt-in visibility check for one build identity. No IPC, codesign,
+//! Standalone, opt-in visibility check for one build identity. No network, codesign,
 //! profile, default search list, password input or commands supplied by callers.
 #[allow(dead_code)]
 #[path = "../src/signing.rs"]
 mod signing;
+
+#[path = "support/build_status.rs"]
+mod build_status;
+#[path = "../../devkey/console.rs"]
+mod console;
 
 use anyhow::Result;
 use serde::Serialize;
@@ -12,6 +17,8 @@ use std::{env, process::ExitCode};
 const HELP: &str = "DevKey · 检查指定钥匙串中的签名身份
 ./devkey-signing-check mac  使用 DEVKEY_MAC_IDENTITY
 ./devkey-signing-check ios  使用 DEVKEY_IOS_IDENTITY
+./devkey-signing-check diagnose mac  同一次检查桌面锁屏信号、独立钥匙串和签名身份。iOS 请改用 diagnose ios。
+./devkey-signing-check mcp mac  为本机 Codex 提供一次独立检查。iOS 请改用 mcp ios。
 请在构建账户中指定 DEVKEY_SIGNING_KEYCHAIN 的绝对路径和完整身份名称。
 只检查有效身份是否唯一匹配，不执行签名或解锁。不会输出名称、证书指纹或文件路径。";
 
@@ -104,30 +111,45 @@ fn probe(
     Report::new(after, visibility)
 }
 
-fn check(target: &str, variable: &str) -> Report {
-    let Ok(chain) = Keychain::from_env(None) else {
-        return Report::new(State::Invalid, Visibility::NotChecked);
-    };
-    let label = env::var(variable).unwrap_or_default();
-    probe(
-        target,
-        &label,
-        || chain.inspect().unwrap_or(State::Invalid),
-        |name| chain.identity(name),
-    )
+// Pin the operator's selection before reading any input from an MCP client.
+// Subsequent calls cannot resolve a replacement file or supply a new label.
+struct Selection {
+    target: &'static str,
+    chain: Option<Keychain>,
+    label: String,
+}
+
+impl Selection {
+    fn check(&self) -> Report {
+        let Some(chain) = &self.chain else {
+            return Report::new(State::Invalid, Visibility::NotChecked);
+        };
+        probe(
+            self.target,
+            &self.label,
+            || chain.inspect().unwrap_or(State::Invalid),
+            |name| chain.identity(name),
+        )
+    }
+
+    fn diagnose(&self, uid: u32) -> serde_json::Value {
+        build_status::snapshot(self.target, || console::current(uid), || self.check())
+    }
 }
 
 fn main() -> ExitCode {
-    let args = env::args_os().skip(1).take(2).collect::<Vec<_>>();
-    let target = match args.as_slice() {
-        [arg] => arg.to_str(),
-        _ => None,
-    };
-    let (target, variable) = match target {
-        Some("--help") => {
+    let args = env::args_os().skip(1).take(3).collect::<Vec<_>>();
+    let (mode, target) = match args.as_slice() {
+        [arg] if arg == "--help" => {
             println!("{HELP}");
             return ExitCode::SUCCESS;
         }
+        [arg] => ("check", arg.to_str()),
+        [mode, arg] if mode == "diagnose" => ("diagnose", arg.to_str()),
+        [mode, arg] if mode == "mcp" => ("mcp", arg.to_str()),
+        _ => ("", None),
+    };
+    let (target, variable) = match target {
         Some("mac") => ("mac", "DEVKEY_MAC_IDENTITY"),
         Some("ios") => ("ios", "DEVKEY_IOS_IDENTITY"),
         _ => {
@@ -143,12 +165,36 @@ fn main() -> ExitCode {
         eprintln!("请使用 Apple Silicon Mac 的普通构建账户运行，不要使用 sudo。");
         return ExitCode::FAILURE;
     }
-    let report = check(target, variable);
-    println!(
-        "{}",
-        serde_json::to_value(&report).expect("fixed signing report")
-    );
-    if report.success() {
+    let selected = Selection {
+        target,
+        chain: Keychain::from_env(None).ok(),
+        label: env::var(variable).unwrap_or_default(),
+    };
+    let passed = if mode == "mcp" {
+        return match build_status::serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+            target,
+            || selected.diagnose(uid),
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    } else if mode == "diagnose" {
+        let report = selected.diagnose(uid);
+        println!("{report}");
+        report["screen"] == "noLockSignal"
+            && report["identity"] == "visible"
+            && report["signingKeychain"] == "unlocked"
+    } else {
+        let report = selected.check();
+        println!(
+            "{}",
+            serde_json::to_value(&report).expect("fixed signing report")
+        );
+        report.success()
+    };
+    if passed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
