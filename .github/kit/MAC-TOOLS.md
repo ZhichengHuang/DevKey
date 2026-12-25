@@ -5,14 +5,14 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-paired-check; do
+for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-ui-rehearse devkey-paired-check; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-十份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+十一份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
 - devkey-grant-check 用于核对 ShipKey 短期令牌。按 GATEWAY.md 使用 --request 逐个检查方法、服务路径和来源范围，结果不触发调用。
 - devkey-signing-check 可[检查指定签名身份](#检查指定签名身份)，只对选定的已解锁文件查询，不执行签名。
@@ -33,7 +33,7 @@ done
 - devkey-review 用于手机批准后导出指定的账号包副本，见 REVIEW.md。同一发布公钥的多个站点可以用 inbox 生成离线待审清单，逐笔核对和签名。选用 GitHub Actions 身份验证时请按 OIDC.md 另建目录。模板 devkey-export.yml.example 默认未启用。export-oidc 和 stage-worker 会在批准后临时监听本机回环端口。只有按 OIDC.md 新建 init-stage 规则、由手机专门批准并提供签发权限的 stage-worker 可以申请临时令牌，写入一个隔离的 Cloudflare Worker 候选版本。停机、升级或卸载前请运行 stage-pending 查未决项。按 OIDC.md 用 stage-audit 只读比对，人工核对后用 stage-revoke 撤销指定临时令牌，再查 stage-status。请勿把令牌值当作 ID。
 - 各工具的使用说明保留源码版相对链接。可在完整包 source 目录查看对应文档，或按 REVISION 打开 https://github.com/ZhichengHuang/DevKey 中同一提交。委托第三方管理网关时请另行核实其数据及费用政策。
 
-升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，先核实隧道登录项已经移除，再删除工具目录中的十个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
+升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，先核实隧道登录项已经移除，再删除工具目录中的十一个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
 
 
 ## 检查测试中断
@@ -60,6 +60,12 @@ tool_timeout_sec = 315
 ```
 
 先暂停自动输入和录制。用 get_desktop_status 传空对象检查本机。仅在 locked 时，在同一连接用 wait_for_lock_clear 传 `{"seconds":120}`，支持 10 至 300 秒。由本人通过屏幕共享解锁。超时、取消或会话变化时保持暂停，解锁后先人工核对原窗口。工具不负责停止其他进程或恢复输入。
+
+### 在 UI 测试的每一步前后检查
+
+保留同一目录的 devkey-lock-check 与 devkey-ui-rehearse。运行 `./devkey-ui-rehearse local`，仅在本机等待 20 个空步骤。首次演练保持桌面可见。再次演练时看到 completed 后由本人锁屏至少 5 秒并正常登录，核对演练已停止。退出码 2 表示未通过检查。completed 只计入已完成事后核对的步骤。演练不操作应用、不解锁，也不会阻止其他进程输入。
+
+双机模式 pair 需要预先核对本人管理的受限 SSH 别名 devkey-ui-b 和 B 上固定的 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch` 命令。先看完整预览包的 source/integrations/ui-checkpoints/README.md。未配置请继续在两端各自使用 local。
 
 ### 跨 Mac 等待时观察本机锁屏
 

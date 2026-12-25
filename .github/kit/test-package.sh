@@ -1047,6 +1047,8 @@ PYTHON
   grep -Fxq 'test preview::signature_must_have_one_matching_identifier_and_one_adhoc_marker ... ok' "$work/paired-tool.log"
   cargo build --locked --offline --manifest-path devkey/Cargo.toml --example devkey-lock-check --example devkey-paired-check
   python3 -I .github/kit/check-lock-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
+  cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --example devkey-ui-rehearse
+  bash .github/kit/check-ui-checkpoints.sh "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --signing-policy
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex --signing-policy

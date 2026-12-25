@@ -1,0 +1,240 @@
+use Reason::*;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    io,
+    path::Path,
+    process::Stdio,
+    time::{Duration, SystemTime},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    time::{Instant, timeout},
+};
+
+const PROTOCOL: &str = "2025-06-18";
+const MAX_LINE: u64 = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Locked,
+    PreviouslyLocked,
+    Unknown,
+    CoverageLost,
+    Unavailable,
+    Disconnected,
+    InvalidReply,
+    Timeout,
+}
+
+/// One dedicated, trusted devkey-lock-check mcp --screen-watch connection.
+/// Treat transport and executable authentication as operator responsibilities.
+pub struct Observer {
+    reader: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
+    writer: Box<dyn AsyncWrite + Send + Unpin>,
+    child: Option<Child>,
+    id: u64,
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply<T> {
+    jsonrpc: String,
+    id: u64,
+    result: T,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Output {
+    is_error: bool,
+    content: [Text; 1],
+    structured_content: Option<Snapshot>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Text {
+    r#type: String,
+    text: String,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Snapshot {
+    screen: String,
+    interval: String,
+    lock_observed: bool,
+    ui_tested: bool,
+    resume_allowed: bool,
+}
+
+impl Output {
+    fn verify(self, initial: bool) -> Result<(), Reason> {
+        if self.is_error {
+            return Err(Unavailable);
+        }
+        let snap = self.structured_content.ok_or(InvalidReply)?;
+        let [text] = self.content;
+        if text.r#type != "text"
+            || snap.ui_tested
+            || snap.resume_allowed
+            || serde_json::from_str::<Snapshot>(&text.text).map_err(|_| InvalidReply)? != snap
+        {
+            return Err(InvalidReply);
+        }
+        let expected = if initial { "firstCheck" } else { "sampled" };
+        match snap.screen.as_str() {
+            "locked" => Err(Locked),
+            "unknown" => Err(Unknown),
+            "noLockSignal" if snap.lock_observed => Err(PreviouslyLocked),
+            "noLockSignal" if snap.interval == expected => Ok(()),
+            "noLockSignal" => Err(CoverageLost),
+            _ => Err(InvalidReply),
+        }
+    }
+}
+
+impl Observer {
+    /// Spawn the previously verified local helper, without a shell or inherited
+    /// secrets. Requires the absolute path selected by the operator.
+    pub fn local(helper: &Path) -> io::Result<Self> {
+        if !helper.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let process = Command::new(helper)
+            .args(["mcp", "--screen-watch"])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        Self::from_child(process)
+    }
+
+    /// Take ownership of a fresh dedicated observer child with piped stdio.
+    /// This is for an already configured transport to the other test Mac.
+    /// On failure or drop, terminate that child, never the UI test target.
+    pub fn from_child(mut process: Child) -> io::Result<Self> {
+        let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
+            let _ = process.start_kill();
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let mut obs = Self::streams(output, input);
+        obs.child = Some(process);
+        Ok(obs)
+    }
+
+    fn streams(
+        reader: impl AsyncRead + Send + Unpin + 'static,
+        writer: impl AsyncWrite + Send + Unpin + 'static,
+    ) -> Self {
+        Self {
+            reader: BufReader::new(Box::new(reader)),
+            writer: Box::new(writer),
+            child: None,
+            id: 0,
+        }
+    }
+
+    async fn send(&mut self, msg: Value) -> Result<(), Reason> {
+        self.writer
+            .write_all(format!("{msg}\n").as_bytes())
+            .await
+            .map_err(|_| Disconnected)?;
+        self.writer.flush().await.map_err(|_| Disconnected)
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, Reason> {
+        self.id = self.id.checked_add(1).ok_or(InvalidReply)?;
+        self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))
+            .await?;
+        let mut line = Vec::new();
+        (&mut self.reader)
+            .take(MAX_LINE)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|_| Disconnected)?;
+        if line.is_empty() {
+            return Err(Disconnected);
+        }
+        if line.last() != Some(&b'\n') {
+            return Err(InvalidReply);
+        }
+        let reply: Reply<T> = serde_json::from_slice(&line).map_err(|_| InvalidReply)?;
+        if reply.jsonrpc != "2.0" || reply.id != self.id || !self.reader.buffer().is_empty() {
+            return Err(InvalidReply);
+        }
+        self.check_alive()?;
+        Ok(reply.result)
+    }
+
+    pub(super) fn check_alive(&mut self) -> Result<(), Reason> {
+        if let Some(child) = &mut self.child
+            && child.try_wait().map_err(|_| Disconnected)?.is_some()
+        {
+            return Err(Disconnected);
+        }
+        Ok(())
+    }
+
+    async fn read(&mut self, initial: bool) -> Result<(), Reason> {
+        if initial {
+            let params = json!({
+                "protocolVersion": PROTOCOL,
+                "capabilities": {},
+                "clientInfo": {"name":"devkey-ui-checkpoints","version":env!("CARGO_PKG_VERSION")}
+            });
+            let init: Value = self.request("initialize", params).await?;
+            if init["protocolVersion"] != PROTOCOL
+                || init["serverInfo"]["name"] != "devkey-desktop"
+                || init["capabilities"]["tools"] != json!({})
+            {
+                return Err(InvalidReply);
+            }
+            self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}))
+                .await?;
+        }
+        self.request::<Output>(
+            "tools/call",
+            json!({"name":"get_screen_status","arguments":{}}),
+        )
+        .await?
+        .verify(initial)
+    }
+
+    pub(super) async fn check(&mut self, initial: bool) -> Result<(), Reason> {
+        let limit = Duration::from_secs(if initial { 12 } else { 2 });
+        let start = Instant::now();
+        let wall = SystemTime::now();
+        let result = timeout(limit, self.read(initial))
+            .await
+            .map_err(|_| Timeout)?;
+        // A suspended runtime may deliver a queued response before the timer.
+        if start.elapsed() >= limit || wall.elapsed().map_or(true, |t| t >= limit) {
+            return Err(Timeout);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+pub(super) fn pipe() -> (Observer, tokio::io::DuplexStream) {
+    let (a, b) = tokio::io::duplex(8192);
+    let (r, w) = tokio::io::split(a);
+    (Observer::streams(r, w), b)
+}

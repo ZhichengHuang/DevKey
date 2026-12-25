@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Uses two independent local processes. Never starts SSH or runs a UI action.
+set -euo pipefail
+test -x "$1"
+export DEVKEY_CHECK_OBSERVER="$1"
+manifest=integrations/ui-checkpoints/Cargo.toml
+log="$(mktemp)"
+cargo fmt --manifest-path "$manifest" --check
+cargo test --locked --manifest-path "$manifest" --doc
+cargo test --locked --manifest-path "$manifest" --all-targets | tee "$log"
+for name in both_observers_are_checked_before_and_after_each_action \
+  lock_between_steps_stops_before_creating_the_future \
+  post_check_does_not_confirm_or_replay_the_last_action \
+  reject_malformed_stale_and_contradictory_observations \
+  timeout_stops_the_pair_and_a_lock_does_not_wait_for_a_stalled_peer \
+  action_failures_and_cancellation_permanently_end_the_run; do
+    grep -Fxq "test tests::$name ... ok" "$log"
+done
+grep -Fxq 'test second_observer_has_a_fixed_destination_and_no_interactive_fallback ... ok' "$log"
+test_name=tests::two_local_helpers_use_only_the_screen_watch_protocol
+cargo test --locked --manifest-path "$manifest" --lib -- --nocapture --ignored --exact "$test_name" | tee "$log"
+grep -Fxq "test $test_name ... ok" "$log"
+echo 'Verified cooperative Rust UI steps and two local observer processes.'
+demo="$(dirname "$1")/devkey-ui-rehearse"
+test -x "$demo"
+"$demo" --help | grep -Fq 'devkey-ui-b'
+for command in 'pair extra' 'local extra' 'other' ''; do
+    if "$demo" "$command"; then exit 1; fi
+done
+if "$demo" local extra; then exit 1; fi
+status=0
+"$demo" local > "$log" 2>&1 || status=$?
+if [[ "$status" == 2 ]]; then
+  grep -Eq 'Local (Unknown|Locked|Unavailable)|side: Local, reason: (Unknown|Locked|PreviouslyLocked|CoverageLost)' "$log"
+  if [[ "$(uname -s)" == Linux ]]; then grep -q 'Local Unavailable.*completed=0' "$log"; fi
+elif [[ "$status" == 0 && "$(uname -s)" == Darwin ]]; then
+  grep -Fxq '演练 completed=20' "$log"
+else
+  echo "Unexpected rehearsal status $status" >&2
+  exit 1
+fi
+echo "Local dry run status $status"
+tail -1 "$log"

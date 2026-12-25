@@ -1,0 +1,78 @@
+# 在 Rust UI 测试的步骤之间检查锁屏
+
+适合把已有测试拆成短步骤的 Rust 和 Tokio 项目。例如在 A 操作共享窗口中的 B，先由机主确认两端原桌面和当前窗口，再让测试程序逐步调用。只在 B 本地执行测试时，可以只在 B 启动一份本地观察。
+
+**能力边界**。此库能阻止下一次通过 `Run::step` 调用的动作。无法中断已开始的点击、长操作、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
+
+## 先用空步骤演练
+
+下载同一提交的 [Apple Silicon 工具包](../../.github/kit/MAC-TOOLS.md)，按说明核对摘要。在本人控制的目录保留 devkey-ui-rehearse 与 devkey-lock-check 两个原始文件，不要混用旧版本。用普通桌面用户进入该目录执行。
+
+```sh
+./devkey-ui-rehearse local
+```
+
+1. 保持桌面可见，预期约 20 秒完成 20 次空步骤，退出码 0。命令只等待，不访问应用窗口。
+2. 重新运行，看到第一行 completed 后，按 Control + Command + Q 锁屏并保持至少 5 秒。由本人正常解锁，核对演练已结束且未启动下一步，退出码为 2。若当前系统没有提供锁屏信号，或返回 Unknown，请先在机器旁[单独检查观察工具](../../docs/paired.md#先独立检查锁屏标志)，不要据此启用真实输入。
+3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
+4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
+
+演练只在显式选择 pair 时请求连接。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+
+## 嵌入测试程序
+
+在自己的项目中引入本目录，将路径换为已核对的本地源码目录。
+
+```toml
+[dev-dependencies]
+devkey-ui-checkpoints = { path = "../DevKey/integrations/ui-checkpoints" }
+tokio = { version = "1", features = ["macros", "process", "rt", "time"] }
+```
+
+以下片段在已有 Tokio 运行时中使用。helper 是已核对的 devkey-lock-check 绝对路径，第二台机器应使用独立、全新且由本测试独占的连接。可参照[完整示例](examples/devkey-ui-rehearse.rs)创建受限传输。仅单机测试时传入 None。双机连接失败时必须返回错误。
+
+```rust
+use devkey_ui_checkpoints::{Observer, Run, StepError};
+use std::path::Path;
+
+async fn test_steps(helper: &Path, second: Option<Observer>) -> Result<u64, &'static str> {
+    let local = Observer::local(helper).map_err(|_| "本机观察启动失败")?;
+    let mut run = Run::start(local, second).await.map_err(|_| "请先核对两个桌面")?;
+    for _ in 0..3 {
+        let result = run.step(|| async {
+            // 在这里执行单个短操作并等待它完成。此处只是演练。
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Ok::<(), ()>(())
+        }).await;
+        if let Err(error) = result {
+            eprintln!("已核对的步骤数 {}", run.completed());
+            return Err(match error {
+                StepError::Before(_) => "下一步尚未启动",
+                StepError::After(_) => "动作已返回成功，请人工核实结果，勿重放",
+                StepError::Action(_) => "动作失败，先检查是否部分执行",
+                StepError::Ended => "本轮已中止",
+            });
+        }
+    }
+    Ok(run.completed())
+}
+```
+
+把动作放在闭包内，不能预先启动。回调失败或已开始的 step 被取消时，本轮随即结束。由调用方记录最后一个已核实步骤和需要人工复查的动作。不要记录原始错误中可能包含的业务数据。Stop 提供 side 和 reason，多个异常同时出现时只报告首先发现的一项。
+
+- 专用观察进程只接收 MCP 初始化和 get_screen_status。连接开始时限 12 秒，后续检查时限 2 秒。双端并行读取。使用新进程，不能复用 Codex 已初始化的管道。
+- 每次调用前后需要同一观察连接连续采样。Locked 表示当前锁定，PreviouslyLocked 表示两次检查之间曾锁屏。Unknown、观察中断、超时、连接异常、旧协议或不一致回复同样停止。超过五分钟没有有效查询，观察段会到期。更短的锁屏也可能发生在采样间隙。
+- 观察为只读。它不授权恢复操作。先[由本人连接原会话并认证](../../docs/remote-desktop.md#连接并解锁)，核对窗口、焦点和上次实际效果，确认安全后另起新一轮。构建签名问题请另查[签名文件与身份](../../docs/apple.md#一次排查锁屏和打包中断)。
+
+## 从源码构建与检查
+
+在仓库根目录用相同的目标目录构建两个程序。不要从不受信任的可写目录运行。Mac 需要 Apple Silicon 和 Xcode 命令行工具。
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked --manifest-path devkey/Cargo.toml --example devkey-lock-check
+cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --example devkey-ui-rehearse
+bash .github/kit/check-ui-checkpoints.sh "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
+```
+
+自动测试用内存管道模拟两端信号，还运行两个本机观察子进程与一次 local 演练。Linux 应拒绝读取桌面。CI 不连接 SSH，不执行真实 UI 操作。需要额外使用实际设备完成上文演练。

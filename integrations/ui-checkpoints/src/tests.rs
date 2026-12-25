@@ -1,0 +1,292 @@
+use super::*;
+use serde_json::{Value, json};
+use std::{cell::Cell, future::pending, time::Duration};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const FIRST: &str = "firstCheck";
+const OK: &str = "sampled";
+
+fn screen(tag: &str) -> Value {
+    let mut value = json!({"screen":"noLockSignal","interval":tag,
+        "lockObserved":false,"uiTested":false,"resumeAllowed":false});
+    match tag {
+        "locked" | "unknown" => value["screen"] = json!(tag),
+        "transient" => value["lockObserved"] = json!(true),
+        "unsafe" => value["resumeAllowed"] = json!(true),
+        "legacy" => {
+            value.as_object_mut().unwrap().remove("interval");
+        }
+        _ => {}
+    }
+    value
+}
+
+async fn answer(pipe: &mut (impl tokio::io::AsyncWrite + Unpin), id: u64, result: Value) {
+    let msg = json!({"jsonrpc":"2.0","id":id,"result":result});
+    pipe.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+}
+
+fn host(tags: &[&'static str]) -> Observer {
+    let (obs, pipe) = observer::pipe();
+    let tags = tags.to_vec();
+    tokio::spawn(async move {
+        let (mut input, mut output) = tokio::io::split(pipe);
+        let mut lines = BufReader::new(&mut input).lines();
+        let mut id = 0;
+        let mut tags = tags.into_iter();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg["method"] == "notifications/initialized" {
+                continue;
+            }
+            id += 1;
+            assert_eq!(msg["id"], id);
+            let pipe = &mut output;
+            if id == 1 {
+                assert_eq!(msg["method"], "initialize");
+                answer(
+                    pipe,
+                    id,
+                    json!({"serverInfo":{"name":"devkey-desktop"},
+                    "capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}),
+                )
+                .await;
+                continue;
+            }
+            assert_eq!(msg["method"], "tools/call");
+            assert_eq!(
+                msg["params"],
+                json!({"name":"get_screen_status","arguments":{}})
+            );
+            let Some(tag) = tags.next() else {
+                break;
+            };
+            match tag {
+                "stall" => pending::<()>().await,
+                "end" => break,
+                "partial" => {
+                    pipe.write_all(b"{").await.unwrap();
+                    break;
+                }
+                "oversize" => {
+                    pipe.write_all(&[b' '; 4100]).await.unwrap();
+                    break;
+                }
+                "private" => {
+                    pipe.write_all(b"PRIVATE_CANARY\n").await.unwrap();
+                    break;
+                }
+                _ => {}
+            }
+            let snap = screen(tag);
+            let text = if tag == "conflict" {
+                screen("locked")
+            } else {
+                snap.clone()
+            };
+            answer(
+                pipe,
+                if tag == "wrongId" { id - 1 } else { id },
+                json!({"isError":tag=="error","content":[{"type":"text","text":text.to_string()}],
+                "structuredContent":snap}),
+            )
+            .await;
+        }
+    });
+    obs
+}
+
+async fn no_op() -> Result<(), ()> {
+    Ok(())
+}
+
+#[tokio::test]
+async fn both_observers_are_checked_before_and_after_each_action() {
+    let tags = [FIRST, OK, OK, OK, OK];
+    let mut run = Run::start(host(&tags), Some(host(&tags))).await.unwrap();
+    assert_eq!(run.step(|| async { Ok::<_, ()>(42) }).await, Ok(42));
+    run.step(no_op).await.unwrap();
+    assert_eq!(run.completed(), 2);
+    assert!(matches!(run.step(no_op).await, Err(StepError::Before(_))));
+    assert_eq!(run.completed(), 2);
+}
+
+#[tokio::test]
+async fn lock_between_steps_stops_before_creating_the_future() {
+    for (tag, reason) in [
+        ("locked", Reason::Locked),
+        ("transient", Reason::PreviouslyLocked),
+        ("unknown", Reason::Unknown),
+        ("end", Reason::Disconnected),
+        ("expired", Reason::CoverageLost),
+        ("interrupted", Reason::CoverageLost),
+        (FIRST, Reason::CoverageLost),
+    ] {
+        let mut run = Run::start(
+            host(&[FIRST, OK, OK, OK]),
+            Some(host(&[FIRST, OK, OK, tag])),
+        )
+        .await
+        .unwrap();
+        run.step(no_op).await.unwrap();
+        let never = || -> std::future::Ready<Result<(), ()>> { panic!("action should not start") };
+        assert_eq!(
+            run.step(never).await,
+            Err(StepError::Before(Stop {
+                side: Side::Second,
+                reason
+            }))
+        );
+        assert_eq!(run.step(never).await, Err(StepError::Ended));
+        assert_eq!(run.completed(), 1);
+    }
+}
+
+#[tokio::test]
+async fn post_check_does_not_confirm_or_replay_the_last_action() {
+    let mut run = Run::start(host(&[FIRST, OK, "locked"]), None)
+        .await
+        .unwrap();
+    let n = Cell::new(0);
+    let action = || {
+        n.set(n.get() + 1);
+        no_op()
+    };
+    assert_eq!(
+        run.step(action).await,
+        Err(StepError::After(Stop {
+            side: Side::Local,
+            reason: Reason::Locked
+        }))
+    );
+    assert_eq!(run.step(action).await, Err(StepError::Ended));
+    assert_eq!(n.get(), 1);
+    assert_eq!(run.completed(), 0);
+}
+
+#[tokio::test]
+async fn reject_malformed_stale_and_contradictory_observations() {
+    for tag in [
+        "wrongId", "unsafe", "legacy", "oversize", "conflict", "partial", "private",
+    ] {
+        let stop = Run::start(host(&[tag]), None).await.err().unwrap();
+        assert_eq!(stop.reason, Reason::InvalidReply, "{tag}");
+        assert!(!format!("{stop:?}").contains("PRIVATE_CANARY"));
+    }
+    for (tag, reason) in [
+        (OK, Reason::CoverageLost),
+        ("locked", Reason::Locked),
+        ("error", Reason::Unavailable),
+        ("end", Reason::Disconnected),
+    ] {
+        assert_eq!(
+            Run::start(host(&[tag]), None).await.err().unwrap().reason,
+            reason
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_stops_the_pair_and_a_lock_does_not_wait_for_a_stalled_peer() {
+    let mut run = Run::start(host(&[FIRST, "stall"]), Some(host(&[FIRST, "locked"])))
+        .await
+        .unwrap();
+    assert_eq!(
+        run.step(no_op).await,
+        Err(StepError::Before(Stop {
+            side: Side::Second,
+            reason: Reason::Locked
+        }))
+    );
+    let mut run = Run::start(host(&[FIRST, "stall"]), None).await.unwrap();
+    assert_eq!(
+        run.step(no_op).await,
+        Err(StepError::Before(Stop {
+            side: Side::Local,
+            reason: Reason::Timeout
+        }))
+    );
+    assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+    assert_eq!(
+        Run::start(host(&["stall"]), None)
+            .await
+            .err()
+            .unwrap()
+            .reason,
+        Reason::Timeout
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn action_failures_and_cancellation_permanently_end_the_run() {
+    let mut run = Run::start(host(&[FIRST, OK]), None).await.unwrap();
+    assert_eq!(
+        run.step(|| async { Err::<(), _>(12) }).await,
+        Err(StepError::Action(12))
+    );
+    assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+    for tags in [&[FIRST, "stall"][..], &[FIRST, OK], &[FIRST, OK, "stall"]] {
+        let mut run = Run::start(host(tags), None).await.unwrap();
+        let step = run.step(|| async {
+            if tags == [FIRST, OK] {
+                pending::<()>().await;
+            }
+            Ok::<(), ()>(())
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), step)
+                .await
+                .is_err()
+        );
+        assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+        assert_eq!(run.completed(), 0);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the separately built lock observer"]
+async fn two_local_helpers_use_only_the_screen_watch_protocol() {
+    let path = std::path::PathBuf::from(std::env::var_os("DEVKEY_CHECK_OBSERVER").unwrap());
+    assert!(Observer::local(std::path::Path::new("relative")).is_err());
+    let helper = || Observer::local(&path).unwrap();
+    let result = Run::start(helper(), Some(helper())).await;
+    #[cfg(not(target_os = "macos"))]
+    assert!(matches!(
+        result,
+        Err(Stop {
+            reason: Reason::Unavailable,
+            ..
+        })
+    ));
+    match result {
+        Ok(mut run) => {
+            match run.step(no_op).await {
+                Ok(()) => assert_eq!(run.completed(), 1),
+                Err(StepError::Before(stop) | StepError::After(stop)) => check_console(stop),
+                _ => panic!("unexpected callback result"),
+            }
+            println!(
+                "Two local helper processes, verified boundaries {}",
+                run.completed()
+            );
+        }
+        Err(stop) => check_console(stop),
+    }
+}
+fn check_console(stop: Stop) {
+    assert!(
+        matches!(
+            stop.reason,
+            Reason::Locked
+                | Reason::PreviouslyLocked
+                | Reason::Unknown
+                | Reason::CoverageLost
+                | Reason::Unavailable
+        ),
+        "{stop:?}"
+    );
+    println!(
+        "Two local helper processes stopped at {:?} {:?}",
+        stop.side, stop.reason
+    );
+}
