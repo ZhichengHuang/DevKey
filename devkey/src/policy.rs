@@ -9,14 +9,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
-fn input(name: &str) -> Result<Vec<u8>> {
+fn input(home: &Path, name: &str) -> Result<Vec<u8>> {
+    let path = home.join(name);
     // Avoid even attempting to open known non-regular entries. The bounded
     // reader also checks ownership, mode, links and type on the open handle.
     ensure!(
-        fs::symlink_metadata(name).is_ok_and(|m| m.is_file()),
+        fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()),
         "expected {name} as a regular file"
     );
-    storage::private_file(Path::new(name), MAX)
+    storage::private_file(&path, MAX)
         .ok()
         .flatten()
         .filter(|data| !data.is_empty())
@@ -35,13 +36,17 @@ pub(crate) struct Candidate {
 }
 
 pub fn stage() -> Result<Candidate> {
-    let dir = fs::metadata(".")?;
+    stage_at(Path::new("."))
+}
+
+pub(crate) fn stage_at(home: &Path) -> Result<Candidate> {
+    let dir = fs::symlink_metadata(home)?;
     ensure!(
-        dir.uid() == uid() && dir.mode() & 0o7777 == 0o700,
+        dir.is_dir() && dir.uid() == uid() && dir.mode() & 0o7777 == 0o700,
         "use a private 0700 staging directory owned by the intended user"
     );
     let mut has_network = false;
-    for entry in fs::read_dir(".")? {
+    for entry in fs::read_dir(home)? {
         match entry?.file_name().to_str() {
             Some("config.json") => (),
             Some("network.json") => has_network = true,
@@ -50,8 +55,10 @@ pub fn stage() -> Result<Candidate> {
     }
 
     let candidate = Candidate {
-        config: input("config.json")?,
-        network: has_network.then(|| input("network.json")).transpose()?,
+        config: input(home, "config.json")?,
+        network: has_network
+            .then(|| input(home, "network.json"))
+            .transpose()?,
     };
     Ok(candidate)
 }

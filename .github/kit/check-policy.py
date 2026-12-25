@@ -102,6 +102,37 @@ def check(helper, stage):
         assert report["phoneId"] == fingerprint(reader, approver)
         assert report["capabilities"] == [] and report["sha256"] == hashes()
         roundtrip(report)
+        # Only on a disposable hosted runner. No service enumeration, changes
+        # or output of raw settings. Keep local package verification offline.
+        if os.environ.get("DEVKEY_CI_HOST") == "github-hosted":
+            for service in ("Ethernet", "Wi-Fi", "Thunderbolt Bridge"):
+                def automatic():
+                    read = subprocess.run(["/usr/sbin/networksetup", "-getdnsservers", service],
+                                          env={"LC_ALL": "C"}, capture_output=True, timeout=5)
+                    expected = f"There aren't any DNS Servers set on {service}.".encode()
+                    return read.returncode == 0 and read.stdout.strip() == expected
+
+                if not automatic():
+                    continue
+                command = [helper, "draft-network", "dns", service]
+                result = subprocess.run(command, cwd=stage, env={}, capture_output=True,
+                                        stdin=subprocess.DEVNULL, timeout=6, check=True)
+                assert not result.stderr
+                report = run()
+                assert json.loads(result.stdout) == dict(scope="networkDraft", installed=False,
+                                                        candidate=report)
+                assert json.loads(net.read_bytes()) == [dict(kind="dns", service=service)]
+                assert report["sha256"] == hashes() and cfg.read_bytes() == candidate.stdout
+                roundtrip(report)
+                retry = subprocess.run(command, cwd=stage, env={}, capture_output=True,
+                                       stdin=subprocess.DEVNULL, timeout=6)
+                assert retry.returncode == 1 and not retry.stdout and hashes() == report["sha256"]
+                assert automatic()
+                net.unlink()
+                print("Verified read-only automatic DNS draft, review, transfer and no overwrite on macOS.")
+                break
+            else:
+                print("No compatible automatic DNS service on hosted Mac. Live draft check skipped.")
         write(net, b'[{"kind":"https","service":"Wi-Fi","port":8080}]\n')
         report = run()
         assert len(report["capabilities"]) == 1

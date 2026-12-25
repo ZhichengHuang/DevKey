@@ -632,6 +632,11 @@ PYTHON
       script_review_compares_only_pinned_targets_and_separates_restoration \
       script_review_redacts_prompts_and_never_runs_input_or_guesses_dynamic_targets \
       script_review_fails_closed_on_invalid_policy_and_bounded_input \
+      network::draft::tests::only_selected_getters_supply_the_exact_five_baselines \
+      network::draft::tests::invalid_selections_never_start_a_read \
+      network::draft::tests::active_unknown_or_malformed_baselines_never_produce_partial_targets \
+      policy_network::tests::draft_creates_one_reviewable_private_file_and_rejects_stage_drift \
+      draft_network_cli_refuses_unavailable_targets_and_existing_policies \
       policy_review_matches_system_discovery_without_recovery_or_installation \
       policy_review_rejects_unsafe_files_and_never_processes_pending_recovery \
       policy_review_rejects_wrong_user_service_phone_and_malformed_targets; do

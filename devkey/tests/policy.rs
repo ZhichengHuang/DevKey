@@ -688,3 +688,40 @@ fn script_review_fails_closed_on_invalid_policy_and_bounded_input() {
     }
     assert_eq!(fs::read_dir(&stage.0).unwrap().count(), 0);
 }
+
+#[test]
+fn draft_network_cli_refuses_unavailable_targets_and_existing_policies() {
+    let helper = std::env::var_os("DEVKEY_TEST_HELPER")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_devkey").into());
+    let stage = Stage::new();
+    let config = system();
+    stage.report(&config);
+    let missing = format!("CANARY-{}", random());
+    let refuse = |args: &[&str]| {
+        let output = Command::new(&helper)
+            .args(args)
+            .env_clear()
+            .current_dir(&stage.0)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty() && !err.is_empty());
+        for raw in ["CANARY", "panicked", &config.reader, &config.approver] {
+            assert!(!err.contains(raw));
+        }
+        assert_eq!(
+            fs::read(stage.0.join("config.json")).unwrap(),
+            serde_json::to_vec(&config).unwrap()
+        );
+    };
+    let op = "draft-network";
+    refuse(&["--system", op, "dns", &missing]);
+    refuse(&[op, "dns", &missing, "dns", "Wi-Fi"]);
+    refuse(&[op, "dns", &missing]);
+    assert_eq!(fs::read_dir(&stage.0).unwrap().count(), 1);
+    stage.write("network.json", b"[]");
+    refuse(&[op, "http", &missing]);
+    assert_eq!(fs::read(stage.0.join("network.json")).unwrap(), b"[]");
+    assert_eq!(fs::read_dir(&stage.0).unwrap().count(), 2);
+}

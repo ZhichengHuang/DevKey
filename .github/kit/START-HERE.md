@@ -230,6 +230,8 @@ xcrun simctl launch booted dev.devkey.phone
 
 准备系统策略时，先按 source/docs/install.md 的「安装前核对系统权限」在私有目录运行 `review-policy`。它不需要管理员密码，不会启动服务或操作网络。核对手机指纹、目标、审批上限及文件摘要。也可按「首次安装已审查的策略」使用 pack-policy 和 verify-policy 离线核对私有副本。上面的 policy 测试使用临时公钥和模拟目标。请勿对预览包使用 sudo。install-policy 仅供管理员在已核验的正式版中首次安装，系统服务另外批准。正式安装后，普通用户应按同一文档的「用已审查的摘要生成配置」运行 --system codex-config --reviewed，确认实际加载的策略与审核记录一致。该步骤需要已签名并完成安装的系统版。
 
+若希望从目标 Mac 读取已预置的代理端口，可按 source/docs/install.md 的「从本机读取网络目标」在仅含 config.json 的新候选目录运行 `draft-network`。这一步读取你指定的本机网络设置，只创建候选文件。
+
 更换网络测试目标时，可使用包内辅助程序的 review-network-update，按 source/docs/install.md 中「单独更新系统网络目标」对照已有配置与提议配置。预览版只能离线审查，不能安装系统策略或把模拟结果当作真机回滚证据。
 
 正式版的签名、公证和安装前检查见 source/docs/release.md。预览包没有系统授权服务，无法通过正式版检查。mac-notarize 会向 Apple 发送候选应用，普通验证无需运行这个命令。发布者在提交中断后请保留原 dist 目录，先用 mac-notary-status 查询已提交候选应用的状态。

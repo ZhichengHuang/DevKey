@@ -1,8 +1,10 @@
 //! Bounded changes with a single, durable undo record. No command strings.
 mod companion;
+mod draft;
 use anyhow::{Context, Result, bail, ensure};
 pub use companion::ProxyBaseline;
 use devkey_protocol::Network;
+pub use draft::draft_macos;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -194,14 +196,22 @@ pub fn observe_macos(target: &Network) -> Result<bool> {
         cfg!(target_os = "macos") && target.valid(),
         "expected a valid macOS target"
     );
-    let body = match target {
-        Network::Dns { service } => invoke(SETUP, &["-getdnsservers", service])?,
+    parse_state(target, &read_setting(target, invoke)?)
+}
+
+// Both observers share the exact same read-only tool and argument allowlist.
+fn read_setting(
+    target: &Network,
+    mut read: impl FnMut(&str, &[&str]) -> Result<String>,
+) -> Result<String> {
+    ensure!(target.valid(), "bad network target");
+    match target {
+        Network::Dns { service } => read(SETUP, &["-getdnsservers", service]),
         Network::Socks { .. } | Network::Http { .. } | Network::Https { .. } => {
-            invoke(SETUP, &proxy_args(target, None)?)?
+            read(SETUP, &proxy_args(target, None)?)
         }
-        Network::Vpn { uuid } => invoke(SCUTIL, &["--nc", "status", uuid])?,
-    };
-    parse_state(target, &body)
+        Network::Vpn { uuid } => read(SCUTIL, &["--nc", "status", uuid]),
+    }
 }
 
 impl Platform for Mac {

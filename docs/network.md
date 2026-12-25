@@ -52,6 +52,8 @@ macOS 针对 HTTP、HTTPS 和 SOCKS 有独立的开关。要测试应用通过�
 
 ## 检查当前设置
 
+首次配置可用 [draft-network](install.md#从本机读取网络目标) 逐项指定服务，让 Mac 读取已预置代理的端口，并检查 DNS、代理或 VPN 的初始状态。命令只创建候选文件，不授予权限。
+
 系统策略尚未安装时，可以用 [check-policy-network](install.md#安装前核对网络初始状态) 在目标 Mac 上只读检查候选包。该命令显式读取真实设置，独立于预览服务。
 
 服务上线后，在 Mac「接入设置」点击「检查网络设置」，或运行 `devkey check-network`。已安装系统服务的测试人员使用 `devkey --system check-network`。检查只读取已登记的目标，不接受参数，不会发起审批。预览模式只读取模拟状态。系统模式会检查目标的 macOS 设置，不测试流量能否通过、代理身份、VPN 登录或 DNS 解析结果。

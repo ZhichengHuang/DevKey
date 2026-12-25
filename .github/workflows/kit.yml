@@ -62,7 +62,9 @@ jobs:
               failed_publication_cannot_rearm_or_overwrite; do
             grep -Fxq "test $check ... ok" "$RUNNER_TEMP/review.log"
           done
-      - name: Check offline policy generation, Git worktrees and vault references on Apple Silicon
+      - name: Check network drafts, offline policies, Git worktrees and vault references on Apple Silicon
+        env:
+          DEVKEY_CI_HOST: ${{ runner.environment }}
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/cli"
