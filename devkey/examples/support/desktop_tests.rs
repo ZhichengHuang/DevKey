@@ -820,3 +820,58 @@ async fn cancelled_interruption_needs_a_fresh_status_and_never_sends_a_late_repl
         "sampled"
     );
 }
+
+#[test]
+fn file_watch_is_opt_in_scoped_and_spent_even_after_interruption() {
+    let name = "watch_signing_keychain";
+    let params = json!({"name":name,"arguments":{"seconds":10}});
+    let call = |o: &mut Observer, args: &Value| {
+        o.call(&json!(1), args, &mut || LOCK, &mut || panic!())
+            .unwrap()
+    };
+    for mode in [
+        Mode::Policy,
+        Mode::Signing,
+        Mode::Standard,
+        Mode::Screen,
+        Mode::Watch,
+    ] {
+        assert!(!tools(mode).to_string().contains(name));
+        let mut o = Observer {
+            mode,
+            ..Observer::default()
+        };
+        assert_eq!(call(&mut o, &params)["isError"], true);
+    }
+    let mode = Mode::SigningWatch;
+    let list = tools(mode);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(list["tools"][0]["name"], name);
+    let mut o = Observer {
+        mode,
+        signing: Some(SigningProbe(None)),
+        ..Observer::default()
+    };
+    for args in [
+        json!({"name":"get_desktop_status"}),
+        json!({"name":"wait_for_lock_clear","arguments":{"seconds":10}}),
+        json!({"name":"get_signing_keychain_status"}),
+        json!({"name":name,"arguments":{"seconds":9}}),
+        json!({"name":name,"arguments":{"seconds":301}}),
+        json!({"name":name,"arguments":{"seconds":10,"path":"PRIVATE"}}),
+    ] {
+        let rejected = o
+            .call(&json!(1), &args, &mut || panic!(), &mut || panic!())
+            .unwrap();
+        assert_eq!(rejected["isError"], true);
+        assert!(!o.watch_used && !rejected.to_string().contains("PRIVATE"));
+    }
+    let result = call(&mut o, &params);
+    assert_eq!(result["structuredContent"]["event"], "interrupted");
+    assert_eq!(
+        result["structuredContent"]["lastSample"]["signingKeychain"],
+        "invalid"
+    );
+    assert!(o.watch_used && o.waiting.is_none());
+    assert_eq!(call(&mut o, &params)["isError"], true);
+}

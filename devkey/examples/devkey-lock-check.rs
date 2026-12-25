@@ -22,12 +22,16 @@ mod pause;
 mod signing_policy;
 #[path = "support/signing_wait.rs"]
 mod signing_wait;
+#[path = "support/signing_watch.rs"]
+mod signing_watch;
 
 const HELP: &str = "DevKey · Mac 锁屏标志预检
 在 Apple Silicon Mac 的私人终端中用普通用户运行 ./devkey-lock-check observe
 由本人锁屏并正常解锁。工具只观察当前控制台会话，不会解锁、申请权限或启动 Codex。
 预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
 ./devkey-lock-check observe-signing 10  在私人终端比较锁屏前、锁屏期间和返回后的钥匙串状态。锁屏采样延时为 10 至 600 秒。
+./devkey-lock-check watch-signing 300  打包期间只读观察独立钥匙串和锁屏信号 10 至 600 秒。文件锁定、中断或到期后结束。
+./devkey-lock-check mcp --signing-watch  仅允许本机 Codex 观察一次独立钥匙串和锁屏信号，最长 300 秒。
 ./devkey-lock-check watch-screen 120  只读观察 10 至 300 秒。锁屏、中断或到期即结束，测试程序需自行暂停。
 ./devkey-lock-check screen-status  仅检查当前用户的控制台锁屏标志，不查询钥匙串。
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
@@ -53,6 +57,7 @@ enum Command {
     WaitSigning(u64),
     ScreenStatus,
     WatchScreen(u64),
+    WatchSigning(u64),
     Mcp(Mode),
     Wait(u64),
 }
@@ -65,6 +70,9 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg, flag] if arg == "mcp" && flag == "--signing-keychain" => {
             Ok(Command::Mcp(Mode::Signing))
         }
+        [arg, flag] if arg == "mcp" && flag == "--signing-watch" => {
+            Ok(Command::Mcp(Mode::SigningWatch))
+        }
         [arg, flag] if arg == "mcp" && flag == "--screen-watch" => Ok(Command::Mcp(Mode::Watch)),
         [arg, flag] if arg == "mcp" && flag == "--screen-only" => Ok(Command::Mcp(Mode::Screen)),
         [arg] if arg == "screen-status" => Ok(Command::ScreenStatus),
@@ -74,6 +82,7 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg] if arg == "status" => Ok(Command::Status),
         [arg, seconds]
             if arg == "watch-screen"
+                || arg == "watch-signing"
                 || arg == "wait-clear"
                 || arg == "observe-signing"
                 || arg == "wait-signing" =>
@@ -87,6 +96,8 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
             {
                 return Ok(if arg == "watch-screen" {
                     Command::WatchScreen(n)
+                } else if arg == "watch-signing" {
+                    Command::WatchSigning(n)
                 } else if arg == "wait-clear" {
                     Command::Wait(n)
                 } else if arg == "wait-signing" {
@@ -166,6 +177,7 @@ fn run() -> Result<ExitCode, &'static str> {
             });
         }
         Command::Mcp(mode) => return desktop::run(mode).map(|_| ExitCode::SUCCESS),
+        Command::WatchSigning(seconds) => return signing_watch::run(seconds).map(ExitCode::from),
         Command::WatchScreen(seconds) => return desktop::watch_screen(seconds).map(ExitCode::from),
         Command::ScreenStatus => {
             let uid = pause::operator()?;
@@ -262,7 +274,15 @@ mod tests {
                 Ok(Command::WatchScreen(limit))
             );
         }
+        assert_eq!(
+            command(&["mcp".into(), "--signing-watch".into()]),
+            Ok(Command::Mcp(Mode::SigningWatch))
+        );
         for limit in [10, 300, 600] {
+            assert_eq!(
+                command(&["watch-signing".into(), limit.to_string().into()]),
+                Ok(Command::WatchSigning(limit))
+            );
             assert_eq!(
                 command(&["wait-signing".into(), limit.to_string().into()]),
                 Ok(Command::WaitSigning(limit))

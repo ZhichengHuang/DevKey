@@ -23,6 +23,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert "./devkey-lock-check mcp" in help_text.stdout
     assert "signing-status" in help_text.stdout and "mcp --signing-keychain" in help_text.stdout
     assert "./devkey-lock-check wait-signing 300" in help_text.stdout
+    assert "watch-signing 300" in help_text.stdout and "mcp --signing-watch" in help_text.stdout
     assert "watch-screen 120" in help_text.stdout
     assert "wait_for_screen_interruption" in help_text.stdout
     assert "mcp --screen-watch" in help_text.stdout
@@ -37,6 +38,9 @@ with tempfile.TemporaryDirectory() as temp:
                  ["mcp", "--screen-only", canary], ["screen-status", canary], ["mcp", "--signing-keychain", canary], ["signing-status", canary], ["mcp", canary], ["status", canary], ["wait-clear", "60", canary], ["wait-clear", canary],
                  ["observe-signing"], ["observe-signing", canary], ["observe-signing", "10", canary],
                  ["observe-signing", "9"], ["observe-signing", "601"], ["observe-signing", "010"],
+                 ["watch-signing"], ["watch-signing", "9"], ["watch-signing", "601"],
+                 ["watch-signing", "010"], ["watch-signing", "10", canary], ["watch-signing", canary],
+                 ["mcp", "--signing-watch", "--screen-only"], ["mcp", "--signing-watch", canary],
                  ["watch-screen"], ["watch-screen", "9"], ["watch-screen", "301"], ["watch-screen", "010"],
                  ["watch-screen", "10", canary], ["watch-screen", canary],
                  ["wait-clear"], ["wait-clear", "9"], ["wait-clear", "601"],
@@ -52,7 +56,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert ("私人交互终端" if sys.platform == "darwin" else "Apple Silicon Mac") in redirected.stderr
     assert not list(Path(temp).iterdir())
     if sys.platform != "darwin":
-        for args in [["watch-screen","10"], ["status"], ["signing-policy"], ["screen-status"], ["signing-status"], ["wait-signing", "10"], ["wait-clear", "10"]]:
+        for args in [["watch-signing", "10"], ["watch-screen","10"], ["status"], ["signing-policy"], ["screen-status"], ["signing-status"], ["wait-signing", "10"], ["wait-clear", "10"]]:
             denied = run(*args)
             assert denied.returncode == 1 and not denied.stdout and "Apple Silicon Mac" in denied.stderr
     if sys.argv[2:] == ["--runner-status"]:

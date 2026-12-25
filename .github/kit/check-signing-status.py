@@ -134,10 +134,38 @@ def check_codex(path, expected):
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
     subprocess.run([sys.executable, "-I", script, observer, "--codex", "--signing-policy"], env=env,
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
+    subprocess.run([sys.executable, "-I", script, observer, "--codex", "--signing-watch"], env=env,
+                   stdin=subprocess.DEVNULL, check=True, timeout=75)
+    if expected == "unlocked":
+        subprocess.run([sys.executable, "-I", script, observer, "--signing-watch"], env=env,
+                       stdin=subprocess.DEVNULL, check=True, timeout=75)
     for flag in ["--build-mac", "--build-ios"]:
         subprocess.run([sys.executable, "-I", script, probe, "--codex", flag], env=env,
                        stdin=subprocess.DEVNULL, check=True, timeout=75)
     assert settings() == before, "observer changed default or search list"
+
+
+def check_lock_during_build(path):
+    # Only the test controls this disposable empty file. Neither observer
+    # nor Codex is given the password, a signing identity or a command.
+    before = settings()
+    env = dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path))
+    with subprocess.Popen([observer, "watch-signing", "20"], env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli:
+        first = json.loads(cli.stdout.readline())
+        assert first["event"] == "watching" and first["lastSample"]["signingKeychain"] == "unlocked"
+        security("lock-keychain", str(path))
+        out, err = cli.communicate(timeout=25)
+        assert cli.returncode == 2 and not err and os.fsencode(path) not in out
+        rows = [json.loads(line) for line in out.splitlines()]
+        assert all(row["event"] == "screenChanged" for row in rows[:-1])
+        assert rows[-1]["event"] == "keychainLocked"
+        assert rows[-1]["lastSample"]["signingKeychain"] == "locked"
+        assert rows[-1]["lastSample"]["elapsedMs"] > first["lastSample"]["elapsedMs"]
+        assert all(row["signingTested"] is row["uiTested"] is row["resumeAllowed"] is False
+                   for row in [first, *rows])
+    assert settings() == before, "signing watch changed default or search list"
+    print("Verified live signing-keychain lock observation on an empty macOS fixture.")
 
 
 def check_wait(path, release):
@@ -223,7 +251,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
             check_policy(dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path)), "unlocked", timer, sleep)
         check(path, "unlocked")
         check_release(path, locked=False)
-        security("lock-keychain", str(path))
+        check_lock_during_build(path)
         check(path, "locked")
         check_release(path, locked=True)
         check_codex(path, "locked")

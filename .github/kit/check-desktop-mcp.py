@@ -10,13 +10,14 @@ import sys
 tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 identity_wait = "--identity-wait" in sys.argv[2:]
+file_watch = "--signing-watch" in sys.argv[2:]
 policy = "--signing-policy" in sys.argv[2:]
 signing = "--signing" in sys.argv[2:]
 watch = "--screen-watch" in sys.argv[2:]
 screen = "--screen-only" in sys.argv[2:] or watch
 flag = "--screen-watch" if watch else "--screen-only"
 build = "mac" if "--build-mac" in sys.argv[2:] else "ios" if "--build-ios" in sys.argv[2:] else None
-assert sum([screen, signing, policy, bool(build)]) <= 1
+assert sum([screen, signing, policy, file_watch, bool(build)]) <= 1
 event_tool = "wait_for_screen_interruption"
 reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
@@ -54,8 +55,8 @@ with fixture() as root:
         var = f"DEVKEY_{build.upper()}_IDENTITY"
         env[var] = "Apple Development: PRIVATE_CANARY"
         allowed.append(var)
-    if signing or policy:
-        args.append("--signing-policy" if policy else "--signing-keychain")
+    if signing or policy or file_watch:
+        args.append("--signing-watch" if file_watch else "--signing-policy" if policy else "--signing-keychain")
         env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
     if screen:
         args.append(flag)
@@ -99,6 +100,8 @@ tool_timeout_sec = 315
                 return
             for line in proc.stdout:
                 reply = json.loads(line)
+                if file_watch and not codex:
+                    assert reply.get("id") != 55, "unexpected response to cancelled watch"
                 if reply.get("id") == number and "method" not in reply:
                     assert "error" not in reply and "PRIVATE_CANARY" not in line, method
                     return reply["result"]
@@ -160,6 +163,53 @@ tool_timeout_sec = 315
                 assert call(43, probe, {})["isError"]
                 print("Verified combined signing diagnosis and no replay", build, expected,
                       "via Codex" if codex else "via stdio")
+                sys.exit(0)
+            if file_watch:
+                name = "watch_signing_keychain"
+                assert set(tools) == {name}
+                assert tools[name]["annotations"]["readOnlyHint"] is True
+                assert tools[name]["inputSchema"]["required"] == ["seconds"]
+                assert tools[name]["inputSchema"]["additionalProperties"] is False
+                for i, args in enumerate([{}, {"seconds": 9}, {"seconds": 301},
+                                          {"seconds": 10, "path": "PRIVATE_CANARY"}], 40):
+                    assert call(i, name, args)["isError"]
+                if not codex:
+                    for i, other in enumerate([reader, "get_screen_status", signing_tool, signing_wait], 46):
+                        assert call(i, other, {})["isError"]
+                expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
+                if mac and not codex and expected == "unlocked":
+                    # Wait until a real watch is pending on the empty fixture.
+                    print(json.dumps(dict(jsonrpc="2.0", id=55, method="tools/call",
+                                          params=dict(name=name, arguments={"seconds": 20}))),
+                          file=proc.stdin, flush=True)
+                    pending = call(56, name, {"seconds": 10})
+                    assert pending["isError"] and "已有等待" in pending["content"][0]["text"]
+                    rpc(None, "notifications/cancelled", {"requestId": 55})
+                    cancelled = call(57, name, {"seconds": 10})
+                    assert cancelled["isError"] and "已使用" in cancelled["content"][0]["text"]
+                    assert rpc(58, "ping", {}) == {}
+                    print("Verified signing watch cancellation without reuse")
+                    sys.exit(0)
+                check = call(60, name, {"seconds": 10})
+                if mac:
+                    assert not check.get("isError")
+                    report = json.loads(check["content"][0]["text"])
+                    sample = report["lastSample"]
+                    assert sample["screen"] in ("unknown", "locked", "noLockSignal")
+                    assert sample == dict(screen=sample["screen"], signingKeychain=expected,
+                                          elapsedMs=sample["elapsedMs"])
+                    assert 0 <= sample["elapsedMs"] < 10000
+                    first = report["firstScreenLockMs"]
+                    assert first is None or 0 <= first <= sample["elapsedMs"]
+                    event = {"locked": "keychainLocked", "unlocked": "timeout", "invalid": "interrupted"}[expected]
+                    assert report == dict(event=event, firstScreenLockMs=first, lastSample=sample,
+                                          resumeAllowed=False, signingTested=False, uiTested=False)
+                    if not codex or check.get("structuredContent") is not None:
+                        assert report == check["structuredContent"]
+                    assert call(61, name, {"seconds": 10})["isError"]
+                else:
+                    assert check["isError"] and "Apple Silicon Mac" in check["content"][0]["text"]
+                print("Verified isolated signing watch via", "Codex" if codex else "stdio", expected if mac else "unsupported")
                 sys.exit(0)
             if policy:
                 assert set(tools) == {policy_tool}

@@ -5,6 +5,7 @@ use super::{
     locked,
     pause::{self, Sample, Tracker},
     signing_wait::{self, SigningWait},
+    signing_watch,
 };
 use serde_json::{Value, json};
 use std::{io, time::Duration};
@@ -25,6 +26,7 @@ pub(super) enum Mode {
     #[default]
     Standard,
     Signing,
+    SigningWatch,
     Policy,
     Screen,
     Watch,
@@ -45,6 +47,14 @@ impl Mode {
 }
 
 fn tools(mode: Mode) -> Value {
+    if mode == Mode::SigningWatch {
+        return json!({"tools":[{
+            "name":"watch_signing_keychain",
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},
+            "description":"Observe one selected signing file and local screen lock signal once per connection. A screen lock does not imply keychain lock. lastSample is historical. No UI access, unlock, signing, or automatic resume. A timeout or missing signal proves nothing about readiness.",
+            "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}
+        }]});
+    }
     if mode == Mode::Policy {
         return json!({"tools":[{
             "name":"get_signing_keychain_policy",
@@ -95,6 +105,7 @@ fn failure(reason: &'static str) -> Value {
 enum Condition {
     Desktop { session: u32, tracker: Tracker },
     Signing(SigningWait),
+    SigningWatch(signing_watch::Watch),
     Interruption { session: u32, deadline: Duration },
 }
 struct Wait {
@@ -125,6 +136,18 @@ impl Wait {
                 );
                 self.next = Instant::now() + pause::POLL;
                 return event.map(success);
+            }
+            Condition::SigningWatch(watch) => {
+                let Some(probe) = signing.as_mut() else {
+                    return Some(failure("无法核实独立签名钥匙串。"));
+                };
+                return match watch.poll(read, probe) {
+                    signing_watch::Step::Continue(delay, _) => {
+                        self.next = Instant::now() + delay;
+                        None
+                    }
+                    signing_watch::Step::End(_, report) => Some(success(report)),
+                };
             }
             Condition::Signing(wait) => (
                 match signing.as_mut() {
@@ -160,6 +183,7 @@ struct Observer {
     session: Option<u32>,
     locked: bool,
     signing_locked: bool,
+    watch_used: bool,
     waiting: Option<Wait>,
     interval: interval::Interval,
 }
@@ -176,6 +200,21 @@ impl Observer {
         }
         let args = params.get("arguments");
         let invalid = Some(failure("工具或参数无效。"));
+        if self.mode == Mode::SigningWatch {
+            let Some(seconds) = limit(params) else {
+                return invalid;
+            };
+            if params["name"] != "watch_signing_keychain" || self.signing.is_none() {
+                return invalid;
+            }
+            if std::mem::replace(&mut self.watch_used, true) {
+                return Some(failure("本次观察已使用，请重新连接。"));
+            }
+            let Some(watch) = signing_watch::Watch::start(seconds) else {
+                return Some(failure("无法核对观察时间。"));
+            };
+            return self.begin(id, Condition::SigningWatch(watch), read);
+        }
         // Policy mode has no console, default keychain, or wait tools.
         if self.mode == Mode::Policy {
             return match self.signing.as_mut() {
@@ -325,8 +364,9 @@ async fn serve(
 ) -> io::Result<()> {
     let mut observer = Observer {
         mode,
-        signing: (operator.is_ok() && matches!(mode, Mode::Signing | Mode::Policy))
-            .then(SigningProbe::configured),
+        signing: (operator.is_ok()
+            && matches!(mode, Mode::Signing | Mode::Policy | Mode::SigningWatch))
+        .then(SigningProbe::configured),
         ..Observer::default()
     };
     // Screen-only connections may originate from another test host. Bind

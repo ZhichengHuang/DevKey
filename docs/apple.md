@@ -158,6 +158,43 @@ env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
 
 > 只调用一次 devkey_signing_policy 的 get_signing_keychain_policy，参数为空对象。报告文件是否锁定、睡眠时是否锁定和超时秒数。不确定的项目标为未知，不改变设置，不解锁，不自动重试打包。
 
+### 打包时观察签名钥匙串
+
+适用于签名前检查正常，离开电脑后打包才卡住的情况。在**运行打包的 Mac** 上用同一普通用户打开第二个私人终端。先确认项目实际使用指定的独立文件，按前文设置 DEVKEY_SIGNING_KEYCHAIN，勿传密码。保持机器唤醒，执行以下命令。
+
+```sh
+./devkey-lock-check watch-signing 300
+```
+
+看到 `watching` 后，在原终端按原流程打包。无需特意锁屏。工具每约半秒只读检查所选文件和本机锁屏信号，观察 10 至 600 秒。每行是一个 JSON 对象。出现 `screenChanged` 时先暂停 UI 自动输入、截图与录屏。桌面锁屏不会结束对签名文件的观察。命令不控制构建，按 Control+C 只停止观察。
+
+例如，下面的最后一行表示先在第 12 秒采到锁屏信号，第 42 秒采到文件锁定。请与构建日志中的时间和首个错误对照，两个读数的先后不能证明因果关系。
+
+```json
+{"event":"keychainLocked","firstScreenLockMs":12000,"lastSample":{"elapsedMs":42000,"screen":"locked","signingKeychain":"locked"},"signingTested":false,"uiTested":false,"resumeAllowed":false}
+```
+
+| 最终事件 | 退出码 | 如何处理 |
+| --- | --- | --- |
+| keychainLocked | 2 | 包括启动时就锁定的情况。由本人在原构建账户检查文件和自动锁定设置，桌面解锁后仍要复核文件 |
+| interrupted | 3 | 检查文件是否已选择、被替换、权限不合规，或原控制台、采样时钟是否中断。上次读数不能代表当前状态 |
+| timeout | 4 | 到期，期间未采到文件锁定。若签名仍卡住，检查私钥交互、证书和打包用户 |
+| 没有完整的最终事件 | 其他 | 不使用部分结果判断能否继续。检查命令参数、平台、输出管道或取消情况 |
+
+时间从观察开始计算，单位为毫秒。firstScreenLockMs 为 null 只表示没有稳定采到锁屏。lastSample 为最近一次记录，可能为空。启动时没有控制台信号则全程只查文件，screen 为 unknown。读取文件前后锁屏信号不一致时也显示 unknown。已确认的控制台丢失、会话变化或采样间隔超过两秒会中断观察。两次采样之间仍可能发生变化。
+
+**让本机 Codex 观察一次**。在受信个人配置中按实际路径加入以下服务。从已设置上述变量的环境启动 Codex。变量仅保存文件路径。需要实时逐行查看或观察超过五分钟时使用终端。
+
+```toml
+[mcp_servers.devkey_signing_watch]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--signing-watch"]
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
+tool_timeout_sec = 315
+```
+
+在另一终端运行构建，让 Codex 调用 `watch_signing_keychain` 并传入 `{"seconds":120}`。该模式只提供这一个工具，时限为 10 至 300 秒，仅返回最终事件。每条连接只允许一次有效观察，取消后也需重新连接。工具不接受路径、身份或命令，不查询默认钥匙串或私钥，不解锁、不签名、不自动恢复任务。报告会进入 Codex 会话，需要保密时只在私人终端运行。
+
 ### 等待独立签名钥匙串解锁
 
 适用于构建进程已暂停、你能回到原构建账户处理的情况。若桌面锁住，可先用屏幕共享连接原桌面并亲自登录。按上文设置 DEVKEY_SIGNING_KEYCHAIN。在调用签名程序前从原构建账户执行一次以下命令。
