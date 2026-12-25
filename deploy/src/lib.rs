@@ -6,7 +6,8 @@ use std::{
     path::Path,
 };
 
-const ACCOUNT_ROUTES: &[&str] = &[
+/// Exact paths allowed by the standard account site firewall.
+pub const ACCOUNT_ROUTES: &[&str] = &[
     "/v1/register",
     "/v1/session",
     "/v1/me",

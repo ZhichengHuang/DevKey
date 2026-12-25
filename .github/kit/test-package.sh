@@ -243,6 +243,7 @@ PYTHON
   cargo build --locked --offline --manifest-path deploy/Cargo.toml
   cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
   for check in https::tests::public_paths_require_two_exact_anonymous_rejections \
+      https::tests::all_routes_cover_the_firewall_and_stop_on_the_first_mismatch \
       https::tests::changed_plan_stops_before_between_and_after_public_requests \
       tests::inspection_refuses_incomplete_inconsistent_or_untrusted_results \
       tests::inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions \
@@ -540,6 +541,8 @@ PYTHON
       grep -Fxq "test requests::$test ... ok" "$work/tests.log"
     done
     python3 -I checks/shipkey-issuer.py --check-fixture
+    node deploy/admin/check-https.cjs "$account_worker" | tee "$work/account-https.log"
+    grep -Fxq 'Verified two and eight account routes over local TLS, untrusted CA and blocked registration.' "$work/account-https.log"
     node cloud/check-grants.cjs "$account_worker" "$work/independent/edge" | tee "$work/grants.log"
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::page_is_bounded_ordered_and_unambiguous ... ok' "$work/tests.log"

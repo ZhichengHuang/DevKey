@@ -79,16 +79,28 @@ wrangler whoami
 "$admin" check-https --remote "${args[@]}"
 ```
 
-命令按计划中的账号主机名依次发送两次 HTTPS POST，请求体均为 `{}`。不读取标准输入，不发送账号、密码、会话或 Cloudflare 凭据。使用系统信任的证书和环境代理设置，拒绝含用户名或密码的代理，不跟随重定向。请求前后都会重新核对本地计划。只对已获授权的站点运行，访问会留下常规请求记录，第一次请求会占用登录限额。
+默认只检查登录和会话列表。首次部署、更改防火墙或遇到手机无法注册、退出等问题时，可改用以下命令一次检查全部 8 条标准账号路由。无需先跑默认检查。
 
-| 路径 | 预期 HTTP 状态 | 预期正文 |
+```sh
+"$admin" check-https --remote --all-routes "${args[@]}"
+```
+
+命令按计划中的账号主机名依次发送 HTTPS POST，请求体均为 `{}`。不读取标准输入，不发送账号、密码、会话或 Cloudflare 凭据。使用系统信任的证书和环境代理设置，拒绝含用户名或密码的代理，不跟随重定向。请求前后都会重新核对本地计划。只对已获授权的站点运行，访问会留下常规请求记录。登录和注册各占用一次共享限额，默认检查只占用一次。
+
+| 路径（按检查顺序） | 预期 HTTP 状态 | 预期正文 |
 | --- | --- | --- |
 | /v1/session | 400 | Bad login |
 | /v1/sessions | 403 | Account or session unavailable |
+| /v1/register | 400 | Bad registration |
+| /v1/me | 403 | Account or session unavailable |
+| /v1/revoke-session | 403 | Account or session unavailable |
+| /v1/logout-others | 403 | Account or session unavailable |
+| /v1/logout | 403 | Account or session unavailable |
+| /v1/logout-all | 403 | Account or session unavailable |
 
-两条响应都必须带有单一的 `Cache-Control: no-store`。成功时显示主机名和两个状态码。意外成功、重定向、额外 Cookie、正文不符或计划变化都会使检查失败。遇到 429 先等限流窗口结束，第二条返回 404 时检查域名路由和 Worker 版本。命令不会自动重试或显示响应正文。
+每条响应都必须带有单一的 `Cache-Control: no-store`。成功时显示主机名和前两个状态码，全量检查另显示 `account-routes=8`。意外成功、重定向、额外 Cookie、正文不符或计划变化都会使检查停止。请求失败时会显示首条异常路径。若显示 `Failed account route: /v1/register`，先核对该路径的防火墙规则和 Worker 路由。遇到 429 等限流窗口结束后再查。命令不会自动重试或显示响应正文。
 
-这里只确认当前网络上两个入口按预期拒绝空请求。无法据此确认远端 Worker 修订号、D1 绑定或迁移、注册策略及有效凭据登录。继续运行下方的 check-site，并按[真机账号验收](../../docs/acceptance.md#按账号注册验收)验证隔离账号。
+通过只表示这些入口按预期拒绝空请求。空请求不会注册用户、创建会话或撤销设备登录。关闭注册和需批准注册的站点都可通过。继续运行下方的 check-site 核对数据库，按[真机账号验收](../../docs/acceptance.md#按账号注册验收)验证隔离账号。Mac 配对与可选的云端目录、计费审批使用各自的入口，需另行验收。
 
 ## 站点检查与备份恢复
 

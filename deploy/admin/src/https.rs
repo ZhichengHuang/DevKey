@@ -1,4 +1,4 @@
-//! Two negative checks on a verified plan's public host. No account or D1 credentials.
+//! Anonymous rejection checks on a verified plan's public host. No account or D1 credentials.
 use super::Result;
 use std::time::Duration;
 use ureq::{
@@ -9,10 +9,33 @@ use ureq::{
 const TRANSPORT: &str = "Account HTTPS request failed. Check DNS, TLS and connectivity.";
 const UNEXPECTED: &str =
     "Unexpected account response. Check site routes, access policy and cache headers.";
-const ROUTES: [(&str, u16, &[u8]); 2] = [
+#[derive(Clone, Copy)]
+pub(super) enum Routes {
+    Basic,
+    All,
+}
+
+type Rejection = (&'static str, u16, &'static [u8]);
+const DENIED: &[u8] = b"Account or session unavailable";
+const ROUTES: [Rejection; 8] = [
     ("/v1/session", 400, b"Bad login"),
-    ("/v1/sessions", 403, b"Account or session unavailable"),
+    ("/v1/sessions", 403, DENIED),
+    ("/v1/register", 400, b"Bad registration"),
+    ("/v1/me", 403, DENIED),
+    ("/v1/revoke-session", 403, DENIED),
+    ("/v1/logout-others", 403, DENIED),
+    ("/v1/logout", 403, DENIED),
+    ("/v1/logout-all", 403, DENIED),
 ];
+
+impl Routes {
+    fn paths(self) -> &'static [Rejection] {
+        match self {
+            Self::Basic => &ROUTES[..2],
+            Self::All => &ROUTES,
+        }
+    }
+}
 
 fn agent(https_only: bool, proxy: Option<Proxy>) -> Agent {
     Agent::new_with_config(
@@ -33,7 +56,7 @@ fn agent(https_only: bool, proxy: Option<Proxy>) -> Agent {
     )
 }
 
-pub(super) fn check(host: &str, recheck: impl FnMut() -> Result<()>) -> Result<()> {
+pub(super) fn check(host: &str, routes: Routes, recheck: impl FnMut() -> Result<()>) -> Result<()> {
     let proxy = Proxy::try_from_env();
     if proxy
         .as_ref()
@@ -41,53 +64,70 @@ pub(super) fn check(host: &str, recheck: impl FnMut() -> Result<()>) -> Result<(
     {
         return Err("Public checks do not accept proxy credentials.");
     }
-    probe(&agent(true, proxy), &format!("https://{host}"), recheck)
+    probe(
+        &agent(true, proxy),
+        &format!("https://{host}"),
+        routes,
+        recheck,
+    )
 }
 
-fn probe(client: &Agent, origin: &str, mut recheck: impl FnMut() -> Result<()>) -> Result<()> {
+fn probe(
+    client: &Agent,
+    origin: &str,
+    routes: Routes,
+    mut recheck: impl FnMut() -> Result<()>,
+) -> Result<()> {
     recheck()?;
-    for (path, expected, body) in ROUTES {
-        let mut res = client
-            .post(format!("{origin}{path}"))
-            .header("Content-Type", "application/json")
-            .header("Accept-Encoding", "identity")
-            .header("Cache-Control", "no-store")
-            .send(b"{}")
-            .map_err(|_| TRANSPORT)?;
-        match res.status().as_u16() {
-            429 => return Err("Account site rate limited. Wait before checking again."),
-            404 if path == "/v1/sessions" => {
-                return Err("Session inventory unavailable. Check routes and Worker version.");
-            }
-            code if code != expected => return Err(UNEXPECTED),
-            _ => {}
-        }
-        let h = res.headers();
-        let mut cache = h.get_all("cache-control").iter();
-        if !cache
-            .next()
-            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"no-store"))
-            || cache.next().is_some()
-            || [
-                "location",
-                "set-cookie",
-                "content-encoding",
-                "www-authenticate",
-            ]
-            .iter()
-            .any(|k| h.contains_key(*k))
-            || res
-                .body_mut()
-                .with_config()
-                .limit(128)
-                .read_to_vec()
-                .map_err(|_| UNEXPECTED)?
-                != body
-        {
-            return Err(UNEXPECTED);
-        }
+    for &route in routes.paths() {
+        check_route(client, origin, route).inspect_err(|_| {
+            eprintln!("Failed account route: {}", route.0);
+        })?;
         // Also serves as the preflight for the next path.
         recheck()?;
+    }
+    Ok(())
+}
+
+fn check_route(client: &Agent, origin: &str, (path, expected, body): Rejection) -> Result<()> {
+    let mut res = client
+        .post(format!("{origin}{path}"))
+        .header("Content-Type", "application/json")
+        .header("Accept-Encoding", "identity")
+        .header("Cache-Control", "no-store")
+        .send(b"{}")
+        .map_err(|_| TRANSPORT)?;
+    match res.status().as_u16() {
+        429 => return Err("Account site rate limited. Wait before checking again."),
+        404 if path == "/v1/sessions" => {
+            return Err("Session inventory unavailable. Check routes and Worker version.");
+        }
+        code if code != expected => return Err(UNEXPECTED),
+        _ => {}
+    }
+    let h = res.headers();
+    let mut cache = h.get_all("cache-control").iter();
+    if !cache
+        .next()
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"no-store"))
+        || cache.next().is_some()
+        || [
+            "location",
+            "set-cookie",
+            "content-encoding",
+            "www-authenticate",
+        ]
+        .iter()
+        .any(|k| h.contains_key(*k))
+        || res
+            .body_mut()
+            .with_config()
+            .limit(128)
+            .read_to_vec()
+            .map_err(|_| UNEXPECTED)?
+            != body
+    {
+        return Err(UNEXPECTED);
     }
     Ok(())
 }
@@ -111,12 +151,16 @@ mod tests {
     // Serve exactly the expected requests. An extra retry, redirect, or request
     // after a failed plan check fails the test even if the client returns Err.
     fn run(replies: &[(u16, &str, &str)], changed_at: usize) -> Result<()> {
+        serve(Routes::Basic, replies, changed_at)
+    }
+
+    fn serve(routes: Routes, replies: &[(u16, &str, &str)], changed_at: usize) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let task = thread::spawn(move || {
             let mut checks = 0;
-            let result = probe(&agent(false, None), &origin, || {
+            let result = probe(&agent(false, None), &origin, routes, || {
                 checks += 1;
                 if checks == changed_at {
                     Err("changed")
@@ -144,7 +188,7 @@ mod tests {
             let mut reader = BufReader::new(&socket);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            let path = ["/v1/session", "/v1/sessions"][requests];
+            let path = routes.paths()[requests].0;
             assert_eq!(line, format!("POST {path} HTTP/1.1\r\n"));
             let mut fields = Vec::new();
             loop {
@@ -220,6 +264,30 @@ mod tests {
                 .unwrap_err()
                 .contains("rate limited")
         );
+    }
+
+    #[test]
+    fn all_routes_cover_the_firewall_and_stop_on_the_first_mismatch() {
+        let mut paths: Vec<_> = Routes::All.paths().iter().map(|v| v.0).collect();
+        let mut expected = devkey_site::ACCOUNT_ROUTES.to_vec();
+        paths.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(paths, expected);
+        let mut replies = [SESSIONS; 8];
+        replies[0] = LOGIN;
+        replies[2] = (400, LOGIN.1, "Bad registration");
+        assert_eq!(serve(Routes::All, &replies, 0), Ok(()));
+        for count in 0..=replies.len() {
+            assert_eq!(
+                serve(Routes::All, &replies[..count], count + 1),
+                Err("changed")
+            );
+        }
+        for i in 2..replies.len() {
+            let mut blocked = replies;
+            blocked[i] = (403, LOGIN.1, "private firewall challenge");
+            assert_eq!(serve(Routes::All, &blocked[..=i], 0), Err(UNEXPECTED));
+        }
     }
 
     #[test]

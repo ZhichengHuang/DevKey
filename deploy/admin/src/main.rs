@@ -14,7 +14,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "Usage: devkey-accounts status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-https --remote PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
+const USAGE: &str = "Usage: devkey-accounts status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
 const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0004 and access. Check status before retrying any change.";
 const UNCERTAIN: &str =
     "Change unconfirmed. Check status on the same database before taking further action.";
@@ -127,16 +127,24 @@ fn run(args: &[OsString]) -> Result<()> {
         if !remote {
             return Err(USAGE);
         }
+        let (routes, plan) = match plan {
+            [flag, rest @ ..] if flag == "--all-routes" => (https::Routes::All, rest),
+            _ => (https::Routes::Basic, plan),
+        };
         let target = verify_accounts(plan)?;
-        https::check(&target.host, || {
+        https::check(&target.host, routes, || {
             if verify_accounts(plan)? != target {
                 return Err("Deployment plan changed.");
             }
             Ok(())
         })?;
         println!(
-            "check-https verified. host={} login=400 sessions=403 cache=no-store",
-            target.host
+            "check-https verified. host={} login=400 sessions=403 cache=no-store{}",
+            target.host,
+            match routes {
+                https::Routes::Basic => "",
+                https::Routes::All => " account-routes=8",
+            }
         );
         return Ok(());
     }
