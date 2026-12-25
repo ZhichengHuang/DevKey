@@ -52,7 +52,7 @@ cargo test --locked --manifest-path source/devkey/Cargo.toml --test codex -- --i
 
 启用预览后台服务后，使用「接入设置 → 接入 Codex → 复制 Codex 配置」，或用包内辅助程序运行 codex-config。将生成的配置合并到 ~/.codex/config.toml。检查 args 中的 mcp-bound 和校验值，勿直接覆盖其他配置。合并后点「Codex 接入自检」或运行包内辅助程序的 codex-doctor。自检只读用户级文件及授权服务，不写配置。实际使用的项目还要按 source/docs/codex.md 核对。重启 Codex 连接。若项目、配对手机、桥接公钥、目标策略或工具定义改变，先在 Mac 核实预期变更，再重新复制。绑定检查只防误连，不能代替权限审批或软件签名。详见 source/docs/codex.md。
 
-脚本里仍有 sudo 提示时，在 Mac 的「接入设置 → 接入 Codex」点「选择脚本检查权限提示」。也可用包内辅助程序执行 review-script 并从标准输入读取一个脚本。详见 source/docs/codex.md 的「定位脚本中的管理员提示」。这两种方式只做离线检查。绑定服务后可另用 plan-script 对照已登记的目标，加 --check-network 可检查网络基线。包内预览模式模拟网络状态。这些检查都不会执行脚本或申请授权。
+脚本里仍有 sudo 提示时，在 Mac 的「接入设置 → 接入 Codex」点「选择脚本检查权限提示」。也可用包内辅助程序执行 review-script 并从标准输入读取一个脚本。详见 source/docs/codex.md 的「定位脚本中的管理员提示」。这两种方式只做离线检查。绑定服务后可另点「对照已登记目标」或「对照并模拟网络检查」。用 plan-script 查看完整行号，加 --check-network 可模拟检查网络基线。包内预览模式不读取实际网络状态。这些检查都不会执行脚本或申请授权。
 
 从还没有 mac_check_network 的版本升级时，工具定义变化会使旧绑定失效。更新 Mac 服务与辅助程序后请重新核对配置。在计划使用 Codex 的项目目录中，以下命令可用同一台 Mac 上的预览服务验证 Codex CLI 0.177.3 实际读取的标准配置。按自己的安装位置调整可信辅助程序的路径。不要分享原始 JSON。
 

@@ -15,10 +15,12 @@ if ! log=$(DEVKEY_TEST_REMOVAL_HELPER="$1" cargo test --offline --locked \
 fi
 printf '%s\n' "$log"
 for case_name in removal_enrollment_matches_the_running_preview_before_and_after_replacement \
+    removal_of_bound_profile_invalidates_desktop_script_plans \
     removal_survives_real_preview_restart_without_stopping_the_new_process \
     removal_restores_active_preview_and_confirms_revocation_over_the_encrypted_bridge; do
   grep -Fxq "test $suite::$case_name ... ok" <<< "$log"
 done
+grep -Fxq "Verified desktop script plans with an isolated bound preview and after profile removal." <<< "$log"
 for operation in dns http https socks vpn; do
   grep -Fxq "Verified CLI stop failure and successful retry for network.$operation." <<< "$log"
   grep -Fxq "Verified desktop recovery readback for network.$operation after MCP disconnect." <<< "$log"

@@ -271,3 +271,70 @@ pub fn analyze(data: &[u8], policy: Option<&Policy>) -> Result<Review, &'static 
         findings,
     })
 }
+
+// Both the CLI and the desktop reconstruct groups from individual findings.
+// A restore line can accompany a candidate, never create a group on its own.
+pub struct Group {
+    pub operation: &'static str,
+    pub comparison: &'static str,
+    pub candidates: Vec<usize>,
+    pub restores: Vec<usize>,
+}
+
+pub fn groups(review: &Review) -> Vec<Group> {
+    let mut groups = std::collections::BTreeMap::new();
+    for finding in &review.findings {
+        let (Some(operation), Some(comparison @ ("sameTarget" | "serviceOnly"))) =
+            (finding.operation, finding.comparison)
+        else {
+            continue;
+        };
+        let group = groups.entry(operation).or_insert_with(|| Group {
+            operation,
+            comparison,
+            candidates: Vec::new(),
+            restores: Vec::new(),
+        });
+        match finding.kind {
+            "candidate" => group.candidates.push(finding.line),
+            "restoreOnly" => group.restores.push(finding.line),
+            _ => (),
+        }
+    }
+    let mut active: Vec<_> = groups
+        .into_values()
+        .filter(|g| !g.candidates.is_empty())
+        .collect();
+    active.sort_by_key(|g| g.candidates[0]);
+    active
+}
+
+impl Group {
+    pub fn report(
+        &self,
+        limits: serde_json::Value,
+        readiness: serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        let suggestion = match readiness.as_str() {
+            Some("ready") if self.comparison == "serviceOnly" => "verifyProxy",
+            Some("ready") => "verifyTarget",
+            Some("already_active" | "unknown" | "busy" | "recovery_required" | "stopped") => {
+                "stopAndReview"
+            }
+            Some(_) => return None,
+            None if !readiness.is_null() => return None,
+            None if self.operation.starts_with("network.") => "checkNetworkFirst",
+            None => "verifyService",
+        };
+        let max = limits["options"]
+            .as_array()?
+            .iter()
+            .filter_map(|v| v["maxUses"].as_u64())
+            .max()?;
+        Some(
+            serde_json::json!({"operation":self.operation,"candidateLines":self.candidates,
+            "restoreLines":self.restores,"comparison":self.comparison,"readiness":readiness,
+            "next":suggestion,"policy":limits,"lineCountExceedsMaxUses":self.candidates.len() as u64 > max}),
+        )
+    }
+}

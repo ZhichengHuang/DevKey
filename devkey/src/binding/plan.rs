@@ -2,7 +2,7 @@
 //! connection. Nothing from the script is put on the socket. The only
 //! resources sent back for inspection come from this connection's allowlist.
 use super::*;
-use crate::script_review::shared::{self, Policy, Review};
+use crate::script_review::shared::{self, Group, Policy};
 use devkey::network::Readiness;
 use devkey_protocol::{LEASE_SECONDS, Network, pairing::system_service};
 use std::io::IsTerminal;
@@ -63,56 +63,16 @@ fn policy(list: &Value, deployment: &Value, preview: bool) -> Result<Policy> {
     Ok(Policy { restart, targets })
 }
 
-struct Group {
-    operation: &'static str,
-    comparison: &'static str,
-    resource: String,
-    candidates: Vec<usize>,
-    restores: Vec<usize>,
-}
-
-fn groups(review: &Review, policy: &Policy, preview: bool) -> Vec<Group> {
-    let services = policy
-        .restart
-        .iter()
-        .map(|label| ("service.restart", label.clone()));
-    let targets = policy
-        .targets
-        .iter()
-        .map(|n| (n.operation(), n.resource(preview)));
-    let mut groups = Vec::<Group>::new();
-    for (operation, resource) in services.chain(targets) {
-        let mut matches = review
-            .findings
+impl Policy {
+    fn resource(&self, operation: &str, preview: bool) -> Option<String> {
+        if operation == "service.restart" {
+            return self.restart.clone();
+        }
+        self.targets
             .iter()
-            .filter(|f| {
-                f.operation == Some(operation)
-                    && matches!(f.comparison, Some("sameTarget" | "serviceOnly"))
-            })
-            .peekable();
-        let Some(comparison) = matches.peek().and_then(|f| f.comparison) else {
-            continue;
-        };
-        let mut group = Group {
-            operation,
-            comparison,
-            resource,
-            candidates: Vec::new(),
-            restores: Vec::new(),
-        };
-        for finding in matches {
-            match finding.kind {
-                "candidate" => group.candidates.push(finding.line),
-                "restoreOnly" => group.restores.push(finding.line),
-                _ => (),
-            }
-        }
-        if !group.candidates.is_empty() {
-            groups.push(group);
-        }
+            .find(|n| n.operation() == operation)
+            .map(|n| n.resource(preview))
     }
-    groups.sort_by_key(|g| g.candidates[0]);
-    groups
 }
 
 async fn tool(peer: &mut BufReader<UnixStream>, name: &str, args: Value) -> Result<Value> {
@@ -129,11 +89,12 @@ async fn tool(peer: &mut BufReader<UnixStream>, name: &str, args: Value) -> Resu
 async fn check_network(
     peer: &mut BufReader<UnixStream>,
     group: &Group,
+    resource: &str,
     preview: bool,
     project: &Value,
 ) -> Result<Readiness> {
     let operation = group.operation;
-    let resource = &group.resource;
+
     let result = tool(
         peer,
         "mac_check_network",
@@ -159,32 +120,25 @@ async fn plan(sock: &Path, system: bool, probe: bool, data: &[u8]) -> Result<Val
     let policy = policy(&list, &bound.deployment, preview)?;
     let review = shared::analyze(data, Some(&policy)).map_err(anyhow::Error::msg)?;
     let mut steps = Vec::new();
-    for group in groups(&review, &policy, preview) {
+    for group in shared::groups(&review) {
         let operation = group.operation;
-        let network = operation.starts_with("network.");
-        let readiness = if network && probe {
-            Some(check_network(&mut bound.peer, &group, preview, &list["project"]).await?)
+        let resource = policy.resource(operation, preview).context(FAILED)?;
+        let readiness = if probe && operation.starts_with("network.") {
+            json!(
+                check_network(
+                    &mut bound.peer,
+                    &group,
+                    &resource,
+                    preview,
+                    &list["project"]
+                )
+                .await?
+            )
         } else {
-            None
+            Value::Null
         };
-        let suggestion = match readiness {
-            Some(Readiness::Ready) if group.comparison == "serviceOnly" => "verifyProxy",
-            Some(Readiness::Ready) => "verifyTarget",
-            Some(_) => "stopAndReview",
-            None if network => "checkNetworkFirst",
-            None => "verifyService",
-        };
-        let limits = devkey::operation_policy(operation, &group.resource, preview);
-        let max = limits["options"]
-            .as_array()
-            .context(FAILED)?
-            .iter()
-            .filter_map(|choice| choice["maxUses"].as_u64())
-            .max()
-            .context(FAILED)?;
-        steps.push(json!({"operation":operation,"candidateLines":group.candidates,
-            "restoreLines":group.restores,"comparison":group.comparison,"readiness":readiness,
-            "next":suggestion,"policy":limits,"lineCountExceedsMaxUses":group.candidates.len() as u64>max}));
+        let limits = devkey::operation_policy(operation, &resource, preview);
+        steps.push(group.report(limits, readiness).context(FAILED)?);
     }
     bound.recheck().await?;
     Ok(
@@ -240,15 +194,11 @@ mod tests {
             networksetup -setdnsservers Wi-Fi Empty\n";
         let compare = |list: &Value| {
             let policy = policy(list, &deployment, false).unwrap();
-            groups(
-                &shared::analyze(script, Some(&policy)).unwrap(),
-                &policy,
-                false,
-            )
+            shared::groups(&shared::analyze(script, Some(&policy)).unwrap())
         };
         let matched = compare(&list);
         assert_eq!(matched.len(), 1);
-        assert_eq!(matched[0].resource, label);
+        assert_eq!(matched[0].operation, "service.restart");
         assert_eq!(matched[0].candidates, [1]);
         assert!(policy(&list, &deployment, true).is_err());
         for (pointer, bad) in [

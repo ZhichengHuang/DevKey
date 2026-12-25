@@ -547,3 +547,94 @@ fn exercise_stop(operation: &str, end: End) {
         "Verified preview stop for {operation} ({mode}), signed recovery lookup and MCP refusal."
     );
 }
+
+#[test]
+#[ignore = "requires the freshly built, unprivileged preview helper"]
+fn removal_of_bound_profile_invalidates_desktop_script_plans() {
+    use crate::scripts::{Check, inspect_with};
+    let lab = Lab::new();
+    lab.init();
+    assert!(
+        lab.command()
+            .arg("preview-network-examples")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _service = lab.launch();
+    let config = lab
+        .command()
+        .arg("codex-config")
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(config.status.success());
+    let dir = lab.0.join(".codex");
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let profile = dir.join("config.toml");
+    fs::write(&profile, &config.stdout).unwrap();
+    fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+    let path = lab.0.join("CANARY.sh");
+    // Exercise both pipe directions with a large gap before the first finding.
+    let script = format!(
+        "{}{}{}",
+        "\n".repeat(160000),
+        "sudo networksetup -setsecurewebproxystate Wi-Fi on # CANARY\n".repeat(4),
+        "networksetup -setsecurewebproxystate Wi-Fi off\n\
+         sudo networksetup -setdnsservers Ethernet 127.0.0.1\n\
+         sudo CANARY\n\
+         scutil --nc start 00000000-0000-4000-8000-000000000001\n\
+         networksetup -setdnsservers Wi-Fi Empty\n\
+         codesign --sign CANARY\n"
+    );
+    fs::write(&path, &script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let audit = || fs::read(lab.0.join("audit.jsonl")).unwrap_or_default();
+    let before = audit();
+    let check = |kind| inspect_with(&path, kind, false, || Some(lab.command())).join("\n");
+    for kind in [Check::Targets, Check::Network] {
+        let report = check(kind);
+        for expected in [
+            "预览 · 对照到 2 组候选操作",
+            "network.https · 首见第 160001 行 · 候选 4 行 · 恢复 1 行",
+            "候选行数超过单次批准上限",
+            "仅服务名匹配",
+            "每次批准最多 3 次",
+            "第 160006 行 · network.dns · 候选操作 · 目标不匹配",
+            "第 160007 行 · 直接使用 sudo",
+            "第 160008 行 · network.vpn · 候选操作 · 目标匹配",
+            "第 160010 行 · 核对签名身份",
+        ] {
+            assert!(report.contains(expected), "missing {expected}");
+        }
+        assert_eq!(
+            report.matches("模拟检查符合").count(),
+            if kind == Check::Network { 2 } else { 0 }
+        );
+        assert_eq!(
+            report.matches("尚未核对网络基线").count(),
+            if kind == Check::Targets { 2 } else { 0 }
+        );
+        for private in [
+            "CANARY",
+            "Wi-Fi",
+            "Ethernet",
+            "00000000-",
+            "LocalPreview",
+            "/tmp/",
+        ] {
+            assert!(!report.contains(private));
+        }
+    }
+    assert_eq!(fs::read(&profile).unwrap(), config.stdout);
+    fs::remove_file(profile).unwrap();
+    assert!(check(Check::Network).starts_with("无法核对已登记目标"));
+    assert_eq!(fs::read_to_string(path).unwrap(), script);
+    assert_eq!(audit(), before);
+    let status = lab.status().unwrap();
+    assert_eq!(status["grants"], json!([]));
+    assert_eq!(status["pendingNetwork"], Value::Null);
+    println!(
+        "Verified desktop script plans with an isolated bound preview and after profile removal."
+    );
+}

@@ -10,37 +10,6 @@ pub fn discovery_tool(name: &str) -> bool {
     )
 }
 
-/// Shared description of an already registered operation. No authority or grant.
-pub fn operation_policy(operation: &str, resource: &str, preview: bool) -> Value {
-    let mut policy = json!({"options":approval_options(operation)});
-    let effect = match operation {
-        models::OPERATION if models::cloud(resource).is_some() => {
-            policy["deadlineFromRequestSeconds"] = json!(models::SECONDS);
-            "phoneGatewayRead"
-        }
-        models::OPERATION => "externalHttpsRead",
-        "service.restart" => {
-            if preview {
-                "simulation"
-            } else {
-                "serviceRestart"
-            }
-        }
-        _ => {
-            policy["restoreAfterSeconds"] = json!(LEASE_SECONDS);
-            policy["roundsShareDeadline"] = json!(true);
-            policy["restoreTool"] = json!("mac_restore_network");
-            if preview {
-                "simulation"
-            } else {
-                "networkChange"
-            }
-        }
-    };
-    policy["effect"] = json!(effect);
-    policy
-}
-
 struct Target {
     operation: &'static str,
     resource: String,

@@ -14,7 +14,11 @@ pub mod catalog;
 mod clock;
 pub use clock::continuous_time;
 mod discovery;
-pub use discovery::{discovery_tool, operation_policy, system_capabilities};
+pub use discovery::{discovery_tool, system_capabilities};
+#[path = "../approval_policy.rs"]
+mod approval_policy;
+use approval_policy::approval_options;
+pub use approval_policy::{DECISION_SECONDS, operation_policy};
 mod environments;
 pub mod issuer;
 mod receipts;
@@ -26,50 +30,7 @@ pub mod network;
 use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
 use network::Readiness;
-pub const DECISION_SECONDS: u64 = 120;
 pub use receipt::MAX_RESTART_USES;
-
-// Use the same limits when explaining a possible approval to Codex and
-// when consuming a signed decision. Only the phone chooses an option.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ApprovalOption {
-    action: &'static str,
-    max_uses: u8,
-    valid_seconds: u64,
-}
-
-fn approval_options(operation: &str) -> &'static [ApprovalOption] {
-    const ONCE: ApprovalOption = ApprovalOption {
-        action: "once",
-        max_uses: 1,
-        valid_seconds: 60,
-    };
-    match operation {
-        "service.restart" => &[
-            ONCE,
-            ApprovalOption {
-                action: "session",
-                max_uses: MAX_RESTART_USES,
-                valid_seconds: 1800,
-            },
-        ],
-        "network.dns" | "network.socks" | "network.http" | "network.https" | "network.vpn" => &[
-            ONCE,
-            ApprovalOption {
-                action: NETWORK_ROUNDS,
-                max_uses: MAX_NETWORK_ROUNDS,
-                valid_seconds: LEASE_SECONDS,
-            },
-        ],
-        models::OPERATION => &[ApprovalOption {
-            action: models::ACTION,
-            max_uses: 1,
-            valid_seconds: models::SECONDS,
-        }],
-        _ => &[],
-    }
-}
 
 pub fn random() -> String {
     Uuid::new_v4().to_string()

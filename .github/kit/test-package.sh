@@ -1091,6 +1091,9 @@ PYTHON
       binding::doctor::tests::doctor_skips_unsafe_config_files_and_never_follows_links \
       scripts::tests::script_picker_reports_lines_clears_and_cancels \
       scripts::tests::script_file_bounds_privacy_and_links \
+      scripts::tests::bound_picker_clears_stale_reports_and_keeps_network_opt_in_separate \
+      scripts::tests::script_check_filters_comments_and_discards_changed_files \
+      scripts::plan::tests::plans_reject_mixed_modes_mismatched_lines_limits_and_injected_fields \
       services::codex::tests::doctor_messages_reject_wrong_mode_injected_text_and_invalid_exit_status \
       services::codex::tests::reviewed_system_copy_rejects_preview_bad_digests_and_extra_clipboard_data \
       services::enrollment::tests::enrollment_binds_project_role_order_and_replacement \

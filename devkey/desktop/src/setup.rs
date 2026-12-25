@@ -1,3 +1,4 @@
+use crate::scripts::Check;
 use crate::services::{self, Action, Output};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
@@ -88,15 +89,17 @@ pub(crate) fn settings(
             }
         }
     });
+    let progress = signal("");
     let findings = signal(Vec::<String>::new());
     let (report, results) = mpsc::channel::<Vec<String>>();
     set_interval(Duration::from_millis(120), move || {
         if let Ok(rows) = results.try_recv() {
+            progress.set("");
             findings.set(rows);
             running.set(false);
         }
     });
-    let choose_script = move || {
+    let choose_script = move |check: Check| {
         if running.get() {
             return;
         }
@@ -107,15 +110,22 @@ pub(crate) fn settings(
         codex_feedback.set(false);
         findings.set(Vec::new());
         running.set(true);
+        let mode = system.get();
         message.set("仅在本机按行检查，不执行脚本。".into());
         let report = report.clone();
         spawn(async move {
-            match pick_paths(crate::scripts::dialog()).await {
+            match pick_paths(crate::scripts::dialog(check, mode)).await {
                 Ok(Some(paths)) if paths.len() == 1 => {
+                    progress.set(match check {
+                        Check::Offline => "正在离线检查脚本…",
+                        Check::Targets => "正在对照已登记目标…",
+                        Check::Network if mode => "正在核对已登记目标和网络基线…",
+                        Check::Network => "正在对照预览目标并模拟网络检查…",
+                    });
                     let reply = report.clone();
                     if std::thread::Builder::new()
                         .spawn(move || {
-                            let _ = reply.send(crate::scripts::check(&paths[0]));
+                            let _ = reply.send(crate::scripts::inspect(&paths[0], check, mode));
                         })
                         .is_ok()
                     {
@@ -130,6 +140,15 @@ pub(crate) fn settings(
             }
             let _ = report.send(vec![crate::scripts::FAILED.into()]);
         });
+    };
+    let script_button = move |check: Check, label: &'static str| {
+        let choose = choose_script.clone();
+        button()
+            .p_3()
+            .rounded(px(10.))
+            .bg(move || theme().secondary)
+            .on_press(move || choose(check))
+            .child(text(label))
     };
     let submit = std::rc::Rc::new(move |action: Option<Action>| {
         if running.get() {
@@ -521,8 +540,16 @@ pub(crate) fn settings(
             .child(view().flex_row().child(action("Codex 接入自检",Some(Action::Doctor))))
             .child(when(move ||codex_feedback.get(),move ||text(move ||message.get()).text_color(move ||theme().muted_foreground)))
             .child(text("脚本仍在要求管理员密码？只读检查本人选定的 Shell 脚本，不上传、不执行。").text_color(move ||theme().muted_foreground))
-            .child(view().flex_row().child(button().p_3().rounded(px(10.)).bg(move ||theme().secondary)
-                .on_press(choose_script).child(text("选择脚本检查权限提示"))))
+            .child(view().flex_row().child(script_button(Check::Offline,"选择脚本检查权限提示")))
+            .child(text(move ||if system.get(){
+                "已接入 Codex？对照系统服务，或额外读取匹配目标的网络设置。"
+            }else{
+                "已接入 Codex？对照预览服务。网络检查仅模拟，不读取实际设置。"
+            }).text_color(move ||theme().muted_foreground))
+            .child(view().flex_row().gap_2()
+                .child(script_button(Check::Targets,"对照已登记目标"))
+                .child(script_button(Check::Network,if system.get(){"对照并检查网络"}else{"对照并模拟网络检查"})))
+            .child(when(move ||!progress.get().is_empty(),move ||text(move ||progress.get())))
             .child(when(move ||!findings.get().is_empty(),move ||{
                 let mut rows = view().gap_2();
                 for line in findings.get() {
