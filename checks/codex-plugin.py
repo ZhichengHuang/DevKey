@@ -221,7 +221,9 @@ def verify(home, helper):
     assert manifest["skills"] == "./skills/"
     for policy in POLICIES:
         assert source[policy] == b"policy:\n  allow_implicit_invocation: false\n"
-    assert source[SKILLS["devkey:devkey"]].endswith((ROOT / "devkey/codex/AGENTS.example.md").read_bytes())
+    assert source[SKILLS["devkey:devkey"]].endswith((ROOT / "devkey/codex/AGENTS.example.md").read_bytes()), (
+        "Sync the devkey skill with devkey/codex/AGENTS.example.md and update the plugin version."
+    )
     codex = home / "codex"
     codex.mkdir(mode=0o700)
     env = dict(HOME=str(home), CODEX_HOME=str(codex), PATH=os.environ["PATH"])
