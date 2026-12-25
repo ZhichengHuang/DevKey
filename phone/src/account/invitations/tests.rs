@@ -410,6 +410,43 @@ fn invitation_with_worker() {
 }
 
 #[test]
+fn registered_device_can_open_history_without_revoking_the_visible_device() {
+    let mut current = fixture();
+    let issued = now() - 30;
+    let row = Record {
+        device: URL_SAFE_NO_PAD.encode([40; 32]),
+        invite: current.target.issuer.clone(),
+        issued,
+        expires: issued + 600,
+        state: State::Used,
+    };
+    current.current = Some(row.clone());
+    let (mut app, network) = open(move |body| {
+        if body == "{}" {
+            return serde_json::to_string(&current).unwrap();
+        }
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"devices_after":""})
+        );
+        serde_json::to_string(&Page {
+            owner: current.owner.clone(),
+            session_id: current.session_id.clone(),
+            target: current.target.clone(),
+            devices_after: String::new(),
+            devices: vec![row.clone()],
+            more: false,
+        })
+        .unwrap()
+    });
+    app.wait_for("撤销此登记设备").unwrap();
+    app.press("查看邀请登记设备").unwrap();
+    app.wait_for("按原客户端指纹查找").unwrap();
+    assert!(!app.shows("撤销此登记设备"));
+    assert_eq!(network.requests().len(), 2);
+}
+
+#[test]
 fn selecting_a_row_rechecks_the_device_before_offering_revocation() {
     for changed in [false, true] {
         let f = fixture();

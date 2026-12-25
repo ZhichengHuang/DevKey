@@ -425,6 +425,7 @@ impl Panel {
                             .gap_2()
                             .child(control("刷新会话", Action::Refresh))
                             .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
+                            .child(when(move||self.invitation.with(Option::is_some),move||self.invitation_card()))
                             .child(when(move || self.lookup.with(Option::is_some), move || {
                                 let epoch = self.epoch.get();
                                 let kind = self.lookup.with(|v| v.as_ref().map(|v|v.kind).unwrap_or(grants::Kind::Catalog));
@@ -467,7 +468,6 @@ impl Panel {
                             .child(when(move|| self.can_browse_receipts(),move|| self.receipts_panel()))
                             .child(when(move||self.show_saved(),move||self.saved_panel()))
                             .child(when(move||self.invitation.with(Option::is_none),move||control("邀请新客户端",Action::Invitations)))
-                            .child(when(move||self.invitation.with(Option::is_some),move||self.invitation_card()))
                             .child(control("查看其他会话", Action::Review))
                             .child(when(
                                 move || self.inventory.with(Option::is_some),
