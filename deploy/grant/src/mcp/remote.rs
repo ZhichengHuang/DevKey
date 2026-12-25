@@ -86,7 +86,8 @@ pub(in crate::mcp) fn serve(
     port: u16,
     bearer: Zeroizing<Vec<u8>>,
 ) -> Result<()> {
-    if backend.model_read
+    if backend.gateway.is_some()
+        || backend.model_read
         || backend.window_read
         || backend.window_checks.is_some()
         || backend.allow != backend.exchange
@@ -365,6 +366,8 @@ mod tests {
             "4000 --allow-request --require-wag",
             "4000 --allow-watch --allow-watch",
             "4000 --allow-request --exchange-wag --allow-model-read",
+            "4000 --gateway",
+            "4000 --gateway --allow-health",
             "4000 --allow-window-status",
             "4000 --exchange-wag",
         ] {

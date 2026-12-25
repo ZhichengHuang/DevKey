@@ -18,7 +18,9 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
 parser.add_argument("--codex", action="store_true")
-parser.add_argument("--http-only", action="store_true")
+filters = parser.add_mutually_exclusive_group()
+filters.add_argument("--http-only", action="store_true")
+filters.add_argument("--gateway-only", action="store_true")
 options = parser.parse_args()
 if not __debug__:
     parser.error("run without -O")
@@ -46,7 +48,7 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     prefix = [binary, *args[:args.index("mcp")], "mcp-http", str(port)]
     flags = args[args.index("mcp")+1:]
     if not codex:
-        for extra in [["--allow-model-read"], ["--allow-window-status"], ["--allow-window-read"], ["--allow-window-status", "--allow-window-read"], ["--require-wag"],
+        for extra in [["--gateway"], ["--gateway", "--allow-health"], ["--allow-model-read"], ["--allow-window-status"], ["--allow-window-read"], ["--allow-window-status", "--allow-window-read"], ["--require-wag"],
                       ["--allow-request"], ["--exchange-wag"], ["--allow-watch"]*2]:
             bad = subprocess.run(prefix+extra, input=key+"\n", capture_output=True, text=True,
                                  cwd=work, env=env, timeout=3)
@@ -158,7 +160,8 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     print("Verified loopback HTTP MCP", allow, watch)
 
 
-def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stack, spend):
+def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stack, spend, gateway):
+    endpoint = "devkey_gateway" if gateway else server
     home = work / "isolated home"
     config = home / "codex"
     config.mkdir(mode=0o700, parents=True)
@@ -180,6 +183,18 @@ def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stac
         keys.chmod(0o500)
         args += ["--key-dir", str(keys)]
     args.append("mcp")
+    if gateway:
+        if not codex:
+            for extra in [["--allow-health"], ["--gateway", "--gateway"],
+                          ["--gateway", "--allow-health", "--allow-health"],
+                          ["--gateway", "--allow-watch"], ["--allow-request", "--gateway"],
+                          ["--gateway", "--allow-health", "--allow-request"]]:
+                bad = subprocess.run([binary, *args, *extra], input="", cwd=work, env=env,
+                                     capture_output=True, text=True, timeout=5)
+                assert bad.returncode and not bad.stdout
+        args.append("--gateway")
+        if gateway == "health":
+            args.append("--allow-health")
     if allow:
         args.append("--allow-request")
     if watch:
@@ -226,7 +241,7 @@ base_url = "http://127.0.0.1:1/v1"
 wire_api = "responses"
 supports_websockets = false
 
-[mcp_servers.{server}]
+[mcp_servers.{endpoint}]
 {transport}
 ''')
         command = ["codex", "app-server", "--stdio"]
@@ -253,7 +268,7 @@ supports_websockets = false
 
         def tool(i, name, args=None, fail=False):
             if codex:
-                result = rpc(i, "mcpServer/tool/call", dict(threadId=thread, server=server,
+                result = rpc(i, "mcpServer/tool/call", dict(threadId=thread, server=endpoint,
                                                            tool=name, arguments=args or {}))
             else:
                 result = rpc(i, "tools/call", dict(name=name, arguments=args or {}))
@@ -269,8 +284,8 @@ supports_websockets = false
             if codex:
                 rpc(1, "initialize", dict(clientInfo=info, capabilities={"experimentalApi": True}))
                 rpc(None, "initialized", {})
-                status = rpc(2, "mcpServerStatus/list", dict(serverName=server, detail="toolsAndAuthOnly"))
-                registered = next(s for s in status["data"] if s["name"] == server)
+                status = rpc(2, "mcpServerStatus/list", dict(serverName=endpoint, detail="toolsAndAuthOnly"))
+                registered = next(s for s in status["data"] if s["name"] == endpoint)
                 assert not registered.get("toolsError") and registered["tools"]
                 tools = registered["tools"]
                 thread = rpc(3, "thread/start", dict(ephemeral=True, cwd=str(work), sandbox="read-only",
@@ -280,6 +295,43 @@ supports_websockets = false
                 assert init["serverInfo"]["name"] == "devkey-cloud"
                 rpc(None, "notifications/initialized", {})
                 tools = {item["name"]: item for item in rpc(2, "tools/list", {})["tools"]}
+            if gateway:
+                health = gateway == "health"
+                assert set(tools) == ({"get_gateway", "check_gateway"} if health else {"get_gateway"})
+                for name, spec in tools.items():
+                    assert spec["annotations"]["readOnlyHint"] is True
+                    assert spec["annotations"]["openWorldHint"] == (name == "check_gateway")
+                    assert spec["inputSchema"]["additionalProperties"] is False
+                before = {p.name: p.read_bytes() for p in private.iterdir()}
+                plan = tool(4, "get_gateway")
+                guard = plan.pop("checkGuard", None)
+                assert plan == dict(schema=1, gateway="https://catalog.example.org", environment="demo",
+                                    configuredRoute=dict(method="GET", provider="openai",
+                                                         url="https://catalog.example.org/openai/v1/models"),
+                                    origin="test", health=None, routes=[], token=None, credentialsReturned=False)
+                if health:
+                    assert isinstance(guard, str) and len(guard) == 43
+                    # Reject a redirected check before transport. Never contact a public URL here.
+                    if not codex:
+                        tool(5, "check_gateway", dict(checkGuard=guard, url="https://canary.invalid"), fail=True)
+                    else:
+                        tool(5, "check_gateway", dict(checkGuard="A"*43 if guard != "A"*43 else "B"*43), fail=True)
+                    assert tool(6, "get_gateway") == plan
+                    tool(7, "check_gateway", dict(checkGuard=guard), fail=True)
+                else:
+                    assert guard is None
+                if not codex:
+                    for i, name in enumerate(["request_grant","get_status","wait_for_approval",
+                                              "read_approved_models","read_window_models","check_gateway"], 10):
+                        tool(i, name, fail=True)
+                    tool(17, "get_gateway", dict(provider="gemini"), fail=True)
+                assert before == {p.name: p.read_bytes() for p in private.iterdir()}
+                print("Verified gateway-only MCP", "Codex" if codex else "stdio",
+                      gateway, "separate" if mounted else "local")
+                return
+            if not codex:
+                tool(24, "get_gateway", fail=True)
+                tool(25, "check_gateway", fail=True)
             expected = {"get_status", "get_deployment", "list_capabilities"}
             if allow:
                 expected.add("request_grant")
@@ -359,6 +411,17 @@ def clean_fixture(work):
 
 def configurations():
     if not options.http_only:
+        for gateway in ("offline", "health"):
+            for mounted in (False, True):
+                yield False, False, False, False, mounted, False, False, False, gateway
+    if options.gateway_only:
+        return
+    for config in catalog_configurations():
+        yield (*config, None)
+
+
+def catalog_configurations():
+    if not options.http_only:
         for enabled, observe, read in [(False, False, False), (True, False, False), (False, True, False),
                                         (True, True, False), (True, True, True)]:
             modes = [(False, False), (True, False)]
@@ -375,13 +438,13 @@ def configurations():
 
 
 for use_codex in ([False, True] if options.codex else [False]):
-    for enabled, observe, read, window, mounted, wag, remote, spend in configurations():
+    for enabled, observe, read, window, mounted, wag, remote, spend, gateway in configurations():
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve() / "fixture"
             work.mkdir(mode=0o700)
             try:
                 with contextlib.ExitStack() as stack:
-                    exercise(work, enabled, observe, read, window, use_codex, mounted, wag, remote, stack, spend)
+                    exercise(work, enabled, observe, read, window, use_codex, mounted, wag, remote, stack, spend, gateway)
             finally:
                 keys = work / "private volume"
                 if keys.is_dir():

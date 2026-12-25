@@ -25,6 +25,7 @@ done
 - `./devkey-grant cloud-setup --platform codex --ref "$(cat REVISION)" < route.json` 生成 Linux 安装计划。请先按 GRANT.md 核对公开路由与安装位置，不要在镜像中存放密钥。已有登记时请按 GRANT.md 的「重建后核实原客户端」使用独立保存的指纹，避免重复登记。check 只核对本机，probe 可在本站启用登记查询时联网检查登记与网关，不发起授权。
 - `./devkey-grant review-link DIR GRANT_ID --qr` 在本人终端离线显示已提交的模型列表查找码。省略 --qr 可输出专用链接。先在 iPhone 核对当前登录站点，按 GRANT.md 选择扫码或粘贴。打开链接不会批准申请。
 - `./devkey-grant status DIR` 离线检查模型列表申请。按 GRANT.md 核对原编号后，wait 可继续等待并在获批后读取。不要重新提交或用于计费文本。
+- 要在 Codex 单独核对固定网关，请按 GRANT.md 的「从 Codex 单独核对网关」配置 devkey_gateway。默认离线，另加 --allow-health 可查一次公开状态。
 - `./devkey-grant gateway DIR` 离线核对模型列表路径。确认域名后可用 `gateway check DIR` 在线查公开标记。另行使用 `read DIR --gateway-report` 会发起新审批和模型读取，详见 GRANT.md。
 - devkey-grant 用于隔离测试池的模型列表申请。请参照 GRANT.md，使用当前目录的绝对路径设置 grant 变量。先执行 `./devkey-grant inspect < profile.json` 离线核对。不要把私钥、授权或用户配置放在本目录。
 - 单次计费生成使用独立的 devkey-grant inspect-text 和 request-text，部署和撤回见 REVIEWED.md。请只用非敏感的测试短句。账号服务可见原文，写入数据库前会加密，服务商可能收费。原审批会话可以在客户端领取前撤回。管理员可按 REVIEWED.md 使用 control-text 生成私有网关初始化、状态、单笔封禁、暂停和按版本恢复的 SQL。旧网关升级用 control-upgrade，状态检查用 check-control，清理核对用 cleanup-query 和 check-cleanup。

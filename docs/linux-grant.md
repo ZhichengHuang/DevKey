@@ -47,6 +47,8 @@ cat REVISION BUILD.json
 
 若站点启用了 catalog-oauth-test，改用 GRANT.md「一次性 OAuth 兑换」的 check-oauth 离线检查，再按需用 request-oauth 或 Codex 的 --exchange-wag 提交。不要混用两种受众的凭证。客户端不会输出或保存兑换出的令牌。
 
+若只想在 Codex 核对已绑定的云网关，请按包内 GRANT.md 的「从 Codex 单独核对网关」接入 devkey_gateway。默认只核对本地配置。加 --allow-health 后可查一次公开在线标记，无需启用模型申请或读取。
+
 ## 从公开提交复建
 
 在 Linux x86_64 的可信仓库副本中选定目标提交，准备 Python 3.12 或更高版本、稳定版 Rust、Git、Bash、GNU coreutils、tar、binutils 和系统编译工具。以下命令读取 HEAD 中的构建来源，输出目录必须尚不存在。不要使用带有未审核修改的检查脚本。

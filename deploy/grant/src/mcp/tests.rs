@@ -603,3 +603,159 @@ fn models_expose_only_the_first_fifty_identifiers() {
         "modelsInPage":52,"truncated":true,"readPerformed":true})
     );
 }
+
+#[test]
+fn gateway_probe_requires_latest_local_snapshot_and_spends_every_attempt() {
+    use gateway::Mode;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    for case in [
+        "offline",
+        "before",
+        "other",
+        "older",
+        "bad-snapshot",
+        "elapsed",
+        "wall",
+        "path",
+        "args",
+        "client",
+        "plan",
+    ] {
+        let f = Temp::new();
+        let mut s = f.session(false);
+        s.http.loopback = Some(listener.local_addr().unwrap());
+        s.gateway = Some(if case == "offline" {
+            Mode::Offline
+        } else {
+            Mode::Ready(None)
+        });
+        let get = json!({"name":"get_gateway"});
+        let plan = s.call(&get).unwrap();
+        assert!(plan["health"].is_null());
+        let mut check =
+            json!({"name":"check_gateway","arguments":{"checkGuard":plan["checkGuard"]}});
+        match case {
+            "offline" => assert!(plan.get("checkGuard").is_none()),
+            "before" => s.gateway = Some(Mode::Ready(None)),
+            "other" => {
+                let mut b = f.session(false);
+                b.gateway = Some(Mode::Ready(None));
+                check["arguments"]["checkGuard"] = b.call(&get).unwrap()["checkGuard"].clone();
+            }
+            "older" => assert_ne!(s.call(&get).unwrap()["checkGuard"], plan["checkGuard"]),
+            "bad-snapshot" => assert!(
+                s.call(&json!({"name":"get_gateway","arguments":{"path":"canary"}}))
+                    .is_err()
+            ),
+            "elapsed" | "wall" | "plan" => {
+                let Some(Mode::Ready(Some(g))) = &mut s.gateway else {
+                    panic!()
+                };
+                match case {
+                    "elapsed" => g.created -= Duration::from_secs(61),
+                    "wall" => g.wall_time -= Duration::from_secs(61),
+                    _ => g.prior["environment"] = json!("other"),
+                }
+            }
+            "path" => check["url"] = json!("https://canary.example.org"),
+            "args" => check["arguments"]["gateway"] = json!("canary.example.org"),
+            "client" => fs::write(f.0.join("client.key"), [7; 32]).unwrap(),
+            _ => unreachable!(),
+        }
+        assert!(s.call(&check).is_err());
+        assert!(matches!(s.gateway, Some(Mode::Offline | Mode::Spent)));
+        assert!(s.call(&check).is_err());
+        if case != "client" {
+            assert!(s.call(&get).unwrap().get("checkGuard").is_none());
+        }
+        f.no_request();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn gateway_mode_gets_only_the_public_marker_and_never_returns_untrusted_content() {
+    use std::io::BufReader;
+    use std::net::TcpListener;
+    for (body, ok) in [
+        (r#"{"service":"devkey-gateway","version":1}"#, true),
+        (
+            r#"{"service":"devkey-gateway","version":1,"unexpected":"PRIVATE_CANARY"}"#,
+            false,
+        ),
+    ] {
+        let f = Temp::new();
+        let mut s = f.session(false);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        s.http.loopback = Some(listener.local_addr().unwrap());
+        s.gateway = Some(gateway::Mode::Ready(None));
+        let mut plan = s.call(&json!({"name":"get_gateway"})).unwrap();
+        let guard = plan.as_object_mut().unwrap().remove("checkGuard").unwrap();
+        assert!(grants::id(guard.as_str().unwrap()));
+        let rpc = json!({"jsonrpc":"2.0","method":"tools/call","id":1,
+            "params":{"name":"check_gateway","arguments":{"checkGuard":guard}}});
+        std::thread::scope(|scope| {
+            scope.spawn(||{
+                let start=Instant::now();
+                let mut sock=loop {
+                    match listener.accept() {
+                        Ok((s,_))=>break s,
+                        Err(e) if e.kind()==io::ErrorKind::WouldBlock && start.elapsed()<Duration::from_secs(5)=> std::thread::sleep(Duration::from_millis(5)),
+                        Err(e)=>panic!("loopback: {e}")
+                    }
+                };
+                sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut lines=BufReader::new(&sock).lines();
+                assert_eq!(lines.next().unwrap().unwrap(),"GET /catalog.example.org/healthz HTTP/1.1");
+                for line in lines {
+                    let line=line.unwrap();
+                    if line.is_empty(){break;}
+                    for part in ["authorization", "cookie", "api-key", "sk1.",guard.as_str().unwrap(),&f.1] {
+                        assert!(!line.to_lowercase().contains(&part.to_lowercase()));
+                    }
+                }
+                write!(sock,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            });
+            let reply = s.handle(rpc.clone(), &mut 2).unwrap();
+            assert_eq!(reply["result"]["isError"], !ok);
+            assert!(!reply.to_string().contains("PRIVATE_CANARY"));
+            assert!(!reply.to_string().contains(guard.as_str().unwrap()));
+            if ok {
+                plan["health"] = json!("up");
+                assert_eq!(reply["result"]["structuredContent"], plan);
+                assert_eq!(plan["routes"], json!([]));
+                assert!(plan["token"].is_null());
+                assert_eq!(plan["credentialsReturned"], false);
+            }
+        });
+        assert_eq!(s.handle(rpc, &mut 2).unwrap()["result"]["isError"], true);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        f.no_request();
+    }
+}
+
+// Called only by the isolated packaged Worker recovery test. The session
+// ends before the separate, phone-reviewed model request starts.
+pub(crate) fn fixture_gateway(dir: &Path, pin: &str, http: read::Transport) {
+    assert!(http.loopback.is_some());
+    let mut session = Session::new(dir, pin, false, false, http);
+    session.gateway = Some(gateway::Mode::Ready(None));
+    let mut plan = session.call(&json!({"name":"get_gateway"})).unwrap();
+    let guard = plan.as_object_mut().unwrap().remove("checkGuard").unwrap();
+    assert!(plan["health"].is_null() && plan["token"].is_null());
+    assert_eq!(plan["routes"], json!([]));
+    let check = json!({"name":"check_gateway","arguments":{"checkGuard":guard}});
+    plan["health"] = json!("up");
+    assert_eq!(session.call(&check).unwrap(), plan);
+    assert!(session.call(&check).is_err());
+    assert!(!dir.join("catalog-request.json").exists());
+    println!("Verified pinned gateway-only MCP against packaged Worker.");
+}

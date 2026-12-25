@@ -251,7 +251,7 @@ fn check_marker(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn configured(p: &Profile) -> Result<serde_json::Value> {
+pub(super) fn configured(p: &Profile) -> Result<serde_json::Value> {
     if !p.valid() {
         return Err(INVALID);
     }
@@ -266,14 +266,21 @@ fn configured(p: &Profile) -> Result<serde_json::Value> {
 // Liveness is separate from the authenticated read. Even a genuine response
 // is not evidence of a matching provider, an accessible pool or a valid grant.
 pub(super) fn gateway(p: &Profile, check: bool, http: Transport) -> Result<String> {
-    let mut value = configured(p)?;
-    if check {
-        let url = format!("https://{}/healthz", p.target.gateway);
-        let body = http.call(&url, None, None).map_err(|_| UNAVAILABLE)?;
-        check_marker(&body)?;
-        value["health"] = "up".into();
-    }
+    let value = if check {
+        checked_gateway(p, http)?
+    } else {
+        configured(p)?
+    };
     Ok(value.to_string())
+}
+
+pub(super) fn checked_gateway(p: &Profile, http: Transport) -> Result<serde_json::Value> {
+    let mut value = configured(p)?;
+    let url = format!("https://{}/healthz", p.target.gateway);
+    let body = http.call(&url, None, None).map_err(|_| UNAVAILABLE)?;
+    check_marker(&body)?;
+    value["health"] = "up".into();
+    Ok(value)
 }
 
 fn format_models(p: &Profile, ids: String, report: bool) -> Result<String> {
@@ -938,7 +945,9 @@ mod tests {
                 println!("Verified recovery step.");
                 return;
             }
-            if step != "wait" {
+            if case == "recover-normal" && step == "request" {
+                crate::mcp::tests::fixture_gateway(&d, &pin, http);
+            } else if step != "wait" {
                 gateway(
                     &profile,
                     true,

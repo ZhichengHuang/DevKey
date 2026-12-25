@@ -577,6 +577,7 @@ PYTHON
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --codex-link | tee "$work/catalog-link.log"
     grep -Fxq 'Verified private catalog link from Codex through a signed phone decision.' "$work/catalog-link.log"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
+    grep -Fxq 'Verified pinned gateway-only MCP against packaged Worker.' "$work/catalog-recovery.log"
     for scenario in mcp-http mcp-read mcp-denied; do
       grep -Fxq "Verified session-bound catalog link through phone decision: recover-$scenario" "$work/catalog-recovery.log"
     done

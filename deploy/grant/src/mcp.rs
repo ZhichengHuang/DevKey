@@ -1,5 +1,6 @@
 //! Stdio and loopback HTTP bridges to a single independently pinned cloud client. Never
 //! expose a token. Redemption requires explicit opt-in and phone approval. No URL, key or path comes from MCP.
+mod gateway;
 pub(super) mod remote;
 use super::*;
 use serde_json::{Value, json};
@@ -71,6 +72,7 @@ struct Session<'a> {
     model_read: bool,
     require_wag: bool,
     exchange: bool,
+    gateway: Option<gateway::Mode>,
     window_checks: Option<u8>,
     window_read: bool,
     window_permit: Option<(Guard, read::catalog::window::Permit)>,
@@ -175,6 +177,7 @@ impl<'a> Session<'a> {
             model_read: false,
             require_wag: false,
             exchange: false,
+            gateway: None,
             window_checks: None,
             window_read: false,
             window_permit: None,
@@ -208,6 +211,9 @@ impl<'a> Session<'a> {
     }
 
     fn call(&mut self, params: &Value) -> Result<Value> {
+        if self.gateway.is_some() {
+            return self.gateway_call(params);
+        }
         let name = params["name"].as_str().ok_or(INVALID)?;
         let args = params
             .get("arguments")
@@ -467,6 +473,12 @@ impl<'a> Session<'a> {
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"devkey-cloud","version":env!("CARGO_PKG_VERSION")}})
             }
             "ping" => json!({}),
+            "tools/list"
+                if *phase == 2
+                    && let Some(mode) = &self.gateway =>
+            {
+                mode.tools()
+            }
             "tools/list" if *phase == 2 => tools(
                 self.allow,
                 self.watch,
@@ -478,7 +490,14 @@ impl<'a> Session<'a> {
                 Ok(v) => {
                     json!({"isError":false,"content":[{"type":"text","text":v.to_string()}],"structuredContent":v})
                 }
-                Err(_) => json!({"isError":true,"content":[{"type":"text","text":FAILED}]}),
+                Err(_) => {
+                    let note = if self.gateway.is_some() {
+                        gateway::FAILURE
+                    } else {
+                        FAILED
+                    };
+                    json!({"isError":true,"content":[{"type":"text","text":note}]})
+                }
             },
             _ => {
                 return Some(
@@ -549,6 +568,16 @@ pub(super) fn run(
     mount: Option<mount::Mount<'_>>,
     options: &[String],
 ) -> Result<()> {
+    if options.first().is_some_and(|v| v == "--gateway") {
+        let mut s = Session::new(dir, pin, false, false, read::Transport::default());
+        s.mount = mount;
+        s.gateway = Some(match &options[1..] {
+            [] => gateway::Mode::Offline,
+            [flag] if flag == "--allow-health" => gateway::Mode::Ready(None),
+            _ => return Err(USAGE),
+        });
+        return s.serve(io::stdin().lock(), io::stdout().lock());
+    }
     let (mut allow, mut watch, mut model_read) = (false, false, false);
     let mut window = false;
     let mut window_read = false;

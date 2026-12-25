@@ -2,7 +2,9 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用 Mac 权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.19.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+插件 0.20.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+
+0.20.0 增加[从 Codex 单独核对网关](../deploy/grant/README.md#从-codex-单独核对网关)。需另行绑定 devkey_gateway。插件不会自动配置网关或开启联网。
 
 0.19.0 增加[等待锁屏或观察中断](remote-desktop.md#等待锁屏或观察中断)说明。需要在目标 Mac 上独立启用新版 devkey-lock-check 的 --screen-watch 模式。收到事件后由测试程序暂停操作，解锁仍由机主完成。
 
@@ -50,7 +52,7 @@
 - `$devkey:approve-link` 查找 Mac 申请时核对当前连接等待中的完整编号。默认请本人在 Mac 概览[扫码查找](bridge.md#扫码查找指定申请)。只有本人明确要求在私有对话中显示链接时才提供申请查找码，不读取日志或打开网址。对话会留存内容，优先使用 Mac 本地二维码。看不到 Mac 屏幕且能访问原会话时，可按[粘贴说明](bridge.md#从-codex-粘贴申请链接)在已配对 iPhone 上查找。
 - 云端模型列表的示例为 `$devkey:approve-link 请在本次私有对话中显示刚才通过 devkey_cloud 申请的云端模型列表查找链接，不重提或领取。` 仅在原申请回执仍在本对话中且 MCP 连接未更换时使用。复制到 iPhone「独立部署账号设置」，点「粘贴模型列表查找链接」后手动核对。链接无法确认远端状态。
 - 独立云端模型列表请求中断时，`$devkey:gateway` 只说明[如何看本机记录与继续原编号](../deploy/grant/README.md#分步申请和中断恢复)。status 不联网。wait 将在获批后读取，请本人确认后操作。
-- `$devkey:gateway` 查本机测试池时，只调用 [devkey_grants](grant-mcp.md) 的 get_deployment，需另行配置此服务。只询问独立云端网关时，提供[核对步骤](../deploy/grant/README.md#核对网关地址与连通性)，不访问站点或读取本机文件。
+- `$devkey:gateway` 查本机测试池时，只调用 [devkey_grants](grant-mcp.md) 的 get_deployment，需另行配置此服务。已接入独立网关时，用 `$devkey:gateway 离线核对独立云网关的配置，不联网。` 只调用 devkey_gateway 的 get_gateway。显式启用 --allow-health 且本人指定目标并要求联网时，才可调用一次 check_gateway。缺少服务时提供[终端步骤](../deploy/grant/README.md#核对网关地址与连通性)。
 - `$devkey:app` 仅提供公开的[真机指引](apple.md#iphone-真机)，无需接入 Mac 服务。已核实的独立工具包也提供[指南二维码与 JSON](../deploy/tunnel/README.md#查看-iphone-安装指南)。不读取手机或站点状态，不下载或安装应用。
 - `$devkey:pair` 仅检查当前绑定和任务，提供操作指引。在 Mac 登记手机公钥并部署独立的 HTTPS 桥后，可在自己的终端按[单桥计划扫码](../deploy/tunnel/README.md#按计划扫码)，也可以用[桌面版](bridge.md#扫码连接-mac)。不要把二维码、配对材料或配置贴到会话。
 - `$devkey:cloud-setup`、`$devkey:approve-link`、`$devkey:gateway`、`$devkey:app`、`$devkey:need` 和 `$devkey:pair` 关闭了隐式选择。在验证的 CLI 版本中，普通提示不会将它们列入自动选择菜单。需要在输入框明确选择。这个设置只影响技能加载。实际授权由绑定的 MCP 服务和手机签名决定。说明文字无法限制模型使用同一会话里的其他工具。

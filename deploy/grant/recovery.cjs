@@ -61,6 +61,11 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state,onL
     assert.equal(exit,0,scenario+" "+action+" failed after "+sequence.join(","));
     assert(output.includes("Verified recovery step.")&&!output.includes("sk1.")&&!output.includes("only_synthetic_secret"));
     if(action==="watch")assert(output.includes("Verified remote receipt without pickup."));
+    if(action==="request"&&scenario==="recover-normal"){
+      const marker="Verified pinned gateway-only MCP against packaged Worker.";
+      assert(output.includes(marker));
+      console.log(marker);
+    }
     if(action==="request"&&observe)
       assert(output.includes("Verified MCP submission and replay refusal."));
     if(action==="wait")assert(output.includes("核对码 "+state().code));

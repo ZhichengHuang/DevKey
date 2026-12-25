@@ -668,13 +668,34 @@ node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --window-repeat
 
 在线检查只支持本版测试来源的四种池模式。先升级网关并确认域名允许 GET /healthz。旧版、入口路由缺失、证书异常、限流、重定向或非预期响应都可能导致检查失败。不会跟随重定向或改换目标。接收标记不能替代核对域名、部署和签发公钥。
 
+### 从 Codex 单独核对网关
+
+若只想确认自己部署的测试网关是否在线，可以单独接入 `devkey_gateway`。无需启用 devkey_cloud 的申请、等待或读取功能。仅支持本机标准输入输出，不监听端口。请使用同一版本的 devkey-grant 和 Codex 插件 0.20.0 或更新版本。
+
+先在受信任的 Mac 或 Linux 主机上按「云开发环境」独立核对原客户端目录与 dc1 指纹。将下面三处示例值换成本机程序、私有目录的绝对路径和已核实的公开指纹，加入个人 `~/.codex/config.toml`，重启 Codex。不要把私钥、密钥文件内容或令牌写入配置或对话。若私钥单独挂载，在 `"mcp"` 前插入 `"--key-dir", "/absolute/path/keys",`。
+
+```toml
+[mcp_servers.devkey_gateway]
+command = "/absolute/path/devkey-grant"
+args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp", "--gateway"]
+tool_timeout_sec = 30
+```
+
+1. **只核对配置。** 在 Codex 用 `$devkey:gateway 离线核对独立云网关的配置，不联网。` 仅提供 get_gateway，传 `{}`。检查 gateway、environment 和 configuredRoute 中的服务商与 GET 路径。health 为 null，routes 为空。域名、环境和路由可能保留在对话中。
+2. **可选联网检查。** 确认地址后，若允许该服务发出一次公开请求，在 args 的 `"--gateway"` 后追加 `, "--allow-health"`，重启 Codex。示例为 `$devkey:gateway 请联网检查一次 catalog.example.org 测试网关，环境 demo，服务商 openai。` 请换成自己已核实的三个值。
+3. **判读结果。** 工具在本机核对计划后，仅向固定网关发送一次不带凭据的 HTTPS GET /healthz。只有公开标记匹配才返回 health 为 up。routes 仍为空，token 仍为 null。它没有检查登记、授权、服务商连通性或模型是否可用。超时、旧版本不支持或未收到预期标记时，请自行核对部署，不自动重试。移除联网开关并重启即可恢复离线模式。
+
+开启联网后，get_gateway 还会生成当前进程内 60 秒有效的 checkGuard。check_gateway 只接受含该字段的对象。重新读取配置会使旧值失效。首次尝试会消耗本进程唯一一次机会，参数无效、配置变化或网络错误也会消耗。检查码只用于防止误用旧计划。开启该模式的 MCP 客户端可自行读取并使用它，请只在可信会话启用。
+
+此模式每次核对时会在本机读取已绑定的设备私钥来验证客户端身份，发送请求前丢弃该内存中的签名对象。不会签署申请、显示密钥、修改申请记录、向账号站点发送请求或访问模型服务。无需检查设备身份时，可以只用上一节不读取私钥的终端命令。网关模式不接受其他授权开关，也不能通过 mcp-http 使用。
+
 ## 用 iPhone 扫码或粘贴模型列表查找链接
 
 这个入口只定位当前独立站点的模型列表授权。需要同版本的 devkey-grant 和 iPhone 应用，以及支持[按编号查找](#按编号查找待批申请)的账号 Worker。无需新增路由或数据库迁移。Mac 本地审批使用[另一种查找链接](../../docs/bridge.md#扫码查找指定申请)。计费生成、发布和设备登记不使用这个入口。
 
 ### 从原 Codex 连接取得链接
 
-若已通过 devkey_cloud 提交模型列表申请且仍在原连接，可使用插件 0.19.0。仅在自己可控制的私有对话里明确提出下列要求。对话可能留存链接，若不便留存请使用下节的本机二维码。
+若已通过 devkey_cloud 提交模型列表申请且仍在原连接，可使用插件 0.20.0。仅在自己可控制的私有对话里明确提出下列要求。对话可能留存链接，若不便留存请使用下节的本机二维码。
 
 `$devkey:approve-link 请在本次私有对话中显示刚才通过 devkey_cloud 申请的云端模型列表查找链接，不重提或领取。`
 
