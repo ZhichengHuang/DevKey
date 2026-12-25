@@ -1,6 +1,6 @@
 //! Login-user network preparation before installation. Only explicit draft
 //! creation writes a candidate. No service connection or settings changes.
-use crate::{create_network_file, first_install, policy, uid};
+use crate::{create_network_file, first_install, network_form::NetworkState, policy, uid};
 use anyhow::{Result, ensure};
 use devkey_protocol::Network;
 use serde_json::{Value, json};
@@ -59,6 +59,14 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn state(read: Result<bool>) -> NetworkState {
+    match read {
+        Ok(false) => NetworkState::Baseline,
+        Ok(true) => NetworkState::Active,
+        Err(_) => NetworkState::Unknown,
+    }
+}
+
 fn inspect(
     targets: &[Network],
     mut observe: impl FnMut(&Network) -> Result<bool>,
@@ -66,12 +74,8 @@ fn inspect(
     let mut ready = !targets.is_empty();
     let mut results = Vec::with_capacity(targets.len());
     for target in targets {
-        let state = match observe(target) {
-            Ok(false) => "baseline",
-            Ok(true) => "active",
-            Err(_) => "unknown",
-        };
-        ready &= state == "baseline";
+        let state = state(observe(target));
+        ready &= state == NetworkState::Baseline;
         results.push(json!({"operation":target.operation(),"state":state}));
     }
     (

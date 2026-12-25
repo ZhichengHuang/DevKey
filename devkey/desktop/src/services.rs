@@ -6,6 +6,7 @@ mod codex;
 pub(super) use bridge::check as check_bridge;
 #[path = "../../codex_config.rs"]
 mod codex_config;
+pub(super) use codex_config::valid as valid_digest;
 mod enrollment;
 #[path = "../../install.rs"]
 mod install;
@@ -199,15 +200,18 @@ fn describe_checks(state: &serde_json::Value, system: bool) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
+pub(super) fn valid_phone_id(id: &str) -> bool {
+    id.len() == 35
+        && id.split('-').count() == 4
+        && id
+            .split('-')
+            .all(|s| s.len() == 8 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
 fn phone_state(state: &serde_json::Value) -> Result<Output> {
     let id = state["phoneId"]
         .as_str()
-        .filter(|v| {
-            v.len() == 35
-                && v.split('-').count() == 4
-                && v.split('-')
-                    .all(|s| s.len() == 8 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        })
+        .filter(|v| valid_phone_id(v))
         .ok_or("缺少手机指纹，请检查服务版本")?;
     let note = if state["phoneRevoked"] == true {
         if state["revocationSaved"] != true {

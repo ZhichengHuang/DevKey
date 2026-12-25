@@ -56,7 +56,7 @@ impl Form {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Receipt {
     pub version: u8,
@@ -67,4 +67,21 @@ pub struct Receipt {
     pub targets: Vec<Network>,
     pub config_sha256: String,
     pub network_sha256: String,
+}
+
+/// States are in the same order as candidate.targets. Absent for offline review.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkState {
+    Baseline,
+    Active,
+    Unknown,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Handoff {
+    pub candidate: Receipt,
+    pub service: String,
+    pub observations: Option<Vec<NetworkState>>,
 }

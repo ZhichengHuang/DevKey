@@ -408,6 +408,11 @@ pub(crate) fn settings(
             .border_color(move || theme().input)
             .text_color(move || theme().foreground)
     };
+    let reset_selection = move || {
+        confirm.set(None);
+        qr.set(None);
+        findings.set(Vec::new());
+    };
     scroll().flex_1().child(
         view()
             .gap_3()
@@ -454,11 +459,8 @@ pub(crate) fn settings(
                 )
                 .otherwise(move || view().gap_2()
                     .child(text("系统模式需在系统设置中批准。换机请先撤销、恢复网络并注销服务，再由管理员离线核对新旧指纹。"))
-                    .child(crate::prepare::panel(running, move || {
-                        confirm.set(None);
-                        qr.set(None);
-                        findings.set(Vec::new());
-                    }))),
+                    .child(crate::prepare::panel(running, reset_selection))
+                    .child(crate::handoff::panel(running, reset_selection))),
             )
             .child(text("配对手机").text_size(px(17.)))
             .child(when(

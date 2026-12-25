@@ -632,6 +632,10 @@ PYTHON
       script_review_compares_only_pinned_targets_and_separates_restoration \
       script_review_redacts_prompts_and_never_runs_input_or_guesses_dynamic_targets \
       script_review_fails_closed_on_invalid_policy_and_bounded_input \
+      first_install::handoff::tests::handoff_refuses_changed_package_links_and_unsafe_directories \
+      first_install::handoff::tests::offline_comparison_never_probes_other_users_or_unreviewed_targets \
+      handoff::tests::review_requires_bound_reports_and_exact_network_outcomes \
+      handoff::tests::review_picker_separates_live_check_and_clears_on_edit_or_cancel \
       first_install::prepare::tests::form_creates_private_verified_pair_without_overwriting \
       first_install::prepare::tests::invalid_or_changed_form_never_publishes_partial_files \
       prepare::tests::network_form_binds_the_exact_phone_project_and_selected_services \

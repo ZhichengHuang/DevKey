@@ -86,6 +86,31 @@ def check(helper, stage):
             assert hashes() == digests and path.read_bytes() == expected
             assert list(Path(directory).iterdir()) == [path]
 
+            # Independently compare the desktop folder shape, separate stage
+            # bytes and typed summary, including the no-network variant.
+            original = Path(directory) / "stage"
+            original.mkdir(mode=0o700)
+            for source in stage.iterdir():
+                write(original / source.name, source.read_bytes())
+            check_args = [helper, "review-handoff", str(os.geteuid())]
+            check = subprocess.run(check_args, env={}, stdin=subprocess.DEVNULL, cwd=directory,
+                                   capture_output=True, timeout=5, check=True)
+            assert not check.stderr
+            incoming = json.loads(raw)
+            assert json.loads(check.stdout) == dict(
+                service=incoming["service"], observations=None,
+                candidate=dict(version=1, uid=os.geteuid(), mac=incoming["mac"],
+                               project=incoming["project"], phoneId=report["phoneId"],
+                               configSha256=digests[cfg.name], networkSha256=digests.get(net.name, "none"),
+                               targets=json.loads(net.read_bytes()) if net.exists() else []))
+            assert path.read_bytes() == expected and hashes() == digests
+            write(original / cfg.name, raw + b" ")
+            mismatch = subprocess.run(check_args, env={}, stdin=subprocess.DEVNULL, cwd=directory,
+                                      capture_output=True, timeout=5)
+            assert mismatch.returncode == 1 and not mismatch.stdout
+            assert not any(incoming[k].encode() in mismatch.stderr for k in ("reader", "approver", "mac"))
+            assert path.read_bytes() == expected and (original / cfg.name).read_bytes() == raw + b" "
+
     if sys.platform == "darwin":
         # Exercise the real Mac-only candidate generator under the CI user.
         # This prints a candidate to stdout. Never request an installation.
@@ -220,4 +245,5 @@ if __name__ == "__main__":
         check((Path(os.environ["CARGO_TARGET_DIR"]) / "debug/devkey").resolve(), Path(directory))
     print("Verified 64 offline system policy combinations, fingerprints, limits and file digests.")
     print("Verified 65 private policy transfers including absent versus empty network policy.")
+    print("Verified 65 desktop handoffs and refusal after original configuration drift.")
     print("Verified 384 offline script comparisons across 64 candidate policies.")

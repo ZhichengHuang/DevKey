@@ -49,11 +49,6 @@ fn review(project: &str, keys: &str, services: [String; 5]) -> Result<Form, Stri
 fn summary(form: &Form, bytes: &[u8], uid: u32) -> Option<Vec<String>> {
     let result: Receipt = serde_json::from_slice(bytes).ok()?;
     let mac = uuid::Uuid::parse_str(&result.mac).ok()?;
-    let hash = |s: &str| {
-        s.len() == 64
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-    };
     if uid == 0
         || result.uid != uid
         || result.version != 1
@@ -62,8 +57,8 @@ fn summary(form: &Form, bytes: &[u8], uid: u32) -> Option<Vec<String>> {
         || result.project != form.project
         || result.phone_id != form.phone_id
         || !form.matches(&result.targets)
-        || !hash(&result.config_sha256)
-        || !hash(&result.network_sha256)
+        || !services::valid_digest(&result.config_sha256)
+        || !services::valid_digest(&result.network_sha256)
     {
         return None;
     }
@@ -525,7 +520,26 @@ mod tests {
             serde_json::from_slice::<Value>(&verify.stdout).unwrap(),
             report
         );
+        let uid = unsafe { libc::geteuid() };
+        let offline = crate::handoff::read(&helper, &dest, uid, None).unwrap();
+        assert!(offline.observations.is_none());
+        assert_eq!(offline.candidate.network_sha256, network);
+        assert_eq!(offline.candidate.config_sha256, config);
+        let live = crate::handoff::read(&helper, &dest, uid, Some(&offline)).unwrap();
+        assert!(matches!(
+            live.observations.as_deref(),
+            Some([crate::network_form::NetworkState::Baseline])
+        ));
         assert!(automatic(service));
+        let network_file = dest.join("stage/network.json");
+        let mut data = fs::read(&network_file).unwrap();
+        data.push(b' ');
+        fs::write(network_file, data).unwrap();
+        assert!(crate::handoff::read(&helper, &dest, uid, None).is_none());
+        assert!(crate::handoff::read(&helper, &dest, uid, Some(&offline)).is_none());
+        println!(
+            "Verified archived handoff review, explicit automatic DNS recheck and refusal after stage drift."
+        );
         fs::remove_dir_all(&folder).unwrap();
         println!(
             "Verified desktop form with archived helper, automatic DNS, staged policy and private handoff."

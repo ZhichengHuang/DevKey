@@ -1,11 +1,10 @@
 //! Project a validated snapshot onto just the recognized literal operations.
 //! Only render locally derived messages after validating the full response.
-#[path = "../../../approval_policy.rs"]
-mod approval;
 use super::{
     LIMIT,
     shared::{self, Review},
 };
+use crate::approval;
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},

@@ -1,7 +1,10 @@
 //! The UI can register bundled helpers and revoke access, but cannot approve requests.
+#[path = "../../approval_policy.rs"]
+mod approval;
 mod awake;
 #[path = "../../console.rs"]
 mod console;
+mod handoff;
 mod lock_hint;
 #[path = "../../network_form.rs"]
 mod network_form;
@@ -431,6 +434,13 @@ mod tests {
         h.wait_for("推送环境 · production  /  点击切换").unwrap();
         h.press("切到系统服务").unwrap();
         h.press("接入设置").unwrap();
+        h.wait_for("核验首次安装交接包").unwrap();
+        h.press("核验首次安装交接包").unwrap();
+        h.wait_for("选择交接目录并离线比对").unwrap();
+        h.on_pick_paths(vec![]).unwrap();
+        h.press("选择交接目录并离线比对").unwrap();
+        h.wait_for("已取消选择，未读取交接文件。").unwrap();
+        h.press("收起并清空交接核验").unwrap();
         h.wait_for("Codex 接入自检").unwrap();
         h.wait_for("config.json · SHA-256").unwrap();
         h.wait_for("network.json · SHA-256").unwrap();

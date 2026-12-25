@@ -18,6 +18,7 @@ use std::{
     path::Path,
 };
 
+pub(crate) mod handoff;
 pub(crate) mod prepare;
 
 const MAGIC: &[u8] = b"DevKeyPolicy/1\n";
