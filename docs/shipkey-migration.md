@@ -59,7 +59,7 @@
 | approve-link | `$devkey:approve-link` 只读定位当前待批申请。Mac 可[显示申请二维码](bridge.md#扫码查找指定申请)，已配对 iPhone 也可[粘贴本人 Codex 会话的查找链接](bridge.md#从-codex-粘贴申请链接)，手动刷新后核对。再次打开原链接可[查看仍保留的申请状态](bridge.md#重新打开申请链接时怎么看结果)。云端模型列表可用同一插件[从原 devkey_cloud 连接取回链接](../deploy/grant/README.md#从原-codex-连接取得链接)，也可用 devkey-grant review-link 在原设备生成。尚不解析原版日志或网页链接，不提供浏览器审批 |
 | app | `$devkey:app` 提供安装说明，[devkey-tunnel app](../deploy/tunnel/README.md#查看-iphone-安装指南) 离线显示公开指南二维码或 JSON。支持[安装预检和指定设备开发安装](apple.md#从终端安装到指定-iphone)，缺直接分发、按部署发现应用和网页审批通用链接 |
 | pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
-| gateway | `$devkey:gateway` 只读查询本机测试池。独立客户端支持[七家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |
+| gateway | `$devkey:gateway` 只读查询本机测试池。独立客户端支持[八家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |
 | need | `$devkey:need` 显式申请一项已登记的操作，获批后停止。修改理由、执行和恢复另用综合入口。尚不能给整个云环境追加长期能力 |
 | cloud-setup | `$devkey:cloud-setup` 引导生成[五种平台安装计划](../deploy/grant/README.md#云开发环境)，Linux 初始化脚本固定版本并核对公开路由。已登记的客户端可用独立指纹核对设备、账号和完整路由，再[联网核对登记和网关](../deploy/grant/README.md#联网核对登记和网关)。支持[独立只读设备密钥目录](../deploy/grant/README.md#独立只读密钥目录)，重建后可用[原申请完整编号离线核实是否能继续](../deploy/grant/README.md#离线核对中断的申请)。支持固定公钥、租户和主体的 WAG 校验与[一次性 OAuth 兑换](../deploy/grant/README.md#一次性-oauth-兑换)。需另行登记客户端，缺少原版环境密钥、通用 skwa1 互通、JWKS 发现与更新、自动续期和各平台在线实测 |
 
@@ -82,10 +82,10 @@
 
 ## 网关覆盖范围
 
-- **模型列表**可分别配置 OpenAI、Anthropic、Gemini、DeepSeek、xAI、OpenRouter 和 [ElevenLabs](edge-compatibility.md#elevenlabs-模型列表)。单实例选定一个环境和服务商，只取第一页模型 ID。
+- **模型列表**可分别配置 OpenAI、Anthropic、Gemini、DeepSeek、xAI、OpenRouter、[火山方舟 Ark](edge-compatibility.md#火山方舟-ark-模型列表) 和 [ElevenLabs](edge-compatibility.md#elevenlabs-模型列表)。单实例选定一个环境和服务商，只取第一页模型 ID。
 - **生成和流式输出**有[单次审批生成](../deploy/grant/REVIEWED.md)、[受限文本 SSE](../edge/STREAM.md) 和 [OpenAI Realtime 文本](../edge/REALTIME.md)。SSE 限 OpenAI、xAI、DeepSeek、OpenRouter 的单条文本请求。不能据此推断支持多轮、工具调用、音频或文件。
-- **尚缺整条服务商路由**的上游示例包括 Ark、Fish Audio、fal、RunPod、Browser Use、App Store Connect。扫描器识别一项密钥不代表网关能调用它。
-- [113 组模型列表对照](edge-compatibility.md)中，16 组转发一致，56 组双方拒绝，41 组 DevKey 额外拒绝。这是选定输入的对照结果，不能换算为迁移百分比。
+- **尚缺整条服务商路由**的上游示例包括 Fish Audio、fal、RunPod、Browser Use、App Store Connect。扫描器识别一项密钥不代表网关能调用它。
+- [129 组模型列表对照](edge-compatibility.md)中，18 组转发一致，64 组双方拒绝，47 组 DevKey 额外拒绝。这是选定输入的对照结果，不能换算为迁移百分比。
 
 ## DevKey 新增的 Mac 权限管理
 

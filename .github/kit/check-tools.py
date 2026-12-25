@@ -18,16 +18,16 @@ def inspect(tool, *args, data=None, command="inspect"):
     return json.loads(result.stdout)
 
 
-for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini", "elevenlabs"]:
+for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini", "elevenlabs", "ark"]:
     host = "catalog.example.org"
     item = inspect("grant", data={
         "site": "https://accounts.example.org", "owner": "A"*43,
         "target": dict(gateway=host, environment="demo", provider=name, issuer=issuer),
     })
-    version = "v1beta" if name == "gemini" else "v1"
+    version = {"gemini": "v1beta", "ark": "api/v3"}.get(name, "v1")
     assert item["audience"] == f"https://{host}/{name}/{version}/models"
     assert item["method"] == "GET" and item["origin"] == "test" and item["maxSeconds"] == 60
-    if name in ("gemini", "anthropic", "elevenlabs"):
+    if name in ("gemini", "anthropic", "elevenlabs", "ark"):
         profile = dict(site="https://accounts.example.org", owner="A"*43,
                        target=dict(gateway=host, environment="demo", provider=name, issuer=issuer))
         denied = subprocess.run([root / "devkey-grant", "inspect-text", "sample", "32"],
@@ -53,7 +53,7 @@ for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini", "
     assert chat["audience"] == f"https://stream.example.org/{name}/v1/chat/completions"
     assert chat["method"] == "POST" and chat["mayBill"] and chat["maxTokens"] == 64
     assert chat["model"] == model and chat["issuer"] == issuer
-print("Verified seven catalog and four stream targets offline with both CLI binaries.")
+print("Verified eight catalog and four stream targets offline with both CLI binaries.")
 
 
 for role in ("account", "gateway"):

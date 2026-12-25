@@ -29,6 +29,16 @@ node checks/shipkey-reviewed.cjs "$ROUTE_REFERENCE" "$EDGE_DIR"
 
 在解包的网关目录运行 `node check.cjs --federated /path/to/trusted/shipkey`，脚本先核对 crypto.ts 与 revoked-store.ts 的 SHA-256。这两个文件在 5f0f7d6 和 fd684ea 中内容相同，输出沿用固定的 5f0f7d6 基线。110 次请求使用上游签名与撤销函数、本地 KV 和模拟绑定，核对主机与路径、凭据隔离、限流、错误、过期和中途撤销。测试不运行新版 ShipKey 网关，不计入下述双网关对照数。线上须另验 OIDC 信任、服务商权限和撤销时延。
 
+## 火山方舟 Ark 模型列表
+
+使用 [ShipKey 的默认北京区域](https://github.com/chekusu/shipkey/blob/5f0f7d6/packages/gateway/src/providers.ts) 和其[网关测试中的模型列表路径](https://github.com/chekusu/shipkey/blob/5f0f7d6/packages/gateway/test/gateway.test.ts)。对此路径的上游授权策略限定 GET。从 DevKey 源码目录运行以下命令，使用下文相同版本的 Node 和 Miniflare。
+
+```sh
+node checks/shipkey-edge.cjs /path/to/trusted/shipkey /path/to/unpacked/edge --ark
+```
+
+16 组对照中，2 组向同一模拟服务发出相同的请求，8 组双方拒绝，6 组 DevKey 额外拒绝。另测 DevKey 拒绝错误版本、模型详情、聊天、向量和两种混合认证头，确认这些请求均未访问上游。未连接真实火山方舟。模型 ID 须符合网关长度和字符限制，响应须包含 data 数组。真实区域可用性、响应兼容性与计费另行验收。
+
 ## ElevenLabs 模型列表
 
 在同一固定的 ShipKey 5f0f7d6 检出目录和已核验的 DevKey 网关包上执行以下对照。所有上游请求都由本地模拟服务接收。
@@ -116,7 +126,7 @@ node checks/shipkey-edge.cjs /path/to/trusted/shipkey /path/to/unpacked/edge --r
 | --- | --- |
 | 原版 signPoolDocument、signGatewayToken 和 rankMembers 与 DevKey Worker | 140 次请求中 84 次各转发一次，模拟服务商收到的认证身份与预期一致，其余 56 次在上游调用前拒绝 |
 | 配置变更、撤销中断和错误回复 | 转发后删除或替换信封、撤销授权、撤销快照回退、令牌到期或服务商密钥回显均不释放模型 ID。遇重定向、401 和 429 不重试 |
-| 原版排序、Rust 预演和 Worker 实际请求头 | 用管理工具 pin 输出的十四份摘要配置七个服务商的生产及测试实例，56 次调用选择一致。此前的 96 组离线排序另计 |
+| 原版排序、Rust 预演和 Worker 实际请求头 | 用管理工具 pin 输出的十六份摘要配置八个服务商的生产及测试实例，64 次调用选择一致。此前的 96 组离线排序另计 |
 
 按[管理工具说明](../deploy/pools/README.md#对照与限制)准备 CLI。以下命令仅连接本地模拟服务商。第一条从已核验的网关解压目录运行，第二条从 DevKey 源码根目录运行。
 
@@ -252,13 +262,13 @@ Verified 32 workerd comparisons against ShipKey 5f0f7d6: 5 matching forwards, 16
 python3 -I checks/shipkey-issuer.py /path/to/trusted/shipkey "$ACCOUNTS_DIR" "$EDGE_DIR"
 ```
 
-原版 5f0f7d6 的 verifyGrantToken 对七家服务商各执行 7 项核对，共 49 项。正常令牌可验证，来源由密钥规则指定。只给域名的受众、错误编号前缀、另一把公钥、到期和签名后更改环境均被拒绝。服务商规则不相交时原版返回空权限列表。在 DevKey 网关中，六种配置都只访问一次对应的模拟服务商，写入撤销快照后再次请求返回 403。对照只涵盖原版验签函数，完整路径需配置为受众，仍须在网关单独限制方法和 URL。
+原版 5f0f7d6 的 verifyGrantToken 对八家服务商各执行 7 项核对，共 56 项。正常令牌可验证，来源由密钥规则指定。只给域名的受众、错误编号前缀、另一把公钥、到期和签名后更改环境均被拒绝。服务商规则不相交时原版返回空权限列表。在 DevKey 网关中，八种配置都只访问一次对应的模拟服务商，写入撤销快照后再次请求返回 403。对照只涵盖原版验签函数，完整路径需配置为受众，仍须在网关单独限制方法和 URL。
 
 ### 账号会话与撤销
 
 [上游发布器](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/packages/issuer/src/revoked-store.ts)会在撤销和定时任务中更新共享存储，并再次读取数据库处理并发变化。原版 sk1 和 KV 协议仍适用于配置了快照的网关。DevKey 的[账号实时检查](../edge/LIVE.md)为本站测试池提供另一条部署路径，使用 Cloudflare 的私有服务绑定。在准入、转发前、交付前分别核实签发记录和批准会话。无需向状态服务提交可用令牌，也不会在查询失败时切换信任源。
 
-OpenAI、Anthropic 和两种池组合共运行 140 次隔离请求，产生 184 次私有状态检查和 36 次模拟服务商请求。包含各组的转发中途撤销，此时已发出的请求仍计入 36 次。额外五家执行 `node check-live.cjs --providers`，两种池合计 410 次请求、500 次私有检查、110 次模拟转发，另核查错误受众、混合凭据、回显密钥和无效页面。另按[签发客户端指南](../deploy/grant/README.md#在本地复测)执行 --live，使用同一隔离 workerd 中三个独立的 Worker、四份账号迁移和新增索引。测试核实其他账号退出不影响持有人，撤销同一用户的另一个会话也不会撤销批准会话，定向退出批准会话后仍在有效期内的 sk1 无法继续读取。
+OpenAI、Anthropic 和两种池组合共运行 140 次隔离请求，产生 184 次私有状态检查和 36 次模拟服务商请求。包含各组的转发中途撤销，此时已发出的请求仍计入 36 次。额外六家执行 `node check-live.cjs --providers`，两种池合计 492 次请求、600 次私有检查、132 次模拟转发，另核查错误受众、混合凭据、回显密钥和无效页面。另按[签发客户端指南](../deploy/grant/README.md#在本地复测)执行 --live，使用同一隔离 workerd 中三个独立的 Worker、四份账号迁移和新增索引。测试核实其他账号退出不影响持有人，撤销同一用户的另一个会话也不会撤销批准会话，定向退出批准会话后仍在有效期内的 sk1 无法继续读取。
 
 上述私有账号状态服务只支持直接绑定本站测试授权的模型读取。没有验证第三方网关对这类私有查询的支持，原版快照模式的传播和刷新仍需独立管理。
 

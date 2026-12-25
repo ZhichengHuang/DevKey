@@ -16,7 +16,10 @@
 | deepseek | /deepseek/v1/models | `["sample-v1"]` |
 | openrouter | /openrouter/v1/models | `["org/sample-v1:free"]` |
 | gemini | /gemini/v1beta/models | `["models/sample-v1"]` |
+| ark | /ark/api/v3/models | `["example-model-001"]` |
 | elevenlabs | /elevenlabs/v1/models | `["eleven_multilingual_v2"]` |
+
+选择火山方舟 Ark 时，使用网关专用测试绑定 `DEVKEY_ARK_TEST_SLOT_1`。账号服务配置 `GRANT_PROVIDER = "ark"`，网关和私有状态服务分别设置 `PROVIDER = "ark"`。客户端和 iPhone 核对网关域名以及 `GET /ark/api/v3/models`。上游固定到北京区域，表中 ID 为虚构示例。仅支持模型列表。没有验证真实服务商连通性、权限或费用，详见[隔离测试](../../docs/edge-compatibility.md#火山方舟-ark-模型列表)。
 
 选择 ElevenLabs 时，在独立测试池中使用专用绑定 `DEVKEY_ELEVENLABS_TEST_SLOT_1`，仅在网关配置模型读取所需的服务商密钥。客户端与 iPhone 应核对 `GET /elevenlabs/v1/models`。返回的是模型 ID 列表，不包含声音或语音内容。此审批不能用于生成、查询声音或打开实时连接。
 

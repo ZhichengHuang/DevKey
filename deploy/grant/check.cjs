@@ -90,11 +90,11 @@ async function run(scenario,windowRead=false){
   const upstream={
     openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
     deepseek:"https://api.deepseek.com/v1/models",xai:"https://api.x.ai/v1/models",
-    gemini:"https://generativelanguage.googleapis.com/v1beta/models",elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models"
+    gemini:"https://generativelanguage.googleapis.com/v1beta/models",ark:"https://ark.cn-beijing.volces.com/api/v3/models",elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models"
   }[provider];
   const slot="DEVKEY_"+provider.toUpperCase()+"_TEST_SLOT_1";
   const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
-  const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
+  const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
   let windowTest,observedAt;
@@ -492,4 +492,4 @@ if(repeat||mode==="--window"){
   (async()=>{for(const name of ["mcp-http","mcp-oauth","mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
 }else (async()=>{for(const scenario of live?["withdraw","in-flight","ticket","sessions","deny","logout","device","account",
-    "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini","provider-elevenlabs"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});
+    "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini","provider-elevenlabs","provider-ark"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

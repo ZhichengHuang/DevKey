@@ -14,9 +14,12 @@
 | deepseek | GET /deepseek/v1/models | Bearer | DEEPSEEK_API_KEY 用于 https://api.deepseek.com/v1/models |
 | openrouter | GET /openrouter/v1/models | Bearer | OPENROUTER_API_KEY 用于 https://openrouter.ai/api/v1/models |
 | gemini | GET /gemini/v1beta/models | Bearer | GEMINI_API_KEY 用于 https://generativelanguage.googleapis.com/v1beta/models |
+| ark | GET /ark/api/v3/models | Authorization 中的 Bearer 令牌 | ARK_API_KEY 用于 https://ark.cn-beijing.volces.com/api/v3/models |
 | elevenlabs | GET /elevenlabs/v1/models | xi-api-key 或 Authorization 中的 Bearer 令牌，二选一 | ELEVENLABS_API_KEY 用于 https://api.elevenlabs.io/v1/models |
 
-七条路径也用于静态池、D1 池和账号实时审批。每个实例只启用表中一行，池模式使用专用槽位。DevKey 客户端用 Authorization 头，Gemini 的 x-goog-api-key 仅由网关向上游添加。独立 P-256 单次读取模式仍限 OpenAI 和 Anthropic。新增服务商不会启用付费生成。
+八条路径也用于静态池、D1 池和账号实时审批。每个实例只启用表中一行，池模式使用专用槽位。DevKey 客户端用 Authorization 头，Gemini 的 x-goog-api-key 仅由网关向上游添加。独立 P-256 单次读取模式仍限 OpenAI 和 Anthropic。新增服务商不会启用付费生成。
+
+火山方舟 Ark 只请求北京区域的模型列表，读取 data 数组中的 id。入口不接受区域覆盖、模型详情、生成或向量请求。其他区域请保持关闭。仅用隔离服务模拟验证了请求与过滤，部署前需核对当前区域的接口、权限和实际响应格式。
 
 ElevenLabs 入口的 xi-api-key 只接收签发站点的 sk1 短期授权。实际服务商密钥留在网关，由网关在新的上游请求中设置 xi-api-key。混用凭据会被拒绝。只支持模型列表，不支持获取声音、生成语音或会话连接。依赖原始数组的 SDK 需要先适配 DevKey 的响应格式。
 

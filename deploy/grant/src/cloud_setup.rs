@@ -395,6 +395,7 @@ mod tests {
             "anthropic",
             "gemini",
             "elevenlabs",
+            "ark",
             "xai",
             "deepseek",
             "openrouter",

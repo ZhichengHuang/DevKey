@@ -18,10 +18,10 @@ let requests=0,forwards=0,checks=0;
 async function run(provider,registry){
   const site="https://accounts.example.org",host="models.example.org";
   const gemini=provider==="gemini",anthropic=provider==="anthropic",eleven=provider==="elevenlabs";
-  const aud="https://"+host+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
+  const aud="https://"+host+"/"+provider+(gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
   const prefix=gemini?"models/":provider==="openrouter"?"org/":"";
   const upstream={xai:"https://api.x.ai/v1/models",deepseek:"https://api.deepseek.com/v1/models",
-    elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models",
+    ark:"https://ark.cn-beijing.volces.com/api/v3/models",elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models",
     openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models"}[provider];
   const issuer=publicKey(auth),poolSigner=publicKey(signer);
   const base={ACCOUNT_SITE:site,GATEWAY_HOST:host,ENVIRONMENT:"demo",PROVIDER:provider,POOL_ISSUER_ED25519:issuer};
@@ -212,7 +212,7 @@ async function run(provider,registry){
 const extended=process.argv[2]==="--providers";
 assert(process.argv.length===(extended?3:2));
 (async()=>{
-  const providers=extended?["deepseek","xai","openrouter","gemini","elevenlabs"]:["openai","anthropic"];
+  const providers=extended?["deepseek","xai","openrouter","gemini","elevenlabs","ark"]:["openai","anthropic"];
   for(const p of providers)for(const registry of [false,true])await run(p,registry);
   console.log("Verified "+requests+" live account pool requests, "+checks+" private checks and "+forwards+" single forwards.");
 })().catch(e=>{console.error(e);process.exitCode=1});

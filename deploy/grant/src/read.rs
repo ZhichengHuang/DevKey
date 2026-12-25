@@ -736,6 +736,7 @@ mod tests {
             Provider::Deepseek,
             Provider::Gemini,
             Provider::Elevenlabs,
+            Provider::Ark,
         ] {
             assert!(models(provider, page).is_err());
         }
@@ -1119,6 +1120,7 @@ mod tests {
             Ok("provider-openrouter") => assert_eq!(ids.unwrap(), r#"["org/sample-v1:free"]"#),
             Ok(
                 "provider-elevenlabs"
+                | "provider-ark"
                 | "provider-xai"
                 | "provider-deepseek"
                 | "provider-anthropic"

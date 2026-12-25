@@ -35,9 +35,9 @@ const revoked="cg-00000000000000001234";
 const endpoints={
   openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
   xai:"https://api.x.ai/v1/models",deepseek:"https://api.deepseek.com/v1/models",
-  elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models"
+  ark:"https://ark.cn-beijing.volces.com/api/v3/models",elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models"
 };
-const path=p=>p==="gemini"?"/v1beta/models":"/v1/models";
+const path=p=>p==="gemini"?"/v1beta/models":p==="ark"?"/api/v3/models":"/v1/models";
 const model=p=>({gemini:"models/synthetic-model",openrouter:"org/synthetic-model:free"})[p]??"synthetic-model";
 const page=(p,raw)=>raw&&p==="elevenlabs"?[{model_id:model(p),description:"not returned"}]:
   raw&&p==="gemini"?{models:[{name:model(p)}]}:{data:[{id:model(p)}]};
@@ -107,6 +107,24 @@ async function compare(api, key, provider) {
       }
       from.forEach(list=>list.length=0);
       results[kind]++;
+    }
+    if(provider==="ark"){
+      const grant=await api.signGatewayToken(key,{v:1,gid:"cg-11111111111111111111",env:"demo",
+        iat:now-1,exp:now+180,p:[provider],aud,kid:key.kid});
+      // An Ark listing grant must not turn into a general Ark proxy.
+      for(const [method,route,extra] of [
+        ["GET","/ark/v1/models",{}],["GET","/ark/api/v3/models/other",{}],
+        ["POST","/ark/api/v3/chat/completions",{}],["POST","/ark/api/v3/embeddings",{}],
+        ["GET","/ark/api/v3/models",{"xi-api-key":"ambiguous"}],
+        ["GET","/ark/api/v3/models",{"x-api-key":grant}],
+      ]){
+        const reply=await workers[1].dispatchFetch(aud+route,{method,
+          headers:{"cf-connecting-ip":"192.0.2.1",authorization:"Bearer "+grant,...extra}});
+        assert([400,403,404].includes(reply.status));
+        await reply.text();
+        assert.equal(from[1].length,0);
+      }
+      console.log("Verified 6 Ark route and credential refusals without outbound calls.");
     }
     if(provider==="elevenlabs"){
       await check("allowed",{},"GET","","xi-api-key");
@@ -396,6 +414,12 @@ async function main() {
     return;
   }
   if(process.argv[4]==="--stream")return compareStream(api,key);
+  if(process.argv[4]==="--ark"){
+    await compare(api,key,"ark");
+    assert.deepEqual(results,{allowed:2,denied:8,stricter:6});
+    console.log("Verified 16 Ark comparisons: 2 matching forwards, 8 shared denials and 6 extra DevKey refusals.");
+    return;
+  }
   if(process.argv[4]==="--elevenlabs"){
     await compare(api,key,"elevenlabs");
     assert.deepEqual(results,{allowed:3,denied:8,stricter:6});

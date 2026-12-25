@@ -173,6 +173,7 @@ fn catalog_only_presets_are_fixed_and_separate_from_phone_proofs() {
         ("xai", "https://api.x.ai/v1/models"),
         ("deepseek", "https://api.deepseek.com/v1/models"),
         ("elevenlabs", "https://api.elevenlabs.io/v1/models"),
+        ("ark", "https://ark.cn-beijing.volces.com/api/v3/models"),
         ("openrouter", "https://openrouter.ai/api/v1/models"),
         (
             "gemini",
@@ -308,5 +309,59 @@ fn elevenlabs_accepts_bounded_object_arrays_and_only_returns_ids() {
     for n in [0, 512, 513, 2049] {
         let rows = serde_json::to_vec(&vec![json!({"model_id":"demo"}); n]).unwrap();
         assert_eq!(read(&rows).is_some(), n <= 512);
+    }
+}
+
+#[test]
+fn ark_catalog_binds_region_path_and_filters_provider_metadata() {
+    use devkey_edge::filter_for;
+    let r = route("ark");
+    let p = Provider::Ark;
+    assert_eq!(r.provider(), p);
+    assert_eq!(
+        p.audience(HOST),
+        "https://catalog.example.com/ark/api/v3/models"
+    );
+    assert_eq!(
+        p.endpoint(),
+        "https://ark.cn-beijing.volces.com/api/v3/models"
+    );
+    assert!(r.matches(&p.audience(HOST)));
+    assert!(!r.matches(p.endpoint()));
+    for path in [
+        "/ark/v1/models",
+        "/ark/api/v3/models/",
+        "/ark/api/v3/models/example",
+        "/ark/api/v3/models?limit=1",
+        "/ark/api/v3/chat/completions",
+        "/ark/api/v3/embeddings",
+        "/openai/v1/models",
+    ] {
+        assert!(!r.matches(&format!("https://{HOST}{path}")));
+    }
+    assert_eq!(
+        p.catalog_credential(Some("Bearer sk1.fixture.test"), None, None),
+        Some("sk1.fixture.test")
+    );
+    assert!(
+        p.catalog_credential(None, None, Some("sk1.fixture.test"))
+            .is_none()
+    );
+    let read = |b: &[u8]| filter_for(p, b, KEY);
+    let page =
+        json!({"object":"list","extra":KEY,"data":[{"id":"example-1.5-pro-001","owned_by":KEY}]});
+    let clean = read(&serde_json::to_vec(&page).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(clean).unwrap(),
+        json!({"data":[{"id":"example-1.5-pro-001"}]})
+    );
+    for invalid in [
+        json!({"models":[{"name":"models/test"}]}),
+        json!([{"model_id":"other"}]),
+        json!({"data":[{"id":"org/name"}]}),
+        json!({"data":[{"id":"ok"},{"id":KEY}]}),
+        json!({"data":vec![json!({"id":"ok"});513]}),
+    ] {
+        assert!(read(&serde_json::to_vec(&invalid).unwrap()).is_none());
     }
 }

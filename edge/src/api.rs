@@ -339,7 +339,11 @@ async fn upstream(
             match provider {
                 Provider::Elevenlabs => headers.set("xi-api-key", key)?,
                 Provider::Gemini => headers.set("x-goog-api-key", key)?,
-                Provider::Openai | Provider::Xai | Provider::Deepseek | Provider::Openrouter => {
+                Provider::Openai
+                | Provider::Xai
+                | Provider::Deepseek
+                | Provider::Openrouter
+                | Provider::Ark => {
                     headers.set("authorization", &Zeroizing::new(format!("Bearer {key}")))?
                 }
                 Provider::Anthropic => headers.set("x-api-key", key)?,

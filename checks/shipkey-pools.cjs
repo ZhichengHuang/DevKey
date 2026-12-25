@@ -36,12 +36,12 @@ async function checkWorker(api,key,privateKey,at){
   const endpoints={
     openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
     xai:"https://api.x.ai/v1/models",deepseek:"https://api.deepseek.com/v1/models",
-    elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models"
+    ark:"https://ark.cn-beijing.volces.com/api/v3/models",elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models",gemini:"https://generativelanguage.googleapis.com/v1beta/models"
   };
   for(const provider of Object.keys(endpoints))for(const origin of ["prod","test"]){
     const gemini=provider==="gemini",anthropic=provider==="anthropic",eleven=provider==="elevenlabs";
     const id=gemini?"models/demo":provider==="openrouter"?"org/demo:free":"demo";
-    const host="demo-"+provider+"-"+origin+".example.com",url="https://"+host+"/"+provider+(gemini?"/v1beta/models":"/v1/models");
+    const host="demo-"+provider+"-"+origin+".example.com",url="https://"+host+"/"+provider+(gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
     const members=[1,2,3,4].map(n=>({kind:"plan",id:"m-"+n,weight:n,
       secret:("DEVKEY_"+provider+"_"+origin+"_SLOT_"+n).toUpperCase()}));
     const raw=await api.signPoolDocument({lab:{provider,origin,members}},privateKey,at);
@@ -84,8 +84,8 @@ async function checkWorker(api,key,privateKey,at){
       }
     }finally{await mf.dispose()}
   }
-  assert.equal(pins,14);assert.equal(forwards,56);
-  console.log("Verified 14 CLI pins and 56 matching ShipKey, Rust CLI and packaged Worker choices.");
+  assert.equal(pins,16);assert.equal(forwards,64);
+  console.log("Verified 16 CLI pins and 64 matching ShipKey, Rust CLI and packaged Worker choices.");
 }
 function checkedIssuer(){
   const raw=readFileSync(resolve(source,"packages/issuer/src/crypto.ts"));

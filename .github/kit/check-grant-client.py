@@ -202,13 +202,14 @@ with tempfile.TemporaryDirectory() as scratch:
         "anthropic": "https://api.anthropic.com/v1/models",
         "xai": "https://api.x.ai/v1/models",
         "deepseek": "https://api.deepseek.com/v1/models",
+        "ark": "https://ark.cn-beijing.volces.com/api/v3/models",
         "elevenlabs": "https://api.elevenlabs.io/v1/models",
         "openrouter": "https://openrouter.ai/api/v1/models",
         "gemini": "https://generativelanguage.googleapis.com/v1beta/models",
     }.items():
         value = dict(profile, target=dict(profile["target"], provider=provider))
         report = json.loads(run("inspect", data=value))
-        version = "v1beta" if provider == "gemini" else "v1"
+        version = {"gemini": "v1beta", "ark": "api/v3"}.get(provider, "v1")
         audience = f"https://catalog.example.org/{provider}/{version}/models"
         no_key = root / provider
         no_key.mkdir(mode=0o700)
@@ -349,12 +350,12 @@ with tempfile.TemporaryDirectory() as scratch:
     key.rename(root / "original")
     run("status",client,fail=True)
     assert run("inspect", client) == run("inspect", data=profile)
-    print("Verified offline routing inspection for seven providers without device key access.")
+    print("Verified offline routing inspection for eight providers without device key access.")
     run("gateway", client)
     run("gateway", "unknown", client, fail=True)
     run("gateway", "check", client, "https://canary.example.org", fail=True)
     run("read", client, "--canary", fail=True)
-    print("Verified seven configured routes with no claims of live access or returned credentials.")
+    print("Verified eight configured routes with no claims of live access or returned credentials.")
     key.symlink_to(root / "original")
     run("public", client, fail=True)
 print("Verified private grant files, pinned enrollment, disabled account and irreversible device revocation.")

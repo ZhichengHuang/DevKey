@@ -583,10 +583,15 @@ mod tests {
             "xai",
             "gemini",
             "elevenlabs",
+            "ark",
             "openrouter",
         ] {
             c.target.provider = name.into();
-            let version = if name == "gemini" { "v1beta" } else { "v1" };
+            let version = match name {
+                "gemini" => "v1beta",
+                "ark" => "api/v3",
+                _ => "v1",
+            };
             assert!(resources.insert(c.target.resource(ORIGIN)));
             assert_eq!(
                 c.target.audience(),

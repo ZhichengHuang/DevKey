@@ -276,6 +276,7 @@ PYTHON
       read::tests::paid_client_rejects_tokens_swaps_and_extra_fields \
       grants::tests::catalog_routes_have_distinct_scoped_approvals \
       catalog_only_presets_are_fixed_and_separate_from_phone_proofs \
+      ark_catalog_binds_region_path_and_filters_provider_metadata \
       elevenlabs_accepts_one_grant_and_only_for_its_own_catalog \
       elevenlabs_accepts_bounded_object_arrays_and_only_returns_ids \
       cloud_setup::tests::cloud_route_binds_the_profile_and_all_catalog_provider_paths \
@@ -513,7 +514,7 @@ PYTHON
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs") | tee "$work/live-status.log"
     grep -Fxq 'Verified 140 live account pool requests, 184 private checks and 36 single forwards.' "$work/live-status.log"
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs" --providers) | tee "$work/provider-status.log"
-    grep -Fxq 'Verified 410 live account pool requests, 500 private checks and 110 single forwards.' "$work/provider-status.log"
+    grep -Fxq 'Verified 492 live account pool requests, 600 private checks and 132 single forwards.' "$work/provider-status.log"
     for check in live::tests::live_bindings_are_test_only_and_site_specific \
         live::tests::live_checks_require_exact_signed_scope_deadline_and_fresh_challenge; do
       grep -Fxq "test $check ... ok" "$work/tests.log"
@@ -580,7 +581,7 @@ PYTHON
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --live | tee "$work/live-client.log"
     grep -Fxq 'Verified Native Shell recovery and confirmed withdrawal with local D1.' "$work/live-client.log"
-    for scenario in ticket sessions deny withdraw logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini provider-elevenlabs; do
+    for scenario in ticket sessions deny withdraw logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini provider-elevenlabs provider-ark; do
       grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" | tee "$work/grant-client.log"
