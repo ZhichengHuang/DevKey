@@ -1,7 +1,7 @@
 //! Narrow, opt-in sk1 route. Neither model-list authority can request generation.
 use crate::{Authority, Provider, Route};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use devkey_catalog_routes::stream::{REVIEW_SCOPE, ReviewGrant};
+use devkey_catalog_routes::stream::{REVIEW_SCOPE, ReviewGrant, gateway_path};
 use devkey_gateway::Gateway;
 use devkey_gateway::{Request, RequestGateway};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,7 @@ pub enum Target {
     Openai,
     Xai,
     Deepseek,
+    Ark,
     Openrouter,
 }
 impl Target {
@@ -28,6 +29,7 @@ impl Target {
         match mode {
             "chat-stream" => Some(Self::Openai),
             "chat-xai" => Some(Self::Xai),
+            "chat-ark" => Some(Self::Ark),
             "chat-deepseek" => Some(Self::Deepseek),
             "chat-openrouter" => Some(Self::Openrouter),
             _ => None,
@@ -37,6 +39,7 @@ impl Target {
         match self {
             Self::Openai => Provider::Openai,
             Self::Xai => Provider::Xai,
+            Self::Ark => Provider::Ark,
             Self::Deepseek => Provider::Deepseek,
             Self::Openrouter => Provider::Openrouter,
         }
@@ -45,6 +48,7 @@ impl Target {
         match self {
             Self::Openai => ORIGIN,
             Self::Xai => "https://api.x.ai/v1/chat/completions",
+            Self::Ark => "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
             Self::Deepseek => "https://api.deepseek.com/v1/chat/completions",
             Self::Openrouter => "https://openrouter.ai/api/v1/chat/completions",
         }
@@ -53,13 +57,14 @@ impl Target {
         match self {
             Self::Openai => "STREAM_OPENAI_API_KEY",
             Self::Xai => "STREAM_XAI_API_KEY",
+            Self::Ark => "STREAM_ARK_API_KEY",
             Self::Deepseek => "STREAM_DEEPSEEK_API_KEY",
             Self::Openrouter => "STREAM_OPENROUTER_API_KEY",
         }
     }
     pub fn route(self, host: &str, environment: &str, issuer: &str) -> Option<Route> {
         let provider = self.provider();
-        let path = format!("/{}/v1/chat/completions", provider.name());
+        let path = gateway_path(provider)?;
         paid_route(host, environment, issuer, provider, &path)
     }
     pub fn valid_model(self, model: &str) -> bool {
@@ -96,11 +101,11 @@ impl Target {
             return None;
         }
         let provider = self.provider();
-        let path = format!("https://{host}/{}/v1/chat/completions", provider.name());
-        let allowed = if self == Self::Openrouter {
-            "/api/v1/chat/completions"
-        } else {
-            "/v1/chat/completions"
+        let path = format!("https://{host}{}", gateway_path(provider)?);
+        let allowed = match self {
+            Self::Openrouter => "/api/v1/chat/completions",
+            Self::Ark => "/api/v3/chat/completions",
+            _ => "/v1/chat/completions",
         };
         // ShipKey filters match prefixes. Also pin the complete outbound path.
         if self.operation(environment).path != allowed {
@@ -464,6 +469,7 @@ fn reviewed_ticket_requires_the_exact_canonical_body() {
     for (target, model) in [
         (Target::Openai, "sample"),
         (Target::Deepseek, "sample"),
+        (Target::Ark, "ep-202601-test"),
         (Target::Xai, "sample"),
         (Target::Openrouter, "org/sample"),
     ] {
@@ -517,6 +523,7 @@ fn reviewed_scope_is_exact_for_both_revocation_sources() {
         Target::Openai,
         Target::Xai,
         Target::Deepseek,
+        Target::Ark,
         Target::Openrouter,
     ] {
         let provider = target.provider().name();
@@ -554,6 +561,15 @@ fn reviewed_scope_is_exact_for_both_revocation_sources() {
             assert!(route.review_live(token, 55000).is_none());
         };
         refused(&legacy, &signed);
+        if target == Target::Ark {
+            for wrong in [
+                "https://review.example.org/ark/v1/chat/completions",
+                "https://review.example.org/ark/api/v3/models",
+            ] {
+                refused(&scoped, &token(scopes.clone(), json!(wrong)));
+                refused(&legacy, &token(json!(["ark"]), json!(wrong)));
+            }
+        }
         refused(&scoped, &token(scopes, json!([scoped.path])));
         for p in [
             json!([provider]),

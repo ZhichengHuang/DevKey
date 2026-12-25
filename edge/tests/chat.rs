@@ -150,6 +150,11 @@ fn paid_routes_pin_provider_path_secret_and_token_field() {
     let issuer = B64.encode(SigningKey::from_bytes(&[7; 32]).verifying_key().as_bytes());
     for (mode, p, origin) in [
         ("chat-stream", "openai", ORIGIN),
+        (
+            "chat-ark",
+            "ark",
+            "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+        ),
         ("chat-xai", "xai", "https://api.x.ai/v1/chat/completions"),
         (
             "chat-deepseek",
@@ -167,9 +172,14 @@ fn paid_routes_pin_provider_path_secret_and_token_field() {
         assert_eq!(t.secret(), format!("STREAM_{}_API_KEY", p.to_uppercase()));
         let r = t.route("stream.example.com", "demo", &issuer).unwrap();
         assert_eq!(r.provider().name(), p);
-        assert!(r.matches(&format!(
-            "https://stream.example.com/{p}/v1/chat/completions"
-        )));
+        let v1 = format!("https://stream.example.com/{p}/v1/chat/completions");
+        if p == "ark" {
+            assert!(r.matches("https://stream.example.com/ark/api/v3/chat/completions"));
+            assert!(!r.matches(&v1));
+            assert!(!r.matches("https://stream.example.com/ark/api/v3/models"));
+        } else {
+            assert!(r.matches(&v1));
+        }
         assert!(!r.matches(&format!("https://stream.example.com/{p}/v1/models")));
         let model = if p == "openrouter" {
             "org/model-v2"
@@ -243,7 +253,12 @@ fn compatible_stream_hides_reasoning_and_allows_one_usage_trailer_after_finish()
     );
     let end = delta("visible", Some("stop"));
     let done = "data: [DONE]\n\n";
-    for t in [Target::Xai, Target::Openrouter, Target::Deepseek] {
+    for t in [
+        Target::Xai,
+        Target::Openrouter,
+        Target::Deepseek,
+        Target::Ark,
+    ] {
         let model = if t == Target::Openrouter {
             "org/test"
         } else {

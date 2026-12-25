@@ -147,10 +147,10 @@ impl Claim {
     }
     pub fn audience(&self) -> String {
         if self.generation.is_some() {
-            format!(
-                "https://{}/{}/v1/chat/completions",
-                self.target.gateway, self.target.provider
-            )
+            Provider::parse(&self.target.provider)
+                .and_then(devkey_catalog_routes::stream::gateway_path)
+                .map(|path| format!("https://{}{path}", self.target.gateway))
+                .unwrap_or_default()
         } else {
             self.target.audience()
         }

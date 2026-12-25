@@ -694,7 +694,8 @@ impl Panel {
                 let Some(s)=self.current.get() else{return String::new()};
                 let c=&r.claim;
                 if let Some(g)=&c.generation{
-                    return format!("计费生成 · 仅一次\n申请 {}\n核对码 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.audience(),c.target.environment,g.model,g.max_tokens,c.owner,c.device,c.target.issuer,seconds.get())
+                    let region = if c.target.provider == "ark" { "\n火山方舟 · 北京区域" } else { "" };
+                    return format!("计费生成 · 仅一次{region}\n申请 {}\n核对码 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.audience(),c.target.environment,g.model,g.max_tokens,c.owner,c.device,c.target.issuer,seconds.get())
                 }
                 let scope = if c.target.provider == "fish" {
                     "Fish Audio 公开语音模型编号"
@@ -1013,6 +1014,9 @@ mod tests {
                     && displayed.contains(&g.model)
                     && displayed.contains(&format!("{} token", g.max_tokens))
             );
+            if c.target.provider == "ark" {
+                assert!(displayed.contains("火山方舟 · 北京区域"));
+            }
             assert!(!app.shows("已核对，批准读取"));
         }
         app.press(first).unwrap();
@@ -1297,6 +1301,37 @@ mod tests {
         let q = interact(&c, "withdrawn", "已撤回本次批准，客户端无法再领取。").unwrap();
         println!("TEST_WITHDRAW={}", serde_json::to_string(&q).unwrap());
     }
+    #[test]
+    fn ark_paid_review_binds_beijing_route_and_requires_paid_inbox() {
+        let mut c = claim();
+        c.target.provider = "ark".into();
+        assert_eq!(
+            c.audience(),
+            "https://catalog.example.org/ark/api/v3/models"
+        );
+        c.generation = Some(devkey_cloud::grants::Generation {
+            model: "ep-202601-test".into(),
+            text: "只回复 OK".into(),
+            max_tokens: 32,
+        });
+        assert_eq!(
+            c.audience(),
+            "https://catalog.example.org/ark/api/v3/chat/completions"
+        );
+        assert!(
+            Review::load(
+                &session(),
+                &serde_json::to_string(&c).unwrap(),
+                now(),
+                false
+            )
+            .is_err()
+        );
+        for approve in [true, false] {
+            review_and_sign(c.clone(), approve);
+        }
+    }
+
     #[test]
     fn paid_review_requires_matching_inbox_and_visible_terms() {
         let mut c = claim();

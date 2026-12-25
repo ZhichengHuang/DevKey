@@ -13,6 +13,7 @@ assert(reference && root, "expected pinned ShipKey source and unpacked DevKey ga
 const hash = (s, fmt = "hex") => createHash("sha256").update(s).digest(fmt);
 const limit = (namespace_id) => ({ namespace_id, simple: { limit: 60, period: 60 } });
 const endpoints = {
+  ark: "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
   openai: "https://api.openai.com/v1/chat/completions",
   xai: "https://api.x.ai/v1/chat/completions",
   deepseek: "https://api.deepseek.com/v1/chat/completions",
@@ -30,7 +31,7 @@ async function run() {
   for (const provider of Object.keys(endpoints))
     for (const d1 of [true, false]) {
       const host = "private.example.org",
-        aud = "https://" + host + "/" + provider + "/v1/chat/completions";
+        aud = "https://" + host + "/" + provider + (provider === "ark" ? "/api/v3/chat/completions" : "/v1/chat/completions");
       const model = provider === "openrouter" ? "org/sample" : "sample";
       const p = [provider, "devkey-reviewed-text-v1"];
       const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
@@ -149,10 +150,10 @@ async function run() {
         await runtime.dispose();
       }
     }
-  assert.equal(count, 72);
-  assert.equal(accepted, 8);
+  assert.equal(count, 90);
+  assert.equal(accepted, 10);
   console.log(
-    "Verified 72 private Worker requests with the pinned ShipKey signer, 8 forwarded once and 64 denied.",
+    "Verified 90 private Worker requests with the pinned ShipKey signer, 10 forwarded once and 80 denied.",
   );
 }
 run().catch((e) => {

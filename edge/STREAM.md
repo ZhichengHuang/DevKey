@@ -16,7 +16,7 @@ wrangler deploy --dry-run --config wrangler.stream.example.toml
 
 ## 选择一个服务商
 
-每套实例只能选一行。保持配置模板中的 disabled，完成部署核对后才允许切换到所选模式。客户端请求路径为 `/<服务商>/v1/chat/completions`，服务商名称使用下表小写值。授权的 p 必须包含该名称，aud 必须包含当前 HTTPS 网关主机与完整请求路径。不要用账号审批的模型读取密钥签发文本流授权。
+每套实例只能选一行。保持配置模板中的 disabled，完成部署核对后才允许切换到所选模式。火山方舟的入口固定为 `/ark/api/v3/chat/completions`。其他服务商的入口为 `/<服务商>/v1/chat/completions`，服务商名称使用下表小写值。授权的 p 必须包含该名称，aud 必须包含当前 HTTPS 网关主机与完整请求路径。不要用账号审批的模型读取密钥签发文本流授权。
 
 | 服务商 | CATALOG_STATE | 专用 Secret | 上游地址 | 请求字段 |
 | --- | --- | --- | --- | --- |
@@ -24,8 +24,11 @@ wrangler deploy --dry-run --config wrangler.stream.example.toml
 | xai | chat-xai | STREAM_XAI_API_KEY | https://api.x.ai/v1/chat/completions | max_tokens |
 | deepseek | chat-deepseek | STREAM_DEEPSEEK_API_KEY | https://api.deepseek.com/v1/chat/completions | max_tokens |
 | openrouter | chat-openrouter | STREAM_OPENROUTER_API_KEY | https://openrouter.ai/api/v1/chat/completions | max_tokens |
+| ark | chat-ark | STREAM_ARK_API_KEY | https://ark.cn-beijing.volces.com/api/v3/chat/completions | max_tokens |
 
-新增三家在本地执行 156 次请求，包括跨服务商令牌和错误密钥槽、错误上限字段、备用路由、重复用量事件和中途撤销。可将已核实的上游源码目录作为 --providers 之后的参数。没有使用真实模型或验证服务商当前可用性。
+除 OpenAI 的 42 次请求外，另四家在本地执行 210 次请求，包括跨服务商令牌和错误密钥槽、错误上限字段、备用路由、重复用量事件和中途撤销。可将已核实的上游源码目录作为 --providers 之后的参数。没有使用真实模型或验证服务商当前可用性。
+
+火山方舟仅支持北京区域的 Chat Completions 文本流。请把 CHAT_MODEL 设为已核对的模型或推理接入点 ID，并核实支持 max_tokens 和下述事件格式。只读 ARK_API_KEY 和手机审批的 REVIEW_STREAM_ARK_API_KEY 均不能替代本模式的专用密钥。示例数据仅用于本地模拟，尚未在真实接入点验收。
 
 OpenRouter 需要明确的 `组织/模型`，例如测试占位符 `org/example-text`。不支持 openrouter/auto、冒号后缀及用户传入的备用路由。模型名各段使用小写字母开头，后续可含小写字母、数字、点、下划线和连字符。单段最多 80 个字符，合计最多 128 个字符。即使只发出一个上游请求，聚合服务仍可能自行选择、切换实际推理提供方。请先核实服务商的数据处理、区域、模型及计费规则。输出上限不能约束全部推理费或其他账单项。
 
@@ -38,7 +41,7 @@ OpenRouter 需要明确的 `组织/模型`，例如测试占位符 `org/example-
 ```
 
 - 只允许一条用户文本，正文内容最多 4096 UTF-8 字节，表中指定的上限字段为 1 至 64 的整数。拒绝其他字段、多轮、系统指令、上传和工具调用。用检查过的字段重新构造请求，访问表中固定上游，不转发用户请求头。不会自动选择替代路线或密钥。
-- 返回 text/event-stream，每条数据包含一个 JSON 对象，客户端按 choices[0].delta.content 拼接文本。只返回固定模型名、对象类型、索引 0、助手角色、文本和结束原因。服务商附加字段、推理细节字段、ID、用量和响应头不透传。新增三家允许结束原因之后、[DONE] 之前存在一条 choices 为空数组且 usage 为对象的事件，直接丢弃。仅兼容上述事件子集，依赖完整响应字段的 SDK 仍需适配。模型输出不可信，禁止自动执行。
+- 返回 text/event-stream，每条数据包含一个 JSON 对象，客户端按 choices[0].delta.content 拼接文本。只返回固定模型名、对象类型、索引 0、助手角色、文本和结束原因。服务商附加字段、推理细节字段、ID、用量和响应头不透传。除 OpenAI 外的四家允许结束原因之后、[DONE] 之前存在一条 choices 为空数组且 usage 为对象的事件，直接丢弃。仅兼容上述事件子集，依赖完整响应字段的 SDK 仍需适配。模型输出不可信，禁止自动执行。
 - 逐批放行前复查签名、授权期限及 KV 撤销状态。仅在出现 stop 或 length 且收到 [DONE] 才会给出完整结束标记。length 表示达到上限。若收到 gateway_error、缺少 [DONE]、超时或异常断开，丢弃未完成的结果。HTTP 200 只表示开始响应。已返回的片段不能收回。KV 最终一致，无法保证撤销立即传播。
 - 从初次通过授权起至多 30 秒，同时受令牌过期时间限制。读入请求最多 4 秒，等上游响应头最多 10 秒，每次拉取下一批可交付文本和复核授权最多 6 秒。仅接收未压缩的单行 data 事件，单行最多 16 KiB，全部最多 256 KiB、128 个事件和 90 批输出。客户端主动取消时由流回收逻辑发起上游取消，未验证线上断连能立即停止生成。
 - 过滤跨事件原样回显的服务商密钥、sk- 和 sk1. 字符串，可能误拦正常文本。无法保证阻止服务商主动编码、改写或通过其他渠道泄漏。每批验签和读取 KV 有延迟及成本，尚无实测线上性能数据。

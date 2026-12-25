@@ -27,7 +27,7 @@ for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini", "
     path = {"gemini": "v1beta/models", "ark": "api/v3/models", "fish": "model"}.get(name, "v1/models")
     assert item["audience"] == f"https://{host}/{name}/{path}"
     assert item["method"] == "GET" and item["origin"] == "test" and item["maxSeconds"] == 60
-    if name in ("gemini", "anthropic", "elevenlabs", "ark", "fish"):
+    if name in ("gemini", "anthropic", "elevenlabs", "fish"):
         profile = dict(site="https://accounts.example.org", owner="A"*43,
                        target=dict(gateway=host, environment="demo", provider=name, issuer=issuer))
         denied = subprocess.run([root / "devkey-grant", "inspect-text", "sample", "32"],
@@ -45,15 +45,18 @@ for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini", "
                                timeout=10, check=True, input=json.dumps(profile).encode())
         assert not query.stderr and query.stdout.count(b";") == 1
         assert all(v.encode() in query.stdout for v in [issuer, model, plan["audience"]])
-    assert plan["audience"] == f"https://private.example.org/{name}/v1/chat/completions"
+    path = "api/v3/chat/completions" if name == "ark" else "v1/chat/completions"
+    assert plan["audience"] == f"https://private.example.org/{name}/{path}"
     assert plan["mayBill"] and plan["promptStoredForReview"] and plan["method"] == "POST"
     assert plan["maxUses"] == 1 and plan["maxTokens"] == 32 and plan["model"] == model
     mode = "chat-stream" if name == "openai" else "chat-" + name
     chat = inspect("stream", "stream.example.org", "demo", mode, model, issuer)
-    assert chat["audience"] == f"https://stream.example.org/{name}/v1/chat/completions"
+    assert chat["audience"] == f"https://stream.example.org/{name}/{path}"
+    if name == "ark":
+        assert chat["upstream"] == "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
     assert chat["method"] == "POST" and chat["mayBill"] and chat["maxTokens"] == 64
     assert chat["model"] == model and chat["issuer"] == issuer
-print("Verified nine catalog and four stream targets offline with both CLI binaries.")
+print("Verified nine catalog and five stream targets offline with both CLI binaries.")
 
 
 for role in ("account", "gateway"):

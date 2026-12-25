@@ -32,11 +32,12 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
   console.log("Verified exact denial receipts with an OK-bearing ticket and rejected extra output.");
   const test=compile(".",["test","--no-run"]);
   const endpoints={
+    ark:"https://ark.cn-beijing.volces.com/api/v3/chat/completions",
     openai:"https://api.openai.com/v1/chat/completions",xai:"https://api.x.ai/v1/chat/completions",
     openrouter:"https://openrouter.ai/api/v1/chat/completions",deepseek:"https://api.deepseek.com/v1/chat/completions"
   };
   const cases=[...Object.keys(endpoints),"race","deny","off","no-access","disable","logout","expired","in-flight","truncated","revoked","device","account","retire","withdraw","withdraw-race","wrong-key","no-store","reused-key","no-cleanup"];
-  cases.push("live-openai","live-openrouter","live-xai","live-deepseek","live-empty","live-missing","live-paused",
+  cases.push("live-openai","live-openrouter","live-xai","live-deepseek","live-ark","live-empty","live-missing","live-paused",
     "live-block","live-pause-flight","live-block-flight","live-version-flight","live-wrong-model","live-dual","live-typo","live-future","live-midstream");
   // Exercise the actual issuer and private gateway together and in both
   // mixed-version orders. The phone always approves the original operation.
@@ -53,7 +54,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     const useKV=!live||["live-dual","live-typo"].includes(scenario);
     const provider=endpoints[route]?route:"openai",model=provider==="openrouter"?"org/example-text":"example-text";
     const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
-    const audience="https://"+target.gateway+"/"+provider+"/v1/chat/completions";
+    const audience="https://"+target.gateway+"/"+provider+(provider==="ark"?"/api/v3/chat/completions":"/v1/chat/completions");
     const field=provider==="openai"?"max_completion_tokens":"max_tokens";
     const prompt="只回复 OK";
     const wire={[field]:32,messages:[{content:prompt,role:"user"}],model,stream:true};

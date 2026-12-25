@@ -71,6 +71,9 @@ impl Route {
             expected,
         })
     }
+    pub fn audience(&self) -> &str {
+        &self.path
+    }
     pub fn provider(&self) -> Provider {
         self.provider
     }

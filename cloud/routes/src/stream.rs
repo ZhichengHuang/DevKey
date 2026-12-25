@@ -41,9 +41,21 @@ pub fn model_part(s: &str) -> bool {
         && !s.starts_with("sk-")
         && !s.starts_with("sk1.")
 }
+/// Exact public/private grant path. Upstream OpenRouter has an extra /api prefix.
+pub fn gateway_path(p: Provider) -> Option<String> {
+    let suffix = match p {
+        Provider::Ark => "api/v3/chat/completions",
+        Provider::Openai | Provider::Xai | Provider::Deepseek | Provider::Openrouter => {
+            "v1/chat/completions"
+        }
+        _ => return None,
+    };
+    Some(format!("/{}/{suffix}", p.name()))
+}
+
 pub fn model_valid(p: Provider, model: &str) -> bool {
     match p {
-        Provider::Openai | Provider::Xai | Provider::Deepseek => model_part(model),
+        Provider::Openai | Provider::Xai | Provider::Deepseek | Provider::Ark => model_part(model),
         Provider::Openrouter => {
             model.len() <= 128
                 && model

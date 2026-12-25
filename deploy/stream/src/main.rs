@@ -78,9 +78,9 @@ impl<'a> Config<'a> {
         let target = Target::from_mode(mode)?;
         let route = target.route(host, environment, issuer)?;
         let provider = route.provider().name();
-        let url = format!("https://{host}/{provider}/v1/chat/completions");
+        let url = route.audience().to_owned();
         let key = VerifyingKey::from_bytes(&B64.decode(issuer).ok()?.try_into().ok()?).ok()?;
-        if !route.matches(&url) || !target.valid_model(model) || key.is_weak() {
+        if !target.valid_model(model) || key.is_weak() {
             return None;
         }
         Some(Self {

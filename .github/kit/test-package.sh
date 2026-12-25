@@ -275,6 +275,7 @@ PYTHON
       account::grants::tests::paid_status_clears_prompt_and_never_confirms_a_spent_or_swapped_ticket \
       chat::reviewed_scope_is_exact_for_both_revocation_sources \
       chat::reviewed_ticket_requires_the_exact_canonical_body \
+      account::grants::tests::ark_paid_review_binds_beijing_route_and_requires_paid_inbox \
       account::grants::tests::paid_review_requires_matching_inbox_and_visible_terms \
       read::enroll::tests::invite_seed_stays_local_and_proofs_bind_both_keys \
       read::enroll::tests::enrollment_confirmation_matches_the_exact_operation_device_and_nonce \
@@ -521,7 +522,7 @@ PYTHON
     (cd "$work/independent/edge"; node "$kit/source/edge/check.cjs" --federated) | tee "$work/federated.log"
     grep -Fxq 'Verified 110 federated catalog binding requests with synthetic signatures and revocations.' "$work/federated.log"
     node deploy/stream/check.cjs "$work/independent/edge" | tee "$work/stream-client.log"
-    grep -Fxq 'Verified 32 Rust stream client cases with four isolated gateway targets and 20 simulated forwards.' "$work/stream-client.log"
+    grep -Fxq 'Verified 40 Rust stream client cases with five isolated gateway targets and 25 simulated forwards.' "$work/stream-client.log"
     cp edge/account-ticket.sql "$work/independent/edge/"
     cp -R edge/pool-migrations "$work/independent/edge/"
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs") | tee "$work/live-status.log"
@@ -559,10 +560,10 @@ PYTHON
     for scenario in openai off no-cleanup; do
       grep -Fxq "Verified expiry sweep: $scenario" "$work/paid-review.log"
     done
-    for scenario in openai xai deepseek openrouter race deny off no-access disable logout expired in-flight truncated revoked device account retire wrong-key no-store reused-key no-cleanup withdraw withdraw-race \
-        live-openai live-openrouter live-xai live-deepseek live-empty live-missing live-paused live-block \
+    for scenario in openai xai deepseek openrouter ark race deny off no-access disable logout expired in-flight truncated revoked device account retire wrong-key no-store reused-key no-cleanup withdraw withdraw-race \
+        live-openai live-openrouter live-xai live-deepseek live-ark live-empty live-missing live-paused live-block \
         live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream \
-        scoped-{,live-}{openai,xai,deepseek,openrouter,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream; do
+        scoped-{,live-}{openai,xai,deepseek,openrouter,ark,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"

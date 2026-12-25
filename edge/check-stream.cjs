@@ -7,6 +7,7 @@ const {privateKey,publicKey} = generateKeyPairSync("ed25519");
 const host = "stream.example.com", site = "https://"+host;
 const compatible=process.argv[2]==="--providers";
 const upstream={
+  ark:"https://ark.cn-beijing.volces.com/api/v3/chat/completions",
   openai:"https://api.openai.com/v1/chat/completions",xai:"https://api.x.ai/v1/chat/completions",
   deepseek:"https://api.deepseek.com/v1/chat/completions",openrouter:"https://openrouter.ai/api/v1/chat/completions"
 };
@@ -29,7 +30,9 @@ const reasoning="data: "+JSON.stringify({choices:[{index:0,delta:{reasoning_cont
 const ok=(compatible?": keepalive\n\n"+reasoning:"")+delta("你好🙂")+delta("tail","stop")+(compatible?trailer:"")+done;
 let checks=0;
 async function run(provider,variant){
-  const url=site+"/"+provider+"/v1/chat/completions";
+  const path=(provider==="ark"?"/api/v3/chat/completions":"/v1/chat/completions");
+  const url=site+"/"+provider+path;
+  const catalog=site+"/"+provider+(provider==="ark"?"/api/v3/models":"/v1/models");
   const model=provider==="openrouter"?"org/example-text":"example-text";
   const limit=compatible?"max_tokens":"max_completion_tokens";
   const body={model,stream:true,[limit]:32,messages:[{role:"user",content:"你好"}]};
@@ -98,12 +101,17 @@ async function run(provider,variant){
     const answer=await (await send()).text();
     assert(answer.includes("你好🙂")&&answer.endsWith(done)&&!answer.includes(key));
     if(variant==="limited")return await send({expected:429});
-    for(const dest of [url+"?x=1",site+"/"+provider+"/v1/models",site+"/v1/phone-models","https://other.example.com/"+provider+"/v1/chat/completions"])
+    for(const dest of [url+"?x=1",catalog,site+"/v1/phone-models","https://other.example.com/"+provider+path])
       await send({dest,expected:404});
+    if(provider==="ark"){
+      const v1=site+"/ark/v1/chat/completions";
+      await send({dest:v1,expected:404});
+      await send({token:grant({aud:v1}),expected:403});
+    }
     await send({method:"GET",expected:404});
     for(const headers of [{"x-api-key":"second"},{origin:site},{"content-type":"text/plain"},{cookie:"session=test"}])
       await send({headers,expected:400});
-    for(const edit of [{aud:site},{aud:site+"/"+provider+"/v1/models"},{exp:now()+200},{exp:now()-1},{env:"prod"},{p:["anthropic"]}])
+    for(const edit of [{aud:site},{aud:catalog},{exp:now()+200},{exp:now()-1},{env:"prod"},{p:["anthropic"]}])
       await send({token:grant(edit),expected:403});
     await send({token:(await grant())+".invalid",expected:403});
     await publish(snapshot([gid]));
@@ -169,7 +177,7 @@ async function run(provider,variant){
     original={...signer,signing};
     console.log("Using ShipKey 5f0f7d6 signGatewayToken.");
   }
-  for(const provider of compatible?["xai","deepseek","openrouter"]:["openai"])
+  for(const provider of compatible?["xai","deepseek","openrouter","ark"]:["openai"])
     for(const v of ["normal","disabled","missing","limited"])await run(provider,v);
   console.log("Verified "+checks+" isolated streaming requests with scoped sk1 and mid-stream revocation.");
 })().catch(e=>{console.error(e);process.exitCode=1});

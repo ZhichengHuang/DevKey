@@ -21,13 +21,13 @@ function compile(...args){
   return bins[0];
 }
 const cli=compile("build"),test=compile("test","--no-run");
-const endpoints={openai:"https://api.openai.com",xai:"https://api.x.ai",deepseek:"https://api.deepseek.com",openrouter:"https://openrouter.ai/api"};
+const endpoints={openai:"https://api.openai.com",xai:"https://api.x.ai",deepseek:"https://api.deepseek.com",openrouter:"https://openrouter.ai/api",ark:"https://ark.cn-beijing.volces.com"};
 const event=(content,finish_reason=null)=>"data: "+JSON.stringify({choices:[{index:0,delta:{content},finish_reason}]})+"\n\n";
 const limit=namespace_id=>({namespace_id,simple:{limit:60,period:60}});
 let total=0,forwarded=0;
 async function run(provider){
   const mode=provider==="openai"?"chat-stream":"chat-"+provider,model=provider==="openrouter"?"org/example-text":"example-text";
-  const path="/v1/chat/completions",url="https://"+host+"/"+provider+path;
+  const path=(provider==="ark"?"/api/v3/chat/completions":"/v1/chat/completions"),url="https://"+host+"/"+provider+path;
   const args=[host,"demo",mode,model,issuer];
   const report=JSON.parse(execFileSync(cli,["inspect",...args],{encoding:"utf8"}));
   assert.deepEqual(report,{method:"POST",provider,model,environment:"demo",audience:url,upstream:endpoints[provider]+path,issuer,maxTokens:64,mayBill:true});
@@ -104,6 +104,6 @@ async function run(provider){
 }
 (async()=>{
   for(const p of Object.keys(endpoints))await run(p);
-  assert.equal(total,32);assert.equal(forwarded,20);
-  console.log("Verified 32 Rust stream client cases with four isolated gateway targets and 20 simulated forwards.");
+  assert.equal(total,40);assert.equal(forwarded,25);
+  console.log("Verified 40 Rust stream client cases with five isolated gateway targets and 25 simulated forwards.");
 })().catch(e=>{console.error(e);process.exitCode=1});

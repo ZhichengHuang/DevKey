@@ -1,6 +1,6 @@
 # DevKey 独立文本流客户端
 
-开发预览。Rust 程序支持 OpenAI、xAI、DeepSeek 与 OpenRouter 的受限文本流。只连接明确指定的 DevKey 网关。服务商可能计费。需要已经部署并经管理员核实的[独立文本流实例](../../edge/STREAM.md)和外部签发方。默认没有有效的站点、签发凭据或生成授权。
+开发预览。Rust 程序支持 OpenAI、xAI、DeepSeek、OpenRouter 与火山方舟（北京） 的受限文本流。只连接明确指定的 DevKey 网关。服务商可能计费。需要已经部署并经管理员核实的[独立文本流实例](../../edge/STREAM.md)和外部签发方。默认没有有效的站点、签发凭据或生成授权。
 
 ## 构建和本地复测
 
@@ -22,7 +22,7 @@ export NODE_PATH="$tools/node_modules"
 node deploy/stream/check.cjs "$EDGE_DIR"
 ```
 
-脚本使用合成凭据和测试构建独有的回环地址。四个服务商各验证正常完成、缺少结束标记、预先撤销、上游处理时撤销、错误受众、重定向、压缩标头和错误媒体类型。32 组客户端测试中有 20 次模拟上游调用。正式二进制没有 HTTP 测试开关。
+脚本使用合成凭据和测试构建独有的回环地址。五个服务商各验证正常完成、缺少结束标记、预先撤销、上游处理时撤销、错误受众、重定向、压缩标头和错误媒体类型。40 组客户端测试中有 25 次模拟上游调用。正式二进制没有 HTTP 测试开关。
 
 ## 离线核对
 
@@ -45,6 +45,7 @@ inspect 不联网、不读入票据。核对输出的完整 audience、upstream�
 | chat-xai | xAI | /xai/v1/chat/completions |
 | chat-deepseek | DeepSeek | /deepseek/v1/chat/completions |
 | chat-openrouter | OpenRouter | /openrouter/v1/chat/completions |
+| chat-ark | 火山方舟（北京） | /ark/api/v3/chat/completions |
 
 模型名遵循[网关约束](../../edge/STREAM.md#选择一个服务商)。OpenRouter 需要明确的组织和模型名。网关验证模型是否等于当前部署的 CHAT_MODEL。票据只绑定接口、权限和时限，未绑定提示词、模型或某次消费。切换模型前停用并等待旧票据失效。
 

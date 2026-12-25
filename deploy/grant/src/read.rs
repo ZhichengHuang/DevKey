@@ -910,7 +910,7 @@ mod tests {
                     assert!(matches!(result.unwrap_err(), DENIED | LOST));
                     println!("Withdrawal won.");
                 }
-                "openai" | "xai" | "openrouter" | "deepseek" | "race" | "withdraw-race" => {
+                "openai" | "xai" | "openrouter" | "deepseek" | "ark" | "race" | "withdraw-race" => {
                     let got: serde_json::Value = decode(result.unwrap().as_bytes()).unwrap();
                     assert_eq!(
                         got,

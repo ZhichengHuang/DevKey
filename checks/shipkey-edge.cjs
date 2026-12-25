@@ -188,10 +188,11 @@ async function compare(api, key, provider) {
 }
 // Keep streaming totals separate from the original model-list baseline.
 async function compareStream(api,key,provider="openai"){
-  const origin={openai:"https://api.openai.com",xai:"https://api.x.ai",deepseek:"https://api.deepseek.com",openrouter:"https://openrouter.ai/api"}[provider];
+  const origin={openai:"https://api.openai.com",xai:"https://api.x.ai",deepseek:"https://api.deepseek.com",openrouter:"https://openrouter.ai/api",ark:"https://ark.cn-beijing.volces.com"}[provider];
   const openai=provider==="openai", limit=openai?"max_completion_tokens":"max_tokens";
   const binding=provider.toUpperCase()+"_API_KEY";
-  const site="https://stream.example.com", url=site+"/"+provider+"/v1/chat/completions";
+  const streamPath=(provider==="ark"?"/api/v3/chat/completions":"/v1/chat/completions");
+  const site="https://stream.example.com", url=site+"/"+provider+streamPath;
   const model=provider==="openrouter"?"org/example-text":"example-text", secret="synthetic_stream_secret", id="cg-11111111111111111111";
   const input={model,stream:true,[limit]:32,messages:[{role:"user",content:"测试"}]};
   const rules=[{key:key.x,gidPrefix:"cg-",maxSeconds:120,providers:[provider],audience:url}];
@@ -213,7 +214,7 @@ async function compareStream(api,key,provider="openai"){
           {type:"CompiledWasm",path:resolve(build,"index_bg.wasm")}
         ],
         bindings:original?{[binding]:secret,GRANT_PUBLIC_KEYS:JSON.stringify(rules),
-          PROVIDERS:JSON.stringify({[provider]:{allow:[{methods:["POST"],path:"/v1/chat/completions"}]}}),
+          PROVIDERS:JSON.stringify({[provider]:{allow:[{methods:["POST"],path:streamPath}]}}),
           REVOCATION_STORE_MAX_AGE_SECONDS:"120"}:{GATEWAY_HOST:"stream.example.com",ENVIRONMENT:"demo",
           CATALOG_STATE:openai?"chat-stream":"chat-"+provider,CHAT_MODEL:model,STREAM_ISSUER_ED25519:key.x,["STREAM_"+binding]:secret},
         kvNamespaces:["REVOCATIONS"],
@@ -269,7 +270,7 @@ async function compareStream(api,key,provider="openai"){
       }
       if(kind==="matching" || pause) {
         assert.deepEqual(calls[0],calls[1]);
-        assert.deepEqual(calls[1][0],["POST",origin+"/v1/chat/completions","Bearer "+secret,{...input,...params}]);
+        assert.deepEqual(calls[1][0],["POST",origin+streamPath,"Bearer "+secret,{...input,...params}]);
       }
       calls.forEach(c=>c.length=0);
       counts[kind]++;
@@ -429,8 +430,8 @@ async function main() {
   if(process.argv[4]==="--realtime")return compareRealtime(api,key,false);
   if(process.argv[4]==="--realtime-default-cache")return compareRealtime(api,key,true);
   if(process.argv[4]==="--stream-providers"){
-    for(const provider of ["xai","deepseek","openrouter"])await compareStream(api,key,provider);
-    console.log("Verified 45 additional ShipKey stream comparisons: 6 matching forwards, 15 shared denials, 21 stricter requests and 3 mid-stream revocation differences.");
+    for(const provider of ["xai","deepseek","openrouter","ark"])await compareStream(api,key,provider);
+    console.log("Verified 60 additional ShipKey stream comparisons: 8 matching forwards, 20 shared denials, 28 stricter requests and 4 mid-stream revocation differences.");
     return;
   }
   if(process.argv[4]==="--stream")return compareStream(api,key);

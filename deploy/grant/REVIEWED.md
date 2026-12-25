@@ -18,7 +18,7 @@ python3 -I .github/kit/check-grant-client.py
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --reviewed
 ```
 
-预期 53 条 Verified one-shot review，其中 23 条使用网关 D1 实时撤销或检验错误配置。使用本地 workerd、D1、KV、真实服务绑定和 Rust 客户端的测试回环通道，服务商、用户身份、手机网络与生物识别均为模拟。Native Shell 在无窗口环境中操作审批页面，测试签名交给实际账号 Worker 验证。含四个目标、并发领取、篡改正文或预算、重复提交、异账号、审批期间及处理期间撤销、错误签发密钥、断流、原审批会话单笔撤回、并发领取和撤回、密钥缺失或复用、篡改存储、定时清理与恢复检查。不得把测试夹具中的密钥用于部署。
+预期 57 条 Verified one-shot review，其中 25 条使用网关 D1 实时撤销或检验错误配置。使用本地 workerd、D1、KV、真实服务绑定和 Rust 客户端的测试回环通道，服务商、用户身份、手机网络与生物识别均为模拟。Native Shell 在无窗口环境中操作审批页面，测试签名交给实际账号 Worker 验证。含五个目标、并发领取、篡改正文或预算、重复提交、异账号、审批期间及处理期间撤销、错误签发密钥、断流、原审批会话单笔撤回、并发领取和撤回、密钥缺失或复用、篡改存储、定时清理与恢复检查。不得把测试夹具中的密钥用于部署。
 
 ## 为隔离测试站点准备两套 Worker
 
@@ -45,6 +45,9 @@ wrangler d1 execute "$spent" --local --config "$private" --file "$source/edge/re
 | xai | scoped-review-chat-xai | review-chat-xai | REVIEW_STREAM_XAI_API_KEY |
 | deepseek | scoped-review-chat-deepseek | review-chat-deepseek | REVIEW_STREAM_DEEPSEEK_API_KEY |
 | openrouter | scoped-review-chat-openrouter | review-chat-openrouter | REVIEW_STREAM_OPENROUTER_API_KEY |
+| ark | scoped-review-chat-ark | review-chat-ark | REVIEW_STREAM_ARK_API_KEY |
+
+**火山方舟**　私有网关受众路径固定为 `/ark/api/v3/chat/completions`。手机另行显示北京区域。请在升级前停用旧配置里预留的 ark 计费模式，更新账号、网关、客户端和手机后再按需启用。账号 REVIEW_MODEL 与网关 CHAT_MODEL 须使用同一已核对的模型或推理接入点 ID，且支持 max_tokens 和文本 SSE。为此实例单独创建密钥，勿复用模型列表或独立流式实例的密钥。向北京区域发送原文前，请确认数据处理要求和费用。当前仅完成模拟上游验证。
 
 手机仍逐笔确认原文、模型和预算。领取成功后，账号 Worker 在原有的单次 rg- 票据上签入精确的 `p`，例如 `["openai","devkey-reviewed-text-v1"]`。客户端不能选择范围，私有票据也不会交给客户端。旧模式仅接受单个服务商。范围名不能单独使用，也不授予其他服务、桌面访问或管理员权限。
 
@@ -56,12 +59,13 @@ wrangler d1 execute "$spent" --local --config "$private" --file "$source/edge/re
 | xAI | `https://api.x.ai/v1/chat/completions` |
 | DeepSeek | `https://api.deepseek.com/v1/chat/completions` |
 | OpenRouter | `https://openrouter.ai/api/v1/chat/completions` |
+| 火山方舟（北京） | `https://ark.cn-beijing.volces.com/api/v3/chat/completions` |
 
 新模式通过 unless 要求专用范围，另外核对唯一受众、精确的权限列表、原始正文摘要、时限和撤销状态。D1 和 KV 均执行相同的范围检查。信任边界是账号 Worker 和专用签发密钥，网关不会独立验证手机生物识别。
 
 **切换与回退**　先停止接收新申请，关闭账号计费，等待在途请求结束及原申请失效（至少 180 秒），核查两端的清理和控制状态。保持原有核销记录，先切网关，再启用对应的账号模式。模式不配套会拒绝转发，账号端可能已将申请标为已领取。不要重试原票据或自动改用旧模式。重新核对状态与上游用量后，再发起新的审批。回退时也要关闭并排空两端。无需为切换格式修改 D1 表或重装手机。
 
-本地验收的 14 个 scoped 用例覆盖四家服务商的两种撤销方式、两种混用方向、KV 封禁和首段输出后的 D1 撤销。成功场景会先向私有网关提交已签名但范围缺失、错误、重排、重复、超额或受众为数组的票据，确认服务商调用和票据核销都为零，再核对有效票据最多转发一次。
+本地验收的 16 个 scoped 用例覆盖五家服务商的两种撤销方式、两种混用方向、KV 封禁和首段输出后的 D1 撤销。成功场景会先向私有网关提交已签名但范围缺失、错误、重排、重复、超额或受众为数组的票据，确认服务商调用和票据核销都为零，再核对有效票据最多转发一次。
 
 环境为小写字母、数字或连字符，首尾不得为连字符，最多 48 字符。模型格式、上游地址、OpenRouter 限制见 [STREAM.md](../../edge/STREAM.md)。所有占位域名、密钥及 example-text 均需替换。模板保留关闭注册，新账号需要先按站点注册流程获准。
 
