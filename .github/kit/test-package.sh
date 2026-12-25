@@ -291,6 +291,10 @@ PYTHON
       grants::tests::cloud_client_signature_and_pickup_cannot_cross_sites \
       grants::tests::cloud_catalog_token_is_strictly_scoped_and_time_bounded \
       grants::tests::client_fingerprint_preserves_the_original_cli_format \
+      read::locator::tests::paid_qr_and_link_match_one_claim_without_prompt_or_pickup \
+      account::grants::tests::locator::generation_link_rechecks_content_model_limit_and_device_before_display_and_signing \
+      account::grants::tests::locator::generation_link_requires_separate_lookup_and_explicit_billing_decision \
+      account::grants::tests::locator::generation_link_rejects_other_accounts_types_and_late_replies \
       grants::link::tests::catalog_links_are_canonical_account_specific_untrusted_filters \
       read::catalog::tests::lookup_link_matches_only_the_current_submitted_catalog_without_mutations \
       read::catalog::tests::session_review_requires_the_original_submitted_receipt_under_lock \
@@ -538,6 +542,7 @@ PYTHON
     grep -Fxq 'Verified 123 isolated account and catalog grant requests.' "$work/grants.log"
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
+    grep -Fxq 'Verified paid QR lookup through Native Shell and both decision paths with local D1.' "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
     grep -Fxq 'Verified unclaimed paid paging after collection and access changes.' "$work/paid-review.log"
     grep -Fxq 'Verified Native Shell paid receipt recovery and withdrawal with local D1.' "$work/paid-review.log"

@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod catalog;
 pub(super) mod enroll;
+mod locator;
 use devkey_cloud::grants::{Claim, LIFETIME, Pickup, Provider, REVIEW, Receipt, Request};
 use ed25519_dalek::{Signature as EdSignature, VerifyingKey};
 use p256::ecdsa::{Signature, signature::Signer};
@@ -300,6 +301,7 @@ pub(super) fn paid(
     key: &SigningKey,
     http: Transport,
     generation: grants::Generation,
+    display: Option<&str>,
 ) -> Result<String> {
     if !p.valid() {
         return Err(INVALID);
@@ -315,8 +317,17 @@ pub(super) fn paid(
         generation: Some(generation),
         target: p.target.clone(),
     };
+    let notice = locator::prepare(display, &p.site, &c)?;
     submit(p, key, client.public_key, &http, &c, false, None)?;
     show(p, &c);
+    #[cfg(test)]
+    if http.loopback.is_some() {
+        locator::fixture(&p.site, &c);
+    }
+    if let Some(notice) = notice {
+        // Failure to display never repeats or cancels an accepted request.
+        notice.show(&p.site, &c);
+    }
     poll(p, &http, &c, &secret, started, Poll::UntilDecision, |_| {
         Err(INVALID)
     })
@@ -891,6 +902,7 @@ mod tests {
                     text: "只回复 OK".into(),
                     max_tokens: 32,
                 },
+                None,
             );
             match scenario.strip_prefix("live-").unwrap_or(scenario) {
                 "withdraw-race" if result.is_err() => {

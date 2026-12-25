@@ -279,6 +279,14 @@ with tempfile.TemporaryDirectory() as scratch:
     plan = json.loads(run("inspect-text", "example", "32", data=profile))
     assert plan["maxUses"] == 1 and plan["mayBill"] and plan["maxTokens"] == 32
     run("request-text", client, "example", "65", data="canary", fail=True)
+    for display in ("--review-link", "--review-qr"):
+        # Redirected descriptors must fail before any request or link output.
+        rejected = subprocess.run([binary, "request-text", client, "example", "32", display],
+                                  capture_output=True, text=True, input="canary", timeout=5)
+        assert rejected.returncode == 1 and not rejected.stdout
+        assert "private foreground terminal" in rejected.stderr
+        assert "canary" not in rejected.stderr and "devkey-pair://" not in rejected.stderr
+        run("request-text", client, "example", "32", display, display, data="canary", fail=True)
     enable = run("enable-text", *args, data=enrollment)
     disable = run("disable-text", *args, data=enrollment)
     db.execute("UPDATE accounts SET disabled=1")

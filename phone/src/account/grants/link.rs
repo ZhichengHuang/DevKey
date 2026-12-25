@@ -4,8 +4,19 @@ use super::*;
 
 const WRONG: &str = "链接无效、已过期或不属于当前站点和账号。未发起查询。";
 
+impl Lookup {
+    fn resolve(&self, s: &Session) -> Option<LookupLink> {
+        let link = LookupLink::parse(&self.ticket)?;
+        (self.kind.is_link()
+            && link.paid() == (self.kind == Kind::PaidLink)
+            && self.fingerprint.is_none()
+            && link.for_account(&s.origin, &s.id, now()))
+        .then_some(link)
+    }
+}
+
 impl Panel {
-    pub(crate) fn receive_catalog(self, link: CatalogLink) {
+    pub(crate) fn receive_lookup(self, link: LookupLink) {
         if lifecycle() != Lifecycle::Active
             || self.busy.get()
             || self.lookup.with(Option::is_some)
@@ -25,10 +36,15 @@ impl Panel {
             self.info.set(WRONG.into());
             return;
         }
-        self.review_grant(s, Action::OpenLookup(Kind::Link));
+        let kind = if link.paid() {
+            Kind::PaidLink
+        } else {
+            Kind::Link
+        };
+        self.review_grant(s, Action::OpenLookup(kind));
         self.lookup.update(|v| {
             if let Some(form) = v
-                && form.kind == Kind::Link
+                && form.kind == kind
             {
                 form.ticket = link.url();
             }
@@ -40,14 +56,20 @@ impl Panel {
             let Some(s) = self.current.get() else {
                 return String::new();
             };
-            let Some(input) = self.lookup.get().filter(|v| v.kind == Kind::Link) else {
+            let Some(input) = self.lookup.get().filter(|v| v.kind.is_link()) else {
                 return String::new();
             };
             if input.ticket.is_empty() {
                 return "请粘贴原客户端生成的完整链接，不要输入密码或密钥。".to_owned();
             }
-            match CatalogLink::parse(&input.ticket) {
-                Some(link) if link.for_account(&s.origin, &s.id, now()) => {
+            match input.resolve(&s) {
+                Some(link) if link.paid() => format!(
+                    "{}\n账号 {}\n待查计费申请 {}\n尚未查询或批准。",
+                    s.origin,
+                    s.id,
+                    link.ticket()
+                ),
+                Some(link) => {
                     format!(
                         "{}\n账号 {}\n待查授权编号 cg-{}\n尚未查询或批准。",
                         s.origin,
@@ -60,12 +82,11 @@ impl Panel {
         })
     }
 
-    pub(super) fn find_catalog(self, s: Rc<Session>, raw: &str) {
-        let Some(link) = CatalogLink::parse(raw).filter(|l| l.for_account(&s.origin, &s.id, now()))
-        else {
+    pub(super) fn find_link(self, s: Rc<Session>, input: &Lookup) {
+        let Some(link) = input.resolve(&s) else {
             self.info.set(WRONG.into());
             return;
         };
-        self.fetch_review(s, false, Source::Link(link));
+        self.fetch_review(s, link.paid(), Source::Link(link));
     }
 }

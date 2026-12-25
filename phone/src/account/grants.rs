@@ -3,7 +3,7 @@ mod link;
 mod saved;
 mod unclaimed;
 use super::*;
-use devkey_cloud::grants::link::CatalogLink;
+use devkey_cloud::grants::link::LookupLink;
 use devkey_cloud::{
     grants::{Claim, Decision, REVIEW, Receipt, ReviewStatus, client_fingerprint},
     sessions::session_id,
@@ -18,16 +18,22 @@ pub(super) enum Kind {
     Paid,
     Pinned,
     Link,
+    PaidLink,
+}
+impl Kind {
+    pub(super) fn is_link(self) -> bool {
+        matches!(self, Self::Link | Self::PaidLink)
+    }
 }
 
 // A single query source, so a link can never silently become a lookup
-// for the first request, another ticket, or a paid generation.
+// for the first request, another ticket, or another kind of approval.
 pub(super) enum Source {
     Next,
     Ticket(String),
     Pinned(String, String),
     Row(devkey_cloud::grants::summary::Entry),
-    Link(CatalogLink),
+    Link(LookupLink),
 }
 
 #[derive(Clone, PartialEq)]
@@ -43,7 +49,7 @@ pub(super) struct Lookup {
 pub(super) struct Review {
     claim: Claim,
     expected_client: Option<String>,
-    link: Option<CatalogLink>,
+    link: Option<LookupLink>,
     seen: u64,
     opened: Instant,
 }
@@ -222,6 +228,8 @@ impl Panel {
             })
             .placeholder(if fingerprint {
                 "客户端指纹 dc1-…"
+            } else if kind == Kind::PaidLink {
+                "计费生成查找链接"
             } else if kind == Kind::Link {
                 "模型列表查找链接"
             } else if kind == Kind::Pinned {
@@ -240,7 +248,7 @@ impl Panel {
                         if fingerprint {
                             form.fingerprint = Some(value.to_owned());
                         } else {
-                            form.ticket = if kind == Kind::Link && value.len() > 180 {
+                            form.ticket = if kind.is_link() && value.len() > 180 {
                                 String::new()
                             } else {
                                 value.to_owned()
@@ -289,8 +297,8 @@ impl Panel {
                     Source::Row(row) => Some(row.ticket.as_str()),
                     Source::Link(link) => {
                         ensure!(
-                            !paid && link.for_account(&s.origin, &s.id, now()),
-                            "wrong catalog lookup"
+                            paid == link.paid() && link.for_account(&s.origin, &s.id, now()),
+                            "wrong lookup scope"
                         );
                         Some(link.ticket())
                     }
@@ -311,7 +319,7 @@ impl Panel {
                     Source::Link(link) => {
                         ensure!(
                             link.matches(&s.origin, &review.claim, now()),
-                            "wrong catalog reply"
+                            "wrong lookup reply"
                         );
                         review.link = Some(link.clone());
                     }
@@ -330,6 +338,9 @@ impl Panel {
                         .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
                     self.grant.set(Some(r));
                 }
+                Err(_) if paid && matches!(source, Source::Link(_)) => self
+                    .info
+                    .set("无法核实链接对应的计费申请。请在原客户端核对状态，勿重复提交。".into()),
                 Err(_) if matches!(source, Source::Link(_)) => self.info.set(
                     "无法核实链接对应的模型列表申请。请在原客户端核对状态，勿重复提交。".into(),
                 ),
@@ -374,7 +385,9 @@ impl Panel {
                         kind,
                         fingerprint: (kind == Kind::Pinned).then(String::new),
                     }));
-                    if kind == Kind::Link {
+                    if kind == Kind::PaidLink {
+                        self.info.set("核对计费生成查找链接".into());
+                    } else if kind == Kind::Link {
                         self.info.set("核对模型列表查找链接".into());
                     } else {
                         self.info.set(format!("{}\n账号 {}", s.origin, s.id));
@@ -394,9 +407,9 @@ impl Panel {
                 let Some(input) = self.lookup.get() else {
                     return;
                 };
-                if input.kind == Kind::Link || kind == Kind::Link {
-                    if input.kind == Kind::Link && kind == Kind::Link {
-                        self.find_catalog(s, &input.ticket);
+                if input.kind.is_link() || kind.is_link() {
+                    if input.kind == kind {
+                        self.find_link(s, &input);
                     }
                     return;
                 }
@@ -733,7 +746,7 @@ mod tests {
             signal(String::new()),
             || false,
             || false,
-            move |link| panel.receive_catalog(link),
+            move |link| panel.receive_lookup(link),
         );
         panel.view()
     }
@@ -929,9 +942,14 @@ mod tests {
         );
         if let Some(url) = url {
             app.send_url_scheme(url);
-            app.wait_for("核对链接并查找").unwrap();
+            let lookup = if c.generation.is_some() {
+                "核对链接并查找计费申请"
+            } else {
+                "核对链接并查找"
+            };
+            app.wait_for(lookup).unwrap();
             assert!(net.requests().is_empty());
-            app.press("核对链接并查找").unwrap();
+            app.press(lookup).unwrap();
             app.wait_for("申请与链接一致 · 请另行核对来源和核对码")
                 .unwrap();
         } else if let Some(expected) = expected {
@@ -1056,6 +1074,8 @@ mod tests {
             } else {
                 review_with_pin(c, approve, Some(&expected))
             }
+        } else if let Ok(url) = std::env::var("DEVKEY_TEST_GENERATION_LINK") {
+            review_source(c, approve, None, Some(&url))
         } else {
             review_and_sign(c, approve)
         };

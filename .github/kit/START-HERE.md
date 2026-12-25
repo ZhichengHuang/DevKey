@@ -394,6 +394,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 按 source/deploy/grant/REVIEWED.md 先离线使用 devkey-grant inspect-text，随后在两个隔离 Worker 中复测。默认关闭，独立计费许可只适用于指定设备。手机核对原文、模型和输出上限后确认。原审批会话可在 Mac 领取前撤回。账号 Worker 会看到原文，待审正文加密后写入账号 D1。请按指南配置独立存储密钥、两端定时任务与只读恢复检查。新网关模板使用 d1-live，管理员须先按指南用 control-text 初始化并核实暂停与恢复。旧表升级需先清除过期明文并补充索引，切换撤销来源另有隔离与迁移步骤。单次调用即使断线也可能产生费用。独立账号 ZIP 不含附加表，须从完整包取得 source/cloud/review-schema.sql。
 
+已完成登记的测试客户端可在一次 request-text 命令中选用 --review-qr 或 --review-link。此操作会提交正文。请先阅读 source/deploy/grant/REVIEWED.md 的「扫码或粘贴计费生成查找链接」。在手机核对同一账号、完整申请和计费范围。生成查找链接与模型列表链接分开，无法互用。已有申请按原编号查找，勿重复提交。
+
 ## 实时文本连接测试
 
 第四种模式使用专用 WebSocket，每次只提交一条用户文本，输出最多 64 个 token。请按 source/edge/REALTIME.md 在独立网关解包目录运行 `node check-realtime.cjs`。它只连接本地模拟服务商。真实部署可能计费，必须使用独立主机、签发方、KV 和密钥。只读、手机和文本流授权均不能直接使用。缺少完成事件或正常关闭时丢弃输出。暂不支持音频、工具、会话修改或通用消息转发。

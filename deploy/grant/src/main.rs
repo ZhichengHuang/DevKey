@@ -28,7 +28,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use workload-schema | window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN [--key-dir KEYDIR] mcp-http PORT [--allow-request --exchange-wag] [--allow-watch] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --gateway [--allow-health] | cloud-client DIR PIN [--key-dir KEYDIR] mcp [--allow-request] [--require-wag|--exchange-wag] [--allow-watch] [--allow-model-read] [--allow-window-status] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --allow-window-status --allow-window-read | cloud-client DIR PIN [--key-dir KEYDIR] window-status | cloud-client DIR PIN [--key-dir KEYDIR] watch GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-resume GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] review-link GRANT_ID [--qr] | cloud-client DIR PIN [--key-dir KEYDIR] check|check-wag|check-oauth|probe|status|request|request-wag|request-oauth|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | review-link DIR GRANT_ID [--qr] | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use workload-schema | window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|generic --ref COMMIT [--script|--json] < route.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN [--key-dir KEYDIR] mcp-http PORT [--allow-request --exchange-wag] [--allow-watch] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --gateway [--allow-health] | cloud-client DIR PIN [--key-dir KEYDIR] mcp [--allow-request] [--require-wag|--exchange-wag] [--allow-watch] [--allow-model-read] [--allow-window-status] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --allow-window-status --allow-window-read | cloud-client DIR PIN [--key-dir KEYDIR] window-status | cloud-client DIR PIN [--key-dir KEYDIR] watch GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-resume GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] review-link GRANT_ID [--qr] | cloud-client DIR PIN [--key-dir KEYDIR] check|check-wag|check-oauth|probe|status|request|request-wag|request-oauth|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | review-link DIR GRANT_ID [--qr] | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS [--review-link|--review-qr] < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -419,7 +419,10 @@ fn run() -> Result<String> {
                     && (tail.len() == 1 || (tail.len() == 2 && tail[1] == "--qr")))
                 || (mode == "wait"
                     && (tail.len() == 1 || (tail.len() == 2 && tail[1] == "--gateway-report")))
-                || (mode == "request-text" && tail.len() == 2) =>
+                || (mode == "request-text"
+                    && (tail.len() == 2
+                        || (tail.len() == 3
+                            && matches!(tail[2].as_str(), "--review-link" | "--review-qr")))) =>
         {
             let dir = Path::new(path);
             let init = mode == "init";
@@ -449,7 +452,13 @@ fn run() -> Result<String> {
                     max_tokens: tail[1].parse().map_err(|_| INVALID)?,
                     text: text.to_string(),
                 };
-                read::paid(&profile, &key, read::Transport::default(), generation)
+                read::paid(
+                    &profile,
+                    &key,
+                    read::Transport::default(),
+                    generation,
+                    tail.get(2).map(String::as_str),
+                )
             } else if matches!(
                 mode.as_str(),
                 "read" | "read-window" | "request" | "wait" | "status" | "review-link"

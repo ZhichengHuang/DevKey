@@ -12,8 +12,16 @@ const INK: &str = "\x1b[0;38;2;0;0;0;48;2;255;255;255m";
 const RESET: &str = "\x1b[0m";
 
 pub(crate) fn terminal() -> Result<(usize, usize)> {
-    if !io::stdin().is_terminal()
-        || !io::stdout().is_terminal()
+    if !io::stdin().is_terminal() {
+        return Err(TTY);
+    }
+    foreground(libc::STDIN_FILENO)
+}
+
+// A paid request reads its prompt from a pipe. Use only a foreground
+// terminal shared by both output streams for the optional locator.
+pub(super) fn foreground(peer: libc::c_int) -> Result<(usize, usize)> {
+    if !io::stdout().is_terminal()
         || [
             "SSH_CONNECTION",
             "SSH_TTY",
@@ -34,8 +42,8 @@ pub(crate) fn terminal() -> Result<(usize, usize)> {
         let mut input: libc::stat = std::mem::zeroed();
         let mut output: libc::stat = std::mem::zeroed();
         let mut size: libc::winsize = std::mem::zeroed();
-        if libc::tcgetpgrp(0) != libc::getpgrp()
-            || libc::fstat(0, &mut input) != 0
+        if libc::tcgetpgrp(peer) != libc::getpgrp()
+            || libc::fstat(peer, &mut input) != 0
             || libc::fstat(1, &mut output) != 0
             || input.st_rdev != output.st_rdev
             || libc::ioctl(1, libc::TIOCGWINSZ, &mut size) != 0

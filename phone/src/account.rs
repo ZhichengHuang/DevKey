@@ -424,12 +424,14 @@ impl Panel {
                         view()
                             .gap_2()
                             .child(control("刷新会话", Action::Refresh))
+                            .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
                             .child(when(move || self.lookup.with(Option::is_some), move || {
                                 let epoch = self.epoch.get();
                                 let kind = self.lookup.with(|v| v.as_ref().map(|v|v.kind).unwrap_or(grants::Kind::Catalog));
                                 view().gap_2()
                                     .child(text(match kind {
                                         grants::Kind::Pinned => "仅查模型列表。请使用登记时独立保存的客户端指纹。指纹只在本机核对，请勿输入密码或密钥。",
+                                        grants::Kind::PaidLink => "仅查计费生成申请。任何人都能制作链接。批准可能产生费用，请独立核对正文、模型、上限和核对码。",
                                         grants::Kind::Link => "仅在当前账号查找模型列表授权。任何人都能制作链接。请独立核对站点、编号、客户端和核对码。",
                                         _ => "粘贴客户端显示的完整编号。仅在当前账号查找，不会自动批准。",
                                     }))
@@ -437,21 +439,21 @@ impl Panel {
                                     .child(when(move || kind==grants::Kind::Pinned, move || view().gap_2()
                                         .child(self.lookup_field(epoch, true, grants::Kind::Pinned))
                                         .child(control("核对指纹并查找", Action::Lookup(grants::Kind::Pinned, epoch)))
-                                    ).otherwise(move || when(move ||kind==grants::Kind::Link,
+                                    ).otherwise(move || when(move ||kind.is_link(),
                                         move || view().gap_2()
                                             .child(self.link_summary())
-                                            .child(control("核对链接并查找", Action::Lookup(grants::Kind::Link, epoch)))
+                                            .child(control(if kind==grants::Kind::PaidLink{"核对链接并查找计费申请"}else{"核对链接并查找"}, Action::Lookup(kind, epoch)))
                                     ).otherwise(move || view().gap_2()
                                         .child(control("查找模型列表授权", Action::Lookup(grants::Kind::Catalog, epoch)))
                                         .child(control("查找计费生成申请", Action::Lookup(grants::Kind::Paid, epoch))))))
                                     .child(control("取消查找",Action::CloseLookup(epoch)))
                             }).otherwise(move || view().gap_2()
                                 .child(control("粘贴模型列表查找链接",Action::OpenLookup(grants::Kind::Link)))
+                                .child(control("粘贴计费生成查找链接",Action::OpenLookup(grants::Kind::PaidLink)))
                                 .child(control("按编号和指纹查找",Action::OpenLookup(grants::Kind::Pinned)))
                                 .child(control("按编号查找申请",Action::OpenLookup(grants::Kind::Catalog)))
                                 .child(control("查看云端模型申请",Action::NextGrant))
                                 .child(control("查看计费生成申请",Action::NextStream))))
-                            .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
                             .child(when(move||self.last_review.with(Option::is_some),move||{
                                 let epoch = self.epoch.get();
                                 view().gap_2()

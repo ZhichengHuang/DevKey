@@ -1,33 +1,88 @@
-//! A public locator for a catalog claim, never proof of authorization.
+//! A public locator for one pending claim, never proof of authorization.
 //! The URL carries no address. Resolve only against the current signed-in
 //! account, after a user gesture, and compare the entire returned claim.
 use super::{Claim, REVIEW, digest, id, site};
 
-const PREFIX: &str = "devkey-pair://catalog/v1/";
+const CATALOG: &str = "devkey-pair://catalog/v1/";
+const PAID: &str = "devkey-pair://generation/v1/";
+
+// Issuers must explicitly opt in to the billable route. Preserve the
+// catalog-only constructors and parser for existing clients and MCP.
+pub type CatalogLink = ScopedLink<false>;
+pub type GenerationLink = ScopedLink<true>;
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct CatalogLink {
+pub struct ScopedLink<const GENERATION: bool>(LookupLink);
+
+impl<const GENERATION: bool> ScopedLink<GENERATION> {
+    pub fn new(origin: &str, c: &Claim, now: u64) -> Option<Self> {
+        if c.generation.is_some() != GENERATION {
+            return None;
+        }
+        LookupLink::new(origin, c, now).map(Self)
+    }
+    pub fn parse(input: &str) -> Option<Self> {
+        LookupLink::parse(input)
+            .filter(|link| link.paid() == GENERATION)
+            .map(Self)
+    }
+}
+
+impl<const GENERATION: bool> std::ops::Deref for ScopedLink<GENERATION> {
+    type Target = LookupLink;
+    fn deref(&self) -> &LookupLink {
+        &self.0
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct LookupLink {
+    paid: bool,
     ticket: String,
     issued: u64,
     request: String,
     account: String,
 }
 
-impl CatalogLink {
-    fn binding(origin: &str, owner: &str, ticket: &str, issued: u64, request: &str) -> String {
+impl LookupLink {
+    pub fn paid(&self) -> bool {
+        self.paid
+    }
+
+    fn binding(
+        paid: bool,
+        origin: &str,
+        owner: &str,
+        ticket: &str,
+        issued: u64,
+        request: &str,
+    ) -> String {
         digest(
-            "devkey.catalog.lookup.account.v1",
+            if paid {
+                "devkey.generation.lookup.account.v1"
+            } else {
+                "devkey.catalog.lookup.account.v1"
+            },
             &[origin, owner, ticket, &issued.to_string(), request],
         )
     }
 
-    pub fn new(origin: &str, c: &Claim, now: u64) -> Option<Self> {
-        if c.generation.is_some() || !c.valid(origin, now) {
+    fn new(origin: &str, c: &Claim, now: u64) -> Option<Self> {
+        let paid = c.generation.is_some();
+        if !c.valid(origin, now) {
             return None;
         }
-        let request = digest("devkey.catalog.lookup.claim.v1", &[&c.message(origin)]);
+        let request = digest(
+            if paid {
+                "devkey.generation.lookup.claim.v1"
+            } else {
+                "devkey.catalog.lookup.claim.v1"
+            },
+            &[&c.message(origin)],
+        );
         Some(Self {
-            account: Self::binding(origin, &c.owner, &c.ticket, c.issued, &request),
+            paid,
+            account: Self::binding(paid, origin, &c.owner, &c.ticket, c.issued, &request),
             ticket: c.ticket.clone(),
             issued: c.issued,
             request,
@@ -35,8 +90,9 @@ impl CatalogLink {
     }
 
     pub fn url(&self) -> String {
+        let prefix = if self.paid { PAID } else { CATALOG };
         format!(
-            "{PREFIX}{}/{}/{}/{}",
+            "{prefix}{}/{}/{}/{}",
             self.issued, self.ticket, self.request, self.account
         )
     }
@@ -45,7 +101,12 @@ impl CatalogLink {
         if input.len() > 180 {
             return None;
         }
-        let mut parts = input.strip_prefix(PREFIX)?.split('/');
+        let (paid, tail) = if let Some(tail) = input.strip_prefix(CATALOG) {
+            (false, tail)
+        } else {
+            (true, input.strip_prefix(PAID)?)
+        };
+        let mut parts = tail.split('/');
         let raw = parts.next()?;
         let issued = raw.parse::<u64>().ok()?;
         let ticket = parts.next()?;
@@ -59,6 +120,7 @@ impl CatalogLink {
             return None;
         }
         Some(Self {
+            paid,
             issued,
             ticket: ticket.into(),
             request: request.into(),
@@ -76,7 +138,14 @@ impl CatalogLink {
             && self.issued <= now
             && now - self.issued < REVIEW
             && self.account
-                == Self::binding(origin, owner, &self.ticket, self.issued, &self.request)
+                == Self::binding(
+                    self.paid,
+                    origin,
+                    owner,
+                    &self.ticket,
+                    self.issued,
+                    &self.request,
+                )
     }
 
     pub fn matches(&self, origin: &str, claim: &Claim, now: u64) -> bool {
@@ -158,5 +227,32 @@ mod tests {
         });
         assert!(other.valid(site, 1201));
         assert!(CatalogLink::new(site, &other, 1201).is_none());
+        assert!(GenerationLink::new(site, &c, 1201).is_none());
+        let paid = GenerationLink::new(site, &other, 1201).unwrap();
+        let raw = paid.url();
+        assert!(raw.starts_with(PAID) && raw.len() <= 180);
+        assert!(GenerationLink::parse(&raw).as_ref() == Some(&paid));
+        assert!(CatalogLink::parse(&raw).is_none() && GenerationLink::parse(&url).is_none());
+        for hidden in [
+            "private",
+            "demo",
+            site,
+            &c.owner,
+            &c.device,
+            &c.target.gateway,
+            &c.target.issuer,
+        ] {
+            assert!(!raw.contains(hidden));
+        }
+        assert!(paid.for_account(site, &c.owner, 1201));
+        assert!(!paid.for_account(site, &c.owner, 1200 + REVIEW));
+        assert!(paid.matches(site, &other, 1201));
+        for switched in [raw.replace(PAID, CATALOG), url.replace(CATALOG, PAID)] {
+            let link = LookupLink::parse(&switched).unwrap();
+            assert!(!link.for_account(site, &c.owner, 1201));
+            assert!(!link.matches(site, &other, 1201) && !link.matches(site, &c, 1201));
+        }
+        other.generation.as_mut().unwrap().text.push('x');
+        assert!(!paid.matches(site, &other, 1201));
     }
 }

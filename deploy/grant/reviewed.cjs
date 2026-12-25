@@ -61,7 +61,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     let billed=success||scenario==="live-midstream"||scenario.endsWith("-flight")||scenario==="in-flight"||scenario==="truncated";
     const early=["no-access","off","no-store","reused-key","no-cleanup"].includes(scenario);
     const storage=scenario==="reused-key"?issuer.privateKey.export({format:"jwk"}).d:b64(randomBytes(32));
-    let query,db,kv,spent,release,code,calls=0,requests=0,enrollment,gid,problem;
+    let query,db,kv,spent,release,code,locator,calls=0,requests=0,enrollment,gid,problem;
     const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":scopedIssuer?"paid-once-scoped":"paid-once",
       REVIEW_CLEANUP:scenario==="no-cleanup"?"off":"expired-only",
       ...(scenario==="no-store"?{}:{REVIEW_STORE_KEY:storage}),
@@ -175,6 +175,11 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
           gid="rg-"+c.ticket+"."+hash("devkey.reviewed.body.v1\0",JSON.stringify(wire));
           const resource=hash(["devkey.stream.resource.v1",site,audience,"demo",target.issuer,JSON.stringify(wire)].join("\0"));
           const msg=["devkey.stream.request.v1",site,owner,c.device,c.ticket,c.issued,resource].join("\n");
+          // Independent encoding of the same pending claim. The phone must
+          // still look up its exact ticket and sign a separate decision.
+          const digest=hash("devkey.generation.lookup.claim.v1\0",msg);
+          const binding=hash(["devkey.generation.lookup.account.v1",site,owner,c.ticket,c.issued,digest].join("\0"));
+          locator=`devkey-pair://generation/v1/${c.issued}/${c.ticket}/${digest}/${binding}`;
           const short=hash("devkey.cloud.check.v1\0",msg);code=short.slice(0,6)+"-"+short.slice(6,12);
           reply=await post(path,data,false,scenario==="off"?404:scenario==="no-store"?503:early?403:200);
           const row=await db.prepare("SELECT resource,details FROM review_requests").first();
@@ -288,6 +293,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
           }
           const result=spawnSync(ui,["account::grants::tests::catalog_worker_decision","--exact","--ignored","--nocapture"],
             {encoding:"utf8",timeout:15000,env:{...process.env,DEVKEY_TEST_CATALOG_INBOX:JSON.stringify(claim),
+              DEVKEY_TEST_GENERATION_LINK:locator,
               DEVKEY_TEST_CATALOG_DECISION:scenario==="deny"?"deny":"approve"}});
           assert.equal(result.status,0,"phone fixture failed");
           const decision=JSON.parse(result.stdout.match(/TEST_CATALOG_DECISION=(.+)/)[1]);
@@ -440,6 +446,8 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
       const [exitCode]=await once(child,"close");
       if(problem)throw problem;
       assert.equal(exitCode,0,"Rust transport failed "+scenario+" after "+requests);
+      assert.equal(output.includes("TEST_PAID_LOCATOR="+locator),!early);
+      if(!early && scenario==="deny")console.log("Verified paid QR lookup through Native Shell and both decision paths with local D1.");
       if(scenario==="withdraw-race")assert.equal(output.includes("Withdrawal won."),!success);
       assert.equal(requests,early?1:3);assert.equal(calls,Number(billed),scenario);
       assert.equal((await spent.prepare("SELECT count(*) AS n FROM review_spent").first()).n,Number(billed));
