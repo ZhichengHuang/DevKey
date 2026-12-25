@@ -13,6 +13,11 @@ for name in both_observers_are_checked_before_and_after_each_action \
   post_check_does_not_confirm_or_replay_the_last_action \
   reject_malformed_stale_and_contradictory_observations \
   timeout_stops_the_pair_and_a_lock_does_not_wait_for_a_stalled_peer \
+  startup_observes_either_mac_before_the_other_handshake_finishes \
+  startup_wait_requires_a_current_lock_in_the_joint_reading \
+  startup_finishes_in_flight_reads_before_creating_a_run \
+  startup_keeps_one_budget_and_bounds_the_first_status_read \
+  startup_rejects_a_reply_that_aged_out_before_join \
   monitor_requires_a_complete_interval_and_reports_either_lock_without_peer_delay \
   monitor_rejects_gaps_and_invalid_peers_before_any_heartbeat \
   monitor_stops_at_the_gap_limit_and_cancellation_closes_both_pipes \

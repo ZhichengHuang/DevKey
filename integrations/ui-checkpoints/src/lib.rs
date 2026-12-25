@@ -41,6 +41,8 @@ enum Purpose {
     Wait,
 }
 
+const POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
 struct Pair(Observer, Option<Observer>);
 
 impl Pair {
@@ -49,38 +51,43 @@ impl Pair {
     }
 
     async fn observe(&mut self, initial: bool, purpose: Purpose) -> Result<Signals, Stop> {
-        // During a step, a lock on either side aborts even if its peer stalls.
-        let a = async {
-            self.0.check(initial, purpose).await.map_err(|reason| Stop {
-                side: Side::Local,
-                reason,
-            })
-        };
-        let b = async {
-            if let Some(second) = self.1.as_mut() {
-                return second
-                    .check(initial, purpose)
-                    .await
-                    .map(Some)
-                    .map_err(|reason| Stop {
-                        side: Side::Second,
-                        reason,
-                    });
-            }
-            Ok(None)
-        };
-        let (local, second) = tokio::try_join!(a, b)?;
-        // The first child could have exited while its peer was still reading.
-        self.0.check_alive().map_err(|reason| Stop {
+        // At startup, keep sampling a connected Mac until its peer is ready.
+        // Either observer can still stop the pair while the other is stalled.
+        let local_stop = |reason| Stop {
             side: Side::Local,
             reason,
-        })?;
-        if let Some(second) = self.1.as_mut() {
-            second.check_alive().map_err(|reason| Stop {
-                side: Side::Second,
-                reason,
-            })?;
-        }
+        };
+        let second_stop = |reason| Stop {
+            side: Side::Second,
+            reason,
+        };
+        let Some(peer) = self.1.as_mut() else {
+            let reading = self
+                .0
+                .check(initial, purpose, None)
+                .await
+                .map_err(local_stop)?;
+            return Ok(Signals {
+                local: self.0.confirm(reading).map_err(local_stop)?,
+                second: None,
+            });
+        };
+        let ready = initial.then(|| (tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        let (a, b) = tokio::try_join!(
+            async {
+                self.0
+                    .check(initial, purpose, ready.as_ref().map(|(a, b)| (a, b)))
+                    .await
+                    .map_err(local_stop)
+            },
+            async {
+                peer.check(initial, purpose, ready.as_ref().map(|(a, b)| (b, a)))
+                    .await
+                    .map_err(second_stop)
+            },
+        )?;
+        let local = self.0.confirm(a).map_err(local_stop)?;
+        let second = Some(peer.confirm(b).map_err(second_stop)?);
         Ok(Signals { local, second })
     }
 }

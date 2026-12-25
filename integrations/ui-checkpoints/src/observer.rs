@@ -1,21 +1,31 @@
-use super::{Purpose, Signal};
+use super::{POLL, Purpose, Signal, recovery::Tick};
 use Reason::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{
-    io,
-    path::Path,
-    process::Stdio,
-    time::{Duration, SystemTime},
-};
+use std::{io, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    time::{Instant, timeout},
+    sync::Notify,
+    time::{sleep, timeout},
 };
 
 const PROTOCOL: &str = "2025-06-18";
 const MAX_LINE: u64 = 4096;
+const STATUS_LIMIT: Duration = Duration::from_secs(2);
+
+pub(super) struct Reading {
+    started: Tick,
+    signal: Signal,
+}
+
+fn in_time(start: &Tick, limit: Duration) -> Result<(), Reason> {
+    if Tick::now().age(start).is_ok_and(|age| age < limit) {
+        Ok(())
+    } else {
+        Err(Timeout)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,46 +227,84 @@ impl Observer {
         Ok(())
     }
 
-    async fn read(&mut self, initial: bool, purpose: Purpose) -> Result<Signal, Reason> {
-        if initial {
-            let params = json!({
-                "protocolVersion": PROTOCOL,
-                "capabilities": {},
-                "clientInfo": {"name":"devkey-ui-checkpoints","version":env!("CARGO_PKG_VERSION")}
-            });
-            let init: Value = self.request("initialize", params).await?;
-            if init["protocolVersion"] != PROTOCOL
-                || init["serverInfo"]["name"] != "devkey-desktop"
-                || init["capabilities"]["tools"] != json!({})
-            {
-                return Err(InvalidReply);
-            }
-            self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}))
-                .await?;
+    async fn initialize(&mut self) -> Result<(), Reason> {
+        let params = json!({
+            "protocolVersion": PROTOCOL,
+            "capabilities": {},
+            "clientInfo": {"name":"devkey-ui-checkpoints","version":env!("CARGO_PKG_VERSION")}
+        });
+        let init: Value = self.request("initialize", params).await?;
+        if init["protocolVersion"] != PROTOCOL
+            || init["serverInfo"]["name"] != "devkey-desktop"
+            || init["capabilities"]["tools"] != json!({})
+        {
+            return Err(InvalidReply);
         }
-        self.request::<Output>(
-            "tools/call",
-            json!({"name":"get_screen_status","arguments":{}}),
-        )
-        .await?
-        .verify(initial, purpose)
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}))
+            .await?;
+        Ok(())
+    }
+
+    // A valid response can expire while the other peer is finishing a read.
+    pub(super) fn confirm(&mut self, reading: Reading) -> Result<Signal, Reason> {
+        self.check_alive()?;
+        in_time(&reading.started, STATUS_LIMIT)?;
+        Ok(reading.signal)
+    }
+
+    async fn status(&mut self, initial: bool, purpose: Purpose) -> Result<Reading, Reason> {
+        let started = Tick::now();
+        Self::bounded(STATUS_LIMIT, async {
+            self.request::<Output>(
+                "tools/call",
+                json!({"name":"get_screen_status","arguments":{}}),
+            )
+            .await?
+            .verify(initial, purpose)
+        })
+        .await
+        .map(|signal| Reading { started, signal })
     }
 
     pub(super) async fn check(
         &mut self,
         initial: bool,
         purpose: Purpose,
-    ) -> Result<Signal, Reason> {
-        let limit = Duration::from_secs(if initial { 12 } else { 2 });
-        let start = Instant::now();
-        let wall = SystemTime::now();
-        let result = timeout(limit, self.read(initial, purpose))
-            .await
-            .map_err(|_| Timeout)?;
-        // A suspended runtime may deliver a queued response before the timer.
-        if start.elapsed() >= limit || wall.elapsed().map_or(true, |t| t >= limit) {
-            return Err(Timeout);
+        ready: Option<(&Notify, &Notify)>,
+    ) -> Result<Reading, Reason> {
+        if !initial {
+            return self.status(false, purpose).await;
         }
+        // One startup budget includes the handshake and all refreshes.
+        Self::bounded(Duration::from_secs(12), async {
+            self.initialize().await?;
+            let mut reading = self.status(true, purpose).await?;
+            if let Some((mine, peer)) = ready {
+                mine.notify_one();
+                loop {
+                    // Only race the idle delay. An in-flight MCP exchange
+                    // must complete so its reply cannot reach the next step.
+                    tokio::select! {
+                        biased;
+                        _ = peer.notified() => break,
+                        _ = sleep(POLL) => {}
+                    }
+                    reading = self.status(false, purpose).await?;
+                }
+            }
+            Ok(reading)
+        })
+        .await
+    }
+
+    async fn bounded<T>(
+        limit: Duration,
+        read: impl Future<Output = Result<T, Reason>>,
+    ) -> Result<T, Reason> {
+        let start = Tick::now();
+        let result = timeout(limit, read).await.map_err(|_| Timeout)?;
+        // A suspended runtime may deliver a queued response before the timer.
+        in_time(&start, limit)?;
         result
     }
 }

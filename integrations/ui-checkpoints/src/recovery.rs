@@ -1,12 +1,11 @@
 //! Read-only observation before or after a pause. A wait never returns a Run or an
 //! observer, so it cannot authorize or continue a previous action.
-use super::{Observer, Pair, Purpose, Stop};
+use super::{Observer, POLL, Pair, Purpose, Stop};
 use serde::Serialize;
 use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 const LIMIT: Duration = Duration::from_secs(120);
-const POLL: Duration = Duration::from_millis(500);
 const STABLE: Duration = Duration::from_secs(2);
 const MAX_GAP: Duration = Duration::from_secs(2);
 
@@ -59,13 +58,13 @@ impl From<WatchEnd> for WaitError {
 }
 
 #[derive(Clone, Copy)]
-struct Tick {
+pub(super) struct Tick {
     monotonic: Instant,
     wall: SystemTime,
 }
 
 impl Tick {
-    fn now() -> Self {
+    pub(super) fn now() -> Self {
         Self {
             monotonic: Instant::now(),
             wall: SystemTime::now(),
@@ -74,7 +73,7 @@ impl Tick {
 
     // Instant may exclude sleep. Check both elapsed times and fail closed
     // on clock rollback, even if the transport already buffered a reply.
-    fn age(&self, earlier: &Tick) -> Result<Duration, WatchEnd> {
+    pub(super) fn age(&self, earlier: &Tick) -> Result<Duration, WatchEnd> {
         let wall = self
             .wall
             .duration_since(earlier.wall)
@@ -187,7 +186,9 @@ pub async fn wait_for_review(
     loop {
         let initial = previous.is_none();
         let (begin, signals) = sampler.next(Purpose::Wait).await?;
-        if initial && signals.clear() {
+        // A lock may have cleared while the other Mac was connecting.
+        // Only a current lock in the first joint reading can start a wait.
+        if initial && signals.local != Signal::Locked && signals.second != Some(Signal::Locked) {
             return Err(WaitError::NoInitialLock);
         }
         if previous != Some(signals) {

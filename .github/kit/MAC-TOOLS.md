@@ -74,7 +74,7 @@ tool_timeout_sec = 315
 
 ### 测试已暂停时等候机主解锁
 
-先暂停操作、截图和录制。仅观察本机可运行 `./devkey-ui-rehearse wait-local`。已核对上面的双机连接时，可在 A 运行 `./devkey-ui-rehearse wait-pair`。两台共用 120 秒期限，首次需至少一台明确锁屏。机主须在原桌面完成认证，命令不提供解锁或输入功能。
+先暂停操作、截图和录制。仅观察本机可运行 `./devkey-ui-rehearse wait-local`。已核对上面的双机连接时，可在 A 运行 `./devkey-ui-rehearse wait-pair`。两台共用 120 秒期限。先连上的机器会持续复查，首组有效读数中至少一台仍需明确锁屏。任一端读数已过期时结束本轮。机主须在原桌面完成认证，命令不提供解锁或输入功能。
 
 - 输出每行一份 JSON。local 为 A，second 为 B，单机时 second 为 null。locked 表示当前锁屏，previouslyLocked 表示最近一次观察期间曾锁屏。任一端报告这两种状态都会重置稳定计时。
 - 两端持续至少两秒 noLockSignal 后返回 reviewRequired，退出码 0。先由本人核实原桌面、窗口、焦点和上一步结果。不要自动继续测试或重放操作。此结果不能证明用户已登录、共享窗口可用或钥匙串已解锁。

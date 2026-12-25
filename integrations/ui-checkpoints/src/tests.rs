@@ -39,6 +39,10 @@ async fn answer(pipe: &mut (impl tokio::io::AsyncWrite + Unpin), id: u64, result
 }
 
 fn host(tags: &[&'static str]) -> Observer {
+    delayed(tags, 0)
+}
+
+fn delayed(tags: &[&'static str], handshake_ms: u64) -> Observer {
     let (obs, pipe) = observer::pipe();
     let tags = tags.to_vec();
     tokio::spawn(async move {
@@ -56,6 +60,9 @@ fn host(tags: &[&'static str]) -> Observer {
             let pipe = &mut output;
             if id == 1 {
                 assert_eq!(msg["method"], "initialize");
+                if handshake_ms != 0 {
+                    tokio::time::sleep(Duration::from_millis(handshake_ms)).await;
+                }
                 answer(
                     pipe,
                     id,
@@ -90,6 +97,15 @@ fn host(tags: &[&'static str]) -> Observer {
                 }
                 _ => {}
             }
+            let tag = if tag == "slowFirst" {
+                tokio::time::sleep(Duration::from_millis(1750)).await;
+                FIRST
+            } else if tag == "slowSample" {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                OK
+            } else {
+                tag
+            };
             let snap = screen(tag);
             let text = if tag == "conflict" {
                 screen("locked")
@@ -547,4 +563,146 @@ async fn monitor_stops_at_the_gap_limit_and_cancellation_closes_both_pipes() {
         );
         assert!(lines.next_line().await.unwrap().is_none());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_observes_either_mac_before_the_other_handshake_finishes() {
+    for (tag, reason) in [
+        ("sampledLocked", Reason::Locked),
+        ("past", Reason::PreviouslyLocked),
+        ("interrupted", Reason::CoverageLost),
+        ("end", Reason::Disconnected),
+        ("private", Reason::InvalidReply),
+    ] {
+        for side in [Side::Local, Side::Second] {
+            let fast = host(&[FIRST, OK, tag]);
+            let slow = delayed(&[FIRST], 8000);
+            let (a, b) = if side == Side::Local {
+                (fast, slow)
+            } else {
+                (slow, fast)
+            };
+            let start = tokio::time::Instant::now();
+            let end = watch_for_interruption(a, Some(b), || panic!("premature heartbeat")).await;
+            assert_eq!(end, WatchEnd::Observer(Stop { side, reason }));
+            assert_eq!(start.elapsed(), Duration::from_secs(1));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_wait_requires_a_current_lock_in_the_joint_reading() {
+    // A has unlocked before B connected, including a possible transient lock.
+    for last in [OK, "past"] {
+        let result = wait_for_review(
+            host(&["firstLocked", "sampledLocked", last]),
+            Some(delayed(&[FIRST], 1250)),
+            |_| panic!("stale initial lock"),
+        )
+        .await;
+        assert_eq!(result, Err(WaitError::NoInitialLock));
+    }
+
+    // The faster B starts clear but locks before A is ready.
+    let start = tokio::time::Instant::now();
+    let mut changes = vec![];
+    let result = wait_for_review(
+        delayed(&[FIRST, OK, OK, OK, OK, OK, OK], 1250),
+        Some(host(&[
+            FIRST,
+            OK,
+            "sampledLocked",
+            "past",
+            OK,
+            OK,
+            OK,
+            OK,
+            OK,
+        ])),
+        |s| changes.push((start.elapsed().as_millis(), s.second.unwrap())),
+    )
+    .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        changes,
+        [
+            (1250, Signal::Locked),
+            (1750, Signal::PreviouslyLocked),
+            (2250, Signal::NoLockSignal)
+        ]
+    );
+    assert_eq!(start.elapsed(), Duration::from_millis(4250));
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_finishes_in_flight_reads_before_creating_a_run() {
+    let start = tokio::time::Instant::now();
+    let mut run = Run::start(
+        host(&[FIRST, "slowSample", OK, OK]),
+        Some(delayed(&[FIRST, OK, OK], 650)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(start.elapsed(), Duration::from_millis(900));
+    run.step(no_op).await.unwrap();
+    assert_eq!(run.completed(), 1);
+
+    let stop = Run::start(host(&[FIRST, "past"]), Some(delayed(&[FIRST], 8000)))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        stop,
+        Stop {
+            side: Side::Local,
+            reason: Reason::PreviouslyLocked
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_keeps_one_budget_and_bounds_the_first_status_read() {
+    for (delay, elapsed) in [(0, 2000), (11000, 12000)] {
+        let start = tokio::time::Instant::now();
+        let stop = Run::start(delayed(&["stall"], delay), None)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(stop.reason, Reason::Timeout);
+        assert_eq!(start.elapsed(), Duration::from_millis(elapsed));
+    }
+    let start = tokio::time::Instant::now();
+    let mut fast = vec![OK; 25];
+    fast[0] = FIRST;
+    let result = wait_for_review(host(&fast), Some(delayed(&[FIRST], 13000)), |_| {
+        panic!("no joint sample")
+    })
+    .await;
+    assert!(matches!(
+        result,
+        Err(WaitError::Observer(Stop {
+            reason: Reason::Timeout,
+            ..
+        }))
+    ));
+    assert_eq!(start.elapsed(), Duration::from_secs(12));
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_rejects_a_reply_that_aged_out_before_join() {
+    // A took 1.75s to answer and B joined 450ms later, just before
+    // A's next refresh. Never publish a joint reading older than 2s.
+    let result = wait_for_review(
+        host(&["slowFirst"]),
+        Some(delayed(&["firstLocked"], 2200)),
+        |_| panic!("expired reading"),
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(WaitError::Observer(Stop {
+            side: Side::Local,
+            reason: Reason::Timeout
+        }))
+    );
 }
