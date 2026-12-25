@@ -18,6 +18,8 @@ use std::{
     path::Path,
 };
 
+pub(crate) mod prepare;
+
 const MAGIC: &[u8] = b"DevKeyPolicy/1\n";
 const HEADER: usize = MAGIC.len() + 4;
 const LIMIT: u64 = HEADER as u64 + 2 * MAX;
@@ -37,11 +39,15 @@ pub fn pack() -> Result<()> {
         private(&meta) && meta.uid() == uid() && meta.len() == 0,
         FILE
     );
+    write_package(&candidate, &mut out)
+}
+
+fn write_package(candidate: &Candidate, out: &mut File) -> Result<()> {
     out.write_all(MAGIC)?;
     out.write_all(&(candidate.config.len() as u32).to_be_bytes())?;
     out.write_all(&candidate.config)?;
-    if let Some(bytes) = candidate.network {
-        out.write_all(&bytes)?;
+    if let Some(bytes) = &candidate.network {
+        out.write_all(bytes)?;
     }
     out.sync_all()?;
     Ok(())

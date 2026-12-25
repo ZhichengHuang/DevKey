@@ -3,6 +3,9 @@ mod awake;
 #[path = "../../console.rs"]
 mod console;
 mod lock_hint;
+#[path = "../../network_form.rs"]
+mod network_form;
+mod prepare;
 mod qr;
 mod recovery;
 mod reminders;

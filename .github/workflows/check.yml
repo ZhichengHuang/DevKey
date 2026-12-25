@@ -123,6 +123,12 @@ jobs:
         run: |
           export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
           cargo test --manifest-path devkey/Cargo.toml --locked --target aarch64-apple-darwin --test policy
+      - name: Verify the desktop network form with the archived helper
+        env:
+          DEVKEY_CI_HOST: ${{ runner.environment }}
+        run: |
+          export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
+          cargo test --manifest-path devkey/desktop/Cargo.toml --lib --locked --target aarch64-apple-darwin archived_helper_prepares_and_verifies_network_form -- --ignored --nocapture
       - name: Check Git exposure with an isolated repository and the archived Mac helper
         run: |
           export DEVKEY_TEST_HELPER="$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"

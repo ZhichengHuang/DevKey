@@ -632,6 +632,10 @@ PYTHON
       script_review_compares_only_pinned_targets_and_separates_restoration \
       script_review_redacts_prompts_and_never_runs_input_or_guesses_dynamic_targets \
       script_review_fails_closed_on_invalid_policy_and_bounded_input \
+      first_install::prepare::tests::form_creates_private_verified_pair_without_overwriting \
+      first_install::prepare::tests::invalid_or_changed_form_never_publishes_partial_files \
+      prepare::tests::network_form_binds_the_exact_phone_project_and_selected_services \
+      prepare::tests::network_form_requires_current_review_and_cancels_before_generation \
       network::draft::tests::only_selected_getters_supply_the_exact_five_baselines \
       network::draft::tests::invalid_selections_never_start_a_read \
       network::draft::tests::active_unknown_or_malformed_baselines_never_produce_partial_targets \

@@ -36,6 +36,8 @@ mod lock_hint;
 mod mcp_input;
 mod model_key;
 mod models_http;
+#[path = "../network_form.rs"]
+mod network_form;
 mod network_update;
 mod notify;
 mod pauses;
@@ -1064,6 +1066,13 @@ async fn main() -> Result<()> {
         "update-network-policy" if system => return network_update::run(&args[1..], true),
         "review-network-update" | "update-network-policy" => {
             bail!("wrong network policy command mode")
+        }
+        "prepare-network" => {
+            ensure!(
+                !system && args.len() == 1,
+                "expected a private network form on stdin"
+            );
+            return first_install::prepare::run();
         }
         "draft-network" => {
             ensure!(!system, "draft-network requires an ordinary login user");
