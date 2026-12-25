@@ -194,6 +194,38 @@ env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
 
 仅 `unlocked` 与 `visible` 同时出现时返回 0。检查未通过返回 2，不支持的系统、用户或参数返回 1。跳过或丢弃查询时 identity 为 notChecked。只在指定文件报告 unlocked 时运行系统的 `security find-identity -v -p codesigning` 并附加该文件路径，限制查询为 30 秒，前后复核文件及锁定状态。输出不含名称、指纹和路径。查询不执行签名或解锁，`signingTested` 始终为 false。不能凭报告确认私钥可无交互使用、证书与描述文件匹配或应用可以发布。上述两条命令不启动 MCP，也不发起手机审批。检查结束后清除仅为本次检查临时设置的变量。
 
+### 等待解锁并核对签名身份
+
+打包遇到独立钥匙串锁定时，可让 Codex 等你在「钥匙串访问」解锁该文件。先按上一节在实际构建账户设置文件路径和目标的完整身份名称。停下失败的签名步骤，按目标运行其中一条。
+
+```sh
+./devkey-signing-check wait mac
+./devkey-signing-check wait ios
+```
+
+工具在启动时固定文件和身份。即使文件已经解锁，也会每半秒检查一次，连续两秒均为已解锁才查询一次有效签名身份。再次锁定会重新计时，等待总限时仍为 120 秒。查询另有 30 秒限时，系统调用可能延迟或弹窗。查询前后都会复核文件。采样无法排除两次读数之间的短暂变化。
+
+| 结果 | 处理方式 |
+| --- | --- |
+| wait 为 stable 且 identity 为 visible | 唯一匹配，命令返回 0。本人核对构建上下文和私钥访问要求后再决定是否重试 |
+| stable 且 identity 为 missing、ambiguous、timedOut 或 unavailable | 文件满足等待条件，身份仍未确认。按上一节排查 |
+| interrupted 或 timeout | 文件被替换、访问异常、采样中断超过两秒、查询结束时文件已锁定或等待超时。保持暂停并重新核实文件 |
+| invalidLabel | 目标的名称配置有误，未查询身份 |
+
+其他有效报告返回 2，平台、用户或参数错误返回 1。报告始终保留 signingTested=false 和 resumeAllowed=false。工具不会解锁桌面或钥匙串，不检查屏幕，不测试私钥签名，不改变默认钥匙串、搜索列表或访问控制，也不会自动重试打包。
+
+要让本机 Codex 执行这一步，在受信的个人配置中按实际路径单独添加以下服务。启动 Codex 前在本地私密环境中设置所列变量。iPhone 构建请把 mac 和 DEVKEY_MAC_IDENTITY 同时换成 ios 和 DEVKEY_IOS_IDENTITY。不要把密码或真实变量值写入配置、项目或聊天。
+
+```toml
+[mcp_servers.devkey_identity]
+command = "/Users/you/Tools/DevKey/devkey-signing-check"
+args = ["mcp-wait", "mac"]
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN", "DEVKEY_MAC_IDENTITY"]
+tool_timeout_sec = 180
+```
+
+仅提供 `wait_for_build_identity`，用 `{}` 调用。调用方不能指定路径、名称、平台或时长。每个连接仅一次有效调用，取消后也不能复用。查询前收到取消或断线会停止等待。若系统查询已经开始，收到取消后会丢弃结果，不能保证立即中止系统调用。只想等待文件解锁时，请使用上面的 `wait-signing`，它不会查询身份。
+
 ### 一次排查锁屏和打包中断
 
 在实际打包的 Mac 上，使用构建账户并沿用上文的独立钥匙串和身份变量。先暂停自动输入、截图和录制。选择一条命令，mac 表示打包 Mac 应用，ios 表示在这台 Mac 上打包 iPhone 应用。

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 UDID = "00008110-0a11223344556677"
 CORE = "01020304-df01-4e17-94e3-000123456789"
@@ -46,6 +47,10 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
     let base = file.path.parent().unwrap();
     match base.file_name().unwrap().to_str().unwrap() {
         "chain-initial-lock" => Some(false),
+        name if name.starts_with("chain-wait-") && name != "chain-wait-cli" => {
+            std::fs::write(base.join("sample"), b"seen").unwrap();
+            Some(base.join("release").exists())
+        },
         "chain-query-lock" => Some(!base.join("locked").exists()),
         "chain-unknown" => None,
         "chain-relock" => Some(!base.join("events").exists() ||
@@ -62,6 +67,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         "ios.rs",
         "signing.rs",
         "signing/keychain.rs",
+        "signing/stability.rs",
         "ios/install.rs",
         "preflight.rs",
         "prebuild.rs",
@@ -118,10 +124,12 @@ fn main()->Result<()> {
     examples = tmp / "examples"
     examples.mkdir()
     (examples / "support").mkdir()
-    shutil.copyfile(checkout / "xtask/examples/support/build_status.rs", examples / "support/build_status.rs")
+    for filename in ["build_status.rs", "identity_wait.rs"]:
+        shutil.copyfile(checkout / "xtask/examples/support" / filename, examples / "support" / filename)
     # The fixture is Linux-only. Replace just the console sensor with an
     # explicit stable lock signal. Its private session ID must never escape.
-    (tmp.parent / "devkey").mkdir()
+    (tmp.parent / "devkey/src").mkdir(parents=True)
+    shutil.copyfile(checkout / "devkey/src/clock.rs", tmp.parent / "devkey/src/clock.rs")
     (tmp.parent / "devkey/console.rs").write_text(
         "pub(super) fn current(_: u32) -> Option<(u32, bool)> { Some((483713, true)) }"
     )
@@ -177,6 +185,105 @@ def check_prebuild(exe, tools, tmp):
         for marker in ["PRIVATE_TEST", UDID, TEAM, "--sign.private"]:
             assert marker.encode() not in result.stdout + result.stderr
     print(f"Verified {len(cases)} device prebuild cases without signing, profile lookup or install.")
+
+
+
+def check_wait_probe(exe, tmp):
+    probe = exe.parent / "examples" / "devkey-signing-check"
+    tool = "wait_for_build_identity"
+    for case in ["cli", "release", "replace", "relock", "cancel", "eof", "bad-label"]:
+        base = tmp / "wait" / ("chain-query-lock" if case == "relock" else "chain-wait-" + case)
+        base.mkdir(parents=True)
+        key = base / "PRIVATE_TEST_keys with spaces.keychain-db"
+        key.write_bytes(b"fixture")
+        key.chmod(0o600)
+        label = LABEL if case != "bad-label" else "bad"
+        env = dict(PATH="/usr/bin:/bin", HOME=str(base), TRIAL=str(base), TARGET=UDID,
+                   CORE=CORE, BUNDLE=BUNDLE, LABEL=label, DEVKEY_SIGNING_KEYCHAIN=str(key),
+                   DEVKEY_IOS_IDENTITY=label)
+        mode = "wait" if case in ("cli", "bad-label", "relock") else "mcp-wait"
+        proc = subprocess.Popen([probe, mode, "ios"], cwd=base, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def send(n, method, **params):
+            obj = dict(jsonrpc="2.0", method=method, params=params)
+            if n is not None:
+                obj["id"] = n
+            proc.stdin.write(json.dumps(obj) + "\n")
+            proc.stdin.flush()
+
+        def receive(n):
+            assert select.select([proc.stdout], [], [], 10)[0], case
+            line = proc.stdout.readline()
+            assert "PRIVATE" not in line and "483713" not in line
+            message = json.loads(line)
+            assert message["id"] == n, case
+            return message["result"]
+
+        def report(wait, state, identity="notChecked"):
+            return dict(target="ios", wait=wait, signingKeychain=state, identity=identity,
+                        signingTested=False, resumeAllowed=False)
+
+        try:
+            queries = base / "queries"
+            if mode == "mcp-wait":
+                send(1, "initialize")
+                receive(1)
+                send(2, "tools/list")
+                assert [t["name"] for t in receive(2)["tools"]] == [tool]
+                for i, (name, args) in enumerate([
+                    ("get_build_signing_status", {}), (tool, {"path": "PRIVATE"}),
+                    (tool, {"seconds": 1}), (tool, {"target": "mac"})], 3):
+                    send(i, "tools/call", name=name, arguments=args)
+                    assert receive(i)["isError"]
+                assert not (base / "sample").exists()
+                send(7, "tools/call", name=tool, arguments={})
+                for _ in range(100):
+                    if (base / "sample").exists():
+                        break
+                    time.sleep(0.05)
+                assert (base / "sample").exists() and not queries.exists()
+                send(8, "ping")
+                assert receive(8) == {}
+                send(9, "tools/call", name=tool, arguments={})
+                assert receive(9)["isError"] and not queries.exists()
+                if case == "cancel":
+                    send(None, "notifications/cancelled", requestId=7)
+                    send(10, "ping")
+                    assert receive(10) == {}
+                    (base / "release").touch()
+                elif case == "replace":
+                    key.rename(base / "original")
+                    key.write_bytes(b"changed")
+                    key.chmod(0o600)
+                elif case == "release":
+                    (base / "release").touch()
+                if case in ("release", "replace"):
+                    expected = (report("stable", "unlocked", "visible") if case == "release"
+                                else report("interrupted", "invalid"))
+                    value = receive(7)
+                    assert not value["isError"]
+                    assert expected == value["structuredContent"] == json.loads(value["content"][0]["text"])
+                if case != "eof":
+                    send(11, "tools/call", name=tool, arguments={})
+                    assert receive(11)["isError"]
+                out, err = proc.communicate(timeout=6)
+                assert not out and not err and proc.returncode == 0, case
+            else:
+                out, err = proc.communicate(timeout=10)
+                assert not err and "PRIVATE" not in out and "483713" not in out
+                expected = {"cli": report("stable", "unlocked", "visible"),
+                            "relock": report("interrupted", "locked"),
+                            "bad-label": report("invalidLabel", "unavailable")}[case]
+                assert proc.returncode == (0 if case == "cli" else 2) and json.loads(out) == expected, case
+            recorded = queries.read_text().splitlines() if queries.exists() else []
+            assert recorded == (["find-identity"] if case in ("cli", "release", "relock") else []), case
+            assert not (base / "events").exists()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    print("Verified seven isolated identity waits with cancellation, EOF, relock and file replacement.", flush=True)
 
 
 def check_probe(exe, tmp):
@@ -421,6 +528,7 @@ if __name__ == "__main__":
         exe, tools = build(Path(__file__).resolve().parents[1], tmp)
         check_prebuild(exe, tools, tmp)
         check_probe(exe, tmp)
+        check_wait_probe(exe, tmp)
         seen = set()
         cases = [
             "ok",

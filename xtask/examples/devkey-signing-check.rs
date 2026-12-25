@@ -6,8 +6,15 @@ mod signing;
 
 #[path = "support/build_status.rs"]
 mod build_status;
+#[allow(dead_code)]
+#[path = "../../devkey/src/clock.rs"]
+mod clock;
 #[path = "../../devkey/console.rs"]
 mod console;
+#[path = "support/identity_wait.rs"]
+mod identity_wait;
+#[path = "../src/signing/stability.rs"]
+mod stability;
 
 use anyhow::Result;
 use serde::Serialize;
@@ -17,6 +24,9 @@ use std::{env, process::ExitCode};
 const HELP: &str = "DevKey · 检查指定钥匙串中的签名身份
 ./devkey-signing-check mac  使用 DEVKEY_MAC_IDENTITY
 ./devkey-signing-check ios  使用 DEVKEY_IOS_IDENTITY
+./devkey-signing-check wait mac  等候独立钥匙串稳定解锁后核对一次身份。iOS 请改用 wait ios。
+./devkey-signing-check mcp-wait mac  为本机 Codex 单独启用一次等候和核对。iOS 请改用 mcp-wait ios。
+等候最多 120 秒，随后查询身份最多 30 秒。不检查桌面或自动继续打包。
 ./devkey-signing-check diagnose mac  同一次检查桌面锁屏信号、独立钥匙串和签名身份。iOS 请改用 diagnose ios。
 ./devkey-signing-check mcp mac  为本机 Codex 提供一次独立检查。iOS 请改用 mcp ios。
 请在构建账户中指定 DEVKEY_SIGNING_KEYCHAIN 的绝对路径和完整身份名称。
@@ -120,6 +130,13 @@ struct Selection {
 }
 
 impl Selection {
+    fn inspect(&self) -> State {
+        self.chain
+            .as_ref()
+            .and_then(|k| k.inspect().ok())
+            .unwrap_or(State::Invalid)
+    }
+
     fn check(&self) -> Report {
         let Some(chain) = &self.chain else {
             return Report::new(State::Invalid, Visibility::NotChecked);
@@ -146,6 +163,8 @@ fn main() -> ExitCode {
         }
         [arg] => ("check", arg.to_str()),
         [mode, arg] if mode == "diagnose" => ("diagnose", arg.to_str()),
+        [mode, arg] if mode == "wait" => ("wait", arg.to_str()),
+        [mode, arg] if mode == "mcp-wait" => ("mcp-wait", arg.to_str()),
         [mode, arg] if mode == "mcp" => ("mcp", arg.to_str()),
         _ => ("", None),
     };
@@ -170,7 +189,21 @@ fn main() -> ExitCode {
         chain: Keychain::from_env(None).ok(),
         label: env::var(variable).unwrap_or_default(),
     };
-    let passed = if mode == "mcp" {
+    let passed = if mode == "mcp-wait" {
+        return match build_status::serve_wait(&selected) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    } else if mode == "wait" {
+        let Some(outcome) = identity_wait::run(&selected, |delay| {
+            std::thread::sleep(delay);
+            true
+        }) else {
+            return ExitCode::FAILURE;
+        };
+        println!("{outcome}");
+        outcome["wait"] == "stable" && outcome["identity"] == "visible"
+    } else if mode == "mcp" {
         return match build_status::serve(
             std::io::stdin().lock(),
             std::io::stdout().lock(),

@@ -9,6 +9,7 @@ import sys
 
 tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
+identity_wait = "--identity-wait" in sys.argv[2:]
 policy = "--signing-policy" in sys.argv[2:]
 signing = "--signing" in sys.argv[2:]
 watch = "--screen-watch" in sys.argv[2:]
@@ -46,6 +47,8 @@ with fixture() as root:
     args = ["mcp"]
     allowed = ["DEVKEY_SIGNING_KEYCHAIN"]
     if build:
+        if identity_wait:
+            args = ["mcp-wait"]
         args.append(build)
         env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
         var = f"DEVKEY_{build.upper()}_IDENTITY"
@@ -125,16 +128,28 @@ tool_timeout_sec = 315
             signing_wait = "wait_for_signing_keychain"
             policy_tool = "get_signing_keychain_policy"
             if build:
-                probe = "get_build_signing_status"
+                probe = "wait_for_build_identity" if identity_wait else "get_build_signing_status"
                 assert set(tools) == {probe}
                 assert tools[probe]["annotations"]["readOnlyHint"] is True
                 assert tools[probe]["inputSchema"]["additionalProperties"] is False
                 assert call(40, probe, {"path": "PRIVATE_CANARY"})["isError"]
                 assert call(41, probe, {"target": "ios"})["isError"]
+                if identity_wait:
+                    assert call(38, probe, {"seconds": 10})["isError"]
+                    assert os.environ.get("DEVKEY_FIXTURE_WAIT") == "empty-file" and codex
+                    print("Waiting for empty signing file", flush=True)
                 check = call(42, probe, {})
                 assert not check.get("isError")
                 expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
                 report = json.loads(check["content"][0]["text"])
+                if identity_wait:
+                    assert report == dict(target=build, wait="stable", signingKeychain="unlocked",
+                                          identity="missing", signingTested=False, resumeAllowed=False)
+                    if check.get("structuredContent") is not None:
+                        assert check["structuredContent"] == report
+                    assert call(43, probe, {})["isError"]
+                    print("Verified one identity lookup after wait through Codex")
+                    sys.exit(0)
                 assert report["screen"] in ("locked", "noLockSignal", "unknown")
                 assert report == {
                     "target": build, "screen": report["screen"], "signingKeychain": expected,

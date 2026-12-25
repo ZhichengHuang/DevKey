@@ -169,7 +169,35 @@ def check_wait(path, release):
     print("Verified timeout and owner-driven signing keychain wait via archived CLI and Codex.")
 
 
-for args in [[], ["mcp"], ["diagnose"], ["mcp", "mac", "PRIVATE_CANARY"],
+def check_identity_wait(path, release):
+    before = settings()
+    script = Path(__file__).with_name("check-desktop-mcp.py")
+    fixture = dict(environment, DEVKEY_FIXTURE_CHAIN=str(path), DEVKEY_FIXTURE_STATUS="locked",
+                   DEVKEY_FIXTURE_WAIT="empty-file")
+    env = dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path),
+               DEVKEY_MAC_IDENTITY="Developer ID Application: PRIVATE_FIXTURE (TESTTEAM01)")
+    with subprocess.Popen([sys.executable, "-I", script, probe, "--codex", "--build-ios", "--identity-wait"],
+                          env=fixture, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True) as child:
+        assert child.stdout.readline().strip() == "Waiting for empty signing file"
+        with subprocess.Popen([probe, "wait", "mac"], env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli:
+            # The empty file is still locked beyond the two-second stable period.
+            time.sleep(3)
+            assert child.poll() is None and cli.poll() is None
+            start = time.monotonic()
+            release()
+            out, err = cli.communicate(timeout=40)
+            assert time.monotonic() - start >= 2 and not err and cli.returncode == 2
+            assert json.loads(out) == dict(target="mac", wait="stable", signingKeychain="unlocked",
+                                           identity="missing", signingTested=False, resumeAllowed=False)
+        output, _ = child.communicate(timeout=40)
+        assert child.returncode == 0 and "Verified one identity lookup after wait through Codex" in output
+    assert settings() == before, "identity wait changed default or search list"
+    print("Verified archived CLI and Codex identity wait on a disposable empty macOS keychain.")
+
+
+for args in [[], ["wait"], ["mcp-wait"], ["wait", "ios", "PRIVATE_CANARY"],
+             ["mcp-wait", "mac", "PRIVATE_CANARY"], ["mcp"], ["diagnose"], ["mcp", "mac", "PRIVATE_CANARY"],
              ["diagnose", "ios", "PRIVATE_CANARY"], ["mcp", "PRIVATE_CANARY"], ["mac", "PRIVATE_CANARY"], ["ios", "PRIVATE_CANARY"], ["PRIVATE_CANARY"]]:
     result = subprocess.run([probe, *args], env=environment, input=b"", capture_output=True, timeout=5)
     assert result.returncode == 1 and not result.stdout
@@ -201,6 +229,8 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         check_codex(path, "locked")
         check(path, "locked")
         check_wait(path, lambda: security("unlock-keychain", "-p", password, str(path)))
+        security("lock-keychain", str(path))
+        check_identity_wait(path, lambda: security("unlock-keychain", "-p", password, str(path)))
         check(path, "unlocked")
         check_codex(path, "unlocked")
     finally:

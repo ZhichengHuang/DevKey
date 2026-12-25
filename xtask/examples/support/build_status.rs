@@ -1,10 +1,15 @@
 //! One redacted check in a local process. An MCP client can neither choose
 //! a keychain nor turn a stale result into a signing or unlock operation.
-use super::Report;
+use super::{Report, Selection, identity_wait};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
+use std::{
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    time::{Duration, Instant},
+};
 
 const TOOL: &str = "get_build_signing_status";
+const WAIT: &str = "wait_for_build_identity";
 const LIMIT: u64 = 16 * 1024;
 
 pub(super) fn snapshot(
@@ -28,10 +33,19 @@ pub(super) fn snapshot(
     })
 }
 
-fn tools(target: &str) -> Value {
+fn tools(target: &str, name: &str) -> Value {
+    let description = if name == WAIT {
+        format!(
+            "Once per connection, wait up to 120 seconds for the operator-selected {target} signing keychain to be stable, then check one exact identity. The lookup can take 30 more seconds and may prompt. No screen check, authentication, signing or automatic resumption."
+        )
+    } else {
+        format!(
+            "Check the operator-selected {target} build once per process. Read the Mac lock signal and one file keychain. Look up one exact identity only when that file is unlocked. A system prompt is possible. Never authenticate, sign or resume work from this result."
+        )
+    };
     json!({"tools":[{
-        "name":TOOL,
-        "description":format!("Check the operator-selected {target} build once per process. Read the Mac lock signal and one file keychain. Look up one exact identity only when that file is unlocked. A system prompt is possible. Never authenticate, sign or resume work from this result."),
+        "name":name,
+        "description":description,
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":false},
         "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
     }]})
@@ -41,31 +55,122 @@ fn error(note: &str) -> Value {
     json!({"isError":true,"content":[{"type":"text","text":note}]})
 }
 
+fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
+    let mut frame = Vec::new();
+    if input.take(LIMIT).read_until(b'\n', &mut frame)? == 0 {
+        return Ok(None);
+    }
+    if frame.last() != Some(&b'\n') {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let request: Value = serde_json::from_slice(&frame).map_err(|_| io::ErrorKind::InvalidData)?;
+    if request["jsonrpc"] != "2.0"
+        || !request["method"].is_string()
+        || request
+            .get("id")
+            .is_some_and(|id| !(id.is_i64() || id.is_u64() || id.is_string()))
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(request))
+}
+
 pub(super) fn serve(
     mut input: impl BufRead,
-    mut out: impl Write,
+    out: impl Write,
     target: &str,
     check: impl FnOnce() -> Value,
 ) -> io::Result<()> {
+    protocol(|| read(&mut input), out, target, TOOL, |_, _| Some(check()))
+}
+
+type Inbox = Receiver<io::Result<Value>>;
+
+pub(super) fn serve_wait(selected: &Selection) -> io::Result<()> {
+    // Keep all Security.framework access on the main thread. Only framed,
+    // bounded stdin is read in the background. EOF drops the sender.
+    let (sender, incoming) = mpsc::sync_channel(1);
+    std::thread::Builder::new().spawn(move || {
+        let mut input = std::io::stdin().lock();
+        while let Some(frame) = read(&mut input).transpose() {
+            let failed = frame.is_err();
+            if sender.send(frame).is_err() || failed {
+                break;
+            }
+        }
+    })?;
+    protocol(
+        || incoming.recv().ok().transpose(),
+        std::io::stdout().lock(),
+        selected.target,
+        WAIT,
+        |id, out| identity_wait::run(selected, |delay| while_waiting(&incoming, out, id, delay)),
+    )
+}
+
+// Ping and cancellation must keep working during the metadata wait. An
+// extra call never starts a second query. Stop on malformed input or EOF.
+fn while_waiting(incoming: &Inbox, out: &mut impl Write, active: &Value, delay: Duration) -> bool {
+    let start = Instant::now();
+    // A flood of control frames must not prevent the deadline check.
+    for _ in 0..32 {
+        let request = match incoming.recv_timeout(delay.saturating_sub(start.elapsed())) {
+            Ok(Ok(request)) => request,
+            Err(RecvTimeoutError::Timeout) => return true,
+            _ => return false,
+        };
+        let Some(id) = request.get("id") else {
+            if request["method"] == "notifications/cancelled"
+                && &request["params"]["requestId"] == active
+            {
+                return false;
+            }
+            continue;
+        };
+        if id == active {
+            return false;
+        }
+        let result = match request["method"].as_str() {
+            Some("ping") => json!({}),
+            Some("tools/call") => error("本连接已开始检查。不会重复查询。"),
+            _ => {
+                if not_found(out, id).is_err() {
+                    return false;
+                }
+                continue;
+            }
+        };
+        if respond(out, id, result).is_err() {
+            return false;
+        }
+    }
+    false
+}
+
+fn not_found(out: &mut impl Write, id: &Value) -> io::Result<()> {
+    let error = json!({"code":-32601,"message":"Method not found"});
+    writeln!(out, "{}", json!({"jsonrpc":"2.0","id":id,"error":error}))?;
+    out.flush()
+}
+
+fn respond(out: &mut impl Write, id: &Value, result: Value) -> io::Result<()> {
+    writeln!(out, "{}", json!({"jsonrpc":"2.0","id":id,"result":result}))?;
+    out.flush()
+}
+
+fn protocol<W: Write>(
+    mut next: impl FnMut() -> io::Result<Option<Value>>,
+    mut out: W,
+    target: &str,
+    name: &str,
+    check: impl FnOnce(&Value, &mut W) -> Option<Value>,
+) -> io::Result<()> {
     let mut check = Some(check);
     let mut initialized = false;
-    let mut frame = Vec::new();
-    loop {
-        frame.clear();
-        if (&mut input).take(LIMIT).read_until(b'\n', &mut frame)? == 0 {
-            return Ok(());
-        }
-        if frame.last() != Some(&b'\n') {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let request: Value =
-            serde_json::from_slice(&frame).map_err(|_| io::ErrorKind::InvalidData)?;
+    while let Some(request) = next()? {
         let Some(id) = request.get("id") else {
             continue;
         };
-        if request["jsonrpc"] != "2.0" || !(id.is_i64() || id.is_u64() || id.is_string()) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         let params = &request["params"];
         let result = match request["method"].as_str() {
             Some("initialize") if !initialized => {
@@ -83,9 +188,9 @@ pub(super) fn serve(
                     "serverInfo":{"name":"devkey-signing-check","version":env!("CARGO_PKG_VERSION")}})
             }
             Some("ping") => json!({}),
-            Some("tools/list") if initialized => tools(target),
+            Some("tools/list") if initialized => tools(target, name),
             Some("tools/call") if initialized => {
-                if params["name"] != TOOL
+                if params["name"] != name
                     || !params.get("arguments").is_none_or(|v| v == &json!({}))
                     || !params.as_object().is_some_and(|p| {
                         p.keys()
@@ -94,25 +199,22 @@ pub(super) fn serve(
                 {
                     error("工具或参数无效。")
                 } else if let Some(run) = check.take() {
-                    let v = run();
+                    let Some(v) = run(id, &mut out) else {
+                        continue;
+                    };
                     json!({"isError":false,"content":[{"type":"text","text":v.to_string()}],"structuredContent":v})
                 } else {
                     error("本连接已经检查过一次。不要自动重试打包或签名。")
                 }
             }
             _ => {
-                writeln!(
-                    out,
-                    "{}",
-                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})
-                )?;
-                out.flush()?;
+                not_found(&mut out, id)?;
                 continue;
             }
         };
-        writeln!(out, "{}", json!({"jsonrpc":"2.0","id":id,"result":result}))?;
-        out.flush()?;
+        respond(&mut out, id, result)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -185,7 +287,7 @@ mod tests {
             .collect();
         assert_eq!(entries.len(), 10);
         assert_eq!(entries[0]["error"]["code"], -32601);
-        assert_eq!(entries[2]["result"], tools("mac"));
+        assert_eq!(entries[2]["result"], tools("mac", TOOL));
         for index in [3, 4, 5, 6, 7, 9] {
             assert_eq!(entries[index]["result"]["isError"], true);
         }

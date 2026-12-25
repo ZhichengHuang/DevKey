@@ -36,6 +36,8 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 打包中断后，可用 [devkey-signing-check diagnose mac 或 ios](docs/apple.md#一次排查锁屏和打包中断) 在同一次检查中区分桌面锁屏、独立钥匙串锁定和签名身份不可见，也可由本机 Codex 单次检查。
 
+已确认是独立签名钥匙串锁定时，可以让 [Codex 等待本人解锁并核对一次签名身份](docs/apple.md#等待解锁并核对签名身份)。终端也可执行 `./devkey-signing-check wait mac` 或 `wait ios`。不会解锁桌面或自动签名。
+
 延迟一段时间后才打包失败时，可用 [signing-policy 查看独立钥匙串的睡眠和超时锁定设置](docs/apple.md#检查签名钥匙串的自动锁定设置)。要查明打包时哪个钥匙串处于锁定状态，可在构建机运行 [`./devkey-lock-check observe-signing 10`](docs/remote-desktop.md#比较锁屏前后的签名钥匙串)，对比锁屏前、锁屏期间和返回原会话后的读数。若独立钥匙串已解锁，还可用 [devkey-signing-check](docs/apple.md#检查指定签名身份) 核对所选签名身份是否唯一可见。
 
 要让 Codex 在锁屏期间继续运行，可在 Mac 的「接入设置 → 锁屏期间继续开发」[保持唤醒 15 分钟或 1 小时](docs/paired.md#限时保持唤醒)。默认关闭。开启后仍可锁屏和熄屏，预览模式也会实际影响 Mac 的空闲睡眠和耗电。它不会延长审批或测试权限。

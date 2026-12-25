@@ -296,6 +296,8 @@ xtask 查询身份和解析 iPhone 描述文件各限 30 秒。所选钥匙串�
 
 打包中断时，按 source/docs/apple.md 的「一次排查锁屏和打包中断」同时核对控制台、独立钥匙串和签名身份。仅在需要 Codex 检查时另行配置 devkey_build。
 
+如需等待本人解锁独立文件，按 source/docs/apple.md 的「等待解锁并核对签名身份」设置变量，在工具目录执行 `./devkey-signing-check wait mac` 或 `wait ios`。也可为本机 Codex 配置 mcp-wait。身份可见仍需本人确认能否继续签名。
+
 要核对已解锁的指定钥匙串中是否有唯一匹配的有效签名身份，请按 source/docs/apple.md 的「检查指定签名身份」运行 devkey-signing-check mac 或 ios。该命令不签名。
 
 排查锁屏期间签名中断时，先在目标 Mac 的私人终端运行同版本工具包中的 `./devkey-lock-check observe-signing 10`，根据提示由本人锁屏，约 15 秒后解锁原会话。工具只比较三个时点的文件锁定状态。选择独立文件和解释读数请见 source/docs/remote-desktop.md。

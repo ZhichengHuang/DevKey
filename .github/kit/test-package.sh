@@ -55,8 +55,12 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test build_status::tests::discovery_and_invalid_frames_never_touch_the_keychain ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::console_changes_never_imply_visibility_or_resume_permission ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::only_one_explicit_empty_call_can_run_the_probe ... ok' "$work/visibility.log"
+  grep -Fxq 'test identity_wait::tests::relock_restarts_the_wait_and_only_one_redacted_lookup_follows ... ok' "$work/visibility.log"
+  grep -Fxq 'test identity_wait::tests::timeout_lost_sampling_and_cancellation_do_not_launch_a_query ... ok' "$work/visibility.log"
+  grep -Fxq 'test identity_wait::tests::cancellation_during_lookup_discards_the_result ... ok' "$work/visibility.log"
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
   grep -Fxq 'Verified 8 device prebuild cases without signing, profile lookup or install.' "$work/ios-install.log"
+  grep -Fxq 'Verified seven isolated identity waits with cancellation, EOF, relock and file replacement.' "$work/ios-install.log"
   grep -Fxq 'Verified 11 isolated signing visibility cases without codesign.' "$work/ios-install.log"
   grep -Fxq 'Verified 23 combined CLI and MCP diagnostics under a simulated lock without signing.' "$work/ios-install.log"
   for check in chain-ok chain-query-lock chain-slow-profile chain-slow-identity \

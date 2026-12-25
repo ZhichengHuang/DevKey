@@ -84,6 +84,9 @@ grep -Fxq 'test signing::tests::concurrent_keychain_fixtures_are_isolated_on_the
 grep -Fxq 'test build_status::tests::discovery_and_invalid_frames_never_touch_the_keychain ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_status::tests::console_changes_never_imply_visibility_or_resume_permission ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_status::tests::only_one_explicit_empty_call_can_run_the_probe ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test identity_wait::tests::relock_restarts_the_wait_and_only_one_redacted_lookup_follows ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test identity_wait::tests::timeout_lost_sampling_and_cancellation_do_not_launch_a_query ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test identity_wait::tests::cancellation_during_lookup_discards_the_result ... ok' "$RUNNER_TEMP/visibility.log"
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check
 cargo build --locked --manifest-path gateway/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --bin devkey-grant-check
 cp gateway/README.md "$stage/GATEWAY.md"
