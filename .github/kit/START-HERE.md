@@ -286,7 +286,7 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 在 iPhone 首次配对的空白页面、已配对连接的空闲页面或当前锁屏提示下方，可点「查看 Mac 解锁方法」。分别查看连接原桌面、打包与签名或跨 Mac 测试的步骤。打开说明会清除手机当前显示的申请，返回后请手动刷新。请使用私网和已授权的屏幕共享客户端，由本人在目标 Mac 的系统登录界面认证。
 
-两台 Mac 均已限时共享锁屏提示时，iPhone 点「连接设置」中的「对照两台 Mac 锁屏」。核对模式、域名和 Mac ID，选 A 和 B 后可点「仅核对一次」或开始观察。连续观察每台最多查询 12 次，总长不超过 1 分钟。点「停止观察并查看解锁方法」会清空读数并暂留选择 5 分钟。核实真实目标后由本人连接原桌面，返回后手动复查。任何一端未核实、切到后台或断网都会停止。手机不会解锁、批准或恢复输入。详见 source/docs/remote-desktop.md 的「在 iPhone 对照两台 Mac 锁屏」。
+两台 Mac 均已限时共享锁屏提示时，iPhone 点「连接设置」中的「对照两台 Mac 锁屏」。核对模式、域名和 Mac ID，选 A 和 B 后可点「仅核对一次」或开始观察。断开屏幕共享后，可手动点「间隔 5 秒核对两次」查看两端各自的变化。连续观察每台最多查询 12 次，总长不超过 1 分钟。点「停止观察并查看解锁方法」会清空读数并暂留选择 5 分钟。核实真实目标后由本人连接原桌面，返回后手动复查。任何一端未核实、切到后台或断网都会停止。手机不会解锁、批准或恢复输入。详见 source/docs/remote-desktop.md 的「在 iPhone 对照两台 Mac 锁屏」。
 
 如需在 Rust UI 测试中停止后续步骤，参阅 source/integrations/ui-checkpoints/README.md。核对工具包后可在本机使用 `./devkey-ui-rehearse local` 演练。它不暂停其他进程，不能代替人工核实。外部测试程序可提前启动 `./devkey-ui-rehearse watch-local`，已核对专用连接时可使用 `watch-pair`。测试端应逐行读取通知，锁屏、断线、缺少记录或退出时停止后续操作。单机测试暂停后，可在目标机运行 `./devkey-ui-rehearse wait-local`。已核对专用观察通道时可在 A 用 wait-pair 同时等待 A 和 B。详见工具包 README.md。
 

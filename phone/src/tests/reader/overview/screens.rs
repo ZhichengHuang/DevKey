@@ -25,13 +25,26 @@ fn setup(
     delay: u64,
     other: Option<&'static str>,
 ) -> Result<(Headless, Arc<StubNetwork>, Server, Server)> {
+    setup_rounds((1, delay), move |i| {
+        if i == 1 {
+            [Some("locked"), other]
+        } else {
+            [Some("absent"), Some("locked")]
+        }
+    })
+}
+
+fn setup_rounds(
+    delay: (usize, u64),
+    hints: impl Fn(usize) -> [Option<&'static str>; 2] + Copy + Send + Sync + 'static,
+) -> Result<(Headless, Arc<StubNetwork>, Server, Server)> {
     let (a, one) = mock_mac_with_hints(
         MAC,
         7,
         None,
         Duration::ZERO,
-        (1, Duration::from_secs(delay)),
-        |i| Some(if i == 1 { "locked" } else { "absent" }),
+        (delay.0, Duration::from_secs(delay.1)),
+        move |i| hints(i)[0],
     )?;
     let (b, two) = mock_mac_with_hints(
         OTHER,
@@ -39,7 +52,7 @@ fn setup(
         None,
         Duration::ZERO,
         (0, Duration::ZERO),
-        move |i| if i == 1 { other } else { Some("locked") },
+        move |i| hints(i)[1],
     )?;
     let (mut app, network) = start_screen(
         nsh_engine::Root::of::<MultiMac>(),
@@ -109,13 +122,14 @@ fn two_mac_watch_stops_on_missing_hints_or_late_replies() -> Result<()> {
         app.press(START_WATCH).unwrap();
         app.wait_for(STOP).unwrap();
         assert_eq!(wire.requests().len(), 2);
-        let expected = if delay == 0 {
-            snapshot(1, LOCK, "未收到锁屏提示 · 请检查限时共享")
+        if delay == 0 {
+            let expected = snapshot(1, LOCK, "未收到锁屏提示 · 请检查限时共享");
+            app.wait_for(&format!("{expected}\n\n{LOST}")).unwrap();
         } else {
             app.fast_forward(Duration::from_secs(6)).unwrap();
-            snapshot(1, "无法核实 · 请检查连接和服务", CLEAR)
-        };
-        app.wait_for(&format!("{expected}\n\n{LOST}")).unwrap();
+            app.wait_for(LOST).unwrap();
+            assert!(!app.screen().texts().join("").contains(CLEAR));
+        }
         app.fast_forward(Duration::from_secs(20)).unwrap();
         app.wait_for(LOST).unwrap();
         assert_eq!(wire.requests().len(), 2);
@@ -421,6 +435,133 @@ fn two_mac_single_check_revalidates_after_return_and_never_retries() -> Result<(
         assert_eq!(wire.requests().len(), 2, "{action}");
         assert!(!app.shows(HELP) && !app.screen().texts().join("").contains(LOCK));
         assert!(app.screen().opened_urls().is_empty());
+    }
+    Ok(())
+}
+
+const TWICE: &str = "间隔 5 秒核对两次";
+const FOLLOW_UP: &str = "两次核对已结束，读数已清空。请核对原窗口、焦点和上一步结果。";
+fn first_round() -> String {
+    format!(
+        "首次核对 · 5 秒后复查 · 请保持测试暂停\n\nA · {}\n{LOCK}\n\nB · {}\n{CLEAR}",
+        first(),
+        second()
+    )
+}
+
+fn second_round(a: &str, b: &str) -> String {
+    format!(
+        "两次核对结果 · 请保持测试暂停\n\nA · {}\n{a}\n\nB · {}\n{b}",
+        first(),
+        second()
+    )
+}
+
+#[test]
+fn two_mac_recheck_reports_changes_then_forgets_both_readings() -> Result<()> {
+    let (mut app, wire, a, b) = setup(0, Some("absent"))?;
+    for mac in [&a, &b] {
+        foreground_request(mac)?;
+    }
+    app.press(TWICE).unwrap();
+    app.wait_for(&first_round()).unwrap();
+    app.fast_forward(Duration::from_secs(4)).unwrap();
+    assert_eq!(wire.requests().len(), 2);
+    app.fast_forward(Duration::from_secs(1)).unwrap();
+    app.wait_for(&second_round(
+        "首次报告锁屏，第二次未见信号 · 请核对原桌面",
+        "第二次报告锁屏 · 请本人连接原桌面",
+    ))
+    .unwrap();
+    assert_eq!(wire.requests().len(), 4);
+    assert!(!app.screen().texts().join("").contains("review build"));
+    app.fast_forward(Duration::from_secs(10)).unwrap();
+    app.wait_for(FOLLOW_UP).unwrap();
+    app.fast_forward(Duration::from_secs(60)).unwrap();
+    assert_eq!(wire.requests().len(), 4);
+    assert!(app.screen().opened_urls().is_empty());
+    assert!(!app.screen().texts().join("").contains("第二次报告锁屏"));
+    for mac in [a, b] {
+        let guard = mac.lock().unwrap();
+        assert_eq!(guard.0.snapshot()["grants"][0]["state"], "waiting");
+        assert_eq!(guard.1.len(), 2);
+        assert_ne!(guard.1[0], guard.1[1]);
+    }
+    Ok(())
+}
+
+#[test]
+fn two_mac_recheck_after_handoff_uses_only_fresh_hints() -> Result<()> {
+    let (mut app, wire, _, _) = setup(0, Some("absent"))?;
+    app.press(TWICE).unwrap();
+    app.wait_for(&first_round()).unwrap();
+    app.press(HELP).unwrap();
+    app.wait_for("选择 devkey-a").unwrap();
+    app.press("选择 devkey-a").unwrap();
+    app.press("确认打开 Screens").unwrap();
+    app.wait_for("已交给系统处理。请在 Screens 核实原桌面，DevKey 无法确认连接或解锁。")
+        .unwrap();
+    background_and_return(&mut app);
+    app.fast_forward(Duration::from_secs(20)).unwrap();
+    app.press(BACK).unwrap();
+    app.wait_for(TWICE).unwrap();
+    assert_eq!(wire.requests().len(), 2);
+    assert!(!app.screen().texts().join("").contains(LOCK));
+    app.press(TWICE).unwrap();
+    app.wait_for(HELP).unwrap();
+    app.fast_forward(Duration::from_secs(5)).unwrap();
+    app.wait_for(&second_round(
+        "两次均未见锁屏信号 · 仍需核对原桌面",
+        "两次均报告锁屏 · 请本人连接原桌面",
+    ))
+    .unwrap();
+    assert_eq!(wire.requests().len(), 6);
+    assert_eq!(app.screen().opened_urls(), ["screens://devkey-a"]);
+    Ok(())
+}
+
+#[test]
+fn two_mac_recheck_stops_before_second_read_on_interruption_or_late_wakeup() -> Result<()> {
+    for action in ["cancel", "changed", "background", "late"] {
+        let (mut app, wire, _, _) = setup(0, Some("absent"))?;
+        app.press(TWICE).unwrap();
+        app.wait_for(&first_round()).unwrap();
+        match action {
+            "cancel" => app.press(STOP).unwrap(),
+            "changed" => app.press("test-remove-pairing").unwrap(),
+            "background" => background_and_return(&mut app),
+            _ => app.fast_forward(Duration::from_secs(11)).unwrap(),
+        }
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.wait_for(OPEN).unwrap();
+        assert_eq!(wire.requests().len(), 2, "{action}");
+        assert!(!app.screen().texts().join("").contains(CLEAR));
+        assert!(app.screen().opened_urls().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn two_mac_recheck_rejects_partial_and_timed_out_second_round() -> Result<()> {
+    for delay in [0, 8] {
+        let (mut app, wire, _, _) = setup_rounds((2, delay), move |i| {
+            [Some("locked"), (i == 1 || delay != 0).then_some("absent")]
+        })?;
+        app.press(TWICE).unwrap();
+        app.wait_for(&first_round()).unwrap();
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        if delay != 0 {
+            app.fast_forward(Duration::from_secs(5)).unwrap();
+        }
+        let screen = app.screen().texts().join("");
+        assert!(screen.contains(LOST), "{screen}");
+        for old in [LOCK, CLEAR, "两次核对结果", "两次均"] {
+            assert!(!screen.contains(old), "{old}");
+        }
+        app.fast_forward(Duration::from_secs(30)).unwrap();
+        app.wait_for(OPEN).unwrap();
+        assert_eq!(wire.requests().len(), 4);
+        assert!(!app.screen().texts().join("").contains(CLEAR));
     }
     Ok(())
 }

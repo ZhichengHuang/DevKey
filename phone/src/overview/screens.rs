@@ -17,6 +17,7 @@ const CHECKED: &str = "单次核对已结束，读数已清空。请核对原窗
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Once,
+    Twice,
     Watch,
 }
 
@@ -54,6 +55,18 @@ impl Reading {
             Self::Unavailable => "无法核实 · 请检查连接和服务",
         }
     }
+    // Describe two sampled hints only. No inference about successful login,
+    // continuity of the desktop, or the state of screen sharing.
+    fn change(self, first: Self) -> &'static str {
+        match (first, self) {
+            (Self::Absent, Self::Locked) => "第二次报告锁屏 · 请本人连接原桌面",
+            (Self::Locked, Self::Absent) => "首次报告锁屏，第二次未见信号 · 请核对原桌面",
+            (Self::Locked, Self::Locked) => "两次均报告锁屏 · 请本人连接原桌面",
+            (Self::Absent, Self::Absent) => "两次均未见锁屏信号 · 仍需核对原桌面",
+            _ => "无法对照两次读数",
+        }
+    }
+
     fn valid(self) -> bool {
         matches!(self, Self::Locked | Self::Absent)
     }
@@ -264,20 +277,36 @@ impl Overview {
             previous = at;
             Ok(now() < expires && at - wall < LIFETIME.as_secs())
         };
-        let rounds = if mode == Mode::Once { 1 } else { ROUNDS };
+        let rounds = match mode {
+            Mode::Once => 1,
+            Mode::Twice => 2,
+            Mode::Watch => ROUNDS,
+        };
+        let mut baseline: Option<[Reading; 2]> = None;
+        let mut next_deadline = expires;
         for i in 1..=rounds {
             if !active()? {
                 break;
             }
+            let until = (now() + PER_SITE).min(next_deadline);
+            if now() >= until {
+                return Ok(LOST);
+            }
             self.message.set(match mode {
+                Mode::Twice => format!("正在核对两台 Mac · 第 {i}/2 次"),
                 Mode::Once => "正在核对两台 Mac · 仅读取一次".into(),
                 Mode::Watch => format!("正在读取两台 Mac · 第 {i}/{ROUNDS} 次"),
             });
-            let pair = both(&book, &sites, (now() + PER_SITE).min(expires)).await;
-            if !active()? {
-                break;
+            let pair = both(&book, &sites, until).await;
+            if !active()? || now() >= until {
+                // Never display one peer's earlier hint after the other timed out.
+                return Ok(LOST);
             }
+            let complete = pair.iter().all(|v| v.valid());
             let mut lines = vec![match mode {
+                Mode::Twice if !complete => "本轮无法核实 · 请保持测试暂停".into(),
+                Mode::Twice if i == 1 => "首次核对 · 5 秒后复查 · 请保持测试暂停".into(),
+                Mode::Twice => "两次核对结果 · 请保持测试暂停".into(),
                 Mode::Once => "单次核对 · 请保持测试暂停".into(),
                 Mode::Watch => format!("第 {i}/{ROUNDS} 次读取 · 请保持测试暂停"),
             }];
@@ -287,21 +316,37 @@ impl Overview {
                     "{} · {}\n{}",
                     if index == 0 { "A" } else { "B" },
                     sites[index].label(),
-                    pair[index].label(seen[index])
+                    match baseline {
+                        Some(first) if complete => pair[index].change(first[index]),
+                        _ if mode == Mode::Twice && !complete && pair[index].valid() =>
+                            "未能同时核实两端",
+                        _ => pair[index].label(seen[index]),
+                    }
                 ));
             }
-            if pair.iter().any(|v| !v.valid()) {
+            if !complete {
                 lines.push(LOST.into());
                 self.message.set(lines.join("\n\n"));
                 timer_until(expires.min(now() + DISPLAY)).await;
                 return Ok(LOST);
             }
             self.message.set(lines.join("\n\n"));
-            if mode == Mode::Once {
+            if mode != Mode::Watch && i == rounds {
                 timer_until(expires.min(now() + DISPLAY)).await;
-                return Ok(CHECKED);
+                return Ok(if mode == Mode::Twice {
+                    "两次核对已结束，读数已清空。请核对原窗口、焦点和上一步结果。"
+                } else {
+                    CHECKED
+                });
             }
-            timer_until(expires.min(now() + BREAK)).await;
+            let next = expires.min(now() + BREAK);
+            if mode == Mode::Twice {
+                baseline = Some(pair);
+                // A late wake-up may shorten the second request's time
+                // budget but must never restart it.
+                next_deadline = expires.min(next + PER_SITE);
+            }
+            timer_until(next).await;
         }
         Ok(ENDED)
     }
@@ -390,9 +435,10 @@ impl Overview {
                         }
                     }))
             };
-            let note = "单次核对仅查询两台 Mac 各一次，结果最多显示 10 秒。连续观察每台最多查询 12 次。离开前台即停止，不会批准、解锁或恢复输入。";
+            let note = "断开屏幕共享后可能重新锁屏。可间隔 5 秒核对两次，对照两端变化。单次和两次核对的最终结果最多显示 10 秒。连续观察每台最多查询 12 次。离开前台即停止，不会批准、解锁或恢复输入。";
             list.child(text(note))
                 .child(action("仅核对一次", Mode::Once))
+                .child(action("间隔 5 秒核对两次", Mode::Twice))
                 .child(action("开始观察 · 最多 1 分钟", Mode::Watch))
         };
         view()
