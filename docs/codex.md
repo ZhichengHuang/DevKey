@@ -107,6 +107,32 @@ script="$PWD/scripts/test-network.sh"
 
 输入为 1 至 262144 字节的 UTF-8 文本，每行最多 8192 字节，最多 256 处发现。拒绝无效编码、异常控制字符、超限输入和不匹配的候选策略，不输出部分结果。退出码 0 只表示完成检查。approvalGranted 和 executionAllowed 始终为 false，不能用检查结果自动授权、执行、恢复或放宽 sudo 策略。
 
+### 对照正在运行的授权服务
+
+想知道脚本里的哪些操作已经可以改用 DevKey 时，用 Codex 配置中同一个辅助程序运行 `plan-script`。先完成上面的用户配置自检。按当前模式任选一行，使用普通用户权限。这里的 helper 和脚本位置沿用上例。
+
+```sh
+"$helper" plan-script < ./scripts/test-network.sh
+"$helper" --system plan-script --check-network < ./scripts/test-network.sh
+```
+
+两种模式都可以省略或添加 `--check-network`。不加参数时，只核对当前用户配置、服务身份、运行状态、已登记目标和审批选项。添加后，每个有匹配候选行的网络目标最多调用一次 mac_check_network。预览模式模拟检查，系统模式读取该 Mac 当前设置。只有关闭或恢复行的目标不会触发检查。想完全离线检查时用上面的 review-script 或 Mac 文件选择器。
+
+脚本只在辅助程序中解析。发往本机服务的查询使用该服务已登记的目标。程序不传送脚本文本，不执行脚本，不发起审批，不改写策略。服务原有的超时与恢复机制照常运行。若配置、绑定或服务状态在前后两次核对时不一致，检查失败且不输出部分报告。先检查同模式的 codex-doctor。项目覆盖和命令行选项需[单独核对](#核对-codex-实际配置)。
+
+先看 findings 里的未匹配项和人工核对提示，再看 groups。每组按首次匹配的候选行排序。candidateLines 列出可能启用设置或重启服务的行号，restoreLines 列出同一目标的清理行号。工具不推断执行顺序和配对关系。
+
+| next | 接下来做什么 |
+| --- | --- |
+| checkNetworkFirst | 此次未检查网络状态。申请前在原 Codex 连接上核实当前任务和网络基线 |
+| verifyProxy | 确认是预期的本机代理、端口和认证方式。仅凭服务名和开关无法验证这些信息 |
+| verifyTarget、verifyService | 复核网络目标或服务标签，以及变更或中断的影响 |
+| stopAndReview | 停止申请，查看 readiness 和原任务。先查清占用、已启用或状态未知的原因 |
+
+例如同一 HTTPS 代理有 4 行启用和 1 行关闭，多轮批准最多允许 3 次启用，lineCountExceedsMaxUses 会为 true。此字段只比较候选行数与 policy.options 中的最大次数。循环、条件和已有任务可能改变实际用量。各轮共享截止时间，不能按行重置。不要自动拆分申请。
+
+退出码 0 只代表生成报告。即便 readiness 为 ready 也不能执行。此命令使用单独连接，看不到原 Codex 连接的当前任务。回到原连接先查 mac_current_task，再按[网络测试与恢复](network.md)操作。若发现 signingReview，请先[核对钥匙串](apple.md#一次排查锁屏和打包中断)。若 UI 测试遇到锁屏，需[由本人连接原桌面解锁](remote-desktop.md#连接并解锁)。
+
 ### 核对 Codex 实际配置
 
 合并配置、切换项目或更新 Mac 应用后，先在**准备运行 Codex 的项目目录**、同一账号和同一命令行环境中核对一次。请使用自己已核实的 DevKey 辅助程序路径。下面以 /Applications 下的预览应用为例。使用手动启动的预览服务时，替换成自己的辅助程序绝对路径，沿用生成配置时的 DEVKEY_HOME。

@@ -9,7 +9,7 @@ const USAGE: &str = "review-script [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_n
 
 use shared::Policy;
 #[path = "../script_review.rs"]
-mod shared;
+pub(crate) mod shared;
 
 impl Policy {
     fn load(config: &str, network: &str) -> Result<Self> {

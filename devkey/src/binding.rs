@@ -3,6 +3,7 @@
 //! authorization check. All decisions still go through the authority.
 pub mod check;
 pub mod doctor;
+pub mod plan;
 use super::*;
 use sha2::{Digest, Sha256};
 

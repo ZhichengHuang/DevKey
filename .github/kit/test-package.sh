@@ -1087,6 +1087,7 @@ PYTHON
   done
   grep -Fxq 'Phone bridge check: encrypted loopback verified, forged inbox and echo refused, signed read observed, stop detected.' "$work/codex.log"
   for check in binding::doctor::tests::doctor_requires_the_exact_bound_entry_ignoring_other_user_tables \
+      binding::plan::tests::plans_require_consistent_system_targets_and_approval_limits \
       binding::doctor::tests::doctor_skips_unsafe_config_files_and_never_follows_links \
       scripts::tests::script_picker_reports_lines_clears_and_cancels \
       scripts::tests::script_file_bounds_privacy_and_links \

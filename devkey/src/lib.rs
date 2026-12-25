@@ -14,7 +14,7 @@ pub mod catalog;
 mod clock;
 pub use clock::continuous_time;
 mod discovery;
-pub use discovery::{discovery_tool, system_capabilities};
+pub use discovery::{discovery_tool, operation_policy, system_capabilities};
 mod environments;
 pub mod issuer;
 mod receipts;
@@ -26,7 +26,7 @@ pub mod network;
 use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
 use network::Readiness;
-const DECISION_SECONDS: u64 = 120;
+pub const DECISION_SECONDS: u64 = 120;
 pub use receipt::MAX_RESTART_USES;
 
 // Use the same limits when explaining a possible approval to Codex and

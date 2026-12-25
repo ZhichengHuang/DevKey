@@ -22,7 +22,7 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     sudo: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    comparison: Option<&'static str>,
+    pub comparison: Option<&'static str>,
 }
 
 pub struct Policy {
@@ -224,7 +224,7 @@ fn finding(line: usize, text: &str, policy: Option<&Policy>, uncertain: bool) ->
     Some(note(if sudo { "sudoReview" } else { "manualReview" }))
 }
 
-pub fn inspect(reader: impl Read, policy: Option<&Policy>) -> Result<Review, &'static str> {
+pub fn read_script(reader: impl Read) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     let mut data = Zeroizing::new(Vec::with_capacity(MAX_BYTES + 1));
     reader
         .take((MAX_BYTES + 1) as u64)
@@ -233,7 +233,15 @@ pub fn inspect(reader: impl Read, policy: Option<&Policy>) -> Result<Review, &'s
     if data.is_empty() || data.len() > MAX_BYTES {
         return Err("expected 1..=262144 bytes");
     }
-    let text = std::str::from_utf8(&data).map_err(|_| "expected UTF-8 script")?;
+    Ok(data)
+}
+
+pub fn inspect(reader: impl Read, policy: Option<&Policy>) -> Result<Review, &'static str> {
+    analyze(&read_script(reader)?, policy)
+}
+
+pub fn analyze(data: &[u8], policy: Option<&Policy>) -> Result<Review, &'static str> {
+    let text = std::str::from_utf8(data).map_err(|_| "expected UTF-8 script")?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut findings = Vec::new();
     let mut uncertain = false;

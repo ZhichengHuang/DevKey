@@ -120,7 +120,34 @@ fn entry(bytes: &[u8], binary: &Path, system: bool, home: Option<&Path>) -> Chec
     Ok(pin.to_owned())
 }
 
-async fn diagnose(sock: &Path, system: bool) -> Check<()> {
+pub(super) struct Bound {
+    pub peer: BufReader<UnixStream>,
+    pub deployment: Value,
+    pin: String,
+    system: bool,
+    directory: PathBuf,
+    profile: Zeroizing<Vec<u8>>,
+}
+
+impl Bound {
+    pub async fn recheck(&mut self) -> Result<()> {
+        ensure!(
+            inspect(&mut self.peer, self.system).await? == self.pin,
+            MISMATCH
+        );
+        ensure!(
+            check::health(&mut self.peer, self.system).await? == self.deployment,
+            MISMATCH
+        );
+        ensure!(
+            read(&self.directory).is_ok_and(|current| current == self.profile),
+            MISMATCH
+        );
+        Ok(())
+    }
+}
+
+pub(super) async fn diagnose(sock: &Path, system: bool) -> Check<Bound> {
     let dir = env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|v| PathBuf::from(v).join(".codex")))
@@ -154,11 +181,18 @@ async fn diagnose(sock: &Path, system: bool) -> Check<()> {
     if read(&dir)? != bytes {
         return Err("changed");
     }
-    Ok(())
+    Ok(Bound {
+        peer,
+        deployment: d,
+        pin,
+        system,
+        directory: dir,
+        profile: bytes,
+    })
 }
 
 pub async fn run(sock: &Path, system: bool) -> Result<()> {
-    let outcome = diagnose(sock, system).await;
+    let outcome = diagnose(sock, system).await.map(drop);
     println!(
         "{}",
         json!({"version":1,"preview":!system,"source":"userToml",

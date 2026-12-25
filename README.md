@@ -46,7 +46,7 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 在「接入设置 → 接入 Codex」中，预览模式点「复制 Codex 配置」，系统模式用[已审查的策略摘要](docs/install.md#用已审查的摘要生成配置)点「核对策略并复制配置」。日常可直接点 [Codex 接入自检](docs/codex.md#日常接入自检)，普通用户即可检查配置文件和本机服务。重新连接时若项目、配对公钥或目标策略发生变化，Codex 会在加载工具前停止。原有 mcp 配置仍可使用，建议重新复制。升级后可用 [codex-check 核对 Codex 实际配置](docs/codex.md#核对-codex-实际配置)。
 
-测试仍反复要求管理员密码时，在 Mac「接入设置 → 接入 Codex」点[选择脚本检查权限提示](docs/codex.md#定位脚本中的管理员提示)。本机按行标出 sudo、签名及网络操作，终端也可用 `review-script` 对照已审查的候选策略。无需管理员权限，不执行脚本。
+测试仍反复要求管理员密码时，在 Mac「接入设置 → 接入 Codex」点[选择脚本检查权限提示](docs/codex.md#定位脚本中的管理员提示)。本机按行标出 sudo、签名及网络操作，终端也可用 `review-script` 对照已审查的候选策略。已接入 Codex 时可用 [plan-script](docs/codex.md#对照正在运行的授权服务) 对照运行中的服务，核对目标、审批次数上限和恢复行号。无需管理员权限，不执行脚本。
 
 多个项目可按需使用[本地 Codex 插件](docs/codex-plugin.md)。在 Codex 中用 `$devkey:app` 查看手机安装指引，或在独立工具包目录运行 [./devkey-tunnel app --qr](deploy/tunnel/README.md#查看-iphone-安装指南) 显示公开指南二维码。用 `$devkey:gateway` 核对已接入的本机测试池或[离线核对独立网关，按需检查一次在线状态](deploy/grant/README.md#从-codex-单独核对网关)，`$devkey:pair` 查看配对指引，`$devkey:keys` 查看权限，`$devkey:need` 只申请一项操作，`$devkey:devkey` 处理完整测试和恢复。插件提供操作说明，Mac 服务仍需独立绑定。接入后可先让 Codex [只读检查当前权限](docs/codex.md#只读检查)。get_deployment 核对项目和服务状态，list_capabilities 按目标显示风险和审批上限，get_status 查询当前连接的申请及剩余次数。以上查询沿用 ShipKey 工具名，作用范围为本机 DevKey 服务。
 
