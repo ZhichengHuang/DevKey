@@ -43,6 +43,9 @@ fn tools(target: &str, name: &str) -> Value {
             "Check the operator-selected {target} build once per process. Read the Mac lock signal and one file keychain. Look up one exact identity only when that file is unlocked. A system prompt is possible. Never authenticate, sign or resume work from this result."
         )
     };
+    let description = format!(
+        "{description} The identity result interactionBlocked means the system disallowed interaction. It does not establish a pending prompt or a locked screen. Stop on cancelled and do not retry."
+    );
     json!({"tools":[{
         "name":name,
         "description":description,
@@ -238,6 +241,12 @@ mod tests {
             for (state, identity, name) in [
                 (State::Unlocked, Visibility::Visible, "visible"),
                 (State::Unlocked, Visibility::Missing, "missing"),
+                (
+                    State::Unlocked,
+                    Visibility::InteractionBlocked,
+                    "interactionBlocked",
+                ),
+                (State::Unlocked, Visibility::Cancelled, "cancelled"),
                 (State::Locked, Visibility::NotChecked, "notChecked"),
             ] {
                 let mut readings = [before, after].into_iter();

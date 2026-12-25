@@ -283,3 +283,75 @@ fn signing_query_timeout_reaps_once_even_with_a_valid_prefix_or_closed_pipe() ->
     }
     Ok(())
 }
+
+#[test]
+fn identity_diagnostics_are_exact_redacted_and_independent_of_the_listing() -> Result<()> {
+    for (line, expected) in [
+        (
+            "security: User interaction is not allowed.",
+            QueryIssue::InteractionBlocked,
+        ),
+        (
+            "security: SecIdentitySearchCopyNext: errSecInteractionNotAllowed",
+            QueryIssue::InteractionBlocked,
+        ),
+        (
+            "security: SecItemCopyMatching: User canceled the operation.",
+            QueryIssue::Cancelled,
+        ),
+        ("security: errSecUserCanceled", QueryIssue::Cancelled),
+    ] {
+        let diagnostic = format!("PRIVATE_TEST\n{line}\r\n{line}\n");
+        let err = identity_diagnostic(diagnostic.as_bytes()).unwrap_err();
+        assert_eq!(err.downcast_ref(), Some(&expected));
+        assert!(!format!("{err:#}").contains("PRIVATE_TEST"));
+    }
+    for line in [
+        "Developer ID Application: security: errSecUserCanceled",
+        "security: /Users/PRIVATE_TEST: errSecInteractionNotAllowed",
+        "security: SecItemCopyMatching: User interaction is not allowed. PRIVATE_TEST",
+        "security: errSecInteractionNotAllowed extra",
+        "errSecUserCanceled",
+    ] {
+        identity_diagnostic(line.as_bytes())?;
+    }
+    let conflict = identity_diagnostic(
+        b"security: errSecUserCanceled\nPRIVATE_TEST\nsecurity: errSecInteractionNotAllowed",
+    )
+    .unwrap_err();
+    assert!(conflict.downcast_ref::<QueryIssue>().is_none());
+    assert!(!format!("{conflict:#}").contains("PRIVATE_TEST"));
+    Ok(())
+}
+
+#[test]
+fn identity_streams_are_bounded_and_drained_before_trusting_success() -> Result<()> {
+    let run = |script| {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        capture(&mut cmd, Task::Identities, Duration::from_secs(8))
+    };
+    // Text on stdout can be part of a label. Never use it as a diagnostic.
+    let listing =
+        run("echo 'security: errSecInteractionNotAllowed'; printf '%131072s' PRIVATE >&2")?;
+    assert_eq!(listing, b"security: errSecInteractionNotAllowed\n");
+    for (script, expected) in [
+        (
+            "printf '%131073s' PRIVATE >&2; echo OK",
+            QueryIssue::Oversize,
+        ),
+        (
+            "printf '%100000s' PRIVATE; printf '%100000s\\n' PRIVATE >&2; echo 'security: User interaction is not allowed.' >&2",
+            QueryIssue::InteractionBlocked,
+        ),
+        (
+            "echo PRIVATE; exec 1>&-; echo 'security: errSecUserCanceled' >&2; exit 1",
+            QueryIssue::Cancelled,
+        ),
+    ] {
+        let err = run(script).unwrap_err();
+        assert_eq!(err.downcast_ref(), Some(&expected));
+        assert!(!format!("{err:#}").contains("PRIVATE"));
+    }
+    Ok(())
+}

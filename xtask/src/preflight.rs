@@ -130,6 +130,10 @@ fn action(issue: &QueryIssue) -> &'static str {
         QueryIssue::Locked => {
             "复查时独立签名钥匙串已锁定。请用构建用户在「钥匙串访问」中解锁该文件后重新预检。"
         }
+        QueryIssue::InteractionBlocked => {
+            "签名身份查询受系统交互限制。请在原构建账户的桌面核对钥匙串访问条件和待确认提示，暂勿重试。"
+        }
+        QueryIssue::Cancelled => "签名身份查询已取消。请停止本轮操作，由本人确认是否重新预检。",
         QueryIssue::IdentityTimeout => {
             "签名身份查询超时。请检查构建用户的原桌面和钥匙串提示，再重新预检。"
         }

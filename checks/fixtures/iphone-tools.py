@@ -45,8 +45,21 @@ if exe == "security":
         if case == "chain-absent":
             sys.exit(0)
         print("  1) " + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
-        if case == "chain-query-lock":
+        if case in ("chain-query-lock", "chain-failed-lock"):
             (base / "locked").touch()
+        if case in ("chain-blocked", "chain-failed-lock", "chain-wait-blocked"):
+            # Even a valid-looking listing with exit 0 must not drive signing.
+            print("PRIVATE_TEST " + name, file=sys.stderr)
+            print("security: SecIdentitySearchCopyNext: User interaction is not allowed.", file=sys.stderr)
+            sys.exit(1 if case == "chain-failed-lock" else 0)
+        if case == "chain-cancelled":
+            print("security: SecItemCopyMatching: errSecUserCanceled", file=sys.stderr)
+            sys.exit(1)
+        if case == "chain-large-diagnostic":
+            print("PRIVATE_TEST" * 13000, file=sys.stderr)
+        if case == "chain-diagnostic-path":
+            print("security: /PRIVATE_TEST/User interaction is not allowed.", file=sys.stderr)
+            sys.exit(1)
         if case == "chain-slow-identity":
             sys.stdout.flush()
             time.sleep(30)

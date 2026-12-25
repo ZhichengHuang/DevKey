@@ -52,6 +52,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check | tee "$work/visibility.log"
   grep -Fxq 'test tests::exact_visibility_is_redacted_and_never_claims_signing ... ok' "$work/visibility.log"
   grep -Fxq 'test signing::tests::concurrent_keychain_fixtures_are_isolated_on_the_same_clock_tick ... ok' "$work/visibility.log"
+  grep -Fxq 'test signing::tests::identity_diagnostics_are_exact_redacted_and_independent_of_the_listing ... ok' "$work/visibility.log"
+  grep -Fxq 'test signing::tests::identity_streams_are_bounded_and_drained_before_trusting_success ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::discovery_and_invalid_frames_never_touch_the_keychain ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::console_changes_never_imply_visibility_or_resume_permission ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::only_one_explicit_empty_call_can_run_the_probe ... ok' "$work/visibility.log"
@@ -60,10 +62,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test identity_wait::tests::cancellation_during_lookup_discards_the_result ... ok' "$work/visibility.log"
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
   grep -Fxq 'Verified 8 device prebuild cases without signing, profile lookup or install.' "$work/ios-install.log"
-  grep -Fxq 'Verified seven isolated identity waits with cancellation, EOF, relock and file replacement.' "$work/ios-install.log"
-  grep -Fxq 'Verified 11 isolated signing visibility cases without codesign.' "$work/ios-install.log"
-  grep -Fxq 'Verified 23 combined CLI and MCP diagnostics under a simulated lock without signing.' "$work/ios-install.log"
+  grep -Fxq 'Verified eight isolated identity waits with blocked interaction, cancellation, EOF, relock and file replacement.' "$work/ios-install.log"
+  grep -Fxq 'Verified 16 isolated signing visibility cases without codesign.' "$work/ios-install.log"
+  grep -Fxq 'Verified 33 combined CLI and MCP diagnostics under a simulated lock without signing.' "$work/ios-install.log"
   for check in chain-ok chain-query-lock chain-slow-profile chain-slow-identity \
+      chain-blocked chain-cancelled chain-failed-lock chain-large-diagnostic chain-diagnostic-path \
       chain-large-identity chain-duplicate-identity chain-initial-lock chain-unknown chain-relock chain-locked chain-swap chain-absent chain-changed; do
     grep -Fxq "$check passed" "$work/ios-install.log"
   done

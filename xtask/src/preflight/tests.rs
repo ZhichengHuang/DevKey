@@ -190,6 +190,8 @@ fn signing_query_hints_are_typed_and_never_publish_tool_text() -> Result<()> {
     for (target, id) in [("release", "developer-id"), ("iphone", "development")] {
         for (cause, expected) in [
             (Some(QueryIssue::Locked), "已锁定"),
+            (Some(QueryIssue::InteractionBlocked), "系统交互限制"),
+            (Some(QueryIssue::Cancelled), "身份查询已取消"),
             (Some(QueryIssue::IdentityTimeout), "身份查询超时"),
             (Some(QueryIssue::ProfileTimeout), "描述文件解析超时"),
             (Some(QueryIssue::Oversize), "输出超限"),

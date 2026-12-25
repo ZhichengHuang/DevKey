@@ -38,6 +38,8 @@ enum Visibility {
     NotChecked,
     InvalidLabel,
     Unavailable,
+    InteractionBlocked,
+    Cancelled,
     TimedOut,
     Missing,
     Ambiguous,
@@ -113,6 +115,8 @@ fn probe(
             Some(IdentityIssue::Missing) => Visibility::Missing,
             Some(IdentityIssue::Ambiguous) => Visibility::Ambiguous,
             None => match e.downcast_ref::<QueryIssue>() {
+                Some(QueryIssue::InteractionBlocked) => Visibility::InteractionBlocked,
+                Some(QueryIssue::Cancelled) => Visibility::Cancelled,
                 Some(QueryIssue::IdentityTimeout) => Visibility::TimedOut,
                 _ => Visibility::Unavailable,
             },
@@ -314,6 +318,11 @@ mod tests {
     #[test]
     fn only_typed_failures_explain_lookup_errors() {
         for (error, outcome) in [
+            (
+                QueryIssue::InteractionBlocked.into(),
+                Visibility::InteractionBlocked,
+            ),
+            (QueryIssue::Cancelled.into(), Visibility::Cancelled),
             (QueryIssue::IdentityTimeout.into(), Visibility::TimedOut),
             (QueryIssue::Locked.into(), Visibility::Unavailable),
             (QueryIssue::Oversize.into(), Visibility::Unavailable),

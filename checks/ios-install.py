@@ -51,7 +51,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
             std::fs::write(base.join("sample"), b"seen").unwrap();
             Some(base.join("release").exists())
         },
-        "chain-query-lock" => Some(!base.join("locked").exists()),
+        "chain-query-lock" | "chain-failed-lock" => Some(!base.join("locked").exists()),
         "chain-unknown" => None,
         "chain-relock" => Some(!base.join("events").exists() ||
             !std::fs::read_to_string(base.join("events")).unwrap().contains("package")),
@@ -191,7 +191,7 @@ def check_prebuild(exe, tools, tmp):
 def check_wait_probe(exe, tmp):
     probe = exe.parent / "examples" / "devkey-signing-check"
     tool = "wait_for_build_identity"
-    for case in ["cli", "release", "replace", "relock", "cancel", "eof", "bad-label"]:
+    for case in ["cli", "release", "blocked", "replace", "relock", "cancel", "eof", "bad-label"]:
         base = tmp / "wait" / ("chain-query-lock" if case == "relock" else "chain-wait-" + case)
         base.mkdir(parents=True)
         key = base / "PRIVATE_TEST_keys with spaces.keychain-db"
@@ -256,11 +256,12 @@ def check_wait_probe(exe, tmp):
                     key.rename(base / "original")
                     key.write_bytes(b"changed")
                     key.chmod(0o600)
-                elif case == "release":
+                elif case in ("release", "blocked"):
                     (base / "release").touch()
-                if case in ("release", "replace"):
-                    expected = (report("stable", "unlocked", "visible") if case == "release"
-                                else report("interrupted", "invalid"))
+                if case in ("release", "replace", "blocked"):
+                    expected = {"release": report("stable", "unlocked", "visible"),
+                                "blocked": report("stable", "unlocked", "interactionBlocked"),
+                                "replace": report("interrupted", "invalid")}[case]
                     value = receive(7)
                     assert not value["isError"]
                     assert expected == value["structuredContent"] == json.loads(value["content"][0]["text"])
@@ -277,13 +278,13 @@ def check_wait_probe(exe, tmp):
                             "bad-label": report("invalidLabel", "unavailable")}[case]
                 assert proc.returncode == (0 if case == "cli" else 2) and json.loads(out) == expected, case
             recorded = queries.read_text().splitlines() if queries.exists() else []
-            assert recorded == (["find-identity"] if case in ("cli", "release", "relock") else []), case
+            assert recorded == (["find-identity"] if case in ("cli", "release", "relock", "blocked") else []), case
             assert not (base / "events").exists()
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-    print("Verified seven isolated identity waits with cancellation, EOF, relock and file replacement.", flush=True)
+    print("Verified eight isolated identity waits with blocked interaction, cancellation, EOF, relock and file replacement.", flush=True)
 
 
 def check_probe(exe, tmp):
@@ -292,6 +293,11 @@ def check_probe(exe, tmp):
         ("chain-ok", "ios", "unlocked", "visible"),
         ("chain-mac", "mac", "unlocked", "visible"),
         ("chain-absent", "ios", "unlocked", "missing"),
+        ("chain-blocked", "mac", "unlocked", "interactionBlocked"),
+        ("chain-cancelled", "ios", "unlocked", "cancelled"),
+        ("chain-failed-lock", "mac", "locked", "notChecked"),
+        ("chain-large-diagnostic", "ios", "unlocked", "unavailable"),
+        ("chain-diagnostic-path", "mac", "unlocked", "unavailable"),
         ("chain-duplicate-identity", "ios", "unlocked", "ambiguous"),
         ("chain-initial-lock", "ios", "locked", "notChecked"),
         ("chain-query-lock", "ios", "locked", "notChecked"),
@@ -352,12 +358,17 @@ def check_probe(exe, tmp):
             assert not (base / "events").exists(), case
             seen = (base / "queries").read_text().splitlines() if (base / "queries").exists() else []
             assert seen == (["find-identity"] if state == "unlocked" and outcome != "invalidLabel"
-                            or case == "chain-query-lock" else []), case
-    print("Verified 11 isolated signing visibility cases without codesign.")
-    print("Verified 23 combined CLI and MCP diagnostics under a simulated lock without signing.")
+                            or case in ("chain-query-lock", "chain-failed-lock") else []), case
+    print("Verified 16 isolated signing visibility cases without codesign.")
+    print("Verified 33 combined CLI and MCP diagnostics under a simulated lock without signing.")
 
 
 QUERY_FAILURES = {
+    "chain-blocked": b"identity lookup could not use user interaction",
+    "chain-cancelled": b"identity lookup was cancelled",
+    "chain-failed-lock": b"signing keychain is locked",
+    "chain-large-diagnostic": b"query exceeded output limit",
+    "chain-diagnostic-path": b"cannot query signing identities",
     "chain-query-lock": b"signing keychain is locked",
     "chain-slow-profile": b"profile decoding timed out",
     "chain-slow-identity": b"identity lookup timed out",

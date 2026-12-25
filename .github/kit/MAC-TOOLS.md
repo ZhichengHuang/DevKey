@@ -231,8 +231,12 @@ tool_timeout_sec = 315
 | signingKeychain 为 notSelected、invalid 或 unavailable | 检查实际路径、文件归属和权限。未选文件时不会自动搜索其他钥匙串 |
 | identity 为 invalidLabel | 核对目标和完整身份名称，不能用指纹或部分名称 |
 | identity 为 missing 或 ambiguous | 在指定文件中核对有效期、同名证书和配套私钥。没有唯一匹配时不会自行选取 |
+| identity 为 interactionBlocked | 系统报告此查询无法进行用户交互。暂停本轮，在原构建账户的桌面检查钥匙串权限和待确认请求。此结果不能证明有弹窗或桌面已锁定 |
+| identity 为 cancelled | 系统报告身份查询已取消。停止本轮，不自动重试。由本人核对取消原因后决定是否重新预检 |
 | identity 为 timedOut 或 unavailable | 查询超时或未能确定结果。检查构建进程所在的登录会话和系统提示 |
 | identity 为 visible | 系统在该文件中列出一个名称完全匹配的有效身份。若仍无法打包，检查私钥访问提示、签名配置和构建账户 |
+
+查询只识别系统工具在标准错误中返回的部分完整英文诊断和错误名。未识别的失败仍可能显示 unavailable。即使清单列出了匹配身份，明确报告交互受阻或取消也会阻止本轮签名。若查询期间文件再次锁定或被替换，优先报告文件状态，identity 为 notChecked。请勿把真实证书、系统提示或命令原始输出发到会话里。
 
 仅 `unlocked` 与 `visible` 同时出现时返回 0。检查未通过返回 2，不支持的系统、用户或参数返回 1。跳过或丢弃查询时 identity 为 notChecked。只在指定文件报告 unlocked 时运行系统的 `security find-identity -v -p codesigning` 并附加该文件路径，限制查询为 30 秒，前后复核文件及锁定状态。输出不含名称、指纹和路径。查询不执行签名或解锁，`signingTested` 始终为 false。不能凭报告确认私钥可无交互使用、证书与描述文件匹配或应用可以发布。上述两条命令不启动 MCP，也不发起手机审批。检查结束后清除仅为本次检查临时设置的变量。
 
@@ -250,7 +254,7 @@ tool_timeout_sec = 315
 | 结果 | 处理方式 |
 | --- | --- |
 | wait 为 stable 且 identity 为 visible | 唯一匹配，命令返回 0。本人核对构建上下文和私钥访问要求后再决定是否重试 |
-| stable 且 identity 为 missing、ambiguous、timedOut 或 unavailable | 文件满足等待条件，身份仍未确认。按上一节排查 |
+| stable 且 identity 为 missing、ambiguous、interactionBlocked、cancelled、timedOut 或 unavailable | 文件满足等待条件，身份仍未确认。按上一节排查 |
 | interrupted 或 timeout | 文件被替换、访问异常、采样中断超过两秒、查询结束时文件已锁定或等待超时。保持暂停并重新核实文件 |
 | invalidLabel | 目标的名称配置有误，未查询身份 |
 
@@ -289,7 +293,7 @@ tool_timeout_sec = 180
 | screen 为 unknown | 无法读取属于构建用户的控制台，或两次采样不同。不要使用其他账户的桌面代替 |
 | signingKeychain 为 locked | 签名文件已锁定。即使 screen 为 noLockSignal，也需本人单独检查文件 |
 | identity 为 notChecked | 这次没有可靠的身份列表。先检查文件状态，不能据此推断证书丢失 |
-| 文件已解锁但身份不可见 | 按上表区分名称错误、缺少身份、重名和系统查询失败 |
+| 文件已解锁但身份不可见 | 按上表区分名称错误、缺少身份、重名、无法交互、取消和其他查询失败 |
 
 查询前后各采一次控制台信号，无法发现采样之间的短暂变化。noLockSignal 仅表示两次均未见锁屏标志。同一用户的控制台会话变化会使屏幕读数失效，独立文件的检查结果单独报告。只查询指定文件，系统仍可能显示提示。不读取屏幕内容或默认钥匙串。
 
