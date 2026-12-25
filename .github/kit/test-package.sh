@@ -662,6 +662,8 @@ PYTHON
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   for check in interrupted_network_recovery \
+      successful_undo_cannot_repeat_after_a_lost_readback \
+      recovery::tests::verification_only_requires_a_valid_local_recovery \
       activation_cannot_report_success_when_its_recovery_record_is_lost \
       retry_after_aborted_preparation_clears_only_the_record \
       failed_startup_undo_keeps_the_service_stopped_until_inspection \

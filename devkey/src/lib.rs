@@ -247,6 +247,14 @@ impl<H: Handler> Manager<H> {
         self.network = Some(network);
         self
     }
+    /// Local operator guidance only. A later stop will only verify this target.
+    pub fn recovery_verify_only(&self) -> bool {
+        self.recovery_required()
+            && self
+                .network
+                .as_ref()
+                .is_some_and(network::Controller::verification_only)
+    }
     fn recovery_required(&self) -> bool {
         self.network.as_ref().and_then(|n| n.pending()).is_some()
             && !self.grants.values().any(|g| g.state == "applied")

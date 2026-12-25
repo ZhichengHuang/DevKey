@@ -171,6 +171,7 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
     let local_status = |manager: &Manager<Executor>| {
         let mut state = manager.snapshot();
         state["startupRecovery"] = json!(shared.startup_recovery);
+        state["recoveryVerifyOnly"] = json!(manager.recovery_verify_only());
         state
     };
     match req["kind"].as_str() {

@@ -558,12 +558,14 @@ fn codex_to_bridge_and_back() {
             assert_eq!(state["grants"], json!([]));
             assert_eq!(state["recoveryRequired"], false);
             assert!(state.get("startupRecovery").is_none());
+            assert!(state.get("recoveryVerifyOnly").is_none());
             // The preview driver forgets its simulated setting on restart.
             // A failed configuration load still recovers, but the next
             // successful launch has no new observation.
             let local = command().arg("status").output().unwrap();
             assert!(local.status.success());
             let local: Value = serde_json::from_slice(&local.stdout).unwrap();
+            assert_eq!(local["recoveryVerifyOnly"], false);
             let recovery = local.get("startupRecovery").unwrap();
             if exit == "crash" {
                 let at = recovery["at"].as_u64().unwrap();

@@ -433,7 +433,7 @@ mod tests {
     #[ignore = "requires the archived app helper and a disposable hosted Mac"]
     fn archived_helper_prepares_and_verifies_network_form() {
         use std::os::unix::fs::DirBuilderExt;
-        assert!(cfg!(target_os = "macos"));
+        assert_eq!(std::env::consts::OS, "macos");
         assert_eq!(std::env::var("DEVKEY_CI_HOST").unwrap(), "github-hosted");
         let helper = std::path::PathBuf::from(std::env::var_os("DEVKEY_TEST_HELPER").unwrap());
         assert!(helper.is_absolute() && helper.ends_with("DevKey.app/Contents/Helpers/devkey"));

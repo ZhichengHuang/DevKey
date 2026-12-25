@@ -32,7 +32,11 @@ pub(super) fn validate_targets(targets: &[Network]) -> Result<()> {
 pub trait Platform: Send {
     /// Return an error on any state other than the baseline or the exact test setting.
     fn active(&mut self, target: &Network) -> Result<bool>;
+    /// Issue the command only. A successful undo must be journaled before polling.
     fn set(&mut self, target: &Network, on: bool) -> Result<()>;
+    fn wait_for_change(&mut self, _target: &Network, _on: bool) -> Result<()> {
+        Ok(())
+    }
     fn active_for_restore(&mut self, target: &Network) -> Result<bool> {
         self.active(target)
     }
@@ -251,7 +255,10 @@ impl Platform for Mac {
                 run(SCUTIL, &["--nc", if on { "start" } else { "stop" }, uuid])?
             }
         };
-        // scutil returns before the VPN finishes connecting.
+        Ok(())
+    }
+    fn wait_for_change(&mut self, target: &Network, on: bool) -> Result<()> {
+        // scutil returns before the VPN finishes connecting or disconnecting.
         let deadline = Instant::now() + Duration::from_secs(6);
         loop {
             let actual = self.active(target);
@@ -268,7 +275,27 @@ impl Platform for Mac {
 
 const JOURNAL: &str = "pending-network.json";
 
-fn read_journal(dir: &Path) -> Result<Option<Network>> {
+// Keep the original bare Network while an undo may be needed. The
+// verify-only envelope deliberately fails decoding as an old undo record.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields)]
+enum Journal {
+    Undo(Network),
+    Verify {
+        #[serde(rename = "verifyOnly")]
+        target: Network,
+    },
+}
+
+impl Journal {
+    fn target(&self) -> &Network {
+        match self {
+            Self::Undo(t) | Self::Verify { target: t } => t,
+        }
+    }
+}
+
+fn read_journal(dir: &Path) -> Result<Option<Journal>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -286,9 +313,50 @@ fn read_journal(dir: &Path) -> Result<Option<Network>> {
     let mut bytes = Vec::new();
     file.take(1025).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 1024, "oversized recovery journal");
-    let target: Network = serde_json::from_slice(&bytes)?;
-    ensure!(target.valid(), "invalid recovery journal");
-    Ok(Some(target))
+    let record: Journal = serde_json::from_slice(&bytes)?;
+    ensure!(record.target().valid(), "invalid recovery journal");
+    Ok(Some(record))
+}
+
+// The exclusive service lock serializes journal writers. Publish only
+// complete private files and leave the existing record intact on failure.
+fn staged_record(dir: &Path, data: &[u8], publish: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let tmp = dir.join(format!("{}.tmp", crate::random()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .mode(0o600)
+        .create_new(true)
+        .open(&tmp)?;
+    let result = (|| {
+        file.write_all(data)?;
+        file.sync_all()?;
+        publish(&tmp)
+    })();
+    let _ = fs::remove_file(tmp);
+    result
+}
+
+fn mark_verification(dir: &Path, target: &Network) -> Result<()> {
+    let Some(record) = read_journal(dir)? else {
+        // Nothing on disk can replay. Still check the live baseline.
+        return Ok(());
+    };
+    ensure!(record.target() == target, "journal changed");
+    if matches!(record, Journal::Undo(_)) {
+        let next = Journal::Verify {
+            target: target.clone(),
+        };
+        staged_record(dir, &serde_json::to_vec(&next)?, |tmp| {
+            ensure!(
+                read_journal(dir)?.as_ref() == Some(&record),
+                "journal changed"
+            );
+            fs::rename(tmp, dir.join(JOURNAL))?;
+            Ok(())
+        })?;
+    }
+    File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -310,11 +378,18 @@ pub struct StartupRecovery {
     pub event: &'static str,
 }
 
+#[derive(PartialEq, Eq)]
+enum Phase {
+    // Only the publishing process can know the setter was never called.
+    Preparing,
+    Undo,
+    // Never send another off command, even if the same value reappears.
+    Verify,
+}
+
 struct Pending {
     target: Network,
-    // A live process knows if it has not yet called the setter. After a
-    // restart a published journal must cover a possibly partial write.
-    attempted: bool,
+    phase: Phase,
 }
 
 pub struct Controller {
@@ -332,9 +407,15 @@ impl Controller {
             dir: dir.into(),
             targets: Vec::new(),
             driver,
-            pending: read_journal(dir)?.map(|target| Pending {
-                target,
-                attempted: true,
+            pending: read_journal(dir)?.map(|record| match record {
+                Journal::Undo(target) => Pending {
+                    target,
+                    phase: Phase::Undo,
+                },
+                Journal::Verify { target } => Pending {
+                    target,
+                    phase: Phase::Verify,
+                },
             }),
             startup: None,
         };
@@ -367,7 +448,15 @@ impl Controller {
         self.pending.as_ref().map(|p| &p.target)
     }
     pub(crate) fn activation_attempted(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.attempted)
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.phase != Phase::Preparing)
+    }
+
+    pub(crate) fn verification_only(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.phase == Phase::Verify)
     }
     /// Only inspect an administrator-selected target. Unknown output and failures
     /// are deliberately indistinguishable to the client. Never leak command output.
@@ -397,12 +486,12 @@ impl Controller {
     // A historical receipt is not a live observation. Check the approved
     // target and undo record both before and after the bounded OS getter.
     pub(crate) fn confirm_applied(&mut self, target: &Network) -> bool {
-        let recorded = || matches!(read_journal(&self.dir), Ok(Some(ref disk)) if disk == target);
+        let recorded = || matches!(read_journal(&self.dir), Ok(Some(Journal::Undo(ref disk))) if disk == target);
         self.targets.contains(target)
             && self
                 .pending
                 .as_ref()
-                .is_some_and(|p| p.attempted && &p.target == target)
+                .is_some_and(|p| p.phase == Phase::Undo && &p.target == target)
             && recorded()
             && matches!(self.driver.active(target), Ok(true))
             && recorded()
@@ -422,35 +511,24 @@ impl Controller {
         );
         ensure!(!self.driver.active(target)?, "already enabled");
         let path = self.dir.join(JOURNAL);
-        let tmp = self.dir.join(format!("{}.tmp", crate::random()));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .mode(0o600)
-            .create_new(true)
-            .open(&tmp)?;
-        // Link a fully written file without replacing an unexpected recovery record.
-        // A crash between link and unlink may leave an unused private .tmp file.
-        let publish = (|| -> Result<()> {
-            file.write_all(&serde_json::to_vec(target)?)?;
-            file.sync_all()?;
+        staged_record(&self.dir, &serde_json::to_vec(target)?, |tmp| {
             // A state query can block. A crash during this last observation
             // must not leave an undo record for an unrelated activation.
             ensure!(
                 !self.driver.active(target)?,
                 "state changed during preparation"
             );
-            fs::hard_link(&tmp, path)?;
+            fs::hard_link(tmp, path)?;
             Ok(())
-        })();
-        let _ = fs::remove_file(tmp);
-        publish.context("publish recovery journal")?;
+        })
+        .context("publish recovery journal")?;
         self.pending = Some(Pending {
             target: target.clone(),
-            attempted: false,
+            phase: Phase::Preparing,
         });
         File::open(&self.dir)?.sync_all()?;
         ensure!(
-            read_journal(&self.dir)?.as_ref() == Some(target),
+            matches!(read_journal(&self.dir)?, Some(Journal::Undo(ref disk)) if disk == target),
             "journal changed"
         );
         if !allowed() {
@@ -461,15 +539,20 @@ impl Controller {
         self.pending
             .as_mut()
             .context("missing recovery state")?
-            .attempted = true;
+            .phase = Phase::Undo;
         self.driver.set(target, true)?;
+        self.driver.wait_for_change(target, true)?;
         ensure!(self.confirm_applied(target), "activation not verified");
         Ok(())
     }
     fn clear(&mut self) -> Result<()> {
         let path = self.dir.join(JOURNAL);
         if let Some(disk) = read_journal(&self.dir)? {
-            ensure!(Some(&disk) == self.pending(), "journal changed");
+            ensure!(
+                Some(disk.target()) == self.pending()
+                    && matches!(disk, Journal::Verify { .. }) == self.verification_only(),
+                "journal changed"
+            );
             fs::remove_file(path)?;
         }
         File::open(&self.dir)?.sync_all()?;
@@ -482,24 +565,33 @@ impl Controller {
     // True only when the setter ran, the baseline was confirmed and the
     // recovery record was cleared. Failure at any stage stays unconfirmed.
     fn restore_pending(&mut self) -> Result<bool> {
-        let Some(pending) = self.pending.as_ref() else {
+        let Some(pending) = self.pending.as_mut() else {
             return Ok(false);
         };
-        if !pending.attempted {
+        if pending.phase == Phase::Preparing {
             // Publication, sync or the last approval check failed. Only
             // clean up our journal, never change someone else's setting.
             self.clear()?;
             return Ok(false);
         }
         let target = &pending.target;
-        let changed = self
-            .driver
-            .active_for_restore(target)
-            .context("check current setting")?;
+        let changed = pending.phase == Phase::Undo
+            && self
+                .driver
+                .active_for_restore(target)
+                .context("check current setting")?;
         if changed {
             self.driver.set(target, false)?;
-            ensure!(!self.driver.active(target)?, "restoration not verified");
         }
+        // Once the setter succeeded or the setting was already off, a
+        // subsequent activation could belong to the user. Latch before any
+        // fallible I/O and persist before the independent confirmation.
+        pending.phase = Phase::Verify;
+        mark_verification(&self.dir, target)?;
+        if changed {
+            self.driver.wait_for_change(target, false)?;
+        }
+        ensure!(!self.driver.active(target)?, "restoration not verified");
         self.clear()?;
         Ok(changed)
     }

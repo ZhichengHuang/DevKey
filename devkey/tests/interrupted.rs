@@ -39,7 +39,11 @@ struct Disk {
 impl Disk {
     fn interrupt(&self, point: &str) -> Result<()> {
         if self.cut == point {
-            if point != "preflight" {
+            if point == "verify" {
+                let value: serde_json::Value =
+                    serde_json::from_slice(&fs::read(self.dir.join(JOURNAL))?)?;
+                assert_eq!(value, serde_json::json!({"verifyOnly":self.target}));
+            } else if point != "preflight" {
                 let t: Network = serde_json::from_slice(&fs::read(self.dir.join(JOURNAL))?)?;
                 assert_eq!(t, self.target);
             }
@@ -62,6 +66,14 @@ impl Platform for Disk {
             // DevKey is still observing. No setter has been called yet.
             fs::write(self.dir.join("setting"), "1")?;
             self.interrupt("preflight")?;
+        }
+        if self.cut == "verify"
+            && let Ok(record) = fs::read(self.dir.join(JOURNAL))
+            && serde_json::from_slice::<serde_json::Value>(&record)?
+                .get("verifyOnly")
+                .is_some()
+        {
+            self.interrupt("verify")?;
         }
         let v = fs::read_to_string(self.dir.join("setting"))?;
         ensure!(v == "0" || v == "1", "another app changed the setting");
@@ -162,13 +174,18 @@ fn interrupted_network_recovery() -> Result<()> {
             "conflict",
             "retry-before-off",
             "retry-after-off",
+            "verify",
+            "retry-verify",
+            "baseline-verify",
         ] {
             let fixture = Fixture::new()?;
             let dir = &fixture.0;
             let state = dir.join("setting");
             let changes = dir.join("changes");
             let journal = dir.join(JOURNAL);
-            let cut = if point == "conflict" || point.starts_with("retry-") {
+            let cut = if point == "baseline-verify" {
+                "before-on"
+            } else if point == "conflict" || point.starts_with("retry-") {
                 "active"
             } else {
                 point
@@ -196,6 +213,35 @@ fn interrupted_network_recovery() -> Result<()> {
                 assert!(restarted.startup_recovery().is_none());
                 assert!(restarted.pending().is_none());
                 assert!(!journal.try_exists()?);
+                println!("{} at {point}: verified", t.operation());
+                continue;
+            }
+            if point.ends_with("verify") {
+                if point != "verify" {
+                    interrupt_at(dir, i, "verify")?;
+                }
+                let record = fs::read(&journal)?;
+                // Older versions must fail closed, never replay this record.
+                assert!(serde_json::from_slice::<Network>(&record).is_err());
+                let history = if point == "baseline-verify" { "" } else { "10" };
+                assert_eq!(fs::read_to_string(&state)?, "0");
+                fs::write(&state, "1")?;
+                for _ in 0..2 {
+                    let mut fresh = restart()?;
+                    assert_eq!(fresh.startup_event(), Some("recovery_required"));
+                    assert_eq!(fresh.pending(), Some(t));
+                    assert!(fresh.restore().is_err());
+                    assert_eq!(fs::read_to_string(&state)?, "1");
+                    assert_eq!(fs::read_to_string(&changes)?, history);
+                    assert_eq!(fs::read(&journal)?, record);
+                }
+                // Only a manual return to baseline may retire the marker.
+                fs::write(&state, "0")?;
+                let settled = restart()?;
+                assert_eq!(settled.startup_event(), Some("network_baseline_confirmed"));
+                assert!(settled.pending().is_none());
+                assert!(!journal.try_exists()?);
+                assert_eq!(fs::read_to_string(&changes)?, history);
                 println!("{} at {point}: verified", t.operation());
                 continue;
             }

@@ -427,8 +427,17 @@ fn unsafe_recovery_records_do_not_trigger_network_commands() {
     fs::set_permissions(&journal, fs::Permissions::from_mode(0o644)).unwrap();
     reject();
     fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::write(&journal, b"{").unwrap();
-    reject();
+    let dns = std::str::from_utf8(&data).unwrap();
+    for invalid in [
+        "{".to_owned(),
+        format!(r#"{{"verifyOnly":{dns},"kind":"dns","service":"Wi-Fi"}}"#),
+        format!(r#"{{"verifyOnly":{dns},"verifyOnly":{dns}}}"#),
+        format!(r#"{{"verifyOnly":{dns},"extra":true}}"#),
+        r#"{"verifyOnly":{"kind":"dns","service":""}}"#.into(),
+    ] {
+        fs::write(&journal, invalid).unwrap();
+        reject();
+    }
     fs::write(&journal, [data.clone(), vec![b' '; 1024]].concat()).unwrap();
     reject();
     fs::remove_file(&journal).unwrap();
@@ -4723,4 +4732,70 @@ fn finished_round_after_expiry_refuses_busy_network_and_superseded_task() {
         .unwrap();
     assert!(m.local("a", "get_status", query, at).is_err());
     assert!(!d.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn successful_undo_cannot_repeat_after_a_lost_readback() {
+    #[derive(Clone, Default)]
+    struct LostReadback(Driver, Arc<AtomicUsize>, bool);
+    impl Platform for LostReadback {
+        fn active(&mut self, target: &Network) -> anyhow::Result<bool> {
+            self.0.active(target)
+        }
+        fn set(&mut self, target: &Network, on: bool) -> anyhow::Result<()> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.set(target, on)
+        }
+        fn wait_for_change(&mut self, _: &Network, on: bool) -> anyhow::Result<()> {
+            if !on {
+                anyhow::ensure!(!self.2, "disconnect timed out");
+                // Poll succeeded, but the following independent read failed.
+                self.0.1.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+    }
+    for (restart, timeout) in [(false, false), (true, false), (false, true), (true, true)] {
+        let dir = Temp::new();
+        let platform = LostReadback(Driver::default(), Arc::default(), timeout);
+        let make = || Controller::recover(&dir.0, Box::new(platform.clone())).unwrap();
+        let journal = dir.0.join("pending-network.json");
+        let target = Network::Dns {
+            service: "Wi-Fi".into(),
+        };
+        let mut controller = make().configure(vec![target.clone()]).unwrap();
+        controller.apply(&target).unwrap();
+        assert!(controller.restore().is_err());
+        assert_eq!(platform.1.load(Ordering::SeqCst), 2);
+        let record = fs::read(&journal).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&record).unwrap(),
+            serde_json::json!({"verifyOnly": target})
+        );
+        assert!(serde_json::from_slice::<Network>(&record).is_err());
+
+        // The user selected the exact same value again. It is no longer ours.
+        platform.0.0.store(true, Ordering::SeqCst);
+        platform.0.1.store(false, Ordering::SeqCst);
+        if restart {
+            drop(controller);
+            controller = make();
+            assert_eq!(controller.startup_event(), Some("recovery_required"));
+        }
+        for _ in 0..2 {
+            assert!(controller.restore().is_err());
+            assert!(
+                platform.0.0.load(Ordering::SeqCst),
+                "retry overwrote a later setting"
+            );
+            assert_eq!(platform.1.load(Ordering::SeqCst), 2);
+            assert_eq!(controller.pending(), Some(&target));
+            assert!(journal.exists());
+        }
+        platform.0.0.store(false, Ordering::SeqCst);
+        controller.restore().unwrap();
+        assert_eq!(platform.1.load(Ordering::SeqCst), 2);
+        assert!(!journal.exists());
+        assert!(controller.pending().is_none());
+    }
 }

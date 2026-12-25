@@ -13,9 +13,9 @@ import time
 
 def no_file_growth():
     # Only the child server is restricted. Its identity and lock already exist.
-    # An append to audit.jsonl must fail, but the journal can still be removed.
+    # Keep the hard limit so the parent can simulate space becoming available.
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
 
 
 def check(helper, pair, home):
@@ -63,14 +63,15 @@ def check(helper, pair, home):
         assert deployment["bindingChecked"] is True and deployment["preview"] is True
         assert deployment["name"] == "Example" and deployment["stopped"] is stopped
 
-    def inspect(target=None, *, fail_log=False):
+    def inspect(target=None, *, fail_log=False, fail_marker=False):
         if target:
             with pending.open("x") as file:
-                json.dump(target, file)
+                # When the marker exists, cleanup needs no write even if audit fails.
+                json.dump({"verifyOnly": target} if fail_log else target, file)
         before = audit.read_bytes() if audit.exists() else b""
         with subprocess.Popen(
             [helper, "serve"], env=env, cwd=home, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, preexec_fn=no_file_growth if fail_log else None
+            stdout=subprocess.DEVNULL, preexec_fn=no_file_growth if fail_log or fail_marker else None
         ) as service:
             try:
                 deadline = time.monotonic() + 10
@@ -78,7 +79,27 @@ def check(helper, pair, home):
                     assert service.poll() is None and time.monotonic() < deadline
                     time.sleep(0.02)
                 state = json.loads(run("status"))
+                if fail_marker:
+                    assert state["stopped"] is True and state["grants"] == []
+                    assert state["recoveryRequired"] is True and state["recoveryVerifyOnly"] is True
+                    assert state["pendingNetwork"] == target
+                    report = state["startupRecovery"]
+                    assert report["event"] == "recovery_required" and report["preview"] is True
+                    assert report["auditRecorded"] is False and audit.read_bytes() == before
+                    retry = subprocess.run([helper, "stop"], env=env, cwd=home, capture_output=True,
+                                           stdin=subprocess.DEVNULL, timeout=10)
+                    assert retry.returncode > 0 and json.loads(retry.stdout)["recoveryVerifyOnly"] is True
+                    assert json.loads(pending.read_bytes()) == target
+                    assert not list(root.glob("*.tmp"))
+                    resource.prlimit(service.pid, resource.RLIMIT_FSIZE, resource.getrlimit(resource.RLIMIT_FSIZE))
+                    stopped = json.loads(run("stop"))
+                    assert stopped["stopped"] is True and stopped["startupRecovery"] == report
+                    assert stopped["recoveryRequired"] is False and stopped["recoveryVerifyOnly"] is False
+                    assert stopped["pendingNetwork"] is None and not pending.exists()
+                    check_binding(True)
+                    return
                 assert state["stopped"] is False and state["grants"] == []
+                assert state["recoveryVerifyOnly"] is False
                 assert state["recoveryRequired"] is False and state["pendingNetwork"] is None
                 assert not pending.exists()
                 report = state["startupRecovery"]
@@ -108,7 +129,7 @@ def check(helper, pair, home):
                 except subprocess.TimeoutExpired:
                     service.kill()
                     raise
-            assert service.returncode == 0
+                assert service.returncode == 0
 
     run("init", "Example", pair)
     inspect()
@@ -117,6 +138,7 @@ def check(helper, pair, home):
     for target in targets:
         inspect(target)
         inspect(target, fail_log=True)
+        inspect(target, fail_marker=True)
         inspect()
 
 

@@ -35,7 +35,15 @@ pub fn pending(system: bool, state: &Value) -> Option<String> {
             )
         }
     };
-    Some(if system {
+    let verify_only = match state.get("recoveryVerifyOnly") {
+        None => false,
+        Some(flag) => flag.as_bool()?,
+    };
+    Some(if system && verify_only {
+        format!(
+            "仅核验 · {name}\n请核对初始设置 · {baseline}\n本次重试不会再更改网络。若设置有变，请本人确认并手动恢复后再点紧急停止。"
+        )
+    } else if system {
         format!("待恢复 · {name}\n请核对初始设置 · {baseline}")
     } else {
         format!("模拟待恢复 · {name}\n请检查预览目录权限和可用空间，无需调整 Mac 网络。")
@@ -92,6 +100,27 @@ mod tests {
     fn state() -> Value {
         json!({"service":"network-only","startupRecovery":{"operation":"network.vpn",
             "event":"network_restored","preview":false,"at":100,"auditRecorded":true}})
+    }
+
+    #[test]
+    fn verification_only_requires_a_valid_local_recovery() {
+        let mut s = json!({"service":"network-only", "recoveryRequired":true,
+            "stopped":true,"recoveryVerifyOnly":true, "pendingNetwork":{"kind":"dns","service":"Lab"}});
+        let text = pending(true, &s).unwrap();
+        assert!(
+            text.contains("仅核验") && text.contains("不会再更改网络") && text.contains("自动 DNS")
+        );
+        assert!(pending(false, &s).is_none());
+        s["service"] = json!("preview");
+        let simulated = pending(false, &s).unwrap();
+        assert!(simulated.contains("无需调整") && !simulated.contains("手动恢复"));
+        s["service"] = json!("network-only");
+        s["recoveryVerifyOnly"] = json!("private");
+        assert!(pending(true, &s).is_none());
+        s["recoveryVerifyOnly"] = json!(false);
+        assert!(pending(true, &s).unwrap().starts_with("待恢复"));
+        s["stopped"] = json!(false);
+        assert!(pending(true, &s).is_none());
     }
 
     #[test]

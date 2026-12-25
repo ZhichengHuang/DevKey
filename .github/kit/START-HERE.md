@@ -40,7 +40,7 @@ cargo test --locked --manifest-path source/gateway/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
 ```
 
-interrupted 使用文件模拟网络设置，在 45 个场景中强制中断测试自己的子进程，覆盖启用前检查时的外部变更、重启恢复期间再次退出和外部设置冲突。正常输出包含 45 行以 verified 结尾的结果和 1 项通过。它不会改动系统设置。
+interrupted 使用文件模拟网络设置，在 60 个场景中强制中断测试自己的子进程，覆盖启用前检查时的外部变更、重启恢复期间再次退出、外部设置冲突和仅核验期间用户重新启用同一设置。正常输出包含 60 行以 verified 结尾的结果和 1 项通过。它不会改动系统设置。
 
 如果已安装 Codex CLI，还可验证实际 MCP 调用，CI 使用版本 0.177.3。测试包含一次完整的 50 秒审批等待。更新配置时请将 devkey 的 tool_timeout_sec 设为 60，并参考 source/docs/codex.md 区分取消等待、结束任务和断开连接。测试启动独立的本地 Codex 配置，不调用模型，不使用个人凭据。
 
