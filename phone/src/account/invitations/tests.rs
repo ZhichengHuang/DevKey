@@ -100,11 +100,11 @@ fn fixture() -> Overview {
     }
 }
 
-fn count_reply(o: &Overview, query: &str, active: u32) -> serde_json::Value {
-    let inspect: catalog::invitations::InspectActive = serde_json::from_str(query).unwrap();
+fn review_reply(o: &Overview, query: &str, active: u32) -> serde_json::Value {
+    let inspect: catalog::invitations::InspectDevices = serde_json::from_str(query).unwrap();
     assert!(catalog::id(&inspect.nonce));
-    assert_eq!(inspect.active_for, o.target.resource(SITE));
-    serde_json::json!({"owner":o.owner,"session_id":o.session_id,"resource":inspect.active_for,"nonce":inspect.nonce,"active":active})
+    assert_eq!(inspect.review_for, o.target.resource(SITE));
+    serde_json::json!({"owner":o.owner,"session_id":o.session_id,"resource":inspect.review_for,"review":{"nonce":inspect.nonce,"active":active,"snapshot":URL_SAFE_NO_PAD.encode([5;32])}})
 }
 
 #[test]
@@ -115,6 +115,9 @@ fn invitation_preflight_rejects_swaps_and_never_falls_back_to_legacy_creation() 
         "resource",
         "nonce",
         "active",
+        "snapshot",
+        "oversize",
+        "count-only",
         "legacy",
         "extra",
     ] {
@@ -123,11 +126,23 @@ fn invitation_preflight_rejects_swaps_and_never_falls_back_to_legacy_creation() 
             if body == "{}" {
                 return serde_json::to_string(&o).unwrap();
             }
-            let mut reply = count_reply(&o, body, 2);
+            let mut reply = review_reply(&o, body, 2);
             if key == "legacy" {
                 return serde_json::to_string(&o).unwrap();
             }
-            reply[key] = serde_json::json!(URL_SAFE_NO_PAD.encode([1; 32]));
+            match key {
+                "count-only" => {
+                    reply["nonce"] = reply["review"]["nonce"].clone();
+                    reply["active"] = serde_json::json!(2);
+                    reply.as_object_mut().unwrap().remove("review");
+                }
+                "snapshot" => reply["review"]["snapshot"] = serde_json::json!("malformed"),
+                "oversize" => reply["review"]["active"] = serde_json::json!(1025),
+                "nonce" | "active" => {
+                    reply["review"][key] = serde_json::json!(URL_SAFE_NO_PAD.encode([1; 32]))
+                }
+                _ => reply[key] = serde_json::json!(URL_SAFE_NO_PAD.encode([1; 32])),
+            }
             reply.to_string()
         });
         app.wait_for("创建一次性登记码").unwrap();
@@ -148,6 +163,8 @@ fn invitation_preflight_requires_fresh_confirmation_and_clears_on_background() {
         app.wait_for("确认签名并创建").unwrap();
         let text = app.screen().texts().join("");
         assert!(text.contains("登记设备 · 2 台") && text.contains("不会替换或撤销旧设备"));
+        assert!(text.contains("设备清单有变将停止创建"));
+        assert!(!text.contains(&URL_SAFE_NO_PAD.encode([5; 32])));
         assert!(!app.shows("复制登记码到本机") && !app.shows("查看邀请登记设备"));
         match action {
             "return" => app.press("返回核对设备").unwrap(),
@@ -169,11 +186,13 @@ fn setup(swapped: bool) -> (Headless, Arc<StubNetwork>) {
     let state = std::sync::Mutex::new(fixture());
     open(move |body| {
         let mut o = state.lock().unwrap();
-        if body.contains("active_for") {
-            return count_reply(&o, body, 2).to_string();
+        if body.contains("review_for") {
+            return review_reply(&o, body, 2).to_string();
         }
         if let Ok(c) = serde_json::from_str::<Command>(body) {
-            assert!(c.change == Change::CreateChecked(2));
+            assert!(
+                matches!(&c.change,Change::CreateReviewed(r) if r.active==2 && r.snapshot==URL_SAFE_NO_PAD.encode([5;32]) && r.valid())
+            );
             o.current = Some(Record {
                 invite: if swapped {
                     o.target.issuer.clone()
@@ -229,7 +248,11 @@ fn wrong_session_origin_scope_and_expired_code_fail_closed() {
     let c = sign_command(
         &s,
         &original,
-        Change::CreateChecked(0),
+        Change::CreateReviewed(catalog::invitations::DeviceReview {
+            active: 0,
+            nonce: URL_SAFE_NO_PAD.encode([4; 32]),
+            snapshot: URL_SAFE_NO_PAD.encode([5; 32]),
+        }),
         original.target.issuer.clone(),
         String::new(),
     )
@@ -328,6 +351,14 @@ fn invitation_with_worker() {
                 assert!(app.shows("允许此设备使用五分钟"));
             }
             assert_eq!(net.requests().len(), if mode == "open" { 5 } else { 3 });
+        }
+        "stable" => {
+            confirm(&mut app, &net, "创建一次性登记码", "确认签名并创建");
+            app.wait_for("复制登记码到本机").unwrap();
+            confirm(&mut app, &net, "取消本次邀请", "确认签名取消邀请");
+            app.wait_for("创建一次性登记码").unwrap();
+            assert!(!app.shows("复制登记码到本机") && app.screen().clipboard().is_none());
+            assert_eq!(net.requests().len(), 4);
         }
         "stale" => {
             app.wait_for("创建一次性登记码").unwrap();

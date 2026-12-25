@@ -28,13 +28,75 @@ fn invite_key(value: &str) -> bool {
             .is_some_and(|k| !k.is_weak())
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+/// A per-query tag commits to the distinct active device IDs. The IDs
+/// themselves never leave D1 and the account Worker during this check.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceReview {
+    pub active: u32,
+    pub nonce: String,
+    pub snapshot: String,
+}
+
+pub const MAX_REVIEW: u32 = 1024;
+
+impl DeviceReview {
+    pub fn valid(&self) -> bool {
+        self.active <= MAX_REVIEW && id(&self.nonce) && id(&self.snapshot)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn from_members(
+        owner: &str,
+        session: &str,
+        resource: &str,
+        nonce: &str,
+        members: &str,
+    ) -> Option<Self> {
+        let ids: Vec<String> = serde_json::from_str(members).ok()?;
+        if ids.len() > MAX_REVIEW as usize
+            || !id(nonce)
+            || ids.iter().any(|key| !id(key))
+            || ids.windows(2).any(|w| w[0] >= w[1])
+        {
+            return None;
+        }
+        Some(Self {
+            active: ids.len() as u32,
+            nonce: nonce.to_owned(),
+            snapshot: super::digest(
+                "devkey.catalog.invitation.device-set.v1",
+                &[owner, session, resource, nonce, members],
+            ),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InspectDevices {
+    pub review_for: String,
+    pub nonce: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSet {
+    pub owner: String,
+    pub session_id: String,
+    pub resource: String,
+    pub review: DeviceReview,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Change {
     // Legacy signed requests are still understood by upgraded servers.
     Create,
     #[serde(rename = "create_checked")]
     CreateChecked(u32),
+    #[serde(rename = "create_reviewed")]
+    CreateReviewed(DeviceReview),
     Cancel,
     Revoke,
     Open,
@@ -62,6 +124,13 @@ impl Command {
                 scoped = format!("create-after-active-count-v1-{count}");
                 &scoped
             }
+            Change::CreateReviewed(ref review) => {
+                scoped = format!(
+                    "create-after-device-set-v1-{}-{}-{}",
+                    review.active, review.nonce, review.snapshot
+                );
+                &scoped
+            }
             Change::Cancel => "cancel",
             Change::Revoke => "revoke",
             Change::Open => "open-catalog-only-300-seconds-two-issues-v1",
@@ -85,6 +154,7 @@ impl Command {
             && self.issued <= now
             && now - self.issued <= 30
             && match self.change {
+                Change::CreateReviewed(ref review) => review.valid() && self.device.is_empty(),
                 Change::Revoke | Change::Open => id(&self.device),
                 Change::Stop(at) => {
                     id(&self.device)
@@ -195,6 +265,54 @@ mod tests {
         }
     }
     #[test]
+    fn device_set_is_ordered_bounded_and_scoped_to_one_review() {
+        let nonce = B64.encode([1; 32]);
+        let id_a = B64.encode([2; 32]);
+        let id_b = B64.encode([3; 32]);
+        let array = |ids: &[&str]| serde_json::to_string(ids).unwrap();
+        let bind = |text: &str| DeviceReview::from_members("a", "s", "r", &nonce, text);
+        let a = array(&[&id_a]);
+        let b = array(&[&id_b]);
+        let review = bind(&a).unwrap();
+        assert!(review.valid() && review.active == 1);
+        assert_eq!(bind("[]").unwrap().active, 0);
+        assert_ne!(review.snapshot, bind(&b).unwrap().snapshot);
+        let next = B64.encode([4; 32]);
+        for (owner, session, resource, salt) in [
+            ("b", "s", "r", &nonce),
+            ("a", "t", "r", &nonce),
+            ("a", "s", "z", &nonce),
+            ("a", "s", "r", &next),
+        ] {
+            assert_ne!(
+                review.snapshot,
+                DeviceReview::from_members(owner, session, resource, salt, &a)
+                    .unwrap()
+                    .snapshot
+            );
+        }
+        for invalid in [
+            "null",
+            "[1]",
+            r#"["bad"]"#,
+            &array(&[&id_a, &id_a]),
+            &array(&[&id_b, &id_a]),
+        ] {
+            assert!(bind(invalid).is_none());
+        }
+        let mut ids = (0..=MAX_REVIEW)
+            .map(|n| super::super::digest("test", &[&n.to_string()]))
+            .collect::<Vec<_>>();
+        ids.sort();
+        assert!(bind(&serde_json::to_string(&ids).unwrap()).is_none());
+        ids.pop();
+        assert_eq!(
+            bind(&serde_json::to_string(&ids).unwrap()).unwrap().active,
+            MAX_REVIEW
+        );
+    }
+
+    #[test]
     fn invitation_signature_covers_device_session_scope_and_deadline() {
         let site = "https://accounts.example.org";
         let key = SigningKey::from_slice(&[2; 32]).unwrap();
@@ -243,6 +361,33 @@ mod tests {
         assert!(!valid(&c, 1000));
         c.change = Change::CreateChecked(1);
         assert!(!valid(&c, 1000));
+        let review =
+            DeviceReview::from_members(&c.owner, &session, &resource, &B64.encode([8; 32]), "[]")
+                .unwrap();
+        c.change = Change::CreateReviewed(review.clone());
+        let sig: Signature = key.sign(c.message(site).as_bytes());
+        c.signature = STANDARD.encode(sig.to_der());
+        assert!(valid(&c, 1000));
+        for change in [
+            Change::Create,
+            Change::CreateChecked(0),
+            Change::CreateReviewed(DeviceReview {
+                active: 1,
+                ..review.clone()
+            }),
+            Change::CreateReviewed(DeviceReview {
+                nonce: B64.encode([7; 32]),
+                ..review.clone()
+            }),
+            Change::CreateReviewed(DeviceReview {
+                snapshot: B64.encode([7; 32]),
+                ..review.clone()
+            }),
+        ] {
+            c.change = change;
+            assert!(!valid(&c, 1000));
+        }
+        c.change = Change::CreateReviewed(review);
         c.invite = B64.encode([0; 32]);
         assert!(!c.ready(site, &public, 1000));
     }

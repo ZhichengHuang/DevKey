@@ -557,6 +557,8 @@ PYTHON
     grep -Fxq 'Verified Native Shell and Rust live grant case: phone-invite' "$work/catalog-join.log"
     grep -Fxq 'Verified invitation isolation, expiry, cancellation, disabled accounts, concurrent redemption and revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified invitation count isolation, signed review and atomic refusal after a device change.' "$work/catalog-join.log"
+    grep -Fxq 'Verified a fresh signed review can issue and cancel with four unchanged devices.' "$work/catalog-join.log"
+    grep -Fxq 'Verified refusal after an equal-count device swap without issuing a new invitation.' "$work/catalog-join.log"
     grep -Fxq 'Verified local fingerprint filtering across invitation pages before revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified paged device history, tied timestamps, account and route isolation and older device revocation.' "$work/catalog-join.log"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --window | tee "$work/window.log"

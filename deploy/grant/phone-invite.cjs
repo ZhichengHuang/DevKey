@@ -10,7 +10,10 @@ const {once}=require("node:events");
 module.exports=async function({ui,db,site,owner,target,resource,invitation,otherSession,receive,secret,session_id,b64,hash}){
   const sibling=await otherSession(false),foreign=await otherSession(true);
   async function post(body,status=200,session=secret,forward=null){
-    const headers={"cf-connecting-ip":"192.0.2.17","content-type":"application/json"};
+    // Isolate the extra review cases from the history/revocation scenario's
+    // per-IP budget. Keep the same rate limiter as the packaged Worker.
+    const reviewing="review_for" in body||"active_for" in body||typeof body.change==="object";
+    const headers={"cf-connecting-ip":reviewing?"192.0.2.97":"192.0.2.17","content-type":"application/json"};
     if(session)headers.authorization="Bearer "+session;
     const r=await receive(site+"/v1/grants/invite",{method:"POST",body:JSON.stringify(body),headers});
     assert.equal(r.status,status);
@@ -21,6 +24,24 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
     const data=JSON.parse(r.body);
     assert.equal(data.owner,owner);
     assert.equal(data.session_id,session_id);
+    if("review_for" in body){
+      assert.deepEqual(Object.keys(data).sort(),["owner","resource","review","session_id"]);
+      assert.deepEqual(Object.keys(data.review).sort(),["active","nonce","snapshot"]);
+      assert.equal(data.resource,resource);
+      assert.equal(data.review.nonce,body.nonce);
+      // Calculate the expected membership independently of the Worker SQL.
+      const active=new Set((await db.prepare(
+        "SELECT device FROM devices WHERE owner=? AND revoked=0").bind(owner).all()).results.map(r=>r.device));
+      const used=(await db.prepare("SELECT device FROM catalog_invites WHERE owner=? AND resource=? AND state='used'")
+        .bind(owner,resource).all()).results.map(r=>r.device);
+      const ids=[...new Set(used.filter(id=>active.has(id)))].sort();
+      assert.equal(data.review.active,ids.length);
+      assert(ids.every(id=>!r.body.includes(id)));
+      const tag=hash(["devkey.catalog.invitation.device-set.v1",owner,session_id,resource,body.nonce,JSON.stringify(ids)].join("\0"));
+      assert.equal(data.review.snapshot,tag);
+      if(forward)forward(r.body.toString("utf8"));
+      return data.review;
+    }
     if("active_for" in body){
       assert.deepEqual(Object.keys(data).sort(),["active","nonce","owner","resource","session_id"]);
       assert.equal(data.resource,resource);
@@ -51,7 +72,15 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
   await post({...inspect(),nonce:"invalid"},403);
   await post({...inspect(),extra:1},403);
   assert.equal(await post(inspect()),0);
-  let code,invite,head,cursor;
+  const review=()=>({review_for:resource,nonce:b64(randomBytes(32))});
+  await post(review(),403,foreign);
+  await post({...review(),review_for:b64(randomBytes(32))},403);
+  await post({...review(),nonce:"invalid"},403);
+  await post({...review(),extra:1},403);
+  const empty=await post(review());
+  assert.equal(empty.active,0);
+  assert.notEqual(empty.snapshot,(await post(review())).snapshot);
+  let code,invite,head,cursor,revoked;
   const transcript=[];
   async function act(step,device="",pin=""){
     const child=spawn(ui,["account::invitations::tests::invitation_with_worker","--exact","--ignored","--nocapture"],
@@ -59,6 +88,7 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
        stdio:["pipe","pipe","ignore"],timeout:15000});
     const done=once(child,"close");
     const changes=[];
+    let reviewed,stableInvite;
     try{
       for await(const line of createInterface({input:child.stdout})){
         if(line.startsWith("TEST_HANDOFF=")){
@@ -69,10 +99,23 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
         if(!line.startsWith("POST_INVITE="))continue;
         if(pin)assert(!line.includes(pin));
         const q=JSON.parse(line.slice("POST_INVITE=".length));
-        if("active_for" in q){
-          const count=await post(q,200,secret,raw=>child.stdin.write(raw+"\n"));
-          assert.equal(count,step==="stale"?4:0);
+        if("review_for" in q){
+          reviewed=await post(q,200,secret,raw=>child.stdin.write(raw+"\n"));
+          assert.equal(reviewed.active,step==="issue"?0:4);
           changes.push("inspect");
+          continue;
+        }
+        if(step==="stable"){
+          if(!q.change)assert.deepEqual(q,{});
+          else if(q.change==="cancel")assert.equal(q.invite,stableInvite);
+          else{
+            assert.deepEqual(q.change,{create_reviewed:reviewed});
+            stableInvite=q.invite;
+          }
+          const result=await post(q,200,secret,raw=>child.stdin.write(raw+"\n"));
+          if(q.change)assert.equal(result.invite,stableInvite);
+          assert.equal(result.state,!q.change?"used":q.change==="cancel"?"cancelled":"pending");
+          changes.push(!q.change?"open":q.change==="cancel"?"cancel":"create");
           continue;
         }
         if(step==="stale"){
@@ -81,14 +124,25 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
             await post(q,200,secret,raw=>child.stdin.write(raw+"\n"));
             changes.push("open");
           }else{
-            assert.deepEqual(q.change,{create_checked:4});
+            assert.deepEqual(q.change,{create_reviewed:reviewed});
             // Exercise a live state change between phone review and INSERT.
             const update=flag=>db.prepare("UPDATE devices SET revoked=? WHERE owner=? AND device=?").bind(flag,owner,device).run();
             await update(1);
             assert.equal(await post(inspect()),3);
             await post(q,403);
             assert.equal(await db.prepare("SELECT 1 FROM catalog_invites WHERE invite=?").bind(q.invite).first(),null);
+            // Restore the count using a DIFFERENT device. The old approval
+            // must still be rejected with four active devices on this target.
+            await db.prepare("UPDATE devices SET revoked=0 WHERE owner=? AND device=?").bind(owner,revoked).run();
+            assert.equal(await post(inspect()),4);
+            const swapped=await post({review_for:resource,nonce:reviewed.nonce});
+            assert.notEqual(swapped.snapshot,reviewed.snapshot);
+            await post(q,403);
+            assert.equal(await db.prepare("SELECT 1 FROM catalog_invites WHERE invite=?").bind(q.invite).first(),null);
+            await db.prepare("UPDATE devices SET revoked=1 WHERE owner=? AND device=?").bind(owner,revoked).run();
             await update(0);
+            assert.deepEqual(await post({review_for:resource,nonce:reviewed.nonce}),reviewed);
+            console.log("Verified refusal after an equal-count device swap without issuing a new invitation.");
             child.stdin.write("DENIED\n");
             changes.push("stale");
           }
@@ -96,7 +150,11 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
         }
         if(q.change){
           if(typeof q.change==="object"){
-            assert.deepEqual(q.change,{create_checked:0});
+            assert.deepEqual(q.change,{create_reviewed:reviewed});
+            await post({...q,change:{create_checked:0}},403);
+            for(const patch of [{active:1},{nonce:b64(randomBytes(32))},{snapshot:b64(randomBytes(32))}]){
+              await post({...q,change:{create_reviewed:{...reviewed,...patch}}},403);
+            }
             await post({...q,change:"create"},403);
             await post({...q,change:{create_checked:1}},403);
           }
@@ -135,7 +193,7 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
           child.stdin.write(row+"\n");
           continue;
         }
-        const verb=q.change?.create_checked===0?"create":q.change;
+        const verb=q.change?.create_reviewed?.active===0?"create":q.change;
         const state=({cancel:"cancelled",create:"pending",revoke:"revoked"})[verb]||
           (step==="issue"?"pending":"used");
         assert.equal(current.state,state);
@@ -148,7 +206,7 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
         child.stdin.write(row+"\n");
       }
       assert.equal((await done)[0],0);
-      assert.deepEqual(changes,step==="stale"?["open","inspect","stale"]:step==="issue"?["open","cancel","inspect","create"]:["open","browse","browse","lookup","revoke"]);
+      assert.deepEqual(changes,step==="stable"?["open","inspect","create","cancel"]:step==="stale"?["open","inspect","stale"]:step==="issue"?["open","cancel","inspect","create"]:["open","browse","browse","lookup","revoke"]);
     }finally{
       child.stdin.end();
       if(child.exitCode===null)child.kill();
@@ -182,6 +240,7 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
         .bind(who,id,publicKey,Number(i===2)).run();
       await db.prepare("INSERT INTO catalog_invites(owner,resource,invite,issued,expires,state,device,redemption) VALUES(?,?,?,?,?,'used',?,?)")
         .bind(who,scope,key,at,at+600,id,b64(randomBytes(32))).run();
+      if(i===2)revoked=id;
       if(i<4)head.push(key);
       else {
         await post({devices_after:key},403);
@@ -189,10 +248,18 @@ module.exports=async function({ui,db,site,owner,target,resource,invitation,other
       }
     }
     head.sort().reverse();
+    const same=review(),initial=await post(same);
+    const duplicate=generateKeyPairSync("ed25519").publicKey.export({format:"jwk"}).x;
+    await db.prepare("INSERT INTO catalog_invites(owner,resource,invite,issued,expires,state,device,redemption) VALUES(?,?,?,?,?,'used',?,?)")
+      .bind(owner,resource,duplicate,at,at+600,device,b64(randomBytes(32))).run();
+    assert.deepEqual(await post(same),initial);
+    await db.prepare("DELETE FROM catalog_invites WHERE invite=?").bind(duplicate).run();
     assert.equal(pin,"dc1-"+hash(["devkey.cloud.client.v1",resource,owner,device,""].join("\0")));
     await act("stale",device);
     assert.equal(await post(inspect()),4);
     console.log("Verified invitation count isolation, signed review and atomic refusal after a device change.");
+    await act("stable");
+    console.log("Verified a fresh signed review can issue and cancel with four unchanged devices.");
     await act("revoke",device,pin);
     assert.equal(await post(inspect()),3);
     console.log("Verified local fingerprint filtering across invitation pages before revocation.");

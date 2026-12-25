@@ -170,14 +170,14 @@ fn sign(s: &Session, current: &Screen, step: Step, seed: Option<&str>) -> Result
     let o = &current.overview;
     let (change, invite, device) = match (step, seed, o.current.as_ref()) {
         (Step::Issue, Some(seed), _) => {
-            let active = current
+            let reviewed = current
                 .preview
                 .as_ref()
                 .context("missing review")?
-                .count(s, o)?;
+                .reviewed(s, o)?;
             let key = catalog::key(seed).context("invalid seed")?;
             (
-                Change::CreateChecked(active),
+                Change::CreateReviewed(reviewed),
                 URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()),
                 String::new(),
             )
@@ -252,8 +252,8 @@ fn checked(
             ensure!(
                 r.invite == c.invite
                     && match c.change {
-                        Change::Create => false,
-                        Change::CreateChecked(_) =>
+                        Change::Create | Change::CreateChecked(_) => false,
+                        Change::CreateReviewed(_) =>
                             r.state == State::Pending && r.issued == c.issued,
                         Change::Cancel => r.state == State::Cancelled,
                         Change::Open | Change::Stop(_) => false,
@@ -298,7 +298,7 @@ impl Panel {
                     .is_some_and(|v| !v.live())
             })
         {
-            self.reset_preview("设备数量核对已过期，请重新查询。");
+            self.reset_preview("设备清单核对已过期，请重新查询。");
         }
         if self.invitation.with(|s| {
             s.as_ref()
@@ -439,7 +439,7 @@ impl Panel {
                         return;
                     };
                     if step == Step::Issue && !current.preview.as_ref().is_some_and(|v| v.live()) {
-                        self.reset_preview("设备数量核对已过期，未提交。请重新查询。");
+                        self.reset_preview("设备清单核对已过期，未提交。请重新查询。");
                         return;
                     }
                     (Some(current), Some(cmd), seed)

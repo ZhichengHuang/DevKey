@@ -2,7 +2,10 @@ use super::*;
 use crate::grants::invitations::history::{Browse, LIMIT, Page};
 use crate::grants::{
     self, Target,
-    invitations::{self, ActiveCount, Change, Command, InspectActive, Lookup, Overview, Record},
+    invitations::{
+        self, ActiveCount, Change, Command, DeviceReview, DeviceSet, InspectActive, InspectDevices,
+        Lookup, Overview, Record,
+    },
 };
 
 // Keep the preflight and INSERT predicates identical. A device can have
@@ -10,6 +13,38 @@ use crate::grants::{
 const ACTIVE: &str = "(SELECT COUNT(DISTINCT i.device) FROM catalog_invites i
     JOIN devices d ON d.owner=i.owner AND d.device=i.device
     WHERE i.owner=?1 AND i.resource=?2 AND i.state='used' AND d.revoked=0)";
+
+// SQLite emits a deterministic [] for no rows. Read one extra entry so
+// an oversized set fails closed instead of silently accepting a prefix.
+// Only the two SQL parameters for owner and resource appear in this fragment.
+fn members_sql() -> String {
+    format!(
+        "(SELECT json_group_array(device) FROM (
+        SELECT DISTINCT i.device AS device FROM catalog_invites i
+        JOIN devices d ON d.owner=i.owner AND d.device=i.device
+        WHERE i.owner=?1 AND i.resource=?2 AND i.state='used' AND d.revoked=0
+        ORDER BY i.device COLLATE BINARY LIMIT {}))",
+        invitations::MAX_REVIEW + 1
+    )
+}
+
+async fn members(
+    db: &worker::D1Database,
+    owner: &str,
+    resource: &str,
+    hash: &str,
+) -> Result<Option<String>> {
+    let sql = format!(
+        "SELECT {} AS members FROM sessions s JOIN accounts a ON s.owner=a.id
+        WHERE s.session_hash=?3 AND s.owner=?1 AND s.revoked=0 AND s.issued<=unixepoch()
+          AND s.expires>unixepoch() AND a.disabled=0",
+        members_sql()
+    );
+    db.prepare(&sql)
+        .bind(&[owner.into(), resource.into(), hash.into()])?
+        .first::<String>(Some("members"))
+        .await
+}
 
 #[derive(Deserialize)]
 pub(super) struct Account {
@@ -42,6 +77,25 @@ pub(super) async fn handle(
         return denied();
     }
     let resource = target.resource(site);
+    if let Ok(q) = serde_json::from_slice::<InspectDevices>(body) {
+        if q.review_for != resource || !grants::id(&q.nonce) {
+            return denied();
+        }
+        let Some(rows) = members(&db, &a.owner, &resource, hash).await? else {
+            return denied();
+        };
+        let Some(review) =
+            DeviceReview::from_members(&a.owner, &session, &resource, &q.nonce, &rows)
+        else {
+            return denied();
+        };
+        return Response::from_json(&DeviceSet {
+            owner: a.owner,
+            session_id: session,
+            resource,
+            review,
+        });
+    }
     if let Ok(q) = serde_json::from_slice::<InspectActive>(body) {
         if q.active_for != resource || !grants::id(&q.nonce) {
             return denied();
@@ -162,11 +216,25 @@ pub(super) async fn handle(
                 let q=grants::windows::Inspect{window_for:cmd.invite.clone(),device:cmd.device.clone()};
                 return windows::manage(env,&a,&session,&resource,hash,q,Some(&cmd)).await;
             },
-            Change::Create | Change::CreateChecked(_) => {
-                let check=if let Change::CreateChecked(count)=cmd.change {
-                    args.push((count as f64).into());
-                    format!(" AND {ACTIVE}=?7")
-                } else {String::new()};
+            Change::Create | Change::CreateChecked(_) | Change::CreateReviewed(_) => {
+                let check=match &cmd.change {
+                    Change::CreateReviewed(review) => {
+                        // Verify the signed tag, then compare those very same
+                        // bytes again in the INSERT to close the read/write gap.
+                        let Some(rows)=members(&db,&a.owner,&resource,hash).await? else {return denied()};
+                        if DeviceReview::from_members(&a.owner,&session,&resource,&review.nonce,&rows).as_ref()!=Some(review){
+                            return denied();
+                        }
+                        args.push(rows.as_str().into());
+                        format!(" AND {}=?7",members_sql())
+                    }
+                    Change::CreateChecked(count) => {
+                        args.push((*count as f64).into());
+                        format!(" AND {ACTIVE}=?7")
+                    }
+                    Change::Create=>String::new(),
+                    _=>return denied(),
+                };
                 format!(
                     "INSERT INTO catalog_invites(owner,resource,invite,issued,expires)
                      SELECT ?1,?2,?3,?4,?4+600 WHERE {live}{check}

@@ -1,13 +1,15 @@
-//! Count only still-registered devices from retained invitations for this target.
+//! Bind creation to the live device set from retained invitations for this target.
 //! Never infer identity or a replacement from the count.
 use super::*;
-use catalog::invitations::{ActiveCount, InspectActive};
+use catalog::invitations::{DeviceReview, DeviceSet, InspectDevices};
 use nsh_core::time::Instant;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Preview {
     resource: String,
-    active: u32,
+    review: DeviceReview,
+    owner: String,
+    session: String,
     at: u64,
     started: Instant,
 }
@@ -22,27 +24,30 @@ impl Preview {
             && wall - self.at < 60
     }
 
-    pub(super) fn count(&self, s: &Session, o: &Overview) -> Result<u32> {
+    pub(super) fn reviewed(&self, s: &Session, o: &Overview) -> Result<DeviceReview> {
         ensure!(
             self.live()
+                && self.review.valid()
+                && self.owner == o.owner
+                && self.session == o.session_id
                 && self.resource == o.target.resource(&s.origin)
                 && s.id == o.owner
                 && label(s)? == o.session_id
                 && s.expires > now(),
             "stale review"
         );
-        Ok(self.active)
+        Ok(self.review.clone())
     }
 
     pub(super) fn note(&self) -> String {
-        let guidance = if self.active == 0 {
+        let guidance = if self.review.active == 0 {
             "未发现仍有效的邀请登记。手工添加或已归档的设备不计入。"
         } else {
             "同一目标已有设备。如果只是重建环境，请先返回设备列表，按原指纹查找。新增登记不会替换或撤销旧设备。"
         };
         format!(
-            "此账号和目标下仍有效的邀请登记设备 · {} 台\n{guidance}\n持码者可登记一台长期使用的客户端。请在一分钟内确认是否继续。",
-            self.active
+            "此账号和目标下仍有效的邀请登记设备 · {} 台\n{guidance}\n持码者可登记一台长期使用的客户端。请在一分钟内确认。发码时设备清单有变将停止创建。",
+            self.review.active
         )
     }
 }
@@ -54,8 +59,8 @@ async fn read(s: &Session, o: &Overview) -> Result<Preview> {
         o.owner == s.id && o.session_id == label(s)? && o.target.valid(&s.origin) && s.expires > at,
         "stale session"
     );
-    let q = InspectActive {
-        active_for: o.target.resource(&s.origin),
+    let q = InspectDevices {
+        review_for: o.target.resource(&s.origin),
         nonce: secret()?.to_string(),
     };
     let request = HttpRequest::post(
@@ -65,21 +70,23 @@ async fn read(s: &Session, o: &Overview) -> Result<Preview> {
     .header("Authorization", format!("Bearer {}", s.secret.as_str()));
     let (status, body) = send(request).await?;
     ensure!(status == 200 && body.starts_with('{'), "unavailable");
-    let response: ActiveCount = serde_json::from_str(&body)?;
+    let response: DeviceSet = serde_json::from_str(&body)?;
     ensure!(
         response.owner == s.id
             && response.session_id == o.session_id
-            && response.resource == q.active_for
-            && response.nonce == q.nonce,
+            && response.resource == q.review_for
+            && response.review.nonce == q.nonce,
         "wrong response"
     );
     let preview = Preview {
-        resource: q.active_for,
-        active: response.active,
+        resource: q.review_for,
+        review: response.review,
+        owner: response.owner,
+        session: response.session_id,
         started,
         at,
     };
-    preview.count(s, o)?;
+    preview.reviewed(s, o)?;
     Ok(preview)
 }
 
