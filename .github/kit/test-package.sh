@@ -307,6 +307,7 @@ PYTHON
       account::grants::tests::locator::catalog_link_requires_manual_confirmation_to_approve_or_deny \
       grants::invitations::tests::invitation_signature_covers_device_session_scope_and_deadline \
       account::invitations::tests::registered_device_can_open_history_without_revoking_the_visible_device \
+      account::invitations::tests::history_rejects_wrong_session_owner_target_or_order_and_clears_in_background \
       account::invitations::tests::invitation_preflight_rejects_swaps_and_never_falls_back_to_legacy_creation \
       account::invitations::tests::invitation_preflight_requires_fresh_confirmation_and_clears_on_background \
       account::invitations::tests::local_device_filter_never_sends_a_pin_or_falls_back_to_a_different_device \

@@ -507,8 +507,8 @@ fn selecting_a_row_rechecks_the_device_before_offering_revocation() {
 }
 
 #[test]
-fn history_rejects_wrong_session_owner_and_target_and_clears_in_background() {
-    for i in 0..4 {
+fn history_rejects_wrong_session_owner_target_or_order_and_clears_in_background() {
+    for i in 0..5 {
         let (mut app, net) = open(move |body| {
             let o = fixture();
             if body == "{}" {
@@ -526,13 +526,18 @@ fn history_rejects_wrong_session_owner_and_target_and_clears_in_background() {
                 0 => page.owner.clear(),
                 1 => page.session_id.clear(),
                 2 => page.target.environment = "elsewhere".into(),
+                3 => {
+                    // Even a one-second difference takes priority over the invite key.
+                    let issued = now() - 1000;
+                    page.devices = vec![device(1, issued), device(2, issued + 1)];
+                }
                 _ => (),
             }
             serde_json::to_string(&page).unwrap()
         });
         app.wait_for("查看邀请登记设备").unwrap();
         app.press("查看邀请登记设备").unwrap();
-        if i != 3 {
+        if i != 4 {
             app.wait_for("无法核对登记记录。请重新打开邀请页，检查账号和站点版本。")
                 .unwrap();
         } else {
@@ -616,8 +621,7 @@ fn apply_filter(app: &mut Headless, pin: &str) {
     app.press("仅显示匹配设备").unwrap();
 }
 
-fn device(n: u8) -> Record {
-    let issued = now() - 1000;
+fn device(n: u8, issued: u64) -> Record {
     let key = catalog::key(&URL_SAFE_NO_PAD.encode([n; 32])).unwrap();
     Record {
         device: URL_SAFE_NO_PAD.encode([n + 10; 32]),
@@ -630,7 +634,9 @@ fn device(n: u8) -> Record {
 
 fn filter_fixture(changed: bool) -> (Headless, Arc<StubNetwork>, String, String, String) {
     let f = fixture();
-    let mut rows = vec![device(1), device(2)];
+    // Both records must share a timestamp for invite-only ordering.
+    let issued = now() - 1000;
+    let mut rows = vec![device(1, issued), device(2, issued)];
     rows.sort_by(|a, b| b.invite.cmp(&a.invite));
     let first = format!("查看设备 1 · 已登记\n{}", rows[0].device);
     let second = format!("查看设备 2 · 已登记\n{}", rows[1].device);
@@ -699,7 +705,7 @@ fn local_device_filter_never_sends_a_pin_or_falls_back_to_a_different_device() {
     }
     let mut other = fixture();
     other.target.gateway = "another.example.org".into();
-    let mismatched = filter::fingerprint(SITE, &other, &device(2)).unwrap();
+    let mismatched = filter::fingerprint(SITE, &other, &device(2, now() - 1000)).unwrap();
     apply_filter(&mut app, &mismatched);
     app.wait_for("刷新并回到最新").unwrap();
     assert!(app.screen().texts().join("").contains("本页没有匹配"));
