@@ -1,4 +1,4 @@
-//! Read-only observation after a pause. A wait never returns a Run or an
+//! Read-only observation before or after a pause. A wait never returns a Run or an
 //! observer, so it cannot authorize or continue a previous action.
 use super::{Observer, Pair, Purpose, Stop};
 use serde::Serialize;
@@ -40,6 +40,24 @@ pub enum WaitError {
     Timeout,
 }
 
+/// Monitoring always ends with a stop, never with permission to proceed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchEnd {
+    Observer(Stop),
+    Interrupted,
+    Timeout,
+}
+
+impl From<WatchEnd> for WaitError {
+    fn from(end: WatchEnd) -> Self {
+        match end {
+            WatchEnd::Observer(stop) => Self::Observer(stop),
+            WatchEnd::Interrupted => Self::Interrupted,
+            WatchEnd::Timeout => Self::Timeout,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Tick {
     monotonic: Instant,
@@ -56,29 +74,102 @@ impl Tick {
 
     // Instant may exclude sleep. Check both elapsed times and fail closed
     // on clock rollback, even if the transport already buffered a reply.
-    fn age(&self, earlier: &Tick) -> Result<Duration, WaitError> {
+    fn age(&self, earlier: &Tick) -> Result<Duration, WatchEnd> {
         let wall = self
             .wall
             .duration_since(earlier.wall)
-            .map_err(|_| WaitError::Interrupted)?;
+            .map_err(|_| WatchEnd::Interrupted)?;
         let elapsed = self
             .monotonic
             .checked_duration_since(earlier.monotonic)
-            .ok_or(WaitError::Interrupted)?;
+            .ok_or(WatchEnd::Interrupted)?;
         Ok(wall.max(elapsed))
     }
 }
 
-fn check_time(now: &Tick, start: &Tick, prior: Option<&Tick>) -> Result<(), WaitError> {
+fn check_time(now: &Tick, start: &Tick, prior: Option<&Tick>) -> Result<(), WatchEnd> {
     if now.age(start)? >= LIMIT {
-        return Err(WaitError::Timeout);
+        return Err(WatchEnd::Timeout);
     }
     if let Some(t) = prior
         && now.age(t)? > MAX_GAP
     {
-        return Err(WaitError::Interrupted);
+        return Err(WatchEnd::Interrupted);
     }
     Ok(())
+}
+
+// One deadline covers setup, both peers, callbacks and all later observations.
+struct Sampler {
+    pair: Pair,
+    start: Tick,
+    prior: Option<Tick>,
+    last_end: Tick,
+}
+
+impl Sampler {
+    fn new(local: Observer, second: Option<Observer>) -> Self {
+        let start = Tick::now();
+        Self {
+            pair: Pair(local, second),
+            start,
+            prior: None,
+            last_end: start,
+        }
+    }
+
+    async fn next(&mut self, purpose: Purpose) -> Result<(Tick, Signals), WatchEnd> {
+        let initial = self.prior.is_none();
+        let deadline = self.start.monotonic + LIMIT;
+        if !initial {
+            sleep_until(deadline.min(Instant::now() + POLL)).await;
+        }
+        let begin = Tick::now();
+        begin.age(&self.last_end)?;
+        check_time(&begin, &self.start, self.prior.as_ref())?;
+        // Include the polling delay in the gap limit even if a peer never
+        // answers. Do not start a fresh two-second timeout after each delay.
+        let until = self
+            .prior
+            .map_or(deadline, |t| deadline.min(t.monotonic + MAX_GAP));
+        let result = timeout_at(until, self.pair.observe(initial, purpose))
+            .await
+            .map_err(|_| {
+                if until == deadline {
+                    WatchEnd::Timeout
+                } else {
+                    WatchEnd::Interrupted
+                }
+            })?;
+        let end = Tick::now();
+        check_time(&end, &self.start, self.prior.as_ref())?;
+        end.age(&begin)?;
+        // Allow SSH setup time only for the first handshake.
+        self.last_end = end;
+        self.prior = Some(if initial { end } else { begin });
+        Ok((begin, result.map_err(WatchEnd::Observer)?))
+    }
+}
+
+/// Observe fresh connections for at most 120 seconds. After the first complete
+/// interval, issue a heartbeat on each sampled round. The callback must be
+/// short, never launch UI actions, and never use a heartbeat as consent.
+/// A lock ends observation even when the other peer is still responding.
+pub async fn watch_for_interruption(
+    local: Observer,
+    second: Option<Observer>,
+    mut heartbeat: impl FnMut(),
+) -> WatchEnd {
+    let mut sampler = Sampler::new(local, second);
+    loop {
+        let initial = sampler.prior.is_none();
+        if let Err(end) = sampler.next(Purpose::Monitor).await {
+            return end;
+        }
+        if !initial {
+            heartbeat();
+        }
+    }
 }
 
 /// After pausing automation, observe fresh connections for up to 120 seconds.
@@ -90,25 +181,12 @@ pub async fn wait_for_review(
     second: Option<Observer>,
     mut changed: impl FnMut(Signals),
 ) -> Result<(), WaitError> {
-    let mut pair = Pair(local, second);
-    let start = Tick::now();
-    let deadline = start.monotonic + LIMIT;
+    let mut sampler = Sampler::new(local, second);
     let mut previous = None;
-    let mut last = None;
-    let mut last_end = start;
     let mut clear_since = None;
     loop {
-        let begin = Tick::now();
-        begin.age(&last_end)?;
-        check_time(&begin, &start, last.as_ref())?;
         let initial = previous.is_none();
-        let result = timeout_at(deadline, pair.observe(initial, Purpose::Wait))
-            .await
-            .map_err(|_| WaitError::Timeout)?;
-        let end = Tick::now();
-        check_time(&end, &start, last.as_ref())?;
-        end.age(&begin)?;
-        let signals = result.map_err(WaitError::Observer)?;
+        let (begin, signals) = sampler.next(Purpose::Wait).await?;
         if initial && signals.clear() {
             return Err(WaitError::NoInitialLock);
         }
@@ -124,16 +202,11 @@ pub async fn wait_for_review(
                     return Ok(());
                 }
             } else {
-                clear_since = Some(end.monotonic);
+                clear_since = Some(sampler.last_end.monotonic);
             }
         } else {
             clear_since = None;
         }
-        // Allow SSH setup time only for the initial handshake. Subsequent
-        // rounds include the delay and time spent waiting for the slower peer.
-        last_end = end;
-        last = Some(if initial { end } else { begin });
-        sleep_until(deadline.min(Instant::now() + POLL)).await;
     }
 }
 
@@ -151,12 +224,12 @@ mod tests {
         for (mono, wall) in [(4, 1), (1, 4), (0, 1), (1, 0)] {
             assert_eq!(
                 check_time(&tick(mono, wall), &start, Some(&tick(1, 1))),
-                Err(WaitError::Interrupted)
+                Err(WatchEnd::Interrupted)
             );
         }
         assert_eq!(
             check_time(&tick(1, 120), &start, None),
-            Err(WaitError::Timeout)
+            Err(WatchEnd::Timeout)
         );
     }
 }

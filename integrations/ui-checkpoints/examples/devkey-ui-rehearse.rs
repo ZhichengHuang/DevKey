@@ -1,6 +1,8 @@
 //! A dry run, with no UI access. The optional second observer must already
 //! be a dedicated, independently authenticated screen-watch transport.
-use devkey_ui_checkpoints::{Observer, Run, StepError, WaitError, wait_for_review};
+use devkey_ui_checkpoints::{
+    Observer, Reason, Run, StepError, WaitError, WatchEnd, wait_for_review, watch_for_interruption,
+};
 use serde_json::json;
 use std::process::Stdio;
 use std::{env, process::ExitCode, time::Duration};
@@ -89,14 +91,55 @@ async fn wait(local: Observer, second: Option<Observer>) -> ExitCode {
     ExitCode::from(status)
 }
 
+// The consumer must stop on any missing or invalid record, including a
+// broken stdout pipe. A heartbeat is not a test result.
+async fn monitor(local: Observer, second: Option<Observer>) -> ExitCode {
+    let pair = second.is_some();
+    let mut sequence = 0u32;
+    let end = watch_for_interruption(local, second, || {
+        sequence += 1;
+        println!(
+            "{}",
+            json!({"event":"watching","pair":pair,"sequence":sequence,
+            "uiTested":false,"resumeAllowed":false})
+        );
+    })
+    .await;
+    let (event, side, reason, status) = match end {
+        WatchEnd::Observer(stop) => {
+            let (event, status) = match stop.reason {
+                Reason::Locked | Reason::PreviouslyLocked => ("lockObserved", 2),
+                _ => ("observerFailed", 3),
+            };
+            (event, Some(stop.side), Some(stop.reason), status)
+        }
+        WatchEnd::Interrupted => ("interrupted", None, None, 3),
+        WatchEnd::Timeout => ("timeout", None, None, 4),
+    };
+    println!(
+        "{}",
+        json!({"event":event,"pair":pair,"sequence":sequence+1,
+        "side":side,"reason":reason,"uiTested":false,"resumeAllowed":false})
+    );
+    ExitCode::from(status)
+}
+
+enum Mode {
+    Rehearse,
+    Wait,
+    Monitor,
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let (pair, recovery) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
-        (Some("local"), None) => (false, false),
-        (Some("wait-local"), None) => (false, true),
-        (Some("pair"), None) => (true, false),
-        (Some("wait-pair"), None) => (true, true),
+    let (pair, mode) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
+        (Some("local"), None) => (false, Mode::Rehearse),
+        (Some("wait-local"), None) => (false, Mode::Wait),
+        (Some("pair"), None) => (true, Mode::Rehearse),
+        (Some("wait-pair"), None) => (true, Mode::Wait),
+        (Some("watch-local"), None) => (false, Mode::Monitor),
+        (Some("watch-pair"), None) => (true, Mode::Monitor),
         (Some("--help"), None) => {
             println!(
                 "DevKey · UI 测试暂停演练
@@ -106,6 +149,9 @@ async fn main() -> ExitCode {
 ./devkey-ui-rehearse wait-local  仅等待本机
 ./devkey-ui-rehearse wait-pair   同时等待本机与 devkey-ui-b
 至少一端需明确锁屏。最多等 120 秒，reviewRequired 仅提示本人复核原桌面。
+./devkey-ui-rehearse watch-local  提前观察本机锁屏，逐行输出 JSON
+./devkey-ui-rehearse watch-pair   提前观察两台 Mac，任一端锁屏或断线即报告并结束
+观察最长 120 秒。watching 只表示观察仍在进行。记录中断、超时或退出时须停止后续操作。
 不控制桌面，不输入密码，不解锁或恢复测试。双机模式使用前请核对固定连接和远端命令。"
             );
             return ExitCode::SUCCESS;
@@ -128,8 +174,10 @@ async fn main() -> ExitCode {
     } else {
         None
     };
-    if recovery {
-        return wait(local, second).await;
+    match mode {
+        Mode::Monitor => return monitor(local, second).await,
+        Mode::Wait => return wait(local, second).await,
+        Mode::Rehearse => {}
     }
     let mut run = match Run::start(local, second).await {
         Ok(run) => run,

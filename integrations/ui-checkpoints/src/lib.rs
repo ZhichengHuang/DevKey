@@ -7,11 +7,12 @@
 mod observer;
 mod recovery;
 pub use observer::{Observer, Reason};
-pub use recovery::{Signal, Signals, WaitError, wait_for_review};
+pub use recovery::{Signal, Signals, WaitError, WatchEnd, wait_for_review, watch_for_interruption};
 
 /// The local or second observer that ended a run. Local is the only
 /// observer in a single-host run. A failure on one says nothing about the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Side {
     Local,
     Second,
@@ -36,6 +37,7 @@ pub enum StepError<E> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
     Step,
+    Monitor,
     Wait,
 }
 

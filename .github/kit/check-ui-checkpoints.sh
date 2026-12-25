@@ -13,6 +13,10 @@ for name in both_observers_are_checked_before_and_after_each_action \
   post_check_does_not_confirm_or_replay_the_last_action \
   reject_malformed_stale_and_contradictory_observations \
   timeout_stops_the_pair_and_a_lock_does_not_wait_for_a_stalled_peer \
+  monitor_requires_a_complete_interval_and_reports_either_lock_without_peer_delay \
+  monitor_rejects_gaps_and_invalid_peers_before_any_heartbeat \
+  monitor_stops_at_the_gap_limit_and_cancellation_closes_both_pipes \
+  monitor_never_extends_the_shared_deadline \
   wait_tracks_both_macs_and_resets_after_a_transient_lock \
   wait_handles_one_locked_peer_and_requires_a_real_initial_lock \
   wait_stops_on_lost_coverage_without_falling_back_to_one_mac \
@@ -32,9 +36,10 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local wait-local wait-pair; do
+for command in local pair wait-local wait-pair watch-local watch-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
+"$demo" --help | grep -Fq 'watch-pair'
 python3 -I .github/kit/check-ui-wait.py "$demo"
 status=0
 "$demo" local > "$log" 2>&1 || status=$?

@@ -442,3 +442,109 @@ async fn wait_deadline_is_shared_and_not_extended_by_status_changes() {
     );
     assert_eq!(start.elapsed(), Duration::from_secs(120));
 }
+
+#[tokio::test(start_paused = true)]
+async fn monitor_requires_a_complete_interval_and_reports_either_lock_without_peer_delay() {
+    for (tag, reason, side) in [
+        ("sampledLocked", Reason::Locked, Side::Local),
+        ("past", Reason::PreviouslyLocked, Side::Second),
+    ] {
+        let active = host(&[FIRST, OK, OK, tag]);
+        let delayed = host(&[FIRST, OK, OK, "stall"]);
+        let (a, b) = if side == Side::Local {
+            (active, delayed)
+        } else {
+            (delayed, active)
+        };
+        let start = tokio::time::Instant::now();
+        let mut ticks = Vec::new();
+        let end = watch_for_interruption(a, Some(b), || ticks.push(start.elapsed())).await;
+        assert_eq!(end, WatchEnd::Observer(Stop { side, reason }));
+        assert_eq!(ticks, [Duration::from_millis(500), Duration::from_secs(1)]);
+        assert_eq!(start.elapsed(), Duration::from_millis(1500));
+    }
+    let end = watch_for_interruption(host(&["stall"]), Some(host(&["firstLocked"])), || {
+        panic!("unexpected heartbeat")
+    })
+    .await;
+    assert_eq!(
+        end,
+        WatchEnd::Observer(Stop {
+            side: Side::Second,
+            reason: Reason::Locked
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitor_rejects_gaps_and_invalid_peers_before_any_heartbeat() {
+    for (tags, reason) in [
+        (vec![FIRST, "gapLocked"], Reason::CoverageLost),
+        (vec![FIRST, "end"], Reason::Disconnected),
+        (vec![FIRST, "unsafe"], Reason::InvalidReply),
+        (vec![FIRST, "private"], Reason::InvalidReply),
+        (vec![FIRST, "unknown"], Reason::Unknown),
+        (vec!["firstStale"], Reason::InvalidReply),
+        (vec![FIRST, FIRST], Reason::CoverageLost),
+    ] {
+        let end = watch_for_interruption(host(&[FIRST, OK]), Some(host(&tags)), || {
+            panic!("unexpected heartbeat")
+        })
+        .await;
+        assert_eq!(
+            end,
+            WatchEnd::Observer(Stop {
+                side: Side::Second,
+                reason
+            }),
+            "{tags:?}"
+        );
+    }
+    assert_eq!(
+        watch_for_interruption(host(&[FIRST, OK, "stall"]), None, || {}).await,
+        WatchEnd::Interrupted
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitor_never_extends_the_shared_deadline() {
+    let mut tags = vec![OK; 245];
+    tags[0] = FIRST;
+    let start = tokio::time::Instant::now();
+    let mut beats = 0;
+    let end = watch_for_interruption(host(&tags), Some(host(&tags)), || beats += 1).await;
+    assert_eq!(end, WatchEnd::Timeout);
+    assert_eq!(start.elapsed(), Duration::from_secs(120));
+    assert_eq!(beats, 239);
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitor_stops_at_the_gap_limit_and_cancellation_closes_both_pipes() {
+    let start = tokio::time::Instant::now();
+    let end = watch_for_interruption(host(&[FIRST, "stall"]), Some(host(&[FIRST, OK])), || {
+        panic!("missing coverage")
+    })
+    .await;
+    assert_eq!(end, WatchEnd::Interrupted);
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+
+    let (a, mut peer_a) = observer::pipe();
+    let (b, mut peer_b) = observer::pipe();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(25),
+            watch_for_interruption(a, Some(b), || panic!("handshake incomplete"))
+        )
+        .await
+        .is_err()
+    );
+    for peer in [&mut peer_a, &mut peer_b] {
+        let mut lines = BufReader::new(peer).lines();
+        let first = lines.next_line().await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&first).unwrap()["method"],
+            "initialize"
+        );
+        assert!(lines.next_line().await.unwrap().is_none());
+    }
+}

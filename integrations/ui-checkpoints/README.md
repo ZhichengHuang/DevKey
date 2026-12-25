@@ -17,7 +17,28 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-演练只在显式选择 pair 时请求连接。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 pair、watch-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+
+## 提前观察两台 Mac 的锁屏中断
+
+适合通过屏幕共享测试 B 的 Codex 或其他测试程序。先完成上面的双机空步骤演练。让测试程序在 A 启动下列命令作为**单独的子进程**，从启动起异步逐行接收标准输出。仅本机时用 `watch-local`，不发起 SSH 连接。
+
+```sh
+./devkey-ui-rehearse watch-pair
+```
+
+例如，两个观察进程都已连续采样，B 随后出现短暂锁屏。程序读到下面两行后结束。
+
+```jsonl
+{"event":"watching","pair":true,"sequence":1,"uiTested":false,"resumeAllowed":false}
+{"event":"lockObserved","pair":true,"sequence":2,"side":"second","reason":"previouslyLocked","uiTested":false,"resumeAllowed":false}
+```
+
+- 两端并行查询，第一次完整采样间隔通过后才发第一行 watching。此后每轮结束约半秒再查。pair 必须与选择的模式一致，sequence 从 1 开始逐行加 1。watching 仅表示观察仍在进行，不代表原窗口、焦点或共享连接正常。不要据此恢复测试。
+- 任一端报告锁屏，立即发出 lockObserved（退出码 2）。side 为 local 或 second，分别代表 A 或 B。reason 为 locked 或 previouslyLocked。若两台同时中断，只报告先收到的一端，另行复查两台。若进入观察时已锁屏，可直接收到结束事件。
+- 观察失败为 observerFailed，连接或采样间隔异常也可能报 interrupted（退出码 3）。两端共用 120 秒总期限，含启动，超时为 timeout（退出码 4）。全局中断和超时的 side 与 reason 为空。参数或启动错误可能直接退出。**任何退出都要停止后续操作**。
+- 测试程序必须自行停掉输入、录屏和截图，保留最后已确认的步骤。设置独立时限，建议启动后 15 秒仍无记录、后续 2 秒未收到下一条、事件异常、序号不连续、管道中断或退出时立即暂停。不要积压输出或把退出码当成通过测试的条件。命令无法暂停其他进程。希望在每一步前后主动检查的 Rust 程序可直接使用下文的 Run。
+- 首次只做观察，先关掉所有输入和录制。观察到 watching 后依次用不同轮次测试只锁 B、只锁 A 和断开 B 的观察连接。暂停后重新核对两台的状态。仍有机器锁屏时按下节等候本人认证，短暂锁屏后也要检查原桌面及上一步结果。
 
 ## 暂停后同时等候两台 Mac
 

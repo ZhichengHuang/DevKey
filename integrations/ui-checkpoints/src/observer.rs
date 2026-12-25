@@ -17,7 +17,8 @@ use tokio::{
 const PROTOCOL: &str = "2025-06-18";
 const MAX_LINE: u64 = 4096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Reason {
     Locked,
     PreviouslyLocked,
@@ -100,15 +101,17 @@ impl Output {
             "noLockSignal" => Signal::NoLockSignal,
             _ => return Err(InvalidReply),
         };
-        // During a step a lock is immediately terminal, even if the other
-        // observer stalls. During a wait require uninterrupted coverage on
-        // both sides, including while the desktop stays locked.
-        if purpose == Purpose::Step {
-            match signal {
-                Signal::Locked => return Err(Locked),
-                Signal::PreviouslyLocked => return Err(PreviouslyLocked),
-                Signal::NoLockSignal => {}
-            }
+        // Preserve the step API's conservative stop on any suspected lock.
+        // The monitor reports a lock only for a valid observation interval.
+        let lock = match signal {
+            Signal::Locked => Some(Locked),
+            Signal::PreviouslyLocked => Some(PreviouslyLocked),
+            Signal::NoLockSignal => None,
+        };
+        if purpose == Purpose::Step
+            && let Some(reason) = lock
+        {
+            return Err(reason);
         }
         let expected = if initial { "firstCheck" } else { "sampled" };
         if snap.interval != expected {
@@ -116,6 +119,11 @@ impl Output {
         }
         if initial && snap.lock_observed {
             return Err(InvalidReply);
+        }
+        if purpose == Purpose::Monitor
+            && let Some(reason) = lock
+        {
+            return Err(reason);
         }
         Ok(signal)
     }

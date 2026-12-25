@@ -1,13 +1,15 @@
-"""Test the built wait-local CLI in a private directory with a synthetic observer.
+"""Test the built wait-local and watch-local commands in a private directory with a synthetic observer.
 Never connect to a network, inspect a real desktop, or invoke the SSH mode.
 """
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def serve():
@@ -26,15 +28,32 @@ def serve():
             assert request["method"] == "tools/call"
             assert request["params"] == dict(name="get_screen_status", arguments={})
             first = count == 0
-            locked = first and case != "clear"
+            locked = first and case in {"gap", "bad", "stable"}
+            if case.startswith("watch-") and count == 2:
+                if case == "watch-bad":
+                    print("INVALID_PRIVATE_REPLY", flush=True)
+                    return
+                if case == "watch-eof":
+                    return
+                if case == "watch-lock":
+                    # Prove the first heartbeat reached a pipe reader before
+                    # the observer can respond to the next query.
+                    gate = Path(__file__).with_name("read")
+                    for _ in range(100):
+                        if gate.exists():
+                            break
+                        time.sleep(0.01)
+                    assert gate.exists()
+                    locked = True
             interval = "firstCheck" if first else "sampled"
             if not first and case == "gap":
                 interval = "interrupted"
             if not first and case == "bad":
                 print("INVALID_PRIVATE_REPLY", flush=True)
                 return
+            observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
             snap = dict(screen="locked" if locked else "noLockSignal", interval=interval,
-                        lockObserved=count == 1, uiTested=False, resumeAllowed=False)
+                        lockObserved=observed, uiTested=False, resumeAllowed=False)
             result = dict(isError=False, structuredContent=snap, content=[
                 dict(type="text", text=json.dumps(snap))
             ])
@@ -67,6 +86,33 @@ def check(root, exe):
         assert events == [dict(event="observing", local=value, second=None, **flags)
                           for value in expected]
     print("Verified wait-local CLI with lock clearance, no initial lock, coverage loss and malformed input.")
+
+    for case, status, event, reason in [
+        ("stable", 2, "lockObserved", "locked"),
+        ("watch-lock", 2, "lockObserved", "locked"),
+        ("watch-past", 2, "lockObserved", "previouslyLocked"),
+        ("watch-bad", 3, "observerFailed", "invalidReply"),
+        ("watch-eof", 3, "observerFailed", "disconnected"),
+    ]:
+        (root / "case").write_text(case)
+        with subprocess.Popen([program, "watch-local"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env={**os.environ, "DEVKEY_WAIT_CANARY": "private"},
+                              bufsize=0) as child:
+            try:
+                if case != "stable":
+                    assert select.select([child.stdout], [], [], 8)[0], "missing heartbeat"
+                    beat = child.stdout.readline(256)
+                    assert json.loads(beat) == dict(event="watching", sequence=1, pair=False, **flags)
+                    if case == "watch-lock":
+                        (root / "read").touch()
+                out, err = child.communicate(timeout=8)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        assert child.returncode == status and not err, (case, child.returncode)
+        assert json.loads(out) == dict(event=event, sequence=1 if case == "stable" else 2,
+                                       pair=False, side="local", reason=reason, **flags)
+    print("Verified watch-local CLI heartbeat delivery, initial and transient locks, invalid replies and EOF.")
 
 
 if Path(__file__).name == "devkey-lock-check":
