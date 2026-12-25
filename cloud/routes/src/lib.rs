@@ -13,6 +13,7 @@ pub enum Provider {
     Gemini,
     Elevenlabs,
     Ark,
+    Fish,
 }
 
 pub const MAX_TOKEN: usize = 8192;
@@ -28,6 +29,7 @@ impl Provider {
             Self::Gemini,
             Self::Elevenlabs,
             Self::Ark,
+            Self::Fish,
         ]
         .into_iter()
         .find(|p| p.name() == value)
@@ -42,15 +44,17 @@ impl Provider {
             Self::Gemini => "gemini",
             Self::Elevenlabs => "elevenlabs",
             Self::Ark => "ark",
+            Self::Fish => "fish",
         }
     }
     pub fn audience(self, host: &str) -> String {
-        let version = match self {
-            Self::Gemini => "v1beta",
-            Self::Ark => "api/v3",
-            _ => "v1",
+        let path = match self {
+            Self::Gemini => "v1beta/models",
+            Self::Ark => "api/v3/models",
+            Self::Fish => "model",
+            _ => "v1/models",
         };
-        format!("https://{host}/{}/{version}/models", self.name())
+        format!("https://{host}/{}/{path}", self.name())
     }
     pub fn endpoint(self) -> &'static str {
         match self {
@@ -60,6 +64,7 @@ impl Provider {
             Self::Deepseek => "https://api.deepseek.com/v1/models",
             Self::Openrouter => "https://openrouter.ai/api/v1/models",
             Self::Elevenlabs => "https://api.elevenlabs.io/v1/models",
+            Self::Fish => "https://api.fish.audio/model",
             Self::Ark => "https://ark.cn-beijing.volces.com/api/v3/models",
             Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/models",
         }
@@ -74,6 +79,7 @@ impl Provider {
             Self::Gemini => "GEMINI_API_KEY",
             Self::Elevenlabs => "ELEVENLABS_API_KEY",
             Self::Ark => "ARK_API_KEY",
+            Self::Fish => "FISH_AUDIO_KEY",
         }
     }
     pub fn model_limit(self) -> usize {

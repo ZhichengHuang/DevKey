@@ -18,16 +18,16 @@ def inspect(tool, *args, data=None, command="inspect"):
     return json.loads(result.stdout)
 
 
-for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini", "elevenlabs", "ark"]:
+for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini", "elevenlabs", "ark", "fish"]:
     host = "catalog.example.org"
     item = inspect("grant", data={
         "site": "https://accounts.example.org", "owner": "A"*43,
         "target": dict(gateway=host, environment="demo", provider=name, issuer=issuer),
     })
-    version = {"gemini": "v1beta", "ark": "api/v3"}.get(name, "v1")
-    assert item["audience"] == f"https://{host}/{name}/{version}/models"
+    path = {"gemini": "v1beta/models", "ark": "api/v3/models", "fish": "model"}.get(name, "v1/models")
+    assert item["audience"] == f"https://{host}/{name}/{path}"
     assert item["method"] == "GET" and item["origin"] == "test" and item["maxSeconds"] == 60
-    if name in ("gemini", "anthropic", "elevenlabs", "ark"):
+    if name in ("gemini", "anthropic", "elevenlabs", "ark", "fish"):
         profile = dict(site="https://accounts.example.org", owner="A"*43,
                        target=dict(gateway=host, environment="demo", provider=name, issuer=issuer))
         denied = subprocess.run([root / "devkey-grant", "inspect-text", "sample", "32"],
@@ -53,7 +53,7 @@ for name in ["openai", "anthropic", "xai", "deepseek", "openrouter", "gemini", "
     assert chat["audience"] == f"https://stream.example.org/{name}/v1/chat/completions"
     assert chat["method"] == "POST" and chat["mayBill"] and chat["maxTokens"] == 64
     assert chat["model"] == model and chat["issuer"] == issuer
-print("Verified eight catalog and four stream targets offline with both CLI binaries.")
+print("Verified nine catalog and four stream targets offline with both CLI binaries.")
 
 
 for role in ("account", "gateway"):

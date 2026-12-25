@@ -90,11 +90,11 @@ async function run(scenario,windowRead=false){
   const upstream={
     openai:"https://api.openai.com/v1/models",anthropic:"https://api.anthropic.com/v1/models",
     deepseek:"https://api.deepseek.com/v1/models",xai:"https://api.x.ai/v1/models",
-    gemini:"https://generativelanguage.googleapis.com/v1beta/models",ark:"https://ark.cn-beijing.volces.com/api/v3/models",elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models"
+    gemini:"https://generativelanguage.googleapis.com/v1beta/models",fish:"https://api.fish.audio/model",ark:"https://ark.cn-beijing.volces.com/api/v3/models",elevenlabs:"https://api.elevenlabs.io/v1/models",openrouter:"https://openrouter.ai/api/v1/models"
   }[provider];
   const slot="DEVKEY_"+provider.toUpperCase()+"_TEST_SLOT_1";
   const target={gateway:"catalog.example.org",environment:"demo",provider,issuer:issuer.publicKey.export({format:"jwk"}).x};
-  const audience="https://"+target.gateway+"/"+provider+(gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
+  const audience="https://"+target.gateway+"/"+provider+(provider==="fish"?"/model":gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
   let windowTest,observedAt;
@@ -137,7 +137,10 @@ async function run(scenario,windowRead=false){
         calls++;
         if(inFlight)assert.equal((await phonePost("logout",{})).signed_out,true);
         const id=provider==="openrouter"?"org/sample-v1:free":"sample-v1";
-        const page=eleven?[{model_id:id,description:secret}]:gemini?{models:[{name:"models/"+id}],nextPageToken:secret}:{data:[{id,extra:secret}]};
+        const page=provider==="fish"?{items:[
+          {_id:id,visibility:"public",samples:[{audio:secret}],author:{_id:secret}},
+          {_id:"hidden",visibility:"private"},{_id:"shared",visibility:"unlist"}
+        ]}:eleven?[{model_id:id,description:secret}]:gemini?{models:[{name:"models/"+id}],nextPageToken:secret}:{data:[{id,extra:secret}]};
         if(scenario==="recover-mcp-read"||wag){
           page.data=Array.from({length:55},(_,i)=>({id:"sample-v"+(100+i),extra:secret}));
         }
@@ -492,4 +495,4 @@ if(repeat||mode==="--window"){
   (async()=>{for(const name of ["mcp-http","mcp-oauth","mcp-wag","normal","ack","pending","token","read","deny","mcp-read","mcp-denied","mcp-withdraw","mcp-lost","mcp-drop","mcp-swap"])await run("recover-"+name)})()
     .catch(e=>{console.error(e);process.exitCode=1});
 }else (async()=>{for(const scenario of live?["withdraw","in-flight","ticket","sessions","deny","logout","device","account",
-    "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini","provider-elevenlabs","provider-ark"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});
+    "provider-anthropic","provider-xai","provider-deepseek","provider-openrouter","provider-gemini","provider-elevenlabs","provider-ark","provider-fish"]:["snapshot"])await run(scenario)})().catch(e=>{console.error(e);process.exitCode=1});

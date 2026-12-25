@@ -69,14 +69,14 @@ jobs:
           cargo build --locked --manifest-path deploy/pools/Cargo.toml --target-dir "$RUNNER_TEMP/pools"
       - name: Verify one-shot scoped streams with the pinned ShipKey signer and local workerd
         run: node checks/shipkey-reviewed.cjs route-reference "$RUNNER_TEMP/isolated/edge"
-      - name: Compare grant verification for eight providers
+      - name: Compare grant verification for nine providers
         run: python3 -I checks/shipkey-issuer.py upstream cloud "$RUNNER_TEMP/isolated/edge"
       - name: Compare model routes, streams and realtime text
         run: |
           set -euo pipefail
           worker="$RUNNER_TEMP/isolated/edge"
           node checks/shipkey-edge.cjs upstream "$worker"
-          for mode in --providers --ark --elevenlabs --stream --stream-providers --realtime; do
+          for mode in --providers --fish --ark --elevenlabs --stream --stream-providers --realtime; do
             node checks/shipkey-edge.cjs upstream "$worker" "$mode"
           done
       - name: Compare pool selection and cooldown decisions

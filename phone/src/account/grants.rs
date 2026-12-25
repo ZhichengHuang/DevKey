@@ -696,7 +696,12 @@ impl Panel {
                 if let Some(g)=&c.generation{
                     return format!("计费生成 · 仅一次\n申请 {}\n核对码 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.audience(),c.target.environment,g.model,g.max_tokens,c.owner,c.device,c.target.issuer,seconds.get())
                 }
-                format!("模型列表 · 测试池\n授权编号 cg-{}\n核对码 {}\n{}\n环境 {}\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.target.audience(),c.target.environment,c.owner,c.device,c.target.issuer,seconds.get())
+                let scope = if c.target.provider == "fish" {
+                    "Fish Audio 公开语音模型编号"
+                } else {
+                    "模型列表"
+                };
+                format!("{scope} · 测试池\n授权编号 cg-{}\n核对码 {}\n{}\n环境 {}\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.target.audience(),c.target.environment,c.owner,c.device,c.target.issuer,seconds.get())
             }))
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()).map(|g|format!("待发送的用户文本（仅供核对）\n{}",g.text)).unwrap_or_default())))
             .child(text(move||if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
@@ -919,6 +924,18 @@ mod tests {
     mod recent;
     mod unclaimed;
 
+    #[test]
+    fn fish_catalog_review_binds_public_ids_to_the_singular_route() {
+        let mut c = claim();
+        c.target.provider = "fish".into();
+        assert_eq!(c.audience(), "https://catalog.example.org/fish/model");
+        for approve in [false, true] {
+            let decision = review_and_sign(c.clone(), approve);
+            assert_eq!(decision.claim.generation, None);
+            assert_eq!(decision.approve, approve);
+        }
+    }
+
     fn review_and_sign(c: Claim, approve: bool) -> Decision {
         review_with_pin(c, approve, None)
     }
@@ -975,6 +992,11 @@ mod tests {
             expected.is_some()
         );
         let displayed = app.screen().texts().join("\n");
+        if c.target.provider == "fish" {
+            assert!(displayed.contains("Fish Audio 公开语音模型编号 · 测试池"));
+            assert!(displayed.contains("无生成或 Mac 管理权限"));
+            assert!(!app.shows("已核对，批准一次计费生成"));
+        }
         for field in [
             c.code(SITE),
             c.ticket.clone(),

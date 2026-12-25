@@ -365,3 +365,77 @@ fn ark_catalog_binds_region_path_and_filters_provider_metadata() {
         assert!(read(&serde_json::to_vec(&invalid).unwrap()).is_none());
     }
 }
+
+#[test]
+fn fish_grant_only_matches_the_fixed_voice_catalog() {
+    let route = route("fish");
+    let p = route.provider();
+    assert_eq!(p, Provider::Fish);
+    assert_eq!(p.endpoint(), "https://api.fish.audio/model");
+    assert_eq!(p.secret(), "FISH_AUDIO_KEY");
+    assert_eq!(serde_json::to_value(p).unwrap(), json!("fish"));
+    assert_eq!(p.audience(HOST), "https://catalog.example.com/fish/model");
+    assert!(route.matches(&p.audience(HOST)));
+    for other in [
+        "model/",
+        "model?self_only=true",
+        "model/example",
+        "model?page_number=2",
+        "v1/models",
+        "v1/tts",
+        "v1/asr",
+    ] {
+        assert!(!route.matches(&format!("https://{HOST}/fish/{other}")));
+    }
+    assert!(devkey_edge::phone::resource("demo", p, HOST).is_none());
+    assert!(
+        p.catalog_credential(None, Some("sk1.example.test"), None)
+            .is_none()
+    );
+    assert!(
+        p.catalog_credential(None, None, Some("sk1.example.test"))
+            .is_none()
+    );
+}
+
+#[test]
+fn fish_filters_private_unlisted_samples_and_author_metadata_before_returning_ids() {
+    let read = |page: serde_json::Value| {
+        devkey_edge::filter_for(Provider::Fish, &serde_json::to_vec(&page).unwrap(), KEY)
+            .map(|v| serde_json::to_value(v).unwrap())
+    };
+    let public = json!({"_id":"abc123","visibility":"public","title":KEY,"samples":[{"audio":KEY}],"author":{"_id":KEY}});
+    let private = json!({"_id":"hidden","visibility":"private"});
+    let unlisted = json!({"_id":"shared","visibility":"unlist"});
+    assert_eq!(
+        read(json!({"items":[private,public,unlisted],"total":600,"next":KEY})),
+        Some(json!({"data":[{"id":"abc123"}]}))
+    );
+    assert_eq!(
+        read(json!({"items":[private,unlisted]})),
+        Some(json!({"data":[]}))
+    );
+    assert!(read(json!({"items":vec![private;513]})).is_none());
+    for page in [
+        json!({"data":[{"id":"sample"}]}),
+        json!([[public]]),
+        json!({"items":[["abc123","public"]]}),
+        json!({"items":[public,{"_id":"ambiguous"}]}),
+        json!({"items":[public,{"visibility":"public","id":"ambiguous"}]}),
+        json!({"items":[{"_id":"abc","visibility":"PUBLIC"}]}),
+        json!({"items":[{"_id":"abc","visibility":true}]}),
+        json!({"items":[{"_id":"sk-secret","visibility":"public"}]}),
+        json!({"items":[{"_id":KEY,"visibility":"public"}]}),
+        json!({"items":[{"_id":"unsafe/path","visibility":"public"}]}),
+    ] {
+        assert!(read(page).is_none());
+    }
+    assert!(
+        devkey_edge::filter_for(
+            Provider::Fish,
+            br#"{"items":[{"_id":"sample","visibility":"private","visibility":"public"}]}"#,
+            KEY
+        )
+        .is_none()
+    );
+}

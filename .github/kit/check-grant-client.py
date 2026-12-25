@@ -202,6 +202,7 @@ with tempfile.TemporaryDirectory() as scratch:
         "anthropic": "https://api.anthropic.com/v1/models",
         "xai": "https://api.x.ai/v1/models",
         "deepseek": "https://api.deepseek.com/v1/models",
+        "fish": "https://api.fish.audio/model",
         "ark": "https://ark.cn-beijing.volces.com/api/v3/models",
         "elevenlabs": "https://api.elevenlabs.io/v1/models",
         "openrouter": "https://openrouter.ai/api/v1/models",
@@ -209,8 +210,8 @@ with tempfile.TemporaryDirectory() as scratch:
     }.items():
         value = dict(profile, target=dict(profile["target"], provider=provider))
         report = json.loads(run("inspect", data=value))
-        version = {"gemini": "v1beta", "ark": "api/v3"}.get(provider, "v1")
-        audience = f"https://catalog.example.org/{provider}/{version}/models"
+        path = {"gemini": "v1beta/models", "ark": "api/v3/models", "fish": "model"}.get(provider, "v1/models")
+        audience = f"https://catalog.example.org/{provider}/{path}"
         no_key = root / provider
         no_key.mkdir(mode=0o700)
         profile_file = no_key / "client.json"
@@ -358,12 +359,12 @@ with tempfile.TemporaryDirectory() as scratch:
     key.rename(root / "original")
     run("status",client,fail=True)
     assert run("inspect", client) == run("inspect", data=profile)
-    print("Verified offline routing inspection for eight providers without device key access.")
+    print("Verified offline routing inspection for nine providers without device key access.")
     run("gateway", client)
     run("gateway", "unknown", client, fail=True)
     run("gateway", "check", client, "https://canary.example.org", fail=True)
     run("read", client, "--canary", fail=True)
-    print("Verified eight configured routes with no claims of live access or returned credentials.")
+    print("Verified nine configured routes with no claims of live access or returned credentials.")
     key.symlink_to(root / "original")
     run("public", client, fail=True)
 print("Verified private grant files, pinned enrollment, disabled account and irreversible device revocation.")

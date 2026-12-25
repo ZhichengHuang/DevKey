@@ -343,6 +343,7 @@ async fn upstream(
                 | Provider::Xai
                 | Provider::Deepseek
                 | Provider::Openrouter
+                | Provider::Fish
                 | Provider::Ark => {
                     headers.set("authorization", &Zeroizing::new(format!("Bearer {key}")))?
                 }

@@ -208,6 +208,27 @@ struct ElevenModel {
     model_id: String,
 }
 
+// Fish Audio GET /model can include author details, sample links and
+// non-public entries. Require explicit visibility and expose public IDs only.
+#[derive(Deserialize)]
+struct FishPage {
+    #[serde(deserialize_with = "bounded")]
+    items: Vec<FishModel>,
+}
+#[derive(Deserialize)]
+struct FishModel {
+    #[serde(rename = "_id")]
+    id: String,
+    visibility: Visibility,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Visibility {
+    Public,
+    Private,
+    Unlist,
+}
+
 pub fn filter_for(provider: Provider, bytes: &[u8], key: &str) -> Option<Page> {
     if !valid_key(key) {
         return None;
@@ -219,7 +240,17 @@ fn filter_page(provider: Provider, bytes: &[u8], key: Option<&str>) -> Option<Pa
     if bytes.len() > body_limit(provider) {
         return None;
     }
-    let data = if provider == Provider::Elevenlabs {
+    let data = if provider == Provider::Fish {
+        let Object(page): Object<FishPage> = serde_json::from_slice(bytes).ok()?;
+        if page.items.len() > provider.model_limit() {
+            return None;
+        }
+        page.items
+            .into_iter()
+            .filter(|m| matches!(m.visibility, Visibility::Public))
+            .map(|m| Model { id: m.id })
+            .collect()
+    } else if provider == Provider::Elevenlabs {
         let ElevenPage(models) = serde_json::from_slice(bytes).ok()?;
         models
             .into_iter()

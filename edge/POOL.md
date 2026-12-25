@@ -34,7 +34,7 @@ wrangler deploy --dry-run --config wrangler.pool.example.toml
 ```
 
 1. 在隔离机器上按源码 deploy/pools/README.md 用 devkey-pools verify 核验信封和最低版本时间。按受信的独立发布记录核实公钥、时间、成员、账号、使用条款和来源。不要将信封、真实密钥或私钥提交到仓库。工具不会代为签发或记住最新版本。
-2. 信封不超过 128 KiB。at 为 Unix 毫秒，不能在未来，距今必须小于 24 小时。每份文档最多四个池，服务商只允许 openai、anthropic、xai、deepseek、openrouter、gemini、elevenlabs 或 ark，来源为 prod 或 test。一个组合只能有一池。当前池最多 8 名成员，所有成员都必须使用自己的专用绑定名。整个文档不允许重复绑定名，不接受未知字段。
+2. 信封不超过 128 KiB。at 为 Unix 毫秒，不能在未来，距今必须小于 24 小时。每份文档最多四个池，服务商只允许 openai、anthropic、xai、deepseek、openrouter、gemini、elevenlabs、ark 或 fish，来源为 prod 或 test。一个组合只能有一池。当前池最多 8 名成员，所有成员都必须使用自己的专用绑定名。整个文档不允许重复绑定名，不接受未知字段。
 3. 对应的 Secret 名只能为 `DEVKEY_<大写服务商>_<大写来源>_SLOT_<1至8>`。即使成员已暂停也会检查名称。例如 `DEVKEY_ANTHROPIC_TEST_SLOT_2` 只能在 anthropic 的 test 池中使用。绑定名无法证明凭据真实归属，必须由管理员独立核实。每次切换配置都要复核名称和绑定，切勿将同一密钥放入不同来源。
 4. 对核实后的原始信封文件运行 `shasum -a 256 "$SIGNED_FILE"`，将小写摘要固定到 POOL_DOCUMENT_SHA256。把同一文件逐字节写入独立 POOL_STORE 的 pools 键。不能重排 JSON、增减换行或改用解码后的正文。摘要不符时整个实例拒绝服务，避免直接信任 KV 中的替换版本。
 5. 按 README.md 配置另一个独立 KV 中的 revoked 快照。池配置与令牌撤销分别核验。KV 最终一致，任何线上撤销时延都需要实测。

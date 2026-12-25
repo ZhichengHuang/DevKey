@@ -755,6 +755,7 @@ mod tests {
             Provider::Gemini,
             Provider::Elevenlabs,
             Provider::Ark,
+            Provider::Fish,
         ] {
             assert!(models(provider, page).is_err());
         }
@@ -1142,6 +1143,7 @@ mod tests {
             Ok(
                 "provider-elevenlabs"
                 | "provider-ark"
+                | "provider-fish"
                 | "provider-xai"
                 | "provider-deepseek"
                 | "provider-anthropic"

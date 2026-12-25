@@ -16,8 +16,11 @@
 | gemini | GET /gemini/v1beta/models | Bearer | GEMINI_API_KEY 用于 https://generativelanguage.googleapis.com/v1beta/models |
 | ark | GET /ark/api/v3/models | Authorization 中的 Bearer 令牌 | ARK_API_KEY 用于 https://ark.cn-beijing.volces.com/api/v3/models |
 | elevenlabs | GET /elevenlabs/v1/models | xi-api-key 或 Authorization 中的 Bearer 令牌，二选一 | ELEVENLABS_API_KEY 用于 https://api.elevenlabs.io/v1/models |
+| fish | GET /fish/model | Bearer | FISH_AUDIO_KEY 用于 https://api.fish.audio/model |
 
-八条路径也用于静态池、D1 池和账号实时审批。每个实例只启用表中一行，池模式使用专用槽位。DevKey 客户端用 Authorization 头，Gemini 的 x-goog-api-key 仅由网关向上游添加。独立 P-256 单次读取模式仍限 OpenAI 和 Anthropic。新增服务商不会启用付费生成。
+九条路径也用于静态池、D1 池和账号实时审批。每个实例只启用表中一行，池模式使用专用槽位。DevKey 客户端用 Authorization 头，Gemini 的 x-goog-api-key 仅由网关向上游添加。独立 P-256 单次读取模式仍限 OpenAI 和 Anthropic。新增服务商不会启用付费生成。
+
+Fish Audio 只读取语音模型目录第一页，使用单数路径 `/fish/model`，不接受查询参数。仅返回 items 内明确标为 public 的 _id，输出格式为 data 数组中的 id。省略 private、unlist、作者、样本、标题和总数。缺失或未知的可见性、缺少 _id、超过 512 项会拒绝整页。若没有公开条目，可返回空列表。此入口不接受上传、删除、语音合成或转写。单密钥模式使用与 ShipKey 同名的 `FISH_AUDIO_KEY`，密钥池模式使用专属槽位。真实账号尚未联调。
 
 火山方舟 Ark 只请求北京区域的模型列表，读取 data 数组中的 id。入口不接受区域覆盖、模型详情、生成或向量请求。其他区域请保持关闭。仅用隔离服务模拟验证了请求与过滤，部署前需核对当前区域的接口、权限和实际响应格式。
 

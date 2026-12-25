@@ -396,6 +396,7 @@ mod tests {
             "gemini",
             "elevenlabs",
             "ark",
+            "fish",
             "xai",
             "deepseek",
             "openrouter",

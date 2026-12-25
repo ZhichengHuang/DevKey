@@ -584,18 +584,20 @@ mod tests {
             "gemini",
             "elevenlabs",
             "ark",
+            "fish",
             "openrouter",
         ] {
             c.target.provider = name.into();
-            let version = match name {
-                "gemini" => "v1beta",
-                "ark" => "api/v3",
-                _ => "v1",
+            let path = match name {
+                "gemini" => "v1beta/models",
+                "ark" => "api/v3/models",
+                "fish" => "model",
+                _ => "v1/models",
             };
             assert!(resources.insert(c.target.resource(ORIGIN)));
             assert_eq!(
                 c.target.audience(),
-                format!("https://models.example.com/{name}/{version}/models")
+                format!("https://models.example.com/{name}/{path}")
             );
             assert!(token(ORIGIN, &c, &k, 1000, 1060).is_some());
         }

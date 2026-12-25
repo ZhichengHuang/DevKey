@@ -18,6 +18,9 @@
 | gemini | /gemini/v1beta/models | `["models/sample-v1"]` |
 | ark | /ark/api/v3/models | `["example-model-001"]` |
 | elevenlabs | /elevenlabs/v1/models | `["eleven_multilingual_v2"]` |
+| fish | /fish/model | `["sample-v1"]` |
+
+选择 Fish Audio 时，账号服务配置 `GRANT_PROVIDER = "fish"`，网关和私有状态服务设置 `PROVIDER = "fish"`。在隔离测试池使用 `DEVKEY_FISH_TEST_SLOT_1`。仅在网关绑定服务商密钥。请在客户端与 iPhone 核对 `GET /fish/model`。确认手机显示「Fish Audio 公开语音模型编号 · 测试池」。只能读取第一页的公开语音模型编号，不提供样本、私有声音、生成、转写或管理操作。表中编号为示例。操作前先核对[适用条件与模拟结果](../../docs/edge-compatibility.md#fish-audio-公开语音模型)。
 
 选择火山方舟 Ark 时，使用网关专用测试绑定 `DEVKEY_ARK_TEST_SLOT_1`。账号服务配置 `GRANT_PROVIDER = "ark"`，网关和私有状态服务分别设置 `PROVIDER = "ark"`。客户端和 iPhone 核对网关域名以及 `GET /ark/api/v3/models`。上游固定到北京区域，表中 ID 为虚构示例。仅支持模型列表。没有验证真实服务商连通性、权限或费用，详见[隔离测试](../../docs/edge-compatibility.md#火山方舟-ark-模型列表)。
 

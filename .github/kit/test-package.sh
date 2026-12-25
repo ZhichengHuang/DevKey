@@ -260,6 +260,7 @@ PYTHON
       inbox::tests::sealed_review_binds_site_row_target_and_key \
       inbox::tests::review_storage_hides_length_and_plain_hash \
       account::grants::saved::tests::bounded_slots_reject_session_owner_scope_and_time_changes \
+      account::grants::tests::fish_catalog_review_binds_public_ids_to_the_singular_route \
       account::grants::tests::unclaimed::paid_unclaimed_paging_and_background_never_send_decisions \
       account::grants::tests::unclaimed::paid_receipt_recovery_has_no_prompt_or_fabricated_code_and_only_uses_stream_status \
       account::grants::tests::unclaimed::opening_an_unclaimed_receipt_is_offline_and_withdrawal_needs_two_taps \
@@ -280,6 +281,8 @@ PYTHON
       read::tests::paid_client_rejects_tokens_swaps_and_extra_fields \
       grants::tests::catalog_routes_have_distinct_scoped_approvals \
       catalog_only_presets_are_fixed_and_separate_from_phone_proofs \
+      fish_grant_only_matches_the_fixed_voice_catalog \
+      fish_filters_private_unlisted_samples_and_author_metadata_before_returning_ids \
       ark_catalog_binds_region_path_and_filters_provider_metadata \
       elevenlabs_accepts_one_grant_and_only_for_its_own_catalog \
       elevenlabs_accepts_bounded_object_arrays_and_only_returns_ids \
@@ -524,7 +527,7 @@ PYTHON
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs") | tee "$work/live-status.log"
     grep -Fxq 'Verified 140 live account pool requests, 184 private checks and 36 single forwards.' "$work/live-status.log"
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs" --providers) | tee "$work/provider-status.log"
-    grep -Fxq 'Verified 492 live account pool requests, 600 private checks and 132 single forwards.' "$work/provider-status.log"
+    grep -Fxq 'Verified 574 live account pool requests, 700 private checks and 154 single forwards.' "$work/provider-status.log"
     for check in live::tests::live_bindings_are_test_only_and_site_specific \
         live::tests::live_checks_require_exact_signed_scope_deadline_and_fresh_challenge; do
       grep -Fxq "test $check ... ok" "$work/tests.log"
@@ -593,7 +596,7 @@ PYTHON
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --live | tee "$work/live-client.log"
     grep -Fxq 'Verified Native Shell recovery and confirmed withdrawal with local D1.' "$work/live-client.log"
-    for scenario in ticket sessions deny withdraw logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini provider-elevenlabs provider-ark; do
+    for scenario in ticket sessions deny withdraw logout device account in-flight provider-anthropic provider-xai provider-deepseek provider-openrouter provider-gemini provider-elevenlabs provider-ark provider-fish; do
       grep -Fxq "Verified Native Shell and Rust live grant case: $scenario" "$work/live-client.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" | tee "$work/grant-client.log"

@@ -34,4 +34,4 @@ wrangler deploy --dry-run --config "$GATEWAY_CONFIG"
 
 ## 复测
 
-已校验来源的网关包中使用 Node 24 及 miniflare@5.20261208.1，按 README.md 设置 NODE_PATH 后执行 `node check-live.cjs`。脚本隔离运行两个 Worker，用临时 D1 表和模拟服务商，对两种池及两种服务商执行 140 次网关请求。覆盖延迟、错站、旧回复、缺失索引及服务商处理期间撤销。另用有效的内部查询逐一附加四种不应出现的服务商凭据头，检查状态服务拒绝并且不返回有效回执。这些直接探测单独计数。另运行 `node check-live.cjs --providers` 验证 xAI、DeepSeek、OpenRouter、Gemini、ElevenLabs 和火山方舟 Ark 两种池共 492 次请求，覆盖固定上游地址、凭据头、跨服务商票据、回显密钥和错误结构。尚需 Cloudflare 实际绑定、真实 iPhone、跨地区时延和服务商计费验证。
+已校验来源的网关包中使用 Node 24 及 miniflare@5.20261208.1，按 README.md 设置 NODE_PATH 后执行 `node check-live.cjs`。脚本隔离运行两个 Worker，用临时 D1 表和模拟服务商，对两种池及两种服务商执行 140 次网关请求。覆盖延迟、错站、旧回复、缺失索引及服务商处理期间撤销。另用有效的内部查询逐一附加四种不应出现的服务商凭据头，检查状态服务拒绝并且不返回有效回执。这些直接探测单独计数。另运行 `node check-live.cjs --providers` 验证 xAI、DeepSeek、OpenRouter、Gemini、ElevenLabs、火山方舟 Ark 和 Fish Audio 两种池共 574 次请求，覆盖固定上游地址、凭据头、跨服务商票据、回显密钥和错误结构。尚需 Cloudflare 实际绑定、真实 iPhone、跨地区时延和服务商计费验证。
