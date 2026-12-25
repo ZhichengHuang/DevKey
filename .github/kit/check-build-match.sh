@@ -12,6 +12,15 @@ sleep() {
   test "$1" = 30
   case "$scenario" in
     delayed) test "$polls" = 0 ;;
+    slow-mac|overdue)
+      # Advance the shell clock instead of actually occupying a runner.
+      case "$polls" in
+        0) SECONDS=$((SECONDS + 14 * 60)) ;;
+        1) SECONDS=$((SECONDS + 9 * 60)) ;;
+        2) test "$scenario" = slow-mac || return 1 ;;
+        *) return 1 ;;
+      esac
+      ;;
     pending|lag|never) test "$polls" -lt 3 ;;
     *) return 1 ;;
   esac
@@ -37,7 +46,10 @@ gh() {
         echo '{"workflow_runs":[]}'
         return
       fi
-      if [[ "$scenario" == pending && "$polls" -lt 3 ]]; then
+      if [[ "$scenario" =~ ^(slow-mac|overdue)$ && "$polls" -lt 3 ]]; then
+        if [[ "$polls" = 0 ]]; then state=queued; else state=in_progress; fi
+        result=null
+      elif [[ "$scenario" == pending && "$polls" -lt 3 ]]; then
         # Runs serialized by checks-main wait in pending before runner assignment.
         case "$polls" in
           0) state=pending ;;
@@ -63,7 +75,7 @@ gh() {
     *) return 2 ;;
   esac
 }
-for scenario in completed older missing stale delayed pending lag never timeout cancelled failure fork branch expired duplicate error; do
+for scenario in completed older missing stale delayed pending slow-mac overdue lag never timeout cancelled failure fork branch expired duplicate error; do
   work="$base/$scenario"
   mkdir "$work"
   # Execute in a fresh shell so testing the exit status cannot disable errexit.
@@ -74,19 +86,25 @@ for scenario in completed older missing stale delayed pending lag never timeout 
     source .github/kit/match-build.sh
     polls=0
     if [[ "$scenario" == timeout ]]; then match_deadline=$SECONDS; fi
+    # Simulate a component that already used 12 minutes of the shared budget.
+    if [[ "$scenario" == overdue ]]; then SECONDS=$((SECONDS + 12 * 60)); fi
     match_build check Example devkey' > "$work/log"
   code=$?
   set -e
   case "$scenario" in
-    completed|delayed|pending|lag|missing|older)
+    completed|delayed|pending|slow-mac|lag|missing|older)
       test "$code" = 0
       read -r run sha artifact hash < "$work/selected"
       test "$run $sha $artifact $hash" = "22 $head 33 $digest"
       if [[ "$scenario" = delayed ]]; then test "$(cat "$work/waited")" = 1; fi
-      if [[ "$scenario" = lag || "$scenario" = pending ]]; then test "$(cat "$work/waited")" = 3; fi
+      if [[ "$scenario" =~ ^(lag|pending|slow-mac)$ ]]; then test "$(cat "$work/waited")" = 3; fi
       ;;
     *) test "$code" != 0; test ! -e "$work/selected" ;;
   esac
+  if [[ "$scenario" = overdue ]]; then
+    test "$(cat "$work/waited")" = 2
+    grep -q "Timed out waiting" "$work/log"
+  fi
   if [[ "$scenario" = never ]]; then test "$(cat "$work/waited")" = 3; fi
 done
 echo 'Verified build matching, bounded queue handling and refusal of unverified artifacts.'

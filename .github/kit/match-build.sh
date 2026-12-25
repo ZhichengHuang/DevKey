@@ -1,6 +1,7 @@
 # Sourced by assemble.sh with errexit and pipefail. All components share one
-# deadline so the 45-minute job still has time to verify the resulting kit.
-match_deadline=$((SECONDS + 1020))
+# deadline. Hosted Apple Silicon runners can spend 15 minutes queued before
+# the app build starts. Reserve 30 minutes of the 65-minute job for testing.
+match_deadline=$((SECONDS + 35 * 60))
 
 matching_runs() {
   local workflow="$1" state="$2" run sha
