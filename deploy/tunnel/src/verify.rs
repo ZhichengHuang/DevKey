@@ -1,5 +1,6 @@
 //! Explicit end-to-end diagnostics for a single, previously verified plan.
 use super::*;
+use serde::Deserialize;
 use std::time::{Duration, Instant, SystemTime};
 
 const HTTPS: &str = "The planned HTTPS route did not return a verified encrypted receipt. Check DNS, TLS, the connector and edge rules.";

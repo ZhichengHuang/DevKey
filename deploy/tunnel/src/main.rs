@@ -1,7 +1,6 @@
 //! A login-user connector for one locally managed DevKey phone bridge.
 //! No registration, DNS writes, Cloudflare admin credentials or shell.
-use devkey_site::site::{Bridge, verify_bridge};
-use serde::Deserialize;
+use devkey_site::site::Bridge;
 use std::{
     env,
     ffi::OsString,
@@ -18,13 +17,13 @@ use zeroize::Zeroizing;
 
 mod agent;
 mod app;
+mod offline;
 mod pair;
 mod verify;
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "devkey-tunnel app [--json|--qr]\ndevkey-tunnel check|probe|verify-https|pair|wait-inbox|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
+const USAGE: &str = "devkey-tunnel app [--json|--qr]\ndevkey-tunnel check [--json] ZONE PLAN BRIDGE_OPTIONS\ndevkey-tunnel probe|verify-https|pair|wait-inbox|run|agent PLIST|check-agent PLIST ZONE PLAN --preview|--system MAC TUNNEL_UUID CREDENTIALS_DIRECTORY [--subdomain LABEL] --private-home HOME";
 const UNSAFE: &str =
     "Use absolute, unlinked paths with private files and trusted parent directories.";
-const CREDENTIAL: &str = "Expected a private local tunnel credential for the selected UUID.";
 const BRIDGE: &str =
     "Local encrypted bridge check failed. Check the selected DevKey service and phone bridge.";
 const HELPER: &str = "Applications/DevKey.app/Contents/Helpers/devkey";
@@ -69,77 +68,61 @@ fn trusted(path: &Path, uid: u32) -> Result<fs::Metadata> {
     fs::symlink_metadata(path).map_err(|_| UNSAFE)
 }
 
-fn private_file(path: &Path, uid: u32, max: u64) -> Result<Zeroizing<Vec<u8>>> {
-    let m = trusted(path, uid)?;
-    if !m.is_file()
-        || m.uid() != uid
-        || m.nlink() != 1
-        || m.mode() & 0o7777 != 0o600
-        || m.len() == 0
-        || m.len() > max
-    {
-        return Err(UNSAFE);
-    }
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| UNSAFE)?;
-    let opened = f.metadata().map_err(|_| UNSAFE)?;
-    if m.dev() != opened.dev() || m.ino() != opened.ino() {
-        return Err(UNSAFE);
-    }
-    let mut bytes = Zeroizing::new(Vec::with_capacity(max as usize + 1));
-    f.take(max + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| UNSAFE)?;
-    if bytes.len() as u64 != m.len() {
-        return Err(UNSAFE);
-    }
-    Ok(bytes)
+#[derive(Clone, Copy)]
+enum PrivateFile {
+    Agent,
+    Credential,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Credentials<'a> {
-    #[serde(rename = "TunnelID")]
-    id: &'a str,
-    #[serde(rename = "TunnelSecret")]
-    secret: &'a str,
-    #[serde(rename = "AccountTag")]
-    account: &'a str,
-    #[serde(rename = "TunnelName")]
-    _name: Option<&'a str>,
+impl PrivateFile {
+    fn read(self, path: &Path, uid: u32, max: u64) -> Result<Zeroizing<Vec<u8>>> {
+        let m = trusted(path, uid)?;
+        let mode = m.mode() & 0o7777;
+        // cloudflared creates local tunnel credentials with mode 0400.
+        // Do not make them writable or relax the launch agent policy.
+        if !m.is_file()
+            || m.uid() != uid
+            || m.nlink() != 1
+            || !(mode == 0o600 || (matches!(self, Self::Credential) && mode == 0o400))
+            || m.len() == 0
+            || m.len() > max
+        {
+            return Err(UNSAFE);
+        }
+        let unchanged = |file: &fs::Metadata| {
+            m.dev() == file.dev()
+                && m.ino() == file.ino()
+                && m.uid() == file.uid()
+                && m.mode() == file.mode()
+                && m.nlink() == file.nlink()
+                && m.len() == file.len()
+                && m.ctime() == file.ctime()
+                && m.ctime_nsec() == file.ctime_nsec()
+                && m.mtime() == file.mtime()
+                && m.mtime_nsec() == file.mtime_nsec()
+        };
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|_| UNSAFE)?;
+        let opened = f.metadata().map_err(|_| UNSAFE)?;
+        if !unchanged(&opened) {
+            return Err(UNSAFE);
+        }
+        let mut bytes = Zeroizing::new(Vec::with_capacity(max as usize + 1));
+        f.take(max + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| UNSAFE)?;
+        if bytes.len() as u64 != m.len() || !unchanged(&trusted(path, uid)?) {
+            return Err(UNSAFE);
+        }
+        Ok(bytes)
+    }
 }
 
 fn check(args: &[OsString]) -> Result<Bridge> {
-    let uid = user()?;
-    let plan = args.get(1).ok_or(USAGE)?;
-    if trusted(Path::new(plan), uid)?.uid() != uid {
-        return Err(UNSAFE);
-    }
-    let bridge = verify_bridge(args)?;
-    let home = PathBuf::from(env::var_os("HOME").ok_or(UNSAFE)?);
-    let expected = home.join(".devkey-bridge").join(if bridge.system {
-        "system.sock"
-    } else {
-        "preview.sock"
-    });
-    if bridge.socket.as_ref() != Some(&expected) {
-        return Err(
-            "Rebuild a dedicated plan with --private-home set to your login home. TCP plans are not supported by this connector.",
-        );
-    }
-    let dir = trusted(bridge.credentials.parent().ok_or(UNSAFE)?, uid)?;
-    if !dir.is_dir() || dir.uid() != uid || dir.mode() & 0o7777 != 0o700 {
-        return Err(UNSAFE);
-    }
-    let data = private_file(&bridge.credentials, uid, 16384).map_err(|_| CREDENTIAL)?;
-    let c: Credentials<'_> = serde_json::from_slice(&data).map_err(|_| CREDENTIAL)?;
-    if !c.id.eq_ignore_ascii_case(&bridge.uuid) || c.secret.is_empty() || c.account.is_empty() {
-        return Err(CREDENTIAL);
-    }
-    Ok(bridge)
+    offline::inspect(args).map_err(|(_, message)| message)
 }
 
 fn executable(path: &Path, uid: u32) -> Result<()> {
@@ -195,7 +178,7 @@ fn run(action: &str, args: &[OsString]) -> Result<()> {
     }
     let bridge = check(args)?;
     if action == "check" {
-        println!("Verified private plan and local tunnel credential ID offline.");
+        println!("Verified private plan and tunnel credential format offline. No network check.");
         return Ok(());
     }
     if action == "pair" {
@@ -280,10 +263,11 @@ fn run(action: &str, args: &[OsString]) -> Result<()> {
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let action = args.next().unwrap_or_default();
-    match run(
-        action.to_str().unwrap_or_default(),
-        &args.collect::<Vec<_>>(),
-    ) {
+    let args = args.collect::<Vec<_>>();
+    if action == "check" && args.first().is_some_and(|a| a == "--json") {
+        return offline::report(&args[1..]);
+    }
+    match run(action.to_str().unwrap_or_default(), &args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");

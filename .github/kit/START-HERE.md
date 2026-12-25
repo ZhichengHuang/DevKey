@@ -424,6 +424,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## 独立部署和正式验收
 
+首次让 iPhone 通过 Cloudflare Tunnel 连接 Mac 时，优先按 source/deploy/tunnel/README.md 的「单桥检查」建立私有套接字计划。可在本人终端运行 `devkey-tunnel check --json` 并附上完整计划参数，检查凭据格式、归属和权限。不要为通过检查而编辑凭据。离线通过后再核对本机桥、HTTPS 和手机签名刷新。
+
 若需使用自己的域名，在验证包根目录按 source/deploy/README.md 生成站点模板。Rust 工具会为账号服务、Mac 预览桥与可选系统桥生成分开的配置和边缘规则草案，拒绝覆盖旧目录。只做手机配对审批时无须启用账号注册。已有隧道 UUID 时可用 prepare 只生成指定 Mac 的预览桥，多台 Mac 须使用独立隧道。启用前用相同参数运行 check，再用 cloudflared 检查跨主机和跨模式请求。工具只做离线检查，不读取隧道凭据或发布服务。
 
 独立部署者升级或回滚前，可按 source/deploy/review/README.md 的「离线对比两个账号服务版本」检查当前包与候选包。devkey-review compare-accounts 从两份已核实的发布记录读取参数，无需连接云端。另行核对目标 D1 已迁移至 0004。

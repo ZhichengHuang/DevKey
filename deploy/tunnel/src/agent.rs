@@ -78,7 +78,7 @@ pub(super) fn file(path: &Path, args: &[OsString], create: bool) -> Result<()> {
             .and_then(|()| file.sync_all())
             .map_err(|_| UNSAFE)?;
     }
-    if *private_file(path, uid, 65536)? != bytes {
+    if *PrivateFile::Agent.read(path, uid, 65536)? != bytes {
         return Err("Agent does not match this executable and plan.");
     }
     println!("Verified {label}. No job was loaded.");

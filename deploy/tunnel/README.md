@@ -57,7 +57,7 @@ args=("$zone" "$plan" --preview studio "$id" "$credentials" --subdomain mac-test
 
 | 命令 | 检查内容和影响 |
 | --- | --- |
-| check | 离线重建计划，核对 YAML、地址、权限与凭据中的 TunnelID。仅读取指定本地文件，不访问 Cloudflare |
+| check | 离线重建计划，核对 YAML、地址、权限、隧道编号及凭据格式。可选 `check --json`。仅读取指定本地文件，不访问 Cloudflare |
 | probe | 加查应用安装、恢复记录、cloudflared 入口规则和私有套接字加密回执，不启动公网连接 |
 | verify-https | 在已运行的隧道上检查计划指定的 HTTPS 域名，核实只有本机授权服务能回答的加密挑战。不会启动隧道 |
 | pair | 本人用私密终端运行。核实 HTTPS 和服务身份后，显示本机生成的 iPhone 配对二维码 |
@@ -66,7 +66,38 @@ args=("$zone" "$plan" --preview studio "$id" "$credentials" --subdomain mac-test
 | agent | 在独立暂存目录新建登录项文件，不覆盖、不加载、不改 DNS |
 | check-agent | 按相同的程序路径和参数重建并核对文件字节，不能证明登录项已加载 |
 
-请先核对 tunnel.yml 的 service 行指向本机对应模式的 unix 路径。hosts.tsv 只显示 unix 和文件名，省略了用户目录。套接字绝对路径需少于 104 字节。路径需为规范绝对路径，计划和凭据目录归登录用户、权限 0700，配置及凭据文件权限 0600。避免符号链接、硬链接和共享可写目录。目录检查允许标准 macOS 管理员组可写的 /Applications 与 Homebrew 安装树。另请核对 ACL、软件来源与目录写入权限。不要并发修改配置。工具对凭据做大小和字段检查，在内存中解析后清理读取缓冲区，不打印或复制密钥。离线检查无法验证凭据是否有效、远端路由或实际授权。
+请先核对 tunnel.yml 的 service 行指向本机对应模式的 unix 路径。hosts.tsv 只显示 unix 和文件名，省略了用户目录。套接字绝对路径需少于 104 字节。路径需为规范绝对路径，计划和凭据目录归登录用户、权限 0700，计划文件和登录项文件权限 0600，隧道凭据可为 0400 或 0600。保留 cloudflared 创建的只读权限。避免符号链接、硬链接和共享可写目录。目录检查允许标准 macOS 管理员组可写的 /Applications 与 Homebrew 安装树。另请核对 ACL、软件来源与目录写入权限。不要并发修改配置。工具对凭据做大小和字段检查，在内存中解析后清理读取缓冲区，不打印或复制密钥。离线检查无法验证凭据是否有效、远端路由或实际授权。
+
+### 离线排查凭据
+
+在可信的本机终端中沿用上面的单桥参数。以下命令适合首次配置和升级前复查。无需启动桥、安装 cloudflared、联网或提供 API Token。只读取本地计划和指定的凭据文件，不改文件权限，不启动进程。
+
+```sh
+"$guard" check --json "${args[@]}"
+```
+
+每次输出一行 JSON。退出码 0 表示本地核对通过，mode 为 preview 或 system，issue 为 null。失败返回 1，mode 为 null，issue 标明第一个未通过的检查。示例中凭据的隧道编号与计划不符。
+
+```json
+{"schema":1,"status":"failed","mode":null,"issue":"tunnelId","networkChecked":false,"bridgeChecked":false,"tunnelStarted":false}
+```
+
+| issue | 下一步 |
+| --- | --- |
+| user | 用本人登录账户运行，不要使用 sudo |
+| plan | 对照原参数、目录和文件权限重跑 devkey-site check，检查是否仅有一个桥及其配置是否改变 |
+| home | 确认当前用户、主目录和 `--private-home`。旧 TCP 计划需重新生成 |
+| credentialDirectory | 确认凭据目录属于当前登录用户、权限为 0700，所有父目录可信 |
+| credentialFile | 检查 UUID.json 是否存在、归属、权限、文件大小和链接。只支持 1 至 16384 字节的普通文件 |
+| credentialFormat | 选用 cloudflared 创建的本机管理隧道 JSON。不要使用管理证书、远程 Token 或含附加字段的配置 |
+| tunnelId | 从管理端核对计划、文件名和隧道编号，勿手工修改文件内容 |
+| endpoint | 当前连接器只支持默认网络。Endpoint 应为空字符串或缺省。非空值包括 fed 均不支持，请勿删除或修改该字段 |
+| accountTag | 本版要求 AccountTag 为 32 位十六进制账号 ID。请向管理员核对凭据来源 |
+| tunnelSecret | 确认凭据由 cloudflared 完整生成。不要粘贴、手改或上传密钥 |
+
+**升级注意事项**　旧版可能拒绝官方生成的只读文件或空 Endpoint，也可能把非空占位字符串当作有效配置。新版参照 cloudflared 的[凭据结构](https://github.com/cloudflare/cloudflared/blob/00b084f2a66c8035b0028b416c57b784f5a5bd08/connection/connection.go#L71-L76)、[文件写入方式](https://github.com/cloudflare/cloudflared/blob/00b084f2a66c8035b0028b416c57b784f5a5bd08/cmd/cloudflared/tunnel/subcommands.go#L300-L304)和[隧道创建流程](https://github.com/cloudflare/cloudflared/blob/00b084f2a66c8035b0028b416c57b784f5a5bd08/cmd/cloudflared/tunnel/subcommand_context.go#L139-L165)，检查标准 Base64 格式及解码后至少 32 字节。原始读取和解码缓冲区用后清零。报告不包含路径、域名、账号、编号或密钥。
+
+在切换登录项前，用新工具检查现有私有计划。若失败，保留旧计划和原始凭据，先核实原因。通过后仍须核实账号归属、现场运行 probe、在前台连接并用 verify-https 和 wait-inbox 实测。离线结果不能证明远程密钥仍有效或 iPhone 已连接。
 
 ## 前台验证
 

@@ -40,6 +40,8 @@ cat "$plan/hosts.tsv"
 
 ### 一台 Mac 的预览桥
 
+首次部署 iPhone 审批建议使用[单桥私有套接字计划](tunnel/README.md#单桥检查)，先在 Mac 运行 [devkey-tunnel check --json](tunnel/README.md#离线排查凭据) 核对本地配置，再按该指南测试桥和公网连接。下方 TCP 示例用于手工管理 cloudflared，不可直接交给 devkey-tunnel 或其登录项。
+
 先在自己的 Cloudflare 账号核对区域，准备独立的本地管理隧道。若已有未绑定其他服务的专用隧道，直接使用其 UUID。若需新建，下面两条命令会登录 Cloudflare、创建远程隧道并在本机保存凭据。仅在管理该区域的可信电脑上执行，已有有效登录时跳过第一条。先确认隧道名称未使用。
 
 ```sh
