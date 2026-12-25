@@ -71,6 +71,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         "ios/install.rs",
         "preflight.rs",
         "prebuild.rs",
+        "prebuild/staging.rs",
         "distribution.rs",
         *(file.relative_to(src).as_posix() for file in distribution),
     ]:

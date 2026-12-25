@@ -55,15 +55,40 @@ cargo run --locked --manifest-path xtask/Cargo.toml -- prebuild iphone
 
 > 只在已核对的 DevKey 源码中运行 prebuild mac，报告编译和结构检查结果。遇到密码或钥匙串提示就停下，不要执行签名、安装、送审或桌面操作。
 
-**其他 Xcode 工程**　上述命令只认识 DevKey。若项目支持不签名的编译检查，可在单独的构建目录执行下例，将示例工程和 Scheme 换成自己核实的名称。只用于编译检查，保留原项目的正式签名设置。脚本阶段、插件和私有依赖可能另外需要凭据。不要在签名或安装流程中沿用此选项。
+**锁屏实测**　先在保持唤醒且已登录的开发机执行一次预构建，再由本人锁屏，从已在运行的同一用户构建进程重复。记录命令、退出码和是否出现交互提示。保持锁屏时不要访问桌面或执行签名。恢复后确认没有新增 dist 包，再按需要核对[签名身份与控制台](#一次排查锁屏和打包中断)。CI 使用不可用的签名配置，不能证明特定 Mac 锁屏时的睡眠、网络和工具链行为。
+
+## 检查其他 Xcode 工程
+
+适合把「代码能否编译」与「能否用开发者身份签名」分开。开发机需为已登录、保持唤醒的 Apple Silicon Mac，使用系统选定的完整 Xcode。首次请在机器旁完成工具链初始化、包依赖准备与一次正常构建，核实共享 Scheme 确实包含要检查的目标。请勿用 sudo。
+
+**只对受信任的工程执行。** Scheme、构建脚本、插件、宏和依赖仍能以构建用户身份执行代码、访问网络或调用其他签名与发布工具。先检查这些步骤，尤其是自定义的签名和上传脚本。工具没有沙箱，也无法保证没有系统交互。若工程仍需访问钥匙串，暂停任务并由本人处理。
+
+核对独立 Apple Silicon 工具包后，在解压目录运行以下命令之一。使用实际的工程路径和 Scheme。若使用 CocoaPods 等工作区，请指向包含项目的 xcworkspace。
 
 ```sh
-xcodebuild -project MyApp.xcodeproj -scheme MyApp -configuration Debug \
-  -destination 'generic/platform=macOS' -derivedDataPath "$HOME/Library/Developer/Xcode/MyApp-CompileOnly" \
-  CODE_SIGNING_ALLOWED=NO build
+./devkey-xcode-check mac "$HOME/Projects/My App/My App.xcodeproj" "My App"
+./devkey-xcode-check iphone "$HOME/Projects/Phone/Phone.xcworkspace" "Phone"
 ```
 
-**锁屏实测**　先在保持唤醒且已登录的开发机执行一次预构建，再由本人锁屏，从已在运行的同一用户构建进程重复。记录命令、退出码和是否出现交互提示。保持锁屏时不要访问桌面或执行签名。恢复后确认没有新增 dist 包，再按需要核对[签名身份与控制台](#一次排查锁屏和打包中断)。CI 使用不可用的签名配置，不能证明特定 Mac 锁屏时的睡眠、网络和工具链行为。
+从源码运行时，在 DevKey 源码根目录执行以下命令。将最后三个参数换成自己的构建目标、工程和 Scheme。
+
+```sh
+cargo run --locked --manifest-path xtask/Cargo.toml --example devkey-xcode-check -- \
+  mac "$HOME/Projects/My App/My App.xcodeproj" "My App"
+```
+
+工具直接运行 /usr/bin/xcodebuild，使用 Debug、arm64、通用 macOS 或通用 iOS 设备目标和 `CODE_SIGNING_ALLOWED=NO`，仅请求 build。无需连接 iPhone。工具不请求安装、运行、归档或导出，不修改正式签名设置，成功也不能证明签名、权限或界面可用。系统链接器仍可能产生临时签名。
+
+- 每次使用新的私有 DerivedData 目录。正常退出和编译错误时清理，不保留可安装包。强制终止或文件异常时，临时目录可能残留 devkey-prebuild-*。工程自定义输出、Xcode 元数据和共享缓存可能写在目录之外。
+- 子进程只继承 HOME、USER、LOGNAME 和 TMPDIR，使用固定系统 PATH，关闭标准输入与 Git 终端询问。不会传递 DEVKEY_*、XCODE_XCCONFIG_FILE 或自定义工具链环境。限制自动解析和更新包依赖，仍可能下载已固定的版本。依赖私有环境或自定义 PATH 的构建可能失败。
+- 退出码 0 表示 Xcode 返回成功且临时目录已清理。1 表示参数、平台、用户或工程无效。2 表示构建失败。3 表示超过 30 分钟，已请求停止 xcodebuild，请核对是否还有独立构建进程。4 表示工具启动、进程管理或临时目录异常。不要自动重试或接续签名。
+- 默认隐藏 Xcode 输出。需要排错时本人可在私有终端末尾加 `--show-log` 再运行一次。日志可能包含源码、证书名称或私有路径，不要粘贴到公共渠道。
+
+给本机 Codex 的示例指令如下。
+
+> 仅在我已核对的工程和 Scheme 上运行一次 devkey-xcode-check，使用默认日志设置。报告退出码和目标。不要重试、签名、安装、输入密码或启动应用。
+
+真机验收时，先在桌面可用时基准测试，再由本人锁屏，用同一用户的后台任务重复。确认未触发签名或登录提示、没有输出待安装包，并单独验证原来的正式签名流程。
 
 ## 使用独立签名钥匙串
 

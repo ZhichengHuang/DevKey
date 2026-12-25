@@ -49,6 +49,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       signing_process_reaps_on_timeout_and_never_retries_or_echoes_stderr; do
     grep -Fxq "test signing::tests::$check ... ok" "$work/tests.log"
   done
+  cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-xcode-check | tee "$work/xcode.log"
+  grep -Fxq 'test tests::project_and_workspace_use_fixed_unsigned_build_arguments ... ok' "$work/xcode.log"
+  grep -Fxq 'test tests::rejects_overrides_actions_and_indirect_project_files ... ok' "$work/xcode.log"
+  grep -Fxq 'test tests::timeout_and_command_failure_cannot_report_a_pass ... ok' "$work/xcode.log"
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check | tee "$work/visibility.log"
   grep -Fxq 'test tests::exact_visibility_is_redacted_and_never_claims_signing ... ok' "$work/visibility.log"
   grep -Fxq 'test signing::tests::concurrent_keychain_fixtures_are_isolated_on_the_same_clock_tick ... ok' "$work/visibility.log"

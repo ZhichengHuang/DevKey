@@ -5,14 +5,14 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-ui-rehearse devkey-paired-check; do
+for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-xcode-check devkey-ui-rehearse devkey-paired-check; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-十一份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+十二份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
 - devkey-grant-check 用于核对 ShipKey 短期令牌。按 GATEWAY.md 使用 --request 逐个检查方法、服务路径和来源范围，结果不触发调用。
 - devkey-signing-check 可[检查指定签名身份](#检查指定签名身份)，只对选定的已解锁文件查询，不执行签名。
@@ -36,6 +36,19 @@ done
 
 升级前先结束正在处理的请求，核对新归档和版本，在独立目录测试新工具。卸载前按 OIDC.md 退役回调及专用工作流，保管审批记录，先核实隧道登录项已经移除，再删除工具目录中的十一个程序。已登记设备、远端授权及独立存放的密钥仍须按 GRANT.md 和网关说明撤销、退役及保管。
 
+
+## 在锁屏期间检查 Xcode 工程编译
+
+仅在已登录、保持唤醒的 Mac 上用普通构建账户运行。先核对共享 Scheme 的目标、构建脚本、插件与依赖。工程代码仍能访问当前账户的资源并运行任意命令。只对可信工程执行。
+
+```sh
+./devkey-xcode-check mac "$HOME/Projects/My App/My App.xcodeproj" "My App"
+./devkey-xcode-check iphone "$HOME/Projects/Phone/Phone.xcworkspace" "Phone"
+```
+
+工具使用系统选定的 Xcode，固定 Debug、arm64、通用目标和 CODE_SIGNING_ALLOWED=NO。只请求 build，不请求身份、归档、上传或安装。每次新建并清理私有 DerivedData。工程仍可能自行写入其他目录或触发交互。首次请在机器旁准备依赖并实际核实。
+
+退出码 0 表示构建成功，未验证签名或 UI。1 表示输入或运行条件无效，2 表示构建失败，3 表示超过 30 分钟，4 表示运行或清理异常。超时后检查是否仍有后台任务。遇到异常请停止，不要自动签名或重试。本人可在私有终端添加末尾选项 `--show-log` 查看敏感构建输出。环境限制和真机检查见完整包 source/docs/apple.md 的「检查其他 Xcode 工程」。
 
 ## 检查测试中断
 

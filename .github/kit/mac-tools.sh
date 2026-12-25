@@ -97,10 +97,12 @@ cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP
 cargo build --locked --manifest-path gateway/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --bin devkey-grant-check
 cp gateway/README.md "$stage/GATEWAY.md"
 cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-ui-rehearse
-tools=(devkey-ui-rehearse devkey-grant-check devkey-signing-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
+cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-check
+cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-check
+tools=(devkey-xcode-check devkey-ui-rehearse devkey-grant-check devkey-signing-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
 for tool in "${tools[@]}"; do
   source_dir="$RUNNER_TEMP/cli/debug"
-  if [[ "$tool" == devkey-ui-rehearse || "$tool" == devkey-signing-check || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
+  if [[ "$tool" == devkey-xcode-check || "$tool" == devkey-ui-rehearse || "$tool" == devkey-signing-check || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
   install -m 0755 "$source_dir/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done
@@ -125,6 +127,7 @@ done
 DEVKEY_ARCHIVED_CHECKER="$check/devkey-grant-check" cargo test --locked --manifest-path gateway/Cargo.toml \
   --target-dir "$RUNNER_TEMP/cli" --test grants -- --ignored --exact requests::archived_request_checker | tee "$RUNNER_TEMP/checker.log"
 grep -Fxq 'test requests::archived_request_checker ... ok' "$RUNNER_TEMP/checker.log"
+python3 -I .github/kit/check-xcode.py "$check/devkey-xcode-check"
 python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check" --runner-status
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" bash .github/kit/check-ui-checkpoints.sh "$check/devkey-lock-check"
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check"

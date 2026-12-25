@@ -32,7 +32,7 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 跨 Mac 做 UI 测试时可[仅查询各自的锁屏信号](docs/remote-desktop.md#跨-mac-测试只查锁屏)。使用 `./devkey-lock-check screen-status`，或为 Codex 启用 `mcp --screen-only`，无需读取钥匙串状态。等待另一台 Mac 解锁时，可选用 [mcp --screen-watch](docs/remote-desktop.md#在两次查询之间观察锁屏) 了解两次查询间是否观察到锁屏。也可[等待锁屏或观察中断](docs/remote-desktop.md#等待锁屏或观察中断)，其他测试程序可从 `./devkey-lock-check watch-screen 120` 逐行读取通知。测试程序需要自己停止输入与录制。
 
-锁屏期间可以让 Codex [先编译 DevKey 并检查应用结构](docs/apple.md#锁屏期间预构建)。在源码根目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- prebuild mac`，iPhone 真机目标改用 `prebuild iphone`。不需要签名身份，保留编译缓存，确认签名条件后再单独打包。
+锁屏期间可以让 Codex [先编译 DevKey 并检查应用结构](docs/apple.md#锁屏期间预构建)。在源码根目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- prebuild mac`，iPhone 真机目标改用 `prebuild iphone`。不需要签名身份，保留编译缓存，确认签名条件后再单独打包。其他受信任的 Xcode 工程可用 [devkey-xcode-check](docs/apple.md#检查其他-xcode-工程) 检查 macOS 或 iPhone 的 Debug 构建。
 
 打包中断后，可用 [devkey-signing-check diagnose mac 或 ios](docs/apple.md#一次排查锁屏和打包中断) 在同一次检查中区分桌面锁屏、独立钥匙串锁定和签名身份不可见，也可由本机 Codex 单次检查。若系统明确报告身份查询无法交互或已取消，工具分别返回 `interactionBlocked` 或 `cancelled`，并停止本轮操作。
 
