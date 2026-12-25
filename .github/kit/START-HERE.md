@@ -282,7 +282,7 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 两台 Mac 均已限时共享锁屏提示时，iPhone 点「连接设置」中的「对照两台 Mac 锁屏」。核对模式、域名和 Mac ID，选 A 和 B 后可点「仅核对一次」或开始观察。连续观察每台最多查询 12 次，总长不超过 1 分钟。点「停止观察并查看解锁方法」会清空读数并暂留选择 5 分钟。核实真实目标后由本人连接原桌面，返回后手动复查。任何一端未核实、切到后台或断网都会停止。手机不会解锁、批准或恢复输入。详见 source/docs/remote-desktop.md 的「在 iPhone 对照两台 Mac 锁屏」。
 
-如需在 Rust UI 测试中停止后续步骤，参阅 source/integrations/ui-checkpoints/README.md。核对工具包后可在本机使用 `./devkey-ui-rehearse local` 演练。它不暂停其他进程，不能代替人工核实。
+如需在 Rust UI 测试中停止后续步骤，参阅 source/integrations/ui-checkpoints/README.md。核对工具包后可在本机使用 `./devkey-ui-rehearse local` 演练。它不暂停其他进程，不能代替人工核实。单机测试暂停后，可在目标机运行 `./devkey-ui-rehearse wait-local`。已核对专用观察通道时可在 A 用 wait-pair 同时等待 A 和 B。详见工具包 README.md。
 
 若要在等待 B 时留意 A 是否锁过屏，可按 source/docs/remote-desktop.md 的「在两次查询之间观察锁屏」为指定连接启用 mcp --screen-watch，最长 5 分钟。稳定查询会重新计时。可用 wait_for_screen_interruption 等待一次中断。脚本也可运行 `./devkey-lock-check watch-screen 120`，见同文「其他测试程序接收通知」。自动输入和录制需由测试程序暂停。
 

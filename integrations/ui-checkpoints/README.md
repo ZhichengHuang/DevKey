@@ -19,6 +19,43 @@
 
 演练只在显式选择 pair 时请求连接。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
+## 暂停后同时等候两台 Mac
+
+例如 A 上的 Codex 正通过共享窗口测试 B。先暂停测试、排队的输入、录屏和截图，记下最后一个已确认的步骤。下列命令**不会替你暂停其他进程**。只有看到锁屏后再开始等待。先按[空步骤演练](#先用空步骤演练)核对两端的工具、别名和固定命令。在 A 的普通测试账户运行。
+
+```sh
+./devkey-ui-rehearse wait-pair
+```
+
+若测试只在 B 本地运行，在 B 使用 `./devkey-ui-rehearse wait-local`，不会尝试 SSH。两种命令均创建全新的观察连接，无法证明暂停前后的会话相同。每次等待期间，各自的观察进程只认首次读到的控制台会话。机主可用 iPhone 的 Screens 或另一台 Mac [连接原桌面](../../docs/remote-desktop.md#连接并解锁)，本人核对用户名并完成系统认证。
+
+**如何读输出**　以下为仅 B 锁屏、机主随后解锁的一次示例。每行是一份 JSON。local 是 A，second 是 B，单机时 second 为 null。只有信号变化时才重复输出 observing。
+
+```jsonl
+{"event":"observing","local":"noLockSignal","second":"locked","uiTested":false,"resumeAllowed":false}
+{"event":"observing","local":"noLockSignal","second":"previouslyLocked","uiTested":false,"resumeAllowed":false}
+{"event":"observing","local":"noLockSignal","second":"noLockSignal","uiTested":false,"resumeAllowed":false}
+{"event":"reviewRequired","uiTested":false,"resumeAllowed":false}
+```
+
+- locked 表示当前采到锁屏。previouslyLocked 表示当下未见锁屏、但上次读取以来曾采到锁屏。noLockSignal 表示本次未见锁屏，可能漏掉短暂变化，也无法验证系统是否提供锁屏信号。
+- 最多等 120 秒，包含连接初始化时间。两端并行查询，每轮结束后约半秒再查。至少一端首次明确报告锁屏才会等待。所有参与端连续至少 2 秒报告 noLockSignal，才提示人工复核。任一端报告当前或曾经锁屏都会重新计时，总期限不变。
+- 每个观察进程在两次请求之间继续采样。切换用户、采样中断、连接失效、超时及不可信的回复均停止等待。双机模式不会退回单机。等待期间只检查桌面锁屏信号，不读取窗口、屏幕内容、证书或钥匙串。
+
+| 退出码 | 最后一个事件 | 如何处理 |
+| --- | --- | --- |
+| 0 | reviewRequired | 由本人确认两台原桌面、共享窗口、焦点和最新操作结果，先做只读核对 |
+| 1 | 可能没有事件 | 检查参数、可执行文件和启动环境 |
+| 2 | noInitialLock | 开始时未见明确锁屏，勿据此判断桌面可以操作 |
+| 3 | observerFailed 或 interrupted | 检查原会话、连接与采样连续性，保持测试暂停 |
+| 4 | timeout | 本轮等待结束，检查机主是否仍需处理登录或网络问题 |
+
+不要将退出码 0 与下一步操作用 `&&` 串联。即使收到 reviewRequired，测试仍保持暂停。原 Run 不能继续使用。由本人确认后，按实际结果决定新一轮从哪一步开始。不要自动重放未确认的操作。
+
+在 Rust 测试调度程序里可独立调用 `wait_for_review(local, second, changed).await`。传入新的 Observer，changed 是只接收 Signals 的短回调，用于显示进度。该函数消耗连接，成功时返回 `Ok(())`，不保留上一次的动作。回调不应阻塞、执行测试或控制桌面。
+
+**两台真机验收**　在两台机器旁先用空步骤演练。只锁 B，在 A 启动 wait-pair，确认 second 为 locked 后正常解锁 B。再测试只锁 A、先后解锁两端、稳定期内重新锁屏和中途断开 B 的观察连接。若需要预留锁屏时间，可在 A 的测试终端先执行 `sleep 15 && ./devkey-ui-rehearse wait-pair` 再手动锁屏。只记录脱敏事件和退出码。屏幕共享断开未必改变锁屏信号，另行检查窗口。
+
 ## 嵌入测试程序
 
 在自己的项目中引入本目录，将路径换为已核对的本地源码目录。

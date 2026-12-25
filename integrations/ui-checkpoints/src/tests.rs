@@ -11,6 +11,18 @@ fn screen(tag: &str) -> Value {
         "lockObserved":false,"uiTested":false,"resumeAllowed":false});
     match tag {
         "locked" | "unknown" => value["screen"] = json!(tag),
+        "firstLocked" | "sampledLocked" | "gapLocked" => {
+            value["screen"] = json!("locked");
+            value["interval"] = json!(match tag {
+                "firstLocked" => FIRST,
+                "sampledLocked" => OK,
+                _ => "interrupted",
+            });
+        }
+        "firstStale" | "past" => {
+            value["interval"] = json!(if tag == "firstStale" { FIRST } else { OK });
+            value["lockObserved"] = json!(true);
+        }
         "transient" => value["lockObserved"] = json!(true),
         "unsafe" => value["resumeAllowed"] = json!(true),
         "legacy" => {
@@ -289,4 +301,144 @@ fn check_console(stop: Stop) {
         "Two local helper processes stopped at {:?} {:?}",
         stop.side, stop.reason
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_tracks_both_macs_and_resets_after_a_transient_lock() {
+    use Signal::*;
+    // Local clears first. Second remains locked. Then local locks and
+    // clears entirely between requests, so the first clear streak is void.
+    let local = host(&[
+        "firstLocked",
+        "past",
+        OK,
+        OK,
+        OK,
+        OK,
+        "past",
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+    ]);
+    let second = host(&[
+        "firstLocked",
+        "sampledLocked",
+        "sampledLocked",
+        "past",
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+    ]);
+    let mut events = Vec::new();
+    let start = tokio::time::Instant::now();
+    let result = wait_for_review(local, Some(second), |s| {
+        events.push((s.local, s.second.unwrap()))
+    })
+    .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(start.elapsed(), Duration::from_millis(5500));
+    assert_eq!(
+        events,
+        [
+            (Locked, Locked),
+            (PreviouslyLocked, Locked),
+            (NoLockSignal, Locked),
+            (NoLockSignal, PreviouslyLocked),
+            (NoLockSignal, NoLockSignal),
+            (PreviouslyLocked, NoLockSignal),
+            (NoLockSignal, NoLockSignal),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_handles_one_locked_peer_and_requires_a_real_initial_lock() {
+    let idle = || host(&[FIRST, OK, OK, OK, OK, OK, OK]);
+    let busy = || host(&["firstLocked", "past", OK, OK, OK, OK, OK]);
+    for (local, second, two) in [
+        (busy(), None, false),
+        (idle(), Some(busy()), true),
+        (busy(), Some(idle()), true),
+    ] {
+        let mut n = 0;
+        wait_for_review(local, second, |s| {
+            assert_eq!(s.second.is_some(), two);
+            n += 1;
+        })
+        .await
+        .unwrap();
+        assert_eq!(n, 3);
+    }
+    assert_eq!(
+        wait_for_review(idle(), Some(idle()), |_| panic!("no initial lock")).await,
+        Err(WaitError::NoInitialLock)
+    );
+    for (tag, reason) in [
+        ("unknown", Reason::Unknown),
+        ("firstStale", Reason::InvalidReply),
+        ("sampledLocked", Reason::CoverageLost),
+        ("gapLocked", Reason::CoverageLost),
+    ] {
+        assert_eq!(
+            wait_for_review(busy(), Some(host(&[tag])), |_| panic!("bad initial state")).await,
+            Err(WaitError::Observer(Stop {
+                side: Side::Second,
+                reason
+            }))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_stops_on_lost_coverage_without_falling_back_to_one_mac() {
+    for (tag, reason) in [
+        ("gapLocked", Reason::CoverageLost),
+        ("expired", Reason::CoverageLost),
+        (FIRST, Reason::CoverageLost),
+        ("unknown", Reason::Unknown),
+        ("end", Reason::Disconnected),
+        ("error", Reason::Unavailable),
+        ("unsafe", Reason::InvalidReply),
+        ("conflict", Reason::InvalidReply),
+        ("legacy", Reason::InvalidReply),
+        ("private", Reason::InvalidReply),
+    ] {
+        let result = wait_for_review(
+            host(&["firstLocked", "past", OK, OK, OK, OK, OK]),
+            Some(host(&[FIRST, OK, OK, OK, OK, OK, tag])),
+            |_| {},
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err(WaitError::Observer(Stop {
+                side: Side::Second,
+                reason
+            })),
+            "{tag}"
+        );
+    }
+    assert_eq!(
+        wait_for_review(host(&["firstLocked", "stall"]), None, |_| {}).await,
+        Err(WaitError::Interrupted)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_deadline_is_shared_and_not_extended_by_status_changes() {
+    let mut tags = vec!["firstLocked"];
+    tags.extend(["sampledLocked", "past", OK].into_iter().cycle().take(250));
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        wait_for_review(host(&tags), Some(host(&tags)), |_| {}).await,
+        Err(WaitError::Timeout)
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(120));
 }

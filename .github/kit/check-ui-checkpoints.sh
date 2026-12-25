@@ -13,9 +13,14 @@ for name in both_observers_are_checked_before_and_after_each_action \
   post_check_does_not_confirm_or_replay_the_last_action \
   reject_malformed_stale_and_contradictory_observations \
   timeout_stops_the_pair_and_a_lock_does_not_wait_for_a_stalled_peer \
+  wait_tracks_both_macs_and_resets_after_a_transient_lock \
+  wait_handles_one_locked_peer_and_requires_a_real_initial_lock \
+  wait_stops_on_lost_coverage_without_falling_back_to_one_mac \
+  wait_deadline_is_shared_and_not_extended_by_status_changes \
   action_failures_and_cancellation_permanently_end_the_run; do
     grep -Fxq "test tests::$name ... ok" "$log"
 done
+grep -Fxq 'test recovery::tests::suspension_or_reversed_clocks_invalidate_the_wait ... ok' "$log"
 grep -Fxq 'test second_observer_has_a_fixed_destination_and_no_interactive_fallback ... ok' "$log"
 test_name=tests::two_local_helpers_use_only_the_screen_watch_protocol
 cargo test --locked --manifest-path "$manifest" --lib -- --nocapture --ignored --exact "$test_name" | tee "$log"
@@ -27,7 +32,10 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-if "$demo" local extra; then exit 1; fi
+for command in local wait-local wait-pair; do
+    if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
+done
+python3 -I .github/kit/check-ui-wait.py "$demo"
 status=0
 "$demo" local > "$log" 2>&1 || status=$?
 if [[ "$status" == 2 ]]; then

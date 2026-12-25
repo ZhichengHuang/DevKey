@@ -67,6 +67,14 @@ tool_timeout_sec = 315
 
 双机模式 pair 需要预先核对本人管理的受限 SSH 别名 devkey-ui-b 和 B 上固定的 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch` 命令。先看完整预览包的 source/integrations/ui-checkpoints/README.md。未配置请继续在两端各自使用 local。
 
+### 测试已暂停时等候机主解锁
+
+先暂停操作、截图和录制。仅观察本机可运行 `./devkey-ui-rehearse wait-local`。已核对上面的双机连接时，可在 A 运行 `./devkey-ui-rehearse wait-pair`。两台共用 120 秒期限，首次需至少一台明确锁屏。机主须在原桌面完成认证，命令不提供解锁或输入功能。
+
+- 输出每行一份 JSON。local 为 A，second 为 B，单机时 second 为 null。locked 表示当前锁屏，previouslyLocked 表示最近一次观察期间曾锁屏。任一端报告这两种状态都会重置稳定计时。
+- 两端持续至少两秒 noLockSignal 后返回 reviewRequired，退出码 0。先由本人核实原桌面、窗口、焦点和上一步结果。不要自动继续测试或重放操作。此结果不能证明用户已登录、共享窗口可用或钥匙串已解锁。
+- 退出码 1 表示启动或用法错误，2 表示没有初始锁屏，3 表示观察或连接中断，4 表示等待超时。双机时任一端失败都结束本轮，保持测试暂停。详见整包 source/integrations/ui-checkpoints/README.md。
+
 ### 跨 Mac 等待时观察本机锁屏
 
 为选定连接将 args 改为 `["mcp", "--screen-watch"]`，重启连接。首次稳定调用 get_screen_status 后，本机最多观察 5 分钟。下一次稳定查询返回上一段记录并重新计时。两台 Mac 要各自配置、分别读取。此模式增加 wait_for_screen_interruption，不读取钥匙串。

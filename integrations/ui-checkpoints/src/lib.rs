@@ -5,7 +5,9 @@
 #![doc = include_str!("../README.md")]
 
 mod observer;
+mod recovery;
 pub use observer::{Observer, Reason};
+pub use recovery::{Signal, Signals, WaitError, wait_for_review};
 
 /// The local or second observer that ended a run. Local is the only
 /// observer in a single-host run. A failure on one says nothing about the other.
@@ -31,27 +33,41 @@ pub enum StepError<E> {
     Ended,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Step,
+    Wait,
+}
+
 struct Pair(Observer, Option<Observer>);
 
 impl Pair {
     async fn check(&mut self, initial: bool) -> Result<(), Stop> {
-        // Never wait for a stalled peer after the other side reports a lock.
+        self.observe(initial, Purpose::Step).await.map(|_| ())
+    }
+
+    async fn observe(&mut self, initial: bool, purpose: Purpose) -> Result<Signals, Stop> {
+        // During a step, a lock on either side aborts even if its peer stalls.
         let a = async {
-            self.0.check(initial).await.map_err(|reason| Stop {
+            self.0.check(initial, purpose).await.map_err(|reason| Stop {
                 side: Side::Local,
                 reason,
             })
         };
         let b = async {
             if let Some(second) = self.1.as_mut() {
-                second.check(initial).await.map_err(|reason| Stop {
-                    side: Side::Second,
-                    reason,
-                })?;
+                return second
+                    .check(initial, purpose)
+                    .await
+                    .map(Some)
+                    .map_err(|reason| Stop {
+                        side: Side::Second,
+                        reason,
+                    });
             }
-            Ok(())
+            Ok(None)
         };
-        tokio::try_join!(a, b)?;
+        let (local, second) = tokio::try_join!(a, b)?;
         // The first child could have exited while its peer was still reading.
         self.0.check_alive().map_err(|reason| Stop {
             side: Side::Local,
@@ -63,7 +79,7 @@ impl Pair {
                 reason,
             })?;
         }
-        Ok(())
+        Ok(Signals { local, second })
     }
 }
 

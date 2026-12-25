@@ -263,6 +263,16 @@ lockObserved 为 false 无法证明从未锁屏，短于采样间隔的变化可
 
 用[测试接入库和空步骤演练](../integrations/ui-checkpoints/README.md)把需要保护的每个短操作放进 Run::step。程序会对一台或两台 Mac 同时做操作前和操作后核对。当前锁屏、曾经锁屏、控制台变化、断线、过期或异常回复均会终止本轮。若返回 After，操作已经执行，completed 不含这一步，切勿直接重放。旧的 Run 在解锁后仍不可继续。它无法中止进行中的动作或独立录制进程。
 
+### 一次等候两台 Mac
+
+A 上的 Codex 通过屏幕共享测试 B 时，可在测试暂停后用 [wait-pair](../integrations/ui-checkpoints/README.md#暂停后同时等候两台-mac) 同时查看两端。先在 A 确认 SSH 别名 devkey-ui-b，B 上的专用连接必须限制为 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。仅配置了 --screen-only 的连接无法使用此命令。没有专用连接时请在各自机器上运行 wait-local。
+
+```sh
+./devkey-ui-rehearse wait-pair
+```
+
+首次至少一端需明确锁屏。local 对应 A，second 对应 B。先停用自动输入和录制，由机主[连接原桌面并完成认证](#连接并解锁)。两端连续至少两秒未见锁屏后会显示 reviewRequired。最多等待 120 秒，不会解锁、操作共享窗口或恢复测试。若曾重锁、切换用户或断线，按工具包指引核对。若关心打包签名，另查[独立签名钥匙串](apple.md#一次排查锁屏和打包中断)。
+
 ### 中断时如何操作
 
 1. 停止两端的自动点击、输入、截图和录屏，保存最后一步确认结果。分别在 devkey_screen_a 和 devkey_screen_b 上调用 get_screen_status。核对连接名，A 的读数无法证明 B 可用。

@@ -1,3 +1,4 @@
+use super::{Purpose, Signal};
 use Reason::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -79,7 +80,7 @@ struct Snapshot {
 }
 
 impl Output {
-    fn verify(self, initial: bool) -> Result<(), Reason> {
+    fn verify(self, initial: bool, purpose: Purpose) -> Result<Signal, Reason> {
         if self.is_error {
             return Err(Unavailable);
         }
@@ -92,15 +93,31 @@ impl Output {
         {
             return Err(InvalidReply);
         }
-        let expected = if initial { "firstCheck" } else { "sampled" };
-        match snap.screen.as_str() {
-            "locked" => Err(Locked),
-            "unknown" => Err(Unknown),
-            "noLockSignal" if snap.lock_observed => Err(PreviouslyLocked),
-            "noLockSignal" if snap.interval == expected => Ok(()),
-            "noLockSignal" => Err(CoverageLost),
-            _ => Err(InvalidReply),
+        let signal = match snap.screen.as_str() {
+            "locked" => Signal::Locked,
+            "unknown" => return Err(Unknown),
+            "noLockSignal" if snap.lock_observed => Signal::PreviouslyLocked,
+            "noLockSignal" => Signal::NoLockSignal,
+            _ => return Err(InvalidReply),
+        };
+        // During a step a lock is immediately terminal, even if the other
+        // observer stalls. During a wait require uninterrupted coverage on
+        // both sides, including while the desktop stays locked.
+        if purpose == Purpose::Step {
+            match signal {
+                Signal::Locked => return Err(Locked),
+                Signal::PreviouslyLocked => return Err(PreviouslyLocked),
+                Signal::NoLockSignal => {}
+            }
         }
+        let expected = if initial { "firstCheck" } else { "sampled" };
+        if snap.interval != expected {
+            return Err(CoverageLost);
+        }
+        if initial && snap.lock_observed {
+            return Err(InvalidReply);
+        }
+        Ok(signal)
     }
 }
 
@@ -192,7 +209,7 @@ impl Observer {
         Ok(())
     }
 
-    async fn read(&mut self, initial: bool) -> Result<(), Reason> {
+    async fn read(&mut self, initial: bool, purpose: Purpose) -> Result<Signal, Reason> {
         if initial {
             let params = json!({
                 "protocolVersion": PROTOCOL,
@@ -214,14 +231,18 @@ impl Observer {
             json!({"name":"get_screen_status","arguments":{}}),
         )
         .await?
-        .verify(initial)
+        .verify(initial, purpose)
     }
 
-    pub(super) async fn check(&mut self, initial: bool) -> Result<(), Reason> {
+    pub(super) async fn check(
+        &mut self,
+        initial: bool,
+        purpose: Purpose,
+    ) -> Result<Signal, Reason> {
         let limit = Duration::from_secs(if initial { 12 } else { 2 });
         let start = Instant::now();
         let wall = SystemTime::now();
-        let result = timeout(limit, self.read(initial))
+        let result = timeout(limit, self.read(initial, purpose))
             .await
             .map_err(|_| Timeout)?;
         // A suspended runtime may deliver a queued response before the timer.
