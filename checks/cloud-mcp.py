@@ -397,14 +397,15 @@ supports_websockets = false
 
 
 def clean_fixture(work):
-    # The app-server may finish writing its plugin cache during shutdown.
+    # During app-server shutdown its plugin cache can gain new files or
+    # lose a Git index.lock between directory enumeration and unlink.
     # Keep the private parent alive and never retry a tool call or a test.
     for attempt in range(6):
         try:
             shutil.rmtree(work)
             return
         except OSError as error:
-            if error.errno != errno.ENOTEMPTY or attempt == 5:
+            if error.errno not in (errno.ENOTEMPTY, errno.ENOENT) or attempt == 5:
                 raise
             time.sleep(0.05 * (attempt + 1))
 
