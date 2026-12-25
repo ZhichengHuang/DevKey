@@ -1,8 +1,8 @@
-# 一次核对整个项目的密钥名称
+# 核对项目密钥名称与同步记录
 
 `devkey vault project-status ENV` 在项目根目录读取正式的 `shipkey.json`，把密钥库字段与所有 GitHub 仓库、Cloudflare Worker 的用处列在同一份报告里。它可以回答某个字段在库里放错了条目时，哪些目标名称会受到影响，也能找出目标清单里单独缺失的名称。
 
-这是离线只读检查。命令只接收名称和范围信息，不调用密钥库、GitHub、Wrangler 或项目脚本，不读取环境文件，也不记录密钥指纹。**即便退出码为 0，值是否一致、清单是否完整、来源身份是否可信仍需单独核实。** 不要用这份结果授权部署、轮换或删除。
+这是离线只读检查。默认只接收名称和范围信息，不读取环境文件。可[显式核对同步记录或本地测试文件](#逐个目标核对同步记录)。两种方式都不调用密钥库、GitHub、Wrangler 或项目脚本，也不输出指纹。**即便退出码为 0，值是否一致、清单是否完整、来源身份是否可信仍需单独核实。** 不要用这份结果授权部署、轮换或删除。
 
 如果手上有原版 synced.json，可以用 [ledger-status 核对历史时间与本地文件](ledger-status.md)。如果已有另一台开发机的历史副本，可[并排检查两份记录](ledger-status.md#离线核对两份同步记录)。如使用 Bitwarden 专用文件夹，可在本机终端[比较当前字段与原版历史记录](ledger-status.md#直接比较-bitwarden-中的当前值)。要核对某次多目标任务，另用 [sync-run status 和 review](sync-run.md#查看归档与核对变化)。前者可离线查归档。后者需本人在 Mac 上联网复查来源版本和目标元数据，不会读取密码库字段值。
 
@@ -75,6 +75,47 @@ JSON
 
 检查已知项目和目标时可先运行本命令，再单独用 [scan --project --git](scan.md) 检查 Git 暴露情况，用 [push-plan](push.md) 检查本地文件优先级。需要明确后续影响时可查看[轮换清单](rotation.md)。
 
+## 逐个目标核对同步记录
+
+当名称清单看起来齐全，但你怀疑某个 GitHub 别名或 Worker 绑定还需要更新时，可追加 `--ledger`。标准输入仍然只接收上面的六字段名称清单。命令不会寻找默认记录、登录密钥库、获取远端值或执行同步。两种后端都支持此检查。
+
+在有至少一个目标的项目根目录操作。以下假设你已把经过核实的清单保存在项目外的个人私有目录，并有一份自己的 [ShipKey 同步记录](ledger-status.md#读取原版记录)。请按实际位置调整路径。第一条命令只核对名称和历史。只有已经有受保护的本地测试文件且需要比较时，才运行第二条。
+
+```sh
+inventory="$HOME/private/demo-dev-names.json"
+ledger="$HOME/.shipkey/synced.json"
+"$helper" vault project-status dev --ledger "$ledger" < "$inventory"
+"$helper" vault project-status dev --ledger "$ledger" --compare .env.dev < "$inventory"
+```
+
+`--ledger` 仅接受以 synced.json 结尾的绝对路径。可选的 `--compare` 只读取明确指定的当前环境文件，沿用[本地文件与权限要求](ledger-status.md#离线命令的文件和隐私边界)。不能用未区分环境的 .env、别的环境、符号链接或指向其他机器的命令代替。请勿为了比较而从密钥库导出明文。仅需并排看两份同步记录时，单独用 [ledger-status --peer](ledger-status.md#离线核对两份同步记录)。
+
+每个目的地会新增 entries 数组。position 表示目标名称位置，sourceFieldPosition 表示当前配置中的来源字段位置。沿用上例的 GitHub 第一个别名，如果名称仍在目标清单中，来源名称已放错条目，且本地文件与当时提交的短指纹不同，可能看到以下结果。
+
+```json
+{
+  "position": 1,
+  "sourceFieldPosition": 2,
+  "record": "recorded",
+  "syncedAt": "2025-01-02T03:04:05.000Z",
+  "localComparison": "different-short-fingerprint",
+  "issues": ["source-unmatched", "local-different"]
+}
+```
+
+| issues 中的提示 | 先核对什么 |
+| --- | --- |
+| source-unknown、target-unknown | 未提供对应清单。核对读取账号和查询结果 |
+| source-unmatched | 核对 inventory 中缺失、归属错误或重名的字段序号 |
+| target-missing | 核对目标名称、GitHub 别名或 Worker 大小写 |
+| no-record、other-environment | 未找到该位置的记录，或记录属于其他环境。不会输出其他环境的时间 |
+| local-different | 本地字面值与该次提交的短指纹不同。核对本地文件来源和历史配置 |
+| local-uncompared | 有记录，但本地字段缺失、为空、为引用或超出支持范围。查看 [localComparison](ledger-status.md#可选的本地比较) |
+
+同一来源有多处用途时，每个位置独立判断。attentionEntryCount 只计算至少有一项提示的目标位置。即使它为 0，也可能有尚未映射到任何目标的库字段缺失。请以 attentionRequired、命令退出码和完整报告为准。allRequiredNamesMatched 与 knownGaps 仍只描述名称。未选择本地文件时 differentCount 和 uncomparedCount 为 null。选择后，缺少当前环境记录的位置也计入 uncomparedCount。
+
+所有请求的检查都通过才退出 0。有完整报告但需要人工处理时返回非零。输入、文件权限或范围错误时非零退出且不输出报告。记录只有 32 位短指纹，无法证明当前线上值或密钥库值相同。即使 issues 为空，也不要据此自动重发、轮换或覆盖配置。
+
 ## 与 ShipKey 对照
 
 在仓库根目录使用普通用户执行。第一条测试不依赖 Bun 或联网。第二条需要可信的 [ShipKey 原版](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac) 检出、已安装的上游依赖和 Bun。运行前审查检出与依赖，测试会执行上游代码。
@@ -84,4 +125,6 @@ python3 -I checks/project-status.py "$helper"
 python3 -I checks/project-status.py "$helper" /path/to/bun /path/to/shipkey
 ```
 
-测试向原版 buildStatus 和 hasProblems 注入虚构的密钥库、目标清单与空同步记录。2 种后端、3 个环境各 12 组，每组含 2 个目标。54 组对是否需处理的判断一致，另 18 组 DevKey 会报告同一字段存在于多个条目、Worker 名称仅大小写不同或未取得目标清单。原版还可以结合实际读取和同步记录判定值发生变化。这里没有读取真实值，不报告 in_sync 或 stale，也不替代原版完整 status。
+测试向原版 buildStatus 和 hasProblems 注入虚构的密钥库、目标清单与空同步记录。2 种后端、3 个环境各 12 组，每组含 2 个目标。54 组对是否需处理的判断一致，另 18 组 DevKey 会报告同一字段存在于多个条目、Worker 名称仅大小写不同或未取得目标清单。原版还可以结合实际读取和同步记录判定值发生变化。以上仅比较名称。
+
+脚本还将每组清单分别配合两项都未改变、一项改变、两项改变、缺少一条记录、另一环境的记录，共 360 份报告、1440 个目标位置。上游对照通过 Ledger.open 读取合成历史，模拟密钥库返回的值与 DevKey 选择的虚构本地文件一致。整份报告是否需要处理的判断有 282 份一致，78 份 DevKey 额外要求复查。除了上述名称差异，显式请求历史核对时，DevKey 也将缺少记录和记录属于其他环境列为待复查。没有读取真实值，也不将短指纹相符报告成线上已同步。

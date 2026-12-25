@@ -9,7 +9,7 @@ on:
         default: true
   push:
     branches: [main]
-    paths: ['checks/ledger-status.py', 'checks/bw-list.py', 'checks/cloud-mcp.py', 'integrations/codex/**', 'integrations/ui-checkpoints/**', 'checks/codex-plugin.py', 'checks/rebuild-edge-kit.sh', 'checks/rebuild-accounts-kit.sh', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
+    paths: ['checks/project-status.py', 'checks/ledger-status.py', 'checks/bw-list.py', 'checks/cloud-mcp.py', 'integrations/codex/**', 'integrations/ui-checkpoints/**', 'checks/codex-plugin.py', 'checks/rebuild-edge-kit.sh', 'checks/rebuild-accounts-kit.sh', 'deploy/**', '.github/kit/**', '.github/workflows/kit.yml']
 permissions:
   contents: read
   actions: read

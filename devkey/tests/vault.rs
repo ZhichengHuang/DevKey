@@ -2351,6 +2351,178 @@ fn ledger_project() -> (Project, Value, String) {
     (p, ledger, path)
 }
 
+fn ledger_inventory() -> Value {
+    json!({"vault":"Demo Vault","project":"sample","backend":"1password","env":"dev",
+        "fields":[{"vault":"Demo Vault","project":"sample","provider":"Example","field":"KEY_NAME","env":"dev"}],
+        "targets":{"github":{"owner/demo":[{"name":"ALIAS"}]},"cloudflare":{"worker":[{"name":"KEY_NAME","type":"secret_text"}]}}})
+}
+
+#[test]
+fn project_status_adds_history_only_on_request_and_checks_the_same_source_twice() {
+    let (p, _, path) = ledger_project();
+    let input = ledger_inventory();
+    let plain = project_report(&p, &input, true);
+    assert!(plain.get("attentionRequired").is_none());
+    assert!(plain["destinations"][0].get("entries").is_none());
+    let args = ["project-status", "dev", "--ledger", &path];
+    let bytes = input.to_string();
+    let read = |args: &[&str], ok| {
+        let result = p.run(args, bytes.as_bytes(), ok);
+        for secret in [
+            "8f56485f",
+            "owner/demo",
+            "Alias",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            path.as_str(),
+        ] {
+            assert!(!String::from_utf8_lossy(&result.stdout).contains(secret));
+            assert!(!String::from_utf8_lossy(&result.stderr).contains(secret));
+        }
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let report = read(&args, true);
+    assert_eq!(report["allRecordsFound"], true);
+    assert_eq!(report["localFileCompared"], false);
+    assert_eq!(report["attentionEntryCount"], 0);
+    assert_eq!(report["attentionRequired"], false);
+    assert!(report["differentCount"].is_null());
+    assert!(
+        report["destinations"][1]["entries"][0]
+            .get("localComparison")
+            .is_none()
+    );
+    let compare = [
+        "project-status",
+        "dev",
+        "--ledger",
+        &path,
+        "--compare",
+        ".env.dev",
+    ];
+    for (value, issue, compared) in [
+        ("CANARY-42", json!([]), "same-short-fingerprint"),
+        (
+            "CANARY-new",
+            json!(["local-different"]),
+            "different-short-fingerprint",
+        ),
+        (
+            "op://Demo Vault/Entry/KEY_NAME",
+            json!(["local-uncompared"]),
+            "reference",
+        ),
+        ("", json!(["local-uncompared"]), "empty"),
+    ] {
+        p.private_source(".env.dev", &format!("KEY_NAME=\"{value}\"\n"));
+        let ok = issue == json!([]);
+        let report = read(&compare, ok);
+        assert_eq!(report["allRequiredNamesMatched"], true);
+        assert_eq!(report["knownGaps"], false);
+        assert_eq!(report["attentionEntryCount"], if ok { 0 } else { 2 });
+        assert_eq!(report["attentionRequired"], !ok);
+        for target in report["destinations"].as_array().unwrap() {
+            let entry = &target["entries"][0];
+            assert_eq!(entry["issues"], issue);
+            assert_eq!(entry["localComparison"], compared);
+            assert_eq!(entry["sourceFieldPosition"], 1);
+        }
+    }
+}
+
+#[test]
+fn project_status_keeps_all_issues_when_history_and_inventories_disagree() {
+    let (p, mut data, path) = ledger_project();
+    data["entries"]["sample\0github\0owner/demo\0Alias"]["env"] = json!("prod");
+    data["entries"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sample\0cloudflare\0worker\0KEY_NAME");
+    p.private_source("synced.json", &data.to_string());
+    let mut input = ledger_inventory();
+    input["fields"] = json!([]);
+    input["targets"]["github"]["owner/demo"] = json!([]);
+    input["targets"]["cloudflare"] = json!({});
+    let args = ["project-status", "dev", "--ledger", &path];
+    let out = p.run(&args, input.to_string().as_bytes(), false);
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["attentionEntryCount"], 2);
+    assert_eq!(
+        r["destinations"][0]["entries"][0]["issues"],
+        json!(["source-unmatched", "target-missing", "other-environment"])
+    );
+    assert_eq!(
+        r["destinations"][1]["entries"][0]["issues"],
+        json!(["source-unmatched", "target-unknown", "no-record"])
+    );
+    assert!(!r.to_string().contains("syncedAt"));
+    assert_eq!(r["allRecordsFound"], false);
+}
+
+#[test]
+fn project_status_preserves_unmapped_source_gaps_without_inventing_target_issues() {
+    let (p, _, path) = ledger_project();
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(p.0.join("shipkey.json")).unwrap()).unwrap();
+    config["providers"]["Example"]["fields"] = json!(["KEY_NAME", "UNUSED_CANARY"]);
+    p.configure(&config);
+    let input = ledger_inventory().to_string();
+    let out = p.run(
+        &["project-status", "dev", "--ledger", &path],
+        input.as_bytes(),
+        false,
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["inventory"]["missingPositions"], json!([2]));
+    assert_eq!(report["attentionEntryCount"], 0);
+    assert_eq!(report["attentionRequired"], true);
+    assert_eq!(report["allRecordsFound"], true);
+    config["targets"] = json!({});
+    p.configure(&config);
+    let mut empty = ledger_inventory();
+    empty["targets"] = json!({});
+    assert!(
+        p.run(
+            &["project-status", "dev", "--ledger", &path],
+            empty.to_string().as_bytes(),
+            false
+        )
+        .stdout
+        .is_empty()
+    );
+}
+
+#[test]
+fn project_status_never_falls_back_on_invalid_or_untrusted_history() {
+    let (p, _, path) = ledger_project();
+    let input = ledger_inventory().to_string();
+    let refused = |tail: &[&str]| {
+        let args = [PROJECT_STATUS, tail].concat();
+        assert!(p.run(&args, input.as_bytes(), false).stdout.is_empty());
+    };
+    for tail in [
+        &["--compare", ".env.dev"][..],
+        &["--ledger", "synced.json"],
+        &["--ledger", &path, "--peer", &path],
+        &["--ledger", &path, "--ledger", &path],
+        &["--ledger", &path, "--compare"],
+        &["--ledger", &path, "--compare", ".env.prod"],
+        &["--ledger", &path, "--compare", ".env"],
+    ] {
+        refused(tail);
+    }
+    let compare = ["--ledger", &path, "--compare", ".env.dev"];
+    symlink("synced.json", p.0.join(".env.dev")).unwrap();
+    refused(&compare);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    refused(&["--ledger", &path]);
+    p.private_source("synced.json", r#"{"salt":"CANARY","entries":{}}"#);
+    refused(&["--ledger", &path]);
+    assert_eq!(
+        project_report(&p, &ledger_inventory(), true)["allRequiredNamesMatched"],
+        true
+    );
+}
+
 #[test]
 fn ledger_status_keeps_exact_alias_case_scope_and_masks_values() {
     let (p, mut ledger, path) = ledger_project();

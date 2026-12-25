@@ -138,6 +138,21 @@ fn compare_raw(value: &str, salt: &str, fp: &str) -> &'static str {
 }
 
 fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
+    let (config, backend) = active()?;
+    let result = local_report(&config, backend, env, path, args)?;
+    ensure!(active()?.0 == config, INVALID);
+    Ok(result)
+}
+
+// Both callers must use the configuration that selected the names and
+// recheck it after the final read. Never silently switch projects mid-report.
+pub(super) fn local_report(
+    config: &Value,
+    backend: Backend,
+    env: &str,
+    path: &str,
+    args: &[String],
+) -> Result<(Value, bool)> {
     let (other, rest) = match args {
         [flag, path, rest @ ..] if flag == "--peer" => (Some(path.as_str()), rest),
         _ => (None, args),
@@ -147,14 +162,13 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
         [flag, file] if flag == "--compare" => Some(file.as_str()),
         _ => bail!(INVALID),
     };
-    let (config, backend) = active()?;
     let first = peer::Snapshot::open(path)?;
     let second = other.map(peer::Snapshot::open).transpose()?;
     ensure!(second.as_ref().is_none_or(|s| first.distinct(s)), INVALID);
     let input = file.map(|name| local(env, name)).transpose()?;
     let values = input.as_ref().map(|i| literals(&i.bytes)).transpose()?;
     let mode = Mode::Local(second.as_ref().map(|s| &s.ledger));
-    let result = summarize(&config, backend, env, &first.ledger, values.as_ref(), mode)?;
+    let result = summarize(config, backend, env, &first.ledger, values.as_ref(), mode)?;
     if let (Some(name), Some(snapshot)) = (file, &input) {
         ensure!(local(env, name)?.bytes == snapshot.bytes, INVALID);
     }
@@ -162,7 +176,6 @@ fn report(env: &str, path: &str, args: &[String]) -> Result<(Value, bool)> {
         peer.unchanged()?;
     }
     first.unchanged()?;
-    ensure!(active()?.0 == config, INVALID);
     Ok(result)
 }
 
