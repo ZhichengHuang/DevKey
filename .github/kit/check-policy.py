@@ -109,6 +109,30 @@ def check(helper, stage):
         roundtrip(report)
         print("Verified macOS system init and private transfer with and without an HTTPS target.")
 
+    def compare_script(original, expected):
+        # Fixed, inert input bytes. The only child is the helper under test.
+        cases = [
+            ("service.restart", "launchctl kickstart -k system/devkey.test.build", "sameTarget"),
+            ("network.dns", "networksetup -setdnsservers Wi-Fi 127.0.0.1", "sameTarget"),
+            ("network.vpn", f"scutil --nc start {vpn}", "sameTarget"),
+            ("network.http", "networksetup -setwebproxystate 'USB LAN' on", "serviceOnly"),
+            ("network.https", "networksetup -setsecurewebproxystate 'USB LAN' on", "serviceOnly"),
+            ("network.socks", "networksetup -setsocksfirewallproxystate 'USB LAN' on", "serviceOnly"),
+        ]
+        data = "".join("sudo " + command + " # CANARY\n" for _, command, _ in cases)
+        enabled = {entry[0] for entry in expected}
+        result = subprocess.run(
+            [helper, "review-script", "--reviewed", original[cfg.name], original[net.name]],
+            cwd=stage, input=data.encode(), env={}, capture_output=True, timeout=5, check=True)
+        assert not result.stderr
+        assert json.loads(result.stdout) == dict(
+            version=1, scope="scriptReview", offline=True, policyCompared=True,
+            approvalGranted=False, executionAllowed=False, literalAnalysisLimited=False,
+            findings=[dict(line=i, sudo=True, kind="candidate", operation=op,
+                           comparison=match if op in enabled else "noMatch")
+                      for i, (op, _, match) in enumerate(cases, 1)])
+        assert hashes() == original
+
     for mask in range(64):
         restart = bool(mask & 32)
         config["service"] = "devkey.test.build" if restart else "network-only"
@@ -127,6 +151,7 @@ def check(helper, stage):
         assert report["phoneId"] == fingerprint(reader, approver)
         assert original == report["sha256"] == hashes()
         roundtrip(report)
+        compare_script(original, expected)
         assert len(report["capabilities"]) == len(expected)
         for item, (op, resource, effect, action, uses, seconds) in zip(report["capabilities"], expected):
             assert (item["operation"], item["resource"], item["effect"]) == (op, resource, effect)
@@ -164,3 +189,4 @@ if __name__ == "__main__":
         check((Path(os.environ["CARGO_TARGET_DIR"]) / "debug/devkey").resolve(), Path(directory))
     print("Verified 64 offline system policy combinations, fingerprints, limits and file digests.")
     print("Verified 65 private policy transfers including absent versus empty network policy.")
+    print("Verified 384 offline script comparisons across 64 candidate policies.")

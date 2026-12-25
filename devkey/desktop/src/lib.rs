@@ -6,6 +6,7 @@ mod lock_hint;
 mod qr;
 mod recovery;
 mod reminders;
+mod scripts;
 mod services;
 mod setup;
 #[path = "../../stop.rs"]

@@ -65,6 +65,48 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 
 如果自检通过仍遇到 sudo，请先确认脚本是否直接在调用 sudo 或系统工具。让 Codex 用已登记的 DevKey 操作，在[同一目标多轮测试](network.md#同一目标反复启用和恢复)中复用 iPhone 明确批准的范围。脚本中的任意管理员命令、VPN 首次安装和系统隐私弹窗仍由 macOS 管理。
 
+### 定位脚本中的管理员提示
+
+Codex 接入自检通过后，如果每轮测试仍弹密码框，先检查测试脚本有没有直接调用 sudo 或系统命令。DevKey 只处理通过已绑定服务提交的已登记操作。即使你刚在 iPhone 批准了网络测试，原脚本里的 sudo 仍会单独认证。
+
+在 Mac 打开 **接入设置 → 接入 Codex → 选择脚本检查权限提示**。选择自己拥有、只有一个硬链接且组和其他用户不可写的本地 .sh、.bash、.zsh 或 .command 文件。结果只显示行号和建议，最多显示前 12 处。可点击「清除脚本检查结果」。无需启用服务、配对或管理员权限。选择文件时 macOS 可能要求确认文件访问。
+
+也可以在普通用户终端运行下列命令。按实际安装位置设置 helper，用自己的脚本替换示例文件。使用输入重定向，避免执行脚本或把内容放进命令行参数。
+
+```sh
+helper='/Applications/DevKey.app/Contents/Helpers/devkey'
+"$helper" review-script < ./scripts/test-network.sh
+```
+
+两种入口均在本机按行读取，不启动脚本，不操作系统设置，不写入配置或发送审批。终端返回 JSON，无原文、路径、服务名、端口、UUID 或凭据。第一个物理行的行号为 1。工具不会检查脚本间接启动的子程序。
+
+| kind | 如何处理 |
+| --- | --- |
+| candidate | 发现可与 DevKey 操作对照的单行写法。先核对 operation 和实际目标，再决定是否调整测试流程 |
+| restoreOnly | 关闭代理、恢复自动 DNS 或断开 VPN。核对原任务的恢复回执，不要把它作为新申请，也不要直接删除现有清理逻辑 |
+| administratorDialog | 发现 osascript 管理员弹窗线索。先核对真实意图和发行者，需由本人处理 |
+| signingReview | 查看[签名身份与钥匙串状态](apple.md#一次排查锁屏和打包中断)，日志中涉及签名不一定需要管理员权限 |
+| sudoReview、systemToolReview、manualReview | 核对原脚本。变量、组合命令、自定义工具或未支持的目标需人工判断。请勿将任意命令转交授权服务 |
+
+**用候选策略比对。** 完成[安装前核对](install.md#安装前核对系统权限)后，可在原私有候选目录复核。先在原项目目录保存脚本绝对路径。stage 是候选目录，两个摘要需使用之前独立核实的值，仅缺少 network.json 时使用 none。检查不会读取已安装的系统策略。
+
+```sh
+script="$PWD/scripts/test-network.sh"
+(
+  set -eu
+  cd "${stage:?}"
+  "$helper" review-script --reviewed "${DEVKEY_CONFIG_SHA256:?}" "${DEVKEY_NETWORK_SHA256:?}" < "$script"
+)
+```
+
+- sameTarget 表示已核对的配置中有这个 devkey.test 服务、DNS 网络服务或 VPN UUID。noMatch 表示没有对应目标。未提供策略时为 notChecked。
+- serviceOnly 表示代理类型和网络服务名相符。开关命令里没有地址、端口和认证信息。请在原 Mac 上另行核对预置的本机代理，用 mac_check_network 检查初始状态。
+- 例如第 8 行提示 network.https，后面有 restoreOnly，先确认测试确实需要该代理。由原 Codex 连接按[单次网络流程](network.md#codex-单次测试流程)申请、核对并启用，普通测试只在已核实的窗口内运行。测试结束后按原编号结束并核对恢复。服务重启可按[步骤编号](#按步骤核对执行次数)复用一次有效的会话批准。
+
+**检查边界。** 仅从简单的单行字面命令判断可能的操作，覆盖 launchctl kickstart -k、networksetup 的本机 DNS 和三类代理状态开关，以及 scutil --nc 的 VPN 启停。遇到可能跨行的引号、续行或这里文档时会标记 literalAnalysisLimited 并停止推断后续目标。该提示无法覆盖所有复杂语法。脚本条件、别名、变量、路径查找、引号和注释都可能造成遗漏或误报。没有发现不代表无需认证或可安全执行。
+
+输入为 1 至 262144 字节的 UTF-8 文本，每行最多 8192 字节，最多 256 处发现。拒绝无效编码、异常控制字符、超限输入和不匹配的候选策略，不输出部分结果。退出码 0 只表示完成检查。approvalGranted 和 executionAllowed 始终为 false，不能用检查结果自动授权、执行、恢复或放宽 sudo 策略。
+
 ### 核对 Codex 实际配置
 
 合并配置、切换项目或更新 Mac 应用后，先在**准备运行 Codex 的项目目录**、同一账号和同一命令行环境中核对一次。请使用自己已核实的 DevKey 辅助程序路径。下面以 /Applications 下的预览应用为例。使用手动启动的预览服务时，替换成自己的辅助程序绝对路径，沿用生成配置时的 DEVKEY_HOME。

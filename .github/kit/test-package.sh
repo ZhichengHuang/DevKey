@@ -619,6 +619,9 @@ PYTHON
       network_update::tests::network_update_never_creates_a_lock_or_replaces_an_unsafe_policy \
       network_update::tests::network_update_rechecks_under_lock_after_confirmation_before_any_commit \
       network_update_cli_shows_exact_delta_and_rejects_user_installation \
+      script_review_compares_only_pinned_targets_and_separates_restoration \
+      script_review_redacts_prompts_and_never_runs_input_or_guesses_dynamic_targets \
+      script_review_fails_closed_on_invalid_policy_and_bounded_input \
       policy_review_matches_system_discovery_without_recovery_or_installation \
       policy_review_rejects_unsafe_files_and_never_processes_pending_recovery \
       policy_review_rejects_wrong_user_service_phone_and_malformed_targets; do
@@ -1085,6 +1088,8 @@ PYTHON
   grep -Fxq 'Phone bridge check: encrypted loopback verified, forged inbox and echo refused, signed read observed, stop detected.' "$work/codex.log"
   for check in binding::doctor::tests::doctor_requires_the_exact_bound_entry_ignoring_other_user_tables \
       binding::doctor::tests::doctor_skips_unsafe_config_files_and_never_follows_links \
+      scripts::tests::script_picker_reports_lines_clears_and_cancels \
+      scripts::tests::script_file_bounds_privacy_and_links \
       services::codex::tests::doctor_messages_reject_wrong_mode_injected_text_and_invalid_exit_status \
       services::codex::tests::reviewed_system_copy_rejects_preview_bad_digests_and_extra_clipboard_data \
       services::enrollment::tests::enrollment_binds_project_role_order_and_replacement \

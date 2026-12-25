@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 libc = "0.2"
+zeroize = "1"
 base64 = "0.22"
 p256 = {version="0.13", features=["ecdsa"]}
 nsh-core = {version="=0.9.0",default-features=false}

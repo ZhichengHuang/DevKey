@@ -88,10 +88,54 @@ pub(crate) fn settings(
             }
         }
     });
+    let findings = signal(Vec::<String>::new());
+    let (report, results) = mpsc::channel::<Vec<String>>();
+    set_interval(Duration::from_millis(120), move || {
+        if let Ok(rows) = results.try_recv() {
+            findings.set(rows);
+            running.set(false);
+        }
+    });
+    let choose_script = move || {
+        if running.get() {
+            return;
+        }
+        confirm.set(None);
+        qr.set(None);
+        maintenance_feedback.set(false);
+        bridge_feedback.set(false);
+        codex_feedback.set(false);
+        findings.set(Vec::new());
+        running.set(true);
+        message.set("仅在本机按行检查，不执行脚本。".into());
+        let report = report.clone();
+        spawn(async move {
+            match pick_paths(crate::scripts::dialog()).await {
+                Ok(Some(paths)) if paths.len() == 1 => {
+                    let reply = report.clone();
+                    if std::thread::Builder::new()
+                        .spawn(move || {
+                            let _ = reply.send(crate::scripts::check(&paths[0]));
+                        })
+                        .is_ok()
+                    {
+                        return;
+                    }
+                }
+                Ok(None) => {
+                    let _ = report.send(vec![crate::scripts::CANCEL.into()]);
+                    return;
+                }
+                _ => {}
+            }
+            let _ = report.send(vec![crate::scripts::FAILED.into()]);
+        });
+    };
     let submit = std::rc::Rc::new(move |action: Option<Action>| {
         if running.get() {
             return;
         }
+        findings.set(Vec::new());
         let pair = qr.get();
         qr.set(None);
         maintenance_feedback.set(matches!(
@@ -476,6 +520,16 @@ pub(crate) fn settings(
             .child(text("自检只读用户的 config.toml 和当前授权服务，不改配置，不申请权限。").text_color(move ||theme().muted_foreground))
             .child(view().flex_row().child(action("Codex 接入自检",Some(Action::Doctor))))
             .child(when(move ||codex_feedback.get(),move ||text(move ||message.get()).text_color(move ||theme().muted_foreground)))
+            .child(text("脚本仍在要求管理员密码？只读检查本人选定的 Shell 脚本，不上传、不执行。").text_color(move ||theme().muted_foreground))
+            .child(view().flex_row().child(button().p_3().rounded(px(10.)).bg(move ||theme().secondary)
+                .on_press(choose_script).child(text("选择脚本检查权限提示"))))
+            .child(when(move ||!findings.get().is_empty(),move ||{
+                let mut rows = view().gap_2();
+                for line in findings.get() {
+                    rows=rows.child(text(line));
+                }
+                rows.child(button().p_2().on_press(move ||findings.set(Vec::new())).child(text("清除脚本检查结果")))
+            }))
             .child(
                 view()
                     .flex_row()
