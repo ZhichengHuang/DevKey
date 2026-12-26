@@ -257,6 +257,9 @@ PYTHON
       https::tests::public_paths_require_two_exact_anonymous_rejections \
       https::tests::all_routes_cover_the_firewall_and_stop_on_the_first_mismatch \
       https::tests::changed_plan_stops_before_between_and_after_public_requests \
+      tests::approval_checks::review_orders_private_list_and_counts_unlisted_windows \
+      tests::approval_checks::review_rejects_wrong_site_bad_list_and_inconsistent_snapshot \
+      tests::approval_checks::cancellation_matches_exact_window_account_and_deployment \
       tests::inspection_refuses_incomplete_inconsistent_or_untrusted_results \
       tests::inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions \
       tests::restore_distinguishes_missing_rows_and_remaining_session_or_approval \

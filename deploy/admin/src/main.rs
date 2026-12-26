@@ -1,4 +1,5 @@
 //! An operator utility, never part of the public Worker or Codex toolset.
+mod approvals;
 mod https;
 mod inspection;
 mod operation;
@@ -15,7 +16,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
+const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts review-approvals --local|--remote PLAN_ARGS < LIST | cancel --local|--remote --reviewed SHA256 PLAN_ARGS | check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
 const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0004 and access. Check status before retrying any change.";
 const UNCERTAIN: &str =
     "Change unconfirmed. Check status on the same database before taking further action.";
@@ -154,6 +155,30 @@ fn run(args: &[OsString]) -> Result<()> {
         );
         return Ok(());
     }
+    if name == "review-approvals" {
+        if io::stdin().is_terminal() {
+            return Err("Redirect a private approvals list on stdin.");
+        }
+        let target = verify_accounts(plan)?;
+        let list = approvals::List::read(&target, io::stdin().lock())?;
+        show_target(remote, &target);
+        check_version()?;
+        if verify_accounts(plan)? != target {
+            return Err("Deployment plan changed.");
+        }
+        let row = execute(&target, remote, &approvals::List::query())?;
+        if verify_accounts(plan)? != target {
+            return Err("Deployment plan changed.");
+        }
+        let (report, complete) = list.review(&target, remote, &row)?;
+        println!("{report}");
+        if !complete {
+            return Err(
+                "Unlisted registration approvals. Reconcile the independent list before proceeding.",
+            );
+        }
+        return Ok(());
+    }
     if matches!(name, "check-site" | "check-restore") {
         let (exact, plan) = match plan {
             [flag, rest @ ..] if flag == "--roster-stdin" => (true, rest),
@@ -194,6 +219,20 @@ fn run(args: &[OsString]) -> Result<()> {
         return Ok(());
     }
     let action = Action::parse(name)?;
+    let (reviewed, plan) = match plan {
+        [flag, pin, rest @ ..] if flag == "--reviewed" && action == Action::Cancel => {
+            let pin = pin
+                .to_str()
+                .filter(|v| {
+                    v.len() == 64
+                        && v.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+                .ok_or(USAGE)?;
+            (Some(pin), rest)
+        }
+        _ => (None, plan),
+    };
     let interactive = io::stdin().is_terminal();
     if remote && action != Action::Status && !(interactive && io::stderr().is_terminal()) {
         return Err("Remote changes require an interactive terminal for confirmation.");
@@ -216,12 +255,17 @@ fn run(args: &[OsString]) -> Result<()> {
     };
     let status = || {
         check()?;
-        Status::parse(&execute(&target, remote, &id.status_sql())?)
+        let row = execute(&target, remote, &id.status_sql())?;
+        check()?;
+        Status::parse(&row)
     };
     let before = status()?;
     if action == Action::Status {
         println!("{}", before.describe());
         return Ok(());
+    }
+    if let Some(pin) = reviewed {
+        before.verify_review(&target, remote, &id, pin)?;
     }
     let sql = action.sql(&id, &before)?;
     if remote {

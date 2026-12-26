@@ -6,7 +6,7 @@ fn id() -> Id {
 }
 
 fn snapshot(disabled: i64, approval: u64, active: u64) -> Value {
-    json!({"disabled":disabled,"approval":approval,"active":active,"checked":10_000,"triggers":3})
+    json!({"disabled":disabled,"approval":approval,"approval_start":approval.saturating_sub(900),"active":active,"checked":10_000,"triggers":3})
 }
 
 #[test]
@@ -378,5 +378,180 @@ mod roster_checks {
             assert!(!query.contains(banned));
         }
         assert!(!inspection::query().contains("json_group_array"));
+    }
+}
+
+mod approval_checks {
+    use super::*;
+    use approvals::{List, Window};
+
+    fn site() -> Accounts {
+        Accounts {
+            host: "devkey-accounts.example.org".into(),
+            database: "test".into(),
+            uuid: "a1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2".into(),
+            config: "unused".into(),
+            approved: true,
+        }
+    }
+
+    fn header() -> String {
+        format!(
+            "devkey-approvals-v1 https://{} {} ",
+            site().host,
+            site().uuid
+        )
+    }
+
+    fn snapshot_rows(rows: Value) -> Value {
+        let mut result = totals();
+        result["sampled_at"] = json!(10000);
+        result["approvals"] = json!(rows.as_array().unwrap().len());
+        result["windows"] = json!(rows.to_string());
+        result
+    }
+
+    #[test]
+    fn review_orders_private_list_and_counts_unlisted_windows() {
+        let a = "A".repeat(43);
+        let b = "B".repeat(42) + "I";
+        let c = "C".repeat(42) + "A";
+        let d = "D".repeat(42) + "A";
+        let row = snapshot_rows(json!([
+            [a, 10000, 10900],
+            [b, 9500, 10000],
+            [c, 10001, 10901]
+        ]));
+        let review = |ids: &str| {
+            List::read(&site(), format!("{}{ids}", header()).as_bytes())
+                .unwrap()
+                .review(&site(), false, &row)
+                .unwrap()
+        };
+        let (empty, ok) = review("0\n");
+        assert!(!ok);
+        assert_eq!(
+            empty["unlisted"],
+            json!({"pending":1,"expired":1,"scheduled":1})
+        );
+        let (report, ok) = review(&format!("4\r\n{d}\r\n{c}\r\n{a}\r\n{b}\r\n"));
+        assert!(ok);
+        for (index, state) in ["absent", "scheduled", "pending", "expired"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(report["entries"][index]["position"], index + 1);
+            assert_eq!(report["entries"][index]["state"], *state);
+        }
+        assert_eq!(report["entries"][0].as_object().unwrap().len(), 2);
+        assert_eq!(
+            report["entries"][2]["reviewSha256"],
+            Window::new(10000, 10900, 10000)
+                .unwrap()
+                .pin(&site(), false, &a)
+        );
+        for id in [a, b, c, d] {
+            assert!(!report.to_string().contains(&id));
+            assert!(!List::query().contains(&id));
+        }
+    }
+
+    #[test]
+    fn review_rejects_wrong_site_bad_list_and_inconsistent_snapshot() {
+        let h = header();
+        let a = "A".repeat(43);
+        for bad in [
+            h.replace("example.org", "example.net") + "0",
+            h.replace(&site().uuid, "wrong") + "0",
+            format!("{h}01\n{a}"),
+            format!("{h}0\n{a}"),
+            format!("{h}1"),
+            format!("{h}2\n{a}\n{a}"),
+            format!("{h}1\n{}B", "A".repeat(42)),
+            format!("{h}4097"),
+            format!("{h}0\n{}", " ".repeat(200000)),
+        ] {
+            assert!(List::read(&site(), bad.as_bytes()).is_err());
+        }
+        let rejects = |row: Value| {
+            let input = format!("{h}0");
+            assert!(
+                List::read(&site(), input.as_bytes())
+                    .unwrap()
+                    .review(&site(), false, &row)
+                    .is_err()
+            );
+        };
+        for rows in [
+            json!([[a, 10, 20], [a, 10, 30]]),
+            json!([["bad", 10, 20]]),
+            json!([[a, 0, 1]]),
+            json!([[a, 10000, 10000]]),
+            json!([[a, 10, 86411]]),
+            json!([[a, 96000, 97000]]),
+            json!([[a, -1, 1]]),
+        ] {
+            rejects(snapshot_rows(rows));
+        }
+        for (key, value) in [
+            ("inconsistent", json!(1)),
+            ("triggers", json!(2)),
+            ("approvals", json!(1)),
+            ("sampled_at", json!(0)),
+            ("windows", json!(null)),
+        ] {
+            let mut row = snapshot_rows(json!([]));
+            row[key] = value;
+            rejects(row);
+        }
+    }
+
+    #[test]
+    fn cancellation_matches_exact_window_account_and_deployment() {
+        let mut row = snapshot(-1, 10901, 0);
+        let status = Status::parse(&row).unwrap();
+        assert!(status.describe().contains("scheduled (1s until start)"));
+        assert!(Action::Approve.sql(&id(), &status).is_err());
+        assert!(
+            Action::Cancel
+                .sql(&id(), &status)
+                .unwrap()
+                .contains("approved_at=10001 AND expires=10901")
+        );
+        let pin = Window::new(10001, 10901, 10000)
+            .unwrap()
+            .pin(&site(), true, id().as_str());
+        let accepts = |s: &Status, target: &Accounts, remote: bool, who: &Id| {
+            s.verify_review(target, remote, who, &pin).is_ok()
+        };
+        assert!(accepts(&status, &site(), true, &id()));
+        assert!(!accepts(&status, &site(), false, &id()));
+        let other = Id::read("0".repeat(43).as_bytes(), false).unwrap();
+        assert!(!accepts(&status, &site(), true, &other));
+        for changed in [
+            Accounts {
+                approved: false,
+                ..site()
+            },
+            Accounts {
+                host: "another.example.org".into(),
+                ..site()
+            },
+            Accounts {
+                uuid: "other".into(),
+                ..site()
+            },
+        ] {
+            assert!(!accepts(&status, &changed, true, &id()));
+        }
+        row["approval_start"] = json!(10000);
+        assert!(!accepts(
+            &Status::parse(&row).unwrap(),
+            &site(),
+            true,
+            &id()
+        ));
+        row["approval_start"] = json!(0);
+        assert!(Status::parse(&row).is_err());
     }
 }

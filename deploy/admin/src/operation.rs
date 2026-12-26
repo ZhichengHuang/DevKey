@@ -1,4 +1,4 @@
-use crate::{FAILED, Result, UNCERTAIN, USAGE};
+use crate::{Accounts, FAILED, Result, UNCERTAIN, USAGE, approvals::Window};
 use serde_json::Value;
 use std::io::{BufRead, Read};
 
@@ -42,6 +42,7 @@ impl Id {
         let triggers = crate::inspection::trigger_count();
         format!("SELECT
         COALESCE((SELECT disabled FROM accounts WHERE id='{id}'),-1) AS disabled,
+        COALESCE((SELECT approved_at FROM registration_approvals WHERE account_id='{id}'),0) AS approval_start,
         COALESCE((SELECT expires FROM registration_approvals WHERE account_id='{id}'),0) AS approval,
         (SELECT COUNT(*) FROM sessions WHERE owner='{id}' AND revoked=0 AND expires>unixepoch()) AS active,
         {triggers} AS triggers,
@@ -52,29 +53,49 @@ impl Id {
 #[derive(Debug, PartialEq)]
 pub struct Status {
     disabled: i64,
-    approval: u64,
+    approval: Option<Window>,
     active: u64,
     checked: u64,
 }
 
 impl Status {
     pub fn parse(row: &Value) -> Result<Self> {
+        let checked = row["checked"]
+            .as_u64()
+            .filter(|n| (1..1 << 53).contains(n))
+            .ok_or(FAILED)?;
+        let start = row["approval_start"].as_u64().ok_or(FAILED)?;
+        let expires = row["approval"].as_u64().ok_or(FAILED)?;
         let s = Self {
             disabled: row["disabled"].as_i64().ok_or(FAILED)?,
-            approval: row["approval"].as_u64().ok_or(FAILED)?,
+            approval: if start == 0 && expires == 0 {
+                None
+            } else {
+                Some(Window::new(start, expires, checked)?)
+            },
             active: row["active"].as_u64().ok_or(FAILED)?,
-            checked: row["checked"].as_u64().ok_or(FAILED)?,
+            checked,
         };
         if row["triggers"] != 3
             || !(-1..=1).contains(&s.disabled)
-            || s.checked == 0
-            || s.approval > s.checked.saturating_add(86400)
             || (s.disabled != 0 && s.active > 0)
-            || (s.disabled != -1 && s.approval != 0)
+            || (s.disabled != -1 && s.approval.is_some())
         {
             return Err(FAILED);
         }
         Ok(s)
+    }
+
+    pub fn verify_review(&self, site: &Accounts, remote: bool, id: &Id, pin: &str) -> Result<()> {
+        if !self
+            .approval
+            .is_some_and(|window| window.pin(site, remote, id.as_str()) == pin)
+        {
+            return Err(
+                "Review no longer matches this approval. Review the site and account again.",
+            );
+        }
+        Ok(())
     }
 
     pub fn describe(&self) -> String {
@@ -84,9 +105,12 @@ impl Status {
             _ => "disabled",
         };
         let pending = match self.approval {
-            0 => "none".to_string(),
-            t if t <= self.checked => "expired".into(),
-            t => format!("pending ({}s remaining)", t - self.checked),
+            None => "none".to_string(),
+            Some(w) if w.start > self.checked => {
+                format!("scheduled ({}s until start)", w.start - self.checked)
+            }
+            Some(w) if w.expires <= self.checked => "expired".into(),
+            Some(w) => format!("pending ({}s remaining)", w.expires - self.checked),
         };
         format!(
             "account={state} approval={pending} active_sessions={}",
@@ -132,7 +156,7 @@ impl Action {
     }
     pub fn sql(self, id: &Id, before: &Status) -> Result<String> {
         let id = id.as_str();
-        let old = before.approval;
+        let (start, old) = before.approval.map_or((0, 0), |w| (w.start, w.expires));
         // Use the server clock at both ends. A stale interactive prompt
         // cannot authorize an unbounded future change.
         let time = format!(
@@ -150,13 +174,13 @@ impl Action {
             ),
             Self::Approve if before.disabled == -1 && old <= before.checked => format!(
                 "UPDATE registration_approvals SET approved_at=unixepoch(),expires=unixepoch()+900
-                 WHERE account_id='{id}' AND expires={old} AND {time}
+                 WHERE account_id='{id}' AND approved_at={start} AND expires={old} AND {time}
                  AND NOT EXISTS(SELECT 1 FROM accounts WHERE id='{id}')
                  RETURNING expires AS result"
             ),
             Self::Cancel if old != 0 && before.disabled == -1 => format!(
                 "DELETE FROM registration_approvals
-                 WHERE account_id='{id}' AND expires={old} AND {time}
+                 WHERE account_id='{id}' AND approved_at={start} AND expires={old} AND {time}
                  RETURNING expires AS result"
             ),
             Self::Disable if before.disabled == 0 => format!(
@@ -180,13 +204,19 @@ impl Action {
         let matches = match self {
             Self::Approve => {
                 after.disabled == -1
-                    && result == after.approval
+                    && after.approval.is_some_and(|w| {
+                        w.expires == result
+                            && w.expires - w.start == 900
+                            && w.start <= after.checked
+                    })
                     && result > after.checked
                     && result - after.checked <= 900
                     && (900..=1020).contains(&(result - before.checked))
             }
             Self::Cancel => {
-                result == before.approval && after.disabled == -1 && after.approval == 0
+                before.approval.is_some_and(|w| w.expires == result)
+                    && after.disabled == -1
+                    && after.approval.is_none()
             }
             Self::Disable => result == 1 && after.disabled == 1 && after.active == 0,
             Self::Status => false,

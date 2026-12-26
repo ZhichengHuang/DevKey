@@ -29,6 +29,8 @@ def intercept():
         if os.getenv("SWAP_TRIGGER") and sql.startswith("UPDATE accounts"):
             con.execute("DROP TRIGGER disable_sessions")
             con.execute("CREATE TRIGGER disable_sessions AFTER UPDATE ON accounts BEGIN SELECT 1; END")
+        if os.getenv("SHIFT_START") and sql.startswith("DELETE"):
+            con.execute("UPDATE registration_approvals SET approved_at=approved_at-1")
         if os.getenv("CHANGE") and sql.startswith("DELETE"):
             con.execute("UPDATE registration_approvals SET expires=expires+1")
         if os.getenv("LATE") and sql.startswith("INSERT"):
@@ -36,6 +38,8 @@ def intercept():
             con.create_function("unixepoch", 0, lambda: now + 121)
         if os.getenv("INSPECT"):
             assert sql.startswith("SELECT") and ";" not in sql
+            if os.getenv("REVIEW"):
+                assert "A"*43 not in sql and "B"*42 not in sql
             con.execute("PRAGMA query_only=ON")
             if os.getenv("DRIFT"):
                 cfg.write_bytes(cfg.read_bytes().replace(b"28170", b"28171"))
@@ -150,11 +154,11 @@ def check(root, directory):
     assert not writes.exists()
     # Use a private pseudo-terminal and the same fake executable to
     # exercise the confirmation branch without a Cloudflare session.
-    def interactive(scenario):
+    def interactive(scenario, action="approve", options=()):
         master, slave = pty.openpty()
         cfg = directory / "plan/accounts/wrangler.toml"
         original = cfg.read_bytes()
-        proc = subprocess.Popen([bins / "devkey-accounts", "approve", "--remote", *args],
+        proc = subprocess.Popen([bins / "devkey-accounts", action, "--remote", *options, *args],
                                 cwd=directory, env=env | {"SIMULATE_CONFIRM": "yes"},
                                 stdin=slave, stderr=slave, stdout=subprocess.PIPE)
         try:
@@ -169,14 +173,14 @@ def check(root, directory):
             os.write(master, (first+pasted+"\n").encode())
             prompt = until(b"to continue > ")
             assert first.encode() in prompt and args[5].encode() in prompt
-            answer = re.search(rb"Type (approve [0-9a-f]{8}) to continue", prompt).group(1)
+            answer = re.search(rb"Type (" + action.encode() + rb" [0-9a-f]{8}) to continue", prompt).group(1)
             if scenario == "swapped":
                 cfg.write_bytes(original.replace(b"28170", b"28171"))
             if not pasted:
                 os.write(master, answer+b"\n")
             result, _ = proc.communicate(timeout=10)
             if scenario == "confirmed":
-                assert proc.returncode == 0 and b"approve verified" in result
+                assert proc.returncode == 0 and action.encode()+b" verified" in result
             else:
                 assert proc.returncode != 0 and not result and not writes.exists()
         finally:
@@ -197,6 +201,65 @@ def check(root, directory):
     run("cancel", None, CHANGE="1")
     run("status", "approval=pending")
     run("cancel", "approval=none")
+
+    def review(ids, remote=False, incomplete=False):
+        data = f"devkey-approvals-v1 https://devkey-accounts.example.org {args[5]} {len(ids)}\n"
+        flags = {"INSPECT": "1", "REVIEW": "1"}
+        if remote:
+            flags["SIMULATE_CONFIRM"] = "yes"
+        proc = subprocess.run([bins / "devkey-accounts", "review-approvals",
+                               "--remote" if remote else "--local", *args],
+                              input=data+"".join(owner+"\n" for owner in ids),
+                              text=True, capture_output=True, cwd=directory, env=env | flags, timeout=15)
+        assert (proc.returncode != 0) == incomplete, proc.stderr
+        assert not any(owner in proc.stdout+proc.stderr for owner in (first, second))
+        if incomplete:
+            assert "Unlisted registration approvals" in proc.stderr
+        return json.loads(proc.stdout)
+
+    def cancel_reviewed(pin, ok=False, **extra):
+        proc = subprocess.run([bins / "devkey-accounts", "cancel", "--local", "--reviewed", pin, *args],
+                              input=first+"\n", text=True, capture_output=True, cwd=directory,
+                              env=env | extra, timeout=15)
+        assert first not in proc.stderr+proc.stdout
+        if ok:
+            assert proc.returncode == 0 and "cancel verified" in proc.stdout
+        else:
+            assert proc.returncode and not proc.stdout
+            if not extra:
+                assert "Review no longer matches" in proc.stderr
+
+    with db:
+        db.execute("INSERT INTO registration_approvals VALUES (?,unixepoch()-100,unixepoch()+600)", (first,))
+        db.execute("INSERT INTO registration_approvals VALUES (?,unixepoch()+500,unixepoch()+900)", (second,))
+    before = writes.read_text()
+    report = review([second], incomplete=True)
+    assert report["unlisted"] == {"pending": 1, "scheduled": 0, "expired": 0}
+    assert report["entries"][0]["state"] == "scheduled"
+    run("status", "approval=scheduled", second)
+    run("approve", None, second)
+    pair = [second, first]
+    entries = review(pair)["entries"]
+    assert [e["state"] for e in entries] == ["scheduled", "pending"]
+    cancel_reviewed(entries[0]["reviewSha256"])
+    cancel_reviewed(review(pair, remote=True)["entries"][1]["reviewSha256"])
+    with db:
+        db.execute("UPDATE registration_approvals SET approved_at=approved_at-1 WHERE account_id=?", (first,))
+    cancel_reviewed(entries[1]["reviewSha256"])
+    assert writes.read_text() == before
+    cancel_reviewed(review(pair)["entries"][1]["reviewSha256"], SHIFT_START="1")
+    assert writes.read_text() == before+"attempt\n"
+    report = review(pair, remote=True)
+    assert report["records"] == 2
+    interactive("confirmed", "cancel", ("--reviewed", report["entries"][1]["reviewSha256"]))
+    assert review(pair)["entries"][1] == {"position": 2, "state": "absent"}
+    run("cancel", "approval=none", second)
+    run("approve", "approval=pending")
+    pin = review([first])["entries"][0]["reviewSha256"]
+    cancel_reviewed(pin, ok=True)
+    cancel_reviewed(pin)
+    assert review([])["records"] == 0
+    print("Verified private registration approval review, guarded cancellation and concurrent window changes.")
     with db:
         db.execute("INSERT INTO registration_approvals VALUES (?,unixepoch()-100,unixepoch()-1)", (first,))
     run("approve", "approval=pending")

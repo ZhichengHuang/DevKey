@@ -151,6 +151,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for action, data, message in [
             (["check-https", "--local"], b"", b"Usage"),
             (["check-site", "--local", "--roster-stdin"], b"devkey-roster-v1 https://wrong.example.org 0\n", b"Invalid roster"),
+            (["review-approvals", "--local"], b"devkey-approvals-v1 https://wrong.example.org uuid 0\n", b"Invalid approvals list"),
+            (["cancel", "--local", "--reviewed", "BAD"], b"", b"Usage"),
+            (["cancel", "--remote", "--reviewed", "a"*64], b"", b"Remote changes require"),
             (["approve", "--local"], b"", b"Approval requires"),
             (["approve", "--remote"], b"", b"Remote changes require")]:
         result = subprocess.run([admin, *action, *args], input=data, capture_output=True,

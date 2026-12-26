@@ -295,6 +295,7 @@ dependencies = [
  "qrcodegen",
  "rqrr",
  "serde_json",
+ "sha2",
  "ureq",
 ]
 

@@ -39,10 +39,12 @@ printf 'devkey-roster-v1 https://devkey-accounts.example.org 0\n' | "$admin" che
 example_id="$(printf '%043d' 0)"
 printf '%s\n' "$example_id" | "$admin" status --local "${trial[@]}"
 printf '%s\n' "$example_id" | "$admin" approve --local "${trial[@]}"
+printf 'devkey-approvals-v1 https://devkey-accounts.example.org 5af7c798-bbdc-4a71-9a11-d3c2e1b81bd2 1\n%s\n' "$example_id" >"$drill/approvals.txt"
+"$admin" review-approvals --local "${trial[@]}" <"$drill/approvals.txt"
 printf '%s\n' "$example_id" | "$admin" cancel --local "${trial[@]}"
 ```
 
-新库的五个汇总值应全部为 0。空名单核对应额外显示 roster=verified。后续单账号操作依次应为 unregistered 且 approval=none、approval=pending 并显示剩余秒数、approval=none。相同计划下 Wrangler 默认把本地状态放在 accounts/.wrangler/state。请勿把演练目录或示例 ID 用于真实账号。单独指定过 --persist-to 的实例与此演练使用的本地存储不同。
+新库的五个汇总值应全部为 0。空名单核对应额外显示 roster=verified。后续单账号操作依次应为 unregistered 且 approval=none、approval=pending 并显示剩余秒数、approval=none。中间的批量核对应显示 records 为 1，第一项为 pending，三种 unlisted 计数均为 0。相同计划下 Wrangler 默认把本地状态放在 accounts/.wrangler/state。请勿把演练目录或示例 ID 用于真实账号。单独指定过 --persist-to 的实例与此演练使用的本地存储不同。
 
 ## 离线分享站点地址
 
@@ -77,14 +79,50 @@ wrangler whoami
 
 | 动作 | 适用状态 | 预期结果 |
 | --- | --- | --- |
-| status | 已核实 ID | 输出账号状态、注册批准剩余时间或过期标记、有效会话数 |
-| approve | approved 模式中尚未注册且无有效批准 | 从 D1 写入时起允许首次注册 900 秒。有效批准不能续时。用户点击「注册并登录」，成功后批准由触发器消耗 |
-| cancel | 仍有未使用的批准或已过期记录 | 只移除预查所见到期时间匹配的记录。如果用户已注册，先查状态，再决定是否停用 |
+| status | 已核实 ID | 输出账号状态、注册批准距生效或到期的秒数、已过期或无记录标记、有效会话数 |
+| approve | approved 模式中尚未注册且没有批准或批准已过期 | 从 D1 写入时起允许首次注册 900 秒。有效批准不能续时。用户点击「注册并登录」，成功后批准由触发器消耗 |
+| cancel | 仍有未使用的批准或已过期记录 | 只移除预查所见的开始和到期时间都匹配的记录。可用下方 --reviewed 进一步限定撤销目标。如果用户已注册，先查状态，再决定是否停用 |
 | disable | enabled | 将该账号设为 disabled，数据库触发器撤销它的现有会话。核实有效会话为 0。其他账号不受影响 |
 
 站点关闭注册后，保留关闭模式的计划参数即可执行 status、cancel、disable。关闭注册不会删除待用批准。该工具不接受 open 模式。若注册刚好在批准与复查之间完成，工具可能报告未确认，此时以重新查询及用户实际登录结果为准。
 
 公开 ID 在操作期间会出现在本机 Wrangler 子进程的 SQL 参数中，也可能出现在数据库侧审计、工具日志或终端回显。避免共享终端和录屏，勿把原始输出提交到公共仓库。管理员命令不会读取手机私钥。数据库管理权限仍由 Cloudflare 账户控制。
+
+## 批量核对注册批准
+
+适用于核对哪些人还可以首次注册、哪些批准已过期，以及发现名单之外的记录。只检查独立站点的账号注册批准。客户端邀请码、Mac 配对、权限申请和已登录会话各自独立。
+
+使用管理员独立保留的申请名单，放在仓库外的私有目录，文件权限设为 0600。首行依次写固定版本、账号站点 HTTPS 地址、D1 UUID 和十进制人数，用单个空格分隔。人数允许 0 至 4096，不加前导零。之后每行一个不重复的完整本站账号 ID，按核对顺序排列。请勿添加空行、姓名或密钥。以下示例只适用于本地演练。
+
+```text
+devkey-approvals-v1 https://devkey-accounts.example.org 5af7c798-bbdc-4a71-9a11-d3c2e1b81bd2 1
+0000000000000000000000000000000000000000000
+```
+
+远程操作前完成上节身份和资源核对。使用实际计划 args，把 list_file 设为实际名单路径。只读查询从标准输入接收名单，在本机匹配。SQL 不含输入名单。Wrangler 会取回数据库中的公开 ID 和时间，工具输出只列位置、状态、时间、摘要和统计。请保护好终端、名单、报告和工具日志。
+
+```sh
+"$admin" review-approvals --remote "${args[@]}" <"${list_file:?}"
+```
+
+JSON 的 checkedAt、approvedAt、expires 都是 D1 的 Unix 秒数。entries 的 position 从 1 起算，按名单顺序，不计首行。registrationPlan 来自已核对的本地配置，仍需独立确认线上模式。注册关闭时，即便在时间范围内也不能注册。
+
+| state | 如何判断 |
+| --- | --- |
+| scheduled | 开始时间还没到 |
+| pending | 已至开始时间，尚未到期 |
+| expired | 已到或超过到期时间 |
+| absent | 没有批准记录。可能已完成注册、已撤销或未获批，另查 status 区分是否已注册 |
+
+unlisted 按状态汇总名单外的记录。如果有任何一条，命令打印 JSON 后以非零状态退出。先核对缺失申请，避免只按数量判断。只写人数 0 的首行可检查全站是否已清空。站点或 UUID 不符、结构或时间数据异常、库内超过 4096 条批准时，检查失败且不输出部分报告。
+
+如需撤回一条批准，核实 position 对应的完整 ID，并把该行的 reviewSha256 赋给 pin。在交互终端逐个执行，按提示输入同一 ID 并复核目标后确认。不要从名单重定向输入给远程写命令。
+
+```sh
+"$admin" cancel --remote --reviewed "${pin:?}" "${args[@]}"
+```
+
+摘要绑定站点、数据库 UUID、计划的注册模式、本地或远程、账号 ID 及两个时间值。摘要不授予权限，也不会因自然到期而失效。若原批准已消耗或时间改变，请重新核对。相同账号在同一秒删除重建且两个时间完全相同时，现有表无法区分这两次记录。普通 cancel 仍可用，只核对本次预查之后的变化。两种撤销都受预查后 120 秒限制。撤销后用 status 和新报告核实结果。
 
 ## 检查公开 HTTPS 入口
 
