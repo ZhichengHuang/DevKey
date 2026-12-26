@@ -8,11 +8,31 @@ use std::{
 
 const BASE: &str = "https://example.org/issuer";
 const REPO: &str = "owner/project";
+const PAGE: &str = "https://review.example.org/team/release";
+const FORGE: &str = "https://git.example.org/team";
+const PROJECT: &str = "forgejo:owner/project";
 const ID: &str = "ca-0123456789abcdef01234567";
 
-fn site() -> Site {
-    Site::new(BASE, REPO).unwrap()
+fn configured(args: &[&str]) -> Result<Site> {
+    Site::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
 }
+
+fn site() -> Site {
+    configured(&[BASE, REPO]).unwrap()
+}
+fn hayabuild() -> Site {
+    configured(&[
+        BASE,
+        PROJECT,
+        "--hayabuild",
+        FORGE,
+        "deploy",
+        "--approval-page",
+        PAGE,
+    ])
+    .unwrap()
+}
+
 fn params(link: &str) -> Value {
     json!({"name":"check_deploy","arguments":{"link":link}})
 }
@@ -37,7 +57,7 @@ fn only_exact_configured_issuer_and_unique_id_are_accepted() {
         "https://127.0.0.1",
         "https://localhost",
     ] {
-        assert!(Site::new(base, REPO).is_err(), "{base}");
+        assert!(configured(&[base, REPO]).is_err(), "{base}");
     }
     for repo in [
         "owner/",
@@ -46,7 +66,7 @@ fn only_exact_configured_issuer_and_unique_id_are_accepted() {
         "owner/repo#x",
         "owner repo/test",
     ] {
-        assert!(Site::new(BASE, repo).is_err());
+        assert!(configured(&[BASE, repo]).is_err());
     }
     let site = site();
     let link = format!("{BASE}/deploy#{ID}");
@@ -115,7 +135,10 @@ fn only_sane_matching_snapshots_can_report_an_approval() {
 // Exercise the production JSON-RPC dispatcher and HTTP encoding together.
 // The loopback override exists only in unit-test builds.
 async fn exercise(status: &str, headers: &str, body: &str) -> Value {
-    let mut site = site();
+    serve_view(site(), status, headers, body).await
+}
+
+async fn serve_view(mut site: Site, status: &str, headers: &str, body: &str) -> Value {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     site.local = Some(listener.local_addr().unwrap());
     let response = format!(
@@ -141,6 +164,15 @@ async fn exercise(status: &str, headers: &str, body: &str) -> Value {
         assert!(
             !lower.contains("authorization") && !lower.contains("cookie") && !lower.contains(REPO)
         );
+        for unrelated in [
+            PAGE,
+            FORGE,
+            "review.example.org",
+            "git.example.org",
+            "forgejo:",
+        ] {
+            assert!(!lower.contains(unrelated));
+        }
         assert!(lower.contains("content-length: 2\r\n"));
         let mut payload = [0; 2];
         reader.read_exact(&mut payload).unwrap();
@@ -155,7 +187,7 @@ async fn exercise(status: &str, headers: &str, body: &str) -> Value {
         ("tools/call", params(&format!("{ID}/approve"))),
         (
             "tools/call",
-            params(&format!("{WAITING}{BASE}/deploy#{ID}")),
+            params(&format!("{WAITING}{}#{ID}", site.page)),
         ),
     ];
     let mut input = Vec::new();
@@ -238,4 +270,203 @@ fn reads_shipkey_worker_snapshots_and_strips_unrelated_fields() {
             assert!(projected.get(extra).is_none());
         }
     }
+}
+
+#[test]
+fn approval_pages_are_pinned_independently_of_the_issuer() {
+    for base in [
+        "http://other.example",
+        "https://me@other.example",
+        "https://127.0.0.1",
+        "https://other.example/path//",
+        "https://other.example/#x",
+        "https://other.example/x?next=y",
+        "https://other.example/%23",
+        "https://other.example/../x",
+        "https://other.example:443",
+    ] {
+        assert!(configured(&[BASE, REPO, "--approval-page", base]).is_err());
+        assert!(configured(&[BASE, PROJECT, "--hayabuild", base, "deploy"]).is_err());
+    }
+    for args in [
+        vec![BASE, PROJECT],
+        vec![BASE, PROJECT, "--hayabuild", FORGE],
+        vec![BASE, REPO, "--approval-page"],
+        vec![BASE, REPO, "--approval-page", PAGE, "--approval-page", PAGE],
+        vec![BASE, REPO, "--other", PAGE],
+        vec![
+            BASE,
+            REPO,
+            "--approval-page",
+            PAGE,
+            "--hayabuild",
+            FORGE,
+            "deploy",
+        ],
+    ] {
+        assert!(configured(&args).is_err());
+    }
+    for (page, canonical) in [
+        (PAGE, PAGE),
+        ("https://review.example.org", "https://review.example.org/"),
+        (
+            "https://review.example.org/team/",
+            "https://review.example.org/team/",
+        ),
+    ] {
+        let site = configured(&[BASE, REPO, "--approval-page", page]).unwrap();
+        let link = format!("{canonical}#{ID}");
+        for input in [ID.to_owned(), link.clone(), format!("{WAITING}{link}")] {
+            assert_eq!(site.id(&params(&input)), Some(ID));
+        }
+        let out = site
+            .snapshot(
+                ID,
+                &serde_json::to_vec(&view()).unwrap(),
+                OffsetDateTime::now_utc(),
+            )
+            .unwrap();
+        assert_eq!(out["link"], link);
+        assert_eq!(site.base, BASE);
+        for input in [
+            format!("{BASE}/deploy#{ID}"),
+            format!("{canonical}extra#{ID}"),
+            format!("{canonical}?x#{ID}"),
+            format!("{canonical}#{ID}#{ID}"),
+            format!("{WAITING}{link}/approve"),
+        ] {
+            assert!(site.id(&params(&input)).is_none());
+        }
+        for key in [
+            "page",
+            "approvalPage",
+            "issuer",
+            "gitServer",
+            "check",
+            "source",
+        ] {
+            let mut p = params(ID);
+            p["arguments"][key] = PAGE.into();
+            assert!(site.id(&p).is_none());
+        }
+    }
+}
+
+#[test]
+fn hayabuild_requires_exact_source_forge_repository_check_and_current_rule() {
+    for name in [
+        ":owner/project",
+        "Forgejo:owner/project",
+        "0:owner/project",
+        "a:b:owner/project",
+        "forgejo:../project",
+        "a/b/c",
+        "owner/repo#x",
+        &format!("{}:owner/project", "a".repeat(32)),
+    ] {
+        assert!(
+            configured(&[BASE, name, "--hayabuild", FORGE, "deploy"]).is_err(),
+            "{name}"
+        );
+    }
+    for check in [
+        "",
+        "..",
+        "build/release",
+        "deploy#dev",
+        "release test",
+        &"x".repeat(41),
+    ] {
+        assert!(configured(&[BASE, PROJECT, "--hayabuild", FORGE, check]).is_err());
+    }
+    let at = OffsetDateTime::now_utc();
+    let read =
+        |site: &Site, data: &Value| site.snapshot(ID, &serde_json::to_vec(data).unwrap(), at);
+    let mut row = view();
+    row["status"] = "approved".into();
+    row["repoUrl"] = format!("{FORGE}/{REPO}").into();
+    assert!(read(&site(), &row).is_none());
+    row["workflow"] = "hayabuild.json#deploy".into();
+    let plain = configured(&[BASE, REPO, "--hayabuild", FORGE, "deploy"]).unwrap();
+    assert!(read(&plain, &row).is_some());
+    assert!(read(&site(), &row).is_none());
+    row["repository"] = PROJECT.into();
+    assert!(read(&plain, &row).is_none());
+    assert!(read(&hayabuild(), &row).is_some());
+    for (key, bad) in [
+        ("repository", json!("other:owner/project")),
+        ("repository", json!("forgejo:Owner/project")),
+        ("repoUrl", Value::Null),
+        (
+            "repoUrl",
+            json!("https://git.example.org/other/owner/project"),
+        ),
+        (
+            "repoUrl",
+            json!("https://alternate.example.org/team/owner/project"),
+        ),
+        ("repoUrl", json!(format!("{FORGE}/{REPO}?next=evil"))),
+        ("workflow", json!(".github/workflows/deploy.yml")),
+        ("workflow", json!("hayabuild.json#Deploy")),
+        ("workflow", json!("hayabuild.json#test")),
+        ("workflow", json!("hayabuild.json#deploy/extra")),
+        ("ruleCurrent", json!(false)),
+        ("expiresAt", json!("1970-01-01T00:00:00Z")),
+    ] {
+        let mut invalid = row.clone();
+        invalid[key] = bad;
+        assert!(read(&hayabuild(), &invalid).is_none(), "{key}");
+    }
+    row["status"] = "used".into();
+    row["ruleCurrent"] = false.into();
+    assert!(read(&hayabuild(), &row).is_none());
+}
+
+#[test]
+fn reads_five_hayabuild_views_from_the_pinned_shipkey_issuer() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("hayabuild.json")).unwrap();
+    let states = ["pending", "approved", "used", "rejected", "lapsed"];
+    let now = OffsetDateTime::parse("2098-12-31T23:55:00Z", &Rfc3339).unwrap();
+    assert_eq!(cases.len(), states.len());
+    for (row, state) in cases.into_iter().zip(states) {
+        let body = serde_json::to_vec(&row).unwrap();
+        assert!(site().snapshot(ID, &body, now).is_none());
+        assert_eq!(
+            hayabuild().snapshot(ID, &body, now).unwrap(),
+            json!({
+                "id":ID,"state":state,"repository":PROJECT,"sha":"a".repeat(40),
+                "workflow":"hayabuild.json#deploy","link":format!("{PAGE}#{ID}"),
+                "expiresAt":row["expiresAt"], "ruleCurrent":true
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn split_page_mcp_only_queries_the_issuer_and_never_uses_returned_links() {
+    let mut data = view();
+    data["repoUrl"] = format!("{FORGE}/{REPO}").into();
+    data["repository"] = PROJECT.into();
+    data["workflow"] = "hayabuild.json#deploy".into();
+    data["approveUrl"] = "https://untrusted.example.org/".into();
+    let header = "Content-Type: application/json";
+    let result = serve_view(hayabuild(), "200 OK", header, &data.to_string()).await;
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["structuredContent"]["link"], format!("{PAGE}#{ID}"));
+    assert_eq!(
+        result["structuredContent"]["workflow"],
+        "hayabuild.json#deploy"
+    );
+    for hidden in [
+        "untrusted.example.org",
+        "git.example.org",
+        "provider-secret",
+    ] {
+        assert!(!result.to_string().contains(hidden));
+    }
+    data["repoUrl"] = format!("{FORGE}/owner/other").into();
+    let error = serve_view(hayabuild(), "200 OK", header, &data.to_string()).await;
+    assert_eq!(error["isError"], true);
+    assert!(error.get("structuredContent").is_none());
+    assert!(!error.to_string().contains(PROJECT));
 }

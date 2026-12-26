@@ -1239,6 +1239,13 @@ PYTHON
   done
   echo 'Verified all 25 simulated network scenarios through Codex.'
   grep -Fxq 'test codex_discovers_and_calls_devkey ... ok' "$work/codex.log"
+  grep -Fxq 'Codex deploy: GitHub and Hayabuild profiles expose only check_deploy and reject mismatched pages.' "$work/codex.log"
+  for check in approval_pages_are_pinned_independently_of_the_issuer \
+      hayabuild_requires_exact_source_forge_repository_check_and_current_rule \
+      reads_five_hayabuild_views_from_the_pinned_shipkey_issuer \
+      split_page_mcp_only_queries_the_issuer_and_never_uses_returned_links; do
+    grep -Fxq "test deploy::tests::$check ... ok" "$work/tests.log"
+  done
 )
 verify
 echo 'Rechecked source, manifest and ZIP after regression tests.'

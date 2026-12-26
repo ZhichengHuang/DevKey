@@ -8,6 +8,8 @@ on:
       - 'checks/shipkey-issuer.py'
       - 'checks/shipkey-*.cjs'
       - 'checks/shipkey-verdicts.rs'
+      - 'devkey/src/deploy.rs'
+      - 'devkey/src/deploy/**'
       - 'cloud/**'
       - 'edge/**'
       - 'gateway/**'
@@ -47,7 +49,11 @@ jobs:
           ref: 5d4e8054c4bb3d16a0e588d61c81d75d4acb7e45
           path: route-reference
           persist-credentials: false
-          sparse-checkout: packages/gateway/src
+          sparse-checkout: |
+            packages/gateway/src
+            packages/issuer/src
+            packages/issuer/migrations
+            packages/push-relay/src
       - name: Compare verified origin and scope restrictions without forwarding
         run: |
           set -euo pipefail
@@ -61,12 +67,14 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
           rustup target add wasm32-unknown-unknown
           cargo install --locked worker-build --version 0.9.0
-          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund miniflare@5.20261208.1
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund miniflare@5.20261208.1 esbuild@0.28.2
           echo "NODE_PATH=$RUNNER_TEMP/tools/node_modules" >> "$GITHUB_ENV"
           (cd cloud && worker-build --release --no-opt)
           git diff --exit-code -- cloud/Cargo.lock
           (cd edge && bash rebuild.sh "$RUNNER_TEMP/isolated")
           cargo build --locked --manifest-path deploy/pools/Cargo.toml --target-dir "$RUNNER_TEMP/pools"
+      - name: Compare pinned GitHub and Hayabuild deployment approval views
+        run: node checks/shipkey-deploy.cjs route-reference
       - name: Verify one-shot scoped streams with the pinned ShipKey signer and local workerd
         run: node checks/shipkey-reviewed.cjs route-reference "$RUNNER_TEMP/isolated/edge"
       - name: Compare grant verification for nine providers

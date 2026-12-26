@@ -168,7 +168,7 @@ Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round 
 
 ## 可选的 ShipKey 部署审批查询
 
-已有 ShipKey 签发站点时，按 source/docs/deploy-status.md 配置 source/devkey/codex/deploy.example.toml。devkey_deploy 只提供 check_deploy，查询会把审批编号发给指定的外部站点。普通 Mac 授权和账号服务无需此配置。Codex 联调测试分别核对独立查询服务与本地权限服务的工具清单，不发起线上部署。需要查看真实状态时，核对完整提交和工作流。已批准或已使用都不表示部署成功。
+已有 ShipKey 签发站点时，按 source/docs/deploy-status.md 从 source/devkey/codex/ 的 deploy.example.toml（GitHub）和 deploy-hayabuild.example.toml 中选一份。若有独立审批页，请另行核对并配置 --approval-page。devkey_deploy 只提供 check_deploy，查询会把审批编号发给指定的外部站点。普通 Mac 授权和账号服务无需此配置。Codex 联调测试分别核对独立查询服务与本地权限服务的工具清单，不发起线上部署。需要查看真实状态时，核对完整提交和工作流。已批准或已使用都不表示部署成功。
 
 ## 按能力名申请
 

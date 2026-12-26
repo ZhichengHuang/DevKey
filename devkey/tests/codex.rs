@@ -57,6 +57,31 @@ fn codex_discovers_and_calls_devkey() {
             );
         },
     );
+    // Independent profile. An old issuer link or an action suffix must
+    // fail locally even when the expected Hayabuild approval page is set.
+    let hayabuild = include_str!("../codex/deploy-hayabuild.example.toml").replace(
+        r#""/absolute/path/to/DevKey/devkey/target/debug/devkey""#,
+        &json!(bin).to_string(),
+    );
+    client::run_server(
+        &mut client::Session::new(),
+        &hayabuild,
+        "devkey_deploy",
+        |tool| {
+            for (i, link) in [
+                "https://issuer.example.org/issuer/deploy#ca-0123456789abcdef01234567",
+                "https://review.example.org/team/release#ca-0123456789abcdef01234567/approve",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                tool(i as i32 + 4, "check_deploy", json!({"link":link}), false);
+            }
+        },
+    );
+    println!(
+        "Codex deploy: GitHub and Hayabuild profiles expose only check_deploy and reject mismatched pages."
+    );
     let mut session = client::Session::new();
     let home = session.home.clone();
     // The running helper and the temporary Codex profile must have distinct homes.

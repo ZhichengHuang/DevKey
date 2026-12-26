@@ -170,7 +170,7 @@ codex mcp get devkey --json | "$helper" codex-check
 | --- | --- | --- |
 | devkey | [本机权限](#绑定本机授权服务) | 预先登记的 Mac 测试操作和可选的模型列表读取 |
 | devkey_grants | [本机测试网关](grant-mcp.md) | request_grant、手机签名及一次性校验，不向 Codex 交付令牌 |
-| devkey_deploy | [部署查询](deploy-status.md) | 在预先配置的外部 ShipKey 站点查询 GitHub 部署审批 |
+| devkey_deploy | [部署查询](deploy-status.md) | 在预先配置的外部 ShipKey 站点查询 GitHub 或 Hayabuild 部署审批 |
 
 三者可分别启用。下文的 mac_current_task、request_capability 与 mac_finish 只用于 devkey。测试网关使用自己的 get_status 和 finish_grant，即使工具同名也不能互换票据。
 

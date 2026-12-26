@@ -31,7 +31,7 @@
 | devkey | get_deployment、list_capabilities、get_status | 已绑定的 Mac、已登记的目标和当前会话 |
 | devkey | request_capability、add_reason、wait_for_approval | 按完整能力名申请临时权限、改理由、等待。改理由不会延长期限 |
 | [devkey_grants](grant-mcp.md) | request_grant，也提供部分查询、改理由和等待工具 | 固定环境、服务商和受众的一次本机校验。Codex 拿到票据与结果，不能借此领取通用外部凭据 |
-| [devkey_deploy](deploy-status.md) | check_deploy | 只查询预先指定的 ShipKey 签发站点和 GitHub 仓库，尚未与实际签发站点联调。此工具本身不能批准、签发或上线 |
+| [devkey_deploy](deploy-status.md) | check_deploy | 查询预先指定的 ShipKey 签发站点和 GitHub 或 Hayabuild 仓库，支持独立审批页。十份原版查询回复已对照，尚未与实际签发站点联调。此工具本身不能批准、签发或上线 |
 
 另可在受信任的云开发主机启动 [devkey_cloud](../deploy/grant/README.md#从-codex-申请云端模型列表)。它复用 get_deployment、list_capabilities 和 get_status，另可显式打开 request_grant，通过原设备签名向独立站点申请一次测试模型列表。可单独开启 [wait_for_approval](../deploy/grant/README.md#只查远程审批结果) 查询手机决定，这一步不会消耗授权。手机审批后可由操作者领取，也可预先开启 [read_approved_models](../deploy/grant/README.md#由-codex-读取一次获批的模型列表)，限制为本连接提交的一笔申请、一次读取，最多显示 50 个模型 ID。[get_window_status](../deploy/grant/README.md#核对设备时段和剩余次数) 可单独查询手机开启的五分钟授权、剩余次数与两端占用时间，可由操作者运行 read-window，或单独为本机开启 [read_window_models](../deploy/grant/README.md#由-codex-使用一次手机时段授权) 读取一次。本机 stdio 可要求[平台工作负载断言](../deploy/grant/README.md#平台工作负载断言)，在专用站点核验平台与设备双签名。仅覆盖一次测试模型列表申请，尚无托管远程 MCP 服务。
 

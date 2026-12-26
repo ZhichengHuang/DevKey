@@ -1,0 +1,11 @@
+# Alternative to deploy.example.toml. Use only one devkey_deploy table.
+# Replace these public examples with values verified with your operator.
+[mcp_servers.devkey_deploy]
+command = "/absolute/path/to/DevKey/devkey/target/debug/devkey"
+args = [
+  "deploy-mcp", "https://issuer.example.org/issuer", "forgejo:owner/project",
+  "--hayabuild", "https://git.example.org/team", "deploy",
+  "--approval-page", "https://review.example.org/team/release",
+]
+startup_timeout_sec = 10
+tool_timeout_sec = 20

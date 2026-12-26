@@ -12,14 +12,13 @@ use zeroize::Zeroizing;
 mod tests;
 
 const WAITING: &str = "Waiting for a passkey approval: ";
-const BAD_LINK: &str =
-    "Use one ca- ID, the configured issuer's deployment link, or its waiting line.";
+const BAD_LINK: &str = "Use one ca- ID, the configured approval page link, or its waiting line.";
 const FAILED: &str = "Deployment status unavailable. Check the configured issuer and repository. No approval can be inferred.";
 
 pub(super) fn tool() -> Value {
     json!({
         "name":"check_deploy",
-        "description":"Check one ShipKey GitHub deployment approval on the configured issuer. Sends only its ID. A snapshot, never authority to deploy. Only a person can approve. Never retry automatically.",
+        "description":"Check one ShipKey deployment approval for the configured GitHub or Hayabuild repository. Sends only its ID. A snapshot, never authority to deploy. Only a person can approve. Never retry automatically.",
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
         "inputSchema":{"type":"object","properties":{"link":{"type":"string","minLength":27,"maxLength":2048,"description":"One ca- ID, deployment link or Waiting for a passkey approval line. No tokens or other log data."}},"required":["link"],"additionalProperties":false}
     })
@@ -28,9 +27,37 @@ pub(super) fn tool() -> Value {
 #[derive(Clone)]
 pub(super) struct Site {
     base: String,
+    page: String,
     repository: String,
+    source: Source,
     #[cfg(test)]
     local: Option<std::net::SocketAddr>,
+}
+
+#[derive(Clone)]
+enum Source {
+    Github,
+    Hayabuild { repo_url: String, workflow: String },
+}
+
+fn hayabuild_path(repository: &str) -> Option<&str> {
+    // ShipKey preserves the optional source in the repository name, but
+    // removes it when it builds the repository URL on the configured forge.
+    let path = if let Some((source, path)) = repository.split_once(':') {
+        if !source.starts_with(|c: char| c.is_ascii_lowercase())
+            || source.len() > 31
+            || !source
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return None;
+        }
+        path
+    } else {
+        repository
+    };
+    let (owner, repo) = path.split_once('/')?;
+    (label(owner, 100, b"-_.") && label(repo, 100, b"-_.")).then_some(path)
 }
 
 fn label(s: &str, max: usize, extra: &[u8]) -> bool {
@@ -73,29 +100,74 @@ struct View {
     status: String,
     rule_current: bool,
     repository: String,
+    repo_url: Option<String>,
     sha: String,
     workflow: String,
     expires_at: String,
 }
 
 impl Site {
-    pub(super) fn new(base: &str, repository: &str) -> Result<Self> {
+    pub(super) fn parse(args: &[String]) -> Result<Self> {
+        let [base, repository, options @ ..] = args else {
+            anyhow::bail!(
+                "deploy-mcp HTTPS_ISSUER REPOSITORY [--hayabuild HTTPS_GIT_SERVER CHECK] [--approval-page HTTPS_URL]"
+            );
+        };
         ensure!(
             valid_base(base),
             "Expected a lowercase HTTPS issuer host and optional base path without a trailing slash"
         );
-        ensure!(
-            repository
-                .split_once('/')
-                .is_some_and(|(owner, repo)| label(owner, 39, b"-")
-                    && !owner.starts_with('-')
-                    && !owner.ends_with('-')
-                    && label(repo, 100, b"-_.")),
-            "Expected GitHub OWNER/REPO"
-        );
+        let (source, rest) = match options {
+            [flag, git, check, rest @ ..] if flag == "--hayabuild" => {
+                let path = hayabuild_path(repository)
+                    .ok_or_else(|| anyhow::anyhow!("Expected Hayabuild [source:]OWNER/REPO"))?;
+                ensure!(
+                    valid_base(git) && label(check, 40, b"-_."),
+                    "Invalid Git server or Hayabuild check"
+                );
+                (
+                    Source::Hayabuild {
+                        repo_url: format!("{git}/{path}"),
+                        workflow: format!("hayabuild.json#{check}"),
+                    },
+                    rest,
+                )
+            }
+            _ => {
+                ensure!(
+                    repository
+                        .split_once('/')
+                        .is_some_and(|(owner, repo)| label(owner, 39, b"-")
+                            && !owner.starts_with('-')
+                            && !owner.ends_with('-')
+                            && label(repo, 100, b"-_.")),
+                    "Expected GitHub OWNER/REPO"
+                );
+                (Source::Github, options)
+            }
+        };
+        // Only the issuer receives requests. The separately pinned page
+        // is for matching the log line and rebuilding the operator's link.
+        let page = match rest {
+            [] => format!("{base}/deploy"),
+            [flag, url] if flag == "--approval-page" => {
+                ensure!(
+                    valid_base(url.strip_suffix('/').unwrap_or(url)),
+                    "Invalid HTTPS approval page"
+                );
+                if url["https://".len()..].contains('/') {
+                    url.clone()
+                } else {
+                    format!("{url}/")
+                }
+            }
+            _ => anyhow::bail!("Invalid deploy-mcp options"),
+        };
         Ok(Self {
-            base: base.into(),
-            repository: repository.into(),
+            base: base.clone(),
+            page,
+            repository: repository.clone(),
+            source,
             #[cfg(test)]
             local: None,
         })
@@ -119,8 +191,8 @@ impl Site {
         } else {
             text.strip_prefix(WAITING)
                 .unwrap_or(text)
-                .strip_prefix(&self.base)?
-                .strip_prefix("/deploy#")?
+                .strip_prefix(&self.page)?
+                .strip_prefix('#')?
         };
         hex(id.strip_prefix("ca-")?, 24).then_some(id)
     }
@@ -129,13 +201,32 @@ impl Site {
         // Project only known fields. Never return provider messages, permissions,
         // actor, rule description, HTML or a server-supplied approval URL.
         let row: View = serde_json::from_slice(body).ok()?;
-        let workflow = row.workflow.strip_prefix(".github/workflows/")?;
+        match &self.source {
+            Source::Github => {
+                let workflow = row.workflow.strip_prefix(".github/workflows/")?;
+                if row.repo_url.is_some()
+                    || !self.repository.eq_ignore_ascii_case(&row.repository)
+                    || !label(workflow, 255, b"-_.")
+                    || !(workflow.ends_with(".yml") || workflow.ends_with(".yaml"))
+                {
+                    return None;
+                }
+            }
+            Source::Hayabuild { repo_url, workflow } => {
+                // ShipKey derives repoUrl from today's rule, even for an old
+                // decision. Without ruleCurrent we cannot pin the old forge.
+                if !row.rule_current
+                    || self.repository != row.repository
+                    || row.repo_url.as_ref() != Some(repo_url)
+                    || &row.workflow != workflow
+                {
+                    return None;
+                }
+            }
+        }
         let expiry = OffsetDateTime::parse(&row.expires_at, &Rfc3339).ok()?;
         if row.id != id
-            || !self.repository.eq_ignore_ascii_case(&row.repository)
             || !hex(&row.sha, 40)
-            || !label(workflow, 255, b"-_.")
-            || !(workflow.ends_with(".yml") || workflow.ends_with(".yaml"))
             || !row.expires_at.ends_with('Z')
             || row.expires_at.len() > 30
         {
@@ -159,7 +250,7 @@ impl Site {
         Some(json!({
             "state":row.status,"id":id,"repository":row.repository,"sha":row.sha,
             "workflow":row.workflow,"expiresAt":row.expires_at,"ruleCurrent":row.rule_current,
-            "link":format!("{}/deploy#{id}",self.base)
+            "link":format!("{}#{id}",self.page)
         }))
     }
 
