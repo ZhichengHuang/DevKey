@@ -20,6 +20,13 @@ pub struct Policy {
     host: String,
     providers: Vec<String>,
 }
+// One local submission per idle connection. Keep the original key for
+// matching retries against its one existing grant until session retirement.
+pub(super) struct GrantGuard {
+    key: String,
+    targets: Value,
+    deadline: u64,
+}
 pub(super) struct Issuer {
     pub(super) policy: Policy,
     key: SigningKey,

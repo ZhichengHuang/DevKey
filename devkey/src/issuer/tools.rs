@@ -115,6 +115,7 @@ impl<H: Handler> Manager<H> {
         );
         let fixed = (profiles.len() == 1).then_some(profiles[0]);
         let paused = self.paused.contains_key(env);
+        let ready = !self.stopped && !self.phone_revoked && !paused && !self.recovery_required();
         let current = self.grants.values().find(|g| g.scope.session == session);
         ensure!(
             current.is_none_or(|g| g.scope.operation == OPERATION
@@ -131,10 +132,7 @@ impl<H: Handler> Manager<H> {
                             g.scope.id == args["reviewId"]
                                 && g.state == "waiting"
                                 && at < g.scope.deadline
-                                && !self.stopped
-                                && !self.phone_revoked
-                                && !paused
-                                && !self.recovery_required()
+                                && ready
                         })
                         .context("no matching pending grant on this connection")?;
                     let link = devkey_protocol::pairing::ReviewLink::new(&g.scope, true);
@@ -147,6 +145,19 @@ impl<H: Handler> Manager<H> {
                     "approvalMethod":"pairedIPhone","paused":paused,"stopped":self.stopped,
                     "phoneRevoked":self.phone_revoked,"renewsWithoutOwner":false,"returnsCredentials":false});
                 if name == "get_status" {
+                    if current.is_none() && ready {
+                        let mint = || GrantGuard {
+                            key: random(),
+                            targets: resources.clone(),
+                            deadline: at.saturating_add(DECISION_SECONDS),
+                        };
+                        let guard = self.grant_guards.entry(session.into()).or_insert_with(mint);
+                        if guard.deadline <= at || guard.targets != *resources {
+                            *guard = mint();
+                        }
+                        view["requestGuard"] = json!(guard.key);
+                        view["requestGuardDeadline"] = json!(guard.deadline);
+                    }
                     view["grant"] = current
                         .map(Grant::grant_view)
                         .transpose()?
@@ -155,10 +166,15 @@ impl<H: Handler> Manager<H> {
                 return Ok(view);
             }
             "request_grant" => {
-                fields(args, &["why"], &["profile", "env"])?;
+                fields(args, &["why", "requestGuard"], &["profile", "env"])?;
+                ensure!(ready, "test grant unavailable");
                 ensure!(
-                    !self.stopped && !self.phone_revoked && !paused,
-                    "test grant unavailable"
+                    self.grant_guards
+                        .get(session)
+                        .is_some_and(|guard| guard.key == args["requestGuard"]
+                            && guard.targets == *resources
+                            && (current.is_some() || at < guard.deadline)),
+                    "Stale grant request guard. Inspect get_status on the original connection. Do not resubmit."
                 );
                 ensure!(
                     args.get("env").is_none_or(|v| v == env),
@@ -183,7 +199,13 @@ impl<H: Handler> Manager<H> {
                     );
                     return g.grant_view();
                 }
-                let result = self.propose(session, OPERATION, resource.into(), why, None, at)?;
+                // Commit the guard to this grant under the manager lock. An
+                // audit/preflight error must not leave a replayable proposal.
+                let result = self
+                    .propose(session, OPERATION, resource.into(), why, None, at)
+                    .inspect_err(|_| {
+                        self.grant_guards.remove(session);
+                    })?;
                 let id = result["scope"]["id"].as_str().context("missing grant")?;
                 let g = self.grants.get_mut(id).context("missing grant")?;
                 g.ticket = Some(Ticket::new());

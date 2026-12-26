@@ -169,7 +169,7 @@ bash .github/kit/test-package.sh
 | get_deployment | [get_deployment](codex.md#只读检查) 查询本机项目、服务模式、审批入口、配对要求及停止和恢复标志 | 云端部署信息、网页审批、环境注册码与授权配置列表 |
 | list_capabilities | [list_capabilities](codex.md#风险和有效期) 按目标列出影响、风险、最坏后果、手机选项及剩余次数，与 mac_list_operations 共用策略 | 上游清单定义的环境级能力、自定义风险与长期授权 |
 | get_status | [get_status](codex.md#只读检查) 汇总本连接的等待申请、可用次数及终态。空闲时提供[一次性申请编号](codex.md#防止旧申请重复弹窗)，结束后可按 finishId 只读查询，可[复查最后一轮网络恢复](codex.md#结束后复查最后一轮网络恢复)，另可[按步骤核对执行次数和回执](codex.md#按步骤核对执行次数)，mac_current_task 可进一步核对回执 | 跨容器的环境级持有权限与续期窗口 |
-| request_grant | [devkey_grants](grant-mcp.md)按固定环境与受众[选择已登记服务](grant-mcp.md#从多个测试服务中选一个)，申请本机一次性校验。支持[手机查找待批项](grant-mcp.md#用-iphone-查找待审批的校验)。支持独立票据、更正、等待、主动结束与环境暂停。原有[私有管道](grants.md)单独处理令牌领取和续期 | 远程注册、环境级身份、云端配置选择、长期能力、网页审批和上游票据互操作 |
+| request_grant | [devkey_grants](grant-mcp.md)按固定环境与受众[选择已登记服务](grant-mcp.md#从多个测试服务中选一个)，用原连接的 requestGuard 申请本机一次性校验。结束后重发旧请求须失败，手机不应出现新申请。支持[手机查找待批项](grant-mcp.md#用-iphone-查找待审批的校验)。支持独立票据、更正、等待、主动结束与环境暂停。原有[私有管道](grants.md)单独处理令牌领取和续期 | 远程注册、环境级身份、云端配置选择、长期能力、网页审批和上游票据互操作 |
 | request_capability | [按已配置的完整能力名申请临时权限](codex.md#按能力名申请和等待)，复用原生审批与网络预检 | 环境级常驻权限、上游令牌与票据互操作 |
 | add_reason | [按票据更正理由](codex.md#票据与申请编号)或使用 mac_update_reason，原期限不变、旧签名失效 | 上游票据、无理由申请、理由变化提醒的真机送达及联调 |
 | wait_for_approval | [按票据等待](codex.md#读懂返回状态)默认 25 秒，按编号等待默认 15 秒，均可选 0 至 50 秒，支持 MCP 取消通知 | 上游票据与跨连接查询 |

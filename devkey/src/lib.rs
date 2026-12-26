@@ -189,6 +189,7 @@ pub struct Manager<H> {
     // One idle-connection generation. A guard can prevent a stale proposal,
     // never approve a task. Not serialized into grants, audits or snapshots.
     request_guards: HashMap<String, String>,
+    grant_guards: HashMap<String, issuer::GrantGuard>,
     // At most one non-authorizing receipt per live connection. Never in
     // snapshots or phone responses. Cleared on a new task or disconnect.
     finished_tasks: HashMap<String, Value>,
@@ -224,6 +225,7 @@ impl<H: Handler> Manager<H> {
             grants: BTreeMap::new(),
             current_tasks: HashMap::new(),
             request_guards: HashMap::new(),
+            grant_guards: HashMap::new(),
             finished_tasks: HashMap::new(),
             nonces: HashMap::new(),
             alerts: None,
@@ -373,6 +375,7 @@ impl<H: Handler> Manager<H> {
         let _ = self.handler.record(now(), "-", "stop");
     }
     fn revoke_live(&mut self) {
+        self.grant_guards.clear();
         for g in self.grants.values_mut() {
             if matches!(g.state, "waiting" | "active" | "applied") {
                 g.close("revoked");
@@ -385,6 +388,7 @@ impl<H: Handler> Manager<H> {
 
     // Failure to log must never prevent revocation or network recovery.
     fn retire_session(&mut self, session: &str) -> bool {
+        self.grant_guards.remove(session);
         self.request_guards.remove(session);
         self.finished_tasks.remove(session);
         self.current_tasks.remove(session);

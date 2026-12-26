@@ -282,11 +282,12 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     let at = now();
     let session = random();
     let resource = grant::verification("demo", "openai", "gateway.example.com").unwrap();
+    let idle = manager.grant_tool(&session, &resource, "get_status", &json!({}), at)?;
     let pending = manager.grant_tool(
         &session,
         &resource,
         "request_grant",
-        &json!({"why":"本机校验"}),
+        &json!({"why":"本机校验","requestGuard":idle["requestGuard"]}),
         at,
     )?;
     let entry: Entry = serde_json::from_value(manager.snapshot()["grants"][0].clone())?;
@@ -308,11 +309,12 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     let selected = grant::verification("demo", "anthropic", "gateway.example.com").unwrap();
     let profiles = json!([resource, selected]);
     let other = random();
+    let idle = manager.grant_profile_tool(&other, &profiles, "get_status", &json!({}), at)?;
     let pending = manager.grant_profile_tool(
         &other,
         &profiles,
         "request_grant",
-        &json!({"profile":"anthropic","why":"核验另一项本机服务"}),
+        &json!({"profile":"anthropic","why":"核验另一项本机服务","requestGuard":idle["requestGuard"]}),
         at,
     )?;
     let lookup = |manager: &mut Manager<Preview>| -> Result<ReviewLink> {

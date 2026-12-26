@@ -357,6 +357,8 @@ PYTHON
       mcp_input::tests::wait_rejects_ambiguous_ids_and_excess_backlog \
       wait_cancel_preserves_mac_and_grant_tasks_but_eof_ends_them \
       services::tests::mode_is_explicit_in_mcp \
+      grant_guards_bind_idle_connection_targets_and_deadline \
+      grant_guards_expire_on_sleep_disconnect_and_failed_audit \
       grant_profiles_require_explicit_selection_and_keep_one_signed_target \
       grant_lookup_is_pending_only_and_tracks_the_exact_revision \
       tests::phone_distinguishes_gateway_tokens_from_mac_commands \
@@ -1204,6 +1206,7 @@ PYTHON
   grep -Fxq 'Codex full wait: 50 seconds elapsed, same pending request and unchanged deadline verified.' "$work/codex.log"
   grep -Fxq 'Codex policy review: five offline system candidates and paired phone fingerprint verified.' "$work/codex.log"
   grep -Fq 'Codex request_grant: isolated decision, one local verification, retirement and retry recovery passed' "$work/codex.log"
+  grep -Fxq 'Codex grant guard: stale submission rejected after finish, explicit fresh request accepted.' "$work/codex.log"
   grep -Fxq 'Codex grant profiles: selected second profile, matched revised iPhone link and retired one test token.' "$work/codex.log"
   grep -Fq 'Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed' "$work/codex.log"
   for check in round_readback_is_private_and_expires_at_the_next_reservation \

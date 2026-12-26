@@ -226,11 +226,16 @@ fn codex_discovers_and_calls_devkey() {
             assert_eq!(info["env"], "demo");
             assert_eq!(info["profile"], "openai");
             assert_eq!(info["returnsCredentials"], false);
-            let request = json!({"why":"preview verification","env":"demo","profile":"openai"});
+            assert!(info.get("requestGuard").is_none());
+            let idle = tool(30, "get_status", json!({}), true);
+            let guard = idle["requestGuard"].as_str().unwrap();
+            assert_eq!(guard.len(), 36);
+            tool(31, "request_grant", json!({"why":"missing guard"}), false);
+            let mut request = json!({"why":"preview verification","env":"demo","profile":"openai","requestGuard":guard});
             tool(
                 5,
                 "request_grant",
-                json!({"why":"mismatch","profile":"anthropic"}),
+                json!({"why":"mismatch","profile":"anthropic","requestGuard":guard}),
                 false,
             );
             let pending = tool(6, "request_grant", request.clone(), true);
@@ -281,19 +286,36 @@ fn codex_discovers_and_calls_devkey() {
             assert_eq!(verified["verifiedAndRetired"], true);
             assert_eq!(verified["state"], "verified");
             assert_eq!(tool(13, "verify_grant", ticket.clone(), true), verified);
-            assert_eq!(tool(14, "request_grant", request, true), verified);
+            assert_eq!(tool(14, "request_grant", request.clone(), true), verified);
             assert_eq!(tool(15, "get_status", json!({}), true)["grant"], verified);
             assert_eq!(
                 tool(16, "finish_grant", ticket.clone(), true)["finished"],
                 true
             );
             tool(17, "wait_for_approval", ticket, false);
-            assert!(tool(18, "get_status", json!({}), true)["grant"].is_null());
+            let idle = tool(18, "get_status", json!({}), true);
+            assert!(idle["grant"].is_null());
+            assert_ne!(idle["requestGuard"], guard);
+            let audit = fs::read(service.join("audit.jsonl")).unwrap();
+            tool(19, "request_grant", request.clone(), false);
+            assert_eq!(tool(20, "get_status", json!({}), true), idle);
+            assert_eq!(fs::read(service.join("audit.jsonl")).unwrap(), audit);
+            request["requestGuard"] = idle["requestGuard"].clone();
+            let next = tool(21, "request_grant", request, true);
+            assert_ne!(next["requestId"], pending["requestId"]);
+            assert_eq!(
+                tool(22, "finish_grant", json!({"ticket":next["ticket"]}), true)["finished"],
+                true
+            );
+            println!(
+                "Codex grant guard: stale submission rejected after finish, explicit fresh request accepted."
+            );
             let events = fs::read_to_string(service.join("audit.jsonl")).unwrap();
             assert_eq!(events.matches("gateway_issued").count(), 1);
             assert_eq!(events.matches("gateway_verified_retired").count(), 1);
             assert!(
-                !events.contains("dk1-")
+                !events.contains(guard)
+                    && !events.contains("dk1-")
                     && !events.contains("sk1.")
                     && !events.contains("gateway_renewed")
             );
@@ -315,25 +337,31 @@ fn codex_discovers_and_calls_devkey() {
             let info = tool(4, "get_deployment", json!({}), true);
             assert_eq!(info["profiles"], json!(["openai", "anthropic"]));
             assert_eq!(info["profileRequired"], true);
-            tool(5, "request_grant", json!({"why":"missing choice"}), false);
+            let guard = tool(30, "get_status", json!({}), true)["requestGuard"].clone();
+            tool(
+                5,
+                "request_grant",
+                json!({"why":"missing choice","requestGuard":guard}),
+                false,
+            );
             tool(
                 6,
                 "request_grant",
-                json!({"why":"outside list","profile":"other"}),
+                json!({"why":"outside list","profile":"other","requestGuard":guard}),
                 false,
             );
             let why = "verify the selected test service";
             let pending = tool(
                 7,
                 "request_grant",
-                json!({"why":why,"profile":"anthropic"}),
+                json!({"why":why,"profile":"anthropic","requestGuard":guard}),
                 true,
             );
             assert_eq!(pending["profile"], "anthropic");
             tool(
                 8,
                 "request_grant",
-                json!({"why":why,"profile":"openai"}),
+                json!({"why":why,"profile":"openai","requestGuard":guard}),
                 false,
             );
             let query = json!({"reviewId":pending["requestId"]});

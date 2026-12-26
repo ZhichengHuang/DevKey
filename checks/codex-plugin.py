@@ -84,7 +84,11 @@ def inspect(home, env, installed, bound, *, multiple=False):
             grants, = (s for s in servers if s["name"] == "devkey_grants")
             schema = grants["tools"]["request_grant"]["inputSchema"]
             assert schema["properties"]["profile"]["enum"] == gateway["profiles"]
-            assert schema["required"] == (["why", "profile"] if multiple else ["why"])
+            assert schema["required"] == (["why", "profile"] if multiple else ["why"]) + ["requestGuard"]
+            assert schema["properties"]["requestGuard"]["maxLength"] == 36
+            idle = call("get_status", 22, server="devkey_grants")
+            assert idle["grant"] is None and len(idle["requestGuard"]) == 36
+            assert idle == call("get_status", 23, server="devkey_grants")
             assert "reviewId" in grants["tools"]["get_status"]["inputSchema"]["properties"]
             info = call("get_deployment", 5)
             assert info["scope"] == "macConnection"

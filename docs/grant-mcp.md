@@ -20,9 +20,17 @@ tool_timeout_sec = 60
 
 等待工具同样支持[取消等待与断开连接](codex.md#取消等待与断开连接)。取消等待本身不会撤回已送达手机的申请，也不会触发签发、校验或续期。仍在原连接时用本服务的 get_status 核实。用户停止任务时，用最新票据调用 finish_grant 并再次查询。连接已关闭时请在 Mac 检查，切勿重新发起同一申请来判断之前的结果。
 
+## 防止重复申请
+
+升级前结束旧任务，更新预览服务和辅助程序后重新连接 Codex。原 TOML 可继续使用。单服务和多服务的 `request_grant` 现在都必须带 `requestGuard`。旧调用缺少该字段会失败。本机 Mac 权限和云端网关使用各自的标识，不能混用。
+
+1. 本人要求新校验时，在原连接调用 `get_status({})`。仅当 grant 为空且服务可用时读取 requestGuard。该标识自生成起最多 120 秒有效，截止时间为 requestGuardDeadline（Unix 秒）。重复查询不会延长时间。
+2. 在截止前把标识原样填入下文示例的占位符。它只能创建一项申请，不能授权或签发。提交成功后按新申请的 decisionDeadline 等待手机决定。不要转发标识或完整状态。
+3. 回复不确定时只查原连接的状态。已有申请期间，相同标识、目标和已提交理由只返回已有结果。结束、断开或休眠后旧标识无法发起另一项申请。即使查到新的标识也不要自动补发，等本人明确要求新的校验。
+
 ## 从多个测试服务中选一个
 
-单服务配置保持原有行为。需要按任务选择时，用[多服务示例](../devkey/codex/grant-profiles.example.toml)替换原配置中的 args。请同时更新辅助程序和预览服务，结束原任务并重新连接。不要在同一个 TOML 文件中重复定义 devkey_grants。
+单服务仍可省略 profile。需要按任务选择时，用[多服务示例](../devkey/codex/grant-profiles.example.toml)替换原配置中的 args。请同时更新辅助程序和预览服务，结束原任务并重新连接。不要在同一个 TOML 文件中重复定义 devkey_grants。
 
 ```toml
 args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.com"]
@@ -30,12 +38,14 @@ args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.
 
 1. 列出 2 至 16 个不同的服务名，用英文逗号分隔，不加空格。所有服务必须已登记在同一份 gateway.json 中，使用同一个环境和受众。若列表中任一项未登记，服务拒绝整组。修改配置后需要新连接。
 2. 调用 `get_deployment({})` 核对环境、受众和完整的 profiles。多服务时 profile 为 null，profileRequired 为 true。此时只允许明确指定一个 profile，不能默认取第一项。单服务时 profile 是固定值，profileRequired 为 false。
-3. 用户选择 anthropic 后，调用 `request_grant({"profile":"anthropic","why":"核验第二项服务的签发和注销"})`。手机只会收到这项校验。在 get_status 的 grant.profile 中核对已选服务。不要向 verify_grant 传服务名，签发和验签只用原批准目标。
+3. 用户选择 anthropic 后，调用 `request_grant({"requestGuard":"填入原连接的一次性标识","profile":"anthropic","why":"核验第二项服务的签发和注销"})`。手机只会收到这项校验。在 get_status 的 grant.profile 中核对已选服务。不要向 verify_grant 传服务名，签发和验签只用原批准目标。
 4. 当前申请未结束前不能换服务，即使它已被拒或已经校验。本人明确要更换时，先用当前票据 finish_grant，再确认 get_status 的 grant 为 null。下一次申请须重新审批。
 
 以上名字只用于本机测试令牌的范围校验。选择服务不访问服务商 API，也不授权读取真实凭据。
 
 ## 用 iPhone 查找待审批的校验
+
+使用[插件 0.23.0](codex-plugin.md)时，可在含原提交回执的私有对话中输入 `$devkey:approve-link 请在本次私有对话中显示刚才 devkey_grants 本机校验的查找链接，不要重提。`
 
 仅当本人要求在私有会话中查找时，在原 `devkey_grants` 连接调用 `get_status({"reviewId":"完整的 requestId"})`。以原申请编号替换示例文字。返回值只有 review 对象，包含 id、checkCode、deadline 和 url，不含票据、理由或令牌。请避免将链接放入共享聊天、日志或仓库。普通状态查询仍会返回会话票据，请勿转发完整结果。
 
@@ -45,7 +55,7 @@ args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.
 
 可以把这段话交给 Codex。只在本人发起的预览测试中使用。
 
-> 只使用 devkey_grants。先确认当前没有申请，检查环境 demo、服务 openai、受众 https://gateway.example.com 和测试池。申请一次本机网关校验，说明理由，给我看申请编号、核对码、项目与目标。不要输出 ticket。等待我在 iPhone 上核对并批准。只有同一申请仍为 approved 时，调用一次 verify_grant，再读取 get_status 核实结果。报告是否 verifiedAndRetired，最后结束这个申请。被拒、过期、撤销或无法确认状态时停止，不自动重新申请。
+> 只使用 devkey_grants。先确认当前没有申请，检查环境 demo、服务 openai、受众 https://gateway.example.com 和测试池。用空闲状态返回的 requestGuard 申请一次本机网关校验，不自动重发，说明理由，给我看申请编号、核对码、项目与目标。不要输出 ticket。等待我在 iPhone 上核对并批准。只有同一申请仍为 approved 时，调用一次 verify_grant，再读取 get_status 核实结果。报告是否 verifiedAndRetired，最后结束这个申请。被拒、过期、撤销或无法确认状态时停止，不自动重新申请。
 
 在 iPhone 刷新，选择匹配的申请。确认详情为「Codex · 本机测试网关校验」，核对完整申请编号、核对码、Mac、项目、理由、服务、环境和受众。要继续时选择「允许本机校验一次 · 60 秒内」。若看到「签发测试令牌」或「允许续期」，那是另一类申请，请停止并核对。批准后、校验开始前仍可在手机撤销。
 
@@ -53,7 +63,7 @@ args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.
 | --- | --- | --- |
 | get_deployment | `{}` | 当前预览服务与绑定目标。profiles 只列启动参数指定的服务 |
 | get_status | `{}` | 同一连接的当前 grant。没有申请时为 null，用于找回等待结果及最新票据 |
-| request_grant | `{"why":"验证本机网关签名与注销"}` | why 为不含凭据的一句话，最多 240 个 UTF-8 字节。env 必须与绑定值相同，可以省略。多服务时必须添加 profile，单服务时可省略。审批窗口 120 秒 |
+| request_grant | `{"requestGuard":"填入原连接的一次性标识","why":"验证本机网关签名与注销"}` | why 为不含凭据的一句话，最多 240 个 UTF-8 字节。env 必须与绑定值相同，可以省略。多服务时必须添加 profile，单服务时可省略。审批窗口 120 秒 |
 | add_reason | `ticket`、`why` | 等待中最多更正三次，审批期限不变。重新核对 checkCode 并改用新票据。旧签名不再有效 |
 | wait_for_approval | `ticket`，可选整数 `seconds` | 0 至 50 秒，默认 25 秒。仅 pending 可继续等待，不触发签发 |
 | verify_grant | `ticket` | 仅批准后 60 秒内可首次校验。测试签发器在同一临界区签发、核验、撤销，再用同一校验器确认拒绝。只有 verifiedAndRetired 为 true 才算成功 |
@@ -69,7 +79,7 @@ args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.
 
 ## 自动化与真机验收
 
-在仓库根目录使用稳定版 Rust 和 Codex CLI 0.177.3。测试生成临时密钥，以回环加密桥模拟手机决定。成功时 Codex 日志包含 `Codex request_grant` 和 `Codex grant profiles`。单服务验证和多服务选择各产生一次签发和一次注销。
+在仓库根目录使用稳定版 Rust 和 Codex CLI 0.177.3。测试生成临时密钥，以回环加密桥模拟手机决定。成功时 Codex 日志包含 `Codex request_grant`、`Codex grant guard` 和 `Codex grant profiles`。单服务验证和多服务选择各产生一次签发和一次注销。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager grant_

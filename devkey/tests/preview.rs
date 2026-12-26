@@ -1593,12 +1593,13 @@ fn grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request() {
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
-        writeln!(
-            stream.get_mut(),
-            "{}",
-            tool("request_grant", request.clone())
-        )
-        .unwrap();
+        writeln!(stream.get_mut(), "{}", tool("get_status", json!({}))).unwrap();
+        let mut discovery = String::new();
+        stream.read_line(&mut discovery).unwrap();
+        let mut ask = request.clone();
+        ask["requestGuard"] =
+            serde_json::from_str::<Value>(&discovery).unwrap()["result"]["requestGuard"].clone();
+        writeln!(stream.get_mut(), "{}", tool("request_grant", ask)).unwrap();
         let mut line = String::new();
         stream.read_line(&mut line).unwrap();
         let pending = serde_json::from_str::<Value>(&line).unwrap()["result"].clone();
@@ -1670,7 +1671,10 @@ fn grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request() {
         .iter()
         .find(|t| t["name"] == "request_grant")
         .unwrap()["inputSchema"];
-    assert_eq!(schema["required"], json!(["why", "profile"]));
+    assert_eq!(
+        schema["required"],
+        json!(["why", "profile", "requestGuard"])
+    );
     assert_eq!(
         schema["properties"]["profile"]["enum"],
         json!(["openai", "anthropic"])
@@ -1678,8 +1682,19 @@ fn grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request() {
     profiles.end_input();
     let cmd = ["grant-mcp", "demo", "openai", "gateway.example.com"];
     let mut mcp = home.spawn(&cmd);
-    let pending = mcp.tool("request_grant", request);
+    let mut request = request;
+    request["requestGuard"] = mcp.tool("get_status", json!({}))["requestGuard"].clone();
+    let pending = mcp.tool("request_grant", request.clone());
     let mut other = home.spawn(&cmd);
+    let idle = other.tool("get_status", json!({}));
+    assert_eq!(
+        other.rpc(
+            "tools/call",
+            json!({"name":"request_grant","arguments":request})
+        )["isError"],
+        true
+    );
+    assert_eq!(other.tool("get_status", json!({})), idle);
     let params =
         json!({"name":"wait_for_approval","arguments":{"ticket":pending["ticket"],"seconds":50}});
     assert_eq!(other.rpc("tools/call", params.clone())["isError"], true);
@@ -1756,7 +1771,11 @@ fn wait_cancel_preserves_mac_and_grant_tasks_but_eof_ends_them() {
     let before = mcp.tool("mac_current_task", json!({}))["grant"].clone();
     assert_eq!(before["state"], "waiting");
     let mut gateway = home.spawn(&["grant-mcp", "demo", "openai", "gateway.example.com"]);
-    let other = gateway.tool("request_grant", json!({"why":"integration check"}));
+    let idle = gateway.tool("get_status", json!({}));
+    let other = gateway.tool(
+        "request_grant",
+        json!({"why":"integration check","requestGuard":idle["requestGuard"]}),
+    );
     let initial = fs::read(home.0.join("audit.jsonl")).unwrap();
     let grant_wait =
         json!({"name":"wait_for_approval","arguments":{"ticket":other["ticket"],"seconds":50}});

@@ -78,13 +78,13 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 新版 Mac 概览支持「手机查找」。更新手机应用，在已验证的对应连接下用系统相机扫描申请码，再点「刷新并查找申请」。详见 source/docs/bridge.md。插件的 `$devkey:approve-link` 查找 Mac 申请时只核对当前等待的申请，链接不会批准或执行。无法扫码时，可在本人私有对话里明确要求显示查找链接，复制后打开已配对的 iPhone，在对应 Mac 首页点「粘贴申请链接」和「检查链接格式」。确认当前连接后再刷新查找。重新打开同一链接时，已处理的申请若仍保留，手机只显示状态说明。超时表示申请状态未知。请通过「最近决定」或原 Codex 会话核实，勿重复提交。
 
-云端模型列表申请需要另行接入 devkey_cloud。插件 0.22.0 可在提交成功的原私有对话中用 `$devkey:approve-link` 明确要求显示云端模型列表查找链接。复制到 iPhone「独立部署账号设置」中的「粘贴模型列表查找链接」，在原账号下核对后再决定。详见 source/deploy/grant/README.md。
+云端模型列表申请需要另行接入 devkey_cloud。插件 0.23.0 可在提交成功的原私有对话中用 `$devkey:approve-link` 明确要求显示云端模型列表查找链接。复制到 iPhone「独立部署账号设置」中的「粘贴模型列表查找链接」，在原账号下核对后再决定。详见 source/deploy/grant/README.md。
 
 新版插件的 `$devkey:gateway` 可查询本机测试池，也可在个人配置中单独启用 devkey_gateway。请按 source/deploy/grant/README.md 的「从 Codex 单独核对网关」先离线核对，再按需启用一次公开状态检查。独立客户端的配置、公开标记及本次获批读取回执见 source/deploy/grant/README.md。新网关只在已启用的测试来源池模式开放 /healthz，旧网关可能不支持。
 
 尚未安装手机应用时，可在 Codex 选择 `$devkey:app`。在单独核验的 Mac 工具包目录中运行 `./devkey-tunnel app --qr` 也可扫码查看公开指南。实际签名、安装请按 source/docs/apple.md 操作。
 
-如从旧版升级，先结束原任务并确认网络恢复。同步更新 Mac 服务与 MCP 辅助程序，重新生成并合并 codex-config，更新插件至 0.22.0 或合并新版项目说明，重启 Codex。按 source/docs/codex.md 核对空闲连接上的 requestGuard 和结束后的 get_status.finishId。可在包根运行 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager proposals::，验证四个入口、跨连接拒绝、失败预检和只读回执。
+如从旧版升级，先结束原任务并确认网络恢复。同步更新 Mac 服务与 MCP 辅助程序，重新生成并合并 codex-config，更新插件至 0.23.0 或合并新版项目说明，重启 Codex。按 source/docs/codex.md 核对空闲连接上的 requestGuard 和结束后的 get_status.finishId。可在包根运行 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager proposals::，验证四个入口、跨连接拒绝、失败预检和只读回执。
 
 在新的 Codex 会话中，只调用 devkey 的 get_deployment、list_capabilities 和 get_status，参数均为空对象。确认 name 或 env 与预期项目一致，确认 get_deployment 中的 bindingChecked 为 true。旧的 mcp 入口未绑定，仅建议用于只读诊断。预览包的 preview 为 true，stopped、recoveryRequired 和 phoneRevoked 均为 false。首次连接的 task 应为空。若已存在任务，先用 mac_current_task 核实。详见 source/docs/codex.md。
 
@@ -164,11 +164,11 @@ Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round 
 
 ## 可选的一次性测试网关授权
 
-需要检查本机签发与撤销流程时，按 source/docs/grant-mcp.md 准备 gateway.json 和 source/devkey/codex/grant.example.toml。独立服务 devkey_grants 不处理 Mac 系统操作。Codex 在该服务调用 request_grant，手机核对「Codex · 本机测试网关校验」后可选择「允许本机校验一次」。批准后 60 秒内用 verify_grant 核验，令牌随即在本机注销。只有 verifiedAndRetired 为 true 才算成功，用 finish_grant 结束。普通 Mac 授权无需此配置。
+需要检查本机签发与撤销流程时，按 source/docs/grant-mcp.md 准备 gateway.json 和 source/devkey/codex/grant.example.toml。独立服务 devkey_grants 不处理 Mac 系统操作。Codex 在该服务先查 get_status，用空闲时返回的 requestGuard 在 120 秒内调用 request_grant，若响应丢失只查原连接，不自动重发，手机核对「Codex · 本机测试网关校验」后可选择「允许本机校验一次」。批准后 60 秒内用 verify_grant 核验，令牌随即在本机注销。只有 verifiedAndRetired 为 true 才算成功，用 finish_grant 结束。普通 Mac 授权无需此配置。
 
 要在同一环境和受众下按任务选一个服务，可改用 source/devkey/codex/grant-profiles.example.toml。核对 get_deployment 的 profiles 后，按本人选择显式指定 profile。若需要在手机上查找待批申请，可在原 devkey_grants 连接用完整 requestId 作为 get_status 的 reviewId，只复制返回的 review.url。请勿分享票据。更正理由后需重新取得链接。
 
-上方 Codex 联调命令用临时密钥模拟手机，相应成功日志包含 Codex request_grant 和 Codex grant profiles。真机需要重新签名并安装新版手机应用。旧手机无法批准这种申请，不要改用私有管道的「签发测试令牌」或「允许续期」。
+上方 Codex 联调命令用临时密钥模拟手机，相应成功日志包含 Codex request_grant、Codex grant guard 和 Codex grant profiles。真机需要重新签名并安装新版手机应用。旧手机无法批准这种申请，不要改用私有管道的「签发测试令牌」或「允许续期」。
 
 ## 可选的 ShipKey 部署审批查询
 

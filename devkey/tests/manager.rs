@@ -2278,12 +2278,123 @@ fn current_scope(manager: &Manager<Fake>) -> Scope {
     serde_json::from_value(manager.snapshot()["grants"][0]["scope"].clone()).unwrap()
 }
 
+fn grant_guard(
+    m: &mut Manager<Fake>,
+    session: &str,
+    targets: &serde_json::Value,
+    at: u64,
+) -> String {
+    let status = m
+        .grant_profile_tool(session, targets, "get_status", &json!({}), at)
+        .unwrap();
+    assert!(status["grant"].is_null());
+    status["requestGuard"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn grant_guards_bind_idle_connection_targets_and_deadline() {
+    let mut m = grant_manager(Fake::default());
+    let t = now();
+    let targets = json!(VERIFY_TARGET);
+    let guard = grant_guard(&mut m, "s", &targets, t);
+    let status = m
+        .grant_tool("s", VERIFY_TARGET, "get_status", &json!({}), t)
+        .unwrap();
+    let end = status["requestGuardDeadline"].as_u64().unwrap();
+    assert!(end > t);
+    assert_eq!(grant_guard(&mut m, "s", &targets, end - 1), guard);
+    let ask = json!({"why":"test","requestGuard":guard});
+    let other = "verify|demo|anthropic|gateway.example.com|once";
+    for (s, resource, args, at) in [
+        ("s", VERIFY_TARGET, json!({"why":"test"}), end - 1),
+        (
+            "s",
+            VERIFY_TARGET,
+            json!({"why":"test","requestGuard":null}),
+            end - 1,
+        ),
+        ("other", VERIFY_TARGET, ask.clone(), end - 1),
+        ("s", other, ask.clone(), end - 1),
+        ("s", VERIFY_TARGET, ask.clone(), end),
+    ] {
+        assert!(
+            m.grant_tool(s, resource, "request_grant", &args, at)
+                .is_err()
+        );
+    }
+    assert!(m.snapshot()["grants"].as_array().unwrap().is_empty());
+    let fresh = grant_guard(&mut m, "s", &targets, end);
+    assert_ne!(fresh, guard);
+    let args = json!({"why":"test","requestGuard":fresh});
+    let result = m
+        .grant_tool("s", VERIFY_TARGET, "request_grant", &args, end)
+        .unwrap();
+    assert!(!m.snapshot().to_string().contains(&fresh));
+    assert!(!result.to_string().contains(&fresh));
+    let status = m
+        .grant_tool("s", VERIFY_TARGET, "get_status", &json!({}), end)
+        .unwrap();
+    assert!(status.get("requestGuard").is_none());
+    assert!(
+        m.grant_tool("s", VERIFY_TARGET, "request_grant", &ask, end)
+            .is_err()
+    );
+    assert_eq!(
+        m.grant_tool("s", VERIFY_TARGET, "request_grant", &args, end)
+            .unwrap(),
+        result
+    );
+    m.finish("s");
+    assert_ne!(grant_guard(&mut m, "s", &targets, end), fresh);
+    assert!(
+        m.grant_tool("s", VERIFY_TARGET, "request_grant", &args, end)
+            .is_err()
+    );
+    assert_eq!(m.snapshot()["grants"], json!([]));
+}
+
+#[test]
+fn grant_guards_expire_on_sleep_disconnect_and_failed_audit() {
+    for cause in ["sleep", "disconnect", "audit", "stop", "pause"] {
+        let fake = Fake::default();
+        let mut m = grant_manager(fake.clone());
+        let t = now();
+        let guard = grant_guard(&mut m, "s", &json!(VERIFY_TARGET), t);
+        let ask = json!({"why":"test","requestGuard":guard});
+        let submit =
+            |m: &mut Manager<Fake>| m.grant_tool("s", VERIFY_TARGET, "request_grant", &ask, t);
+        match cause {
+            "sleep" => fake.slept.store(3, Ordering::SeqCst),
+            "disconnect" => m.finish("s"),
+            "stop" => m.stop(),
+            "pause" => {
+                m.pause_environment("demo", t).unwrap();
+            }
+            _ => {
+                fake.full.store(true, Ordering::SeqCst);
+                assert!(submit(&mut m).is_err());
+                fake.full.store(false, Ordering::SeqCst);
+            }
+        }
+        assert!(submit(&mut m).is_err(), "{cause}");
+        let status = m
+            .grant_tool("s", VERIFY_TARGET, "get_status", &json!({}), t)
+            .unwrap();
+        assert!(status["grant"].is_null());
+        if matches!(cause, "stop" | "pause") {
+            assert!(status.get("requestGuard").is_none());
+        } else {
+            assert_ne!(status["requestGuard"].as_str().unwrap(), guard);
+        }
+    }
+}
+
 #[test]
 fn grant_tickets_are_bound_to_session_reason_target_and_signed_action() {
     let mut m = grant_manager(Fake::default());
     let t = now();
-    let why = json!({"why":"check test pool"});
-    for bad in [
+    let mut why = json!({"why":"check test pool"});
+    for mut bad in [
         json!({"why":"test","env":"other"}),
         json!({"why":"test","profile":"anthropic"}),
         json!({"why":"test","capabilities":["network"]}),
@@ -2292,11 +2403,13 @@ fn grant_tickets_are_bound_to_session_reason_target_and_signed_action() {
         json!({"why":""}),
         json!({"why":"one\ntwo"}),
     ] {
+        bad["requestGuard"] = json!(grant_guard(&mut m, "agent", &json!(VERIFY_TARGET), t));
         assert!(
             m.grant_tool("agent", VERIFY_TARGET, "request_grant", &bad, t)
                 .is_err()
         );
     }
+    why["requestGuard"] = json!(grant_guard(&mut m, "agent", &json!(VERIFY_TARGET), t));
     for target in [
         "verify|other|openai|gateway.example.com|once",
         "verify|demo|openai|other.example.com|once",
@@ -2392,6 +2505,11 @@ fn grant_tickets_are_bound_to_session_reason_target_and_signed_action() {
     assert!(m.phone(sign(&new, "verify-grant"), t + 4).is_err());
     m.grant_tool("agent", VERIFY_TARGET, "finish_grant", &verify, t + 4)
         .unwrap();
+    assert!(
+        m.grant_tool("agent", VERIFY_TARGET, "request_grant", &why, t + 5)
+            .is_err()
+    );
+    why["requestGuard"] = json!(grant_guard(&mut m, "agent", &json!(VERIFY_TARGET), t + 5));
     let other = m
         .grant_tool("agent", VERIFY_TARGET, "request_grant", &why, t + 5)
         .unwrap();
@@ -2422,7 +2540,8 @@ fn grant_verification_fails_closed_on_loss_of_permission() {
         let fake = Fake::default();
         let mut m = grant_manager(fake.clone());
         let t = now();
-        let request = json!({"why":"test"});
+        let request =
+            json!({"why":"test","requestGuard":grant_guard(&mut m,"s",&json!(VERIFY_TARGET),t)});
         let grant = m
             .grant_tool("s", VERIFY_TARGET, "request_grant", &request, t)
             .unwrap();
@@ -4974,7 +5093,7 @@ fn grant_profiles_require_explicit_selection_and_keep_one_signed_target() {
     let t = now();
     let other = "verify|demo|anthropic|gateway.example.com|once";
     let targets = json!([VERIFY_TARGET, other]);
-    let ask = json!({"why":"test verification","profile":"anthropic"});
+    let ask = json!({"why":"test verification","profile":"anthropic","requestGuard":grant_guard(&mut m,"agent",&targets,t)});
     for bad in [
         json!([]),
         json!([other]),
@@ -4998,12 +5117,13 @@ fn grant_profiles_require_explicit_selection_and_keep_one_signed_target() {
     assert_eq!(view["profiles"], json!(["openai", "anthropic"]));
     assert_eq!(view.get("profile"), Some(&serde_json::Value::Null));
     assert_eq!(view["profileRequired"], true);
-    for invalid in [
+    for mut invalid in [
         json!({"why":"test"}),
         json!({"why":"test","profile":null}),
         json!({"why":"test","profile":"unknown"}),
         json!({"why":"test","profile":"anthropic","env":"other"}),
     ] {
+        invalid["requestGuard"] = ask["requestGuard"].clone();
         assert!(
             m.grant_profile_tool("agent", &targets, "request_grant", &invalid, t)
                 .is_err()
@@ -5017,7 +5137,8 @@ fn grant_profiles_require_explicit_selection_and_keep_one_signed_target() {
     assert_eq!(original.resource, other);
     assert!(!m.snapshot().to_string().contains("openai"));
     let ticket = json!({"ticket":pending["ticket"]});
-    let switch = json!({"why":ask["why"],"profile":"openai"});
+    let mut switch =
+        json!({"why":ask["why"],"profile":"openai","requestGuard":ask["requestGuard"]});
     assert!(
         m.grant_profile_tool("agent", &targets, "request_grant", &switch, t)
             .is_err()
@@ -5056,6 +5177,11 @@ fn grant_profiles_require_explicit_selection_and_keep_one_signed_target() {
     );
     m.grant_profile_tool("agent", &targets, "finish_grant", &ticket, t)
         .unwrap();
+    assert!(
+        m.grant_profile_tool("agent", &targets, "request_grant", &switch, t)
+            .is_err()
+    );
+    switch["requestGuard"] = json!(grant_guard(&mut m, "agent", &targets, t));
     let fresh = m
         .grant_profile_tool("agent", &targets, "request_grant", &switch, t)
         .unwrap();
@@ -5074,7 +5200,7 @@ fn grant_lookup_is_pending_only_and_tracks_the_exact_revision() {
     let t = now();
     for action in ["approved", "expired", "paused", "stopped", "finished"] {
         let mut m = grant_manager(Fake::default());
-        let ask = json!({"why":"private test reason"});
+        let ask = json!({"why":"private test reason","requestGuard":grant_guard(&mut m,"s",&json!(VERIFY_TARGET),t)});
         let pending = m
             .grant_tool("s", VERIFY_TARGET, "request_grant", &ask, t)
             .unwrap();
