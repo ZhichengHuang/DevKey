@@ -125,14 +125,21 @@ fn main()->Result<()> {
     examples = tmp / "examples"
     examples.mkdir()
     (examples / "support").mkdir()
-    for filename in ["build_status.rs", "identity_wait.rs"]:
+    for filename in ["build_status.rs", "identity_wait.rs", "build_review.rs"]:
         shutil.copyfile(checkout / "xtask/examples/support" / filename, examples / "support" / filename)
     # The fixture is Linux-only. Replace just the console sensor with an
-    # explicit stable lock signal. Its private session ID must never escape.
+    # explicit lock signal. Only the joint review cases simulate recovery.
+    # Its private session ID must never escape.
     (tmp.parent / "devkey/src").mkdir(parents=True)
     shutil.copyfile(checkout / "devkey/src/clock.rs", tmp.parent / "devkey/src/clock.rs")
     (tmp.parent / "devkey/console.rs").write_text(
-        "pub(super) fn current(_: u32) -> Option<(u32, bool)> { Some((483713, true)) }"
+        r"""
+pub(super) fn current(_: u32) -> Option<(u32, bool)> {
+    let base = std::env::current_dir().ok()?;
+    let review = base.parent()?.ends_with("review");
+    Some((483713, !review || !base.join("desktop").exists()))
+}
+"""
     )
     probe = "devkey-signing-check.rs"
     text = (checkout / "xtask/examples" / probe).read_text()
@@ -189,11 +196,11 @@ def check_prebuild(exe, tools, tmp):
 
 
 
-def check_wait_probe(exe, tmp):
+def check_wait_probe(exe, tmp, review=False):
     probe = exe.parent / "examples" / "devkey-signing-check"
-    tool = "wait_for_build_identity"
+    tool = "wait_for_build_review" if review else "wait_for_build_identity"
     for case in ["cli", "release", "blocked", "replace", "relock", "cancel", "eof", "bad-label"]:
-        base = tmp / "wait" / ("chain-query-lock" if case == "relock" else "chain-wait-" + case)
+        base = tmp / ("review" if review else "wait") / ("chain-query-lock" if case == "relock" else "chain-wait-" + case)
         base.mkdir(parents=True)
         key = base / "PRIVATE_TEST_keys with spaces.keychain-db"
         key.write_bytes(b"fixture")
@@ -203,6 +210,10 @@ def check_wait_probe(exe, tmp):
                    CORE=CORE, BUNDLE=BUNDLE, LABEL=label, DEVKEY_SIGNING_KEYCHAIN=str(key),
                    DEVKEY_IOS_IDENTITY=label)
         mode = "wait" if case in ("cli", "bad-label", "relock") else "mcp-wait"
+        if review:
+            mode += "-review"
+            if case in ("cli", "relock"):
+                (base / "desktop").touch()
         proc = subprocess.Popen([probe, mode, "ios"], cwd=base, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
@@ -222,12 +233,20 @@ def check_wait_probe(exe, tmp):
             return message["result"]
 
         def report(wait, state, identity="notChecked"):
-            return dict(target="ios", wait=wait, signingKeychain=state, identity=identity,
-                        signingTested=False, resumeAllowed=False)
+            expected = dict(target="ios", wait=wait, signingKeychain=state, identity=identity,
+                            signingTested=False, resumeAllowed=False)
+            if review:
+                expected.update(screen="noLockSignal" if wait == "stable" else "unknown",
+                                uiTested=False, screenLockObserved=case in ("release", "blocked", "replace"),
+                                keychainLockObserved=case in ("release", "blocked", "replace", "relock"))
+                if wait == "interrupted":
+                    expected.update(signingKeychain="unavailable",
+                                    interruption="keychainRelocked" if case == "relock" else "keychainUnavailable")
+            return expected
 
         try:
             queries = base / "queries"
-            if mode == "mcp-wait":
+            if mode in ("mcp-wait", "mcp-wait-review"):
                 send(1, "initialize")
                 receive(1)
                 send(2, "tools/list")
@@ -259,6 +278,12 @@ def check_wait_probe(exe, tmp):
                     key.chmod(0o600)
                 elif case in ("release", "blocked"):
                     (base / "release").touch()
+                    if review:
+                        if case == "release":
+                            # File-only stability must not launch an identity lookup.
+                            time.sleep(3)
+                            assert proc.poll() is None and not queries.exists()
+                        (base / "desktop").touch()
                 if case in ("release", "replace", "blocked"):
                     expected = {"release": report("stable", "unlocked", "visible"),
                                 "blocked": report("stable", "unlocked", "interactionBlocked"),
@@ -285,6 +310,9 @@ def check_wait_probe(exe, tmp):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+    if review:
+        print("Verified eight isolated desktop and signing identity waits including delayed desktop recovery.", flush=True)
+        return
     print("Verified eight isolated identity waits with blocked interaction, cancellation, EOF, relock and file replacement.", flush=True)
 
 
@@ -541,6 +569,7 @@ if __name__ == "__main__":
         check_prebuild(exe, tools, tmp)
         check_probe(exe, tmp)
         check_wait_probe(exe, tmp)
+        check_wait_probe(exe, tmp, review=True)
         seen = set()
         cases = [
             "ok",
