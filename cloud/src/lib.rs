@@ -21,6 +21,8 @@ pub mod grants;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod inbox;
 pub mod sessions;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod site_link;
 pub const SESSION_SECONDS: u64 = 900;
 
 fn verified_id(

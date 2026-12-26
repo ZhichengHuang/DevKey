@@ -246,7 +246,9 @@ PYTHON
   # Run the account operator binary only with a private SQLite test double.
   cargo build --locked --offline --manifest-path deploy/Cargo.toml
   cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
-  for check in https::tests::public_paths_require_two_exact_anonymous_rejections \
+  for check in site_link::tests::account_qr_decodes_only_the_verified_address \
+      site_link::tests::account_site_links_only_carry_a_canonical_dns_host \
+      https::tests::public_paths_require_two_exact_anonymous_rejections \
       https::tests::all_routes_cover_the_firewall_and_stop_on_the_first_mismatch \
       https::tests::changed_plan_stops_before_between_and_after_public_requests \
       tests::inspection_refuses_incomplete_inconsistent_or_untrusted_results \
@@ -267,6 +269,9 @@ PYTHON
       cleanup::tests::cleanup_rejects_mismatched_and_inconsistent_reports \
       inbox::tests::sealed_review_binds_site_row_target_and_key \
       inbox::tests::review_storage_hides_length_and_plain_hash \
+      account::grants::tests::signed_in_account_ignores_site_links \
+      account::site_link::tests::only_an_idle_empty_panel_can_preview_a_site_and_fill_never_connects \
+      account::site_link::tests::site_paste_requires_exact_input_and_clears_on_dismissal \
       account::grants::saved::tests::bounded_slots_reject_session_owner_scope_and_time_changes \
       account::grants::tests::fish_catalog_review_binds_public_ids_to_the_singular_route \
       account::grants::tests::unclaimed::paid_unclaimed_paging_and_background_never_send_decisions \
@@ -1010,6 +1015,8 @@ PYTHON
     "$tool" prepare "${names[@]}"
     unzip -nq "$kit/DevKey-accounts.zip" -d "$custom/accounts"
     "$tool" check "${names[@]}"
+    test "$("$CARGO_TARGET_DIR/debug/devkey-accounts" site-link "${names[@]}")" = \
+      'devkey-pair://accounts/v1/accounts-test.example.org'
     sed 's/devkey-accounts.example.org/accounts-test.example.org/g' "$plan/accounts/wrangler.toml" | cmp - "$custom/accounts/wrangler.toml"
     grep -Fxq '  - hostname: mac-test.example.org' "$custom/preview-studio/tunnel.yml"
     grep -Fq 'http.host eq "accounts-test.example.org"' "$custom/edge-rules.txt"

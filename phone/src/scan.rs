@@ -2,9 +2,15 @@
 //! Never switch, sign, contact a host, or persist a connection on delivery.
 mod paste;
 use super::{Book, Inbox};
+use devkey_cloud::{grants::link::LookupLink, site_link::AccountSite};
 use devkey_protocol::pairing::{Pairing, ReviewLink, SCHEME};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
+
+pub(crate) enum AccountLink {
+    Site(AccountSite),
+    Lookup(LookupLink),
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Scan {
@@ -20,7 +26,7 @@ impl Scan {
         status: Signal<String>,
         available: impl Fn() -> bool + 'static,
         can_find: impl Fn() -> bool + 'static,
-        lookup: impl Fn(devkey_cloud::grants::link::LookupLink) + 'static,
+        account: impl Fn(AccountLink) + 'static,
     ) -> Self {
         let scan = Self {
             candidate: signal(None),
@@ -46,8 +52,14 @@ impl Scan {
                 if scan.visible() || scan.finding() {
                     continue;
                 }
-                if let Some(link) = devkey_cloud::grants::link::LookupLink::parse(&url) {
-                    lookup(link);
+                if url.starts_with("devkey-pair://accounts/") {
+                    if let Some(site) = AccountSite::parse(&url) {
+                        account(AccountLink::Site(site));
+                    }
+                    continue;
+                }
+                if let Some(link) = LookupLink::parse(&url) {
+                    account(AccountLink::Lookup(link));
                     continue;
                 }
                 if let Some(link) = ReviewLink::parse(&url) {

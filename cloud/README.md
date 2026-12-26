@@ -56,7 +56,7 @@ curl --noproxy '*' --insecure --json "$proof" https://127.0.0.1:8989/v1/register
 3. 在 wrangler.toml 顶部的第一个表之前设置独立自定义域名，例如 `routes = [{ pattern = "accounts.example.com", custom_domain = true }]`。确认域名归属、可用性和 DNS 变化。
 4. 执行 `wrangler deploy --dry-run` 检查构建和绑定。上线时对选定的远程数据库运行 `wrangler d1 migrations apply devkey-accounts --remote` 后再执行 `wrangler deploy`。这些命令会修改你的云端资源。
 5. 仅放行下表列出的 HTTPS POST 路径。配置速率限制和异常请求告警，禁止记录请求体、Authorization 头和完整请求转储，禁用缓存和重定向。准备好停用账号、处理滥用和恢复数据的流程后，如需逐个接纳用户，将 REGISTRATION 改为 approved 并重新部署。
-6. 使用已签名的 iPhone 测试包，在「独立部署账号设置」中输入账号域名。首次按下文取得批准后选择「注册并登录」，已有本站密钥的用户选择「登录已有账号」。手机按本地公钥和部署来源计算账号 ID，拒绝不匹配的回复。真机登录仍需验证。
+6. 使用已签名的 iPhone 测试包，在「独立部署账号设置」中输入账号域名，或用管理员[离线生成的站点链接或二维码](../deploy/admin/README.md#离线分享站点地址)，通过可信渠道核对完整域名和核对码后再填入。首次按下文取得批准后选择「注册并登录」，已有本站密钥的用户选择「登录已有账号」。手机按本地公钥和部署来源计算账号 ID，拒绝不匹配的回复。真机登录仍需验证。
 
 ## 注册策略
 

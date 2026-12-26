@@ -3,6 +3,7 @@ mod https;
 mod inspection;
 mod operation;
 mod roster;
+mod site_link;
 use devkey_site::site::{Accounts, verify_accounts};
 use operation::{Action, Id, Status};
 use serde_json::Value;
@@ -14,7 +15,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "Usage: devkey-accounts status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
+const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
 const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0004 and access. Check status before retrying any change.";
 const UNCERTAIN: &str =
     "Change unconfirmed. Check status on the same database before taking further action.";
@@ -114,6 +115,11 @@ fn show_target(remote: bool, target: &Accounts) {
 }
 
 fn run(args: &[OsString]) -> Result<()> {
+    if let [action, plan @ ..] = args
+        && action == "site-link"
+    {
+        return site_link::show(plan);
+    }
     let [action, mode, plan @ ..] = args else {
         return Err(USAGE);
     };

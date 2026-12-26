@@ -19,7 +19,7 @@
 | 给 Agent 发短期凭据 | [本机测试池](grants.md)签发、领取、续期、撤销和环境暂停。[独立账号服务](../deploy/grant/README.md)可向指定测试模型池签发短期 sk1，支持[单设备五分钟环境授权](../deploy/grant/README.md#五分钟环境授权)、[领取前的手机撤回](../deploy/grant/README.md#在-iphone-上查询和撤回)、[iPhone 创建和撤销邀请](../deploy/grant/README.md#iphone-创建和撤销邀请)、[管理员一次性客户端登记码](../deploy/grant/README.md#一次性登记码)和[申请后退出和按原编号继续等待](../deploy/grant/README.md#分步申请和中断恢复) | 复用原版环境密钥、多环境清单和完整 OAuth 工作负载凭证交换、浏览器 Passkey 发码、原版登记码互通、动态授权配置、多受众 JWT、按需签发各类 Cloudflare 和 Tailscale 凭据、跨节点撤销和密钥轮换 |
 | 用网关调用外部服务 | [独立 Worker](../edge/README.md)按限定路由验签、检查撤销、限流、隐藏上游密钥。部分模式支持签名密钥池和在线状态检查 | 通用 SDK 转发、完整流式和 WebSocket 接口、多服务商同时路由、生产密钥池轮换与故障演练 |
 | 从手机审批一次发布 | [离线审批](../deploy/review/README.md)指定账号服务 ZIP、[GitHub OIDC 核对与候选 Worker 上传](../deploy/review/OIDC.md)、临时令牌回收。签名和云端操作用隔离环境验证 | 真实 GitHub OIDC 与 Cloudflare 权限全程联调、通用在线部署签发、生产切流、Hayabuild 与更多部署资源策略 |
-| 让其他人注册和独立部署 | [账号 Worker 与 D1](../cloud/README.md)、按公钥注册登录、限时批准、停用、撤销会话、[站点配置和隧道](../deploy/README.md) | 一体化自托管节点、邀请审批人、自动开通和回收租户资源、产品令牌及演示环境。账号不会自动获得任何 Mac 权限 |
+| 让其他人注册和独立部署 | [账号 Worker 与 D1](../cloud/README.md)、[离线分享站点链接和二维码](../deploy/admin/README.md#离线分享站点地址)、按公钥注册登录、限时批准、停用、撤销会话、[站点配置和隧道](../deploy/README.md) | 一体化自托管节点、邀请审批人、自动开通和回收租户资源、产品令牌及演示环境。账号不会自动获得任何 Mac 权限 |
 | 换用其他 Agent | 本地 Codex CLI 和[可选插件](codex-plugin.md)已跑过发现、调用、卸载测试 | Codex Cloud、Claude Projects、Cursor Cloud Agents、Gemini CLI 在 CI 的完整接入，以及远程 MCP 的工作负载身份校验 |
 
 ## 8 个 MCP 工具的实际范围

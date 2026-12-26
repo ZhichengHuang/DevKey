@@ -590,7 +590,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 && !forget_pending.get()
                 && rows.with(Vec::is_empty)
             {
-                panel.receive_lookup(link);
+                panel.receive_link(link);
             }
         },
     );

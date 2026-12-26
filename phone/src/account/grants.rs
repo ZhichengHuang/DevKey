@@ -609,6 +609,7 @@ impl Panel {
         });
     }
     pub(crate) fn dismiss_grant(self) {
+        self.cancel_site();
         if !self.saved.with(Saved::empty) {
             self.saved.set(Saved::default());
             self.info.set("已清除暂存回执，未改变云端批准状态。".into());
@@ -752,7 +753,7 @@ mod tests {
             signal(String::new()),
             || false,
             || false,
-            move |link| panel.receive_lookup(link),
+            move |link| panel.receive_link(link),
         );
         panel.view()
     }
@@ -831,6 +832,19 @@ mod tests {
         app.pause_clock().unwrap();
         (app, network)
     }
+    #[test]
+    fn signed_in_account_ignores_site_links() {
+        let (mut app, network) = open_account(vec![]);
+        app.wait_for("刷新会话").unwrap();
+        app.send_url_scheme("devkey-pair://accounts/v1/other.example.org");
+        app.run_for(Duration::from_millis(60)).unwrap();
+        assert!(app.shows("刷新会话") && !app.shows("仅填入账号域名"));
+        assert!(network.requests().is_empty());
+        app.press("退出登录").unwrap();
+        app.wait_for("粘贴账号站点链接").unwrap();
+        assert!(network.requests().iter().all(|r| r.url.starts_with(SITE)));
+    }
+
     fn find(app: &mut Headless, paid: bool, ticket: &str) {
         app.press("按编号查找申请").unwrap();
         let input = if paid {

@@ -3,6 +3,7 @@
 mod grants;
 mod invitations;
 mod manage;
+mod site_link;
 mod summary;
 use super::{enclave, now, origin};
 use anyhow::{Context, Result, ensure};
@@ -183,6 +184,7 @@ impl Session {
 pub(super) struct Panel {
     owner: Owner,
     domain: Signal<String>,
+    site_draft: Signal<Option<site_link::Draft>>,
     current: Signal<Option<Rc<Session>>>,
     busy: Signal<bool>,
     cooldown: Signal<Option<Cooldown>>,
@@ -202,6 +204,7 @@ impl Panel {
         let panel = Self {
             owner: Owner::current(),
             domain: signal(String::new()),
+            site_draft: signal(None),
             current: signal(None),
             busy: signal(false),
             cooldown: signal(None),
@@ -222,6 +225,7 @@ impl Panel {
             }
         });
         set_interval(Duration::from_secs(5), move || {
+            panel.expire_site();
             panel.expire_code();
             panel.expire_reviews();
             panel.expire_unclaimed();
@@ -272,7 +276,7 @@ impl Panel {
         });
     }
     fn perform(self, action: Action) {
-        if self.busy.get() {
+        if self.busy.get() || self.site_draft.with(Option::is_some) {
             return;
         }
         if matches!(action, Action::Invitations | Action::Invite(..)) {
@@ -482,14 +486,16 @@ impl Panel {
                     },
                 )
                 .otherwise(move || {
-                    view()
+                    when(move || self.site_draft.with(Option::is_some), move || self.site_card())
+                    .otherwise(move || view()
                         .gap_2()
+                        .child(when(move || self.domain.with(String::is_empty), move || self.site_entry()))
                         .child(
                             input()
                                 .value(move || self.domain.get())
                                 .placeholder("账号域名，如 accounts.example.com")
                                 .on_change(move |s: &str| {
-                                    if !self.busy.get() {
+                                    if !self.busy.get() && self.site_draft.with(Option::is_none) {
                                         self.domain.set(s.trim().to_ascii_lowercase());
                                         self.info.set(
                                             "登录有效期为 15 分钟，退出应用后需重新登录。".into(),
@@ -505,7 +511,7 @@ impl Panel {
                         .child(control("登录已有账号", Action::Login))
                         .child(control("注册并登录", Action::Enroll))
                         .child(text("若需管理员批准，请先复制本站账号 ID。首次复制会在本机创建密钥，无需联网，不会注册。"))
-                        .child(control("复制本站账号 ID", Action::CopyId))
+                        .child(control("复制本站账号 ID", Action::CopyId)))
                 }),
             )
     }

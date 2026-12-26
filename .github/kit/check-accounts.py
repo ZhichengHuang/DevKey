@@ -1,4 +1,5 @@
 """Exercise the Rust operator CLI against an isolated SQLite stand-in for Wrangler."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -54,6 +55,32 @@ def check(root, directory):
     args = ["example.org", "plan", "--accounts", "test", "staging",
             "a1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2", "28170", "--registration", "approved"]
     subprocess.run([bins / "devkey-site", "prepare", *args], cwd=directory, env=env, check=True)
+    # The site hint works offline, with neither Wrangler nor a database.
+    def hint(*plan, ok=False):
+        result = subprocess.run([bins / "devkey-accounts", "site-link", *plan],
+                                cwd=directory, env={"PATH": str(directory / "missing")},
+                                capture_output=True, text=True, timeout=5)
+        assert (result.returncode == 0) == ok, result
+        assert args[5] not in result.stderr and "staging" not in result.stderr
+        if ok:
+            assert result.stdout == "devkey-pair://accounts/v1/devkey-accounts.example.org\n"
+            origin = "https://devkey-accounts.example.org"
+            digest = hashlib.sha256(b"devkey.account.site.v1\0" + origin.encode()).hexdigest().upper()
+            assert origin in result.stderr and "-".join(digest[i:i+4] for i in (0, 4, 8)) in result.stderr
+        else:
+            assert not result.stdout and "devkey-pair://" not in result.stderr
+
+    hint(*args, ok=True)
+    hint("--qr", *args)
+    hint("other.org", *args[1:])
+    hint(*args[:-2])
+    hint(*args, "--remote")
+    config = directory / "plan/accounts/wrangler.toml"
+    original = config.read_bytes()
+    config.write_bytes(original.replace(b"example.org", b"changed.org"))
+    hint(*args)
+    config.write_bytes(original)
+    assert not (directory / "state").exists()
     db = sqlite3.connect(directory / "state")
     for path in sorted((root / "cloud/migrations").glob("*.sql")):
         db.executescript(path.read_text())
@@ -227,7 +254,6 @@ def check(root, directory):
     with db:
         db.execute("DROP TABLE catalog_windows")
     # Use fixed public P-256 points and independently derive the account IDs.
-    import hashlib
     import base64
     def account_id(key):
         raw = b"devkey.account.v1\0https://devkey-accounts.example.org\0" + base64.b64decode(key)
