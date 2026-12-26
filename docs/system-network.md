@@ -127,6 +127,15 @@ DEVKEY_SYSTEM_END=between-revoke cargo test --locked --manifest-path devkey/Carg
 - 若本机显示「仅核验」或 `recoveryVerifyOnly` 为 true，请保留当前服务，先按[仅核验时如何处理](network.md#仅核验时如何处理)核对目标和磁盘状态。重试停止不会替你关闭后来启用的设置。
 - 如有残留，按[恢复说明](network.md#恢复与限制)人工核对并恢复到记录的初始设置。保留 pending-network.json。确认恢复、检查失败原因后再重新启用服务。普通用户无法读取相关系统设置时应中止验收，勿提权运行测试或放宽策略文件权限。
 
+## 额外验证手动关闭后再次启用
+
+这项测试在前面的 25 项之外单独记录。仅使用隔离设备和登记过的测试代理，确保恢复通道不依赖该代理。使用本人控制的 Codex 会话、正式系统服务和一次性批准。不要在生产网络上演练。
+
+1. 人工核对开关初始为关闭。用 Codex 申请并启用已登记的 HTTPS 代理，用原连接 mac_current_task 确认本轮生效。暂停其他操作，保留连接。
+2. 在系统设置关闭该代理。在原连接再次查询 mac_current_task。确认 networkConfirmed 为 false、没有 roundCheck、剩余次数为 0。若未确认该次关闭，停止演练，不要重新打开代理。
+3. 由本人在系统设置重新启用相同代理，不改主机或端口。用原申请编号结束任务。此时应报告未能恢复。立即独立确认开关仍开着，本机 status 应显示 recoveryRequired、recoveryVerifyOnly 和 recoveryVerifyRecorded 均为 true。任何字段不符都按[恢复与限制](network.md#恢复与限制)处理，不要重启或继续测试。
+4. 确认无其他使用者，由本人关闭代理。按[仅核验时如何处理](network.md#仅核验时如何处理)停止并核验，核对开关仍关闭且已无待恢复项。单独记录系统版本、操作次序、实际开关和核验结果，不记录申请编号或配对数据。
+
 ## 判断结果
 
 每项需同时看到 `paired_system_network ... ok`、实际通过数为 1 和一条 `installed-network-v1` 结果。核对 operation 和 end 与选定场景相符、preview 为 false、reviewedBundle 为 true。代理目标还须 otherProxySettingsChecked 为 true。observations 必须以 Baseline 开始、以 Restored 结束。下表给出中间阶段和 `recovery` 内四项核验值。

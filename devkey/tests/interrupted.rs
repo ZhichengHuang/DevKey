@@ -39,7 +39,10 @@ struct Disk {
 impl Disk {
     fn interrupt(&self, point: &str) -> Result<()> {
         if self.cut == point {
-            if matches!(point, "verify" | "before-off" | "after-off" | "armed") {
+            if matches!(
+                point,
+                "verify" | "before-off" | "after-off" | "armed" | "activation-verify"
+            ) {
                 let value: serde_json::Value =
                     serde_json::from_slice(&fs::read(self.dir.join(JOURNAL))?)?;
                 assert_eq!(value, serde_json::json!({"verifyOnly":self.target}));
@@ -78,6 +81,15 @@ impl Platform for Disk {
         }
         ensure!(v == "0" || v == "1", "another app changed the setting");
         Ok(v == "1")
+    }
+    fn wait_for_change(&mut self, t: &Network, on: bool) -> Result<()> {
+        ensure!(t == &self.target);
+        if on && self.cut == "activation-verify" {
+            // The platform reported success but a separate actor returned
+            // the target to baseline before the independent readback.
+            fs::write(self.dir.join("setting"), "0")?;
+        }
+        Ok(())
     }
     fn set(&mut self, t: &Network, on: bool) -> Result<()> {
         ensure!(self.active(t)? != on);
@@ -133,6 +145,11 @@ fn child(dir: &Path) -> Result<()> {
     let retry = dir.join(JOURNAL).try_exists()?;
     let mut c = Controller::recover(dir, Box::new(fake()))?.configure(vec![t.clone()])?;
     assert!(!retry, "missed interruption during recovery");
+    if cut == "activation-verify" {
+        assert!(c.apply(&t).is_err());
+        fake().interrupt("activation-verify")?;
+        panic!("missed interruption after failed activation check");
+    }
     c.apply(&t)?;
     fake().interrupt("active")?;
     c.restore()?;
@@ -168,6 +185,7 @@ fn interrupted_network_recovery() -> Result<()> {
             "preflight",
             "before-on",
             "after-on",
+            "activation-verify",
             "active",
             "before-off",
             "after-off",
@@ -249,7 +267,7 @@ fn interrupted_network_recovery() -> Result<()> {
                 assert!(serde_json::from_slice::<Network>(&record).is_err());
                 let history = if point == "baseline-verify" {
                     ""
-                } else if before_off {
+                } else if before_off || point == "activation-verify" {
                     "1"
                 } else {
                     "10"

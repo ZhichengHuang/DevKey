@@ -689,6 +689,8 @@ PYTHON
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   for check in interrupted_network_recovery \
+      observed_baseline_prevents_disabling_a_later_external_activation \
+      observed_baseline_survives_marker_failure_before_cleanup_and_repair \
       failed_marker_validation_blocks_undo_even_after_permission_repair \
       uncertain_undo_never_replays_and_local_marker_status_is_rechecked \
       undo_rechecks_the_live_target_and_marker_before_the_command \

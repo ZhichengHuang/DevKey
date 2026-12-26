@@ -419,6 +419,19 @@ struct Pending {
     phase: Phase,
 }
 
+impl Pending {
+    // Do not re-arm an undo in this process, even if the durable marker
+    // cannot be written. A later retry may repair it, never run the setter.
+    fn consume_undo(&mut self, dir: &Path) -> Result<Undo> {
+        self.phase = Phase::Verify { synced: false };
+        let permit = mark_verification(dir, &self.target)?;
+        self.phase = Phase::Verify {
+            synced: !matches!(permit, Undo::Lost(_)),
+        };
+        Ok(permit)
+    }
+}
+
 pub struct Controller {
     dir: PathBuf,
     driver: Box<dyn Platform>,
@@ -524,14 +537,29 @@ impl Controller {
     // target and undo record both before and after the bounded OS getter.
     pub(crate) fn confirm_applied(&mut self, target: &Network) -> bool {
         let recorded = || matches!(read_journal(&self.dir), Ok(Some(Journal::Undo(ref disk))) if disk == target);
-        self.targets.contains(target)
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|p| p.phase == Phase::Undo && &p.target == target)
-            && recorded()
-            && matches!(self.driver.active(target), Ok(true))
-            && recorded()
+        let Some(pending) = self.pending.as_mut() else {
+            return false;
+        };
+        if pending.phase != Phase::Undo
+            || &pending.target != target
+            || !self.targets.contains(target)
+            || !recorded()
+        {
+            return false;
+        }
+        match self.driver.active(target) {
+            Ok(true) => recorded(),
+            // An exact baseline ends our ownership. If another program
+            // enables the same target later, cleanup may only verify it.
+            // Persist this before the caller checks expiry or wake, either
+            // of which can immediately trigger restoration.
+            Ok(false) => {
+                let _ = pending.consume_undo(&self.dir);
+                false
+            }
+            // Unknown is not evidence that our change has gone away.
+            Err(_) => false,
+        }
     }
 
     pub fn apply(&mut self, target: &Network) -> Result<()> {
@@ -622,11 +650,8 @@ impl Controller {
         // change. Consume the undo in memory and on disk BEFORE that call.
         // In the resulting crash window the operator may need to restore
         // the baseline manually. Never replay a potentially completed undo.
-        pending.phase = Phase::Verify { synced: false };
-        let permit = mark_verification(&self.dir, target)?;
-        pending.phase = Phase::Verify {
-            synced: !matches!(permit, Undo::Lost(_)),
-        };
+        let permit = pending.consume_undo(&self.dir)?;
+        let target = &pending.target;
         // When a write failure prevented the first undo, a preview would
         // otherwise stay active forever. Only discard the in-memory mock
         // after confirming a matching marker. Still require normal readback.

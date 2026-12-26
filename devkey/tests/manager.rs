@@ -5256,3 +5256,179 @@ fn grant_lookup_is_pending_only_and_tracks_the_exact_revision() {
         assert!(read(&mut m, at).is_err());
     }
 }
+
+#[test]
+fn observed_baseline_prevents_disabling_a_later_external_activation() {
+    for exit in [
+        "finish",
+        "stop",
+        "disconnect",
+        "revoke",
+        "wake",
+        "expiry",
+        "restore",
+    ] {
+        let dir = Temp::new();
+        let driver = Driver::default();
+        let h = Fake::default();
+        let (mut m, scope, t) = round_task(&dir, &driver, h.clone());
+        let args = json!({"id":scope.id,"callId":"first"});
+        m.local("a", "mac_perform", args.clone(), t).unwrap();
+        let current =
+            |m: &mut Manager<Fake>| m.local("a", "mac_current_task", json!({}), t).unwrap();
+        let task = current(&mut m);
+        let pin = task["roundCheck"].as_str().unwrap();
+        let journal = dir.0.join("pending-network.json");
+        driver.0.store(false, Ordering::SeqCst);
+        if exit == "stop" {
+            assert!(m.check_network_round("network.dns", pin, true, t).is_err());
+        } else {
+            assert_eq!(current(&mut m)["networkConfirmed"], false);
+        }
+        // A crash now must not leave an instruction to disable the next activation.
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&journal).unwrap()).unwrap(),
+            json!({"verifyOnly": {"kind":"dns","service":"Wi-Fi"}})
+        );
+        // Another application now enables the exact same target.
+        driver.0.store(true, Ordering::SeqCst);
+        let lost = current(&mut m);
+        assert_eq!(lost["grant"]["remaining"], 0);
+        assert!(lost.get("roundCheck").is_none());
+        assert_eq!(lost["networkConfirmed"], false);
+        match exit {
+            "finish" => {
+                assert!(
+                    m.local("a", "mac_finish", json!({"id":scope.id}), t)
+                        .is_err()
+                );
+            }
+            "stop" => m.stop(),
+            "disconnect" => m.finish("a"),
+            "revoke" => {
+                assert!(m.phone(sign(&scope, "revoke"), t).is_err());
+            }
+            "wake" => {
+                h.slept.store(10, Ordering::SeqCst);
+                m.tick(t);
+            }
+            "expiry" => m.tick(t + 300),
+            "restore" => {
+                assert!(m.local("a", "mac_restore_network", args, t).is_err());
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            driver.0.load(Ordering::SeqCst),
+            "{exit} disabled a later activation"
+        );
+        assert_eq!(m.snapshot()["recoveryRequired"], true, "{exit}");
+        assert_eq!(m.snapshot()["stopped"], true, "{exit}");
+        assert!(m.recovery_verify_only());
+        assert_eq!(m.recovery_verify_recorded(), Some(true));
+        m.stop();
+        assert!(driver.0.load(Ordering::SeqCst));
+        assert!(journal.exists());
+        driver.0.store(false, Ordering::SeqCst);
+        m.stop();
+        assert_eq!(m.snapshot()["recoveryRequired"], false);
+        assert!(!journal.exists());
+    }
+}
+
+#[test]
+fn observed_baseline_survives_marker_failure_before_cleanup_and_repair() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Reopened {
+        driver: Driver,
+        armed: Arc<AtomicBool>,
+        journal: PathBuf,
+    }
+    impl Platform for Reopened {
+        fn active(&mut self, target: &Network) -> anyhow::Result<bool> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                // The OS sampled the baseline. The setting reappears before
+                // the caller can process that read. The file is no longer safe
+                // to replace, so only the live process can remember this.
+                self.driver.0.store(false, Ordering::SeqCst);
+                let observation = self.driver.active(target)?;
+                fs::set_permissions(&self.journal, fs::Permissions::from_mode(0o644))?;
+                self.driver.0.store(true, Ordering::SeqCst);
+                return Ok(observation);
+            }
+            self.driver.active(target)
+        }
+        fn set(&mut self, target: &Network, on: bool) -> anyhow::Result<()> {
+            assert!(on, "must never disable an external activation");
+            self.driver.set(target, on)
+        }
+    }
+
+    for repair_before_stop in [true, false] {
+        let dir = Temp::new();
+        let journal = dir.0.join("pending-network.json");
+        let driver = Driver::default();
+        let armed = Arc::new(AtomicBool::new(false));
+        let target = Network::Https {
+            service: "Wi-Fi".into(),
+            port: 8888,
+        };
+        let network = Controller::recover(
+            &dir.0,
+            Box::new(Reopened {
+                driver: driver.clone(),
+                armed: armed.clone(),
+                journal: journal.clone(),
+            }),
+        )
+        .unwrap()
+        .configure(vec![target.clone()])
+        .unwrap();
+        let mut m = Manager::new(config(), Fake::default(), false)
+            .unwrap()
+            .with_network(network);
+        let t = now();
+        let proposal = m
+            .local(
+                "a",
+                "mac_request_network",
+                json!({"operation":"network.https","reason":"check"}),
+                t,
+            )
+            .unwrap();
+        let scope: Scope = serde_json::from_value(proposal["scope"].clone()).unwrap();
+        m.phone(sign(&scope, "once"), t).unwrap();
+        m.local(
+            "a",
+            "mac_perform",
+            json!({"id":scope.id,"callId":"first"}),
+            t,
+        )
+        .unwrap();
+        let original = fs::read(&journal).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Network>(&original).unwrap(),
+            target
+        );
+        armed.store(true, Ordering::SeqCst);
+        let reply = m.local("a", "mac_current_task", json!({}), t).unwrap();
+        assert_eq!(reply["networkConfirmed"], false);
+        assert!(!armed.load(Ordering::SeqCst));
+        if !repair_before_stop {
+            m.stop();
+            assert_eq!(m.recovery_verify_recorded(), Some(false));
+        }
+        assert_eq!(fs::read(&journal).unwrap(), original);
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).unwrap();
+        m.stop();
+        assert_eq!(m.recovery_verify_recorded(), Some(true));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&journal).unwrap()).unwrap(),
+            json!({"verifyOnly":target})
+        );
+        assert!(driver.0.load(Ordering::SeqCst));
+        driver.0.store(false, Ordering::SeqCst);
+        m.stop();
+        assert!(!journal.exists());
+    }
+}
