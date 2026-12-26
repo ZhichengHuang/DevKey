@@ -199,6 +199,41 @@ tool_timeout_sec = 315
 
 在另一终端运行构建，让 Codex 调用 `watch_signing_keychain` 并传入 `{"seconds":120}`。该模式只提供这一个工具，时限为 10 至 300 秒，仅返回最终事件。每条连接只允许一次有效观察，取消后也需重新连接。工具不接受路径、身份或命令，不查询默认钥匙串或私钥，不解锁、不签名、不自动恢复任务。报告会进入 Codex 会话，需要保密时只在私人终端运行。
 
+### 同时等候桌面和签名钥匙串
+
+打包因锁屏暂停后，桌面可能已经恢复，但签名钥匙串仍锁着。分别等候两次也可能错过期间再次上锁的情况。如果项目确实使用独立文件钥匙串，可以让 DevKey 同时观察这两项。只在**运行打包的 Mac** 上用原构建账户操作。先暂停自动输入、截屏和重试，保持电脑唤醒。下面的路径请换成项目实际使用的文件，切勿传入密码。
+
+```sh
+export DEVKEY_SIGNING_KEYCHAIN="$HOME/Library/Keychains/DevKeyBuild.keychain-db"
+./devkey-lock-check wait-signing-review 300
+```
+
+终端等待 10 至 600 秒。由本人通过屏幕共享回到原桌面并完成系统认证。需要时在「钥匙串访问」核对并解锁选定文件。工具只查询锁屏提示和该文件的锁定状态，不读取条目、查询身份、尝试签名或更改锁定策略。
+
+| 最后一条 JSON 的 event | 退出码 | 如何处理 |
+| --- | --- | --- |
+| `reviewRequired` | 0 | 同一控制台未见锁屏信号且同一文件显示解锁，采样覆盖至少两秒。请本人复核窗口、签名身份、产物和上一步结果。 |
+| `interrupted` | 3 | 无法确认原控制台、文件不可信、计时异常或采样中断。保持暂停，人工排查。 |
+| `timeout` | 4 | 未在时限内得到稳定读数。保持暂停，不自动重新等待。 |
+
+参数或运行环境错误时返回 1。终端先报告 `waitingForReview`，状态变化时显示 `sampleChanged`。约每半秒读一次，文件检查前后都核对原会话。任一项重新上锁或前后锁屏读数不一致时，重新累计两秒，原截止时间不变。控制台丢失、切换用户或采样间隔超过两秒会中断。没有控制台时不会退回仅等文件的模式。
+
+`lastSample` 是历史读数。若开始时两项都没有锁定迹象，也可能收到 `reviewRequired`。用 `firstScreenLockMs` 和 `keychainLockObserved` 判断是否实际采到过锁定。系统可能不提供锁屏标志，采样间也可能发生变化。结果始终包含 `uiTested=false`、`signingTested=false`、`resumeAllowed=false`。不要用退出码串联签名、重新提交或 UI 操作。
+
+**从本机 Codex 等候**。在受信配置中指定已核实的工具绝对路径，从设置好上述环境变量的终端启动 Codex。
+
+```toml
+[mcp_servers.devkey_signing_review]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--signing-review"]
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
+tool_timeout_sec = 315
+```
+
+> 调用 devkey_signing_review 的 wait_for_signing_review 一次，参数为 `{"seconds":120}`。只报告最终读数和待核对事项。保持暂停，不重试打包。
+
+每条连接只提供这一个只读工具，时限为 10 至 300 秒。文件在启动时选定，调用方不能提供路径、命令或密码。有效调用仅一次，取消后也不能复用。只返回最后一条记录，超时或中断标为错误。
+
 ### 等待独立签名钥匙串解锁
 
 适用于构建进程已暂停、你能回到原构建账户处理的情况。若桌面锁住，可先用屏幕共享连接原桌面并亲自登录。按上文设置 DEVKEY_SIGNING_KEYCHAIN。在调用签名程序前从原构建账户执行一次以下命令。

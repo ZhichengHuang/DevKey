@@ -875,3 +875,64 @@ fn file_watch_is_opt_in_scoped_and_spent_even_after_interruption() {
     assert!(o.watch_used && o.waiting.is_none());
     assert_eq!(call(&mut o, &params)["isError"], true);
 }
+
+#[test]
+fn signing_review_requires_its_own_connection_and_never_reads_the_default_file() {
+    let name = "wait_for_signing_review";
+    let valid = json!({"name":name,"arguments":{"seconds":10}});
+    for mode in [
+        Mode::Standard,
+        Mode::Screen,
+        Mode::Watch,
+        Mode::Signing,
+        Mode::SigningWatch,
+        Mode::Policy,
+    ] {
+        let mut observer = Observer {
+            mode,
+            ..Observer::default()
+        };
+        assert!(!tools(mode).to_string().contains(name));
+        assert_eq!(
+            observer
+                .call(&json!(9), &valid, &mut || panic!(), &mut || panic!())
+                .unwrap()["isError"],
+            true
+        );
+    }
+    let mode = Mode::SigningReview;
+    let list = tools(mode);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(list["tools"][0]["name"], name);
+    let mut observer = Observer {
+        mode,
+        signing: Some(SigningProbe(None)),
+        ..Observer::default()
+    };
+    for params in [
+        json!({"name":"watch_signing_keychain","arguments":{"seconds":10}}),
+        json!({"name":"get_desktop_status"}),
+        json!({"name":name,"arguments":{"seconds":10,"path":"SECRET"}}),
+        json!({"name":name,"arguments":{"seconds":9}}),
+        json!({"name":name,"arguments":{"seconds":301}}),
+    ] {
+        let rejected = observer
+            .call(&json!(9), &params, &mut || panic!(), &mut || panic!())
+            .unwrap();
+        assert_eq!(rejected["isError"], true);
+        assert!(!observer.watch_used && !rejected.to_string().contains("SECRET"));
+    }
+    let row = observer
+        .call(&json!(10), &valid, &mut || LOCK, &mut || panic!())
+        .unwrap();
+    assert_eq!(row["isError"], true);
+    assert_eq!(row["structuredContent"]["event"], "interrupted");
+    assert_eq!(row["structuredContent"]["resumeAllowed"], false);
+    assert!(observer.watch_used && observer.waiting.is_none());
+    assert_eq!(
+        observer
+            .call(&json!(11), &valid, &mut || panic!(), &mut || panic!())
+            .unwrap()["isError"],
+        true
+    );
+}

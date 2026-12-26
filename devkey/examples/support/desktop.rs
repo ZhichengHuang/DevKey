@@ -27,6 +27,7 @@ pub(super) enum Mode {
     Standard,
     Signing,
     SigningWatch,
+    SigningReview,
     Policy,
     Screen,
     Watch,
@@ -35,6 +36,18 @@ pub(super) enum Mode {
 impl Mode {
     fn screen(self) -> bool {
         matches!(self, Self::Screen | Self::Watch)
+    }
+
+    fn signing_observer(self) -> Option<(&'static str, signing_watch::Purpose)> {
+        match self {
+            Self::SigningWatch => {
+                Some(("watch_signing_keychain", signing_watch::Purpose::FirstLock))
+            }
+            Self::SigningReview => {
+                Some(("wait_for_signing_review", signing_watch::Purpose::Review))
+            }
+            _ => None,
+        }
     }
 
     fn status(self) -> &'static str {
@@ -47,11 +60,19 @@ impl Mode {
 }
 
 fn tools(mode: Mode) -> Value {
-    if mode == Mode::SigningWatch {
+    if let Some((name, purpose)) = mode.signing_observer() {
+        let description = match purpose {
+            signing_watch::Purpose::Review => {
+                "Wait once for two seconds of joint observations on the same local console and selected signing file. Only reviewRequired invites manual inspection. No lock signal cannot prove desktop access. Never unlock, sign, retry or resume automatically. Verify the original session, identity, artifact and prior result with the owner."
+            }
+            signing_watch::Purpose::FirstLock => {
+                "Observe one selected signing file and local screen lock signal once per connection. A screen lock does not imply keychain lock. lastSample is historical. No UI access, unlock, signing, or automatic resume. A timeout or missing signal proves nothing about readiness."
+            }
+        };
         return json!({"tools":[{
-            "name":"watch_signing_keychain",
+            "name":name,
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},
-            "description":"Observe one selected signing file and local screen lock signal once per connection. A screen lock does not imply keychain lock. lastSample is historical. No UI access, unlock, signing, or automatic resume. A timeout or missing signal proves nothing about readiness.",
+            "description":description,
             "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}
         }]});
     }
@@ -146,7 +167,13 @@ impl Wait {
                         self.next = Instant::now() + delay;
                         None
                     }
-                    signing_watch::Step::End(_, report) => Some(success(report)),
+                    signing_watch::Step::End(code, report) => {
+                        let mut result = success(report);
+                        if code != 0 && watch.is_review() {
+                            result["isError"] = json!(true);
+                        }
+                        Some(result)
+                    }
                 };
             }
             Condition::Signing(wait) => (
@@ -200,17 +227,17 @@ impl Observer {
         }
         let args = params.get("arguments");
         let invalid = Some(failure("工具或参数无效。"));
-        if self.mode == Mode::SigningWatch {
+        if let Some((name, purpose)) = self.mode.signing_observer() {
             let Some(seconds) = limit(params) else {
                 return invalid;
             };
-            if params["name"] != "watch_signing_keychain" || self.signing.is_none() {
+            if params["name"] != name || self.signing.is_none() {
                 return invalid;
             }
             if std::mem::replace(&mut self.watch_used, true) {
                 return Some(failure("本次观察已使用，请重新连接。"));
             }
-            let Some(watch) = signing_watch::Watch::start(seconds) else {
+            let Some(watch) = signing_watch::Watch::start(seconds, purpose) else {
                 return Some(failure("无法核对观察时间。"));
             };
             return self.begin(id, Condition::SigningWatch(watch), read);
@@ -365,7 +392,7 @@ async fn serve(
     let mut observer = Observer {
         mode,
         signing: (operator.is_ok()
-            && matches!(mode, Mode::Signing | Mode::Policy | Mode::SigningWatch))
+            && (matches!(mode, Mode::Signing | Mode::Policy) || mode.signing_observer().is_some()))
         .then(SigningProbe::configured),
         ..Observer::default()
     };

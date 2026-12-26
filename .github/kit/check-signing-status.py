@@ -134,6 +134,8 @@ def check_codex(path, expected):
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
     subprocess.run([sys.executable, "-I", script, observer, "--codex", "--signing-policy"], env=env,
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
+    subprocess.run([sys.executable, "-I", script, observer, "--codex", "--signing-review"], env=env,
+                   stdin=subprocess.DEVNULL, check=True, timeout=75)
     subprocess.run([sys.executable, "-I", script, observer, "--codex", "--signing-watch"], env=env,
                    stdin=subprocess.DEVNULL, check=True, timeout=75)
     if expected == "unlocked":
@@ -181,8 +183,21 @@ def check_wait(path, release):
     with subprocess.Popen([sys.executable, "-I", script, observer, "--codex", "--signing"],
                           env=fixture, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True) as child:
         assert child.stdout.readline().strip() == "Waiting for empty fixture"
-        with subprocess.Popen([observer, "wait-signing", "20"], env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli:
+        screen = subprocess.run([observer, "screen-status"], env=env, capture_output=True,
+                                check=True, timeout=5)
+        initial = json.loads(screen.stdout)["screen"]
+        with (subprocess.Popen([observer, "wait-signing", "20"], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli,
+              subprocess.Popen([observer, "wait-signing-review", "10"], env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as review):
+            first_line = review.stdout.readline()
+            assert os.fsencode(path) not in first_line
+            first = json.loads(first_line)
+            if initial == "unknown":
+                assert first["event"] == "interrupted" and first["lastSample"] is None
+            else:
+                assert first["event"] == "waitingForReview" and first["keychainLockObserved"]
+                assert first["lastSample"]["signingKeychain"] == "locked"
             time.sleep(1)
             assert cli.poll() is None and child.poll() is None
             start = time.monotonic()
@@ -191,6 +206,23 @@ def check_wait(path, release):
             assert time.monotonic() - start >= 2 and not errors and cli.returncode == 0
             assert json.loads(result) == {
                 "signingKeychain": "unlocked", "signingTested": False, "resumeAllowed": False}
+            rest, err = review.communicate(timeout=15)
+            assert not err and os.fsencode(path) not in rest
+            if initial == "unknown":
+                assert not rest and review.returncode == 3
+                print("Verified refusal of joint CLI review without an owned console")
+            else:
+                rows = [json.loads(line) for line in rest.splitlines()]
+                last = rows[-1]
+                assert all(row["event"] == "sampleChanged" for row in rows[:-1])
+                assert all(row["resumeAllowed"] is False for row in [first, *rows])
+                assert last["keychainLockObserved"] and last["lastSample"]["signingKeychain"] == "unlocked"
+                if initial == "noLockSignal":
+                    assert review.returncode == 0 and last["event"] == "reviewRequired"
+                    assert last["lastSample"]["elapsedMs"] - rows[0]["lastSample"]["elapsedMs"] >= 2000
+                else:
+                    assert review.returncode == 4 and last["event"] == "timeout"
+                print("Verified joint CLI review after release of the empty test file", last["event"])
         output, _ = child.communicate(timeout=35)
         assert child.returncode == 0 and "Verified one signing wait via Codex" in output
     assert settings() == before, "wait changed default or search list"

@@ -36,6 +36,8 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 打包中断后，可用 [devkey-signing-check diagnose mac 或 ios](docs/apple.md#一次排查锁屏和打包中断) 在同一次检查中区分桌面锁屏、独立钥匙串锁定和签名身份不可见，也可由本机 Codex 单次检查。若系统明确报告身份查询无法交互或已取消，工具分别返回 `interactionBlocked` 或 `cancelled`，并停止本轮操作。
 
+打包暂停后，可用 [`./devkey-lock-check wait-signing-review 300`](docs/apple.md#同时等候桌面和签名钥匙串) 或本机 Codex 同时等候原桌面和独立签名文件。两项稳定两秒后提示人工复核，不自动签名或恢复输入。
+
 已确认是独立签名钥匙串锁定时，可以让 [Codex 等待本人解锁并核对一次签名身份](docs/apple.md#等待解锁并核对签名身份)。终端也可执行 `./devkey-signing-check wait mac` 或 `wait ios`。不会解锁桌面或自动签名。
 
 打包前正常、离开后才卡住时，可在构建机另一终端运行 [`./devkey-lock-check watch-signing 300`](docs/apple.md#打包时观察签名钥匙串)，或让本机 Codex 单次观察指定签名钥匙串。对照首次锁屏读数与文件锁定时间，观察期间不执行签名。

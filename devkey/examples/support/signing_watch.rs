@@ -6,6 +6,18 @@ use std::{io::Write, time::Duration};
 
 const POLL: Duration = Duration::from_millis(500);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Purpose {
+    FirstLock,
+    Review,
+}
+
+#[derive(Default)]
+struct Review {
+    since: Option<Duration>,
+    saw_file_lock: bool,
+}
+
 pub(super) enum Step {
     Continue(Duration, Option<Value>),
     End(u8, Value),
@@ -17,6 +29,7 @@ pub(super) struct Watch {
     previous: Duration,
     end: Duration,
     session: Option<u32>,
+    review: Option<Review>,
     first_lock_ms: Option<u64>,
     last: Option<(&'static str, State)>,
 }
@@ -26,20 +39,25 @@ fn now() -> Option<Duration> {
 }
 
 impl Watch {
-    pub(super) fn start(seconds: u64) -> Option<Self> {
-        Self::new(now()?, seconds)
+    pub(super) fn start(seconds: u64, purpose: Purpose) -> Option<Self> {
+        Self::new(now()?, seconds, purpose)
     }
 
-    fn new(start: Duration, seconds: u64) -> Option<Self> {
+    fn new(start: Duration, seconds: u64, purpose: Purpose) -> Option<Self> {
         Some(Self {
             start,
             deadline: start.checked_add(Duration::from_secs(seconds))?,
             previous: start,
             end: start,
             session: None,
+            review: (purpose == Purpose::Review).then(Review::default),
             first_lock_ms: None,
             last: None,
         })
+    }
+
+    pub(super) fn is_review(&self) -> bool {
+        self.review.is_some()
     }
 
     fn report(&self, event: &str) -> Value {
@@ -49,8 +67,12 @@ impl Watch {
                 "screen": screen, "signingKeychain": state
             })
         });
-        json!({"event": event, "lastSample": last, "firstScreenLockMs": self.first_lock_ms,
-               "signingTested": false, "uiTested": false, "resumeAllowed": false})
+        let mut row = json!({"event": event, "lastSample": last, "firstScreenLockMs": self.first_lock_ms,
+               "signingTested": false, "uiTested": false, "resumeAllowed": false});
+        if let Some(review) = &self.review {
+            row["keychainLockObserved"] = json!(review.saw_file_lock);
+        }
+        row
     }
 
     pub(super) fn poll(
@@ -77,14 +99,16 @@ impl Watch {
         if begin >= self.deadline {
             return Step::End(4, self.report("timeout"));
         }
-        // If no console is available initially, observe only the file.
+        // Only the first-lock watch can fall back to file-only observation.
         // Never adopt a session that appears later.
         let before = if self.last.is_none() || self.session.is_some() {
             read()
         } else {
             None
         };
-        if self.session.is_some() && before.map(|s| s.0) != self.session {
+        if (self.review.is_some() && before.is_none())
+            || (self.session.is_some() && before.map(|s| s.0) != self.session)
+        {
             return interrupted();
         }
         let state = chain();
@@ -112,6 +136,27 @@ impl Watch {
                 .get_or_insert((end - self.start).as_millis() as u64);
         }
         let previous = self.last.replace((screen, state));
+        if let Some(review) = &mut self.review {
+            if !matches!(state, State::Locked | State::Unlocked) {
+                return Step::End(3, self.report("interrupted"));
+            }
+            review.saw_file_lock |= state == State::Locked;
+            // Bracket each file read with matching console observations.
+            // A transition inside the read also breaks the joint window.
+            if screen == "noLockSignal" && state == State::Unlocked {
+                if begin.saturating_sub(*review.since.get_or_insert(end)) >= pause::STABLE {
+                    return Step::End(0, self.report("reviewRequired"));
+                }
+            } else {
+                review.since = None;
+            }
+            let notice = match previous {
+                None => Some(self.report("waitingForReview")),
+                Some(old) if old != (screen, state) => Some(self.report("sampleChanged")),
+                _ => None,
+            };
+            return Step::Continue(POLL.min(self.deadline - end), notice);
+        }
         match state {
             State::Locked => Step::End(2, self.report("keychainLocked")),
             State::Unlocked => {
@@ -127,10 +172,10 @@ impl Watch {
     }
 }
 
-pub(super) fn run(seconds: u64) -> Result<u8, &'static str> {
+pub(super) fn run(seconds: u64, purpose: Purpose) -> Result<u8, &'static str> {
     let uid = pause::operator()?;
     let mut probe = SigningProbe::configured();
-    let mut watch = Watch::start(seconds).ok_or("无法核对观察时间。")?;
+    let mut watch = Watch::start(seconds, purpose).ok_or("无法核对观察时间。")?;
     let mut out = std::io::stdout().lock();
     let mut emit = |row: Value| {
         writeln!(out, "{row}")
@@ -160,7 +205,7 @@ mod tests {
     const CLEAR: pause::Sample = Some((973847, false));
     const LOCK: pause::Sample = Some((973847, true));
     fn watch() -> Watch {
-        Watch::new(Duration::ZERO, 10).unwrap()
+        Watch::new(Duration::ZERO, 10, Purpose::FirstLock).unwrap()
     }
 
     fn sample(w: &mut Watch, start: u64, end: u64, screen: pause::Sample, state: State) -> Step {
@@ -170,6 +215,136 @@ mod tests {
             || screen,
             || state,
         )
+    }
+
+    fn review() -> Watch {
+        Watch::new(Duration::ZERO, 10, Purpose::Review).unwrap()
+    }
+
+    #[test]
+    fn review_restarts_on_either_lock_and_excludes_boundary_reads() {
+        let mut w = review();
+        for (t, screen, state) in [
+            (0, LOCK, State::Unlocked),
+            (500, CLEAR, State::Locked),
+            (1000, CLEAR, State::Unlocked),
+            (2000, CLEAR, State::Unlocked),
+            (2500, LOCK, State::Unlocked),
+            (3000, CLEAR, State::Unlocked),
+            (4000, CLEAR, State::Unlocked),
+            (4500, CLEAR, State::Locked),
+            (5000, CLEAR, State::Unlocked),
+            (6000, CLEAR, State::Unlocked),
+            (7000, CLEAR, State::Unlocked),
+        ] {
+            let Step::Continue(_, notice) = sample(&mut w, t, t + 10, screen, state) else {
+                panic!("premature completion at {t}")
+            };
+            if t == 0 {
+                assert_eq!(notice.unwrap()["event"], "waitingForReview");
+            } else if t == 2500 || t == 4500 {
+                assert_eq!(notice.unwrap()["event"], "sampleChanged");
+            }
+        }
+        let Step::End(0, row) = sample(&mut w, 7010, 7020, CLEAR, State::Unlocked) else {
+            panic!()
+        };
+        assert_eq!(
+            row,
+            json!({"event":"reviewRequired", "firstScreenLockMs":10,
+            "keychainLockObserved":true,
+            "lastSample":{"elapsedMs":7020,"screen":"noLockSignal","signingKeychain":"unlocked"},
+            "signingTested":false,"uiTested":false,"resumeAllowed":false})
+        );
+    }
+
+    #[test]
+    fn review_never_falls_back_to_a_file_or_a_new_console() {
+        let Step::End(3, row) = review().step(|| Some(Duration::ZERO), || None, || panic!()) else {
+            panic!()
+        };
+        assert!(row["lastSample"].is_null());
+        for changed in [None, Some((27, false))] {
+            for after in [false, true] {
+                let mut w = review();
+                sample(&mut w, 0, 0, CLEAR, State::Unlocked);
+                sample(&mut w, 1000, 1000, CLEAR, State::Unlocked);
+                let mut readings = [if after { CLEAR } else { changed }, changed].into_iter();
+                let Step::End(3, row) = w.step(
+                    || Some(Duration::from_secs(2)),
+                    || readings.next().unwrap(),
+                    || {
+                        assert!(after);
+                        State::Unlocked
+                    },
+                ) else {
+                    panic!()
+                };
+                assert_eq!(row["event"], "interrupted");
+                assert_eq!(row["lastSample"]["elapsedMs"], 1000);
+            }
+        }
+        let mut w = review();
+        sample(&mut w, 0, 0, CLEAR, State::Unlocked);
+        sample(&mut w, 1000, 1000, CLEAR, State::Unlocked);
+        let mut readings = [LOCK, CLEAR].into_iter();
+        assert!(matches!(
+            w.step(
+                || Some(Duration::from_secs(2)),
+                || readings.next().unwrap(),
+                || State::Unlocked
+            ),
+            Step::Continue(..)
+        ));
+        for t in [2500, 3500, 4000] {
+            assert!(matches!(
+                sample(&mut w, t, t, CLEAR, State::Unlocked),
+                Step::Continue(..)
+            ));
+        }
+        assert!(matches!(
+            sample(&mut w, 4500, 4500, CLEAR, State::Unlocked),
+            Step::End(0, _)
+        ));
+    }
+
+    #[test]
+    fn review_rejects_lost_files_sleep_and_late_samples() {
+        for state in [State::Invalid, State::Unavailable, State::NotSelected] {
+            let mut w = review();
+            sample(&mut w, 0, 0, CLEAR, State::Unlocked);
+            assert!(matches!(
+                sample(&mut w, 500, 510, CLEAR, state),
+                Step::End(3, _)
+            ));
+        }
+        let mut w = review();
+        sample(&mut w, 0, 0, CLEAR, State::Unlocked);
+        assert!(matches!(
+            sample(&mut w, 2000, 2001, CLEAR, State::Unlocked),
+            Step::End(3, _)
+        ));
+        for at in [9999, 10000] {
+            let mut w = review();
+            for t in (0..8000).step_by(1000) {
+                assert!(matches!(
+                    sample(&mut w, t, t, LOCK, State::Unlocked),
+                    Step::Continue(..)
+                ));
+            }
+            for t in [7999, 9000] {
+                assert!(matches!(
+                    sample(&mut w, t, t, CLEAR, State::Unlocked),
+                    Step::Continue(..)
+                ));
+            }
+            let Step::End(code, row) = sample(&mut w, at, 10000, CLEAR, State::Unlocked) else {
+                panic!()
+            };
+            assert_eq!(code, if at == 10000 { 4 } else { 3 });
+            assert_eq!(row["lastSample"]["elapsedMs"], 9000);
+            assert_eq!(row["resumeAllowed"], false);
+        }
     }
 
     #[test]
@@ -257,7 +432,7 @@ mod tests {
             assert!(row["firstScreenLockMs"].is_null());
             assert_eq!(row["lastSample"]["signingKeychain"], "unlocked");
         }
-        assert!(Watch::new(Duration::MAX, 10).is_none());
+        assert!(Watch::new(Duration::MAX, 10, Purpose::FirstLock).is_none());
         assert!(matches!(
             watch().step(|| None, || panic!(), || panic!()),
             Step::End(3, _)

@@ -10,6 +10,7 @@ import sys
 tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 identity_wait = "--identity-wait" in sys.argv[2:]
+review = "--signing-review" in sys.argv[2:]
 file_watch = "--signing-watch" in sys.argv[2:]
 policy = "--signing-policy" in sys.argv[2:]
 signing = "--signing" in sys.argv[2:]
@@ -17,7 +18,7 @@ watch = "--screen-watch" in sys.argv[2:]
 screen = "--screen-only" in sys.argv[2:] or watch
 flag = "--screen-watch" if watch else "--screen-only"
 build = "mac" if "--build-mac" in sys.argv[2:] else "ios" if "--build-ios" in sys.argv[2:] else None
-assert sum([screen, signing, policy, file_watch, bool(build)]) <= 1
+assert sum([screen, signing, policy, file_watch, review, bool(build)]) <= 1
 event_tool = "wait_for_screen_interruption"
 reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
@@ -55,8 +56,11 @@ with fixture() as root:
         var = f"DEVKEY_{build.upper()}_IDENTITY"
         env[var] = "Apple Development: PRIVATE_CANARY"
         allowed.append(var)
-    if signing or policy or file_watch:
-        args.append("--signing-watch" if file_watch else "--signing-policy" if policy else "--signing-keychain")
+    if signing or policy or file_watch or review:
+        if review:
+            args.append("--signing-review")
+        else:
+            args.append("--signing-watch" if file_watch else "--signing-policy" if policy else "--signing-keychain")
         env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
     if screen:
         args.append(flag)
@@ -164,8 +168,8 @@ tool_timeout_sec = 315
                 print("Verified combined signing diagnosis and no replay", build, expected,
                       "via Codex" if codex else "via stdio")
                 sys.exit(0)
-            if file_watch:
-                name = "watch_signing_keychain"
+            if file_watch or review:
+                name = "wait_for_signing_review" if review else "watch_signing_keychain"
                 assert set(tools) == {name}
                 assert tools[name]["annotations"]["readOnlyHint"] is True
                 assert tools[name]["inputSchema"]["required"] == ["seconds"]
@@ -177,6 +181,39 @@ tool_timeout_sec = 315
                     for i, other in enumerate([reader, "get_screen_status", signing_tool, signing_wait], 46):
                         assert call(i, other, {})["isError"]
                 expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
+                if review:
+                    if mac:
+                        screen_check = subprocess.run([tool, "screen-status"], env=env,
+                                                      capture_output=True, check=True, timeout=5)
+                        screen_state = json.loads(screen_check.stdout)["screen"]
+                    check = call(60, name, {"seconds": 10})
+                    assert call(61, name, {"seconds": 10})["isError"]
+                    if not mac:
+                        assert check["isError"] and "Apple Silicon Mac" in check["content"][0]["text"]
+                        print("Verified unsupported signing review via", "Codex" if codex else "stdio")
+                        sys.exit(0)
+                    report = json.loads(check["content"][0]["text"])
+                    if not codex or check.get("structuredContent") is not None:
+                        assert report == check["structuredContent"]
+                    sample = report["lastSample"]
+                    if screen_state == "unknown":
+                        assert sample is None and report["firstScreenLockMs"] is None
+                        event = "interrupted"
+                    else:
+                        event = ("reviewRequired" if expected == "unlocked" and screen_state == "noLockSignal"
+                                 else "timeout")
+                        assert sample == dict(screen=screen_state, signingKeychain=expected,
+                                              elapsedMs=sample["elapsedMs"])
+                        assert 2000 <= sample["elapsedMs"] < 10000
+                        first = report["firstScreenLockMs"]
+                        assert (first is None if screen_state == "noLockSignal"
+                                else 0 <= first <= sample["elapsedMs"])
+                    assert bool(check.get("isError")) == (event != "reviewRequired")
+                    assert report == dict(event=event, firstScreenLockMs=report["firstScreenLockMs"],
+                                          lastSample=sample, keychainLockObserved=bool(sample and expected == "locked"),
+                                          resumeAllowed=False, signingTested=False, uiTested=False)
+                    print("Verified signing review via", "Codex" if codex else "stdio", expected, event)
+                    sys.exit(0)
                 if mac and not codex and expected == "unlocked":
                     # Wait until a real watch is pending on the empty fixture.
                     print(json.dumps(dict(jsonrpc="2.0", id=55, method="tools/call",

@@ -24,6 +24,7 @@ mod signing_policy;
 mod signing_wait;
 #[path = "support/signing_watch.rs"]
 mod signing_watch;
+use signing_watch::Purpose;
 
 const HELP: &str = "DevKey · Mac 锁屏标志预检
 在 Apple Silicon Mac 的私人终端中用普通用户运行 ./devkey-lock-check observe
@@ -32,6 +33,8 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 ./devkey-lock-check observe-signing 10  在私人终端比较锁屏前、锁屏期间和返回后的钥匙串状态。锁屏采样延时为 10 至 600 秒。
 ./devkey-lock-check watch-signing 300  打包期间只读观察独立钥匙串和锁屏信号 10 至 600 秒。文件锁定、中断或到期后结束。
 ./devkey-lock-check mcp --signing-watch  仅允许本机 Codex 观察一次独立钥匙串和锁屏信号，最长 300 秒。
+./devkey-lock-check wait-signing-review 300  等候原会话未见锁屏且指定签名文件解锁的共同稳定窗口，10 至 600 秒。仍需人工复核。
+./devkey-lock-check mcp --signing-review  仅提供 wait_for_signing_review，每条连接一次，最长 300 秒。不会解锁或恢复打包。
 ./devkey-lock-check watch-screen 120  只读观察 10 至 300 秒。锁屏、中断或到期即结束，测试程序需自行暂停。
 ./devkey-lock-check screen-status  仅检查当前用户的控制台锁屏标志，不查询钥匙串。
 ./devkey-lock-check status  只读查看当前桌面和默认文件钥匙串的状态，不能证明私钥可用。
@@ -57,7 +60,7 @@ enum Command {
     WaitSigning(u64),
     ScreenStatus,
     WatchScreen(u64),
-    WatchSigning(u64),
+    WatchSigning(u64, Purpose),
     Mcp(Mode),
     Wait(u64),
 }
@@ -69,6 +72,9 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg] if arg == "mcp" => Ok(Command::Mcp(Mode::Standard)),
         [arg, flag] if arg == "mcp" && flag == "--signing-keychain" => {
             Ok(Command::Mcp(Mode::Signing))
+        }
+        [arg, flag] if arg == "mcp" && flag == "--signing-review" => {
+            Ok(Command::Mcp(Mode::SigningReview))
         }
         [arg, flag] if arg == "mcp" && flag == "--signing-watch" => {
             Ok(Command::Mcp(Mode::SigningWatch))
@@ -83,6 +89,7 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg, seconds]
             if arg == "watch-screen"
                 || arg == "watch-signing"
+                || arg == "wait-signing-review"
                 || arg == "wait-clear"
                 || arg == "observe-signing"
                 || arg == "wait-signing" =>
@@ -97,7 +104,9 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
                 return Ok(if arg == "watch-screen" {
                     Command::WatchScreen(n)
                 } else if arg == "watch-signing" {
-                    Command::WatchSigning(n)
+                    Command::WatchSigning(n, Purpose::FirstLock)
+                } else if arg == "wait-signing-review" {
+                    Command::WatchSigning(n, Purpose::Review)
                 } else if arg == "wait-clear" {
                     Command::Wait(n)
                 } else if arg == "wait-signing" {
@@ -177,7 +186,9 @@ fn run() -> Result<ExitCode, &'static str> {
             });
         }
         Command::Mcp(mode) => return desktop::run(mode).map(|_| ExitCode::SUCCESS),
-        Command::WatchSigning(seconds) => return signing_watch::run(seconds).map(ExitCode::from),
+        Command::WatchSigning(seconds, purpose) => {
+            return signing_watch::run(seconds, purpose).map(ExitCode::from);
+        }
         Command::WatchScreen(seconds) => return desktop::watch_screen(seconds).map(ExitCode::from),
         Command::ScreenStatus => {
             let uid = pause::operator()?;
@@ -268,6 +279,10 @@ mod tests {
             command(&["mcp".into(), "--screen-watch".into()]),
             Ok(Command::Mcp(Mode::Watch))
         );
+        assert_eq!(
+            command(&["mcp".into(), "--signing-review".into()]),
+            Ok(Command::Mcp(Mode::SigningReview))
+        );
         for limit in [10, 120, 300] {
             assert_eq!(
                 command(&["watch-screen".into(), limit.to_string().into()]),
@@ -281,7 +296,11 @@ mod tests {
         for limit in [10, 300, 600] {
             assert_eq!(
                 command(&["watch-signing".into(), limit.to_string().into()]),
-                Ok(Command::WatchSigning(limit))
+                Ok(Command::WatchSigning(limit, Purpose::FirstLock))
+            );
+            assert_eq!(
+                command(&["wait-signing-review".into(), limit.to_string().into()]),
+                Ok(Command::WatchSigning(limit, Purpose::Review))
             );
             assert_eq!(
                 command(&["wait-signing".into(), limit.to_string().into()]),
