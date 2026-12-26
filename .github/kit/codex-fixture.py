@@ -8,14 +8,15 @@ import time
 
 
 def clean_fixture(home):
-    # Codex can finish writing plugin cache entries during teardown. Retry
-    # only this private subtree while its temporary parent is still owned.
+    # During shutdown Codex can add cache entries or remove a Git .keep
+    # between enumeration and unlink. Retry only this private subtree
+    # while its temporary parent is still owned, never the MCP check.
     for attempt in range(6):
         try:
             shutil.rmtree(home)
             return
         except OSError as error:
-            if error.errno != errno.ENOTEMPTY or attempt == 5:
+            if error.errno not in (errno.ENOTEMPTY, errno.ENOENT) or attempt == 5:
                 raise
             time.sleep(0.05 * (attempt + 1))
 

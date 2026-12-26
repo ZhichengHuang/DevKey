@@ -43,6 +43,9 @@ def verify():
             (errno.ENOTEMPTY, 1, 2, True),
             (errno.ENOTEMPTY, 5, 6, True),
             (errno.ENOTEMPTY, 6, 6, False),
+            (errno.ENOENT, 1, 2, True),
+            (errno.ENOENT, 5, 6, True),
+            (errno.ENOENT, 6, 6, False),
             (errno.EACCES, 1, 1, False),
             (errno.EIO, 1, 1, False),
         ]:
@@ -56,7 +59,10 @@ def verify():
                 assert path == home
                 calls.append(path)
                 if len(calls) <= failures:
-                    (plugins / str(len(calls))).touch()
+                    marker = plugins / f"pack-{len(calls)}.keep"
+                    marker.touch()
+                    if code == errno.ENOENT:
+                        marker.unlink()
                     raise OSError(code, "simulated cleanup error")
                 real_remove(path)
 
@@ -76,4 +82,4 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run with assertions enabled.")
     verify()
-    print("Verified six plugin cleanup cases with bounded retries and error propagation. Verified failed MCP check is never retried.")
+    print("Verified nine plugin cleanup cases with bounded retries and error propagation. Verified failed MCP check is never retried.")
