@@ -32,7 +32,7 @@ def files(root):
     return {p.relative_to(root): p.read_bytes() for p in paths if p.is_file()}
 
 
-def inspect(home, env, installed, bound):
+def inspect(home, env, installed, bound, *, multiple=False):
     app = subprocess.Popen(["codex", "app-server", "--stdio"], cwd=home, env=env,
                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     timer = threading.Timer(40, app.kill)
@@ -76,9 +76,16 @@ def inspect(home, env, installed, bound):
                 return json.loads(result["content"][0]["text"])
             gateway = call("get_deployment", 21, server="devkey_grants")
             assert gateway == dict(name="Plugin", scope="localTestGrant", pool="test", env="demo",
-                                  profile="openai", profiles=["openai"], audience="https://gateway.example.com",
+                                  profile=None if multiple else "openai",
+                                  profiles=["openai", "anthropic"] if multiple else ["openai"],
+                                  profileRequired=multiple, audience="https://gateway.example.com",
                                   approvalMethod="pairedIPhone", paused=False, stopped=False,
                                   phoneRevoked=False, renewsWithoutOwner=False, returnsCredentials=False)
+            grants, = (s for s in servers if s["name"] == "devkey_grants")
+            schema = grants["tools"]["request_grant"]["inputSchema"]
+            assert schema["properties"]["profile"]["enum"] == gateway["profiles"]
+            assert schema["required"] == (["why", "profile"] if multiple else ["why"])
+            assert "reviewId" in grants["tools"]["get_status"]["inputSchema"]["properties"]
             info = call("get_deployment", 5)
             assert info["scope"] == "macConnection"
             assert all(info[k] is False for k in ("stopped", "phoneRevoked", "recoveryRequired"))
@@ -265,7 +272,7 @@ def verify(home, helper):
     keys = ".".join(base64.b64encode(point()).decode() for _ in range(2))
     run(helper, "init", "Plugin", keys)
     gateway = home / ".devkey/gateway.json"
-    gateway.write_text(json.dumps(dict(environment="demo", host="gateway.example.com", providers=["openai"])))
+    gateway.write_text(json.dumps(dict(environment="demo", host="gateway.example.com", providers=["openai", "anthropic"])))
     gateway.chmod(0o600)
     network = home / ".devkey/network.json"
     network.write_bytes((ROOT / "devkey/macos/network.example.json").read_bytes())
@@ -287,12 +294,20 @@ def verify(home, helper):
         remove(cache)
         assert json.loads(run(helper, "codex-doctor"))["status"] == "matched"
         inspect(home, env, False, True)
+        fixed = config.read_text()
+        original = '["grant-mcp", "demo", "openai", "gateway.example.com"]'
+        assert fixed.count(original) == 1
+        config.write_text(fixed.replace(original,
+            '["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.com"]'))
+        multiple = config.read_bytes()
         cache = install()
         assert json.loads(run(helper, "codex-doctor"))["status"] == "matched"
-        inspect(home, env, True, True)
+        inspect(home, env, True, True, multiple=True)
         remove(cache)
         assert json.loads(run(helper, "codex-doctor"))["status"] == "matched"
-        inspect(home, env, False, True)
+        inspect(home, env, False, True, multiple=True)
+        assert config.read_bytes() == multiple
+        print("Verified single and multiple grant profiles across Codex plugin installation and removal.")
     finally:
         daemon.terminate()
         try:
