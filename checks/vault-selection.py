@@ -249,6 +249,127 @@ def verify_pull(helper, root, env, inventory, detect=None):
                 template.unlink()
 
 
+def verify_refresh(helper, root, env, inventory):
+    """No vault access. Only the selected old references are replaceable."""
+    work = root / "pull-0"
+    config = json.loads((work / "shipkey.json").read_text())
+    previous = work / "shipkey.previous.json"
+    recovery = root / "old-references"
+    recovery.mkdir(mode=0o700)
+    target = next(work.glob(".env.*.local"))
+    old_config = dict(config, vault="Previous Vault")
+    provider, field, uri, _ = ROWS[0]
+    second, third, fourth = ROWS[1:4]
+    old_config["providers"]["Former Item"] = old_config["providers"].pop(provider)
+    primary = uri.replace("-dev/", f"-{env}/")
+    old = primary.replace("Demo Vault/OpenRouter", "Previous Vault/Former Item")
+    assert old != primary
+    others = [op.replace("-dev/", f"-{env}/") for _, _, op, _ in [second, third, fourth]]
+    selected = [field, second[1], third[1]]
+    flags = ["--refresh-refs", *selected]
+    names = json.dumps(inventory).encode()
+
+    def contents(before):
+        a = old if before else primary
+        b = others[0].replace("Demo Vault", "Previous Vault") if before else others[0]
+        return (f"# CANARY\r\nexport {field} =  '{a}' # {old}\r\n"
+                f'{second[1]}={b if before else json.dumps(b)}\t# keep\r\n'
+                f'{third[1]}="{others[1]}"\r\n'
+                f'{fourth[1]}=UNSELECTED_CANARY').encode()
+
+    def invoke(action, *options, ok=True, data=names, dest=target, directory=recovery):
+        plan = action == "pull-merge-plan"
+        offline = action in ("pull-merge-check", "pull-undo")
+        args = [helper, "vault", action, env, dest.name]
+        if not plan:
+            args.append(str(directory))
+        original = dest.read_bytes()
+        saved = {p.name: p.read_bytes() for p in directory.iterdir()}
+        result = subprocess.run([*args, *options], input=b"" if offline else data, cwd=work,
+                                env={}, capture_output=True, timeout=10)
+        assert result.returncode == (0 if ok else 1), (action, result.returncode, result.stderr[:100])
+        assert all(token not in result.stdout + result.stderr for token in
+                   [b"CANARY", b"op://", b"DEMO_", b"Previous Vault", b"Former Item", b"Demo Vault"])
+        if not ok or plan or action == "pull-merge-check":
+            assert original == dest.read_bytes()
+            assert saved == {p.name: p.read_bytes() for p in directory.iterdir()}
+        if result.stdout:
+            row = json.loads(result.stdout)
+            assert not row["vaultAccessed"] and not row["valuesVerified"]
+            return row
+
+    before, after = contents(True), contents(False)
+    target.write_bytes(before)
+    inode = target.stat().st_ino
+    plan = "pull-merge-plan"
+    invoke(plan, *flags, ok=False)
+    for invalid in [dict(old_config, project="another"), dict(old_config, backend="bitwarden"),
+                    dict(old_config, providers={"Former Item": dict(fields=[field])})]:
+        previous.write_text(json.dumps(invalid))
+        previous.chmod(0o600)
+        invoke(plan, *flags, ok=False)
+    previous.write_text(json.dumps(old_config))
+    previous.chmod(0o644)
+    invoke(plan, *flags, ok=False)
+    previous.chmod(0o600)
+    previous.rename(work / "snapshot")
+    previous.symlink_to("snapshot")
+    invoke(plan, *flags, ok=False)
+    previous.unlink()
+    (work / "snapshot").rename(previous)
+    for bad in [[], [field, field], [field, "--fields", second[1]]]:
+        invoke(plan, "--refresh-refs", *bad, ok=False)
+    assert invoke(plan, "--fields", *selected, ok=False)["conflictPositions"]
+    assert not invoke(plan, *flags, ok=False, data=b"[]")["ready"]
+    review = invoke(plan, *flags)
+    assert len(review["refreshPositions"]) == 2 and review["matchedReferences"] == 1
+    assert not review["appendPositions"] and not review["fillPositions"]
+    pin = review["selectionSha256"]
+    assert invoke(plan, "--refresh-refs", *reversed(selected))["selectionSha256"] == pin
+    for opts in [flags, [*flags, "--sha256", "0"*64], ["--refresh-refs", field, "--sha256", pin]]:
+        invoke("pull-merge", *opts, ok=False)
+    write = [*flags, "--sha256", pin]
+    for other in ["", "CANARY", old + "X", old.replace(f"-{env}/", "-wrong/"), others[2]]:
+        target.write_bytes(before.replace(old.encode(), other.encode(), 1))
+        blocked = invoke(plan, *flags, ok=False)
+        assert blocked["conflictPositions"] and "selectionSha256" not in blocked
+        invoke("pull-merge", *write, ok=False)
+    target.write_bytes(before.replace(old.encode(), primary.encode(), 1))
+    invoke("pull-merge", *write, ok=False)
+    # A different valid old mapping, even with identical positions, needs a fresh review.
+    previous.write_text(json.dumps(old_config).replace("Former Item", "Other Item"))
+    target.write_bytes(before.replace(b"Former Item", b"Other Item"))
+    assert invoke(plan, *flags)["selectionSha256"] != pin
+    invoke("pull-merge", *write, ok=False)
+    previous.write_text(json.dumps(old_config))
+    target.write_bytes(before)
+    assert invoke("pull-merge", *write)["changed"]
+    assert target.read_bytes() == after and (recovery / "DevKey.swap").read_bytes() == before
+    assert invoke("pull-merge-check", *flags)["checked"]
+    assert not invoke(plan, *flags, ok=False)["ready"]
+    previous.write_text(json.dumps(dict(old_config, rotation={})))
+    invoke("pull-undo", *flags, ok=False)
+    previous.write_text(json.dumps(old_config))
+    target.write_bytes(after + b"\n")
+    invoke("pull-undo", *flags, ok=False)
+    target.write_bytes(after)
+    secondary = work / ".dev.vars"
+    secondary.write_bytes(before)
+    saved = root / "refresh-secondary"
+    saved.mkdir(mode=0o700)
+    opts = dict(dest=secondary, directory=saved)
+    source = ["--from", target.name]
+    second_pin = invoke(plan, *flags, *source, **opts)["selectionSha256"]
+    assert second_pin != pin
+    invoke("pull-merge", *write, *source, ok=False, **opts)
+    assert invoke("pull-merge", *flags, "--sha256", second_pin, *source, **opts)["changed"]
+    assert secondary.read_bytes() == after
+    assert invoke("pull-undo", *flags)["restored"]
+    assert target.stat().st_ino == inode and target.read_bytes() == before
+    assert invoke("pull-undo", *flags, *source, **opts)["restored"]
+    assert secondary.read_bytes() == before
+
+
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
         sys.exit("Run python3 -I checks/vault-selection.py /absolute/path/to/devkey")
@@ -260,6 +381,7 @@ if __name__ == "__main__":
                 verify(binary, Path(d), kind, stage, expected(kind, stage))
                 if kind == "1password":
                     verify_pull(binary, Path(d), stage, expected(kind, stage))
+                    verify_refresh(binary, Path(d), stage, expected(kind, stage))
                 if stage == "dev":
                     rows = [r for e in ("dev", "test_2", "prod", "unrelated") for r in expected(kind, e)]
                     rows.extend(dict(r, project="other", field="IGNORED") for r in expected(kind, "prod"))
@@ -267,6 +389,7 @@ if __name__ == "__main__":
                         f'  {r["provider"]} ({r["project"]}.{r["env"]})\n    · {r["field"]}\n'
                         for r in rows)
                     verify_all(binary, Path(d), kind, rows, text.encode())
+    print("Verified six reversible reference refreshes with prior mapping checks and conflict refusals.")
     print("Verified independent .dev.vars merges and undo for 156 references across three environments.")
     print("Verified 12 explicit field selections and undo without a template, covering 312 locations.")
     print("Verified 12 template merges and undo with 156 empty, 84 matching and 72 missing fields.")

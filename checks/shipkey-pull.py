@@ -154,6 +154,32 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                 assert (paired / target).read_bytes() == selected_output
                 assert local.read_text() == "# user managed\n" and local.stat().st_ino == original.st_ino
                 assert local.stat().st_mtime_ns == original.st_mtime_ns
+                # Exercise upstream's update of nonempty assignments, comparing
+                # exactly the requested locations instead of materializing values.
+                previous = project / "shipkey.previous.json"
+                previous.write_text(config.replace("Demo Vault", "Old Vault"))
+                previous.chmod(0o600)
+                old = refs.read_bytes().replace(b"op://Demo Vault/", b"op://Old Vault/")
+                for file in (plain, refs):
+                    file.write_bytes(old)
+                paths.write_text("")
+                reference(pull, upstream, stage)
+                requested = paths.read_text().splitlines()
+                assert sorted(requested) == sorted(locations)
+                assert sorted(plain.read_text().splitlines()) == sorted(f"{name}=SYNTHETIC" for name in keys)
+                refresh = root / f"refresh-{stage}-{index}"
+                refresh.mkdir(mode=0o700)
+                flags = ["--refresh-refs", *keys]
+                plan = call(project, ["pull-merge-plan", stage, target, *flags], listing)
+                assert plan["refreshPositions"] == list(range(1, 53))
+                base = [stage, target, str(refresh), *flags]
+                assert call(project, ["pull-merge", *base, "--sha256", plan["selectionSha256"]], listing)["changed"]
+                assert call(project, ["pull-merge-check", *base], None)["checked"]
+                assert sorted(refs.read_text().splitlines()) == sorted(
+                    f'{uri.rsplit("/", 1)[1]}="{uri}"' for uri in requested)
+                assert call(project, ["pull-undo", *base], None)["restored"]
+                assert refs.read_bytes() == old
+                previous.unlink()
                 # Readable placeholders only. Compare final assignments,
                 # not byte layout or the order of appended variables.
                 ordered = sorted(uri.rsplit("/", 1)[1] for uri in locations)
@@ -276,6 +302,7 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
         print("Compared 156 envrc reference paths across three environments and preserved both custom files in each.")
         print("Compared three existing .dev.vars files, 156 placements and independent undo. No absent companion was created.")
         print("Compared 12 real ShipKey pull invocations with simulated op and 624 reference placements.")
+        print("Compared 624 updates of nonempty references against ShipKey pull, with 12 exact restores.")
         print("Compared 12 more ShipKey pull merges and 624 placements, then restored every original.")
         print("Targets, field names and 0600 permissions agree. Synthetic literals differ from DevKey references.")
 

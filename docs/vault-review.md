@@ -267,7 +267,7 @@ pin=$(python3 -c 'import json; print(json.load(open("plan.json"))["sha256"])')
 
 ## 合并已有环境文件并撤销
 
-已有目标文件时可以用单独的合并命令。它只处理当前 1Password 映射中**为空或缺失**的字段。已匹配的引用、未配置项、行内注释和 export 前缀保持原样。与 ShipKey 的明文 pull 有两处重要差异。DevKey 写入引用，并在遇到同名明文或其他引用时拒绝整次合并。
+已有目标文件时可以用单独的合并命令。默认只处理当前 1Password 映射中**为空或缺失**的字段。已匹配的引用、未配置项、行内注释和 export 前缀保持原样。与 ShipKey 的明文 pull 有两处重要差异。DevKey 写入引用，默认在遇到同名明文或其他引用时拒绝整次合并。更新已知旧引用时需[显式指定字段和旧配置](#更新已有的-1password-引用)。
 
 ### 用虚构字段试跑
 
@@ -312,6 +312,40 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 2. 确认 ready 为 true，再执行 `vault pull-merge ENV TARGET RECOVERY_DIR --fields FIRST SECOND --sha256 DIGEST`，DIGEST 使用已审核的 selectionSha256，输入相同清单。摘要绑定环境、目标、主文件、清单格式、全部引用映射、所选位置和本次补齐的位置。摘要不包含原有明文或其散列，无法发现其他本地值的变化，写入前仍需检查本地文件。
 3. 用 `vault pull-merge-check ENV TARGET RECOVERY_DIR --fields FIRST SECOND` 检查。需要撤销时把命令中的 pull-merge-check 换成 pull-undo。这两步只用相同的字段集合，无需清单或摘要。字段顺序可不同。重复名称、模板替代、遗漏选择参数或更改字段集合都无法通过原恢复记录检查。
 4. 如需独立合并[已有的 .dev.vars](#补齐已有的-devvars)，四步都在字段和摘要参数后加 `--from PRIMARY`。写入前主文件必须已含全部选中引用。检查和撤销无需主文件仍存在。计划和写入使用原版文本清单时，最后另加 `--shipkey-list`。
+
+### 更新已有的 1Password 引用
+
+迁移库或更改条目标题后，可用 `--refresh-refs` 把指定字段的旧引用改成当前配置中的新引用。DevKey 仅读写项目引用文件和私有恢复目录，不访问密钥库。请先独立确认新位置已经存在并且内容正确。若只需要补空值，仍用 `--fields`。
+
+1. 在可信项目中保留更名前的配置副本 `shipkey.previous.json`，设为 0600。只用已核实的原配置，不能从待改文件猜测旧位置。当前映射放在 `shipkey.json`。两份配置必须属于同一项目、同为 1Password，且都有所有选中字段。不要提交旧配置、清单、计划、目标文件或备份。暂停自动加载环境文件的进程。
+2. 指定环境、实际目标和字段。使用当前配置的完整名称清单。选中字段若已经指向新位置会保持原样。其余必须精确匹配按旧配置生成的同环境、同字段引用。明文、陌生位置、空值或缺项都会阻止整批写入。旧引用中的引号和行内注释会保留，未加引号的引用更新时会加双引号。
+3. 按全部字段名 ASCII 升序从 1 编号，核对 selectedPositions、refreshPositions、matchedReferences 和 conflictPositions。只在 ready 为 true 且替换范围符合预期时使用 selectionSha256。摘要绑定新映射、所选旧映射、位置、目标、环境和清单格式，不能用于核实明文或未选字段的内容。
+4. 沿用上文的恢复目录要求。用同一组选定字段检查与撤销，保留两份配置。若改的是普通项目中已有的 .dev.vars，四步均需在选择及摘要参数后加 `--from PRIMARY`，每个文件独立使用一个恢复目录。计划和写入要求主文件的选中字段已更新。先核实主文件，再决定是否更新另一个文件。此流程不会修改 .envrc。
+
+以下演练在私有临时目录中使用虚构名称，演示一次替换、一次保留和一次还原。真实项目需人工审核计划后再提交，分组文本清单无法验证库名。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  lab="$(mktemp -d)"
+  mkdir "$lab/project" "$lab/recovery"
+  cd "$lab/project"
+  file=.env.development.local
+  printf '%s\n' '{"project":"demo","vault":"Before","providers":{"Old":{"fields":["FIRST","SECOND"]}}}' >shipkey.previous.json
+  printf '%s\n' '{"project":"demo","vault":"After","providers":{"New":{"fields":["FIRST","SECOND"]}}}' >shipkey.json
+  printf '%s\n' 'Found 2 keys:' '' '  New (demo.dev)' '    · FIRST' '    · SECOND' >names.txt
+  printf '%s\n' 'FIRST="op://Before/Old/demo-dev/FIRST"' 'SECOND="op://After/New/demo-dev/SECOND"' >"$file"
+  "$helper" vault pull-merge-plan dev "$file" --refresh-refs FIRST SECOND --shipkey-list <names.txt >plan.json
+  pin=$(python3 -I -c 'import json; p=json.load(open("plan.json")); assert p["ready"] and p["refreshPositions"]==[1] and p["matchedReferences"]==1; print(p["selectionSha256"])')
+  "$helper" vault pull-merge dev "$file" "$lab/recovery" --refresh-refs FIRST SECOND --sha256 "$pin" --shipkey-list <names.txt
+  "$helper" vault pull-merge-check dev "$file" "$lab/recovery" --refresh-refs FIRST SECOND
+  grep -Fxq 'FIRST="op://After/New/demo-dev/FIRST"' "$file"
+  "$helper" vault pull-undo dev "$file" "$lab/recovery" --refresh-refs FIRST SECOND
+  grep -Fxq 'FIRST="op://Before/Old/demo-dev/FIRST"' "$file"
+)
+```
 
 ### 按模板补齐已有文件并撤销
 
@@ -381,6 +415,8 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 检查与撤销只核对 .dev.vars 和对应的恢复记录，primaryChecked 为 false。即使主文件已移动或修改，也能单独撤销。项目配置、类型或 .dev.vars 内容发生变化时拒绝自动恢复。不要把一份文件的备份用于另一个文件。
 
 ### 对照原版 pull
+
+[原版命令对照脚本](../checks/shipkey-pull.py)还在三种环境、四种项目布局中更新了 624 个已有非空引用并完整还原 12 份原件。对照的是 ShipKey 原版 pull 向模拟客户端请求的字段位置。原版写入虚构明文，DevKey 写入引用。测试没有验证真实密钥库或实际值。
 
 单文件新建与按名称合并都已用原版 pull 访问虚构客户端的 312 个选定位置对照，覆盖 3 种环境和 4 种项目布局。按名称合并后验证 12 次撤销。仅比较选中字段、引用路径和文件行为，未读取真实密钥或验证账号权限。
 

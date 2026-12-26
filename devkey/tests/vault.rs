@@ -3255,3 +3255,82 @@ fn pull_explicit_fields_companion_requires_selected_primary_and_independent_undo
     assert_eq!(fs::read_to_string(path).unwrap(), original);
     assert!(!primary.exists());
 }
+
+#[test]
+fn pull_refresh_replaces_only_the_prior_assignment_and_binds_both_mappings() {
+    use std::os::unix::fs::MetadataExt;
+    let old = "op://Previous Vault/Sample Test API/sample-app-dev/KEY_NAME";
+    let current = "op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME";
+    let original = format!(
+        "\u{feff}# {old}\r\nOTHER=\"value\r\nKEY_NAME={old}\"\r\n  export KEY_NAME =  \"{old}\" # {old}"
+    );
+    let (project, recovery) = merge_project(&original);
+    let target = project.0.join(MERGE_FILE);
+    let prior = project.0.join("shipkey.previous.json");
+    let inode = fs::metadata(&target).unwrap().ino();
+    let directory = recovery.0.to_str().unwrap();
+    let mut previous = sample();
+    previous["vault"] = json!("Previous Vault");
+    fs::write(&prior, serde_json::to_vec(&previous).unwrap()).unwrap();
+    fs::set_permissions(&prior, fs::Permissions::from_mode(0o600)).unwrap();
+    let plan = [
+        "pull-merge-plan",
+        "dev",
+        MERGE_FILE,
+        "--refresh-refs",
+        "KEY_NAME",
+        "--shipkey-list",
+    ];
+    let data = MERGE_LIST.as_bytes();
+    let report: Value = serde_json::from_slice(&project.run(&plan, data, true).stdout).unwrap();
+    assert_eq!(report["refreshPositions"], json!([2]));
+    let pin = report["selectionSha256"].as_str().unwrap();
+    let write = [
+        "pull-merge",
+        "dev",
+        MERGE_FILE,
+        directory,
+        "--refresh-refs",
+        "KEY_NAME",
+        "--sha256",
+        pin,
+        "--shipkey-list",
+    ];
+    // A grouped list does not record a vault. The digest must still bind it.
+    let mut new = sample();
+    new["vault"] = json!("Different Vault");
+    project.configure(&new);
+    project.run(&write, data, false);
+    project.configure(&sample());
+    for wrong in [
+        "PRIVATE_CANARY",
+        "",
+        "op://Previous Vault/Sample Test API/sample-app-prod/KEY_NAME",
+    ] {
+        let drift = original.replace(&format!("\"{old}\""), &format!("\"{wrong}\""));
+        fs::write(&target, &drift).unwrap();
+        project.run(&write, data, false);
+        assert_eq!(fs::read_to_string(&target).unwrap(), drift);
+        assert_eq!(fs::read_dir(&recovery.0).unwrap().count(), 0);
+    }
+    fs::write(&target, &original).unwrap();
+    project.run(&write, data, true);
+    let updated = original.replace(&format!("\"{old}\""), &format!("\"{current}\""));
+    assert_eq!(fs::read_to_string(&target).unwrap(), updated);
+    let undo = [
+        "pull-undo",
+        "dev",
+        MERGE_FILE,
+        directory,
+        "--refresh-refs",
+        "KEY_NAME",
+    ];
+    fs::remove_file(&prior).unwrap();
+    project.run(&undo, b"", false);
+    assert_eq!(fs::read_to_string(&target).unwrap(), updated);
+    fs::write(&prior, serde_json::to_vec(&previous).unwrap()).unwrap();
+    fs::set_permissions(&prior, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(project.check(&undo)["restored"], true);
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
+}

@@ -1,15 +1,16 @@
-//! Merge only empty or missing 1Password references. The original file
+//! Fill empty or missing references, or explicitly refresh a known mapping. The original file
 //! stays intact in a private recovery directory until the operator retires it.
 use super::*;
 use crate::scan::project::vault::exchange::{COPY, Locations, inode, read};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, optional field or template selection and digest, configuration, 0600 file and separate 0700 recovery directory. Inspect both files before retrying.";
+const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, optional field or template selection and digest, shipkey.json and (for --refresh-refs) private shipkey.previous.json, 0600 file and separate 0700 recovery directory. Inspect both files before retrying.";
 
 struct Change {
     bytes: Zeroizing<Vec<u8>>,
     filled: Vec<usize>,
+    refreshed: Vec<usize>,
     added: Vec<usize>,
     conflicts: Vec<usize>,
     matched: usize,
@@ -19,6 +20,43 @@ struct Selection<'a> {
     template: Option<&'a str>,
     fields: Vec<String>,
     positions: Vec<usize>,
+    previous: Option<Previous>,
+}
+
+// A refresh can replace only exact references rendered from an independently
+// supplied prior configuration. Never infer old locations from local values.
+struct Previous {
+    config: Value,
+    refs: BTreeMap<String, String>,
+}
+
+impl Previous {
+    fn read() -> Result<Value> {
+        let input = load("shipkey.previous.json")?;
+        ensure!(input.mode == 0o600, FAIL);
+        let config = draft::existing(&input.bytes)?;
+        ensure!(Backend::read(&config)? == Backend::Op, FAIL);
+        Ok(config)
+    }
+
+    fn for_fields(current: &Value, env: &str, fields: &[String]) -> Result<Self> {
+        let config = Self::read()?;
+        ensure!(config["project"] == current["project"], FAIL);
+        let old = plan(&config, Backend::Op, env)?;
+        let mut refs = BTreeMap::new();
+        parse_with(&old.bytes, |_, key, value| {
+            if fields
+                .binary_search_by(|name| name.as_str().cmp(key))
+                .is_ok()
+            {
+                refs.insert(key.to_owned(), value.to_owned());
+            }
+        })
+        .ok()
+        .context(FAIL)?;
+        ensure!(refs.len() == fields.len(), FAIL);
+        Ok(Self { config, refs })
+    }
 }
 
 impl<'a> Selection<'a> {
@@ -46,12 +84,17 @@ impl<'a> Selection<'a> {
             template,
             fields,
             positions,
+            previous: None,
         })
     }
 
     fn current(&self, env: &str) -> bool {
-        self.template
-            .is_none_or(|name| review::template_fields(env, name).is_ok_and(|v| v == self.fields))
+        self.previous
+            .as_ref()
+            .is_none_or(|p| Previous::read().is_ok_and(|config| p.config == config))
+            && self.template.is_none_or(|name| {
+                review::template_fields(env, name).is_ok_and(|v| v == self.fields)
+            })
     }
 
     // Public review digest binds the layout and planned effects, never a
@@ -81,6 +124,13 @@ impl<'a> Selection<'a> {
             change.filled,
             change.added
         ]))?);
+        if let Some(previous) = &self.previous {
+            hash.update(serde_json::to_vec(&json!([
+                "devkey.pull.refresh.v1",
+                previous.refs,
+                change.refreshed
+            ]))?);
+        }
         hash.update(expected.bytes.as_slice());
         Ok(format!("{:x}", hash.finalize()))
     }
@@ -123,18 +173,29 @@ fn prepare(
     let mut change = Change {
         bytes: Zeroizing::new(Vec::with_capacity(source.len() + expected.bytes.len())),
         filled: Vec::new(),
+        refreshed: Vec::new(),
         added: Vec::new(),
         conflicts: Vec::new(),
         matched: 0,
     };
+    let previous = selection.and_then(|s| s.previous.as_ref());
     let mut fill = BTreeMap::new();
     let mut append = Vec::new();
     for (position, (&key, &reference)) in positions.into_iter().zip(&refs) {
         match existing.get(key).copied() {
             Some((_, value)) if value == reference => change.matched += 1,
+            Some((line, value))
+                if previous
+                    .and_then(|p| p.refs.get(key))
+                    .is_some_and(|v| v == value) =>
+            {
+                change.refreshed.push(position);
+                fill.insert(line, (reference, Some(value)));
+            }
+            _ if previous.is_some() => change.conflicts.push(position),
             Some((line, "")) => {
                 change.filled.push(position);
-                fill.insert(line, reference);
+                fill.insert(line, (reference, None));
             }
             None if !folded.contains(&key.to_ascii_lowercase()) => {
                 change.added.push(position);
@@ -156,12 +217,33 @@ fn prepare(
         if line.ends_with('\n') {
             ending = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
         }
-        let Some(reference) = fill.remove(&(index + 1)) else {
+        let Some((reference, old)) = fill.remove(&(index + 1)) else {
             output.extend_from_slice(line.as_bytes());
             continue;
         };
         let (prefix, tail) = line.split_once('=').context(FAIL)?;
         let token = tail.trim_start_matches([' ', '\t']);
+        if let Some(old) = old {
+            // Both old and new locations come from the strict renderer.
+            // Locate only the assignment token, even if comments repeat it.
+            let before = &tail[..tail.len() - token.len()];
+            let quote = token.chars().next().filter(|q| matches!(q, '\'' | '"'));
+            let (wrapper, after) = if let Some(q) = quote {
+                let end = token
+                    .strip_prefix(q)
+                    .and_then(|s| s.strip_prefix(old))
+                    .and_then(|s| s.strip_prefix(q))
+                    .context(FAIL)?;
+                (q, end)
+            } else {
+                ('"', token.strip_prefix(old).context(FAIL)?)
+            };
+            write!(
+                output,
+                "{prefix}={before}{wrapper}{reference}{wrapper}{after}"
+            )?;
+            continue;
+        }
         // Preserve spaces before an inline comment, including the separator
         // after '=' in an unquoted empty assignment.
         let (before, after) = if token.starts_with("\"\"") || token.starts_with("''") {
@@ -250,16 +332,17 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
             let fields = review::template_fields(env, file)?;
             (Some(Selection::load(Some(file), fields, &expected)?), pin)
         }
-        [flag, rest @ ..] if flag == "--fields" => {
+        [flag, rest @ ..] if flag == "--fields" || flag == "--refresh-refs" => {
             let (fields, pin) = match rest {
                 [fields @ .., option, pin] if apply && option == "--sha256" => (fields, Some(pin)),
                 fields if !apply => (fields, None),
                 _ => bail!(FAIL),
             };
-            (
-                Some(Selection::load(None, fields.to_vec(), &expected)?),
-                pin,
-            )
+            let mut selected = Selection::load(None, fields.to_vec(), &expected)?;
+            if flag == "--refresh-refs" {
+                selected.previous = Some(Previous::for_fields(&config, env, &selected.fields)?);
+            }
+            (Some(selected), pin)
         }
         _ => bail!(FAIL),
     };
@@ -350,6 +433,12 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
                 config
             ]))?);
             if let Some(s) = &selection {
+                if let Some(previous) = &s.previous {
+                    hash.update(serde_json::to_vec(&json!([
+                        "devkey.pull.refresh.recovery.v1",
+                        previous.config
+                    ]))?);
+                }
                 // Preserve legacy recovery records and distinguish templates
                 // even when the resulting bytes happen to be identical.
                 hash.update(serde_json::to_vec(&json!([
@@ -387,6 +476,9 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         "vaultAccessed":false,"valuesVerified":false});
     if let Some(s) = selection {
         report["selectedPositions"] = json!(s.positions);
+        if s.previous.is_some() {
+            report["refreshPositions"] = json!(change.refreshed);
+        }
         if let Some(digest) = digest {
             report["selectionSha256"] = json!(digest);
         }
