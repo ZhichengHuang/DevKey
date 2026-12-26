@@ -35,6 +35,10 @@ for name in both_observers_are_checked_before_and_after_each_action \
   wait_handles_one_locked_peer_and_requires_a_real_initial_lock \
   wait_stops_on_lost_coverage_without_falling_back_to_one_mac \
   wait_deadline_is_shared_and_not_extended_by_status_changes \
+  step_review_retains_both_connections_and_never_starts_a_blocked_action \
+  step_review_preserves_uncertain_success_after_a_transient_lock \
+  step_review_reports_a_lock_before_a_stalled_peer_and_rejects_lost_coverage \
+  step_review_timeout_cancellation_or_action_error_ends_the_run \
   action_failures_and_cancellation_permanently_end_the_run; do
     grep -Fxq "test tests::$name ... ok" "$log"
 done
@@ -46,11 +50,12 @@ grep -Fxq "test $test_name ... ok" "$log"
 echo 'Verified cooperative Rust UI steps and two local observer processes.'
 demo="$(dirname "$1")/devkey-ui-rehearse"
 test -x "$demo"
+"$demo" --help | grep -Fq 'step-pair'
 "$demo" --help | grep -Fq 'devkey-ui-b'
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'watch-pair'

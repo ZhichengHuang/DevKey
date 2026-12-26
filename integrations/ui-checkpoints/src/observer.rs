@@ -47,7 +47,7 @@ pub struct Observer {
     reader: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
     writer: Box<dyn AsyncWrite + Send + Unpin>,
     child: Option<Child>,
-    // Only the continuous follow mode subscribes. Send once per side,
+    // Follow and step review subscribe. Send once per side,
     // without blocking the read or cancelling an in-flight peer request.
     pub(super) first_lock: Option<(Side, tokio::sync::mpsc::Sender<Stop>)>,
     id: u64,

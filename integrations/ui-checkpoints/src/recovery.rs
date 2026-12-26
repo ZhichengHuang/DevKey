@@ -232,21 +232,133 @@ pub enum FollowEvent {
     Observing(Signals),
 }
 
+/// Before means the action has not been created. After means it returned
+/// success but could not be confirmed. Never automatically replay either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StepPhase {
+    Before,
+    After,
+}
+
+/// Only emitted for a lock during a checked action boundary. A failed
+/// observer without a valid lock goes directly to the step error instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepReview {
+    Paused(StepPhase, Stop),
+    Observing(Signals),
+    /// Success invites a person to check the prior effect and UI context.
+    /// No final notice is guaranteed after cancellation or a panic.
+    Finished(Result<(), WatchEnd>),
+}
+
+type Notices = tokio::sync::mpsc::Receiver<Stop>;
+
+impl Pair {
+    fn subscribe(&mut self) -> Notices {
+        let (sender, first) = tokio::sync::mpsc::channel(1);
+        if let Some(peer) = self.1.as_mut() {
+            peer.first_lock = Some((Side::Second, sender.clone()));
+        }
+        self.0.first_lock = Some((Side::Local, sender));
+        first
+    }
+
+    fn unsubscribe(&mut self) {
+        self.0.first_lock = None;
+        if let Some(peer) = self.1.as_mut() {
+            peer.first_lock = None;
+        }
+    }
+}
+
+// Report the first lock without waiting for a slow peer. Always finish
+// the joint sample. Dropping an in-flight request could leave an old reply
+// for the next round. Both events may arrive within one poll.
+async fn with_notice<T>(
+    sample: impl Future<Output = T>,
+    first: &mut Notices,
+    notify: impl FnOnce(Stop),
+) -> (Option<Stop>, T) {
+    tokio::pin!(sample);
+    tokio::select! {
+        Some(stop) = first.recv() => {
+            notify(stop);
+            (Some(stop),sample.await)
+        }
+        result = &mut sample => {
+            let stop = first.try_recv().ok();
+            if let Some(stop) = stop { notify(stop); }
+            (stop,result)
+        }
+    }
+}
+
+pub(super) async fn boundary(
+    mut pair: Pair,
+    phase: StepPhase,
+    emit: &mut impl FnMut(StepReview),
+) -> Result<Pair, Stop> {
+    let mut first = pair.subscribe();
+    let start = Tick::now();
+    let (stop, sample) = with_notice(pair.observe(false, Purpose::Wait), &mut first, |stop| {
+        emit(StepReview::Paused(phase, stop))
+    })
+    .await;
+    pair.unsubscribe();
+    let Some(stop) = stop else {
+        // Only a complete pair of valid clear intervals may permit the action.
+        let signals = sample?;
+        if !signals.clear() {
+            return Err(Stop {
+                side: if signals.local == Signal::NoLockSignal {
+                    Side::Second
+                } else {
+                    Side::Local
+                },
+                reason: super::Reason::CoverageLost,
+            });
+        }
+        return Ok(pair);
+    };
+
+    // Both connections are already initialized. Carry the very first
+    // boundary timestamp forward. No new handshake or additional timeout.
+    let mut sampler = Sampler {
+        pair,
+        start,
+        prior: Some(start),
+        last_end: Tick::now(),
+    };
+    let outcome = async {
+        let signals = sample.map_err(WatchEnd::Observer)?;
+        sampler.confirm_delivery()?;
+        emit(StepReview::Observing(signals));
+        let mut stable = Stable::default();
+        loop {
+            let (begin, signals) = sampler.next(Purpose::Wait).await?;
+            emit(StepReview::Observing(signals));
+            if stable.ready(signals, begin, sampler.last_end) {
+                return sampler.confirm_delivery();
+            }
+        }
+    }
+    .await;
+    emit(StepReview::Finished(outcome));
+    Err(stop)
+}
+
 /// Keep the same observers from the first sample through a lock and its
 /// subsequent clearance. Stop all UI work immediately on LockObserved or
 /// any loss of coverage. A successful return only calls for human review.
 /// Emit must not block. No reconnects or deadline extensions are permitted.
 pub async fn follow_until_review(
-    mut local: Observer,
-    mut second: Option<Observer>,
+    local: Observer,
+    second: Option<Observer>,
     mut emit: impl FnMut(FollowEvent),
 ) -> Result<(), WatchEnd> {
-    let (sender, mut first) = tokio::sync::mpsc::channel(1);
-    if let Some(peer) = second.as_mut() {
-        peer.first_lock = Some((Side::Second, sender.clone()));
-    }
-    local.first_lock = Some((Side::Local, sender));
     let mut sampler = Sampler::new(local, second);
+    let mut first = sampler.pair.subscribe();
     let mut stable = Stable::default();
     let mut paused = false;
     loop {
@@ -254,26 +366,12 @@ pub async fn follow_until_review(
         let result = if paused {
             sampler.next(Purpose::Wait).await
         } else {
-            // Report the first lock even if the peer stalls. Finish the
-            // same joint sample, never leave a reply for the next round.
-            let sample = sampler.next(Purpose::Wait);
-            tokio::pin!(sample);
-            tokio::select! {
-                Some(stop) = first.recv() => {
-                    paused = true;
-                    emit(FollowEvent::LockObserved(stop));
-                    sample.await
-                }
-                result = &mut sample => {
-                    // A single poll may have delivered both the notice and
-                    // the joint sample (or a failure).
-                    if let Ok(stop) = first.try_recv() {
-                        paused = true;
-                        emit(FollowEvent::LockObserved(stop));
-                    }
-                    result
-                }
-            }
+            let (stop, result) = with_notice(sampler.next(Purpose::Wait), &mut first, |stop| {
+                emit(FollowEvent::LockObserved(stop))
+            })
+            .await;
+            paused = stop.is_some();
+            result
         };
         let (begin, signals) = result?;
         if paused {

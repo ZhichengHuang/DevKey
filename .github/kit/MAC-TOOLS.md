@@ -81,6 +81,12 @@ tool_timeout_sec = 315
 
 双机模式 pair 需要预先核对本人管理的受限 SSH 别名 devkey-ui-b 和 B 上固定的 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch` 命令。先看完整预览包的 source/integrations/ui-checkpoints/README.md。未配置请继续在两端各自使用 local。
 
+### 在步骤中保留两端观察连接
+
+运行 `./devkey-ui-rehearse step-local`，或在已按上文核对专用连接后用 `./devkey-ui-rehearse step-pair`。每个动作只等待一秒。先在桌面可用时启动，见到 stepConfirmed 后手动锁屏。lockObserved 表示须立即暂停外部自动化。phase 为 before 时本步未开始，为 after 时动作已返回成功且效果待查。step 是本次序号，completed 只包含已确认的步骤，不可用于自动重放。
+
+保留进程，在原会话由本人解锁。两端原观察连接连续两秒未见锁屏后报告 reviewRequired，退出码为 2。核对共享窗口、焦点和动作实际结果。首次检查失败、会话变化、采样断开或其他检查失败返回 3，等候超出 120 秒返回 4。只有正常完成 20 个空步骤才返回 0。缺失记录或异常退出均需保持暂停。完整说明和 Rust 接口见 source/integrations/ui-checkpoints/README.md。
+
 ### 连续观察到本人复核
 
 在启动测试前用 `./devkey-ui-rehearse follow-local`。已核实双机专用连接时，在 A 用 `./devkey-ui-rehearse follow-pair`。异步逐行读取，收到 lockObserved 立即由测试端停止输入、截屏和录制。保留同一进程，按 observing 核对原两端变化。本人认证后连续两秒未见锁屏才提示 reviewRequired。任何结果都不允许自动恢复。连接中断、记录缺失或超时须保持暂停。观察和等候共用 120 秒。详细协议见预览包 source/integrations/ui-checkpoints/README.md。

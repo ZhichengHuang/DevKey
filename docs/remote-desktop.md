@@ -275,6 +275,8 @@ lockObserved 为 false 无法证明从未锁屏，短于采样间隔的变化可
 
 用[测试接入库和空步骤演练](../integrations/ui-checkpoints/README.md)把需要保护的每个短操作放进 Run::step。程序会对一台或两台 Mac 同时做操作前和操作后核对。当前锁屏、曾经锁屏、控制台变化、断线、过期或异常回复均会终止本轮。若返回 After，操作已经执行，completed 不含这一步，切勿直接重放。旧的 Run 在解锁后仍不可继续。它无法中止进行中的动作或独立录制进程。
 
+需要在本步中等候本人解锁，可使用 [Run::step_with_review 和 step-pair 演练](../integrations/ui-checkpoints/README.md#区分动作前和动作后的锁屏)。工具会保留同一组观察连接，标明中断发生在动作前或动作返回成功后。原观察连接仍然可用也不能保证屏幕共享窗口没有断开或切换。收到 reviewRequired 后，先人工核对两端原会话和动作效果。不要依据 completed 重放点击。
+
 ### 锁屏后保留双机观察连接
 
 如果希望 A 上的测试程序在 B 锁屏时立即收到通知，并继续核对原来的两端，先按[专用观察连接说明](#可选地从-a-查询-b)准备固定的 devkey-ui-b 和 --screen-watch。测试开始前运行 `./devkey-ui-rehearse follow-pair`。程序要[逐行接收事件](../integrations/ui-checkpoints/README.md#保留原连接等候解锁)，看到 lockObserved 就停止输入、截图和录制。本人可从 iPhone 或另一台 Mac 连接原会话并完成认证。两端连续至少两秒未见锁屏后会收到 reviewRequired，仍需本人复核。不会自动恢复测试。任一端断线或超时都应保持暂停。总时限 120 秒。只在本机测试可用 follow-local。

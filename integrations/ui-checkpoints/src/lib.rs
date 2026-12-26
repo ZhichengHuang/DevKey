@@ -8,8 +8,8 @@ mod observer;
 mod recovery;
 pub use observer::{Observer, Reason};
 pub use recovery::{
-    FollowEvent, Signal, Signals, WaitError, WatchEnd, follow_until_review, wait_for_review,
-    watch_for_interruption,
+    FollowEvent, Signal, Signals, StepPhase, StepReview, WaitError, WatchEnd, follow_until_review,
+    wait_for_review, watch_for_interruption,
 };
 
 /// The local or second observer that ended a run. Local is the only
@@ -131,6 +131,35 @@ impl Run {
         pair.check(false).await.map_err(StepError::Before)?;
         let result = action().await.map_err(StepError::Action)?;
         pair.check(false).await.map_err(StepError::After)?;
+        self.completed += 1;
+        self.live = Some(pair);
+        Ok(result)
+    }
+
+    /// Like step, but keep the original observer connections for a single
+    /// read-only review if either reports a lock at a step boundary. Pause
+    /// all automation immediately on Paused. The callback must not block.
+    ///
+    /// Even a successful review returns the original Before/After error.
+    /// No action is retried, and a stopped Run cannot be resumed. A cancelled
+    /// future may have already started its action. Inspect the actual effect.
+    pub async fn step_with_review<F, Fut, T, E>(
+        &mut self,
+        action: F,
+        mut emit: impl FnMut(StepReview),
+    ) -> Result<T, StepError<E>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let pair = self.live.take().ok_or(StepError::Ended)?;
+        let pair = recovery::boundary(pair, StepPhase::Before, &mut emit)
+            .await
+            .map_err(StepError::Before)?;
+        let result = action().await.map_err(StepError::Action)?;
+        let pair = recovery::boundary(pair, StepPhase::After, &mut emit)
+            .await
+            .map_err(StepError::After)?;
         self.completed += 1;
         self.live = Some(pair);
         Ok(result)

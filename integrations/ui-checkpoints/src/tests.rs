@@ -989,3 +989,155 @@ async fn follow_refresh_at_the_review_boundary_cannot_skip_a_relock() {
     assert_eq!(notices, 1);
     assert_eq!(start.elapsed(), Duration::from_millis(5750));
 }
+
+#[tokio::test(start_paused = true)]
+async fn step_review_retains_both_connections_and_never_starts_a_blocked_action() {
+    let local = host(&[FIRST, OK, OK, OK, OK, "past", OK, OK, OK, OK, OK]);
+    let second = host(&[FIRST, OK, OK, "sampledLocked", OK, OK, OK, OK, OK, OK, OK]);
+    let mut run = Run::start(local, Some(second)).await.unwrap();
+    run.step_with_review(no_op, |_| panic!("clear step"))
+        .await
+        .unwrap();
+    let begin = tokio::time::Instant::now();
+    let mut events = Vec::new();
+    let never = || -> std::future::Ready<Result<(), ()>> { panic!("must not run") };
+    let result = run.step_with_review(never, |e| events.push(e)).await;
+    let stop = Stop {
+        side: Side::Second,
+        reason: Reason::Locked,
+    };
+    assert_eq!(result, Err(StepError::Before(stop)));
+    assert_eq!(events[0], StepReview::Paused(StepPhase::Before, stop));
+    assert_eq!(
+        events[3],
+        StepReview::Observing(Signals {
+            local: Signal::PreviouslyLocked,
+            second: Some(Signal::NoLockSignal)
+        })
+    );
+    assert_eq!(events.last(), Some(&StepReview::Finished(Ok(()))));
+    assert_eq!(events.len(), 10);
+    assert_eq!(begin.elapsed(), POLL * 7);
+    assert_eq!(run.completed(), 1);
+    assert_eq!(run.step(never).await, Err(StepError::Ended));
+}
+
+#[tokio::test(start_paused = true)]
+async fn step_review_preserves_uncertain_success_after_a_transient_lock() {
+    let mut run = Run::start(host(&[FIRST, OK, "past", OK, OK, OK, OK, OK]), None)
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    let calls = Cell::new(0);
+    let action = || {
+        calls.set(calls.get() + 1);
+        no_op()
+    };
+    let result = run.step_with_review(action, |e| events.push(e)).await;
+    let stop = Stop {
+        side: Side::Local,
+        reason: Reason::PreviouslyLocked,
+    };
+    assert_eq!(result, Err(StepError::After(stop)));
+    assert_eq!(events[0], StepReview::Paused(StepPhase::After, stop));
+    assert_eq!(events.last(), Some(&StepReview::Finished(Ok(()))));
+    assert_eq!(run.completed(), 0);
+    assert_eq!(
+        run.step_with_review(action, |_| panic!()).await,
+        Err(StepError::Ended)
+    );
+    assert_eq!(calls.get(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn step_review_reports_a_lock_before_a_stalled_peer_and_rejects_lost_coverage() {
+    let slow = host(&[FIRST, "stall"]);
+    let fast = host(&[FIRST, "sampledLocked", OK, OK, OK, OK]);
+    let mut run = Run::start(slow, Some(fast)).await.unwrap();
+    let mut events = vec![];
+    let start = tokio::time::Instant::now();
+    let result = run
+        .step_with_review(no_op, |event| events.push((start.elapsed(), event)))
+        .await;
+    let stop = Stop {
+        side: Side::Second,
+        reason: Reason::Locked,
+    };
+    assert_eq!(result, Err(StepError::Before(stop)));
+    assert_eq!(
+        events[0],
+        (Duration::ZERO, StepReview::Paused(StepPhase::Before, stop))
+    );
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].0, Duration::from_secs(2));
+    assert!(matches!(
+        events[1].1,
+        StepReview::Finished(Err(WatchEnd::Observer(Stop {
+            reason: Reason::Timeout,
+            ..
+        })))
+    ));
+    for tag in [FIRST, "gapLocked", "expired", "private", "end"] {
+        let mut run = Run::start(host(&[FIRST, "sampledLocked", tag]), None)
+            .await
+            .unwrap();
+        let mut events = vec![];
+        let result = run
+            .step_with_review(no_op, |event| events.push(event))
+            .await;
+        assert!(matches!(
+            result,
+            Err(StepError::Before(Stop {
+                reason: Reason::Locked,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            events.last(),
+            Some(StepReview::Finished(Err(WatchEnd::Observer(_))))
+        ));
+        assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn step_review_timeout_cancellation_or_action_error_ends_the_run() {
+    let mut tags = vec!["sampledLocked"; 250];
+    tags[0] = FIRST;
+    let mut run = Run::start(host(&tags), None).await.unwrap();
+    let start = tokio::time::Instant::now();
+    let mut events = vec![];
+    assert!(matches!(
+        run.step_with_review(no_op, |e| events.push(e)).await,
+        Err(StepError::Before(_))
+    ));
+    assert_eq!(
+        events.last(),
+        Some(&StepReview::Finished(Err(WatchEnd::Timeout)))
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(120));
+    assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+
+    let mut run = Run::start(host(&tags), None).await.unwrap();
+    let mut cancelled = vec![];
+    assert!(
+        tokio::time::timeout(POLL / 2, run.step_with_review(no_op, |e| cancelled.push(e)))
+            .await
+            .is_err()
+    );
+    assert!(matches!(cancelled.first(), Some(StepReview::Paused(..))));
+    assert!(
+        !cancelled
+            .iter()
+            .any(|e| matches!(e, StepReview::Finished(_)))
+    );
+    assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+
+    let mut run = Run::start(host(&[FIRST, OK]), None).await.unwrap();
+    assert_eq!(
+        run.step_with_review(|| async { Err::<(), _>(42) }, |_| panic!())
+            .await,
+        Err(StepError::Action(42))
+    );
+    assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+}

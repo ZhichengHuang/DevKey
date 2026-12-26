@@ -2,7 +2,7 @@
 
 适合把已有测试拆成短步骤的 Rust 和 Tokio 项目。例如在 A 操作共享窗口中的 B，先由机主确认两端原桌面和当前窗口，再让测试程序逐步调用。只在 B 本地执行测试时，可以只在 B 启动一份本地观察。
 
-**能力边界**。此库能阻止下一次通过 `Run::step` 调用的动作。无法中断已开始的点击、长操作、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
+**能力边界**。此库能阻止下一次通过 `Run::step` 或 `Run::step_with_review` 调用的动作。无法中断已开始的点击、长操作、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
 
 ## 先用空步骤演练
 
@@ -17,7 +17,7 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-只有 pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 pair、step-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
 ### 两台 Mac 连接速度不同时
 
@@ -26,6 +26,38 @@
 例如 A 先报告锁屏，在 B 连接过程中机主解锁了 A。若首组有效读数显示两台均未处于锁屏，wait-pair 返回 noInitialLock。即便 A 有 previouslyLocked 记录也需保持暂停，另行核实两台原桌面。
 
 初始化与首次联合检查共用 12 秒。每次从发出状态请求到采用读数须少于 2 秒，包括等待另一端的时间。后续每轮共用 2 秒，刷新不会延长时限。收到任一端回复后若已过去半秒仍不能完成联合核对，必须取得新的读数，否则停止。等候期间同一轮中先锁屏又解锁，按 previouslyLocked 处理。这个时限只适用于观察通道，无法据此判断屏幕共享连接是否正常。
+
+## 区分动作前和动作后的锁屏
+
+例如 A 上的测试点击了 B 上的「提交」，点击回调已返回成功，随后的检查发现 B 曾锁屏。**即使 completed 仍是 1，也不能据此重做第 2 步。** 原连接的锁屏观察无法证明点击是否送达。请在本人确认两端桌面和焦点后，先只读检查已提交的结果。
+
+用空步骤演练这个流程，无需打开待测 App。与 local、pair 相比，以下模式在有效锁屏信号后会继续使用原观察进程。单机先运行第一条。只有已按上文核对受限连接时，才在 A 上单独运行第二条。
+
+```sh
+./devkey-ui-rehearse step-local
+./devkey-ui-rehearse step-pair
+```
+
+1. 在两端确认使用原登录桌面，暂停其他程序的自动输入、截图和录制。首次检查通过后，每个空动作约一秒，共 20 步。看见第一条 stepConfirmed 后在其中一端手动锁屏。初次检查时就已锁屏会直接得到 initialCheckFailed。
+2. 看到 lockObserved 时确认操作已停止，保留程序。phase 为 before 表示本步未创建动作，after 表示动作已返回成功但事后检查未通过。step 从 1 开始，completed 只数前后都核对过的步骤。例如下方为模拟输出，实际中断的步骤和时点会有差异。
+3. 由本人[连接原会话并认证](../../docs/remote-desktop.md#连接并解锁)。观察进程不更换连接。任一端重锁会重新累计两秒，整段等候从触发中断的那次检查开始，最多 120 秒。观察连接能核对控制台信号，无法识别共享窗口、目标应用或焦点。仍需人工核对。
+4. 收到 reviewRequired 也会中止本轮。确认上一步的实际结果后再决定如何开展下一轮。不要让其他程序根据退出码或计数自动恢复。
+
+```json
+{"event":"stepConfirmed","step":1,"completed":1,"sequence":1,"pair":true,"uiTested":false,"resumeAllowed":false}
+{"event":"lockObserved","phase":"after","side":"second","reason":"previouslyLocked","step":2,"completed":1,"sequence":2,"pair":true,"uiTested":false,"resumeAllowed":false}
+```
+
+按行读取 JSON，每条 sequence 加一。lockObserved 后，完整的联合读数会产生 observing，local 和 second 的含义与下方[双机等候](#暂停后同时等候两台-mac)相同。中断前后不重连，不降为单机。结果中的 uiTested 和 resumeAllowed 始终为 false。若记录缺失、动作执行时进程退出或顺序异常，不能推断最后一次动作是否执行。
+
+| 终止事件 | 退出码 | 处理 |
+| --- | --- | --- |
+| rehearsalComplete | 0 | 20 个空步骤均已核对，没有操作真实应用 |
+| reviewRequired | 2 | 锁屏后观察到连续两秒未见锁屏，仍需本人复核原桌面和上次结果 |
+| initialCheckFailed、observerFailed 或 interrupted | 3 | 未开始或中断，保留暂停状态，核查用户、会话、进程与连接 |
+| timeout | 4 | 在时限内未观察到稳定读数，保留暂停状态 |
+
+启动或用法错误返回 1。初始检查失败时 step 为 0。若锁屏与另一端的观察故障同时发生，可能只报告故障。
 
 ## 提前观察两台 Mac 的锁屏中断
 
@@ -153,6 +185,23 @@ async fn test_steps(helper: &Path, second: Option<Observer>) -> Result<u64, &'st
 - 每次调用前后需要同一观察连接连续采样。Locked 表示当前锁定，PreviouslyLocked 表示两次检查之间曾锁屏。Unknown、观察中断、超时、连接异常、旧协议或不一致回复同样停止。超过五分钟没有有效查询，观察段会到期。更短的锁屏也可能发生在采样间隙。
 - 观察为只读。它不授权恢复操作。先[由本人连接原会话并认证](../../docs/remote-desktop.md#连接并解锁)，核对窗口、焦点和上次实际效果，确认安全后另起新一轮。构建签名问题请另查[签名文件与身份](../../docs/apple.md#一次排查锁屏和打包中断)。
 
+### 在步骤中保留原连接
+
+需要在一次调用里收到暂停通知和后续观察时，将上方的 step 换为 step_with_review。下例的最后一个参数用于将事件交给调用方。通知处理必须快速返回，例如向本地状态机发送暂停信号。不能在回调里等待本人操作、控制桌面或启动其他动作。
+
+```rust
+use devkey_ui_checkpoints::{Run, StepError, StepReview};
+
+async fn one_step(run: &mut Run, notify: impl FnMut(StepReview)) -> Result<(), StepError<()>> {
+    run.step_with_review(|| async {
+        // 在这里执行一次短动作，等待它完成。此例不产生任何输入。
+        Ok(())
+    }, notify).await
+}
+```
+
+收到 StepReview::Paused 时立即暂停外部自动化。若另一端回复很慢，该通知可以先于完整读数到达。StepReview::Observing 只包含两端的锁屏信号。StepReview::Finished(Ok(())) 只表示可以人工复核。锁屏后的返回值始终是原 StepError::Before 或 StepError::After，后续调用为 Ended。复核期间的额外故障由 Finished(Err(...)) 报告。没有有效锁屏信号的错误可直接返回，调用方必须处理返回值。任务被取消时可能没有最后的通知，按动作结果未知处理。
+
 ## 从源码构建与检查
 
 在仓库根目录用相同的目标目录构建两个程序。不要从不受信任的可写目录运行。Mac 需要 Apple Silicon 和 Xcode 命令行工具。
@@ -164,4 +213,4 @@ cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --ex
 bash .github/kit/check-ui-checkpoints.sh "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
 ```
 
-自动测试用内存管道模拟两端信号，还运行两个本机观察子进程与一次 local 演练。独立模拟进程验证 follow-local 在锁屏后继续使用原连接、通知顺序、重锁、断线和异常回复。Linux 应拒绝读取桌面。CI 不连接 SSH，不执行真实 UI 操作。需要额外使用实际设备完成上文演练。
+自动测试用内存管道模拟两端信号，还运行两个本机观察子进程与一次 local 演练。独立模拟进程验证 step-local 的动作阶段、计数和禁止重放，以及 follow-local 在锁屏后继续使用原连接、通知顺序、重锁、断线和异常回复。Linux 应拒绝读取桌面。CI 不连接 SSH，不执行真实 UI 操作。需要额外使用实际设备完成上文演练。

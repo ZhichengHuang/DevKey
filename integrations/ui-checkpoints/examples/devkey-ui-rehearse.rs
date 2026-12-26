@@ -1,8 +1,8 @@
 //! A dry run, with no UI access. The optional second observer must already
 //! be a dedicated, independently authenticated screen-watch transport.
 use devkey_ui_checkpoints::{
-    FollowEvent, Observer, Reason, Run, StepError, WaitError, WatchEnd, follow_until_review,
-    wait_for_review, watch_for_interruption,
+    FollowEvent, Observer, Reason, Run, StepError, StepPhase, StepReview, WaitError, WatchEnd,
+    follow_until_review, wait_for_review, watch_for_interruption,
 };
 use serde_json::json;
 use std::process::Stdio;
@@ -150,21 +150,100 @@ async fn follow(local: Observer, second: Option<Observer>) -> ExitCode {
         })
     })
     .await;
-    let (last, status) = match outcome {
-        Ok(()) => (json!({"event":"reviewRequired"}), 0),
+    let (last, status) = review_end(outcome, 0);
+    send(last);
+    ExitCode::from(status)
+}
+
+fn review_end(outcome: Result<(), WatchEnd>, success: u8) -> (serde_json::Value, u8) {
+    match outcome {
+        Ok(()) => (json!({"event":"reviewRequired"}), success),
         Err(WatchEnd::Observer(stop)) => (
             json!({"event":"observerFailed","side":stop.side,"reason":stop.reason}),
             3,
         ),
         Err(WatchEnd::Interrupted) => (json!({"event":"interrupted"}), 3),
         Err(WatchEnd::Timeout) => (json!({"event":"timeout"}), 4),
+    }
+}
+
+// Demonstrate step boundaries with the same inert one-second action as
+// local/pair. A lock always ends this run, even after a successful review.
+async fn steps(local: Observer, second: Option<Observer>) -> ExitCode {
+    let pair = second.is_some();
+    let mut sequence = 0u32;
+    let mut send = |mut frame: serde_json::Value, step: u64, completed: u64| {
+        sequence += 1;
+        frame["sequence"] = json!(sequence);
+        frame["pair"] = json!(pair);
+        frame["step"] = json!(step);
+        frame["completed"] = json!(completed);
+        frame["uiTested"] = json!(false);
+        frame["resumeAllowed"] = json!(false);
+        println!("{frame}");
     };
-    send(last);
-    ExitCode::from(status)
+    let mut run = match Run::start(local, second).await {
+        Ok(run) => run,
+        Err(stop) => {
+            send(
+                json!({"event":"initialCheckFailed","side":stop.side,"reason":stop.reason}),
+                0,
+                0,
+            );
+            return ExitCode::from(3);
+        }
+    };
+    for step in 1..=20 {
+        let completed = run.completed();
+        let mut phase = None;
+        let mut review = None;
+        let outcome = run.step_with_review(
+            || async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok::<(), ()>(())
+            },
+            |notice| {
+                let frame = match notice {
+                    StepReview::Paused(at, stop) => {
+                        phase = Some(at);
+                        json!({"event":"lockObserved","phase":at,"side":stop.side,"reason":stop.reason})
+                    }
+                    StepReview::Observing(signals) => json!({"event":"observing","phase":phase,
+                        "local":signals.local,"second":signals.second}),
+                    StepReview::Finished(result) => {
+                        review = Some(result);
+                        return;
+                    }
+                };
+                send(frame, step, completed);
+            },
+        ).await;
+        match outcome {
+            Ok(()) => send(json!({"event":"stepConfirmed"}), step, run.completed()),
+            Err(error) => {
+                let (at, stop) = match error {
+                    StepError::Before(stop) => (StepPhase::Before, stop),
+                    StepError::After(stop) => (StepPhase::After, stop),
+                    StepError::Action(_) | StepError::Ended => {
+                        send(json!({"event":"interrupted"}), step, completed);
+                        return ExitCode::from(3);
+                    }
+                };
+                let (mut frame, status) =
+                    review_end(review.unwrap_or(Err(WatchEnd::Observer(stop))), 2);
+                frame["phase"] = json!(at);
+                send(frame, step, completed);
+                return ExitCode::from(status);
+            }
+        }
+    }
+    send(json!({"event":"rehearsalComplete"}), 20, run.completed());
+    ExitCode::SUCCESS
 }
 
 enum Mode {
     Rehearse,
+    Steps,
     Wait,
     Monitor,
     Follow,
@@ -175,6 +254,8 @@ async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (pair, mode) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
         (Some("local"), None) => (false, Mode::Rehearse),
+        (Some("step-local"), None) => (false, Mode::Steps),
+        (Some("step-pair"), None) => (true, Mode::Steps),
         (Some("wait-local"), None) => (false, Mode::Wait),
         (Some("pair"), None) => (true, Mode::Rehearse),
         (Some("wait-pair"), None) => (true, Mode::Wait),
@@ -188,6 +269,9 @@ async fn main() -> ExitCode {
 ./devkey-ui-rehearse local  仅检查本机，使用同目录的 devkey-lock-check
 ./devkey-ui-rehearse pair   同时通过已配置的受限 SSH 别名 devkey-ui-b 检查第二台 Mac
 以上演练仅执行 20 个短等待。暂停实际测试后还可单独等待机主解锁。
+./devkey-ui-rehearse step-local  本机空步骤演练，遇到锁屏保留原连接等待人工复核
+./devkey-ui-rehearse step-pair   双机空步骤演练，区分动作前 before 和动作后 after，后者不得重放
+step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。不能自动继续。
 ./devkey-ui-rehearse wait-local  仅等待本机
 ./devkey-ui-rehearse wait-pair   同时等待本机与 devkey-ui-b
 至少一端需明确锁屏。最多等 120 秒，reviewRequired 仅提示本人复核原桌面。
@@ -220,6 +304,7 @@ follow 收到 lockObserved 须立即暂停输入和录制。全程共用 120 秒
         None
     };
     match mode {
+        Mode::Steps => return steps(local, second).await,
         Mode::Monitor => return monitor(local, second).await,
         Mode::Follow => return follow(local, second).await,
         Mode::Wait => return wait(local, second).await,

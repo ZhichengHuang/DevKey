@@ -1,4 +1,4 @@
-"""Test the built wait-local, watch-local and follow-local commands in a private directory with a synthetic observer.
+"""Test the built wait-local, watch-local, follow-local and step-local commands in a private directory with a synthetic observer.
 Never connect to a network, inspect a real desktop, or invoke the SSH mode.
 """
 import json
@@ -16,7 +16,7 @@ def serve():
     assert sys.argv[1:] == ["mcp", "--screen-watch"]
     assert "DEVKEY_WAIT_CANARY" not in os.environ
     case = Path(__file__).with_name("case").read_text()
-    if case.startswith("follow-"):
+    if case.startswith(("follow-", "step-")):
         # A second observer would lose the original session binding.
         Path(__file__).with_name("once").touch(exist_ok=False)
     count = 0
@@ -55,10 +55,15 @@ def serve():
                 print("INVALID_PRIVATE_REPLY", flush=True)
                 return
             observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
-            if case.startswith("follow-"):
+            if case in ("step-clear", "step-initial"):
+                locked = first and case == "step-initial"
+                observed = False
+            elif case.startswith(("follow-", "step-")):
                 at = 0 if case == "follow-initial" else 2
-                locked = count == at and case != "follow-past"
-                observed = count == at and case == "follow-past"
+                if case.startswith("step-"):
+                    at = 3 if case == "step-before" else 4
+                observed = count == at and case in ("follow-past", "step-after")
+                locked = count == at and not observed
                 if count == at + 1:
                     gate = Path(__file__).with_name("paused")
                     for _ in range(80):
@@ -66,7 +71,7 @@ def serve():
                             break
                         time.sleep(0.01)
                     assert gate.exists()
-                    if case == "follow-gap":
+                    if case in ("follow-gap", "step-gap"):
                         interval = "interrupted"
                     if case == "follow-bad":
                         print("INVALID_PRIVATE_REPLY", flush=True)
@@ -142,11 +147,13 @@ def check(root, exe):
         ("follow-initial", None), ("follow-past", None), ("follow-relock", None),
         ("follow-gap", "coverageLost"), ("follow-bad", "invalidReply"),
         ("follow-eof", "disconnected"),
+        ("step-before", None), ("step-after", None), ("step-gap", "coverageLost"),
     ]:
+        steps = case.startswith("step-")
         for name in ("once", "paused"):
             (root / name).unlink(missing_ok=True)
         (root / "case").write_text(case)
-        with subprocess.Popen([program, "follow-local"], stdout=subprocess.PIPE,
+        with subprocess.Popen([program, "step-local" if steps else "follow-local"], stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, env={**os.environ, "DEVKEY_WAIT_CANARY": "private"},
                               bufsize=0) as child:
             try:
@@ -158,15 +165,15 @@ def check(root, exe):
                     if frame["event"] == "lockObserved":
                         (root / "paused").touch()
                         break
-                    assert len(frames) == 1 and frame["event"] == "watching"
+                    assert len(frames) == 1 and frame["event"] == ("stepConfirmed" if steps else "watching")
                 out, err = child.communicate(timeout=12)
             finally:
                 if child.poll() is None:
                     child.kill()
-        assert child.returncode == (3 if failure else 0) and not err, case
+        assert child.returncode == (3 if failure else 2 if steps else 0) and not err, case
         frames += [json.loads(line) for line in out.splitlines()]
-        reason = "previouslyLocked" if case == "follow-past" else "locked"
-        expected = [] if case == "follow-initial" else [dict(event="watching")]
+        reason = "previouslyLocked" if case in ("follow-past", "step-after") else "locked"
+        expected = [] if case == "follow-initial" or steps else [dict(event="watching")]
         expected.append(dict(event="lockObserved", side="local", reason=reason))
         signals = [reason]
         if case == "follow-relock":
@@ -176,8 +183,31 @@ def check(root, exe):
         expected += [dict(event="observing", local=s, second=None) for s in signals]
         expected.append(dict(event="observerFailed", side="local", reason=failure)
                         if failure else dict(event="reviewRequired"))
+        if steps:
+            phase = "before" if case == "step-before" else "after"
+            expected = [dict(event="stepConfirmed", step=1, completed=1)] + [
+                dict(f, step=2, completed=1, phase=phase) for f in expected]
         assert frames == [dict(f, sequence=i, pair=False, **flags)
                           for i, f in enumerate(expected, 1)], case
+    for case in ("step-initial", "step-clear"):
+        (root / "once").unlink(missing_ok=True)
+        (root / "case").write_text(case)
+        run = subprocess.run([program, "step-local"], capture_output=True, timeout=40,
+                             env={**os.environ, "DEVKEY_WAIT_CANARY": "private"})
+        assert not run.stderr
+        events = [json.loads(line) for line in run.stdout.splitlines()]
+        if case == "step-initial":
+            assert run.returncode == 3
+            assert events == [dict(event="initialCheckFailed", step=0, completed=0, sequence=1,
+                                   side="local", reason="locked", pair=False, **flags)]
+        else:
+            assert run.returncode == 0
+            assert events == [
+                dict(event="stepConfirmed", step=n, completed=n, sequence=n, pair=False, **flags)
+                for n in range(1, 21)
+            ] + [dict(event="rehearsalComplete", step=20, completed=20, sequence=21, pair=False, **flags)]
+    print("Verified step-local initial refusal and twenty clear steps.")
+    print("Verified step-local before and after stops, original pipe, completed count and no replay.")
     print("Verified follow-local single connection, prompt pause, relock, transient lock and lost coverage.")
 
 
