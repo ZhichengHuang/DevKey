@@ -62,6 +62,7 @@ def check(helper, pair, home):
         assert deployment == json.loads(result["content"][0]["text"])
         assert deployment["bindingChecked"] is True and deployment["preview"] is True
         assert deployment["name"] == "Example" and deployment["stopped"] is stopped
+        assert "recoveryVerifyRecorded" not in deployment and "recoveryVerifyOnly" not in deployment
 
     def inspect(target=None, *, fail_log=False, fail_marker=False):
         if target:
@@ -82,6 +83,7 @@ def check(helper, pair, home):
                 if fail_marker:
                     assert state["stopped"] is True and state["grants"] == []
                     assert state["recoveryRequired"] is True and state["recoveryVerifyOnly"] is True
+                    assert state["recoveryVerifyRecorded"] is False
                     assert state["pendingNetwork"] == target
                     report = state["startupRecovery"]
                     assert report["event"] == "recovery_required" and report["preview"] is True
@@ -89,17 +91,20 @@ def check(helper, pair, home):
                     retry = subprocess.run([helper, "stop"], env=env, cwd=home, capture_output=True,
                                            stdin=subprocess.DEVNULL, timeout=10)
                     assert retry.returncode > 0 and json.loads(retry.stdout)["recoveryVerifyOnly"] is True
+                    assert json.loads(retry.stdout)["recoveryVerifyRecorded"] is False
                     assert json.loads(pending.read_bytes()) == target
                     assert not list(root.glob("*.tmp"))
                     resource.prlimit(service.pid, resource.RLIMIT_FSIZE, resource.getrlimit(resource.RLIMIT_FSIZE))
                     stopped = json.loads(run("stop"))
                     assert stopped["stopped"] is True and stopped["startupRecovery"] == report
                     assert stopped["recoveryRequired"] is False and stopped["recoveryVerifyOnly"] is False
+                    assert stopped["recoveryVerifyRecorded"] is None
                     assert stopped["pendingNetwork"] is None and not pending.exists()
                     check_binding(True)
                     return
                 assert state["stopped"] is False and state["grants"] == []
                 assert state["recoveryVerifyOnly"] is False
+                assert state["recoveryVerifyRecorded"] is None
                 assert state["recoveryRequired"] is False and state["pendingNetwork"] is None
                 assert not pending.exists()
                 report = state["startupRecovery"]

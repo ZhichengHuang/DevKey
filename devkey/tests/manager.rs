@@ -4799,3 +4799,171 @@ fn successful_undo_cannot_repeat_after_a_lost_readback() {
         assert!(controller.pending().is_none());
     }
 }
+
+#[test]
+fn failed_marker_validation_blocks_undo_even_after_permission_repair() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Temp::new();
+    let driver = Driver::default();
+    let (mut m, _, _) = applied(&dir, &driver);
+    let path = dir.0.join("pending-network.json");
+    let original = fs::read(&path).unwrap();
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    m.stop();
+    assert!(driver.0.load(Ordering::SeqCst));
+    assert_eq!(m.recovery_verify_recorded(), Some(false));
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    m.stop();
+    assert!(driver.0.load(Ordering::SeqCst));
+    assert_eq!(m.recovery_verify_recorded(), Some(true));
+    assert!(m.snapshot()["recoveryRequired"].as_bool().unwrap());
+
+    driver.0.store(false, Ordering::SeqCst);
+    m.stop();
+    assert!(!path.exists());
+    assert_eq!(m.recovery_verify_recorded(), None);
+    assert_eq!(m.snapshot()["recoveryRequired"], false);
+}
+
+#[test]
+fn uncertain_undo_never_replays_and_local_marker_status_is_rechecked() {
+    #[derive(Clone)]
+    struct Ambiguous {
+        driver: Driver,
+        calls: Arc<AtomicUsize>,
+        path: PathBuf,
+        took_effect: bool,
+    }
+    impl Platform for Ambiguous {
+        fn active(&mut self, t: &Network) -> anyhow::Result<bool> {
+            self.driver.active(t)
+        }
+        fn set(&mut self, t: &Network, on: bool) -> anyhow::Result<()> {
+            if on {
+                return self.driver.set(t, true);
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let marker: serde_json::Value = serde_json::from_slice(&fs::read(&self.path)?)?;
+            assert_eq!(marker, json!({"verifyOnly":t}));
+            if self.took_effect {
+                self.driver.set(t, false)?;
+            }
+            anyhow::bail!("command result unknown")
+        }
+    }
+    for took_effect in [false, true] {
+        let dir = Temp::new();
+        let target = Network::Dns {
+            service: "Wi-Fi".into(),
+        };
+        let driver = Ambiguous {
+            driver: Driver::default(),
+            calls: Arc::default(),
+            path: dir.0.join("pending-network.json"),
+            took_effect,
+        };
+        let open = || Controller::recover(&dir.0, Box::new(driver.clone())).unwrap();
+        let mut c = open().configure(vec![target.clone()]).unwrap();
+        c.apply(&target).unwrap();
+        assert!(c.restore().is_err());
+        assert_eq!(driver.driver.0.load(Ordering::SeqCst), !took_effect);
+        // Even the identical setting could now belong to someone else.
+        driver.driver.0.store(true, Ordering::SeqCst);
+        assert!(c.restore().is_err());
+        drop(c);
+        let mut m = Manager::new(config(), Fake::default(), false)
+            .unwrap()
+            .with_network(open());
+        assert!(m.recovery_verify_only());
+        assert_eq!(m.recovery_verify_recorded(), Some(true));
+        let deployed = m
+            .local("other", "get_deployment", json!({}), now())
+            .unwrap();
+        assert_eq!(deployed["recoveryRequired"], true);
+        assert!(deployed.get("recoveryVerifyRecorded").is_none());
+        assert!(m.snapshot().get("recoveryVerifyRecorded").is_none());
+        let marker = fs::read(&driver.path).unwrap();
+        fs::write(&driver.path, "invalid").unwrap();
+        assert_eq!(m.recovery_verify_recorded(), Some(false));
+        assert_eq!(fs::read(&driver.path).unwrap(), b"invalid");
+        fs::write(&driver.path, marker).unwrap();
+        m.stop();
+        assert!(driver.driver.0.load(Ordering::SeqCst));
+        assert_eq!(m.recovery_verify_recorded(), Some(true));
+        driver.driver.0.store(false, Ordering::SeqCst);
+        m.stop();
+        assert_eq!(m.recovery_verify_recorded(), None);
+        assert_eq!(m.snapshot()["recoveryRequired"], false);
+        assert_eq!(driver.calls.load(Ordering::SeqCst), 1);
+        assert!(!driver.path.exists());
+    }
+}
+
+#[test]
+fn undo_rechecks_the_live_target_and_marker_before_the_command() {
+    struct Drift {
+        path: PathBuf,
+        fault: &'static str,
+        driver: Driver,
+        calls: Arc<AtomicUsize>,
+    }
+    impl Platform for Drift {
+        fn active(&mut self, t: &Network) -> anyhow::Result<bool> {
+            if let Ok(bytes) = fs::read(&self.path)
+                && serde_json::from_slice::<serde_json::Value>(&bytes)?["verifyOnly"] == json!(t)
+            {
+                match self.fault {
+                    "baseline" => self.driver.0.store(false, Ordering::SeqCst),
+                    "record" => fs::write(&self.path, "changed")?,
+                    "unknown" => anyhow::bail!("state changed"),
+                    "consumed" => (),
+                    _ => unreachable!(),
+                }
+            }
+            self.driver.active(t)
+        }
+        fn set(&mut self, t: &Network, on: bool) -> anyhow::Result<()> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.driver.set(t, on)
+        }
+    }
+    for fault in ["baseline", "record", "unknown", "consumed"] {
+        let dir = Temp::new();
+        let path = dir.0.join("pending-network.json");
+        let driver = Driver::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut c = Controller::recover(
+            &dir.0,
+            Box::new(Drift {
+                path: path.clone(),
+                fault,
+                driver: driver.clone(),
+                calls: calls.clone(),
+            }),
+        )
+        .unwrap()
+        .configure(vec![Network::Dns {
+            service: "Wi-Fi".into(),
+        }])
+        .unwrap();
+        let target = c.targets()[0].clone();
+        c.apply(&target).unwrap();
+        if fault == "consumed" {
+            fs::write(
+                &path,
+                serde_json::to_vec(&json!({"verifyOnly":target})).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(c.restore().is_ok(), fault == "baseline", "{fault}");
+        assert_eq!(driver.0.load(Ordering::SeqCst), fault != "baseline");
+        assert_eq!(path.exists(), fault != "baseline");
+        if fault == "record" {
+            assert_eq!(fs::read(&path).unwrap(), b"changed");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}

@@ -255,6 +255,16 @@ impl<H: Handler> Manager<H> {
                 .as_ref()
                 .is_some_and(network::Controller::verification_only)
     }
+    /// Local status only. None outside a pending verify-only recovery.
+    /// A matching marker never certifies the actual network state.
+    pub fn recovery_verify_recorded(&self) -> Option<bool> {
+        self.recovery_verify_only().then(|| {
+            self.network
+                .as_ref()
+                .is_some_and(network::Controller::verification_recorded)
+        })
+    }
+
     fn recovery_required(&self) -> bool {
         self.network.as_ref().and_then(|n| n.pending()).is_some()
             && !self.grants.values().any(|g| g.state == "applied")

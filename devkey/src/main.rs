@@ -172,6 +172,7 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
         let mut state = manager.snapshot();
         state["startupRecovery"] = json!(shared.startup_recovery);
         state["recoveryVerifyOnly"] = json!(manager.recovery_verify_only());
+        state["recoveryVerifyRecorded"] = json!(manager.recovery_verify_recorded());
         state
     };
     match req["kind"].as_str() {
@@ -706,7 +707,7 @@ async fn grant_status(sock: PathBuf, port: u16) -> Result<()> {
 
 fn tools() -> Vec<Value> {
     [
- ("get_deployment","Inspect this local DevKey project, preview mode, paired iPhone approval method, stop and recovery flags. No cloud deployment or online device check.",vec![]),
+ ("get_deployment","Inspect this local DevKey project, preview mode, paired iPhone approval method, stop and recovery flags. If recoveryRequired is true, pause testing and have the owner inspect the original Mac and verify the baseline before any restart. Never repeat network commands. No cloud deployment or online device check.",vec![]),
  ("list_capabilities","List configured targets, request tools, impact tiers, worst cases and temporary uses on this connection. No standing grants. Always verify the task and target with mac_current_task.",vec![]),
  ("get_status","This connection only. Empty arguments give requestGuard when idle. Optional step {id,callId} reads a mac_perform receipt or expectedRemaining. For an explicitly requested iPhone lookup, reviewId returns a pending-only link, never a decision. finishId reads the last guarded finish receipt. Alternatively recovery {id,checkCode,operation,roundCheck} checks the last explicitly finished network round against current settings. Never renews permission.",vec![]),
  ("request_capability","Ask for one task on this connection using an exact name from list_capabilities and a short why without secrets. Show the full requestId, target and checkCode. Temporary only. Use the ticket to wait, never to execute.",vec!["capability","why"]),

@@ -667,6 +667,10 @@ PYTHON
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   for check in interrupted_network_recovery \
+      failed_marker_validation_blocks_undo_even_after_permission_repair \
+      uncertain_undo_never_replays_and_local_marker_status_is_rechecked \
+      undo_rechecks_the_live_target_and_marker_before_the_command \
+      recovery::tests::verification_marker_requires_current_scope_and_never_claims_success \
       successful_undo_cannot_repeat_after_a_lost_readback \
       recovery::tests::verification_only_requires_a_valid_local_recovery \
       activation_cannot_report_success_when_its_recovery_record_is_lost \

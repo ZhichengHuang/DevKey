@@ -39,9 +39,20 @@ pub fn pending(system: bool, state: &Value) -> Option<String> {
         None => false,
         Some(flag) => flag.as_bool()?,
     };
+    let recorded = match state.get("recoveryVerifyRecorded") {
+        None => None,
+        Some(Value::Null) if !verify_only => None,
+        Some(Value::Bool(value)) if verify_only => Some(*value),
+        _ => return None,
+    };
     Some(if system && verify_only {
+        let progress = match recorded {
+            Some(true) => "已核对仅核验记录。关闭命令可能尚未执行。",
+            Some(false) => "未确认仅核验记录已保存。保留服务和记录，不要重启。",
+            None => "旧版服务未报告记录状态，请勿依靠重启恢复。",
+        };
         format!(
-            "仅核验 · {name}\n请核对初始设置 · {baseline}\n本次重试不会再更改网络。若设置有变，请本人确认并手动恢复后再点紧急停止。"
+            "仅核验 · {name}\n请核对初始设置 · {baseline}\n{progress}\n本次重试不会再更改网络。请本人确认并按需手动恢复，再点紧急停止核验。"
         )
     } else if system {
         format!("待恢复 · {name}\n请核对初始设置 · {baseline}")
@@ -121,6 +132,28 @@ mod tests {
         assert!(pending(true, &s).unwrap().starts_with("待恢复"));
         s["stopped"] = json!(false);
         assert!(pending(true, &s).is_none());
+    }
+
+    #[test]
+    fn verification_marker_requires_current_scope_and_never_claims_success() {
+        let mut s = json!({"service":"network-only","stopped":true,"recoveryRequired":true,
+            "recoveryVerifyOnly":true,"pendingNetwork":{"kind":"dns","service":"Lab"}});
+        assert!(pending(true, &s).unwrap().contains("旧版服务"));
+        for (saved, note) in [(false, "不要重启"), (true, "可能尚未执行")] {
+            s["recoveryVerifyRecorded"] = json!(saved);
+            let guidance = pending(true, &s).unwrap();
+            assert!(guidance.contains(note) && guidance.contains("手动恢复"));
+            assert!(!guidance.contains("已恢复"));
+        }
+        for invalid in [json!(null), json!("secret"), json!(1)] {
+            s["recoveryVerifyRecorded"] = invalid;
+            assert!(pending(true, &s).is_none());
+        }
+        s["recoveryVerifyOnly"] = json!(false);
+        s["recoveryVerifyRecorded"] = json!(true);
+        assert!(pending(true, &s).is_none());
+        s["recoveryVerifyRecorded"] = Value::Null;
+        assert!(pending(true, &s).unwrap().starts_with("待恢复"));
     }
 
     #[test]

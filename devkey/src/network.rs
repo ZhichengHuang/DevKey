@@ -32,7 +32,7 @@ pub(super) fn validate_targets(targets: &[Network]) -> Result<()> {
 pub trait Platform: Send {
     /// Return an error on any state other than the baseline or the exact test setting.
     fn active(&mut self, target: &Network) -> Result<bool>;
-    /// Issue the command only. A successful undo must be journaled before polling.
+    /// Issue the command only. An undo must be consumed before entering this method.
     fn set(&mut self, target: &Network, on: bool) -> Result<()>;
     fn wait_for_change(&mut self, _target: &Network, _on: bool) -> Result<()> {
         Ok(())
@@ -295,7 +295,7 @@ impl Journal {
     }
 }
 
-fn read_journal(dir: &Path) -> Result<Option<Journal>> {
+fn read_bytes(dir: &Path) -> Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -313,6 +313,13 @@ fn read_journal(dir: &Path) -> Result<Option<Journal>> {
     let mut bytes = Vec::new();
     file.take(1025).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 1024, "oversized recovery journal");
+    Ok(Some(bytes))
+}
+
+fn read_journal(dir: &Path) -> Result<Option<Journal>> {
+    let Some(bytes) = read_bytes(dir)? else {
+        return Ok(None);
+    };
     let record: Journal = serde_json::from_slice(&bytes)?;
     ensure!(record.target().valid(), "invalid recovery journal");
     Ok(Some(record))
@@ -336,27 +343,40 @@ fn staged_record(dir: &Path, data: &[u8], publish: impl FnOnce(&Path) -> Result<
     result
 }
 
-fn mark_verification(dir: &Path, target: &Network) -> Result<()> {
-    let Some(record) = read_journal(dir)? else {
-        // Nothing on disk can replay. Still check the live baseline.
-        return Ok(());
+// Only a newly consumed undo may issue a command. Keep the exact snapshot
+// for a final check after the potentially slow platform getter.
+enum Undo {
+    AlreadyConsumed,
+    Published(Vec<u8>),
+    Lost(Option<Vec<u8>>),
+}
+
+fn mark_verification(dir: &Path, target: &Network) -> Result<Undo> {
+    let original = read_bytes(dir)?;
+    let record = original
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Journal>(bytes).ok());
+    let permit = match record {
+        Some(Journal::Verify { target: disk }) if disk == *target => Undo::AlreadyConsumed,
+        Some(Journal::Undo(disk)) if disk == *target => {
+            let next = serde_json::to_vec(&Journal::Verify {
+                target: target.clone(),
+            })?;
+            staged_record(dir, &next, |tmp| {
+                ensure!(read_bytes(dir)? == original, "journal changed");
+                fs::rename(tmp, dir.join(JOURNAL))?;
+                Ok(())
+            })?;
+            Undo::Published(next)
+        }
+        // A lost or conflicting live record cannot replay this target.
+        // Keep the existing best-effort cleanup for the in-memory target.
+        // Never use a conflicting file as instructions or overwrite it.
+        // Startup always requires strict decoding in read_journal first.
+        _ => Undo::Lost(original),
     };
-    ensure!(record.target() == target, "journal changed");
-    if matches!(record, Journal::Undo(_)) {
-        let next = Journal::Verify {
-            target: target.clone(),
-        };
-        staged_record(dir, &serde_json::to_vec(&next)?, |tmp| {
-            ensure!(
-                read_journal(dir)?.as_ref() == Some(&record),
-                "journal changed"
-            );
-            fs::rename(tmp, dir.join(JOURNAL))?;
-            Ok(())
-        })?;
-    }
     File::open(dir)?.sync_all()?;
-    Ok(())
+    Ok(permit)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -384,7 +404,7 @@ enum Phase {
     Preparing,
     Undo,
     // Never send another off command, even if the same value reappears.
-    Verify,
+    Verify { synced: bool },
 }
 
 struct Pending {
@@ -414,7 +434,7 @@ impl Controller {
                 },
                 Journal::Verify { target } => Pending {
                     target,
-                    phase: Phase::Verify,
+                    phase: Phase::Verify { synced: false },
                 },
             }),
             startup: None,
@@ -456,8 +476,18 @@ impl Controller {
     pub(crate) fn verification_only(&self) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|p| p.phase == Phase::Verify)
+            .is_some_and(|p| matches!(p.phase, Phase::Verify { .. }))
     }
+
+    // Only the local operator may request this observation. A successful
+    // directory sync alone cannot attest to the current journal contents.
+    pub(crate) fn verification_recorded(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            matches!(p.phase, Phase::Verify { synced: true })
+            && matches!(read_journal(&self.dir), Ok(Some(Journal::Verify { target })) if target == p.target)
+        })
+    }
+
     /// Only inspect an administrator-selected target. Unknown output and failures
     /// are deliberately indistinguishable to the client. Never leak command output.
     pub(crate) fn check(&mut self, target: &Network) -> Readiness {
@@ -575,20 +605,34 @@ impl Controller {
             return Ok(false);
         }
         let target = &pending.target;
-        let changed = pending.phase == Phase::Undo
+        let needs_undo = pending.phase == Phase::Undo
             && self
                 .driver
                 .active_for_restore(target)
                 .context("check current setting")?;
+        // Both an error and a crash inside set() can follow a successful
+        // change. Consume the undo in memory and on disk BEFORE that call.
+        // In the resulting crash window the operator may need to restore
+        // the baseline manually. Never replay a potentially completed undo.
+        pending.phase = Phase::Verify { synced: false };
+        let permit = mark_verification(&self.dir, target)?;
+        pending.phase = Phase::Verify {
+            synced: !matches!(permit, Undo::Lost(_)),
+        };
+        // Do not act on the pre-journal observation across fsync.
+        let changed =
+            needs_undo && !matches!(permit, Undo::AlreadyConsumed) && self.driver.active(target)?;
         if changed {
+            let current = read_bytes(&self.dir)?;
+            ensure!(
+                match permit {
+                    Undo::Published(bytes) => current == Some(bytes),
+                    Undo::Lost(before) => current == before,
+                    Undo::AlreadyConsumed => false,
+                },
+                "journal changed"
+            );
             self.driver.set(target, false)?;
-        }
-        // Once the setter succeeded or the setting was already off, a
-        // subsequent activation could belong to the user. Latch before any
-        // fallible I/O and persist before the independent confirmation.
-        pending.phase = Phase::Verify;
-        mark_verification(&self.dir, target)?;
-        if changed {
             self.driver.wait_for_change(target, false)?;
         }
         ensure!(!self.driver.active(target)?, "restoration not verified");

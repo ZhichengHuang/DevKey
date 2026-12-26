@@ -39,7 +39,7 @@ struct Disk {
 impl Disk {
     fn interrupt(&self, point: &str) -> Result<()> {
         if self.cut == point {
-            if point == "verify" {
+            if matches!(point, "verify" | "before-off" | "after-off" | "armed") {
                 let value: serde_json::Value =
                     serde_json::from_slice(&fs::read(self.dir.join(JOURNAL))?)?;
                 assert_eq!(value, serde_json::json!({"verifyOnly":self.target}));
@@ -67,15 +67,15 @@ impl Platform for Disk {
             fs::write(self.dir.join("setting"), "1")?;
             self.interrupt("preflight")?;
         }
-        if self.cut == "verify"
+        let v = fs::read_to_string(self.dir.join("setting"))?;
+        if matches!(self.cut.as_str(), "armed" | "verify")
             && let Ok(record) = fs::read(self.dir.join(JOURNAL))
             && serde_json::from_slice::<serde_json::Value>(&record)?
                 .get("verifyOnly")
                 .is_some()
         {
-            self.interrupt("verify")?;
+            self.interrupt(if v == "1" { "armed" } else { "verify" })?;
         }
-        let v = fs::read_to_string(self.dir.join("setting"))?;
         ensure!(v == "0" || v == "1", "another app changed the setting");
         Ok(v == "1")
     }
@@ -177,6 +177,10 @@ fn interrupted_network_recovery() -> Result<()> {
             "verify",
             "retry-verify",
             "baseline-verify",
+            "armed",
+            "retry-armed",
+            "reopened",
+            "retry-reopened",
         ] {
             let fixture = Fixture::new()?;
             let dir = &fixture.0;
@@ -185,6 +189,8 @@ fn interrupted_network_recovery() -> Result<()> {
             let journal = dir.join(JOURNAL);
             let cut = if point == "baseline-verify" {
                 "before-on"
+            } else if point == "reopened" {
+                "after-off"
             } else if point == "conflict" || point.starts_with("retry-") {
                 "active"
             } else {
@@ -216,15 +222,44 @@ fn interrupted_network_recovery() -> Result<()> {
                 println!("{} at {point}: verified", t.operation());
                 continue;
             }
-            if point.ends_with("verify") {
-                if point != "verify" {
-                    interrupt_at(dir, i, "verify")?;
-                }
+            if let Some(second) = point.strip_prefix("retry-") {
+                // The first crash left a valid undo. Interrupt the startup
+                // recovery separately and check consumption at the exact cut.
+                assert_eq!(serde_json::from_slice::<Network>(&fs::read(&journal)?)?, *t);
+                interrupt_at(
+                    dir,
+                    i,
+                    if second == "reopened" {
+                        "after-off"
+                    } else {
+                        second
+                    },
+                )?;
+            } else if point == "baseline-verify" {
+                interrupt_at(dir, i, "verify")?;
+            }
+            let before_off = point.ends_with("before-off") || point.ends_with("armed");
+            if before_off || point.ends_with("verify") || point.ends_with("reopened") {
                 let record = fs::read(&journal)?;
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&record)?,
+                    serde_json::json!({"verifyOnly":t})
+                );
                 // Older versions must fail closed, never replay this record.
                 assert!(serde_json::from_slice::<Network>(&record).is_err());
-                let history = if point == "baseline-verify" { "" } else { "10" };
-                assert_eq!(fs::read_to_string(&state)?, "0");
+                let history = if point == "baseline-verify" {
+                    ""
+                } else if before_off {
+                    "1"
+                } else {
+                    "10"
+                };
+                // A crash before the setter may leave the test setting on.
+                // A crash after it may be followed by a user reactivation.
+                assert_eq!(
+                    fs::read_to_string(&state)?,
+                    if before_off { "1" } else { "0" }
+                );
                 fs::write(&state, "1")?;
                 for _ in 0..2 {
                     let mut fresh = restart()?;
@@ -246,10 +281,13 @@ fn interrupted_network_recovery() -> Result<()> {
                 continue;
             }
             let record = fs::read(&journal)?;
-            assert_eq!(serde_json::from_slice::<Network>(&record)?, *t);
-            if let Some(second) = point.strip_prefix("retry-") {
-                interrupt_at(dir, i, second)?;
-                assert_eq!(fs::read(&journal)?, record);
+            if point.ends_with("after-off") {
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&record)?,
+                    serde_json::json!({"verifyOnly":t})
+                );
+            } else {
+                assert_eq!(serde_json::from_slice::<Network>(&record)?, *t);
             }
             if point == "conflict" {
                 fs::write(&state, "other")?;

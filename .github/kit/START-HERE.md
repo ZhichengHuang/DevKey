@@ -40,7 +40,7 @@ cargo test --locked --manifest-path source/gateway/Cargo.toml
 cargo test --locked --manifest-path source/devkey/Cargo.toml --test manager
 ```
 
-interrupted 使用文件模拟网络设置，在 60 个场景中强制中断测试自己的子进程，覆盖启用前检查时的外部变更、重启恢复期间再次退出、外部设置冲突和仅核验期间用户重新启用同一设置。正常输出包含 60 行以 verified 结尾的结果和 1 项通过。它不会改动系统设置。
+interrupted 使用文件模拟网络设置，在 80 个场景中强制中断测试自己的子进程，覆盖启用前检查时的外部变更、重启恢复期间再次退出、外部设置冲突、关闭前后退出及用户重新启用同一设置。正常输出包含 80 行以 verified 结尾的结果和 1 项通过。它不会改动系统设置。
 
 如果已安装 Codex CLI，还可验证实际 MCP 调用，CI 使用版本 0.177.3。测试包含一次完整的 50 秒审批等待。更新配置时请将 devkey 的 tool_timeout_sec 设为 60，并参考 source/docs/codex.md 区分取消等待、结束任务和断开连接。测试启动独立的本地 Codex 配置，不调用模型，不使用个人凭据。
 
@@ -157,6 +157,8 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，输入完整申
 Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round readback 行验证丢弃三次恢复回复后能查回原记录，审计仍只记录三轮。成功时还会输出 Codex network rounds 和 Codex guarded finish。后者验证旧任务的结束请求无法关闭新的模拟 HTTPS 测试，并核对恢复回执。另有手机协议测试验证模拟 VPN 第二轮恢复后撤销，第三轮不能启动。实际手机签名和真机验收见 source/docs/paired.md。
 
 ## 服务意外退出后
+
+若 recoveryRequired 为 true，暂停测试。系统模式中 recoveryVerifyOnly 为 true 时，重试只核验。即使 recoveryVerifyRecorded 为 true，关闭命令也可能尚未执行。若为 false，保留原服务和记录，不要重启。请机主按 [仅核验时如何处理](source/docs/network.md#仅核验时如何处理) 核对实际设置。预览模式只需检查模拟记录。
 
 在 Mac 概览查看「本次启动」。对应模式的 status 命令会显示 startupRecovery，可区分当时已是初始设置、执行了恢复和无法确认恢复。预览模式重启后模拟设置会重置。这里显示的是历史结果。请另看当前 recoveryRequired、pendingNetwork 和实际设置。未确认前停止测试，保留恢复文件，按 source/docs/network.md 处理。旧授权不能接续。
 
