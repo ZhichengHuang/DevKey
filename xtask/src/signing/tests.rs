@@ -355,3 +355,75 @@ fn identity_streams_are_bounded_and_drained_before_trusting_success() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn codesign_classification_ignores_paths_and_requires_consistent_complete_fields() {
+    use failure::{Diagnostic::*, classify};
+    for (text, expected) in [
+        (
+            "/PRIVATE/errSecInteractionNotAllowed.app: other failure",
+            Unknown,
+        ),
+        (
+            "Developer ID Application: User canceled (PRIVATE): no identity found",
+            IdentityNotFound,
+        ),
+        (
+            "PRIVATE: errSecInteractionNotAllowed because of some other text",
+            Unknown,
+        ),
+        (
+            "PRIVATE: errSecInteractionNotAllowed\r\nPRIVATE: errSecAuthFailed",
+            Conflicting,
+        ),
+        (
+            "PRIVATE: errSecAuthFailed\nerrSecInteractionNotAllowed",
+            Conflicting,
+        ),
+        (
+            "PRIVATE: errSecInteractionNotAllowed\nUser interaction is not permitted.",
+            InteractionBlocked,
+        ),
+        (
+            "Warning: unable to build chain to self-signed root for signer \"Apple Development: PRIVATE errSecUserCanceled\"\nPRIVATE: errSecInternalComponent",
+            CertificateTrust,
+        ),
+        (
+            "errSecInternalComponent\nPRIVATE: CSSMERR_TP_CERT_EXPIRED",
+            CertificateTrust,
+        ),
+        ("PRIVATE: errSecAuthFailed", AuthenticationFailed),
+        ("PRIVATE: errSecUserCanceled", Cancelled),
+        (
+            "PRIVATE: resource fork, Finder information, or similar detritus not allowed",
+            BundleMetadata,
+        ),
+        ("PRIVATE: errSecUserCanceled\n\u{1b}[0m", Unknown),
+        ("PRIVATE\0: errSecInteractionNotAllowed", Unknown),
+    ] {
+        assert_eq!(classify(text.as_bytes()), expected);
+        assert!(!expected.message().contains("PRIVATE"));
+    }
+    assert_eq!(classify(b"errSecInteractionNotAllowed\n\xff"), Unknown);
+    let mut input = b"errSecUserCanceled\n".to_vec();
+    input.resize(failure::LIMIT, b' ');
+    assert_eq!(classify(&input), Cancelled);
+    input.push(b' ');
+    assert_eq!(classify(&input), Unknown);
+}
+
+#[test]
+fn codesign_never_classifies_a_truncated_diagnostic_prefix() -> Result<()> {
+    let mut failed = Command::new("/bin/sh");
+    failed.args([
+        "-c",
+        "echo 'PRIVATE: errSecInteractionNotAllowed' >&2; printf '%70000s' PRIVATE >&2; exit 1",
+    ]);
+    let err = execute(&mut failed, Duration::from_secs(10)).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("codesign failed. Verify signing settings")
+    );
+    assert!(!format!("{err:#}").contains("PRIVATE"));
+    Ok(())
+}

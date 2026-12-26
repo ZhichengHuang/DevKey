@@ -51,7 +51,8 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
             std::fs::write(base.join("sample"), b"seen").unwrap();
             Some(base.join("release").exists())
         },
-        "chain-query-lock" | "chain-failed-lock" => Some(!base.join("locked").exists()),
+        "chain-query-lock" | "chain-failed-lock" | "chain-sign-relock" => Some(!base.join("locked").exists()),
+        "chain-sign-unknown" if base.join("lost").exists() => None,
         "chain-unknown" => None,
         "chain-relock" => Some(!base.join("events").exists() ||
             !std::fs::read_to_string(base.join("events")).unwrap().contains("package")),
@@ -67,6 +68,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         "ios.rs",
         "signing.rs",
         "signing/keychain.rs",
+        "signing/failure.rs",
         "signing/stability.rs",
         "ios/install.rs",
         "preflight.rs",
@@ -406,6 +408,16 @@ QUERY_FAILURES = {
 }
 
 
+SIGN_FAILURES = {
+    "chain-locked": (b"requires user interaction", b"was unlocked at the post-failure check"),
+    "chain-sign-relock": (b"errSecInternalComponent", b"was locked at the post-failure check"),
+    "chain-sign-unknown": (b"was cancelled", b"status was unavailable at the post-failure check"),
+    "chain-sign-swap": (b"authentication failure", b"cannot verify the original signing keychain file"),
+    "chain-sign-path": (b"timestamp service", b"was unlocked at the post-failure check"),
+    "chain-sign-large": (b"codesign failed. Verify signing settings", b"was unlocked at the post-failure check"),
+}
+
+
 def check(exe, tools, tmp, name, seen):
     base = tmp / name
     (base / "project" / "phone").mkdir(parents=True)
@@ -459,10 +471,13 @@ def check(exe, tools, tmp, name, seen):
         stderr=subprocess.PIPE,
     )
     try:
-        early = name in QUERY_FAILURES or name in ["chain-initial-lock", "chain-relock", "chain-unknown", "chain-locked", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
+        early = name in QUERY_FAILURES or name in SIGN_FAILURES or name in ["chain-initial-lock", "chain-relock", "chain-unknown", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
         assert select.select([proc.stderr], [], [], 15)[0], "test coordinator did not reach prompt"
-        first = proc.stderr.readline()
+        # Reading a line with BufferedReader before communicate() can
+        # consume later diagnostic lines into Python's private buffer.
+        first = b""
         if not early:
+            first = proc.stderr.readline()
             assert b"INSTALL" in first, (name, first)
             app = base / "build" / "verify" / "Payload" / "DevKey.app"
             plist = app / "Info.plist"
@@ -482,7 +497,8 @@ def check(exe, tools, tmp, name, seen):
                 keychain.chmod(0o600)
             if name == "changed-profile":
                 profile.write_bytes(profile.read_bytes() + b"\n")
-        out, err = proc.communicate(b"NO\n" if name == "cancel" else b"INSTALL\n", timeout=15)
+        answer = b"" if early else b"NO\n" if name == "cancel" else b"INSTALL\n"
+        out, err = proc.communicate(answer, timeout=15)
         err = first + err
         events = (base / "events").read_text().splitlines() if (base / "events").exists() else []
         success = name in ["ok", "chain-ok"]
@@ -507,7 +523,7 @@ def check(exe, tools, tmp, name, seen):
             "chain-unknown": 0,
             "chain-relock": 2,
             "chain-swap": 2,
-            "chain-locked": 3,
+            **dict.fromkeys(SIGN_FAILURES, 3),
             "chain-changed": 5,
             "simulator": 0,
             "duplicate": 1,
@@ -533,9 +549,14 @@ def check(exe, tools, tmp, name, seen):
             queries = (base / "queries").read_text().splitlines()
             assert queries == (["cms"] if name == "chain-slow-profile" else ["cms", "find-identity"])
             assert not any((base / "build").iterdir())
-        if name == "chain-locked":
-            assert b"requires user interaction" in err and b"errSecInteractionNotAllowed" not in err
-            assert not (base / "build"/ "candidate.ipa").exists()
+        if name in SIGN_FAILURES:
+            for message in SIGN_FAILURES[name]:
+                assert message in err, (name, err)
+            assert b"errSecInteractionNotAllowed" not in err
+            if name != "chain-locked":
+                assert b"requires user interaction" not in err
+            assert (base / "queries").read_text().splitlines() == ["cms", "find-identity"]
+            assert not (base / "build" / "candidate.ipa").exists()
         if name == "chain-absent":
             assert b"no matching valid signing identity" in err
         if name == "chain-swap":
@@ -578,7 +599,7 @@ if __name__ == "__main__":
             "chain-initial-lock",
             "chain-unknown",
             "chain-relock",
-            "chain-locked",
+            *SIGN_FAILURES,
             "chain-swap",
             "chain-absent",
             "chain-changed",

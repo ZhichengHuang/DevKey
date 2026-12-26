@@ -27,6 +27,30 @@ def settings():
     return security("default-keychain", "-d", "user"), security("list-keychains", "-d", "user")
 
 
+def check_codesign_failure(path):
+    # Only exercise Apple's missing-identity path against the empty test
+    # keychain. No personal identity, key import, timestamp request or signing.
+    before = settings()
+    target = path.parent / "PRIVATE_COPY"
+    data = probe.read_bytes()
+    target.write_bytes(data)
+    target.chmod(0o700)
+    failure = subprocess.run(
+        ["/usr/bin/codesign", "--force", "--dryrun", "--timestamp=none",
+         "--keychain", str(path), "--sign", "PRIVATE_MISSING_" + secrets.token_hex(16), target],
+        env=dict(environment, LC_ALL="C"), stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=15)
+    assert failure.returncode != 0 and failure.stderr
+    result = subprocess.run([probe, "explain-failure"], input=failure.stderr,
+                            env=environment, capture_output=True, timeout=5)
+    assert result.returncode == 2 and not result.stderr and b"PRIVATE" not in result.stdout
+    report = json.loads(result.stdout)
+    assert report["diagnostic"] == "identityNotFound", report["diagnostic"]
+    assert not report["signingTested"] and not report["keychainChecked"] and not report["retryAllowed"]
+    assert target.read_bytes() == data and settings() == before
+    print("Verified real codesign missing-identity dry run on a disposable empty keychain, unchanged target and redacted diagnosis.")
+
+
 def check_probe(env, state):
     for target, label in [("mac", "Developer ID Application: PRIVATE_FIXTURE (TESTTEAM01)"),
                           ("ios", "Apple Development: PRIVATE_FIXTURE")]:
@@ -302,6 +326,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         assert path.is_file() and not path.is_symlink()
         path.chmod(0o600)
         security("unlock-keychain", "-p", password, str(path))
+        check_codesign_failure(path)
         # Only change the new disposable empty fixture. The shipped tool
         # has no setter. Verify both disabled and distinct nondefault values.
         for sleep, timer in [(False, False), (True, False), (False, True), (True, True)]:

@@ -426,6 +426,12 @@ tool_timeout_sec = 45
 
 该服务只用本地标准输入输出。启动时固定文件和身份，每个进程至多执行一次有效请求。再次调用会拒绝，超时或断开后请核对原会话。重新连接会启动新进程，不是全局次数限制。报告不含用户名、会话编号、文件路径、身份名称或证书指纹。
 
+### 离线分析一次签名失败
+
+已有一次失败的 codesign 标准错误时，在私有目录中执行 `./devkey-signing-check explain-failure < codesign.stderr`。只传该次标准错误，最多 64 KiB。不要传入密码、证书、私钥或整份构建日志。没有输入、读取失败、过长或参数无效返回 1。输出诊断后返回 2，不能据此继续构建。此命令不读取钥匙串，也不执行签名。
+
+只需分享 diagnostic 字段。interactionBlocked 或 authenticationFailed 需要核对原用户会话和私钥访问。identityNotFound 需核对身份及配套私钥。internalComponent、unknown 或 conflicting 无法确定失败原因。任何类别都不能单独证明桌面或钥匙串被锁定。完整说明见 source/docs/apple.md。
+
 ## 对比锁屏前后的钥匙串
 
 在实际构建用户的私人终端执行 `./devkey-lock-check observe-signing 10`。如构建使用独立文件，沿用上文的 DEVKEY_SIGNING_KEYCHAIN。看到提示后 45 秒内按 Control + Command + Q。等待约 15 秒，由本人解锁原会话。保持唤醒，避免切换用户。参数是锁屏后的采样延时，允许 10 至 600 秒。

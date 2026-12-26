@@ -24,6 +24,7 @@ use signing::{IdentityIssue, Keychain, QueryIssue, State};
 use std::{env, process::ExitCode};
 
 const HELP: &str = "DevKey · 检查指定钥匙串中的签名身份
+./devkey-signing-check explain-failure < codesign.stderr  仅离线分析一次失败的 codesign 标准错误，最多 64 KiB，报告后退出码 2。无需配置钥匙串。
 ./devkey-signing-check mac  使用 DEVKEY_MAC_IDENTITY
 ./devkey-signing-check ios  使用 DEVKEY_IOS_IDENTITY
 ./devkey-signing-check wait mac  等候独立钥匙串稳定解锁后核对一次身份。iOS 请改用 wait ios。
@@ -162,6 +163,37 @@ impl Selection {
     }
 }
 
+// Keep raw stderr out of MCP, process arguments and the public result.
+// A diagnostic must never make a failed build pipeline look successful.
+fn explain_failure() -> ExitCode {
+    use std::io::{IsTerminal, Read};
+    let input = std::io::stdin();
+    let mut bytes = Vec::new();
+    let limit = signing::failure::LIMIT;
+    if input.is_terminal()
+        || input
+            .lock()
+            .take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
+            .is_err()
+        || bytes.is_empty()
+        || bytes.len() > limit
+    {
+        eprintln!("请通过标准输入提供一次失败的 codesign 标准错误，最多 64 KiB。");
+        return ExitCode::FAILURE;
+    }
+    let category = signing::failure::classify(&bytes);
+    println!(
+        "{}",
+        serde_json::json!({
+            "diagnostic": category,
+            "message": category.message(),
+            "signingTested":false, "keychainChecked":false, "retryAllowed":false
+        })
+    );
+    ExitCode::from(2)
+}
+
 fn main() -> ExitCode {
     let args = env::args_os().skip(1).take(3).collect::<Vec<_>>();
     let (mode, target) = match args.as_slice() {
@@ -169,6 +201,7 @@ fn main() -> ExitCode {
             println!("{HELP}");
             return ExitCode::SUCCESS;
         }
+        [arg] if arg == "explain-failure" => return explain_failure(),
         [arg] => ("check", arg.to_str()),
         [mode, arg] if mode == "diagnose" => ("diagnose", arg.to_str()),
         [mode, arg] if mode == "wait" => ("wait", arg.to_str()),

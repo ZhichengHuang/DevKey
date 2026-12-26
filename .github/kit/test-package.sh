@@ -43,6 +43,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   for check in lookup_and_sign_use_one_keychain_without_changing_default_search \
       keychain_read_checks_the_selected_file_on_both_sides_and_skips_search_list \
       no_fallback_on_missing_shared_or_replaced_keychain \
+      codesign_classification_ignores_paths_and_requires_consistent_complete_fields \
+      codesign_never_classifies_a_truncated_diagnostic_prefix \
       diagnostic_classes_do_not_expose_keys_or_assume_a_locked_screen \
       signing_queries_require_complete_bounded_output_and_hide_private_data \
       signing_query_timeout_reaps_once_even_with_a_valid_prefix_or_closed_pipe \
@@ -68,6 +70,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test build_review::tests::lost_console_file_deadline_or_cancel_prevents_identity_query ... ok' "$work/visibility.log"
   grep -Fxq 'test build_review::tests::session_changes_and_relocks_discard_the_lookup_even_after_success ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::build_review_is_isolated_and_spent_after_cancel ... ok' "$work/visibility.log"
+  cargo build --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check
+  python3 -I .github/kit/check-signing-failure.py "$CARGO_TARGET_DIR/debug/examples/devkey-signing-check"
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
   grep -Fxq 'Verified eight isolated desktop and signing identity waits including delayed desktop recovery.' "$work/ios-install.log"
   grep -Fxq 'Verified 8 device prebuild cases without signing, profile lookup or install.' "$work/ios-install.log"
@@ -76,6 +80,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'Verified 33 combined CLI and MCP diagnostics under a simulated lock without signing.' "$work/ios-install.log"
   for check in chain-ok chain-query-lock chain-slow-profile chain-slow-identity \
       chain-blocked chain-cancelled chain-failed-lock chain-large-diagnostic chain-diagnostic-path \
+      chain-sign-relock chain-sign-unknown chain-sign-swap chain-sign-path chain-sign-large \
       chain-large-identity chain-duplicate-identity chain-initial-lock chain-unknown chain-relock chain-locked chain-swap chain-absent chain-changed; do
     grep -Fxq "$check passed" "$work/ios-install.log"
   done

@@ -42,6 +42,8 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 锁屏期间可以让 Codex [先编译 DevKey 并检查应用结构](docs/apple.md#锁屏期间预构建)。在源码根目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- prebuild mac`，iPhone 真机目标改用 `prebuild iphone`。不需要签名身份，保留编译缓存，确认签名条件后再单独打包。其他受信任的 Xcode 工程可用 [devkey-xcode-check](docs/apple.md#检查其他-xcode-工程) 检查 macOS 或 iPhone 的 Debug 构建。
 
+已有一次失败的 codesign 标准错误时，可在本机[离线判断签名错误类别](docs/apple.md#离线分析一次签名失败)。指定独立签名钥匙串的 DevKey 构建还会在签名失败后单独复查文件状态，不自动重签。
+
 打包中断后，可用 [devkey-signing-check diagnose mac 或 ios](docs/apple.md#一次排查锁屏和打包中断) 在同一次检查中区分桌面锁屏、独立钥匙串锁定和签名身份不可见，也可由本机 Codex 单次检查。若系统明确报告身份查询无法交互或已取消，工具分别返回 `interactionBlocked` 或 `cancelled`，并停止本轮操作。
 
 打包暂停后，可用 [`./devkey-lock-check wait-signing-review 300`](docs/apple.md#同时等候桌面和签名钥匙串) 或本机 Codex 同时等候原桌面和独立签名文件。两项稳定两秒后提示人工复核，不自动签名或恢复输入。

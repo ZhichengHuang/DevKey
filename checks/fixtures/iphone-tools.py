@@ -128,6 +128,22 @@ elif exe == "codesign":
         event("sign")
         if case == "chain-locked":
             sys.exit("PRIVATE_TEST_keys: errSecInteractionNotAllowed")
+        if case == "chain-sign-relock":
+            (base / "locked").touch()
+            sys.exit("PRIVATE_TEST_path: errSecInternalComponent")
+        if case == "chain-sign-unknown":
+            (base / "lost").touch()
+            sys.exit("PRIVATE_TEST_path: errSecUserCanceled")
+        if case == "chain-sign-swap":
+            chain.rename(base / "original")
+            chain.write_bytes(b"replacement")
+            chain.chmod(0o600)
+            sys.exit("PRIVATE_TEST_path: errSecAuthFailed")
+        if case == "chain-sign-path":
+            sys.exit("/PRIVATE_TEST_path/errSecInteractionNotAllowed.app: The timestamp service is not available.")
+        if case == "chain-sign-large":
+            print("PRIVATE_TEST_path: errSecInteractionNotAllowed", file=sys.stderr)
+            sys.exit("PRIVATE_TEST_" * 6000)
     elif "--extract-certificates" in args:
         Path("codesign0").write_bytes(b"other" if case == "wrong-leaf" else leaf)
     elif "--entitlements" in args:

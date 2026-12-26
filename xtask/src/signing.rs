@@ -1,5 +1,7 @@
 //! The optional file keychain is a selector, never an unlock request.
 //! Leave the caller's default keychain, search list and ACLs alone.
+#[path = "signing/failure.rs"]
+pub(crate) mod failure;
 #[path = "signing/keychain.rs"]
 mod keychain;
 use anyhow::{Context, Result, bail, ensure};
@@ -114,7 +116,26 @@ impl Keychain {
         let mut cmd = self.command(identity)?;
         options(&mut cmd);
         self.ready()?;
-        execute(&mut cmd, Duration::from_secs(300))?;
+        if let Err(error) = execute(&mut cmd, Duration::from_secs(300)) {
+            // Preserve the tool error separately from this later observation.
+            // Only read the pinned file and never repeat a signing attempt.
+            let note = match self.inspect() {
+                Ok(State::NotSelected) => return Err(error),
+                Ok(State::Locked) => {
+                    "selected signing keychain was locked at the post-failure check. Inspect the original build session before repeating preflight."
+                }
+                Ok(State::Unlocked) => {
+                    "selected signing keychain was unlocked at the post-failure check. This does not establish private key access."
+                }
+                Ok(State::Unavailable) => {
+                    "selected signing keychain status was unavailable at the post-failure check."
+                }
+                Ok(State::Invalid) | Err(_) => {
+                    "cannot verify the original signing keychain file after codesign failed. Check file ownership and selection before repeating preflight."
+                }
+            };
+            return Err(error.context(note));
+        }
         self.check()
     }
 }
@@ -134,42 +155,8 @@ fn clean(cmd: &mut Command) -> &mut Command {
     cmd.env("LC_ALL", "C").stdin(Stdio::null())
 }
 
-// Accept only known diagnostic categories. Tool output can contain
-// personal labels, certificate data, filenames and untrusted text.
 fn diagnostic(raw: &[u8]) -> &'static str {
-    let lower = String::from_utf8_lossy(raw).to_ascii_lowercase();
-    let has = |patterns: &[&str]| patterns.iter().any(|s| lower.contains(s));
-    if has(&[
-        "errsecinteractionnotallowed",
-        "user interaction is not allowed",
-        "user interaction is not permitted",
-        "cssmerr_csp_no_user_interaction",
-    ]) {
-        "codesign requires user interaction or could not display it. Check the build user's keychain and private key access from the original Mac session."
-    } else if has(&["errsecusercanceled", "user canceled", "user cancelled"]) {
-        "codesign was cancelled. No automatic retry."
-    } else if has(&[
-        "no identity found",
-        "errsecitemnotfound",
-        "the specified item could not be found in the keychain",
-    ]) {
-        "codesign cannot locate the identity. Verify the selected keychain, certificate and private key."
-    } else if has(&[
-        "unable to build chain",
-        "cssmerr_tp_cert_expired",
-        "cssmerr_tp_not_trusted",
-    ]) {
-        "codesign reported certificate trust or validity problems. Check the certificate chain, expiry and clock."
-    } else if has(&[
-        "timestamp service is not available",
-        "timestamp service is unavailable",
-    ]) {
-        "codesign could not reach the timestamp service. Check network and proxy settings."
-    } else if has(&["errsecinternalcomponent"]) {
-        "codesign returned errSecInternalComponent. Check certificate trust and private key access. This alone does not establish a locked keychain."
-    } else {
-        "codesign failed. Verify signing settings and the original Mac session."
-    }
+    failure::classify(raw).message()
 }
 
 const QUERY_LIMIT: Duration = Duration::from_secs(30);
@@ -217,7 +204,7 @@ impl Task {
         match self {
             Self::Identities => IDENTITY_BYTES,
             Self::Profile => PROFILE_BYTES,
-            Self::Sign => 65536,
+            Self::Sign => failure::LIMIT,
         }
     }
 
@@ -332,6 +319,7 @@ struct Pipe {
     bytes: Vec<u8>,
     limit: usize,
     eof: bool,
+    partial: bool,
 }
 
 impl Pipe {
@@ -349,6 +337,7 @@ impl Pipe {
             bytes: Vec::new(),
             limit,
             eof: false,
+            partial: false,
         })
     }
 
@@ -364,6 +353,7 @@ impl Pipe {
             Ok(n) => {
                 let remaining = self.limit - self.bytes.len();
                 ensure!(allow_prefix || n <= remaining, QueryIssue::Oversize);
+                self.partial |= n > remaining;
                 self.bytes.extend_from_slice(&buffer[..n.min(remaining)]);
                 return Ok(true);
             }
@@ -372,6 +362,7 @@ impl Pipe {
                     // A descendant may hold the pipe open. Never accept a
                     // partial query. Only codesign's error text can truncate.
                     ensure!(allow_prefix, QueryIssue::Incomplete);
+                    self.partial = true;
                     self.eof = true;
                 }
             }
@@ -447,7 +438,12 @@ fn poll(
             if let Some(status) = status {
                 return Ok((
                     status,
-                    primary.bytes,
+                    // Do not classify a plausible prefix as a complete error.
+                    if primary.partial {
+                        Vec::new()
+                    } else {
+                        primary.bytes
+                    },
                     diagnostics.map_or_else(Vec::new, |p| p.bytes),
                 ));
             }
