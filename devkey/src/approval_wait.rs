@@ -73,12 +73,12 @@ async fn observe<H: Handler>(
 pub async fn wait_grant<H: Handler>(
     authority: &Mutex<Manager<H>>,
     session: &str,
-    resource: &str,
+    resource: &Value,
     args: &Value,
 ) -> Result<Value> {
     let (status, window) = parse(args, "ticket", TICKET_DEFAULT_SECONDS)?;
     poll(authority, window, STEP, |manager| {
-        manager.grant_tool(session, resource, "wait_for_approval", &status, now())
+        manager.grant_profile_tool(session, resource, "wait_for_approval", &status, now())
     })
     .await
 }

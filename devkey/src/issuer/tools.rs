@@ -38,6 +38,45 @@ fn fields(args: &Value, required: &[&str], optional: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Single-profile clients use the original string. Explicit lists are
+/// metadata for this connection only. Only one canonical resource can be
+/// signed, approved or passed to the issuer.
+pub struct VerificationTargets<'a> {
+    env: &'a str,
+    host: &'a str,
+    pub profiles: Vec<&'a str>,
+    resources: Vec<&'a str>,
+}
+
+pub fn verification_targets(input: &Value) -> Result<VerificationTargets<'_>> {
+    let entries = match input {
+        Value::String(_) => std::slice::from_ref(input),
+        Value::Array(list) if (2..=16).contains(&list.len()) => list.as_slice(),
+        _ => bail!("invalid grant targets"),
+    };
+    let mut resources = Vec::with_capacity(entries.len());
+    let mut profiles = Vec::with_capacity(entries.len());
+    let mut scope = None;
+    for entry in entries {
+        let resource = entry.as_str().context("invalid grant target")?;
+        let (env, profile, host) =
+            grant::parse_verification(resource).context("invalid grant target")?;
+        ensure!(
+            *scope.get_or_insert((env, host)) == (env, host) && !profiles.contains(&profile),
+            "grant targets must be distinct profiles for one environment and audience"
+        );
+        resources.push(resource);
+        profiles.push(profile);
+    }
+    let (env, host) = scope.context("missing grant target")?;
+    Ok(VerificationTargets {
+        env,
+        host,
+        profiles,
+        resources,
+    })
+}
+
 impl<H: Handler> Manager<H> {
     pub fn grant_tool(
         &mut self,
@@ -47,29 +86,64 @@ impl<H: Handler> Manager<H> {
         args: &Value,
         at: u64,
     ) -> Result<Value> {
+        self.grant_profile_tool(session, &json!(resource), name, args, at)
+    }
+
+    pub fn grant_profile_tool(
+        &mut self,
+        session: &str,
+        resources: &Value,
+        name: &str,
+        args: &Value,
+        at: u64,
+    ) -> Result<Value> {
         self.tick(at);
-        let (env, provider, host) =
-            grant::parse_verification(resource).context("invalid grant target")?;
+        let VerificationTargets {
+            env,
+            host,
+            profiles,
+            resources: targets,
+        } = verification_targets(resources)?;
         let policy = &self.issuer.as_ref().context("gateway disabled")?.policy;
         ensure!(
             policy.environment == env
                 && policy.host == host
-                && policy.providers.iter().any(|p| p == provider),
+                && profiles
+                    .iter()
+                    .all(|profile| policy.providers.iter().any(|p| p == profile)),
             "unregistered test grant"
         );
+        let fixed = (profiles.len() == 1).then_some(profiles[0]);
         let paused = self.paused.contains_key(env);
         let current = self.grants.values().find(|g| g.scope.session == session);
         ensure!(
             current.is_none_or(|g| g.scope.operation == OPERATION
                 && g.ticket.is_some()
-                && g.scope.resource == resource),
+                && targets.contains(&g.scope.resource.as_str())),
             "separate grant connection required"
         );
         match name {
             "get_deployment" | "get_status" => {
+                if name == "get_status" && args.get("reviewId").is_some() {
+                    fields(args, &["reviewId"], &[])?;
+                    let g = current
+                        .filter(|g| {
+                            g.scope.id == args["reviewId"]
+                                && g.state == "waiting"
+                                && at < g.scope.deadline
+                                && !self.stopped
+                                && !self.phone_revoked
+                                && !paused
+                                && !self.recovery_required()
+                        })
+                        .context("no matching pending grant on this connection")?;
+                    let link = devkey_protocol::pairing::ReviewLink::new(&g.scope, true);
+                    return Ok(json!({"review":{"id":g.scope.id,"url":link.url(),
+                        "checkCode":g.scope.check_code(),"deadline":g.scope.deadline}}));
+                }
                 fields(args, &[], &[])?;
                 let mut view = json!({"name":self.config.project,"scope":"localTestGrant","pool":"test",
-                    "env":env,"profile":provider,"profiles":[provider],"audience":format!("https://{host}"),
+                    "env":env,"profile":fixed,"profiles":profiles,"profileRequired":fixed.is_none(),"audience":format!("https://{host}"),
                     "approvalMethod":"pairedIPhone","paused":paused,"stopped":self.stopped,
                     "phoneRevoked":self.phone_revoked,"renewsWithoutOwner":false,"returnsCredentials":false});
                 if name == "get_status" {
@@ -87,14 +161,26 @@ impl<H: Handler> Manager<H> {
                     "test grant unavailable"
                 );
                 ensure!(
-                    args.get("env").is_none_or(|v| v == env)
-                        && args.get("profile").is_none_or(|v| v == provider),
+                    args.get("env").is_none_or(|v| v == env),
                     "grant target mismatch"
                 );
+                let provider = args
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .or(fixed)
+                    .context("choose one configured profile")?;
+                let index = profiles
+                    .iter()
+                    .position(|p| *p == provider)
+                    .context("grant target mismatch")?;
+                let resource = targets[index];
                 let why = args["why"].as_str().context("invalid reason")?;
                 if let Some(g) = current {
                     // Even terminal decisions remain sticky until explicitly finished.
-                    ensure!(g.submitted_reason(why), "finish existing grant first");
+                    ensure!(
+                        g.scope.resource == resource && g.submitted_reason(why),
+                        "finish existing grant first"
+                    );
                     return g.grant_view();
                 }
                 let result = self.propose(session, OPERATION, resource.into(), why, None, at)?;
@@ -142,6 +228,11 @@ impl<H: Handler> Manager<H> {
                         && at < g.until,
                     "approval required"
                 );
+                // Verification always uses the signed profile, never the first
+                // entry in the list or a new argument from the caller.
+                let (_, provider, _) = grant::parse_verification(&g.scope.resource)
+                    .context("invalid verification scope")?;
+                let provider = provider.to_owned();
                 let issuer = self.issuer.as_ref().context("gateway disabled")?;
                 let grant = self.grants.get_mut(&id).context("missing grant")?;
                 // One critical section. A failure after issuance also retires
@@ -149,9 +240,9 @@ impl<H: Handler> Manager<H> {
                 let issued = issuer
                     .issue(grant, false, at, &mut self.handler)
                     .inspect_err(|_| grant.close("failed"))?;
-                let ok = issuer.check(grant, &issued.token, provider, at) == Ok(Pool::Test);
+                let ok = issuer.check(grant, &issued.token, &provider, at) == Ok(Pool::Test);
                 grant.close("failed");
-                let retired = issuer.check(grant, &issued.token, provider, at)
+                let retired = issuer.check(grant, &issued.token, &provider, at)
                     == Err(devkey_gateway::Error::Denied);
                 drop(issued);
                 ensure!(ok && retired, "test grant verification failed");

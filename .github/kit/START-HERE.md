@@ -166,7 +166,9 @@ Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round 
 
 需要检查本机签发与撤销流程时，按 source/docs/grant-mcp.md 准备 gateway.json 和 source/devkey/codex/grant.example.toml。独立服务 devkey_grants 不处理 Mac 系统操作。Codex 在该服务调用 request_grant，手机核对「Codex · 本机测试网关校验」后可选择「允许本机校验一次」。批准后 60 秒内用 verify_grant 核验，令牌随即在本机注销。只有 verifiedAndRetired 为 true 才算成功，用 finish_grant 结束。普通 Mac 授权无需此配置。
 
-上方 Codex 联调命令用临时密钥模拟手机，相应成功日志包含 Codex request_grant。真机需要重新签名并安装新版手机应用。旧手机无法批准这种申请，不要改用私有管道的「签发测试令牌」或「允许续期」。
+要在同一环境和受众下按任务选一个服务，可改用 source/devkey/codex/grant-profiles.example.toml。核对 get_deployment 的 profiles 后，按本人选择显式指定 profile。若需要在手机上查找待批申请，可在原 devkey_grants 连接用完整 requestId 作为 get_status 的 reviewId，只复制返回的 review.url。请勿分享票据。更正理由后需重新取得链接。
+
+上方 Codex 联调命令用临时密钥模拟手机，相应成功日志包含 Codex request_grant 和 Codex grant profiles。真机需要重新签名并安装新版手机应用。旧手机无法批准这种申请，不要改用私有管道的「签发测试令牌」或「允许续期」。
 
 ## 可选的 ShipKey 部署审批查询
 

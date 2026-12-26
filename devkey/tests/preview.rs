@@ -1613,6 +1613,69 @@ fn grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request() {
         assert_eq!(stream.read_line(&mut line).unwrap(), 0);
         wait_for(empty);
     }
+    let mut stream = BufReader::new(UnixStream::connect(&path).unwrap());
+    let one = tool("get_status", json!({}));
+    let mut multi = one.clone();
+    multi["resource"] = json!([
+        one["resource"],
+        "verify|demo|anthropic|gateway.example.com|once"
+    ]);
+    writeln!(stream.get_mut(), "{multi}").unwrap();
+    let mut line = String::new();
+    stream.read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap()["result"]["profileRequired"],
+        true
+    );
+    // Even after discovery alone, the connection cannot be rebound.
+    writeln!(stream.get_mut(), "{one}").unwrap();
+    assert_eq!(stream.read_line(&mut String::new()).unwrap(), 0);
+
+    for bad in [
+        "",
+        "openai",
+        "openai,",
+        "openai,openai",
+        "openai,Other",
+        "openai,*",
+        "openai, anthropic",
+    ] {
+        assert!(
+            !home
+                .command()
+                .args([
+                    "grant-mcp",
+                    "demo",
+                    "--profiles",
+                    bad,
+                    "gateway.example.com"
+                ])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let mut profiles = home.spawn(&[
+        "grant-mcp",
+        "demo",
+        "--profiles",
+        "openai,anthropic",
+        "gateway.example.com",
+    ]);
+    let tools = profiles.rpc("tools/list", json!({}));
+    let schema = &tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "request_grant")
+        .unwrap()["inputSchema"];
+    assert_eq!(schema["required"], json!(["why", "profile"]));
+    assert_eq!(
+        schema["properties"]["profile"]["enum"],
+        json!(["openai", "anthropic"])
+    );
+    profiles.end_input();
     let cmd = ["grant-mcp", "demo", "openai", "gateway.example.com"];
     let mut mcp = home.spawn(&cmd);
     let pending = mcp.tool("request_grant", request);

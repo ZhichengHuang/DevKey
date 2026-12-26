@@ -20,6 +20,27 @@ tool_timeout_sec = 60
 
 等待工具同样支持[取消等待与断开连接](codex.md#取消等待与断开连接)。取消等待本身不会撤回已送达手机的申请，也不会触发签发、校验或续期。仍在原连接时用本服务的 get_status 核实。用户停止任务时，用最新票据调用 finish_grant 并再次查询。连接已关闭时请在 Mac 检查，切勿重新发起同一申请来判断之前的结果。
 
+## 从多个测试服务中选一个
+
+单服务配置保持原有行为。需要按任务选择时，用[多服务示例](../devkey/codex/grant-profiles.example.toml)替换原配置中的 args。请同时更新辅助程序和预览服务，结束原任务并重新连接。不要在同一个 TOML 文件中重复定义 devkey_grants。
+
+```toml
+args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.com"]
+```
+
+1. 列出 2 至 16 个不同的服务名，用英文逗号分隔，不加空格。所有服务必须已登记在同一份 gateway.json 中，使用同一个环境和受众。若列表中任一项未登记，服务拒绝整组。修改配置后需要新连接。
+2. 调用 `get_deployment({})` 核对环境、受众和完整的 profiles。多服务时 profile 为 null，profileRequired 为 true。此时只允许明确指定一个 profile，不能默认取第一项。单服务时 profile 是固定值，profileRequired 为 false。
+3. 用户选择 anthropic 后，调用 `request_grant({"profile":"anthropic","why":"核验第二项服务的签发和注销"})`。手机只会收到这项校验。在 get_status 的 grant.profile 中核对已选服务。不要向 verify_grant 传服务名，签发和验签只用原批准目标。
+4. 当前申请未结束前不能换服务，即使它已被拒或已经校验。本人明确要更换时，先用当前票据 finish_grant，再确认 get_status 的 grant 为 null。下一次申请须重新审批。
+
+以上名字只用于本机测试令牌的范围校验。选择服务不访问服务商 API，也不授权读取真实凭据。
+
+## 用 iPhone 查找待审批的校验
+
+仅当本人要求在私有会话中查找时，在原 `devkey_grants` 连接调用 `get_status({"reviewId":"完整的 requestId"})`。以原申请编号替换示例文字。返回值只有 review 对象，包含 id、checkCode、deadline 和 url，不含票据、理由或令牌。请避免将链接放入共享聊天、日志或仓库。普通状态查询仍会返回会话票据，请勿转发完整结果。
+
+复制 review.url，在已配对的 iPhone 上按[粘贴并核对步骤](bridge.md#从-codex-粘贴申请链接)选择原 Mac，点「粘贴申请链接」和「刷新并查找申请」。手机会在加密收件箱里独立匹配。链接本身不能批准、执行、登录或解锁 Mac。更正理由后要重新查找，旧链接无法匹配新内容。已批准、超时、暂停、停止、结束或连接不符时，不能再请求待批链接。查询失败请核对原任务，不要重发申请。
+
 ## 一次操作
 
 可以把这段话交给 Codex。只在本人发起的预览测试中使用。
@@ -32,7 +53,7 @@ tool_timeout_sec = 60
 | --- | --- | --- |
 | get_deployment | `{}` | 当前预览服务与绑定目标。profiles 只列启动参数指定的服务 |
 | get_status | `{}` | 同一连接的当前 grant。没有申请时为 null，用于找回等待结果及最新票据 |
-| request_grant | `{"why":"验证本机网关签名与注销"}` | why 为不含凭据的一句话，最多 240 个 UTF-8 字节。可选 env、profile 只能与绑定值相同。审批窗口 120 秒 |
+| request_grant | `{"why":"验证本机网关签名与注销"}` | why 为不含凭据的一句话，最多 240 个 UTF-8 字节。env 必须与绑定值相同，可以省略。多服务时必须添加 profile，单服务时可省略。审批窗口 120 秒 |
 | add_reason | `ticket`、`why` | 等待中最多更正三次，审批期限不变。重新核对 checkCode 并改用新票据。旧签名不再有效 |
 | wait_for_approval | `ticket`，可选整数 `seconds` | 0 至 50 秒，默认 25 秒。仅 pending 可继续等待，不触发签发 |
 | verify_grant | `ticket` | 仅批准后 60 秒内可首次校验。测试签发器在同一临界区签发、核验、撤销，再用同一校验器确认拒绝。只有 verifiedAndRetired 为 true 才算成功 |
@@ -44,11 +65,11 @@ tool_timeout_sec = 60
 - 网络中断或工具回复丢失时，在原连接先调用 get_status。核对 requestId、checkCode 和最新理由。同一张已完成票据重复验证只返回历史结果。校验或审计失败不会给客户端发放令牌。finish_grant 后不能找回历史结果。服务检测到连接关闭后清除本连接的申请。不能因查询不到旧申请就自动重发。
 - 手机可[暂停环境](environments.md)。这会同时影响其他连接中该环境下的令牌和模型列表请求。暂停、休眠、紧急停止或撤销手机后，旧批准不可继续使用。需要本人在 Mac 上按说明恢复。
 - 这条路径的签名资源为 `verify|环境|服务|受众主机|once`，决定为 `verify-grant`。原有[私有管道](grants.md#客户端接口)的资源以 test 开头，可由用户另行批准领取或续期。两类签名互不通用。票据绑定连接，手机和审计日志不包含该票据。Codex 自身可记录工具结果。此设计无法抵御已控制同一 macOS 用户的其他进程。
-- 当前只支持本机固定目标。未接入 ShipKey 云端环境注册、enroll_code、长期能力、网页审批、跨连接领取或生产服务商代理。
+- 仅支持机主列出的本机测试目标。未接入 ShipKey 云端环境注册、enroll_code、长期能力、网页审批、跨连接领取或生产服务商代理。
 
 ## 自动化与真机验收
 
-在仓库根目录使用稳定版 Rust 和 Codex CLI 0.177.3。测试生成临时密钥，以回环加密桥模拟手机决定。成功时 Codex 日志包含 `Codex request_grant`，校验结果应仅有一次签发和一次注销。
+在仓库根目录使用稳定版 Rust 和 Codex CLI 0.177.3。测试生成临时密钥，以回环加密桥模拟手机决定。成功时 Codex 日志包含 `Codex request_grant` 和 `Codex grant profiles`。单服务验证和多服务选择各产生一次签发和一次注销。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager grant_

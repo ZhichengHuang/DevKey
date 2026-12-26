@@ -4967,3 +4967,166 @@ fn undo_rechecks_the_live_target_and_marker_before_the_command() {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
+
+#[test]
+fn grant_profiles_require_explicit_selection_and_keep_one_signed_target() {
+    let mut m = grant_manager(Fake::default());
+    let t = now();
+    let other = "verify|demo|anthropic|gateway.example.com|once";
+    let targets = json!([VERIFY_TARGET, other]);
+    let ask = json!({"why":"test verification","profile":"anthropic"});
+    for bad in [
+        json!([]),
+        json!([other]),
+        json!([other, other]),
+        json!([other, null]),
+        json!([other, "verify|demo|unknown|gateway.example.com|once"]),
+        json!([other, "verify|other|openai|gateway.example.com|once"]),
+        json!([other, "verify|demo|openai|other.example.com|once"]),
+        json!([other, "test|demo|openai|gateway.example.com|300s|1800s"]),
+    ] {
+        for (name, args) in [
+            ("get_deployment", json!({})),
+            ("request_grant", ask.clone()),
+        ] {
+            assert!(m.grant_profile_tool("agent", &bad, name, &args, t).is_err());
+        }
+    }
+    let view = m
+        .grant_profile_tool("agent", &targets, "get_deployment", &json!({}), t)
+        .unwrap();
+    assert_eq!(view["profiles"], json!(["openai", "anthropic"]));
+    assert_eq!(view.get("profile"), Some(&serde_json::Value::Null));
+    assert_eq!(view["profileRequired"], true);
+    for invalid in [
+        json!({"why":"test"}),
+        json!({"why":"test","profile":null}),
+        json!({"why":"test","profile":"unknown"}),
+        json!({"why":"test","profile":"anthropic","env":"other"}),
+    ] {
+        assert!(
+            m.grant_profile_tool("agent", &targets, "request_grant", &invalid, t)
+                .is_err()
+        );
+    }
+    assert_eq!(m.snapshot()["grants"], json!([]));
+    let pending = m
+        .grant_profile_tool("agent", &targets, "request_grant", &ask, t)
+        .unwrap();
+    let original = current_scope(&m);
+    assert_eq!(original.resource, other);
+    assert!(!m.snapshot().to_string().contains("openai"));
+    let ticket = json!({"ticket":pending["ticket"]});
+    let switch = json!({"why":ask["why"],"profile":"openai"});
+    assert!(
+        m.grant_profile_tool("agent", &targets, "request_grant", &switch, t)
+            .is_err()
+    );
+    assert_eq!(
+        m.grant_profile_tool("agent", &targets, "request_grant", &ask, t)
+            .unwrap(),
+        pending
+    );
+    let mut changed = original.clone();
+    changed.resource = VERIFY_TARGET.into();
+    assert!(m.phone(sign(&changed, "verify-grant"), t).is_err());
+    m.phone(sign(&original, "verify-grant"), t).unwrap();
+    assert!(
+        m.grant_profile_tool(
+            "agent",
+            &targets,
+            "verify_grant",
+            &json!({"ticket":pending["ticket"],"profile":"openai"}),
+            t
+        )
+        .is_err()
+    );
+    assert!(
+        m.grant_profile_tool("other", &targets, "verify_grant", &ticket, t)
+            .is_err()
+    );
+    let verified = m
+        .grant_profile_tool("agent", &targets, "verify_grant", &ticket, t)
+        .unwrap();
+    assert_eq!(verified["profile"], "anthropic");
+    assert_eq!(verified["verifiedAndRetired"], true);
+    assert!(
+        m.grant_profile_tool("agent", &targets, "request_grant", &switch, t)
+            .is_err()
+    );
+    m.grant_profile_tool("agent", &targets, "finish_grant", &ticket, t)
+        .unwrap();
+    let fresh = m
+        .grant_profile_tool("agent", &targets, "request_grant", &switch, t)
+        .unwrap();
+    assert_ne!(fresh["requestId"], pending["requestId"]);
+    assert_eq!(fresh["profile"], "openai");
+    assert_eq!(fresh["state"], "pending");
+    assert!(
+        m.grant_profile_tool("agent", &targets, "verify_grant", &ticket, t)
+            .is_err()
+    );
+}
+
+#[test]
+fn grant_lookup_is_pending_only_and_tracks_the_exact_revision() {
+    use devkey_protocol::pairing::ReviewLink;
+    let t = now();
+    for action in ["approved", "expired", "paused", "stopped", "finished"] {
+        let mut m = grant_manager(Fake::default());
+        let ask = json!({"why":"private test reason"});
+        let pending = m
+            .grant_tool("s", VERIFY_TARGET, "request_grant", &ask, t)
+            .unwrap();
+        let original = current_scope(&m);
+        let query = json!({"reviewId":original.id});
+        let read =
+            |m: &mut Manager<Fake>, at| m.grant_tool("s", VERIFY_TARGET, "get_status", &query, at);
+        for (session, name, args) in [
+            ("other", "get_status", query.clone()),
+            ("s", "get_deployment", query.clone()),
+            ("s", "get_status", json!({"reviewId":"wrong"})),
+            (
+                "s",
+                "get_status",
+                json!({"reviewId":original.id,"ticket":pending["ticket"]}),
+            ),
+        ] {
+            assert!(
+                m.grant_tool(session, VERIFY_TARGET, name, &args, t)
+                    .is_err()
+            );
+        }
+        assert!(
+            !m.grant_tool("s", VERIFY_TARGET, "get_status", &json!({}), t)
+                .unwrap()
+                .to_string()
+                .contains("devkey-pair:")
+        );
+        let first = read(&mut m, t).unwrap();
+        assert_eq!(
+            first,
+            json!({"review":{"id":original.id,"url":ReviewLink::new(&original,true).url(),"checkCode":original.check_code(),"deadline":original.deadline}})
+        );
+        let edit = json!({"ticket":pending["ticket"],"why":"updated test reason"});
+        m.grant_tool("s", VERIFY_TARGET, "add_reason", &edit, t + 1)
+            .unwrap();
+        let revised = current_scope(&m);
+        let next = read(&mut m, t + 1).unwrap();
+        assert_ne!(first["review"]["url"], next["review"]["url"]);
+        assert_eq!(next["review"]["url"], ReviewLink::new(&revised, true).url());
+        let mut at = t + 2;
+        match action {
+            "approved" => {
+                m.phone(sign(&revised, "verify-grant"), at).unwrap();
+            }
+            "expired" => at = revised.deadline,
+            "paused" => {
+                m.pause_environment("demo", at).unwrap();
+            }
+            "stopped" => m.stop(),
+            _ => m.finish("s"),
+        }
+        assert!(read(&mut m, at).is_err());
+    }
+}

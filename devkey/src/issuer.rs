@@ -11,6 +11,7 @@ use devkey_gateway::{
 use devkey_protocol::grant::{self, OPERATION, TTL, WINDOW};
 use ed25519_dalek::{Signer, SigningKey};
 use p256::elliptic_curve::rand_core::{OsRng, RngCore};
+pub use tools::{VerificationTargets, verification_targets};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

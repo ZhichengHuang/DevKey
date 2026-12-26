@@ -302,6 +302,61 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
         true
     );
     manager.grant_tool(&session, &resource, "finish_grant", &ticket, at)?;
+
+    // A profile list is local to the MCP connection. The authenticated
+    // inbox and its lookup link carry one concrete verification scope.
+    let selected = grant::verification("demo", "anthropic", "gateway.example.com").unwrap();
+    let profiles = json!([resource, selected]);
+    let other = random();
+    let pending = manager.grant_profile_tool(
+        &other,
+        &profiles,
+        "request_grant",
+        &json!({"profile":"anthropic","why":"核验另一项本机服务"}),
+        at,
+    )?;
+    let lookup = |manager: &mut Manager<Preview>| -> Result<ReviewLink> {
+        let response = manager.grant_profile_tool(
+            &other,
+            &profiles,
+            "get_status",
+            &json!({"reviewId":pending["requestId"]}),
+            at,
+        )?;
+        Ok(ReviewLink::parse(response["review"]["url"].as_str().unwrap()).unwrap())
+    };
+    let original = lookup(&mut manager)?;
+    let revised = manager.grant_profile_tool(
+        &other,
+        &profiles,
+        "add_reason",
+        &json!({"ticket":pending["ticket"],"why":"核验第二项服务的签发与注销"}),
+        at,
+    )?;
+    let link = lookup(&mut manager)?;
+    let rows: Inbox =
+        serde_json::from_value(manager.phone(request(&mac, None, "inbox", at, sign)?, at)?)?;
+    assert!(inbox::find(rows.grants.clone(), true, original, at).is_err());
+    assert!(inbox::find(rows.grants.clone(), false, link.clone(), at).is_err());
+    let entry = inbox::find(rows.grants, true, link.clone(), at).unwrap();
+    assert_eq!(entry.scope.resource, selected);
+    assert_eq!(entry.scope.check_code(), revised["checkCode"]);
+    let details = describe(&entry);
+    assert!(details.contains("anthropic") && !details.contains("openai"));
+    assert!(entry.offers(grant::VERIFY) && !entry.offers("issue") && !entry.offers("renewable"));
+    manager.phone(request(&mac, Some(&entry), grant::VERIFY, at, sign)?, at)?;
+    let ticket = json!({"ticket":revised["ticket"]});
+    let result = manager.grant_profile_tool(&other, &profiles, "verify_grant", &ticket, at)?;
+    assert_eq!(result["verifiedAndRetired"], true);
+    let rows: Inbox =
+        serde_json::from_value(manager.phone(request(&mac, None, "inbox", at, sign)?, at)?)?;
+    assert!(
+        inbox::find(rows.grants, true, link, at)
+            .err()
+            .unwrap()
+            .contains("测试令牌已注销")
+    );
+    manager.grant_profile_tool(&other, &profiles, "finish_grant", &ticket, at)?;
     manager.gateway(
         &session,
         json!({"action":"request","provider":"openai","reason":"API 测试"}),

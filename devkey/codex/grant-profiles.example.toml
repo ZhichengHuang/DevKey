@@ -1,0 +1,7 @@
+# Alternative to grant.example.toml, for an explicit subset of gateway.json.
+# Each verification still needs its own iPhone decision for one profile.
+[mcp_servers.devkey_grants]
+command = "/absolute/path/to/DevKey/devkey/target/debug/devkey"
+args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.com"]
+startup_timeout_sec = 10
+tool_timeout_sec = 60

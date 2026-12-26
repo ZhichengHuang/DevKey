@@ -302,6 +302,100 @@ fn codex_discovers_and_calls_devkey() {
             );
         },
     );
+    let multi = include_str!("../codex/grant-profiles.example.toml").replace(
+        r#""/absolute/path/to/DevKey/devkey/target/debug/devkey""#,
+        &json!(bin).to_string(),
+    );
+    let multi = format!("{multi}\nenv = {{ DEVKEY_HOME = {} }}\n", json!(service));
+    client::run_server(
+        &mut client::Session::new(),
+        &multi,
+        "devkey_grants",
+        |tool| {
+            let info = tool(4, "get_deployment", json!({}), true);
+            assert_eq!(info["profiles"], json!(["openai", "anthropic"]));
+            assert_eq!(info["profileRequired"], true);
+            tool(5, "request_grant", json!({"why":"missing choice"}), false);
+            tool(
+                6,
+                "request_grant",
+                json!({"why":"outside list","profile":"other"}),
+                false,
+            );
+            let why = "verify the selected test service";
+            let pending = tool(
+                7,
+                "request_grant",
+                json!({"why":why,"profile":"anthropic"}),
+                true,
+            );
+            assert_eq!(pending["profile"], "anthropic");
+            tool(
+                8,
+                "request_grant",
+                json!({"why":why,"profile":"openai"}),
+                false,
+            );
+            let query = json!({"reviewId":pending["requestId"]});
+            let first = tool(9, "get_status", query.clone(), true);
+            assert!(!first.to_string().contains("ticket"));
+            let updated = tool(
+                10,
+                "add_reason",
+                json!({"ticket":pending["ticket"],"why":"check the second test profile"}),
+                true,
+            );
+            let lookup = tool(11, "get_status", query.clone(), true);
+            assert_ne!(first["review"]["url"], lookup["review"]["url"]);
+            let nonce = format!("{}:{}", devkey::now(), devkey::random());
+            let inbox = post(&signed(
+                &reader,
+                "inbox",
+                &nonce,
+                &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+            ));
+            let scope: devkey::Scope =
+                serde_json::from_value(inbox["grants"][0]["scope"].clone()).unwrap();
+            assert_eq!(scope.id, updated["requestId"]);
+            assert_eq!(
+                scope.resource,
+                "verify|demo|anthropic|gateway.example.com|once"
+            );
+            assert_eq!(
+                lookup["review"]["url"],
+                devkey_protocol::pairing::ReviewLink::new(&scope, true).url()
+            );
+            assert_eq!(lookup["review"]["checkCode"], scope.check_code());
+            assert_eq!(
+                post(&signed(
+                    &approver,
+                    "verify-grant",
+                    &scope.id,
+                    &scope.message("verify-grant")
+                ))["state"],
+                "active"
+            );
+            tool(12, "get_status", query, false);
+            let ticket = json!({"ticket":updated["ticket"]});
+            assert_eq!(
+                tool(13, "wait_for_approval", ticket.clone(), true)["state"],
+                "approved"
+            );
+            let verified = tool(14, "verify_grant", ticket.clone(), true);
+            assert_eq!(verified["profile"], "anthropic");
+            assert_eq!(verified["verifiedAndRetired"], true);
+            assert_eq!(tool(15, "finish_grant", ticket, true)["finished"], true);
+            let log = fs::read_to_string(service.join("audit.jsonl")).unwrap();
+            assert_eq!(log.matches("gateway_issued").count(), 2);
+            assert_eq!(log.matches("gateway_verified_retired").count(), 2);
+            assert!(
+                !log.contains("devkey-pair:") && !log.contains("dk1-") && !log.contains("sk1.")
+            );
+            println!(
+                "Codex grant profiles: selected second profile, matched revised iPhone link and retired one test token."
+            );
+        },
+    );
     client::run(&mut session, bin, &service, |tool| {
         let get = command("codex")
             .args(["mcp", "get", "devkey", "--json"])
