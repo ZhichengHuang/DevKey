@@ -46,6 +46,10 @@ impl<'a> Mount<'a> {
         })
     }
 
+    pub(super) fn path(&self) -> &Path {
+        self.path
+    }
+
     fn key(&self, dir: &Path) -> Result<Zeroizing<Vec<u8>>> {
         check_dir(dir, &self.state, 0o700)?;
         check_dir(self.path, &self.keys, 0o500)?;

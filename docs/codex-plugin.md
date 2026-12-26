@@ -2,7 +2,7 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用 Mac 权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.24.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+插件 0.25.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
 
 0.24.0 支持[等待原桌面和签名文件后核对一次身份](apple.md#等候桌面和文件后核对签名身份)。单独安装新版 Mac 工具并配置 devkey_build_review。可用 `$devkey:devkey 请用 devkey_build_review 等我解锁桌面和签名文件，再核对一次 Mac 签名身份，不重试打包。`
 
@@ -56,7 +56,7 @@
 
 先查再申请。示例中的项目、模式和目标请换成自己已经核对的值。执行示例还需要提供完整原申请编号。keys 不读取密钥值，也不领取凭据。need 仅适用于明确的新申请，按原连接的当前任务核对结果，不能给整个环境增加持久权限。只想核对状态时，请单独选 keys。要连续完成申请、执行和恢复，可从一开始就使用综合入口。
 
-- `$devkey:cloud-setup` 只提供[云开发环境步骤](../deploy/grant/README.md#云开发环境)。使用已核实的 devkey-grant 在本机生成安装计划。无需 Mac MCP 绑定。安装不会登记设备或发起审批。
+- `$devkey:cloud-setup` 只提供[云开发环境步骤](../deploy/grant/README.md#云开发环境)。使用已核实的 devkey-grant 在本机生成安装计划。无需 Mac MCP 绑定。安装不会登记设备或发起审批。0.25.0 增加 [Gemini CLI 专属配置指引](../deploy/grant/README.md#接入-gemini-cli)。
 - `$devkey:approve-link` 查找 Mac 申请时核对当前连接等待中的完整编号。默认请本人在 Mac 概览[扫码查找](bridge.md#扫码查找指定申请)。只有本人明确要求在私有对话中显示链接时才提供申请查找码，不读取日志或打开网址。对话会留存内容，优先使用 Mac 本地二维码。看不到 Mac 屏幕且能访问原会话时，可按[粘贴说明](bridge.md#从-codex-粘贴申请链接)在已配对 iPhone 上查找。
 - 云端模型列表的示例为 `$devkey:approve-link 请在本次私有对话中显示刚才通过 devkey_cloud 申请的云端模型列表查找链接，不重提或领取。` 仅在原申请回执仍在本对话中且 MCP 连接未更换时使用。复制到 iPhone「独立部署账号设置」，点「粘贴模型列表查找链接」后手动核对。链接无法确认远端状态。
 - 独立云端模型列表请求中断时，`$devkey:gateway` 只说明[如何看本机记录与继续原编号](../deploy/grant/README.md#分步申请和中断恢复)。status 不联网。wait 将在获批后读取，请本人确认后操作。

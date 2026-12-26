@@ -105,6 +105,7 @@ rev="$(cat REVISION)"
 | claude | Claude Code 网页云环境的 Setup script，更新后新建会话 |
 | cursor | 将脚本保存为 .cursor/devkey-setup.sh，合并输出的 install 字段 |
 | copilot | 合并输出的工作流到默认分支 .github/workflows/copilot-setup-steps.yml，保留已有步骤和最小权限 |
+| gemini | Gemini CLI 专属 Linux 作业的初始化步骤，另行[核对 MCP 配置](#接入-gemini-cli) |
 | generic | Linux 自定义容器的用户初始化脚本 |
 
 ### 部署和验证
@@ -286,6 +287,49 @@ grant_type 为 `urn:ietf:params:oauth:grant-type:jwt-bearer`，resource 为账�
 客户端只在内存中处理兑换出的令牌。它把令牌放在申请请求的 Authorization 头里，设备还须签署该令牌摘要和完整申请。D1 以摘要匹配站点、策略和令牌，原子地将一次性资格改为本次申请的绑定。令牌最长 300 秒，且不超过原 JWT 到期时间。申请进入待批状态后沿用原 180 秒期限。批准、领取和后续撤销仍按原规则执行。兑换本身不会产生待批记录或读取模型。
 
 兑换或提交中断时可能已消耗凭证。若记录为 unconfirmed，先核查原申请，禁止自动重试或退回其他模式。密钥文件的更换、清理仍由可信平台负责。没有自动续期、动态 JWKS 或托管 MCP。复测可使用 --recovery 中的 recover-mcp-oauth。真实平台签发、代理配置和手机实机需单独验收。
+
+### 接入 Gemini CLI
+
+适用于本人控制的独立 Linux 测试账号。Gemini CLI 是调用工具的客户端，目标网关的服务商仍以 route.json 为准。可在 Mac 先用 `cloud-setup --platform gemini --ref "$rev"` 生成安装计划。脚本只构建 DevKey，Gemini CLI 由操作者另行安装和核实。共享作业只做公开路由检查。不要在可执行不可信代码的 CI 作业中挂载设备身份。同一系统用户的其他进程仍能读取该用户的文件。
+
+在独立环境按前文完成客户端登记和指纹核对。需要绝对物理路径，路径各段只接受英文字母、数字、点、下划线、连字符或中间空格。配置固定当前可执行文件路径、设备目录、完整公开指纹和工具清单。生成和核对都在本地执行，不会更改 Gemini 设置、信任目录、自动登记或向网关发请求。
+
+下例使用 Bash。grant 为已验证的 devkey-grant 路径，dir 为原设备目录，PIN 必须来自独立记录。使用空白专属账号的用户配置。若已有 settings.json，请保留原文件并换用空白测试环境。不要把生成的配置提交到项目或公开日志。Gemini 的服务器列表可能显示路径和指纹。
+
+```bash
+set -euo pipefail
+umask 077
+client=("$grant" cloud-client "$dir" "$PIN")
+flags=()
+settings="$HOME/.gemini/settings.json"
+mkdir -p "$HOME/.gemini"
+test ! -e "$settings" && test ! -L "$settings" || exit 1
+draft="$(mktemp "$HOME/.gemini/devkey.XXXXXXXX")"
+"${client[@]}" gemini-config "${flags[@]}" >"$draft"
+"${client[@]}" gemini-check "${flags[@]}" <"$draft"
+ln "$draft" "$settings"
+unlink "$draft"
+"${client[@]}" gemini-check "${flags[@]}" <"$settings"
+```
+
+用[独立只读密钥目录](#独立只读密钥目录)时，先把 client 数组改为 `client=("$grant" cloud-client "$dir" "$PIN" --key-dir "$keys")`。gemini-check 只接受不超过 4096 字节的专用 JSON，允许空白和对象键顺序不同。若加入其他服务器、额外参数、自动信任、环境覆盖、重复字段或额外设置，均拒绝通过。检查只针对标准输入中的配置与当前设备，不检查二进制内容、系统策略、工作区覆盖、网络或远程登记。每次升级都应重新校验构件和配置。
+
+进入本人已审阅的专用空工作目录，执行 `gemini mcp list`。检查 devkey_cloud 的路径、参数与状态。目录未受信任时，Gemini CLI 可能显示 Disabled。请保留保护，勿将未审阅的仓库设为可信。Disconnected 时先复查二进制和原设备指纹，勿自动换机。Connected 只表示本地 MCP 握手成功。运行 Gemini 模型会话还需相应账号并可能产生费用。
+
+| 生成和核对时使用的 flags | 工具范围 |
+| --- | --- |
+| `flags=()` | get_deployment、list_capabilities、get_status。只读取本站配置、当前工具范围及本地记录 |
+| `flags=(--allow-request)` | 额外启用 request_grant。经本人明确要求，发起一次模型列表申请，等待本人用 iPhone 审批 |
+| `flags=(--allow-watch)` | 额外启用 wait_for_approval。只查原设备的当前申请，不提交新申请 |
+| `flags=(--allow-request --allow-watch)` | 同一连接可申请并查询决定。站点需支持远程审批查询 |
+
+切换范围前结束旧客户端，核实旧申请状态，再为新配置使用一致的 flags。若仅查询，直接使用默认范围。允许申请时，按[申请步骤](#从-codex-申请云端模型列表)核对目标并取得一次性 requestGuard。未收到回执时禁止自动重试。由本人在 iPhone 查看并决定。领取由操作者在原设备另行处理，不能通过这份配置读取上游、发起计费生成、取得凭据或管理 Mac。不要与需要工作负载断言的配置混用。
+
+**复测**。源码根目录可在已有的 Node.js 24 和官方 Gemini CLI 0.74.1 环境运行以下命令。仅使用临时身份、空目录和一次性 HOME。测试脚本只在临时 HOME 中信任它新建的空目录，核实 Disabled、Connected 和错误指纹对应的 Disconnected。另用生成的参数直接验证 MCP 工具清单和本地查询。无需登录或发起模型对话。自动构建默认运行后者，官方 CLI 验证需要显式指定路径。
+
+```bash
+python3 -I .github/kit/check-cloud-setup.py --client "$grant" --gemini "$(command -v gemini)"
+```
 
 ### 从 Codex 申请云端模型列表
 
@@ -729,7 +773,7 @@ tool_timeout_sec = 30
 
 ### 从原 Codex 连接取得链接
 
-若已通过 devkey_cloud 提交模型列表申请且仍在原连接，可使用插件 0.24.0。仅在自己可控制的私有对话里明确提出下列要求。对话可能留存链接，若不便留存请使用下节的本机二维码。
+若已通过 devkey_cloud 提交模型列表申请且仍在原连接，可使用插件 0.25.0。仅在自己可控制的私有对话里明确提出下列要求。对话可能留存链接，若不便留存请使用下节的本机二维码。
 
 `$devkey:approve-link 请在本次私有对话中显示刚才通过 devkey_cloud 申请的云端模型列表查找链接，不重提或领取。`
 

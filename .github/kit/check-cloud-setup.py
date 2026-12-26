@@ -1,4 +1,4 @@
-"""Inspect all five offline plans. --client PATH checks an unpacked release. --install builds the generated Linux script from a local Git fixture."""
+"""Inspect all six offline plans. --client PATH [--gemini CLI_PATH] checks an unpacked release. --install builds the generated Linux script from a local Git fixture."""
 import base64
 import hashlib
 import hmac
@@ -11,7 +11,8 @@ import subprocess
 import sys
 import tempfile
 
-verify_binary = len(sys.argv) == 3 and sys.argv[1] == "--client"
+gemini = Path(sys.argv[4]).resolve() if len(sys.argv)==5 and sys.argv[3]=="--gemini" else None
+verify_binary = len(sys.argv) == (5 if gemini else 3) and sys.argv[1] == "--client"
 if not __debug__ or (not verify_binary and sys.argv[1:] not in ([], ["--install"])):
     sys.exit(__doc__)
 binary = (Path(sys.argv[2]).resolve() if verify_binary else
@@ -60,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp:
         pin = run(*git,"rev-parse","HEAD")
         # An uncommitted change in the checkout must not be built.
         (repo/"deploy/grant/src/main.rs").write_text('compile_error!("dirty checkout");')
-    for platform in ["codex","claude","cursor","copilot","generic"]:
+    for platform in ["codex","claude","cursor","copilot","gemini","generic"]:
         args = [binary,"cloud-setup","--platform",platform,"--ref",pin]
         plan = json.loads(run(*args,"--json",stdin=data))
         script = run(*args,"--script",stdin=data)
@@ -81,6 +82,10 @@ with tempfile.TemporaryDirectory() as tmp:
             assert "\n".join(line[10:] for line in body.split("run: |\n")[1].splitlines()) == script
         else:
             assert script == body
+        if platform == "gemini":
+            assert all(s in human and s in plan["steps"][0]["where"] for s in
+                       ["Gemini CLI", "gemini-config", "gemini-check", "gemini mcp list"])
+            assert "gemini" not in script and "trustedFolders" not in script
         run("bash","-n",stdin=script)
     for bad in [data + "{}", data.replace('"demo"', '"$(canary)"'), data.replace('"site"', '"site":"canary","site"'),
                 json.dumps(dict(route,owner=owner)), json.dumps(dict(route,secret="canary")), " "*4097+data]:
@@ -88,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args[:-1],"main",stdin=data,fail=True)
     run(*args,"--json","--script",stdin=data,fail=True)
     assert not list(home.iterdir())
-    print("Verified five cloud setup plans, independent route digest and eight input refusals.")
+    print("Verified six cloud setup plans, independent route digest and eight input refusals.")
     # A plan can be copied. Only the independently pinned client may
     # continue across jobs. Never use an actual network or phone here.
     client_dir = work / "first"
@@ -130,6 +135,75 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(run(*prefix,"check")) == ok
     assert sorted(p.name for p in client_dir.iterdir()) == ["client.json","client.key"]
     print("Verified cloud client continuity, identity changes, missing keys and offline-only checks.")
+    def check_gemini(cmd):
+        for options in [[], ["--allow-watch"], ["--allow-request"], ["--allow-request","--allow-watch"]]:
+            config = run(*cmd,"gemini-config",*options)
+            assert owner not in config and device not in config
+            for forbidden in ["client.key","client.json","allow-model-read","requestGuard"]:
+                assert forbidden not in config
+            entry = json.loads(config)["mcpServers"]["devkey_cloud"]
+            tools = ["get_deployment","list_capabilities","get_status"]
+            if "--allow-request" in options:
+                tools.append("request_grant")
+            if "--allow-watch" in options:
+                tools.append("wait_for_approval")
+            assert entry == dict(command=str(binary),args=list(map(str,cmd[1:]))+["mcp"]+options,
+                                 trust=False,includeTools=tools)
+            expected = dict(localOnly=True,identityMatched=True,settingsMatched=True,
+                            enrollmentChecked=False,runtimeChecked=False,tools=tools)
+            assert json.loads(run(*cmd,"gemini-check",*options,stdin=config)) == expected
+            run(*cmd,"gemini-check",*([] if options else ["--allow-request"]),stdin=config,fail=True)
+            run(*cmd,"gemini-check",*options,stdin=config.replace('"trust": false','"trust": true'),fail=True)
+            run(*cmd,"gemini-check",*options,stdin=config.replace(binding,"canary"),fail=True)
+            # Launch exactly the generated stdio command. No requests, watches,
+            # model reads or network calls, even in profiles that offer them.
+            rpc = [
+                dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+                dict(method="notifications/initialized"),
+                dict(id=2,method="tools/list"),
+                dict(id=3,method="tools/call",params=dict(name="list_capabilities",arguments={})),
+                dict(id=4,method="tools/call",params=dict(name="get_status",arguments={})),
+            ]
+            stream="".join(json.dumps(dict(msg,jsonrpc="2.0"))+"\n" for msg in rpc)
+            out=run(entry["command"],*entry["args"],stdin=stream)
+            replies=[json.loads(line) for line in out.splitlines()]
+            assert [msg["id"] for msg in replies]==[1,2,3,4]
+            assert [t["name"] for t in replies[1]["result"]["tools"]]==tools
+            capabilities=replies[2]["result"]["structuredContent"]
+            assert capabilities["catalogRequestEnabled"] == ("--allow-request" in options)
+            assert capabilities["watchEnabled"] == ("--allow-watch" in options)
+            assert capabilities["separateKeyDirectory"] == ("--key-dir" in cmd)
+            assert not any(capabilities[k] for k in ("collect","returnsCredentials","paidGeneration","macOperations","gatewayRead"))
+            assert replies[3]["result"]["structuredContent"]["state"]=="empty"
+            if gemini and not options and "--key-dir" not in cmd:
+                # Disposable HOME and empty test workspace only. Never change
+                # the real user's trust settings or use an existing project.
+                folder = work/"empty"
+                folder.mkdir()
+                isolated = work/"gemini-home"
+                settings = isolated/".gemini"
+                settings.mkdir(parents=True)
+                (settings/"settings.json").write_text(config)
+                environment = dict(HOME=str(isolated), PATH=os.environ["PATH"], CI="true",
+                                   NO_COLOR="1", GEMINI_CLI_DISABLE_UPDATE_CHECK="true", TMPDIR=str(work))
+                for state in ["Disabled","Connected","Disconnected"]:
+                    if state == "Connected":
+                        (settings/"trustedFolders.json").write_text(json.dumps({str(folder):"TRUST_FOLDER"}))
+                    if state == "Disconnected":
+                        (settings/"settings.json").write_text(config.replace(binding, "BADPIN"))
+                    result=subprocess.run([gemini,"mcp","list"],cwd=folder,env=environment,timeout=30,
+                                          capture_output=True,text=True)
+                    assert not result.returncode and any("devkey_cloud:" in line and " - "+state in line
+                                                         for line in (result.stdout+"\n"+result.stderr).splitlines()), state
+                print("Verified Gemini CLI folder trust, connection and stale fingerprint rejection in an empty workspace.")
+        run(*cmd,"gemini-config","--allow-model-read",fail=True)
+        run(*cmd,"gemini-config","--allow-watch","--allow-watch",fail=True)
+        run(*cmd,"gemini-check",stdin=" "*4097,fail=True)
+        assert sorted(p.name for p in client_dir.iterdir()) == (
+            ["client.json"] if "--key-dir" in cmd else ["client.json","client.key"])
+
+    check_gemini(prefix)
+    run(binary,"cloud-client",second_dir,binding,"gemini-config",fail=True)
     def check_resume(cmd):
         # Construct a valid journal for this disposable identity independently.
         # check-resume only reports eligibility. review-link can return
@@ -208,6 +282,8 @@ with tempfile.TemporaryDirectory() as tmp:
         for _ in range(2):
             assert json.loads(run(*mounted, "check")) == ok
             assert json.loads(run(*mounted, "status"))["state"] == "empty"
+        check_gemini(mounted)
+        print("Verified eight Gemini settings profiles against live stdio capabilities in both key layouts.")
         check_resume(mounted)
         for path in [link, keys.name, client_dir, missing, str(keys)+"/../"+keys.name]:
             run(*prefix, "--key-dir", path, "check", fail=True)

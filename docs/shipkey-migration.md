@@ -20,7 +20,7 @@
 | 用网关调用外部服务 | [独立 Worker](../edge/README.md)按限定路由验签、检查撤销、限流、隐藏上游密钥。部分模式支持签名密钥池和在线状态检查 | 通用 SDK 转发、完整流式和 WebSocket 接口、多服务商同时路由、生产密钥池轮换与故障演练 |
 | 从手机审批一次发布 | [离线审批](../deploy/review/README.md)指定账号服务 ZIP、[GitHub OIDC 核对与候选 Worker 上传](../deploy/review/OIDC.md)、临时令牌回收。签名和云端操作用隔离环境验证 | 真实 GitHub OIDC 与 Cloudflare 权限全程联调、通用在线部署签发、生产切流、Hayabuild 与更多部署资源策略 |
 | 让其他人注册和独立部署 | [账号 Worker 与 D1](../cloud/README.md)、[离线分享站点链接和二维码](../deploy/admin/README.md#离线分享站点地址)、按公钥注册登录、限时批准、[批量核对注册批准和按摘要撤销](../deploy/admin/README.md#批量核对注册批准)、停用、撤销会话、[站点配置和隧道](../deploy/README.md) | 一体化自托管节点、邀请审批人、自动开通和回收租户资源、产品令牌及演示环境。账号不会自动获得任何 Mac 权限 |
-| 换用其他 Agent | 本地 Codex CLI 和[可选插件](codex-plugin.md)已跑过发现、调用、卸载测试 | Codex Cloud、Claude Projects、Cursor Cloud Agents、Gemini CLI 在 CI 的完整接入，以及远程 MCP 的工作负载身份校验 |
+| 换用其他 Agent | 本地 Codex CLI 和[可选插件](codex-plugin.md)已跑过发现、调用、卸载测试。[Gemini CLI](../deploy/grant/README.md#接入-gemini-cli) 已验证隔离 Linux 目录的连接、指纹拒绝、八种配置与工具范围 | Codex Cloud、Claude Projects、Cursor Cloud Agents 的完整接入、Gemini CLI 托管 CI 与真机审批联调，以及远程 MCP 的工作负载身份校验 |
 
 ## 8 个 MCP 工具的实际范围
 
@@ -61,7 +61,7 @@
 | pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
 | gateway | `$devkey:gateway` 支持本机测试池及[单独绑定的云网关](../deploy/grant/README.md#从-codex-单独核对网关)。可离线核对模型列表路由，另行开启后只请求一次公开状态。独立客户端支持[九家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |
 | need | `$devkey:need` 显式申请一项已登记的操作，获批后停止。修改理由、执行和恢复另用综合入口。尚不能给整个云环境追加长期能力 |
-| cloud-setup | `$devkey:cloud-setup` 引导生成[五种平台安装计划](../deploy/grant/README.md#云开发环境)，Linux 初始化脚本固定版本并核对公开路由。已登记的客户端可用独立指纹核对设备、账号和完整路由，再[联网核对登记和网关](../deploy/grant/README.md#联网核对登记和网关)。支持[独立只读设备密钥目录](../deploy/grant/README.md#独立只读密钥目录)，重建后可用[原申请完整编号离线核实是否能继续](../deploy/grant/README.md#离线核对中断的申请)。支持固定公钥、租户和主体的 WAG 校验与[一次性 OAuth 兑换](../deploy/grant/README.md#一次性-oauth-兑换)。需另行登记客户端，缺少原版环境密钥、通用 skwa1 互通、JWKS 发现与更新、自动续期和各平台在线实测 |
+| cloud-setup | `$devkey:cloud-setup` 引导生成[六种平台安装计划](../deploy/grant/README.md#云开发环境)，Linux 初始化脚本固定版本并核对公开路由。已登记的客户端可用独立指纹核对设备、账号和完整路由，再[联网核对登记和网关](../deploy/grant/README.md#联网核对登记和网关)。支持[独立只读设备密钥目录](../deploy/grant/README.md#独立只读密钥目录)，重建后可用[原申请完整编号离线核实是否能继续](../deploy/grant/README.md#离线核对中断的申请)。支持固定公钥、租户和主体的 WAG 校验与[一次性 OAuth 兑换](../deploy/grant/README.md#一次性-oauth-兑换)。需另行登记客户端，缺少原版环境密钥、通用 skwa1 互通、JWKS 发现与更新、自动续期和各平台在线实测 |
 
 另见[插件执行脚本](https://github.com/chekusu/shipkey-agent-plugin/blob/b877c61e9cc47b3305494831db7303a4023a4843/plugins/shipkey/skills/shipkey/shipkey-agent.mjs)。它还包括为子进程准备临时授权环境、设置远程 MCP 和提交密钥池变更等命令。DevKey 的密钥池检查、请求签名和本地 Codex 配置只覆盖其中部分步骤。
 

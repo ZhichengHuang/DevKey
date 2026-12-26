@@ -132,6 +132,9 @@ impl<'a> Options<'a> {
             "copilot" => {
                 "合并到默认分支 .github/workflows/copilot-setup-steps.yml 的 copilot-setup-steps 作业。检查现有权限和步骤。"
             }
+            "gemini" => {
+                "Gemini CLI 的独立 Linux 作业。先在可信的初始化步骤运行安装脚本。由本人确认设备后，用 cloud-client DIR PIN gemini-config 生成专用配置，再用 gemini-check 核对。仅在已审阅的专用工作目录执行 gemini mcp list。不要自动信任目录或工具。"
+            }
             "generic" => {
                 "在 Linux 开发容器的初始化步骤中运行 Bash 脚本。为后续任务保留同一用户的 HOME。"
             }
@@ -303,9 +306,9 @@ mod tests {
     }
 
     #[test]
-    fn plans_for_five_platforms_are_public_pinned_and_offline() {
+    fn plans_for_six_platforms_are_public_pinned_and_offline() {
         let data = example().to_string();
-        for platform in ["codex", "claude", "cursor", "copilot", "generic"] {
+        for platform in ["codex", "claude", "cursor", "copilot", "gemini", "generic"] {
             let mut args = options(platform, PIN);
             let render = |a: &[String]| Options::parse(a).unwrap().render(data.as_bytes()).unwrap();
             let plan: Value = serde_json::from_str(&render(&args)).unwrap();

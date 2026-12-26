@@ -309,6 +309,9 @@ PYTHON
       ark_catalog_binds_region_path_and_filters_provider_metadata \
       elevenlabs_accepts_one_grant_and_only_for_its_own_catalog \
       elevenlabs_accepts_bounded_object_arrays_and_only_returns_ids \
+      cloud_setup::tests::plans_for_six_platforms_are_public_pinned_and_offline \
+      gemini::tests::gemini_requires_exact_literal_paths_and_explicit_tool_sets \
+      gemini::tests::gemini_refuses_config_drift_duplicates_and_hidden_authority \
       cloud_setup::tests::cloud_route_binds_the_profile_and_all_catalog_provider_paths \
       catalog_models_validate_qualified_names_and_page_shapes \
       cloud_setup::tests::probe_never_contacts_an_unpinned_site_or_device \

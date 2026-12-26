@@ -66,7 +66,7 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 有多条待审批申请时，可用 `$devkey:approve-link` 核对当前任务，在 Mac 概览点「手机查找」，用已配对的 iPhone [扫码定位](docs/bridge.md#扫码查找指定申请)。手机需手动刷新并点开匹配项，扫码不会批准。
 
-在 Codex Cloud、Claude、Cursor、Copilot 或通用 Linux 容器中使用独立测试网关时，选择 `$devkey:cloud-setup` 查看[生成安装计划和核对路由的步骤](deploy/grant/README.md#云开发环境)。需要另行登记和本人授权。
+在 Codex Cloud、Claude、Cursor、Copilot、[Gemini CLI](deploy/grant/README.md#接入-gemini-cli) 或通用 Linux 容器中使用独立测试网关时，选择 `$devkey:cloud-setup` 查看[生成安装计划和核对路由的步骤](deploy/grant/README.md#云开发环境)。需要另行登记和本人授权。
 
 云端还可使用[Linux x86_64 客户端预览和跨目录复建检查](docs/linux-grant.md)。容器重建后可[核实原客户端](deploy/grant/README.md#重建后核实原客户端)，每次用独立保存的指纹确认设备、账号和路由。需要核对手机撤销是否已生效时，可[联网检查设备登记与网关](deploy/grant/README.md#联网核对登记和网关)。
 
@@ -84,7 +84,7 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 打包被独立签名钥匙串锁定打断时，可[让 Codex 等候本人解锁](docs/apple.md#等待独立签名钥匙串解锁)，无需反复查询。桌面锁屏请另按[远程连接步骤](docs/remote-desktop.md#连接并解锁)进入原会话。
 
-插件 0.24.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
+插件 0.25.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
 
 在独立部署的账号页，iPhone 切到后台丢失回执时，可在原登录下[找回未领取的模型列表授权](deploy/grant/README.md#找回未领取的模型列表授权)，逐笔核对并确认撤回。也可以单独[找回未领取的计费批准](deploy/grant/REVIEWED.md#找回未领取的计费批准)。已被客户端领取的令牌或计费申请不能在这里撤销。
 
