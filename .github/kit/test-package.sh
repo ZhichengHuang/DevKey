@@ -778,6 +778,8 @@ PYTHON
   python3 -I checks/vault.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in scanner_accepts_spaced_vault_and_item_titles_from_private_selection \
       pull_refresh_replaces_only_the_prior_assignment_and_binds_both_mappings \
+      pull_refresh_envrc_only_exchanges_the_exact_old_script_after_primary_review \
+      pull_refresh_envrc_rejects_implicit_modes_extra_exports_and_unsafe_files \
       pull_explicit_fields_preserve_local_values_and_bind_recovery_to_the_selection \
       pull_explicit_fields_companion_requires_selected_primary_and_independent_undo \
       pull_template_merge_preserves_unselected_values_and_binds_undo \

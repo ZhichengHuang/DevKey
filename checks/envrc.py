@@ -81,6 +81,61 @@ def test(stage):
         vault("check", *selected, ok=False)
         blocked()
         rc.write_text(safe)
+        # Migrate just one export. A previously allowed file cannot transfer
+        # direnv consent to a new mapping. Use an isolated sibling for undo.
+        old = project/"shipkey.previous.json"
+        old.write_text(json.dumps(config))
+        old.chmod(0o600)
+        config["providers"] = {"Sample (API)": dict(fields=fields[1:]),
+                               "Moved": dict(fields=fields[:1])}
+        (project/"shipkey.json").write_text(json.dumps(config))
+        inventory[0]["provider"] = "Moved"
+        moved = dict(expected)
+        moved[fields[0]] = moved[fields[0]].replace("/Sample API/", "/Moved/")
+        primary = project/(".env.development.local" if stage == "dev" else
+                           ".dev.vars.production" if stage == "prod" else ".dev.vars.test_2")
+        if stage != "dev":
+            (project/"wrangler.toml").write_text("")
+        contents = "".join(f'{k}="{v}"\n' for k, v in sorted(moved.items()))
+        primary.write_text(contents)
+        primary.chmod(0o600)
+        recovery = home/"rollback"
+        recovery.mkdir(mode=0o700)
+
+        def refresh(action, digest=None):
+            args = [helper, "vault", "pull-"+action, stage, ".envrc"]
+            if action != "merge-plan":
+                args.append(recovery)
+            args.extend(["--refresh-refs", *selected])
+            if digest:
+                args.extend(["--sha256", digest])
+            args.extend(["--from", primary.name])
+            preflight = action in ("merge-plan", "merge")
+            result = json.loads(command(*args, data=inventory if preflight else None))
+            assert result["primaryChecked"] == preflight
+            assert result["refreshPositions"] == [1] and result["matchedReferences"] == 1
+            assert result["referencesOnly"] and not result["direnvInvoked"] and not result["vaultAccessed"]
+            assert primary.read_text() == contents
+            return result
+
+        digest = refresh("merge-plan")["selectionSha256"]
+        assert rc.read_bytes() == safe.encode()
+        assert refresh("merge", digest)["changed"]
+        updated = safe.replace(expected[fields[0]], moved[fields[0]])
+        assert rc.read_bytes() == updated.encode()
+        assert refresh("merge-check")["checked"]
+        blocked()
+        command(direnv, "allow", ".")
+        loaded = json.loads(command(direnv, "export", "json"))
+        assert {k:v for k,v in loaded.items() if k.startswith("DEMO_")} == moved
+        command(direnv, "deny", ".")
+        assert refresh("undo")["restored"]
+        assert rc.read_bytes() == safe.encode()
+        (project/"shipkey.json").write_bytes(old.read_bytes())
+        old.unlink()
+        primary.unlink()
+        if stage != "dev":
+            (project/"wrangler.toml").unlink()
         command(direnv, "deny", ".")
         # Explicitly denied files may be silently skipped with success.
         denied = command(direnv, "export", "json")
@@ -92,3 +147,4 @@ def test(stage):
 for stage in ["dev","test_2","prod"]:
     test(stage)
 print("Verified selected references, approval, changed-file blocking and denial in three isolated direnv projects.")
+print("Verified explicit .envrc migration, trust recheck and undo in three isolated direnv projects.")

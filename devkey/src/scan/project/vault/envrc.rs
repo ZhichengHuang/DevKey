@@ -4,7 +4,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 
-const FILE: &str = ".envrc";
+pub(super) const FILE: &str = ".envrc";
 const FAIL: &str = "Cannot verify .envrc. Check the selected fields, environment, 1Password inventory, expected digest and file safety. Existing files are never replaced.";
 
 fn exportable(name: &str) -> bool {

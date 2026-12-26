@@ -5,7 +5,7 @@ use crate::scan::project::vault::exchange::{COPY, Locations, inode, read};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, optional field or template selection and digest, shipkey.json and (for --refresh-refs) private shipkey.previous.json, 0600 file and separate 0700 recovery directory. Inspect both files before retrying.";
+const FAIL: &str = "Pull merge not confirmed. Check the exact target, unique fields, optional field or template selection and digest, shipkey.json and (for --refresh-refs) private shipkey.previous.json, 0600 file and separate 0700 recovery directory. For .envrc use --refresh-refs with every original export and --from PRIMARY. Inspect both files before retrying.";
 
 struct Change {
     bytes: Zeroizing<Vec<u8>>,
@@ -130,6 +130,11 @@ impl<'a> Selection<'a> {
                 previous.refs,
                 change.refreshed
             ]))?);
+        }
+        if file == envrc::FILE {
+            // The shell renderer is independent of the primary's quoting.
+            hash.update(b"devkey.pull.envrc.v1\0");
+            hash.update(Sha256::digest(change.bytes.as_slice()));
         }
         hash.update(expected.bytes.as_slice());
         Ok(format!("{:x}", hash.finalize()))
@@ -283,6 +288,43 @@ fn prepare(
     Ok(change)
 }
 
+// Never parse, splice or evaluate an existing shell program. Only a complete
+// canonical export list from the previous mapping can be exchanged.
+fn prepare_envrc(
+    source: &[u8],
+    env: &str,
+    expected: &Plan<'_>,
+    selected: &Selection<'_>,
+) -> Result<Change> {
+    let previous = selected.previous.as_ref().context(FAIL)?;
+    let old = plan(&previous.config, Backend::Op, env)?;
+    let original = envrc::script(&old, &selected.fields)?;
+    ensure!(source == original, FAIL);
+    let bytes = Zeroizing::new(envrc::script(expected, &selected.fields)?);
+    // Both renderers emit a fixed header then one row per selected field
+    // in key order. Preserve current inventory positions for sparse lists.
+    let before = std::str::from_utf8(&original)?.lines().skip(1);
+    let after = std::str::from_utf8(&bytes)?.lines().skip(1);
+    let mut refreshed = Vec::new();
+    let mut matched = 0;
+    for ((a, b), &index) in before.zip(after).zip(&selected.positions) {
+        if a == b {
+            matched += 1;
+        } else {
+            refreshed.push(index);
+        }
+    }
+    ensure!(refreshed.len() + matched == selected.fields.len(), FAIL);
+    Ok(Change {
+        bytes,
+        refreshed,
+        matched,
+        filled: vec![],
+        added: vec![],
+        conflicts: vec![],
+    })
+}
+
 fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Value, bool)> {
     let primary = target(env)?;
     let (config, backend) = active()?;
@@ -295,13 +337,14 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         [args @ .., flag] if !undo && !check && flag == "--shipkey-list" => (args, true),
         _ => (args, false),
     };
-    // ShipKey can also update an existing .dev.vars when the root has no
-    // Wrangler marker. Pin both roles explicitly. Never derive a second write
-    // from a primary merge or accept a caller-selected source path.
+    // An existing .dev.vars can follow a non-Worker primary. A generated
+    // .envrc can follow either kind. Never derive a second write implicitly.
     let (args, companion) = match args {
         [args @ .., flag, source] if flag == "--from" => {
             ensure!(
-                file == ".dev.vars" && primary.starts_with(".env.") && *source == primary,
+                *source == primary
+                    && (file == envrc::FILE
+                        || (file == ".dev.vars" && primary.starts_with(".env."))),
                 FAIL
             );
             (args, true)
@@ -346,6 +389,12 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         }
         _ => bail!(FAIL),
     };
+    if file == envrc::FILE {
+        ensure!(
+            selection.as_ref().is_some_and(|s| s.previous.is_some()),
+            FAIL
+        );
+    }
     let inventory = if undo || check {
         None
     } else {
@@ -401,7 +450,11 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         ensure!(input.mode == 0o600, FAIL);
         input.bytes
     };
-    let change = prepare(&original, &expected, selection.as_ref())?;
+    let change = if file == envrc::FILE {
+        prepare_envrc(&original, env, &expected, selection.as_ref().context(FAIL)?)?
+    } else {
+        prepare(&original, &expected, selection.as_ref())?
+    };
     let applicable = exact && change.conflicts.is_empty() && change.bytes != original;
     let digest = if let Some(s) = &selection
         && !check
@@ -432,6 +485,12 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
                 env,
                 config
             ]))?);
+            if file == envrc::FILE {
+                hash.update(serde_json::to_vec(&json!([
+                    "devkey.pull.envrc.recovery.v1",
+                    primary
+                ]))?);
+            }
             if let Some(s) = &selection {
                 if let Some(previous) = &s.previous {
                     hash.update(serde_json::to_vec(&json!([
@@ -482,6 +541,10 @@ fn process(action: &str, env: &str, file: &str, args: &[String]) -> Result<(Valu
         if let Some(digest) = digest {
             report["selectionSha256"] = json!(digest);
         }
+    }
+    if file == envrc::FILE {
+        report["referencesOnly"] = json!(true);
+        report["direnvInvoked"] = json!(false);
     }
     if companion {
         report["companionOf"] = json!(primary);

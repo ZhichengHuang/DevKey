@@ -320,7 +320,7 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 1. 在可信项目中保留更名前的配置副本 `shipkey.previous.json`，设为 0600。只用已核实的原配置，不能从待改文件猜测旧位置。当前映射放在 `shipkey.json`。两份配置必须属于同一项目、同为 1Password，且都有所有选中字段。不要提交旧配置、清单、计划、目标文件或备份。暂停自动加载环境文件的进程。
 2. 指定环境、实际目标和字段。使用当前配置的完整名称清单。选中字段若已经指向新位置会保持原样。其余必须精确匹配按旧配置生成的同环境、同字段引用。明文、陌生位置、空值或缺项都会阻止整批写入。旧引用中的引号和行内注释会保留，未加引号的引用更新时会加双引号。
 3. 按全部字段名 ASCII 升序从 1 编号，核对 selectedPositions、refreshPositions、matchedReferences 和 conflictPositions。只在 ready 为 true 且替换范围符合预期时使用 selectionSha256。摘要绑定新映射、所选旧映射、位置、目标、环境和清单格式，不能用于核实明文或未选字段的内容。
-4. 沿用上文的恢复目录要求。用同一组选定字段检查与撤销，保留两份配置。若改的是普通项目中已有的 .dev.vars，四步均需在选择及摘要参数后加 `--from PRIMARY`，每个文件独立使用一个恢复目录。计划和写入要求主文件的选中字段已更新。先核实主文件，再决定是否更新另一个文件。此流程不会修改 .envrc。
+4. 沿用上文的恢复目录要求。用同一组选定字段检查与撤销，保留两份配置。若改的是普通项目中已有的 .dev.vars，四步均需在选择及摘要参数后加 `--from PRIMARY`，每个文件独立使用一个恢复目录。计划和写入要求主文件的选中字段已更新。先核实主文件，再决定是否更新另一个文件。对主文件或 .dev.vars 的操作不会连带修改 .envrc。
 
 以下演练在私有临时目录中使用虚构名称，演示一次替换、一次保留和一次还原。真实项目需人工审核计划后再提交，分组文本清单无法验证库名。
 
@@ -346,6 +346,35 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
   grep -Fxq 'FIRST="op://Before/Old/demo-dev/FIRST"' "$file"
 )
 ```
+
+### 更新已生成的 .envrc 并撤销
+
+迁移 1Password 库或更名条目后，若项目仍从 .envrc 导出旧引用，请先[核对并更新主文件](#更新已有的-1password-引用)。下列步骤单独处理 .envrc，只适用于 DevKey 生成的静态引用。DevKey 不运行脚本、调用 direnv 或读取实际密钥。
+
+1. 停止使用旧环境的进程。检查 direnv 的自动信任设置，在原目录执行 `direnv deny` 并确认已卸载旧变量。已启动的进程可能仍持有旧值。
+2. 准备可信的 shipkey.previous.json、shipkey.json 和新配置对应的完整名称清单。下例的 names.txt 使用 ShipKey 分组文本，需另外核对库名。若改用 JSON 清单，去掉两条命令末尾的 `--shipkey-list`。主文件和 .envrc 均须为 0600 的普通文件。为 .envrc 准备独立的空恢复目录，使用项目外同一文件系统上的绝对路径和 0700 权限。
+3. 将 FIRST SECOND 换成 .envrc 的**全部导出字段**，包括位置没变的字段。四步均须指定 `--from` 和当前环境对应的主文件。例如普通 dev 项目用 .env.development.local，Wrangler 的 dev 项目用 .dev.vars。预览和写入都要求主文件的选中引用已匹配当前配置，.envrc 全文与旧配置生成结果逐字节一致。多一行注释、手写命令、额外字段或不同换行都会停止操作。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+file=.env.development.local
+"$helper" vault pull-merge-plan dev .envrc --refresh-refs FIRST SECOND --from "$file" --shipkey-list <names.txt
+```
+
+核对 ready、primaryChecked、refreshPositions 和 matchedReferences。字段编号沿用完整清单。只在符合预期时，将本次 .envrc 计划的 selectionSha256 填入 pin，将上述独立恢复目录填入 recovery。主文件的摘要和恢复目录不能复用。
+
+```sh
+"$helper" vault pull-merge dev .envrc "${recovery:?}" --refresh-refs FIRST SECOND --sha256 "${pin:?}" --from "$file" --shipkey-list <names.txt
+"$helper" vault pull-merge-check dev .envrc "$recovery" --refresh-refs FIRST SECOND --from "$file"
+```
+
+保留两份配置与恢复目录。检查和撤销会核对 .envrc 及其原件，primaryChecked 为 false，主文件可独立还原。若要撤销，先停用加载，再执行以下命令。
+
+```sh
+"$helper" vault pull-undo dev .envrc "${recovery:?}" --refresh-refs FIRST SECOND --from "$file"
+```
+
+两份文件没有共同事务。中途停止时先分别核实文件和备份，切勿直接重试。恢复到旧字节时，旧的 direnv 信任记录可能再次适用。每次变更后都要检查实际加载的两份文件，确认引用指向同一预期环境，再自行决定是否允许加载。
 
 ### 按模板补齐已有文件并撤销
 
@@ -465,7 +494,7 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 
 ### 独立复测
 
-[隔离测试](../checks/envrc.py)使用临时 HOME、项目和 direnv 信任记录，只允许与预设测试字节完全相同的文件。已用 direnv 2.38.2 在 dev、test_2、prod 检查未授权、加载后仅导出两个选中字段、内容改变后失效及明确拒绝。另用[上游对照](../checks/shipkey-pull.py)核对三个环境共 156 项变量名和引用路径，并检查已有自定义 .envrc 被保留。测试不执行上游生成的 shell 文件。
+[隔离测试](../checks/envrc.py)使用临时 HOME、项目和 direnv 信任记录，只允许与预设测试字节完全相同的文件。已用 direnv 2.38.2 在 dev、test_2、prod 检查未授权、加载后仅导出两个选中字段、内容改变后失效及明确拒绝。还会迁移其中一个字段，核对旧授权无法加载更新后的脚本、重新允许后两个字段的实际引用和独立撤销的结果。另用[上游对照](../checks/shipkey-pull.py)核对三个环境共 156 项变量名和引用路径，并检查已有自定义 .envrc 被保留。测试不执行上游生成的 shell 文件。
 
 ```sh
 python3 -I checks/envrc.py /absolute/path/to/devkey /absolute/path/to/direnv

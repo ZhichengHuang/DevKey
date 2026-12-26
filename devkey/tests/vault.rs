@@ -3334,3 +3334,165 @@ fn pull_refresh_replaces_only_the_prior_assignment_and_binds_both_mappings() {
     assert_eq!(fs::read_to_string(&target).unwrap(), original);
     assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
 }
+
+const RC_BEFORE: &str = "# DevKey references only. Review before direnv allow.\nexport KEY_NAME='op://Previous Vault/Sample Test API/sample-app-dev/KEY_NAME'\n";
+const RC_PRIMARY: &str =
+    "LOCAL=CANARY\nKEY_NAME=\"op://Demo Vault/Sample Test API/sample-app-dev/KEY_NAME\"\n";
+const RC_PLAN: &[&str] = &[
+    "pull-merge-plan",
+    "dev",
+    ".envrc",
+    "--refresh-refs",
+    "KEY_NAME",
+    "--from",
+    MERGE_FILE,
+    "--shipkey-list",
+];
+
+fn refresh_project() -> (Project, Project) {
+    let (project, recovery) = merge_project(RC_PRIMARY);
+    let mut previous = sample();
+    previous["vault"] = json!("Previous Vault");
+    for (name, bytes) in [
+        (
+            "shipkey.previous.json",
+            serde_json::to_vec(&previous).unwrap(),
+        ),
+        (".envrc", RC_BEFORE.as_bytes().to_vec()),
+    ] {
+        let file = project.0.join(name);
+        fs::write(&file, bytes).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    (project, recovery)
+}
+
+#[test]
+fn pull_refresh_envrc_only_exchanges_the_exact_old_script_after_primary_review() {
+    use std::os::unix::fs::MetadataExt;
+    let (p, r) = refresh_project();
+    let dir = r.0.to_str().unwrap();
+    let rc = p.0.join(".envrc");
+    let inode = fs::metadata(&rc).unwrap().ino();
+    let primary = p.0.join(MERGE_FILE);
+    let data = MERGE_LIST.as_bytes();
+    let plan: Value = serde_json::from_slice(&p.run(RC_PLAN, data, true).stdout).unwrap();
+    assert_eq!(plan["refreshPositions"], json!([2]));
+    assert_eq!(plan["companionOf"], MERGE_FILE);
+    assert_eq!(plan["primaryChecked"], true);
+    assert_eq!(plan["direnvInvoked"], false);
+    assert_eq!(plan["changed"], false);
+    let pin = plan["selectionSha256"].as_str().unwrap();
+    let mut write = [
+        "pull-merge",
+        "dev",
+        ".envrc",
+        dir,
+        "--refresh-refs",
+        "KEY_NAME",
+        "--sha256",
+        pin,
+        "--from",
+        MERGE_FILE,
+        "--shipkey-list",
+    ];
+    for changed in [
+        RC_BEFORE.replace("Previous Vault", "Unrelated Vault"),
+        RC_BEFORE.replace("-dev/", "-prod/"),
+        format!("{RC_BEFORE}# local comment\n"),
+        format!("{RC_BEFORE}touch CANARY\n"),
+        RC_BEFORE.replace("KEY_NAME=", "A_CANARY="),
+    ] {
+        fs::write(&rc, &changed).unwrap();
+        p.run(&write, data, false);
+        assert_eq!(fs::read_to_string(&rc).unwrap(), changed);
+        assert!(!p.0.join("CANARY").exists());
+    }
+    fs::write(&rc, RC_BEFORE).unwrap();
+    fs::write(&primary, RC_PRIMARY.replace("Demo Vault", "Previous Vault")).unwrap();
+    p.run(&write, data, false);
+    fs::write(&primary, RC_PRIMARY).unwrap();
+    let mut wrong = write;
+    wrong[7] = "invalid";
+    p.run(&wrong, data, false);
+    fs::write(p.0.join("wrangler.toml"), "").unwrap();
+    write[9] = ".dev.vars";
+    fs::rename(&primary, p.0.join(".dev.vars")).unwrap();
+    p.run(&write, data, false);
+    fs::remove_file(p.0.join("wrangler.toml")).unwrap();
+    fs::rename(p.0.join(".dev.vars"), &primary).unwrap();
+    write[9] = MERGE_FILE;
+    assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(&rc).unwrap(), RC_BEFORE);
+    p.run(&write, data, true);
+    let after = RC_BEFORE.replace("Previous Vault", "Demo Vault");
+    assert_eq!(fs::read_to_string(&rc).unwrap(), after);
+    assert_eq!(fs::read_to_string(&primary).unwrap(), RC_PRIMARY);
+    let mut verify = [
+        "pull-merge-check",
+        "dev",
+        ".envrc",
+        dir,
+        "--refresh-refs",
+        "KEY_NAME",
+        "--from",
+        MERGE_FILE,
+    ];
+    fs::remove_file(&primary).unwrap();
+    assert_eq!(p.check(&verify)["checked"], true);
+    verify[0] = "pull-undo";
+    fs::write(p.0.join("wrangler.toml"), "").unwrap();
+    verify[7] = ".dev.vars";
+    p.refuses(&verify);
+    fs::remove_file(p.0.join("wrangler.toml")).unwrap();
+    verify[7] = MERGE_FILE;
+    fs::write(&rc, format!("{after}# local edits\n")).unwrap();
+    p.refuses(&verify);
+    fs::write(&rc, after).unwrap();
+    let report = p.check(&verify);
+    assert_eq!(report["restored"], true);
+    assert_eq!(report["primaryChecked"], false);
+    assert_eq!(fs::metadata(&rc).unwrap().ino(), inode);
+    assert_eq!(fs::read_to_string(&rc).unwrap(), RC_BEFORE);
+    assert!(!primary.exists());
+    p.refuses(&verify);
+}
+
+#[test]
+fn pull_refresh_envrc_rejects_implicit_modes_extra_exports_and_unsafe_files() {
+    let (p, _r) = refresh_project();
+    let data = MERGE_LIST.as_bytes();
+    let rc = p.0.join(".envrc");
+    for args in [
+        vec!["--fields", "KEY_NAME", "--from", MERGE_FILE],
+        vec!["--from", MERGE_FILE],
+        vec!["--refresh-refs", "KEY_NAME"],
+        vec!["--refresh-refs", "KEY_NAME", "--from", ".dev.vars"],
+        vec![
+            "--refresh-refs",
+            "KEY_NAME",
+            "KEY_NAME",
+            "--from",
+            MERGE_FILE,
+        ],
+    ] {
+        let mut plan = RC_PLAN[..3].to_vec();
+        plan.extend(args);
+        plan.push("--shipkey-list");
+        p.run(&plan, data, false);
+    }
+    let extra = RC_BEFORE.replace("export KEY_NAME", "export A_CANARY='op://Previous Vault/Sample Test API/sample-app-dev/A_CANARY'\nexport KEY_NAME");
+    fs::write(&rc, extra).unwrap();
+    p.run(RC_PLAN, data, false);
+    fs::write(&rc, RC_BEFORE).unwrap();
+    fs::set_permissions(&rc, fs::Permissions::from_mode(0o644)).unwrap();
+    p.run(RC_PLAN, data, false);
+    fs::set_permissions(&rc, fs::Permissions::from_mode(0o600)).unwrap();
+    let backup = p.0.join("linked");
+    fs::hard_link(&rc, &backup).unwrap();
+    p.run(RC_PLAN, data, false);
+    fs::remove_file(&rc).unwrap();
+    symlink(&backup, &rc).unwrap();
+    p.run(RC_PLAN, data, false);
+    assert_eq!(fs::read_to_string(backup).unwrap(), RC_BEFORE);
+}

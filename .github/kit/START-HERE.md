@@ -474,6 +474,8 @@ Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的�
 
 迁移 1Password 库或更名条目时，可按 source/docs/vault-review.md 的「更新已有的 1Password 引用」操作。保留可信的 shipkey.previous.json 和当前配置，使用 --refresh-refs 逐个指定字段。先核对 refreshPositions 和摘要，使用独立恢复目录。未识别的旧值、明文或缺项会阻止更新。
 
+主文件更新后，若 DevKey 生成的 .envrc 仍指向旧位置，先停用 direnv，再按 source/docs/vault-review.md 的「更新已生成的 .envrc 并撤销」单独操作。指定全部导出字段和 `--from` 主文件，使用新的计划摘要及恢复目录。手写脚本不会被替换，更新和撤销都需要本人重新核对加载状态。
+
 只需补齐已有环境文件的部分字段时，按 source/docs/vault-review.md 中「按模板补齐已有文件并撤销」操作。四步都指定同一个空白模板，确认 selectedPositions、填写和追加位置，写入时传入原计划的 selectionSha256。省略模板参数会选择全量合并。恢复目录会保留整个文件，务必放在项目外的私有位置。
 
 保留自己的 .envrc 时，按 source/docs/vault-review.md 中的「只准备指定字段的主文件」示例使用 `--no-envrc`。已有文件可用 `pull-merge-plan --fields` 选择字段，核对 selectionSha256 后再合并。撤销需要原字段集合和独立私有恢复目录。备份可能包含其他本地值，切勿上传。
