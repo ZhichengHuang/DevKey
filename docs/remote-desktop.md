@@ -293,6 +293,44 @@ A 上的 Codex 通过屏幕共享测试 B 时，可在测试暂停后用 [wait-p
 
 [两端连接速度不同时](../integrations/ui-checkpoints/README.md#两台-mac-连接速度不同时)，先连上的一端会持续复查。首组读数中至少一端仍需明确锁屏。若机主在等待连接期间已经解锁，可能收到 noInitialLock，此时仍需本人确认。local 对应 A，second 对应 B。先停用自动输入和录制，由机主[连接原桌面并完成认证](#连接并解锁)。两端连续至少两秒未见锁屏后会显示 reviewRequired。最多等待 120 秒，不会解锁、操作共享窗口或恢复测试。若曾重锁、切换用户或断线，按工具包指引核对。若关心打包签名，另查[独立签名钥匙串](apple.md#一次排查锁屏和打包中断)。
 
+### 用 Codex 同时等候两台 Mac
+
+当 A 上的 Codex 通过屏幕共享操作 B，发现任一端锁屏后，可让 A 在同一次调用里等候两端。先停止两端的自动输入、截图、录屏和排队任务，保留最后一次已核实的操作。本人可在等候期间从 iPhone [连回原桌面](#连接并解锁)。启动 DevKey 的等候不会自动暂停其他进程，也不会替你认证。
+
+**准备工作**
+
+1. 下载并核对 [Apple Silicon 工具包](../.github/kit/MAC-TOOLS.md)，将同一版本的 devkey-ui-rehearse 和 devkey-lock-check 放在 A 上自己控制的固定目录。B 也要有相同版本的 devkey-lock-check。均使用测试用户，不用 sudo。
+2. 双机模式仅适合已有[受限私网连接](#可选地从-a-查询-b)的环境。先按[双机演练](../integrations/ui-checkpoints/README.md#先用空步骤演练)在两台机器旁测试。A 使用固定 SSH 别名 devkey-ui-b，B 必须在服务端限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。此处需要 screen-watch，不兼容仅 screen-only 的专用连接。核实配置、远端用户和主机指纹，勿为接入扩大权限。SSH 无法观测原控制台时，单独在 B 本地操作。
+3. 将以下配置合并到 A 的 ~/.codex/config.toml，按实际情况替换 command。若只在一台机器上运行测试，改用 `args = ["mcp-wait-local"]`，无需 SSH 或第二台机器。重开 Codex，使用 `codex mcp list` 核实范围。
+
+```toml
+[mcp_servers.devkey_ui]
+command = "/Users/you/Tools/DevKey/devkey-ui-rehearse"
+args = ["mcp-wait-pair"]
+tool_timeout_sec = 135
+```
+
+启动和列出工具不会建立观察连接。调用时才会启动同目录的观察程序，双机模式还会运行固定的 /usr/bin/ssh。该子进程清空继承的环境，仅在已有 SSH_AUTH_SOCK 时保留它。远端 SSH 配置和用户访问权须单独管理。工具不接收主机、任意命令、文件路径、密码或公钥指纹参数。
+
+**调用示例**
+
+插件 0.26.0 及以上可在本人控制的 Codex 会话中输入以下请求。
+
+> $devkey:devkey 已暂停两台 Mac 的输入、截图和录制。只用已配置的 devkey_ui 同时等候两台 Mac，报告哪端见过锁屏和是否需要人工复核。不要恢复操作。
+
+也可明确要求只调用一次 `wait_for_ui_review`。双机参数为 `{"scope":"pair"}`，本机参数为 `{"scope":"local"}`，必须与启动配置一致。一次有效调用会用掉当前 MCP 连接的等候机会，包括启动失败、中断或取消。另一次测试需本人复核后新建连接，禁止自动重连。新连接无法证明等候前的原会话没有发生变化。
+
+| 返回事件 | 处理方式 |
+| --- | --- |
+| reviewRequired | 两端或单机在原观察连接上连续至少两秒未见锁屏。请本人核对原用户、共享窗口、焦点、上一步效果及现有授权。先做只读断言，不能重放或自动继续。 |
+| noInitialLock | 首组完整读数未见当前锁屏。可能已经解锁，也可能无法获得可靠信号，保持暂停。 |
+| observerFailed、interrupted、timeout | 任一端丢失、读数异常、采样间隔过长或总计达到 120 秒。检查两端，不回退单机。 |
+| 拒绝、取消或缺少结果 | 保持暂停，检查配置和连接。不要从工具退出或连接断开推断已解锁。 |
+
+有完整的初始锁屏记录时，initial 反映等候开始时的联合读数，lockObserved 汇总本轮完整读数中各端是否曾见锁屏，包含短暂重锁。local 指运行 Codex 的机器，second 指第二台，单机时为 null。两项都不是当前登录状态。结果可进入对话记录。工具不返回用户名、会话编号、桌面内容或凭据。uiTested 和 resumeAllowed 始终为 false。
+
+**真机验收**　分别演练仅锁 A、仅锁 B、先后解锁、短暂重锁、切换桌面用户、中途断开 B 的观察连接、等候期间取消。断开屏幕共享不一定中断 SSH，需另行检查实际窗口。核实一次调用只用一组观察连接，期间没有自动输入或录制。停用时删除 devkey_ui 配置并重启 Codex，另行撤销不再需要的远程访问。
+
 ### 中断时如何操作
 
 1. 停止两端的自动点击、输入、截图和录屏，保存最后一步确认结果。分别在 devkey_screen_a 和 devkey_screen_b 上调用 get_screen_status。核对连接名，A 的读数无法证明 B 可用。

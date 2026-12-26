@@ -63,13 +63,15 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair step-local step-pair guard-local guard-pair guard-review-local guard-review-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'guard-pair'
 "$demo" --help | grep -Fq 'guard-review-pair'
 "$demo" --help | grep -Fq 'watch-pair'
 "$demo" --help | grep -Fq 'follow-pair'
+"$demo" --help | grep -Fq 'mcp-wait-pair'
+python3 -I .github/kit/check-ui-review.py "$demo"
 python3 -I .github/kit/check-ui-wait.py "$demo"
 status=0
 "$demo" local > "$log" 2>&1 || status=$?

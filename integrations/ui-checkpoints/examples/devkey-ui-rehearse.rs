@@ -1,5 +1,8 @@
 //! A dry run, with no UI access. The optional second observer must already
 //! be a dedicated, independently authenticated screen-watch transport.
+#[path = "support/ui_mcp.rs"]
+mod ui_mcp;
+
 use devkey_ui_checkpoints::{
     FollowEvent, MonitoredError, MonitoredReview, Observer, Reason, Run, StepError, StepPhase,
     StepReview, WaitError, WatchEnd, follow_until_review, wait_for_review, watch_for_interruption,
@@ -332,6 +335,8 @@ enum Mode {
 async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (pair, mode) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
+        (Some("mcp-wait-local"), None) => return ui_mcp::run(false).await,
+        (Some("mcp-wait-pair"), None) => return ui_mcp::run(true).await,
         (Some("local"), None) => (false, Mode::Rehearse),
         (Some("guard-local"), None) => (false, Mode::Guard(false)),
         (Some("guard-pair"), None) => (true, Mode::Guard(false)),
@@ -359,6 +364,8 @@ async fn main() -> ExitCode {
 ./devkey-ui-rehearse step-local  本机空步骤演练，遇到锁屏保留原连接等待人工复核
 ./devkey-ui-rehearse step-pair   双机空步骤演练，区分动作前 before 和动作后 after，后者不得重放
 step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。不能自动继续。
+./devkey-ui-rehearse mcp-wait-local  Codex 只读等候本机，每条连接限一次
+./devkey-ui-rehearse mcp-wait-pair   Codex 只读等候两台 Mac，调用时才连接 devkey-ui-b
 ./devkey-ui-rehearse wait-local  仅等待本机
 ./devkey-ui-rehearse wait-pair   同时等待本机与 devkey-ui-b
 至少一端需明确锁屏。最多等 120 秒，reviewRequired 仅提示本人复核原桌面。

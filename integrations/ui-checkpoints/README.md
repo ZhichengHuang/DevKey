@@ -17,7 +17,7 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-只有 pair、step-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 mcp-wait-pair、pair、step-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
 ### 两台 Mac 连接速度不同时
 
@@ -196,6 +196,10 @@ Rust 程序可直接使用 `follow_until_review`。回调需迅速返回，向�
 在 Rust 测试调度程序里可独立调用 `wait_for_review(local, second, changed).await`。传入新的 Observer，changed 是只接收 Signals 的短回调，用于显示进度。该函数消耗连接，成功时返回 `Ok(())`，不保留上一次的动作。回调不应阻塞、执行测试或控制桌面。
 
 **两台真机验收**　在两台机器旁先用空步骤演练。只锁 B，在 A 启动 wait-pair，确认 second 为 locked 后正常解锁 B。再测试只锁 A、先后解锁两端、稳定期内重新锁屏和中途断开 B 的观察连接。若需要预留锁屏时间，可在 A 的测试终端先执行 `sleep 15 && ./devkey-ui-rehearse wait-pair` 再手动锁屏。只记录脱敏事件和退出码。屏幕共享断开未必改变锁屏信号，另行检查窗口。
+
+## 在 Codex 中等候
+
+按[单机与双机配置说明](../../docs/remote-desktop.md#用-codex-同时等候两台-mac)为 devkey_ui 选择 mcp-wait-local 或 mcp-wait-pair。两者只提供 wait_for_ui_review，调用时才启动观察进程。每条 MCP 连接最多一次有效调用，复用 wait_for_review 的原会话检查与共同期限。工具不连接已有的 Run，不观察调用前的空档，不会返回可继续执行的 Run。可在源码根目录用 .github/kit/check-ui-review.py 验证模拟进程，指定 --codex 可验证本机 Codex 客户端。
 
 ## 嵌入测试程序
 

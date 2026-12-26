@@ -138,6 +138,7 @@ grep -Fxq 'test requests::archived_request_checker ... ok' "$RUNNER_TEMP/checker
 python3 -I .github/kit/check-xcode.py "$check/devkey-xcode-check"
 python3 -I .github/kit/check-lock-tool.py "$check/devkey-lock-check" --runner-status
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" bash .github/kit/check-ui-checkpoints.sh "$check/devkey-lock-check"
+PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-ui-review.py "$check/devkey-ui-rehearse" --codex
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check"
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --screen-only
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --screen-watch

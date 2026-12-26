@@ -81,6 +81,12 @@ tool_timeout_sec = 315
 
 双机模式 pair 需要预先核对本人管理的受限 SSH 别名 devkey-ui-b 和 B 上固定的 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch` 命令。先看完整预览包的 source/integrations/ui-checkpoints/README.md。未配置请继续在两端各自使用 local。
 
+### 让 Codex 一次等候两台 Mac
+
+在已暂停自动输入与录制后，可选用 devkey-ui-rehearse 的 mcp-wait-pair。需要前述受限连接。将 ~/.codex/config.toml 中独立的 [mcp_servers.devkey_ui] 配置为该程序的绝对路径，args 为 `["mcp-wait-pair"]`，tool_timeout_sec 为 135。只查本机使用 `["mcp-wait-local"]`，不连接 SSH。
+
+重开 Codex。双机用 `{"scope":"pair"}`，单机用 `{"scope":"local"}` 调用 wait_for_ui_review。每条连接一次。本人通过系统认证后，reviewRequired 才提示人工核对原桌面。其他结果或无结果均保持暂停。本人需独立核实原窗口和最后一次操作。完整配置及停用步骤见预览包 source/docs/remote-desktop.md。
+
 ### 等待期间锁屏即取消
 
 在工具目录运行 `./devkey-ui-rehearse guard-local`。已核实上面的专用连接时，可在 A 运行 `./devkey-ui-rehearse guard-pair`。首次保持桌面可见，预期十秒空等待后输出 guardComplete。再运行一次，看到 guardStarted 时在任一端锁屏，预期 lockObserved、阶段 during、退出码 2。失联或中断返回 3。出错或没有结束记录时不能重放。此命令只演练本次等待，无法停止外部进程。Rust 项目接入 Run::step_monitored 的条件见 source/integrations/ui-checkpoints/README.md。

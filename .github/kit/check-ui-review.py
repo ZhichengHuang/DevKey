@@ -1,0 +1,157 @@
+"""Use synthetic local observers and an isolated Codex. No real SSH, desktop or model."""
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+assert __debug__
+signal.alarm(90)
+program = Path(sys.argv[1]).resolve(strict=True)
+codex = "--codex" in sys.argv[2:]
+fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
+source = Path(__file__).with_name("check-ui-wait.py").read_text()
+name = "wait_for_ui_review"
+
+
+def helper(directory, case):
+    (directory / "case").write_text(case)
+    tool = directory / "devkey-lock-check"
+    tool.write_text(f"#!{sys.executable} -I\n" + source)
+    tool.chmod(0o700)
+
+
+def pair_test():
+    with fixture() as root:
+        for case in ["stable", "gap", "late", "bad", "clear"]:
+            (root / case).mkdir()
+            helper(root / case, case)
+        test = "ui_mcp::pair_review_uses_both_original_pipes_or_stops"
+        result = subprocess.run(["cargo", "test", "--locked", "--offline", "--manifest-path",
+                                 "integrations/ui-checkpoints/Cargo.toml", "--example",
+                                 "devkey-ui-rehearse", "--", "--ignored", "--exact", test],
+                                env={**os.environ, "DEVKEY_UI_FIXTURE": str(root)}, timeout=65,
+                                check=True, text=True, stdout=subprocess.PIPE)
+        assert f"test {test} ... ok" in result.stdout
+    print("Verified joint MCP wait, transient second lock, missing coverage and bad peer with two synthetic processes.")
+
+
+def check(root, case):
+    tool = root / program.name
+    shutil.copyfile(program, tool)
+    tool.chmod(0o700)
+    helper(root, case)
+    home = root / "codex"
+    home.mkdir(mode=0o700)
+    env = dict(HOME=str(root), PATH=os.environ["PATH"], CODEX_HOME=str(home),
+               DEVKEY_WAIT_CANARY="private", NO_COLOR="1")
+    command = [tool, "mcp-wait-local"]
+    if codex:
+        (home / "config.toml").write_text(f'''model_provider = "devkey-test"
+[model_providers.devkey-test]
+name = "No model requests"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+supports_websockets = false
+
+[mcp_servers.devkey_ui]
+command = {json.dumps(str(tool))}
+args = ["mcp-wait-local"]
+tool_timeout_sec = 135
+''')
+        command = ["codex", "app-server", "--stdio"]
+    with subprocess.Popen(command, cwd=root, env=env, text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as proc:
+        def rpc(i, method, params, *, send_only=False, duplicate=False):
+            msg = dict(method=method, params=params)
+            if not codex:
+                msg["jsonrpc"] = "2.0"
+            if i is not None:
+                msg["id"] = i
+            line = json.dumps(msg)
+            if duplicate:
+                line = line.replace('"scope": "local"', '"scope":"pair","scope":"local"')
+            print(line, file=proc.stdin, flush=True)
+            if i is None or send_only:
+                return
+            for line in proc.stdout:
+                reply = json.loads(line)
+                if not codex:
+                    assert reply.get("id") == i, reply
+                if reply.get("id") == i and "method" not in reply:
+                    assert "error" not in reply and "PRIVATE" not in line, method
+                    return reply["result"]
+            raise RuntimeError(method)
+
+        def call(i, args, **kw):
+            if codex:
+                return rpc(i, "mcpServer/tool/call", dict(threadId=thread, server="devkey_ui",
+                                                          tool=name, arguments=args))
+            return rpc(i, "tools/call", dict(name=name, arguments=args), **kw)
+
+        try:
+            args = {"scope": "local"}
+            info = dict(name="devkey_test", version="0.1.0")
+            if codex:
+                rpc(1, "initialize", dict(clientInfo=info, capabilities={"experimentalApi": True}))
+                rpc(None, "initialized", {})
+                status = rpc(2, "mcpServerStatus/list", dict(serverName="devkey_ui", detail="toolsAndAuthOnly"))
+                tools = next(s for s in status["data"] if s["name"] == "devkey_ui")["tools"]
+                thread = rpc(3, "thread/start", dict(ephemeral=True, cwd=str(root), sandbox="read-only",
+                                                      approvalPolicy="never"))["thread"]["id"]
+            else:
+                rpc(1, "initialize", dict(clientInfo=info, protocolVersion="2025-06-18", capabilities={}))
+                assert call(2, args)["isError"]
+                rpc(None, "notifications/initialized", {})
+                tools = {t["name"]: t for t in rpc(3, "tools/list", {})["tools"]}
+                assert call(4, args, duplicate=True)["isError"]
+            assert set(tools) == {name}
+            schema = tools[name]["inputSchema"]
+            assert schema["properties"]["scope"]["enum"] == ["local"]
+            assert schema["required"] == ["scope"] and schema["additionalProperties"] is False
+            assert tools[name]["annotations"]["readOnlyHint"] is True
+            for i, bad in enumerate([{}, {"scope": "pair"}, dict(args, command="PRIVATE"),
+                                     dict(args, host="PRIVATE"), dict(args, seconds=600)], 5):
+                assert call(i, bad)["isError"]
+            assert not (root / "started").exists()
+            if case == "cancel":
+                call(11, args, send_only=True)
+                for _ in range(100):
+                    if (root / "started").exists():
+                        break
+                    time.sleep(.01)
+                assert (root / "started").exists()
+                assert call(12, args)["isError"]
+                rpc(None, "notifications/cancelled", {"requestId": 11})
+                assert rpc(13, "ping", {}) == {}
+                assert call(14, args)["isError"]
+                time.sleep(2.2)
+                assert rpc(15, "ping", {}) == {}
+                return
+            result = call(11, args)
+            data = json.loads(result["content"][0]["text"])
+            assert not result.get("isError")
+            assert data == dict(event="reviewRequired", scope="local", uiTested=False, resumeAllowed=False,
+                                initial=dict(local="locked", second=None),
+                                lockObserved=dict(local=True, second=None))
+            assert call(12, args)["isError"]
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+if not codex:
+    pair_test()
+    with fixture() as root:
+        check(root, "cancel")
+with fixture() as root:
+    check(root, "stable")
+print("Verified one-shot UI review, scope and argument restrictions via", "Codex" if codex else "stdio")

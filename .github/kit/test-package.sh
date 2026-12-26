@@ -1145,6 +1145,7 @@ PYTHON
   python3 -I .github/kit/check-lock-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
   cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --example devkey-ui-rehearse
   bash .github/kit/check-ui-checkpoints.sh "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
+  python3 -I .github/kit/check-ui-review.py "$CARGO_TARGET_DIR/debug/examples/devkey-ui-rehearse" --codex
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --signing-policy
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --signing-review

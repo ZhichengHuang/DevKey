@@ -55,6 +55,12 @@ def serve():
                 print("INVALID_PRIVATE_REPLY", flush=True)
                 return
             observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
+            if case == "late":
+                observed = count == 3
+            if case == "cancel":
+                Path(__file__).with_name("started").touch(exist_ok=False)
+                time.sleep(10)
+                return
             if case.startswith("guard-"):
                 locked = (count, case) in {(1, "guard-before"), (3, "guard-lock")}
                 observed = count == 2 and case == "guard-past"

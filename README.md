@@ -32,6 +32,8 @@ iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphon
 
 如果担心解锁后重复点击，先用 [step-local 或 step-pair](integrations/ui-checkpoints/README.md#区分动作前和动作后的锁屏) 演练。Rust 接口 `Run::step_with_review` 在锁屏后保留原观察连接，区分动作尚未开始和动作已返回成功但效果待核实两种情况。
 
+暂停输入和录制后，可让 [Codex 一次等候两台 Mac](docs/remote-desktop.md#用-codex-同时等候两台-mac)。双机模式须预先核实专用连接。本人完成认证后，Codex 可报告哪端见过锁屏并提示复核原窗口，不能自动恢复测试。
+
 Rust UI 测试可在[锁屏时取消异步等待](integrations/ui-checkpoints/README.md#锁屏时取消异步等待)，用 `guard-local` 或 `guard-pair` 演练十秒可取消的等待。需要在取消后等候本人认证时，可用 [guard-review-local 或 guard-review-pair](integrations/ui-checkpoints/README.md#取消等待后复核原桌面) 保留原观察连接。
 
 Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/README.md)。在每个短操作前后核对锁屏和连接，出错就停止后续步骤。先用 Apple Silicon 工具包中的 `./devkey-ui-rehearse local` 演练，不发送输入。其他测试程序可提前启动 [watch-pair 接收双机锁屏通知](integrations/ui-checkpoints/README.md#提前观察两台-mac-的锁屏中断)，由测试端停止后续操作。测试暂停后，可用 [wait-pair 同时等候两台 Mac](integrations/ui-checkpoints/README.md#暂停后同时等候两台-mac)，由本人认证并核实原窗口。
@@ -84,7 +86,7 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 打包被独立签名钥匙串锁定打断时，可[让 Codex 等候本人解锁](docs/apple.md#等待独立签名钥匙串解锁)，无需反复查询。桌面锁屏请另按[远程连接步骤](docs/remote-desktop.md#连接并解锁)进入原会话。
 
-插件 0.25.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
+插件 0.26.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
 
 在独立部署的账号页，iPhone 切到后台丢失回执时，可在原登录下[找回未领取的模型列表授权](deploy/grant/README.md#找回未领取的模型列表授权)，逐笔核对并确认撤回。也可以单独[找回未领取的计费批准](deploy/grant/REVIEWED.md#找回未领取的计费批准)。已被客户端领取的令牌或计费申请不能在这里撤销。
 
