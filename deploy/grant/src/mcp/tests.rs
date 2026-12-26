@@ -447,7 +447,7 @@ fn review_link_requires_this_submission_and_does_not_spend_the_request_guard() {
     let id = format!("cg-{}", B64.encode([1; 32]));
     for allow in [false, true] {
         let mut session = f.session(allow);
-        let advertised = tools(allow, false, false, false, false);
+        let advertised = tools(allow, false, false, false, false, false);
         let status = advertised["tools"]
             .as_array()
             .unwrap()
@@ -758,4 +758,223 @@ pub(crate) fn fixture_gateway(dir: &Path, pin: &str, http: read::Transport) {
     assert!(session.call(&check).is_err());
     assert!(!dir.join("catalog-request.json").exists());
     println!("Verified pinned gateway-only MCP against packaged Worker.");
+}
+
+fn probe_request(s: &mut Session<'_>) -> Value {
+    let info = s.call(&json!({"name":"get_deployment"})).unwrap();
+    assert_eq!(info["enrollmentChecked"], false);
+    assert!(grants::id(info["probeGuard"].as_str().unwrap()));
+    json!({"name":"check_enrollment","arguments":{"probeGuard":info["probeGuard"]}})
+}
+
+#[test]
+fn enrollment_probe_is_explicit_pinned_and_spent_before_io() {
+    let f = Temp::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut disabled = f.session(true);
+    let status = json!({"name":"get_status"});
+    assert!(
+        disabled
+            .call(&json!({"name":"get_deployment"}))
+            .unwrap()
+            .get("probeGuard")
+            .is_none()
+    );
+    assert!(disabled.call(&json!({"name":"check_enrollment"})).is_err());
+    for i in 0..8 {
+        let mut s = f.session(true);
+        s.probe = Some(probe::Gate::default());
+        s.http.loopback = Some(listener.local_addr().unwrap());
+        let mut params = probe_request(&mut s);
+        assert_eq!(params, probe_request(&mut s));
+        let valid = params.clone();
+        let state = s.call(&status).unwrap();
+        assert_eq!(state["probeFresh"], false);
+        assert!(state.get("requestGuard").is_none());
+        let probe::Channel::Offered(guard) = &mut s.probe.as_mut().unwrap().channel else {
+            panic!()
+        };
+        match i {
+            0 => params["arguments"]["profile"] = json!("wrong"),
+            1 => params["arguments"]["probeGuard"] = json!("foreign"),
+            2 => params["arguments"] = json!({}),
+            3 => params["site"] = json!("https://untrusted.example.org"),
+            4 => guard.created -= Duration::from_secs(61),
+            5 => guard.wall_time += Duration::from_secs(61),
+            6 => guard.prior["environment"] = json!("other"),
+            _ => s.pin = "invalid",
+        }
+        assert!(s.call(&params).is_err());
+        s.pin = &f.1;
+        assert!(s.call(&valid).is_err());
+        assert!(
+            s.call(&json!({"name":"get_deployment"}))
+                .unwrap()
+                .get("probeGuard")
+                .is_none()
+        );
+        assert!(s.call(&status).unwrap().get("requestGuard").is_none());
+        assert!(s.call(&request(&mut disabled)).is_err());
+        f.no_request();
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn enrollment_expiry_blocks_a_previously_issued_request_guard() {
+    let f = Temp::new();
+    for monotonic in [true, false] {
+        let mut s = f.session(true);
+        s.probe = Some(probe::Gate::default());
+        let _ = probe_request(&mut s);
+        let gate = s.probe.as_mut().unwrap();
+        let accepted = gate.take().unwrap();
+        gate.channel = probe::Channel::Confirmed(accepted);
+        let submission = request(&mut s);
+        let probe::Channel::Confirmed(g) = &mut s.probe.as_mut().unwrap().channel else {
+            panic!()
+        };
+        if monotonic {
+            g.created -= Duration::from_secs(61)
+        } else {
+            g.wall_time += Duration::from_secs(61)
+        };
+        assert!(s.call(&submission).is_err());
+        let state = s.call(&json!({"name":"get_status"})).unwrap();
+        assert_eq!(state["probeFresh"], false);
+        assert!(state.get("requestGuard").is_none());
+        f.no_request();
+    }
+}
+
+// Runs against the real packaged account and gateway Workers with an
+// isolated D1 fixture. The signed device was just enrolled by invitation.
+pub(crate) fn fixture_probe(profile: &Profile, pin: &str, http: read::Transport) -> Value {
+    assert!(http.loopback.is_some());
+    let f = Temp::new();
+    fs::write(
+        f.0.join("client.json"),
+        serde_json::to_vec(profile).unwrap(),
+    )
+    .unwrap();
+    let mut s = Session::new(&f.0, pin, true, false, http);
+    s.probe = Some(probe::Gate::default());
+    let status = json!({"name":"get_status"});
+    let initial = s.call(&status).unwrap();
+    assert_eq!(initial["probeFresh"], false);
+    assert!(initial.get("requestGuard").is_none());
+    let params = probe_request(&mut s);
+    let rpc = json!({"jsonrpc":"2.0","method":"tools/call","id":33,"params":params});
+    let response = s.handle(rpc.clone(), &mut 2).unwrap();
+    assert_eq!(response["result"]["isError"], false);
+    let report = response["result"]["structuredContent"].clone();
+    let after = s.call(&status).unwrap();
+    assert_eq!(after["probeFresh"], true);
+    assert!(grants::id(after["requestGuard"].as_str().unwrap()));
+    assert_eq!(s.handle(rpc, &mut 2).unwrap()["result"]["isError"], true);
+    f.no_request();
+    println!("Verified signed MCP enrollment check before offering a grant, without submitting.");
+    report
+}
+
+#[test]
+fn enrollment_requires_matching_account_then_gateway_before_one_submission() {
+    use std::{io::BufReader, net::TcpListener};
+    // Simulate an account refusal, a replayed reply, a bad gateway and a
+    // valid ordered exchange. Unexpected calls must not leave loopback.
+    for case in ["revoked", "nonce", "health", "active"] {
+        let f = Temp::new();
+        let mut s = f.session(true);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        s.http.loopback = Some(listener.local_addr().unwrap());
+        s.probe = Some(probe::Gate::default());
+        let offer = probe_request(&mut s);
+        let rpc = json!({"jsonrpc":"2.0","id":44,"method":"tools/call","params":offer});
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let receive=|line:&str| {
+                    let start=Instant::now();
+                    let socket=loop {
+                        match listener.accept(){
+                            Ok((s,_))=>break s,
+                            Err(e) if e.kind()==io::ErrorKind::WouldBlock && start.elapsed()<Duration::from_secs(5)=>std::thread::sleep(Duration::from_millis(5)),
+                            Err(e)=>panic!("missing loopback call: {e}")
+                        }
+                    };
+                    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut reader=BufReader::new(&socket);
+                    let mut headers=(&mut reader).lines();
+                    assert_eq!(headers.next().unwrap().unwrap(),line);
+                    let mut n=0;
+                    for header in headers {
+                        let header=header.unwrap().to_lowercase();
+                        if header.is_empty(){break;}
+                        assert!(!header.starts_with("authorization:") && !header.starts_with("cookie:"));
+                        if let Some(length)=header.strip_prefix("content-length: ") {
+                            n=length.parse::<usize>().unwrap();
+                        }
+                    }
+                    assert!(n<16384);
+                    let mut bytes=vec![0;n];
+                    reader.read_exact(&mut bytes).unwrap();
+                    let body=if bytes.is_empty(){ Value::Null } else {serde_json::from_slice(&bytes).unwrap()};
+                    (socket,body)
+                };
+                let send=|mut socket:std::net::TcpStream,body:Value| {
+                    let b=body.to_string();
+                    write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",b.len()).unwrap();
+                };
+                let (account,proof)=receive("POST /accounts.example.org/v1/grants/enroll HTTP/1.1");
+                assert_eq!(proof["action"],"check");
+                assert!(!proof.to_string().contains(offer["arguments"]["probeGuard"].as_str().unwrap()));
+                let mut ack=json!({"device":proof["device"],"nonce":proof["nonce"],"state":"active"});
+                match case {
+                    "revoked"=>ack["state"]=json!("revoked"),
+                    "nonce"=>ack["nonce"]=json!("PRIVATE_CANARY"),
+                    _=>{}
+                }
+                send(account,ack);
+                if matches!(case,"revoked"|"nonce"){return;}
+                let (gateway,body)=receive("GET /catalog.example.org/healthz HTTP/1.1");
+                assert!(body.is_null());
+                if case=="health" {
+                    send(gateway,json!({"service":"PRIVATE_CANARY","version":1}));
+                    return;
+                }
+                send(gateway,json!({"service":"devkey-gateway","version":1}));
+                let (submit,data)=receive("POST /accounts.example.org/v1/grants/request HTTP/1.1");
+                assert_eq!(data["claim"]["device"],proof["device"]);
+                send(submit,json!({"ticket":data["claim"]["ticket"],"state":"pending"}));
+            });
+            let reply = s.handle(rpc.clone(), &mut 2).unwrap();
+            assert_eq!(reply["result"]["isError"], case != "active");
+            assert!(!reply.to_string().contains("PRIVATE_CANARY"));
+            f.no_request();
+            let status = s.call(&json!({"name":"get_status"})).unwrap();
+            assert_eq!(status["probeFresh"], case == "active");
+            if case == "active" {
+                let command = request(&mut s);
+                let pending = s.call(&command).unwrap();
+                assert_eq!(pending["state"], "submitted");
+                assert!(s.call(&command).is_err());
+                let link = s
+                    .call(&json!({"name":"get_status","arguments":{"reviewId":pending["grantId"]}}))
+                    .unwrap();
+                assert_eq!(link["review"]["id"], pending["grantId"]);
+            } else {
+                assert!(status.get("requestGuard").is_none());
+                assert!(s.call(&offer).is_err());
+                f.no_request();
+            }
+        });
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
 }

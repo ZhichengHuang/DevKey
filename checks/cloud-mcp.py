@@ -21,6 +21,7 @@ parser.add_argument("--codex", action="store_true")
 filters = parser.add_mutually_exclusive_group()
 filters.add_argument("--http-only", action="store_true")
 filters.add_argument("--gateway-only", action="store_true")
+filters.add_argument("--probe-only", action="store_true")
 options = parser.parse_args()
 if not __debug__:
     parser.error("run without -O")
@@ -47,9 +48,10 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
         port = s.getsockname()[1]
     prefix = [binary, *args[:args.index("mcp")], "mcp-http", str(port)]
     flags = args[args.index("mcp")+1:]
+    probe = "--require-probe" in flags
     if not codex:
         for extra in [["--gateway"], ["--gateway", "--allow-health"], ["--allow-model-read"], ["--allow-window-status"], ["--allow-window-read"], ["--allow-window-status", "--allow-window-read"], ["--require-wag"],
-                      ["--allow-request"], ["--exchange-wag"], ["--allow-watch"]*2]:
+                      ["--allow-request"], ["--exchange-wag"], ["--allow-watch"]*2, ["--require-probe"]*2]:
             bad = subprocess.run(prefix+extra, input=key+"\n", capture_output=True, text=True,
                                  cwd=work, env=env, timeout=3)
             assert bad.returncode and not bad.stdout and key not in bad.stderr
@@ -133,6 +135,8 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     send("tools/list", sid=a, headers=[("MCP-Protocol-Version", "2025-11-25")], code=400)
     send("tools/list", sid=a, headers=[("Authorization", None)], code=401)
     expected = {"get_deployment", "list_capabilities", "get_status"}
+    if probe:
+        expected.add("check_enrollment")
     if allow:
         expected.add("request_grant")
     if watch:
@@ -149,7 +153,17 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     assert caps["oauthExchange"] == caps["catalogRequestEnabled"] == allow
     tool(a, "read_approved_models", fail=True)
     tool(a, "read_window_models", fail=True)
-    if allow:
+    assert caps["probeRequired"] == probe
+    if probe:
+        one = tool(a, "get_deployment")["probeGuard"]
+        two = tool(b, "get_deployment")["probeGuard"]
+        assert one != two and "requestGuard" not in tool(a, "get_status")
+        # Cross-channel offers cannot be used even by the same operator.
+        tool(b, "check_enrollment", dict(probeGuard=one), True)
+        assert "probeGuard" not in tool(a, "get_deployment")
+        assert not tool(b, "get_status")["probeFresh"]
+        assert "requestGuard" not in tool(b, "get_status")
+    elif allow:
         guard = tool(a, "get_status")["requestGuard"]
         assert guard != tool(b, "get_status")["requestGuard"]
         tool(b, "request_grant", dict(requestGuard=guard, environment="demo", provider="openai"), True)
@@ -160,7 +174,7 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     print("Verified loopback HTTP MCP", allow, watch)
 
 
-def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stack, spend, gateway):
+def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stack, spend, gateway, probe):
     endpoint = "devkey_gateway" if gateway else server
     home = work / "isolated home"
     config = home / "codex"
@@ -183,6 +197,13 @@ def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stac
         keys.chmod(0o500)
         args += ["--key-dir", str(keys)]
     args.append("mcp")
+    if probe:
+        args.append("--require-probe")
+        if not codex:
+            for extra in ["--require-probe", "--allow-window-status", "--gateway"]:
+                bad = subprocess.run([binary, *args, extra], input="", cwd=work, env=env,
+                                     capture_output=True, text=True, timeout=5)
+                assert bad.returncode and not bad.stdout
     if gateway:
         if not codex:
             for extra in [["--allow-health"], ["--gateway", "--gateway"],
@@ -333,6 +354,8 @@ supports_websockets = false
                 tool(24, "get_gateway", fail=True)
                 tool(25, "check_gateway", fail=True)
             expected = {"get_status", "get_deployment", "list_capabilities"}
+            if probe:
+                expected.add("check_enrollment")
             if allow:
                 expected.add("request_grant")
             if watch:
@@ -344,7 +367,9 @@ supports_websockets = false
             if spend:
                 expected.add("read_window_models")
             assert set(tools) == expected
-            assert tool(4, "get_deployment")["environment"] == "demo"
+            plan = tool(4, "get_deployment")
+            assert plan["environment"] == "demo" and not plan["enrollmentChecked"]
+            assert ("probeGuard" in plan) == probe
             caps = tool(5, "list_capabilities")
             assert caps["workloadAssertionRequired"] == bool(wag)
             assert caps["oauthExchange"] == (wag == "oauth")
@@ -356,10 +381,24 @@ supports_websockets = false
             assert caps["collect"] == caps["gatewayRead"] == (read or spend)
             assert not any(caps[k] for k in ("returnsCredentials", "paidGeneration", "macOperations"))
             assert caps["catalogReviewLinkEnabled"] == allow
+            assert caps["probeRequired"] == probe
             if not codex:
                 assert ("reviewId" in tools["get_status"]["inputSchema"]["properties"]) == allow
             status = tool(6, "get_status")
             assert status["state"] == "empty" and status["localOnly"]
+            if probe:
+                guard = plan["probeGuard"]
+                assert len(guard) == 43 and "requestGuard" not in status and not status["probeFresh"]
+                # No real network I/O: invalidate the one chance with a foreign offer.
+                tool(70, "check_enrollment", dict(probeGuard="a"*43 if guard != "a"*43 else "b"*43), fail=True)
+                assert "probeGuard" not in tool(71, "get_deployment")
+                assert tool(72, "get_status") == status
+                if allow:
+                    tool(73, "request_grant", dict(environment="demo", provider="openai",requestGuard=guard), fail=True)
+                assert not (private/"catalog-request.json").exists()
+                print("Verified cloud enrollment gate", "HTTP" if remote else "stdio",
+                      "Codex" if codex else "raw", "submission" if allow else "check only")
+                return
             assert ("requestGuard" in status) == allow and "review" not in status
             if allow or not codex:
                 tool(60, "get_status", dict(reviewId="cg-"+owner), fail=True)
@@ -411,14 +450,21 @@ def clean_fixture(work):
 
 
 def configurations():
+    if not options.gateway_only:
+        for remote in ([True] if options.http_only else [False, True]):
+            for allow in (False, True):
+                wag = "oauth" if allow and remote else False
+                yield allow, False, False, False, allow, wag, remote, False, None, True
+    if options.probe_only:
+        return
     if not options.http_only:
         for gateway in ("offline", "health"):
             for mounted in (False, True):
-                yield False, False, False, False, mounted, False, False, False, gateway
+                yield False, False, False, False, mounted, False, False, False, gateway, False
     if options.gateway_only:
         return
     for config in catalog_configurations():
-        yield (*config, None)
+        yield (*config, None, False)
 
 
 def catalog_configurations():
@@ -439,13 +485,13 @@ def catalog_configurations():
 
 
 for use_codex in ([False, True] if options.codex else [False]):
-    for enabled, observe, read, window, mounted, wag, remote, spend, gateway in configurations():
+    for enabled, observe, read, window, mounted, wag, remote, spend, gateway, probe in configurations():
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve() / "fixture"
             work.mkdir(mode=0o700)
             try:
                 with contextlib.ExitStack() as stack:
-                    exercise(work, enabled, observe, read, window, use_codex, mounted, wag, remote, stack, spend, gateway)
+                    exercise(work, enabled, observe, read, window, use_codex, mounted, wag, remote, stack, spend, gateway, probe)
             finally:
                 keys = work / "private volume"
                 if keys.is_dir():

@@ -15,6 +15,7 @@ struct Channel {
     phase: u8,
     guard: Option<Guard>,
     review: Option<Review>,
+    probe: probe::Channel,
 }
 
 struct Server<'a> {
@@ -26,7 +27,7 @@ struct Server<'a> {
     wall: SystemTime,
 }
 
-fn options(args: &[String]) -> Result<(u16, bool, bool)> {
+fn options(args: &[String]) -> Result<(u16, bool, bool, bool)> {
     let [port, flags @ ..] = args else {
         return Err(USAGE);
     };
@@ -35,18 +36,20 @@ fn options(args: &[String]) -> Result<(u16, bool, bool)> {
         return Err(USAGE);
     }
     let (mut allow, mut exchange, mut watch) = (false, false, false);
+    let mut probe = false;
     for flag in flags {
         match flag.as_str() {
             "--allow-request" if !allow => allow = true,
             "--exchange-wag" if !exchange => exchange = true,
             "--allow-watch" if !watch => watch = true,
+            "--require-probe" if !probe => probe = true,
             _ => return Err(USAGE),
         }
     }
     if allow != exchange {
         return Err(USAGE);
     }
-    Ok((n, allow, watch))
+    Ok((n, allow, watch, probe))
 }
 
 pub(in crate::mcp) fn credential(input: impl Read) -> Result<Zeroizing<Vec<u8>>> {
@@ -72,9 +75,10 @@ pub(crate) fn run<'a>(
     mount: Option<mount::Mount<'a>>,
     args: &[String],
 ) -> Result<()> {
-    let (port, allow, watch) = options(args)?;
+    let (port, allow, watch, probe) = options(args)?;
     let mut backend = Session::new(dir, pin, allow, watch, read::Transport::default());
     backend.mount = mount;
+    backend.probe = probe.then(probe::Gate::default);
     backend.require_wag = allow;
     backend.exchange = allow;
     let bearer = credential(io::stdin().lock())?;
@@ -328,6 +332,7 @@ impl Server<'_> {
                 version: negotiated.to_string(),
                 guard: None,
                 review: None,
+                probe: probe::Channel::Idle,
             });
             return Ok(out);
         }
@@ -339,7 +344,13 @@ impl Server<'_> {
         // The attempt counter and polling budget remain process-wide.
         self.backend.guard = c.guard.take();
         self.backend.review = c.review.take();
+        if let Some(gate) = &mut self.backend.probe {
+            gate.channel = std::mem::take(&mut c.probe);
+        }
         let reply = self.backend.handle(rpc, &mut c.phase);
+        if let Some(gate) = &mut self.backend.probe {
+            c.probe = std::mem::take(&mut gate.channel);
+        }
         c.guard = self.backend.guard.take();
         c.review = self.backend.review.take();
         match reply {
@@ -365,6 +376,7 @@ mod tests {
             "4000 --allow-request",
             "4000 --allow-request --require-wag",
             "4000 --allow-watch --allow-watch",
+            "4000 --require-probe --require-probe",
             "4000 --allow-request --exchange-wag --allow-model-read",
             "4000 --gateway",
             "4000 --gateway --allow-health",
@@ -381,7 +393,10 @@ mod tests {
                 .is_err()
             );
         }
-        assert_eq!(options(&["4000".into()]).unwrap(), (4000, false, false));
+        assert_eq!(
+            options(&["4000".into()]).unwrap(),
+            (4000, false, false, false)
+        );
     }
 
     #[test]

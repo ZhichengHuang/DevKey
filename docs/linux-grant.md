@@ -47,6 +47,8 @@ cat REVISION BUILD.json
 
 若站点启用了 catalog-oauth-test，改用 GRANT.md「一次性 OAuth 兑换」的 check-oauth 离线检查，再按需用 request-oauth 或 Codex 的 --exchange-wag 提交。不要混用两种受众的凭证。客户端不会输出或保存兑换出的令牌。
 
+若要在 Codex 提交新的模型列表申请前核对设备仍然有效，在原 MCP 进程增加 `--require-probe`。按包内 GRANT.md 的「让 Codex 在申请前核实设备登记」操作。只有同一连接的签名登记查询与网关健康检查都通过，才可取得申请码。工具不会自动登记或重新申请。
+
 若只想在 Codex 核对已绑定的云网关，请按包内 GRANT.md 的「从 Codex 单独核对网关」接入 devkey_gateway。默认只核对本地配置。加 --allow-health 后可查一次公开在线标记，无需启用模型申请或读取。
 
 ## 从公开提交复建

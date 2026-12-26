@@ -874,8 +874,12 @@ mod tests {
             let route = serde_json::json!({"site":profile.site,"target":profile.target});
             let pin =
                 cloud_setup::pin(route.to_string().as_bytes(), &profile.owner, &e.device).unwrap();
-            let probe = cloud_setup::probe(&profile, &key, &pin, http).unwrap();
-            let view: serde_json::Value = decode(probe.as_bytes()).unwrap();
+            let view: serde_json::Value = if case == "window" {
+                crate::mcp::tests::fixture_probe(&profile, &pin, http)
+            } else {
+                let probe = cloud_setup::probe(&profile, &key, &pin, http).unwrap();
+                decode(probe.as_bytes()).unwrap()
+            };
             assert_eq!(
                 view,
                 serde_json::json!({

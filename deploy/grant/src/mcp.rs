@@ -1,6 +1,7 @@
 //! Stdio and loopback HTTP bridges to a single independently pinned cloud client. Never
 //! expose a token. Redemption requires explicit opt-in and phone approval. No URL, key or path comes from MCP.
 mod gateway;
+mod probe;
 pub(super) mod remote;
 use super::*;
 use serde_json::{Value, json};
@@ -73,6 +74,7 @@ struct Session<'a> {
     require_wag: bool,
     exchange: bool,
     gateway: Option<gateway::Mode>,
+    probe: Option<probe::Gate>,
     window_checks: Option<u8>,
     window_read: bool,
     window_permit: Option<(Guard, read::catalog::window::Permit)>,
@@ -87,12 +89,19 @@ struct Session<'a> {
     attempted: bool,
 }
 
+fn deployment(p: &Profile) -> Value {
+    json!({"site":p.site,"environment":p.target.environment,
+        "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
+        "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})
+}
+
 fn tools(
     allow: bool,
     watch: bool,
     model_read: bool,
     window_status: bool,
     window_read: bool,
+    probe: bool,
 ) -> Value {
     let mut list = Vec::new();
     for (name, description) in [
@@ -120,6 +129,9 @@ fn tools(
         list.push(json!({"name":name,"description":description,
             "inputSchema":{"type":"object","properties":properties,"additionalProperties":false},
             "annotations":{"readOnlyHint":true,"openWorldHint":false,"idempotentHint":true,"destructiveHint":false}}));
+    }
+    if probe {
+        list.push(probe::tool());
     }
     if allow {
         list.push(json!({"name":"request_grant","description":"Only on explicit user request, submit one cloud test model-list request for iPhone review. Copy environment and provider from get_deployment and the single-use requestGuard from get_status. Show the full grantId, checkCode and deadline. Never retry. No pickup or model call.",
@@ -178,6 +190,7 @@ impl<'a> Session<'a> {
             require_wag: false,
             exchange: false,
             gateway: None,
+            probe: None,
             window_checks: None,
             window_read: false,
             window_permit: None,
@@ -219,6 +232,15 @@ impl<'a> Session<'a> {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        let probe = if name == "check_enrollment" {
+            let offer = self.probe.as_mut().ok_or(INVALID)?.take()?;
+            if self.attempted || args != json!({"probeGuard":offer.token}) {
+                return Err(INVALID);
+            }
+            Some(offer)
+        } else {
+            None
+        };
         // Invalidate a previous snapshot even if the next query fails.
         // Consume the only attempt before checking arguments or doing I/O.
         if name == "get_window_status" {
@@ -264,6 +286,7 @@ impl<'a> Session<'a> {
             m.keys()
                 .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
         }) || (!submit
+            && probe.is_none()
             && !spend
             && !redeem
             && !matches!(name, "wait_for_approval" | "get_status")
@@ -305,11 +328,25 @@ impl<'a> Session<'a> {
                 let (id, ids) = offer.read_once(self.dir, &p, &key, self.http)?;
                 Ok(model_list(&id, &p.target.provider, ids))
             }
-            "get_deployment" => Ok(json!({"site":p.site,"environment":p.target.environment,
-                "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
-                "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})),
+            "get_deployment" => {
+                let mut view = deployment(&p);
+                if !self.attempted
+                    && let Some(gate) = &mut self.probe
+                {
+                    gate.offer(&mut view)?;
+                }
+                Ok(view)
+            }
+            "check_enrollment" => self.probe.as_mut().ok_or(INVALID)?.check(
+                probe.ok_or(INVALID)?,
+                &p,
+                &key,
+                self.pin,
+                self.http,
+            ),
+
             "list_capabilities" => Ok(
-                json!({"oauthExchange":self.exchange,"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":self.window_read,"catalogRequestEnabled":self.allow,"catalogReviewLinkEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
+                json!({"probeRequired":self.probe.is_some(),"oauthExchange":self.exchange,"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":self.window_read,"catalogRequestEnabled":self.allow,"catalogReviewLinkEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
                 "collect":self.model_read || self.window_read,"gatewayRead":self.model_read || self.window_read,"returnsCredentials":false,"paidGeneration":false,"macOperations":false}),
             ),
             "get_status" if args != json!({}) => {
@@ -326,7 +363,9 @@ impl<'a> Session<'a> {
             }
             "get_status" => {
                 let mut state = catalog("status")?;
+                let fresh = self.probe.as_ref().is_none_or(probe::Gate::fresh);
                 if self.allow
+                    && fresh
                     && !self.attempted
                     && (state["state"] == "empty" || state["expired"] == true)
                 {
@@ -336,6 +375,9 @@ impl<'a> Session<'a> {
                     state["requestGuard"] = json!(self.guard.as_ref().ok_or(FAILED)?.token);
                 } else {
                     self.guard = None;
+                }
+                if self.probe.is_some() {
+                    state["probeFresh"] = json!(fresh);
                 }
                 Ok(state)
             }
@@ -387,6 +429,7 @@ impl<'a> Session<'a> {
                 if args
                     != json!({"environment":p.target.environment,"provider":p.target.provider,"requestGuard":guard.token})
                     || !guard.matches(&catalog("status")?)
+                    || self.probe.as_ref().is_some_and(|gate| !gate.fresh())
                 {
                     return Err(FAILED);
                 }
@@ -485,6 +528,7 @@ impl<'a> Session<'a> {
                 self.model_read,
                 self.window_checks.is_some(),
                 self.window_read,
+                self.probe.is_some(),
             ),
             "tools/call" if *phase == 2 => match self.call(params) {
                 Ok(v) => {
@@ -493,6 +537,8 @@ impl<'a> Session<'a> {
                 Err(_) => {
                     let note = if self.gateway.is_some() {
                         gateway::FAILURE
+                    } else if params["name"] == "check_enrollment" {
+                        probe::FAILURE
                     } else {
                         FAILED
                     };
@@ -579,6 +625,7 @@ pub(super) fn run(
         return s.serve(io::stdin().lock(), io::stdout().lock());
     }
     let (mut allow, mut watch, mut model_read) = (false, false, false);
+    let mut probe = false;
     let mut window = false;
     let mut window_read = false;
     let mut require_wag = false;
@@ -586,6 +633,7 @@ pub(super) fn run(
     for opt in options {
         match opt.as_str() {
             "--allow-request" if !allow => allow = true,
+            "--require-probe" if !probe => probe = true,
             "--exchange-wag" if !require_wag => {
                 require_wag = true;
                 exchange = true;
@@ -599,11 +647,13 @@ pub(super) fn run(
         }
     }
     let mut s = Session::new(dir, pin, allow, watch, read::Transport::default());
-    if (require_wag && (!allow || window))
+    if (probe && window)
+        || (require_wag && (!allow || window))
         || (window_read && (!window || allow || watch || model_read))
     {
         return Err(USAGE);
     }
+    s.probe = probe.then(probe::Gate::default);
     s.window_read = window_read;
     s.require_wag = require_wag;
     s.exchange = exchange;

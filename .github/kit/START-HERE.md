@@ -446,6 +446,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 新客户端也可使用管理员或指定的 iPhone 账号发放的十分钟一次性登记码。手机管理默认关闭，需额外核对 GRANT_INVITERS 名单和路径，见 source/deploy/grant/README.md。首次使用需额外建表并启用邀请路径。已开启手机发码的站点可先升级账号 Worker，再升级手机。点「邀请新客户端」中的「查看邀请登记设备」可分页核对和撤销当前目标的旧设备。不得将登记码写进云端初始化设置。恢复副本上应移除可选的 catalog_invites 表，旧授权不得随备份恢复。
 
+如果站点已启用设备状态查询，可按 source/deploy/grant/README.md 的「让 Codex 在申请前核实设备登记」追加 --require-probe。独立检查不提交申请。与 --allow-request 同时使用时，必须在同一连接先确认设备有效且网关健康检查通过。失败或过期时请核对原站点和记录，不要自动重试。
+
 Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的「从 Codex 申请云端模型列表」。在可信主机上使用原设备指纹启动 devkey_cloud。离线查询、申请和联网核对手机决定可以分别测试。只查远程结果需站点单独启用 GRANT_WATCH 并仅额外放行 POST /v1/grants/watch。命令行 watch 不领取授权，wait 会在获批后实际读取。若显式开启 --allow-model-read，当前 Codex 连接可领取本次获批申请并读取一次模型列表，可能产生费用。
 
 先更新账号 Worker，再更新手机。若模型列表批准回执丢失，可在原登录的「独立部署账号」点「查看未领取授权」。核对目标、客户端和完整编号，再查询领取状态或分两步撤回。已领取、过期和其他会话的记录不会列出。详见 source/deploy/grant/README.md 的「找回未领取的模型列表授权」。

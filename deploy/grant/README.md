@@ -320,9 +320,39 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp", "--allow-request", "--allow-watch"]
 ```
 
-每次最多查询 4 次，仅 pending 会间隔两秒继续，每进程最多 8 次尝试。每次联网前重新检查指纹、本地记录和期限。查询错误、返回 pending 或达到上限都不能视为已批准，不要自动重试。用完移除所有 --allow 开头的选项并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
+每次最多查询 4 次，仅 pending 会间隔两秒继续，每进程最多 8 次尝试。每次联网前重新检查指纹、本地记录和期限。查询错误、返回 pending 或达到上限都不能视为已批准，不要自动重试。用完将参数恢复为最初的离线配置并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
 
-可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 在两种密钥存储模式下各检查十七种组合（含三种直接提交 WAG 和三种先兑换再提交的组合），不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
+可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 在两种密钥存储模式下验证原有的提交、WAG、兑换、观察和读取组合，另测申请前的设备检查，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
+
+### 让 Codex 在申请前核实设备登记
+
+设备已被手机撤销时，磁盘上的客户端文件可能完全没变。更新 devkey-grant，确认管理员已按[联网核对登记和网关](#联网核对登记和网关)启用设备查询。此检查默认关闭，不要求开启公开注册。它只约束加了此选项的 MCP 进程，不能代替服务端撤销或授权策略。
+
+**仅检查**时把原 devkey_cloud 配置的 args 换成下面这行，使用核实过的目录和指纹。保留原有的密钥目录参数（如有），将 tool_timeout_sec 设为 60，重启连接。
+
+```toml
+args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp", "--require-probe"]
+```
+
+可向 Codex 明确提出如下要求。
+
+> 在 devkey_cloud 上核对我指定的站点、环境、服务商和模型列表路径。匹配时联网检查一次已登记的设备状态和网关健康标记。只报告是否确认这两项，不显示检查码，不申请权限，不领取或读取模型，不自动重试。
+
+1. 用空参数调用 list_capabilities 和 get_deployment。确认 probeRequired、identityMatched 为 true，origin 为 test，site、environment、provider 和 audience 与预期一致。get_deployment 始终只读本地配置，enrollmentChecked 为 false。
+2. 只有本人明确要求联网检查时，才在同一连接把 probeGuard 原样作为 check_enrollment 的唯一参数，60 秒内使用。设备先签名查询账号站点，仅当当前设备和随机数都匹配且登记有效时，才向原网关发出无凭据的健康查询。输出与终端 probe 相同，不含设备私钥、签名或登记回执。
+3. 成功时 enrollment 为 active，gatewayHealth 为 up。permissionChecked 和 grantRequested 仍为 false。两次观察不能证明已获得权限，也不能证明模型可用。
+
+**先检查再申请**时可在原本允许提交的配置中追加 `"--require-probe"`，如下所示。
+
+```toml
+args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp", "--require-probe", "--allow-request", "--allow-watch"]
+```
+
+仅在本人另行要求发起该申请时继续。检查前 get_status 不返回 requestGuard。成功后回到同一连接，用空参数调用 get_status，核对 probeFresh 为 true。还需要没有未过期的原记录，才能取得 requestGuard。沿用[原申请流程](#从-codex-申请云端模型列表)，在开始联网检查后的 60 秒内提交。提交时再次核对时间、设备指纹和记录。检查结果过期不会撤销已经提交的申请，仍按原编号查询。此选项可与工作负载断言或兑换一起使用，不与时段操作或独立网关模式混用。
+
+每个进程只尝试一次联网检查。工具参数错误也会消耗机会。HTTP 的检查次数由所有会话共享，检查码和成功结果仅在原协商会话可用。失败、过期或断开时先核对原记录和站点，切勿自动重连重试、移除检查选项后提交或重新登记设备。启用 `--allow-watch` 后查询旧申请仍会独立联网。
+
+源码复测可运行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --probe-only --codex`。测试使用临时身份和无效检查码，覆盖标准输入输出和 HTTP，不访问真实站点。隔离 Worker 验收中的 `--window` 使用测试账号和设备，确认先检查登记，再核对网关，未额外申请或消耗时段次数。
 
 ### 通过 SSH 连接远程 MCP
 
@@ -331,6 +361,7 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 | 远端启动参数 | Codex 可以做什么 |
 | --- | --- |
 | `mcp-http 18463` | get_deployment 核对固定站点，list_capabilities 看开关，get_status 查看设备本地记录 |
+| 另加 `--require-probe` | [先核实设备登记和网关](#让-codex-在申请前核实设备登记)。只检查时无需额外提交选项，允许申请时必须由同一会话先检查成功 |
 | 另加 `--allow-watch` | wait_for_approval 按当前设备的原编号签名查询决定。需要站点启用 GRANT_WATCH |
 | 另加 `--allow-request --exchange-wag` | request_grant 仅可尝试一次模型列表申请。两项必须一起提供，仍需手机核对和签名 |
 
@@ -385,7 +416,7 @@ exec "$HOME/bin/devkey-grant" cloud-client "$HOME/private/client" '替换为独�
 
 **隔离复测**
 
-在源码根目录使用 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --http-only --codex` 验证四种配置。它使用临时身份和真实 Codex CLI，不需要 SSH 或真实平台凭证。上方的 `--recovery` 另含 recover-mcp-http，使用打包 Worker、临时 D1、测试签名和模拟手机，核实兑换、提交、查询、重复拒绝、获批后无模型读取。真实跨主机 SSH、平台签发与真机审批需现场验收。
+在源码根目录使用 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --http-only --codex` 验证六种配置，包含只查登记、检查后才可申请。它使用临时身份和真实 Codex CLI，不需要 SSH 或真实平台凭证。上方的 `--recovery` 另含 recover-mcp-http，使用打包 Worker、临时 D1、测试签名和模拟手机，核实兑换、提交、查询、重复拒绝、获批后无模型读取。真实跨主机 SSH、平台签发与真机审批需现场验收。
 
 ### 由 Codex 读取一次获批的模型列表
 

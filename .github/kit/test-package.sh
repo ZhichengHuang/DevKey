@@ -349,7 +349,10 @@ PYTHON
   python3 -I .github/kit/check-grant-client.py
   python3 -I .github/kit/check-cloud-setup.py --install
   python3 -I checks/cloud-mcp.py "$CARGO_TARGET_DIR/debug/devkey-grant" --codex
-  for check in mcp_input::tests::cancelled_wait_drains_racing_decision_and_requires_separate_ack \
+  for check in mcp::tests::enrollment_probe_is_explicit_pinned_and_spent_before_io \
+      mcp::tests::enrollment_expiry_blocks_a_previously_issued_request_guard \
+      mcp::tests::enrollment_requires_matching_account_then_gateway_before_one_submission \
+      mcp_input::tests::cancelled_wait_drains_racing_decision_and_requires_separate_ack \
       mcp_input::tests::wait_keeps_partial_host_frames_bounded_across_decisions \
       mcp_input::tests::wait_rejects_ambiguous_ids_and_excess_backlog \
       wait_cancel_preserves_mac_and_grant_tasks_but_eof_ends_them \
@@ -596,6 +599,7 @@ PYTHON
     grep -Fxq 'Verified local fingerprint filtering across invitation pages before revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified paged device history, tied timestamps, account and route isolation and older device revocation.' "$work/catalog-join.log"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --window | tee "$work/window.log"
+    grep -Fxq 'Verified signed MCP device check with both packaged Workers.' "$work/window.log"
     grep -Fxq 'Verified snapshot-bound window and quota checks before spending.' "$work/window.log"
     grep -Fxq 'Verified one MCP window read, another connection refused and no replay.' "$work/window.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: window' "$work/window.log"

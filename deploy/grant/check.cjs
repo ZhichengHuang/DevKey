@@ -464,6 +464,8 @@ async function run(scenario,windowRead=false){
       return;
     }
     if(timed){
+      assert(output.includes("Verified signed MCP enrollment check before offering a grant, without submitting."));
+      console.log("Verified signed MCP device check with both packaged Workers.");
       for(const mark of ["available (2)","inactive (0)",...(repeat?["cooldown (1)","available (1)"]:[])])
         assert(output.includes("Verified read-only environment snapshot: "+mark));
       console.log("Verified pinned MCP window status, cooldown and stop without spending.");

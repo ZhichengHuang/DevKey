@@ -62,6 +62,8 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 云端还可使用[Linux x86_64 客户端预览和跨目录复建检查](docs/linux-grant.md)。容器重建后可[核实原客户端](deploy/grant/README.md#重建后核实原客户端)，每次用独立保存的指纹确认设备、账号和路由。需要核对手机撤销是否已生效时，可[联网检查设备登记与网关](deploy/grant/README.md#联网核对登记和网关)。
 
+可在 devkey_cloud 启用 [申请前核实设备登记](deploy/grant/README.md#让-codex-在申请前核实设备登记)。加上 `--require-probe` 后，只有原连接确认设备仍有效、网关健康检查通过，才能提交新的模型列表申请。检查本身不会发起手机审批或读取模型。
+
 Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-ssh-连接远程-mcp)。设备私钥保留在已登记主机，默认只能查询本地记录。允许提交时需要平台凭证、设备签名和手机审批。此入口不能领取令牌或执行 Mac 管理操作。
 
 独立站点的模型列表申请可以[用 iPhone 扫码或粘贴链接查找](deploy/grant/README.md#用-iphone-扫码或粘贴模型列表查找链接)。通过 devkey_cloud 提交的申请也可以在[原 Codex 私有会话](deploy/grant/README.md#从原-codex-连接取得链接)用 `$devkey:approve-link` 取回查找链接。手机只向当前已登录站点查询，签名前仍需独立核对。
