@@ -308,9 +308,9 @@ jobs:
           store="$scratch/management"
           wrangler d1 migrations apply "$db" --local --config wrangler.local.toml --persist-to "$store"
           start_worker open
-          x="$("$proof" --sessions)"
+          x="$("$proof" --session-pages)"
           y="$("$proof" --sessions)"
-          for i in {0..7}; do session "$x" "$i" 200; done
+          for i in {0..13}; do session "$x" "$i" 200; done
           session "$y" 0 200
           session "$y" 1 200
           x0="$(secret "$x" 0)"
@@ -318,7 +318,7 @@ jobs:
           post '{}' 403 sessions
           post '{}' 200 sessions "$x0"
           jq -e --arg owner "$(account_id "$x")" '
-            .account_id==$owner and .active_sessions==8 and (.others|length)==6 and
+            .account_id==$owner and .active_sessions==14 and (.others|length)==6 and
             ([.current,.others[]]|all(.[]; (keys==["expires","issued","session_id"]) and .expires-.issued==900 and
               (.session_id|test("^[A-Za-z0-9_-]{22}$")))) and
             ([.current.session_id,.others[].session_id]|unique|length)==7' "$scratch/response" >/dev/null
@@ -330,15 +330,49 @@ jobs:
           post "$(jq -c --arg id "$(account_id "$x")" '.+{owner:$id}' <<<"$target")" 400 revoke-session "$y0"
           post "$target" 400 logout-others "$x0"
           post '{}' 400 revoke-session "$x0"
-          identify "$x0" "$(account_id "$x")" 8
+          identify "$x0" "$(account_id "$x")" 14
+          post '{}' 200 sessions "$x0"
+          page1="$(cat "$scratch/response")"
+          cursor="$(jq -c '{current:.current.session_id,after:.others[-1].session_id,offset:6,total:.active_sessions}' <<<"$page1")"
+          post "$cursor" 403 sessions
+          post "$cursor" 409 sessions "$y0"
+          post "$cursor" 409 sessions "$(secret "$x" 1)"
+          post "$(jq -c '.offset=1' <<<"$cursor")" 400 sessions "$x0"
+          post "$(jq -c '.total=15' <<<"$cursor")" 409 sessions "$x0"
+          post "$(jq -c --argjson wrong "$target" '.after=$wrong.session_id' <<<"$cursor")" 409 sessions "$x0"
+          post "$cursor" 200 sessions "$x0"
+          jq -e --argjson prior "$page1" --argjson c "$cursor" '
+            .cursor==$c and .inventory.current==$prior.current and .inventory.active_sessions==14 and
+            (.inventory.others|length)==6 and ([.inventory.others[], $prior.others[]]|map(.session_id)|unique|length)==12' "$scratch/response" >/dev/null
+          page2="$(jq -c '.inventory' "$scratch/response")"
+          last="$(jq -c '{current:.current.session_id,after:.others[-1].session_id,offset:12,total:.active_sessions}' <<<"$page2")"
+          post "$last" 200 sessions "$x0"
+          jq -e --argjson a "$page1" --argjson b "$page2" --argjson c "$last" '
+            .cursor==$c and .inventory.current==$a.current and (.inventory.others|length)==1 and
+            ([.inventory.current,.inventory.others[], $a.others[], $b.others[]]|map(.session_id)|unique|length)==14' "$scratch/response" >/dev/null
+          old="$(jq -c '{session_id:.inventory.others[0].session_id,cursor}' "$scratch/response")"
+          post "$(jq -c 'del(.cursor)' <<<"$old")" 409 revoke-session "$x0"
+          post "$(jq -c --argjson c "$cursor" '.cursor=$c' <<<"$old")" 409 revoke-session "$x0"
+          post "$old" 409 revoke-session "$y0"
+          post "$(jq -c '.cursor=[]' <<<"$old")" 400 revoke-session "$x0"
+          post "$old" 200 revoke-session "$x0"
+          jq -e --argjson prior "$page1" --argjson old "$old" '
+            .removed==$old and .inventory.current==$prior.current and .inventory.active_sessions==13 and
+            .inventory.others==$prior.others' "$scratch/response" >/dev/null
+          post "$old" 409 revoke-session "$x0"
+          post "$cursor" 409 sessions "$x0"
+          post "$last" 409 sessions "$x0"
+          identify "$x0" "$(account_id "$x")" 13
+          identify "$y0" "$(account_id "$y")" 2
+          echo "Verified three session pages, owner and login binding, stale anchors and exact older logout receipt."
           post "$target" 200 revoke-session "$x0"
           jq -e --argjson removed "$target" --argjson here "$current" '
-            .current.session_id==$here.session_id and .active_sessions==7 and (.others|length)==6 and
+            .current.session_id==$here.session_id and .active_sessions==12 and (.others|length)==6 and
             all(.others[];.session_id!=$removed.session_id)' "$scratch/response" >/dev/null
           post "$target" 409 revoke-session "$x0"
           post '{}' 200 logout-others "$x0"
           jq -e --argjson here "$current" '.current.session_id==$here.session_id and .active_sessions==1 and .others==[]' "$scratch/response" >/dev/null
-          for i in {1..7}; do post '{}' 403 sessions "$(secret "$x" "$i")"; done
+          for i in {1..13}; do post '{}' 403 sessions "$(secret "$x" "$i")"; done
           post '{}' 403 logout-others "$(secret "$x" 1)"
           post "$current" 403 revoke-session "$(secret "$x" 1)"
           session "$x" 1 403

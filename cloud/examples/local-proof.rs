@@ -15,23 +15,27 @@ fn main() {
         // this process, then sign new proofs for the same two local accounts.
         let a = SigningKey::random(&mut rand_core::OsRng);
         let b = SigningKey::random(&mut rand_core::OsRng);
-        emit(&a, true);
-        emit(&b, true);
+        emit(&a, 8);
+        emit(&b, 8);
         let mut command = String::new();
         std::io::stdin().read_line(&mut command).unwrap();
         if command == "refresh\n" {
-            emit(&a, false);
-            emit(&b, false);
+            emit(&a, 0);
+            emit(&b, 0);
         }
         return;
     }
     emit(
         &SigningKey::random(&mut rand_core::OsRng),
-        mode.as_deref() == Some("--sessions"),
+        match mode.as_deref() {
+            Some("--sessions") => 8,
+            Some("--session-pages") => 14,
+            _ => 0,
+        },
     );
 }
 
-fn emit(key: &SigningKey, sessions: bool) {
+fn emit(key: &SigningKey, sessions: usize) {
     let origin = "https://127.0.0.1:8989";
     let public_key = STANDARD.encode(key.verifying_key().to_encoded_point(false).as_bytes());
     let timestamp = SystemTime::now()
@@ -44,7 +48,7 @@ fn emit(key: &SigningKey, sessions: bool) {
         timestamp,
         signature: STANDARD.encode(sig.to_der()),
     };
-    if sessions {
+    if sessions > 0 {
         // Local test harness only. No long-term secret is written to disk.
         let session = |enroll| {
             let mut bytes = [0; 32];
@@ -61,9 +65,10 @@ fn emit(key: &SigningKey, sessions: bool) {
             login.signature = STANDARD.encode(sig.to_der());
             serde_json::json!({"login":login,"secret":secret})
         };
+        let sessions: Vec<_> = (0..sessions).map(|i| session(i == 0)).collect();
         println!(
             "{}",
-            serde_json::json!({"account_id":proof.account_id(origin,timestamp).unwrap(),"registration":proof,"sessions":[session(true),session(false),session(false),session(false),session(false),session(false),session(false),session(false)]})
+            serde_json::json!({"account_id":proof.account_id(origin,timestamp).unwrap(),"registration":proof,"sessions":sessions})
         );
     } else {
         println!("{}", serde_json::to_string(&proof).unwrap());

@@ -8,7 +8,6 @@ mod summary;
 use super::{enclave, now, origin};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use devkey_cloud::sessions::Inventory;
 use devkey_cloud::{SESSION_SECONDS, SessionInfo, session_hash};
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
@@ -43,6 +42,7 @@ enum Action {
     Login,
     Refresh,
     Review,
+    Older,
     Revoke(usize),
     Others,
     Logout,
@@ -147,7 +147,7 @@ impl Session {
     fn request(&self, action: Action, at: u64) -> Result<HttpRequest> {
         ensure!(self.expires > at, "session expired");
         let path = match action {
-            Action::Review => "sessions",
+            Action::Review | Action::Older => "sessions",
             Action::Revoke(_) => "revoke-session",
             Action::Others => "logout-others",
             Action::Refresh => "me",
@@ -189,7 +189,7 @@ pub(super) struct Panel {
     busy: Signal<bool>,
     cooldown: Signal<Option<Cooldown>>,
     confirm: Signal<Option<Action>>,
-    inventory: Signal<Option<Inventory>>,
+    inventory: Signal<Option<manage::Page>>,
     info: Signal<String>,
     lookup: Signal<Option<grants::Lookup>>,
     grant: Signal<Option<grants::Review>>,
@@ -221,7 +221,14 @@ impl Panel {
         };
         effect(move || {
             if lifecycle() == nsh_core::platform::Lifecycle::Background {
-                untracked(move || panel.dismiss_grant());
+                untracked(move || {
+                    panel.dismiss_grant();
+                    if panel.inventory.with(Option::is_some) {
+                        panel.inventory.set(None);
+                        panel.confirm.set(None);
+                        panel.info.set("已隐藏登录会话列表，请重新查看。".into());
+                    }
+                });
             }
         });
         set_interval(Duration::from_secs(5), move || {
@@ -313,7 +320,10 @@ impl Panel {
             return;
         }
         self.dismiss_grant();
-        if matches!(action, Action::Review | Action::Revoke(_) | Action::Others) {
+        if matches!(
+            action,
+            Action::Review | Action::Older | Action::Revoke(_) | Action::Others
+        ) {
             if let Some(session) = self.current.get() {
                 self.manage(session, action);
             }
@@ -478,7 +488,11 @@ impl Panel {
                                 move || self.rows(),
                             ))
                             .child(when(
-                                move || self.inventory.with(|v| v.as_ref().is_some_and(|i| !i.others.is_empty())),
+                                move || self.inventory.with(|v| v.as_ref().and_then(manage::Page::next).is_some()),
+                                move || control("查看更早的会话", Action::Older),
+                            ))
+                            .child(when(
+                                move || self.inventory.with(|v| v.as_ref().is_some_and(|i| !i.list.others.is_empty())),
                                 move || control("退出其他会话", Action::Others),
                             ))
                             .child(control("退出登录", Action::Logout))

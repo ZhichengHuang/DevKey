@@ -283,6 +283,10 @@ PYTHON
       cleanup::tests::cleanup_rejects_mismatched_and_inconsistent_reports \
       inbox::tests::sealed_review_binds_site_row_target_and_key \
       inbox::tests::review_storage_hides_length_and_plain_hash \
+      sessions::tests::older_pages_require_boundaries_counts_and_a_distinct_visible_label \
+      account::manage::tests::older_session_pages_revoke_only_the_confirmed_row_and_return_to_latest \
+      account::manage::tests::older_sessions_reject_stale_boundaries_and_wrong_receipts \
+      account::manage::tests::older_sessions_hide_on_background_and_reject_labels_from_any_page \
       account::grants::tests::signed_in_account_ignores_site_links \
       account::site_link::tests::only_an_idle_empty_panel_can_preview_a_site_and_fill_never_connects \
       account::site_link::tests::site_paste_requires_exact_input_and_clears_on_dismissal \

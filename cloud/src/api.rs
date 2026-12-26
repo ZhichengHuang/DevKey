@@ -148,7 +148,7 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
             info(&db, &proof.session_hash).await
         }
         _ => {
-            if path != "/v1/revoke-session" && body != b"{}" {
+            if !matches!(path.as_str(), "/v1/revoke-session" | "/v1/sessions") && body != b"{}" {
                 return Response::error("No parameters accepted", 400);
             }
             let Some(hash) = req.headers().get("authorization")?.and_then(|value| {
@@ -159,34 +159,63 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
                 return denied();
             };
             if path == "/v1/sessions" {
-                return inventory(&db, &origin, &hash).await;
+                if body == b"{}" {
+                    return inventory(&db, &origin, &hash, View::First).await;
+                }
+                let Ok(cursor) = serde_json::from_slice::<sessions::Cursor>(&body) else {
+                    return Response::error("Invalid page", 400);
+                };
+                if body.trim_ascii_start().first() != Some(&b'{') || !cursor.valid() {
+                    return Response::error("Invalid page", 400);
+                }
+                return inventory(&db, &origin, &hash, View::Older(cursor)).await;
             }
             if path == "/v1/revoke-session" {
-                let Ok(target) = serde_json::from_slice::<sessions::Revoke>(&body) else {
+                let (id, cursor) = if let Ok(q) = serde_json::from_slice::<sessions::Revoke>(&body)
+                {
+                    (q.session_id, None)
+                } else if let Ok(q) = serde_json::from_slice::<sessions::RevokeOlder>(&body) {
+                    if !q.cursor.valid()
+                        || !serde_json::from_slice::<serde_json::Value>(&body)
+                            .is_ok_and(|v| v["cursor"].is_object())
+                    {
+                        return Response::error("Invalid page", 400);
+                    }
+                    (q.session_id, Some(q.cursor))
+                } else {
                     return Response::error("Invalid selection", 400);
                 };
-                if !sessions::valid_id(&target.session_id) {
+                if body.trim_ascii_start().first() != Some(&b'{') || !sessions::valid_id(&id) {
                     return Response::error("Invalid selection", 400);
                 }
-                let active = rows(&db, &hash).await?;
+                let active = rows(&db, &hash, cursor.as_ref()).await?;
                 if active.is_empty() {
                     return denied();
                 }
-                let Some(row) = active.iter().find(|r| {
+                let Some(others) = page(&active, &origin, &hash, cursor.as_ref()) else {
+                    return stale();
+                };
+                let Some(row) = others.iter().find(|r| {
                     r.session_hash != hash
-                        && sessions::session_id(&origin, &r.session_hash).as_ref()
-                            == Some(&target.session_id)
+                        && sessions::session_id(&origin, &r.session_hash).as_ref() == Some(&id)
                 }) else {
                     return stale();
                 };
                 if !revoke_others(&db, &hash, Some(&row.session_hash)).await? {
                     return stale();
                 }
-                return inventory(&db, &origin, &hash).await;
+                let view = match cursor {
+                    Some(cursor) => View::Removed(sessions::RevokeOlder {
+                        session_id: id,
+                        cursor,
+                    }),
+                    None => View::First,
+                };
+                return inventory(&db, &origin, &hash, view).await;
             }
             if path == "/v1/logout-others" {
                 revoke_others(&db, &hash, None).await?;
-                return inventory(&db, &origin, &hash).await;
+                return inventory(&db, &origin, &hash, View::First).await;
             }
             if path == "/v1/me" {
                 return info(&db, &hash).await;
@@ -265,29 +294,65 @@ struct Row {
     active_sessions: u64,
 }
 
-// One snapshot, bounded output, current row first. Never serialize a Row.
-async fn rows(db: &D1Database, hash: &str) -> Result<Vec<Row>> {
+// Keep the current row, one previous boundary (on later pages) and at
+// most OTHER_LIMIT rows in one D1 snapshot. Never serialize a Row.
+async fn rows(db: &D1Database, hash: &str, cursor: Option<&sessions::Cursor>) -> Result<Vec<Row>> {
+    let offset = cursor.map_or(0, |c| c.offset);
     db.prepare(
-        "SELECT r.owner,r.session_hash,r.issued,r.expires,COUNT(*) OVER () AS active_sessions
-        FROM sessions s JOIN accounts a ON s.owner=a.id JOIN sessions r ON r.owner=s.owner
-        WHERE s.session_hash=?1 AND s.revoked=0 AND s.expires>unixepoch() AND a.disabled=0
-        AND r.revoked=0 AND r.expires>unixepoch()
-        ORDER BY (r.session_hash=?1) DESC,r.issued DESC,r.session_hash LIMIT ?2",
+        "WITH live AS (
+          SELECT r.owner,r.session_hash,r.issued,r.expires,COUNT(*) OVER () AS active_sessions,
+            ROW_NUMBER() OVER (ORDER BY (r.session_hash=?1) DESC,r.issued DESC,r.session_hash) AS pos
+          FROM sessions s JOIN accounts a ON s.owner=a.id JOIN sessions r ON r.owner=s.owner
+          WHERE s.session_hash=?1 AND s.revoked=0 AND s.expires>unixepoch() AND a.disabled=0
+          AND r.revoked=0 AND r.expires>unixepoch()
+        )
+        SELECT owner,session_hash,issued,expires,active_sessions FROM live
+        WHERE pos=1 OR pos BETWEEN ?2+1 AND ?2+1+?3 ORDER BY pos",
     )
-    .bind(&[hash.into(), ((sessions::OTHER_LIMIT + 1) as f64).into()])?
+    .bind(&[hash.into(), f64::from(offset).into(), (sessions::OTHER_LIMIT as f64).into()])?
     .all()
     .await?
     .results()
 }
 
-async fn inventory(db: &D1Database, origin: &str, hash: &str) -> Result<Response> {
-    let active = rows(db, hash).await?;
-    let Some((first, others)) = active.split_first() else {
+fn page<'a>(
+    active: &'a [Row],
+    origin: &str,
+    hash: &str,
+    cursor: Option<&sessions::Cursor>,
+) -> Option<&'a [Row]> {
+    let (first, rest) = active.split_first()?;
+    if first.session_hash != hash {
+        return None;
+    }
+    let Some(c) = cursor else {
+        return Some(rest);
+    };
+    let (prior, others) = rest.split_first()?;
+    (first.active_sessions == u64::from(c.total)
+        && sessions::session_id(origin, hash)? == c.current
+        && sessions::session_id(origin, &prior.session_hash)? == c.after
+        && !others.is_empty())
+    .then_some(others)
+}
+
+enum View {
+    First,
+    Older(sessions::Cursor),
+    Removed(sessions::RevokeOlder),
+}
+async fn inventory(db: &D1Database, origin: &str, hash: &str, view: View) -> Result<Response> {
+    let cursor = match &view {
+        View::Older(c) => Some(c),
+        _ => None,
+    };
+    let active = rows(db, hash, cursor).await?;
+    let Some(first) = active.first() else {
         return denied();
     };
-    if first.session_hash != hash {
-        return denied();
-    }
+    let Some(others) = page(&active, origin, hash, cursor) else {
+        return stale();
+    };
     let entry = |r: &Row| -> Result<sessions::Entry> {
         let session_id = sessions::session_id(origin, &r.session_hash)
             .ok_or_else(|| Error::RustError("Invalid session".into()))?;
@@ -297,12 +362,17 @@ async fn inventory(db: &D1Database, origin: &str, hash: &str) -> Result<Response
             expires: r.expires,
         })
     };
-    Response::from_json(&sessions::Inventory {
+    let inventory = sessions::Inventory {
         account_id: first.owner.clone(),
         active_sessions: first.active_sessions,
         current: entry(first)?,
         others: others.iter().map(entry).collect::<Result<_>>()?,
-    })
+    };
+    match view {
+        View::Older(cursor) => Response::from_json(&sessions::Older { cursor, inventory }),
+        View::Removed(removed) => Response::from_json(&sessions::Removed { removed, inventory }),
+        View::First => Response::from_json(&inventory),
+    }
 }
 
 // Selection never authorizes a write. Re-check caller and target in one
