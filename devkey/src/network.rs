@@ -37,6 +37,9 @@ pub trait Platform: Send {
     fn wait_for_change(&mut self, _target: &Network, _on: bool) -> Result<()> {
         Ok(())
     }
+    /// Discard a simulation after a blocked recovery. A real driver must
+    /// leave this as a no-op. No platform setter is allowed on this path.
+    fn discard_preview(&mut self) {}
     fn active_for_restore(&mut self, target: &Network) -> Result<bool> {
         self.active(target)
     }
@@ -45,6 +48,10 @@ pub trait Platform: Send {
 #[derive(Default)]
 pub struct Preview(bool);
 impl Platform for Preview {
+    fn discard_preview(&mut self) {
+        // The owner cannot manually reset this process-local flag in Settings.
+        self.0 = false;
+    }
     fn active(&mut self, _: &Network) -> Result<bool> {
         Ok(self.0)
     }
@@ -605,6 +612,7 @@ impl Controller {
             return Ok(false);
         }
         let target = &pending.target;
+        let verifying = matches!(pending.phase, Phase::Verify { .. });
         let needs_undo = pending.phase == Phase::Undo
             && self
                 .driver
@@ -619,6 +627,12 @@ impl Controller {
         pending.phase = Phase::Verify {
             synced: !matches!(permit, Undo::Lost(_)),
         };
+        // When a write failure prevented the first undo, a preview would
+        // otherwise stay active forever. Only discard the in-memory mock
+        // after confirming a matching marker. Still require normal readback.
+        if verifying && !matches!(permit, Undo::Lost(_)) {
+            self.driver.discard_preview();
+        }
         // Do not act on the pre-journal observation across fsync.
         let changed =
             needs_undo && !matches!(permit, Undo::AlreadyConsumed) && self.driver.active(target)?;

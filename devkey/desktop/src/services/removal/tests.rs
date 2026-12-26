@@ -480,6 +480,8 @@ fn exercise_stop(operation: &str, end: End) {
         let state: Value = serde_json::from_slice(&cli.stdout).unwrap();
         assert_eq!(state["stopped"], true);
         assert_eq!(state["recoveryRequired"], true);
+        assert_eq!(state["recoveryVerifyOnly"], true);
+        assert_eq!(state["recoveryVerifyRecorded"], false);
         assert!(!state["pendingNetwork"].is_null());
         verify("revoked", "needsRecovery", true);
         let blocked = readback();
@@ -516,6 +518,8 @@ fn exercise_stop(operation: &str, end: End) {
         let state: Value = serde_json::from_slice(&cli.stdout).unwrap();
         assert_eq!(state["recoveryRequired"], false);
         assert_eq!(state["pendingNetwork"], Value::Null);
+        assert_eq!(state["recoveryVerifyOnly"], false);
+        assert_eq!(state.get("recoveryVerifyRecorded"), Some(&Value::Null));
         println!("Verified CLI stop failure and successful retry for {operation}.");
     }
     let recheck = prepare(lab.0.clone(), false, State::Enabled).unwrap();

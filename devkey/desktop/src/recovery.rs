@@ -57,7 +57,9 @@ pub fn pending(system: bool, state: &Value) -> Option<String> {
     } else if system {
         format!("待恢复 · {name}\n请核对初始设置 · {baseline}")
     } else {
-        format!("模拟待恢复 · {name}\n请检查预览目录权限和可用空间，无需调整 Mac 网络。")
+        format!(
+            "模拟待恢复 · {name}\n请检查预览目录权限和可用空间，再点紧急停止重试。无需调整 Mac 网络。"
+        )
     })
 }
 
