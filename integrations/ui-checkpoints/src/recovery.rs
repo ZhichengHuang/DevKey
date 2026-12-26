@@ -166,6 +166,7 @@ impl Sampler {
 pub(super) async fn monitored<Fut, T, E>(
     pair: Pair,
     action: impl FnOnce() -> Fut,
+    mut emit: Option<impl FnMut(MonitoredReview)>,
 ) -> Result<(Pair, T), MonitoredError<E>>
 where
     Fut: Future<Output = Result<T, E>>,
@@ -175,14 +176,20 @@ where
     // Both peers have completed their handshake and the step pre-check.
     sampler.prior = Some(sampler.start);
     let result = {
-        let future = action();
-        tokio::pin!(future);
+        // Pin the optional action in place. Setting it to None drops even a
+        // !Unpin future synchronously, before reporting the first lock.
+        let mut future = std::pin::pin!(Some(action()));
         loop {
             // Recheck both clocks on every wake, including an action wake
             // before a monotonic timer has noticed system sleep.
             let checked = std::future::poll_fn(|cx| {
                 sampler.confirm_delivery().map_err(During)?;
-                future.as_mut().poll(cx).map_err(Action)
+                future
+                    .as_mut()
+                    .as_pin_mut()
+                    .expect("live action")
+                    .poll(cx)
+                    .map_err(Action)
             });
             let until = (sampler.last_end.monotonic + POLL)
                 .min(sampler.start.monotonic + LIMIT)
@@ -192,11 +199,17 @@ where
                 _ = sleep_until(until) => {}
                 value = checked => break value?,
             }
-            sampler.read(Purpose::Monitor).await.map_err(During)?;
+            sampler
+                .guard(MonitoredPhase::During, &mut emit, || future.set(None))
+                .await
+                .map_err(During)?;
         }
     };
     // Drop even a completed action before the final observation.
-    sampler.read(Purpose::Monitor).await.map_err(After)?;
+    sampler
+        .guard(MonitoredPhase::After, &mut emit, || {})
+        .await
+        .map_err(After)?;
     Ok((sampler.pair, result))
 }
 
@@ -284,11 +297,23 @@ pub enum StepPhase {
     After,
 }
 
-/// Only emitted for a lock during a checked action boundary. A failed
-/// observer without a valid lock goes directly to the step error instead.
+/// During means the action was cancelled while pending. External effects
+/// may have started. Before and After have the same meaning as StepPhase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MonitoredPhase {
+    Before,
+    During,
+    After,
+}
+
+pub type MonitoredReview = StepReview<MonitoredPhase>;
+
+/// Only emitted for a sampled lock. A failed observer without a valid
+/// lock goes directly to the step error instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepReview {
-    Paused(StepPhase, Stop),
+pub enum StepReview<P = StepPhase> {
+    Paused(P, Stop),
     Observing(Signals),
     /// Success invites a person to check the prior effect and UI context.
     /// No final notice is guaranteed after cancellation or a panic.
@@ -337,10 +362,10 @@ async fn with_notice<T>(
     }
 }
 
-pub(super) async fn boundary(
+pub(super) async fn boundary<P>(
     mut pair: Pair,
-    phase: StepPhase,
-    emit: &mut impl FnMut(StepReview),
+    phase: P,
+    emit: &mut impl FnMut(StepReview<P>),
 ) -> Result<Pair, Stop> {
     let mut first = pair.subscribe();
     let start = Tick::now();
@@ -373,22 +398,64 @@ pub(super) async fn boundary(
         prior: Some(start),
         last_end: Tick::now(),
     };
-    let outcome = async {
-        let signals = sample.map_err(WatchEnd::Observer)?;
-        sampler.confirm_delivery()?;
-        emit(StepReview::Observing(signals));
-        let mut stable = Stable::default();
-        loop {
-            let (begin, signals) = sampler.next(Purpose::Wait).await?;
+    sampler
+        .review(sample.map_err(WatchEnd::Observer), emit)
+        .await;
+    Err(stop)
+}
+
+impl Sampler {
+    async fn guard(
+        &mut self,
+        phase: MonitoredPhase,
+        emit: &mut Option<impl FnMut(MonitoredReview)>,
+        cancel: impl FnOnce(),
+    ) -> Result<(), WatchEnd> {
+        let Some(emit) = emit else {
+            return self.read(Purpose::Monitor).await.map(|_| ());
+        };
+        let mut first = self.pair.subscribe();
+        let (stop, sample) = with_notice(self.read(Purpose::Wait), &mut first, |stop| {
+            cancel();
+            emit(MonitoredReview::Paused(phase, stop));
+        })
+        .await;
+        self.pair.unsubscribe();
+        let Some(stop) = stop else {
+            return if sample?.1.clear() {
+                Ok(())
+            } else {
+                Err(WatchEnd::Interrupted)
+            };
+        };
+
+        // Never return to polling the action, even if the peer failed or
+        // the lock cleared while its request was still in flight.
+        self.review(sample.map(|(_, signals)| signals), emit).await;
+        Err(WatchEnd::Observer(stop))
+    }
+
+    async fn review<P>(
+        &mut self,
+        sample: Result<Signals, WatchEnd>,
+        emit: &mut impl FnMut(StepReview<P>),
+    ) {
+        let outcome = async {
+            let signals = sample?;
+            self.confirm_delivery()?;
             emit(StepReview::Observing(signals));
-            if stable.ready(signals, begin, sampler.last_end) {
-                return sampler.confirm_delivery();
+            let mut stable = Stable::default();
+            loop {
+                let (begin, signals) = self.next(Purpose::Wait).await?;
+                emit(StepReview::Observing(signals));
+                if stable.ready(signals, begin, self.last_end) {
+                    return self.confirm_delivery();
+                }
             }
         }
+        .await;
+        emit(StepReview::Finished(outcome));
     }
-    .await;
-    emit(StepReview::Finished(outcome));
-    Err(stop)
 }
 
 /// Keep the same observers from the first sample through a lock and its

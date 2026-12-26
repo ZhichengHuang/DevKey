@@ -2,7 +2,7 @@
 
 适合把已有测试拆成短步骤的 Rust 和 Tokio 项目。例如在 A 操作共享窗口中的 B，先由机主确认两端原桌面和当前窗口，再让测试程序逐步调用。只在 B 本地执行测试时，可以只在 B 启动一份本地观察。
 
-**能力边界**。此库能阻止下一次通过 `Run::step` 或 `Run::step_with_review` 调用的动作。另可在可安全取消的异步等待中使用 `Run::step_monitored`。库无法撤销已发出的点击、终止阻塞调用、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
+**能力边界**。此库能阻止下一次通过 `Run::step` 或 `Run::step_with_review` 调用的动作。另可在可安全取消的异步等待中使用 `Run::step_monitored` 或 `Run::step_monitored_with_review`。库无法撤销已发出的点击、终止阻塞调用、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
 
 ## 先用空步骤演练
 
@@ -17,7 +17,7 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-只有 pair、step-pair、guard-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 pair、step-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
 ### 两台 Mac 连接速度不同时
 
@@ -51,7 +51,38 @@ async fn wait_once(run: &mut Run) -> Result<(), MonitoredError<()>> {
 
 - 启动前核对两端。等待期间，每轮核对结束约半秒后再次读取。正在读取时不推进等待，锁屏或连接异常会丢弃等待。两秒采样间隔限制和 120 秒总时限覆盖等待及事后核对，无法保证发现采样间的所有锁屏。
 - Before 表示闭包未创建动作。During 表示等待被终止。After 表示动作已成功返回，但独立的事后核对失败，演练中显示 after。Action 表示动作自身失败，Ended 表示本轮已结束。发生任何错误或取消后，后续步骤都不会执行。
-- 持续观察只约束本次 Future。不要传入已启动的任务、同步阻塞调用、必须完整执行的操作或会排队输入的动作。不得依据退出码自动继续。停止输入与采集后，本人核实原桌面、窗口和既有操作效果，才能另起一轮。需要保留观察连接等候本人解锁时，另见下面的步骤边界模式。
+- 持续观察只约束本次 Future。不要传入已启动的任务、同步阻塞调用、必须完整执行的操作或会排队输入的动作。不得依据退出码自动继续。停止输入与采集后，本人核实原桌面、窗口和既有操作效果，才能另起一轮。需要在取消后沿用观察连接时，用下一节的模式。
+
+## 取消等待后复核原桌面
+
+假设 A 正通过「屏幕共享」等待 B 的应用就绪。若 B 锁屏，想先取消本次等待，再通过原连接了解两端是否仍有锁屏信号，可在 A 上运行以下一条演练命令。双机命令需先配置并核实专用 SSH 连接。
+
+```sh
+./devkey-ui-rehearse guard-review-local
+./devkey-ui-rehearse guard-review-pair
+```
+
+1. 看到 guardStarted 后，在十秒内锁定一端。lockObserved 的 phase 为 during，表示本次等待已取消。暂停其他自动输入、截图和录制。若为 before，等待尚未创建。若为 after，等待已经返回，但结束检查没有通过。初始检查失败时工具直接退出。
+2. 由本人在原桌面完成 macOS 认证。可断开临时认证用的远程连接，再看 observing 中两端的读数。单机模式的 second 为 null。双机模式任何一端再次报告 locked 或 previouslyLocked，都会重新计算连续两秒的观察时间。
+3. 达到条件后只输出 reviewRequired，退出码仍为 2。确认共享窗口、实际用户、焦点及之前的输入效果，再由人决定是否另起一轮。工具不会自动重试、解锁、截图或恢复原任务。始终无锁且检查通过时才有 guardComplete。
+4. 中断或一端失联返回 3，超时返回 4。等待过程与后续复核共用 120 秒，不因出现锁屏或再次锁屏而重新计时。遇到断线不会重连或改用单机。缺少最终记录时按未确认处理。
+
+Rust 项目可把框架的只读等待和通知回调一起传入。请使用可安全丢弃的 Future。回调须快速返回，不要在里面等待设备或启动新动作。
+
+```rust
+use devkey_ui_checkpoints::{MonitoredError, MonitoredReview, Run};
+use std::future::Future;
+
+async fn observe_wait<F: Future<Output = Result<(), ()>>>(
+    run: &mut Run,
+    wait: impl FnOnce() -> F,
+    notify: impl FnMut(MonitoredReview),
+) -> Result<(), MonitoredError<()>> {
+    run.step_monitored_with_review(wait, notify).await
+}
+```
+
+MonitoredReview::Paused 在首次有效锁屏读数后发出，不等另一台机器回复。during 的等待在通知前就已被丢弃。Observing 仅提供信号。Finished(Ok(())) 表示可以人工复核，调用本身仍返回原始中断错误。外部取消观察时可能没有 Finished。
 
 ## 区分动作前和动作后的锁屏
 

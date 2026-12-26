@@ -1310,3 +1310,193 @@ async fn monitored_ends_on_lost_coverage_cancellation_gap_or_fixed_deadline() {
     );
     assert_eq!(run.step_monitored(no_op).await, Err(MonitoredError::Ended));
 }
+
+#[tokio::test(start_paused = true)]
+async fn guarded_review_cancels_before_notice_and_does_not_wait_for_a_stalled_peer() {
+    for side in [Side::Local, Side::Second] {
+        let fast = host(&[FIRST, OK, OK, "past", OK, OK]);
+        let slow = host(&[FIRST, OK, "stall"]);
+        let (a, b) = if side == Side::Local {
+            (fast, slow)
+        } else {
+            (slow, fast)
+        };
+        let mut run = Run::start(a, Some(b)).await.unwrap();
+        let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+        let start = tokio::time::Instant::now();
+        let mut events = Vec::new();
+        let result = run
+            .step_monitored_with_review(
+                || async {
+                    tokio::time::timeout(Duration::from_millis(600), receiver)
+                        .await
+                        .expect("wait polled during peer read")
+                },
+                |event| {
+                    assert!(sender.is_closed(), "future must be dropped before notice");
+                    events.push((start.elapsed(), event));
+                },
+            )
+            .await;
+        let stop = Stop {
+            side,
+            reason: Reason::PreviouslyLocked,
+        };
+        assert_eq!(
+            result,
+            Err(MonitoredError::During(WatchEnd::Observer(stop)))
+        );
+        assert_eq!(
+            events[0],
+            (
+                POLL * 2,
+                MonitoredReview::Paused(MonitoredPhase::During, stop)
+            )
+        );
+        assert_eq!(
+            events[1],
+            (
+                Duration::from_secs(2),
+                MonitoredReview::Finished(Err(WatchEnd::Interrupted))
+            )
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(run.completed(), 0);
+        assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn guarded_review_observes_a_relock_on_the_other_mac_without_replaying() {
+    let local = host(&[FIRST, OK, OK, OK, "past", OK, OK, OK, OK, OK]);
+    let second = host(&[FIRST, OK, "sampledLocked", OK, OK, OK, OK, OK, OK, OK]);
+    let mut run = Run::start(local, Some(second)).await.unwrap();
+    let start = tokio::time::Instant::now();
+    let mut events = Vec::new();
+    let mut calls = 0;
+    let result = run
+        .step_monitored_with_review(
+            || {
+                calls += 1;
+                pending::<Result<(), ()>>()
+            },
+            |event| events.push(event),
+        )
+        .await;
+    let stop = Stop {
+        side: Side::Second,
+        reason: Reason::Locked,
+    };
+    assert_eq!(
+        result,
+        Err(MonitoredError::During(WatchEnd::Observer(stop)))
+    );
+    assert_eq!(
+        events[0],
+        MonitoredReview::Paused(MonitoredPhase::During, stop)
+    );
+    assert_eq!(
+        events[3],
+        MonitoredReview::Observing(Signals {
+            local: Signal::PreviouslyLocked,
+            second: Some(Signal::NoLockSignal)
+        })
+    );
+    assert_eq!(events.last(), Some(&MonitoredReview::Finished(Ok(()))));
+    assert_eq!(start.elapsed(), POLL * 8);
+    assert_eq!(calls, 1);
+    assert_eq!(
+        run.step_monitored_with_review(no_op, |_| panic!()).await,
+        Err(MonitoredError::Ended)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn guarded_review_distinguishes_both_boundaries_and_retains_only_checked_success() {
+    for phase in [MonitoredPhase::Before, MonitoredPhase::After] {
+        let mut tags = vec![FIRST, OK, OK, "past", OK, OK, OK, OK, OK];
+        if phase == MonitoredPhase::After {
+            tags.insert(3, OK);
+        }
+        let mut run = Run::start(host(&tags), None).await.unwrap();
+        run.step_monitored_with_review(no_op, |_| panic!())
+            .await
+            .unwrap();
+        let mut events = Vec::new();
+        let mut calls = 0;
+        let result = run
+            .step_monitored_with_review(
+                || {
+                    calls += 1;
+                    no_op()
+                },
+                |e| events.push(e),
+            )
+            .await;
+        let stop = Stop {
+            side: Side::Local,
+            reason: Reason::PreviouslyLocked,
+        };
+        if phase == MonitoredPhase::Before {
+            assert_eq!(calls, 0);
+            assert_eq!(result, Err(MonitoredError::Before(stop)));
+        } else {
+            assert_eq!(calls, 1);
+            assert_eq!(result, Err(MonitoredError::After(WatchEnd::Observer(stop))));
+        }
+        assert_eq!(run.completed(), 1);
+        assert_eq!(events[0], MonitoredReview::Paused(phase, stop));
+        assert_eq!(events.last(), Some(&MonitoredReview::Finished(Ok(()))));
+        assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn guarded_review_shares_the_deadline_and_rejects_lost_coverage_or_cancellation() {
+    let mut tags = vec![OK; 260];
+    tags[0] = FIRST;
+    tags[238] = "sampledLocked";
+    let mut run = Run::start(host(&tags), None).await.unwrap();
+    let mut events = Vec::new();
+    let begin = tokio::time::Instant::now();
+    let wait = pending::<Result<(), ()>>;
+    let result = run
+        .step_monitored_with_review(wait, |e| events.push(e))
+        .await;
+    assert!(matches!(
+        result,
+        Err(MonitoredError::During(WatchEnd::Observer(_)))
+    ));
+    assert_eq!(
+        events.last(),
+        Some(&MonitoredReview::Finished(Err(WatchEnd::Timeout)))
+    );
+    assert_eq!(begin.elapsed(), Duration::from_secs(120));
+
+    for tag in ["gapLocked", "unsafe", "end"] {
+        let mut run = Run::start(host(&[FIRST, OK, tag]), None).await.unwrap();
+        let result = run
+            .step_monitored_with_review(wait, |_| panic!("no valid lock"))
+            .await;
+        assert!(matches!(
+            result,
+            Err(MonitoredError::During(WatchEnd::Observer(_)))
+        ));
+        assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+    }
+
+    let mut run = Run::start(host(&[FIRST, OK, "sampledLocked", OK]), None)
+        .await
+        .unwrap();
+    let mut cancelled = Vec::new();
+    assert!(
+        tokio::time::timeout(
+            POLL + POLL / 2,
+            run.step_monitored_with_review(wait, |e| cancelled.push(e))
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(cancelled.len(), 2);
+    assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+}

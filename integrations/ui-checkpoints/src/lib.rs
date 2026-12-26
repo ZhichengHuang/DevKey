@@ -1,6 +1,6 @@
 //! Cooperative boundaries for short UI test actions. See the README for setup.
 //! A check is a stop signal, never proof of focus, consent or login. No input,
-//! screenshots, unlocks or retries. Only step_monitored drops a pending action.
+//! screenshots, unlocks or retries. Only monitored steps drop a pending action on lock.
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
@@ -8,8 +8,8 @@ mod observer;
 mod recovery;
 pub use observer::{Observer, Reason};
 pub use recovery::{
-    FollowEvent, Signal, Signals, StepPhase, StepReview, WaitError, WatchEnd, follow_until_review,
-    wait_for_review, watch_for_interruption,
+    FollowEvent, MonitoredPhase, MonitoredReview, Signal, Signals, StepPhase, StepReview,
+    WaitError, WatchEnd, follow_until_review, wait_for_review, watch_for_interruption,
 };
 
 /// The local or second observer that ended a run. Local is the only
@@ -163,7 +163,31 @@ impl Run {
     {
         let mut pair = self.live.take().ok_or(MonitoredError::Ended)?;
         pair.check(false).await.map_err(MonitoredError::Before)?;
-        let (pair, result) = recovery::monitored(pair, action).await?;
+        let (pair, result) = recovery::monitored(pair, action, None::<fn(MonitoredReview)>).await?;
+        self.completed += 1;
+        self.live = Some(pair);
+        Ok(result)
+    }
+
+    /// Like step_monitored, but cancel the pending future before notifying
+    /// the caller of a sampled lock. Keep the original connections for one
+    /// read-only review, without restarting the monitoring deadline. Neither
+    /// a review nor a clear signal permits resuming this Run. A lost observer
+    /// alone ends the run with no review. Both callbacks must be nonblocking.
+    pub async fn step_monitored_with_review<F, Fut, T, E>(
+        &mut self,
+        action: F,
+        mut emit: impl FnMut(MonitoredReview),
+    ) -> Result<T, MonitoredError<E>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let pair = self.live.take().ok_or(MonitoredError::Ended)?;
+        let pair = recovery::boundary(pair, MonitoredPhase::Before, &mut emit)
+            .await
+            .map_err(MonitoredError::Before)?;
+        let (pair, result) = recovery::monitored(pair, action, Some(emit)).await?;
         self.completed += 1;
         self.live = Some(pair);
         Ok(result)

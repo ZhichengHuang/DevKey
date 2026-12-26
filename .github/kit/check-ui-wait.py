@@ -1,4 +1,4 @@
-"""Test the built wait-local, watch-local, follow-local, guard-local and step-local commands in a private directory with a synthetic observer.
+"""Test the built wait-local, watch-local, follow-local, guard-local, guard-review-local and step-local commands in a private directory with a synthetic observer.
 Never connect to a network, inspect a real desktop, or invoke the SSH mode.
 """
 import json
@@ -16,7 +16,7 @@ def serve():
     assert sys.argv[1:] == ["mcp", "--screen-watch"]
     assert "DEVKEY_WAIT_CANARY" not in os.environ
     case = Path(__file__).with_name("case").read_text()
-    if case.startswith(("follow-", "step-", "guard-")):
+    if case.startswith(("follow-", "step-", "guard-", "review-")):
         # A second observer would lose the original session binding.
         Path(__file__).with_name("once").touch(exist_ok=False)
     count = 0
@@ -63,11 +63,13 @@ def serve():
             elif case in ("step-clear", "step-initial"):
                 locked = first and case == "step-initial"
                 observed = False
-            elif case.startswith(("follow-", "step-")):
+            elif case.startswith(("follow-", "step-", "review-")):
                 at = 0 if case == "follow-initial" else 2
                 if case.startswith("step-"):
                     at = 3 if case == "step-before" else 4
-                observed = count == at and case in ("follow-past", "step-after")
+                if case == "review-before":
+                    at = 1
+                observed = count == at and case in ("follow-past", "step-after", "review-past")
                 locked = count == at and not observed
                 if count == at + 1:
                     gate = Path(__file__).with_name("paused")
@@ -76,7 +78,7 @@ def serve():
                             break
                         time.sleep(0.01)
                     assert gate.exists()
-                    if case in ("follow-gap", "step-gap"):
+                    if case in ("follow-gap", "step-gap", "review-gap"):
                         interval = "interrupted"
                     if case == "follow-bad":
                         print("INVALID_PRIVATE_REPLY", flush=True)
@@ -168,6 +170,41 @@ def check(root, exe):
             last.update(phase=phase, side="local", reason=reason)
         assert events == [last], case
     print("Verified guard-local cancellation during a pending wait, transport loss and final confirmation.")
+
+    # The same process must drop its wait, notify the consumer and keep
+    # the original observer alive through the review. A second launch fails.
+    for case in ("review-before", "review-past", "review-gap"):
+        for name in ("once", "paused"):
+            (root / name).unlink(missing_ok=True)
+        (root / "case").write_text(case)
+        before = case == "review-before"
+        failed = case == "review-gap"
+        reason = "previouslyLocked" if case == "review-past" else "locked"
+        fields = dict(pair=False, phase="before" if before else "during", **flags)
+        with subprocess.Popen([program, "guard-review-local"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env={**os.environ, "DEVKEY_WAIT_CANARY": "private"},
+                              bufsize=0) as child:
+            try:
+                if not before:
+                    assert select.select([child.stdout], [], [], 6)[0]
+                    assert json.loads(child.stdout.readline(512)) == dict(event="guardStarted", pair=False, **flags)
+                assert select.select([child.stdout], [], [], 6)[0]
+                assert json.loads(child.stdout.readline(512)) == dict(
+                    event="lockObserved", side="local", reason=reason, **fields)
+                (root / "paused").touch()
+                out, err = child.communicate(timeout=9)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        assert child.returncode == (3 if failed else 2) and not err, case
+        expected = [dict(event="observing", local=reason, second=None, **fields)]
+        if failed:
+            expected.append(dict(event="observerFailed", side="local", reason="coverageLost", **fields))
+        else:
+            expected += [dict(event="observing", local="noLockSignal", second=None, **fields)] * 5
+            expected.append(dict(event="reviewRequired", **fields))
+        assert [json.loads(line) for line in out.splitlines()] == expected, case
+    print("Verified guard-review-local cancellation, original connection, review and coverage loss.")
 
     for case, failure in [
         ("follow-initial", None), ("follow-past", None), ("follow-relock", None),

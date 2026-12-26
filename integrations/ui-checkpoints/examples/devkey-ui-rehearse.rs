@@ -1,8 +1,8 @@
 //! A dry run, with no UI access. The optional second observer must already
 //! be a dedicated, independently authenticated screen-watch transport.
 use devkey_ui_checkpoints::{
-    FollowEvent, MonitoredError, Observer, Reason, Run, StepError, StepPhase, StepReview,
-    WaitError, WatchEnd, follow_until_review, wait_for_review, watch_for_interruption,
+    FollowEvent, MonitoredError, MonitoredReview, Observer, Reason, Run, StepError, StepPhase,
+    StepReview, WaitError, WatchEnd, follow_until_review, wait_for_review, watch_for_interruption,
 };
 use serde_json::json;
 use std::process::Stdio;
@@ -133,10 +133,15 @@ fn stop_frame(end: WatchEnd) -> (serde_json::Value, u8) {
 }
 
 // Rehearse a single cooperative wait. No real UI action is started.
-async fn guard(local: Observer, second: Option<Observer>) -> ExitCode {
+async fn guard(local: Observer, second: Option<Observer>, with_review: bool) -> ExitCode {
     let pair = second.is_some();
-    let stopped = |phase: &str, end| {
-        let (mut frame, status) = stop_frame(end);
+    let stopped = |phase: &str, end, review| {
+        let (mut frame, status) = match review {
+            None => stop_frame(end),
+            Some(outcome) => review_end(outcome, 2),
+        };
+        frame["uiTested"] = json!(false);
+        frame["resumeAllowed"] = json!(false);
         frame["pair"] = json!(pair);
         frame["phase"] = json!(phase);
         println!("{frame}");
@@ -144,7 +149,7 @@ async fn guard(local: Observer, second: Option<Observer>) -> ExitCode {
     };
     let mut run = match Run::start(local, second).await {
         Ok(run) => run,
-        Err(stop) => return stopped("initial", WatchEnd::Observer(stop)),
+        Err(stop) => return stopped("initial", WatchEnd::Observer(stop), None),
     };
     let send = |event: &str| {
         println!(
@@ -152,23 +157,48 @@ async fn guard(local: Observer, second: Option<Observer>) -> ExitCode {
             json!({"event":event,"pair":pair,"uiTested":false,"resumeAllowed":false})
         );
     };
-    let result = run
-        .step_monitored(|| async {
-            send("guardStarted");
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            Ok::<(), ()>(())
+    let wait = || async {
+        send("guardStarted");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        Ok::<(), ()>(())
+    };
+    let mut review = None;
+    let result = if with_review {
+        let mut phase = None;
+        run.step_monitored_with_review(wait, |notice| {
+            let mut frame = match notice {
+                MonitoredReview::Paused(at, stop) => {
+                    phase = Some(at);
+                    json!({"event":"lockObserved","side":stop.side,"reason":stop.reason})
+                }
+                MonitoredReview::Observing(signals) => {
+                    json!({"event":"observing","local":signals.local,"second":signals.second})
+                }
+                MonitoredReview::Finished(outcome) => {
+                    review = Some(outcome);
+                    return;
+                }
+            };
+            frame["phase"] = json!(phase);
+            frame["pair"] = json!(pair);
+            frame["uiTested"] = json!(false);
+            frame["resumeAllowed"] = json!(false);
+            println!("{frame}");
         })
-        .await;
+        .await
+    } else {
+        run.step_monitored(wait).await
+    };
     match result {
         Ok(()) => {
             send("guardComplete");
             ExitCode::SUCCESS
         }
-        Err(MonitoredError::Before(stop)) => stopped("before", WatchEnd::Observer(stop)),
-        Err(MonitoredError::During(end)) => stopped("during", end),
-        Err(MonitoredError::After(end)) => stopped("after", end),
+        Err(MonitoredError::Before(stop)) => stopped("before", WatchEnd::Observer(stop), review),
+        Err(MonitoredError::During(end)) => stopped("during", end, review),
+        Err(MonitoredError::After(end)) => stopped("after", end, review),
         Err(MonitoredError::Action(()) | MonitoredError::Ended) => {
-            stopped("during", WatchEnd::Interrupted)
+            stopped("during", WatchEnd::Interrupted, None)
         }
     }
 }
@@ -292,7 +322,7 @@ async fn steps(local: Observer, second: Option<Observer>) -> ExitCode {
 enum Mode {
     Rehearse,
     Steps,
-    Guard,
+    Guard(bool),
     Wait,
     Monitor,
     Follow,
@@ -303,8 +333,10 @@ async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (pair, mode) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
         (Some("local"), None) => (false, Mode::Rehearse),
-        (Some("guard-local"), None) => (false, Mode::Guard),
-        (Some("guard-pair"), None) => (true, Mode::Guard),
+        (Some("guard-local"), None) => (false, Mode::Guard(false)),
+        (Some("guard-pair"), None) => (true, Mode::Guard(false)),
+        (Some("guard-review-local"), None) => (false, Mode::Guard(true)),
+        (Some("guard-review-pair"), None) => (true, Mode::Guard(true)),
         (Some("step-local"), None) => (false, Mode::Steps),
         (Some("step-pair"), None) => (true, Mode::Steps),
         (Some("wait-local"), None) => (false, Mode::Wait),
@@ -322,6 +354,8 @@ async fn main() -> ExitCode {
 以上演练仅执行 20 个短等待。暂停实际测试后还可单独等待机主解锁。
 ./devkey-ui-rehearse guard-local  在 10 秒空等待期间持续核对本机，遇锁即取消
 ./devkey-ui-rehearse guard-pair   在同一次等待中核对两台 Mac，任一端锁屏或失联即停止
+./devkey-ui-rehearse guard-review-local  锁屏即取消空等待，保留本机观察连接供人工复核
+./devkey-ui-rehearse guard-review-pair   锁屏即取消空等待，保留两端观察连接供人工复核
 ./devkey-ui-rehearse step-local  本机空步骤演练，遇到锁屏保留原连接等待人工复核
 ./devkey-ui-rehearse step-pair   双机空步骤演练，区分动作前 before 和动作后 after，后者不得重放
 step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。不能自动继续。
@@ -357,7 +391,7 @@ follow 收到 lockObserved 须立即暂停输入和录制。全程共用 120 秒
         None
     };
     match mode {
-        Mode::Guard => return guard(local, second).await,
+        Mode::Guard(review) => return guard(local, second, review).await,
         Mode::Steps => return steps(local, second).await,
         Mode::Monitor => return monitor(local, second).await,
         Mode::Follow => return follow(local, second).await,

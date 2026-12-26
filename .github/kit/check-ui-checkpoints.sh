@@ -39,6 +39,10 @@ for name in both_observers_are_checked_before_and_after_each_action \
   step_review_preserves_uncertain_success_after_a_transient_lock \
   step_review_reports_a_lock_before_a_stalled_peer_and_rejects_lost_coverage \
   step_review_timeout_cancellation_or_action_error_ends_the_run \
+  guarded_review_cancels_before_notice_and_does_not_wait_for_a_stalled_peer \
+  guarded_review_observes_a_relock_on_the_other_mac_without_replaying \
+  guarded_review_distinguishes_both_boundaries_and_retains_only_checked_success \
+  guarded_review_shares_the_deadline_and_rejects_lost_coverage_or_cancellation \
   monitored_drops_the_pending_wait_on_either_lock_without_waiting_for_the_peer \
   monitored_prefers_observation_over_a_tied_wakeup_and_rechecks_after_success \
   monitored_keeps_both_connections_only_on_success_and_never_retries \
@@ -59,10 +63,11 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair step-local step-pair guard-local guard-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair guard-local guard-pair guard-review-local guard-review-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'guard-pair'
+"$demo" --help | grep -Fq 'guard-review-pair'
 "$demo" --help | grep -Fq 'watch-pair'
 "$demo" --help | grep -Fq 'follow-pair'
 python3 -I .github/kit/check-ui-wait.py "$demo"

@@ -32,7 +32,7 @@ iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphon
 
 如果担心解锁后重复点击，先用 [step-local 或 step-pair](integrations/ui-checkpoints/README.md#区分动作前和动作后的锁屏) 演练。Rust 接口 `Run::step_with_review` 在锁屏后保留原观察连接，区分动作尚未开始和动作已返回成功但效果待核实两种情况。
 
-Rust UI 测试可在[锁屏时取消异步等待](integrations/ui-checkpoints/README.md#锁屏时取消异步等待)，用 `guard-local` 或 `guard-pair` 演练十秒可取消的等待。
+Rust UI 测试可在[锁屏时取消异步等待](integrations/ui-checkpoints/README.md#锁屏时取消异步等待)，用 `guard-local` 或 `guard-pair` 演练十秒可取消的等待。需要在取消后等候本人认证时，可用 [guard-review-local 或 guard-review-pair](integrations/ui-checkpoints/README.md#取消等待后复核原桌面) 保留原观察连接。
 
 Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/README.md)。在每个短操作前后核对锁屏和连接，出错就停止后续步骤。先用 Apple Silicon 工具包中的 `./devkey-ui-rehearse local` 演练，不发送输入。其他测试程序可提前启动 [watch-pair 接收双机锁屏通知](integrations/ui-checkpoints/README.md#提前观察两台-mac-的锁屏中断)，由测试端停止后续操作。测试暂停后，可用 [wait-pair 同时等候两台 Mac](integrations/ui-checkpoints/README.md#暂停后同时等候两台-mac)，由本人认证并核实原窗口。
 
