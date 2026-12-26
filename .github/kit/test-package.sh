@@ -440,6 +440,9 @@ PYTHON
       tests::reader::history_never_substitutes_an_old_receipt_after_cancelled_signing \
       confirmation::history::tests::retained_history_requires_every_binding_field_and_prunes_forgotten_sites \
       tests::reader::overview::retained_history_activity_filters_pending_before_explicit_lookup \
+      tests::reader::overview::retained_timeline_orders_both_sites_and_opens_one_exact_decision \
+      tests::reader::overview::retained_timeline_pages_offline_then_drops_expired_selection \
+      tests::reader::overview::retained_timeline_rechecks_binding_before_selection_and_discards_stale_pages \
       tests::reader::overview::retained_history_activity_rechecks_pairing_lifecycle_and_expiry_offline \
       tests::reader::overview::retained_history_activity_does_not_interrupt_or_restart_inbox_reads \
       tests::reader::overview::retained_history_for_another_mac_survives_removal_of_its_neighbor \

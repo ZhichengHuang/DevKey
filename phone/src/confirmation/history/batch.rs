@@ -58,7 +58,7 @@ impl Batch {
             self.cancel();
             return;
         }
-        if self.busy.get() || !history.browsing() {
+        if self.busy.get() || !history.browsing() || history.focused.with(Option::is_some) {
             return;
         }
         if wait::interruption().is_some() {
@@ -193,7 +193,11 @@ impl Batch {
         selected: impl Fn() -> Option<Site> + Copy + 'static,
     ) -> impl IntoElement {
         when(
-            move || self.running.get() || history.entries.with(|e| e.unconfirmed() >= 2),
+            move || {
+                self.running.get()
+                    || (history.focused.with(Option::is_none)
+                        && history.entries.with(|e| e.unconfirmed() >= 2))
+            },
             move || {
                 view()
                     .gap_1()

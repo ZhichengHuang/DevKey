@@ -401,6 +401,7 @@ fn retained_history_for_another_mac_survives_removal_of_its_neighbor() -> Result
 fn delivery_batch_queries_only_the_reselected_mac() -> Result<()> {
     let (mut app, wire, a, b) = two_with_delay(0, Duration::from_secs(50))?;
     app.press(KEEP).unwrap();
+    let mut entries = Vec::new();
     for (second, server) in [(false, &a), (true, &b)] {
         select_mac(&mut app, second);
         for i in 1..=2 {
@@ -412,11 +413,34 @@ fn delivery_batch_queries_only_the_reselected_mac() -> Result<()> {
             app.fast_forward(Duration::from_secs(46)).unwrap();
             app.wait_for(&format!("未确认送达 · {i} 条")).unwrap();
             server.lock().unwrap().0.finish(&entry.scope.session);
+            entries.push(entry);
         }
         app.press("连接设置").unwrap();
     }
-    select_mac(&mut app, false);
-    app.press("最近决定 · 2").unwrap();
+    app.press(ACTIVITY).unwrap();
+    app.press(TIMELINE).unwrap();
+    app.press(PENDING).unwrap();
+    let chosen = &entries[1].scope;
+    app.press(&format!(
+        "3 · 未确认送达\n预览服务 · watch.example.org\n{MAC}\n允许一次 · {}",
+        chosen.check_code()
+    ))
+    .unwrap();
+    app.wait_for(&format!(
+        "核实 · {} · 允许一次\nservice.restart\n申请 {}",
+        chosen.check_code(),
+        chosen.id
+    ))
+    .unwrap();
+    assert!(!app.shows("核实全部未确认决定") && !app.shows("未确认送达 · 2 条"));
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains(&entries[0].scope.id))
+    );
+    assert_eq!(wire.requests().len(), 8);
+    app.press(GROUP).unwrap();
     app.wait_for("核实全部未确认决定").unwrap();
     assert_eq!(wire.requests().len(), 8);
     app.press("核实全部未确认决定").unwrap();
@@ -737,6 +761,27 @@ fn retained_history_activity_filters_pending_before_explicit_lookup() -> Result<
                 .any(|s| s.contains(&entry.scope.id.to_string()))
         );
     }
+    app.press(TIMELINE).unwrap();
+    app.press(PENDING).unwrap();
+    let unresolved = format!(
+        "1 · 未确认送达\n预览服务 · second.example.org\n{OTHER}\n允许一次 · {}",
+        pending.scope.check_code()
+    );
+    app.wait_for(&unresolved).unwrap();
+    assert!(!app.shows("下一页决定"));
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("Mac 已确认收到"))
+    );
+    app.press(&unresolved).unwrap();
+    app.wait_for(&verify).unwrap();
+    assert!(app.shows(GROUP) && !app.shows("核实全部未确认决定") && !app.shows("显示全部决定"));
+    assert!(!app.shows(&lookup(&received)) && !app.shows(&lookup(&first)));
+    assert_eq!(wire.requests().len(), 6);
+    app.press("连接设置").unwrap();
+    app.press(ACTIVITY).unwrap();
     app.press(&two).unwrap();
     app.wait_for(&verify).unwrap();
     assert!(!app.shows(&lookup(&first)) && !app.shows(&lookup(&received)));
@@ -1071,5 +1116,160 @@ fn desktop_screens_only_hands_off_saved_name_and_never_resumes_review() -> Resul
         server.lock().unwrap().0.snapshot()["grants"][0]["state"],
         "waiting"
     );
+    Ok(())
+}
+
+const TIMELINE: &str = "按签署时间查看";
+const PENDING: &str = "只看各台未确认送达";
+const ALL_SAVED: &str = "显示各台全部决定";
+const GROUP: &str = "显示此连接全部决定";
+
+fn signed_row(index: usize, second: bool, entry: &Entry) -> String {
+    let site = if second {
+        format!("second.example.org\n{OTHER}")
+    } else {
+        format!("watch.example.org\n{MAC}")
+    };
+    format!(
+        "{index} · Mac 已确认收到\n预览服务 · {site}\n拒绝 · {}",
+        entry.scope.check_code()
+    )
+}
+
+#[test]
+fn retained_timeline_orders_both_sites_and_opens_one_exact_decision() -> Result<()> {
+    let (mut app, wire, a, b) = two(0)?;
+    app.press(KEEP).unwrap();
+    select_mac(&mut app, true);
+    let first = denied(&mut app, &b)?;
+    app.fast_forward(Duration::from_secs(1)).unwrap();
+    let second = denied(&mut app, &b)?;
+    app.press("连接设置").unwrap();
+    select_mac(&mut app, false);
+    app.fast_forward(Duration::from_secs(1)).unwrap();
+    let latest = denied(&mut app, &a)?;
+    app.press("连接设置").unwrap();
+    app.press(ACTIVITY).unwrap();
+    app.press(TIMELINE).unwrap();
+    let row = signed_row(2, true, &second);
+    app.wait_for(&row).unwrap();
+    let screen = app.screen();
+    let texts = screen.texts();
+    let position = |s: &str| texts.iter().position(|t| *t == s).unwrap();
+    assert!(position(&signed_row(1, false, &latest)) < position(&row));
+    assert!(position(&row) < position(&signed_row(3, true, &first)));
+    for e in [&first, &second, &latest] {
+        assert!(!texts.iter().any(|s| s.contains(&e.scope.id)));
+    }
+    assert!(!app.shows("核实全部未确认决定"));
+    app.press(PENDING).unwrap();
+    app.wait_for("本机暂无未确认送达的决定").unwrap();
+    assert!(!app.shows(&row));
+    app.press(ALL_SAVED).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for(&lookup(&second)).unwrap();
+    assert!(app.shows(GROUP));
+    assert!(!app.shows(&lookup(&first)) && !app.shows(&lookup(&latest)));
+    assert_eq!(wire.requests().len(), 6);
+    app.press(&lookup(&second)).unwrap();
+    app.wait_for(&format!(
+        "Mac 已收到「拒绝」 · 核对码 {}\n申请 {}\n授权状态 · 已拒绝\n预览模拟 · 本申请暂无重启尝试记录。",
+        second.scope.check_code(),second.scope.id
+    )).unwrap();
+    assert_eq!(a.lock().unwrap().1.len(), 2);
+    assert_eq!(b.lock().unwrap().1.len(), 5);
+    Ok(())
+}
+
+#[test]
+fn retained_timeline_pages_offline_then_drops_expired_selection() -> Result<()> {
+    use nsh_core::platform::{Network, NetworkKind};
+    let (mut app, wire, a, _) = two(0)?;
+    app.press(KEEP).unwrap();
+    select_mac(&mut app, false);
+    let oldest = denied(&mut app, &a)?;
+    app.fast_forward(Duration::from_secs(60)).unwrap();
+    for _ in 0..3 {
+        denied(&mut app, &a)?;
+    }
+    let newest = denied(&mut app, &a)?;
+    app.press("连接设置").unwrap();
+    app.set_environment("offline", |env| {
+        env.network = Network::new(NetworkKind::None)
+    })
+    .unwrap();
+    app.press(ACTIVITY).unwrap();
+    app.press(TIMELINE).unwrap();
+    let last = signed_row(5, false, &oldest);
+    app.wait_for("最近签署在前 · 第 1 / 2 页").unwrap();
+    assert!(!app.shows(&last));
+    app.press("下一页决定").unwrap();
+    app.wait_for(&last).unwrap();
+    assert!(!app.shows("下一页决定"));
+    app.press("上一页决定").unwrap();
+    app.wait_for("下一页决定").unwrap();
+    app.press("按 Mac 查看").unwrap();
+    app.press(TIMELINE).unwrap();
+    app.press("下一页决定").unwrap();
+    app.press(&last).unwrap();
+    app.wait_for(&lookup(&oldest)).unwrap();
+    assert!(!app.shows(&lookup(&newest)));
+    app.press(GROUP).unwrap();
+    app.wait_for(&lookup(&newest)).unwrap();
+    app.press("连接设置").unwrap();
+    app.press(ACTIVITY).unwrap();
+    app.press(TIMELINE).unwrap();
+    app.press("下一页决定").unwrap();
+    app.press(&last).unwrap();
+    app.fast_forward(Duration::from_secs(548)).unwrap();
+    app.wait_for("选中的决定已过期，请在 Mac 核实。").unwrap();
+    assert!(!app.shows(&lookup(&newest)) && !app.shows(&lookup(&oldest)));
+    app.wait_for("最近决定 · 4").unwrap();
+    assert_eq!(wire.requests().len(), 10);
+    Ok(())
+}
+
+#[test]
+fn retained_timeline_rechecks_binding_before_selection_and_discards_stale_pages() -> Result<()> {
+    for end in ["binding", "filter", "expired", "background", "clear"] {
+        let (mut app, wire, a, b) = two(0)?;
+        app.press(KEEP).unwrap();
+        select_mac(&mut app, false);
+        let old = denied(&mut app, &a)?;
+        app.fast_forward(Duration::from_secs(60)).unwrap();
+        app.press("连接设置").unwrap();
+        select_mac(&mut app, true);
+        let recent = denied(&mut app, &b)?;
+        app.press("连接设置").unwrap();
+        app.press(ACTIVITY).unwrap();
+        app.press(TIMELINE).unwrap();
+        let row = signed_row(2, false, &old);
+        app.wait_for(&row).unwrap();
+        match end {
+            "expired" => {
+                app.fast_forward(Duration::from_secs(548)).unwrap();
+                app.wait_for(TIMELINE).unwrap();
+                app.press(TIMELINE).unwrap();
+                app.wait_for(&signed_row(1, true, &recent)).unwrap();
+            }
+            "background" => {
+                background_and_return(&mut app);
+                app.wait_for(ACTIVITY).unwrap();
+            }
+            "clear" => {
+                app.press(CLEAR).unwrap();
+                app.wait_for(KEEP).unwrap();
+            }
+            _ => {
+                app.press("test-remove-pairing").unwrap();
+                app.press(if end == "binding" { &row } else { PENDING })
+                    .unwrap();
+                app.wait_for(HISTORY_UNAVAILABLE).unwrap();
+                assert!(!app.shows(ACTIVITY));
+            }
+        }
+        assert!(!app.shows(&row) && !app.shows(&lookup(&old)), "{end}");
+        assert_eq!(wire.requests().len(), 4);
+    }
     Ok(())
 }

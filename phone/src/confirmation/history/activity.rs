@@ -1,4 +1,4 @@
-//! Counts for parked connections only. No decision payloads or network actions.
+//! Offline activity across retained connections. No signed packets or network actions.
 use super::{Book, History, Inactive, Site};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
@@ -11,18 +11,49 @@ struct Counts {
     pending: usize,
 }
 
-#[derive(PartialEq)]
+const PAGE: usize = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Timeline {
+    pending: bool,
+    page: usize,
+}
+
+// A short code or a page index alone can never select a decision. Keep
+// the full site binding and packet digest private, including on collisions.
+#[derive(Clone, PartialEq)]
+struct Item {
+    site: Site,
+    digest: String,
+    deadline: nsh_core::time::Instant,
+    code: String,
+    action: &'static str,
+    received: bool,
+}
+
+#[derive(Clone, PartialEq)]
 pub(super) struct Snapshot {
     book: Book,
     rows: Vec<Counts>,
+    items: Vec<Item>,
+    timeline: Option<Timeline>,
 }
 
 impl Inactive {
     // Call after pruning. park() requires a single verified binding per group.
     fn snapshot(&self, book: Book) -> Snapshot {
         let mut rows = Vec::new();
+        let mut items = Vec::new();
         for site in book.all() {
             if let Some(group) = self.0.iter().find(|g| &g.records[0].decision.site == site) {
+                items.extend(group.records.iter().map(|r| Item {
+                    site: site.clone(),
+                    digest: r.decision.digest.clone(),
+                    deadline: r.deadline,
+                    code: r.decision.code.clone(),
+                    action: r.decision.action_label().unwrap_or("未知决定"),
+                    received: r.received,
+                }));
                 rows.push(Counts {
                     site: site.clone(),
                     total: group.records.len(),
@@ -31,7 +62,15 @@ impl Inactive {
             }
         }
         rows.sort_by_key(|r| r.pending == 0);
-        Snapshot { book, rows }
+        // Every entry uses the same fixed TTL. Sort by monotonic time
+        // so changing the phone's calendar cannot reorder these records.
+        items.sort_by_key(|r| std::cmp::Reverse(r.deadline));
+        Snapshot {
+            book,
+            rows,
+            items,
+            timeline: None,
+        }
     }
 }
 
@@ -49,7 +88,9 @@ impl History {
     pub(super) fn refresh_activity(self) {
         if let Some(old) = self.activity.get() {
             let next = self.inactive.with(|g| g.snapshot(old.book.clone()));
-            if next != *old {
+            // Expiry invalidates the timeline, never slide another record
+            // into a slot the operator was about to tap.
+            if next.items != old.items || next.rows != old.rows {
                 self.activity.set(Some(Rc::new(next)));
             }
         }
@@ -97,6 +138,17 @@ impl History {
                         .child(text("各台 Mac 的最近决定")),
                 );
             };
+            let current = {
+                let expected = snapshot.clone();
+                move || {
+                    if !visible() || book.get() != expected.book {
+                        return false;
+                    }
+                    self.prune(status);
+                    self.activity
+                        .with(|s| s.as_ref().is_some_and(|v| Rc::ptr_eq(v, &expected)))
+                }
+            };
             list = list.child(
                 button()
                     .p_2()
@@ -108,10 +160,137 @@ impl History {
             }
             let total: usize = snapshot.rows.iter().map(|r| r.total).sum();
             let pending: usize = snapshot.rows.iter().map(|r| r.pending).sum();
+            list = list.child(text(format!(
+                "本机暂存 {total} 条 · 未确认送达 {pending} 条"
+            )));
+            let navigate = |label: &'static str, timeline: Option<Timeline>| {
+                let current = current.clone();
+                let expected = snapshot.clone();
+                button()
+                    .p_2()
+                    .rounded(px(10.))
+                    .bg(move || theme().secondary)
+                    .on_press(move || {
+                        if !current() {
+                            return;
+                        }
+                        if !Book::load().is_ok_and(|b| b == expected.book) {
+                            self.clear();
+                            status.set(crate::HISTORY_UNAVAILABLE.into());
+                            return;
+                        }
+                        let mut next = (*expected).clone();
+                        next.timeline = timeline;
+                        self.activity.set(Some(Rc::new(next)));
+                    })
+                    .child(text(label))
+            };
+            if let Some(timeline) = snapshot.timeline {
+                let items: Vec<_> = snapshot
+                    .items
+                    .iter()
+                    .filter(|r| !timeline.pending || !r.received)
+                    .collect();
+                let pages = items.len().div_ceil(PAGE);
+                let start = timeline.page * PAGE;
+                list = list.child(navigate("按 Mac 查看", None)).child(navigate(
+                    if timeline.pending {
+                        "显示各台全部决定"
+                    } else {
+                        "只看各台未确认送达"
+                    },
+                    Some(Timeline {
+                        pending: !timeline.pending,
+                        page: 0,
+                    }),
+                ));
+                if items.is_empty() {
+                    return list.child(text("本机暂无未确认送达的决定"));
+                }
+                list = list
+                    .child(text(format!(
+                        "最近签署在前 · 第 {} / {} 页",
+                        timeline.page + 1,
+                        pages
+                    )))
+                    .child(
+                        text("点选只打开原连接的本机记录。未确认送达时请勿重复批准。")
+                            .text_color(move || theme().muted_foreground),
+                    );
+                for (i, item) in items.into_iter().enumerate().skip(start).take(PAGE) {
+                    let label = format!(
+                        "{} · {}\n{}\n{} · {}",
+                        i + 1,
+                        if item.received {
+                            "Mac 已确认收到"
+                        } else {
+                            "未确认送达"
+                        },
+                        item.site.label(),
+                        item.action,
+                        item.code
+                    );
+                    let current = current.clone();
+                    let item = item.clone();
+                    list = list.child(
+                        button()
+                            .p_3()
+                            .rounded(px(10.))
+                            .bg(move || theme().secondary)
+                            .on_press(move || {
+                                if !current() || !select(item.site.clone()) {
+                                    return;
+                                }
+                                // select rechecks the Keychain and restores only the chosen group.
+                                if !self.entries.with(|e| {
+                                    e.records.iter().any(|r| {
+                                        r.decision.site == item.site
+                                            && r.decision.digest == item.digest
+                                            && r.deadline == item.deadline
+                                            && r.received == item.received
+                                            && r.valid(crate::now(), nsh_core::time::now())
+                                    })
+                                }) {
+                                    status.set("所选决定已失效，请在 Mac 核实。".into());
+                                    return;
+                                }
+                                self.focused.set(Some(item.digest.clone()));
+                                self.open.set(true);
+                                status.set(
+                                    "已打开所选决定。核对原连接和完整编号后，再点核实。".into(),
+                                );
+                            })
+                            .child(text(label)),
+                    );
+                }
+                if timeline.page > 0 {
+                    list = list.child(navigate(
+                        "上一页决定",
+                        Some(Timeline {
+                            page: timeline.page - 1,
+                            ..timeline
+                        }),
+                    ));
+                }
+                if timeline.page + 1 < pages {
+                    list = list.child(navigate(
+                        "下一页决定",
+                        Some(Timeline {
+                            page: timeline.page + 1,
+                            ..timeline
+                        }),
+                    ));
+                }
+                return list;
+            }
             list = list
-                .child(text(format!(
-                    "本机暂存 {total} 条 · 未确认送达 {pending} 条"
-                )))
+                .child(navigate(
+                    "按签署时间查看",
+                    Some(Timeline {
+                        pending: false,
+                        page: 0,
+                    }),
+                ))
                 .child(
                     text("仅显示有暂存记录的连接。点选后在本机查看，核实送达时才联系 Mac。")
                         .text_color(move || theme().muted_foreground),
@@ -127,7 +306,7 @@ impl History {
                 } else {
                     format!("{}\n查看全部决定 · {}", row.site.label(), row.total)
                 };
-                let expected = snapshot.clone();
+                let current = current.clone();
                 let row = row.clone();
                 list = list.child(
                     button()
@@ -136,14 +315,7 @@ impl History {
                         .bg(move || theme().secondary)
                         .on_press(move || {
                             // Ignore taps queued before a close, reopen or expiry.
-                            if !visible() || book.get() != expected.book {
-                                return;
-                            }
-                            self.prune(status);
-                            if !self
-                                .activity
-                                .with(|s| s.as_ref().is_some_and(|v| Rc::ptr_eq(v, &expected)))
-                            {
+                            if !current() {
                                 return;
                             }
                             // select calls resume, rechecking Keychain and both clocks.

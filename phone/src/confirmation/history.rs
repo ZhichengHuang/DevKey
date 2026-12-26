@@ -161,6 +161,8 @@ pub(crate) struct History {
     activity: Signal<Option<std::rc::Rc<activity::Snapshot>>>,
     open: Signal<bool>,
     pending_only: Signal<bool>,
+    // One exact decision selected from the offline multi-Mac view.
+    focused: Signal<Option<String>>,
 }
 
 impl History {
@@ -173,6 +175,7 @@ impl History {
             activity: signal(None),
             open: signal(false),
             pending_only: signal(false),
+            focused: signal(None),
         };
         set_interval(Duration::from_secs(5), move || history.prune(status));
         history
@@ -185,7 +188,14 @@ impl History {
         self.refresh_activity();
         data.prune(wall, instant);
         if data.records.len() != before {
-            if data.records.is_empty() && self.browsing() {
+            if self.focused.with(|focus| {
+                focus.as_ref().is_some_and(|digest| {
+                    !data.records.iter().any(|r| &r.decision.digest == digest)
+                })
+            }) {
+                self.close();
+                status.set("选中的决定已过期，请在 Mac 核实。".into());
+            } else if data.records.is_empty() && self.browsing() {
                 self.close();
                 status.set("本机查询入口已过期，请在 Mac 核实。".into());
             }
@@ -334,6 +344,7 @@ impl History {
         self.hide_activity();
         self.open.set(false);
         self.pending_only.set(false);
+        self.focused.set(None);
     }
     pub(crate) fn panel(
         self,
@@ -388,8 +399,13 @@ impl History {
         let list = move || {
             let mut list = view().gap_2();
             let pending_only = self.pending_only.get();
+            let focus = self.focused.get();
             for r in self.entries.get().records {
-                if pending_only && r.received {
+                if (pending_only && r.received)
+                    || focus
+                        .as_ref()
+                        .is_some_and(|digest| *digest != r.decision.digest)
+                {
                     continue;
                 }
                 let delivery = if r.received {
@@ -401,6 +417,15 @@ impl History {
                     .trackable(crate::now(), nsh_core::time::now())
                     .then(|| r.decision.clone());
                 let decision = r.decision;
+                let focused = focus.is_some();
+                let matches_view = move |digest: &str| {
+                    self.browsing()
+                        && self.pending_only.get() == pending_only
+                        && self.focused.with(|f| match f {
+                            Some(d) => focused && d == digest,
+                            None => !focused,
+                        })
+                };
                 let label = decision.summary();
                 list = list.child(
                     button()
@@ -409,10 +434,7 @@ impl History {
                         .bg(move || theme().secondary)
                         .disabled(move || busy.get())
                         .on_press(move || {
-                            if !busy.get()
-                                && self.browsing()
-                                && self.pending_only.get() == pending_only
-                            {
+                            if !busy.get() && matches_view(&decision.digest) {
                                 verify(decision.clone());
                             }
                         })
@@ -433,10 +455,7 @@ impl History {
                             .border_color(move || theme().input)
                             .disabled(move || busy.get())
                             .on_press(move || {
-                                if busy.get()
-                                    || !self.browsing()
-                                    || self.pending_only.get() != pending_only
-                                {
+                                if busy.get() || !matches_view(&prior.digest) {
                                     return;
                                 }
                                 // A stale tap must not follow a replacement row or
@@ -468,10 +487,7 @@ impl History {
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(when(
-                    move || self.pending_only.get() || self.entries.with(|e| {
-                        let count = e.unconfirmed();
-                        count > 0 && count < e.records.len()
-                    }),
+                    move || self.focused.with(Option::is_some),
                     move || button()
                         .p_2()
                         .rounded(px(10.))
@@ -479,6 +495,24 @@ impl History {
                         .disabled(move || busy.get())
                         .on_press(move || {
                             if self.browsing() && !busy.get() {
+                                self.prune(status);
+                                self.focused.set(None);
+                            }
+                        })
+                        .child(text("显示此连接全部决定")),
+                ))
+                .child(when(
+                    move || self.focused.with(Option::is_none) && (self.pending_only.get() || self.entries.with(|e| {
+                        let count = e.unconfirmed();
+                        count > 0 && count < e.records.len()
+                    })),
+                    move || button()
+                        .p_2()
+                        .rounded(px(10.))
+                        .bg(move || theme().secondary)
+                        .disabled(move || busy.get())
+                        .on_press(move || {
+                            if self.browsing() && !busy.get() && self.focused.with(Option::is_none) {
                                 self.pending_only.update(|p| *p = !*p);
                             }
                         })
@@ -519,7 +553,11 @@ impl History {
                             .child(text(label)),
                     )
                     .child(when(
-                        move || !busy.get() && self.entries.with(|e| e.unconfirmed() > 0),
+                        move || {
+                            !busy.get()
+                                && self.focused.with(Option::is_none)
+                                && self.entries.with(|e| e.unconfirmed() > 0)
+                        },
                         move || {
                             text(move || {
                                 format!(
