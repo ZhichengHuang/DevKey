@@ -81,6 +81,10 @@ tool_timeout_sec = 315
 
 双机模式 pair 需要预先核对本人管理的受限 SSH 别名 devkey-ui-b 和 B 上固定的 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch` 命令。先看完整预览包的 source/integrations/ui-checkpoints/README.md。未配置请继续在两端各自使用 local。
 
+### 等待期间锁屏即取消
+
+在工具目录运行 `./devkey-ui-rehearse guard-local`。已核实上面的专用连接时，可在 A 运行 `./devkey-ui-rehearse guard-pair`。首次保持桌面可见，预期十秒空等待后输出 guardComplete。再运行一次，看到 guardStarted 时在任一端锁屏，预期 lockObserved、阶段 during、退出码 2。失联或中断返回 3。出错或没有结束记录时不能重放。此命令只演练本次等待，无法停止外部进程。Rust 项目接入 Run::step_monitored 的条件见 source/integrations/ui-checkpoints/README.md。
+
 ### 在步骤中保留两端观察连接
 
 运行 `./devkey-ui-rehearse step-local`，或在已按上文核对专用连接后用 `./devkey-ui-rehearse step-pair`。每个动作只等待一秒。先在桌面可用时启动，见到 stepConfirmed 后手动锁屏。lockObserved 表示须立即暂停外部自动化。phase 为 before 时本步未开始，为 after 时动作已返回成功且效果待查。step 是本次序号，completed 只包含已确认的步骤，不可用于自动重放。

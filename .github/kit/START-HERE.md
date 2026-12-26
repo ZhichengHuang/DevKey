@@ -294,6 +294,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 想区分锁屏是在动作前还是动作返回成功后发生，可在 Mac 工具目录先用 `./devkey-ui-rehearse step-local` 进行空步骤演练。核实受限连接后才用 step-pair。即使收到 reviewRequired，也需人工核对原窗口和本步结果，不能自动重放。
 
+需要在异步等待期间检测锁屏，可先在工具目录运行 `./devkey-ui-rehearse guard-local` 演练十秒等待。双机 guard-pair 必须先核实专用连接。锁屏或断线会取消本次等待，无法撤销已发出的输入。
+
 如需在 Rust UI 测试中停止后续步骤，参阅 source/integrations/ui-checkpoints/README.md。核对工具包后可在本机使用 `./devkey-ui-rehearse local` 演练。它不暂停其他进程，不能代替人工核实。外部测试程序可提前启动 `./devkey-ui-rehearse watch-local`，已核对专用连接时可使用 `watch-pair`。测试端应逐行读取通知，锁屏、断线、缺少记录或退出时停止后续操作。若要沿用原观察连接等候本人解锁，测试前用 follow-local 或 follow-pair，收到 lockObserved 立即暂停，reviewRequired 只提示人工复核。单机测试暂停后，可在目标机运行 `./devkey-ui-rehearse wait-local`。已核对专用观察通道时可在 A 用 wait-pair 同时等待 A 和 B。详见工具包 README.md。
 
 若要在等待 B 时留意 A 是否锁过屏，可按 source/docs/remote-desktop.md 的「在两次查询之间观察锁屏」为指定连接启用 mcp --screen-watch，最长 5 分钟。稳定查询会重新计时。可用 wait_for_screen_interruption 等待一次中断。脚本也可运行 `./devkey-lock-check watch-screen 120`，见同文「其他测试程序接收通知」。自动输入和录制需由测试程序暂停。

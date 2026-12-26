@@ -1,6 +1,6 @@
 //! Read-only observation before or after a pause. A wait never returns a Run or an
 //! observer, so it cannot authorize or continue a previous action.
-use super::{Observer, POLL, Pair, Purpose, Side, Stop};
+use super::{MonitoredError, Observer, POLL, Pair, Purpose, Side, Stop};
 use serde::Serialize;
 use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -118,11 +118,15 @@ impl Sampler {
     }
 
     async fn next(&mut self, purpose: Purpose) -> Result<(Tick, Signals), WatchEnd> {
+        if self.prior.is_some() {
+            sleep_until((self.start.monotonic + LIMIT).min(Instant::now() + POLL)).await;
+        }
+        self.read(purpose).await
+    }
+
+    async fn read(&mut self, purpose: Purpose) -> Result<(Tick, Signals), WatchEnd> {
         let initial = self.prior.is_none();
         let deadline = self.start.monotonic + LIMIT;
-        if !initial {
-            sleep_until(deadline.min(Instant::now() + POLL)).await;
-        }
         let begin = Tick::now();
         begin.age(&self.last_end)?;
         check_time(&begin, &self.start, self.prior.as_ref())?;
@@ -155,6 +159,45 @@ impl Sampler {
         now.age(&self.last_end)?;
         check_time(&now, &self.start, self.prior.as_ref())
     }
+}
+
+// Only race the idle timer. Never poll the action during an outstanding
+// observation or abandon a request and reuse its reply as the post-check.
+pub(super) async fn monitored<Fut, T, E>(
+    pair: Pair,
+    action: impl FnOnce() -> Fut,
+) -> Result<(Pair, T), MonitoredError<E>>
+where
+    Fut: Future<Output = Result<T, E>>,
+{
+    use MonitoredError::{Action, After, During};
+    let mut sampler = Sampler::new(pair.0, pair.1);
+    // Both peers have completed their handshake and the step pre-check.
+    sampler.prior = Some(sampler.start);
+    let result = {
+        let future = action();
+        tokio::pin!(future);
+        loop {
+            // Recheck both clocks on every wake, including an action wake
+            // before a monotonic timer has noticed system sleep.
+            let checked = std::future::poll_fn(|cx| {
+                sampler.confirm_delivery().map_err(During)?;
+                future.as_mut().poll(cx).map_err(Action)
+            });
+            let until = (sampler.last_end.monotonic + POLL)
+                .min(sampler.start.monotonic + LIMIT)
+                .min(sampler.prior.unwrap().monotonic + MAX_GAP);
+            tokio::select! {
+                biased;
+                _ = sleep_until(until) => {}
+                value = checked => break value?,
+            }
+            sampler.read(Purpose::Monitor).await.map_err(During)?;
+        }
+    };
+    // Drop even a completed action before the final observation.
+    sampler.read(Purpose::Monitor).await.map_err(After)?;
+    Ok((sampler.pair, result))
 }
 
 /// Observe fresh connections for at most 120 seconds. After the first complete

@@ -1,4 +1,4 @@
-"""Test the built wait-local, watch-local, follow-local and step-local commands in a private directory with a synthetic observer.
+"""Test the built wait-local, watch-local, follow-local, guard-local and step-local commands in a private directory with a synthetic observer.
 Never connect to a network, inspect a real desktop, or invoke the SSH mode.
 """
 import json
@@ -16,7 +16,7 @@ def serve():
     assert sys.argv[1:] == ["mcp", "--screen-watch"]
     assert "DEVKEY_WAIT_CANARY" not in os.environ
     case = Path(__file__).with_name("case").read_text()
-    if case.startswith(("follow-", "step-")):
+    if case.startswith(("follow-", "step-", "guard-")):
         # A second observer would lose the original session binding.
         Path(__file__).with_name("once").touch(exist_ok=False)
     count = 0
@@ -55,7 +55,12 @@ def serve():
                 print("INVALID_PRIVATE_REPLY", flush=True)
                 return
             observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
-            if case in ("step-clear", "step-initial"):
+            if case.startswith("guard-"):
+                locked = (count, case) in {(1, "guard-before"), (3, "guard-lock")}
+                observed = count == 2 and case == "guard-past"
+                if count == 2 and case == "guard-eof":
+                    return
+            elif case in ("step-clear", "step-initial"):
                 locked = first and case == "step-initial"
                 observed = False
             elif case.startswith(("follow-", "step-")):
@@ -142,6 +147,27 @@ def check(root, exe):
                                        pair=False, side="local", reason=reason, **flags)
     print("Verified watch-local CLI heartbeat delivery, initial and transient locks, invalid replies and EOF.")
 
+
+    for case, status, phase, event, reason in [
+        ("guard-before", 2, "before", "lockObserved", "locked"),
+        ("guard-lock", 2, "during", "lockObserved", "locked"),
+        ("guard-past", 2, "during", "lockObserved", "previouslyLocked"),
+        ("guard-eof", 3, "during", "observerFailed", "disconnected"),
+        ("guard-clear", 0, None, "guardComplete", None),
+    ]:
+        (root / "once").unlink(missing_ok=True)
+        (root / "case").write_text(case)
+        run = subprocess.run([program, "guard-local"], timeout=15 if not status else 6,
+                             capture_output=True, env={**os.environ, "DEVKEY_WAIT_CANARY": "private"})
+        assert run.returncode == status and not run.stderr, (case, run.returncode)
+        events = [json.loads(line) for line in run.stdout.splitlines()]
+        if phase != "before":
+            assert events.pop(0) == dict(event="guardStarted", pair=False, **flags)
+        last = dict(event=event, pair=False, **flags)
+        if phase:
+            last.update(phase=phase, side="local", reason=reason)
+        assert events == [last], case
+    print("Verified guard-local cancellation during a pending wait, transport loss and final confirmation.")
 
     for case, failure in [
         ("follow-initial", None), ("follow-past", None), ("follow-relock", None),

@@ -1,6 +1,6 @@
 //! Cooperative boundaries for short UI test actions. See the README for setup.
 //! A check is a stop signal, never proof of focus, consent or login. No input,
-//! screenshots, unlocks, retries or interrupts of in-flight actions.
+//! screenshots, unlocks or retries. Only step_monitored drops a pending action.
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
@@ -34,6 +34,18 @@ pub enum StepError<E> {
     Before(Stop),
     Action(E),
     After(Stop),
+    Ended,
+}
+
+/// A monitored action must be safe to cancel by dropping its future.
+/// During includes a pending action whose external effects may have started.
+/// After means the action returned success but its final check failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitoredError<E> {
+    Before(Stop),
+    During(WatchEnd),
+    Action(E),
+    After(WatchEnd),
     Ended,
 }
 
@@ -131,6 +143,27 @@ impl Run {
         pair.check(false).await.map_err(StepError::Before)?;
         let result = action().await.map_err(StepError::Action)?;
         pair.check(false).await.map_err(StepError::After)?;
+        self.completed += 1;
+        self.live = Some(pair);
+        Ok(result)
+    }
+
+    /// Monitor a cancellation-safe, nonblocking UI wait on the same observer(s).
+    /// Poll the future only between successful observation rounds. A lock, lost
+    /// coverage or the 120-second limit drops the pending future and ends this
+    /// Run. A successful result requires a fresh observation after completion.
+    ///
+    /// Use for cooperative waits, never for spawned tasks, blocking calls or
+    /// operations that must finish once started. Dropping the future cannot
+    /// undo previous input, cancel external work or guarantee a safe desktop.
+    pub async fn step_monitored<F, Fut, T, E>(&mut self, action: F) -> Result<T, MonitoredError<E>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let mut pair = self.live.take().ok_or(MonitoredError::Ended)?;
+        pair.check(false).await.map_err(MonitoredError::Before)?;
+        let (pair, result) = recovery::monitored(pair, action).await?;
         self.completed += 1;
         self.live = Some(pair);
         Ok(result)

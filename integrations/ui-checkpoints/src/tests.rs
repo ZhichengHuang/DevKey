@@ -1141,3 +1141,172 @@ async fn step_review_timeout_cancellation_or_action_error_ends_the_run() {
     );
     assert_eq!(run.step(no_op).await, Err(StepError::Ended));
 }
+
+#[tokio::test(start_paused = true)]
+async fn monitored_drops_the_pending_wait_on_either_lock_without_waiting_for_the_peer() {
+    struct RecordDrop<'a>(&'a Cell<bool>);
+    impl Drop for RecordDrop<'_> {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    for side in [Side::Local, Side::Second] {
+        for (tag, reason) in [
+            ("sampledLocked", Reason::Locked),
+            ("past", Reason::PreviouslyLocked),
+        ] {
+            let slow = host(&[FIRST, OK, "stall"]);
+            let fast = host(&[FIRST, OK, OK, tag]);
+            let (a, b) = if side == Side::Local {
+                (fast, slow)
+            } else {
+                (slow, fast)
+            };
+            let mut run = Run::start(a, Some(b)).await.unwrap();
+            let dropped = Cell::new(false);
+            let start = tokio::time::Instant::now();
+            let result = run
+                .step_monitored(|| async {
+                    let _record = RecordDrop(&dropped);
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    Err::<(), ()>(())
+                })
+                .await;
+            assert_eq!(
+                result,
+                Err(MonitoredError::During(WatchEnd::Observer(Stop {
+                    side,
+                    reason
+                })))
+            );
+            assert!(dropped.get());
+            assert!(start.elapsed() < Duration::from_millis(1100));
+            assert_eq!(run.completed(), 0);
+            assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitored_prefers_observation_over_a_tied_wakeup_and_rechecks_after_success() {
+    let mut run = Run::start(host(&[FIRST, OK, "sampledLocked"]), None)
+        .await
+        .unwrap();
+    let finished = Cell::new(false);
+    let result = run
+        .step_monitored(|| async {
+            tokio::time::sleep(POLL).await;
+            finished.set(true);
+            Ok::<_, ()>(42)
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(MonitoredError::During(WatchEnd::Observer(Stop {
+            reason: Reason::Locked,
+            ..
+        })))
+    ));
+    assert!(!finished.get());
+
+    // Wake in-flight. Wait until the pending sample has cleared, then require
+    // a distinct post-check. A transient lock discards the output.
+    let mut run = Run::start(host(&[FIRST, OK, "delayedSample", "past"]), None)
+        .await
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    let result = run
+        .step_monitored(|| async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert!(start.elapsed() >= Duration::from_millis(1250));
+            finished.set(true);
+            Ok::<_, ()>(42)
+        })
+        .await;
+    assert!(finished.get());
+    assert!(matches!(
+        result,
+        Err(MonitoredError::After(WatchEnd::Observer(Stop {
+            reason: Reason::PreviouslyLocked,
+            ..
+        })))
+    ));
+    assert_eq!(run.completed(), 0);
+    assert_eq!(run.step_monitored(no_op).await, Err(MonitoredError::Ended));
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitored_keeps_both_connections_only_on_success_and_never_retries() {
+    let tags = [FIRST, OK, OK, OK, OK, OK, OK, "sampledLocked"];
+    let mut run = Run::start(host(&tags), Some(host(&tags))).await.unwrap();
+    let result = run
+        .step_monitored(|| async {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            Ok::<_, ()>(42)
+        })
+        .await;
+    assert_eq!(result, Ok(42));
+    run.step(no_op).await.unwrap();
+    let never = || -> std::future::Ready<Result<(), ()>> { panic!("unexpected replay") };
+    assert!(matches!(
+        run.step_monitored(never).await,
+        Err(MonitoredError::Before(_))
+    ));
+    assert_eq!(run.completed(), 2);
+    assert_eq!(run.step_monitored(never).await, Err(MonitoredError::Ended));
+
+    let mut run = Run::start(host(&[FIRST, OK]), None).await.unwrap();
+    assert_eq!(
+        run.step_monitored(|| async { Err::<(), _>(42) }).await,
+        Err(MonitoredError::Action(42))
+    );
+    assert_eq!(run.step(never).await, Err(StepError::Ended));
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitored_ends_on_lost_coverage_cancellation_gap_or_fixed_deadline() {
+    for (tag, reason) in [
+        ("end", Reason::Disconnected),
+        ("unsafe", Reason::InvalidReply),
+        ("expired", Reason::CoverageLost),
+    ] {
+        let mut run = Run::start(host(&[FIRST, OK, tag]), None).await.unwrap();
+        assert_eq!(
+            run.step_monitored(pending::<Result<(), ()>>).await,
+            Err(MonitoredError::During(WatchEnd::Observer(Stop {
+                side: Side::Local,
+                reason
+            })))
+        );
+        assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+    }
+    let mut run = Run::start(host(&[FIRST, OK, "stall"]), None).await.unwrap();
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        run.step_monitored(pending::<Result<(), ()>>).await,
+        Err(MonitoredError::During(WatchEnd::Interrupted))
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+
+    let mut tags = vec![OK; 250];
+    tags[0] = FIRST;
+    let mut run = Run::start(host(&tags), None).await.unwrap();
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        run.step_monitored(pending::<Result<(), ()>>).await,
+        Err(MonitoredError::During(WatchEnd::Timeout))
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(120));
+    assert_eq!(run.completed(), 0);
+
+    let mut run = Run::start(host(&tags), None).await.unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(750),
+            run.step_monitored(pending::<Result<(), ()>>)
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(run.step_monitored(no_op).await, Err(MonitoredError::Ended));
+}

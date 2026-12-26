@@ -2,7 +2,7 @@
 
 适合把已有测试拆成短步骤的 Rust 和 Tokio 项目。例如在 A 操作共享窗口中的 B，先由机主确认两端原桌面和当前窗口，再让测试程序逐步调用。只在 B 本地执行测试时，可以只在 B 启动一份本地观察。
 
-**能力边界**。此库能阻止下一次通过 `Run::step` 或 `Run::step_with_review` 调用的动作。无法中断已开始的点击、长操作、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
+**能力边界**。此库能阻止下一次通过 `Run::step` 或 `Run::step_with_review` 调用的动作。另可在可安全取消的异步等待中使用 `Run::step_monitored`。库无法撤销已发出的点击、终止阻塞调用、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
 
 ## 先用空步骤演练
 
@@ -17,7 +17,7 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-只有 pair、step-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 pair、step-pair、guard-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
 ### 两台 Mac 连接速度不同时
 
@@ -26,6 +26,32 @@
 例如 A 先报告锁屏，在 B 连接过程中机主解锁了 A。若首组有效读数显示两台均未处于锁屏，wait-pair 返回 noInitialLock。即便 A 有 previouslyLocked 记录也需保持暂停，另行核实两台原桌面。
 
 初始化与首次联合检查共用 12 秒。每次从发出状态请求到采用读数须少于 2 秒，包括等待另一端的时间。后续每轮共用 2 秒，刷新不会延长时限。收到任一端回复后若已过去半秒仍不能完成联合核对，必须取得新的读数，否则停止。等候期间同一轮中先锁屏又解锁，按 previouslyLocked 处理。这个时限只适用于观察通道，无法据此判断屏幕共享连接是否正常。
+
+## 锁屏时取消异步等待
+
+例如 A 上的测试正在等 B 的窗口就绪，任一端锁屏时应放弃当前等待。先在本人控制的终端运行 `./devkey-ui-rehearse guard-local`。已核对专用连接的双机环境可在 A 运行 `./devkey-ui-rehearse guard-pair`。演练只等待十秒，无需真实窗口。
+
+1. 保持桌面可见。预期先收到 guardStarted，再收到 guardComplete，退出码 0。两条 JSON 都有 uiTested 和 resumeAllowed，始终为 false。
+2. 重开演练，看到 guardStarted 后由本人锁屏，核实收到 lockObserved，退出码 2。phase 为 during 表示取消等待。side 为 local 或 second，reason 为 locked 或 previouslyLocked。双机模式分别只锁 A、只锁 B 复测。
+3. 再次启动，主动断开 B 的专用观察连接。预期观察错误或中断，退出码 3。若超过观察总时限则为 4。初始连接失败和等待前检查未通过分别标记 initial 与 before。进程意外退出、没有结束记录或记录异常时同样停止一切后续步骤。
+
+在已建立的 Run 上，把需要保护的等待放入闭包。实际使用时换成可通过丢弃 Future 安全取消的非阻塞等待，例如等待测试框架发来只读的就绪信号。
+
+```rust
+use devkey_ui_checkpoints::{MonitoredError, Run};
+use std::time::Duration;
+
+async fn wait_once(run: &mut Run) -> Result<(), MonitoredError<()>> {
+    run.step_monitored(|| async {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        Ok(())
+    }).await
+}
+```
+
+- 启动前核对两端。等待期间，每轮核对结束约半秒后再次读取。正在读取时不推进等待，锁屏或连接异常会丢弃等待。两秒采样间隔限制和 120 秒总时限覆盖等待及事后核对，无法保证发现采样间的所有锁屏。
+- Before 表示闭包未创建动作。During 表示等待被终止。After 表示动作已成功返回，但独立的事后核对失败，演练中显示 after。Action 表示动作自身失败，Ended 表示本轮已结束。发生任何错误或取消后，后续步骤都不会执行。
+- 持续观察只约束本次 Future。不要传入已启动的任务、同步阻塞调用、必须完整执行的操作或会排队输入的动作。不得依据退出码自动继续。停止输入与采集后，本人核实原桌面、窗口和既有操作效果，才能另起一轮。需要保留观察连接等候本人解锁时，另见下面的步骤边界模式。
 
 ## 区分动作前和动作后的锁屏
 
