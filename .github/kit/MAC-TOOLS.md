@@ -324,6 +324,47 @@ tool_timeout_sec = 180
 
 仅提供 `wait_for_build_identity`，用 `{}` 调用。调用方不能指定路径、名称、平台或时长。每个连接仅一次有效调用，取消后也不能复用。查询前收到取消或断线会停止等待。若系统查询已经开始，收到取消后会丢弃结果，不能保证立即中止系统调用。只想等待文件解锁时，请使用上面的 `wait-signing`，它不会查询身份。
 
+### 等候桌面和文件后核对签名身份
+
+适用于必须回到交互桌面才能继续的构建。若只需在后台确认身份，可用上一节的 `wait`，无需等桌面。若不希望查询身份，只用 `devkey-lock-check wait-signing-review 120`。
+
+在**实际打包的 Mac** 上，以原构建用户设置 DEVKEY_SIGNING_KEYCHAIN 和完整的 DEVKEY_MAC_IDENTITY 或 DEVKEY_IOS_IDENTITY。使用项目实际选择的独立签名文件。先暂停自动输入、录制和打包重试。按目标只运行一条。
+
+```sh
+./devkey-signing-check wait-review mac
+./devkey-signing-check wait-review ios
+```
+
+本人回到原桌面完成系统认证。如果使用屏幕共享，要在实际构建机上核实原会话。桌面已恢复但文件仍锁定时，由本人在「钥匙串访问」中核对并解锁指定文件。无需提供任何密码给 DevKey。
+
+工具每半秒在读取文件前后检查同一个控制台。两秒内持续未见锁屏信号，且同一文件一直显示已解锁，才会查询一次签名身份。任一项再次锁定会重新计算两秒，等待上限仍为 120 秒。查询另有 30 秒限时，可能出现系统提示。查询前后会复核桌面与文件，无法发现两次读数之间发生又消失的变化。命令启动时选定文件，等待开始时记录原控制台。即使未看到锁屏，也可以完成检查。
+
+| 报告 | 怎样处理 |
+| --- | --- |
+| wait 为 stable 且 identity 为 visible | 仅表示身份唯一可见。本人复核签名提示、上一步结果和已有产物。没有测试私钥访问。 |
+| stable 且身份不可见 | 查看 identity。missing 或 ambiguous 请核对证书与完整名称。interactionBlocked 表示系统不允许交互，不能据此推断有待确认弹窗。cancelled 时停止。 |
+| timeout | 两项没有按时稳定。screenLockObserved 和 keychainLockObserved 只表示期间是否观察到过对应锁定，不能代表当前状态。 |
+| interrupted | 看 interruption。consoleUnavailable 或 sessionChanged 请核对原构建用户及会话。keychainUnavailable 请核对原文件、所有者和权限。screenRelocked 或 keychainRelocked 表示查询期间再次检测到锁定。samplingInterrupted 请检查睡眠和采样中断。旧身份结果已丢弃。 |
+| invalidLabel | 按 mac 或 ios 核对完整签名名称，未查询身份。 |
+
+仅 stable 且 visible 返回 0，其他报告返回 2，参数、账户或平台错误返回 1。screen 为 noLockSignal 只表明采样时未见锁屏标志。非稳定结果中的 unknown、unavailable、notChecked 表示没有可用的联合结论。signingTested、uiTested、resumeAllowed 始终为 false。不要根据退出码自动重试、签名、发布或恢复 UI 输入。
+
+**可选的本机 Codex 配置**。使用受信个人配置和已核实的工具路径。由已设置变量的构建账户启动 Codex。若不希望 Codex 继承路径和名称，使用上面的独立命令。不要把真实路径、身份名称或密码填进聊天。
+
+```toml
+[mcp_servers.devkey_build_review]
+command = "/Users/you/Tools/DevKey/devkey-signing-check"
+args = ["mcp-wait-review", "mac"]
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN", "DEVKEY_MAC_IDENTITY"]
+tool_timeout_sec = 180
+```
+
+为 iPhone 打包请同时改为 ios 和 DEVKEY_IOS_IDENTITY。重新连接 Codex 后可这样说。
+
+> 只用 devkey_build_review 调用一次 wait_for_build_review，参数为空对象。等我解锁桌面和独立签名文件后核对签名身份。保持打包和界面测试暂停，不重新连接。
+
+每个进程只允许一次有效调用。不能传路径、名称、时长或命令。取消或断开后停止等待，系统查询若已开始，可能要等它完成才能丢弃结果。此服务不接入手机桥或云端，报告可能保留在本地 Codex 会话中。
+
 ### 一次排查锁屏和打包中断
 
 在实际打包的 Mac 上，使用构建账户并沿用上文的独立钥匙串和身份变量。先暂停自动输入、截图和录制。选择一条命令，mac 表示打包 Mac 应用，ios 表示在这台 Mac 上打包 iPhone 应用。

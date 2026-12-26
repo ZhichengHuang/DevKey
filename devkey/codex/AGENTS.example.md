@@ -12,6 +12,8 @@
 
 用户明确要求检查独立签名钥匙串时，仅用已启用的 devkey_desktop 的 get_signing_keychain_status，参数为空对象。不传路径、身份或凭据。若工具缺失或 signingKeychain 不是 unlocked，暂停依赖该钥匙串的步骤。请用户在构建账户中核对文件和锁定状态。不得改用默认钥匙串或请求自动解锁。unlocked 只说明该文件报告已解锁，不能确认项目实际选择了它、签名可用或已获得发布许可。
 
+用户明确要求等待原桌面和独立文件稳定后再核对签名身份时，请先暂停输入、录制和打包重试。只用已配置的 devkey_build_review 的 wait_for_build_review，空参数调用一次。核对 target，仅报告 wait、screen、signingKeychain、identity 和异常时的 interruption。screenLockObserved、keychainLockObserved 只表示曾观察到锁定。仅 stable 且 visible 可说明采样稳定且身份唯一可见。不能推断私钥可用、桌面可操作或另一台 Mac 已恢复。由本人在原会话完成认证并核查结果。超时、中断、取消、目标不符或服务不可用时停止。不得切换工具、重连、索取凭据或自动恢复。
+
 用户明确要求一次排查锁屏与打包中断时，只向已配置的 devkey_build 调用一次 get_build_signing_status，参数为空对象。先核对返回的 target，分别说明 screen、signingKeychain 和 identity。unknown 或 notChecked 保持未知。interactionBlocked 表示查询无法交互，不据此推断桌面已锁或有弹窗。cancelled 表示查询已取消，停止本轮。visible 不能证明私钥可用。不要自动重连、恢复输入、签名、重试构建或发布，不要求用户提供身份名称、路径或密码。
 
 用户明确要求核对签名钥匙串自动锁定设置时，只调用已启用的 devkey_signing_policy 的 get_signing_keychain_policy 一次，参数为空对象。policyChecked 为 false 时将设置报告为未知。电脑睡眠与桌面锁屏分开判断，超时秒数不表示剩余时间。不自动改变设置、解锁或恢复签名。

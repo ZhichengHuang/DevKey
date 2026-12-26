@@ -10,6 +10,7 @@ import sys
 tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 identity_wait = "--identity-wait" in sys.argv[2:]
+build_review = "--build-review" in sys.argv[2:]
 review = "--signing-review" in sys.argv[2:]
 file_watch = "--signing-watch" in sys.argv[2:]
 policy = "--signing-policy" in sys.argv[2:]
@@ -25,7 +26,7 @@ mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
 server = "devkey_screen_a" if screen else "devkey_desktop"
 if build:
-    server = "devkey_build"
+    server = "devkey_build_review" if build_review else "devkey_build"
 signal.alarm(60)
 fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
 def check_screen(data, first=True):
@@ -51,6 +52,8 @@ with fixture() as root:
     if build:
         if identity_wait:
             args = ["mcp-wait"]
+        if build_review:
+            args = ["mcp-wait-review"]
         args.append(build)
         env["DEVKEY_SIGNING_KEYCHAIN"] = os.environ.get("DEVKEY_FIXTURE_CHAIN", str(root / "PRIVATE_CANARY"))
         var = f"DEVKEY_{build.upper()}_IDENTITY"
@@ -136,6 +139,9 @@ tool_timeout_sec = 315
             policy_tool = "get_signing_keychain_policy"
             if build:
                 probe = "wait_for_build_identity" if identity_wait else "get_build_signing_status"
+                if build_review:
+                    probe = "wait_for_build_review"
+                    assert call(37, probe, {"seconds": 5})["isError"]
                 assert set(tools) == {probe}
                 assert tools[probe]["annotations"]["readOnlyHint"] is True
                 assert tools[probe]["inputSchema"]["additionalProperties"] is False
@@ -149,6 +155,22 @@ tool_timeout_sec = 315
                 assert not check.get("isError")
                 expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
                 report = json.loads(check["content"][0]["text"])
+                if build_review:
+                    screen = os.environ["DEVKEY_FIXTURE_SCREEN"]
+                    stable = screen == "noLockSignal"
+                    wanted = dict(target=build, wait="stable" if stable else "interrupted",
+                                  screen=screen if stable else "unknown", screenLockObserved=screen == "locked",
+                                  keychainLockObserved=False, signingKeychain="unlocked" if stable else "unavailable",
+                                  identity="missing" if stable else "notChecked",
+                                  signingTested=False, uiTested=False, resumeAllowed=False)
+                    if not stable:
+                        wanted["interruption"] = "consoleUnavailable" if screen == "unknown" else "keychainUnavailable"
+                    assert report == wanted
+                    if check.get("structuredContent") is not None:
+                        assert check["structuredContent"] == wanted
+                    assert call(43, probe, {})["isError"]
+                    print("Verified single combined build review through Codex", report["wait"])
+                    sys.exit(0)
                 if identity_wait:
                     assert report == dict(target=build, wait="stable", signingKeychain="unlocked",
                                           identity="missing", signingTested=False, resumeAllowed=False)

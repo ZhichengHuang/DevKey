@@ -45,7 +45,7 @@ args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.
 
 ## 用 iPhone 查找待审批的校验
 
-使用[插件 0.23.0](codex-plugin.md)时，可在含原提交回执的私有对话中输入 `$devkey:approve-link 请在本次私有对话中显示刚才 devkey_grants 本机校验的查找链接，不要重提。`
+使用[插件 0.24.0](codex-plugin.md)时，可在含原提交回执的私有对话中输入 `$devkey:approve-link 请在本次私有对话中显示刚才 devkey_grants 本机校验的查找链接，不要重提。`
 
 仅当本人要求在私有会话中查找时，在原 `devkey_grants` 连接调用 `get_status({"reviewId":"完整的 requestId"})`。以原申请编号替换示例文字。返回值只有 review 对象，包含 id、checkCode、deadline 和 url，不含票据、理由或令牌。请避免将链接放入共享聊天、日志或仓库。普通状态查询仍会返回会话票据，请勿转发完整结果。
 

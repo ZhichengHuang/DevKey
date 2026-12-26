@@ -1,6 +1,6 @@
 //! One redacted check in a local process. An MCP client can neither choose
 //! a keychain nor turn a stale result into a signing or unlock operation.
-use super::{Report, Selection, identity_wait};
+use super::{Report, Selection, build_review, identity_wait};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::{
@@ -10,6 +10,7 @@ use std::{
 
 const TOOL: &str = "get_build_signing_status";
 const WAIT: &str = "wait_for_build_identity";
+const REVIEW: &str = "wait_for_build_review";
 const LIMIT: u64 = 16 * 1024;
 
 pub(super) fn snapshot(
@@ -34,7 +35,11 @@ pub(super) fn snapshot(
 }
 
 fn tools(target: &str, name: &str) -> Value {
-    let description = if name == WAIT {
+    let description = if name == REVIEW {
+        format!(
+            "Once per connection, wait up to 120 seconds for two seconds of stable observations on the original Mac console and selected {target} signing keychain, then check one exact identity. The lookup can take 30 more seconds and may prompt. Only report observations. Never authenticate, sign or resume work automatically."
+        )
+    } else if name == WAIT {
         format!(
             "Once per connection, wait up to 120 seconds for the operator-selected {target} signing keychain to be stable, then check one exact identity. The lookup can take 30 more seconds and may prompt. No screen check, authentication, signing or automatic resumption."
         )
@@ -89,7 +94,32 @@ pub(super) fn serve(
 
 type Inbox = Receiver<io::Result<Value>>;
 
-pub(super) fn serve_wait(selected: &Selection) -> io::Result<()> {
+pub(super) enum Wait {
+    Identity,
+    Review(u32),
+}
+
+impl Wait {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Identity => WAIT,
+            Self::Review(_) => REVIEW,
+        }
+    }
+
+    pub(super) fn run(
+        &self,
+        selected: &Selection,
+        pause: impl FnMut(Duration) -> bool,
+    ) -> Option<Value> {
+        match self {
+            Self::Identity => identity_wait::run(selected, pause),
+            Self::Review(uid) => build_review::run(selected, *uid, pause),
+        }
+    }
+}
+
+pub(super) fn serve_wait(selected: &Selection, wait: Wait) -> io::Result<()> {
     // Keep all Security.framework access on the main thread. Only framed,
     // bounded stdin is read in the background. EOF drops the sender.
     let (sender, incoming) = mpsc::sync_channel(1);
@@ -106,8 +136,8 @@ pub(super) fn serve_wait(selected: &Selection) -> io::Result<()> {
         || incoming.recv().ok().transpose(),
         std::io::stdout().lock(),
         selected.target,
-        WAIT,
-        |id, out| identity_wait::run(selected, |delay| while_waiting(&incoming, out, id, delay)),
+        wait.name(),
+        |id, out| wait.run(selected, |delay| while_waiting(&incoming, out, id, delay)),
     )
 }
 
@@ -304,6 +334,49 @@ mod tests {
             entries[8]["result"]["structuredContent"]["identity"],
             "missing"
         );
+    }
+
+    #[test]
+    fn build_review_is_isolated_and_spent_after_cancel() {
+        let call = |id, name, args| {
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":args}})
+        };
+        let mut frames = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            call(3, WAIT, json!({})),
+            call(4, REVIEW, json!({"seconds":60})),
+            call(5, REVIEW, json!({})),
+            call(6, REVIEW, json!({})),
+        ]
+        .into_iter();
+        let mut out = Vec::new();
+        let mut invoked = false;
+        protocol(
+            || Ok(frames.next()),
+            &mut out,
+            "ios",
+            Wait::Review(501).name(),
+            |id, _| {
+                assert_eq!(id, 5);
+                invoked = true;
+                None
+            },
+        )
+        .unwrap();
+        assert!(invoked);
+        let responses: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 5);
+        assert_eq!(responses[1]["result"], tools("ios", REVIEW));
+        for (r, n) in responses[2..].iter().zip([3, 4, 6]) {
+            assert_eq!(r["id"], n);
+            assert_eq!(r["result"]["isError"], true);
+        }
     }
 
     #[test]

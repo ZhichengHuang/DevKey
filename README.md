@@ -38,6 +38,8 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 打包暂停后，可用 [`./devkey-lock-check wait-signing-review 300`](docs/apple.md#同时等候桌面和签名钥匙串) 或本机 Codex 同时等候原桌面和独立签名文件。两项稳定两秒后提示人工复核，不自动签名或恢复输入。
 
+需要回到交互桌面再签名时，可用 [`./devkey-signing-check wait-review mac` 或 `wait-review ios`](docs/apple.md#等候桌面和文件后核对签名身份)。等原桌面和指定文件共同稳定后，检查一次身份是否唯一可见。Codex 可单独配置 devkey_build_review。
+
 已确认是独立签名钥匙串锁定时，可以让 [Codex 等待本人解锁并核对一次签名身份](docs/apple.md#等待解锁并核对签名身份)。终端也可执行 `./devkey-signing-check wait mac` 或 `wait ios`。不会解锁桌面或自动签名。
 
 打包前正常、离开后才卡住时，可在构建机另一终端运行 [`./devkey-lock-check watch-signing 300`](docs/apple.md#打包时观察签名钥匙串)，或让本机 Codex 单次观察指定签名钥匙串。对照首次锁屏读数与文件锁定时间，观察期间不执行签名。
@@ -76,7 +78,7 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 打包被独立签名钥匙串锁定打断时，可[让 Codex 等候本人解锁](docs/apple.md#等待独立签名钥匙串解锁)，无需反复查询。桌面锁屏请另按[远程连接步骤](docs/remote-desktop.md#连接并解锁)进入原会话。
 
-插件 0.23.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
+插件 0.24.0 和新版项目说明使用[一次性申请编号](docs/codex.md#防止旧申请重复弹窗)，防止迟到的旧请求再次触发手机审批。结束回复丢失时，可在原连接按申请编号只读查回执。网络测试可[复查最后一轮的恢复情况](docs/codex.md#结束后复查最后一轮网络恢复)。升级需同步更新 Mac 服务和 MCP 辅助程序，重新生成绑定配置并重启 Codex。
 
 在独立部署的账号页，iPhone 切到后台丢失回执时，可在原登录下[找回未领取的模型列表授权](deploy/grant/README.md#找回未领取的模型列表授权)，逐笔核对并确认撤回。也可以单独[找回未领取的计费批准](deploy/grant/REVIEWED.md#找回未领取的计费批准)。已被客户端领取的令牌或计费申请不能在这里撤销。
 

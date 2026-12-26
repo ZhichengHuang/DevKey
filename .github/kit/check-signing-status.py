@@ -256,7 +256,34 @@ def check_identity_wait(path, release):
     print("Verified archived CLI and Codex identity wait on a disposable empty macOS keychain.")
 
 
-for args in [[], ["wait"], ["mcp-wait"], ["wait", "ios", "PRIVATE_CANARY"],
+def check_build_review(path):
+    before = settings()
+    status = subprocess.run([observer, "screen-status"], env=environment, stdin=subprocess.DEVNULL,
+                            capture_output=True, check=True, timeout=10)
+    screen = json.loads(status.stdout)["screen"]
+    assert screen in ("locked", "noLockSignal", "unknown")
+    # Never wait for a person on a locked runner. In that case exercise
+    # rejection of an absent fixture instead of waiting out 120 seconds.
+    chain = path.with_name("missing.keychain-db") if screen == "locked" else path
+    fixture = dict(environment, DEVKEY_FIXTURE_CHAIN=str(chain), DEVKEY_FIXTURE_SCREEN=screen)
+    script = Path(__file__).with_name("check-desktop-mcp.py")
+    subprocess.run([sys.executable, "-I", script, probe, "--codex", "--build-ios", "--build-review"],
+                   env=fixture, stdin=subprocess.DEVNULL, check=True, timeout=75)
+    cli = subprocess.run([probe, "wait-review", "mac"], stdin=subprocess.DEVNULL,
+                         env=dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(chain),
+                                  DEVKEY_MAC_IDENTITY="Apple Development: PRIVATE_CANARY"),
+                         capture_output=True, timeout=45)
+    assert cli.returncode == 2 and not cli.stderr and b"PRIVATE" not in cli.stdout
+    data = json.loads(cli.stdout)
+    assert data["target"] == "mac" and not data["resumeAllowed"]
+    assert data["wait"] == ("stable" if screen == "noLockSignal" else "interrupted")
+    assert data["identity"] == ("missing" if screen == "noLockSignal" else "notChecked")
+    assert settings() == before, "build review changed default or search list"
+    print("Verified archived build review CLI", data["wait"])
+
+
+for args in [[], ["wait-review"], ["mcp-wait-review"], ["wait-review", "ios", "PRIVATE_CANARY"],
+             ["mcp-wait-review", "mac", "PRIVATE_CANARY"], ["wait"], ["mcp-wait"], ["wait", "ios", "PRIVATE_CANARY"],
              ["mcp-wait", "mac", "PRIVATE_CANARY"], ["mcp"], ["diagnose"], ["mcp", "mac", "PRIVATE_CANARY"],
              ["diagnose", "ios", "PRIVATE_CANARY"], ["mcp", "PRIVATE_CANARY"], ["mac", "PRIVATE_CANARY"], ["ios", "PRIVATE_CANARY"], ["PRIVATE_CANARY"]]:
     result = subprocess.run([probe, *args], env=environment, input=b"", capture_output=True, timeout=5)
@@ -293,5 +320,6 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         check_identity_wait(path, lambda: security("unlock-keychain", "-p", password, str(path)))
         check(path, "unlocked")
         check_codex(path, "unlocked")
+        check_build_review(path)
     finally:
         security("delete-keychain", str(path))
