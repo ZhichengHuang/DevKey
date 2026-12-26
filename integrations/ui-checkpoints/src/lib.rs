@@ -7,7 +7,10 @@
 mod observer;
 mod recovery;
 pub use observer::{Observer, Reason};
-pub use recovery::{Signal, Signals, WaitError, WatchEnd, wait_for_review, watch_for_interruption};
+pub use recovery::{
+    FollowEvent, Signal, Signals, WaitError, WatchEnd, follow_until_review, wait_for_review,
+    watch_for_interruption,
+};
 
 /// The local or second observer that ended a run. Local is the only
 /// observer in a single-host run. A failure on one says nothing about the other.
@@ -51,8 +54,8 @@ impl Pair {
     }
 
     async fn observe(&mut self, initial: bool, purpose: Purpose) -> Result<Signals, Stop> {
-        // At startup, keep sampling a connected Mac until its peer is ready.
-        // Either observer can still stop the pair while the other is stalled.
+        // Keep sampling the first responder on every round, even after
+        // startup. A slow peer must not hide a lock before a UI action.
         let local_stop = |reason| Stop {
             side: Side::Local,
             reason,
@@ -72,16 +75,17 @@ impl Pair {
                 second: None,
             });
         };
-        let ready = initial.then(|| (tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        let a = tokio::sync::Notify::new();
+        let b = tokio::sync::Notify::new();
         let (a, b) = tokio::try_join!(
             async {
                 self.0
-                    .check(initial, purpose, ready.as_ref().map(|(a, b)| (a, b)))
+                    .check(initial, purpose, Some((&a, &b)))
                     .await
                     .map_err(local_stop)
             },
             async {
-                peer.check(initial, purpose, ready.as_ref().map(|(a, b)| (b, a)))
+                peer.check(initial, purpose, Some((&b, &a)))
                     .await
                     .map_err(second_stop)
             },

@@ -271,6 +271,10 @@ lockObserved 为 false 无法证明从未锁屏，短于采样间隔的变化可
 
 用[测试接入库和空步骤演练](../integrations/ui-checkpoints/README.md)把需要保护的每个短操作放进 Run::step。程序会对一台或两台 Mac 同时做操作前和操作后核对。当前锁屏、曾经锁屏、控制台变化、断线、过期或异常回复均会终止本轮。若返回 After，操作已经执行，completed 不含这一步，切勿直接重放。旧的 Run 在解锁后仍不可继续。它无法中止进行中的动作或独立录制进程。
 
+### 锁屏后保留双机观察连接
+
+如果希望 A 上的测试程序在 B 锁屏时立即收到通知，并继续核对原来的两端，先按[专用观察连接说明](#可选地从-a-查询-b)准备固定的 devkey-ui-b 和 --screen-watch。测试开始前运行 `./devkey-ui-rehearse follow-pair`。程序要[逐行接收事件](../integrations/ui-checkpoints/README.md#保留原连接等候解锁)，看到 lockObserved 就停止输入、截图和录制。本人可从 iPhone 或另一台 Mac 连接原会话并完成认证。两端连续至少两秒未见锁屏后会收到 reviewRequired，仍需本人复核。不会自动恢复测试。任一端断线或超时都应保持暂停。总时限 120 秒。只在本机测试可用 follow-local。
+
 ### 一次等候两台 Mac
 
 A 上的 Codex 通过屏幕共享测试 B 时，可在测试暂停后用 [wait-pair](../integrations/ui-checkpoints/README.md#暂停后同时等候两台-mac) 同时查看两端。先在 A 确认 SSH 别名 devkey-ui-b，B 上的专用连接必须限制为 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。仅配置了 --screen-only 的连接无法使用此命令。没有专用连接时请在各自机器上运行 wait-local。

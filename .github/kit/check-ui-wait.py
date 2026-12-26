@@ -1,4 +1,4 @@
-"""Test the built wait-local and watch-local commands in a private directory with a synthetic observer.
+"""Test the built wait-local, watch-local and follow-local commands in a private directory with a synthetic observer.
 Never connect to a network, inspect a real desktop, or invoke the SSH mode.
 """
 import json
@@ -16,6 +16,9 @@ def serve():
     assert sys.argv[1:] == ["mcp", "--screen-watch"]
     assert "DEVKEY_WAIT_CANARY" not in os.environ
     case = Path(__file__).with_name("case").read_text()
+    if case.startswith("follow-"):
+        # A second observer would lose the original session binding.
+        Path(__file__).with_name("once").touch(exist_ok=False)
     count = 0
     for line in sys.stdin:
         request = json.loads(line)
@@ -52,6 +55,26 @@ def serve():
                 print("INVALID_PRIVATE_REPLY", flush=True)
                 return
             observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
+            if case.startswith("follow-"):
+                at = 0 if case == "follow-initial" else 2
+                locked = count == at and case != "follow-past"
+                observed = count == at and case == "follow-past"
+                if count == at + 1:
+                    gate = Path(__file__).with_name("paused")
+                    for _ in range(80):
+                        if gate.exists():
+                            break
+                        time.sleep(0.01)
+                    assert gate.exists()
+                    if case == "follow-gap":
+                        interval = "interrupted"
+                    if case == "follow-bad":
+                        print("INVALID_PRIVATE_REPLY", flush=True)
+                        return
+                    if case == "follow-eof":
+                        return
+                if count == at + 3 and case == "follow-relock":
+                    observed = True
             snap = dict(screen="locked" if locked else "noLockSignal", interval=interval,
                         lockObserved=observed, uiTested=False, resumeAllowed=False)
             result = dict(isError=False, structuredContent=snap, content=[
@@ -113,6 +136,49 @@ def check(root, exe):
         assert json.loads(out) == dict(event=event, sequence=1 if case == "stable" else 2,
                                        pair=False, side="local", reason=reason, **flags)
     print("Verified watch-local CLI heartbeat delivery, initial and transient locks, invalid replies and EOF.")
+
+
+    for case, failure in [
+        ("follow-initial", None), ("follow-past", None), ("follow-relock", None),
+        ("follow-gap", "coverageLost"), ("follow-bad", "invalidReply"),
+        ("follow-eof", "disconnected"),
+    ]:
+        for name in ("once", "paused"):
+            (root / name).unlink(missing_ok=True)
+        (root / "case").write_text(case)
+        with subprocess.Popen([program, "follow-local"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env={**os.environ, "DEVKEY_WAIT_CANARY": "private"},
+                              bufsize=0) as child:
+            try:
+                frames = []
+                while True:
+                    assert select.select([child.stdout], [], [], 8)[0], "missing notice"
+                    frame = json.loads(child.stdout.readline(512))
+                    frames.append(frame)
+                    if frame["event"] == "lockObserved":
+                        (root / "paused").touch()
+                        break
+                    assert len(frames) == 1 and frame["event"] == "watching"
+                out, err = child.communicate(timeout=12)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        assert child.returncode == (3 if failure else 0) and not err, case
+        frames += [json.loads(line) for line in out.splitlines()]
+        reason = "previouslyLocked" if case == "follow-past" else "locked"
+        expected = [] if case == "follow-initial" else [dict(event="watching")]
+        expected.append(dict(event="lockObserved", side="local", reason=reason))
+        signals = [reason]
+        if case == "follow-relock":
+            signals += ["noLockSignal", "noLockSignal", "previouslyLocked"]
+        if not failure:
+            signals += ["noLockSignal"] * 5
+        expected += [dict(event="observing", local=s, second=None) for s in signals]
+        expected.append(dict(event="observerFailed", side="local", reason=failure)
+                        if failure else dict(event="reviewRequired"))
+        assert frames == [dict(f, sequence=i, pair=False, **flags)
+                          for i, f in enumerate(expected, 1)], case
+    print("Verified follow-local single connection, prompt pause, relock, transient lock and lost coverage.")
 
 
 if Path(__file__).name == "devkey-lock-check":

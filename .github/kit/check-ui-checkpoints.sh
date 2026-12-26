@@ -22,6 +22,15 @@ for name in both_observers_are_checked_before_and_after_each_action \
   monitor_rejects_gaps_and_invalid_peers_before_any_heartbeat \
   monitor_stops_at_the_gap_limit_and_cancellation_closes_both_pipes \
   monitor_never_extends_the_shared_deadline \
+  live_checks_refresh_the_first_reply_before_starting_or_confirming_an_action \
+  live_monitor_rechecks_the_responding_mac_while_the_other_stalls \
+  live_wait_never_loses_a_transient_lock_during_a_refresh \
+  live_join_rejects_a_reply_that_went_stale_during_an_in_flight_refresh \
+  follow_reports_a_lock_before_the_stalled_peer_and_never_reconnects \
+  follow_keeps_both_pipes_and_restarts_the_clear_period_on_either_mac \
+  follow_initial_lock_and_coverage_loss_never_return_to_watching \
+  follow_refresh_at_the_review_boundary_cannot_skip_a_relock \
+  follow_requires_a_lock_and_shares_one_deadline_across_the_pause \
   wait_tracks_both_macs_and_resets_after_a_transient_lock \
   wait_handles_one_locked_peer_and_requires_a_real_initial_lock \
   wait_stops_on_lost_coverage_without_falling_back_to_one_mac \
@@ -41,10 +50,11 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair wait-local wait-pair watch-local watch-pair; do
+for command in local pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'watch-pair'
+"$demo" --help | grep -Fq 'follow-pair'
 python3 -I .github/kit/check-ui-wait.py "$demo"
 status=0
 "$demo" local > "$log" 2>&1 || status=$?

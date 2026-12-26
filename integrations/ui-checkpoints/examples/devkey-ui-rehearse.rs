@@ -1,7 +1,8 @@
 //! A dry run, with no UI access. The optional second observer must already
 //! be a dedicated, independently authenticated screen-watch transport.
 use devkey_ui_checkpoints::{
-    Observer, Reason, Run, StepError, WaitError, WatchEnd, wait_for_review, watch_for_interruption,
+    FollowEvent, Observer, Reason, Run, StepError, WaitError, WatchEnd, follow_until_review,
+    wait_for_review, watch_for_interruption,
 };
 use serde_json::json;
 use std::process::Stdio;
@@ -124,10 +125,49 @@ async fn monitor(local: Observer, second: Option<Observer>) -> ExitCode {
     ExitCode::from(status)
 }
 
+// A single observer lifetime across the pause. In particular, do not
+// restart the remote tool when the first lock is detected.
+async fn follow(local: Observer, second: Option<Observer>) -> ExitCode {
+    let pair = second.is_some();
+    let mut sequence = 0u32;
+    let mut send = |mut frame: serde_json::Value| {
+        sequence += 1;
+        frame["sequence"] = json!(sequence);
+        frame["pair"] = json!(pair);
+        frame["uiTested"] = json!(false);
+        frame["resumeAllowed"] = json!(false);
+        println!("{frame}");
+    };
+    let outcome = follow_until_review(local, second, |event| {
+        send(match event {
+            FollowEvent::Watching => json!({"event":"watching"}),
+            FollowEvent::LockObserved(stop) => {
+                json!({"event":"lockObserved","side":stop.side,"reason":stop.reason})
+            }
+            FollowEvent::Observing(signals) => {
+                json!({"event":"observing","local":signals.local,"second":signals.second})
+            }
+        })
+    })
+    .await;
+    let (last, status) = match outcome {
+        Ok(()) => (json!({"event":"reviewRequired"}), 0),
+        Err(WatchEnd::Observer(stop)) => (
+            json!({"event":"observerFailed","side":stop.side,"reason":stop.reason}),
+            3,
+        ),
+        Err(WatchEnd::Interrupted) => (json!({"event":"interrupted"}), 3),
+        Err(WatchEnd::Timeout) => (json!({"event":"timeout"}), 4),
+    };
+    send(last);
+    ExitCode::from(status)
+}
+
 enum Mode {
     Rehearse,
     Wait,
     Monitor,
+    Follow,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -140,6 +180,8 @@ async fn main() -> ExitCode {
         (Some("wait-pair"), None) => (true, Mode::Wait),
         (Some("watch-local"), None) => (false, Mode::Monitor),
         (Some("watch-pair"), None) => (true, Mode::Monitor),
+        (Some("follow-local"), None) => (false, Mode::Follow),
+        (Some("follow-pair"), None) => (true, Mode::Follow),
         (Some("--help"), None) => {
             println!(
                 "DevKey · UI 测试暂停演练
@@ -151,6 +193,9 @@ async fn main() -> ExitCode {
 至少一端需明确锁屏。最多等 120 秒，reviewRequired 仅提示本人复核原桌面。
 ./devkey-ui-rehearse watch-local  提前观察本机锁屏，逐行输出 JSON
 ./devkey-ui-rehearse watch-pair   提前观察两台 Mac，任一端锁屏或断线即报告并结束
+./devkey-ui-rehearse follow-local  本机观察到锁屏后，保留原连接等候本人解锁
+./devkey-ui-rehearse follow-pair   双机任一端锁屏即通知，继续核对原两端直至需要本人复核
+follow 收到 lockObserved 须立即暂停输入和录制。全程共用 120 秒，reviewRequired 不能恢复测试。
 观察最长 120 秒。watching 只表示观察仍在进行。记录中断、超时或退出时须停止后续操作。
 不控制桌面，不输入密码，不解锁或恢复测试。双机模式使用前请核对固定连接和远端命令。"
             );
@@ -176,6 +221,7 @@ async fn main() -> ExitCode {
     };
     match mode {
         Mode::Monitor => return monitor(local, second).await,
+        Mode::Follow => return follow(local, second).await,
         Mode::Wait => return wait(local, second).await,
         Mode::Rehearse => {}
     }

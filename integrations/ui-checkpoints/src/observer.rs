@@ -1,4 +1,4 @@
-use super::{POLL, Purpose, Signal, recovery::Tick};
+use super::{POLL, Purpose, Side, Signal, Stop, recovery::Tick};
 use Reason::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ const STATUS_LIMIT: Duration = Duration::from_secs(2);
 
 pub(super) struct Reading {
     started: Tick,
+    received: Tick,
     signal: Signal,
 }
 
@@ -46,6 +47,9 @@ pub struct Observer {
     reader: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
     writer: Box<dyn AsyncWrite + Send + Unpin>,
     child: Option<Child>,
+    // Only the continuous follow mode subscribes. Send once per side,
+    // without blocking the read or cancelling an in-flight peer request.
+    pub(super) first_lock: Option<(Side, tokio::sync::mpsc::Sender<Stop>)>,
     id: u64,
 }
 
@@ -90,6 +94,16 @@ struct Snapshot {
     resume_allowed: bool,
 }
 
+impl Signal {
+    fn lock_reason(self) -> Option<Reason> {
+        match self {
+            Self::Locked => Some(Locked),
+            Self::PreviouslyLocked => Some(PreviouslyLocked),
+            Self::NoLockSignal => None,
+        }
+    }
+}
+
 impl Output {
     fn verify(self, initial: bool, purpose: Purpose) -> Result<Signal, Reason> {
         if self.is_error {
@@ -113,11 +127,7 @@ impl Output {
         };
         // Preserve the step API's conservative stop on any suspected lock.
         // The monitor reports a lock only for a valid observation interval.
-        let lock = match signal {
-            Signal::Locked => Some(Locked),
-            Signal::PreviouslyLocked => Some(PreviouslyLocked),
-            Signal::NoLockSignal => None,
-        };
+        let lock = signal.lock_reason();
         if purpose == Purpose::Step
             && let Some(reason) = lock
         {
@@ -178,6 +188,7 @@ impl Observer {
             reader: BufReader::new(Box::new(reader)),
             writer: Box::new(writer),
             child: None,
+            first_lock: None,
             id: 0,
         }
     }
@@ -249,12 +260,15 @@ impl Observer {
     pub(super) fn confirm(&mut self, reading: Reading) -> Result<Signal, Reason> {
         self.check_alive()?;
         in_time(&reading.started, STATUS_LIMIT)?;
+        // If a refresh was in flight at the join, the peer may have been
+        // idle while it finished. Never use a reply due for another poll.
+        in_time(&reading.received, POLL)?;
         Ok(reading.signal)
     }
 
     async fn status(&mut self, initial: bool, purpose: Purpose) -> Result<Reading, Reason> {
         let started = Tick::now();
-        Self::bounded(STATUS_LIMIT, async {
+        let signal = Self::bounded(STATUS_LIMIT, async {
             self.request::<Output>(
                 "tools/call",
                 json!({"name":"get_screen_status","arguments":{}}),
@@ -262,8 +276,18 @@ impl Observer {
             .await?
             .verify(initial, purpose)
         })
-        .await
-        .map(|signal| Reading { started, signal })
+        .await?;
+        if let Some(reason) = signal.lock_reason()
+            && let Some((side, sender)) = self.first_lock.take()
+        {
+            // A full channel already contains the first lock of this run.
+            let _ = sender.try_send(Stop { side, reason });
+        }
+        Ok(Reading {
+            started,
+            received: Tick::now(),
+            signal,
+        })
     }
 
     pub(super) async fn check(
@@ -272,13 +296,17 @@ impl Observer {
         purpose: Purpose,
         ready: Option<(&Notify, &Notify)>,
     ) -> Result<Reading, Reason> {
-        if !initial {
-            return self.status(false, purpose).await;
-        }
-        // One startup budget includes the handshake and all refreshes.
-        Self::bounded(Duration::from_secs(12), async {
-            self.initialize().await?;
-            let mut reading = self.status(true, purpose).await?;
+        // Never restart the round's budget when refreshing a fast reply.
+        let limit = if initial {
+            Duration::from_secs(12)
+        } else {
+            STATUS_LIMIT
+        };
+        Self::bounded(limit, async {
+            if initial {
+                self.initialize().await?;
+            }
+            let mut reading = self.status(initial, purpose).await?;
             if let Some((mine, peer)) = ready {
                 mine.notify_one();
                 loop {
@@ -289,7 +317,13 @@ impl Observer {
                         _ = peer.notified() => break,
                         _ = sleep(POLL) => {}
                     }
+                    let previous = reading.signal;
                     reading = self.status(false, purpose).await?;
+                    // A wait can consume several readings before the peer
+                    // answers. Carry any lock across the entire interval.
+                    if previous != Signal::NoLockSignal && reading.signal == Signal::NoLockSignal {
+                        reading.signal = Signal::PreviouslyLocked;
+                    }
                 }
             }
             Ok(reading)

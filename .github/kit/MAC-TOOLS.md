@@ -81,6 +81,10 @@ tool_timeout_sec = 315
 
 双机模式 pair 需要预先核对本人管理的受限 SSH 别名 devkey-ui-b 和 B 上固定的 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch` 命令。先看完整预览包的 source/integrations/ui-checkpoints/README.md。未配置请继续在两端各自使用 local。
 
+### 连续观察到本人复核
+
+在启动测试前用 `./devkey-ui-rehearse follow-local`。已核实双机专用连接时，在 A 用 `./devkey-ui-rehearse follow-pair`。异步逐行读取，收到 lockObserved 立即由测试端停止输入、截屏和录制。保留同一进程，按 observing 核对原两端变化。本人认证后连续两秒未见锁屏才提示 reviewRequired。任何结果都不允许自动恢复。连接中断、记录缺失或超时须保持暂停。观察和等候共用 120 秒。详细协议见预览包 source/integrations/ui-checkpoints/README.md。
+
 ### 提前观察本机或双机
 
 在 A 用 `./devkey-ui-rehearse watch-local` 观察本机，或在核对上述专用连接后用 `./devkey-ui-rehearse watch-pair` 同时观察 A、B。程序用标准输出逐行发送 JSON，最长 120 秒。watching 表示两次查询间仍有采样。lockObserved 指出 local 或 second 见过锁屏。测试端要自行读取并在锁屏、超时、读数失效、记录缺失或进程退出时停掉输入和录制。观察结束总是非零退出，不自动恢复。协议、时限和双机验收步骤见整包 source/integrations/ui-checkpoints/README.md。

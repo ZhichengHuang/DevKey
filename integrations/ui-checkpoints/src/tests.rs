@@ -100,6 +100,9 @@ fn delayed(tags: &[&'static str], handshake_ms: u64) -> Observer {
             let tag = if tag == "slowFirst" {
                 tokio::time::sleep(Duration::from_millis(1750)).await;
                 FIRST
+            } else if tag == "delayedSample" {
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                OK
             } else if tag == "slowSample" {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 OK
@@ -537,9 +540,11 @@ async fn monitor_never_extends_the_shared_deadline() {
 #[tokio::test(start_paused = true)]
 async fn monitor_stops_at_the_gap_limit_and_cancellation_closes_both_pipes() {
     let start = tokio::time::Instant::now();
-    let end = watch_for_interruption(host(&[FIRST, "stall"]), Some(host(&[FIRST, OK])), || {
-        panic!("missing coverage")
-    })
+    let end = watch_for_interruption(
+        host(&[FIRST, "stall"]),
+        Some(host(&[FIRST, OK, OK, OK, OK])),
+        || panic!("missing coverage"),
+    )
     .await;
     assert_eq!(end, WatchEnd::Interrupted);
     assert_eq!(start.elapsed(), Duration::from_secs(2));
@@ -705,4 +710,282 @@ async fn startup_rejects_a_reply_that_aged_out_before_join() {
             reason: Reason::Timeout
         }))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_checks_refresh_the_first_reply_before_starting_or_confirming_an_action() {
+    for (tag, reason) in [
+        ("sampledLocked", Reason::Locked),
+        ("past", Reason::PreviouslyLocked),
+        ("interrupted", Reason::CoverageLost),
+        ("end", Reason::Disconnected),
+        ("private", Reason::InvalidReply),
+    ] {
+        for side in [Side::Local, Side::Second] {
+            for after in [false, true] {
+                let mut base = vec![FIRST];
+                if after {
+                    base.push(OK);
+                }
+                let fast = host(&[base.as_slice(), &[OK, tag]].concat());
+                let slow = host(&[base.as_slice(), &["delayedSample"]].concat());
+                let (a, b) = if side == Side::Local {
+                    (fast, slow)
+                } else {
+                    (slow, fast)
+                };
+                let mut run = Run::start(a, Some(b)).await.unwrap();
+                let calls = Cell::new(0);
+                let start = tokio::time::Instant::now();
+                let result = run
+                    .step(|| {
+                        calls.set(calls.get() + 1);
+                        no_op()
+                    })
+                    .await;
+                assert_eq!(
+                    calls.get(),
+                    u8::from(after),
+                    "unexpected action while waiting for peer"
+                );
+                let stop = Stop { side, reason };
+                assert_eq!(
+                    result,
+                    Err(if after {
+                        StepError::After(stop)
+                    } else {
+                        StepError::Before(stop)
+                    })
+                );
+                assert_eq!(start.elapsed(), POLL);
+                assert_eq!(run.completed(), 0);
+                assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_monitor_rechecks_the_responding_mac_while_the_other_stalls() {
+    let start = tokio::time::Instant::now();
+    let end = watch_for_interruption(
+        host(&[FIRST, "stall"]),
+        Some(host(&[FIRST, OK, "past"])),
+        || panic!("premature heartbeat"),
+    )
+    .await;
+    assert_eq!(
+        end,
+        WatchEnd::Observer(Stop {
+            side: Side::Second,
+            reason: Reason::PreviouslyLocked
+        })
+    );
+    assert_eq!(start.elapsed(), POLL * 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_wait_never_loses_a_transient_lock_during_a_refresh() {
+    // In the first round eligible for review, the late peer takes 750 ms.
+    // The other Mac reports a lock and clears it within that same round.
+    for tag in ["sampledLocked", "past"] {
+        let start = tokio::time::Instant::now();
+        let mut events = Vec::new();
+        let mut fast = vec!["firstLocked", OK, OK, OK, OK, tag, OK];
+        fast.extend([OK; 5]);
+        let mut slow = vec![FIRST, OK, OK, OK, OK, "delayedSample"];
+        slow.extend([OK; 5]);
+        wait_for_review(host(&fast), Some(host(&slow)), |s| {
+            events.push((start.elapsed().as_millis(), s.local))
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            events,
+            [
+                (0, Signal::Locked),
+                (500, Signal::NoLockSignal),
+                (3250, Signal::PreviouslyLocked),
+                (3750, Signal::NoLockSignal)
+            ]
+        );
+        assert_eq!(start.elapsed(), Duration::from_millis(5750));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_join_rejects_a_reply_that_went_stale_during_an_in_flight_refresh() {
+    // A starts a refresh at 500ms. B answers at 750ms, but A's refresh
+    // only completes at 1250ms. B's sample is now due for another check.
+    let mut run = Run::start(
+        host(&[FIRST, OK, "delayedSample"]),
+        Some(host(&[FIRST, "delayedSample"])),
+    )
+    .await
+    .unwrap();
+    let never = || -> std::future::Ready<Result<(), ()>> { panic!("stale peer") };
+    assert_eq!(
+        run.step(never).await,
+        Err(StepError::Before(Stop {
+            side: Side::Second,
+            reason: Reason::Timeout
+        }))
+    );
+    assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+}
+
+#[tokio::test(start_paused = true)]
+async fn follow_reports_a_lock_before_the_stalled_peer_and_never_reconnects() {
+    for (side, tag, reason) in [
+        (Side::Second, "past", Reason::PreviouslyLocked),
+        (Side::Local, "sampledLocked", Reason::Locked),
+    ] {
+        let fast = host(&[FIRST, OK, tag, OK, OK]);
+        let slow = host(&[FIRST, "stall"]);
+        let (local, second) = if side == Side::Local {
+            (fast, slow)
+        } else {
+            (slow, fast)
+        };
+        let mut events = vec![];
+        let start = tokio::time::Instant::now();
+        let result =
+            follow_until_review(local, Some(second), |e| events.push((start.elapsed(), e))).await;
+        assert_eq!(
+            events,
+            [(POLL * 2, FollowEvent::LockObserved(Stop { side, reason }))]
+        );
+        assert_eq!(result, Err(WatchEnd::Interrupted));
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn follow_keeps_both_pipes_and_restarts_the_clear_period_on_either_mac() {
+    let start = tokio::time::Instant::now();
+    let mut events = Vec::new();
+    let local = host(&[FIRST, OK, OK, OK, OK, OK, "past", OK, OK, OK, OK, OK]);
+    let second = host(&[
+        FIRST,
+        OK,
+        "sampledLocked",
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+        OK,
+    ]);
+    follow_until_review(local, Some(second), |e| events.push((start.elapsed(), e)))
+        .await
+        .unwrap();
+    assert_eq!(events[0], (POLL, FollowEvent::Watching));
+    assert_eq!(
+        events[1],
+        (
+            POLL * 2,
+            FollowEvent::LockObserved(Stop {
+                side: Side::Second,
+                reason: Reason::Locked
+            })
+        )
+    );
+    assert_eq!(events.len(), 12);
+    assert!(events[2..].iter().all(|(_, e)| matches!(
+        e,
+        FollowEvent::Observing(Signals {
+            second: Some(_),
+            ..
+        })
+    )));
+    assert_eq!(
+        events[6].1,
+        FollowEvent::Observing(Signals {
+            local: Signal::PreviouslyLocked,
+            second: Some(Signal::NoLockSignal)
+        })
+    );
+    assert_eq!(start.elapsed(), POLL * 11);
+}
+
+#[tokio::test(start_paused = true)]
+async fn follow_initial_lock_and_coverage_loss_never_return_to_watching() {
+    for (tag, reason) in [
+        ("end", Reason::Disconnected),
+        ("private", Reason::InvalidReply),
+        ("interrupted", Reason::CoverageLost),
+        (FIRST, Reason::CoverageLost),
+        ("unknown", Reason::Unknown),
+    ] {
+        let mut events = vec![];
+        let outcome =
+            follow_until_review(host(&["firstLocked", tag]), None, |e| events.push(e)).await;
+        assert_eq!(
+            events,
+            [
+                FollowEvent::LockObserved(Stop {
+                    side: Side::Local,
+                    reason: Reason::Locked
+                }),
+                FollowEvent::Observing(Signals {
+                    local: Signal::Locked,
+                    second: None
+                })
+            ]
+        );
+        assert_eq!(
+            outcome,
+            Err(WatchEnd::Observer(Stop {
+                side: Side::Local,
+                reason
+            }))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn follow_requires_a_lock_and_shares_one_deadline_across_the_pause() {
+    for late in [false, true] {
+        let mut tags = vec![OK; 245];
+        tags[0] = FIRST;
+        if late {
+            tags[237] = "past";
+        }
+        let start = tokio::time::Instant::now();
+        let mut locks = 0;
+        let result = follow_until_review(host(&tags), None, |event| match event {
+            FollowEvent::Watching => assert_eq!(locks, 0),
+            FollowEvent::LockObserved(_) => locks += 1,
+            FollowEvent::Observing(_) => assert_eq!(locks, 1),
+        })
+        .await;
+        assert_eq!(locks, usize::from(late));
+        assert_eq!(result, Err(WatchEnd::Timeout));
+        assert_eq!(start.elapsed(), Duration::from_secs(120));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn follow_refresh_at_the_review_boundary_cannot_skip_a_relock() {
+    let start = tokio::time::Instant::now();
+    let mut fast = vec!["firstLocked", OK, OK, OK, OK, OK, "sampledLocked"];
+    fast.extend([OK; 5]);
+    let mut slow = vec![FIRST, OK, OK, OK, OK, "delayedSample"];
+    slow.extend([OK; 5]);
+    let mut notices = 0;
+    follow_until_review(host(&fast), Some(host(&slow)), |event| match event {
+        FollowEvent::Watching => panic!("cannot resume watching"),
+        FollowEvent::LockObserved(_) => notices += 1,
+        FollowEvent::Observing(signals) if start.elapsed() == Duration::from_millis(3250) => {
+            assert_eq!(signals.local, Signal::Locked);
+        }
+        _ => {}
+    })
+    .await
+    .unwrap();
+    assert_eq!(notices, 1);
+    assert_eq!(start.elapsed(), Duration::from_millis(5750));
 }

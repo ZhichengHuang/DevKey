@@ -1,6 +1,6 @@
 //! Read-only observation before or after a pause. A wait never returns a Run or an
 //! observer, so it cannot authorize or continue a previous action.
-use super::{Observer, POLL, Pair, Purpose, Stop};
+use super::{Observer, POLL, Pair, Purpose, Side, Stop};
 use serde::Serialize;
 use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -148,6 +148,13 @@ impl Sampler {
         self.prior = Some(if initial { end } else { begin });
         Ok((begin, result.map_err(WatchEnd::Observer)?))
     }
+
+    // Even the last callback could block (for example a full output pipe).
+    fn confirm_delivery(&self) -> Result<(), WatchEnd> {
+        let now = Tick::now();
+        now.age(&self.last_end)?;
+        check_time(&now, &self.start, self.prior.as_ref())
+    }
 }
 
 /// Observe fresh connections for at most 120 seconds. After the first complete
@@ -182,7 +189,7 @@ pub async fn wait_for_review(
 ) -> Result<(), WaitError> {
     let mut sampler = Sampler::new(local, second);
     let mut previous = None;
-    let mut clear_since = None;
+    let mut stable = Stable::default();
     loop {
         let initial = previous.is_none();
         let (begin, signals) = sampler.next(Purpose::Wait).await?;
@@ -195,18 +202,87 @@ pub async fn wait_for_review(
             changed(signals);
             previous = Some(signals);
         }
-        if signals.clear() {
-            // Neither response latency nor the first partly locked interval
-            // counts towards the period when both desktops have been clear.
-            if let Some(since) = clear_since {
-                if begin.monotonic.saturating_duration_since(since) >= STABLE {
-                    return Ok(());
-                }
-            } else {
-                clear_since = Some(sampler.last_end.monotonic);
-            }
+        if stable.ready(signals, begin, sampler.last_end) {
+            sampler.confirm_delivery()?;
+            return Ok(());
+        }
+    }
+}
+
+#[derive(Default)]
+struct Stable(Option<Instant>);
+
+impl Stable {
+    fn ready(&mut self, signals: Signals, begin: Tick, end: Tick) -> bool {
+        if !signals.clear() {
+            self.0 = None;
+            return false;
+        }
+        // Neither response latency nor the first partly locked interval
+        // counts towards the period when both desktops have been clear.
+        let since = self.0.get_or_insert(end.monotonic);
+        begin.monotonic.saturating_duration_since(*since) >= STABLE
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowEvent {
+    Watching,
+    LockObserved(Stop),
+    Observing(Signals),
+}
+
+/// Keep the same observers from the first sample through a lock and its
+/// subsequent clearance. Stop all UI work immediately on LockObserved or
+/// any loss of coverage. A successful return only calls for human review.
+/// Emit must not block. No reconnects or deadline extensions are permitted.
+pub async fn follow_until_review(
+    mut local: Observer,
+    mut second: Option<Observer>,
+    mut emit: impl FnMut(FollowEvent),
+) -> Result<(), WatchEnd> {
+    let (sender, mut first) = tokio::sync::mpsc::channel(1);
+    if let Some(peer) = second.as_mut() {
+        peer.first_lock = Some((Side::Second, sender.clone()));
+    }
+    local.first_lock = Some((Side::Local, sender));
+    let mut sampler = Sampler::new(local, second);
+    let mut stable = Stable::default();
+    let mut paused = false;
+    loop {
+        let initial = sampler.prior.is_none();
+        let result = if paused {
+            sampler.next(Purpose::Wait).await
         } else {
-            clear_since = None;
+            // Report the first lock even if the peer stalls. Finish the
+            // same joint sample, never leave a reply for the next round.
+            let sample = sampler.next(Purpose::Wait);
+            tokio::pin!(sample);
+            tokio::select! {
+                Some(stop) = first.recv() => {
+                    paused = true;
+                    emit(FollowEvent::LockObserved(stop));
+                    sample.await
+                }
+                result = &mut sample => {
+                    // A single poll may have delivered both the notice and
+                    // the joint sample (or a failure).
+                    if let Ok(stop) = first.try_recv() {
+                        paused = true;
+                        emit(FollowEvent::LockObserved(stop));
+                    }
+                    result
+                }
+            }
+        };
+        let (begin, signals) = result?;
+        if paused {
+            emit(FollowEvent::Observing(signals));
+            if stable.ready(signals, begin, sampler.last_end) {
+                return sampler.confirm_delivery();
+            }
+        } else if !initial {
+            emit(FollowEvent::Watching);
         }
     }
 }
