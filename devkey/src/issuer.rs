@@ -87,18 +87,19 @@ impl Issued {
     }
 }
 
+impl Policy {
+    pub fn valid(&self) -> bool {
+        (1..=16).contains(&self.providers.len())
+            && self
+                .providers
+                .iter()
+                .all(|p| grant::resource(&self.environment, p, &self.host).is_some())
+    }
+}
+
 impl Issuer {
     fn new(policy: Policy) -> Result<Self> {
-        ensure!(
-            (1..=16).contains(&policy.providers.len())
-                && policy.providers.iter().all(|p| grant::resource(
-                    &policy.environment,
-                    p,
-                    &policy.host
-                )
-                .is_some()),
-            "invalid gateway policy"
-        );
+        ensure!(policy.valid(), "invalid gateway policy");
         let mut seed = zeroize::Zeroizing::new([0u8; 32]);
         OsRng
             .try_fill_bytes(seed.as_mut())

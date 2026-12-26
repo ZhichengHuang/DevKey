@@ -105,7 +105,7 @@ fn registry(home: &Path, additions: &[String]) -> Result<Denied> {
 }
 
 // Offline policy maintenance may not repair, shorten or rewrite history.
-pub(crate) fn require_active_history(home: &Path, config: &Config) -> Result<()> {
+pub(crate) fn offline_history(home: &Path) -> Result<Option<Denied>> {
     let primary = read(home, STORE)?;
     let mirror = read(home, MIRROR)?;
     let floor = floor_count(home)?;
@@ -113,7 +113,11 @@ pub(crate) fn require_active_history(home: &Path, config: &Config) -> Result<()>
         primary == mirror && primary.as_ref().map(Denied::len) == floor,
         "inconsistent revocation history"
     );
-    if let Some(denied) = primary {
+    Ok(primary)
+}
+
+pub(crate) fn require_active_history(home: &Path, config: &Config) -> Result<()> {
+    if let Some(denied) = offline_history(home)? {
         let (keys, _) = phone_keys(&config.reader, &config.approver)?;
         ensure!(
             keys.iter().all(|key| !denied.contains(key)),

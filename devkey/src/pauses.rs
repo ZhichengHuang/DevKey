@@ -47,6 +47,12 @@ fn commit(home: &Path, names: &Names) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn offline_history(home: &Path) -> Result<Option<Names>> {
+    let first = read(home, FILES[0])?;
+    ensure!(first == read(home, FILES[1])?, "inconsistent pause history");
+    Ok(first)
+}
+
 pub fn load(home: &Path) -> Result<Names> {
     let a = read(home, FILES[0])?;
     let b = read(home, FILES[1])?;

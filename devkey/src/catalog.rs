@@ -54,7 +54,7 @@ impl Policy {
                   "approver":config.approver,"resource":self.resource(self.providers[0]),"host":host}),
         )
     }
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.allow_external_read
             && self
                 .phone_gateway

@@ -2188,3 +2188,198 @@ fn lock_notice_requires_both_opt_ins_and_is_spent_before_delivery() {
         assert!(!log.contains(&token) && !log.contains("lock-alert"));
     });
 }
+
+#[test]
+fn stop_maintenance_verifies_revoked_pair_and_detects_consistent_history_rollback() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let home = Home(PathBuf::from("/tmp").join(format!("dk-{}", random())));
+    let run = |args: &[&str]| home.command().args(args).output().unwrap();
+    let refused = |args: &[&str]| {
+        let result = run(args);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        let error = String::from_utf8_lossy(&result.stderr);
+        for text in ["PRIVATE_CANARY", "DemoLab", home.0.to_str().unwrap()] {
+            assert!(!error.contains(text));
+        }
+    };
+    let success = |args: &[&str]| {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let request = ["maintenance-pin"];
+    refused(&request);
+    refused(&["--system", "maintenance-pin"]);
+    refused(&["--system", "maintenance-check", &"a".repeat(64)]);
+    assert!(!home.0.exists());
+    let public = || {
+        let key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        B64.encode(key.verifying_key().to_encoded_point(false).as_bytes())
+    };
+    assert!(
+        run(&["init", "DemoLab", &format!("{}.{}", public(), public())])
+            .status
+            .success()
+    );
+    refused(&request);
+    for name in ["server.lock", "bridge.key"] {
+        assert!(!home.0.join(name).exists());
+    }
+    fs::write(
+        home.0.join("model-catalog.json"),
+        include_bytes!("../macos/model-catalog.example.json"),
+    )
+    .unwrap();
+    fs::write(
+        home.0.join("network.json"),
+        include_bytes!("../macos/network.example.json"),
+    )
+    .unwrap();
+    let serve = || {
+        let server = home.spawn(&["serve"]);
+        wait_for(|| run(&["status"]).status.success());
+        server
+    };
+    let shutdown = |mut server: Process| {
+        assert!(run(&["stop"]).status.success());
+        refused(&request);
+        assert_eq!(
+            unsafe { libc::kill(server.0.id() as i32, libc::SIGTERM) },
+            0
+        );
+        assert!(server.0.wait().unwrap().success());
+    };
+    let server = serve();
+    refused(&request);
+    shutdown(server);
+    let before = success(&request);
+    let old = before["maintenanceSha256"].as_str().unwrap();
+    assert_eq!(old.len(), 64);
+    assert_eq!(
+        before,
+        json!({"readOnly":true,"preview":true,"maintenanceSha256":old})
+    );
+    let server = serve();
+    let status = success(&["status"]);
+    let phone = status["phoneId"].as_str().unwrap();
+    assert!(run(&["pause-environment", "demo"]).status.success());
+    assert!(run(&["revoke-phone", phone]).status.success());
+    shutdown(server);
+    refused(&["maintenance-check", old]);
+    let snapshot = || {
+        fs::read_dir(&home.0)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let meta = entry.metadata().unwrap();
+                (
+                    entry.file_name(),
+                    (
+                        meta.ino(),
+                        meta.mtime(),
+                        meta.mtime_nsec(),
+                        fs::read(entry.path()).unwrap(),
+                    ),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let original = snapshot();
+    let after = success(&request);
+    let pin = after["maintenanceSha256"].as_str().unwrap();
+    let check = ["maintenance-check", pin];
+    assert_eq!(
+        success(&check),
+        json!({"readOnly":true,"preview":true,"matched":true})
+    );
+    assert_eq!(snapshot(), original);
+    for args in [
+        &["maintenance-pin", "extra"][..],
+        &["maintenance-check"],
+        &["maintenance-check", "PRIVATE_CANARY"],
+        &["maintenance-check", pin, "extra"],
+    ] {
+        refused(args);
+    }
+    // Restore both copies and the floor to a coherent, but obsolete state.
+    for group in [
+        &[
+            "revoked-keys.json",
+            "revoked-keys.mirror.json",
+            "revocation-floor.json",
+        ][..],
+        &[
+            "paused-environments.json",
+            "paused-environments.mirror.json",
+        ],
+    ] {
+        let backup = |n: &str| home.0.join(format!("saved-{n}"));
+        for name in group {
+            fs::rename(home.0.join(name), backup(name)).unwrap();
+            refused(&check);
+            assert!(!home.0.join(name).exists());
+        }
+        assert_ne!(success(&request), after);
+        for name in group {
+            fs::rename(backup(name), home.0.join(name)).unwrap();
+        }
+        success(&check);
+    }
+    // No repair, key regeneration, journal deletion or stale socket cleanup.
+    for name in [
+        "bridge.key",
+        "server.lock",
+        "model-catalog.json",
+        "network.json",
+        "config.json",
+    ] {
+        let path = home.0.join(name);
+        let old = home.0.join("old");
+        fs::rename(&path, &old).unwrap();
+        refused(&check);
+        assert!(!path.exists());
+        symlink(&old, &path).unwrap();
+        refused(&request);
+        assert!(path.is_symlink());
+        fs::remove_file(&path).unwrap();
+        fs::rename(old, path).unwrap();
+    }
+    for name in ["pending-network.json", "control.sock"] {
+        let path = home.0.join(name);
+        symlink("missing", &path).unwrap();
+        refused(&request);
+        refused(&check);
+        assert!(path.is_symlink());
+        fs::remove_file(path).unwrap();
+    }
+    for (name, replacement) in [
+        ("network.json", b"[]".as_slice()),
+        ("bridge.key", &[37u8; 32]),
+        ("model-catalog.json", b"PRIVATE_CANARY"),
+    ] {
+        let path = home.0.join(name);
+        let data = fs::read(&path).unwrap();
+        fs::write(&path, replacement).unwrap();
+        refused(&check);
+        fs::write(&path, data).unwrap();
+    }
+    let gateway = home.0.join("gateway.json");
+    fs::write(&gateway, include_bytes!("../macos/gateway.example.json")).unwrap();
+    assert_ne!(success(&request), after);
+    refused(&check);
+    fs::remove_file(gateway).unwrap();
+    success(&check);
+    let server = serve();
+    let state = success(&["status"]);
+    assert_eq!(state["phoneRevoked"], true);
+    assert_eq!(
+        state["pausedEnvironments"],
+        json!([{"environment":"demo","saved":true}])
+    );
+    shutdown(server);
+    success(&check);
+}

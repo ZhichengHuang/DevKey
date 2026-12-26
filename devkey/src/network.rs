@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn validate_targets(targets: &[Network]) -> Result<()> {
+pub fn validate_targets(targets: &[Network]) -> Result<()> {
     ensure!(
         targets.len() <= 5
             && targets

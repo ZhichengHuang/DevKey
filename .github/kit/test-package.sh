@@ -141,6 +141,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       rollback_latches_stop \
       cli_stop_requires_a_clear_journal_even_after_a_clean_response \
       pause_retry_after_stop_persists_without_reopening_the_service \
+      stop_maintenance_verifies_revoked_pair_and_detects_consistent_history_rollback \
       services::tests::removal_rechecks_after_bridge_detach_even_when_retrying_without_a_bridge \
       services::removal::tests::removal_checks_original_session_and_requires_a_complete_fresh_receipt \
       services::removal::tests::removal_cannot_reconnect_or_ignore_late_recovery_records \
@@ -658,6 +659,7 @@ PYTHON
       first_install::tests::first_install_rejects_links_unsafe_parent_and_last_moment_conflicts \
       first_install::tests::concurrent_first_install_publishes_one_complete_pair \
       network_update::tests::network_update_adds_replaces_and_restores_absence_without_changing_identity \
+      network_update::tests::maintenance_system_pin_detects_history_substitution_and_network_drift \
       network_update::tests::network_update_rejects_cancellation_stale_review_busy_service_and_identity_drift \
       network_update::tests::network_update_never_creates_a_lock_or_replaces_an_unsafe_policy \
       network_update::tests::network_update_rechecks_under_lock_after_confirmation_before_any_commit \

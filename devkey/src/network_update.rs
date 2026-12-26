@@ -3,15 +3,14 @@
 use crate::{
     MAX, SYSTEM, codex_config, devices,
     first_install::{self, Reviewed},
-    install,
     policy::{self, Candidate},
-    random, storage, uid,
+    random, storage,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write},
+    io::Write,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
@@ -81,32 +80,8 @@ fn compare(previous: &Candidate, old: &str, proposed: &Reviewed) -> Result<Value
         "nextNetworkSha256":new,"removed":removed,"added":added,"unchanged":unchanged}))
 }
 
-fn lock_metadata(home: &Path) -> Result<fs::Metadata> {
-    let meta =
-        fs::symlink_metadata(home.join("server.lock")).context("existing service lock required")?;
-    ensure!(
-        meta.is_file() && meta.uid() == uid() && meta.mode() & 0o7777 == 0o600 && meta.nlink() == 1,
-        "unsafe service lock"
-    );
-    Ok(meta)
-}
-
-// Check the actual lock inode and both policy inputs again immediately
-// before publication. Only a previously started and cleanly stopped service
-// is eligible. Taking an existing lock must not create a new installation.
 fn locked_state(home: &Path, lock: &File) -> Result<Candidate> {
-    let info = install::policy(home, uid(), true, true).map_err(anyhow::Error::msg)?;
-    ensure!(
-        !info.recovery_record
-            && matches!(fs::symlink_metadata(home.join("control.sock")),Err(e) if e.kind()==ErrorKind::NotFound),
-        "stop the service cleanly and complete recovery first"
-    );
-    let path = lock_metadata(home)?;
-    let handle = lock.metadata()?;
-    ensure!(
-        path.dev() == handle.dev() && path.ino() == handle.ino(),
-        "unsafe service lock"
-    );
+    let info = crate::maintenance::stopped(home, true, lock)?;
     let config =
         storage::private_file(&home.join("config.json"), MAX)?.context("missing policy")?;
     let network = storage::private_file(&home.join("network.json"), MAX)?;
@@ -125,15 +100,7 @@ fn update(
     proposed: &Reviewed,
     confirm: impl FnOnce(&Value) -> Result<()>,
 ) -> Result<()> {
-    install::policy(home, uid(), true, true).map_err(anyhow::Error::msg)?;
-    lock_metadata(home)?;
-    let lock = OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(home.join("server.lock"))
-        .context("existing service lock required")?;
-    lock.try_lock()
-        .context("service or maintenance in progress")?;
+    let lock = crate::maintenance::acquire(home, true)?;
     let report = compare(&locked_state(home, &lock)?, old, proposed)?;
     confirm(&report)?;
     let recheck = || -> Result<()> {
@@ -267,6 +234,58 @@ mod tests {
                     .starts_with(".DevKey-network-")
             }));
         }
+    }
+
+    #[test]
+    fn maintenance_system_pin_detects_history_substitution_and_network_drift() -> Result<()> {
+        use crate::maintenance::{acquire, capture, stopped};
+        let lab = Lab::new(Some(OLD));
+        let home = &lab.home;
+        let read = || capture(home, true);
+        let original = read()?;
+        assert!(capture(home, false).is_err());
+        let lock = acquire(home, true)?;
+        assert!(read().is_err());
+        fs::rename(home.join("server.lock"), home.join("original.lock"))?;
+        storage::write(home, "server.lock", b"")?;
+        assert!(stopped(home, true, &lock).is_err());
+        drop(lock);
+        assert_eq!(read()?, original);
+        storage::write(home, "network.json", NEXT)?;
+        assert_ne!(read()?, original);
+        storage::write(
+            home,
+            "network.json",
+            br#"[{"kind":"https","service":"Wi-Fi","port":0}]"#,
+        )?;
+        assert!(read().is_err());
+        storage::write(home, "network.json", OLD)?;
+        assert_eq!(read()?, original);
+        let registry = |a: &str, b: &str| -> Result<()> {
+            let data = serde_json::to_vec(&[a, b])?;
+            for name in ["revoked-keys.json", "revoked-keys.mirror.json"] {
+                storage::write(home, name, &data)?;
+            }
+            Ok(())
+        };
+        let first = "a".repeat(64);
+        let second = "b".repeat(64);
+        registry(&first, &second)?;
+        assert!(read().is_err());
+        assert!(!home.join("revocation-floor.json").exists());
+        storage::write(home, "revocation-floor.json", b"2")?;
+        let saved = read()?;
+        registry(&first, &"c".repeat(64))?;
+        assert_ne!(read()?, saved);
+        let c = devices::config(home, true)?;
+        let (pair, _) = devkey_protocol::phone_keys(&c.reader, &c.approver)?;
+        registry(&first, &pair[0])?;
+        assert!(read().is_err());
+        registry(&pair[0], &pair[1])?;
+        assert_ne!(read()?, saved);
+        assert!(devices::require_active_history(home, &c).is_err());
+        lab.check(Some(OLD));
+        Ok(())
     }
 
     #[test]
