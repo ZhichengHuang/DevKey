@@ -1,4 +1,4 @@
-"""Only the hosted Mac job requests one metadata-only status snapshot."""
+"""Only the hosted Mac job requests live metadata-only observations."""
 import json
 import os
 from pathlib import Path
@@ -31,6 +31,18 @@ with tempfile.TemporaryDirectory() as temp:
     assert "mcp --screen-watch" in help_text.stdout
     assert "mcp --screen-only" in help_text.stdout and "screen-status" in help_text.stdout
     assert "mcp --signing-policy" in help_text.stdout and " signing-policy " in help_text.stdout
+    for mode, flag, tool_name in [("watch-default", "--default-watch", "watch_default_keychain"),
+                                  ("wait-default-review", "--default-review", "wait_for_default_review")]:
+        assert mode + " 300" in help_text.stdout and "mcp " + flag in help_text.stdout
+        assert tool_name in help_text.stdout
+        for args in [[mode], [mode, "9"], [mode, "601"], [mode, "010"], [mode, "10", canary],
+                     ["mcp", flag, canary], ["mcp", flag, "--signing-keychain"]]:
+            bad = run(*args)
+            assert bad.returncode == 1 and not bad.stdout and canary not in bad.stderr
+            assert "--help" in bad.stderr
+        if sys.platform != "darwin":
+            denied = run(mode, "10")
+            assert denied.returncode == 1 and not denied.stdout and "Apple Silicon Mac" in denied.stderr
     for args in [["signing-policy", canary], ["mcp", "--signing-policy", canary],
                  ["mcp", "--signing-policy", "--signing-keychain"], ["mcp", "--screen-only", "--signing-policy"],
                  ["wait-signing"], ["wait-signing", "10", canary], ["wait-signing", canary],
@@ -77,6 +89,34 @@ with tempfile.TemporaryDirectory() as temp:
         assert result["uiTested"] is False and result["signingTested"] is False
         assert set(result) == {"screen", "defaultFileKeychain", "uiTested", "signingTested"}
         assert r.stdout == json.dumps(result, separators=(",", ":")) + "\n"
+        # No changes to the hosted user's default keychain or search list.
+        # A usable default file or a GUI session is not guaranteed on CI.
+        for mode in ["watch-default", "wait-default-review"]:
+            sample = subprocess.run([tool, mode, "10"], cwd=temp,
+                                    env={"HOME": os.environ["HOME"], "PATH": "/usr/bin:/bin",
+                                         "DEVKEY_SIGNING_KEYCHAIN": canary},
+                                    input="", capture_output=True, encoding="utf-8", timeout=20)
+            assert not sample.stderr and canary not in sample.stdout
+            rows = [json.loads(line) for line in sample.stdout.splitlines()]
+            for row in rows:
+                assert row["signingTested"] is row["uiTested"] is row["resumeAllowed"] is False
+                assert not set(row) - {"event", "firstScreenLockMs", "lastSample", "keychainLockObserved",
+                                       "signingTested", "uiTested", "resumeAllowed"}
+                reading = row["lastSample"]
+                if reading is not None:
+                    assert set(reading) == {"elapsedMs", "screen", "defaultFileKeychain"}
+                    assert reading["screen"] in ("unknown", "locked", "noLockSignal")
+                    assert reading["defaultFileKeychain"] in ("unavailable", "locked", "unlocked")
+            last = rows[-1]
+            assert sample.returncode == {"keychainLocked": 2, "interrupted": 3, "timeout": 4,
+                                         "reviewRequired": 0}[last["event"]]
+            if sample.returncode == 0:
+                assert mode == "wait-default-review" and last["lastSample"]["elapsedMs"] >= 2000
+                assert last["lastSample"]["defaultFileKeychain"] == "unlocked"
+                assert last["lastSample"]["screen"] == "noLockSignal"
+            if sample.returncode == 2:
+                assert mode == "watch-default" and last["lastSample"]["defaultFileKeychain"] == "locked"
+        print("Verified bounded default file observations and redacted CLI results.")
         r = run("screen-status")
         assert r.returncode == 0 and not r.stderr
         v = json.loads(r.stdout)

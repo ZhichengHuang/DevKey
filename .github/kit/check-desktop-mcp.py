@@ -13,13 +13,15 @@ identity_wait = "--identity-wait" in sys.argv[2:]
 build_review = "--build-review" in sys.argv[2:]
 review = "--signing-review" in sys.argv[2:]
 file_watch = "--signing-watch" in sys.argv[2:]
+default_watch = "--default-watch" in sys.argv[2:]
+default_review = "--default-review" in sys.argv[2:]
 policy = "--signing-policy" in sys.argv[2:]
 signing = "--signing" in sys.argv[2:]
 watch = "--screen-watch" in sys.argv[2:]
 screen = "--screen-only" in sys.argv[2:] or watch
 flag = "--screen-watch" if watch else "--screen-only"
 build = "mac" if "--build-mac" in sys.argv[2:] else "ios" if "--build-ios" in sys.argv[2:] else None
-assert sum([screen, signing, policy, file_watch, review, bool(build)]) <= 1
+assert sum([screen, signing, policy, file_watch, review, default_watch, default_review, bool(build)]) <= 1
 event_tool = "wait_for_screen_interruption"
 reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
@@ -59,6 +61,9 @@ with fixture() as root:
         var = f"DEVKEY_{build.upper()}_IDENTITY"
         env[var] = "Apple Development: PRIVATE_CANARY"
         allowed.append(var)
+    if default_watch or default_review:
+        args.append("--default-watch" if default_watch else "--default-review")
+        env["DEVKEY_SIGNING_KEYCHAIN"] = str(root / "PRIVATE_CANARY")
     if signing or policy or file_watch or review:
         if review:
             args.append("--signing-review")
@@ -189,6 +194,40 @@ tool_timeout_sec = 315
                 assert call(43, probe, {})["isError"]
                 print("Verified combined signing diagnosis and no replay", build, expected,
                       "via Codex" if codex else "via stdio")
+                sys.exit(0)
+            if default_watch or default_review:
+                name = "watch_default_keychain" if default_watch else "wait_for_default_review"
+                assert set(tools) == {name}
+                spec = tools[name]
+                assert spec["annotations"]["readOnlyHint"] is True
+                assert spec["inputSchema"]["additionalProperties"] is False
+                assert spec["inputSchema"]["required"] == ["seconds"]
+                for i, args in enumerate([{}, {"seconds": 9}, {"seconds": 301},
+                                          {"seconds": 10, "path": "PRIVATE_CANARY"}], 40):
+                    assert call(i, name, args)["isError"]
+                if not codex:
+                    for i, other in enumerate([reader, "get_screen_status", signing_tool,
+                                               "watch_signing_keychain", "wait_for_signing_review"], 46):
+                        assert call(i, other, {"seconds": 10})["isError"]
+                result = call(60, name, {"seconds": 10})
+                assert call(61, name, {"seconds": 10})["isError"]
+                if mac:
+                    report = json.loads(result["content"][0]["text"])
+                    assert report["resumeAllowed"] is report["signingTested"] is report["uiTested"] is False
+                    allowed = {"interrupted", "timeout", "keychainLocked" if default_watch else "reviewRequired"}
+                    assert report["event"] in allowed
+                    if default_review:
+                        assert bool(result.get("isError")) == (report["event"] != "reviewRequired")
+                    sample = report["lastSample"]
+                    if sample is not None:
+                        assert set(sample) == {"screen", "defaultFileKeychain", "elapsedMs"}
+                        assert sample["defaultFileKeychain"] in ("unlocked", "locked", "unavailable")
+                    if report["event"] == "reviewRequired":
+                        assert sample["screen"] == "noLockSignal" and sample["defaultFileKeychain"] == "unlocked"
+                        assert sample["elapsedMs"] >= 2000
+                else:
+                    assert result["isError"] and "Apple Silicon Mac" in result["content"][0]["text"]
+                print("Verified isolated", name, "via", "Codex" if codex else "stdio")
                 sys.exit(0)
             if file_watch or review:
                 name = "wait_for_signing_review" if review else "watch_signing_keychain"

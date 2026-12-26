@@ -1129,6 +1129,9 @@ PYTHON
   grep -Fxq 'test desktop::tests::screen_only_session_loss_during_wait_requires_a_new_connection ... ok' "$work/lock-tool.log"
   grep -Fxq 'test desktop::tests::signing_wait_is_scoped_bounded_and_consumes_only_a_real_lock_check ... ok' "$work/lock-tool.log"
   grep -Fxq 'test signing_wait::tests::relock_restarts_stability_without_extending_the_deadline ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test default_file::tests::changed_default_before_or_after_sampling_never_rebinds ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test signing_watch::tests::default_file_lock_is_independent_of_screen_and_never_claims_signing ... ok' "$work/lock-tool.log"
+  grep -Fxq 'test desktop::tests::default_file_modes_are_separate_one_shot_and_ignore_signing_requests ... ok' "$work/lock-tool.log"
   grep -Fxq 'test signing_watch::tests::review_restarts_on_either_lock_and_excludes_boundary_reads ... ok' "$work/lock-tool.log"
   grep -Fxq 'test signing_watch::tests::review_never_falls_back_to_a_file_or_a_new_console ... ok' "$work/lock-tool.log"
   grep -Fxq 'test signing_watch::tests::review_rejects_lost_files_sleep_and_late_samples ... ok' "$work/lock-tool.log"
@@ -1164,6 +1167,8 @@ PYTHON
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex --signing-watch
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --screen-only
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --screen-watch
+  python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex --default-watch
+  python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex --default-review
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex --screen-only
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex --screen-watch
   python3 -I .github/kit/check-desktop-mcp.py "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check" --codex

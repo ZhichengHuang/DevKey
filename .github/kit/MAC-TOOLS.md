@@ -124,6 +124,53 @@ tool_timeout_sec = 315
 - 当前为 noLockSignal 时，在同一连接用 wait_for_screen_interruption 传 `{"seconds":120}` 等待一次锁屏或观察中断。不会延长五分钟时限。其他测试脚本可独立运行 `./devkey-lock-check watch-screen 120`，逐行处理 JSON。退出码 2 表示观察到锁屏，3 表示观察中断或达到五分钟上限，4 表示等待到期，1 表示错误。任何结束情况都需测试端暂停。
 - 等待结束后分别读两端。任何结果都不自动恢复输入。停止时断开连接，改回 --screen-only 后重新启动。完整配置与验收见 source/docs/remote-desktop.md。
 
+### 打包时观察默认文件钥匙串
+
+如果打包工具没有指定独立的钥匙串，可先做一次只读观察。在实际构建的 Apple Silicon Mac 上，用同一普通账号和启动环境另开一个终端。先启动观察，再用原来的方式打包。
+
+```sh
+./devkey-lock-check watch-default 300
+```
+
+每行是一个 JSON 事件。看 `lastSample.screen` 和 `lastSample.defaultFileKeychain`。例如桌面已经 `locked` 而文件仍为 `unlocked`，说明该次读数只看到了桌面锁定。若出现 `keychainLocked`，表明读到了文件锁定。对照打包失败时间和 `firstScreenLockMs` 检查先后顺序，后者是观察开始至首次采到屏幕锁定的毫秒数，空值表示没采到。状态可能在两次检查之间改变。
+
+若已中断，请先暂停打包、自动输入和录制。在原构建用户下运行下面的命令，由本人通过屏幕共享完成 Mac 认证，必要时在「钥匙串访问」中核实并手动解锁该文件。
+
+```sh
+./devkey-lock-check wait-default-review 300
+```
+
+| 最后事件 | 退出码 | 下一步 |
+| --- | --- | --- |
+| `keychainLocked` | 2 | 观察到启动时选中的默认文件锁定。核实实际签名身份存放位置 |
+| `reviewRequired` | 0 | 同一控制台连续至少两秒未见锁屏，且同一默认文件报告已解锁。本人核对原窗口、之前的执行结果和签名提示 |
+| `interrupted` | 3 | 无法继续确认文件、默认选择、控制台或时间。保持暂停 |
+| `timeout` | 4 | 观察时限内未见目标事件。保持暂停 |
+
+两条命令接受 10 至 600 秒。后者可以在已经解锁时使用，`keychainLockObserved` 只表示本轮是否曾采到锁定。观察模式在启动时缺少控制台的情况下仍可观察文件，屏幕显示 `unknown`。复核模式要求原控制台全程可确认。每次新命令或新连接独立绑定当时的默认文件，跨命令请本人核实设置没有改变。
+
+工具由系统查询当前用户的默认文件，要求是本人所有的私有普通文件。在每次读数前后核对默认选择与文件身份。无法确认时停止，不建议为此更改权限。工具忽略 `DEVKEY_SIGNING_KEYCHAIN`，不列出条目，不读密码，不更改设置。默认文件未必包含打包所需私钥。全部结果都保留 `resumeAllowed=false` 和 `signingTested=false`。独立签名文件请用 `watch-signing` 或 `wait-signing-review`。
+
+#### 在本地 Codex 使用
+
+按需将下面的服务器分别添加到 Codex 配置中，替换为已核对的绝对路径。每条连接只允许调用一次，参数仅为 `{"seconds":120}` 这样的对象，范围 10 至 300 秒。连接在服务器启动时绑定默认文件。中断或超时后先手动排查。
+
+```toml
+[mcp_servers.devkey_default_watch]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--default-watch"]
+tool_timeout_sec = 315
+
+[mcp_servers.devkey_default_review]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--default-review"]
+tool_timeout_sec = 315
+```
+
+> 在我打包时，只调用一次 devkey_default_watch 的 watch_default_keychain，观察 120 秒。分别报告默认文件和桌面的读数，不执行签名或重试。
+
+> 我已经暂停操作。只调用一次 devkey_default_review 的 wait_for_default_review，等候 120 秒。报告是否需要人工复核，不自动恢复操作。
+
 ### 其他项目打包前检查
 
 在 Apple Silicon Mac 上使用已核对的 devkey-lock-check，无需编译 DevKey 源码。把下面的检查放在自己的构建脚本中，按实际安装位置和独立钥匙串路径调整。紧邻签名步骤执行可缩短检查后再次锁定的时间窗口。

@@ -11,6 +11,8 @@ use checkpoint::Checkpoint;
 use std::{ffi::OsString, process::ExitCode};
 #[path = "support/cycle.rs"]
 mod cycle;
+#[path = "support/default_file.rs"]
+mod default_file;
 #[path = "support/desktop.rs"]
 mod desktop;
 use desktop::Mode;
@@ -24,13 +26,18 @@ mod signing_policy;
 mod signing_wait;
 #[path = "support/signing_watch.rs"]
 mod signing_watch;
-use signing_watch::Purpose;
+use signing_watch::{Purpose, Source};
 
 const HELP: &str = "DevKey · Mac 锁屏标志预检
 在 Apple Silicon Mac 的私人终端中用普通用户运行 ./devkey-lock-check observe
 由本人锁屏并正常解锁。工具只观察当前控制台会话，不会解锁、申请权限或启动 Codex。
 预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
 ./devkey-lock-check observe-signing 10  在私人终端比较锁屏前、锁屏期间和返回后的钥匙串状态。锁屏采样延时为 10 至 600 秒。
+./devkey-lock-check watch-default 300  限时观察当前用户的默认文件钥匙串和锁屏信号，10 至 600 秒。不会读取签名配置。
+./devkey-lock-check wait-default-review 300  等候原桌面和同一默认文件钥匙串稳定后提示人工复核，10 至 600 秒。
+./devkey-lock-check mcp --default-watch  仅提供 watch_default_keychain，每条连接一次，最长 300 秒。
+./devkey-lock-check mcp --default-review  仅提供 wait_for_default_review，每条连接一次，最长 300 秒。
+默认文件可能不包含打包所用身份。以上命令不解锁、不读取条目、不签名、不恢复操作。
 ./devkey-lock-check watch-signing 300  打包期间只读观察独立钥匙串和锁屏信号 10 至 600 秒。文件锁定、中断或到期后结束。
 ./devkey-lock-check mcp --signing-watch  仅允许本机 Codex 观察一次独立钥匙串和锁屏信号，最长 300 秒。
 ./devkey-lock-check wait-signing-review 300  等候原会话未见锁屏且指定签名文件解锁的共同稳定窗口，10 至 600 秒。仍需人工复核。
@@ -60,7 +67,7 @@ enum Command {
     WaitSigning(u64),
     ScreenStatus,
     WatchScreen(u64),
-    WatchSigning(u64, Purpose),
+    WatchFile(u64, Purpose, Source),
     Mcp(Mode),
     Wait(u64),
 }
@@ -70,6 +77,12 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg] if arg == "--help" => Ok(Command::Help),
         [arg] if arg == "observe" => Ok(Command::Observe),
         [arg] if arg == "mcp" => Ok(Command::Mcp(Mode::Standard)),
+        [arg, flag] if arg == "mcp" && flag == "--default-watch" => {
+            Ok(Command::Mcp(Mode::DefaultWatch))
+        }
+        [arg, flag] if arg == "mcp" && flag == "--default-review" => {
+            Ok(Command::Mcp(Mode::DefaultReview))
+        }
         [arg, flag] if arg == "mcp" && flag == "--signing-keychain" => {
             Ok(Command::Mcp(Mode::Signing))
         }
@@ -88,6 +101,8 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg] if arg == "status" => Ok(Command::Status),
         [arg, seconds]
             if arg == "watch-screen"
+                || arg == "watch-default"
+                || arg == "wait-default-review"
                 || arg == "watch-signing"
                 || arg == "wait-signing-review"
                 || arg == "wait-clear"
@@ -103,10 +118,14 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
             {
                 return Ok(if arg == "watch-screen" {
                     Command::WatchScreen(n)
+                } else if arg == "watch-default" {
+                    Command::WatchFile(n, Purpose::FirstLock, Source::DefaultFile)
+                } else if arg == "wait-default-review" {
+                    Command::WatchFile(n, Purpose::Review, Source::DefaultFile)
                 } else if arg == "watch-signing" {
-                    Command::WatchSigning(n, Purpose::FirstLock)
+                    Command::WatchFile(n, Purpose::FirstLock, Source::Selected)
                 } else if arg == "wait-signing-review" {
-                    Command::WatchSigning(n, Purpose::Review)
+                    Command::WatchFile(n, Purpose::Review, Source::Selected)
                 } else if arg == "wait-clear" {
                     Command::Wait(n)
                 } else if arg == "wait-signing" {
@@ -186,8 +205,8 @@ fn run() -> Result<ExitCode, &'static str> {
             });
         }
         Command::Mcp(mode) => return desktop::run(mode).map(|_| ExitCode::SUCCESS),
-        Command::WatchSigning(seconds, purpose) => {
-            return signing_watch::run(seconds, purpose).map(ExitCode::from);
+        Command::WatchFile(seconds, purpose, source) => {
+            return signing_watch::run(seconds, purpose, source).map(ExitCode::from);
         }
         Command::WatchScreen(seconds) => return desktop::watch_screen(seconds).map(ExitCode::from),
         Command::ScreenStatus => {
@@ -296,11 +315,15 @@ mod tests {
         for limit in [10, 300, 600] {
             assert_eq!(
                 command(&["watch-signing".into(), limit.to_string().into()]),
-                Ok(Command::WatchSigning(limit, Purpose::FirstLock))
+                Ok(Command::WatchFile(
+                    limit,
+                    Purpose::FirstLock,
+                    Source::Selected
+                ))
             );
             assert_eq!(
                 command(&["wait-signing-review".into(), limit.to_string().into()]),
-                Ok(Command::WatchSigning(limit, Purpose::Review))
+                Ok(Command::WatchFile(limit, Purpose::Review, Source::Selected))
             );
             assert_eq!(
                 command(&["wait-signing".into(), limit.to_string().into()]),

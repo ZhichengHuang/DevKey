@@ -1,6 +1,6 @@
-//! Observe one operator-selected signing file alongside a build. A lock
+//! Observe one explicitly selected or default file keychain alongside a build. A lock
 //! signal is context, not a reason to assume a keychain was locked.
-use super::{SigningProbe, keychain::State, locked, pause};
+use super::{SigningProbe, default_file, keychain::State, locked, pause};
 use serde_json::{Value, json};
 use std::{io::Write, time::Duration};
 
@@ -10,6 +10,21 @@ const POLL: Duration = Duration::from_millis(500);
 pub(super) enum Purpose {
     FirstLock,
     Review,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Source {
+    Selected,
+    DefaultFile,
+}
+
+impl Source {
+    pub(super) fn pin(self) -> SigningProbe {
+        match self {
+            Self::Selected => SigningProbe::configured(),
+            Self::DefaultFile => default_file::pin(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -24,6 +39,7 @@ pub(super) enum Step {
 }
 
 pub(super) struct Watch {
+    source: Source,
     start: Duration,
     deadline: Duration,
     previous: Duration,
@@ -39,12 +55,13 @@ fn now() -> Option<Duration> {
 }
 
 impl Watch {
-    pub(super) fn start(seconds: u64, purpose: Purpose) -> Option<Self> {
-        Self::new(now()?, seconds, purpose)
+    pub(super) fn start(seconds: u64, purpose: Purpose, source: Source) -> Option<Self> {
+        Self::new(now()?, seconds, purpose, source)
     }
 
-    fn new(start: Duration, seconds: u64, purpose: Purpose) -> Option<Self> {
+    fn new(start: Duration, seconds: u64, purpose: Purpose, source: Source) -> Option<Self> {
         Some(Self {
+            source,
             start,
             deadline: start.checked_add(Duration::from_secs(seconds))?,
             previous: start,
@@ -61,10 +78,14 @@ impl Watch {
     }
 
     fn report(&self, event: &str) -> Value {
+        let field = match self.source {
+            Source::Selected => "signingKeychain",
+            Source::DefaultFile => "defaultFileKeychain",
+        };
         let last = self.last.map(|(screen, state)| {
             json!({
                 "elapsedMs": (self.end - self.start).as_millis() as u64,
-                "screen": screen, "signingKeychain": state
+                "screen": screen, (field): state
             })
         });
         let mut row = json!({"event": event, "lastSample": last, "firstScreenLockMs": self.first_lock_ms,
@@ -80,7 +101,11 @@ impl Watch {
         read: &mut impl FnMut() -> pause::Sample,
         probe: &mut SigningProbe,
     ) -> Step {
-        self.step(now, read, || probe.read())
+        let source = self.source;
+        self.step(now, read, || match source {
+            Source::Selected => probe.read(),
+            Source::DefaultFile => default_file::read(probe),
+        })
     }
 
     fn step(
@@ -172,15 +197,15 @@ impl Watch {
     }
 }
 
-pub(super) fn run(seconds: u64, purpose: Purpose) -> Result<u8, &'static str> {
+pub(super) fn run(seconds: u64, purpose: Purpose, source: Source) -> Result<u8, &'static str> {
     let uid = pause::operator()?;
-    let mut probe = SigningProbe::configured();
-    let mut watch = Watch::start(seconds, purpose).ok_or("无法核对观察时间。")?;
+    let mut probe = source.pin();
+    let mut watch = Watch::start(seconds, purpose, source).ok_or("无法核对观察时间。")?;
     let mut out = std::io::stdout().lock();
     let mut emit = |row: Value| {
         writeln!(out, "{row}")
             .and_then(|_| out.flush())
-            .map_err(|_| "签名观察输出中断。")
+            .map_err(|_| "钥匙串观察输出中断。")
     };
     loop {
         match watch.poll(&mut || locked::current(uid), &mut probe) {
@@ -205,7 +230,7 @@ mod tests {
     const CLEAR: pause::Sample = Some((973847, false));
     const LOCK: pause::Sample = Some((973847, true));
     fn watch() -> Watch {
-        Watch::new(Duration::ZERO, 10, Purpose::FirstLock).unwrap()
+        Watch::new(Duration::ZERO, 10, Purpose::FirstLock, Source::Selected).unwrap()
     }
 
     fn sample(w: &mut Watch, start: u64, end: u64, screen: pause::Sample, state: State) -> Step {
@@ -218,7 +243,57 @@ mod tests {
     }
 
     fn review() -> Watch {
-        Watch::new(Duration::ZERO, 10, Purpose::Review).unwrap()
+        Watch::new(Duration::ZERO, 10, Purpose::Review, Source::Selected).unwrap()
+    }
+
+    #[test]
+    fn default_file_lock_is_independent_of_screen_and_never_claims_signing() {
+        let start = |purpose| Watch::new(Duration::ZERO, 10, purpose, Source::DefaultFile).unwrap();
+        let mut first = start(Purpose::FirstLock);
+        let Step::Continue(_, Some(baseline)) = sample(&mut first, 0, 10, LOCK, State::Unlocked)
+        else {
+            panic!()
+        };
+        assert_eq!(baseline["lastSample"]["defaultFileKeychain"], "unlocked");
+        let Step::End(2, row) = sample(&mut first, 500, 510, CLEAR, State::Locked) else {
+            panic!()
+        };
+        assert_eq!(
+            row,
+            json!({"event":"keychainLocked","firstScreenLockMs":10,
+            "lastSample":{"elapsedMs":510,"screen":"noLockSignal","defaultFileKeychain":"locked"},
+            "signingTested":false,"uiTested":false,"resumeAllowed":false})
+        );
+        let mut review = start(Purpose::Review);
+        for (t, screen, state) in [
+            (0, CLEAR, State::Locked),
+            (500, LOCK, State::Unlocked),
+            (1000, CLEAR, State::Unlocked),
+            (2000, CLEAR, State::Unlocked),
+            (2500, CLEAR, State::Locked),
+            (3000, CLEAR, State::Unlocked),
+            (4000, CLEAR, State::Unlocked),
+            (5000, CLEAR, State::Unlocked),
+        ] {
+            assert!(matches!(
+                sample(&mut review, t, t + 10, screen, state),
+                Step::Continue(..)
+            ));
+        }
+        let Step::End(0, row) = sample(&mut review, 5010, 5020, CLEAR, State::Unlocked) else {
+            panic!()
+        };
+        assert_eq!(
+            row,
+            json!({"event":"reviewRequired","firstScreenLockMs":510,"keychainLockObserved":true,
+            "lastSample":{"elapsedMs":5020,"screen":"noLockSignal","defaultFileKeychain":"unlocked"},
+            "signingTested":false,"uiTested":false,"resumeAllowed":false})
+        );
+        let mut missing = start(Purpose::Review);
+        assert!(matches!(
+            sample(&mut missing, 0, 10, None, State::Unlocked),
+            Step::End(3, _)
+        ));
     }
 
     #[test]
@@ -432,7 +507,7 @@ mod tests {
             assert!(row["firstScreenLockMs"].is_null());
             assert_eq!(row["lastSample"]["signingKeychain"], "unlocked");
         }
-        assert!(Watch::new(Duration::MAX, 10, Purpose::FirstLock).is_none());
+        assert!(Watch::new(Duration::MAX, 10, Purpose::FirstLock, Source::Selected).is_none());
         assert!(matches!(
             watch().step(|| None, || panic!(), || panic!()),
             Step::End(3, _)

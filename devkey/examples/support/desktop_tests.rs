@@ -936,3 +936,91 @@ fn signing_review_requires_its_own_connection_and_never_reads_the_default_file()
         true
     );
 }
+
+#[test]
+fn default_file_modes_are_separate_one_shot_and_ignore_signing_requests() {
+    for (mode, name, flag, command_name, purpose) in [
+        (
+            Mode::DefaultWatch,
+            "watch_default_keychain",
+            "--default-watch",
+            "watch-default",
+            Purpose::FirstLock,
+        ),
+        (
+            Mode::DefaultReview,
+            "wait_for_default_review",
+            "--default-review",
+            "wait-default-review",
+            Purpose::Review,
+        ),
+    ] {
+        assert_eq!(
+            crate::command(&["mcp".into(), flag.into()]),
+            Ok(crate::Command::Mcp(mode))
+        );
+        for limit in [10, 600] {
+            assert_eq!(
+                crate::command(&[command_name.into(), limit.to_string().into()]),
+                Ok(crate::Command::WatchFile(
+                    limit,
+                    purpose,
+                    Source::DefaultFile
+                ))
+            );
+        }
+        assert_eq!(
+            mode.file_observer(),
+            Some((name, purpose, Source::DefaultFile))
+        );
+        let list = tools(mode);
+        assert_eq!(list["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(list["tools"][0]["name"], name);
+        let mut observer = Observer {
+            mode,
+            signing: Some(SigningProbe(None)),
+            ..Observer::default()
+        };
+        for params in [
+            json!({"name":"watch_signing_keychain","arguments":{"seconds":10}}),
+            json!({"name":"wait_for_signing_review","arguments":{"seconds":10}}),
+            json!({"name":"get_desktop_status"}),
+            json!({"name":name,"arguments":{"seconds":10,"path":"SECRET"}}),
+            json!({"name":name,"arguments":{"seconds":9}}),
+            json!({"name":name,"arguments":{"seconds":301}}),
+        ] {
+            let rejected = observer
+                .call(&json!(9), &params, &mut || panic!(), &mut || panic!())
+                .unwrap();
+            assert_eq!(rejected["isError"], true);
+            assert!(!observer.watch_used && !rejected.to_string().contains("SECRET"));
+        }
+        let params = json!({"name":name,"arguments":{"seconds":10}});
+        let row = observer
+            .call(&json!(10), &params, &mut || LOCK, &mut || panic!())
+            .unwrap();
+        let report = &row["structuredContent"];
+        assert_eq!(report["event"], "interrupted");
+        assert_eq!(report["lastSample"]["defaultFileKeychain"], "unavailable");
+        assert!(!report.to_string().contains("signingKeychain"));
+        assert_eq!(report["resumeAllowed"], false);
+        assert!(observer.watch_used && observer.waiting.is_none());
+        assert_eq!(
+            observer
+                .call(&json!(11), &params, &mut || panic!(), &mut || panic!())
+                .unwrap()["isError"],
+            true
+        );
+        for mode in [
+            Mode::Standard,
+            Mode::SigningReview,
+            Mode::SigningWatch,
+            Mode::Screen,
+            Mode::Watch,
+            Mode::Policy,
+            Mode::Signing,
+        ] {
+            assert!(!tools(mode).to_string().contains(name));
+        }
+    }
+}
