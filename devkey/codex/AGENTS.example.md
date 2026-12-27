@@ -65,6 +65,8 @@
 
 每轮网络启用后只在 mac_current_task 返回 applied 且 networkConfirmed 为 true 时，暂存同一回复的 grant.scope.id、grant.checkCode、grant.scope.operation 和 roundCheck。带 id 结束后立即在原连接用 get_status 只传 recovery 对象，字段为 id、checkCode、operation 和最后一轮 roundCheck。核对结束回执、模式、目标操作和尝试次数。仅当 finishReceipt.auditRecorded、networkRecovery.roundMatched 和 networkRecovery.confirmed 均为 true 时才可报告该轮恢复，预览仅代表模拟结果。无编号或查询失败时核查 Mac，不要重做。勿把编号写入项目或公共日志。
 
+原连接已断开且需要核对网络恢复时，若已配置 devkey_recovery，使用原任务同一次已确认读数的 id、checkCode、operation 和最后一轮 roundCheck，直接调用 check_network_recovery 一次。先核对模式、操作与轮次。只有 roundMatched 和 confirmed 都为 true 才可报告查询时符合恢复条件。预览只说明模拟设置，finishReceiptChecked 为 false 时无法证明结束回执。缺少字段、模式不符或检查未通过时保持暂停，勿猜测编号、补做或重新申请。
+
 ### 新网络任务先检查目标
 
 仅在确认是新任务、绑定通过、当前连接无任务时使用 mac_check_network。无论准备使用 request_capability 还是 mac_request_network，都从清单复制同一条网络目标的 operation 和完整 resource，仅传这两项。核对返回的 project、preview、operation、resource 和 scope 为 macConnection。只有 readiness 为 ready 才可按用户原意发起申请。检查不会预留目标或授予权限。

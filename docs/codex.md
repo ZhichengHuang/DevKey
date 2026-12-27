@@ -446,6 +446,29 @@ Mac 操作者可以在[本机单独撤销申请](devices.md#在-mac-撤销单项
 
 仅能查询本连接最近一次带 id 结束的任务。服务最多保留最近 64 条决定，每条自决定起最多 10 分钟。新任务、断线、无编号清理或服务重启都会使该查询失效。查询失败时，先在 Mac [指定轮次核对恢复](network.md#指定轮次核对恢复)并检查系统设置。不要重发操作或用其他轮次代替。
 
+### 断线后用独立连接核对恢复
+
+原 Codex 会话已经断开，但本机授权服务还在运行时，`devkey_recovery` 可以只读复查最后一轮网络恢复。它只提供 `check_network_recovery`，不提供申请、执行、修复或结束任务的工具。原 `devkey` 的 get_status 仍只认同一连接的结束回执。想使用这个入口，请在网络测试开始前配置好，避免为修改配置而中断任务。
+
+在已核对的 Mac 上，以运行测试的普通用户选择对应模式执行一条命令。系统模式沿用[系统策略核对流程](install.md#用已审查的摘要生成配置)，带 --reviewed 时需要服务空闲。
+
+```sh
+# 源码预览
+./devkey/target/debug/devkey codex-recovery-config
+
+# 已验收的系统服务
+"/Applications/DevKey.app/Contents/Helpers/devkey" --system codex-recovery-config --reviewed "${DEVKEY_CONFIG_SHA256:?}" "${DEVKEY_NETWORK_SHA256:?}"
+```
+
+检查输出的 `[mcp_servers.devkey_recovery]`、辅助程序绝对路径、`mcp-recovery` 和校验值。系统模式还应有 `--system`。按实际输出合并到可信的 Codex 用户配置，保留其他表，重启后核对工具清单。如果只需要恢复查询，可以单独配置这张表。其他 MCP 服务、终端和已运行的任务仍保留原有权限。卸载时只删除这张表并重启 Codex。
+
+1. 每次启用后从同一次 mac_current_task 的已确认读数中暂存上节的四个字段。保持在本人的私有会话内，无需把它们写进配置文件。若缺少编号，请在 Mac 上[按申请核对](network.md#断线后按申请核对恢复)，不要猜测。
+2. 断开后将上节 recovery **内部**的四个字段直接作为 check_network_recovery 参数。核对返回的 id、preview、operation 和 progress.attempt。模式或绑定变化时停止，单次读取超时、服务重启、记录过期或轮次不匹配时不报告恢复。
+3. 只有 roundMatched 与 confirmed 都为 true 才能报告该轮在查询时符合恢复条件。preview 为 true 时仅指模拟设置。finishReceiptChecked 固定为 false，无法据此证明 mac_finish 成功、完整审计或实际流量正确。连接仍在执行、恢复待处理、设置被重新启用或服务停止时，检查 progress.recovery 与 readiness，保持测试暂停。
+4. 不要补发 mac_perform、mac_restore_network 或 mac_finish。服务的正常超时和休眠处理仍会运行。独立复查不会重新连接旧授权，也不能延长使用期限。
+
+> 只用 devkey_recovery 的 check_network_recovery，按这次任务最后一轮已确认的四个字段查询一次。分别报告测试模式、恢复记录、当前设置和确认结果。不要运行命令、更改网络、截图或恢复 UI 操作。
+
 ## 补充等待中的申请理由
 
 同一任务的原申请理由不够清楚时，可以让 Codex 在同一 MCP 连接调用 `mac_update_reason`。适用于测试服务、网络测试和模型列表。一个申请最多更正三次，仍需手机明确批准。只在用户要求澄清、操作与目标不变时使用。网关测试令牌使用独立管道，不接受这项操作。

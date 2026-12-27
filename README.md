@@ -104,6 +104,8 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 一次启用代理、VPN 或 DNS 后，可以让[本机脚本在每组测试前核对本轮设置和时间](docs/network.md#脚本在每组测试前核对本轮设置)，无需为每组用例重复申请。核对失败时停止。如果 DevKey 确认当前设置已经恢复，随后[其他程序重新启用同一设置](docs/network.md#其他程序重新启用了同一设置)，旧任务收尾时只核验，不会再次关闭它。
 
+原 Codex 连接中断后，已配置的 [devkey_recovery](docs/codex.md#断线后用独立连接核对恢复) 可在新连接按最后一轮编号核对 DNS、HTTP、HTTPS、SOCKS 或 VPN 的恢复记录和当前设置。它只有一项只读工具。
+
 同一目标的多轮网络测试中，如果 Codex 没收到某轮恢复回复，可以在原连接[核对恢复记录和当前设置](docs/network.md#核对轮次间的恢复)。符合原审批范围且时间、次数仍足够时，可以继续下一轮。
 
 还可[按能力名申请](docs/codex.md#按能力名申请和等待)。request_capability 从已登记的目标中选择一个，add_reason 可更正待审批理由，wait_for_approval 使用当前连接的票据等待手机决定。票据不具备执行权限，结束任务或断开连接后失效。

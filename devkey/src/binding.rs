@@ -121,7 +121,7 @@ impl Loaded {
     }
 }
 
-pub async fn profile(sock: &Path, system: bool, args: &[String]) -> Result<String> {
+pub async fn profile(sock: &Path, system: bool, args: &[String], recovery: bool) -> Result<String> {
     let reviewed = Loaded::parse(system, args)?;
     let mut peer = connect(sock, system).await?;
     let pin = match reviewed {
@@ -129,19 +129,33 @@ pub async fn profile(sock: &Path, system: bool, args: &[String]) -> Result<Strin
         None => inspect(&mut peer, system).await?,
     };
     let home = env::var_os("DEVKEY_HOME").map(PathBuf::from);
-    codex_config::render(&env::current_exe()?, system, &pin, home.as_deref())
-        .context("Expected absolute UTF-8 helper and preview home paths without control characters")
+    codex_config::render_profile(
+        &env::current_exe()?,
+        system,
+        &pin,
+        home.as_deref(),
+        recovery,
+    )
+    .context("Expected absolute UTF-8 helper and preview home paths without control characters")
 }
 
 pub async fn server(sock: &Path, system: bool, args: &[String]) -> Result<Mcp> {
     let expected = match args {
         [name] if name == "mcp" => None,
-        [name, value] if name == "mcp-bound" && codex_config::valid(value) => Some(value),
-        _ => bail!("Expected mcp or mcp-bound CHECKSUM from codex-config"),
+        [name, value]
+            if matches!(name.as_str(), "mcp-bound" | "mcp-recovery")
+                && codex_config::valid(value) =>
+        {
+            Some(value)
+        }
+        _ => bail!("Expected mcp or a bound profile from codex-config or codex-recovery-config"),
     };
     let mut peer = connect(sock, system).await?;
     if let Some(pin) = expected {
         ensure!(&inspect(&mut peer, system).await? == pin, MISMATCH);
+        if args[0] == "mcp-recovery" {
+            return Ok(Mcp::Recovery(peer, !system));
+        }
     } else {
         // Older services implement discovery but have no binding endpoint.
         let reply = timeout(
@@ -195,6 +209,14 @@ mod tests {
         let s = codex_config::render(bin, false, &pin, Some(home)).unwrap();
         assert_eq!(s.lines().count(), 6);
         assert!(s.contains(&json!(bin).to_string()) && s.contains(&json!(home).to_string()));
+        for system in [false, true] {
+            let text = codex_config::render_profile(bin, system, &pin, Some(home), true).unwrap();
+            assert!(text.starts_with("[mcp_servers.devkey_recovery]"));
+            assert_eq!(text.contains("--system"), system);
+            assert_eq!(text.contains("DEVKEY_HOME"), !system);
+            assert!(text.contains("mcp-recovery") && !text.contains("mcp-bound"));
+            assert!(text.contains(&json!(bin).to_string()) && text.contains(&pin));
+        }
         let system = codex_config::render(bin, true, &pin, Some(home)).unwrap();
         assert!(system.contains("--system") && !system.contains("DEVKEY_HOME"));
         for bad in ["relative", "/dir\ncommand", "/dir\u{7f}"] {

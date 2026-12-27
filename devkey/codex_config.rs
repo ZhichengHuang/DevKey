@@ -27,13 +27,28 @@ fn absolute(path: &Path) -> Option<&str> {
 }
 
 pub fn render(binary: &Path, system: bool, pin: &str, home: Option<&Path>) -> Option<String> {
+    render_profile(binary, system, pin, home, false)
+}
+
+pub fn render_profile(
+    binary: &Path,
+    system: bool,
+    pin: &str,
+    home: Option<&Path>,
+    recovery: bool,
+) -> Option<String> {
     if !valid(pin) {
         return None;
     }
     let command = json!(absolute(binary)?);
     let mode = if system { r#""--system", "# } else { "" };
+    let (server, command_mode) = if recovery {
+        ("devkey_recovery", "mcp-recovery")
+    } else {
+        ("devkey", "mcp-bound")
+    };
     let mut text = format!(
-        "[mcp_servers.devkey]\ncommand = {command}\nargs = [{mode}\"mcp-bound\", \"{pin}\"]\nstartup_timeout_sec = 10\ntool_timeout_sec = 60\n"
+        "[mcp_servers.{server}]\ncommand = {command}\nargs = [{mode}\"{command_mode}\", \"{pin}\"]\nstartup_timeout_sec = 10\ntool_timeout_sec = 60\n"
     );
     if !system && let Some(path) = home {
         let path = json!(absolute(path)?);

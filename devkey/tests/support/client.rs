@@ -156,7 +156,15 @@ supports_websockets = false
         "Tools reported by Codex: {:?}",
         tools.keys().collect::<Vec<_>>()
     );
-    if server_name == "devkey_deploy" {
+    if server_name == "devkey_recovery" {
+        assert_eq!(tools.len(), 1);
+        let schema = &tools["check_network_recovery"]["inputSchema"];
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            schema["required"],
+            json!(["id", "checkCode", "operation", "roundCheck"])
+        );
+    } else if server_name == "devkey_deploy" {
         assert_eq!(tools.len(), 1);
         assert!(tools.contains_key("check_deploy"));
     } else if server_name == "devkey_grants" {

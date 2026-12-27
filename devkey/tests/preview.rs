@@ -462,6 +462,37 @@ fn codex_to_bridge_and_back() {
                 .unwrap()
         };
         if exit == "disconnect" {
+            // Only the caller-held last-round values cross the disconnect.
+            let profile = command().arg("codex-recovery-config").output().unwrap();
+            assert!(profile.status.success());
+            let config = String::from_utf8(profile.stdout).unwrap();
+            assert!(config.starts_with("[mcp_servers.devkey_recovery]"));
+            assert!(!config.contains(pin) && !config.contains(&s.id));
+            let args: Vec<String> = serde_json::from_str(
+                config
+                    .lines()
+                    .find_map(|l| l.strip_prefix("args = "))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(args[0], "mcp-recovery");
+            assert_eq!(args.len(), 2);
+            let config_args = [args[0].as_str(), args[1].as_str()];
+            let mut check = spawn(&config_args);
+            let name = "check_network_recovery";
+            let lookup =
+                json!({"id":s.id, "operation":op, "checkCode":s.check_code(),"roundCheck":pin});
+            let tools = check.rpc("tools/list", json!({}));
+            assert_eq!(tools["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(tools["tools"][0]["name"], name);
+            assert_eq!(tools["tools"][0]["annotations"]["readOnlyHint"], true);
+            let live = check.tool(name, lookup.clone());
+            assert_eq!(live["confirmed"], false);
+            assert_eq!(live["readiness"], "busy");
+            assert_eq!(live["progress"]["recovery"], "pending");
+            assert_eq!(live["finishReceiptChecked"], false);
+            check.end_input();
+            assert!(journal.exists());
             let current = local_check(&s.check_code());
             assert!(!current.status.success());
             let r: Value = serde_json::from_slice(&current.stdout).unwrap();
@@ -506,6 +537,42 @@ fn codex_to_bridge_and_back() {
             assert!(!bound_report.to_string().contains(pin));
             let mut wrong = s.check_code();
             wrong.replace_range(0..1, if wrong.starts_with('F') { "0" } else { "F" });
+            // Re-open on a third control connection after the original MCP died.
+            let mut check = spawn(&config_args);
+            let before = fs::read(home.0.join("audit.jsonl")).unwrap();
+            for (tool, query) in [
+                ("mac_perform", json!({"id":s.id,"callId":"again"})),
+                (
+                    "mac_request_network",
+                    json!({"operation":op,"reason":"never submit"}),
+                ),
+                ("mac_finish", json!({"id":s.id})),
+                ("get_status", json!({})),
+                (name, json!({"id":s.id,"checkCode":s.check_code()})),
+                (
+                    name,
+                    json!({"id":s.id,"checkCode":wrong,"operation":op,"roundCheck":pin}),
+                ),
+                (
+                    name,
+                    json!({"id":s.id,"checkCode":s.check_code(),"operation":op,"roundCheck":format!("nr1-{}",random())}),
+                ),
+            ] {
+                let r = check.rpc("tools/call", json!({"name":tool,"arguments":query}));
+                assert_eq!(r["isError"], true);
+                assert!(r.get("structuredContent").is_none());
+                assert!(!r.to_string().contains(pin) && !r.to_string().contains(&s.id));
+            }
+            expected["finishReceiptChecked"] = json!(false);
+            let success = check.rpc("tools/call", json!({"name":name,"arguments":lookup}));
+            assert_eq!(success["structuredContent"], expected);
+            assert!(
+                !success.to_string().contains(pin)
+                    && !success.to_string().contains(&s.check_code())
+            );
+            check.end_input();
+            assert_eq!(before, fs::read(home.0.join("audit.jsonl")).unwrap());
+            assert!(!journal.exists());
             let mismatch = local_check(&wrong);
             assert!(!mismatch.status.success() && mismatch.stdout.is_empty());
             mcp = spawn(&["mcp"]);
@@ -1896,6 +1963,8 @@ fn bound_codex_profile_rejects_drift_before_any_request() {
     rejected(&["mcp", &original]);
     rejected(&["mcp-bound", &original, "ignored"]);
     rejected(&["mcp-bound", &"0".repeat(64)]);
+    rejected(&["mcp-recovery", &"0".repeat(64)]);
+    rejected(&["mcp-recovery", &original, "ignored"]);
     drop(server);
     let server = serve();
     assert_eq!(pin(), original);
@@ -1929,6 +1998,7 @@ fn bound_codex_profile_rejects_drift_before_any_request() {
         let next = pin();
         assert_ne!(next, original);
         rejected(&["mcp-bound", &original]);
+        rejected(&["mcp-recovery", &original]);
         original = next.clone();
         let mut bound = home.spawn(&["mcp-bound", &next]);
         assert_eq!(

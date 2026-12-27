@@ -1006,6 +1006,36 @@ fn codex_discovers_and_calls_devkey() {
             check_ended_round("network.https", pin, (i == 2).then_some(true));
             check_ended_round("network.http", pin, None);
         }
+        let profile = command(bin).arg("codex-recovery-config").output().unwrap();
+        assert!(profile.status.success());
+        let config = String::from_utf8(profile.stdout).unwrap();
+        let audit_before = fs::read(service.join("audit.jsonl")).unwrap();
+        client::run_server(
+            &mut client::Session::new(),
+            &config,
+            "devkey_recovery",
+            |check| {
+                for (i, pin) in pins.iter().enumerate() {
+                    let lookup = recovery_query(pin)["recovery"].clone();
+                    let report = check(4 + i as i32, "check_network_recovery", lookup, i == 2);
+                    if i == 2 {
+                        assert_eq!(
+                            report,
+                            json!({
+                                "id":target.id,"operation":"network.https","preview":true,"state":"spent",
+                                "progress":{"attempt":3,"recovery":"restored"},"readiness":"ready",
+                                "stopped":false,"recoveryRequired":false,"roundMatched":true,
+                                "confirmed":true,"finishReceiptChecked":false
+                            })
+                        );
+                    }
+                }
+            },
+        );
+        assert_eq!(fs::read(service.join("audit.jsonl")).unwrap(), audit_before);
+        println!(
+            "Codex recovery-only profile: independent binding, final round and unchanged audit verified."
+        );
         println!("Codex round recovery: only the last HTTPS round matched after finish.");
         println!(
             "Codex network rounds: three HTTPS cycles, fixed expiry and stale cleanup rejection passed"

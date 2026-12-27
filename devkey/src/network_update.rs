@@ -241,11 +241,34 @@ mod tests {
         use crate::maintenance::{acquire, capture, stopped};
         let lab = Lab::new(Some(OLD));
         let home = &lab.home;
-        let read = || capture(home, true);
+        // An unrelated test can fork while we hold the fixture lock. Until
+        // exec, that child can keep the previous open file description alive.
+        // Retry only contention between independent, stopped-state reads.
+        fn stopped_read<T>(check: impl Fn() -> Result<T>) -> Result<T> {
+            for _ in 0..50 {
+                match check() {
+                    Err(e)
+                        if matches!(
+                            e.downcast_ref::<std::fs::TryLockError>(),
+                            Some(std::fs::TryLockError::WouldBlock)
+                        ) =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    other => return other,
+                }
+            }
+            check()
+        }
+        let read = || stopped_read(|| capture(home, true));
         let original = read()?;
-        assert!(capture(home, false).is_err());
-        let lock = acquire(home, true)?;
-        assert!(read().is_err());
+        assert!(stopped_read(|| capture(home, false)).is_err());
+        let lock = stopped_read(|| acquire(home, true))?;
+        let busy = capture(home, true).unwrap_err();
+        assert!(matches!(
+            busy.downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        ));
         fs::rename(home.join("server.lock"), home.join("original.lock"))?;
         storage::write(home, "server.lock", b"")?;
         assert!(stopped(home, true, &lock).is_err());

@@ -11,6 +11,71 @@ const KIND: &str = "check-network-recovery";
 const USAGE: &str = "check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK] | check-network-recovery --stdin";
 const FAILED: &str = "no recent matching recovery report, inspect status and network settings";
 
+pub(super) fn schema(description: &str) -> Value {
+    json!({"type":"object","required":["id","checkCode","operation","roundCheck"],"additionalProperties":false,
+        "description":description,
+        "properties":{"id":{"type":"string","minLength":36,"maxLength":36},
+                      "checkCode":{"type":"string","pattern":"^[A-F0-9]{4}-[A-F0-9]{4}$"},
+                      "operation":{"type":"string","enum":["network.dns","network.http","network.https","network.socks","network.vpn"]},
+                      "roundCheck":{"type":"string","minLength":40,"maxLength":40,"pattern":"^nr1-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"}}})
+}
+
+const TOOL: &str = "check_network_recovery";
+
+pub(super) fn tool(preview: bool) -> Value {
+    let mode = if preview {
+        "Preview only. Checks simulated settings."
+    } else {
+        "System mode. Checks the configured Mac setting."
+    };
+    json!({
+        "name":TOOL,
+        "description":format!("{mode} Read back the last network round after disconnect. Check confirmed, state, progress and readiness. No finish receipt, traffic test, retry or permission to resume. Never reapply a change."),
+        "inputSchema":schema("Use the exact id, approved checkCode, operation and last confirmed roundCheck from the same task. Do not guess missing values."),
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
+    })
+}
+
+fn lookup(params: &Value, preview: bool) -> Result<Value> {
+    ensure!(params["name"] == TOOL, FAILED);
+    let args = &params["arguments"];
+    ensure!(args.as_object().is_some_and(|v| v.len() == 4), FAILED);
+    let field = |name: &str| args[name].as_str().context(FAILED);
+    let mut req = request(field("id")?, field("checkCode")?, preview)?;
+    let operation = field("operation")?;
+    let pin = field("roundCheck")?;
+    super::round_check::validate_round(operation, pin)?;
+    req["operation"] = json!(operation);
+    req["roundCheck"] = json!(pin);
+    Ok(req)
+}
+
+fn unavailable() -> Value {
+    json!({"isError":true, "content":[{"type":"text","text":"Recovery not verified. Check the mode, original task and Mac settings. Do not replay any operation."}]})
+}
+
+// Always use the connection whose service binding was checked at startup.
+// On transport or clock failure drop it, so a late reply cannot be reused.
+pub(super) async fn call(
+    peer: &mut tokio::io::BufReader<tokio::net::UnixStream>,
+    preview: bool,
+    params: &Value,
+) -> Result<Value> {
+    let Ok(req) = lookup(params, preview) else {
+        return Ok(unavailable());
+    };
+    let (reply, _) = super::round_check::timed(super::exchange(peer, req.clone()), FAILED)
+        .await
+        .map_err(|_| anyhow::anyhow!(FAILED))?;
+    let Ok(mut report) = validate(&req, reply) else {
+        return Ok(unavailable());
+    };
+    // A disconnected task may have been restored without mac_finish.
+    report["finishReceiptChecked"] = json!(false);
+    Ok(json!({"isError":false,"structuredContent":report,
+        "content":[{"type":"text","text":report.to_string()}]}))
+}
+
 fn request(id: &str, code: &str, preview: bool) -> Result<Value> {
     ensure!(
         uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 4 && u.to_string() == id)
@@ -140,6 +205,62 @@ pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn recovery_mcp_accepts_only_an_exact_round_and_filters_peer_failures() {
+        use tokio::{io::BufReader, net::UnixStream};
+        let id = devkey::random();
+        let pin = format!("nr1-{}", devkey::random());
+        let args =
+            json!({"id":id,"checkCode":"A011-4A56","operation":"network.dns","roundCheck":pin});
+        let params = json!({"name":TOOL,"arguments":args});
+        for preview in [true, false] {
+            let req = lookup(&params, preview).unwrap();
+            assert_eq!(
+                req,
+                json!({"kind":KIND,"id":id,"preview":preview,"operation":"network.dns","checkCode":"A011-4A56","roundCheck":pin})
+            );
+            for field in ["id", "checkCode", "operation", "roundCheck"] {
+                let mut partial = params.clone();
+                partial["arguments"].as_object_mut().unwrap().remove(field);
+                assert!(lookup(&partial, preview).is_err());
+            }
+            let (peer, other) = UnixStream::pair().unwrap();
+            let mut peer = BufReader::new(peer);
+            let respond = async {
+                let mut other = BufReader::new(other);
+                for bad in [
+                    json!({"error":"PRIVATE_PEER_ERROR"}),
+                    json!({"result":{"operation":"network.dns","roundCheck":pin,"other":"PRIVATE"}}),
+                ] {
+                    assert_eq!(crate::line(&mut other, 4096).await.unwrap().unwrap(), req);
+                    crate::send(other.get_mut(), &bad).await.unwrap();
+                }
+            };
+            let query = async {
+                // Invalid calls must not produce control messages, even when
+                // using valid round details or trying to override the mode.
+                for bad in [
+                    json!({"name":"mac_finish","arguments":args}),
+                    json!({"name":"mac_perform","arguments":args}),
+                ] {
+                    assert_eq!(call(&mut peer, preview, &bad).await.unwrap(), unavailable());
+                }
+                let mut extra = params.clone();
+                extra["arguments"]["preview"] = json!(!preview);
+                assert_eq!(
+                    call(&mut peer, preview, &extra).await.unwrap(),
+                    unavailable()
+                );
+                for _ in 0..2 {
+                    let result = call(&mut peer, preview, &params).await.unwrap();
+                    assert_eq!(result, unavailable());
+                    assert!(!result.to_string().contains("PRIVATE"));
+                }
+            };
+            tokio::join!(respond, query);
+        }
+    }
 
     #[test]
     fn recovery_pipe_is_bounded_private_and_never_drops_a_partial_round() {

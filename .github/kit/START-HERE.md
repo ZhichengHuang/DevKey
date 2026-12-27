@@ -186,7 +186,7 @@ Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round 
 
 更新 Mac 服务和 MCP 辅助程序后，合并 source/devkey/codex/AGENTS.example.md 的「执行前核对每一步」。在原连接用 get_status 的 step 参数查目标步骤。已有回执时不要重做，否则确认是新步骤且仍有效后，才把返回的 expectedRemaining 原样传给 mac_perform。收到旧次数错误时检查原任务，不要直接换数字。详见 source/docs/codex.md。无需重新配对 iPhone。
 
-网络测试结束后可在原 Codex 连接用 get_status 的 recovery 参数复查最后一轮。按 source/docs/codex.md 的「结束后复查最后一轮网络恢复」核对结束审计、轮次和当前设置。预览只确认模拟状态，断线后请按 source/docs/network.md 在 Mac 复查。
+网络测试结束后可在原 Codex 连接用 get_status 的 recovery 参数复查最后一轮。按 source/docs/codex.md 的「结束后复查最后一轮网络恢复」核对结束审计、轮次和当前设置。预览只确认模拟状态，断线后请按 source/docs/network.md 在 Mac 复查。也可提前按 source/docs/codex.md 的「断线后用独立连接核对恢复」生成只读配置 codex-recovery-config，在新连接只核对原任务的最后一轮。
 
 先调用 mac_list_operations，按操作名检查 approvalPolicy 中的影响与次数上限。预览下的重启和网络设置均为模拟，单独启用的模型列表读取仍会访问外部接口。实际批准范围由 iPhone 决定。
 

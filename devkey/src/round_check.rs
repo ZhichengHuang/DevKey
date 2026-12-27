@@ -90,18 +90,28 @@ pub(super) async fn checked_exchange(
     req: &Value,
     failed: &'static str,
 ) -> Result<(Value, u64)> {
+    timed(
+        async {
+            let mut peer = BufReader::new(UnixStream::connect(sock).await?);
+            ensure!(
+                peer.get_ref().peer_cred()?.uid() == if system { 0 } else { uid() },
+                failed
+            );
+            exchange(&mut peer, req.clone()).await
+        },
+        failed,
+    )
+    .await
+}
+
+// Bound both local readbacks and account for system sleep during a getter.
+pub(super) async fn timed(
+    exchange: impl Future<Output = Result<Value>>,
+    failed: &'static str,
+) -> Result<(Value, u64)> {
     let start = continuous_time()?;
     let before = now();
-    let reply = timeout(LIMIT, async {
-        let mut peer = BufReader::new(UnixStream::connect(sock).await?);
-        ensure!(
-            peer.get_ref().peer_cred()?.uid() == if system { 0 } else { uid() },
-            failed
-        );
-        exchange(&mut peer, req.clone()).await
-    })
-    .await
-    .context(failed)??;
+    let reply = timeout(LIMIT, exchange).await.context(failed)??;
     let at = now();
     let elapsed = continuous_time()?.checked_sub(start).context(failed)?;
     ensure!(

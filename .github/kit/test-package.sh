@@ -521,6 +521,7 @@ PYTHON
   done
   for check in network_evidence_is_domain_separated_bounded_and_read_only \
       local_network_recovery_requires_matching_history_and_current_baseline \
+      recovery_check::tests::recovery_mcp_accepts_only_an_exact_round_and_filters_peer_failures \
       recovery_check::tests::recovery_pipe_is_bounded_private_and_never_drops_a_partial_round \
       recovery_check::tests::round_recovery_rejects_downgrades_and_does_not_print_the_pin \
       local_recovery_round_matches_only_the_last_activation_even_after_disconnect \
@@ -1347,6 +1348,7 @@ PYTHON
   done
   grep -Fxq 'Codex finished recovery: 20 final rounds, 10 stale refusals and 5 denial receipts on the original connection.' "$work/codex.log"
   grep -Fxq 'Codex acceptance: 20 final rounds, 10 stale round refusals and 5 denials verified.' "$work/codex.log"
+  grep -Fxq 'Codex recovery-only profile: independent binding, final round and unchanged audit verified.' "$work/codex.log"
   grep -Fxq 'Codex round recovery: only the last HTTPS round matched after finish.' "$work/codex.log"
   grep -Fxq 'Codex local revoke: VPN restored, later round refused and encrypted phone readback verified.' "$work/codex.log"
   echo 'Verified scoped Mac revocation and recovery without stopping unrelated tasks.'
