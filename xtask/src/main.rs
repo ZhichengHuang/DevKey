@@ -185,8 +185,15 @@ fn main() -> Result<()> {
             .canonicalize()?;
         return prebuild::run(&root, target);
     }
-    if matches!(mode, "mac-preview-install" | "mac-preview-installed-check") {
-        let pin = if mode == "mac-preview-installed-check" {
+    if matches!(
+        mode,
+        "mac-preview-install"
+            | "mac-preview-installed-check"
+            | "mac-preview-retire"
+            | "mac-preview-restore"
+    ) {
+        use distribution::installed::preview::{self, maintenance::Action};
+        let pin = if mode != "mac-preview-install" {
             Some(
                 args.next()
                     .context("provide the preview SHA-256 from installation")?,
@@ -200,15 +207,19 @@ fn main() -> Result<()> {
             "requires an Apple Silicon Mac"
         );
         if let Some(pin) = pin {
-            return distribution::installed::preview::check(
-                pin.to_str().context("invalid preview SHA-256")?,
-            );
+            let pin = pin.to_str().context("invalid preview SHA-256")?;
+            return match mode {
+                "mac-preview-retire" => preview::maintenance::run(Action::Retire, pin),
+                "mac-preview-restore" => preview::maintenance::run(Action::Restore, pin),
+                "mac-preview-installed-check" => preview::check(pin),
+                _ => unreachable!(),
+            };
         }
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
             .canonicalize()?;
-        return distribution::installed::preview::install(&root);
+        return preview::install(&root);
     }
     let input = match mode {
         "mac"
@@ -228,7 +239,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check SHA256, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
+            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");

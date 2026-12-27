@@ -202,6 +202,12 @@ fn preview_install_refuses_external_inputs_and_redirected_homes() {
             &"a".repeat(64),
             "private-test",
         ],
+        &["mac-preview-retire"],
+        &["mac-preview-retire", "private-test"],
+        &["mac-preview-retire", &"b".repeat(64), "private-test"],
+        &["mac-preview-restore"],
+        &["mac-preview-restore", "../private-test"],
+        &["mac-preview-restore", &"c".repeat(64), "private-test"],
         &["mac-preview-install"],
     ] {
         let out = Command::new(exe)

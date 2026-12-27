@@ -208,6 +208,44 @@ jobs:
           test ! -e "$HOME/.devkey/config.json"
           test ! -e "$HOME/.devkey/control.sock"
           echo 'Verified local preview install, refusal to overwrite and pinned recheck.'
+          # Only ever move the app just built in this disposable account.
+          saved="$HOME/.devkey-preview-backups/$pin/DevKey.app"
+          test ! -e "$saved"
+          if /bin/launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            # The CLI must refuse to move the preview while
+            # the GUI is still running. No application data in this home.
+            DEVKEY_HOME="$(mktemp -d)" "$app/Contents/MacOS/DevKey" &
+            pid=$!
+            trap 'kill "$pid" 2>/dev/null || true' EXIT
+            sleep 6
+            kill -0 "$pid"
+            if "${task[@]}" mac-preview-retire "$pin" 2>"$RUNNER_TEMP/active-preview.log"; then
+              exit 1
+            fi
+            grep -F 'quit DevKey' "$RUNNER_TEMP/active-preview.log"
+            kill "$pid"
+            wait "$pid" || true
+            trap - EXIT
+            test ! -e "$saved"
+            test -d "$app"
+            inode="$(stat -f %i "$app")"
+            "${task[@]}" mac-preview-retire "$pin"
+            test ! -e "$app"
+            test "$(stat -f %i "$saved")" = "$inode"
+            codesign --verify --strict --deep "$saved"
+            "${task[@]}" mac-preview-restore "$pin"
+            test ! -e "$saved"
+            test "$(stat -f %i "$app")" = "$inode"
+            "${task[@]}" mac-preview-installed-check "$pin"
+            echo 'Verified active app refusal, reversible retirement and exact preview restoration.'
+          else
+            if "${task[@]}" mac-preview-retire "$pin"; then exit 1; fi
+            test -d "$app"
+            test ! -e "$saved"
+            echo 'No GUI domain. Verified refusal only. Retirement round trip not run.'
+          fi
+          test ! -e "$HOME/.devkey/config.json"
+          test ! -e "$HOME/.devkey/control.sock"
       - name: Check preview contents
         run: |
           cd dist/mac-*

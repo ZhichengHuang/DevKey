@@ -1,5 +1,6 @@
-//! First install only. No prebuilt input, privileged jobs, service registration,
+//! First install and reversible preview maintenance. No prebuilt input, privileged jobs, service registration,
 //! automatic launch, or replacement of a previous application.
+pub mod maintenance;
 use super::{bundle_snapshot, open_checked, signatures};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -117,14 +118,14 @@ fn verify(
 
 // Both descriptors are held open. Do not emulate exclusive rename with a
 // check followed by ordinary rename: an empty directory could be replaced.
-fn publish(staging: &File, apps: &File) -> io::Result<()> {
+fn publish(source: &File, destination: &File) -> io::Result<()> {
     let name = c"DevKey.app".as_ptr();
     #[cfg(target_os = "macos")]
     let rc = unsafe {
         libc::renameatx_np(
-            staging.as_raw_fd(),
+            source.as_raw_fd(),
             name,
-            apps.as_raw_fd(),
+            destination.as_raw_fd(),
             name,
             libc::RENAME_EXCL,
         )
@@ -132,9 +133,9 @@ fn publish(staging: &File, apps: &File) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     let rc = unsafe {
         libc::renameat2(
-            staging.as_raw_fd(),
+            source.as_raw_fd(),
             name,
-            apps.as_raw_fd(),
+            destination.as_raw_fd(),
             name,
             libc::RENAME_NOREPLACE,
         )
@@ -218,7 +219,7 @@ pub fn install(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn check(pin: &str) -> Result<()> {
+fn valid_pin(pin: &str) -> Result<()> {
     ensure!(
         pin.len() == 64
             && pin
@@ -226,6 +227,11 @@ pub fn check(pin: &str) -> Result<()> {
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
         "expected 64 lowercase hex characters from preview-sha256"
     );
+    Ok(())
+}
+
+pub fn check(pin: &str) -> Result<()> {
+    valid_pin(pin)?;
     let (home, uid) = account()?;
     directory(&home, uid)?;
     let path = home.join("Applications");
@@ -253,7 +259,7 @@ mod tests {
         unsafe { libc::geteuid() }
     }
 
-    fn bundle(dir: &Path) -> Result<()> {
+    pub(super) fn bundle(dir: &Path) -> Result<()> {
         fixture(false, |app| {
             fs::rename(app, dir.join(NAME))?;
             Ok(())
