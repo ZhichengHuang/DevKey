@@ -434,12 +434,22 @@ fn exercise_stop(operation: &str, end: End) {
     assert_eq!(applied["state"], "applied");
     assert!(lab.journal().is_file());
     verify("applied", "pending", false);
+    use crate::services::{Lookup, readback};
+    let active = mcp.call(30, "mac_current_task", json!({}), false);
+    assert_eq!(active["networkConfirmed"], true);
+    let round = active["roundCheck"].as_str().unwrap();
+    let query = Lookup::new(false, &scope.id, &scope.check_code()).unwrap();
+    let check = |op: &str, pin: &str| {
+        readback::run(&query.clone().for_round(op, pin).unwrap(), lab.command())
+    };
     let readback = || {
-        use crate::services::{Lookup, readback};
-        let query = Lookup::new(false, &scope.id, &scope.check_code()).unwrap();
-        let mut cmd = lab.command();
-        cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-        readback::run(&query, cmd).expect("desktop must parse the actual helper output")
+        let normal =
+            readback::run(&query, lab.command()).expect("desktop must parse helper output");
+        let bound = check(operation, round).expect("desktop must verify final round");
+        let marker = "已匹配最后一轮 · 第 1 次尝试";
+        assert!(bound.contains(marker) && !bound.contains(round));
+        assert_eq!(bound.replace(marker, "尝试次数 1"), normal);
+        normal
     };
     let live = readback();
     assert!(live.contains("测试中") && live.contains("模拟恢复未确认"));
@@ -459,6 +469,14 @@ fn exercise_stop(operation: &str, end: End) {
         assert!(!done.contains(&scope.id) && !done.contains(&scope.check_code()));
         let audit = fs::read_to_string(lab.0.join("audit.jsonl")).unwrap();
         assert_eq!(audit.matches("network_restored").count(), 1);
+        let other = if operation == "network.dns" {
+            "network.vpn"
+        } else {
+            "network.dns"
+        };
+        assert!(check(other, round).is_err());
+        assert!(check(operation, &format!("nr1-{}", uuid::Uuid::new_v4())).is_err());
+        println!("Verified private round recovery for {operation} after MCP disconnect.");
         println!("Verified desktop recovery readback for {operation} after MCP disconnect.");
         return;
     }

@@ -8,6 +8,7 @@ use std::{
 };
 
 const INVALID: &str = "请填写完整的小写申请编号和最新核对码，例如 ABCD-1234。";
+const INVALID_ROUND: &str = "请选择网络类型并填写最后一次启用的完整轮次编号。";
 const STALE: &str = "核对结果已过期。需要时请再次核对。";
 const AGE: Duration = Duration::from_secs(30);
 
@@ -20,6 +21,9 @@ pub(crate) struct Panel {
     pub(crate) open: Signal<bool>,
     id: Signal<String>,
     code: Signal<String>,
+    round: Signal<bool>,
+    operation: Signal<&'static str>,
+    pin: Signal<String>,
     turn: Signal<u64>,
     message: Signal<String>,
     sampled: Signal<Option<SystemTime>>,
@@ -31,6 +35,9 @@ impl Panel {
             open: signal(false),
             id: signal(String::new()),
             code: signal(String::new()),
+            round: signal(false),
+            operation: signal(""),
+            pin: signal(String::new()),
             turn: signal(0),
             message: signal(String::new()),
             sampled: signal(None),
@@ -42,8 +49,43 @@ impl Panel {
         self.sampled.set(None);
         self.message.set(String::new());
     }
-    pub(crate) fn close(self) {
+    fn set_round(self, enabled: bool) {
         self.invalidate();
+        self.round.set(enabled);
+        self.operation.set("");
+        self.pin.set(String::new());
+    }
+
+    fn choice(self, op: &'static str, label: &'static str) -> impl IntoElement {
+        let selected = move || self.operation.get() == op;
+        button()
+            .p_2()
+            .rounded(px(8.))
+            .bg(move || {
+                if selected() {
+                    theme().primary
+                } else {
+                    theme().secondary
+                }
+            })
+            .on_press(move || {
+                if !selected() {
+                    self.invalidate();
+                    self.operation.set(op);
+                    self.pin.set(String::new());
+                }
+            })
+            .child(text(label).text_color(move || {
+                if selected() {
+                    theme().primary_foreground
+                } else {
+                    theme().foreground
+                }
+            }))
+    }
+
+    pub(crate) fn close(self) {
+        self.set_round(false);
         self.open.set(false);
         self.id.set(String::new());
         self.code.set(String::new());
@@ -55,7 +97,15 @@ impl Panel {
     ) -> impl IntoElement {
         let busy = signal(false);
         let (tx, rx) = mpsc::channel::<(u64, Lookup, SystemTime, String)>();
-        let current = move || Lookup::new(system.get(), &self.id.get(), &self.code.get());
+        let request = move || Lookup::new(system.get(), &self.id.get(), &self.code.get());
+        let current = move || {
+            let query = request()?;
+            if self.round.get() {
+                query.for_round(self.operation.get(), &self.pin.get())
+            } else {
+                Some(query)
+            }
+        };
         set_interval(Duration::from_millis(150), move || {
             while let Ok((turn, query, started, msg)) = rx.try_recv() {
                 busy.set(false);
@@ -109,7 +159,14 @@ impl Panel {
             }
             self.invalidate();
             let Some(query) = current() else {
-                self.message.set(INVALID.into());
+                self.message.set(
+                    if request().is_none() {
+                        INVALID
+                    } else {
+                        INVALID_ROUND
+                    }
+                    .into(),
+                );
                 return;
             };
             let turn = self.turn.get();
@@ -130,18 +187,50 @@ impl Panel {
                 .child(field(self.code, "最新申请核对码", 9))
                 .child(
                     button()
+                        .p_2()
+                        .rounded(px(8.))
+                        .bg(move || theme().secondary)
+                        .on_press(move || self.set_round(!self.round.get()))
+                        .child(text(move || {
+                            if self.round.get() {
+                                "改为只查申请"
+                            } else {
+                                "指定最后一轮"
+                            }
+                        })),
+                )
+                .child(when(
+                    move || self.round.get(),
+                    move || {
+                        view()
+                            .gap_2()
+                            .child(text("选择网络类型并填写 roundCheck。仅核对最后一次尝试。"))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap_1()
+                                    .child(self.choice("network.dns", "DNS"))
+                                    .child(self.choice("network.http", "HTTP"))
+                                    .child(self.choice("network.https", "HTTPS"))
+                                    .child(self.choice("network.socks", "SOCKS"))
+                                    .child(self.choice("network.vpn", "VPN")),
+                            )
+                            .child(field(self.pin, "轮次编号 nr1-…", 40))
+                    },
+                ))
+                .child(
+                    button()
                         .p_3()
                         .items_center()
                         .rounded(px(9.))
                         .bg(move || theme().secondary)
                         .disabled(move || busy.get())
                         .on_press(submit)
-                        .child(text(move || {
-                            if system.get() {
-                                "核对系统恢复"
-                            } else {
-                                "核对模拟恢复"
-                            }
+                        .child(text(move || match (system.get(), self.round.get()) {
+                            (true, true) => "核对系统轮次",
+                            (false, true) => "核对模拟轮次",
+                            (true, false) => "核对系统恢复",
+                            (false, false) => "核对模拟恢复",
                         })),
                 )
                 .child(text(move || self.message.get()))
@@ -157,11 +246,23 @@ impl Panel {
 mod tests {
     use super::*;
     const ID: &str = "69be73ee-3509-46ba-8241-5d02af05870d";
+    const PIN: &str = "nr1-20a9f240-9f73-4d94-b32e-006d608624ca";
     const CODE: &str = "78FC-9A12";
 
     #[test]
     fn lookup_discards_late_results_even_after_restoring_the_original_input() {
         let query = Lookup::new(false, ID, CODE).unwrap();
+        let bound = query.clone().for_round("network.https", PIN).unwrap();
+        for other in [
+            Some(query.clone()),
+            query.clone().for_round("network.http", PIN),
+            query
+                .clone()
+                .for_round("network.https", &format!("nr1-{ID}")),
+        ] {
+            assert!(!applies(true, other.as_ref(), 1, &bound, 1));
+        }
+        assert!(!applies(true, Some(&bound), 3, &bound, 1));
         assert!(applies(true, Some(&query), 1, &query, 1));
         assert!(!applies(true, Some(&query), 3, &query, 1));
         assert!(!applies(false, Some(&query), 1, &query, 1));
@@ -176,7 +277,11 @@ mod tests {
     }
 
     fn fake(q: &Lookup) -> Result<String, &'static str> {
-        assert!(Lookup::new(false, ID, CODE).as_ref() == Some(q));
+        let query = Lookup::new(false, ID, CODE).unwrap();
+        if query.clone().for_round("network.https", PIN).as_ref() == Some(q) {
+            return Ok("模拟轮次已匹配".into());
+        }
+        assert!(query == *q);
         Ok("模拟核对完成".into())
     }
     #[component]
@@ -215,6 +320,33 @@ mod tests {
     }
 
     #[test]
+    fn desktop_lookup_requires_explicit_round_and_resets_on_selection() {
+        let mut h = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_testing::windowed_root::<Sample>(),
+        ))
+        .unwrap();
+        h.wait_for("指定最后一轮").unwrap();
+        h.type_text("text:完整申请编号", ID).unwrap();
+        h.type_text("text:最新申请核对码", CODE).unwrap();
+        h.press("指定最后一轮").unwrap();
+        h.wait_for("核对模拟轮次").unwrap();
+        h.press("核对模拟轮次").unwrap();
+        h.wait_for(INVALID_ROUND).unwrap();
+        h.press("HTTPS").unwrap();
+        h.type_text("text:轮次编号 nr1-…", PIN).unwrap();
+        h.press("核对模拟轮次").unwrap();
+        h.wait_for("模拟轮次已匹配").unwrap();
+        h.press("VPN").unwrap();
+        h.wait_for_gone("模拟轮次已匹配", Duration::from_secs(1))
+            .unwrap();
+        h.press("核对模拟轮次").unwrap();
+        h.wait_for(INVALID_ROUND).unwrap();
+        h.press("改为只查申请").unwrap();
+        h.press("核对模拟恢复").unwrap();
+        h.wait_for("模拟核对完成").unwrap();
+    }
+
+    #[test]
     fn overview_lookup_forgets_inputs_on_mode_change_and_preserves_emergency_stop() {
         let mut h = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
             nsh_testing::windowed_root::<crate::App>(),
@@ -225,6 +357,9 @@ mod tests {
         h.wait_for("核对模拟恢复").unwrap();
         h.type_text("text:完整申请编号", ID).unwrap();
         h.type_text("text:最新申请核对码", CODE).unwrap();
+        h.press("指定最后一轮").unwrap();
+        h.press("VPN").unwrap();
+        h.type_text("text:轮次编号 nr1-…", PIN).unwrap();
         h.press("切到系统服务").unwrap();
         h.press("核对网络恢复").unwrap();
         h.wait_for("核对系统恢复").unwrap();

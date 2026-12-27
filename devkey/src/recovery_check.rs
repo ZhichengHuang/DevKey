@@ -2,10 +2,13 @@
 use anyhow::{Context, Result, ensure};
 use devkey::{Handler, Manager, RecoveryCheck};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    io::{self, IsTerminal, Read},
+    path::Path,
+};
 
 const KIND: &str = "check-network-recovery";
-const USAGE: &str = "check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK]";
+const USAGE: &str = "check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK] | check-network-recovery --stdin";
 const FAILED: &str = "no recent matching recovery report, inspect status and network settings";
 
 fn request(id: &str, code: &str, preview: bool) -> Result<Value> {
@@ -108,8 +111,28 @@ fn validate(req: &Value, mut reply: Value) -> Result<Value> {
     Ok(report)
 }
 
+// The desktop helper receives only the fixed command and --stdin in argv.
+// The array uses exactly the positional grammar above, including --round.
+// Never include the input, parser diagnostics or peer errors in failures.
+fn from_pipe(input: impl Read, preview: bool) -> Result<Value> {
+    let mut bytes = Vec::new();
+    input
+        .take(513)
+        .read_to_end(&mut bytes)
+        .map_err(|_| anyhow::anyhow!(USAGE))?;
+    ensure!(bytes.len() <= 512, USAGE);
+    let args: Vec<String> = serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!(USAGE))?;
+    parse(&args, preview)
+}
+
 pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<Value> {
-    let req = parse(args, !system)?;
+    let req = if matches!(args, [flag] if flag == "--stdin") {
+        let input = io::stdin();
+        ensure!(!input.is_terminal(), USAGE);
+        from_pipe(input.lock(), !system)?
+    } else {
+        parse(args, !system)?
+    };
     let (reply, _) = super::round_check::checked_exchange(sock, system, &req, FAILED).await?;
     validate(&req, reply)
 }
@@ -117,6 +140,46 @@ pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_pipe_is_bounded_private_and_never_drops_a_partial_round() {
+        let id = devkey::random();
+        let pin = format!("nr1-{}", devkey::random());
+        let args = [
+            id.as_str(),
+            "ABCD-1234",
+            "--round",
+            "network.https",
+            pin.as_str(),
+        ];
+        for preview in [true, false] {
+            for n in 0..=args.len() {
+                let data = serde_json::to_vec(&args[..n]).unwrap();
+                let result = from_pipe(data.as_slice(), preview);
+                if matches!(n, 2 | 5) {
+                    let direct = args[..n].iter().map(|s| s.to_string()).collect::<Vec<_>>();
+                    assert_eq!(result.unwrap(), parse(&direct, preview).unwrap());
+                } else {
+                    assert_eq!(result.unwrap_err().to_string(), USAGE);
+                }
+            }
+        }
+        for data in [
+            json!({"id":id, "checkCode":"ABCD-1234"}).to_string(),
+            json!([id, "ABCD-1234", "--round", "network.https", "PRIVATE"]).to_string(),
+            json!([id, "ABCD-1234", "--round", "network.https", pin, "PRIVATE"]).to_string(),
+            json!([id, "ABCD-1234", "--round", "service.restart", pin]).to_string(),
+            json!([id, "ABCD-1234", "--round", "network.https", null]).to_string(),
+            format!("{}[]", json!(args)),
+            format!("{}{}", json!(args), " ".repeat(512)),
+            String::from("[\"--stdin\"]"),
+        ] {
+            assert_eq!(
+                from_pipe(data.as_bytes(), true).unwrap_err().to_string(),
+                USAGE
+            );
+        }
+    }
 
     #[test]
     fn round_recovery_rejects_downgrades_and_does_not_print_the_pin() {

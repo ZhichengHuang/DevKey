@@ -136,8 +136,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       candidate_network_cli_is_read_only_and_rejects_unreviewed_inputs \
       tunnel_login::tests::only_confirmed_absence_in_the_login_domain_counts \
       services::tunnel_login::tests::file_check_is_mode_specific_and_never_follows_links \
+      recovery::lookup::tests::desktop_lookup_requires_explicit_round_and_resets_on_selection \
       recovery::lookup::tests::lookup_discards_late_results_even_after_restoring_the_original_input \
       recovery::lookup::tests::overview_lookup_forgets_inputs_on_mode_change_and_preserves_emergency_stop \
+      services::readback::tests::lookup_requires_strict_round_proof_and_keeps_markers_private \
       services::readback::tests::lookup_distinguishes_simulation_terminal_state_and_current_settings \
       services::readback::tests::lookup_rejects_malformed_or_conflicting_recovery_evidence \
       recovery::lookup::tests::desktop_lookup_requires_input_and_clears_a_stale_result \
@@ -491,6 +493,7 @@ PYTHON
   done
   for check in network_evidence_is_domain_separated_bounded_and_read_only \
       local_network_recovery_requires_matching_history_and_current_baseline \
+      recovery_check::tests::recovery_pipe_is_bounded_private_and_never_drops_a_partial_round \
       recovery_check::tests::round_recovery_rejects_downgrades_and_does_not_print_the_pin \
       local_recovery_round_matches_only_the_last_activation_even_after_disconnect \
       recovery_check::tests::recovery_requires_exact_binding_and_positive_evidence \

@@ -5,10 +5,16 @@ use devkey_protocol::{
     MAX_NETWORK_ROUNDS,
     receipt::{Progress, Recovery},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    process::Stdio,
+};
 
 const MISSING: &str =
     "无法核实。请检查服务、原编号和最新核对码。记录最长保留 10 分钟，请勿重新申请。";
+const ROUND_MISSING: &str =
+    "未核实指定轮次。请检查原申请、网络类型和最后一次启用的轮次编号。不会改查其他轮次。";
 const INVALID: &str = "结果与申请或服务不符，请检查应用版本和本机状态。";
 
 #[derive(Clone, PartialEq)]
@@ -16,6 +22,18 @@ pub(crate) struct Lookup {
     system: bool,
     id: String,
     code: String,
+    round: Option<(String, String)>,
+}
+
+fn operation_label(operation: &str) -> Option<&'static str> {
+    match operation {
+        "network.dns" => Some("DNS"),
+        "network.socks" => Some("SOCKS 代理"),
+        "network.http" => Some("HTTP 代理"),
+        "network.https" => Some("HTTPS 代理"),
+        "network.vpn" => Some("VPN"),
+        _ => None,
+    }
 }
 
 impl Lookup {
@@ -38,11 +56,34 @@ impl Lookup {
             system,
             id: id.into(),
             code: code.into(),
+            round: None,
         })
+    }
+
+    pub(crate) fn for_round(mut self, operation: &str, check: &str) -> Option<Self> {
+        operation_label(operation)?;
+        let id = check.strip_prefix("nr1-")?;
+        let uuid = uuid::Uuid::parse_str(id).ok()?;
+        if uuid.get_version_num() != 4
+            || uuid.to_string() != id
+            || uuid.get_variant() != uuid::Variant::RFC4122
+        {
+            return None;
+        }
+        self.round = Some((operation.into(), check.into()));
+        Some(self)
+    }
+
+    fn payload(&self) -> Vec<u8> {
+        let mut args = vec![self.id.as_str(), self.code.as_str()];
+        if let Some((operation, check)) = &self.round {
+            args.extend(["--round", operation, check]);
+        }
+        serde_json::to_vec(&args).expect("string array")
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Report {
     id: String,
@@ -54,6 +95,8 @@ struct Report {
     stopped: bool,
     recovery_required: bool,
     confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    round_matched: Option<bool>,
 }
 
 pub(crate) fn check(query: &Lookup) -> Result<String, &'static str> {
@@ -63,31 +106,64 @@ pub(crate) fn check(query: &Lookup) -> Result<String, &'static str> {
 }
 
 pub(super) fn run(query: &Lookup, mut cmd: std::process::Command) -> Result<String, &'static str> {
-    let output = cmd
-        .args(["check-network-recovery", &query.id, &query.code])
-        .output()
+    // Send all selectors together over a private pipe. Never retry a failed
+    // exchange using argv, or drop the round constraint for an old helper.
+    let mut child = cmd
+        .args(["check-network-recovery", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|_| MISSING)?;
-    describe(query, output.status.code(), &output.stdout)
+    let mut output = Vec::new();
+    let mut transfer = || -> std::io::Result<()> {
+        child.stdin.take().unwrap().write_all(&query.payload())?;
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .take(2049)
+            .read_to_end(&mut output)?;
+        Ok(())
+    };
+    if transfer().is_err() || output.len() > 2048 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(MISSING);
+    }
+    let exit = child.wait().map_err(|_| MISSING)?;
+    describe(query, exit.code(), &output)
 }
 
 fn describe(query: &Lookup, exit: Option<i32>, bytes: &[u8]) -> Result<String, &'static str> {
     if bytes.is_empty() || bytes.len() > 2048 || !matches!(exit, Some(0 | 1)) {
-        return Err(MISSING);
+        return Err(if query.round.is_some() {
+            ROUND_MISSING
+        } else {
+            MISSING
+        });
     }
     let r: Report = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     let n = r.progress.attempt;
     if r.id != query.id || r.preview == query.system || n > MAX_NETWORK_ROUNDS {
         return Err(INVALID);
     }
-    let mode = if r.preview { "模拟" } else { "系统" };
-    let operation = match r.operation.as_str() {
-        "network.dns" => "DNS",
-        "network.socks" => "SOCKS 代理",
-        "network.http" => "HTTP 代理",
-        "network.https" => "HTTPS 代理",
-        "network.vpn" => "VPN",
+    // Reject positional arrays and explicit nulls as well as unknown or
+    // repeated fields. Ordinary reports must never claim a round match.
+    if serde_json::from_slice::<serde_json::Value>(bytes).map_err(|_| INVALID)?
+        != serde_json::json!(r)
+    {
+        return Err(INVALID);
+    }
+    let attempt = match (&query.round, r.round_matched) {
+        (None, None) => format!("尝试次数 {n}"),
+        (Some((op, _)), Some(true)) if op == &r.operation && n > 0 && r.state != "denied" => {
+            format!("已匹配最后一轮 · 第 {n} 次尝试")
+        }
         _ => return Err(INVALID),
     };
+    let mode = if r.preview { "模拟" } else { "系统" };
+    let operation = operation_label(&r.operation).ok_or(INVALID)?;
     let (state, ended) = match r.state.as_str() {
         "finished" => ("已结束", true),
         "expired" => ("已过期", true),
@@ -137,7 +213,7 @@ fn describe(query: &Lookup, exit: Option<i32>, bytes: &[u8]) -> Result<String, &
         ""
     };
     Ok(format!(
-        "{mode} {operation} · {state}{caution}\n尝试次数 {n} · {record} · 本次读取 · {current}\n{result}"
+        "{mode} {operation} · {state}{caution}\n{attempt} · {record} · 本次读取 · {current}\n{result}"
     ))
 }
 
@@ -204,6 +280,65 @@ mod tests {
         assert_eq!(check(&r, Some(0)), Err(INVALID));
         assert_eq!(describe(&query, Some(0), &[0; 2049]), Err(MISSING));
         assert_eq!(describe(&query, Some(1), b""), Err(MISSING));
+    }
+
+    #[test]
+    fn lookup_requires_strict_round_proof_and_keeps_markers_private() {
+        let pin = "nr1-20a9f240-9f73-4d94-b32e-006d608624ca";
+        let normal = Lookup::new(false, ID, CODE).unwrap();
+        let bind = |op: &str, value: &str| normal.clone().for_round(op, value);
+        let query = bind("network.https", pin).unwrap();
+        assert_eq!(
+            normal.payload(),
+            serde_json::to_vec(&json!([ID, CODE])).unwrap()
+        );
+        assert_eq!(
+            query.payload(),
+            serde_json::to_vec(&json!([ID, CODE, "--round", "network.https", pin])).unwrap()
+        );
+        for bad in [
+            "",
+            ID,
+            "nr1-雪",
+            &pin.to_uppercase(),
+            &pin.replace("-4d", "-1d"),
+            &pin.replace("-b32", "-032"),
+            &format!("{pin}\n"),
+        ] {
+            assert!(bind("network.https", bad).is_none());
+        }
+        assert!(bind("network.tunnel", pin).is_none());
+        let check =
+            |q: &Lookup, r: &Value, code| describe(q, Some(code), &serde_json::to_vec(r).unwrap());
+        assert_eq!(describe(&query, Some(1), b""), Err(ROUND_MISSING));
+        let mut r = report();
+        assert_eq!(check(&query, &r, 0), Err(INVALID));
+        for marker in [json!(null), json!(false), json!(true)] {
+            r["roundMatched"] = marker.clone();
+            assert_eq!(check(&normal, &r, 0), Err(INVALID));
+            if marker != true {
+                assert_eq!(check(&query, &r, 0), Err(INVALID));
+            }
+        }
+        let result = check(&query, &r, 0).unwrap();
+        assert!(
+            result.contains("已匹配最后一轮 · 第 1 次尝试") && result.contains("已确认模拟恢复")
+        );
+        for private in [ID, CODE, pin] {
+            assert!(!result.contains(private));
+        }
+        assert_eq!(check(&query, &r, 1), Err(INVALID));
+        assert_eq!(
+            check(&bind("network.http", pin).unwrap(), &r, 0),
+            Err(INVALID)
+        );
+        r["confirmed"] = json!(false);
+        r["state"] = json!("applied");
+        r["progress"]["recovery"] = json!("pending");
+        let pending = check(&query, &r, 1).unwrap();
+        assert!(pending.contains("已匹配最后一轮") && pending.contains("恢复未确认"));
+        r["progress"]["attempt"] = json!(0);
+        assert_eq!(check(&query, &r, 1), Err(INVALID));
     }
 
     #[test]

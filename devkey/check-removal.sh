@@ -23,6 +23,7 @@ done
 grep -Fxq "Verified desktop script plans with an isolated bound preview and after profile removal." <<< "$log"
 for operation in dns http https socks vpn; do
   grep -Fxq "Verified CLI stop failure and successful retry for network.$operation." <<< "$log"
+  grep -Fxq "Verified private round recovery for network.$operation after MCP disconnect." <<< "$log"
   grep -Fxq "Verified desktop recovery readback for network.$operation after MCP disconnect." <<< "$log"
   for mode in normal 'explicit retry'; do
     grep -Fxq "Verified preview stop for network.$operation ($mode), signed recovery lookup and MCP refusal." <<< "$log"

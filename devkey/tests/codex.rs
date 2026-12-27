@@ -858,6 +858,21 @@ fn codex_discovers_and_calls_devkey() {
                 ])
                 .output()
                 .unwrap();
+            let mut child = command(bin)
+                .args(["check-network-recovery", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            serde_json::to_writer(
+                child.stdin.take().unwrap(),
+                &json!([target.id, target.check_code(), "--round", op, pin]),
+            )
+            .unwrap();
+            let piped = child.wait_with_output().unwrap();
+            assert_eq!(piped.status, output.status);
+            assert!(piped.stdout == output.stdout && piped.stderr == output.stderr);
             assert_eq!(output.status.success(), expected == Some(true));
             for stream in [&output.stdout, &output.stderr] {
                 let text = String::from_utf8_lossy(stream);
