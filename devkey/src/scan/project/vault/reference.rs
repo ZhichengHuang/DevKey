@@ -1,4 +1,4 @@
-//! One dedicated item, one or more assignments. Use the same borrowed parser as scan and
+//! One or more dedicated items in one local file. Use the same borrowed parser as scan and
 //! push-plan. Preserve all bytes except the value token and its quotes.
 use super::*;
 use std::ops::Range;
@@ -13,6 +13,7 @@ pub(super) struct Assignment {
 
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub(super) struct Change {
+    items: usize,
     pub assignments: Vec<Assignment>,
     pub output: Zeroizing<Vec<u8>>,
     pub other_literals: usize,
@@ -30,15 +31,52 @@ pub(super) fn scoped(env: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn selection<'a>(field: &'a str, extra: &'a [String]) -> Result<Vec<&'a str>> {
+pub(super) struct Group<'a> {
+    #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+    pub id: Option<&'a str>,
+    pub fields: Vec<&'a str>,
+}
+
+pub(super) fn many(args: &[String], with_ids: bool) -> Result<Vec<Group<'_>>> {
+    let [flag, rest @ ..] = args else {
+        bail!(INVALID)
+    };
+    // Up to eight groups, each containing a marker, optional ID and eight fields.
+    ensure!(flag == "--item" && rest.len() < 80, INVALID);
+    let mut groups = Vec::new();
+    for chunk in rest.split(|s| s == "--item") {
+        let (id, fields) = if with_ids {
+            let (id, fields) = chunk.split_first().context(INVALID)?;
+            (Some(id.as_str()), fields)
+        } else {
+            (None, chunk)
+        };
+        ensure!(groups.len() < 8 && (1..=8).contains(&fields.len()), INVALID);
+        groups.push(Group {
+            id,
+            fields: fields.iter().map(String::as_str).collect(),
+        });
+    }
+    ensure!(groups.len() >= 2, INVALID);
+    Ok(groups)
+}
+
+pub(super) fn single<'a>(
+    id: Option<&'a str>,
+    field: &'a str,
+    extra: &'a [String],
+) -> Result<Group<'a>> {
     let rest = match extra {
         [] => &[][..],
         [flag, rest @ ..] if flag == "--also" && (1..8).contains(&rest.len()) => rest,
         _ => bail!(INVALID),
     };
-    Ok(std::iter::once(field)
-        .chain(rest.iter().map(String::as_str))
-        .collect())
+    Ok(Group {
+        id,
+        fields: std::iter::once(field)
+            .chain(rest.iter().map(String::as_str))
+            .collect(),
+    })
 }
 
 fn literal_range(source: &[u8], value: &str) -> Result<Range<usize>> {
@@ -66,27 +104,52 @@ fn literal_range(source: &[u8], value: &str) -> Result<Range<usize>> {
     Ok(literal)
 }
 
-pub(super) fn prepare(config: &Value, env: &str, fields: &[&str], source: &[u8]) -> Result<Change> {
+#[cfg(test)]
+fn prepare(config: &Value, env: &str, fields: &[&str], source: &[u8]) -> Result<Change> {
+    prepare_groups(
+        config,
+        env,
+        &[Group {
+            id: None,
+            fields: fields.to_vec(),
+        }],
+        source,
+    )
+}
+
+pub(super) fn prepare_groups(
+    config: &Value,
+    env: &str,
+    groups: &[Group<'_>],
+    source: &[u8],
+) -> Result<Change> {
     ensure!(
-        Backend::read(config)? == Backend::Op && (1..=8).contains(&fields.len()),
+        Backend::read(config)? == Backend::Op && (1..=8).contains(&groups.len()),
         INVALID
     );
     let plan = plan(config, Backend::Op, env)?;
-    let item = plan.assignments.get(fields[0]).context(INVALID)?;
+    let mut titles = BTreeSet::new();
     let project = config["project"].as_str().context(INVALID)?;
     let vault = config["vault"].as_str().context(INVALID)?;
     let mut names = BTreeSet::new();
     let mut references = BTreeMap::new();
-    for &field in fields {
-        ensure!(
-            names.insert(field.to_ascii_lowercase()) && plan.assignments.get(field) == Some(item),
-            INVALID
-        );
-        references.insert(
-            field,
-            format!("op://{vault}/{item}/{project}-{env}/{field}"),
-        );
+    for group in groups {
+        ensure!((1..=8).contains(&group.fields.len()), INVALID);
+        let item = plan.assignments.get(group.fields[0]).context(INVALID)?;
+        ensure!(titles.insert(item.to_ascii_lowercase()), INVALID);
+        for &field in &group.fields {
+            ensure!(
+                names.insert(field.to_ascii_lowercase())
+                    && plan.assignments.get(field) == Some(item),
+                INVALID
+            );
+            references.insert(
+                field,
+                format!("op://{vault}/{item}/{project}-{env}/{field}"),
+            );
+        }
     }
+    let fields = || groups.iter().flat_map(|group| &group.fields);
     let mut matches = BTreeMap::new();
     let mut unique = BTreeSet::new();
     let mut ambiguous = false;
@@ -109,7 +172,7 @@ pub(super) fn prepare(config: &Value, env: &str, fields: &[&str], source: &[u8])
     let mut assignments = Vec::new();
     let mut edits = Vec::new();
     let mut capacity = source.len();
-    for &field in fields {
+    for &field in fields() {
         let (line, value) = matches.remove(field).context(INVALID)?;
         let literal = literal_range(source, value)?;
         let quote = usize::from(matches!(source.get(literal.start - 1), Some(b'\'' | b'"')));
@@ -139,11 +202,12 @@ pub(super) fn prepare(config: &Value, env: &str, fields: &[&str], source: &[u8])
         new_keys == keys
             && assignments
                 .iter()
-                .zip(fields)
+                .zip(fields())
                 .all(|(a, &k)| found.contains(&(a.line, k))),
         INVALID
     );
     Ok(Change {
+        items: groups.len(),
         assignments,
         output,
         other_literals,
@@ -152,6 +216,9 @@ pub(super) fn prepare(config: &Value, env: &str, fields: &[&str], source: &[u8])
 
 impl Change {
     pub(super) fn report(&self, mut result: Value) -> Value {
+        if self.items > 1 {
+            result["items"] = json!(self.items);
+        }
         result["otherLiterals"] = json!(self.other_literals);
         if let [one] = self.assignments.as_slice() {
             result["line"] = json!(one.line);
@@ -163,13 +230,13 @@ impl Change {
     }
 }
 
-pub(super) fn review(env: &str, fields: &[&str], file: &str) -> Result<()> {
+pub(super) fn review(env: &str, groups: &[Group<'_>], file: &str) -> Result<()> {
     let check = || -> Result<Value> {
         scoped(env, file)?;
         let (config, _) = active()?;
         let source = load(file)?;
         ensure!(source.mode == 0o600, INVALID);
-        let change = prepare(&config, env, fields, &source.bytes)?;
+        let change = prepare_groups(&config, env, groups, &source.bytes)?;
         let current = load(file)?;
         ensure!(
             current.mode == 0o600 && current.bytes == source.bytes && active()?.0 == config,

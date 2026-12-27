@@ -149,7 +149,7 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，使用原申请
 - [Mac 上的 1Password 首次写入](docs/op-create.md)支持检查账号与库，再由操作者在终端确认并输入一个新值。只创建一条新记录，同名即停止。也可[从私有文件批量新建](docs/op-create-many.md)，按服务商合并字段。[替换已有单字段条目](docs/op-replace.md)需指定条目 ID，并分别确认读取完整条目和覆盖目标字段。仅使用虚构客户端验证了写入流程，尚未在真实账号上验收。
 - [1Password 批量写入](docs/op-push.md)支持在一次提交中新增或更新同一测试条目的 2 至 8 个字段，保留其他分区。可[一次审阅 2 至 8 个已有条目](docs/op-many.md)，逐条提交。中断后可核对选定字段，未用真实账号验收。
 - [Mac 上的多字段条目编辑](docs/op-fields.md)可向已有的 1Password 测试条目增加一个字段或更新一个已有值。其他环境需明确列出，提交完整条目后逐项回读。
-- [可撤销的单文件引用迁移](docs/reference.md)支持先离线检查，再在 Mac 终端核对同一专用 1Password 条目的 1 至 8 个字段。原文件会保存在项目外的私有目录，仍含明文。
+- [可撤销的单文件引用迁移](docs/reference.md)支持先离线检查，再在 Mac 终端核对同一库中 1 至 8 个专用 1Password 条目，每个条目可选 1 至 8 个字段。原文件会保存在项目外的私有目录，仍含明文。
 - [密钥轮换进度](docs/rotation.md) 可按字段找出 GitHub 和 Workers 中受影响的名称，记录分发进度、测试与撤销结果，支持中断后继续。可[复查本轮同步回执后一次登记目标进度](docs/rotation.md#用本轮同步回执登记目标)。实际生成、测试和撤销由使用者完成。
 - [原版同步记录](docs/ledger-status.md) 用 `vault ledger-status` 离线核对 ShipKey 记录的时间、环境和目标位置。可[并排核对两份同步记录](docs/ledger-status.md#离线核对两份同步记录)，也可显式选择一个本地环境文件分别比较短指纹。Mac 上可用 [op-ledger-status](docs/ledger-status.md#直接比较-1password-中的当前值) 直接比较一个 1Password 条目的多个映射，也能用 [op-ledger-many](docs/ledger-status.md#一次核对多个-1password-条目) 一次核对多个条目，保留原位置编号并注明排除数。另有只读命令 [bw-ledger-status](docs/ledger-status.md#直接比较-bitwarden-中的当前值)，用 Bitwarden 当前值批量核对历史记录，限私人终端，不查询线上值。
 - [项目状态报告](docs/project-status.md) 用 `vault project-status dev` 一次核对库字段、全部 GitHub 和 Worker 名称，按序号追踪别名受哪个缺项影响。添加 [--ledger 与可选的 --compare](docs/project-status.md#逐个目标核对同步记录)，可在同一位置核对 ShipKey 同步历史和本地测试文件。

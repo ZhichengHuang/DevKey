@@ -46,7 +46,7 @@ def verify(helper, root, tools):
         out = subprocess.run([helper, "vault", *args], cwd=folder, env={}, capture_output=True,
                              stdin=subprocess.DEVNULL, timeout=10)
         assert out.returncode == (0 if success else 1)
-        for value in ("KEY_NAME", "EXTRA_KEY", "SYNTHETIC", "Demo Vault", "op://", str(root)):
+        for value in ("KEY_NAME", "EXTRA_KEY", "SYNTHETIC", "Demo Vault", "Test Provider", "UNRELATED", "op://", str(root)):
             assert value.encode() not in out.stdout + out.stderr
         if not success:
             assert not out.stdout
@@ -73,6 +73,17 @@ def verify(helper, root, tools):
                   [names[1], names[1]], names[1:], [names[1], "--also", names[2]]):
         run(batch, [*prefix, "--also", *extra], False)
     run(batch, [*prefix, names[1]], False)
+    grouped = ["reference-plan-many", "dev", file.name]
+    for rest in ([], ["--item", "KEY_NAME"], ["KEY_NAME", "--item", "UNRELATED"],
+                 ["--item", "--item", "UNRELATED"], ["--item", "KEY_NAME", "--item"],
+                 ["--item", "KEY_NAME", "--item", names[1]], ["--item", "KEY_NAME", "--item", "KEY_NAME"],
+                 ["--item", "KEY_NAME", "UNRELATED", "--item", names[1]],
+                 ["--item", *names, "--item", "UNRELATED"],
+                 ["--item", "KEY_NAME", "--item", "UNRELATED", "--also", names[1]]):
+        run(batch, [*grouped, *rest], False)
+    plan = run(batch, [*grouped, "--item", "UNRELATED", "--item", *names[:8]], True)
+    assert plan == dict(items=2, selected=9, lines=[10, *range(1, 9)], otherLiterals=1,
+                        sharedFile=False, changed=False, vaultChecked=False)
     assert file.read_text() == contents
     for value in ("", "$EXPAND", "op://demo/foo/bar", "a b", "x\nextra_key_1=b"):
         bad = contents.replace("'SYNTHETIC_1'", value)
@@ -97,6 +108,24 @@ def verify(helper, root, tools):
         plan = run(folder, [*prefix, "--also", *names[1:n]], True)
         assert plan["lines"] == list(range(1, n + 1)) and plan["otherLiterals"] == 0
         groups.append(dict(dir=str(folder), file=file.name, env="dev", template=False, fields=fields))
+    for n in range(2, 10):
+        folder = root / f"items-{n}"
+        folder.mkdir(mode=0o700)
+        providers = {f"Test Provider {i}": dict(fields=[k]) for i, k in enumerate(names[:n])}
+        (folder / "shipkey.json").write_text(json.dumps(dict(config, providers=providers)))
+        fields = [dict(key=k, value=f"SYNTHETIC_{i}", ref=f"op://Demo Vault/Test Provider {i}/demo-dev/{k}")
+                  for i, k in enumerate(names[:n])]
+        path = folder / file.name
+        source = "".join(f"{f['key']}={f['value']}\n" for f in fields)
+        path.write_text(source)
+        path.chmod(0o600)
+        args = [*grouped, *(arg for key in reversed(names[:n]) for arg in ["--item", key])]
+        plan = run(folder, args, n <= 8)
+        assert path.read_text() == source and len(list(folder.iterdir())) == 2
+        if n <= 8:
+            assert plan == dict(items=n, selected=n, lines=list(range(n, 0, -1)), otherLiterals=0,
+                                sharedFile=False, changed=False, vaultChecked=False)
+            groups.append(dict(dir=str(folder), file=file.name, env="dev", template=False, fields=fields))
     if tools:
         assert upstream(*tools, groups) == [[file.name]] * len(groups)
     for group in groups:
@@ -109,7 +138,7 @@ def verify(helper, root, tools):
         assert result["matchedReferences"] == len(group["fields"])
         assert not result["vaultAccessed"] and not result["valuesVerified"]
     if tools:
-        print("Compared 7 multi-field reference groups (35 assignments) with ShipKey 5f0f7d6.")
+        print("Compared 7 multi-field and 7 multi-item reference groups (70 assignments) with ShipKey 5f0f7d6.")
 
     rows = []
     allowed = []

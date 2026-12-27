@@ -1,6 +1,6 @@
 # 把本地赋值换成 1Password 引用
 
-适用于本机已经有一个值相同的 1Password 专用测试条目，想让项目改用引用的场景。每次处理一个文件、一个条目和 1 至 8 个字段，每个字段只能有一处赋值。它不会把本地值上传到库，不会创建、覆盖或归档条目。两条执行命令都要访问真实账号、读取整个指定条目并改动本地文件。只在可信的隔离项目里使用虚构值验收。
+适用于本机已经有值相同的 1Password 专用测试条目，想让项目改用引用的场景。每次处理一个文件、1 至 8 个条目，每个条目 1 至 8 个字段，每个字段只能有一处赋值。它不会把本地值上传到库，不会创建、覆盖或归档条目。迁移和回退都要访问真实账号、读取整个指定条目并改动本地文件。只在可信的隔离项目里使用虚构值验收。
 
 **迁移后原文件仍以明文保存在恢复目录。** 操作不会清除磁盘、备份或 Git 历史中的值。恢复目录必须在项目之外，位于同一个支持原子交换的本地卷上。使用当前用户独占的 0700 空目录和绝对路径，路径需可打印 ASCII。不使用共享、同步、临时自动清理或受版本控制的目录。请核实父目录和 ACL。命令行中的字段名、文件名、账号标识和路径会出现在进程参数或终端历史中。不要把密码或密钥放入参数。
 
@@ -105,9 +105,45 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 
 恢复校验同时绑定字段及顺序、目录、配置、账号、条目版本和交换前后的文件内容。更改顺序即使会生成相同的文件也会中止。失败时遵循上面的中断处理步骤。
 
+## 一份文件引用多个条目
+
+适用于同一项目、环境、1Password 账号和库中已有的 2 至 8 个专用条目。每个 `--item` 对应一个配置中的服务商，后跟这个条目的全部 1 至 8 个隐藏字段。不会自动选择其他字段。不能重复指定条目、把一个条目拆成两组、把不同条目的字段放进同一组，或把多份文件放在一起改写。
+
+先在独立目录用虚构值验证。下面只读预检不需要真实条目 ID。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -euC
+  umask 077
+  cd "$(mktemp -d)"
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Mail":{"fields":["MAIL_KEY"]},"Storage":{"fields":["STORE_KEY","STORE_TOKEN"]}}}' > shipkey.json
+  printf '%s\n' 'STORE_KEY=EXAMPLE_1' 'MAIL_KEY=EXAMPLE_2' 'STORE_TOKEN=EXAMPLE_3' > .env.dev
+  "$helper" vault reference-plan-many dev .env.dev --item MAIL_KEY --item STORE_TOKEN STORE_KEY
+)
+```
+
+预期 items 为 2，selected 为 3，lines 为 `[2,3,1]`。行号按参数顺序列出。changed 和 vaultChecked 均为 false。预检只核对本地配置与文件，无法发现库中多余的字段。
+
+实际操作前，在独立测试项目准备同样的配置、文件和两个完全匹配的专用测试条目。按前面的要求准备新恢复目录并停止其他写入。分别核实 mail_id 和 storage_id 代表的条目。下面命令会读取两个完整条目并交换本地文件。
+
+```sh
+"$helper" vault op-reference-many dev .env.dev "${account:?}" "${vault_id:?}" "${recovery:?}" \
+  --item "${mail_id:?}" MAIL_KEY --item "${storage_id:?}" STORE_TOKEN STORE_KEY
+```
+
+在终端逐组核对完整 ID、版本、字段和行号。REVIEW 确认语包含条目数、各 ID 末六位及版本。首次读取全部匹配后，再确认包含条目数和字段总数的 REFERENCE。程序二次读取每个条目，再复核所有版本。期间若发现某个条目变动、账户切换或内容不一致，交换前就会停止。1Password 无法锁住多个条目，最后核对后仍可能发生并发修改。确认报告的 versions 顺序和预期一致，vaultChanged 为 false。所有分组共用一个明文原件和一份检查记录。
+
+只有在确定要恢复全部明文时，按相同的分组和顺序执行下方命令，逐项核对并确认 REVIEW 和 RESTORE。不能只回退其中一组。若条目版本、顺序或配置已变，保留原件，按上文的中断处理步骤核查。
+
+```sh
+"$helper" vault op-undo-reference-many dev .env.dev "${account:?}" "${vault_id:?}" "${recovery:?}" \
+  --item "${mail_id:?}" MAIL_KEY --item "${storage_id:?}" STORE_TOKEN STORE_KEY
+```
+
 ## 验证范围
 
-[上游对照](../checks/reference.py)在临时项目调用 [ShipKey 5f0f7d6 的 replaceWithReferences](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/push.ts)，比较 216 组文件选择。144 组适用样本通过本地预检并由 DevKey 识别上游生成的引用，72 组其他环境和模板均排除。对照使用虚构的已入库信息，未测试真实上传。默认 CI 用固定样本复查。多字段另与同版上游对照 7 组共 35 个赋值，覆盖每组 2 至 8 个字段，核对引用路径、文件范围和标识位置。DevKey 生成的值带双引号。14 组拒绝用例、三字段文件交换与回退由 DevKey 单独验证。
+[上游对照](../checks/reference.py)在临时项目调用 [ShipKey 5f0f7d6 的 replaceWithReferences](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/push.ts)，比较 216 组文件选择。144 组适用样本通过本地预检并由 DevKey 识别上游生成的引用，72 组其他环境和模板均排除。对照使用虚构的已入库信息，未测试真实上传。默认 CI 用固定样本复查。单条目多字段和多条目各与同版上游对照 7 组，共 70 个赋值，核对引用路径、文件范围和标识位置。DevKey 生成的值带双引号。拒绝用例、混合字段数量、跨条目变更、单次文件交换和整组回退由 DevKey 以虚构客户端单独验证。
 
 [文件交换测试](../devkey/src/scan/project/vault/op/replace/migration.rs)使用模拟客户端和真实临时文件，覆盖精确撤销、版本变化、冲突、取消和恢复文件变化。[终端测试](../checks/op-terminal.py)只使用无效 ID，验证重定向和非交互拒绝。仍需在已登录的 Mac 上以专用测试条目验证官方 CLI 回包、文件系统、实际解析及中断恢复。
 

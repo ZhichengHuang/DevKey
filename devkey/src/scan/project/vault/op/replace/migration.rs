@@ -1,4 +1,4 @@
-//! Compare one dedicated item with selected local literals. Exchange the original
+//! Compare dedicated items with selected local literals. Exchange the original
 //! and the replacement on one volume. Never edit the vault or reconstruct a
 //! secret from a vault response. Undo exchanges the exact original back.
 use super::*;
@@ -17,14 +17,95 @@ const INVALID: &str = "Reference migration not verified.";
 struct Operation<'a> {
     undo: bool,
     env: &'a str,
-    target: &'a Target<'a>,
-    selected: &'a [&'a str],
-    id: &'a str,
+    account: &'a str,
+    vault: &'a str,
+    groups: &'a [reference::Group<'a>],
     config: &'a Value,
     paths: Locations<'a>,
 }
 
+struct CheckedGroup<'a> {
+    target: Target<'a>,
+    id: &'a str,
+    fields: &'a [&'a str],
+    identity: Identity,
+}
+
 impl Operation<'_> {
+    fn identify(&self, cli: &impl Editor) -> Result<Vec<CheckedGroup<'_>>> {
+        let mut ids = BTreeSet::new();
+        let mut items = Vec::new();
+        for group in self.groups {
+            let id = group.id.context(INVALID)?;
+            ensure!(valid_id(id) && ids.insert(id.to_ascii_lowercase()), INVALID);
+            let field = group.fields.first().context(INVALID)?;
+            let target = Target::from_config(
+                self.config,
+                Backend::Op,
+                self.env,
+                field,
+                self.account,
+                self.vault,
+            )?;
+            items.push((target, id, &group.fields));
+        }
+        let mut checked: Vec<CheckedGroup<'_>> = Vec::new();
+        for (target, id, fields) in items {
+            let identity = locate(cli, &target, id)?;
+            if let Some(first) = checked.first() {
+                ensure!(identity.user == first.identity.user, INVALID);
+            }
+            checked.push(CheckedGroup {
+                target,
+                id,
+                fields,
+                identity,
+            });
+        }
+        Ok(checked)
+    }
+
+    fn verify_values(
+        &self,
+        cli: &impl Editor,
+        groups: &[CheckedGroup<'_>],
+        change: &reference::Change,
+        original: &[u8],
+    ) -> Result<Vec<Template>> {
+        let mut assignments = change.assignments.iter();
+        let mut items = Vec::new();
+        for group in groups {
+            let t = &group.target;
+            let version = group.identity.version;
+            let item = read_template(cli, t, group.id, &group.identity)?;
+            if group.fields.len() == 1 {
+                item.index(t, group.id, version)?;
+            } else {
+                let scope = fields::Scope::comparison(self.config, t, self.env, &[])?;
+                let (_, count) = scope.inspect(&item, t, group.id, version)?;
+                ensure!(count == group.fields.len(), INVALID);
+            }
+            // Reject undeclared sections, unselected fields and duplicate labels.
+            // Match by label, never by the order in a 1Password response.
+            for &name in group.fields {
+                let assignment = assignments.next().context(INVALID)?;
+                let secret = item
+                    .fields
+                    .iter()
+                    .find(|f| f.kind == "CONCEALED" && f.label == name)
+                    .and_then(|f| f.value.as_ref())
+                    .context(INVALID)?;
+                ensure!(
+                    secret.0.as_bytes() == &original[assignment.literal.clone()],
+                    INVALID
+                );
+            }
+            items.push(item);
+        }
+        ensure!(assignments.next().is_none(), INVALID);
+        Ok(items)
+    }
+
     fn execute(
         &self,
         cli: &impl Editor,
@@ -32,8 +113,6 @@ impl Operation<'_> {
         mut prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
     ) -> Result<Value> {
         let p = &self.paths;
-        let t = self.target;
-        let id = self.id;
         let undo = self.undo;
         reference::scoped(self.env, p.file)?;
         p.contents(undo)?;
@@ -42,9 +121,7 @@ impl Operation<'_> {
         } else {
             read(&p.project, p.file)?
         };
-        let selected = self.selected;
-        ensure!(selected.first() == Some(&t.field), INVALID);
-        let change = reference::prepare(self.config, self.env, selected, &original)?;
+        let change = reference::prepare_groups(self.config, self.env, self.groups, &original)?;
         let (local, backup) = if undo {
             (&change.output, &original)
         } else {
@@ -59,13 +136,22 @@ impl Operation<'_> {
             Ok(())
         };
         current()?;
-        let identity = locate(cli, t, id)?;
-        let version = identity.version;
-        let suffix = &id[20..];
-        // This private integrity marker is not a signature or protection from
-        // another process running as the same user. Never print it.
-        // Preserve the v1 encoding for pre-existing single-field backups.
-        let (domain, binding) = if selected.len() == 1 {
+        let groups = self.identify(cli)?;
+        let first = groups.first().context(INVALID)?;
+        let t = &first.target;
+        let selected = first.fields;
+        let id = first.id;
+        let version = first.identity.version;
+        let many = groups.len() > 1;
+        // Keep the exact old v1 single-item encodings for existing backups.
+        // This local integrity marker cannot protect against same-user tampering.
+        let (domain, binding) = if many {
+            let ordered = groups
+                .iter()
+                .map(|g| json!([g.id, g.target.item, g.fields, g.identity.version]))
+                .collect::<Vec<_>>();
+            ("devkey.reference.items.v1", json!(ordered))
+        } else if selected.len() == 1 {
             ("devkey.reference.v1", json!(t.field))
         } else {
             ("devkey.reference.batch.v1", json!(selected))
@@ -81,7 +167,7 @@ impl Operation<'_> {
             t.account,
             t.vault_id,
             id,
-            identity.user,
+            first.identity.user,
             version,
             self.config
         ]))?);
@@ -92,57 +178,50 @@ impl Operation<'_> {
             p.verify(local, backup, &seal)?;
         }
         let action = if undo { "RESTORE" } else { "REFERENCE" };
-        let review = format!("REVIEW {suffix} {version}");
-        let details = selected
+        let suffixes = groups
             .iter()
-            .zip(&change.assignments)
-            .map(|(field, a)| format!("{field} line {}", a.line))
+            .map(|g| format!("{} {}", &g.id[20..], g.identity.version))
             .collect::<Vec<_>>()
-            .join(", ");
+            .join(" ");
+        let mut lines = change.assignments.iter();
+        let mut details = String::new();
+        for group in &groups {
+            let fields = group
+                .fields
+                .iter()
+                .zip(&mut lines)
+                .map(|(field, a)| format!("{field} line {}", a.line))
+                .collect::<Vec<_>>()
+                .join(", ");
+            details.push_str(&format!(
+                "API Credential {} ({}), version {}\nSection {} / {fields}\n",
+                group.target.item, group.id, group.identity.version, group.target.section
+            ));
+        }
+        let review = if many {
+            format!("REVIEW {} ITEMS {suffixes}", groups.len())
+        } else {
+            format!("REVIEW {suffixes}")
+        };
         let answer = prompt(&format!(
-            "1Password account {}\nVault {} ({})\nAPI Credential {} ({id}), version {version}\nSection {} / {details}\n{action} {}. Recovery directory {}\nRead this WHOLE dedicated item twice for local equality checks. No vault edits. Type {review} (hidden): ",
+            "1Password account {}\nVault {} ({})\n{details}{action} {}. Recovery directory {}\nRead each WHOLE dedicated item twice for local equality checks. No vault edits. Type {review} (hidden): ",
             t.account,
             t.vault,
             t.vault_id,
-            t.item,
-            t.section,
             p.file,
             p.recovery_path.display()
         ))?;
         ensure!(answer.as_slice() == review.as_bytes(), INVALID);
         current()?;
-        let checked_item = || -> Result<Template> {
-            let item = read_template(cli, t, id, &identity)?;
-            if selected.len() == 1 {
-                item.index(t, id, version)?;
-            } else {
-                let scope = fields::Scope::comparison(self.config, t, self.env, &[])?;
-                let (_, count) = scope.inspect(&item, t, id, version)?;
-                ensure!(count == selected.len(), INVALID);
-            }
-            // Scope rejects duplicate labels and undeclared sections. Do not
-            // trust the field order or accept a notes field as a match.
-            for (&name, assignment) in selected.iter().zip(&change.assignments) {
-                let secret = item
-                    .fields
-                    .iter()
-                    .find(|f| f.kind == "CONCEALED" && f.label == name)
-                    .and_then(|f| f.value.as_ref())
-                    .context(INVALID)?;
-                ensure!(
-                    secret.0.as_bytes() == &original[assignment.literal.clone()],
-                    INVALID
-                );
-            }
-            Ok(item)
-        };
-        let item = checked_item()?;
-        let subject = if selected.len() == 1 {
+        let items = self.verify_values(cli, &groups, &change, &original)?;
+        let subject = if many {
+            format!("{} ITEMS {} FIELDS", groups.len(), change.assignments.len())
+        } else if selected.len() == 1 {
             t.field.to_owned()
         } else {
             format!("{} FIELDS", selected.len())
         };
-        let token = format!("{action} {subject} {suffix} {version}");
+        let token = format!("{action} {subject} {suffixes}");
         let warning = if undo {
             "Restore the original plaintext file to the project."
         } else {
@@ -156,37 +235,52 @@ impl Operation<'_> {
         p.project.try_lock()?;
         p.recovery.try_lock()?;
         current()?;
-        let last = checked_item()?;
-        ensure!(last == item, INVALID);
+        let last = self.verify_values(cli, &groups, &change, &original)?;
+        ensure!(last == items, INVALID);
+        // An earlier item could change while a later one is being read.
+        if many {
+            for group in &groups {
+                ensure!(
+                    locate(cli, &group.target, group.id)? == group.identity,
+                    INVALID
+                );
+            }
+        }
         current()?;
         p.exchange(undo, local, backup, &seal, unchanged)?;
-        Ok(
-            change.report(json!({"localFileChanged":true,"restored":undo,
-            "version":version,"vaultChanged":false,"valueMatched":true})),
-        )
+        let mut result = json!({"localFileChanged":true,"restored":undo,
+            "vaultChanged":false,"valueMatched":true});
+        if many {
+            result["versions"] = json!(
+                groups
+                    .iter()
+                    .map(|g| g.identity.version)
+                    .collect::<Vec<_>>()
+            );
+        } else {
+            result["version"] = json!(version);
+        }
+        Ok(change.report(result))
     }
 }
 
 #[cfg(target_os = "macos")]
 pub(in crate::scan::project::vault) fn run(
     undo: bool,
-    args: [&str; 7],
-    extra: &[String],
+    args: [&str; 5],
+    groups: Vec<reference::Group<'_>>,
 ) -> Result<()> {
-    let [env, field, file, account, vault, id, recovery] = args;
+    let [env, file, account, vault, recovery] = args;
     let perform = || -> Result<Value> {
-        let selected = reference::selection(field, extra)?;
-        let (config, backend) = active()?;
-        let target = Target::from_config(&config, backend, env, field, account, vault)?;
-        ensure!(valid_id(id), INVALID);
+        let (config, _) = active()?;
         reference::scoped(env, file)?;
         let paths = Locations::open(Path::new("."), Path::new(recovery), file)?;
         let op = Operation {
             undo,
             env,
-            target: &target,
-            selected: &selected,
-            id,
+            account,
+            vault,
+            groups: &groups,
             config: &config,
             paths,
         };
@@ -204,6 +298,7 @@ pub(in crate::scan::project::vault) fn run(
 
 #[cfg(test)]
 mod checks {
+    mod many_tests;
     use super::super::tests::{Fake, ID, target};
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, symlink};
@@ -255,9 +350,12 @@ mod checks {
             let op = Operation {
                 undo,
                 env: "dev",
-                target: &t,
-                selected: &self.selected,
-                id: ID,
+                account: t.account,
+                vault: t.vault_id,
+                groups: &[reference::Group {
+                    id: Some(ID),
+                    fields: self.selected.clone(),
+                }],
                 config: &self.config,
                 paths,
             };
