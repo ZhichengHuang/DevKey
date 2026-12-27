@@ -1,4 +1,4 @@
-"""Exercise only local history reads, using synthetic v1/v2/v5 journals in a private directory."""
+"""Exercise local reads and refusal before submission with synthetic private v1/v2/v5 journals."""
 import hashlib
 import json
 import os
@@ -33,11 +33,11 @@ def create(root, archived, single=False):
     return run
 
 
-def check(root, success, expect_report=True):
+def check(root, success, expect_report=True, blocked=None):
     before = {p.name: p.read_bytes() for p in root.iterdir()}
     master, tty = os.openpty()
     try:
-        args = [helper, "vault", "sync-run", "history"]
+        args = [helper, "vault", *(blocked or ["sync-run", "history"])]
         # Drain as the helper runs. The macOS PTY can fill before a
         # multi-run report is written, blocking the child before it exits.
         os.set_blocking(master, False)
@@ -71,6 +71,9 @@ def check(root, success, expect_report=True):
     assert not any(str(i).encode() * 64 in data for i in range(1, 6))
     reports = [json.loads(line) for line in data.splitlines() if line.startswith(b"{")]
     assert len(reports) == int(expect_report)
+    if blocked:
+        assert b"Check vault sync-run status" in data
+        assert not any(key in data for key in (b"KEY_NAME", b"demo-worker", b"owner/repository", b"Demo Vault"))
     if not expect_report:
         return
     report, = reports
@@ -93,6 +96,23 @@ with tempfile.TemporaryDirectory() as temp:
         report = check(project, False)
         assert report["activeRun"] == current and report["uncertain"] == 1
         assert [row["run"] for row in report["runs"]] == [current, archived]
+        # These well-formed direct requests must fail on the pending journal,
+        # before looking for op, gh, or asking for a Cloudflare credential.
+        config = project / "shipkey.json"
+        config.write_text(json.dumps({
+            "project": "demo", "vault": "Demo Vault",
+            "providers": {"Test Provider": {"fields": ["KEY_NAME"]}},
+            "targets": {"github": {"owner/repository": {"GH_ALIAS": "KEY_NAME"}},
+                        "cloudflare": {"demo-worker": {"CF_ALIAS": "KEY_NAME"}}},
+        }))
+        config.chmod(0o600)
+        source = ["KEY_NAME", "a" * 26, "c" * 26, "d" * 26]
+        check(project, False, False, ["sync-github", "--record", "create", "dev", "owner/repository",
+                                     "42", "GH_ALIAS", *source, "1" * 64])
+        check(project, False, False, ["sync-worker", "--record", "replace", "dev", "demo-worker",
+                                     "a" * 32, "b" * 32, "CF_ALIAS", *source])
+        assert check(project, False)["activeRun"] == current
+        print("Verified direct GitHub and Worker receipts stop at an active journal before any client lookup.")
         one = create(project, True, single=True)
         report = check(project, False)
         assert report["completed"] == 2 and report["uncertain"] == 1

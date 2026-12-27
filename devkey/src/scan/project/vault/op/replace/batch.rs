@@ -5,6 +5,8 @@ use crate::policy::digest;
 use destination::rotation::Link;
 use std::path::Path;
 
+mod direct;
+pub(super) use direct::Tracking;
 mod history;
 mod review;
 #[cfg(test)]
@@ -66,7 +68,7 @@ fn valid_hash(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn lock() -> Result<File> {
+pub(super) fn lock() -> Result<File> {
     let dir = File::open(".")?;
     let meta = dir.metadata()?;
     ensure!(meta.uid() == crate::uid() && meta.mode() & 0o022 == 0, STOP);
@@ -492,7 +494,7 @@ pub(super) fn visit<D: sync::Destination>(
             action,
             source_item,
             op,
-            Some(j),
+            Tracking::Step(j),
             || active().is_ok_and(|v| v.0 == *config),
             prompt,
         );

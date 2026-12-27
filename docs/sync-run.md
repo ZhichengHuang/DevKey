@@ -64,7 +64,28 @@ scope=(--single dev KEY_NAME "$account" "$vault_id" "$item_id"
 2. 核实任务编号并记为 run。确认 next 为 1、目标和动作正确后，手动运行 `"$helper" vault sync-run send "$run" 1 "${scope[@]}"`。这一步需要两次确认，会读取测试条目并提交。**不要发送第 2 步。**
 3. 在原目录运行 `"$helper" vault sync-run status "$run"`。若 uncertain 为 true，先按[中断或结果不明](#中断或结果不明)核实。完成后可以 review，登记轮换的任务须先 record-rotation 再 archive。普通任务可直接归档，随后用 `"$helper" vault sync-run history --scope "${scope[@]}"` 查看记录。
 
-保留数组开头的 `--single`。省略它时必须选 2 到 8 个位置，避免多目标命令意外截短后被接受。单目标日志使用第 5 版格式，已完成的记录必须包含提交后的元数据回执。旧版程序无法识别这一格式。原有 sync-github 和 sync-worker 直接写入不生成这些日志，也不能补录。再次执行写入可能覆盖现有值。
+保留数组开头的 `--single`。省略它时必须选 2 到 8 个位置，避免多目标命令意外截短后被接受。单目标日志使用第 5 版格式，已完成的记录必须包含提交后的元数据回执。旧版程序无法识别这一格式。不带 `--record` 的直接写入不会生成日志，已有操作不能补录。请勿为了生成日志而重复写入。
+
+## 给直接同步保存回执
+
+如果平常在 Mac 私人终端用 `vault sync-github` 或 `vault sync-worker`，可在 **create 或 replace 之前** 加 `--record`。先按上文准备专用项目、Git 忽略规则和隔离资源，再按对应服务的说明运行原来的 check。check 不接受此选项。即使只有一条命令，仍需在终端分别确认读取测试条目和特定目标的这一次写入。
+
+下面沿用上节的两组示例，按实际目标只选一组。**选择直接同步后，不要再运行 start 或 send。** 如果已通过分步方式写过该目标，请跳过这里的写入示例。
+
+```bash
+# 仅在本人管理的私有测试仓库新建一个名称
+"$helper" vault sync-github --record create dev "$repo" "$repo_id" GH_ALIAS KEY_NAME "$account" "$vault_id" "$item_id" "$gh_sha"
+```
+
+```bash
+# 仅在独立测试 Worker 中替换一个绑定，可能立即部署
+"$helper" vault sync-worker --record replace dev "$worker" "$cf_account" "$script_tag" CF_ALIAS KEY_NAME "$account" "$vault_id" "$item_id"
+```
+
+- 确认时会看到任务编号和记录文件名。没有提交意图时取消不会生成任务。最后复查通过后，DevKey 在项目目录锁内先保存权限为 0600 的 `.devkey-sync.json`，再提交一次。已有活动任务、目录锁占用或无法保存意图时停止。不要同时运行多个写入命令。
+- 成功时输出和 `sync-run send` 相同的第 5 版单目标任务报告。保留 `run` 编号。确认 `complete=true`、`uncertain=false` 和目标为 `metadata-confirmed`。回执只确认元数据变化，`valuesVerified` 始终为 false。记录中没有字段值、值的摘要或访问令牌。
+- 命令中断或看不到报告时，先在原项目运行 `"$helper" vault sync-run status`。出现 `uncertain=true` 表示可能已经写入，即使中断发生在发出请求之前，也不能据此重发。按[中断处理](#中断或结果不明)核实。日志损坏或缺失也不能证明远端没有改变。
+- [汇总历史](#汇总本地同步历史)和[复核元数据](#查看归档与核对变化)使用上节与实际写入一致的 `--single` 范围，保留原动作、名称、ID 和摘要。已完成的任务需用 `"$helper" vault sync-run archive "$run"` 归档，才能开始下一次提交。直接记录不关联轮换。要登记轮换，请从 start-rotation 开始。
 
 ## 同一仓库的多个别名
 

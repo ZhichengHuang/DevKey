@@ -24,10 +24,11 @@ pub(super) fn execute<D: Destination>(
     action: &str,
     (t, item_id): (&Target, &str),
     op: &impl Editor,
-    run: Option<&batch::Journal>,
+    tracking: batch::Tracking,
     mut unchanged: impl FnMut() -> bool,
     mut prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
 ) -> Result<Value> {
+    let run = tracking.existing();
     if action != "check" {
         batch::available(run)?;
     }
@@ -37,7 +38,7 @@ pub(super) fn execute<D: Destination>(
         let identity = locate(op, t, item_id)?;
         ensure!(unchanged(), D::BEFORE);
         if action == "check" {
-            return Ok((before, identity.version, None));
+            return Ok((before, identity, None));
         }
         ensure!(dest.has_capacity(&before), D::BEFORE);
         ensure!(
@@ -55,9 +56,7 @@ pub(super) fn execute<D: Destination>(
         let suffix = &item_id[20..];
         let read = format!("REVIEW {suffix} {}", identity.version);
         let mut label = dest.label();
-        if let Some(j) = run {
-            label.push_str(&j.position());
-        }
+        label.push_str(&tracking.position());
         let answer = prompt(&format!(
             "1Password account {} / vault {} ({}) / {} ({}) v{} / {} / {}\nRequested {action} at {label}. Read the entire dedicated test item twice. Type {read} (hidden): ",
             t.account, t.vault, t.vault_id, t.item, item_id, identity.version, t.section, t.field
@@ -75,8 +74,13 @@ pub(super) fn execute<D: Destination>(
             answer.as_slice() == confirm.as_bytes() && unchanged(),
             D::BEFORE
         );
-        let lock = File::open(".")?;
-        lock.try_lock()?;
+        let lock = if matches!(tracking, batch::Tracking::Record(_)) {
+            batch::lock()?
+        } else {
+            let dir = File::open(".")?;
+            dir.try_lock()?;
+            dir
+        };
         let (last, _) = snapshot(op, t, item_id, &identity)?;
         ensure!(
             first == last && dest.observe()? == before && unchanged(),
@@ -84,11 +88,11 @@ pub(super) fn execute<D: Destination>(
         );
         let secret = first.fields[index].value.as_ref().context(D::BEFORE)?;
         ensure!(valid_secret(secret.0.as_bytes()), D::BEFORE);
-        Ok((before, identity.version, Some((lock, first, index))))
+        Ok((before, identity, Some((lock, first, index))))
     };
-    let (before, version, write) = prepare().map_err(|_| anyhow::anyhow!(D::BEFORE))?;
+    let (before, identity, write) = prepare().map_err(|_| anyhow::anyhow!(D::BEFORE))?;
     let mut report = dest.report();
-    report["itemVersion"] = json!(version);
+    report["itemVersion"] = json!(identity.version);
     report["valuesVerified"] = json!(false);
     report["submitted"] = json!(write.is_some());
     report["valuesRead"] = json!(write.is_some());
@@ -98,19 +102,26 @@ pub(super) fn execute<D: Destination>(
     };
     let value = source.fields[index].value.as_ref().context(D::BEFORE)?;
     // The directory lock remains held through the durable intent and receipt.
-    let pending = batch::arm(run).map_err(|_| anyhow::anyhow!(batch::STOP))?;
-    dest.submit(value.0.as_str())
-        .map_err(|_| anyhow::anyhow!(D::AFTER))?;
+    let pending = tracking
+        .prepare(&identity, || dest.fingerprint(&before))
+        .map_err(|_| anyhow::anyhow!(batch::STOP))?;
+    let uncertain = || {
+        if matches!(tracking, batch::Tracking::Record(_)) {
+            anyhow::anyhow!(
+                "{} Check vault sync-run status. Do not replay an uncertain submission.",
+                D::AFTER
+            )
+        } else {
+            anyhow::anyhow!(D::AFTER)
+        }
+    };
+    dest.submit(value.0.as_str()).map_err(|_| uncertain())?;
     drop(source);
-    let after = dest.observe().map_err(|_| anyhow::anyhow!(D::AFTER))?;
-    ensure!(dest.confirmed(&before, &after) && unchanged(), D::AFTER);
+    let after = dest.observe().map_err(|_| uncertain())?;
+    ensure!(dest.confirmed(&before, &after) && unchanged(), uncertain());
     if let Some(pending) = pending {
-        let receipt = dest
-            .fingerprint(&after)
-            .map_err(|_| anyhow::anyhow!(D::AFTER))?;
-        return pending
-            .complete(receipt)
-            .map_err(|_| anyhow::anyhow!(D::AFTER));
+        let receipt = dest.fingerprint(&after).map_err(|_| uncertain())?;
+        return pending.complete(receipt).map_err(|_| uncertain());
     }
     report["previouslyPresent"] = json!(dest.exists(&before));
     report["metadataConfirmed"] = json!(true);

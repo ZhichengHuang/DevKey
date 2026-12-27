@@ -212,6 +212,7 @@ fn attempt(action: &str, present: bool, mode: &'static str) -> (Result<Value>, C
         let res = execute(
             worker,
             &op,
+            batch::Tracking::Unrecorded,
             || {
                 checks += 1;
                 mode != "config" || checks < 5

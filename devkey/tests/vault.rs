@@ -970,6 +970,8 @@ fn sync_run_rejects_noninteractive_workflows_without_writing_records() {
     for args in [
         vec!["sync-run", "start", "dev", "KEY_NAME"],
         vec!["sync-run", "start", "--single", "dev", "KEY_NAME"],
+        vec!["sync-github", "--record", "create", "dev", "KEY_NAME"],
+        vec!["sync-worker", "--record", "replace", "dev", "KEY_NAME"],
         vec!["sync-run", "send", "id", "1", "--single", "dev", "KEY_NAME"],
         vec!["sync-run", "send", "id", "1"],
         vec!["sync-run", "start-rotation", "rotation", "dev", "KEY_NAME"],

@@ -312,6 +312,7 @@ fn execute(
     r: &Request,
     op: &impl Editor,
     gh: &impl GitHub,
+    tracking: batch::Tracking,
     unchanged: impl FnMut() -> bool,
     prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
 ) -> Result<Value> {
@@ -320,7 +321,7 @@ fn execute(
         r.action,
         (&r.target, r.item_id),
         op,
-        None,
+        tracking,
         unchanged,
         prompt,
     )
@@ -358,13 +359,19 @@ pub(super) fn visit(
 #[cfg(target_os = "macos")]
 pub(in crate::scan::project::vault) fn run(args: &[String]) -> Result<()> {
     let (config, _) = active().map_err(|_| anyhow::anyhow!(BEFORE))?;
+    let (args, tracking) =
+        batch::Tracking::parse(&config, "github", args).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let r = Request::new(&config, args).map_err(|_| anyhow::anyhow!(BEFORE))?;
+    if matches!(tracking, batch::Tracking::Record(_)) {
+        batch::available(None)?;
+    }
     let gh = Gh::local(r.sha).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let op = client::Op::local(r.target.account).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let report = execute(
         &r,
         &op,
         &gh,
+        tracking,
         || active().is_ok_and(|v| v.0 == config),
         crate::model_key::hidden_prompt,
     )?;

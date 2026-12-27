@@ -104,6 +104,7 @@ fn run(action: &str, op: &Fake, gh: &impl GitHub, cancel: usize, drift: usize) -
         &r,
         op,
         gh,
+        batch::Tracking::Unrecorded,
         || {
             state += 1;
             state != drift
@@ -363,7 +364,17 @@ fn sync_run_aliases_stop_before_prompts_when_the_list_cannot_fit_all_names() {
             )
             .is_err()
         );
-        assert!(execute(&r, &op, &gh, || true, |_| panic!("unexpected prompt")).is_err());
+        assert!(
+            execute(
+                &r,
+                &op,
+                &gh,
+                batch::Tracking::Unrecorded,
+                || true,
+                |_| panic!("unexpected prompt")
+            )
+            .is_err()
+        );
         assert_eq!((op.reads.get(), gh.writes.get()), (0, 0));
     }
 }

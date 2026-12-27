@@ -875,6 +875,9 @@ PYTHON
       scan::project::vault::op::replace::batch::tests::sync_run_worker_chain_rejects_split_preflight_drift_and_replay \
       scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_checks_all_worker_receipts_against_the_last_deployment \
       scan::project::vault::op::replace::worker::tests::sync_run_worker_create_then_replace_preserves_preceding_binding \
+      scan::project::vault::op::replace::batch::tests::single::sync_run_direct_record_round_trips_arguments_and_rejects_checks \
+      scan::project::vault::op::replace::batch::tests::single::sync_run_direct_record_is_private_reviewable_and_blocks_repeat_sends \
+      scan::project::vault::op::replace::batch::tests::single::sync_run_direct_uncertainty_survives_crashes_and_conflicts_stop_before_submit \
       scan::project::vault::op::replace::batch::tests::single::sync_run_single_requires_explicit_opt_in_and_exactly_one_destination \
       scan::project::vault::op::replace::batch::tests::single::sync_run_single_archives_and_reviews_both_destinations_without_replay \
       scan::project::vault::op::replace::batch::tests::single::sync_run_single_lost_and_interrupted_submissions_stay_uncertain \

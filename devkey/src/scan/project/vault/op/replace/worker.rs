@@ -370,6 +370,7 @@ impl sync::Destination for Worker<'_> {
 fn execute(
     worker: &Worker,
     op: &impl Editor,
+    tracking: batch::Tracking,
     unchanged: impl FnMut() -> bool,
     prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
 ) -> Result<Value> {
@@ -379,7 +380,7 @@ fn execute(
         r.action,
         (&r.target, r.item_id),
         op,
-        None,
+        tracking,
         unchanged,
         prompt,
     )
@@ -427,13 +428,19 @@ pub(super) fn visit(
 #[cfg(target_os = "macos")]
 pub(in crate::scan::project::vault) fn run(args: &[String]) -> Result<()> {
     let (config, _) = active().map_err(|_| anyhow::anyhow!(BEFORE))?;
+    let (args, tracking) =
+        batch::Tracking::parse(&config, "cloudflare", args).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let r = Request::new(&config, args).map_err(|_| anyhow::anyhow!(BEFORE))?;
+    if matches!(tracking, batch::Tracking::Record(_)) {
+        batch::available(None)?;
+    }
     let op = client::Op::local(r.target.account).map_err(|_| anyhow::anyhow!(BEFORE))?;
     let prompt = crate::model_key::hidden_prompt;
     let token = credential(&r, r.action)?;
     let report = execute(
         &Worker::new(&r, token),
         &op,
+        tracking,
         || active().is_ok_and(|v| v.0 == config),
         prompt,
     )?;

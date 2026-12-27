@@ -23,7 +23,7 @@ def verify(helper, project):
     op_new = ("op-create-many", "op-verify-create")
     op_many = ("op-push-many", "op-verify-many")
     bw_many = ("bw-push-many", "bw-verify-many")
-    for action in (*op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+    for action in (*op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "sync-worker-record", "sync-github-record", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
         extra = ["invalid"] if action in ("op-replace", "op-ledger-status") else []
         if action in bw_create or action in bw_edit:
             extra = ["invalid"] * (2 if action in bw_edit else 1)
@@ -56,12 +56,17 @@ def verify(helper, project):
             args = ["sync-run", "review", "invalid", "dev", "KEY_NAME", "invalid", "invalid", "invalid"]
         if action == "sync-run-status":
             args = ["sync-run", "status", "../invalid"]
+        record = action in ("sync-worker-record", "sync-github-record")
+        if record:
+            action = action.removesuffix("-record")
         if action == "sync-worker":
             args = [action, "check", "dev", "demo-worker", "invalid", "invalid",
                     "ALIAS", "KEY_NAME", "invalid", "invalid", "invalid"]
         if action == "sync-github":
             args = [action, "check", "dev", "owner/repository", "42", "ALIAS", "KEY_NAME",
                     "invalid", "invalid", "invalid", "invalid"]
+        if record:
+            args[1:2] = ["--record", "create"]
         if action in ("op-list", "op-list-details"):
             args = ["op-list", "dev", "invalid", "invalid"]
             if action == "op-list-details":
@@ -149,6 +154,7 @@ if __name__ == "__main__":
         sys.exit("Run as a regular user: python3 -I checks/op-terminal.py HELPER")
     with tempfile.TemporaryDirectory() as folder:
         verify(Path(sys.argv[1]).resolve(strict=True), Path(folder))
+    print("Verified 14 partial terminal refusals and two invalid scopes for direct sync receipts.")
     print("Verified 14 partial terminal refusals and two invalid scopes for op-list.")
     print("Verified 21 partial terminal refusals and three invalid-scope refusals without an account.")
     print("Verified 14 partial terminal refusals and two invalid-scope refusals for reference migration.")

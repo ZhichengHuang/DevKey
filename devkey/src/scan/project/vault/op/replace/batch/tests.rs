@@ -264,6 +264,7 @@ fn sync_run_fixture_child() {
         )
     };
     let response = match mode.as_str() {
+        m if m.starts_with("direct-") => single::direct(&scope, &op, &m[7..]),
         "start-linked" | "start-manual" => {
             scope.start(&op, Some((&run, mode == "start-manual")), |e| site(e, None))
         }
@@ -349,7 +350,7 @@ fn sync_run_fixture_child() {
             "create",
             (&scope.target, scope.item_id),
             &op,
-            None,
+            Tracking::Unrecorded,
             || true,
             |_| panic!("active run must block standalone writes"),
         ),
