@@ -56,6 +56,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test tests::rejects_overrides_actions_and_indirect_project_files ... ok' "$work/xcode.log"
   grep -Fxq 'test tests::timeout_and_command_failure_cannot_report_a_pass ... ok' "$work/xcode.log"
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check | tee "$work/visibility.log"
+  grep -Fxq 'test tests::default_selection_loss_on_either_side_discards_the_identity_result ... ok' "$work/visibility.log"
+  grep -Fxq 'test build_status::tests::default_file_mcp_names_are_isolated_and_never_accept_selectors ... ok' "$work/visibility.log"
   grep -Fxq 'test tests::exact_visibility_is_redacted_and_never_claims_signing ... ok' "$work/visibility.log"
   grep -Fxq 'test signing::tests::concurrent_keychain_fixtures_are_isolated_on_the_same_clock_tick ... ok' "$work/visibility.log"
   grep -Fxq 'test signing::tests::identity_diagnostics_are_exact_redacted_and_independent_of_the_listing ... ok' "$work/visibility.log"

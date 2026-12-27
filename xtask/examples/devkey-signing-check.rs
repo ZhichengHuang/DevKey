@@ -34,7 +34,10 @@ const HELP: &str = "DevKey · 检查指定钥匙串中的签名身份
 ./devkey-signing-check mcp-wait-review mac  仅提供一次 wait_for_build_review。等候最多 120 秒，随后查询身份最多 30 秒。
 ./devkey-signing-check diagnose mac  同一次检查桌面锁屏信号、独立钥匙串和签名身份。iOS 请改用 diagnose ios。
 ./devkey-signing-check mcp mac  为本机 Codex 提供一次独立检查。iOS 请改用 mcp ios。
-请在构建账户中指定 DEVKEY_SIGNING_KEYCHAIN 的绝对路径和完整身份名称。
+默认要求在构建账户中指定 DEVKEY_SIGNING_KEYCHAIN 的绝对路径和完整身份名称。
+只在明确使用默认文件签名时，可在 diagnose、wait-review、mcp 或 mcp-wait-review 的目标后加 --default-file。请先取消设置 DEVKEY_SIGNING_KEYCHAIN。
+例如 ./devkey-signing-check diagnose mac --default-file。只核对启动时的默认文件，查询可能触发系统提示。
+默认文件模式仅提供 get_default_build_signing_status 或 wait_for_default_build_review。
 只检查有效身份是否唯一匹配，不执行签名或解锁。不会输出名称、证书指纹或文件路径。";
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -135,15 +138,36 @@ fn probe(
 struct Selection {
     target: &'static str,
     chain: Option<Keychain>,
+    default_file: bool,
     label: String,
 }
 
 impl Selection {
     fn inspect(&self) -> State {
-        self.chain
-            .as_ref()
-            .and_then(|k| k.inspect().ok())
-            .unwrap_or(State::Invalid)
+        self.sample(Keychain::current_default, Keychain::inspect)
+    }
+
+    fn sample(
+        &self,
+        mut current: impl FnMut() -> Option<Keychain>,
+        inspect: impl FnOnce(&Keychain) -> Result<State>,
+    ) -> State {
+        let Some(chain) = &self.chain else {
+            return State::Invalid;
+        };
+        let mut same = || !self.default_file || current().as_ref() == Some(chain);
+        if !same() {
+            return State::Invalid;
+        }
+        let state = inspect(chain).unwrap_or(State::Invalid);
+        if same() { state } else { State::Invalid }
+    }
+
+    fn scoped_report(&self, mut report: serde_json::Value) -> serde_json::Value {
+        if self.default_file {
+            report["keychainSource"] = serde_json::json!("defaultFile");
+        }
+        report
     }
 
     fn check(&self) -> Report {
@@ -153,13 +177,17 @@ impl Selection {
         probe(
             self.target,
             &self.label,
-            || chain.inspect().unwrap_or(State::Invalid),
+            || self.inspect(),
             |name| chain.identity(name),
         )
     }
 
     fn diagnose(&self, uid: u32) -> serde_json::Value {
-        build_status::snapshot(self.target, || console::current(uid), || self.check())
+        self.scoped_report(build_status::snapshot(
+            self.target,
+            || console::current(uid),
+            || self.check(),
+        ))
     }
 }
 
@@ -195,8 +223,20 @@ fn explain_failure() -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args = env::args_os().skip(1).take(3).collect::<Vec<_>>();
-    let (mode, target) = match args.as_slice() {
+    let args = env::args_os().skip(1).take(4).collect::<Vec<_>>();
+    let (args, default_file) = match args.as_slice() {
+        [mode, _, flag]
+            if flag == "--default-file"
+                && matches!(
+                    mode.to_str(),
+                    Some("diagnose" | "wait-review" | "mcp" | "mcp-wait-review")
+                ) =>
+        {
+            (&args[..2], true)
+        }
+        _ => (args.as_slice(), false),
+    };
+    let (mode, target) = match args {
         [arg] if arg == "--help" => {
             println!("{HELP}");
             return ExitCode::SUCCESS;
@@ -227,9 +267,18 @@ fn main() -> ExitCode {
         eprintln!("请使用 Apple Silicon Mac 的普通构建账户运行，不要使用 sudo。");
         return ExitCode::FAILURE;
     }
+    if default_file && env::var_os("DEVKEY_SIGNING_KEYCHAIN").is_some() {
+        eprintln!("默认文件检查不能同时指定 DEVKEY_SIGNING_KEYCHAIN。");
+        return ExitCode::FAILURE;
+    }
     let selected = Selection {
         target,
-        chain: Keychain::from_env(None).ok(),
+        default_file,
+        chain: if default_file {
+            Keychain::current_default()
+        } else {
+            Keychain::from_env(None).ok()
+        },
         label: env::var(variable).unwrap_or_default(),
     };
     let wait = if matches!(mode, "wait-review" | "mcp-wait-review") {
@@ -256,6 +305,7 @@ fn main() -> ExitCode {
             std::io::stdin().lock(),
             std::io::stdout().lock(),
             target,
+            default_file,
             || selected.diagnose(uid),
         ) {
             Ok(()) => ExitCode::SUCCESS,
@@ -289,6 +339,56 @@ mod tests {
 
     const LABEL: &str = "Apple Development: PRIVATE_CANARY";
     const HASH: &str = "0123456789012345678901234567890123456789";
+
+    #[test]
+    fn default_selection_loss_on_either_side_discards_the_identity_result() {
+        // Opaque stand-ins for a pinned handle. Only the injected status
+        // reader and lookup run here, never Security.framework.
+        let selected = Selection {
+            target: "mac",
+            chain: Some(Keychain::default()),
+            label: LABEL.into(),
+            default_file: true,
+        };
+        for lost in 1..=5 {
+            let mut n = 0;
+            let mut queries = 0;
+            let report = probe(
+                "mac",
+                LABEL,
+                || {
+                    selected.sample(
+                        || {
+                            n += 1;
+                            (n != lost).then(Keychain::default)
+                        },
+                        |_| Ok(State::Unlocked),
+                    )
+                },
+                |_| {
+                    queries += 1;
+                    Ok(HASH.into())
+                },
+            );
+            assert_eq!(queries, usize::from(lost > 2));
+            if lost <= 4 {
+                assert_eq!(report.signing_keychain, State::Invalid);
+                assert_eq!(report.identity, Visibility::NotChecked);
+            } else {
+                assert_eq!(report.identity, Visibility::Visible);
+            }
+            assert!(!report.signing_tested);
+        }
+        let explicit = Selection {
+            default_file: false,
+            ..selected
+        };
+        assert_eq!(
+            explicit.sample(|| panic!("read default"), |_| Ok(State::Locked)),
+            State::Locked
+        );
+        assert_eq!(explicit.scoped_report(json!({})), json!({}));
+    }
 
     #[test]
     fn exact_visibility_is_redacted_and_never_claims_signing() {

@@ -478,6 +478,8 @@ tool_timeout_sec = 315
 
 ## 解锁后仍卡住
 
+如果打包身份保存在默认文件钥匙串，在构建终端按[默认文件身份检查说明](apple.md#在默认文件钥匙串核对签名身份)指定证书完整名称，然后运行 `./devkey-signing-check wait-review mac --default-file`。由本人解锁后再核实身份和原任务。
+
 **一次排查**。在实际构建机上运行 [devkey-signing-check diagnose mac 或 ios](apple.md#一次排查锁屏和打包中断)，或在已配置 devkey_build 的本地 Codex 中查询一次。A 的控制台状态不能说明 B 上的签名身份是否可见。
 
 已确认指定的独立钥匙串锁定时，可在构建机运行 [devkey-signing-check wait mac 或 ios](apple.md#等待解锁并核对签名身份)，再由本人回到原会话用「钥匙串访问」解锁该文件。工具只核对一次签名身份。远程 UI 测试仍需在实际被控机器核实原桌面。

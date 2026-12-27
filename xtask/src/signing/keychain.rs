@@ -1,5 +1,7 @@
 //! Shared metadata reader for the build coordinator and standalone observer.
 //! No command execution, identity lookup, password input or signing.
+#[path = "default_file.rs"]
+mod default_file;
 #[path = "status.rs"]
 pub(super) mod status;
 use anyhow::{Context, Result, ensure};

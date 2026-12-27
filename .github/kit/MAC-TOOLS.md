@@ -522,6 +522,39 @@ tool_timeout_sec = 45
 
 该服务只用本地标准输入输出。启动时固定文件和身份，每个进程至多执行一次有效请求。再次调用会拒绝，超时或断开后请核对原会话。重新连接会启动新进程，不是全局次数限制。报告不含用户名、会话编号、文件路径、身份名称或证书指纹。
 
+### 在默认文件钥匙串核对签名身份
+
+如果实际签名身份放在构建账户的默认文件钥匙串，可以在锁屏或远程解锁后核对一次。macOS 的默认文件常为登录钥匙串，但可以更改，也可能与 Xcode 实际使用的文件不同。先在「钥匙串访问」或原构建配置里核实。只想观察锁屏和文件锁定时，请使用 devkey-lock-check，无需提供证书名称。
+
+在实际构建用户的私人终端，按上表设置一个身份名称变量。打包 Mac 应用用 DEVKEY_MAC_IDENTITY，打包 iPhone 应用用 DEVKEY_IOS_IDENTITY。不要设置 DEVKEY_SIGNING_KEYCHAIN，已设置时即使值为空也会拒绝默认文件模式。不要把证书名称、密码或路径提交到仓库。
+
+先暂停自动输入、截屏和录制。按需要选一条，打包 iPhone 应用时把 mac 改成 ios。
+
+```sh
+# 立即检查。即使桌面锁着，文件已解锁时也可能查询身份并触发系统提示
+./devkey-signing-check diagnose mac --default-file
+
+# 等本人回到原桌面且文件解锁，再查询一次
+./devkey-signing-check wait-review mac --default-file
+```
+
+- `keychainSource` 为 `defaultFile`。程序通过 Security.framework 选定启动时的默认文件，只接受当前用户独占且可读的普通文件。每次读取前后重新核对默认选择。只要检测到选择改变、文件被替换或不能核实，就丢弃身份结果。不会改查整个搜索列表，不支持数据保护钥匙串。
+- `screen` 为 `locked` 时，由本人连接原会话并完成系统认证。`signingKeychain` 为 `locked` 时，不查询身份。需要时在原账户手动核对钥匙串。`invalid` 或 `unavailable` 时先核实构建用户、默认文件、权限和文件是否改变，不要放宽文件权限。
+- `identity` 为 `missing` 表示该文件中未找到唯一名称对应的有效身份，`ambiguous` 表示重名。`interactionBlocked` 表示查询无法进行交互，不能据此判断屏幕上有待确认的弹窗。取消或超时请保持暂停。
+- 等待时沿用上面的联合复核规则，最长等 120 秒，稳定至少 2 秒后只查一次，查询最多 30 秒。查看 `wait` 和 `interruption`。即使 `identity` 为 `visible`，实际签名仍可能要求私钥授权。工具不测试签名、不解锁、不恢复任务，也不更改系统默认文件、搜索列表或授权设置。
+
+**本机 Codex**　以下示例只启用等待后复核。只在可信的本机设置里使用。由有相应变量的构建终端启动 Codex，不希望它继承证书名称时请单独使用上面的终端命令。
+
+```toml
+[mcp_servers.devkey_default_build]
+command = "/Users/you/Tools/DevKey/devkey-signing-check"
+args = ["mcp-wait-review", "mac", "--default-file"]
+env_vars = ["DEVKEY_MAC_IDENTITY"]
+tool_timeout_sec = 165
+```
+
+请 Codex 只调用一次 `wait_for_default_build_review`，参数为空对象。需要即时诊断时，将配置中的 mcp-wait-review 换为 mcp，重启后使用 `get_default_build_signing_status`。两种模式都只接受一次有效调用。调用者不能传入文件路径、证书名或命令。报告可能保存在本地会话中。
+
 ### 离线分析一次签名失败
 
 已有一次失败的 codesign 标准错误时，在私有目录中执行 `./devkey-signing-check explain-failure < codesign.stderr`。只传该次标准错误，最多 64 KiB。不要传入密码、证书、私钥或整份构建日志。没有输入、读取失败、过长或参数无效返回 1。输出诊断后返回 2，不能据此继续构建。此命令不读取钥匙串，也不执行签名。

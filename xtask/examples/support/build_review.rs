@@ -162,6 +162,7 @@ mod tests {
             target: "ios",
             label: "Apple Development: PRIVATE_CANARY".into(),
             chain: None,
+            default_file: false,
         }
     }
 

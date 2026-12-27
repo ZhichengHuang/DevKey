@@ -42,6 +42,21 @@ def build(checkout, tmp):
     # Stub the OS metadata reader and external tool paths. Production
     # has no flag or environment switch for supplying status readings.
     (source / "signing").mkdir()
+    # Substitute the default-file selector only in the disposable Linux tree.
+    # The second file can become the new default without replacing the first.
+    (source / "signing/default_file.rs").write_text(r"""
+impl super::Keychain {
+    pub(crate) fn current_default() -> Option<Self> {
+        let base = std::env::current_dir().ok()?;
+        std::fs::write(base.join("default-read"),b"seen").ok()?;
+        if base.ends_with("chain-unselected") { return None; }
+        let changed = base.join("changed").exists() ||
+            (base.ends_with("chain-default-switch") && base.join("queries").exists());
+        let path = base.join(if changed { "other.keychain-db" } else { "PRIVATE_TEST_keys with spaces.keychain-db" });
+        Self::resolve(None, Some(&path)).ok()
+    }
+}
+""")
     (source / "signing/status.rs").write_text(r"""
 pub(super) fn unlocked(file: &super::File) -> Option<bool> {
     let base = file.path.parent().unwrap();
@@ -198,9 +213,13 @@ def check_prebuild(exe, tools, tmp):
 
 
 
-def check_wait_probe(exe, tmp, review=False):
+def check_wait_probe(exe, tmp, review=False, default=False):
     probe = exe.parent / "examples" / "devkey-signing-check"
     tool = "wait_for_build_review" if review else "wait_for_build_identity"
+    if default:
+        assert review
+        tool = "wait_for_default_build_review"
+        tmp = tmp / "default"
     for case in ["cli", "release", "blocked", "replace", "relock", "cancel", "eof", "bad-label"]:
         base = tmp / ("review" if review else "wait") / ("chain-query-lock" if case == "relock" else "chain-wait-" + case)
         base.mkdir(parents=True)
@@ -216,7 +235,11 @@ def check_wait_probe(exe, tmp, review=False):
             mode += "-review"
             if case in ("cli", "relock"):
                 (base / "desktop").touch()
-        proc = subprocess.Popen([probe, mode, "ios"], cwd=base, env=env, stdin=subprocess.PIPE,
+        command = [probe, mode, "ios"]
+        if default:
+            del env["DEVKEY_SIGNING_KEYCHAIN"]
+            command.append("--default-file")
+        proc = subprocess.Popen(command, cwd=base, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
         def send(n, method, **params):
@@ -237,6 +260,8 @@ def check_wait_probe(exe, tmp, review=False):
         def report(wait, state, identity="notChecked"):
             expected = dict(target="ios", wait=wait, signingKeychain=state, identity=identity,
                             signingTested=False, resumeAllowed=False)
+            if default:
+                expected["keychainSource"] = "defaultFile"
             if review:
                 expected.update(screen="noLockSignal" if wait == "stable" else "unknown",
                                 uiTested=False, screenLockObserved=case in ("release", "blocked", "replace"),
@@ -308,17 +333,21 @@ def check_wait_probe(exe, tmp, review=False):
             recorded = queries.read_text().splitlines() if queries.exists() else []
             assert recorded == (["find-identity"] if case in ("cli", "release", "relock", "blocked") else []), case
             assert not (base / "events").exists()
+            assert (base / "default-read").exists() == default
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+    if default:
+        print("Verified eight default-file CLI and MCP joint waits under simulated locks.", flush=True)
+        return
     if review:
         print("Verified eight isolated desktop and signing identity waits including delayed desktop recovery.", flush=True)
         return
     print("Verified eight isolated identity waits with blocked interaction, cancellation, EOF, relock and file replacement.", flush=True)
 
 
-def check_probe(exe, tmp):
+def check_probe(exe, tmp, default=False):
     probe = exe.parent / "examples" / "devkey-signing-check"
     cases = [
         ("chain-ok", "ios", "unlocked", "visible"),
@@ -338,8 +367,14 @@ def check_probe(exe, tmp):
         ("chain-bad-label", "mac", "unlocked", "invalidLabel"),
         ("chain-unselected", "mac", "notSelected", "notChecked"),
     ]
-    for mode in ["probe", "diagnose", "mcp"]:
+    if default:
+        tmp = tmp / "default"
+        cases[-1] = ("chain-unselected", "mac", "invalid", "notChecked")
+        cases.append(("chain-default-switch", "ios", "invalid", "notChecked"))
+    for mode in (["diagnose", "mcp"] if default else ["probe", "diagnose", "mcp"]):
         extra = [("chain-file-replaced", "mac", "invalid", "notChecked")] if mode == "mcp" else []
+        if default and mode == "mcp":
+            extra.append(("chain-default-changed", "ios", "invalid", "notChecked"))
         for case, target, state, outcome in cases + extra:
             base = tmp / mode / case
             base.mkdir(parents=True)
@@ -349,10 +384,22 @@ def check_probe(exe, tmp):
             label = LABEL if target == "ios" else "Developer ID Application: PRIVATE_TEST"
             env = dict(PATH="/usr/bin:/bin", HOME=str(base), TRIAL=str(base), TARGET=UDID,
                        CORE=CORE, BUNDLE=BUNDLE, LABEL=label)
-            if case != "chain-unselected":
+            if default:
+                other = base / "other.keychain-db"
+                other.write_bytes(b"different file")
+                other.chmod(0o600)
+            elif case != "chain-unselected":
                 env["DEVKEY_SIGNING_KEYCHAIN"] = str(keychain)
             env[f"DEVKEY_{target.upper()}_IDENTITY"] = "bad" if case == "chain-bad-label" else label
             expected = dict(signingKeychain=state, identity=outcome, signingTested=False)
+            command = [probe, target] if mode == "probe" else [probe, mode, target]
+            if default:
+                expected["keychainSource"] = "defaultFile"
+                command.append("--default-file")
+                conflict = subprocess.run(command, cwd=base, env=dict(env, DEVKEY_SIGNING_KEYCHAIN=str(keychain)),
+                                          input=b"", capture_output=True, timeout=6)
+                assert conflict.returncode == 1 and not conflict.stdout and b"PRIVATE" not in conflict.stderr
+                assert not (base / "default-read").exists() and not (base / "queries").exists()
             if mode != "probe":
                 expected.update(target=target, screen="locked", resumeAllowed=False, uiTested=False)
             if mode == "mcp":
@@ -360,9 +407,10 @@ def check_probe(exe, tmp):
                     return json.dumps(dict(jsonrpc="2.0", id=n, method=method, params=params)) + "\n"
 
                 def call(n, **args):
-                    return request(n, "tools/call", name="get_build_signing_status", arguments=args)
+                    tool = "get_default_build_signing_status" if default else "get_build_signing_status"
+                    return request(n, "tools/call", name=tool, arguments=args)
 
-                with subprocess.Popen([probe, mode, target], cwd=base, env=env, stdin=subprocess.PIPE,
+                with subprocess.Popen(command, cwd=base, env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
                     proc.stdin.write(request(1, "initialize"))
                     proc.stdin.flush()
@@ -370,6 +418,8 @@ def check_probe(exe, tmp):
                     init = proc.stdout.readline()
                     assert "PRIVATE" not in init and json.loads(init)["id"] == 1
                     assert not (base / "queries").exists()
+                    if case == "chain-default-changed":
+                        (base / "changed").touch()
                     if case == "chain-file-replaced":
                         keychain.rename(base / "original")
                         keychain.write_bytes(b"replacement")
@@ -381,15 +431,18 @@ def check_probe(exe, tmp):
                     assert bad["isError"] and not good["isError"] and replay["isError"]
                     assert json.loads(good["content"][0]["text"]) == good["structuredContent"] == expected, case
             else:
-                args = [probe, target] if mode == "probe" else [probe, mode, target]
-                result = subprocess.run(args, cwd=base, env=env, input=b"", capture_output=True, timeout=12)
+                result = subprocess.run(command, cwd=base, env=env, input=b"", capture_output=True, timeout=12)
                 assert not result.stderr and result.returncode == (0 if mode == "probe" and outcome == "visible" else 2), case
                 assert json.loads(result.stdout) == expected, case
                 assert b"PRIVATE" not in result.stdout and b"483713" not in result.stdout
+            assert (base / "default-read").exists() == default
             assert not (base / "events").exists(), case
             seen = (base / "queries").read_text().splitlines() if (base / "queries").exists() else []
             assert seen == (["find-identity"] if state == "unlocked" and outcome != "invalidLabel"
-                            or case in ("chain-query-lock", "chain-failed-lock") else []), case
+                            or case in ("chain-query-lock", "chain-failed-lock", "chain-default-switch") else []), case
+    if default:
+        print("Verified 36 default-file CLI and MCP probes, including selection changes and conflicting selectors.", flush=True)
+        return
     print("Verified 16 isolated signing visibility cases without codesign.")
     print("Verified 33 combined CLI and MCP diagnostics under a simulated lock without signing.")
 
@@ -589,6 +642,8 @@ if __name__ == "__main__":
         exe, tools = build(Path(__file__).resolve().parents[1], tmp)
         check_prebuild(exe, tools, tmp)
         check_probe(exe, tmp)
+        check_probe(exe, tmp, default=True)
+        check_wait_probe(exe, tmp, review=True, default=True)
         check_wait_probe(exe, tmp)
         check_wait_probe(exe, tmp, review=True)
         seen = set()

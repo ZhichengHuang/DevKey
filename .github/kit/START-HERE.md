@@ -322,6 +322,8 @@ xtask 查询身份和解析 iPhone 描述文件各限 30 秒。所选钥匙串�
 
 已保存单次 codesign 失败的标准错误时，可在工具目录运行 `./devkey-signing-check explain-failure < codesign.stderr` 离线分类。输出诊断后仍返回 2。不要发送原始日志或为分析而重签。详见 source/docs/apple.md 的「离线分析一次签名失败」。
 
+若身份在系统默认文件钥匙串，按 MAC-TOOLS.md 的「在默认文件钥匙串核对签名身份」指定身份名称，运行 `./devkey-signing-check wait-review mac --default-file`，由本人回到原桌面后复核。不会尝试签名。
+
 需要回原桌面处理打包时，在工具目录执行 `./devkey-signing-check wait-review mac` 或 `wait-review ios`。按 source/docs/apple.md 的「等候桌面和文件后核对签名身份」配置变量或 devkey_build_review。两项稳定后只做一次身份核对，仍需本人确认。
 
 如需等待本人解锁独立文件，按 source/docs/apple.md 的「等待解锁并核对签名身份」设置变量，在工具目录执行 `./devkey-signing-check wait mac` 或 `wait ios`。也可为本机 Codex 配置 mcp-wait。身份可见仍需本人确认能否继续签名。

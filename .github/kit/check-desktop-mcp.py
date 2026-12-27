@@ -11,6 +11,7 @@ tool = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 identity_wait = "--identity-wait" in sys.argv[2:]
 build_review = "--build-review" in sys.argv[2:]
+default_build = "--default-build" in sys.argv[2:]
 review = "--signing-review" in sys.argv[2:]
 file_watch = "--signing-watch" in sys.argv[2:]
 default_watch = "--default-watch" in sys.argv[2:]
@@ -30,6 +31,8 @@ reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
 server = "devkey_screen_a" if screen else "devkey_desktop"
+if default_build:
+    assert build and not identity_wait and codex
 if build:
     server = "devkey_build_review" if build_review else "devkey_build"
 signal.alarm(60)
@@ -64,6 +67,13 @@ with fixture() as root:
         var = f"DEVKEY_{build.upper()}_IDENTITY"
         env[var] = "Apple Development: PRIVATE_CANARY"
         allowed.append(var)
+        if default_build:
+            # Exercise explicit selection/discovery but never request the
+            # runner's identity list. Only synthetic fixtures use valid labels.
+            args.append("--default-file")
+            del env["DEVKEY_SIGNING_KEYCHAIN"]
+            env[var] = "PRIVATE_CANARY_INVALID_LABEL"
+            allowed = [var]
     if cycle:
         args.append("--default-cycle" if default_cycle else "--signing-cycle")
         env["DEVKEY_SIGNING_KEYCHAIN"] = str(root / "PRIVATE_CANARY")
@@ -150,8 +160,11 @@ tool_timeout_sec = 315
             policy_tool = "get_signing_keychain_policy"
             if build:
                 probe = "wait_for_build_identity" if identity_wait else "get_build_signing_status"
-                if build_review:
+                if default_build:
+                    probe = "wait_for_default_build_review" if build_review else "get_default_build_signing_status"
+                elif build_review:
                     probe = "wait_for_build_review"
+                if build_review:
                     assert call(37, probe, {"seconds": 5})["isError"]
                 assert set(tools) == {probe}
                 assert tools[probe]["annotations"]["readOnlyHint"] is True
@@ -166,6 +179,23 @@ tool_timeout_sec = 315
                 assert not check.get("isError")
                 expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
                 report = json.loads(check["content"][0]["text"])
+                if default_build:
+                    assert report.pop("keychainSource") == "defaultFile"
+                    state = report["signingKeychain"]
+                    assert state in ("locked","unlocked","invalid","unavailable")
+                    if build_review:
+                        assert report == dict(target=build, wait="invalidLabel", screen="unknown",
+                                              screenLockObserved=False, keychainLockObserved=False,
+                                              signingKeychain="unavailable", identity="notChecked",
+                                              signingTested=False, uiTested=False, resumeAllowed=False)
+                    else:
+                        assert report["screen"] in ("locked","unknown","noLockSignal")
+                        assert report == dict(target=build, screen=report["screen"], signingKeychain=state,
+                                              identity="invalidLabel" if state == "unlocked" else "notChecked",
+                                              signingTested=False, uiTested=False, resumeAllowed=False)
+                    assert call(43, probe, {})["isError"]
+                    print("Verified default-file Codex scope without identity lookup", probe)
+                    sys.exit(0)
                 if build_review:
                     screen = os.environ["DEVKEY_FIXTURE_SCREEN"]
                     stable = screen == "noLockSignal"

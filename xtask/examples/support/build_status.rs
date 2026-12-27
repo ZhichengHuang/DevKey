@@ -9,6 +9,8 @@ use std::{
 };
 
 const TOOL: &str = "get_build_signing_status";
+const DEFAULT_TOOL: &str = "get_default_build_signing_status";
+const DEFAULT_REVIEW: &str = "wait_for_default_build_review";
 const WAIT: &str = "wait_for_build_identity";
 const REVIEW: &str = "wait_for_build_review";
 const LIMIT: u64 = 16 * 1024;
@@ -35,7 +37,7 @@ pub(super) fn snapshot(
 }
 
 fn tools(target: &str, name: &str) -> Value {
-    let description = if name == REVIEW {
+    let description = if matches!(name, REVIEW | DEFAULT_REVIEW) {
         format!(
             "Once per connection, wait up to 120 seconds for two seconds of stable observations on the original Mac console and selected {target} signing keychain, then check one exact identity. The lookup can take 30 more seconds and may prompt. Only report observations. Never authenticate, sign or resume work automatically."
         )
@@ -48,8 +50,13 @@ fn tools(target: &str, name: &str) -> Value {
             "Check the operator-selected {target} build once per process. Read the Mac lock signal and one file keychain. Look up one exact identity only when that file is unlocked. A system prompt is possible. Never authenticate, sign or resume work from this result."
         )
     };
+    let scope = if matches!(name, DEFAULT_TOOL | DEFAULT_REVIEW) {
+        " Only the default file keychain pinned at startup is checked, never the search list."
+    } else {
+        ""
+    };
     let description = format!(
-        "{description} The identity result interactionBlocked means the system disallowed interaction. It does not establish a pending prompt or a locked screen. Stop on cancelled and do not retry."
+        "{description}{scope} The identity result interactionBlocked means the system disallowed interaction. It does not establish a pending prompt or a locked screen. Stop on cancelled and do not retry."
     );
     json!({"tools":[{
         "name":name,
@@ -87,9 +94,11 @@ pub(super) fn serve(
     mut input: impl BufRead,
     out: impl Write,
     target: &str,
+    default_file: bool,
     check: impl FnOnce() -> Value,
 ) -> io::Result<()> {
-    protocol(|| read(&mut input), out, target, TOOL, |_, _| Some(check()))
+    let name = if default_file { DEFAULT_TOOL } else { TOOL };
+    protocol(|| read(&mut input), out, target, name, |_, _| Some(check()))
 }
 
 type Inbox = Receiver<io::Result<Value>>;
@@ -100,9 +109,10 @@ pub(super) enum Wait {
 }
 
 impl Wait {
-    fn name(&self) -> &'static str {
+    fn name(&self, default_file: bool) -> &'static str {
         match self {
             Self::Identity => WAIT,
+            Self::Review(_) if default_file => DEFAULT_REVIEW,
             Self::Review(_) => REVIEW,
         }
     }
@@ -114,7 +124,8 @@ impl Wait {
     ) -> Option<Value> {
         match self {
             Self::Identity => identity_wait::run(selected, pause),
-            Self::Review(uid) => build_review::run(selected, *uid, pause),
+            Self::Review(uid) => build_review::run(selected, *uid, pause)
+                .map(|report| selected.scoped_report(report)),
         }
     }
 }
@@ -136,7 +147,7 @@ pub(super) fn serve_wait(selected: &Selection, wait: Wait) -> io::Result<()> {
         || incoming.recv().ok().transpose(),
         std::io::stdout().lock(),
         selected.target,
-        wait.name(),
+        wait.name(selected.default_file),
         |id, out| wait.run(selected, |delay| while_waiting(&incoming, out, id, delay)),
     )
 }
@@ -296,6 +307,63 @@ mod tests {
     }
 
     #[test]
+    fn default_file_mcp_names_are_isolated_and_never_accept_selectors() {
+        assert_eq!(Wait::Review(501).name(true), DEFAULT_REVIEW);
+        for name in [DEFAULT_TOOL, DEFAULT_REVIEW] {
+            let call = |id, name, args| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+            let wire = [
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+                call(3, TOOL, json!({})),
+                call(4, REVIEW, json!({})),
+                call(5, name, json!({"path":"PRIVATE_CANARY"})),
+                call(6, name, json!({"identity":"PRIVATE_CANARY"})),
+                call(7, name, json!({})),
+                call(8, name, json!({})),
+            ]
+            .iter()
+            .map(|v| format!("{v}\n"))
+            .collect::<String>();
+            let mut input = wire.as_bytes();
+            let mut reply = Vec::new();
+            protocol(
+                || read(&mut input),
+                &mut reply,
+                "ios",
+                name,
+                |id, _| {
+                    assert_eq!(*id, 7);
+                    Some(json!({"keychainSource":"defaultFile"}))
+                },
+            )
+            .unwrap();
+            let text = String::from_utf8(reply).unwrap();
+            assert!(!text.contains("PRIVATE"));
+            let rows: Vec<Value> = text
+                .lines()
+                .map(|s| serde_json::from_str(s).unwrap())
+                .collect();
+            assert_eq!(rows.len(), 8);
+            let tools = &rows[1]["result"]["tools"];
+            assert_eq!(tools.as_array().unwrap().len(), 1);
+            assert_eq!(tools[0]["name"], name);
+            assert!(
+                tools[0]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("default file")
+            );
+            for index in [2, 3, 4, 5, 7] {
+                assert_eq!(rows[index]["result"]["isError"], true);
+            }
+            assert_eq!(
+                rows[6]["result"]["structuredContent"]["keychainSource"],
+                "defaultFile"
+            );
+        }
+    }
+
+    #[test]
     fn only_one_explicit_empty_call_can_run_the_probe() {
         let call = |id, args: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":TOOL,"arguments":args}});
         let input=[
@@ -315,6 +383,7 @@ mod tests {
             input.as_bytes(),
             &mut reply,
             "mac",
+            false,
             || json!({"identity":"missing"}),
         )
         .unwrap();
@@ -357,7 +426,7 @@ mod tests {
             || Ok(frames.next()),
             &mut out,
             "ios",
-            Wait::Review(501).name(),
+            Wait::Review(501).name(false),
             |id, _| {
                 assert_eq!(id, 5);
                 invoked = true;
@@ -388,7 +457,7 @@ mod tests {
             " ".repeat(LIMIT as usize) + "\n",
             "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"id\":null}\n".into(),
         ] {
-            let result = serve(wire.as_bytes(), Vec::new(), "ios", || {
+            let result = serve(wire.as_bytes(), Vec::new(), "ios", false, || {
                 panic!("unexpected check")
             });
             assert_eq!(result.is_ok(), wire.is_empty());
