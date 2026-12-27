@@ -278,7 +278,7 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## 不使用签名身份先编译
 
-在 Apple Silicon Mac 的 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- prebuild mac`。真机目标改用 `prebuild iphone`，需要 Native Shell 0.9.0 和 aarch64-apple-ios。两条命令会编译、检查布局并清理临时应用，可复用构建缓存，不输出可安装的包。仅从受信任的源码运行。正式签名和锁屏复测详见 source/docs/apple.md 的「锁屏期间预构建」。其他受信任的 Xcode 工程可用独立工具包中的 devkey-xcode-check，详见同一文档的「检查其他 Xcode 工程」。
+在 Apple Silicon Mac 的 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- prebuild mac`。真机目标改用 `prebuild iphone`，需要 Native Shell 0.9.0 和 aarch64-apple-ios。两条命令会编译、检查布局并清理临时应用，可复用构建缓存，不输出可安装的包。仅从受信任的源码运行。正式签名和锁屏复测详见 source/docs/apple.md 的「锁屏期间预构建」。其他受信任的 Xcode 工程可用独立工具包中的 devkey-xcode-check。要连同测试代码一起编译可在 Scheme 之后加 --build-tests。实际 UI 测试需恢复原桌面后另行运行。详见同一文档的「检查其他 Xcode 工程」。
 
 ## 未指定独立文件时排查打包中断
 

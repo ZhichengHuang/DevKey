@@ -47,9 +47,9 @@ done
 ./devkey-xcode-check iphone "$HOME/Projects/Phone/Phone.xcworkspace" "Phone"
 ```
 
-工具使用系统选定的 Xcode，固定 Debug、arm64、通用目标和 CODE_SIGNING_ALLOWED=NO。只请求 build，不请求身份、归档、上传或安装。每次新建并清理私有 DerivedData。工程仍可能自行写入其他目录或触发交互。首次请在机器旁准备依赖并实际核实。
+工具使用系统选定的 Xcode，固定 Debug、arm64、通用目标和 CODE_SIGNING_ALLOWED=NO。默认请求 build。若需同时编译测试目标，在 Scheme 之后追加 `--build-tests`，工具会请求 build-for-testing 并确认清单列出至少一个启用的测试目标。两种模式都不请求运行测试、签名、归档、上传或安装。每次新建并清理私有 DerivedData。工程仍可能自行写入其他目录或触发交互。首次请在机器旁准备依赖并实际核实。
 
-退出码 0 表示构建成功，未验证签名或 UI。1 表示输入或运行条件无效，2 表示构建失败，3 表示超过 30 分钟，4 表示运行或清理异常。超时后检查是否仍有后台任务。遇到异常请停止，不要自动签名或重试。本人可在私有终端添加末尾选项 `--show-log` 查看敏感构建输出。环境限制和真机检查见完整包 source/docs/apple.md 的「检查其他 Xcode 工程」。
+退出码 0 表示构建成功，未验证签名或 UI。1 表示输入或运行条件无效，2 表示构建失败，3 表示超过 30 分钟，4 表示运行或清理异常，5 表示无法从生成的清单确认测试目标。超时后检查是否仍有后台任务。遇到异常请停止，不要自动签名或重试。本人可在私有终端添加末尾选项 `--show-log` 查看敏感构建输出。环境限制和真机检查见完整包 source/docs/apple.md 的「检查其他 Xcode 工程」。
 
 ## 检查测试中断
 

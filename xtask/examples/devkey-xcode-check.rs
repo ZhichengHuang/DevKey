@@ -2,6 +2,8 @@
 //! Build phases and packages can run arbitrary code as the caller.
 #[path = "../src/prebuild/staging.rs"]
 mod staging;
+#[path = "support/test_manifest.rs"]
+mod test_manifest;
 
 use anyhow::{Result, bail, ensure};
 use std::{
@@ -13,8 +15,9 @@ use std::{
 };
 
 const USAGE: &str =
-    "devkey-xcode-check mac|iphone PROJECT.xcodeproj|WORKSPACE.xcworkspace SCHEME [--show-log]
+    "devkey-xcode-check mac|iphone PROJECT.xcodeproj|WORKSPACE.xcworkspace SCHEME [--build-tests] [--show-log]
 仅在已审查的工程中使用。会运行 Xcode 构建脚本。仅检查 Debug 编译，不安装或发布。
+--build-tests 预编译测试目标，检查测试清单，不运行测试。
 默认隐藏构建输出。--show-log 仅供本人在私有终端排错。";
 const TIMEOUT: Duration = Duration::from_secs(1800);
 
@@ -23,6 +26,7 @@ struct Plan<'a> {
     kind: &'static str,
     destination: &'static str,
     scheme: &'a str,
+    build_tests: bool,
     logs: bool,
 }
 
@@ -30,6 +34,10 @@ impl<'a> Plan<'a> {
     fn parse(args: &'a [String]) -> Result<Self> {
         let [target, path, scheme, rest @ ..] = args else {
             bail!(USAGE)
+        };
+        let (build_tests, rest) = match rest {
+            [flag, other @ ..] if flag == "--build-tests" => (true, other),
+            _ => (false, rest),
         };
         let logs = match rest {
             [] => false,
@@ -64,6 +72,7 @@ impl<'a> Plan<'a> {
             kind,
             destination,
             scheme,
+            build_tests,
             logs,
         })
     }
@@ -102,9 +111,21 @@ impl<'a> Plan<'a> {
                 "ARCHS=arm64",
                 "ONLY_ACTIVE_ARCH=NO",
                 "CODE_SIGNING_ALLOWED=NO",
-                "build",
-            ]);
+            ])
+            .arg(if self.build_tests {
+                "build-for-testing"
+            } else {
+                "build"
+            });
         cmd
+    }
+
+    fn build(&self, dir: &Path) -> Result<Outcome> {
+        let result = execute(self.command(dir), TIMEOUT)?;
+        if self.build_tests && result == Outcome::Passed && !test_manifest::confirmed(dir) {
+            return Ok(Outcome::MissingTests);
+        }
+        Ok(result)
     }
 }
 
@@ -113,6 +134,7 @@ enum Outcome {
     Passed,
     Failed,
     TimedOut,
+    MissingTests,
 }
 
 fn execute(mut cmd: Command, timeout: Duration) -> Result<Outcome> {
@@ -161,7 +183,20 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    match staging::temporary(|dir| execute(plan.command(dir), TIMEOUT)) {
+    match staging::temporary(|dir| plan.build(dir)) {
+        Ok(Outcome::Passed) if plan.build_tests => {
+            println!(
+                "{} Debug build-for-testing passed (CODE_SIGNING_ALLOWED=NO). Test target listed. Tests not run. Signing and UI untested.",
+                args[0]
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::MissingTests) => {
+            eprintln!(
+                "Could not confirm a test target in the generated .xctestrun. Check the scheme, test plan and build locations."
+            );
+            ExitCode::from(5)
+        }
         Ok(Outcome::Passed) => {
             println!(
                 "{} Debug build passed (CODE_SIGNING_ALLOWED=NO). Signing and UI untested.",
@@ -253,6 +288,56 @@ mod tests {
                     k.to_str().unwrap(),
                     "HOME" | "USER" | "LOGNAME" | "TMPDIR" | "PATH" | "GIT_TERMINAL_PROMPT"
                 )));
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn build_tests_only_changes_the_requested_action_and_never_runs_tests() -> Result<()> {
+        staging::temporary(|dir| {
+            for (platform, bundle, marker) in [
+                ("mac", "Example.xcodeproj", "project.pbxproj"),
+                ("iphone", "Example.xcworkspace", "contents.xcworkspacedata"),
+            ] {
+                let path = dir.join(bundle);
+                fs::create_dir(&path)?;
+                fs::write(path.join(marker), "")?;
+                let mut args = vec![
+                    platform.to_owned(),
+                    path.to_str().unwrap().to_owned(),
+                    "Example".into(),
+                ];
+                let ordinary = Plan::parse(&args)?.command(dir);
+                let mut expected = ordinary.get_args().collect::<Vec<_>>();
+                assert_eq!(expected.pop().unwrap(), "build");
+                expected.push(std::ffi::OsStr::new("build-for-testing"));
+                args.push("--build-tests".into());
+                for extra in [
+                    "test",
+                    "test-without-building",
+                    "build-for-testing",
+                    "--build-tests",
+                    "-only-testing:App",
+                    "-resultBundlePath",
+                    "CODE_SIGNING_ALLOWED=YES",
+                ] {
+                    args.push(extra.into());
+                    assert!(Plan::parse(&args).is_err());
+                    args.pop();
+                }
+                for logs in [false, true] {
+                    if logs {
+                        args.push("--show-log".into());
+                    }
+                    let plan = Plan::parse(&args)?;
+                    assert!(plan.build_tests);
+                    assert_eq!(plan.logs, logs);
+                    let cmd = plan.command(dir);
+                    assert_eq!(cmd.get_program(), ordinary.get_program());
+                    assert!(cmd.get_envs().eq(ordinary.get_envs()));
+                    assert_eq!(cmd.get_args().collect::<Vec<_>>(), expected);
+                }
             }
             Ok(())
         })

@@ -77,18 +77,33 @@ cargo run --locked --manifest-path xtask/Cargo.toml --example devkey-xcode-check
   mac "$HOME/Projects/My App/My App.xcodeproj" "My App"
 ```
 
-工具直接运行 /usr/bin/xcodebuild，使用 Debug、arm64、通用 macOS 或通用 iOS 设备目标和 `CODE_SIGNING_ALLOWED=NO`，仅请求 build。无需连接 iPhone。工具不请求安装、运行、归档或导出，不修改正式签名设置，成功也不能证明签名、权限或界面可用。系统链接器仍可能产生临时签名。
+工具直接运行 /usr/bin/xcodebuild，使用 Debug、arm64、通用 macOS 或通用 iOS 设备目标和 `CODE_SIGNING_ALLOWED=NO`，默认请求 build。无需连接 iPhone。工具不请求安装、运行、归档或导出，不修改正式签名设置，成功也不能证明签名、权限或界面可用。系统链接器仍可能产生临时签名。
 
 - 每次使用新的私有 DerivedData 目录。正常退出和编译错误时清理，不保留可安装包。强制终止或文件异常时，临时目录可能残留 devkey-prebuild-*。工程自定义输出、Xcode 元数据和共享缓存可能写在目录之外。
 - 子进程只继承 HOME、USER、LOGNAME 和 TMPDIR，使用固定系统 PATH，关闭标准输入与 Git 终端询问。不会传递 DEVKEY_*、XCODE_XCCONFIG_FILE 或自定义工具链环境。限制自动解析和更新包依赖，仍可能下载已固定的版本。依赖私有环境或自定义 PATH 的构建可能失败。
 - 退出码 0 表示 Xcode 返回成功且临时目录已清理。1 表示参数、平台、用户或工程无效。2 表示构建失败。3 表示超过 30 分钟，已请求停止 xcodebuild，请核对是否还有独立构建进程。4 表示工具启动、进程管理或临时目录异常。不要自动重试或接续签名。
 - 默认隐藏 Xcode 输出。需要排错时本人可在私有终端末尾加 `--show-log` 再运行一次。日志可能包含源码、证书名称或私有路径，不要粘贴到公共渠道。
 
+### 锁屏时预编译测试目标
+
+普通 build 可以跳过仅用于测试的代码。若 Codex 正在修改 XCTest 或 UI 测试，请先确认共享 Scheme 的 Test 动作已勾选预期目标，核实测试计划与脚本，再在实际构建机上执行一次。通过 A 的屏幕共享窗口操作 B 时，请暂停输入、截图和录制。可以用 B 上已登录用户的独立构建进程做这一步，无需操作锁屏窗口。
+
+```sh
+./devkey-xcode-check mac "$HOME/Projects/My App/My App.xcodeproj" "My App" --build-tests
+./devkey-xcode-check iphone "$HOME/Projects/Phone/Phone.xcworkspace" "Phone" --build-tests
+```
+
+此选项只将 Xcode 动作改为 `build-for-testing`。不请求启动应用、运行测试或操作桌面。Debug、arm64 和关闭代码签名的设置保持不变。工程的自定义构建脚本仍会执行，请先审查。本人需要查看编译日志时，可在最后加 `--show-log`。
+
+- 退出码 0 要求 Xcode 成功，并且本次临时 DerivedData/Build/Products 顶层至少有一份可识别的 .xctestrun 列出启用的 .xctest 目标。仅检查清单，不读取清单指向的路径。输出不包含目标名称。清理后不保留可执行的测试产物。
+- 若 Xcode 成功但无法确认测试目标，返回 5。检查 Scheme、测试计划、默认构建位置和清单格式。只支持不超过 8 MiB 的普通单链接文件以及顶层目标或 TestConfigurations 格式。Xcode 自身报错仍返回 2。
+- 即使返回 0，也要单独确认所需测试都在计划内。签名、测试通过与 UI 可用性均未验证。UI 测试需[本人恢复原会话并复查](remote-desktop.md#解锁后复查是否重锁)，再按原流程运行。使用真机、需要签名的扩展或自定义脚本可能仍需交互。
+
 给本机 Codex 的示例指令如下。
 
-> 仅在我已核对的工程和 Scheme 上运行一次 devkey-xcode-check，使用默认日志设置。报告退出码和目标。不要重试、签名、安装、输入密码或启动应用。
+> 仅在我已核对的工程和 Scheme 上运行一次 devkey-xcode-check，添加 --build-tests，使用默认日志设置。报告退出码和目标。不要重试、签名、安装、输入密码或启动应用。
 
-真机验收时，先在桌面可用时基准测试，再由本人锁屏，用同一用户的后台任务重复。确认未触发签名或登录提示、没有输出待安装包，并单独验证原来的正式签名流程。
+真机验收时，先在桌面可用时基准测试，再由本人锁屏，用同一用户的后台任务重复。确认未触发签名或登录提示、没有输出待安装包，并单独验证原来的正式签名流程。用测试分支在仅用于测试的源码中临时加入一个编译错误，核实普通构建通过而 --build-tests 失败。恢复该文件后再复查。
 
 ## 使用独立签名钥匙串
 

@@ -53,6 +53,9 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-xcode-check | tee "$work/xcode.log"
   grep -Fxq 'test tests::project_and_workspace_use_fixed_unsigned_build_arguments ... ok' "$work/xcode.log"
+  grep -Fxq 'test tests::build_tests_only_changes_the_requested_action_and_never_runs_tests ... ok' "$work/xcode.log"
+  grep -Fxq 'test test_manifest::tests::checks_enabled_test_targets_in_binary_and_xml_manifests ... ok' "$work/xcode.log"
+  grep -Fxq 'test test_manifest::tests::refuses_missing_invalid_oversized_and_redirected_test_manifests ... ok' "$work/xcode.log"
   grep -Fxq 'test tests::rejects_overrides_actions_and_indirect_project_files ... ok' "$work/xcode.log"
   grep -Fxq 'test tests::timeout_and_command_failure_cannot_report_a_pass ... ok' "$work/xcode.log"
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check | tee "$work/visibility.log"
