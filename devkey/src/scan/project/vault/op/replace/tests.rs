@@ -82,6 +82,29 @@ impl Editor for Fake {
             item(7, OLD)
         };
         match self.mode {
+            mode if mode.starts_with("reference-") => {
+                let section = data["sections"][0].clone();
+                let fields = data["fields"].as_array_mut().unwrap();
+                for (id, name, value) in [
+                    ("ppppppppppppp", "PEER", "SYNTHETIC_PEER"),
+                    ("ttttttttttttt", "THIRD", "SYNTHETIC_THIRD"),
+                ] {
+                    fields.push(json!({"id":id,"label":name,"type":"CONCEALED","section":section,"value":value}));
+                }
+                match mode {
+                    "reference-stale" if self.reads.get() == 2 => {
+                        fields[3]["value"] = json!("CHANGED")
+                    }
+                    "reference-wrong" => fields[2]["value"] = json!(OLD),
+                    "reference-missing" => {
+                        fields.pop();
+                    }
+                    "reference-peer" => fields[3]["label"] = json!("UNSELECTED"),
+                    "reference-duplicate" => fields[3]["label"] = json!("PEER"),
+                    "reference-other" => data = two_sections(),
+                    _ => (),
+                }
+            }
             "stale" if self.reads.get() == 2 => data["fields"][1]["value"] = json!("CHANGED"),
             "tag" if self.edits.get() == 1 => data["tags"] = json!([]),
             "wrong" if self.edits.get() == 1 => data["fields"][1]["value"] = json!(OLD),

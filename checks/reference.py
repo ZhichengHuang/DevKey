@@ -11,9 +11,10 @@ ADAPTER = """
 import {replaceWithReferences} from "./src/commands/push.ts";
 const rows = JSON.parse(await Bun.stdin.text());
 const results = [];
-for (const {dir, file, env, ref, value, template} of rows) {
-  const group = {files:[{path:file, isTemplate:template, vars:[{key:"KEY_NAME", value}]}]};
-  const refs = new Map([["KEY_NAME",{value:"SYNTHETIC_42",ref}]]);
+for (const {dir, file, env, ref, value, template, fields} of rows) {
+  const entries = fields ?? [{key:"KEY_NAME",value,ref}];
+  const group = {files:[{path:file, isTemplate:template, vars:entries.map(({key,value})=>({key,value}))}]};
+  const refs = new Map(entries.map(({key,value,ref})=>[key,{value,ref}]));
   results.push(await replaceWithReferences(dir,{groups:[group]},env,refs));
 }
 console.log(JSON.stringify(results));
@@ -45,12 +46,70 @@ def verify(helper, root, tools):
         out = subprocess.run([helper, "vault", *args], cwd=folder, env={}, capture_output=True,
                              stdin=subprocess.DEVNULL, timeout=10)
         assert out.returncode == (0 if success else 1)
-        for value in ("KEY_NAME", "SYNTHETIC", "Demo Vault", "op://", str(root)):
+        for value in ("KEY_NAME", "EXTRA_KEY", "SYNTHETIC", "Demo Vault", "op://", str(root)):
             assert value.encode() not in out.stdout + out.stderr
         if not success:
             assert not out.stdout
             return
         return json.loads(out.stdout)
+
+    batch = root / "batch"
+    batch.mkdir(mode=0o700)
+    names = ["KEY_NAME"] + [f"EXTRA_KEY_{i}" for i in range(1, 9)]
+    config = dict(project="demo", vault="Demo Vault", providers={
+        "Test Provider": dict(fields=names + ["MISSING"]), "Other": dict(fields=["UNRELATED"])})
+    (batch / "shipkey.json").write_text(json.dumps(config))
+    file = batch / ".env.dev"
+    contents = "".join(f"{key}='SYNTHETIC_{i}'\n" for i, key in enumerate(names)) + "UNRELATED=local\n"
+    file.write_text(contents)
+    file.chmod(0o600)
+    prefix = ["reference-plan", "dev", "KEY_NAME", file.name]
+    for n in range(2, 9):
+        args = [*prefix, "--also", *reversed(names[1:n])]
+        result = run(batch, args, True)
+        assert result == dict(lines=[1, *range(n, 1, -1)], selected=n, otherLiterals=10 - n,
+                              changed=False, vaultChecked=False, sharedFile=False)
+    for extra in ([], ["KEY_NAME"], ["key_name"], ["MISSING"], ["UNRELATED"],
+                  [names[1], names[1]], names[1:], [names[1], "--also", names[2]]):
+        run(batch, [*prefix, "--also", *extra], False)
+    run(batch, [*prefix, names[1]], False)
+    assert file.read_text() == contents
+    for value in ("", "$EXPAND", "op://demo/foo/bar", "a b", "x\nextra_key_1=b"):
+        bad = contents.replace("'SYNTHETIC_1'", value)
+        file.write_text(bad)
+        run(batch, [*prefix, "--also", names[1]], False)
+        assert file.read_text() == bad
+    assert len(list(batch.iterdir())) == 2
+    print("Verified 2 to 8 fields per private reference plan and rejected 14 invalid selections or inputs.")
+
+    # Compare canonical assignments separately from CRLF/comment preservation.
+    groups = []
+    for n in range(2, 9):
+        folder = root / f"fields-{n}"
+        folder.mkdir(mode=0o700)
+        selected = dict(config, providers={"Test Provider": dict(fields=names[:n])})
+        (folder / "shipkey.json").write_text(json.dumps(selected))
+        path = folder / file.name
+        fields = [dict(key=k, value=f"SYNTHETIC_{i}", ref=f"op://Demo Vault/Test Provider/demo-dev/{k}")
+                  for i, k in enumerate(names[:n])]
+        path.write_text("".join(f"{f['key']}={f['value']}\n" for f in fields))
+        path.chmod(0o600)
+        plan = run(folder, [*prefix, "--also", *names[1:n]], True)
+        assert plan["lines"] == list(range(1, n + 1)) and plan["otherLiterals"] == 0
+        groups.append(dict(dir=str(folder), file=file.name, env="dev", template=False, fields=fields))
+    if tools:
+        assert upstream(*tools, groups) == [[file.name]] * len(groups)
+    for group in groups:
+        path = Path(group["dir"]) / file.name
+        expected = "".join(f"{f['key']}={f['ref']}\n" for f in group["fields"])
+        if not tools:
+            path.write_text(expected)
+        assert path.read_text() == expected
+        result = run(path.parent, ["inspect", "dev", file.name], True)
+        assert result["matchedReferences"] == len(group["fields"])
+        assert not result["vaultAccessed"] and not result["valuesVerified"]
+    if tools:
+        print("Compared 7 multi-field reference groups (35 assignments) with ShipKey 5f0f7d6.")
 
     rows = []
     allowed = []

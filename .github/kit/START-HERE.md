@@ -123,7 +123,7 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 多字段或多分区的专用测试条目见 source/docs/op-fields.md。op-add-field 和 op-update-field 读取并提交整个条目，需明确列出要保留的其他环境。仅在已获准读取和写入全部分区时使用虚构值验收。
 
-在 source/docs/reference.md 中先试用本地 reference-plan。op-reference 和 op-undo-reference 仅限 Mac 上的专用单字段测试条目，需读取整个条目和交换本地文件。项目外恢复目录会保留明文原件，不要分享或提交。
+在 source/docs/reference.md 中先试用本地 reference-plan。op-reference 和 op-undo-reference 仅限 Mac 上的专用测试条目。可在命令末尾加 --also FIELD... 选择同一文件和条目的其他字段，共 1 至 8 个。需读取整个条目和交换本地文件。项目外恢复目录会保留明文原件，不要分享或提交。
 
 需要比较多份 .env 或 .dev.vars 时，按 source/docs/push.md 使用虚构示例试跑 push-plan、push-stage 和 push-check。遇到冲突会停止生成。原始配置保留在本地，检查成功也不代表远端值已保存。
 

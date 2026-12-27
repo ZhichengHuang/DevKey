@@ -1,4 +1,4 @@
-//! Compare one dedicated item with an existing literal. Exchange the original
+//! Compare one dedicated item with selected local literals. Exchange the original
 //! and the replacement on one volume. Never edit the vault or reconstruct a
 //! secret from a vault response. Undo exchanges the exact original back.
 use super::*;
@@ -12,12 +12,13 @@ use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
-const FAILED: &str = "Reference migration stopped. Check the private files, recovery directory, account, single-field item and confirmations. Inspect both files before retrying.";
+const FAILED: &str = "Reference migration stopped. Check the private files, recovery directory, account, dedicated item and confirmations. Inspect both files before retrying.";
 const INVALID: &str = "Reference migration not verified.";
 struct Operation<'a> {
     undo: bool,
     env: &'a str,
     target: &'a Target<'a>,
+    selected: &'a [&'a str],
     id: &'a str,
     config: &'a Value,
     paths: Locations<'a>,
@@ -41,7 +42,9 @@ impl Operation<'_> {
         } else {
             read(&p.project, p.file)?
         };
-        let change = reference::prepare(self.config, self.env, t.field, &original)?;
+        let selected = self.selected;
+        ensure!(selected.first() == Some(&t.field), INVALID);
+        let change = reference::prepare(self.config, self.env, selected, &original)?;
         let (local, backup) = if undo {
             (&change.output, &original)
         } else {
@@ -61,14 +64,20 @@ impl Operation<'_> {
         let suffix = &id[20..];
         // This private integrity marker is not a signature or protection from
         // another process running as the same user. Never print it.
+        // Preserve the v1 encoding for pre-existing single-field backups.
+        let (domain, binding) = if selected.len() == 1 {
+            ("devkey.reference.v1", json!(t.field))
+        } else {
+            ("devkey.reference.batch.v1", json!(selected))
+        };
         let mut h = Sha256::new();
         h.update(serde_json::to_vec(&json!([
-            "devkey.reference.v1",
+            domain,
             inode(&p.project)?,
             inode(&p.recovery)?,
             p.file,
             self.env,
-            t.field,
+            binding,
             t.account,
             t.vault_id,
             id,
@@ -84,32 +93,56 @@ impl Operation<'_> {
         }
         let action = if undo { "RESTORE" } else { "REFERENCE" };
         let review = format!("REVIEW {suffix} {version}");
+        let details = selected
+            .iter()
+            .zip(&change.assignments)
+            .map(|(field, a)| format!("{field} line {}", a.line))
+            .collect::<Vec<_>>()
+            .join(", ");
         let answer = prompt(&format!(
-            "1Password account {}\nVault {} ({})\nAPI Credential {} ({id}), version {version}\nSection {} / field {}\n{action} {} line {}. Recovery directory {}\nRead this WHOLE dedicated item twice for local equality checks. No vault edits. Type {review} (hidden): ",
+            "1Password account {}\nVault {} ({})\nAPI Credential {} ({id}), version {version}\nSection {} / {details}\n{action} {}. Recovery directory {}\nRead this WHOLE dedicated item twice for local equality checks. No vault edits. Type {review} (hidden): ",
             t.account,
             t.vault,
             t.vault_id,
             t.item,
             t.section,
-            t.field,
             p.file,
-            change.line,
             p.recovery_path.display()
         ))?;
         ensure!(answer.as_slice() == review.as_bytes(), INVALID);
         current()?;
-        let (item, index) = snapshot(cli, t, id, &identity)?;
-        ensure!(
-            item.fields[index]
-                .value
-                .as_ref()
-                .context(INVALID)?
-                .0
-                .as_bytes()
-                == &original[change.literal.clone()],
-            INVALID
-        );
-        let token = format!("{action} {} {suffix} {version}", t.field);
+        let checked_item = || -> Result<Template> {
+            let item = read_template(cli, t, id, &identity)?;
+            if selected.len() == 1 {
+                item.index(t, id, version)?;
+            } else {
+                let scope = fields::Scope::comparison(self.config, t, self.env, &[])?;
+                let (_, count) = scope.inspect(&item, t, id, version)?;
+                ensure!(count == selected.len(), INVALID);
+            }
+            // Scope rejects duplicate labels and undeclared sections. Do not
+            // trust the field order or accept a notes field as a match.
+            for (&name, assignment) in selected.iter().zip(&change.assignments) {
+                let secret = item
+                    .fields
+                    .iter()
+                    .find(|f| f.kind == "CONCEALED" && f.label == name)
+                    .and_then(|f| f.value.as_ref())
+                    .context(INVALID)?;
+                ensure!(
+                    secret.0.as_bytes() == &original[assignment.literal.clone()],
+                    INVALID
+                );
+            }
+            Ok(item)
+        };
+        let item = checked_item()?;
+        let subject = if selected.len() == 1 {
+            t.field.to_owned()
+        } else {
+            format!("{} FIELDS", selected.len())
+        };
+        let token = format!("{action} {subject} {suffix} {version}");
         let warning = if undo {
             "Restore the original plaintext file to the project."
         } else {
@@ -123,21 +156,26 @@ impl Operation<'_> {
         p.project.try_lock()?;
         p.recovery.try_lock()?;
         current()?;
-        let (last, _) = snapshot(cli, t, id, &identity)?;
+        let last = checked_item()?;
         ensure!(last == item, INVALID);
         current()?;
         p.exchange(undo, local, backup, &seal, unchanged)?;
         Ok(
-            json!({"localFileChanged":true,"restored":undo,"line":change.line,"otherLiterals":change.other_literals,
-            "version":version,"vaultChanged":false,"valueMatched":true}),
+            change.report(json!({"localFileChanged":true,"restored":undo,
+            "version":version,"vaultChanged":false,"valueMatched":true})),
         )
     }
 }
 
 #[cfg(target_os = "macos")]
-pub(in crate::scan::project::vault) fn run(undo: bool, args: [&str; 7]) -> Result<()> {
+pub(in crate::scan::project::vault) fn run(
+    undo: bool,
+    args: [&str; 7],
+    extra: &[String],
+) -> Result<()> {
     let [env, field, file, account, vault, id, recovery] = args;
     let perform = || -> Result<Value> {
+        let selected = reference::selection(field, extra)?;
         let (config, backend) = active()?;
         let target = Target::from_config(&config, backend, env, field, account, vault)?;
         ensure!(valid_id(id), INVALID);
@@ -147,6 +185,7 @@ pub(in crate::scan::project::vault) fn run(undo: bool, args: [&str; 7]) -> Resul
             undo,
             env,
             target: &target,
+            selected: &selected,
             id,
             config: &config,
             paths,
@@ -165,7 +204,7 @@ pub(in crate::scan::project::vault) fn run(undo: bool, args: [&str; 7]) -> Resul
 
 #[cfg(test)]
 mod checks {
-    use super::super::tests::{Fake, ID, OLD, target};
+    use super::super::tests::{Fake, ID, target};
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, symlink};
 
@@ -180,6 +219,7 @@ mod checks {
         project: PathBuf,
         recovery: PathBuf,
         config: Value,
+        selected: Vec<&'static str>,
     }
     impl Drop for Lab {
         fn drop(&mut self) {
@@ -199,6 +239,7 @@ mod checks {
                 path,
                 project,
                 recovery,
+                selected: vec!["KEY_NAME"],
                 config: json!({"project":"demo","vault":"Demo Vault","providers":{"Test Provider":{"fields":["KEY_NAME"]}}}),
             }
         }
@@ -215,6 +256,7 @@ mod checks {
                 undo,
                 env: "dev",
                 target: &t,
+                selected: &self.selected,
                 id: ID,
                 config: &self.config,
                 paths,
@@ -224,7 +266,10 @@ mod checks {
                 fake,
                 || true,
                 |s| {
-                    assert!(!s.contains(OLD));
+                    assert!(!s.contains("SYNTHETIC"));
+                    if n == 0 && self.selected.len() == 3 {
+                        assert!(s.contains("KEY_NAME line 2, THIRD line 3, PEER line 1"));
+                    }
                     on_prompt(n);
                     let answer = answers[n];
                     n += 1;
@@ -238,6 +283,99 @@ mod checks {
             assert_eq!(fs::read(self.project.join(SOURCE)).unwrap(), ORIGINAL);
             assert_eq!(fs::read_dir(&self.recovery).unwrap().count(), 0);
         }
+    }
+
+    const BATCH: &[u8] = b"\xef\xbb\xbfPEER=\"SYNTHETIC_PEER\" # kept\r\nexport KEY_NAME='SYNTHETIC_OLD_42'\r\nTHIRD=SYNTHETIC_THIRD\r\nREST=local";
+    const FORWARD: [&str; 2] = ["REVIEW dddddd 7", "REFERENCE 3 FIELDS dddddd 7"];
+    const UNDO: [&str; 2] = ["REVIEW dddddd 7", "RESTORE 3 FIELDS dddddd 7"];
+
+    fn batch() -> Lab {
+        let mut lab = Lab::new();
+        lab.selected.extend(["THIRD", "PEER"]);
+        lab.config["providers"]["Test Provider"]["fields"] =
+            json!(["KEY_NAME", "PEER", "THIRD", "UNSELECTED"]);
+        fs::write(lab.project.join(SOURCE), BATCH).unwrap();
+        lab
+    }
+
+    #[test]
+    fn op_reference_batch_one_exchange_rechecks_all_fields_and_binds_undo_order() {
+        let mut lab = batch();
+        let fake = Fake {
+            mode: "reference-all",
+            ..Default::default()
+        };
+        let file = lab.project.join(SOURCE);
+        let inode = fs::metadata(&file).unwrap().ino();
+        let result = lab.perform(&fake, FORWARD, false, |_| {}).unwrap();
+        assert_eq!(
+            result,
+            json!({"selected":3,"lines":[2,3,1],"otherLiterals":1,"localFileChanged":true,
+            "restored":false,"version":7,"vaultChanged":false,"valueMatched":true})
+        );
+        let rewritten = b"\xef\xbb\xbfPEER=\"op://Demo Vault/Test Provider/demo-dev/PEER\" # kept\r\nexport KEY_NAME=\"op://Demo Vault/Test Provider/demo-dev/KEY_NAME\"\r\nTHIRD=\"op://Demo Vault/Test Provider/demo-dev/THIRD\"\r\nREST=local";
+        assert_eq!(fs::read(&file).unwrap(), rewritten);
+        assert_eq!(fs::read(lab.recovery.join(COPY)).unwrap(), BATCH);
+        assert_eq!(fake.reads.get(), 2);
+        lab.selected.swap(1, 2);
+        assert!(lab.perform(&fake, UNDO, true, |_| panic!()).is_err());
+        lab.selected.swap(1, 2);
+        let stale = Fake {
+            mode: "reference-stale",
+            ..Default::default()
+        };
+        assert!(lab.perform(&stale, UNDO, true, |_| {}).is_err());
+        assert_eq!(fs::read(&file).unwrap(), rewritten);
+        assert_eq!(fs::read(lab.recovery.join(COPY)).unwrap(), BATCH);
+        assert_eq!(
+            lab.perform(&fake, UNDO, true, |_| {}).unwrap()["restored"],
+            true
+        );
+        assert_eq!(fs::read(&file).unwrap(), BATCH);
+        assert_eq!(fs::metadata(&file).unwrap().ino(), inode);
+        assert_eq!(fs::read(lab.recovery.join(COPY)).unwrap(), rewritten);
+        assert_eq!(fake.reads.get(), 4);
+    }
+
+    #[test]
+    fn op_reference_batch_rejects_partial_matches_extras_stale_or_wrong_consent() {
+        let mut lab = batch();
+        for (mode, answers, reads) in [
+            ("reference-wrong", FORWARD, 1),
+            ("reference-stale", FORWARD, 2),
+            ("reference-missing", FORWARD, 1),
+            ("reference-other", FORWARD, 1),
+            ("reference-duplicate", FORWARD, 1),
+            ("reference-peer", FORWARD, 1),
+            ("reference-all", ANSWERS, 1),
+            ("reference-all", UNDO, 1),
+        ] {
+            let fake = Fake {
+                mode,
+                ..Default::default()
+            };
+            assert!(lab.perform(&fake, answers, false, |_| {}).is_err());
+            assert_eq!(fake.reads.get(), reads);
+            assert_eq!(fs::read(lab.project.join(SOURCE)).unwrap(), BATCH);
+            assert_eq!(fs::read_dir(&lab.recovery).unwrap().count(), 0);
+        }
+        lab.selected.pop();
+        let fake = Fake {
+            mode: "reference-all",
+            ..Default::default()
+        };
+        assert!(
+            lab.perform(
+                &fake,
+                ["REVIEW dddddd 7", "REFERENCE 2 FIELDS dddddd 7"],
+                false,
+                |n| assert_eq!(n, 0)
+            )
+            .is_err()
+        );
+        assert_eq!(fake.reads.get(), 1);
+        assert_eq!(fs::read(lab.project.join(SOURCE)).unwrap(), BATCH);
+        assert_eq!(fs::read_dir(&lab.recovery).unwrap().count(), 0);
     }
 
     #[test]

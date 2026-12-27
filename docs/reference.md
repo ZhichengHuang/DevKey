@@ -1,6 +1,6 @@
-# 把一个本地赋值换成 1Password 引用
+# 把本地赋值换成 1Password 引用
 
-适用于本机已经有一个值相同的 1Password 专用测试条目，想让项目改用引用的场景。DevKey 只处理指定文件中指定字段的一处赋值。它不会把本地值上传到库，不会创建、覆盖或归档条目。两条执行命令都要访问真实账号、读取整个指定条目并改动本地文件。只在可信的隔离项目里使用虚构值验收。
+适用于本机已经有一个值相同的 1Password 专用测试条目，想让项目改用引用的场景。每次处理一个文件、一个条目和 1 至 8 个字段，每个字段只能有一处赋值。它不会把本地值上传到库，不会创建、覆盖或归档条目。两条执行命令都要访问真实账号、读取整个指定条目并改动本地文件。只在可信的隔离项目里使用虚构值验收。
 
 **迁移后原文件仍以明文保存在恢复目录。** 操作不会清除磁盘、备份或 Git 历史中的值。恢复目录必须在项目之外，位于同一个支持原子交换的本地卷上。使用当前用户独占的 0700 空目录和绝对路径，路径需可打印 ASCII。不使用共享、同步、临时自动清理或受版本控制的目录。请核实父目录和 ACL。命令行中的字段名、文件名、账号标识和路径会出现在进程参数或终端历史中。不要把密码或密钥放入参数。
 
@@ -27,7 +27,7 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 - 只替换目标值及其外层引号。保留 export、缩进、行尾注释、其他行、换行形式和文件末尾是否有换行。新引用用双引号包裹，测试样例对应 `op://Demo Vault/Test Provider/demo-dev/KEY_NAME`。这与 ShipKey 直接重写整条赋值的格式有差异。
 - 不要把预检通过当作已核实条目或完成迁移。Bitwarden 不支持相同的内联引用，请用[字段清单](vault.md)。
 
-## 在 Mac 验证一次迁移
+## 在 Mac 验证单字段迁移
 
 先完成[专用单字段测试条目准备](op-create.md#先检查再单独决定是否写入)，保留字段值 SYNTHETIC_123。在该测试项目目录运行下方命令。测试配置可以列出其他字段，但库中这个条目必须符合[专用单字段格式](op-replace.md)。核实已签名的 /usr/local/bin/op 和账号、库、条目 ID。检查磁盘空间，停止编辑器自动保存、构建、同步和其他写入。使用普通用户的本机交互终端，不能通过 MCP、sudo、重定向或管道执行。
 
@@ -69,9 +69,45 @@ printf '%s\n' "$recovery"
 
 若失败或意外中断，**不要自动重试，也不要删除恢复目录**。关闭所有写入，在本机私下核对两个文件、条目版本和项目配置。交换前后都可能有文件留在恢复目录中。DevKey.check 只能发现常见改动，不能防止同一用户恶意伪造。若已轮换密钥、恢复目录丢失或文件被编辑，停止自动回滚并单独核实当前有效值。确定不再需要回滚后，按自己的安全留存策略处置明文备份。
 
+## 一次迁移多个字段
+
+在三个命令末尾使用同一组 `--also FIELD ...` 参数。主字段和附加字段合计最多 8 个。每个字段必须映射到同一个条目的同一个环境分区。预检会检查本地配置和文件，不知道库中还有哪些字段。实际交换要求该条目只包含这一个分区，选中**全部**隐藏字段，每个字段与本地原值逐字节相等。允许一个空的备注字段。不支持跨文件、跨条目或只迁移部分库字段。
+
+以下离线示例使用虚构值，特意让参数顺序和文件顺序不同。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -euC
+  umask 077
+  cd "$(mktemp -d)"
+  printf '%s\n' '{"project":"demo","vault":"Demo Vault","providers":{"Test Provider":{"fields":["KEY_NAME","PEER"]}}}' > shipkey.json
+  printf '%s\n' 'PEER=SYNTHETIC_PEER' '# example' 'KEY_NAME=SYNTHETIC_123' > .env.development.local
+  "$helper" vault reference-plan dev KEY_NAME .env.development.local --also PEER
+)
+```
+
+预期 selected 为 2，lines 为 [3,1]，依照命令中字段的顺序返回。otherLiterals 为 0，changed 和 vaultChecked 为 false。单字段命令仍返回 line，旧版单字段恢复标记仍适用。
+
+要在 Mac 上实测，在另一个已审查的隔离项目准备同样的配置与文件，以及[同值的多字段测试条目](op-push.md)。按上述步骤核实账号、条目和版本，停止其他写入，单独建立新的同卷恢复目录。**仅在同意读取整个条目并将明文原件移到恢复目录时**执行下面一条命令。
+
+```sh
+"$helper" vault op-reference dev KEY_NAME .env.development.local "${account:?}" "${vault_id:?}" "${item_id:?}" "${recovery:?}" --also PEER
+```
+
+先核对终端逐个显示的字段名、行号和目的条目，再按提示确认 REVIEW。第一次比对通过后，第二次确认语包含 REFERENCE、字段数量、FIELDS、条目 ID 末尾六位和版本。第二次读取也必须完全匹配，才进行一次文件交换。成功时检查 lines、selected、localFileChanged 和 vaultChanged。不要将确认语放进脚本。
+
+需要回滚时，确认所有原值仍可使用，并保留相同的字段顺序。以下命令会把所有原始明文一起放回项目，需按提示分别确认 REVIEW 和 RESTORE。
+
+```sh
+"$helper" vault op-undo-reference dev KEY_NAME .env.development.local "${account:?}" "${vault_id:?}" "${item_id:?}" "${recovery:?}" --also PEER
+```
+
+恢复校验同时绑定字段及顺序、目录、配置、账号、条目版本和交换前后的文件内容。更改顺序即使会生成相同的文件也会中止。失败时遵循上面的中断处理步骤。
+
 ## 验证范围
 
-[上游对照](../checks/reference.py)在临时项目调用 [ShipKey 5f0f7d6 的 replaceWithReferences](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/push.ts)，比较 216 组文件选择。144 组适用样本通过本地预检并由 DevKey 识别上游生成的引用，72 组其他环境和模板均排除。对照使用虚构的已入库信息，未测试真实上传。默认 CI 用固定样本复查。
+[上游对照](../checks/reference.py)在临时项目调用 [ShipKey 5f0f7d6 的 replaceWithReferences](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/commands/push.ts)，比较 216 组文件选择。144 组适用样本通过本地预检并由 DevKey 识别上游生成的引用，72 组其他环境和模板均排除。对照使用虚构的已入库信息，未测试真实上传。默认 CI 用固定样本复查。多字段另与同版上游对照 7 组共 35 个赋值，覆盖每组 2 至 8 个字段，核对引用路径、文件范围和标识位置。DevKey 生成的值带双引号。14 组拒绝用例、三字段文件交换与回退由 DevKey 单独验证。
 
 [文件交换测试](../devkey/src/scan/project/vault/op/replace/migration.rs)使用模拟客户端和真实临时文件，覆盖精确撤销、版本变化、冲突、取消和恢复文件变化。[终端测试](../checks/op-terminal.py)只使用无效 ID，验证重定向和非交互拒绝。仍需在已登录的 Mac 上以专用测试条目验证官方 CLI 回包、文件系统、实际解析及中断恢复。
 

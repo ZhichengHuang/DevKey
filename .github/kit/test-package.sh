@@ -855,8 +855,11 @@ PYTHON
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   for check in reference_plan_is_private_scope_bound_and_never_invokes_a_vault \
+      scan::project::vault::reference::tests::reference_batch_matches_all_seven_shipkey_groups_with_quoted_values \
       scan::project::vault::reference::tests::reference_preserves_all_other_bytes_and_borrows_only_the_literal \
       scan::project::vault::reference::tests::reference_rejects_ambiguous_literals_references_and_duplicate_keys \
+      scan::project::vault::op::replace::migration::checks::op_reference_batch_one_exchange_rechecks_all_fields_and_binds_undo_order \
+      scan::project::vault::op::replace::migration::checks::op_reference_batch_rejects_partial_matches_extras_stale_or_wrong_consent \
       scan::project::vault::op::replace::migration::checks::op_reference_exact_swap_and_undo_preserve_original_inode_without_vault_writes \
       scan::project::vault::op::replace::migration::checks::op_reference_refuses_stale_item_mismatched_secret_and_cancelled_confirmations \
       scan::project::vault::op::replace::migration::checks::op_reference_refuses_changes_during_confirmation_and_after_migration \

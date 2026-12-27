@@ -14,6 +14,7 @@ def verify(helper, project):
     config.write_bytes(sample)
     # Always invalid: the all-terminal case must stop before client discovery.
     migration = ("op-reference", "op-undo-reference")
+    multi = tuple(name + "-batch" for name in migration)
     fields = ("op-add-field", "op-update-field")
     rotations = ("start-rotation", "record-rotation")
     bw_create = ("bw-create", "bw-recover")
@@ -23,7 +24,10 @@ def verify(helper, project):
     op_new = ("op-create-many", "op-verify-create")
     op_many = ("op-push-many", "op-verify-many")
     bw_many = ("bw-push-many", "bw-verify-many")
-    for action in (*op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "sync-worker-record", "sync-github-record", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *fields):
+    for action in (*op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "sync-worker-record", "sync-github-record", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *multi, *fields):
+        batch_reference = action in multi
+        if batch_reference:
+            action = action.removesuffix("-batch")
         extra = ["invalid"] if action in ("op-replace", "op-ledger-status") else []
         if action in bw_create or action in bw_edit:
             extra = ["invalid"] * (2 if action in bw_edit else 1)
@@ -31,6 +35,8 @@ def verify(helper, project):
             extra = ["invalid", "--preserve", "staging"]
         if action in migration:
             extra = ["invalid", str(project)]
+            if batch_reference:
+                extra.extend(["--also", "PEER"])
         source = [".env.dev"] if action in migration else []
         args = [action, "dev", "KEY_NAME", *source, "invalid", "invalid", *extra]
         if action == "op-ledger-many":
@@ -158,6 +164,7 @@ if __name__ == "__main__":
     print("Verified 14 partial terminal refusals and two invalid scopes for op-list.")
     print("Verified 21 partial terminal refusals and three invalid-scope refusals without an account.")
     print("Verified 14 partial terminal refusals and two invalid-scope refusals for reference migration.")
+    print("Verified 14 partial terminal refusals and two invalid scopes for multi-field references.")
     print("Verified 14 partial terminal refusals and two invalid-scope refusals for multi-field edits.")
     print("Verified seven partial terminal refusals and one invalid scope for GitHub sync.")
     print("Verified seven partial terminal refusals and one invalid scope for Worker sync.")

@@ -1,14 +1,19 @@
-//! One selected assignment. Use the same borrowed parser as scan and
+//! One dedicated item, one or more assignments. Use the same borrowed parser as scan and
 //! push-plan. Preserve all bytes except the value token and its quotes.
 use super::*;
 use std::ops::Range;
 
-pub(super) const INVALID: &str = "Cannot plan one reference. Check the active 1Password mapping, selected environment, field, unique assignments, literal syntax and private 0600 file.";
+pub(super) const INVALID: &str = "Cannot plan references. Check the active 1Password mapping, selected environment, field, unique assignments, literal syntax and private 0600 file.";
+
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+pub(super) struct Assignment {
+    pub line: usize,
+    pub literal: Range<usize>,
+}
 
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub(super) struct Change {
-    pub line: usize,
-    pub literal: Range<usize>,
+    pub assignments: Vec<Assignment>,
     pub output: Zeroizing<Vec<u8>>,
     pub other_literals: usize,
 }
@@ -25,30 +30,18 @@ pub(super) fn scoped(env: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn prepare(config: &Value, env: &str, field: &str, source: &[u8]) -> Result<Change> {
-    ensure!(Backend::read(config)? == Backend::Op, INVALID);
-    let plan = plan(config, Backend::Op, env)?;
-    let item = plan.assignments.get(field).context(INVALID)?;
-    let project = config["project"].as_str().context(INVALID)?;
-    let vault = config["vault"].as_str().context(INVALID)?;
-    let reference = format!("op://{vault}/{item}/{project}-{env}/{field}");
-    let mut selected = None;
-    let mut unique = BTreeSet::new();
-    let mut ambiguous = false;
-    let mut other_literals = 0;
-    let (rows, keys) = parse_with(source, |line, name, value| {
-        if !unique.insert(name.to_ascii_lowercase()) {
-            ambiguous = true;
-        }
-        if name == field {
-            selected = Some((line, value));
-        } else if classify(value) == Kind::Literal {
-            other_literals += 1;
-        }
-    })
-    .map_err(|_| anyhow::anyhow!(INVALID))?;
-    ensure!(!ambiguous && rows.len() == keys.len(), INVALID);
-    let (line, value) = selected.context(INVALID)?;
+pub(super) fn selection<'a>(field: &'a str, extra: &'a [String]) -> Result<Vec<&'a str>> {
+    let rest = match extra {
+        [] => &[][..],
+        [flag, rest @ ..] if flag == "--also" && (1..8).contains(&rest.len()) => rest,
+        _ => bail!(INVALID),
+    };
+    Ok(std::iter::once(field)
+        .chain(rest.iter().map(String::as_str))
+        .collect())
+}
+
+fn literal_range(source: &[u8], value: &str) -> Result<Range<usize>> {
     // No expansion, escapes, multiline content, adjacent comments or
     // pre-existing references. Only compare unambiguous literal bytes.
     ensure!(
@@ -65,51 +58,125 @@ pub(super) fn prepare(config: &Value, env: &str, field: &str, source: &[u8]) -> 
     let start = (value.as_ptr() as usize)
         .checked_sub(source.as_ptr() as usize)
         .context(INVALID)?;
-    let end = start + value.len();
-    let literal = start..end;
+    let literal = start..start + value.len();
     ensure!(
-        source.get(literal.clone()) == Some(value.as_bytes()),
+        start > 0 && source.get(literal.clone()) == Some(value.as_bytes()),
         INVALID
     );
-    let quoted = matches!(source.get(start - 1), Some(b'\'' | b'"'));
-    let left = start - usize::from(quoted);
-    let right = end + usize::from(quoted);
-    let mut output = Zeroizing::new(Vec::with_capacity(source.len() + reference.len() + 2));
-    output.extend_from_slice(&source[..left]);
-    write!(&mut *output, "\"{reference}\"")?;
-    output.extend_from_slice(&source[right..]);
-    ensure!(output.len() <= LIMIT, INVALID);
-    let mut found = false;
-    let (_, new_keys) = parse_with(&output, |n, k, v| {
-        if n == line && k == field && v == reference {
-            found = true;
+    Ok(literal)
+}
+
+pub(super) fn prepare(config: &Value, env: &str, fields: &[&str], source: &[u8]) -> Result<Change> {
+    ensure!(
+        Backend::read(config)? == Backend::Op && (1..=8).contains(&fields.len()),
+        INVALID
+    );
+    let plan = plan(config, Backend::Op, env)?;
+    let item = plan.assignments.get(fields[0]).context(INVALID)?;
+    let project = config["project"].as_str().context(INVALID)?;
+    let vault = config["vault"].as_str().context(INVALID)?;
+    let mut names = BTreeSet::new();
+    let mut references = BTreeMap::new();
+    for &field in fields {
+        ensure!(
+            names.insert(field.to_ascii_lowercase()) && plan.assignments.get(field) == Some(item),
+            INVALID
+        );
+        references.insert(
+            field,
+            format!("op://{vault}/{item}/{project}-{env}/{field}"),
+        );
+    }
+    let mut matches = BTreeMap::new();
+    let mut unique = BTreeSet::new();
+    let mut ambiguous = false;
+    let mut other_literals = 0;
+    let (rows, keys) = parse_with(source, |line, name, value| {
+        if !unique.insert(name.to_ascii_lowercase()) {
+            ambiguous = true;
+        }
+        if references.contains_key(name) {
+            matches.insert(name, (line, value));
+        } else if classify(value) == Kind::Literal {
+            other_literals += 1;
         }
     })
     .map_err(|_| anyhow::anyhow!(INVALID))?;
-    ensure!(found && new_keys == keys, INVALID);
+    ensure!(!ambiguous && rows.len() == keys.len(), INVALID);
+
+    // Keep review and undo in caller order, but splice only from the original
+    // buffer in file order. Never construct partially migrated plaintext files.
+    let mut assignments = Vec::new();
+    let mut edits = Vec::new();
+    let mut capacity = source.len();
+    for &field in fields {
+        let (line, value) = matches.remove(field).context(INVALID)?;
+        let literal = literal_range(source, value)?;
+        let quote = usize::from(matches!(source.get(literal.start - 1), Some(b'\'' | b'"')));
+        let reference = &references[field];
+        edits.push((literal.start - quote, literal.end + quote, reference));
+        capacity += reference.len() + 2;
+        assignments.push(Assignment { line, literal });
+    }
+    edits.sort_unstable_by_key(|edit| edit.0);
+    let mut output = Zeroizing::new(Vec::with_capacity(capacity));
+    let mut cursor = 0;
+    for (left, right, reference) in edits {
+        output.extend_from_slice(source.get(cursor..left).context(INVALID)?);
+        write!(&mut *output, "\"{reference}\"")?;
+        cursor = right;
+    }
+    output.extend_from_slice(source.get(cursor..).context(INVALID)?);
+    ensure!(output.len() <= LIMIT, INVALID);
+    let mut found = BTreeSet::new();
+    let (_, new_keys) = parse_with(&output, |n, k, v| {
+        if references.get(k).is_some_and(|r| r == v) {
+            found.insert((n, k));
+        }
+    })
+    .map_err(|_| anyhow::anyhow!(INVALID))?;
+    ensure!(
+        new_keys == keys
+            && assignments
+                .iter()
+                .zip(fields)
+                .all(|(a, &k)| found.contains(&(a.line, k))),
+        INVALID
+    );
     Ok(Change {
-        line,
-        literal,
+        assignments,
         output,
         other_literals,
     })
 }
 
-pub(super) fn review(env: &str, field: &str, file: &str) -> Result<()> {
+impl Change {
+    pub(super) fn report(&self, mut result: Value) -> Value {
+        result["otherLiterals"] = json!(self.other_literals);
+        if let [one] = self.assignments.as_slice() {
+            result["line"] = json!(one.line);
+        } else {
+            result["selected"] = json!(self.assignments.len());
+            result["lines"] = json!(self.assignments.iter().map(|a| a.line).collect::<Vec<_>>());
+        }
+        result
+    }
+}
+
+pub(super) fn review(env: &str, fields: &[&str], file: &str) -> Result<()> {
     let check = || -> Result<Value> {
         scoped(env, file)?;
         let (config, _) = active()?;
         let source = load(file)?;
         ensure!(source.mode == 0o600, INVALID);
-        let change = prepare(&config, env, field, &source.bytes)?;
+        let change = prepare(&config, env, fields, &source.bytes)?;
         let current = load(file)?;
         ensure!(
             current.mode == 0o600 && current.bytes == source.bytes && active()?.0 == config,
             INVALID
         );
         Ok(
-            json!({"line":change.line,"otherLiterals":change.other_literals,
-            "changed":false,"vaultChecked":false,"sharedFile":push::scope(file,env)?==push::Scope::Shared}),
+            change.report(json!({"changed":false,"vaultChecked":false,"sharedFile":push::scope(file,env)?==push::Scope::Shared})),
         )
     };
     println!("{}", check().map_err(|_| anyhow::anyhow!(INVALID))?);
@@ -128,10 +195,13 @@ mod tests {
             let data = format!(
                 "\u{feff}# Header\r\nX=\"a\r\nKEY_NAME=not-a-key\"\r\n  export KEY_NAME  =  {token} \t# retained\r\nY="
             );
-            let c = prepare(&config(), "dev", "KEY_NAME", data.as_bytes()).unwrap();
-            assert_eq!(c.line, 4);
+            let c = prepare(&config(), "dev", &["KEY_NAME"], data.as_bytes()).unwrap();
+            assert_eq!(c.assignments[0].line, 4);
             assert_eq!(c.other_literals, 1);
-            assert_eq!(&data.as_bytes()[c.literal], b"EXAMPLE_42");
+            assert_eq!(
+                &data.as_bytes()[c.assignments[0].literal.clone()],
+                b"EXAMPLE_42"
+            );
             assert_eq!(
                 c.output.as_slice(),
                 data.replace(token, "\"op://Demo Vault/Test Provider/demo-dev/KEY_NAME\"")
@@ -139,6 +209,33 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn reference_batch_matches_all_seven_shipkey_groups_with_quoted_values() {
+        // Same synthetic inputs and canonical reference paths as checks/reference.py.
+        let mut names = vec!["KEY_NAME".to_owned()];
+        for n in 2..=8 {
+            names.push(format!("EXTRA_KEY_{}", n - 1));
+            let mut cfg = config();
+            cfg["providers"]["Test Provider"]["fields"] = json!(names);
+            let mut source = String::new();
+            let mut expected = String::new();
+            for (i, name) in names.iter().enumerate() {
+                source.push_str(&format!("{name}=SYNTHETIC_{i}\n"));
+                expected.push_str(&format!(
+                    "{name}=\"op://Demo Vault/Test Provider/demo-dev/{name}\"\n"
+                ));
+            }
+            let fields = names.iter().map(String::as_str).collect::<Vec<_>>();
+            let change = prepare(&cfg, "dev", &fields, source.as_bytes()).unwrap();
+            assert_eq!(change.output.as_slice(), expected.as_bytes());
+            assert_eq!(change.other_literals, 0);
+            for (i, a) in change.assignments.iter().enumerate() {
+                assert_eq!(a.line, i + 1);
+                assert_eq!(&source[a.literal.clone()], format!("SYNTHETIC_{i}"));
+            }
+        }
+    }
+
     #[test]
     fn reference_rejects_ambiguous_literals_references_and_duplicate_keys() {
         for token in [
@@ -161,7 +258,7 @@ mod tests {
                 prepare(
                     &config(),
                     "dev",
-                    "KEY_NAME",
+                    &["KEY_NAME"],
                     format!("KEY_NAME={token}").as_bytes()
                 )
                 .is_err()
