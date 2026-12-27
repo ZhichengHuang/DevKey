@@ -39,7 +39,7 @@ impl Topic {
             Self::Build => [
                 (
                     "确认构建在哪台 Mac 运行",
-                    "连接实际构建机，检查运行构建的账户和首条报错。SSH 或后台服务的会话可能和桌面不同。",
+                    "连接实际构建机，检查运行构建的账户和首条报错。SSH 或后台服务的会话可能和桌面不同。已开启限时共享时，可在「连接设置」点「观察一台 Mac 锁屏」，断开屏幕共享后再复查。",
                 ),
                 (
                     "核对钥匙串提示",
@@ -120,7 +120,7 @@ pub(super) fn page(open: Signal<bool>, from_comparison: bool) -> impl IntoElemen
                     ))
                     .child(when(
                         move || from_comparison,
-                        || text("已停止观察并清空读数。5 分钟内返回可核对原来两台 Mac，请手动复查。断开屏幕共享后，可选「间隔 5 秒核对两次」。请独立核对 Screens 中的连接。"),
+                        || text("已停止观察并清空读数。5 分钟内返回可核对原先选中的 Mac，请手动复查。断开屏幕共享后，可选「间隔 5 秒核对两次」。请独立核对 Screens 中的连接。"),
                     ))
                     .child(choices)
                     .child(dynamic(move || {
@@ -140,7 +140,7 @@ pub(super) fn page(open: Signal<bool>, from_comparison: bool) -> impl IntoElemen
                         move || screens::panel(open),
                     ))
                     .child(
-                        text(if from_comparison { "返回后若选择已失效，请重新选定两台 Mac。" } else { "已配对时，返回后请手动刷新申请。" })
+                        text(if from_comparison { "返回后若选择已失效，请重新选定要核对的 Mac。" } else { "已配对时，返回后请手动刷新申请。" })
                             .text_color(move || theme().muted_foreground),
                     ),
             ),

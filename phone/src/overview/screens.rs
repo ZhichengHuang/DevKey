@@ -1,4 +1,4 @@
-//! Explicit foreground comparison of two existing encrypted inboxes.
+//! Explicit foreground checks of one or two existing encrypted inboxes.
 //! No authority to select a grant, write to a Mac or change a connection.
 use super::*;
 use crate::ScreenLockHint;
@@ -23,14 +23,37 @@ enum Mode {
 
 // In-memory only. Neither lock readings nor approval records survive the
 // transition. The offline help page and Screens receive no pairing data.
-pub(super) struct ReturnPair {
+pub(super) struct ReturnSelection {
     selection: Selection,
     start: Instant,
     wall: u64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    One,
+    Pair,
+}
+
+impl Scope {
+    fn size(self) -> usize {
+        match self {
+            Self::One => 1,
+            Self::Pair => 2,
+        }
+    }
+
+    fn available(self, view: Overview) -> bool {
+        match self {
+            Self::One => view.has_mac.get(),
+            Self::Pair => view.multiple.get(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Selection {
+    scope: Scope,
     original: Book,
     sites: Vec<Site>,
 }
@@ -97,9 +120,14 @@ async fn read_one(book: &Book, site: &Site, until: Instant) -> Reading {
         .map_or(Reading::Unavailable, |inbox| hint(book, site, inbox))
 }
 
-async fn both(book: &Book, sites: &[Site; 2], until: Instant) -> [Reading; 2] {
-    let mut a = pin!(read_one(book, &sites[0], until));
-    let mut b = pin!(read_one(book, &sites[1], until));
+async fn read_selected(book: &Book, sites: &[Site], until: Instant) -> Result<Vec<Reading>> {
+    let (left, right) = match sites {
+        [only] => return Ok(vec![read_one(book, only, until).await]),
+        [a, b] => (a, b),
+        _ => anyhow::bail!("unexpected selection"),
+    };
+    let mut a = pin!(read_one(book, left, until));
+    let mut b = pin!(read_one(book, right, until));
     let (mut first, mut second) = (None, None);
     poll_fn(|cx| {
         if first.is_none()
@@ -113,7 +141,7 @@ async fn both(book: &Book, sites: &[Site; 2], until: Instant) -> [Reading; 2] {
             second = Some(v);
         }
         match (first, second) {
-            (Some(x), Some(y)) => Poll::Ready([x, y]),
+            (Some(x), Some(y)) => Poll::Ready(Ok(vec![x, y])),
             _ => Poll::Pending,
         }
     })
@@ -125,8 +153,8 @@ impl Overview {
         self.screens.with(Option::is_some)
     }
 
-    fn choose_screens(self) {
-        if self.running.get() || self.comparing() || !self.multiple.get() {
+    fn choose_screens(self, scope: Scope) {
+        if self.running.get() || self.comparing() || !scope.available(self) {
             return;
         }
         self.clear();
@@ -141,6 +169,7 @@ impl Overview {
             return;
         }
         self.screens.set(Some(Selection {
+            scope,
             original,
             sites: Vec::new(),
         }));
@@ -157,31 +186,32 @@ impl Overview {
             }
             if let Some(index) = selection.sites.iter().position(|s| s == site) {
                 selection.sites.remove(index);
-            } else if selection.sites.len() < 2 {
+            } else if selection.sites.len() < selection.scope.size() {
                 selection.sites.push(site.clone());
             }
         })
     }
 
-    pub(crate) fn has_return_pair(self) -> bool {
-        self.return_pair.with(|p| p.is_some())
+    pub(crate) fn has_return_selection(self) -> bool {
+        self.return_selection.with(|p| p.is_some())
     }
 
     fn desktop_help(self) {
         let Some(selection) = self.screens.get() else {
             return;
         };
-        if self.help.get() || !self.running.get() || selection.sites.len() != 2 {
+        if self.help.get() || !self.running.get() || selection.sites.len() != selection.scope.size()
+        {
             return;
         }
-        if !self.current(&selection.original, None) {
+        if !selection.scope.available(self) || !self.active_book(&selection.original) {
             self.clear();
             self.message.set(CHANGED.into());
             return;
         }
         self.clear();
         let start = now();
-        self.return_pair.replace(Some(ReturnPair {
+        self.return_selection.replace(Some(ReturnSelection {
             selection,
             start,
             wall: crate::now(),
@@ -189,10 +219,10 @@ impl Overview {
         self.owner.run(move || {
             set_timeout(RETURN_LIMIT, move || {
                 if self
-                    .return_pair
+                    .return_selection
                     .with(|v| v.as_ref().is_some_and(|r| r.start == start))
                 {
-                    self.return_pair.replace(None);
+                    self.return_selection.replace(None);
                 }
             });
         });
@@ -201,18 +231,18 @@ impl Overview {
 
     // Invoked only after normal visibility and connectivity checks are
     // recomputed. Restoring a picker cannot start a network request.
-    pub(super) fn restore_pair(self) {
-        let Some(ReturnPair {
+    pub(super) fn restore_selection(self) {
+        let Some(ReturnSelection {
             selection,
             start,
             wall,
-        }) = self.return_pair.replace(None)
+        }) = self.return_selection.replace(None)
         else {
             return;
         };
         let time = now();
         let at = crate::now();
-        if !self.multiple.get()
+        if !selection.scope.available(self)
             || self.running()
             || wait::interruption().is_some()
             || time < start
@@ -236,14 +266,18 @@ impl Overview {
         let Some(selection) = self.screens.get() else {
             return;
         };
-        if self.running.get() || selection.sites.len() != 2 || !self.multiple.get() {
+        if self.running.get()
+            || selection.sites.len() != selection.scope.size()
+            || !selection.scope.available(self)
+        {
             return;
         }
-        let Ok(sites): Result<[Site; 2], _> = selection.sites.try_into() else {
-            return;
-        };
-        let book = selection.original;
-        if sites[0] == sites[1]
+        let Selection {
+            scope,
+            original: book,
+            sites,
+        } = selection;
+        if sites.windows(2).any(|w| w[0] == w[1])
             || sites
                 .iter()
                 .any(|s| !s.verified_mode() || !book.all().contains(s))
@@ -254,7 +288,7 @@ impl Overview {
         self.running.set(true);
         let task = self.owner.run(|| {
             spawn(async move {
-                let result = self.observe(book, sites, mode).await;
+                let result = self.observe(book, scope, sites, mode).await;
                 self.running.set(false);
                 self.screens.set(None);
                 self.message.set(result.unwrap_or(CHANGED).into());
@@ -263,16 +297,36 @@ impl Overview {
         self.task.replace(Some(task));
     }
 
-    async fn observe(self, book: Book, sites: [Site; 2], mode: Mode) -> Result<&'static str> {
+    async fn observe(
+        self,
+        book: Book,
+        scope: Scope,
+        sites: Vec<Site>,
+        mode: Mode,
+    ) -> Result<&'static str> {
         let start = now();
         let wall = crate::now();
         let expires = start + LIFETIME;
-        let mut seen = [false; 2];
+        let mut seen = vec![false; sites.len()];
+        let target = if scope == Scope::One {
+            "所选 Mac"
+        } else {
+            "两台 Mac"
+        };
+        let lost = if scope == Scope::One {
+            "已停止观察。无法核实所选 Mac，请检查共享、网络和原会话。"
+        } else {
+            LOST
+        };
         let mut previous = wall;
         let mut active = || -> Result<bool> {
             let at = crate::now();
             ensure!(
-                self.comparing() && self.current(&book, None) && at >= previous && now() >= start
+                self.comparing()
+                    && scope.available(self)
+                    && self.active_book(&book)
+                    && at >= previous
+                    && now() >= start
             );
             previous = at;
             Ok(now() < expires && at - wall < LIFETIME.as_secs())
@@ -282,7 +336,7 @@ impl Overview {
             Mode::Twice => 2,
             Mode::Watch => ROUNDS,
         };
-        let mut baseline: Option<[Reading; 2]> = None;
+        let mut baseline: Option<Vec<Reading>> = None;
         let mut next_deadline = expires;
         for i in 1..=rounds {
             if !active()? {
@@ -290,19 +344,19 @@ impl Overview {
             }
             let until = (now() + PER_SITE).min(next_deadline);
             if now() >= until {
-                return Ok(LOST);
+                return Ok(lost);
             }
             self.message.set(match mode {
-                Mode::Twice => format!("正在核对两台 Mac · 第 {i}/2 次"),
-                Mode::Once => "正在核对两台 Mac · 仅读取一次".into(),
-                Mode::Watch => format!("正在读取两台 Mac · 第 {i}/{ROUNDS} 次"),
+                Mode::Twice => format!("正在核对{target} · 第 {i}/2 次"),
+                Mode::Once => format!("正在核对{target} · 仅读取一次"),
+                Mode::Watch => format!("正在读取{target} · 第 {i}/{ROUNDS} 次"),
             });
-            let pair = both(&book, &sites, until).await;
+            let readings = read_selected(&book, &sites, until).await?;
             if !active()? || now() >= until {
                 // Never display one peer's earlier hint after the other timed out.
-                return Ok(LOST);
+                return Ok(lost);
             }
-            let complete = pair.iter().all(|v| v.valid());
+            let complete = readings.iter().all(|v| v.valid());
             let mut lines = vec![match mode {
                 Mode::Twice if !complete => "本轮无法核实 · 请保持测试暂停".into(),
                 Mode::Twice if i == 1 => "首次核对 · 5 秒后复查 · 请保持测试暂停".into(),
@@ -310,25 +364,31 @@ impl Overview {
                 Mode::Once => "单次核对 · 请保持测试暂停".into(),
                 Mode::Watch => format!("第 {i}/{ROUNDS} 次读取 · 请保持测试暂停"),
             }];
-            for index in 0..2 {
-                seen[index] |= pair[index] == Reading::Locked;
+            for (index, reading) in readings.iter().copied().enumerate() {
+                seen[index] |= reading == Reading::Locked;
                 lines.push(format!(
                     "{} · {}\n{}",
-                    if index == 0 { "A" } else { "B" },
+                    if scope == Scope::One {
+                        "所选 Mac"
+                    } else if index == 0 {
+                        "A"
+                    } else {
+                        "B"
+                    },
                     sites[index].label(),
-                    match baseline {
-                        Some(first) if complete => pair[index].change(first[index]),
-                        _ if mode == Mode::Twice && !complete && pair[index].valid() =>
+                    match &baseline {
+                        Some(first) if complete => reading.change(first[index]),
+                        _ if mode == Mode::Twice && !complete && reading.valid() =>
                             "未能同时核实两端",
-                        _ => pair[index].label(seen[index]),
+                        _ => reading.label(seen[index]),
                     }
                 ));
             }
             if !complete {
-                lines.push(LOST.into());
+                lines.push(lost.into());
                 self.message.set(lines.join("\n\n"));
                 timer_until(expires.min(now() + DISPLAY)).await;
-                return Ok(LOST);
+                return Ok(lost);
             }
             self.message.set(lines.join("\n\n"));
             if mode != Mode::Watch && i == rounds {
@@ -341,38 +401,50 @@ impl Overview {
             }
             let next = expires.min(now() + BREAK);
             if mode == Mode::Twice {
-                baseline = Some(pair);
+                baseline = Some(readings);
                 // A late wake-up may shorten the second request's time
                 // budget but must never restart it.
                 next_deadline = expires.min(next + PER_SITE);
             }
             timer_until(next).await;
         }
-        Ok(ENDED)
+        Ok(if scope == Scope::One {
+            "观察已结束。请重新核对所选 Mac 的原桌面。"
+        } else {
+            ENDED
+        })
     }
 
     pub(super) fn open_screens(self) -> impl IntoElement {
-        when(
-            move || self.multiple.get(),
-            move || {
-                button()
-                    .p_3()
-                    .rounded(px(10.))
-                    .bg(move || theme().secondary)
-                    .on_press(move || self.choose_screens())
-                    .child(text("对照两台 Mac 锁屏"))
-            },
-        )
+        let open = move |scope, label: &'static str| {
+            button()
+                .p_3()
+                .rounded(px(10.))
+                .bg(move || theme().secondary)
+                .on_press(move || self.choose_screens(scope))
+                .child(text(label))
+        };
+        view()
+            .gap_2()
+            .child(open(Scope::One, "观察一台 Mac 锁屏"))
+            .child(when(
+                move || self.multiple.get(),
+                move || open(Scope::Pair, "对照两台 Mac 锁屏"),
+            ))
     }
 
     pub(super) fn screen_panel(self) -> impl IntoElement {
         let picker = move || {
-            let mut list = view().gap_2().child(text(
-                "选择两条已验证的连接。请先在两台 Mac 上分别开启锁屏提示共享。",
-            ));
+            let list = view().gap_2();
             let Some(selection) = self.screens.get() else {
                 return list;
             };
+            let single = selection.scope == Scope::One;
+            let mut list = list.child(text(if single {
+                "选择一条已验证的连接。请先在这台 Mac 上开启锁屏提示共享。"
+            } else {
+                "选择两条已验证的连接。请先在两台 Mac 上分别开启锁屏提示共享。"
+            }));
             for site in selection
                 .original
                 .all()
@@ -389,7 +461,7 @@ impl Overview {
                         .disabled(move || {
                             self.screens.with(|v| {
                                 v.as_ref().is_none_or(|s| {
-                                    s.sites.len() == 2 && !s.sites.contains(&chosen)
+                                    s.sites.len() == s.scope.size() && !s.sites.contains(&chosen)
                                 })
                             })
                         })
@@ -402,6 +474,7 @@ impl Overview {
                                         .and_then(|s| s.sites.iter().position(|t| *t == site))
                                 });
                                 let action = match index {
+                                    Some(0) if single => "已选",
                                     Some(0) => "已选 A",
                                     Some(_) => "已选 B",
                                     None => "选择",
@@ -424,7 +497,7 @@ impl Overview {
                     })
                     .disabled(move || {
                         self.screens
-                            .with(|v| v.as_ref().is_none_or(|s| s.sites.len() != 2))
+                            .with(|v| v.as_ref().is_none_or(|s| s.sites.len() != s.scope.size()))
                     })
                     .on_press(move || self.compare(mode))
                     .child(text(label).text_color(move || {
@@ -435,7 +508,7 @@ impl Overview {
                         }
                     }))
             };
-            let note = "断开屏幕共享后可能重新锁屏。可间隔 5 秒核对两次，对照两端变化。单次和两次核对的最终结果最多显示 10 秒。连续观察每台最多查询 12 次。离开前台即停止，不会批准、解锁或恢复输入。";
+            let note = "断开屏幕共享后可能重新锁屏。可间隔 5 秒核对两次，对照读数变化。单次和两次核对的最终结果最多显示 10 秒。连续观察每台最多查询 12 次。离开前台即停止，不会批准、解锁或恢复输入。";
             list.child(text(note))
                 .child(action("仅核对一次", Mode::Once))
                 .child(action("间隔 5 秒核对两次", Mode::Twice))
@@ -464,7 +537,11 @@ impl Overview {
                         let help = button().p_3().rounded(px(10.)).bg(move || theme().secondary)
                             .on_press(move || self.desktop_help())
                             .child(text("停止观察并查看解锁方法"));
-                        let note = "清空读数，暂留两台 Mac 的选择 5 分钟。返回后请手动核对。A、B 顺序与 Screens 保存名称无关。";
+                        let note = if self.screens.with(|v| v.as_ref().is_some_and(|s| s.scope == Scope::One)) {
+                            "清空读数，暂留所选 Mac 5 分钟。返回后请手动核对。请独立核对 Screens 保存名称。"
+                        } else {
+                            "清空读数，暂留两台 Mac 的选择 5 分钟。返回后请手动核对。A、B 顺序与 Screens 保存名称无关。"
+                        };
                         view().gap_2()
                             .child(text(move || self.message.get()).font_weight(FontWeight::SEMIBOLD))
                             .child(help)

@@ -565,3 +565,210 @@ fn two_mac_recheck_rejects_partial_and_timed_out_second_round() -> Result<()> {
     }
     Ok(())
 }
+
+const SINGLE: &str = "观察一台 Mac 锁屏";
+const SINGLE_LOST: &str = "已停止观察。无法核实所选 Mac，请检查共享、网络和原会话。";
+
+#[component]
+fn OneDesktop() -> impl IntoElement {
+    ENABLED.set(true);
+    EMPTY_START.set(true);
+    let pin = wire::Identity::load(&[7; 32]).unwrap().public();
+    let saved = json!({"version":3,"sites":[{"host":"watch.example.org","code":format!("{MAC}.{pin}"),"mode":"preview"}]});
+    save(Some(&serde_json::to_vec(&saved).unwrap())).unwrap();
+    view().flex_1().child(screen(Book::load())).child(
+        view()
+            .on_press(|| save(None).unwrap())
+            .child(text("test-remove-pairing")),
+    )
+}
+
+fn select_one(app: &mut Headless, site: String) {
+    app.press(SINGLE).unwrap();
+    app.wait_for("返回连接列表").unwrap();
+    app.press(&format!("选择 · {site}")).unwrap();
+    app.wait_for(&format!("已选 · {site}")).unwrap();
+}
+
+fn single(
+    delay: (usize, u64),
+    hints: impl Fn(usize) -> Option<&'static str> + Send + Sync + 'static,
+) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+    let (mac, route) = mock_mac_with_hints(
+        MAC,
+        7,
+        None,
+        Duration::ZERO,
+        (delay.0, Duration::from_secs(delay.1)),
+        hints,
+    )?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<OneDesktop>(),
+        [("POST https://watch.example.org/devkey/v2".into(), route)],
+    )?;
+    app.press("连接设置").unwrap();
+    app.wait_for(SINGLE).unwrap();
+    assert!(!app.shows(OPEN) && !app.shows(START));
+    select_one(&mut app, first());
+    assert!(wire.requests().is_empty());
+    Ok((app, wire, mac))
+}
+
+fn one_report(title: &str, reading: &str) -> String {
+    format!(
+        "{title} · 请保持测试暂停\n\n所选 Mac · {}\n{reading}",
+        first()
+    )
+}
+
+#[test]
+fn one_mac_handoff_discards_hints_and_rechecks_for_relock_without_approval() -> Result<()> {
+    let (mut app, wire, mac) = single((0, 0), |i| Some(if i == 2 { "absent" } else { "locked" }))?;
+    foreground_request(&mac)?;
+    app.press(ONCE).unwrap();
+    app.wait_for(&one_report("单次核对", LOCK)).unwrap();
+    assert_eq!(wire.requests().len(), 1);
+    app.press(HELP).unwrap();
+    app.wait_for("选择 devkey-a").unwrap();
+    let help = app.screen().texts().join("");
+    for hidden in [MAC, "watch.example.org", LOCK, "review build", "允许一次"] {
+        assert!(!help.contains(hidden));
+    }
+    assert!(app.screen().opened_urls().is_empty());
+    app.press("选择 devkey-a").unwrap();
+    app.press("确认打开 Screens").unwrap();
+    app.wait_for("已交给系统处理。请在 Screens 核实原桌面，DevKey 无法确认连接或解锁。")
+        .unwrap();
+    background_and_return(&mut app);
+    app.fast_forward(Duration::from_secs(70)).unwrap();
+    app.press(BACK).unwrap();
+    app.wait_for(&format!("已选 · {}", first())).unwrap();
+    assert!(!app.shows(STOP) && !app.screen().texts().join("").contains(LOCK));
+    assert_eq!(wire.requests().len(), 1);
+    app.press(TWICE).unwrap();
+    app.wait_for(&one_report("首次核对 · 5 秒后复查", CLEAR))
+        .unwrap();
+    app.fast_forward(Duration::from_secs(4)).unwrap();
+    assert_eq!(wire.requests().len(), 2);
+    app.fast_forward(Duration::from_secs(1)).unwrap();
+    let relock = "第二次报告锁屏 · 请本人连接原桌面";
+    app.wait_for(&one_report("两次核对结果", relock)).unwrap();
+    assert!(!app.screen().texts().join("").contains("review build"));
+    app.fast_forward(Duration::from_secs(11)).unwrap();
+    app.wait_for(FOLLOW_UP).unwrap();
+    assert!(!app.screen().texts().join("").contains(relock));
+    assert_eq!(wire.requests().len(), 3);
+    assert_eq!(app.screen().opened_urls(), ["screens://devkey-a"]);
+    let guard = mac.lock().unwrap();
+    assert_eq!(guard.0.snapshot()["grants"][0]["state"], "waiting");
+    assert_eq!(guard.1.len(), 3);
+    assert_ne!(guard.1[1], guard.1[2]);
+    Ok(())
+}
+
+#[test]
+fn one_mac_observation_reads_only_chosen_site_and_preserves_active_mac() -> Result<()> {
+    let (mut app, wire, a, b) = setup_rounds((0, 0), |i| {
+        [None, Some(if i == 1 { "locked" } else { "absent" })]
+    })?;
+    app.press("返回连接列表").unwrap();
+    app.wait_for(SINGLE).unwrap();
+    select_one(&mut app, second());
+    app.press(START_WATCH).unwrap();
+    for (i, label) in [(1, LOCK), (2, SEEN)] {
+        if i > 1 {
+            app.fast_forward(Duration::from_secs(5)).unwrap();
+        }
+        app.wait_for(&format!(
+            "第 {i}/12 次读取 · 请保持测试暂停\n\n所选 Mac · {}\n{label}",
+            second()
+        ))
+        .unwrap();
+        assert_eq!(wire.requests().len(), i);
+        assert!(!app.screen().texts().join("").contains("watch.example.org"));
+        assert!(!app.shows("添加连接") && !app.shows("移除当前连接"));
+    }
+    assert!(a.lock().unwrap().1.is_empty());
+    assert_eq!(b.lock().unwrap().1.len(), 2);
+    app.press(STOP).unwrap();
+    app.wait_for(OPEN).unwrap();
+    assert!(app.shows("移除当前连接"));
+    app.press("收起").unwrap();
+    app.press("刷新申请").unwrap();
+    app.wait_for("已验证 Mac · 暂无可处理的申请").unwrap();
+    assert_eq!(a.lock().unwrap().1.len(), 1);
+    assert_eq!(b.lock().unwrap().1.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn one_mac_recheck_stops_on_missing_hint_late_reply_and_interruption() -> Result<()> {
+    for fault in ["missing", "late", "background", "removed", "cancel"] {
+        let (mut app, wire, _) = single((2, if fault == "late" { 8 } else { 0 }), move |i| {
+            if i == 1 {
+                Some("absent")
+            } else if fault == "missing" {
+                None
+            } else {
+                Some("locked")
+            }
+        })?;
+        app.press(TWICE).unwrap();
+        app.wait_for(&one_report("首次核对 · 5 秒后复查", CLEAR))
+            .unwrap();
+        match fault {
+            "background" => background_and_return(&mut app),
+            "removed" => app.press("test-remove-pairing").unwrap(),
+            "cancel" => app.press(STOP).unwrap(),
+            _ => {}
+        }
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.fast_forward(Duration::from_secs(12)).unwrap();
+        let compare = matches!(fault, "missing" | "late");
+        if compare {
+            app.wait_for(SINGLE_LOST).unwrap();
+        }
+        assert_eq!(
+            wire.requests().len(),
+            if compare { 2 } else { 1 },
+            "{fault}"
+        );
+        let texts = app.screen().texts().join("");
+        assert!(
+            !texts.contains(CLEAR) && !texts.contains("第二次报告锁屏") && !app.shows(STOP),
+            "{fault}"
+        );
+        assert!(app.screen().opened_urls().is_empty());
+    }
+    Ok(())
+}
+
+#[component]
+fn LegacyDesktop() -> impl IntoElement {
+    ENABLED.set(true);
+    EMPTY_START.set(true);
+    let pin = wire::Identity::load(&[7; 32]).unwrap().public();
+    let saved = json!(["watch.example.org", format!("{MAC}.{pin}")]);
+    save(Some(&serde_json::to_vec(&saved).unwrap())).unwrap();
+    screen(Book::load())
+}
+
+#[test]
+fn one_mac_observation_requires_verified_mode_and_separate_read() -> Result<()> {
+    let (mut app, wire, mac) =
+        simulated_screen(Duration::ZERO, nsh_engine::Root::of::<LegacyDesktop>())?;
+    app.press("连接设置").unwrap();
+    app.wait_for("收起").unwrap();
+    assert!(!app.shows(SINGLE) && !app.shows(OPEN));
+    assert!(wire.requests().is_empty());
+    app.press("收起").unwrap();
+    app.press("刷新申请").unwrap();
+    app.wait_for("已验证 Mac · 暂无可处理的申请").unwrap();
+    app.press("连接设置").unwrap();
+    app.wait_for(SINGLE).unwrap();
+    select_one(&mut app, first());
+    assert!(!app.shows(OPEN));
+    assert_eq!(wire.requests().len(), 1);
+    assert_eq!(mac.lock().unwrap().1.len(), 1);
+    Ok(())
+}

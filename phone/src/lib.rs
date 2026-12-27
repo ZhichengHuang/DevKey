@@ -1346,7 +1346,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         }
         panel
             .child(when(
-                move || !history.showing_activity() && book.with(|b| !b.all().is_empty()),
+                move || {
+                    !overview.comparing()
+                        && !history.showing_activity()
+                        && book.with(|b| !b.all().is_empty())
+                },
                 move || {
                     text(move || {
                         book.with(|b| format!("选择连接 · {}/{}", b.all().len(), sites::LIMIT))
@@ -1380,7 +1384,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         move || history.showing_activity(),
                         move || history.retention(busy, status),
                     )
-                    .otherwise(manage)
+                    .otherwise(move || when(move || !overview.comparing(), manage))
                 }),
             )
     };
@@ -1685,9 +1689,12 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                 })
                             },
                         ))
-                        .child(text(move || status.get()))
                         .child(when(
-                            move || desktop.get().is_some(),
+                            move || !overview.comparing(),
+                            move || text(move || status.get()),
+                        ))
+                        .child(when(
+                            move || !overview.comparing() && desktop.get().is_some(),
                             move || {
                                 text(move || {
                                     desktop.get().map(|(message, _)| message).unwrap_or("")
@@ -1800,7 +1807,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     .otherwise(move || {
         when(
             move || help_open.get(),
-            move || desktop_help::page(help_open, overview.has_return_pair()),
+            move || desktop_help::page(help_open, overview.has_return_selection()),
         )
         .otherwise(mac_screen)
     })

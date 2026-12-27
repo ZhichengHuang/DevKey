@@ -113,6 +113,7 @@ pub(super) struct Overview {
     owner: Owner,
     book: Signal<Book>,
     account: account::Panel,
+    has_mac: Signal<bool>,
     multiple: Signal<bool>,
     combined: Signal<bool>,
     cloud: Signal<String>,
@@ -121,7 +122,7 @@ pub(super) struct Overview {
     running: Signal<bool>,
     screens: Signal<Option<screens::Selection>>,
     help: Signal<bool>,
-    return_pair: Stored<Option<screens::ReturnPair>>,
+    return_selection: Stored<Option<screens::ReturnSelection>>,
     rows: Signal<Vec<(Site, Summary)>>,
     message: Signal<String>,
     task: Stored<Option<Spawned<()>>>,
@@ -138,6 +139,7 @@ impl Overview {
             owner: Owner::current(),
             book,
             account,
+            has_mac: signal(false),
             multiple: signal(false),
             combined: signal(false),
             cloud: signal(String::new()),
@@ -146,7 +148,7 @@ impl Overview {
             running: signal(false),
             screens: signal(None),
             help,
-            return_pair: stored(None),
+            return_selection: stored(None),
             rows: signal(Vec::new()),
             message: signal(String::new()),
             task: stored(None),
@@ -161,13 +163,18 @@ impl Overview {
             let interrupted = wait::interruption().is_some();
             let in_help = help.get();
             untracked(|| {
-                if (count < 2 && !combined) || interrupted || view.combined.get() != combined {
+                if count == 0
+                    || interrupted
+                    || view.multiple.get() != (count > 1)
+                    || view.combined.get() != combined
+                {
                     view.clear();
                 }
+                view.has_mac.set(count > 0);
                 view.multiple.set(count > 1);
                 view.combined.set(combined);
                 if !in_help {
-                    view.restore_pair();
+                    view.restore_selection();
                 }
             });
         });
@@ -195,7 +202,11 @@ impl Overview {
         reader.map_or_else(
             || self.multiple.get(),
             |r| self.combined.get() && r.current(self.account),
-        ) && self.running.get()
+        ) && self.active_book(original)
+    }
+
+    fn active_book(self, original: &Book) -> bool {
+        self.running.get()
             && wait::interruption().is_none()
             && self.book.with(|b| b == original)
             && Book::load().is_ok_and(|b| &b == original)
@@ -398,7 +409,7 @@ impl Overview {
                 .child(self.listing.view(self, accounts))
         };
         when(
-            move || self.multiple.get() || self.combined.get(),
+            move || self.has_mac.get(),
             move || {
                 view()
                     .gap_2()
@@ -414,10 +425,11 @@ impl Overview {
                         move || text(move || self.message.get()).font_weight(FontWeight::SEMIBOLD),
                     ))
                     .child(when(move || self.combined.get(), cloud))
-                    .child(
-                        text("快照保留最多 1 分钟。每台 Mac 按到期时间分组显示，点「定位」后仍需刷新核对。")
+                    .child(when(
+                        move || self.multiple.get() || self.combined.get(),
+                        || text("快照保留最多 1 分钟。每台 Mac 按到期时间分组显示，点「定位」后仍需刷新核对。")
                             .text_color(move || theme().muted_foreground),
-                    )
+                    ))
             },
         )
     }
