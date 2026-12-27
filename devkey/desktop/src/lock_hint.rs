@@ -219,7 +219,7 @@ impl Control {
             view()
                 .gap_2()
                 .child(
-                    text("仅共享锁屏信号，不发送画面或钥匙串状态。退出应用即停止。")
+                    text("共享锁屏信号，手机可核对两次读取间是否曾锁屏。不发送画面或钥匙串状态。退出应用即停止。")
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(

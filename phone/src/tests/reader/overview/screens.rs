@@ -38,13 +38,22 @@ fn setup_rounds(
     delay: (usize, u64),
     hints: impl Fn(usize) -> [Option<&'static str>; 2] + Copy + Send + Sync + 'static,
 ) -> Result<(Headless, Arc<StubNetwork>, Server, Server)> {
+    setup_samples(delay, move |i| {
+        hints(i).map(|hint| (hint, serde_json::Value::Null))
+    })
+}
+
+fn setup_samples(
+    delay: (usize, u64),
+    hints: impl Fn(usize) -> [MockSample; 2] + Copy + Send + Sync + 'static,
+) -> Result<(Headless, Arc<StubNetwork>, Server, Server)> {
     let (a, one) = mock_mac_with_hints(
         MAC,
         7,
         None,
         Duration::ZERO,
         (delay.0, Duration::from_secs(delay.1)),
-        move |i| hints(i)[0],
+        move |i| hints(i)[0].clone(),
     )?;
     let (b, two) = mock_mac_with_hints(
         OTHER,
@@ -52,7 +61,7 @@ fn setup_rounds(
         None,
         Duration::ZERO,
         (0, Duration::ZERO),
-        move |i| hints(i)[1],
+        move |i| hints(i)[1].clone(),
     )?;
     let (mut app, network) = start_screen(
         nsh_engine::Root::of::<MultiMac>(),
@@ -594,6 +603,13 @@ fn single(
     delay: (usize, u64),
     hints: impl Fn(usize) -> Option<&'static str> + Send + Sync + 'static,
 ) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+    one_with_samples(delay, move |i| (hints(i), serde_json::Value::Null))
+}
+
+fn one_with_samples(
+    delay: (usize, u64),
+    hints: impl Fn(usize) -> MockSample + Send + Sync + 'static,
+) -> Result<(Headless, Arc<StubNetwork>, Server)> {
     let (mac, route) = mock_mac_with_hints(
         MAC,
         7,
@@ -770,5 +786,133 @@ fn one_mac_observation_requires_verified_mode_and_separate_read() -> Result<()> 
     assert!(!app.shows(OPEN));
     assert_eq!(wire.requests().len(), 1);
     assert_eq!(mac.lock().unwrap().1.len(), 1);
+    Ok(())
+}
+
+fn marked(hint: &'static str, window: u8, episode: u8) -> MockSample {
+    let tag = |n: u8| format!("12345678-1234-4000-8000-{n:012}");
+    (
+        Some(hint),
+        json!({"window":tag(window),"episode":tag(episode)}),
+    )
+}
+
+const DURING: &str = "两次读取间曾报告锁屏 · 现在未见信号，请核对原桌面";
+
+#[test]
+fn two_mac_recheck_reports_a_lock_between_clear_samples_only_on_the_matching_mac() -> Result<()> {
+    let (mut app, wire, a, b) = setup_samples((0, 0), |i| {
+        [
+            marked("absent", 10, 11),
+            marked("absent", 20, if i == 1 { 21 } else { 22 }),
+        ]
+    })?;
+    for server in [&a, &b] {
+        foreground_request(server)?;
+    }
+    app.press(TWICE).unwrap();
+    app.wait_for(STOP).unwrap();
+    app.fast_forward(Duration::from_secs(5)).unwrap();
+    app.wait_for(&second_round("两次均未见锁屏信号 · 仍需核对原桌面", DURING))
+        .unwrap();
+    let text = app.screen().texts().join("");
+    assert!(!text.contains("12345678-") && !text.contains("review build"));
+    app.fast_forward(Duration::from_secs(11)).unwrap();
+    app.wait_for(FOLLOW_UP).unwrap();
+    assert!(!app.screen().texts().join("").contains(DURING));
+    assert_eq!(wire.requests().len(), 4);
+    for server in [a, b] {
+        let guard = server.lock().unwrap();
+        assert_eq!(guard.0.snapshot()["grants"][0]["state"], "waiting");
+        assert_eq!(guard.1.len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn one_mac_watch_remembers_a_sampled_lock_only_until_handoff() -> Result<()> {
+    let (mut app, wire, _) = one_with_samples((0, 0), |i| {
+        marked(
+            "absent",
+            10,
+            if i == 1 {
+                11
+            } else if i <= 3 {
+                12
+            } else {
+                13
+            },
+        )
+    })?;
+    app.press(START_WATCH).unwrap();
+    for (i, reading) in [(1, CLEAR), (2, DURING), (3, SEEN)] {
+        if i > 1 {
+            app.fast_forward(Duration::from_secs(5)).unwrap();
+        }
+        app.wait_for(&one_report(&format!("第 {i}/12 次读取"), reading))
+            .unwrap();
+    }
+    app.press(HELP).unwrap();
+    app.wait_for(BACK).unwrap();
+    assert!(!app.screen().texts().join("").contains("12345678-"));
+    app.press(BACK).unwrap();
+    app.wait_for(TWICE).unwrap();
+    app.press(TWICE).unwrap();
+    app.wait_for(&one_report("首次核对 · 5 秒后复查", CLEAR))
+        .unwrap();
+    app.fast_forward(Duration::from_secs(5)).unwrap();
+    app.wait_for(&one_report(
+        "两次核对结果",
+        "两次均未见锁屏信号 · 仍需核对原桌面",
+    ))
+    .unwrap();
+    assert_eq!(wire.requests().len(), 5);
+    Ok(())
+}
+
+#[test]
+fn two_mac_watch_discards_both_readings_on_changed_window_or_inconsistent_markers() -> Result<()> {
+    for case in [
+        "changed",
+        "missing",
+        "contradiction",
+        "malformed",
+        "repeated-lock",
+    ] {
+        let (mut app, wire, _, _) = setup_samples((0, 0), move |i| {
+            let other = match (case, i) {
+                ("repeated-lock", 1) => marked("locked", 20, 21),
+                ("repeated-lock", _) => marked("locked", 20, 22),
+                (_, 1) => marked("absent", 20, 21),
+                ("changed", _) => marked("absent", 30, 31),
+                ("missing", _) => (Some("absent"), serde_json::Value::Null),
+                ("contradiction", _) => marked("locked", 20, 21),
+                _ => (Some("absent"), json!({"window":"x","episode":"y"})),
+            };
+            [marked("absent", 10, if i == 1 { 11 } else { 12 }), other]
+        })?;
+        app.press(START_WATCH).unwrap();
+        app.wait_for(STOP).unwrap();
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        if case == "repeated-lock" {
+            app.wait_for(&snapshot(
+                2,
+                DURING,
+                "两次读取间再次报告锁屏 · 请本人连接原桌面",
+            ))
+            .unwrap();
+            app.press(STOP).unwrap();
+        } else if case == "malformed" {
+            app.fast_forward(Duration::from_secs(11)).unwrap();
+            app.wait_for(LOST).unwrap();
+        } else {
+            app.wait_for("无法确认是同一次锁屏共享，已清空读数。请保持测试暂停，核对后重新观察。")
+                .unwrap();
+        }
+        app.wait_for(OPEN).unwrap();
+        app.fast_forward(Duration::from_secs(70)).unwrap();
+        assert_eq!(wire.requests().len(), 4, "{case}");
+        assert!(!app.screen().texts().join("").contains(DURING));
+    }
     Ok(())
 }

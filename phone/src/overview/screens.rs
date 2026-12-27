@@ -95,32 +95,97 @@ impl Reading {
     }
 }
 
-fn hint(book: &Book, site: &Site, inbox: Inbox) -> Reading {
+// Never persist these markers or compare across sites, actions or foreground
+// sessions. A service without this extension still supplies point samples.
+#[derive(Clone, Copy)]
+struct Continuity {
+    window: uuid::Uuid,
+    episode: uuid::Uuid,
+}
+
+impl Continuity {
+    fn parse(value: &serde_json::Value) -> Option<Self> {
+        fn tag(value: &serde_json::Value) -> Option<uuid::Uuid> {
+            let text = value.as_str()?;
+            let id = uuid::Uuid::parse_str(text).ok()?;
+            (id.get_version_num() == 4
+                && id.get_variant() == uuid::Variant::RFC4122
+                && id.to_string() == text)
+                .then_some(id)
+        }
+        let fields = value.as_object()?;
+        let window = tag(fields.get("window")?)?;
+        let episode = tag(fields.get("episode")?)?;
+        (fields.len() == 2 && window != episode).then_some(Self { window, episode })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    reading: Reading,
+    marker: Option<Continuity>,
+}
+
+impl Sample {
+    fn unavailable() -> Self {
+        Self {
+            reading: Reading::Unavailable,
+            marker: None,
+        }
+    }
+
+    // Some(true) means there was a new lock episode. A changed window,
+    // downgrade, or contradictory transition invalidates the comparison.
+    fn new_lock(&self, prior: &Self) -> Option<bool> {
+        match (&prior.marker, &self.marker) {
+            (None, None) => Some(false),
+            (Some(a), Some(b)) if a.window == b.window => {
+                let changed = a.episode != b.episode;
+                if !changed && prior.reading == Reading::Absent && self.reading == Reading::Locked {
+                    return None;
+                }
+                Some(changed)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn hint(book: &Book, site: &Site, mut inbox: Inbox) -> Sample {
+    let marker = inbox.lock_continuity.take();
     let hint = inbox.lock_hint;
     if !matches!(
         summarize(book, site, inbox, crate::now()),
         Ok(Summary::Counts { .. })
     ) {
-        return Reading::Unavailable;
+        return Sample::unavailable();
     }
-    match hint {
+    let marker = if marker.is_null() {
+        None
+    } else if let Some(tags) = Continuity::parse(&marker) {
+        Some(tags)
+    } else {
+        return Sample::unavailable();
+    };
+    let reading = match hint {
         Some(ScreenLockHint::Locked) => Reading::Locked,
         Some(ScreenLockHint::NoLockSignal) => Reading::Absent,
         None | Some(ScreenLockHint::Unknown) => Reading::Missing,
-    }
+    };
+    Sample { reading, marker }
 }
 
-async fn read_one(book: &Book, site: &Site, until: Instant) -> Reading {
+async fn read_one(book: &Book, site: &Site, until: Instant) -> Sample {
     // Discard all inbox fields except the verified hint before waiting for
     // the other Mac. Both peers share one deadline, never a retry budget.
     wait::bounded(wait::read(site.clone()), until)
         .await
         .filter(|_| now() < until)
         .and_then(Result::ok)
-        .map_or(Reading::Unavailable, |inbox| hint(book, site, inbox))
+        .map_or_else(Sample::unavailable, |inbox| hint(book, site, inbox))
 }
 
-async fn read_selected(book: &Book, sites: &[Site], until: Instant) -> Result<Vec<Reading>> {
+async fn read_selected(book: &Book, sites: &[Site], until: Instant) -> Result<Vec<Sample>> {
     let (left, right) = match sites {
         [only] => return Ok(vec![read_one(book, only, until).await]),
         [a, b] => (a, b),
@@ -336,7 +401,7 @@ impl Overview {
             Mode::Twice => 2,
             Mode::Watch => ROUNDS,
         };
-        let mut baseline: Option<Vec<Reading>> = None;
+        let mut prior: Option<Vec<Sample>> = None;
         let mut next_deadline = expires;
         for i in 1..=rounds {
             if !active()? {
@@ -356,7 +421,7 @@ impl Overview {
                 // Never display one peer's earlier hint after the other timed out.
                 return Ok(lost);
             }
-            let complete = readings.iter().all(|v| v.valid());
+            let complete = readings.iter().all(|v| v.reading.valid());
             let mut lines = vec![match mode {
                 Mode::Twice if !complete => "本轮无法核实 · 请保持测试暂停".into(),
                 Mode::Twice if i == 1 => "首次核对 · 5 秒后复查 · 请保持测试暂停".into(),
@@ -364,8 +429,20 @@ impl Overview {
                 Mode::Once => "单次核对 · 请保持测试暂停".into(),
                 Mode::Watch => format!("第 {i}/{ROUNDS} 次读取 · 请保持测试暂停"),
             }];
-            for (index, reading) in readings.iter().copied().enumerate() {
-                seen[index] |= reading == Reading::Locked;
+            for (index, sample) in readings.iter().enumerate() {
+                let reading = sample.reading;
+                let first = prior.as_ref().map(|last| &last[index]);
+                let new_lock = if let Some(before) = first.filter(|_| complete) {
+                    let Some(changed) = sample.new_lock(before) else {
+                        return Ok(
+                            "无法确认是同一次锁屏共享，已清空读数。请保持测试暂停，核对后重新观察。",
+                        );
+                    };
+                    changed
+                } else {
+                    false
+                };
+                seen[index] |= reading == Reading::Locked || new_lock;
                 lines.push(format!(
                     "{} · {}\n{}",
                     if scope == Scope::One {
@@ -376,8 +453,13 @@ impl Overview {
                         "B"
                     },
                     sites[index].label(),
-                    match &baseline {
-                        Some(first) if complete => reading.change(first[index]),
+                    match first {
+                        Some(_) if new_lock && reading == Reading::Absent =>
+                            "两次读取间曾报告锁屏 · 现在未见信号，请核对原桌面",
+                        Some(before) if new_lock && before.reading == Reading::Locked =>
+                            "两次读取间再次报告锁屏 · 请本人连接原桌面",
+                        Some(before) if mode == Mode::Twice && complete =>
+                            reading.change(before.reading),
                         _ if mode == Mode::Twice && !complete && reading.valid() =>
                             "未能同时核实两端",
                         _ => reading.label(seen[index]),
@@ -400,8 +482,8 @@ impl Overview {
                 });
             }
             let next = expires.min(now() + BREAK);
+            prior = Some(readings);
             if mode == Mode::Twice {
-                baseline = Some(readings);
                 // A late wake-up may shorten the second request's time
                 // budget but must never restart it.
                 next_deadline = expires.min(next + PER_SITE);
@@ -508,7 +590,7 @@ impl Overview {
                         }
                     }))
             };
-            let note = "断开屏幕共享后可能重新锁屏。可间隔 5 秒核对两次，对照读数变化。单次和两次核对的最终结果最多显示 10 秒。连续观察每台最多查询 12 次。离开前台即停止，不会批准、解锁或恢复输入。";
+            let note = "断开共享后可间隔 5 秒核对两次。新版服务还会提示期间采到的锁屏，仍可能漏掉短暂变化。单次和两次核对的最终结果最多显示 10 秒。连续观察每台最多查询 12 次。离开前台即停止，不会批准、解锁或恢复输入。";
             list.child(text(note))
                 .child(action("仅核对一次", Mode::Once))
                 .child(action("间隔 5 秒核对两次", Mode::Twice))

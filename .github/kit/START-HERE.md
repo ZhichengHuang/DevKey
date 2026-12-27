@@ -304,6 +304,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 两台 Mac 均已限时共享锁屏提示时，iPhone 点「连接设置」中的「对照两台 Mac 锁屏」。核对模式、域名和 Mac ID，选 A 和 B 后可点「仅核对一次」或开始观察。断开屏幕共享后，可手动点「间隔 5 秒核对两次」查看两端各自的变化。连续观察每台最多查询 12 次，总长不超过 1 分钟。点「停止观察并查看解锁方法」会清空读数并暂留选择 5 分钟。核实真实目标后由本人连接原桌面，返回后手动复查。任何一端未核实、切到后台或断网都会停止。手机不会解锁、批准或恢复输入。详见 source/docs/remote-desktop.md 的「在 iPhone 对照两台 Mac 锁屏」。
 
+两次都未见锁屏信号时，新版 Mac 和 iPhone 还会比较同一次共享内的采样记录。如果看到「两次读取间曾报告锁屏」，请保持暂停，在对应的 Mac 核对原窗口和上一步结果。切到后台、重新开启共享后请重新观察。未采到的短暂变化仍可能遗漏。详见 source/docs/remote-desktop.md 的「两次读取之间的锁屏」。
+
 想区分锁屏是在动作前还是动作返回成功后发生，可在 Mac 工具目录先用 `./devkey-ui-rehearse step-local` 进行空步骤演练。核实受限连接后才用 step-pair。即使收到 reviewRequired，也需人工核对原窗口和本步结果，不能自动重放。
 
 本人解锁并断开手机远程控制后，保持输入、截图和录制暂停。运行 `./devkey-ui-rehearse recheck-local`，需核实两台时使用已配置的 recheck-pair。连续观察至少五秒。参阅 source/docs/remote-desktop.md 的「解锁后复查是否重锁」。即使收到 reviewRequired 也要本人核对原会话和最近一步。

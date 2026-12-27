@@ -235,6 +235,9 @@ impl ScreenLockHint {
 struct Inbox {
     #[serde(default, rename = "screenLockHint")]
     lock_hint: Option<ScreenLockHint>,
+    // Only an explicit comparison consumes these volatile markers.
+    #[serde(default, rename = "screenLockContinuity")]
+    lock_continuity: serde_json::Value,
     #[serde(default, rename = "lockAlertChallenge")]
     lock_alert_challenge: Option<String>,
     #[serde(default, rename = "lockAlertArmed")]

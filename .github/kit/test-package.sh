@@ -1273,12 +1273,16 @@ PYTHON
       alerts::lock_notice_yields_to_grants_and_cannot_follow_a_new_registration \
       notify::tests::http2_alert_has_no_identifiers_or_approval_action_in_payload \
       tests::reader::lock_notice_requires_active_enrollment_and_separate_phone_consent \
+      lock_hint::tests::lock_hint_continuity_rotates_only_on_new_lock_or_sharing_window \
       lock_hint::tests::lock_hint_requires_bound_live_publisher_and_never_extends_its_window \
       lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected \
       lock_hint::tests::sends_only_lock_bit_after_handshake_and_stops_on_session_change \
       lock_hint::tests::sharing_control_is_opt_in_requires_phone_and_preserves_stop \
       tests::reader::overview::desktop_help_before_pairing_ignores_links_and_leaves_setup_intact \
       tests::reader::overview::desktop_help_discards_stale_review_and_never_connects_or_approves \
+      tests::reader::overview::screens::one_mac_watch_remembers_a_sampled_lock_only_until_handoff \
+      tests::reader::overview::screens::two_mac_recheck_reports_a_lock_between_clear_samples_only_on_the_matching_mac \
+      tests::reader::overview::screens::two_mac_watch_discards_both_readings_on_changed_window_or_inconsistent_markers \
       tests::reader::overview::screens::one_mac_observation_requires_verified_mode_and_separate_read \
       tests::reader::overview::screens::one_mac_handoff_discards_hints_and_rechecks_for_relock_without_approval \
       tests::reader::overview::screens::one_mac_observation_reads_only_chosen_site_and_preserves_active_mac \

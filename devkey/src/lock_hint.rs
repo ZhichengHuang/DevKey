@@ -14,6 +14,10 @@ enum Alert {
 }
 
 struct Session {
+    // Opaque, fixed-width comparison values. The phone can distinguish a
+    // new sharing window from a lock sampled between two inbox reads.
+    window: String,
+    episode: String,
     alert: Alert,
     locked_since: Option<Duration>,
     owner: String,
@@ -74,6 +78,8 @@ impl Publisher {
                 "cannot start lock hint"
             );
             self.0 = Some(Session {
+                window: devkey::random(),
+                episode: devkey::random(),
                 alert: if alert {
                     Alert::Offered(devkey::random())
                 } else {
@@ -99,7 +105,10 @@ impl Publisher {
             // The desktop samples after the preceding acknowledgment. Bound
             // freshness by that earlier instant, including transport stalls.
             if locked {
-                s.locked_since.get_or_insert(at);
+                if s.locked_since.is_none() {
+                    s.episode = devkey::random();
+                    s.locked_since = Some(at);
+                }
             } else {
                 s.locked_since = None;
             }
@@ -176,6 +185,7 @@ impl Publisher {
             }
             // Equal-length values avoid disclosing the bit via packet length.
             inbox["screenLockHint"] = json!(if locked { "locked" } else { "absent" });
+            inbox["screenLockContinuity"] = json!({"window":s.window,"episode":s.episode});
         }
     }
 }
@@ -183,6 +193,56 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_hint_continuity_rotates_only_on_new_lock_or_sharing_window() {
+        let state = json!({"phoneId":"A","service":"network-only","phoneRevoked":false,"stopped":false,"recoveryRequired":false});
+        let begin = json!({"kind":"begin-lock-hint","phoneId":"A","service":"system"});
+        let mut p = Publisher::default();
+        let at = Duration::from_secs;
+        let read = |p: &mut Publisher, t| {
+            let mut v = state.clone();
+            p.attach(&mut v, at(t), false);
+            assert_eq!(
+                v.get("screenLockHint").is_some(),
+                v.get("screenLockContinuity").is_some()
+            );
+            v["screenLockContinuity"].clone()
+        };
+        let publish = |p: &mut Publisher, t, locked: bool| {
+            p.accept(
+                "a",
+                &json!({"kind":"lock-hint","locked":locked}),
+                &state,
+                at(t),
+            )
+            .unwrap();
+            read(p, t)
+        };
+        p.accept("a", &begin, &state, at(0)).unwrap();
+        assert!(read(&mut p, 0).is_null());
+        let first = publish(&mut p, 1, false);
+        for k in ["window", "episode"] {
+            let text = first[k].as_str().unwrap();
+            assert_eq!(uuid::Uuid::parse_str(text).unwrap().get_version_num(), 4);
+        }
+        assert_ne!(first["window"], first["episode"]);
+        assert_eq!(first, publish(&mut p, 2, false));
+        let lock = publish(&mut p, 3, true);
+        assert_eq!(first["window"], lock["window"]);
+        assert_ne!(first["episode"], lock["episode"]);
+        assert_eq!(lock, publish(&mut p, 4, true));
+        assert_eq!(lock, publish(&mut p, 5, false));
+        let again = publish(&mut p, 6, true);
+        assert_eq!(lock["window"], again["window"]);
+        assert_ne!(lock["episode"], again["episode"]);
+        assert!(read(&mut p, 10).is_null());
+        assert!(read(&mut p, 11).is_null());
+        p.accept("a", &begin, &state, at(12)).unwrap();
+        let replacement = publish(&mut p, 13, false);
+        assert_ne!(again["window"], replacement["window"]);
+        assert_ne!(again["episode"], replacement["episode"]);
+    }
 
     #[test]
     fn lock_notice_requires_fresh_baseline_and_continuous_samples() {

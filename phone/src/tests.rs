@@ -733,16 +733,19 @@ pub(super) mod reader {
         delayed_read: (usize, Duration),
         hint: Option<&'static str>,
     ) -> Result<(Server, StubRoute)> {
-        mock_mac_with_hints(id, seed, controller, delay, delayed_read, move |_| hint)
+        mock_mac_with_hints(id, seed, controller, delay, delayed_read, move |_| {
+            (hint, serde_json::Value::Null)
+        })
     }
 
+    type MockSample = (Option<&'static str>, serde_json::Value);
     fn mock_mac_with_hints(
         id: &str,
         seed: u8,
         controller: Option<devkey::network::Controller>,
         delay: Duration,
         delayed_read: (usize, Duration),
-        hints: impl Fn(usize) -> Option<&'static str> + Send + Sync + 'static,
+        hints: impl Fn(usize) -> MockSample + Send + Sync + 'static,
     ) -> Result<(Server, StubRoute)> {
         let public = |n| {
             B64.encode(
@@ -808,7 +811,7 @@ pub(super) mod reader {
             let delayed = p.action == "once";
             let mut lock = state.lock().unwrap();
             let (manager, nonces) = &mut *lock;
-            let hint = hints(nonces.len() + 1);
+            let (hint, continuity) = hints(nonces.len() + 1);
             nonces.push(p.id.clone());
             let is_readback = matches!(
                 p.action.as_str(),
@@ -837,6 +840,9 @@ pub(super) mod reader {
             };
             if inbox && let Some(hint) = hint {
                 result["screenLockHint"] = json!(hint);
+                if !continuity.is_null() {
+                    result["screenLockContinuity"] = continuity;
+                }
                 if hint == "absent"
                     && result["alerts"]["until"]
                         .as_u64()

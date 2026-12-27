@@ -2077,6 +2077,7 @@ fn lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected() {
         use std::os::unix::net::UnixStream;
         let state = inbox();
         assert!(state.get("screenLockHint").is_none());
+        assert!(state.get("screenLockContinuity").is_none());
         let mut peer = BufReader::new(UnixStream::connect(sock).unwrap());
         let mut send = |v: Value| {
             writeln!(peer.get_mut(), "{v}").unwrap();
@@ -2094,11 +2095,9 @@ fn lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected() {
         let signed_read = inbox();
         assert_eq!(signed_read["screenLockHint"], "locked");
         assert_eq!(signed_read["grants"], state["grants"]);
-        assert!(
-            send(json!({"kind":"status"}))["result"]
-                .get("screenLockHint")
-                .is_none()
-        );
+        let local = send(json!({"kind":"status"}));
+        assert!(local["result"].get("screenLockHint").is_none());
+        assert!(local["result"].get("screenLockContinuity").is_none());
         let nonce = format!("{}:{}", now(), random());
         post(
             &signed(
@@ -2116,8 +2115,25 @@ fn lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected() {
         let absent = inbox();
         assert_eq!(absent["screenLockHint"], "absent");
         assert_eq!(absent.to_string().len(), signed_read.to_string().len());
+        let field = "screenLockContinuity";
+        assert!(absent[field].is_object());
+        assert_eq!(absent[field], signed_read[field]);
+        // The phone never fetched the intervening locked sample.
+        for locked in [true, true, false] {
+            assert_eq!(
+                send(json!({"kind":"lock-hint","locked":locked}))["result"]["accepted"],
+                true
+            );
+        }
+        let later = inbox();
+        assert_eq!(later["screenLockHint"], "absent");
+        assert_eq!(later[field]["window"], absent[field]["window"]);
+        assert_ne!(later[field]["episode"], absent[field]["episode"]);
+        assert_eq!(later.to_string().len(), absent.to_string().len());
+        assert_eq!(later["grants"], state["grants"]);
         drop(peer);
         wait_for(|| inbox().get("screenLockHint").is_none());
+        assert!(inbox().get(field).is_none());
     });
 }
 

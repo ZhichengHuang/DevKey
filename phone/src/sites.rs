@@ -258,6 +258,7 @@ mod tests {
         Inbox {
             alerts: None,
             lock_hint: None,
+            lock_continuity: serde_json::Value::Null,
             lock_alert_armed: false,
             lock_alert_challenge: None,
             mac: mac.clone(),
