@@ -33,7 +33,12 @@ def intercept():
             con.execute("UPDATE registration_approvals SET approved_at=approved_at-1")
         if os.getenv("CHANGE") and sql.startswith("DELETE"):
             con.execute("UPDATE registration_approvals SET expires=expires+1")
-        if os.getenv("LATE") and sql.startswith("INSERT"):
+        if sql.startswith("UPDATE sessions"):
+            assert sql.endswith("RETURNING revoked AS result")
+            if os.getenv("NEW_LOGIN"):
+                con.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)",
+                            ("N"*43, "A"*43))
+        if os.getenv("LATE") and sql.startswith(("INSERT", "UPDATE sessions")):
             now = con.execute("SELECT unixepoch()").fetchone()[0]
             con.create_function("unixepoch", 0, lambda: now + 121)
         if os.getenv("INSPECT"):
@@ -44,6 +49,9 @@ def intercept():
             if os.getenv("DRIFT"):
                 cfg.write_bytes(cfg.read_bytes().replace(b"28170", b"28171"))
         rows = [dict(r) for r in con.execute(sql)]
+        if sql.startswith("UPDATE sessions") and os.getenv("POST_LOGIN"):
+            con.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)",
+                        ("P"*43, "A"*43))
     if os.getenv("LOST") and sql.startswith("UPDATE"):
         sys.exit("private-response-canary")
     print(json.dumps([{"success": True, "results": rows}]))
@@ -155,6 +163,7 @@ def check(root, directory):
     # Use a private pseudo-terminal and the same fake executable to
     # exercise the confirmation branch without a Cloudflare session.
     def interactive(scenario, action="approve", options=()):
+        prior = writes.read_bytes() if writes.exists() else b""
         master, slave = pty.openpty()
         cfg = directory / "plan/accounts/wrangler.toml"
         original = cfg.read_bytes()
@@ -173,6 +182,8 @@ def check(root, directory):
             os.write(master, (first+pasted+"\n").encode())
             prompt = until(b"to continue > ")
             assert first.encode() in prompt and args[5].encode() in prompt
+            if action == "logout-all":
+                assert b"Active sessions at preflight: 2." in prompt and b"can sign in again" in prompt
             answer = re.search(rb"Type (" + action.encode() + rb" [0-9a-f]{8}) to continue", prompt).group(1)
             if scenario == "swapped":
                 cfg.write_bytes(original.replace(b"28170", b"28171"))
@@ -182,7 +193,8 @@ def check(root, directory):
             if scenario == "confirmed":
                 assert proc.returncode == 0 and action.encode()+b" verified" in result
             else:
-                assert proc.returncode != 0 and not result and not writes.exists()
+                assert proc.returncode != 0 and not result
+                assert (writes.read_bytes() if writes.exists() else b"") == prior
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -269,6 +281,49 @@ def check(root, directory):
             db.execute("INSERT INTO sessions VALUES (?,?,unixepoch(),unixepoch()+900,0)", (str(i)*43, owner))
     run("status", "account=enabled approval=none active_sessions=1")
     run("cancel", None)
+    # Session management is account-scoped. Preserve replay commitments,
+    # disabled flags and unrelated users even when the receipt is lost.
+    with db:
+        db.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)", ("X"*43, first))
+        db.execute("INSERT INTO sessions VALUES(?,?,1,901,0)", ("E"*43, first))
+        db.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,1)", ("R"*43, first))
+    before = writes.read_text()
+    run("logout-all", None, mode="--remote")
+    interactive("swapped", "logout-all")
+    interactive("paste", "logout-all")
+    assert writes.read_text() == before
+    run("logout-all", None, LATE="1")
+    run("status", "active_sessions=2")
+    run("logout-all", None, NEW_LOGIN="1")
+    run("status", "active_sessions=3")
+    assert db.execute("SELECT COUNT(*) FROM sessions WHERE revoked=1").fetchone() == (1,)
+    with db:
+        db.execute("DELETE FROM sessions WHERE session_hash=?", ("N"*43,))
+        db.execute("INSERT INTO sessions VALUES(?,?,1,901,0)", ("E"*43, first))
+    interactive("confirmed", "logout-all")
+    run("status", "account=enabled approval=none active_sessions=0")
+    run("status", "active_sessions=1", second)
+    assert dict(db.execute("SELECT session_hash,revoked FROM sessions")) == {
+        "0"*43:1, "1"*43:0, "X"*43:1, "E"*43:0, "R"*43:1}
+    before = writes.read_text()
+    run("logout-all", None)
+    assert writes.read_text() == before
+    with db:
+        db.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)", ("L"*43, first))
+    run("logout-all", None, LOST="1")
+    assert writes.read_text() == before + "attempt\n"
+    run("status", "account=enabled approval=none active_sessions=0")
+    with db:
+        db.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)", ("T"*43, first))
+    run("logout-all", None, POST_LOGIN="1")
+    run("status", "active_sessions=1")
+    run("logout-all", "logout-all verified. revoked_sessions=1 account=enabled approval=none active_sessions=0")
+    run("status", "active_sessions=1", second)
+    print("Verified isolated account logout, fresh login races, retained commitments and lost receipts.")
+    # Start the existing disable/restore fixture with one session per owner.
+    with db:
+        db.execute("DELETE FROM sessions WHERE owner=?", (first,))
+        db.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)", ("0"*43, first))
     before = writes.read_text().count("attempt")
     run("disable", None, LOST="1")
     assert writes.read_text().count("attempt") == before+1

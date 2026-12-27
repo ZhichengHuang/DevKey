@@ -16,7 +16,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts review-approvals --local|--remote PLAN_ARGS < LIST | cancel --local|--remote --reviewed SHA256 PLAN_ARGS | check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
+const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|logout-all|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts review-approvals --local|--remote PLAN_ARGS < LIST | cancel --local|--remote --reviewed SHA256 PLAN_ARGS | check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
 const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0004 and access. Check status before retrying any change.";
 const UNCERTAIN: &str =
     "Change unconfirmed. Check status on the same database before taking further action.";
@@ -32,6 +32,10 @@ fn wrangler() -> Command {
 // An explicit config and the DB binding resolve to the verified UUID.
 // No shell or caller-provided SQL. Never echo Wrangler output or diagnostics.
 fn execute(target: &Accounts, remote: bool, sql: &str) -> Result<Value> {
+    row(&query(target, remote, sql)?)
+}
+
+fn query(target: &Accounts, remote: bool, sql: &str) -> Result<Vec<u8>> {
     let output = wrangler()
         .args([
             "d1",
@@ -47,24 +51,41 @@ fn execute(target: &Accounts, remote: bool, sql: &str) -> Result<Value> {
     if !output.status.success() {
         return Err(FAILED);
     }
-    row(&output.stdout)
+    Ok(output.stdout)
 }
 
-fn row(data: &[u8]) -> Result<Value> {
-    let result: Value = serde_json::from_slice(data).map_err(|_| FAILED)?;
-    let [only] = result.as_array().ok_or(FAILED)?.as_slice() else {
+fn results(data: &[u8]) -> Result<Vec<Value>> {
+    let mut result: Value = serde_json::from_slice(data).map_err(|_| FAILED)?;
+    let [only] = result.as_array_mut().ok_or(FAILED)?.as_mut_slice() else {
         return Err(FAILED);
     };
     if only["success"] != true {
         return Err(FAILED);
     }
-    let [row] = only["results"].as_array().ok_or(FAILED)?.as_slice() else {
-        return Err(FAILED);
-    };
-    Ok(row.clone())
+    let rows = only
+        .get_mut("results")
+        .and_then(Value::as_array_mut)
+        .ok_or(FAILED)?;
+    Ok(std::mem::take(rows))
 }
 
-fn confirm(action: Action, id: &Id, target: &Accounts) -> Result<()> {
+fn row(data: &[u8]) -> Result<Value> {
+    let [one]: [Value; 1] = results(data)?.try_into().map_err(|_| FAILED)?;
+    Ok(one)
+}
+
+// Wrangler local D1 omits meta.changes. Count only the constant receipts
+// returned by this specific statement, never session identifiers or hashes.
+fn logout_receipt(data: &[u8]) -> Result<Value> {
+    let rows = results(data)?;
+    let revoked = serde_json::json!({"result":1});
+    if rows.is_empty() || rows.iter().any(|row| row != &revoked) {
+        return Err(FAILED);
+    }
+    Ok(serde_json::json!({"result":rows.len()}))
+}
+
+fn confirm(action: Action, id: &Id, target: &Accounts, before: &Status) -> Result<()> {
     // An account ID may come from a pasted multi-line message. The next
     // line cannot serve as an unattended, predictable confirmation.
     let mut bytes = [0_u8; 4];
@@ -80,6 +101,12 @@ fn confirm(action: Action, id: &Id, target: &Accounts) -> Result<()> {
         id.as_str(),
         action.effect()
     );
+    if action == Action::LogoutAll {
+        eprintln!(
+            "Active sessions at preflight: {}. Count must still match, individual sessions may change.",
+            before.active()
+        );
+    }
     eprint!("Type {response} to continue > ");
     io::stderr().flush().map_err(|_| "Cancelled.")?;
     let mut typed = String::new();
@@ -269,13 +296,27 @@ fn run(args: &[OsString]) -> Result<()> {
     }
     let sql = action.sql(&id, &before)?;
     if remote {
-        confirm(action, &id, &target)?;
+        confirm(action, &id, &target, &before)?;
     }
     check()?;
-    let receipt = execute(&target, remote, &sql).map_err(|_| UNCERTAIN)?;
+    let data = query(&target, remote, &sql).map_err(|_| UNCERTAIN)?;
+    let receipt = if action == Action::LogoutAll {
+        logout_receipt(&data)
+    } else {
+        row(&data)
+    }
+    .map_err(|_| UNCERTAIN)?;
     let after = status().map_err(|_| UNCERTAIN)?;
     action.verify(&before, &receipt, &after)?;
-    println!("{} verified. {}", action.name(), after.describe());
+    if action == Action::LogoutAll {
+        println!(
+            "logout-all verified. revoked_sessions={} {}",
+            before.active(),
+            after.describe()
+        );
+    } else {
+        println!("{} verified. {}", action.name(), after.describe());
+    }
     Ok(())
 }
 

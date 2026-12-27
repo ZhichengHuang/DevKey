@@ -86,7 +86,8 @@ fn operations_do_not_renew_active_approvals_or_reopen_disabled_accounts() {
             vec![Action::Approve, Action::Cancel],
         ),
         (snapshot(-1, 10_001, 0), vec![Action::Cancel]),
-        (snapshot(0, 0, 2), vec![Action::Disable]),
+        (snapshot(0, 0, 0), vec![Action::Disable]),
+        (snapshot(0, 0, 2), vec![Action::Disable, Action::LogoutAll]),
         (snapshot(1, 0, 0), vec![]),
     ];
     for (s, allowed) in cases {
@@ -95,6 +96,7 @@ fn operations_do_not_renew_active_approvals_or_reopen_disabled_accounts() {
             Action::Status,
             Action::Approve,
             Action::Cancel,
+            Action::LogoutAll,
             Action::Disable,
         ] {
             let sql = action.sql(&id, &status);
@@ -109,6 +111,50 @@ fn operations_do_not_renew_active_approvals_or_reopen_disabled_accounts() {
         }
     }
     assert!(Action::parse("enable").is_err());
+}
+
+#[test]
+fn logout_all_requires_exact_revocations_and_an_enabled_empty_account() {
+    let action = Action::parse("logout-all").unwrap();
+    let active = Status::parse(&snapshot(0, 0, 2)).unwrap();
+    let cleared = Status::parse(&snapshot(0, 0, 0)).unwrap();
+    let disabled = Status::parse(&snapshot(1, 0, 0)).unwrap();
+    let sql = action.sql(&id(), &active).unwrap();
+    assert!(sql.starts_with("UPDATE sessions SET revoked=1"));
+    assert!(sql.contains("live.expires>unixepoch())=2"));
+    assert!(sql.ends_with("RETURNING revoked AS result"));
+    let receipt = |rows: Value| {
+        logout_receipt(
+            json!([{"success":true,"results":rows}])
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    for invalid in [
+        json!([]),
+        json!([{"result":0}]),
+        json!([{"result":1,"private":"PRIVATE"}]),
+        json!([{"result":1},{"result":"1"}]),
+        json!([{"result":2}]),
+    ] {
+        assert_eq!(receipt(invalid), Err(FAILED));
+    }
+    let row = json!({"result":1});
+    let valid = receipt(json!([row, row])).unwrap();
+    action.verify(&active, &valid, &cleared).unwrap();
+    for after in [&active, &disabled] {
+        assert_eq!(action.verify(&active, &valid, after), Err(UNCERTAIN));
+    }
+    for n in [1, 3] {
+        let rows = receipt(json!(vec![row.clone(); n])).unwrap();
+        assert_eq!(action.verify(&active, &rows, &cleared), Err(UNCERTAIN));
+    }
+    let mut stale = snapshot(0, 0, 0);
+    stale["checked"] = json!(9999);
+    assert_eq!(
+        action.verify(&active, &valid, &Status::parse(&stale).unwrap()),
+        Err(UNCERTAIN)
+    );
 }
 
 #[test]

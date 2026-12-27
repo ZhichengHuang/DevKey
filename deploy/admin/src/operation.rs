@@ -98,6 +98,10 @@ impl Status {
         Ok(())
     }
 
+    pub fn active(&self) -> u64 {
+        self.active
+    }
+
     pub fn describe(&self) -> String {
         let state = match self.disabled {
             -1 => "unregistered",
@@ -124,6 +128,7 @@ pub enum Action {
     Status,
     Approve,
     Cancel,
+    LogoutAll,
     Disable,
 }
 impl Action {
@@ -132,6 +137,7 @@ impl Action {
             "status" => Ok(Self::Status),
             "approve" => Ok(Self::Approve),
             "cancel" => Ok(Self::Cancel),
+            "logout-all" => Ok(Self::LogoutAll),
             "disable" => Ok(Self::Disable),
             _ => Err(USAGE),
         }
@@ -141,6 +147,7 @@ impl Action {
             Self::Status => "status",
             Self::Approve => "approve",
             Self::Cancel => "cancel",
+            Self::LogoutAll => "logout-all",
             Self::Disable => "disable",
         }
     }
@@ -149,6 +156,9 @@ impl Action {
             Self::Status => "Read status.",
             Self::Approve => "Allow one first registration for 15 minutes.",
             Self::Cancel => "Remove the selected unused registration approval.",
+            Self::LogoutAll => {
+                "Revoke ALL active sessions at execution. This account can sign in again. Mac pairings are unchanged."
+            }
             Self::Disable => {
                 "Disable this account and revoke its sessions. Mac pairings are unchanged."
             }
@@ -183,6 +193,23 @@ impl Action {
                  WHERE account_id='{id}' AND approved_at={start} AND expires={old} AND {time}
                  RETURNING expires AS result"
             ),
+            // Account-wide logout, not a selection of session IDs. Recheck
+            // the count in the same statement, before changing any rows.
+            // Keep the commitments so signed login proofs cannot be replayed.
+            Self::LogoutAll if before.disabled == 0 && before.active > 0 => format!(
+                "UPDATE sessions SET revoked=1
+                 WHERE owner='{id}' AND revoked=0 AND expires>unixepoch() AND {time}
+                 AND EXISTS(SELECT 1 FROM accounts WHERE id='{id}' AND disabled=0)
+                 AND (SELECT COUNT(*) FROM sessions AS live
+                      WHERE live.owner='{id}' AND live.revoked=0 AND live.expires>unixepoch())={}
+                 RETURNING revoked AS result",
+                before.active
+            ),
+            Self::LogoutAll => {
+                return Err(
+                    "Logout requires an enabled account with active sessions. Check status.",
+                );
+            }
             Self::Disable if before.disabled == 0 => format!(
                 "UPDATE accounts SET disabled=1
                  WHERE id='{id}' AND disabled=0 AND {time}
@@ -217,6 +244,13 @@ impl Action {
                 before.approval.is_some_and(|w| w.expires == result)
                     && after.disabled == -1
                     && after.approval.is_none()
+            }
+            Self::LogoutAll => {
+                before.disabled == 0
+                    && before.active > 0
+                    && result == before.active
+                    && after.disabled == 0
+                    && after.active == 0
             }
             Self::Disable => result == 1 && after.disabled == 1 && after.active == 0,
             Self::Status => false,
