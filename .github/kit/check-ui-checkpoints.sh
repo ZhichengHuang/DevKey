@@ -30,6 +30,7 @@ for name in both_observers_are_checked_before_and_after_each_action \
   follow_keeps_both_pipes_and_restarts_the_clear_period_on_either_mac \
   follow_initial_lock_and_coverage_loss_never_return_to_watching \
   follow_refresh_at_the_review_boundary_cannot_skip_a_relock \
+  follow_cannot_finish_with_a_stalled_final_notice \
   follow_requires_a_lock_and_shares_one_deadline_across_the_pause \
   wait_tracks_both_macs_and_resets_after_a_transient_lock \
   wait_handles_one_locked_peer_and_requires_a_real_initial_lock \
@@ -51,6 +52,8 @@ for name in both_observers_are_checked_before_and_after_each_action \
     grep -Fxq "test tests::$name ... ok" "$log"
 done
 grep -Fxq 'test recovery::tests::suspension_or_reversed_clocks_invalidate_the_wait ... ok' "$log"
+grep -Fxq 'test recovery::tests::review_rejects_either_stale_peer_even_after_a_recent_join ... ok' "$log"
+grep -Fxq 'test recovery::tests::exited_observer_stops_pending_work_and_prevents_review ... ok' "$log"
 grep -Fxq 'test second_observer_has_a_fixed_destination_and_no_interactive_fallback ... ok' "$log"
 test_name=tests::two_local_helpers_use_only_the_screen_watch_protocol
 cargo test --locked --manifest-path "$manifest" --lib -- --nocapture --ignored --exact "$test_name" | tee "$log"

@@ -201,6 +201,12 @@ Rust 程序可直接使用 `follow_until_review`。回调需迅速返回，向�
 
 按[单机与双机配置说明](../../docs/remote-desktop.md#用-codex-同时等候两台-mac)为 devkey_ui 选择 mcp-wait-local 或 mcp-wait-pair。两者只提供 wait_for_ui_review，调用时才启动观察进程。每条 MCP 连接最多一次有效调用，复用 wait_for_review 的原会话检查与共同期限。工具不连接已有的 Run，不观察调用前的空档，不会返回可继续执行的 Run。可在源码根目录用 .github/kit/check-ui-review.py 验证模拟进程，指定 --codex 可验证本机 Codex 客户端。
 
+新版 `wait_for_ui_review` 在取得完整初始锁屏记录后，按端返回 `lockObserved` 和 `relockObserved`。local 是运行 Codex 的 Mac，second 是第二台，单机时为 null。后一项为 true 表示同一端先报告过锁屏，至少一个完整观察间隔未见锁屏，然后再报告锁屏，包含间隔内的短暂锁屏。A 解锁后 B 第一次锁屏不算任何一端重锁。连续锁定、只看到一次锁屏解除或采样遗漏也可能得到 false。旧版或没有完整初始锁屏记录时可能缺少此项。
+
+报告人工复核前，工具重新检查两端的观察进程和各自最后一次读数。任一进程已退出、请求耗时达到两秒或读数已满 500 毫秒时，保持暂停。SSH 观察进程仍在运行也无法证明屏幕共享窗口可以操作。 等候中断时，先检查 side 和 reason（若有）。连接退出可见 disconnected，读数过期可见 timeout。两种情况都不能推断桌面是否仍锁定。
+
+在 step_monitored 和 step_monitored_with_review 中，等待任务每次被唤醒准备执行时也会检查已知的观察子进程退出。若已退出，任务以 During 结束，已发生的输入或外部效果仍需人工复查。观察和实际输入之间存在时间差，回调仍须短小、可取消。
+
 ## 嵌入测试程序
 
 在自己的项目中引入本目录，将路径换为已核对的本地源码目录。

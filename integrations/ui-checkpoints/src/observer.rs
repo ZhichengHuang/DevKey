@@ -47,6 +47,8 @@ pub struct Observer {
     reader: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
     writer: Box<dyn AsyncWrite + Send + Unpin>,
     child: Option<Child>,
+    // Each side has its own reply age even after the joined sample.
+    confirmed: Option<(Tick, Tick)>,
     // Follow and step review subscribe. Send once per side,
     // without blocking the read or cancelling an in-flight peer request.
     pub(super) first_lock: Option<(Side, tokio::sync::mpsc::Sender<Stop>)>,
@@ -188,6 +190,7 @@ impl Observer {
             reader: BufReader::new(Box::new(reader)),
             writer: Box::new(writer),
             child: None,
+            confirmed: None,
             first_lock: None,
             id: 0,
         }
@@ -263,7 +266,17 @@ impl Observer {
         // If a refresh was in flight at the join, the peer may have been
         // idle while it finished. Never use a reply due for another poll.
         in_time(&reading.received, POLL)?;
+        self.confirmed = Some((reading.started, reading.received));
         Ok(reading.signal)
+    }
+
+    // A callback may have stalled since confirm(). Do not reset either
+    // deadline to the time at which the slower peer completed.
+    pub(super) fn confirm_review(&mut self) -> Result<(), Reason> {
+        self.check_alive()?;
+        let (started, received) = self.confirmed.as_ref().ok_or(CoverageLost)?;
+        in_time(started, STATUS_LIMIT)?;
+        in_time(received, POLL)
     }
 
     async fn status(&mut self, initial: bool, purpose: Purpose) -> Result<Reading, Reason> {
@@ -348,4 +361,31 @@ pub(super) fn pipe() -> (Observer, tokio::io::DuplexStream) {
     let (a, b) = tokio::io::duplex(8192);
     let (r, w) = tokio::io::split(a);
     (Observer::streams(r, w), b)
+}
+
+#[cfg(test)]
+pub(super) fn confirmed_pipe() -> Observer {
+    let mut observer = pipe().0;
+    let now = Tick::now();
+    observer
+        .confirm(Reading {
+            started: now,
+            received: now,
+            signal: Signal::NoLockSignal,
+        })
+        .unwrap();
+    observer
+}
+
+#[cfg(test)]
+pub(super) async fn exited_pipe() -> Observer {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(child.wait().await.unwrap().success());
+    let mut observer = confirmed_pipe();
+    observer.child = Some(child);
+    observer
 }

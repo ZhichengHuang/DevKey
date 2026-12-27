@@ -22,7 +22,7 @@ fn tools(pair: bool) -> Value {
     json!({"tools":[{
         "name":TOOL,
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":pair,"idempotentHint":false},
-        "description":format!("After the owner requests a check and input, screenshots and recording are stopped, wait once up to 120 seconds on {target}. Requires an initial lock. Never unlocks, confirms login or permits resuming. Always have the owner verify the original desktop(s), window and last action. Do not retry automatically."),
+        "description":format!("After the owner requests a check and input, screenshots and recording are stopped, wait once up to 120 seconds on {target}. Requires an initial lock. relockObserved means a lock, a clear interval and another lock on that same side. Never unlocks, confirms login or permits resuming. Always have the owner verify the original desktop(s), window and last action. Do not retry automatically."),
         "inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":[scope(pair)]}},"required":["scope"],"additionalProperties":false}
     }]})
 }
@@ -95,15 +95,37 @@ fn connect(pair: bool) -> io::Result<(Observer, Option<Observer>)> {
     Ok((local, second))
 }
 
+// Only a complete lock-free interval separates two observed locks.
+// PreviouslyLocked immediately after Locked can be the same lock clearing.
+#[derive(Default)]
+struct History {
+    locked: bool,
+    cleared: bool,
+    relocked: bool,
+}
+
+impl History {
+    fn observe(&mut self, signal: Signal) {
+        if signal == Signal::NoLockSignal {
+            self.cleared |= self.locked;
+        } else {
+            self.locked = true;
+            self.relocked |= self.cleared;
+        }
+    }
+}
+
 async fn review(local: Observer, second: Option<Observer>) -> Value {
     let pair = second.is_some();
     let mut first = None;
-    let mut local_lock = false;
-    let mut peer_lock = false;
+    let mut here = History::default();
+    let mut peer = History::default();
     let result = wait_for_review(local, second, |signals: Signals| {
         first.get_or_insert(signals);
-        local_lock |= signals.local != Signal::NoLockSignal;
-        peer_lock |= signals.second.is_some_and(|s| s != Signal::NoLockSignal);
+        here.observe(signals.local);
+        if let Some(signal) = signals.second {
+            peer.observe(signal);
+        }
     })
     .await;
     let mut report = json!({"scope":scope(pair),"uiTested":false,"resumeAllowed":false});
@@ -122,7 +144,9 @@ async fn review(local: Observer, second: Option<Observer>) -> Value {
     // clear reading as the current state, especially after a failure.
     if let Some(initial) = first {
         report["initial"] = json!(initial);
-        report["lockObserved"] = json!({"local":local_lock,"second":pair.then_some(peer_lock)});
+        report["lockObserved"] = json!({"local":here.locked,"second":pair.then_some(peer.locked)});
+        report["relockObserved"] =
+            json!({"local":here.relocked,"second":pair.then_some(peer.relocked)});
     }
     report["event"] = json!(event);
     json!({"isError":result.is_err(),"content":[{"type":"text","text":report.to_string()}],"structuredContent":report})
@@ -254,6 +278,8 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
     let root = PathBuf::from(env::var_os("DEVKEY_UI_FIXTURE").unwrap());
     for (a, b, expected) in [
         ("late", "stable", "reviewRequired"),
+        ("late", "relock", "reviewRequired"),
+        ("relock", "late", "reviewRequired"),
         ("stable", "gap", "observerFailed"),
         ("stable", "bad", "observerFailed"),
         ("clear", "clear", "noInitialLock"),
@@ -291,9 +317,17 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
                 "reviewRequired" => {
                     assert_eq!(
                         data["initial"],
-                        json!({"local":"noLockSignal","second":"locked"})
+                        if a == "relock" {
+                            json!({"local":"locked","second":"noLockSignal"})
+                        } else {
+                            json!({"local":"noLockSignal","second":"locked"})
+                        }
                     );
                     assert_eq!(data["lockObserved"], json!({"local":true,"second":true}));
+                    assert_eq!(
+                        data["relockObserved"],
+                        json!({"local":a=="relock","second":b=="relock"})
+                    );
                 }
                 "observerFailed" => {
                     assert_eq!(data["side"], "second");
@@ -306,7 +340,11 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
                         }
                     );
                 }
-                _ => assert!(data.get("initial").is_none()),
+                _ => {
+                    for name in ["initial", "lockObserved", "relockObserved"] {
+                        assert!(data.get(name).is_none());
+                    }
+                }
             }
             writer.shutdown().await.unwrap();
         };

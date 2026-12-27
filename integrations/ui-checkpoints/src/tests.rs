@@ -947,6 +947,29 @@ async fn follow_initial_lock_and_coverage_loss_never_return_to_watching() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn follow_cannot_finish_with_a_stalled_final_notice() {
+    let start = tokio::time::Instant::now();
+    let mut stalled = false;
+    let result = follow_until_review(host(&["firstLocked", OK, OK, OK, OK, OK]), None, |event| {
+        if matches!(event, FollowEvent::Observing(_)) && start.elapsed() == POLL * 5 {
+            // Emulate a blocked output pipe. Tokio time remains paused,
+            // so only the independent wall clock can expire the reply.
+            std::thread::sleep(POLL + Duration::from_millis(10));
+            stalled = true;
+        }
+    })
+    .await;
+    assert!(stalled);
+    assert_eq!(
+        result,
+        Err(WatchEnd::Observer(Stop {
+            side: Side::Local,
+            reason: Reason::Timeout
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn follow_requires_a_lock_and_shares_one_deadline_across_the_pause() {
     for late in [false, true] {
         let mut tags = vec![OK; 245];

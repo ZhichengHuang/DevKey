@@ -31,7 +31,7 @@ def serve():
             assert request["method"] == "tools/call"
             assert request["params"] == dict(name="get_screen_status", arguments={})
             first = count == 0
-            locked = first and case in {"gap", "bad", "stable"}
+            locked = first and case in {"gap", "bad", "stable", "relock"}
             if case.startswith("watch-") and count == 2:
                 if case == "watch-bad":
                     print("INVALID_PRIVATE_REPLY", flush=True)
@@ -57,6 +57,10 @@ def serve():
             observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
             if case == "late":
                 observed = count == 3
+            if case == "relock":
+                # The first interval includes the initial lock. A later
+                # transient lock follows one completely clear interval.
+                observed = count in (1, 3)
             if case == "cancel":
                 Path(__file__).with_name("started").touch(exist_ok=False)
                 time.sleep(10)

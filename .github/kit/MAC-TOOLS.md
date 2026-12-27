@@ -87,6 +87,10 @@ tool_timeout_sec = 315
 
 重开 Codex。双机用 `{"scope":"pair"}`，单机用 `{"scope":"local"}` 调用 wait_for_ui_review。每条连接一次。本人通过系统认证后，reviewRequired 才提示人工核对原桌面。其他结果或无结果均保持暂停。本人需独立核实原窗口和最后一次操作。完整配置及停用步骤见预览包 source/docs/remote-desktop.md。
 
+新版 `wait_for_ui_review` 在取得完整初始锁屏记录后，按端返回 `lockObserved` 和 `relockObserved`。local 是运行 Codex 的 Mac，second 是第二台，单机时为 null。后一项为 true 表示同一端先报告过锁屏，至少一个完整观察间隔未见锁屏，然后再报告锁屏，包含间隔内的短暂锁屏。A 解锁后 B 第一次锁屏不算任何一端重锁。连续锁定、只看到一次锁屏解除或采样遗漏也可能得到 false。旧版或没有完整初始锁屏记录时可能缺少此项。
+
+报告人工复核前，工具重新检查两端的观察进程和各自最后一次读数。任一进程已退出、请求耗时达到两秒或读数已满 500 毫秒时，保持暂停。SSH 观察进程仍在运行也无法证明屏幕共享窗口可以操作。
+
 ### 等待期间锁屏即取消
 
 在工具目录运行 `./devkey-ui-rehearse guard-local`。已核实上面的专用连接时，可在 A 运行 `./devkey-ui-rehearse guard-pair`。首次保持桌面可见，预期十秒空等待后输出 guardComplete。再运行一次，看到 guardStarted 时在任一端锁屏，预期 lockObserved、阶段 during、退出码 2。失联或中断返回 3。出错或没有结束记录时不能重放。此命令只演练本次等待，无法停止外部进程。Rust 项目接入 Run::step_monitored 的条件见 source/integrations/ui-checkpoints/README.md。

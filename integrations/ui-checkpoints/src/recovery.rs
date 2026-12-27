@@ -153,7 +153,33 @@ impl Sampler {
         Ok((begin, result.map_err(WatchEnd::Observer)?))
     }
 
+    fn check_observers(
+        &mut self,
+        check: fn(&mut Observer) -> Result<(), super::Reason>,
+    ) -> Result<(), WatchEnd> {
+        check(&mut self.pair.0).map_err(|reason| {
+            WatchEnd::Observer(Stop {
+                side: Side::Local,
+                reason,
+            })
+        })?;
+        if let Some(peer) = self.pair.1.as_mut() {
+            check(peer).map_err(|reason| {
+                WatchEnd::Observer(Stop {
+                    side: Side::Second,
+                    reason,
+                })
+            })?;
+        }
+        Ok(())
+    }
+
     // Even the last callback could block (for example a full output pipe).
+    fn confirm_review(&mut self) -> Result<(), WatchEnd> {
+        self.confirm_delivery()?;
+        self.check_observers(Observer::confirm_review)
+    }
+
     fn confirm_delivery(&self) -> Result<(), WatchEnd> {
         let now = Tick::now();
         now.age(&self.last_end)?;
@@ -180,10 +206,18 @@ where
         // !Unpin future synchronously, before reporting the first lock.
         let mut future = std::pin::pin!(Some(action()));
         loop {
+            let until = (sampler.last_end.monotonic + POLL)
+                .min(sampler.start.monotonic + LIMIT)
+                .min(sampler.prior.unwrap().monotonic + MAX_GAP);
             // Recheck both clocks on every wake, including an action wake
             // before a monotonic timer has noticed system sleep.
             let checked = std::future::poll_fn(|cx| {
                 sampler.confirm_delivery().map_err(During)?;
+                // A child can exit after a successful observation and before
+                // the next scheduled poll. Never wake the action on a known exit.
+                sampler
+                    .check_observers(Observer::check_alive)
+                    .map_err(During)?;
                 future
                     .as_mut()
                     .as_pin_mut()
@@ -191,9 +225,6 @@ where
                     .poll(cx)
                     .map_err(Action)
             });
-            let until = (sampler.last_end.monotonic + POLL)
-                .min(sampler.start.monotonic + LIMIT)
-                .min(sampler.prior.unwrap().monotonic + MAX_GAP);
             tokio::select! {
                 biased;
                 _ = sleep_until(until) => {}
@@ -259,7 +290,7 @@ pub async fn wait_for_review(
             previous = Some(signals);
         }
         if stable.ready(signals, begin, sampler.last_end) {
-            sampler.confirm_delivery()?;
+            sampler.confirm_review()?;
             return Ok(());
         }
     }
@@ -449,7 +480,7 @@ impl Sampler {
                 let (begin, signals) = self.next(Purpose::Wait).await?;
                 emit(StepReview::Observing(signals));
                 if stable.ready(signals, begin, self.last_end) {
-                    return self.confirm_delivery();
+                    return self.confirm_review();
                 }
             }
         }
@@ -487,7 +518,7 @@ pub async fn follow_until_review(
         if paused {
             emit(FollowEvent::Observing(signals));
             if stable.ready(signals, begin, sampler.last_end) {
-                return sampler.confirm_delivery();
+                return sampler.confirm_review();
             }
         } else if !initial {
             emit(FollowEvent::Watching);
@@ -498,6 +529,60 @@ pub async fn follow_until_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn review_rejects_either_stale_peer_even_after_a_recent_join() {
+        use super::super::{Reason, observer};
+        for side in [Side::Local, Side::Second] {
+            let mut old = observer::confirmed_pipe();
+            tokio::time::advance(POLL / 2).await;
+            let mut fresh = observer::confirmed_pipe();
+            if side == Side::Second {
+                std::mem::swap(&mut fresh, &mut old);
+            }
+            let mut sampler = Sampler::new(old, Some(fresh));
+            assert_eq!(sampler.confirm_review(), Ok(()));
+            tokio::time::advance(POLL / 2).await;
+            // The callback took only half a poll, but the faster peer is stale.
+            assert_eq!(
+                sampler.confirm_review(),
+                Err(WatchEnd::Observer(Stop {
+                    side,
+                    reason: Reason::Timeout
+                }))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn exited_observer_stops_pending_work_and_prevents_review() {
+        use super::super::{Reason, observer};
+        for side in [Side::Local, Side::Second] {
+            let mut dead = observer::exited_pipe().await;
+            let mut live = observer::confirmed_pipe();
+            if side == Side::Second {
+                std::mem::swap(&mut dead, &mut live);
+            }
+            let mut sampler = Sampler::new(dead, Some(live));
+            let end = WatchEnd::Observer(Stop {
+                side,
+                reason: Reason::Disconnected,
+            });
+            assert_eq!(sampler.confirm_review(), Err(end));
+            let result = monitored(
+                sampler.pair,
+                || async {
+                    panic!("polled after observer exit");
+                },
+                None::<fn(MonitoredReview)>,
+            )
+            .await;
+            let Err(error): Result<(Pair, ()), MonitoredError<()>> = result else {
+                panic!()
+            };
+            assert_eq!(error, MonitoredError::During(end));
+        }
+    }
 
     #[test]
     fn suspension_or_reversed_clocks_invalidate_the_wait() {

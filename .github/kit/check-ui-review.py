@@ -27,7 +27,7 @@ def helper(directory, case):
 
 def pair_test():
     with fixture() as root:
-        for case in ["stable", "gap", "late", "bad", "clear"]:
+        for case in ["stable", "gap", "late", "bad", "clear", "relock"]:
             (root / case).mkdir()
             helper(root / case, case)
         test = "ui_mcp::pair_review_uses_both_original_pipes_or_stops"
@@ -137,7 +137,8 @@ tool_timeout_sec = 135
             assert not result.get("isError")
             assert data == dict(event="reviewRequired", scope="local", uiTested=False, resumeAllowed=False,
                                 initial=dict(local="locked", second=None),
-                                lockObserved=dict(local=True, second=None))
+                                lockObserved=dict(local=True, second=None),
+                                relockObserved=dict(local=case == "relock", second=None))
             assert call(12, args)["isError"]
         finally:
             proc.stdin.close()
@@ -154,4 +155,7 @@ if not codex:
         check(root, "cancel")
 with fixture() as root:
     check(root, "stable")
+with fixture() as root:
+    check(root, "relock")
+print("Verified per-side relock history after a clear interval via", "Codex" if codex else "stdio")
 print("Verified one-shot UI review, scope and argument restrictions via", "Codex" if codex else "stdio")
