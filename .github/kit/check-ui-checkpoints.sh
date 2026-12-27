@@ -32,6 +32,9 @@ for name in both_observers_are_checked_before_and_after_each_action \
   follow_refresh_at_the_review_boundary_cannot_skip_a_relock \
   follow_cannot_finish_with_a_stalled_final_notice \
   follow_requires_a_lock_and_shares_one_deadline_across_the_pause \
+  recheck_requires_five_seconds_after_both_connections_are_ready \
+  recheck_stops_on_either_lock_even_during_setup_or_the_final_round \
+  recheck_rejects_lost_coverage_and_drops_both_observers_on_cancel \
   wait_tracks_both_macs_and_resets_after_a_transient_lock \
   wait_handles_one_locked_peer_and_requires_a_real_initial_lock \
   wait_stops_on_lost_coverage_without_falling_back_to_one_mac \
@@ -66,7 +69,7 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair step-local step-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'guard-pair'

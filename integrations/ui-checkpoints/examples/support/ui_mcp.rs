@@ -1,4 +1,4 @@
-//! Single-use read-only wait. Discovery and rejected calls must never start
+//! Single-use read-only wait or post-return check. Discovery and rejected calls must never start
 //! either observer. The operator selects the topology outside the protocol.
 use super::{Observer, WaitError, second_mac, wait_for_review};
 use devkey_ui_checkpoints::{Signal, Signals};
@@ -6,23 +6,44 @@ use serde_json::{Value, json};
 use std::{env, io, process::ExitCode, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-const TOOL: &str = "wait_for_ui_review";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Review {
+    Wait,
+    Recheck,
+}
+
+impl Review {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Wait => "wait_for_ui_review",
+            Self::Recheck => "recheck_ui_after_return",
+        }
+    }
+}
 const LIMIT: usize = 16 * 1024;
 
-fn scope(pair: bool) -> &'static str {
+pub(super) fn scope(pair: bool) -> &'static str {
     if pair { "pair" } else { "local" }
 }
 
-fn tools(pair: bool) -> Value {
+fn tools(pair: bool, mode: Review) -> Value {
     let target = if pair {
         "this Mac and the operator-configured second Mac over SSH"
     } else {
         "this Mac only"
     };
+    let action = match mode {
+        Review::Wait => format!(
+            "wait once up to 120 seconds on {target}. Requires an initial lock. relockObserved means a lock, a clear interval and another lock on that same side."
+        ),
+        Review::Recheck => format!(
+            "check {target} once for at least five seconds. Only call after the owner has returned and disconnected remote control. Any lock ends the check. Results cover only new observations."
+        ),
+    };
     json!({"tools":[{
-        "name":TOOL,
+        "name":mode.name(),
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":pair,"idempotentHint":false},
-        "description":format!("After the owner requests a check and input, screenshots and recording are stopped, wait once up to 120 seconds on {target}. Requires an initial lock. relockObserved means a lock, a clear interval and another lock on that same side. Never unlocks, confirms login or permits resuming. Always have the owner verify the original desktop(s), window and last action. Do not retry automatically."),
+        "description":format!("After the owner requests a check and input, screenshots and recording are stopped, {action} Never unlocks, confirms login or permits resuming. Always have the owner verify the original desktop(s), window and last action. Do not retry automatically."),
         "inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":[scope(pair)]}},"required":["scope"],"additionalProperties":false}
     }]})
 }
@@ -55,13 +76,13 @@ struct Args {
     scope: String,
 }
 
-fn matches_call(bytes: &[u8], req: &Value, pair: bool) -> bool {
+fn matches_call(bytes: &[u8], req: &Value, pair: bool, mode: Review) -> bool {
     req["params"]["arguments"].is_object()
         && serde_json::from_slice::<Call>(bytes).is_ok_and(|call| {
             call.jsonrpc == "2.0"
                 && call.method == "tools/call"
                 && call.id == req["id"]
-                && call.params.name == TOOL
+                && call.params.name == mode.name()
                 && call.params.arguments.scope == scope(pair)
         })
 }
@@ -115,7 +136,11 @@ impl History {
     }
 }
 
-async fn review(local: Observer, second: Option<Observer>) -> Value {
+async fn review(local: Observer, second: Option<Observer>, mode: Review) -> Value {
+    if mode == Review::Recheck {
+        let (report, status) = super::recheck(local, second).await;
+        return response(report, status != 0);
+    }
     let pair = second.is_some();
     let mut first = None;
     let mut here = History::default();
@@ -149,12 +174,17 @@ async fn review(local: Observer, second: Option<Observer>) -> Value {
             json!({"local":here.relocked,"second":pair.then_some(peer.relocked)});
     }
     report["event"] = json!(event);
-    json!({"isError":result.is_err(),"content":[{"type":"text","text":report.to_string()}],"structuredContent":report})
+    response(report, result.is_err())
 }
 
-pub(super) async fn run(pair: bool) -> ExitCode {
+fn response(report: Value, failed: bool) -> Value {
+    json!({"isError":failed,"content":[{"type":"text","text":report.to_string()}],"structuredContent":report})
+}
+
+pub(super) async fn run(pair: bool, mode: Review) -> ExitCode {
     match serve(
         pair,
+        mode,
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
         connect,
@@ -176,6 +206,7 @@ async fn send(output: &mut (impl tokio::io::AsyncWrite + Unpin), reply: Value) -
 
 async fn serve(
     pair: bool,
+    mode: Review,
     mut input: impl tokio::io::AsyncBufRead + Unpin,
     mut output: impl tokio::io::AsyncWrite + Unpin,
     connect: impl FnOnce(bool) -> io::Result<(Observer, Option<Observer>)>,
@@ -211,7 +242,7 @@ async fn serve(
             return Err(invalid());
         }
         let method = req["method"].as_str().ok_or_else(invalid)?;
-        let valid = method == "tools/call" && matches_call(&line, &req, pair);
+        let valid = method == "tools/call" && matches_call(&line, &req, pair, mode);
         line.clear();
         let Some(id) = req.get("id") else {
             if method == "notifications/initialized" && initialized {
@@ -245,13 +276,16 @@ async fn serve(
                             "serverInfo":{"name":"devkey-ui-review","version":env!("CARGO_PKG_VERSION")}});
             }
             "ping" => msg["result"] = json!({}),
-            "tools/list" if ready => msg["result"] = tools(pair),
+            "tools/list" if ready => msg["result"] = tools(pair, mode),
             "tools/call" if ready && valid => {
                 msg["result"] = match connect.take() {
-                    None => failure("This wait was already used. Keep automation paused."),
+                    None => failure(match mode {
+                        Review::Wait => "This wait was already used. Keep automation paused.",
+                        Review::Recheck => "This recheck was already used. Keep automation paused.",
+                    }),
                     Some(open) => match open(pair) {
                         Ok((local, other)) if other.is_some() == pair => {
-                            pending = Some((id.clone(), Box::pin(review(local, other))));
+                            pending = Some((id.clone(), Box::pin(review(local, other, mode))));
                             continue;
                         }
                         _ => {
@@ -276,20 +310,24 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
     use std::path::PathBuf;
     use tokio::io::duplex;
     let root = PathBuf::from(env::var_os("DEVKEY_UI_FIXTURE").unwrap());
-    for (a, b, expected) in [
-        ("late", "stable", "reviewRequired"),
-        ("late", "relock", "reviewRequired"),
-        ("relock", "late", "reviewRequired"),
-        ("stable", "gap", "observerFailed"),
-        ("stable", "bad", "observerFailed"),
-        ("clear", "clear", "noInitialLock"),
+    for (mode, a, b, expected) in [
+        (Review::Wait, "late", "stable", "reviewRequired"),
+        (Review::Wait, "late", "relock", "reviewRequired"),
+        (Review::Wait, "relock", "late", "reviewRequired"),
+        (Review::Wait, "stable", "gap", "observerFailed"),
+        (Review::Wait, "stable", "bad", "observerFailed"),
+        (Review::Wait, "clear", "clear", "noInitialLock"),
+        (Review::Recheck, "fresh", "fresh", "reviewRequired"),
+        (Review::Recheck, "fresh", "stable", "lockObserved"),
+        (Review::Recheck, "fresh", "late", "lockObserved"),
+        (Review::Recheck, "fresh", "lost", "observerFailed"),
     ] {
         let (client, server) = duplex(LIMIT);
         let (reader, mut writer) = tokio::io::split(client);
         let mut lines = BufReader::new(reader).lines();
         let (read, write) = tokio::io::split(server);
         let helper = |case: &str| Observer::local(&root.join(case).join("devkey-lock-check"));
-        let server = serve(true, BufReader::new(read), write, |pair| {
+        let server = serve(true, mode, BufReader::new(read), write, |pair| {
             assert!(pair);
             Ok((helper(a)?, Some(helper(b)?)))
         });
@@ -298,7 +336,7 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
                 json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
                 json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-                    "params":{"name":TOOL,"arguments":{"scope":"pair"}}}),
+                    "params":{"name":mode.name(),"arguments":{"scope":"pair"}}}),
             ] {
                 send(&mut writer, msg).await.unwrap();
             }
@@ -313,36 +351,53 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
             assert_eq!(data["resumeAllowed"], false);
             assert_eq!(data["uiTested"], false);
             assert_eq!(result["isError"], expected != "reviewRequired");
-            match expected {
-                "reviewRequired" => {
-                    assert_eq!(
-                        data["initial"],
-                        if a == "relock" {
-                            json!({"local":"locked","second":"noLockSignal"})
-                        } else {
-                            json!({"local":"noLockSignal","second":"locked"})
-                        }
-                    );
-                    assert_eq!(data["lockObserved"], json!({"local":true,"second":true}));
-                    assert_eq!(
-                        data["relockObserved"],
-                        json!({"local":a=="relock","second":b=="relock"})
-                    );
-                }
-                "observerFailed" => {
+            if mode == Review::Recheck {
+                assert_eq!(data["check"], "afterReturn");
+                assert!(data.get("initial").is_none());
+                if b != "fresh" {
                     assert_eq!(data["side"], "second");
                     assert_eq!(
                         data["reason"],
-                        if b == "gap" {
-                            "coverageLost"
-                        } else {
-                            "invalidReply"
+                        match b {
+                            "stable" => "locked",
+                            "late" => "previouslyLocked",
+                            "lost" => "coverageLost",
+                            _ => unreachable!(),
                         }
                     );
                 }
-                _ => {
-                    for name in ["initial", "lockObserved", "relockObserved"] {
-                        assert!(data.get(name).is_none());
+            } else {
+                match expected {
+                    "reviewRequired" => {
+                        assert_eq!(
+                            data["initial"],
+                            if a == "relock" {
+                                json!({"local":"locked","second":"noLockSignal"})
+                            } else {
+                                json!({"local":"noLockSignal","second":"locked"})
+                            }
+                        );
+                        assert_eq!(data["lockObserved"], json!({"local":true,"second":true}));
+                        assert_eq!(
+                            data["relockObserved"],
+                            json!({"local":a=="relock","second":b=="relock"})
+                        );
+                    }
+                    "observerFailed" => {
+                        assert_eq!(data["side"], "second");
+                        assert_eq!(
+                            data["reason"],
+                            if b == "gap" {
+                                "coverageLost"
+                            } else {
+                                "invalidReply"
+                            }
+                        );
+                    }
+                    _ => {
+                        for name in ["initial", "lockObserved", "relockObserved"] {
+                            assert!(data.get(name).is_none());
+                        }
                     }
                 }
             }

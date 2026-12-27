@@ -265,6 +265,28 @@ pub async fn watch_for_interruption(
     }
 }
 
+/// After the owner has returned and disconnected remote control, sample
+/// fresh connections for at least five seconds. No prior lock is assumed.
+/// Any current or transient lock stops the check, even during setup. This
+/// does not establish continuity with an earlier session or permit replay.
+pub async fn recheck_after_return(
+    local: Observer,
+    second: Option<Observer>,
+) -> Result<(), WatchEnd> {
+    const WINDOW: Duration = Duration::from_secs(5);
+    let mut sampler = Sampler::new(local, second);
+    // Monitor rejects lock signals immediately. Exclude both setup time
+    // and the final round trip from the observed window.
+    sampler.next(Purpose::Monitor).await?;
+    let first = sampler.last_end.monotonic;
+    loop {
+        let (begin, _) = sampler.next(Purpose::Monitor).await?;
+        if begin.monotonic.saturating_duration_since(first) >= WINDOW {
+            return sampler.confirm_review();
+        }
+    }
+}
+
 /// After pausing automation, observe fresh connections for up to 120 seconds.
 /// Report changes only. The callback must be short and must not start UI work.
 /// Both observers must report uninterrupted no-lock intervals for at least two

@@ -1523,3 +1523,94 @@ async fn guarded_review_shares_the_deadline_and_rejects_lost_coverage_or_cancell
     assert_eq!(cancelled.len(), 2);
     assert_eq!(run.step(no_op).await, Err(StepError::Ended));
 }
+
+#[tokio::test(start_paused = true)]
+async fn recheck_requires_five_seconds_after_both_connections_are_ready() {
+    let mut samples = [OK; 24];
+    samples[0] = FIRST;
+    let start = tokio::time::Instant::now();
+    recheck_after_return(host(&samples), Some(delayed(&samples, 3200)))
+        .await
+        .unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(8200));
+
+    // A response that arrives at five seconds cannot count if its request
+    // began earlier. Force a lock in the following interval.
+    samples[9] = "delayedSample";
+    samples[10] = "past";
+    let end = recheck_after_return(host(&samples), None).await;
+    assert_eq!(
+        end,
+        Err(WatchEnd::Observer(Stop {
+            side: Side::Local,
+            reason: Reason::PreviouslyLocked,
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn recheck_stops_on_either_lock_even_during_setup_or_the_final_round() {
+    for (index, tag, reason) in [
+        (0, "firstLocked", Reason::Locked),
+        (1, "past", Reason::PreviouslyLocked),
+        (10, "sampledLocked", Reason::Locked),
+        (10, "past", Reason::PreviouslyLocked),
+    ] {
+        for side in [Side::Local, Side::Second] {
+            let mut samples = [OK; 12];
+            samples[0] = FIRST;
+            let peer = if index <= 1 {
+                delayed(&samples, 3500)
+            } else {
+                samples[index] = "stall";
+                host(&samples)
+            };
+            samples[index] = tag;
+            let reporting = host(&samples);
+            let (a, b) = if side == Side::Local {
+                (reporting, peer)
+            } else {
+                (peer, reporting)
+            };
+            let start = tokio::time::Instant::now();
+            let end = recheck_after_return(a, Some(b)).await;
+            assert_eq!(end, Err(WatchEnd::Observer(Stop { side, reason })));
+            assert_eq!(start.elapsed(), POLL * index as u32);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recheck_rejects_lost_coverage_and_drops_both_observers_on_cancel() {
+    for (tag, reason) in [
+        ("end", Reason::Disconnected),
+        ("unknown", Reason::Unknown),
+        ("gapLocked", Reason::CoverageLost),
+        ("unsafe", Reason::InvalidReply),
+    ] {
+        let mut samples = [OK; 11];
+        samples[0] = FIRST;
+        let local = host(&samples);
+        samples[10] = tag;
+        assert_eq!(
+            recheck_after_return(local, Some(host(&samples))).await,
+            Err(WatchEnd::Observer(Stop {
+                side: Side::Second,
+                reason
+            }))
+        );
+    }
+    let (a, mut left) = observer::pipe();
+    let (b, mut right) = observer::pipe();
+    let job = tokio::spawn(recheck_after_return(a, Some(b)));
+    tokio::task::yield_now().await;
+    job.abort();
+    assert!(job.await.unwrap_err().is_cancelled());
+    for pipe in [&mut left, &mut right] {
+        let mut buf = String::new();
+        tokio::io::AsyncReadExt::read_to_string(pipe, &mut buf)
+            .await
+            .unwrap();
+        assert!(buf.contains("initialize"));
+    }
+}

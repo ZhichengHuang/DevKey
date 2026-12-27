@@ -111,6 +111,12 @@ tool_timeout_sec = 315
 
 在 A 用 `./devkey-ui-rehearse watch-local` 观察本机，或在核对上述专用连接后用 `./devkey-ui-rehearse watch-pair` 同时观察 A、B。程序用标准输出逐行发送 JSON，最长 120 秒。watching 表示两次查询间仍有采样。lockObserved 指出 local 或 second 见过锁屏。测试端要自行读取并在锁屏、超时、读数失效、记录缺失或进程退出时停掉输入和录制。观察结束总是非零退出，不自动恢复。协议、时限和双机验收步骤见整包 source/integrations/ui-checkpoints/README.md。
 
+### 机主已解锁并断开远程控制
+
+保持自动输入、截图和录制暂停。新建一次短观察，使用 `./devkey-ui-rehearse recheck-local`，双机按前面的专用连接配置使用 `./devkey-ui-rehearse recheck-pair`。两端就绪后连续观察至少五秒。报告 check 为 afterReturn，退出码 0 只提示本人核对原桌面、焦点和上一步效果。退出码 2 表示观察到锁屏或短暂重锁，检查 side 和 reason。其他错误或中断均需保持暂停。
+
+选择 Codex 复查时，devkey_ui 的参数使用 mcp-recheck-local 或 mcp-recheck-pair。重启后仅开放 recheck_ui_after_return，分别接受 {"scope":"local"} 或 {"scope":"pair"}，每条连接一次。不会补查之前的空档、继续原任务或重放操作。
+
 ### 测试已暂停时等候机主解锁
 
 先暂停操作、截图和录制。仅观察本机可运行 `./devkey-ui-rehearse wait-local`。已核对上面的双机连接时，可在 A 运行 `./devkey-ui-rehearse wait-pair`。两台共用 120 秒期限。先连上的机器会持续复查，首组有效读数中至少一台仍需明确锁屏。任一端读数已过期时结束本轮。机主须在原桌面完成认证，命令不提供解锁或输入功能。

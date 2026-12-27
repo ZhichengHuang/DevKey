@@ -15,7 +15,8 @@ program = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
 source = Path(__file__).with_name("check-ui-wait.py").read_text()
-name = "wait_for_ui_review"
+wait = "wait_for_ui_review"
+recheck = "recheck_ui_after_return"
 
 
 def helper(directory, case):
@@ -27,7 +28,7 @@ def helper(directory, case):
 
 def pair_test():
     with fixture() as root:
-        for case in ["stable", "gap", "late", "bad", "clear", "relock"]:
+        for case in ["stable", "gap", "late", "bad", "clear", "relock", "fresh", "lost"]:
             (root / case).mkdir()
             helper(root / case, case)
         test = "ui_mcp::pair_review_uses_both_original_pipes_or_stops"
@@ -40,7 +41,7 @@ def pair_test():
     print("Verified joint MCP wait, transient second lock, missing coverage and bad peer with two synthetic processes.")
 
 
-def check(root, case):
+def check(root, case, name=wait):
     tool = root / program.name
     shutil.copyfile(program, tool)
     tool.chmod(0o700)
@@ -49,7 +50,8 @@ def check(root, case):
     home.mkdir(mode=0o700)
     env = dict(HOME=str(root), PATH=os.environ["PATH"], CODEX_HOME=str(home),
                DEVKEY_WAIT_CANARY="private", NO_COLOR="1")
-    command = [tool, "mcp-wait-local"]
+    mode = "mcp-recheck-local" if name == recheck else "mcp-wait-local"
+    command = [tool, mode]
     if codex:
         (home / "config.toml").write_text(f'''model_provider = "devkey-test"
 [model_providers.devkey-test]
@@ -60,7 +62,7 @@ supports_websockets = false
 
 [mcp_servers.devkey_ui]
 command = {json.dumps(str(tool))}
-args = ["mcp-wait-local"]
+args = ["{mode}"]
 tool_timeout_sec = 135
 ''')
         command = ["codex", "app-server", "--stdio"]
@@ -109,6 +111,8 @@ tool_timeout_sec = 135
                 rpc(None, "notifications/initialized", {})
                 tools = {t["name"]: t for t in rpc(3, "tools/list", {})["tools"]}
                 assert call(4, args, duplicate=True)["isError"]
+                other = wait if name == recheck else recheck
+                assert rpc(10, "tools/call", dict(name=other, arguments=args))["isError"]
             assert set(tools) == {name}
             schema = tools[name]["inputSchema"]
             assert schema["properties"]["scope"]["enum"] == ["local"]
@@ -134,6 +138,16 @@ tool_timeout_sec = 135
                 return
             result = call(11, args)
             data = json.loads(result["content"][0]["text"])
+            if name == recheck:
+                expected = dict(scope="local", check="afterReturn", uiTested=False, resumeAllowed=False)
+                if case == "fresh":
+                    assert not result.get("isError")
+                    assert data == dict(expected, event="reviewRequired")
+                else:
+                    assert result["isError"]
+                    assert data == dict(expected, event="lockObserved", reason="previouslyLocked", side="local")
+                assert call(12, args)["isError"]
+                return
             assert not result.get("isError")
             assert data == dict(event="reviewRequired", scope="local", uiTested=False, resumeAllowed=False,
                                 initial=dict(local="locked", second=None),
@@ -153,6 +167,12 @@ if not codex:
     pair_test()
     with fixture() as root:
         check(root, "cancel")
+    with fixture() as root:
+        check(root, "cancel", recheck)
+for case in ("fresh", "late"):
+    with fixture() as root:
+        check(root, case, recheck)
+print("Verified one-shot post-return check and transient relock via", "Codex" if codex else "stdio")
 with fixture() as root:
     check(root, "stable")
 with fixture() as root:

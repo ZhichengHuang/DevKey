@@ -55,6 +55,10 @@ def serve():
                 print("INVALID_PRIVATE_REPLY", flush=True)
                 return
             observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
+            if case in ("fresh", "lost"):
+                observed = False
+                if case == "lost" and count == 2:
+                    interval = "interrupted"
             if case == "late":
                 observed = count == 3
             if case == "relock":
@@ -114,6 +118,24 @@ def check(root, exe):
     helper.write_text(f"#!{sys.executable} -I\n" + Path(__file__).read_text())
     helper.chmod(0o700)
     flags = dict(uiTested=False, resumeAllowed=False)
+    for case, status, event, reason in [
+        ("fresh", 0, "reviewRequired", None),
+        ("stable", 2, "lockObserved", "locked"),
+        ("late", 2, "lockObserved", "previouslyLocked"),
+        ("lost", 3, "observerFailed", "coverageLost"),
+    ]:
+        (root / "case").write_text(case)
+        start = time.monotonic()
+        run = subprocess.run([program, "recheck-local"], timeout=15, capture_output=True,
+                             env={**os.environ, "DEVKEY_WAIT_CANARY": "private"})
+        assert run.returncode == status and not run.stderr
+        expected = dict(event=event, scope="local", check="afterReturn", **flags)
+        if reason:
+            expected.update(side="local", reason=reason)
+        else:
+            assert time.monotonic() - start >= 5
+        assert json.loads(run.stdout) == expected
+    print("Verified five-second return check, current and transient locks and lost coverage.")
     for case, status, event in [
         ("clear", 2, "noInitialLock"), ("gap", 3, "observerFailed"),
         ("bad", 3, "observerFailed"), ("stable", 0, "reviewRequired"),

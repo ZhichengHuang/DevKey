@@ -11,6 +11,7 @@ use serde_json::json;
 use std::process::Stdio;
 use std::{env, process::ExitCode, time::Duration};
 use tokio::process::Command;
+use ui_mcp::Review;
 
 // The operator must verify this alias and restrict the server to the
 // same command. Never construct a remote command from program arguments.
@@ -114,6 +115,22 @@ async fn monitor(local: Observer, second: Option<Observer>) -> ExitCode {
     frame["sequence"] = json!(sequence + 1);
     println!("{frame}");
     ExitCode::from(status)
+}
+
+// Share exactly one result format between the standalone check and Codex.
+async fn recheck(local: Observer, second: Option<Observer>) -> (serde_json::Value, u8) {
+    let scope = ui_mcp::scope(second.is_some());
+    let (mut report, status) =
+        match devkey_ui_checkpoints::recheck_after_return(local, second).await {
+            Ok(()) => (
+                json!({"event":"reviewRequired","uiTested":false,"resumeAllowed":false}),
+                0,
+            ),
+            Err(end) => stop_frame(end),
+        };
+    report["scope"] = json!(scope);
+    report["check"] = json!("afterReturn");
+    (report, status)
 }
 
 fn stop_frame(end: WatchEnd) -> (serde_json::Value, u8) {
@@ -327,6 +344,7 @@ enum Mode {
     Steps,
     Guard(bool),
     Wait,
+    Recheck,
     Monitor,
     Follow,
 }
@@ -335,8 +353,12 @@ enum Mode {
 async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (pair, mode) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
-        (Some("mcp-wait-local"), None) => return ui_mcp::run(false).await,
-        (Some("mcp-wait-pair"), None) => return ui_mcp::run(true).await,
+        (Some("mcp-wait-local"), None) => return ui_mcp::run(false, Review::Wait).await,
+        (Some("mcp-wait-pair"), None) => return ui_mcp::run(true, Review::Wait).await,
+        (Some("mcp-recheck-local"), None) => return ui_mcp::run(false, Review::Recheck).await,
+        (Some("mcp-recheck-pair"), None) => return ui_mcp::run(true, Review::Recheck).await,
+        (Some("recheck-local"), None) => (false, Mode::Recheck),
+        (Some("recheck-pair"), None) => (true, Mode::Recheck),
         (Some("local"), None) => (false, Mode::Rehearse),
         (Some("guard-local"), None) => (false, Mode::Guard(false)),
         (Some("guard-pair"), None) => (true, Mode::Guard(false)),
@@ -369,6 +391,11 @@ step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。
 ./devkey-ui-rehearse wait-local  仅等待本机
 ./devkey-ui-rehearse wait-pair   同时等待本机与 devkey-ui-b
 至少一端需明确锁屏。最多等 120 秒，reviewRequired 仅提示本人复核原桌面。
+./devkey-ui-rehearse recheck-local  本人已解锁并断开共享后，重新观察本机至少 5 秒
+./devkey-ui-rehearse recheck-pair   同时复查两台 Mac，任一端出现锁屏即停止
+./devkey-ui-rehearse mcp-recheck-local  Codex 只读复查本机，每条连接限一次
+./devkey-ui-rehearse mcp-recheck-pair   Codex 只读复查两端，调用时才连接 devkey-ui-b
+复查仅覆盖新观察期间，无法确认原会话、窗口焦点或先前操作结果。须保持测试暂停。
 ./devkey-ui-rehearse watch-local  提前观察本机锁屏，逐行输出 JSON
 ./devkey-ui-rehearse watch-pair   提前观察两台 Mac，任一端锁屏或断线即报告并结束
 ./devkey-ui-rehearse follow-local  本机观察到锁屏后，保留原连接等候本人解锁
@@ -403,6 +430,11 @@ follow 收到 lockObserved 须立即暂停输入和录制。全程共用 120 秒
         Mode::Monitor => return monitor(local, second).await,
         Mode::Follow => return follow(local, second).await,
         Mode::Wait => return wait(local, second).await,
+        Mode::Recheck => {
+            let (report, status) = recheck(local, second).await;
+            println!("{report}");
+            return ExitCode::from(status);
+        }
         Mode::Rehearse => {}
     }
     let mut run = match Run::start(local, second).await {

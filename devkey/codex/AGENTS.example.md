@@ -20,6 +20,8 @@
 
 用户明确要求等候独立签名钥匙串时，先暂停自动输入、截图和录制。仅在 devkey_desktop 的 get_signing_keychain_status 刚返回 locked 时，向同一连接的 wait_for_signing_keychain 传入 seconds，按要求等待一次，默认 120 秒，范围 10 至 300 秒。工具缺失、取消、断开、超时或结果不明时保持暂停，不循环查询。解锁由用户本人完成。即使返回 unlocked，也只报告文件状态，不自动签名、重试构建、发布或恢复桌面操作。
 
+用户明确要求在本人解锁并断开远程控制后复查时，确认已暂停输入、截图和录制。仅用配置好的 devkey_ui 调用一次 recheck_ui_after_return，单机传 {"scope":"local"}，明确要求双机时传 {"scope":"pair"}。只报告本次新观察期间的结果。lockObserved 包含间隔内短暂锁屏，报告 side 和 reason。reviewRequired 仍需本人核实原桌面、窗口焦点和上一步效果。工具或范围不匹配、连接失败或中断时保持暂停。不能代替等候命令或在 noInitialLock 后自行调用，不切换范围、重试、自动恢复或重放。
+
 用户明确要求用已配置的 devkey_ui 等候本人解锁时，先确认已暂停自动输入、截图与录制。只调用一次 wait_for_ui_review，单机传 {"scope":"local"}，明确要求两台时传 {"scope":"pair"}。与已配置的范围不符时停止。不要切换工具、补建 SSH 连接、重连或重试。仅按 initial 和 lockObserved 报告本轮最初与期间看到的锁屏信号。没有读数时不作推断。reviewRequired 只请本人核实原桌面、共享窗口、焦点和最后一次操作效果。任何结果都保持暂停，不能自动继续、补发输入或截屏。
 
 跨 Mac 测试已启用仅查锁屏模式时，先暂停两端自动输入和录制，分别用已核实的 devkey_screen_a、devkey_screen_b 调用 get_screen_status，参数为空对象。仅在报告 locked 的连接上调用一次 wait_for_lock_clear，参数为 {"seconds":120}。任一端缺失、断开或读数未知时保持暂停。不要用 A 的状态推断 B，也不要启动其他远程命令、读取钥匙串或自行升级到更大权限。返回 lockSignalCleared 后仍需用户确认和只读核对。
