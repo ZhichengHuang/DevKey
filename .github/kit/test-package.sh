@@ -369,6 +369,7 @@ PYTHON
       grants::link::tests::catalog_links_are_canonical_account_specific_untrusted_filters \
       read::catalog::tests::lookup_link_matches_only_the_current_submitted_catalog_without_mutations \
       read::catalog::tests::session_review_requires_the_original_submitted_receipt_under_lock \
+      mcp::tests::watch_rejects_invalid_check_limits_without_polling_or_preserving_read_access \
       mcp::tests::review_link_requires_this_submission_and_does_not_spend_the_request_guard \
       mcp::tests::review_link_expires_on_either_clock_and_rejects_another_id \
       account::grants::tests::locator::pasted_catalog_link_drops_late_results_after_background \
@@ -679,6 +680,7 @@ PYTHON
     grep -Fxq 'Verified unclaimed window visibility, session isolation and unchanged budget.' "$work/window.log"
     grep -Fxq 'Verified signed early stop and retirement of the live catalog ticket.' "$work/window.log"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --codex-link | tee "$work/catalog-link.log"
+    grep -Fxq 'Verified Codex offline receipt match and separate pending and approved checks without pickup.' "$work/catalog-link.log"
     grep -Fxq 'Verified private catalog link from Codex through a signed phone decision.' "$work/catalog-link.log"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --recovery | tee "$work/catalog-recovery.log"
     grep -Fxq 'Verified pinned gateway-only MCP against packaged Worker.' "$work/catalog-recovery.log"

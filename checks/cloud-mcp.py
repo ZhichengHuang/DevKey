@@ -389,9 +389,14 @@ supports_websockets = false
             assert not any(caps[k] for k in ("returnsCredentials", "paidGeneration", "macOperations"))
             assert caps["catalogReviewLinkEnabled"] == allow
             assert caps["probeRequired"] == probe
-            if not codex:
-                assert ("reviewId" in tools["get_status"]["inputSchema"]["properties"]) == allow
+            status_fields = tools["get_status"]["inputSchema"]["properties"]
+            assert ("reviewId" in status_fields) == allow and "resumeId" in status_fields
+            if watch:
+                limits = tools["wait_for_approval"]["inputSchema"]["properties"]["maxChecks"]
+                assert (limits["minimum"], limits["maximum"]) == (1, 4)
             status = tool(6, "get_status")
+            tool(62, "get_status", dict(resumeId="cg-"+owner), fail=True)
+            assert tool(63, "get_status") == status
             assert status["state"] == "empty" and status["localOnly"]
             if probe:
                 guard = plan["probeGuard"]
@@ -421,7 +426,7 @@ supports_websockets = false
             elif not codex:
                 tool(7, "request_grant", fail=True)
             if watch or not codex:
-                tool(9, "wait_for_approval", dict(grantId="cg-"+owner), fail=True)
+                tool(9, "wait_for_approval", dict(grantId="cg-"+owner, maxChecks=1), fail=True)
             if read or not codex:
                 tool(10, "read_approved_models", dict(grantId="cg-"+owner, readGuard=owner), fail=True)
             if window or not codex:

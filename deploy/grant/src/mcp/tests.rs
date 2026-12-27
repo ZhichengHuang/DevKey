@@ -50,6 +50,20 @@ pub(crate) fn fixture_request(dir: &Path, pin: &str, http: read::Transport, lost
     }
     let mut fresh = Session::new(dir, pin, true, false, http);
     assert_eq!(fresh.call(&status).unwrap(), state);
+    let resume = json!({"name":"get_status","arguments":{"resumeId":state["grantId"]}});
+    let local = json!({"localOnly":true,"requestMatched":true,"identityMatched":true,
+        "state":state["state"],"canWait":true,"deadline":state["deadline"],
+        "enrollmentChecked":false,"permissionChecked":false});
+    assert_eq!(fresh.call(&resume).unwrap(), local);
+    assert_eq!(
+        Session::new(dir, pin, false, false, http)
+            .call(&resume)
+            .unwrap(),
+        local
+    );
+    assert!(
+        fresh.review.is_none() && fresh.guard.is_none() && !fresh.attempted && fresh.queries == 0
+    );
     assert!(fresh.call(&query).is_err());
     assert!(fresh.call(&params).is_err());
 }
@@ -265,6 +279,13 @@ pub(crate) fn fixture_watch(
             .call(&params)
             .is_err()
     );
+    // Limit an explicit snapshot to one request, even when still pending.
+    let once = json!({"name":"wait_for_approval","arguments":{"grantId":id,"maxChecks":1}});
+    let pending = session.call(&once).unwrap();
+    assert_eq!(pending["remoteState"], "pending");
+    assert_eq!(pending["readPerformed"], false);
+    assert!(pending.get("readGuard").is_none());
+    assert_eq!(session.queries, 2);
     let state = session.call(&params).unwrap();
     assert_eq!(
         state["remoteState"],
@@ -463,6 +484,11 @@ fn review_link_requires_this_submission_and_does_not_spend_the_request_guard() {
                 .is_some(),
             allow
         );
+        assert_eq!(status["inputSchema"]["maxProperties"], 1);
+        assert_eq!(
+            status["inputSchema"]["properties"]["resumeId"]["pattern"],
+            GRANT_PATTERN
+        );
         assert_eq!(status["annotations"]["openWorldHint"], false);
         assert_eq!(status["annotations"]["readOnlyHint"], true);
         let ordinary = json!({"name":"get_status"});
@@ -473,6 +499,11 @@ fn review_link_requires_this_submission_and_does_not_spend_the_request_guard() {
             json!({"grantId":id}),
             json!({"reviewId":id,"host":"untrusted"}),
             json!({"reviewId":"bad"}),
+            json!({"resumeId":id}),
+            json!({"resumeId":"bad"}),
+            json!({"resumeId":null}),
+            json!({"resumeId":id,"reviewId":id}),
+            json!({"resumeId":id,"host":"untrusted"}),
             json!([]),
         ] {
             let request = json!({"name":"get_status","arguments":args});
@@ -482,6 +513,49 @@ fn review_link_requires_this_submission_and_does_not_spend_the_request_guard() {
         assert!(!session.attempted && session.review.is_none() && session.queries == 0);
         f.no_request();
     }
+}
+
+#[test]
+fn watch_rejects_invalid_check_limits_without_polling_or_preserving_read_access() {
+    let f = Temp::new();
+    let id = format!("cg-{}", B64.encode([1; 32]));
+    let mut session = f.session(true);
+    session.watch = true;
+    let mut session = session.enable_read().unwrap();
+    for bad in [
+        json!(0),
+        json!(-1),
+        json!(5),
+        json!(true),
+        json!(null),
+        json!(1.5),
+        json!("1"),
+        json!([]),
+    ] {
+        session.approved = Some(Guard::new(json!(id)).unwrap());
+        let params = json!({"name":"wait_for_approval","arguments":{"grantId":id,"maxChecks":bad}});
+        assert_eq!(session.call(&params), Err(INVALID));
+        assert!(session.approved.is_none());
+    }
+    let extra =
+        json!({"name":"wait_for_approval","arguments":{"grantId":id,"maxChecks":1,"site":"other"}});
+    assert_eq!(session.call(&extra), Err(INVALID));
+    assert_eq!(session.queries, 0);
+    let original = json!({"grantId":id});
+    assert_eq!(watch_checks(&original, 0), Ok((id.as_str(), 4)));
+    assert_eq!(watch_checks(&original, 7), Ok((id.as_str(), 1)));
+    assert_eq!(watch_checks(&original, 8), Err(FAILED));
+    assert_eq!(
+        watch_checks(&json!({"grantId":"cg-bad","maxChecks":1}), 0),
+        Err(INVALID)
+    );
+    for limit in 1..=4 {
+        let params =
+            json!({"name":"wait_for_approval","arguments":{"grantId":id,"maxChecks":limit}});
+        assert!(session.call(&params).is_err()); // no journal, no network
+        assert_eq!(session.queries, limit);
+    }
+    f.no_request();
 }
 
 #[test]

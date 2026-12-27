@@ -70,6 +70,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 可选的五分钟环境授权仅面向指定的已登记客户端。默认关闭，需独立建表、配置 GRANT_WINDOWS 名单、开启精确路径并使用实时网关。详见 source/deploy/grant/README.md。普通申请仍逐次批准。设备端查询剩余次数时需站点另开 GRANT_WINDOW_STATUS 和 POST /v1/grants/window-status。使用带原指纹的 cloud-client 命令和 window-status，或为 Codex 单独开启 --allow-window-status。查询不会消耗授权。若需本机 Codex 使用一次时段授权，另按 source/deploy/grant/README.md 的「由 Codex 使用一次手机时段授权」开启。恢复副本须移除 catalog_windows。
 
+若云端 Codex 已断线，先按 source/deploy/grant/README.md 的「Codex 重连后核对原申请」用 get_status 的 resumeId 核对原回执。已开启 --allow-watch 时，wait_for_approval 支持 maxChecks 设为 1 只查一次。不要重发申请。
+
 独立测试网关的模型列表申请支持 request、status 和 wait。遇到断线先在原设备用 status 查本地进度，按 source/deploy/grant/README.md 核对原编号。wait 在获批后会执行读取。此流程不用于计费文本。
 
 另一台可信开发主机上的 devkey-grant 可通过 SSH 转发供 Codex 使用。按 source/deploy/grant/README.md 的「通过 SSH 连接远程 MCP」先测试只读模式。要核实时段和剩余次数，可在端口后加 --allow-window-status。此入口不提供管理员权限或模型读取。

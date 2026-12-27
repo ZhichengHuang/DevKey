@@ -64,12 +64,23 @@ module.exports=async({child,profile,pin,wag,state,status,sequence,verifyLookup,c
   await rpc("initialize",{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"observer",version:"1"}});
   await rpc("notifications/initialized",{},true);
   assert.notEqual(sid,ownerChannel);
+  await tool("get_status",{resumeId:grantId,reviewId:grantId},true);
+  await tool("get_status",{resumeId:"cg-"+profile.owner},true);
+  assert.deepEqual(await tool("get_status",{resumeId:grantId}),{
+    localOnly:true,identityMatched:true,requestMatched:true,state:receipt.state,
+    deadline:receipt.deadline,canWait:true,enrollmentChecked:false,permissionChecked:false
+  });
+  assert.deepEqual(sequence,["health","request"]);
   assert.deepEqual(await tool("get_status"),receipt);
   await tool("get_status",{reviewId:grantId},true);
   sid=ownerChannel;
   await verifyLookup(tool,receipt);
   await tool("request_grant",args,true);
-  const decision=await tool("wait_for_approval",{grantId});
+  const pending=await tool("wait_for_approval",{grantId,maxChecks:1});
+  assert.equal(pending.remoteState,"pending");
+  assert(!pending.readGuard&&!pending.readPerformed);
+  assert.deepEqual(sequence,["health","request","watch"]);
+  const decision=await tool("wait_for_approval",{grantId,maxChecks:1});
   assert.equal(decision.remoteState,"approved");
   await tool("get_status",{reviewId:grantId},true);
   assert.equal(decision.readPerformed,false);

@@ -88,6 +88,8 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 独立站点的模型列表申请可以[用 iPhone 扫码或粘贴链接查找](deploy/grant/README.md#用-iphone-扫码或粘贴模型列表查找链接)。通过 devkey_cloud 提交的申请也可以在[原 Codex 私有会话](deploy/grant/README.md#从原-codex-连接取得链接)用 `$devkey:approve-link` 取回查找链接。手机只向当前已登录站点查询，签名前仍需独立核对。
 
+云端 Codex 断线后，可用[原回执核对已有申请](deploy/grant/README.md#codex-重连后核对原申请)。核对在运行 DevKey 的主机上完成。另行启用审批查询后，可限定只查一次手机决定，避免重复申请。
+
 在受信任的专属云开发主机上，可将[设备密钥和可写申请记录分开存放](deploy/grant/README.md#独立只读密钥目录)。独立测试站点可额外要求[平台签发的短期工作负载断言](deploy/grant/README.md#平台工作负载断言)，可直接提交或先做[一次性 OAuth 兑换](deploy/grant/README.md#一次性-oauth-兑换)，两种方式都需要设备签名和手机审批。Codex 可用 [devkey_cloud](deploy/grant/README.md#从-codex-申请云端模型列表) 离线核对绑定的环境和申请记录。可独立开启申请和[只读等待手机审批](deploy/grant/README.md#只查远程审批结果)，也可显式启用[手机批准后由 Codex 读取一次](deploy/grant/README.md#由-codex-读取一次获批的模型列表)。还可单独[查询五分钟授权剩余次数和最早可用时间](deploy/grant/README.md#核对设备时段和剩余次数)，查询不消耗授权。仅限测试模型列表，读取可能产生费用。
 
 在独立站点用 iPhone 创建邀请前可[核对已有设备数量](deploy/grant/README.md#创建前核对已有设备)。即使数量不变，发码时登记设备编号有增减也会停止创建。在同名环境里管理多台云端客户端时，可在 iPhone 上[按原客户端指纹查找](deploy/grant/README.md#按原客户端指纹查找)。手机在本地筛选邀请登记记录，选择后再向独立站点核对设备。

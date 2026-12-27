@@ -13,6 +13,9 @@ use std::{
 const FAILED: &str = "Check the original client's local status. Do not submit again.";
 const LIMIT: usize = 16384;
 const WINDOW_CHECKS: u8 = 4;
+const WATCH_CHECKS: u8 = 4;
+const WATCH_BUDGET: u8 = 8;
+const GRANT_PATTERN: &str = "^cg-[A-Za-z0-9_-]{43}$";
 
 struct Guard {
     token: String,
@@ -116,19 +119,22 @@ fn tools(
         ),
         (
             "get_status",
-            "Check the last local catalog record. Never infer a remote decision. Only use requestGuard for an explicitly requested NEW catalog review.",
+            "Check local catalog state. After reconnect use resumeId alone to compare an independently saved original grantId offline. This cannot prove approval or restore read access.",
         ),
     ] {
-        let (description, properties) = if allow && name == "get_status" {
-            (
-                "With no arguments check the local record. Only for an explicit private link request, set reviewId to this connection's original submitted grantId. Never infer a remote decision, follow the link, or resubmit.",
-                json!({"reviewId":{"type":"string","pattern":"^cg-[A-Za-z0-9_-]{43}$"}}),
-            )
-        } else {
-            (description, json!({}))
-        };
+        let mut schema = json!({"type":"object","properties":{},"additionalProperties":false});
+        let mut description = description.to_owned();
+        if name == "get_status" {
+            schema["maxProperties"] = json!(1);
+            schema["properties"]["resumeId"] = json!({"type":"string","pattern":GRANT_PATTERN,
+                "description":"Original grantId from a prior receipt. Do not infer from the directory being checked. No network, pickup or submission."});
+            if allow {
+                description.push_str(" Use no arguments for local status and requestGuard for an explicitly requested new review only. For a private link use reviewId alone with this connection's original submission. Never follow the link or resubmit.");
+                schema["properties"]["reviewId"] = json!({"type":"string","pattern":GRANT_PATTERN});
+            }
+        }
         list.push(json!({"name":name,"description":description,
-            "inputSchema":{"type":"object","properties":properties,"additionalProperties":false},
+            "inputSchema":schema,
             "annotations":{"readOnlyHint":true,"openWorldHint":false,"idempotentHint":true,"destructiveHint":false}}));
     }
     if probe {
@@ -141,8 +147,9 @@ fn tools(
             "annotations":{"readOnlyHint":false,"openWorldHint":true,"idempotentHint":false,"destructiveHint":false}}));
     }
     if watch {
-        list.push(json!({"name":"wait_for_approval","description":"Check the remote decision on the original active model-list grantId. Up to four polls. Pending, unavailable or stale is never approval. No collection or read. Do not auto-retry.",
-            "inputSchema":{"type":"object","properties":{"grantId":{"type":"string","pattern":"^cg-[A-Za-z0-9_-]{43}$"}},"required":["grantId"],"additionalProperties":false},
+        list.push(json!({"name":"wait_for_approval","description":"Check the remote decision on the original active model-list grantId. Use maxChecks=1 for one snapshot, otherwise up to four checks. Pending, unavailable or stale is never approval. No collection or read. Do not auto-retry.",
+            "inputSchema":{"type":"object","properties":{"grantId":{"type":"string","pattern":GRANT_PATTERN},
+                "maxChecks":{"type":"integer","minimum":1,"maximum":WATCH_CHECKS,"default":WATCH_CHECKS}},"required":["grantId"],"additionalProperties":false},
             "annotations":{"readOnlyHint":true,"openWorldHint":true,"idempotentHint":true,"destructiveHint":false}}));
     }
     if model_read {
@@ -169,6 +176,29 @@ fn tools(
             "annotations":{"readOnlyHint":false,"openWorldHint":true,"idempotentHint":false,"destructiveHint":true}}));
     }
     json!({"tools":list})
+}
+
+// One call can take fewer checks than requested when HTTP channels share
+// the last part of the process budget. Return the last valid pending reply.
+fn watch_checks(args: &Value, used: u8) -> Result<(&str, u8)> {
+    let id = args["grantId"].as_str().ok_or(INVALID)?;
+    if !id.strip_prefix("cg-").is_some_and(grants::id) {
+        return Err(INVALID);
+    }
+    let requested = match args.get("maxChecks") {
+        None if args == &json!({"grantId":id}) => WATCH_CHECKS,
+        Some(value) if args == &json!({"grantId":id,"maxChecks":value}) => value
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| (1..=WATCH_CHECKS).contains(n))
+            .ok_or(INVALID)?,
+        _ => return Err(INVALID),
+    };
+    let checks = requested.min(WATCH_BUDGET.saturating_sub(used));
+    if checks == 0 {
+        return Err(FAILED);
+    }
+    Ok((id, checks))
 }
 
 fn model_list(id: &str, provider: &str, mut ids: Vec<String>) -> Value {
@@ -350,6 +380,24 @@ impl<'a> Session<'a> {
                 json!({"probeRequired":self.probe.is_some(),"oauthExchange":self.exchange,"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":self.window_read,"catalogRequestEnabled":self.allow,"catalogReviewLinkEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
                 "collect":self.model_read || self.window_read,"gatewayRead":self.model_read || self.window_read,"returnsCredentials":false,"paidGeneration":false,"macOperations":false}),
             ),
+            "get_status" if args.get("resumeId").is_some() => {
+                // Same locked, local-only comparison as check-resume. Do not
+                // mint a guard or recover another connection's review link.
+                let id = args["resumeId"].as_str().ok_or(INVALID)?;
+                if args != json!({"resumeId":id}) || !id.strip_prefix("cg-").is_some_and(grants::id)
+                {
+                    return Err(INVALID);
+                }
+                let out = read::catalog::run(
+                    self.dir,
+                    &p,
+                    &key,
+                    self.http,
+                    "check-resume",
+                    &[id.to_owned()],
+                )?;
+                decode(out.as_bytes())
+            }
             "get_status" if args != json!({}) => {
                 let id = args["reviewId"].as_str().ok_or(INVALID)?;
                 if !self.allow || self.review_closed || args != json!({"reviewId":id}) {
@@ -383,14 +431,8 @@ impl<'a> Session<'a> {
                 Ok(state)
             }
             "wait_for_approval" if self.watch => {
-                let id = args["grantId"].as_str().ok_or(INVALID)?;
-                if args != json!({"grantId":id}) {
-                    return Err(INVALID);
-                }
-                for attempt in 0..4 {
-                    if self.queries >= 8 {
-                        return Err(FAILED);
-                    }
+                let (id, checks) = watch_checks(&args, self.queries)?;
+                for attempt in 0..checks {
                     if attempt != 0 {
                         std::thread::sleep(Duration::from_secs(2));
                     }
@@ -419,7 +461,7 @@ impl<'a> Session<'a> {
                         self.review_closed = true;
                         return Ok(state);
                     }
-                    if attempt == 3 {
+                    if attempt + 1 == checks {
                         return Ok(state);
                     }
                 }

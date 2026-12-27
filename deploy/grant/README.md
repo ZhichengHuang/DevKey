@@ -364,9 +364,29 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN", "mcp", "--allow-request", "--allow-watch"]
 ```
 
-每次最多查询 4 次，仅 pending 会间隔两秒继续，每进程最多 8 次尝试。每次联网前重新检查指纹、本地记录和期限。查询错误、返回 pending 或达到上限都不能视为已批准，不要自动重试。用完将参数恢复为最初的离线配置并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
+wait_for_approval 可选参数 maxChecks 为 1 到 4 的整数，默认 4。设为 1 时只查一次。仅 pending 会间隔两秒继续，每进程最多 8 次尝试。若剩余次数不足，最多使用剩余次数。HTTP 各连接共享这一上限。每次联网前重新检查指纹、本地记录和期限。查询错误、返回 pending 或达到上限都不能视为已批准，不要自动重试。用完将参数恢复为最初的离线配置并重启 Codex。移除整个 devkey_cloud 段并重启即可关闭接入。关闭入口不会撤销已提交的请求或已登记的设备。需要时另在手机撤回申请或撤销登记。同一用户如果已有文件和 Shell 权限，仍能直接运行其他命令。请用独立系统账号隔离不受信任的代码。
 
 可在源码根目录执行 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --codex`，使用临时身份和 Codex CLI 0.177.3 在两种密钥存储模式下验证原有的提交、WAG、兑换、观察和读取组合，另测申请前的设备检查，不调用模型。用上文的 --recovery 隔离测试核对提交、拒绝、回执丢失和原编号恢复，以及以下可选的获批读取。
+
+### Codex 重连后核对原申请
+
+适用于 devkey_cloud 已提交或可能提交过的测试模型列表申请。重启后仍需原设备密钥、已核实的指纹和原申请目录。请从本人另行保存的回执取完整的 `cg-` 编号。若没有独立回执，先核查原站点与设备，不要用待验证目录自己显示的编号作证明，也不要重发申请。
+
+1. 使用默认的本地 MCP 配置，或通过 SSH 连接已核实的 HTTP MCP。先用 get_deployment 核对站点和环境。用 get_status 单独传入 resumeId。这里只核对运行 DevKey 的主机上的记录，不向签发站点或网关发送请求。使用 HTTP MCP 时编号会经已有连接发给远端主机。
+2. 仅当 requestMatched、identityMatched、localOnly 和 canWait 都为 true 时，才说明本地记录在读取时与原申请相符且仍在有效期。核对 state 和 deadline。unconfirmed 可能未送达，waiting 可能已经领取。结果没有审批链接、申请码或读取码，也不能证明服务器仍有待审批项。检查失败、记录忙或状态异常时，停止并核实原客户端。
+3. 若本人只想查一次手机决定，在已启用 `--allow-watch` 的连接上调用 wait_for_approval，传入同一 grantId 和整数 maxChecks 设为 1。此步骤会向签发站点发出一次签名查询。仅 pending 表示等待中，查询失败不代表拒绝。不要自动重试。新连接拿到 approved 也不会继承旧连接的模型读取资格。
+
+以下是两次独立调用的参数示意。请用同一个完整编号替换占位内容，不要把两组参数合并。
+
+```json
+{"resumeId":"cg-原回执的完整编号"}
+```
+
+```json
+{"grantId":"cg-原回执的完整编号","maxChecks":1}
+```
+
+get_status 的空参数用法保持不变。reviewId 只在原提交连接中用于获取本人明确请求的查找链接，与 resumeId 互斥。离线核对与命令行 check-resume 共用文件锁和校验逻辑，不会检测同一申请的旧备份回滚。标准输入输出与 HTTP 模式均支持，专用网关检查模式没有这些工具。若仍在本人原来的获批读取连接，重新调用 wait_for_approval 会使旧 readGuard 失效。新读数仍受原配置约束。
 
 ### 让 Codex 在申请前核实设备登记
 

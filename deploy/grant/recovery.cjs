@@ -120,6 +120,11 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state,onL
         const calls=[...sequence];
         const remote=state().calls;
         const params={reviewId:grantId};
+        await tool("get_status",{resumeId:grantId,reviewId:grantId},true);
+        assert.deepEqual(await tool("get_status",{resumeId:grantId}),{
+          localOnly:true,identityMatched:true,requestMatched:true,state:receipt.state,
+          deadline,canWait:true,enrollmentChecked:false,permissionChecked:false
+        });
         await tool("get_status",{reviewId:grantId+"x"},true);
         await tool("get_status",{...params,site:profile.site},true);
         const result=await tool("get_status",params);

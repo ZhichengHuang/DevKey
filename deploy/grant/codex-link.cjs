@@ -53,6 +53,8 @@ bearer_token_env_var = "DEVKEY_TEST_MCP_TOKEN"
     const list=await rpc("mcpServerStatus/list",{serverName:server,detail:"toolsAndAuthOnly"});
     const tools=list.data.find(s=>s.name===server)?.tools;
     assert(tools?.get_status?.inputSchema?.properties?.reviewId);
+    assert(tools.get_status.inputSchema.properties.resumeId);
+    assert.equal(tools.wait_for_approval.inputSchema.properties.maxChecks.maximum,4);
     const {thread}=await rpc("thread/start",{ephemeral:true,cwd:home,sandbox:"read-only",approvalPolicy:"never"});
     async function tool(tool,args={},fail=false){
       const r=await rpc("mcpServer/tool/call",{threadId:thread.id,server,tool,arguments:args});
@@ -72,12 +74,23 @@ bearer_token_env_var = "DEVKEY_TEST_MCP_TOKEN"
     assert.equal(grantId,state().gid);
     assert.deepEqual(receipt,status());
     await verifyLookup(tool,receipt);
-    const decision=await tool("wait_for_approval",{grantId});
+    const before=[...sequence];
+    assert.deepEqual(await tool("get_status",{resumeId:grantId}),{
+      localOnly:true,identityMatched:true,requestMatched:true,state:receipt.state,
+      deadline:receipt.deadline,canWait:true,enrollmentChecked:false,permissionChecked:false
+    });
+    assert.deepEqual(sequence,before);
+    const pending=await tool("wait_for_approval",{grantId,maxChecks:1});
+    assert.equal(pending.remoteState,"pending");
+    assert(!pending.readGuard&&!pending.readPerformed);
+    assert.deepEqual(sequence,["health","request","watch"]);
+    const decision=await tool("wait_for_approval",{grantId,maxChecks:1});
     assert.equal(decision.remoteState,"approved");
     assert(!decision.readGuard&&!decision.readPerformed);
     await tool("get_status",{reviewId:grantId},true);
     assert.equal(state().calls,0);
     assert.deepEqual(sequence,["health","request","watch","watch"]);
+    console.log("Verified Codex offline receipt match and separate pending and approved checks without pickup.");
   } finally {
     if(child){
       child.stdin.end();

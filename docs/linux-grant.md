@@ -35,6 +35,8 @@ cat REVISION BUILD.json
 
 独占的可信主机可按 GRANT.md 的「独立只读密钥目录」将原设备密钥与持久申请记录分开。示例为 `./devkey-grant cloud-client "$dir" "$PIN" --key-dir "$keys" check`。这要求原状态目录不含 client.key，另一个 0500 私有目录中仅有 0400 的 client.key。升级、更换挂载或重新创建容器后先核对原申请记录。
 
+如需在 Codex 重连后核实旧申请，按 GRANT.md 的「Codex 重连后核对原申请」用 get_status 的 resumeId 离线比对原编号。已单独开启 --allow-watch 时，可用 wait_for_approval 的 maxChecks 设为 1 只查一次手机决定。新连接不继承旧连接的领取资格。
+
 若上次模型列表申请中断，用原回执中的完整编号执行 `./devkey-grant cloud-client "$dir" "$PIN" check-resume "$GRANT_ID"`。单独挂载密钥时在 PIN 后加 `--key-dir "$keys"`。它只核对本地记录能否继续，不联系站点。记录缺失也能通过普通 check，但不能通过 check-resume。失败时请按 GRANT.md 的「离线核对中断的申请」排查，不要自动重发。
 
 需要向已启用登记查询的站点核实设备时，再按「联网核对登记和网关」运行 probe。它不会申请模型读取权限。检查失败时停止，不要自动新增设备。共享容器或临时任务只做公开路由检查。此流程无法授予任何 Mac 权限。

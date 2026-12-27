@@ -228,16 +228,42 @@ with tempfile.TemporaryDirectory() as tmp:
             journal.chmod(0o600)
             return "cg-"+b64(hashlib.sha256(ticket.encode()).digest()), issued+180
 
+        def mcp_resume(gid, expected=None):
+            # Start an independent default, offline connection. A link remains
+            # confined to the original submission even with the correct ID.
+            rpc = [
+                dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25")),
+                dict(method="notifications/initialized"),
+            ]
+            for i, args in enumerate([dict(resumeId=gid), dict(reviewId=gid),
+                                      dict(resumeId=gid, reviewId=gid), dict(resumeId="cg-"+owner)], 2):
+                rpc.append(dict(id=i, method="tools/call", params=dict(name="get_status", arguments=args)))
+            stream = "".join(json.dumps(dict(msg, jsonrpc="2.0"))+"\n" for msg in rpc)
+            output = run(*cmd, "mcp", stdin=stream)
+            assert not any(private in output for private in (owner, gid, binding, device, "devkey-pair:"))
+            frames = [json.loads(line) for line in output.splitlines()]
+            assert [f["id"] for f in frames] == [1, 2, 3, 4, 5]
+            for frame in frames[1:]:
+                result = frame["result"]
+                if frame["id"] == 2 and expected is not None:
+                    assert result["isError"] is False
+                    assert json.loads(result["content"][0]["text"]) == result["structuredContent"] == expected
+                else:
+                    assert result["isError"] is True and "structuredContent" not in result
+
         run(*cmd, "check-resume", "cg-"+owner, fail=True)
+        mcp_resume("cg-"+owner)
         assert not journal.exists()
         for stage in ["unconfirmed", "submitted", "waiting", "denied", "reading", "read"]:
             gid, deadline = fixture(stage)
             before = journal.read_bytes()
             if stage in ["unconfirmed", "submitted", "waiting"]:
-                assert json.loads(run(*cmd, "check-resume", gid)) == dict(
-                    ok, requestMatched=True, state=stage, deadline=deadline, canWait=True)
+                expected = dict(ok, requestMatched=True, state=stage, deadline=deadline, canWait=True)
+                assert json.loads(run(*cmd, "check-resume", gid)) == expected
+                mcp_resume(gid, expected)
             else:
                 run(*cmd, "check-resume", gid, fail=True)
+                mcp_resume(gid)
             if stage in ("submitted", "waiting"):
                 issued = str(deadline - 180)
                 message = "\n".join(["devkey.cloud.catalog.request.v1", route["site"], owner,
@@ -252,6 +278,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert journal.read_bytes() == before
         gid, _ = fixture("submitted", 181)
         run(*cmd, "check-resume", gid, fail=True)
+        mcp_resume(gid)
         run(*cmd, "review-link", gid, fail=True)
         gid, _ = fixture("submitted")
         for tail in [[], [gid[3:]], [gid+"x"], ["cg-"+owner], [gid, "--gateway-report"]]:
