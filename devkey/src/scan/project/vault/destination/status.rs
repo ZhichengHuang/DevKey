@@ -108,14 +108,17 @@ fn report(env: &str, args: &[String]) -> Result<(Value, bool)> {
         "allListsSupplied":complete, "knownGaps":gaps, "allRequiredNamesMatched":names_ok,
         "sourceIdentityVerified":false, "valuesVerified":false, "changed":false
     });
-    if let Some(scopes) = config.get(WORKER_ENVS) {
+    for (kind, key, label) in [
+        ("github", GITHUB_SOURCES, "githubSources"),
+        ("cloudflare", WORKER_ENVS, "workerEnvironments"),
+    ] {
+        let Some(scopes) = config.get(key) else {
+            continue;
+        };
         let scopes = scopes.as_object().context(INVALID)?;
-        let count = config["targets"]["cloudflare"]
-            .as_object()
-            .context(INVALID)?
-            .len();
+        let count = config["targets"][kind].as_object().context(INVALID)?.len();
         let local = scopes.values().filter(|v| *v == env).count();
-        report["workerEnvironments"] = json!({
+        report[label] = json!({
             "boundHere":local, "excluded":scopes.len()-local, "unbound":count.checked_sub(scopes.len()).context(INVALID)?
         });
     }

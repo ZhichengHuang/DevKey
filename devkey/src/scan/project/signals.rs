@@ -96,11 +96,11 @@ impl Project {
         .ok()
         .context(INVALID)?;
         ensure!(v.is_object(), INVALID);
-        self.visit(&v);
+        self.visit(&v, false);
         Ok(())
     }
 
-    fn visit(&mut self, v: &Value) {
+    fn visit(&mut self, v: &Value, environment_job: bool) {
         match v {
             Value::Object(map) => {
                 if map
@@ -135,15 +135,24 @@ impl Project {
                         && let Some(t) = value.as_str()
                         && !t.contains("${{")
                     {
-                        self.expression(t);
+                        self.expression(t, environment_job);
+                    } else if key.eq_ignore_ascii_case("jobs")
+                        && let Some(jobs) = value.as_object()
+                    {
+                        for job in jobs.values() {
+                            let scoped = job.as_object().is_some_and(|m| {
+                                m.keys().any(|k| k.eq_ignore_ascii_case("environment"))
+                            });
+                            self.visit(job, environment_job || scoped);
+                        }
                     } else {
-                        self.visit(value);
+                        self.visit(value, environment_job);
                     }
                 }
             }
             Value::Array(a) => {
                 for item in a {
-                    self.visit(item)
+                    self.visit(item, environment_job)
                 }
             }
             Value::String(t) => {
@@ -153,7 +162,7 @@ impl Project {
                         self.unresolved_workflow_references += 1;
                         break;
                     };
-                    self.expression(expr);
+                    self.expression(expr, environment_job);
                     s = tail;
                 }
             }
@@ -161,7 +170,7 @@ impl Project {
         }
     }
 
-    fn expression(&mut self, expr: &str) {
+    fn expression(&mut self, expr: &str, environment_job: bool) {
         // Skip single-quoted expression strings and look for the secrets context.
         let mut s = expr;
         while !s.is_empty() {
@@ -220,7 +229,13 @@ impl Project {
             }
             if let Some(fields) = self.draft_fields.as_mut() {
                 if self.targets.github.is_some() {
-                    self.targets.secrets.insert(name.to_owned());
+                    if environment_job {
+                        self.targets
+                            .environment_secrets
+                            .insert(name.to_ascii_uppercase());
+                    } else {
+                        self.targets.secrets.insert(name.to_owned());
+                    }
                 }
                 fields.insert(name.to_string());
             }

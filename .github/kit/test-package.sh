@@ -842,6 +842,9 @@ PYTHON
   python3 -I checks/git-exposure.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in git_draft_targets_keep_workflow_and_worker_sources_separate_and_feed_vault_review \
       git_draft_targets_reject_ambiguous_mappings_and_wrong_environments \
+      git_draft_github_source_keeps_environment_jobs_out_of_repository_mappings \
+      git_draft_github_source_refuses_retargeting_and_unreviewed_names \
+      github_source_scopes_audit_status_and_rotation_with_stable_positions \
       git_draft_named_workers_match_exact_files_and_keep_manual_aliases \
       git_draft_named_workers_never_fall_back_or_publish_a_partial_match \
       worker_environment_pins_scope_review_status_and_rotation \
@@ -981,6 +984,7 @@ PYTHON
       scan::project::vault::op::replace::worker::tests::worker_sync_refuses_missing_worker_split_draft_collisions_and_state_changes \
       scan::project::vault::op::replace::worker::tests::worker_sync_never_retries_uncertain_publication \
       github_sync_rejects_noninteractive_checks_and_writes \
+      scan::project::vault::op::replace::github::tests::github_source_rejects_other_environments_before_accessing_any_client \
       scan::project::vault::op::replace::github::tests::github_sync_requires_bound_repository_mapping_and_pinned_binary \
       scan::project::vault::op::replace::github::tests::github_sync_checks_metadata_and_requires_two_confirmations_for_a_single_write \
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \

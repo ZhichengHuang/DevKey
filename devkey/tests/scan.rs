@@ -726,11 +726,16 @@ fn git_draft_origin_is_bounded_credential_free_and_never_disclosed() {
     use std::process::Stdio;
     let p = target_project();
     let draft = p.0.join("shipkey.draft.json");
-    let run = |raw: &str| {
+    let run = |raw: &str, source: bool| {
         let mut child = Command::new(helper())
             .env_clear()
             .current_dir(&p.0)
             .args(["scan", "--project", "--draft", "demo", "--github-origin"])
+            .args(if source {
+                &["--github-source", "dev"][..]
+            } else {
+                &[]
+            })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -757,7 +762,7 @@ fn git_draft_origin_is_bounded_credential_free_and_never_disclosed() {
         "https://github.com/../CANARY",
         &"a".repeat(514),
     ] {
-        let out = run(url);
+        let out = run(url, false);
         assert!(!out.status.success() && out.stdout.is_empty());
         assert!(!draft.exists());
     }
@@ -766,11 +771,16 @@ fn git_draft_origin_is_bounded_credential_free_and_never_disclosed() {
         "ssh://git@github.com/owner/CANARY.git/\r\n",
         "https://github.com/owner/CANARY",
     ] {
-        assert!(run(url).status.success());
+        let source = url.starts_with("ssh://");
+        assert!(run(url, source).status.success());
         let config: Value = serde_json::from_slice(&fs::read(&draft).unwrap()).unwrap();
         assert_eq!(
             config["targets"],
             json!({"github":{"owner/CANARY":["BUILD_CANARY","DEPLOY_CANARY"]}})
+        );
+        assert_eq!(
+            config["devkeyGitHubSources"]["owner/CANARY"].as_str(),
+            source.then_some("dev")
         );
         fs::remove_file(&draft).unwrap();
     }
@@ -925,4 +935,132 @@ fn git_draft_named_workers_never_fall_back_or_publish_a_partial_match() {
     }
     fs::remove_file(p.0.join("shipkey.json")).unwrap();
     assert!(p.run(&args).status.success());
+}
+
+const PIN_GITHUB: &[&str] = &[
+    "--project",
+    "--draft",
+    "demo",
+    "--github",
+    "user/repository",
+    "--github-source",
+    "dev",
+];
+
+#[test]
+fn git_draft_github_source_keeps_environment_jobs_out_of_repository_mappings() {
+    let p = target_project();
+    fs::write(
+        p.0.join(".github/workflows/publish.yml"),
+        r#"jobs:
+  deploy:
+    environment:
+      name: ${{ inputs.stage }}
+    steps:
+      - if: secrets['DEPLOY_CANARY'] != ''
+        run: echo ${{ secrets.LIVE_CANARY }}
+  second:
+    Environment: staging
+    env:
+      token: ${{ secrets.LIVE_CANARY }}
+  local:
+    env:
+      environment: demo
+      token: ${{ secrets.CI_CANARY }}
+"#,
+    )
+    .unwrap();
+    let draft = p.0.join("shipkey.draft.json");
+    for args in [PIN_GITHUB, &PIN_GITHUB[..5]] {
+        let out = p.run(args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("CANARY"));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let review = &report["targetReview"]["github"];
+        assert_eq!(review["environmentReferencesExcluded"], 2);
+        assert_eq!(review["detected"], 2);
+        let config: Value = serde_json::from_slice(&fs::read(&draft).unwrap()).unwrap();
+        assert_eq!(
+            config["targets"]["github"]["user/repository"],
+            json!(["BUILD_CANARY", "CI_CANARY"])
+        );
+        assert!(config["providers"].to_string().contains("LIVE_CANARY"));
+        if args == PIN_GITHUB {
+            assert_eq!(review["environmentBound"], true);
+            assert_eq!(
+                config["devkeyGitHubSources"],
+                json!({"user/repository":"dev"})
+            );
+        } else {
+            assert!(config.get("devkeyGitHubSources").is_none());
+        }
+        fs::remove_file(&draft).unwrap();
+    }
+    let active = p.0.join("shipkey.json");
+    for older in [
+        json!(["DEPLOY_CANARY"]),
+        json!({"live_canary":"KEY_NAME"}),
+        json!({"BUILD_CANARY":"LIVE_CANARY"}),
+        json!({"BUILD_CANARY":"op://test/example/demo-dev/LIVE_CANARY"}),
+    ] {
+        fs::write(
+            &active,
+            json!({"project":"demo","vault":"test","targets":{"github":{"user/repository":older}}})
+                .to_string(),
+        )
+        .unwrap();
+        p.fail(&PIN_GITHUB[..5]);
+        p.fail(PIN_GITHUB);
+    }
+    fs::remove_file(active).unwrap();
+    fs::remove_file(p.0.join(".github/workflows/build.yml")).unwrap();
+    fs::write(
+        p.0.join(".github/workflows/publish.yml"),
+        "jobs:\n  publish:\n    environment: live\n    run: echo ${{ secrets.LIVE_CANARY }}\n",
+    )
+    .unwrap();
+    p.fail(PIN_GITHUB);
+    assert!(!draft.exists());
+}
+
+#[test]
+fn git_draft_github_source_refuses_retargeting_and_unreviewed_names() {
+    let p = target_project();
+    let active = p.0.join("shipkey.json");
+    let draft = p.0.join("shipkey.draft.json");
+    for tail in [
+        &["--github-source", "dev"][..],
+        &["--github", "user/repository", "--github-source"],
+        &[
+            "--github",
+            "user/repository",
+            "--github-source",
+            "dev",
+            "--github-source",
+            "prod",
+        ],
+    ] {
+        p.fail(&[&PIN_GITHUB[..3], tail].concat());
+    }
+    for env in ["production", "local", "../dev", "DEV", ""] {
+        p.fail(&[&PIN_GITHUB[..6], &[env]].concat());
+    }
+    let mut config = json!({"project":"demo","vault":"test","targets":{"github":{"user/repository":["OLD_CANARY"]}}});
+    fs::write(&active, config.to_string()).unwrap();
+    p.fail(PIN_GITHUB);
+    config["targets"]["github"]["user/repository"] = json!({"BUILD_CANARY":"KEY_NAME"});
+    config["devkeyGitHubSources"] = json!({"user/repository":"dev"});
+    fs::write(&active, config.to_string()).unwrap();
+    p.fail(&PIN_GITHUB[..5]);
+    p.fail(&[&PIN_GITHUB[..6], &["prod"]].concat());
+    assert!(!draft.exists());
+    let result = p.run(&[PIN_GITHUB, &["--worker", "demo"]].concat());
+    assert!(result.status.success(), "{result:?}");
+    let generated: Value = serde_json::from_slice(&fs::read(draft).unwrap()).unwrap();
+    assert_eq!(generated["targets"]["github"], config["targets"]["github"]);
+    assert_eq!(
+        generated["devkeyGitHubSources"],
+        config["devkeyGitHubSources"]
+    );
+    assert_eq!(fs::read_to_string(active).unwrap(), config.to_string());
 }

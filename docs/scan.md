@@ -110,7 +110,7 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 "$helper" scan --project --draft demo --github owner/repository --worker demo-worker
 ```
 
-- **GitHub**　从根目录 `.github/workflows` 中可静态识别的 `secrets.NAME` 和 `secrets['NAME']` 收集字段。排除 GitHub 提供的 `GITHUB_*`。同一字段多次引用只计一次。工作流不能证明名称属于仓库、组织或部署环境。请在采用草稿前自行确认作用范围，尤其是使用 environment 的作业。
+- **GitHub**　从根目录 `.github/workflows` 中可静态识别的 `secrets.NAME` 和 `secrets['NAME']` 收集字段。排除 GitHub 提供的 `GITHUB_*`。同一字段多次引用只计一次。含 `environment` 的作业引用的名称会从仓库候选中排除，详见下文。工作流仍然无法证明其余名称属于仓库或组织，采用前请自行确认。
 - **Cloudflare 根目标**　单独使用 `--worker` 时，根目录需要恰好一份支持的 Wrangler 配置，顶层 name 必须与参数完全相同。只用根目录 `.dev.vars` 中的名称。不会把子目录、模板、`.dev.vars.prod`、普通 `.env` 的字段追加到 Worker。它们仍可能进入 providers 清单。检测到 Pages 配置、顶层 vars 与候选名称冲突或找不到字段时停止。请另行检查其他资源绑定、实际部署参数和账户。普通配置也可能出现在 `.dev.vars` 中。
 - **已有目标**　数组保留原顺序，按名称排序追加尚未配置的字段。手工编写的别名对象完整保留，不会增加映射或替换来源。无关目标保持原样。目标模式最多接受 1024 个项目字段。配置含重复归属、仅大小写不同的字段、GitHub 仓库大小写冲突或目标不明确时，请先核对原配置。任一选定目标失败都不产生草稿。
 
@@ -121,6 +121,21 @@ git remote get-url origin | "$helper" scan --project --draft demo --github-origi
 ```
 
 **查看结果**　成功时，终端的 targetReview 按服务分别列出 detected（本次识别）、added（新追加）、aliasMapPreserved（已有别名表）和 unmapped（别名表未覆盖的名称数）。例如识别 3 个，手写映射中只有 1 个，则 added 为 0，unmapped 为 2。请在私有编辑器中查看 shipkey.draft.json，逐项核对 targets、别名和来源。命令不会读取远程名称、执行部署或将字段值写入草稿。人工审核并采用配置后，可用 [vault target](destinations.md) 继续离线核对。
+
+### 限制 GitHub 仓库的密钥来源
+
+例如开发和生产密钥库里都有 BUILD_TOKEN，但个人私有测试仓库只应使用开发值。在仓库参数之后、Worker 参数之前加 `--github-source dev`。下面任选一种，均只生成本地草稿。
+
+```sh
+"$helper" scan --project --draft demo --github owner/repository --github-source dev
+git remote get-url origin | "$helper" scan --project --draft demo --github-origin --github-source dev
+```
+
+检查草稿顶层有 `"devkeyGitHubSources": {"owner/repository": "dev"}`，并核对 `targets.github` 的字段和别名。来源名接受 1 到 32 个小写英文字母、数字或下划线。开发和生产分别写 dev 和 prod，不接受 development、production、local、template 或 example。仓库名大小写须与目标一致。再次为同一仓库生成目标草稿时必须重申原来源，旧目标中的名称必须仍能从工作流逐项识别。需要换来源时请单独复核并修改正式配置。
+
+采用后先执行 `"$helper" vault target dev github owner/repository`，应看到 `environmentBound` 为 true。改用 prod 应失败。未绑定的其他仓库仍可从任意符合映射的环境取值。此限制由当前 DevKey 在本地读取配置时执行，旧版本或其他客户端可能忽略它。请保护正式配置并复核更改。远程目标仍是仓库级 Actions 密钥，DevKey 不会创建 GitHub Environment 或配置审批规则。
+
+**工作流中的部署环境**　指定仓库生成草稿时，无论是否绑定来源，DevKey 都会排除在 `jobs.<job>.environment` 作业中直接引用的密钥名，包括动态环境名和对象形式。若 BUILD_TOKEN 在普通作业和部署作业里都出现，同样排除，名称仍留在 providers 供人工检查。报告中的 `environmentReferencesExcluded` 只在有排除项时出现，按去重后的名称计数。若无候选项、旧目标或其来源别名与排除项冲突，命令停止并保留原配置。此检查无法从工作流顶层变量的间接使用、可复用工作流或组织权限推断真实来源。它只影响草稿生成，已有正式映射需要另行审查。
 
 ### 分开配置多个 Worker 环境
 

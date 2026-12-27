@@ -378,3 +378,15 @@ fn sync_run_aliases_stop_before_prompts_when_the_list_cannot_fit_all_names() {
         assert_eq!((op.reads.get(), gh.writes.get()), (0, 0));
     }
 }
+
+#[test]
+fn github_source_rejects_other_environments_before_accessing_any_client() {
+    let mut config = project();
+    config["devkeyGitHubSources"] = json!({"owner/repository":"dev"});
+    for action in ["check", "create", "replace"] {
+        let mut a = args(action);
+        assert!(Request::new(&config, &a).is_ok());
+        a[1] = "prod".into();
+        assert!(Request::new(&config, &a).is_err());
+    }
+}

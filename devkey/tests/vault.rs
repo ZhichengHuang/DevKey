@@ -3569,3 +3569,82 @@ fn worker_environment_pins_scope_review_status_and_rotation() {
         p.refuses(&["target", "dev", "cloudflare", "worker-canary"]);
     }
 }
+
+#[test]
+fn github_source_scopes_audit_status_and_rotation_with_stable_positions() {
+    let p = Project::new();
+    let (mut config, mut input) = status_case();
+    config["rotation"] = rotation_config()["rotation"].clone();
+    config["devkeyGitHubSources"] = json!({"example/one":"prod","example/two":"dev"});
+    config["devkeyWorkerEnvironments"] = json!({"worker-canary":"dev"});
+    p.configure(&config);
+    p.refuses(&["target", "dev", "github", "example/one"]);
+    p.refuses(&["target", "prod", "github", "example/two"]);
+    assert!(
+        p.run(
+            &["audit", "prod", "github", "example/two"],
+            br#"[{"name":"KEY_NAME"}]"#,
+            false
+        )
+        .stdout
+        .is_empty()
+    );
+    assert_eq!(
+        p.check(&["target", "dev", "github", "example/two"])["environmentBound"],
+        true
+    );
+    assert!(
+        p.run(PROJECT_STATUS, &serde_json::to_vec(&input).unwrap(), false)
+            .stdout
+            .is_empty()
+    );
+    input["targets"]["github"]
+        .as_object_mut()
+        .unwrap()
+        .remove("example/one");
+    let report = project_report(&p, &input, true);
+    assert_eq!(
+        report["githubSources"],
+        json!({"boundHere":1,"excluded":1,"unbound":0})
+    );
+    assert_eq!(
+        report["workerEnvironments"],
+        json!({"boundHere":1,"excluded":0,"unbound":0})
+    );
+    assert_eq!(report["destinations"][0]["destinationPosition"], 2);
+    let rotation = p.rotate(&[], b"", true);
+    let repos: Vec<_> = rotation["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["kind"] == "github")
+        .collect();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0]["destinationPosition"], 2);
+    config["devkeyGitHubSources"] = json!({"example/one":"prod"});
+    p.configure(&config);
+    assert_eq!(
+        p.check(&["target", "dev", "github", "example/two"])["environmentBound"],
+        false
+    );
+    assert_eq!(
+        project_report(&p, &input, true)["githubSources"],
+        json!({"boundHere":0,"excluded":1,"unbound":1})
+    );
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!({"example/one":"production"}),
+        json!({"EXAMPLE/one":"dev"}),
+        json!({"example/missing":"dev"}),
+        json!({"example/one":5}),
+    ] {
+        config["devkeyGitHubSources"] = invalid;
+        p.configure(&config);
+        p.refuses(&["target", "dev", "github", "example/two"]);
+    }
+    config["devkeyGitHubSources"] = json!({"example/one":"prod"});
+    config["targets"]["github"]["EXAMPLE/one"] = json!(["KEY_NAME"]);
+    p.configure(&config);
+    p.refuses(&["target", "dev", "github", "example/two"]);
+}

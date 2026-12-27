@@ -106,33 +106,60 @@ impl Target {
 // Keep optional DevKey restrictions separate so arrays and aliases round-trip.
 pub(in crate::scan::project) const WORKER_ENVS: &str = "devkeyWorkerEnvironments";
 
-pub(in crate::scan::project) fn validate_worker_envs(config: &Value) -> Result<()> {
-    let Some(scopes) = config.get(WORKER_ENVS) else {
-        return Ok(());
-    };
-    let scopes = scopes.as_object().context(MAPPING)?;
-    ensure!((1..=LIMIT_TARGETS).contains(&scopes.len()), MAPPING);
-    for (worker, scope) in scopes {
-        Target::select("cloudflare", worker)?;
-        let env = scope.as_str().context(MAPPING)?;
+pub(in crate::scan::project) const GITHUB_SOURCES: &str = "devkeyGitHubSources";
+
+impl Target {
+    fn scope_key(self) -> &'static str {
+        match self {
+            Self::GitHub => GITHUB_SOURCES,
+            Self::Worker => WORKER_ENVS,
+        }
+    }
+}
+
+pub(in crate::scan::project) fn valid_source(env: &str) -> bool {
+    valid_env(env)
+        && !matches!(
+            env,
+            "development" | "production" | "local" | "template" | "example"
+        )
+}
+
+pub(in crate::scan::project) fn validate_sources(config: &Value) -> Result<()> {
+    for (kind, key) in [("github", GITHUB_SOURCES), ("cloudflare", WORKER_ENVS)] {
+        let Some(scopes) = config.get(key) else {
+            continue;
+        };
+        let scopes = scopes.as_object().context(MAPPING)?;
+        let targets = config["targets"][kind].as_object().context(MAPPING)?;
         ensure!(
-            valid_env(env)
-                && !matches!(
-                    env,
-                    "development" | "production" | "local" | "template" | "example"
-                )
-                && config["targets"]["cloudflare"].get(worker).is_some(),
+            (1..=LIMIT_TARGETS).contains(&scopes.len()) && targets.len() <= LIMIT_TARGETS,
             MAPPING
         );
+        for (dest, scope) in scopes {
+            let target = Target::select(kind, dest)?;
+            ensure!(
+                targets.contains_key(dest) && scope.as_str().is_some_and(valid_source),
+                MAPPING
+            );
+            if target == Target::GitHub {
+                ensure!(
+                    !dest.to_ascii_lowercase().ends_with(".git")
+                        && !targets
+                            .keys()
+                            .any(|k| k != dest && k.eq_ignore_ascii_case(dest)),
+                    MAPPING
+                );
+            }
+        }
     }
     Ok(())
 }
 
 fn applies(config: &Value, target: Target, dest: &str, env: &str) -> bool {
-    target != Target::Worker
-        || config[WORKER_ENVS]
-            .get(dest)
-            .is_none_or(|scope| scope == env)
+    config[target.scope_key()]
+        .get(dest)
+        .is_none_or(|scope| scope == env)
 }
 
 struct Selection {
@@ -321,9 +348,7 @@ pub(super) fn run(audit: bool, env: &str, kind: &str, dest: &str) -> Result<()> 
     let mut result = json!({"backend":backend.name(),"target":kind,"requiredNames":selected.names.len(),
         "sourceFields":selected.fields,"renamed":selected.aliases,"directReferences":selected.direct,
         "checkedNames":audit,"sourceIdentityVerified":false,"valuesVerified":false,"changed":false});
-    if target == Target::Worker
-        && let Some(scopes) = config.get(WORKER_ENVS)
-    {
+    if let Some(scopes) = config.get(target.scope_key()) {
         result["environmentBound"] = json!(scopes.get(dest).is_some());
     }
     if !audit {

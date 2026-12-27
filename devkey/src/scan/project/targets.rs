@@ -6,7 +6,7 @@ use serde_json::json;
 use std::io::IsTerminal;
 mod workers;
 
-const USAGE: &str = "Expected [--github OWNER/REPO | --github-origin] [--worker NAME] [--worker-env ENV NAME].... Check the repository and a single matching root Wrangler configuration.";
+const USAGE: &str = "Expected [--github OWNER/REPO | --github-origin] [--github-source ENV] [--worker NAME] [--worker-env ENV NAME]... Check the repository and a single matching root Wrangler configuration.";
 
 // Accept a single credential-free URL from a trusted operator. Do not run
 // git or load config, includes, helpers or URL rewrites from a scanned tree.
@@ -36,6 +36,8 @@ fn origin() -> Result<String> {
 #[derive(Default)]
 pub(super) struct Targets {
     pub(super) github: Option<String>,
+    github_source: Option<String>,
+    pub(super) environment_secrets: BTreeSet<String>,
     pub(super) workers: workers::Workers,
     pub(super) secrets: BTreeSet<String>,
 }
@@ -58,6 +60,17 @@ impl Targets {
             Target::select("github", repo)?;
             ensure!(!repo.to_ascii_lowercase().ends_with(".git"), USAGE);
         }
+        let rest = match rest {
+            [flag, env, tail @ ..] if flag == "--github-source" => {
+                ensure!(
+                    targets.github.is_some() && vault::destination::valid_source(env),
+                    USAGE
+                );
+                targets.github_source = Some(env.clone());
+                tail
+            }
+            _ => rest,
+        };
         targets.workers.parse(rest)?;
         Ok(targets)
     }
@@ -79,10 +92,76 @@ impl Targets {
             }
         }
         if let Some(repo) = &self.github {
-            report["targetReview"]["github"] = merge_one(config, "github", repo, &self.secrets)?;
+            let key = vault::destination::GITHUB_SOURCES;
+            if let Some(previous) = config[key].get(repo) {
+                ensure!(previous.as_str() == self.github_source.as_deref(), INVALID);
+            }
+            // An environment secret can shadow a repository secret. Never
+            // promote a shared name based on the order of workflow files.
+            let eligible = |name: &str| {
+                !self
+                    .environment_secrets
+                    .contains(&name.to_ascii_uppercase())
+            };
+            let fields = self
+                .secrets
+                .iter()
+                .filter(|name| eligible(name))
+                .cloned()
+                .collect();
+            if let Some(older) = config["targets"]["github"].get(repo) {
+                if self.github_source.is_some() {
+                    require_coverage(older, &fields)?;
+                }
+                if !self.environment_secrets.is_empty() {
+                    ensure!(
+                        mapping_names(older)?.iter().all(|name| eligible(name)),
+                        INVALID
+                    );
+                    if let Some(aliases) = older.as_object() {
+                        // Check both the destination and any explicit source
+                        // field, including the final component of op:// paths.
+                        for source in aliases.values() {
+                            let field = source
+                                .as_str()
+                                .context(INVALID)?
+                                .rsplit('/')
+                                .next()
+                                .context(INVALID)?;
+                            ensure!(eligible(field), INVALID);
+                        }
+                    }
+                }
+            }
+            let mut review = merge_one(config, "github", repo, &fields)?;
+            if let Some(env) = &self.github_source {
+                config[key][repo] = json!(env);
+                review["environmentBound"] = json!(true);
+            }
+            if !self.environment_secrets.is_empty() {
+                review["environmentReferencesExcluded"] = json!(self.environment_secrets.len());
+            }
+            report["targetReview"]["github"] = review;
         }
-        self.workers.merge(config, report)
+        self.workers.merge(config, report)?;
+        vault::destination::validate_sources(config)
     }
+}
+
+fn mapping_names(mapping: &Value) -> Result<Vec<&str>> {
+    match mapping {
+        Value::Object(aliases) => Ok(aliases.keys().map(String::as_str).collect()),
+        Value::Array(names) => names.iter().map(|v| v.as_str().context(INVALID)).collect(),
+        _ => bail!(INVALID),
+    }
+}
+
+fn require_coverage(mapping: &Value, fields: &BTreeSet<String>) -> Result<()> {
+    ensure!(
+        mapping_names(mapping)?.iter().all(|k| fields.contains(*k)),
+        INVALID
+    );
+    Ok(())
 }
 
 fn merge_one(
@@ -108,27 +187,13 @@ fn merge_one(
         *mapping = json!([]);
     }
     let mut existing = BTreeMap::new();
-    let mut remember = |name: &str| -> Result<()> {
+    for name in mapping_names(mapping)? {
         ensure!(
             existing
                 .insert(target.normalize(name)?, name.to_owned())
                 .is_none(),
             INVALID
         );
-        Ok(())
-    };
-    match &*mapping {
-        Value::Object(aliases) => {
-            for name in aliases.keys() {
-                remember(name)?;
-            }
-        }
-        Value::Array(names) => {
-            for name in names {
-                remember(name.as_str().context(INVALID)?)?;
-            }
-        }
-        _ => bail!(INVALID),
     }
     let mut added = 0;
     let mut unmapped = 0;

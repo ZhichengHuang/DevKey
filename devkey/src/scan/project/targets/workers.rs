@@ -157,14 +157,7 @@ impl Workers {
             if worker.environment.is_some()
                 && let Some(older) = config["targets"]["cloudflare"].get(name)
             {
-                let covered = match older {
-                    Value::Array(names) => names
-                        .iter()
-                        .all(|key| key.as_str().is_some_and(|k| worker.fields.contains(k))),
-                    Value::Object(aliases) => aliases.keys().all(|k| worker.fields.contains(k)),
-                    _ => false,
-                };
-                ensure!(covered, INVALID);
+                require_coverage(older, &worker.fields)?;
             }
             let review = merge_one(config, "cloudflare", name, &worker.fields)?;
             if let Some(env) = worker.vault_env() {
@@ -176,7 +169,6 @@ impl Workers {
         }
         if !named.is_empty() {
             report["targetReview"]["workerEnvironments"] = Value::Array(named);
-            vault::destination::validate_worker_envs(config)?;
         }
         Ok(())
     }

@@ -108,7 +108,7 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 ## 本地检查环境配置
 
-在自己有权检查的项目根目录，可用普通用户身份运行包内辅助程序的 `scan --project`，只读汇总子项目环境配置、GitHub Actions 引用、Wrangler 绑定及依赖权限提示。请勿依据提示自动授权。只有显式选择 `scan --project --draft demo` 才会创建含字段名的私有配置草稿，请将 demo 换为真实项目标识，避免把草稿提交到仓库。旧配置和已有草稿不会被覆盖。要在同一份草稿中推断部署目标，可在上述命令后加 `--github owner/repository --worker demo-worker`，分别核对工作流与根目录 .dev.vars 的字段，手写别名会保留。对命名环境可使用 `--worker-env staging demo-staging`，只选择根目录 .dev.vars.staging，保留草稿中的 devkeyWorkerEnvironments 以限制 DevKey 同步来源。详见 source/docs/scan.md。
+在自己有权检查的项目根目录，可用普通用户身份运行包内辅助程序的 `scan --project`，只读汇总子项目环境配置、GitHub Actions 引用、Wrangler 绑定及依赖权限提示。请勿依据提示自动授权。只有显式选择 `scan --project --draft demo` 才会创建含字段名的私有配置草稿，请将 demo 换为真实项目标识，避免把草稿提交到仓库。旧配置和已有草稿不会被覆盖。要在同一份草稿中推断部署目标，可在上述命令后加 `--github owner/repository --worker demo-worker`，分别核对工作流与根目录 .dev.vars 的字段，手写别名会保留。要限制仓库只能从开发环境取值，在仓库名之后加 `--github-source dev` 并保留 devkeyGitHubSources。含 environment 的工作流作业所引用的密钥名会从仓库候选中排除。对命名环境可使用 `--worker-env staging demo-staging`，只选择根目录 .dev.vars.staging，保留草稿中的 devkeyWorkerEnvironments 以限制 DevKey 同步来源。详见 source/docs/scan.md。
 
 在自己信任的 Git 工作区根目录，可按 source/docs/scan.md 运行 source/devkey/check-git.sh，核对已跟踪、未忽略和已忽略的环境文件。只读检查当前工作区，不检查提交历史。
 

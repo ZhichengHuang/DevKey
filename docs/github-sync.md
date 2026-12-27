@@ -16,9 +16,12 @@
   "project": "demo",
   "vault": "Demo Vault",
   "providers": {"Test Provider": {"fields": ["KEY_NAME"]}},
+  "devkeyGitHubSources": {"owner/repository": "dev"},
   "targets": {"github": {"owner/repository": {"ALIAS": "KEY_NAME"}}}
 }
 ```
+
+示例用 [devkeyGitHubSources](scan.md#限制-github-仓库的密钥来源) 限制此仓库只能从 dev 取值。若误选 prod，check、create、replace 都会在调用外部客户端前停止。未填写此表的旧配置继续沿用原映射规则。
 
 只接受当前用户拥有并有管理员权限、未被禁用或归档、非 fork 的私有仓库。一次核对不超过 100 个仓库级 secret 的完整清单。不支持组织和环境级密钥。同一字段需要多个 Actions 名称时，可用[分步同步](sync-run.md#同一仓库的多个别名)分别核对、确认和复查。
 
