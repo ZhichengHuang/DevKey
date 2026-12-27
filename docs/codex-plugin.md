@@ -2,9 +2,11 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用 Mac 权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.27.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+插件 0.28.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
 
-0.27.0 支持[本人解锁后复查是否重锁](remote-desktop.md#解锁后复查是否重锁)。需要新版工具和独立配置的 devkey_ui。等候和复查各用自己的启动参数，不能互相代替。只能报告这次观察期间的信号，不能恢复 UI 测试。
+0.28.0 增加了[断线后用独立连接核对恢复](codex.md#断线后用独立连接核对恢复)的操作说明。需要单独配置 devkey_recovery，插件安装时不会添加连接。缺少原申请或最后一轮编号时，保持暂停，不重新执行。
+
+0.28.0 支持[本人解锁后复查是否重锁](remote-desktop.md#解锁后复查是否重锁)。需要新版工具和独立配置的 devkey_ui。等候和复查各用自己的启动参数，不能互相代替。只能报告这次观察期间的信号，不能恢复 UI 测试。
 
 0.26.0 支持[一次等候两台 Mac](remote-desktop.md#用-codex-同时等候两台-mac)。devkey_ui 需要另行安装并指定单机或双机范围。插件不会配置或建立 SSH 连接。
 

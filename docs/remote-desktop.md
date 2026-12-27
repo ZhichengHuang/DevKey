@@ -466,7 +466,7 @@ initial 反映等候开始时的联合读数，lockObserved 汇总本轮完整�
 
 JSON 中 `check` 为 `afterReturn`，`scope` 为 `local` 或 `pair`。无论结果如何，`uiTested` 和 `resumeAllowed` 均为 false。采样可能遗漏锁屏，无法推断连接前的空档、证明已登录或验证钥匙串可用性。打包任务请在构建机[单独复查签名身份](apple.md#在默认文件钥匙串核对签名身份)。
 
-**用 Codex 复查**　按上文核实同一版本的工具和配置。选择复查时将 devkey_ui 的启动参数改成 `args = ["mcp-recheck-pair"]`，单机改成 `args = ["mcp-recheck-local"]`。重启 Codex 后只提供 `recheck_ui_after_return`。双机参数为 `{"scope":"pair"}`，单机为 `{"scope":"local"}`。每条 MCP 连接只可发起一次有效检查，取消也会用掉这次机会。插件 0.27.0 可用以下请求。
+**用 Codex 复查**　按上文核实同一版本的工具和配置。选择复查时将 devkey_ui 的启动参数改成 `args = ["mcp-recheck-pair"]`，单机改成 `args = ["mcp-recheck-local"]`。重启 Codex 后只提供 `recheck_ui_after_return`。双机参数为 `{"scope":"pair"}`，单机为 `{"scope":"local"}`。每条 MCP 连接只可发起一次有效检查，取消也会用掉这次机会。插件 0.28.0 可用以下请求。
 
 > $devkey:devkey 我已解锁并断开手机远程控制，输入、截图和录制仍暂停。只用已配置的 devkey_ui 复查两台 Mac 是否又锁屏，报告哪一端需要处理。不要恢复测试。
 
