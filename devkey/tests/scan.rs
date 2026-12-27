@@ -775,3 +775,154 @@ fn git_draft_origin_is_bounded_credential_free_and_never_disclosed() {
         fs::remove_file(&draft).unwrap();
     }
 }
+
+#[test]
+fn git_draft_named_workers_match_exact_files_and_keep_manual_aliases() {
+    let p = target_project();
+    let current = json!({"project":"demo","vault":"private",
+        "providers":{"Manual":{"fields":["ORIGINAL"]}},
+        "targets":{"cloudflare":{"app-live":{"TOKEN":"ORIGINAL"},"demo-staging":["STAGE_KEY"]}}});
+    let active = p.0.join("shipkey.json");
+    fs::write(&active, current.to_string()).unwrap();
+    fs::write(
+        p.0.join("wrangler.jsonc"),
+        r#"{
+        "name":"demo","vars":{"TOKEN":"not inherited"},
+        "env":{"production":{"name":"app-live", "secrets":{"required":["TOKEN","LIVE_KEY"]}},
+            "development":{}, "staging":{}}
+    }"#,
+    )
+    .unwrap();
+    for (file, content) in [
+        ("production", "LIVE_KEY=private-value\nTOKEN=\n"),
+        ("staging", "STAGE_KEY=\nTOKEN=\n"),
+        ("development", "TOKEN=\n"),
+        ("production.local", "EXCLUDED=\n"),
+    ] {
+        fs::write(p.0.join(format!(".dev.vars.{file}")), content).unwrap();
+    }
+    let reply = p.run(&[
+        "--project",
+        "--draft",
+        "demo",
+        "--github",
+        "user/project",
+        "--worker",
+        "demo",
+        "--worker-env",
+        "staging",
+        "demo-staging",
+        "--worker-env",
+        "production",
+        "app-live",
+        "--worker-env",
+        "development",
+        "demo-development",
+    ]);
+    assert!(
+        reply.status.success() && reply.stderr.is_empty(),
+        "{reply:?}"
+    );
+    let report: Value = serde_json::from_slice(&reply.stdout).unwrap();
+    assert_eq!(
+        report["targetReview"]["workerEnvironments"],
+        json!([
+        {"added":1,"detected":2,"aliasMapPreserved":false,"unmapped":0},
+        {"added":0,"detected":2,"aliasMapPreserved":true,"unmapped":1},
+        {"added":1,"detected":1,"aliasMapPreserved":false,"unmapped":0}])
+    );
+    for word in [
+        "private-value",
+        "app-live",
+        "production",
+        "CANARY",
+        "TOKEN",
+        "STAGE_KEY",
+    ] {
+        assert!(!report.to_string().contains(word));
+    }
+    let draft = fs::read_to_string(p.0.join("shipkey.draft.json")).unwrap();
+    assert!(!draft.contains("private-value"));
+    let config: Value = serde_json::from_str(&draft).unwrap();
+    assert_eq!(
+        config["devkeyWorkerEnvironments"],
+        json!({
+        "app-live":"prod","demo-development":"dev","demo-staging":"staging"})
+    );
+    assert_eq!(
+        config["targets"]["cloudflare"],
+        json!({
+        "demo":["SECRET_CANARY"],"app-live":{"TOKEN":"ORIGINAL"},
+        "demo-staging":["STAGE_KEY","TOKEN"],"demo-development":["TOKEN"]})
+    );
+    assert_eq!(
+        config["targets"]["github"]["user/project"],
+        json!(["BUILD_CANARY", "DEPLOY_CANARY"])
+    );
+    assert_eq!(fs::read_to_string(active).unwrap(), current.to_string());
+}
+
+#[test]
+fn git_draft_named_workers_never_fall_back_or_publish_a_partial_match() {
+    let p = target_project();
+    let draft = p.0.join("shipkey.draft.json");
+    let wrangler = p.0.join("wrangler.jsonc");
+    let args = [
+        "--project",
+        "--draft",
+        "demo",
+        "--worker-env",
+        "prod",
+        "demo-prod",
+        "--worker-env",
+        "stage",
+        "stage-app",
+    ];
+    let ok = r#"{"name":"demo","env":{"prod":{},"stage":{"name":"stage-app"}}}"#;
+    fs::write(&wrangler, ok).unwrap();
+    for source in [
+        "child/.dev.vars.stage",
+        ".dev.vars.stage.example",
+        ".dev.vars.stage.local",
+        ".env.stage",
+    ] {
+        fs::write(p.0.join(source), "TOKEN=\n").unwrap();
+    }
+    p.fail(&args);
+    assert!(!draft.exists());
+    fs::write(p.0.join(".dev.vars.stage"), "TOKEN=\n").unwrap();
+    for text in [
+        r#"{"name":"demo","env":{"prod":{}}}"#,
+        r#"{"name":"demo","env":{"prod":{},"stage":{"name":"changed"}}}"#,
+        r#"{"name":"demo","env":{"prod":{},"stage":{"name":"stage-app","vars":{"TOKEN":"plain"}}}}"#,
+        r#"{"name":"demo","env":{"prod":{},"stage":{"name":"stage-app","secrets":{"required":["OTHER"]}}}}"#,
+        r#"{"name":"demo","env":{"prod":{},"stage":{"name":"stage-app"},"other":{"name":"demo-prod"}}}"#,
+        r#"{"name":"demo","env":{"prod":{},"stage":{"name":"stage-app"},"other":{"name":"demo"}}}"#,
+        r#"{"name":"demo","legacy_env":false,"env":{"prod":{},"stage":{"name":"stage-app"}}}"#,
+        r#"{"name":"demo","env":{"prod":{},"stage":{"name":"other","name":"stage-app"}}}"#,
+    ] {
+        fs::write(&wrangler, text).unwrap();
+        p.fail(&args);
+        assert!(!draft.exists());
+    }
+    fs::write(&wrangler, ok).unwrap();
+    for (env, worker) in [
+        ("prod", "other"),
+        ("production", "other"),
+        ("example", "other"),
+        ("other", "demo-prod"),
+        ("../outside", "other"),
+    ] {
+        p.fail(&[&args[..], &["--worker-env", env, worker]].concat());
+    }
+    for (names, pin) in [(json!(["TOKEN"]), "dev"), (json!(["OTHER"]), "stage")] {
+        let config = json!({"project":"demo","vault":"test",
+            "targets":{"cloudflare":{"stage-app":names}},
+            "devkeyWorkerEnvironments":{"stage-app":pin}});
+        fs::write(p.0.join("shipkey.json"), config.to_string()).unwrap();
+        p.fail(&args);
+        assert!(!draft.exists());
+    }
+    fs::remove_file(p.0.join("shipkey.json")).unwrap();
+    assert!(p.run(&args).status.success());
+}

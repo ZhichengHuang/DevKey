@@ -1,6 +1,8 @@
 # 核对项目密钥名称与同步记录
 
-`devkey vault project-status ENV` 在项目根目录读取正式的 `shipkey.json`，把密钥库字段与所有 GitHub 仓库、Cloudflare Worker 的用处列在同一份报告里。它可以回答某个字段在库里放错了条目时，哪些目标名称会受到影响，也能找出目标清单里单独缺失的名称。
+`devkey vault project-status ENV` 在项目根目录读取正式的 `shipkey.json`，把密钥库字段与当前范围内 GitHub 仓库、Cloudflare Worker 的用处列在同一份报告里。它可以回答某个字段在库里放错了条目时，哪些目标名称会受到影响，也能找出目标清单里单独缺失的名称。
+
+如果配置了 [Worker 环境绑定](scan.md#分开配置多个-worker-环境)，只提交已绑定到当前环境及未绑定的 Worker 清单。提供其他环境的目标会导致拒绝。报告中 workerEnvironments 的 boundHere、excluded、unbound 分别是当前环境、被排除的其他环境、未绑定的 Worker 数量。destinationPosition 保留全部目标的原始排序位置，可能跳号。密钥库字段清单仍按整个 providers 核对。同步记录及轮换计划也使用同一目标范围。
 
 这是离线只读检查。默认只接收名称和范围信息，不读取环境文件。可[显式核对同步记录或本地测试文件](#逐个目标核对同步记录)。两种方式都不调用密钥库、GitHub、Wrangler 或项目脚本，也不输出指纹。**即便退出码为 0，值是否一致、清单是否完整、来源身份是否可信仍需单独核实。** 不要用这份结果授权部署、轮换或删除。
 

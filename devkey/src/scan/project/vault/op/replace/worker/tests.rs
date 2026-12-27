@@ -493,3 +493,15 @@ fn sync_run_worker_create_then_replace_preserves_preceding_binding() {
     last.bindings.remove("ALIAS");
     assert!(!b.confirmed(&next, &last));
 }
+
+#[test]
+fn worker_sync_rejects_other_environments_before_accessing_any_client() {
+    let mut cfg = config();
+    cfg["devkeyWorkerEnvironments"] = json!({"demo-worker":"prod"});
+    for action in ["check", "create", "replace"] {
+        let mut a = args(action);
+        assert!(Request::new(&cfg, &a).is_err());
+        a[1] = "prod".into();
+        assert!(Request::new(&cfg, &a).is_ok());
+    }
+}

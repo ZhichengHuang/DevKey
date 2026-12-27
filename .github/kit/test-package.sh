@@ -842,9 +842,13 @@ PYTHON
   python3 -I checks/git-exposure.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in git_draft_targets_keep_workflow_and_worker_sources_separate_and_feed_vault_review \
       git_draft_targets_reject_ambiguous_mappings_and_wrong_environments \
+      git_draft_named_workers_match_exact_files_and_keep_manual_aliases \
+      git_draft_named_workers_never_fall_back_or_publish_a_partial_match \
+      worker_environment_pins_scope_review_status_and_rotation \
       git_draft_origin_is_bounded_credential_free_and_never_disclosed; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
+  python3 -I checks/worker-environments.py "$CARGO_TARGET_DIR/debug/devkey"
   python3 -I checks/shipkey-project.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in onepassword_references_match_shipkey_and_never_read_environment_files \
       bitwarden_preserves_item_and_custom_field_identity_with_no_inline_secret \
@@ -970,6 +974,7 @@ PYTHON
       scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_rejects_older_unlinked_archived_and_uncertain_sync \
       scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_rechecks_under_lock_and_records_once_across_processes \
       worker_sync_rejects_noninteractive_checks_and_writes \
+      scan::project::vault::op::replace::worker::tests::worker_sync_rejects_other_environments_before_accessing_any_client \
       scan::project::vault::op::replace::worker::tests::worker_sync_pins_mapping_and_cloud_identity \
       scan::project::vault::op::replace::worker::tests::worker_sync_test_client_requires_an_explicit_loopback_server \
       scan::project::vault::op::replace::worker::tests::worker_sync_checks_then_publishes_only_one_reviewed_binding \

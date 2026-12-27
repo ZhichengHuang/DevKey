@@ -66,6 +66,7 @@ pub(super) fn existing(bytes: &[u8]) -> Result<Value> {
             }
         }
     }
+    vault::destination::validate_worker_envs(&v)?;
     Ok(v)
 }
 

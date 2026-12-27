@@ -4,6 +4,8 @@
 
 如果只需检查映射，请使用[离线名称核对](destinations.md)，无需 Cloudflare API 令牌。GitHub Actions 使用[独立同步入口](github-sync.md)。需要留存回执时，请在写入前改用[单目标同步与历史](sync-run.md#单目标同步与历史)。下方直接写入命令不会生成任务记录。多个目标可用[分步同步](sync-run.md)。
 
+[已绑定环境的 Worker](scan.md#分开配置多个-worker-环境)只能使用配置指定的来源环境。比如 demo-live 绑定 prod 时，用 dev 请求 check、create、replace 都会在访问密钥库或 Worker 前停止。分步同步也使用这一检查。直接使用其他工具仍需自行控制作用范围。
+
 ## 前提
 
 - 已核实的 Apple Silicon Mac 辅助程序与官方 1Password CLI。按[新建测试条目](op-create.md)准备 Demo Vault 的 Test Provider、分区 demo-dev、字段 KEY_NAME，只使用虚构值。沿用 helper、account、vault_id 三个变量。另在官方客户端核实并记下条目 ID 为 item_id。条目遵守[单字段限制](op-replace.md#适用范围)。

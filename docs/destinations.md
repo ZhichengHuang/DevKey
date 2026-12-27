@@ -67,6 +67,8 @@ wrangler secret list --name "$worker" --format json |
 
 名称比较区分大小写。仅接受包含 name 与 type 的 secret_text 记录。不要提供含明文值的普通变量、Pages 配置或其他类型的绑定。dev 仅选择密钥库来源环境，不会切换 Wrangler 的账号或 Worker。
 
+采用[命名环境草稿](scan.md#分开配置多个-worker-环境)后，DevKey 按 shipkey.json 中的 devkeyWorkerEnvironments 核对来源。只要配置了此表，Worker 的 target 和 audit 会额外返回 environmentBound。true 表示此目标已绑定到本次选择的密钥库环境，false 表示它仍沿用未绑定规则。已绑定但环境不匹配时会在接收名称清单前停止。没有绑定表的旧配置不返回这个字段。即使绑定正确，仍需独立检查 Wrangler 使用的账号与目标。
+
 ## 判读与限制
 
 - 数组按原名称解析，对象以键为目标名称，值为配置中的来源字段。1Password 对象还支持与已配置的密钥库、条目、项目、环境和字段完全一致的 op:// 引用。Bitwarden 不支持内联地址。

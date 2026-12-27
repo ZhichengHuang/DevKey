@@ -114,7 +114,7 @@ struct Plan<'a> {
     bytes: Zeroizing<Vec<u8>>,
     items: usize,
 }
-fn valid_env(env: &str) -> bool {
+pub(super) fn valid_env(env: &str) -> bool {
     (1..=32).contains(&env.len())
         && env
             .bytes()

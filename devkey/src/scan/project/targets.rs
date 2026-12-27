@@ -4,8 +4,9 @@
 use super::{vault::destination::Target, *};
 use serde_json::json;
 use std::io::IsTerminal;
+mod workers;
 
-const USAGE: &str = "Expected [--github OWNER/REPO | --github-origin] [--worker NAME]. Check the repository and a single matching root Wrangler configuration.";
+const USAGE: &str = "Expected [--github OWNER/REPO | --github-origin] [--worker NAME] [--worker-env ENV NAME].... Check the repository and a single matching root Wrangler configuration.";
 
 // Accept a single credential-free URL from a trusted operator. Do not run
 // git or load config, includes, helpers or URL rewrites from a scanned tree.
@@ -35,11 +36,8 @@ fn origin() -> Result<String> {
 #[derive(Default)]
 pub(super) struct Targets {
     pub(super) github: Option<String>,
-    pub(super) worker: Option<String>,
+    pub(super) workers: workers::Workers,
     pub(super) secrets: BTreeSet<String>,
-    pub(super) bindings: BTreeSet<String>,
-    matched: bool,
-    plain: BTreeSet<String>,
 }
 
 impl Targets {
@@ -60,34 +58,12 @@ impl Targets {
             Target::select("github", repo)?;
             ensure!(!repo.to_ascii_lowercase().ends_with(".git"), USAGE);
         }
-        match rest {
-            [] => (),
-            [flag, worker] if flag == "--worker" => {
-                Target::select("cloudflare", worker)?;
-                targets.worker = Some(worker.clone());
-            }
-            _ => bail!(USAGE),
-        }
+        targets.workers.parse(rest)?;
         Ok(targets)
     }
 
-    pub(super) fn check_worker(&mut self, config: &Value) -> Result<()> {
-        ensure!(
-            !self.matched
-                && config["name"].as_str() == self.worker.as_deref()
-                && config.get("pages_build_output_dir").is_none(),
-            INVALID
-        );
-        if let Some(vars) = config.get("vars") {
-            self.plain
-                .extend(vars.as_object().context(INVALID)?.keys().cloned());
-        }
-        self.matched = true;
-        Ok(())
-    }
-
     pub(super) fn merge(&self, config: &mut Value, report: &mut Value) -> Result<()> {
-        if self.github.is_none() && self.worker.is_none() {
+        if self.github.is_none() && self.workers.is_empty() {
             return Ok(());
         }
         // A draft with conflicting placements cannot be used by vault target.
@@ -105,15 +81,7 @@ impl Targets {
         if let Some(repo) = &self.github {
             report["targetReview"]["github"] = merge_one(config, "github", repo, &self.secrets)?;
         }
-        if let Some(worker) = &self.worker {
-            ensure!(
-                self.matched && self.plain.is_disjoint(&self.bindings),
-                INVALID
-            );
-            report["targetReview"]["cloudflare"] =
-                merge_one(config, "cloudflare", worker, &self.bindings)?;
-        }
-        Ok(())
+        self.workers.merge(config, report)
     }
 }
 

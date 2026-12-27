@@ -3498,3 +3498,74 @@ fn pull_refresh_envrc_rejects_implicit_modes_extra_exports_and_unsafe_files() {
     p.run(RC_PLAN, data, false);
     assert_eq!(fs::read_to_string(backup).unwrap(), RC_BEFORE);
 }
+
+#[test]
+fn worker_environment_pins_scope_review_status_and_rotation() {
+    let p = Project::new();
+    let (mut config, mut input) = status_case();
+    config["rotation"] = rotation_config()["rotation"].clone();
+    config["targets"]["cloudflare"]["live"] = json!(["KEY_NAME"]);
+    config["devkeyWorkerEnvironments"] = json!({"live":"prod","worker-canary":"dev"});
+    p.configure(&config);
+    p.refuses(&["target", "prod", "cloudflare", "worker-canary"]);
+    p.refuses(&["target", "dev", "cloudflare", "live"]);
+    p.refuses(&["target", "production", "cloudflare", "live"]);
+    assert_eq!(
+        p.check(&["target", "prod", "cloudflare", "live"])["requiredNames"],
+        1
+    );
+    assert!(
+        p.run(&["audit", "dev", "cloudflare", "live"], WORKER, false)
+            .stdout
+            .is_empty()
+    );
+    let report = project_report(&p, &input, true);
+    assert_eq!(
+        report["workerEnvironments"],
+        json!({"boundHere":1,"excluded":1,"unbound":0})
+    );
+    assert_eq!(
+        p.check(&["target", "dev", "cloudflare", "worker-canary"])["environmentBound"],
+        true
+    );
+    config["devkeyWorkerEnvironments"] = json!({"live":"prod"});
+    p.configure(&config);
+    assert_eq!(
+        p.check(&["target", "dev", "cloudflare", "worker-canary"])["environmentBound"],
+        false
+    );
+    assert_eq!(
+        project_report(&p, &input, true)["workerEnvironments"],
+        json!({"boundHere":0,"excluded":1,"unbound":1})
+    );
+    assert_eq!(report["destinations"].as_array().unwrap().len(), 3);
+    assert_eq!(report["destinations"][2]["destinationPosition"], 2);
+    input["targets"]["cloudflare"]["live"] = json!([]);
+    assert!(
+        p.run(PROJECT_STATUS, &serde_json::to_vec(&input).unwrap(), false)
+            .stdout
+            .is_empty()
+    );
+    let rotation = p.rotate(&[], b"", true);
+    let workers: Vec<_> = rotation["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["kind"] == "cloudflare")
+        .collect();
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0]["destinationPosition"], 2);
+    for invalid in [
+        json!(null),
+        json!([]),
+        json!({}),
+        json!({"live":null}),
+        json!({"live":"production"}),
+        json!({"unknown":"dev"}),
+        json!({"live":"../prod"}),
+    ] {
+        config["devkeyWorkerEnvironments"] = invalid;
+        p.configure(&config);
+        p.refuses(&["target", "dev", "cloudflare", "worker-canary"]);
+    }
+}

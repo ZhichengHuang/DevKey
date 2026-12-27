@@ -111,7 +111,7 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 ```
 
 - **GitHub**　从根目录 `.github/workflows` 中可静态识别的 `secrets.NAME` 和 `secrets['NAME']` 收集字段。排除 GitHub 提供的 `GITHUB_*`。同一字段多次引用只计一次。工作流不能证明名称属于仓库、组织或部署环境。请在采用草稿前自行确认作用范围，尤其是使用 environment 的作业。
-- **Cloudflare**　根目录需要恰好一份支持的 Wrangler 配置，顶层 name 必须与参数完全相同。只用根目录 `.dev.vars` 中的名称。不会把子目录、模板、`.dev.vars.prod`、普通 `.env` 的字段追加到 Worker。它们仍可能进入 providers 清单。检测到 Pages 配置、顶层 vars 与候选名称冲突或找不到字段时停止。请另行检查其他资源绑定、实际部署参数和账户。普通配置也可能出现在 `.dev.vars` 中。
+- **Cloudflare 根目标**　单独使用 `--worker` 时，根目录需要恰好一份支持的 Wrangler 配置，顶层 name 必须与参数完全相同。只用根目录 `.dev.vars` 中的名称。不会把子目录、模板、`.dev.vars.prod`、普通 `.env` 的字段追加到 Worker。它们仍可能进入 providers 清单。检测到 Pages 配置、顶层 vars 与候选名称冲突或找不到字段时停止。请另行检查其他资源绑定、实际部署参数和账户。普通配置也可能出现在 `.dev.vars` 中。
 - **已有目标**　数组保留原顺序，按名称排序追加尚未配置的字段。手工编写的别名对象完整保留，不会增加映射或替换来源。无关目标保持原样。目标模式最多接受 1024 个项目字段。配置含重复归属、仅大小写不同的字段、GitHub 仓库大小写冲突或目标不明确时，请先核对原配置。任一选定目标失败都不产生草稿。
 
 **从 origin 识别 GitHub 仓库**　也可将 `--github owner/repository` 换为 `--github-origin`，通过标准输入提供一个无凭据的远程地址，最多 512 字节。支持 `https://github.com/owner/repository.git`、`git@github.com:owner/repository.git` 和 `ssh://git@github.com/owner/repository.git`，末尾可省略 .git。只在已核实 Git 程序、配置和远程地址的可信仓库中使用以下管道。若地址中有用户名、令牌或查询参数，请改用上面的仓库名。DevKey 不执行 Git，也不核实仓库的所有权。
@@ -121,6 +121,50 @@ git remote get-url origin | "$helper" scan --project --draft demo --github-origi
 ```
 
 **查看结果**　成功时，终端的 targetReview 按服务分别列出 detected（本次识别）、added（新追加）、aliasMapPreserved（已有别名表）和 unmapped（别名表未覆盖的名称数）。例如识别 3 个，手写映射中只有 1 个，则 added 为 0，unmapped 为 2。请在私有编辑器中查看 shipkey.draft.json，逐项核对 targets、别名和来源。命令不会读取远程名称、执行部署或将字段值写入草稿。人工审核并采用配置后，可用 [vault target](destinations.md) 继续离线核对。
+
+### 分开配置多个 Worker 环境
+
+如果同名字段在开发和生产中取值不同，可用 `--worker-env 环境名 Worker名` 指定每一对关系。下面的例子用临时目录和虚构值演示。先将 helper 设为已经核实的 DevKey 辅助程序绝对路径。不会接触真实密钥库或 Cloudflare。
+
+```sh
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  cat >wrangler.toml <<'TOML'
+name = "demo"
+[env.development]
+[env.staging]
+[env.production]
+name = "demo-live"
+secrets.required = ["TOKEN", "LIVE_ONLY"]
+TOML
+  printf 'TOKEN=\nDEV_ONLY=\n' > .dev.vars.development
+  printf 'TOKEN=\nSTAGE_ONLY=\n' > .dev.vars.staging
+  printf 'TOKEN=\nLIVE_ONLY=\n' > .dev.vars.production
+  "$helper" scan --project --draft demo \
+    --worker-env development demo-development \
+    --worker-env staging demo-staging \
+    --worker-env production demo-live
+  cat shipkey.draft.json
+)
+```
+
+| Wrangler 环境 | 只从此文件选字段 | Worker | DevKey 密钥库环境 |
+| --- | --- | --- | --- |
+| development | .dev.vars.development | demo-development | dev |
+| staging | .dev.vars.staging | demo-staging | staging |
+| production | .dev.vars.production | demo-live | prod |
+
+**核对结果**　草稿里的 `targets.cloudflare` 为每个 Worker 保留自己的字段列表。TOKEN 应出现在三份列表中，LIVE_ONLY 只出现在 demo-live 中。providers 仍汇总整个项目。终端的 `targetReview.workerEnvironments` 只按命令行中各个 `--worker-env` 的顺序显示统计，不输出环境名、目标名或字段名。手写别名保留，若 unmapped 非零，请先处理遗漏。命令不会激活草稿。
+
+**如何选择**　根目录只能有一份支持的 Wrangler TOML、JSON 或 JSONC。必须有顶层 name 和对应的 env 配置。指定环境的 name 优先，省略时按 Wrangler 4 的规则拼成 `顶层名称-环境名`，必须与命令行提供的 Worker 名一致。不会用默认变量文件、其他环境、模板、子项目或 .local 文件补缺。选择环境的 vars 不能与选定字段同名。配置了 secrets 时，required 必须与该环境文件的字段集合完全相同。请另行核实账户、部署时覆盖参数和资源绑定。
+
+**使用限制**　可与 GitHub 选项和根 Worker 一起使用，GitHub 选项先写。一次最多选择 8 个 Worker，根目标也算一个。环境名支持 1 至 32 个小写英文字母、数字或下划线，保留 local、example、template。development、production 分别对应 dev、prod，其他名称原样保留。不能同时选择对应同一个密钥库环境的两项。发现重名 Worker、旧式 legacy_env、所选环境无字段、已有绑定冲突、旧目标中存在当前环境没有的字段，或任何一项验证失败时，不生成草稿。
+
+**启用后**　新字段 `devkeyWorkerEnvironments` 将选定的 Worker 名对应到密钥库环境。保留这一项并使用支持它的 DevKey 版本。以上游 ShipKey 或旧工具处理该文件时，不能依靠它阻止跨环境同步。该字段不限制 Cloudflare 账户权限，也不会分隔 GitHub Actions 仓库密钥。原有未绑定目标和单独的 `--worker` 保留原规则。使用自己的项目时，先私下检查草稿、别名及目标，采用后按[部署目标说明](destinations.md#cloudflare-workers)运行 `vault target prod cloudflare demo-live`。改用 dev 应被拒绝。
+
+**离线复测**　在源码根目录构建 devkey 后运行 `python3 -I checks/worker-environments.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"`。可在末尾附加可信的本地 Wrangler 4.173.1 软件包目录，使用 Node.js 24 调用其配置解析函数。覆盖三种格式、显式命名与默认命名、三个环境，共 18 项名称与必需字段对照。DevKey 另做 54 次密钥库环境选择检查。不运行 Wrangler 部署命令。
 
 ## 读懂报告
 
@@ -171,4 +215,4 @@ python3 -I checks/shipkey-project.py "${CARGO_TARGET_DIR:-devkey/target}/debug/d
 python3 -I checks/shipkey-project.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey" /path/to/shipkey
 ```
 
-这些样本的字段在输入中已按名称排列。DevKey 只为一个明确指定的根 Worker 生成目标，排序及多环境文件选择与上游可能不同。另用 Rust 测试拒绝带凭据的 origin、混淆的目标和跨环境合并，检查草稿能交给 vault target。
+这些样本的字段在输入中已按名称排列。这组对照只选择一个根 Worker，排序及多环境文件选择与上游可能不同。另用 Rust 测试拒绝带凭据的 origin、混淆的目标和跨环境合并，检查草稿能交给 vault target。

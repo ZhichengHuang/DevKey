@@ -116,10 +116,8 @@ impl Project {
         } else {
             let (rows, keys) = parse(&buf.bytes).ok().context(INVALID)?;
             if let Some(fields) = self.draft_fields.as_mut() {
-                if prefix.is_empty() && name == ".dev.vars" && self.targets.worker.is_some() {
-                    self.targets
-                        .bindings
-                        .extend(keys.keys().map(|k| k.to_string()));
+                if prefix.is_empty() {
+                    self.targets.workers.record(name, &keys);
                 }
                 fields.extend(keys.into_keys().map(str::to_owned));
             }

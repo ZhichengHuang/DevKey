@@ -338,7 +338,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 project::run(false, Some((name, extra)), false)
             }
             _ => bail!(
-                "scan [--check] --project [--git] or scan --project --draft PROJECT [--github OWNER/REPO | --github-origin] [--worker NAME]"
+                "scan [--check] --project [--git] or scan --project --draft PROJECT [--github OWNER/REPO | --github-origin] [--worker NAME] [--worker-env ENV NAME]..."
             ),
         };
     }

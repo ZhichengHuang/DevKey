@@ -102,6 +102,39 @@ impl Target {
     }
 }
 
+// ShipKey's target arrays identify field names, not the vault environment.
+// Keep optional DevKey restrictions separate so arrays and aliases round-trip.
+pub(in crate::scan::project) const WORKER_ENVS: &str = "devkeyWorkerEnvironments";
+
+pub(in crate::scan::project) fn validate_worker_envs(config: &Value) -> Result<()> {
+    let Some(scopes) = config.get(WORKER_ENVS) else {
+        return Ok(());
+    };
+    let scopes = scopes.as_object().context(MAPPING)?;
+    ensure!((1..=LIMIT_TARGETS).contains(&scopes.len()), MAPPING);
+    for (worker, scope) in scopes {
+        Target::select("cloudflare", worker)?;
+        let env = scope.as_str().context(MAPPING)?;
+        ensure!(
+            valid_env(env)
+                && !matches!(
+                    env,
+                    "development" | "production" | "local" | "template" | "example"
+                )
+                && config["targets"]["cloudflare"].get(worker).is_some(),
+            MAPPING
+        );
+    }
+    Ok(())
+}
+
+fn applies(config: &Value, target: Target, dest: &str, env: &str) -> bool {
+    target != Target::Worker
+        || config[WORKER_ENVS]
+            .get(dest)
+            .is_none_or(|scope| scope == env)
+}
+
 struct Selection {
     // ShipKey stores the configured spelling even when a provider
     // normalizes the name in its own inventory.
@@ -122,6 +155,7 @@ fn select(
     dest: &str,
     target: Target,
 ) -> Result<Selection> {
+    ensure!(applies(config, target, dest, env), MAPPING);
     let targets = config["targets"][kind].as_object().context(MAPPING)?;
     if target == Target::GitHub {
         ensure!(
@@ -260,6 +294,10 @@ fn configured<'a>(
             destinations.sort_unstable();
             for (i, dest) in destinations.into_iter().enumerate() {
                 let target = Target::select(kind, dest)?;
+                // Keep positions relative to the full sorted configuration.
+                if !applies(config, target, dest, env) {
+                    continue;
+                }
                 let selection = select(config, backend, env, plan, kind, dest, target)?;
                 result.push(Configured {
                     kind,
@@ -283,6 +321,11 @@ pub(super) fn run(audit: bool, env: &str, kind: &str, dest: &str) -> Result<()> 
     let mut result = json!({"backend":backend.name(),"target":kind,"requiredNames":selected.names.len(),
         "sourceFields":selected.fields,"renamed":selected.aliases,"directReferences":selected.direct,
         "checkedNames":audit,"sourceIdentityVerified":false,"valuesVerified":false,"changed":false});
+    if target == Target::Worker
+        && let Some(scopes) = config.get(WORKER_ENVS)
+    {
+        result["environmentBound"] = json!(scopes.get(dest).is_some());
+    }
     if !audit {
         println!("{result}");
         return Ok(());

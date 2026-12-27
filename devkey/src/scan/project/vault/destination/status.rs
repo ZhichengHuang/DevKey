@@ -54,7 +54,12 @@ fn report(env: &str, args: &[String]) -> Result<(Value, bool)> {
     for (kind, group) in supplied {
         ensure!(matches!(kind.as_str(), "github" | "cloudflare"), INVALID);
         for dest in group.as_object().context(INVALID)?.keys() {
-            ensure!(config["targets"][kind].get(dest).is_some(), INVALID);
+            ensure!(
+                destinations
+                    .iter()
+                    .any(|entry| entry.kind == kind && entry.dest == dest),
+                INVALID
+            );
         }
     }
     let mut results = Vec::new();
@@ -103,6 +108,17 @@ fn report(env: &str, args: &[String]) -> Result<(Value, bool)> {
         "allListsSupplied":complete, "knownGaps":gaps, "allRequiredNamesMatched":names_ok,
         "sourceIdentityVerified":false, "valuesVerified":false, "changed":false
     });
+    if let Some(scopes) = config.get(WORKER_ENVS) {
+        let scopes = scopes.as_object().context(INVALID)?;
+        let count = config["targets"]["cloudflare"]
+            .as_object()
+            .context(INVALID)?
+            .len();
+        let local = scopes.values().filter(|v| *v == env).count();
+        report["workerEnvironments"] = json!({
+            "boundHere":local, "excluded":scopes.len()-local, "unbound":count.checked_sub(scopes.len()).context(INVALID)?
+        });
+    }
     let mut ok = names_ok;
     if let Some((path, rest)) = history {
         // Only open the explicitly selected files after validating every
