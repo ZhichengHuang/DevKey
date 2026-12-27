@@ -6,6 +6,7 @@ mod compare;
 mod github;
 mod oidc;
 mod package;
+mod site_package;
 mod state;
 use anyhow::{Context, Result, bail, ensure};
 use devkey_protocol::deployment::{Request, Stage, digest};
@@ -30,6 +31,7 @@ devkey-review stage-pending DIR
 devkey-review stage-audit DIR ID < private-pipe
 devkey-review stage-revoke DIR ID TOKEN_ID < private-pipe
 devkey-review check-oidc-keys
+devkey-review prepare-accounts|check-accounts REV SHA256 ZIP ZONE DIRECTORY --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]
 devkey-review compare-accounts OLD_REV OLD_SHA256 OLD_ZIP NEW_REV NEW_SHA256 NEW_ZIP
 devkey-review export-oidc DIR ID RUN ACTIONS_ZIP
 devkey-review check-github|request-github DIR RUN ACTIONS_ZIP
@@ -552,6 +554,22 @@ impl std::fmt::Display for GithubFailure {
 }
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
+    // These offline operations never open gate state or a provider connection.
+    if let Some(action @ ("prepare-accounts" | "check-accounts")) =
+        env::args_os().nth(1).as_ref().and_then(|s| s.to_str())
+    {
+        return match arguments()
+            .and_then(|args| site_package::run(action == "prepare-accounts", &args[1..]))
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => {
+                eprintln!(
+                    "Offline accounts verification failed. Check the original package, revision, digest, plan options and directory. Preparation needs a new path. Do not deploy an unverified directory."
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
     // Comparisons have no gate state, even on failure.
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("compare-accounts")) {
         return arguments().and_then(|args| compare::run(&args[1..])).unwrap_or_else(|_| {

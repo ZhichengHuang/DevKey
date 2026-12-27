@@ -132,6 +132,10 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::planned_online_checks_stop_on_plan_changes_and_do_not_forward_credentials \
       compare_accounts_distinguishes_worker_template_and_revision_conflicts \
       compare_accounts_detects_rewritten_migrations_even_when_both_packages_agree \
+      offline_accounts_plan_verifies_both_modes_and_preserves_existing_files \
+      offline_accounts_plan_refuses_wrong_pins_drift_and_nonempty_or_empty_destinations \
+      offline_accounts_plan_checks_all_files_and_excludes_scratch_overrides \
+      offline_accounts_plan_concurrent_publication_has_one_winner \
       compare_accounts_rejects_unpinned_or_unsafe_inputs_without_disclosure \
       first_install::tests::only_the_target_user_can_observe_the_exact_reviewed_network \
       policy_network::tests::every_target_must_match_and_observation_details_stay_private \
@@ -187,6 +191,22 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
     [[ "$DEVKEY_REVIEW_SHA" =~ ^[0-9a-f]{40}$ ]]
     inner_sha=$(awk '$2=="./DevKey-accounts.zip"{print $1}' "$kit/SHA256SUMS")
     pinned=("$DEVKEY_REVIEW_SHA" "$inner_sha" "$DEVKEY_REVIEW_ZIP")
+    trial=(example.org "$work/new-accounts"
+      --accounts stage-worker stage-db 5af7c798-bbdc-4a71-9a11-d3c2e1b81bd2 28170
+      --subdomain join --registration approved)
+    "$DEVKEY_REVIEW_BIN" prepare-accounts "${pinned[@]}" "${trial[@]}" | jq -e '
+      .prepared and .host == "join.example.org" and .registration == "approved" and
+      .packageFiles == 12 and .databaseChecked == false and .deploymentAuthorized == false and .cloudChanged == false'
+    "$DEVKEY_REVIEW_BIN" check-accounts "${pinned[@]}" "${trial[@]}" | jq -e '.prepared == false'
+    (cd "$work/new-accounts/accounts" && sha256sum --check --quiet SHA256SUMS)
+    test -f "$work/new-accounts/accounts/wrangler.toml"
+    touch "$work/new-accounts/accounts/migrations/0005_unexpected.sql"
+    if "$DEVKEY_REVIEW_BIN" check-accounts "${pinned[@]}" "${trial[@]}" > "$work/extra-out" 2> "$work/extra-err"; then
+      exit 1
+    fi
+    test ! -s "$work/extra-out"
+    grep -Fq 'Offline accounts verification failed' "$work/extra-err"
+    echo 'Verified offline site preparation from the pinned Worker and rejection of an extra migration.'
     "$DEVKEY_REVIEW_BIN" compare-accounts "${pinned[@]}" "${pinned[@]}" > "$work/comparison.json"
     python3 -I - "$work/comparison.json" "$inner_sha" <<'PYTHON'
 import json, sys

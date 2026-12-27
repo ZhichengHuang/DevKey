@@ -388,6 +388,17 @@ pub fn verify_bridge(args: &[OsString]) -> Result<Bridge> {
     })
 }
 
+/// Create an offline plan in a new directory, requiring an account service.
+/// The caller is responsible for staging and publishing the verified package.
+pub fn prepare_accounts(args: &[OsString]) -> Result<()> {
+    let (plan, dest) = parse(args)?;
+    if plan.database.is_none() {
+        return Err(USAGE);
+    }
+    plan.save(dest)?;
+    plan.check(dest)
+}
+
 /// Rebuild the entire plan from operator-supplied inputs. Never select the
 /// database from an arbitrary configuration file.
 pub fn verify_accounts(args: &[OsString]) -> Result<Accounts> {

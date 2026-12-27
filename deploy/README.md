@@ -4,6 +4,8 @@
 
 若需对账号服务发布包做人工复核，先在隔离的发布机上按 [iPhone 离线审批](review/README.md)验证提交并导出副本，核对域名和 Worker 名与本站计划一致。它不授权修改 DNS、D1、隧道或生产流量。
 
+有预览套件时，可先[一次准备独立账号站点](review/README.md#一次准备独立账号站点)。prepare-accounts 生成包括 Worker 和四份迁移的新计划，check-accounts 对照原始发布包复查完整文件。支持下文相同的站点选项，必须包含 --accounts。纯 Mac 桥接计划继续用 devkey-site。
+
 ## 按设备生成配置
 
 从可信来源下载开发验证包，在解压后的 DevKey 目录核对 `shasum -a 256 -c SHA256SUMS`。使用稳定版 Rust 构建工具。若在 Git 仓库根目录运行，去掉 `source/` 前缀。请把计划放在仓库外由当前用户控制的目录下。

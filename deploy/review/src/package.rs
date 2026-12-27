@@ -1,5 +1,6 @@
 //! Only the current, flat list of files produced by accounts.yml. Parse in
-//! memory. No entry is ever used as a path, executed or unpacked on disk.
+//! memory. Never use a ZIP-provided path or execute archive contents.
+//! Only prepare-accounts retains file data for a new, offline site plan.
 use anyhow::{Context, Result, ensure};
 use devkey_protocol::deployment::digest;
 use std::{
@@ -23,10 +24,16 @@ const FILES: [&str; 12] = [
 ];
 
 pub(super) fn check(data: &[u8], sha: &str) -> Result<()> {
-    inspect(data, sha).map(|_| ())
+    inspect(data, sha, false).map(|_| ())
 }
 
-pub(super) fn inspect(data: &[u8], sha: &str) -> Result<BTreeMap<&'static str, String>> {
+pub(super) struct Archive {
+    pub hashes: BTreeMap<&'static str, String>,
+    pub files: BTreeMap<&'static str, Vec<u8>>,
+}
+
+pub(super) fn inspect(data: &[u8], sha: &str, retain: bool) -> Result<Archive> {
+    let mut files = BTreeMap::new();
     let mut hashes = BTreeMap::new();
     ensure!(
         data.len() >= 22 && data.len() <= super::LIMIT as usize,
@@ -105,6 +112,9 @@ pub(super) fn inspect(data: &[u8], sha: &str) -> Result<BTreeMap<&'static str, S
         let hash = digest(&bytes);
         expected.push_str(&format!("{hash}  {name}\n"));
         hashes.insert(*name, hash);
+        if retain {
+            files.insert(*name, bytes);
+        }
     }
     ensure!(
         manifest == expected.as_bytes()
@@ -112,5 +122,8 @@ pub(super) fn inspect(data: &[u8], sha: &str) -> Result<BTreeMap<&'static str, S
             && header as u64 == archive.central_directory_start(),
         "package mismatch"
     );
-    Ok(hashes)
+    if retain {
+        files.insert(FILES[0], manifest);
+    }
+    Ok(Archive { hashes, files })
 }

@@ -456,6 +456,8 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 若需使用自己的域名，在验证包根目录按 source/deploy/README.md 生成站点模板。Rust 工具会为账号服务、Mac 预览桥与可选系统桥生成分开的配置和边缘规则草案，拒绝覆盖旧目录。只做手机配对审批时无须启用账号注册。已有隧道 UUID 时可用 prepare 只生成指定 Mac 的预览桥，多台 Mac 须使用独立隧道。启用前用相同参数运行 check，再用 cloudflared 检查跨主机和跨模式请求。工具只做离线检查，不读取隧道凭据或发布服务。
 
+第一次部署账号站点时，可按 source/deploy/review/README.md 的「一次准备独立账号站点」使用 devkey-review prepare-accounts。核实预览套件后，取 BUILDS 里的账号组件提交号和 SHA256SUMS 中的内层包摘要。生成新计划后运行 check-accounts，并用独立的临时目录演练两个账号。准备命令不会上传或开通注册。
+
 独立部署者升级或回滚前，可按 source/deploy/review/README.md 的「离线对比两个账号服务版本」检查当前包与候选包。devkey-review compare-accounts 从两份已核实的发布记录读取参数，无需连接云端。另行核对目标 D1 已迁移至 0004。
 
 可选的 iPhone 离线发布审批见 source/deploy/review/README.md。多站点可按「汇总多个站点的待审申请」运行 devkey-review inbox。手机点「粘贴待审清单」后逐笔选择，签名只交回对应目录。第一段命令会检查发布工具的并发、到期、撤销和构件校验。要用当前包的账号 ZIP 和无界面手机测试签名，请执行该文档的首段联调命令。它仅管理导出的副本，不会直接上线或签发云端凭据。若要在发布端对照 GitHub 公开构建，请按同一文档的 init-github 流程建立单独的目录，并从账号构建页面下载原始构件。验证包内的账号 ZIP 是内部文件，不能代替原始构件。需要另核验导出工作流身份时，请参照 source/deploy/review/OIDC.md 从 init-oidc 开始。手动工作流仅作为模板提供。

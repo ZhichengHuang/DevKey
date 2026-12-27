@@ -127,6 +127,7 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，使用原申请
 - [在隔离的 Cloudflare Worker 上传候选版本](deploy/review/OIDC.md#上传单个-worker-的候选版本)需另建规则并重新审批。手机核对账号、脚本 ID、D1 和限流配置，发布机核实 GitHub Actions 身份后才申请最长 120 秒的单脚本权限。只上传关闭注册的账号版本，回读后撤销临时令牌，不切换流量。[中断恢复](deploy/review/OIDC.md#找回未回收的临时令牌)可离线列出待查申请、只读比对账号中的令牌，再按明确 ID 单笔撤销。已做模拟联调，真实云端待验收。
 - [部署审批查询](docs/deploy-status.md)为已有 ShipKey 站点提供独立的只读 MCP 服务。Codex 可按链接或编号查看指定 GitHub 或 Hayabuild 仓库的部署审批，支持单独指定审批页。默认不启用，不会签发部署令牌。
 - [手机批准云端读取](edge/PHONE.md)让 Codex 通过 Mac 申请一次模型列表，由独立 Worker 使用服务商密钥。手机核对网关和目标后签名，D1 限制一个编号只能提交一次。默认停用，管理员可用 [离线登记工具](deploy/catalog/README.md) 核对身份和目标。
+- [首次部署独立账号站点](deploy/review/README.md#一次准备独立账号站点)可用 prepare-accounts 一次生成 Worker、迁移和站点配置，使用 check-accounts 离线复查。附两个临时账号的注册和退出演练。
 - 独立部署者升级账号服务前可[离线对比两个账号服务版本](deploy/review/README.md#离线对比两个账号服务版本)，核对 Worker、模板和四份 D1 迁移脚本。
 - [Apple Silicon 命令行工具预览](.github/kit/MAC-TOOLS.md)在同一预览包工作流中单独提供。包含 devkey-site、[devkey-tunnel](deploy/tunnel/README.md)、devkey-accounts、devkey-review、devkey-grant、devkey-stream、[锁屏预检工具](docs/paired.md#先独立检查锁屏标志)和[Codex 与 iPhone 联调工具](docs/paired.md#使用预编译工具)，均为临时签名。可[为各项服务指定独立子域名](deploy/README.md#使用指定测试域名)，先做本地演练。受管隧道仅使用当前用户的私有 Unix 套接字，旧 TCP 登录项须[重新生成](deploy/tunnel/README.md#从-tcp-计划升级)。
 - [iPhone 批准一次计费生成](deploy/grant/REVIEWED.md)支持五家服务商。Mac 使用 devkey-grant 离线核对后提交申请，手机可[扫码或粘贴计费生成查找链接](deploy/grant/REVIEWED.md#扫码或粘贴计费生成查找链接)，核实原文、模型和输出上限后再决定。私有网关核验正文并拒绝重复提交。可[启用专用审批范围](deploy/grant/REVIEWED.md#按审批范围限制私有网关)，仅允许指定签发方和服务商的固定 POST 请求。新实例可用 [D1 实时撤销](deploy/grant/REVIEWED.md#私有网关实时撤销)封禁单笔或暂停整个实例，免维护 KV 快照。默认停用，待审正文加密存储，过期自动清理。原审批会话可以在领取前查询或撤回批准。

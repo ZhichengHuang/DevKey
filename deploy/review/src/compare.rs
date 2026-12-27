@@ -27,7 +27,12 @@ const MIGRATIONS: [(&str, &[u8]); 4] = [
 
 type Members = BTreeMap<&'static str, String>;
 
-fn verified(rev: &str, hash: &str, path: &str) -> Result<Members> {
+pub(super) fn verified(
+    rev: &str,
+    hash: &str,
+    path: &str,
+    retain: bool,
+) -> Result<package::Archive> {
     ensure!(
         rev.len() == 40
             && hash.len() == 64
@@ -39,10 +44,10 @@ fn verified(rev: &str, hash: &str, path: &str) -> Result<Members> {
     );
     let data = read(Path::new(path), false)?;
     ensure!(digest(&data) == hash, "archive digest mismatch");
-    package::inspect(&data, rev)
+    package::inspect(&data, rev, retain)
 }
 
-fn drift(files: &Members) -> Vec<&'static str> {
+pub(super) fn drift(files: &Members) -> Vec<&'static str> {
     MIGRATIONS
         .iter()
         .filter_map(|&(path, bytes)| (files.get(path) != Some(&digest(bytes))).then_some(path))
@@ -53,8 +58,8 @@ pub(super) fn run(args: &[String]) -> Result<ExitCode> {
     let [old_rev, old_sha, old_zip, new_rev, new_sha, new_zip] = args else {
         bail!("expected two pinned packages")
     };
-    let current = verified(old_rev, old_sha, old_zip)?;
-    let candidate = verified(new_rev, new_sha, new_zip)?;
+    let current = verified(old_rev, old_sha, old_zip, false)?.hashes;
+    let candidate = verified(new_rev, new_sha, new_zip, false)?.hashes;
     let changed: Vec<_> = current
         .keys()
         .copied()

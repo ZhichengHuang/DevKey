@@ -6,6 +6,54 @@
 
 可选择[在发布机核对 GitHub 来源](#在发布机核对-github-来源)，以免手填运行、提交和内部包摘要。此模式需联网，使用独立目录。原有离线流程保持可用。
 
+## 一次准备独立账号站点
+
+首次部署时，可用 `devkey-review prepare-accounts` 把已核实的账号发布包、四份 D1 迁移和指定站点计划一起写入**新的私有目录**。复查用 `check-accounts`。两者均离线运行，不需要账号、手机、发布审批密钥或 Wrangler。复查不签发部署批准，也不检查 D1 归属和线上状态。若团队采用发布审批制度，按原流程另行审批。
+
+### 用虚构参数预演
+
+从可信的 GitHub Actions 运行独立核对预览套件的来源和 SHA-256，再解压到新目录。下面使用 Bash，在含 BUILDS 的 DevKey 目录执行。请使用同版 Apple Silicon 工具包里的 devkey-review 并修改路径，或先运行 `cargo build --locked --manifest-path source/deploy/review/Cargo.toml --target-dir "$HOME/.cache/devkey-site"`，并把 review 设为该目录下 debug/devkey-review 的绝对路径。
+
+```bash
+review="$HOME/Tools/DevKey/devkey-review"
+shasum -a 256 -c SHA256SUMS >/dev/null || exit 1
+revision=$(awk '$1=="DevKey-accounts.zip"{print $2}' BUILDS)
+checksum=$(awk '$2=="./DevKey-accounts.zip"{print $1}' SHA256SUMS)
+pinned=("$revision" "$checksum" "$PWD/DevKey-accounts.zip")
+drill="$(mktemp -d)" || exit 1
+plan=(example.org "$drill/plan" --accounts devkey-test devkey-test-db
+  5af7c798-bbdc-4a71-9a11-d3c2e1b81bd2 29101 --subdomain join)
+"$review" prepare-accounts "${pinned[@]}" "${plan[@]}" &&
+  "$review" check-accounts "${pinned[@]}" "${plan[@]}"
+```
+
+- 预期两次均报告 host 为 join.example.org、registration 为 closed、packageFiles 为 12。第一次 prepared 为 true，第二次为 false。databaseChecked、deploymentAuthorized、cloudChanged 均为 false。失败时不要部署。输出错误或文件系统同步失败时，新目录可能已经存在，保留现场并单独复查。
+- 提交号取自账号组件的构建记录，可能早于预览套件提交。摘要对应**内层 DevKey-accounts.zip**。不要使用 BUILDS 最后一列的外层摘要，也不要单独根据待验证的 ZIP 自行确定可信摘要。
+- 程序只使用固定文件名。发布包模板和迁移必须与当前工具一致。文件权限为 0600，目录为 0700。在目标目录旁写完、回读并通过校验后才一次移入。即使目标目录为空也不覆盖。使用自己独占的本地父目录，核实 ACL，停止其他写入。文件系统不支持独占移动时停止。
+- 复查会比对原始 ZIP 的文件内容和完整计划，检查额外的文件、链接及权限。允许 Wrangler 4.173.1 的空 .wrangler/tmp 和 .wrangler/cache/cf.json 常规缓存文件，不检查缓存内容。拒绝额外的 .env、替代配置、脚本、迁移、Wrangler 重定向以及混入本地 D1 状态的目录。原来手动解压且权限不同的目录请保留，用新目录预演。检查不覆盖父目录环境变量、并发修改或外部工具。
+- 安装可信的 Wrangler 4.173.1 后可执行 `wrangler deploy --dry-run --config "$drill/plan/accounts/wrangler.toml"`，然后用同一组参数复查。不要将示例配置上传到云端。
+
+### 在本地演练两个账号
+
+在同一个 Bash 会话中，准备 Node.js 24、Python 3、稳定版 Rust 和 PATH 上的 Wrangler 4.173.1。只在可信的测试机运行，保持本机 8989 端口空闲。以下脚本使用独立的临时目录、临时账号和本地 D1，不修改前面生成的计划。第一次构建和安装依赖可能联网。
+
+```bash
+(
+  set -eu
+  target="$drill/tools"
+  cargo build --locked --manifest-path source/deploy/review/Cargo.toml --target-dir "$target"
+  cargo build --locked --manifest-path source/deploy/admin/Cargo.toml --target-dir "$target"
+  cargo build --locked --manifest-path source/cloud/Cargo.toml --target-dir "$target" --example local-proof
+  python3 -I source/checks/site-drill.py "$target/debug" "${pinned[@]}"
+)
+```
+
+脚本对新建的 approved 计划运行 dry-run、复查发布包并迁移本地数据库。仅在本次 Wrangler 本地运行中关闭按自定义域名推断请求来源，使用与测试签名一致的 https://127.0.0.1:8989。只向该回环地址发送临时凭据，允许本地自签名证书。不要将这些测试参数用于线上部署。脚本核对未获批的第二个账号无法注册，分别批准后都可以登录，第一个账号退出全部会话后，第二个仍可访问自己的会话。
+
+### 准备正式参数
+
+为实际站点单独选择全新的私有目录，替换区域、主机标签、Worker 名、数据库名、D1 UUID 和独立的限流命名空间。可同时指定[桥接计划](../README.md#多台-mac-和独立注册)。首次上线用默认 closed。核实云账号、域名、备份和迁移后再按[首次上线](../../cloud/PACKAGE.md#首次上线)操作。准备小范围注册时，另建新目录并在计划参数末尾加 `--registration approved`，复查和重新部署后使用[账号管理工具](../admin/README.md#远程管理)按账号批准。切回 closed 也要重新部署，保留原库和已有账号。计划与预演都不会修改云端。
+
 ## 离线对比两个账号服务版本
 
 适用于升级或回滚前的人工核对。准备正在使用的原始发布包与待评估的包。先从可信的 GitHub 运行记录核实各自的来源和外层构件 SHA-256。不要根据待检查文件自行填写预期摘要。以下命令无需手机、发布审批目录或云凭据，不联网、不解压到磁盘、不执行包内代码，也不更改部署。

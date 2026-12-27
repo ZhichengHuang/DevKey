@@ -18,6 +18,7 @@ pub const ACCOUNT_ROUTES: &[&str] = &[
     "/v1/logout-all",
 ];
 const WORKER: &str = include_str!("../../cloud/wrangler.example.toml");
+const ROUTE_MARKER: &str = "preview_urls = false\n";
 const PREVIEW: &str = include_str!("../../docs/tunnel-preview.example.yml");
 const SYSTEM: &str = include_str!("../../docs/tunnel-system.example.yml");
 
@@ -36,12 +37,12 @@ fn valid_zone(zone: &str) -> bool {
         })
 }
 
-fn worker(host: &str) -> io::Result<String> {
+/// The accounts archive uses the precompiled Worker and has no build hook.
+pub fn packaged_worker_template() -> io::Result<String> {
     let build = "[build]\ncommand = \"worker-build --release\"\n";
-    let marker = "preview_urls = false\n";
     if [
         build,
-        marker,
+        ROUTE_MARKER,
         "https://devkey.example.com",
         "REGISTRATION = \"closed\"",
         "workers_dev = false",
@@ -52,12 +53,15 @@ fn worker(host: &str) -> io::Result<String> {
     {
         return Err(io::Error::other("Unexpected account Worker template"));
     }
-    Ok(WORKER
-        .replace(build, "")
+    Ok(WORKER.replace(build, ""))
+}
+
+fn worker(host: &str) -> io::Result<String> {
+    Ok(packaged_worker_template()?
         .replace("devkey.example.com", host)
         .replace(
-            marker,
-            &format!("{marker}routes = [{{ pattern = \"{host}\", custom_domain = true }}]\n"),
+            ROUTE_MARKER,
+            &format!("{ROUTE_MARKER}routes = [{{ pattern = \"{host}\", custom_domain = true }}]\n"),
         ))
 }
 
