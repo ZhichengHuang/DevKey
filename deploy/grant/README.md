@@ -407,6 +407,7 @@ args = ["cloud-client", "/absolute/path/client", "dc1-REPLACE_WITH_VERIFIED_PIN"
 | `mcp-http 18463` | get_deployment 核对固定站点，list_capabilities 看开关，get_status 查看设备本地记录 |
 | 另加 `--require-probe` | [先核实设备登记和网关](#让-codex-在申请前核实设备登记)。只检查时无需额外提交选项，允许申请时必须由同一会话先检查成功 |
 | 另加 `--allow-watch` | wait_for_approval 按当前设备的原编号签名查询决定。需要站点启用 GRANT_WATCH |
+| 另加 `--allow-window-status` | get_window_status 查本设备的五分钟时段、剩余次数和最早可用时间。可与 --allow-watch 共用，不能与登记检查或提交模式共用 |
 | 另加 `--allow-request --exchange-wag` | request_grant 仅可尝试一次模型列表申请。两项必须一起提供，仍需手机核对和签名 |
 
 按「重建后核实原客户端」先在远端用 `check` 和 `status` 确认身份与原任务。只查记录无需平台凭证。提交新申请还必须按「一次性 OAuth 兑换」准备专用站点、短期 workload.jwt 和设备私钥，先在远端执行 `check-oauth`。HTTP 入口使用独立的随机连接口令。它只用于连接 DevKey，不要使用账号令牌、管理员密码、平台凭证或 PIN 代替。
@@ -450,17 +451,25 @@ exec "$HOME/bin/devkey-grant" cloud-client "$HOME/private/client" '替换为独�
 
 4. 仅在看到 `DevKey MCP listening on http://127.0.0.1:18463/mcp` 后启动 Codex。核对 devkey_remote 下三个工具的结果。默认 catalogRequestEnabled 与 watchEnabled 均为 false。确认 site、environment、provider 以及本地记录后再决定是否单独开启申请或查询。
 
+**在本机查看远端设备的手机授权**
+
+先确认账号站点已按[设备时段查询](#核对设备时段和剩余次数)启用 GRANT_WINDOW_STATUS。用 iPhone 为指定设备开启时段后，如果只想确认是否还有效，可停止原监听器，在远端脚本里把最后两个参数改为 `mcp-http 18463 --allow-window-status`，按前面的步骤重新建立 SSH 连接。使用已登记设备的原密钥和指纹。无需将手机会话、设备私钥或一次性 OAuth 凭证复制到运行 Codex 的 Mac。
+
+> 在 devkey_remote 先核实 get_deployment 的站点、环境和服务商。确认 list_capabilities 的 windowStatusEnabled 为 true，windowRead 和 collect 均为 false。只调用一次 get_window_status，告诉我状态、剩余次数、最早可用时间和过期时间。不要申请、等待或重试。
+
+工具不接受参数。一次调用用固定设备签名查询原站点，并与本地记录对照。每个监听进程最多尝试 4 次，所有 MCP 会话共用，断开重连不会重置。请求已发出但未收到可靠回复也算一次。查询不消耗手机授予的读取次数，不返回 windowGuard，不读取模型。结果为 available 也要在实际使用前重新核对，手机可以随时停止时段。时段查询与单笔申请的审批查询分别计数。
+
 **申请与停止**
 
 若确需申请，先结束只读连接，确认原监听进程已退出，再在远端脚本的端口后追加 `--allow-request --exchange-wag --allow-watch` 并重新连接。只在本人明确要求时调用 request_grant，在同一个 MCP 会话内使用 get_status 刚返回的 requestGuard 和 get_deployment 的环境、服务商。向本人展示完整编号、核对码和截止时间。手机核对后，在 Codex 上按原编号查决定。即使已批准，此入口也不会执行领取。另行在登记主机执行 wait 可能产生费用。
 
-- 一个进程最多接受 128 次 TCP 连接、同时保留 8 个 MCP 会话，最多尝试提交一次，最多向账号站点查询 8 次。每次工具查询最多轮询 4 次。10 分钟后停止接收新请求，已经开始的调用可能稍后结束。会话之间不能交换 requestGuard。
+- 一个进程最多接受 128 次 TCP 连接、同时保留 8 个 MCP 会话，最多尝试提交一次，wait_for_approval 最多向账号站点查询 8 次，每次调用最多轮询 4 次。10 分钟后停止接收新请求，已经开始的调用可能稍后结束。会话之间不能交换 requestGuard。
 - 退出 Codex、关闭 SSH、删除 MCP 配置或结束 MCP 会话都不会撤销设备或已提交申请。关闭 SSH 后远端进程可能继续运行至截止时间。需要立即停止时，在远端确认并终止本人启动的监听进程，按原编号核查，必要时在手机撤回或停用设备。发生超时、掉线或未收到回执时勿重发。
 - 支持 Streamable HTTP 的 JSON 响应和会话删除。每次请求验证连接口令、Host 和会话，拒绝浏览器 Origin、Cookie 和转发头。没有 SSE、公共托管入口或多人共享登录。上游 OAuth 仅用于设备向独立账号服务申请，不能用于登录本监听器。
 
 **隔离复测**
 
-在源码根目录使用 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --http-only --codex` 验证六种配置，包含只查登记、检查后才可申请。它使用临时身份和真实 Codex CLI，不需要 SSH 或真实平台凭证。上方的 `--recovery` 另含 recover-mcp-http，使用打包 Worker、临时 D1、测试签名和模拟手机，核实兑换、提交、查询、重复拒绝、获批后无模型读取。真实跨主机 SSH、平台签发与真机审批需现场验收。
+在源码根目录使用 `python3 -I checks/cloud-mcp.py /absolute/path/devkey-grant --http-only --codex` 验证八种配置，包含只查登记、检查后才可申请、只查时段以及同时开放时段和审批查询。它使用临时身份和真实 Codex CLI，不需要 SSH 或真实平台凭证。上方的 `--window` 使用三个 HTTP 会话验证合计四次查询、超限拒绝和手机授权次数不变。上方的 `--recovery` 另含 recover-mcp-http，使用打包 Worker、临时 D1、测试签名和模拟手机，核实兑换、提交、查询、重复拒绝、获批后无模型读取。真实跨主机 SSH、平台签发与真机审批需现场验收。
 
 ### 由 Codex 读取一次获批的模型列表
 

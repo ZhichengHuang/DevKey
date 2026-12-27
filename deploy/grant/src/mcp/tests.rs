@@ -381,6 +381,9 @@ pub(crate) fn fixture_window(dir: &Path, pin: &str, http: read::Transport, state
     }
     assert!(s.call(&q).is_err());
     assert_eq!(s.call(&json!({"name":"get_status"})).unwrap(), before);
+    if state == "available" && uses == 2 {
+        remote::window::exercise(dir, pin, http);
+    }
     println!("Verified read-only environment snapshot: {state} ({uses})");
 }
 

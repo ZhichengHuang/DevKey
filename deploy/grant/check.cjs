@@ -449,7 +449,12 @@ async function run(scenario,windowRead=false){
     for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
     const [exitCode]=await once(child,"close");
     assert.equal(exitCode,0,"Rust transport test failed after "+sequence.join(","));
-    assert.deepEqual(sequence,repeat?["health","status","window-request","collect","read","status","status","window-request","collect","read","status"]:timed?["health","status","window-request","collect","read","status"]:approve?["health","request","collect","collect","read"]:["health","request","collect","collect"]);
+    if(timed){
+      const query=["health","status"];
+      if(!windowRead)query.push("status","status","status","status");
+      const spend=["window-request","collect","read","status"];
+      assert.deepEqual(sequence,[...query,...spend,...(repeat?["status",...spend]:[])]);
+    }else assert.deepEqual(sequence,approve?["health","request","collect","collect","read"]:["health","request","collect","collect"]);
     assert.equal(failed,false);
     assert.equal(deniedAfterRevocation,live&&approve);
     assert.equal(calls,repeat?2:Number(approve));
@@ -465,6 +470,9 @@ async function run(scenario,windowRead=false){
     }
     if(timed){
       assert(output.includes("Verified signed MCP enrollment check before offering a grant, without submitting."));
+      const marker="Verified four HTTP window checks across sessions without spending or refreshing the budget.";
+      assert(output.includes(marker));
+      console.log(marker);
       console.log("Verified signed MCP device check with both packaged Workers.");
       for(const mark of ["available (2)","inactive (0)",...(repeat?["cooldown (1)","available (1)"]:[])])
         assert(output.includes("Verified read-only environment snapshot: "+mark));

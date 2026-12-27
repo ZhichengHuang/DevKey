@@ -49,8 +49,11 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     prefix = [binary, *args[:args.index("mcp")], "mcp-http", str(port)]
     flags = args[args.index("mcp")+1:]
     probe = "--require-probe" in flags
+    window = "--allow-window-status" in flags
     if not codex:
-        for extra in [["--gateway"], ["--gateway", "--allow-health"], ["--allow-model-read"], ["--allow-window-status"], ["--allow-window-read"], ["--allow-window-status", "--allow-window-read"], ["--require-wag"],
+        for extra in [["--gateway"], ["--gateway", "--allow-health"], ["--allow-model-read"], ["--allow-window-status"]*2,
+                      ["--allow-window-status", "--require-probe"], ["--allow-window-status", "--allow-request", "--exchange-wag"],
+                      ["--allow-window-read"], ["--allow-window-status", "--allow-window-read"], ["--require-wag"],
                       ["--allow-request"], ["--exchange-wag"], ["--allow-watch"]*2, ["--require-probe"]*2]:
             bad = subprocess.run(prefix+extra, input=key+"\n", capture_output=True, text=True,
                                  cwd=work, env=env, timeout=3)
@@ -135,6 +138,8 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     send("tools/list", sid=a, headers=[("MCP-Protocol-Version", "2025-11-25")], code=400)
     send("tools/list", sid=a, headers=[("Authorization", None)], code=401)
     expected = {"get_deployment", "list_capabilities", "get_status"}
+    if window:
+        expected.add("get_window_status")
     if probe:
         expected.add("check_enrollment")
     if allow:
@@ -151,6 +156,8 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     caps = tool(a, "list_capabilities")
     assert not any(caps[k] for k in ("collect", "macOperations", "gatewayRead", "returnsCredentials"))
     assert caps["oauthExchange"] == caps["catalogRequestEnabled"] == allow
+    assert caps["windowStatusEnabled"] == window and not caps["windowRead"]
+    tool(a, "get_window_status", {"device": "other"} if window else {}, fail=True)
     tool(a, "read_approved_models", fail=True)
     tool(a, "read_window_models", fail=True)
     assert caps["probeRequired"] == probe
@@ -479,6 +486,8 @@ def catalog_configurations():
                     yield enabled, observe, read, window, mounted, wag, False, False
         for mounted in (False, True):
             yield False, False, False, True, mounted, False, False, True
+    for watch in (False, True):
+        yield False, watch, False, True, not watch, False, True, False
     for allow in (False, True):
         for watch in (False, True):
             yield allow, watch, False, False, watch, "oauth" if allow else None, True, False

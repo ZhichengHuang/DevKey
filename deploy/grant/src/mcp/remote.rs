@@ -1,6 +1,8 @@
 //! Single-operator Streamable HTTP over a private SSH forward. A process
 //! shares one submission budget across all Codex discovery/thread sessions.
 //! The listener never accepts a public address or URL from configuration.
+#[cfg(test)]
+pub(in crate::mcp) mod window;
 use super::*;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use subtle::ConstantTimeEq;
@@ -27,7 +29,26 @@ struct Server<'a> {
     wall: SystemTime,
 }
 
-fn options(args: &[String]) -> Result<(u16, bool, bool, bool)> {
+#[derive(Debug, Default, PartialEq)]
+struct Scope {
+    allow: bool,
+    watch: bool,
+    probe: bool,
+    window: bool,
+}
+
+impl Scope {
+    fn backend<'a>(&self, dir: &'a Path, pin: &'a str, http: read::Transport) -> Session<'a> {
+        let mut s = Session::new(dir, pin, self.allow, self.watch, http);
+        s.probe = self.probe.then(probe::Gate::default);
+        s.require_wag = self.allow;
+        s.exchange = self.allow;
+        s.window_checks = self.window.then_some(WINDOW_CHECKS);
+        s
+    }
+}
+
+fn options(args: &[String]) -> Result<(u16, Scope)> {
     let [port, flags @ ..] = args else {
         return Err(USAGE);
     };
@@ -36,20 +57,29 @@ fn options(args: &[String]) -> Result<(u16, bool, bool, bool)> {
         return Err(USAGE);
     }
     let (mut allow, mut exchange, mut watch) = (false, false, false);
-    let mut probe = false;
+    let (mut probe, mut window) = (false, false);
     for flag in flags {
         match flag.as_str() {
             "--allow-request" if !allow => allow = true,
             "--exchange-wag" if !exchange => exchange = true,
             "--allow-watch" if !watch => watch = true,
             "--require-probe" if !probe => probe = true,
+            "--allow-window-status" if !window => window = true,
             _ => return Err(USAGE),
         }
     }
-    if allow != exchange {
+    if allow != exchange || (window && (allow || probe)) {
         return Err(USAGE);
     }
-    Ok((n, allow, watch, probe))
+    Ok((
+        n,
+        Scope {
+            allow,
+            watch,
+            probe,
+            window,
+        },
+    ))
 }
 
 pub(in crate::mcp) fn credential(input: impl Read) -> Result<Zeroizing<Vec<u8>>> {
@@ -75,12 +105,9 @@ pub(crate) fn run<'a>(
     mount: Option<mount::Mount<'a>>,
     args: &[String],
 ) -> Result<()> {
-    let (port, allow, watch, probe) = options(args)?;
-    let mut backend = Session::new(dir, pin, allow, watch, read::Transport::default());
+    let (port, scope) = options(args)?;
+    let mut backend = scope.backend(dir, pin, read::Transport::default());
     backend.mount = mount;
-    backend.probe = probe.then(probe::Gate::default);
-    backend.require_wag = allow;
-    backend.exchange = allow;
     let bearer = credential(io::stdin().lock())?;
     serve(backend, port, bearer)
 }
@@ -93,7 +120,10 @@ pub(in crate::mcp) fn serve(
     if backend.gateway.is_some()
         || backend.model_read
         || backend.window_read
-        || backend.window_checks.is_some()
+        || backend.window_permit.is_some()
+        || backend
+            .window_checks
+            .is_some_and(|n| n != WINDOW_CHECKS || backend.allow || backend.probe.is_some())
         || backend.allow != backend.exchange
         || backend.exchange != backend.require_wag
     {
@@ -380,7 +410,11 @@ mod tests {
             "4000 --allow-request --exchange-wag --allow-model-read",
             "4000 --gateway",
             "4000 --gateway --allow-health",
-            "4000 --allow-window-status",
+            "4000 --allow-window-status --allow-window-status",
+            "4000 --require-probe --allow-window-status",
+            "4000 --allow-window-status --allow-request --exchange-wag",
+            "4000 --allow-window-status --allow-window-read",
+            "4000 --allow-window-status --allow-model-read",
             "4000 --exchange-wag",
         ] {
             assert!(
@@ -393,10 +427,27 @@ mod tests {
                 .is_err()
             );
         }
-        assert_eq!(
-            options(&["4000".into()]).unwrap(),
-            (4000, false, false, false)
-        );
+        assert_eq!(options(&["4000".into()]).unwrap(), (4000, Scope::default()));
+        for watch in [false, true] {
+            let mut args = vec!["4000".into(), "--allow-window-status".into()];
+            if watch {
+                args.push("--allow-watch".into());
+            }
+            let (port, scope) = options(&args).unwrap();
+            assert_eq!(port, 4000);
+            assert_eq!(
+                scope,
+                Scope {
+                    window: true,
+                    watch,
+                    ..Scope::default()
+                }
+            );
+            let s = scope.backend(Path::new("/unused"), "", read::Transport::default());
+            assert_eq!(s.window_checks, Some(4));
+            assert_eq!(s.watch, watch);
+            assert!(!s.allow && !s.exchange && !s.window_read && !s.model_read);
+        }
     }
 
     #[test]

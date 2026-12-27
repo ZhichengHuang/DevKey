@@ -39,7 +39,7 @@ cat REVISION BUILD.json
 
 需要向已启用登记查询的站点核实设备时，再按「联网核对登记和网关」运行 probe。它不会申请模型读取权限。检查失败时停止，不要自动新增设备。共享容器或临时任务只做公开路由检查。此流程无法授予任何 Mac 权限。
 
-若 Codex 在另一台可信机器上，按包内 GRANT.md 的「通过 SSH 连接远程 MCP」先做只读测试。mcp-http 仅绑定回环地址。专用申请模式必须启用一次性 OAuth 兑换，无法领取或读取模型。
+若 Codex 在另一台可信机器上，按包内 GRANT.md 的「通过 SSH 连接远程 MCP」先做只读测试。mcp-http 仅绑定回环地址。在端口后单独加 --allow-window-status 可只查手机授权的时段与剩余次数，无需开启申请。专用申请模式必须启用一次性 OAuth 兑换，无法领取或读取模型。
 
 使用 Gemini CLI 时，按包内 GRANT.md 的「接入 Gemini CLI」准备专属用户设置。gemini-config 生成配置，gemini-check 核对设备与工具。默认只允许三项本地查询，不自动信任工具。
 

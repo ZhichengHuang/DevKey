@@ -12,6 +12,7 @@ use std::{
 
 const FAILED: &str = "Check the original client's local status. Do not submit again.";
 const LIMIT: usize = 16384;
+const WINDOW_CHECKS: u8 = 4;
 
 struct Guard {
     token: String,
@@ -659,7 +660,7 @@ pub(super) fn run(
     s.exchange = exchange;
     s.mount = mount;
     if window {
-        s.window_checks = Some(4);
+        s.window_checks = Some(WINDOW_CHECKS);
     }
     if model_read {
         s = s.enable_read()?;

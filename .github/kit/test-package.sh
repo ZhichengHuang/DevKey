@@ -665,6 +665,7 @@ PYTHON
     grep -Fxq 'Verified local fingerprint filtering across invitation pages before revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified paged device history, tied timestamps, account and route isolation and older device revocation.' "$work/catalog-join.log"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --window | tee "$work/window.log"
+    grep -Fxq 'Verified four HTTP window checks across sessions without spending or refreshing the budget.' "$work/window.log"
     grep -Fxq 'Verified signed MCP device check with both packaged Workers.' "$work/window.log"
     grep -Fxq 'Verified snapshot-bound window and quota checks before spending.' "$work/window.log"
     grep -Fxq 'Verified one MCP window read, another connection refused and no replay.' "$work/window.log"
