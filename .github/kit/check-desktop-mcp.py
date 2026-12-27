@@ -15,13 +15,16 @@ review = "--signing-review" in sys.argv[2:]
 file_watch = "--signing-watch" in sys.argv[2:]
 default_watch = "--default-watch" in sys.argv[2:]
 default_review = "--default-review" in sys.argv[2:]
+default_cycle = "--default-cycle" in sys.argv[2:]
+signing_cycle = "--signing-cycle" in sys.argv[2:]
+cycle = default_cycle or signing_cycle
 policy = "--signing-policy" in sys.argv[2:]
 signing = "--signing" in sys.argv[2:]
 watch = "--screen-watch" in sys.argv[2:]
 screen = "--screen-only" in sys.argv[2:] or watch
 flag = "--screen-watch" if watch else "--screen-only"
 build = "mac" if "--build-mac" in sys.argv[2:] else "ios" if "--build-ios" in sys.argv[2:] else None
-assert sum([screen, signing, policy, file_watch, review, default_watch, default_review, bool(build)]) <= 1
+assert sum([screen, signing, policy, file_watch, review, default_watch, default_review, default_cycle, signing_cycle, bool(build)]) <= 1
 event_tool = "wait_for_screen_interruption"
 reader = "get_screen_status" if screen else "get_desktop_status"
 mac = sys.platform == "darwin"
@@ -61,6 +64,9 @@ with fixture() as root:
         var = f"DEVKEY_{build.upper()}_IDENTITY"
         env[var] = "Apple Development: PRIVATE_CANARY"
         allowed.append(var)
+    if cycle:
+        args.append("--default-cycle" if default_cycle else "--signing-cycle")
+        env["DEVKEY_SIGNING_KEYCHAIN"] = str(root / "PRIVATE_CANARY")
     if default_watch or default_review:
         args.append("--default-watch" if default_watch else "--default-review")
         env["DEVKEY_SIGNING_KEYCHAIN"] = str(root / "PRIVATE_CANARY")
@@ -195,8 +201,11 @@ tool_timeout_sec = 315
                 print("Verified combined signing diagnosis and no replay", build, expected,
                       "via Codex" if codex else "via stdio")
                 sys.exit(0)
-            if default_watch or default_review:
-                name = "watch_default_keychain" if default_watch else "wait_for_default_review"
+            if default_watch or default_review or cycle:
+                if cycle:
+                    name = "observe_default_lock_cycle" if default_cycle else "observe_signing_lock_cycle"
+                else:
+                    name = "watch_default_keychain" if default_watch else "wait_for_default_review"
                 assert set(tools) == {name}
                 spec = tools[name]
                 assert spec["annotations"]["readOnlyHint"] is True
@@ -215,13 +224,23 @@ tool_timeout_sec = 315
                     report = json.loads(result["content"][0]["text"])
                     assert report["resumeAllowed"] is report["signingTested"] is report["uiTested"] is False
                     allowed = {"interrupted", "timeout", "keychainLocked" if default_watch else "reviewRequired"}
+                    if cycle:
+                        # Hosted runners must not manufacture a lock/unlock sequence.
+                        allowed = {"interrupted", "timeout", "baselineRequired"}
+                        assert report["keychainAtFirstReturn"] is None
+                        assert report["screenRelocked"] is False
+                        assert type(report["keychainLockedWithScreen"]) is bool
                     assert report["event"] in allowed
-                    if default_review:
+                    if default_review or cycle:
                         assert bool(result.get("isError")) == (report["event"] != "reviewRequired")
                     sample = report["lastSample"]
                     if sample is not None:
-                        assert set(sample) == {"screen", "defaultFileKeychain", "elapsedMs"}
-                        assert sample["defaultFileKeychain"] in ("unlocked", "locked", "unavailable")
+                        field = "signingKeychain" if signing_cycle else "defaultFileKeychain"
+                        assert set(sample) == {"screen", field, "elapsedMs"}
+                        if signing_cycle:
+                            assert sample[field] == "invalid"
+                        else:
+                            assert sample[field] in ("unlocked", "locked", "unavailable")
                     if report["event"] == "reviewRequired":
                         assert sample["screen"] == "noLockSignal" and sample["defaultFileKeychain"] == "unlocked"
                         assert sample["elapsedMs"] >= 2000

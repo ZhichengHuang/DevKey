@@ -160,6 +160,51 @@ tool_timeout_sec = 315
 
 > 我已经暂停操作。只调用一次 devkey_default_review 的 wait_for_default_review，等候 120 秒。报告是否需要人工复核，不自动恢复操作。
 
+### 连续观察一次锁屏和返回
+
+如果想知道「手机远程解锁后，构建还会不会卡在钥匙串」，先在实际打包账户做一次演练。暂停自动输入、截图和录屏，在本人能接触到设备时操作。全程使用一个进程，绑定同一控制台会话和同一个文件。两次独立运行的观察与复核命令不能证明中间一直是同一会话。
+
+在 Mac 尚未锁屏且目标文件已解锁时，按实际签名位置选一条。默认文件不一定存放签名身份。第二条要求预先设置 DEVKEY_SIGNING_KEYCHAIN 为本人私有的独立文件绝对路径。不要传密码。
+
+```sh
+./devkey-lock-check observe-default-cycle 300
+# 或
+./devkey-lock-check observe-signing-cycle 300
+```
+
+1. 终端出现 `waitingForLock` 后，按 Control + Command + Q 锁屏，保持数秒。再从 iPhone 或另一台 Mac 连回原桌面，亲自完成系统认证。工具不会发通知或启动远程连接。
+2. 如果桌面已恢复而文件仍锁定，在「钥匙串访问」中核对目标文件并自行解锁。终端仅在采到变化时更新。以最后一行的 event 为准。
+3. `reviewRequired`（退出 0）要求采到明确锁屏，随后同一会话连续至少两秒未见锁屏且原文件报告已解锁。请人工核对用户、签名提示、实际产物与上一步结果。工具不读取条目、不测试私钥、不重试打包，始终返回 `resumeAllowed: false`。
+4. `baselineRequired` 或 `interrupted`（退出 3）表示初始条件不符、会话或文件无法确认、读数中断等。未观察到锁屏、未返回或未稳定就到期时可能收到 `timeout`（退出 4）。保持暂停并核对现场，不要把 lastSample 当作实时状态。
+
+| 报告字段 | 读法 |
+| --- | --- |
+| firstScreenLockMs | 从开始到首次明确采到锁屏的毫秒数。空值表示未采到 |
+| keychainLockedWithScreen | 是否有一次明确的锁屏读数与文件锁定同时出现。不能据此认定因果关系 |
+| keychainAtFirstReturn | 首次锁屏之后，第一次前后均未见锁屏时的文件读数。locked 表示那一刻文件仍锁着，unlocked 表示已解锁，空值表示未取得该读数 |
+| screenRelocked | 首次返回后是否再次观察到锁屏。重锁会重新计算稳定时间，不会覆盖第一次返回的文件读数 |
+
+终端总时限 10 至 600 秒。约每半秒采样，可能遗漏短暂变化。已经锁屏时请使用原有的 wait-default-review 或 wait-signing-review，无法补采锁屏前的状态。
+
+也可按需选择下列一个只读服务加入本机 Codex 配置。换成可信工具的绝对路径，独立文件模式需在启动 Codex 前设置环境变量。每条连接仅调用一次，参数如 `{"seconds":120}`，范围 10 至 300 秒。调用开始时应尚未锁屏。MCP 只返回最终报告，不推送中间变化。第一次演练建议先用终端。
+
+```toml
+[mcp_servers.devkey_default_cycle]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--default-cycle"]
+tool_timeout_sec = 315
+
+[mcp_servers.devkey_signing_cycle]
+command = "/Users/you/Tools/DevKey/devkey-lock-check"
+args = ["mcp", "--signing-cycle"]
+env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
+tool_timeout_sec = 315
+```
+
+默认文件用 `observe_default_lock_cycle`，独立文件用 `observe_signing_lock_cycle`。例如给 Codex 的指令可以写成
+
+> 暂停自动操作。只调用一次 observe_default_lock_cycle，观察 120 秒，告诉我第一次回到桌面时默认文件是否仍锁定，期间有没有重锁。不要签名、输入密码、截图或重试。
+
 ### 比较锁屏前后的签名钥匙串
 
 若不便专门做锁屏实验，可在另一终端[打包时观察签名钥匙串](apple.md#打包时观察签名钥匙串)。`watch-signing` 按相对时间报告锁屏和文件状态，适合核对实际打包中断的先后顺序。它仅检查构建账户指定的独立文件。

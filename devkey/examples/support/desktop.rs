@@ -30,6 +30,8 @@ pub(super) enum Mode {
     SigningReview,
     DefaultWatch,
     DefaultReview,
+    DefaultCycle,
+    SigningCycle,
     Policy,
     Screen,
     Watch,
@@ -42,6 +44,16 @@ impl Mode {
 
     fn file_observer(self) -> Option<(&'static str, Purpose, Source)> {
         match self {
+            Self::DefaultCycle => Some((
+                "observe_default_lock_cycle",
+                Purpose::Cycle,
+                Source::DefaultFile,
+            )),
+            Self::SigningCycle => Some((
+                "observe_signing_lock_cycle",
+                Purpose::Cycle,
+                Source::Selected,
+            )),
             Self::DefaultWatch => Some((
                 "watch_default_keychain",
                 Purpose::FirstLock,
@@ -76,6 +88,12 @@ impl Mode {
 fn tools(mode: Mode) -> Value {
     if let Some((name, purpose, source)) = mode.file_observer() {
         let description = match (source, purpose) {
+            (Source::DefaultFile, Purpose::Cycle) => {
+                "Start before locking. Observe one screen lock and return on the same console and original unlocked default file keychain. The file may not hold the signing identity. Only reviewRequired invites manual review. Never unlock, sign or resume."
+            }
+            (Source::Selected, Purpose::Cycle) => {
+                "Start before locking. Observe one screen lock and return on the same console and original unlocked signing file keychain. Only reviewRequired invites manual review. Never unlock, sign or resume."
+            }
             (Source::DefaultFile, Purpose::Review) => {
                 "Wait once for two stable seconds on the original console and default file keychain. Only reviewRequired invites manual inspection. The default file may not contain the signing identity. Never unlock, sign, retry or resume."
             }

@@ -10,6 +10,7 @@ const POLL: Duration = Duration::from_millis(500);
 pub(super) enum Purpose {
     FirstLock,
     Review,
+    Cycle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,6 +32,16 @@ impl Source {
 struct Review {
     since: Option<Duration>,
     saw_file_lock: bool,
+    cycle: Option<Cycle>,
+}
+
+// Retain the first return separately from the eventual joint reading.
+// Never infer the state of the file from a desktop transition.
+#[derive(Default)]
+struct Cycle {
+    locked_together: bool,
+    first_return: Option<State>,
+    relocked: bool,
 }
 
 pub(super) enum Step {
@@ -67,7 +78,10 @@ impl Watch {
             previous: start,
             end: start,
             session: None,
-            review: (purpose == Purpose::Review).then(Review::default),
+            review: (purpose != Purpose::FirstLock).then(|| Review {
+                cycle: (purpose == Purpose::Cycle).then(Cycle::default),
+                ..Review::default()
+            }),
             first_lock_ms: None,
             last: None,
         })
@@ -92,6 +106,11 @@ impl Watch {
                "signingTested": false, "uiTested": false, "resumeAllowed": false});
         if let Some(review) = &self.review {
             row["keychainLockObserved"] = json!(review.saw_file_lock);
+            if let Some(cycle) = &review.cycle {
+                row["keychainLockedWithScreen"] = json!(cycle.locked_together);
+                row["keychainAtFirstReturn"] = json!(cycle.first_return);
+                row["screenRelocked"] = json!(cycle.relocked);
+            }
         }
         row
     }
@@ -166,9 +185,26 @@ impl Watch {
                 return Step::End(3, self.report("interrupted"));
             }
             review.saw_file_lock |= state == State::Locked;
+            if let Some(cycle) = &mut review.cycle {
+                match screen {
+                    "locked" => {
+                        cycle.locked_together |= state == State::Locked;
+                        cycle.relocked |= cycle.first_return.is_some();
+                    }
+                    "noLockSignal" if self.first_lock_ms.is_some() => {
+                        cycle.first_return.get_or_insert(state);
+                    }
+                    _ => {}
+                }
+                if previous.is_none() && (screen != "noLockSignal" || state != State::Unlocked) {
+                    return Step::End(3, self.report("baselineRequired"));
+                }
+            }
             // Bracket each file read with matching console observations.
             // A transition inside the read also breaks the joint window.
-            if screen == "noLockSignal" && state == State::Unlocked {
+            // A quiet desktop at startup can never complete a cycle.
+            let eligible = review.cycle.is_none() || self.first_lock_ms.is_some();
+            if eligible && screen == "noLockSignal" && state == State::Unlocked {
                 if begin.saturating_sub(*review.since.get_or_insert(end)) >= pause::STABLE {
                     return Step::End(0, self.report("reviewRequired"));
                 }
@@ -176,6 +212,7 @@ impl Watch {
                 review.since = None;
             }
             let notice = match previous {
+                None if !eligible => Some(self.report("waitingForLock")),
                 None => Some(self.report("waitingForReview")),
                 Some(old) if old != (screen, state) => Some(self.report("sampleChanged")),
                 _ => None,
@@ -240,6 +277,136 @@ mod tests {
             || screen,
             || state,
         )
+    }
+
+    fn cycle(source: Source) -> Watch {
+        Watch::new(Duration::ZERO, 10, Purpose::Cycle, source).unwrap()
+    }
+
+    #[test]
+    fn cycle_requires_a_clear_baseline_and_an_actual_screen_lock() {
+        for source in [Source::Selected, Source::DefaultFile] {
+            for (screen, file) in [
+                (LOCK, State::Unlocked),
+                (CLEAR, State::Locked),
+                (LOCK, State::Locked),
+            ] {
+                let Step::End(3, row) = sample(&mut cycle(source), 0, 0, screen, file) else {
+                    panic!()
+                };
+                assert_eq!(row["event"], "baselineRequired");
+                assert_eq!(
+                    row["keychainLockedWithScreen"],
+                    screen == LOCK && file == State::Locked
+                );
+            }
+            let mut w = cycle(source);
+            for t in (0..10000).step_by(1000) {
+                let state = if t == 4000 {
+                    State::Locked
+                } else {
+                    State::Unlocked
+                };
+                let Step::Continue(_, notice) = sample(&mut w, t, t, CLEAR, state) else {
+                    panic!()
+                };
+                if t == 0 {
+                    assert_eq!(notice.unwrap()["event"], "waitingForLock");
+                }
+            }
+            let Step::End(4, row) = sample(&mut w, 10000, 10000, CLEAR, State::Unlocked) else {
+                panic!()
+            };
+            assert_eq!(row["event"], "timeout");
+            assert_eq!(row["keychainLockObserved"], true);
+            assert_eq!(row["keychainLockedWithScreen"], false);
+            assert!(row["firstScreenLockMs"].is_null() && row["keychainAtFirstReturn"].is_null());
+        }
+    }
+
+    #[test]
+    fn cycle_preserves_first_return_and_restarts_stability_on_relock() {
+        for source in [Source::Selected, Source::DefaultFile] {
+            let mut w = cycle(source);
+            for (time, screen, file) in [
+                (0, CLEAR, State::Unlocked),
+                (500, LOCK, State::Unlocked),
+                (1000, LOCK, State::Locked),
+                (1500, CLEAR, State::Locked),
+                (2000, CLEAR, State::Unlocked),
+                (3000, CLEAR, State::Unlocked),
+                (3500, LOCK, State::Unlocked),
+                (4000, CLEAR, State::Unlocked),
+                (5000, CLEAR, State::Unlocked),
+                (6000, CLEAR, State::Unlocked),
+            ] {
+                assert!(matches!(
+                    sample(&mut w, time, time + 10, screen, file),
+                    Step::Continue(..)
+                ));
+            }
+            let Step::End(0, row) = sample(&mut w, 6010, 6020, CLEAR, State::Unlocked) else {
+                panic!()
+            };
+            let field = if source == Source::DefaultFile {
+                "defaultFileKeychain"
+            } else {
+                "signingKeychain"
+            };
+            assert_eq!(
+                row,
+                json!({"event":"reviewRequired","firstScreenLockMs":510,
+                "keychainLockObserved":true,"keychainLockedWithScreen":true,
+                "keychainAtFirstReturn":"locked","screenRelocked":true,
+                "lastSample":{"elapsedMs":6020,"screen":"noLockSignal",(field):"unlocked"},
+                "signingTested":false,"uiTested":false,"resumeAllowed":false})
+            );
+        }
+    }
+
+    #[test]
+    fn cycle_rejects_lost_context_and_skips_ambiguous_return_samples() {
+        let start = || {
+            let mut w = cycle(Source::Selected);
+            sample(&mut w, 0, 0, CLEAR, State::Unlocked);
+            sample(&mut w, 500, 500, LOCK, State::Unlocked);
+            w
+        };
+        for (t, screen, state) in [
+            (1000, None, State::Unlocked),
+            (1000, Some((4, false)), State::Unlocked),
+            (1000, CLEAR, State::Invalid),
+            (2501, CLEAR, State::Unlocked),
+        ] {
+            let Step::End(3, row) = sample(&mut start(), t, t, screen, state) else {
+                panic!()
+            };
+            assert_eq!(row["event"], "interrupted");
+            assert!(row["keychainAtFirstReturn"].is_null());
+        }
+        let mut w = start();
+        let mut readings = [LOCK, CLEAR].into_iter();
+        let Step::Continue(_, Some(row)) = w.step(
+            || Some(Duration::from_secs(1)),
+            || readings.next().unwrap(),
+            || State::Locked,
+        ) else {
+            panic!()
+        };
+        assert_eq!(row["lastSample"]["screen"], "unknown");
+        assert!(row["keychainAtFirstReturn"].is_null());
+        for t in [1500, 2500] {
+            assert!(matches!(
+                sample(&mut w, t, t, CLEAR, State::Unlocked),
+                Step::Continue(..)
+            ));
+        }
+        let Step::End(0, row) = sample(&mut w, 3500, 3500, CLEAR, State::Unlocked) else {
+            panic!()
+        };
+        assert_eq!(row["keychainAtFirstReturn"], "unlocked");
+        assert_eq!(row["keychainLockedWithScreen"], false);
+        assert_eq!(row["screenRelocked"], false);
     }
 
     fn review() -> Watch {

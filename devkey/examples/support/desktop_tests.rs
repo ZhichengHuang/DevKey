@@ -1024,3 +1024,68 @@ fn default_file_modes_are_separate_one_shot_and_ignore_signing_requests() {
         }
     }
 }
+
+#[test]
+fn cycle_only_exposes_one_source_and_consumes_a_failed_attempt() {
+    for (mode, source, family, other) in [
+        (
+            Mode::DefaultCycle,
+            Source::DefaultFile,
+            "default",
+            "signing",
+        ),
+        (Mode::SigningCycle, Source::Selected, "signing", "default"),
+    ] {
+        let name = format!("observe_{family}_lock_cycle");
+        let list = tools(mode);
+        assert_eq!(list["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(list["tools"][0]["name"], name);
+        assert_eq!(
+            mode.file_observer(),
+            Some((name.as_str(), Purpose::Cycle, source))
+        );
+        assert_eq!(
+            crate::command(&["mcp".into(), format!("--{family}-cycle").into()]),
+            Ok(crate::Command::Mcp(mode))
+        );
+        for limit in [10, 600] {
+            assert_eq!(
+                crate::command(&[
+                    format!("observe-{family}-cycle").into(),
+                    limit.to_string().into()
+                ]),
+                Ok(crate::Command::WatchFile(limit, Purpose::Cycle, source))
+            );
+        }
+        let mut observer = Observer {
+            mode,
+            signing: Some(SigningProbe(None)),
+            ..Observer::default()
+        };
+        for params in [
+            json!({"name":format!("observe_{other}_lock_cycle"),"arguments":{"seconds":10}}),
+            json!({"name":name,"arguments":{"seconds":10,"path":"PRIVATE"}}),
+            json!({"name":name,"arguments":{"seconds":301}}),
+        ] {
+            let err = observer
+                .call(&json!(1), &params, &mut || panic!(), &mut || panic!())
+                .unwrap();
+            assert_eq!(err["isError"], true);
+            assert!(!observer.watch_used && !err.to_string().contains("PRIVATE"));
+        }
+        let valid = json!({"name":name,"arguments":{"seconds":10}});
+        let row = observer
+            .call(&json!(2), &valid, &mut || None, &mut || panic!())
+            .unwrap();
+        assert_eq!(row["isError"], true);
+        assert_eq!(row["structuredContent"]["event"], "interrupted");
+        assert_eq!(row["structuredContent"]["resumeAllowed"], false);
+        assert!(observer.watch_used);
+        assert_eq!(
+            observer
+                .call(&json!(3), &valid, &mut || panic!(), &mut || panic!())
+                .unwrap()["isError"],
+            true
+        );
+    }
+}

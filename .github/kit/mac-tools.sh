@@ -66,6 +66,10 @@ grep -Fxq 'test desktop::tests::screen_only_session_loss_during_wait_requires_a_
 grep -Fxq 'test desktop::tests::signing_wait_is_scoped_bounded_and_consumes_only_a_real_lock_check ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test signing_wait::tests::relock_restarts_stability_without_extending_the_deadline ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test default_file::tests::changed_default_before_or_after_sampling_never_rebinds ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test signing_watch::tests::cycle_requires_a_clear_baseline_and_an_actual_screen_lock ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test signing_watch::tests::cycle_preserves_first_return_and_restarts_stability_on_relock ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test signing_watch::tests::cycle_rejects_lost_context_and_skips_ambiguous_return_samples ... ok' "$RUNNER_TEMP/lock-tool.log"
+grep -Fxq 'test desktop::tests::cycle_only_exposes_one_source_and_consumes_a_failed_attempt ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test signing_watch::tests::default_file_lock_is_independent_of_screen_and_never_claims_signing ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test desktop::tests::default_file_modes_are_separate_one_shot_and_ignore_signing_requests ... ok' "$RUNNER_TEMP/lock-tool.log"
 grep -Fxq 'test signing_watch::tests::review_restarts_on_either_lock_and_excludes_boundary_reads ... ok' "$RUNNER_TEMP/lock-tool.log"
@@ -147,6 +151,8 @@ python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --screen-
 python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --screen-watch
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --default-watch
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --default-review
+PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --default-cycle
+PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --signing-cycle
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --screen-only
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --screen-watch
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex

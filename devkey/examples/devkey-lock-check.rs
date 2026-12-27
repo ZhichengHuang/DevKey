@@ -33,6 +33,10 @@ const HELP: &str = "DevKey · Mac 锁屏标志预检
 由本人锁屏并正常解锁。工具只观察当前控制台会话，不会解锁、申请权限或启动 Codex。
 预检通过仅说明本次观察到锁屏标志，不能证明手机审批或网络恢复成功。
 ./devkey-lock-check observe-signing 10  在私人终端比较锁屏前、锁屏期间和返回后的钥匙串状态。锁屏采样延时为 10 至 600 秒。
+./devkey-lock-check observe-default-cycle 300  从未锁屏且默认文件已解锁开始，连续观察一次锁屏、返回和稳定状态，10 至 600 秒。
+./devkey-lock-check observe-signing-cycle 300  对 DEVKEY_SIGNING_KEYCHAIN 指定文件执行同一观察，10 至 600 秒。
+./devkey-lock-check mcp --default-cycle  仅提供 observe_default_lock_cycle，每条连接一次，最长 300 秒。
+./devkey-lock-check mcp --signing-cycle  仅提供 observe_signing_lock_cycle，每条连接一次，最长 300 秒。
 ./devkey-lock-check watch-default 300  限时观察当前用户的默认文件钥匙串和锁屏信号，10 至 600 秒。不会读取签名配置。
 ./devkey-lock-check wait-default-review 300  等候原桌面和同一默认文件钥匙串稳定后提示人工复核，10 至 600 秒。
 ./devkey-lock-check mcp --default-watch  仅提供 watch_default_keychain，每条连接一次，最长 300 秒。
@@ -77,6 +81,12 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg] if arg == "--help" => Ok(Command::Help),
         [arg] if arg == "observe" => Ok(Command::Observe),
         [arg] if arg == "mcp" => Ok(Command::Mcp(Mode::Standard)),
+        [arg, flag] if arg == "mcp" && flag == "--default-cycle" => {
+            Ok(Command::Mcp(Mode::DefaultCycle))
+        }
+        [arg, flag] if arg == "mcp" && flag == "--signing-cycle" => {
+            Ok(Command::Mcp(Mode::SigningCycle))
+        }
         [arg, flag] if arg == "mcp" && flag == "--default-watch" => {
             Ok(Command::Mcp(Mode::DefaultWatch))
         }
@@ -101,6 +111,8 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
         [arg] if arg == "status" => Ok(Command::Status),
         [arg, seconds]
             if arg == "watch-screen"
+                || arg == "observe-default-cycle"
+                || arg == "observe-signing-cycle"
                 || arg == "watch-default"
                 || arg == "wait-default-review"
                 || arg == "watch-signing"
@@ -118,6 +130,10 @@ fn command(args: &[OsString]) -> Result<Command, &'static str> {
             {
                 return Ok(if arg == "watch-screen" {
                     Command::WatchScreen(n)
+                } else if arg == "observe-default-cycle" {
+                    Command::WatchFile(n, Purpose::Cycle, Source::DefaultFile)
+                } else if arg == "observe-signing-cycle" {
+                    Command::WatchFile(n, Purpose::Cycle, Source::Selected)
                 } else if arg == "watch-default" {
                     Command::WatchFile(n, Purpose::FirstLock, Source::DefaultFile)
                 } else if arg == "wait-default-review" {
