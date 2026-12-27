@@ -132,6 +132,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       tests::planned_online_checks_stop_on_plan_changes_and_do_not_forward_credentials \
       compare_accounts_distinguishes_worker_template_and_revision_conflicts \
       compare_accounts_detects_rewritten_migrations_even_when_both_packages_agree \
+      offline_accounts_revision_preserves_bindings_and_requires_explicit_policy \
+      offline_accounts_revision_rejects_conflicts_nested_output_and_source_changes \
       offline_accounts_plan_verifies_both_modes_and_preserves_existing_files \
       offline_accounts_plan_refuses_wrong_pins_drift_and_nonempty_or_empty_destinations \
       offline_accounts_plan_checks_all_files_and_excludes_scratch_overrides \
@@ -278,7 +280,7 @@ PYTHON
   done
   python3 -I .github/kit/check-oidc.py
   echo 'Verified GitHub origin fixtures, snapshot consistency and refusal of offline downgrade.'
-  # Run the account operator binary only with a private SQLite test double.
+  # Use a private SQLite test double before exercising the local Worker below.
   cargo build --locked --offline --manifest-path deploy/Cargo.toml
   cargo build --locked --offline --manifest-path deploy/admin/Cargo.toml
   for check in site_link::tests::account_qr_decodes_only_the_verified_address \
@@ -583,6 +585,13 @@ PYTHON
   (cd "$kit"; bash source/checks/rebuild-accounts-kit.sh "$work/accounts-rebuild" "$CARGO_TARGET_DIR/debug/devkey-review")
   account_worker="$work/accounts-rebuild/cloud"
   (
+    # Run only the independent rebuild, with temporary HOME, synthetic keys and local D1.
+    cargo build --locked --offline --manifest-path cloud/Cargo.toml --example local-proof
+    npm install --prefix "$work/site-tools" --no-audit --no-fund wrangler@4.173.1
+    rebuilt="$work/accounts-rebuild/out/DevKey-accounts.zip"
+    revision=$(awk '$1=="DevKey-accounts.zip"{print $2}' "$kit/BUILDS")
+    PATH="$work/site-tools/node_modules/.bin:$PATH" python3 -I checks/site-drill.py "$CARGO_TARGET_DIR/debug" \
+      "$revision" "$(sha256sum < "$rebuilt" | cut -d' ' -f1)" "$rebuilt"
     export NODE_PATH="${NODE_PATH:-$RUNNER_TEMP/worker-tools/node_modules}"
     for check in paid_routes_pin_provider_path_secret_and_token_field \
         compatible_stream_hides_reasoning_and_allows_one_usage_trailer_after_finish \

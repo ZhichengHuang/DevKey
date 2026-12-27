@@ -1,6 +1,6 @@
 //! Only the current, flat list of files produced by accounts.yml. Parse in
 //! memory. Never use a ZIP-provided path or execute archive contents.
-//! Only prepare-accounts retains file data for a new, offline site plan.
+//! Only offline site planning retains file data for a new, offline site plan.
 use anyhow::{Context, Result, ensure};
 use devkey_protocol::deployment::digest;
 use std::{

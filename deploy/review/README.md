@@ -33,7 +33,31 @@ plan=(example.org "$drill/plan" --accounts devkey-test devkey-test-db
 - 复查会比对原始 ZIP 的文件内容和完整计划，检查额外的文件、链接及权限。允许 Wrangler 4.173.1 的空 .wrangler/tmp 和 .wrangler/cache/cf.json 常规缓存文件，不检查缓存内容。拒绝额外的 .env、替代配置、脚本、迁移、Wrangler 重定向以及混入本地 D1 状态的目录。原来手动解压且权限不同的目录请保留，用新目录预演。检查不覆盖父目录环境变量、并发修改或外部工具。
 - 安装可信的 Wrangler 4.173.1 后可执行 `wrangler deploy --dry-run --config "$drill/plan/accounts/wrangler.toml"`，然后用同一组参数复查。不要将示例配置上传到云端。
 
-### 在本地演练两个账号
+### 在新目录生成升级或回滚计划
+
+使用同一组已核实的 `review`、`pinned` 和 `plan`。下面用同一发布包将前面的 closed 示例切换为 approved，再生成一份回退计划。两次都只写新目录。每次都要明确指定目标策略，当前计划若采用 approved 则保留原来的 `--registration approved`。closed 禁止新账号注册，即使已有待用的注册批准也不能注册。已有账号仍可登录。
+
+```bash
+(
+  set -eu
+  next=("${pinned[@]}")
+  upgraded=("${plan[@]}")
+  upgraded[1]="$drill/upgraded"
+  upgraded+=(--registration approved)
+  "$review" revise-accounts "${pinned[@]}" "${next[@]}" "${upgraded[1]}"     --next-registration approved "${plan[@]}"
+  "$review" check-accounts "${next[@]}" "${upgraded[@]}"
+  rollback=("${plan[@]}")
+  rollback[1]="$drill/rollback"
+  "$review" revise-accounts "${next[@]}" "${pinned[@]}" "${rollback[1]}"     --next-registration closed "${upgraded[@]}"
+  "$review" check-accounts "${pinned[@]}" "${rollback[@]}"
+)
+```
+
+- 跨版本时，先[对比两个账号发布包](#离线对比两个账号服务版本)，把 `next` 改为候选包的三项可信参数。检查 previousRevision、revision、changedFiles、workerChanged 和前后注册策略。注册策略属于生成的配置，单独切换时 changedFiles 为空。相同提交要求 ZIP 摘要完全相同。两版模板和迁移都须匹配当前工具。
+- 站点、数据库、限流命名空间、桥接和隧道配置均沿用原参数。工具会核验现有文件，拒绝在原计划内部生成新目录。保留原始 ZIP 和部署记录，使用独占父目录并停止并发写入。工具不会判断版本先后、复制数据库或切换线上流量。回退也不会恢复旧会话或撤销后续的数据写入。
+- 真正切换前，按[升级和回滚步骤](../../cloud/PACKAGE.md#升级回滚与停用)核实线上版本、D1 归属、备份、迁移和发布审批。恢复 approved 之前先检查待用的批准，撤销不再需要的批准。
+
+### 在本地演练升级和回滚
 
 在同一个 Bash 会话中，准备 Node.js 24、Python 3、稳定版 Rust 和 PATH 上的 Wrangler 4.173.1。只在可信的测试机运行，保持本机 8989 端口空闲。以下脚本使用独立的临时目录、临时账号和本地 D1，不修改前面生成的计划。第一次构建和安装依赖可能联网。
 
@@ -48,7 +72,9 @@ plan=(example.org "$drill/plan" --accounts devkey-test devkey-test-db
 )
 ```
 
-脚本对新建的 approved 计划运行 dry-run、复查发布包并迁移本地数据库。仅在本次 Wrangler 本地运行中关闭按自定义域名推断请求来源，使用与测试签名一致的 https://127.0.0.1:8989。只向该回环地址发送临时凭据，允许本地自签名证书。不要将这些测试参数用于线上部署。脚本核对未获批的第二个账号无法注册，分别批准后都可以登录，第一个账号退出全部会话后，第二个仍可访问自己的会话。
+脚本对新建的 approved 计划运行 dry-run、复查发布包并迁移本地数据库。仅在本次 Wrangler 本地运行中关闭按自定义域名推断请求来源，使用与测试签名一致的 https://127.0.0.1:8989。只向该回环地址发送临时凭据，允许本地自签名证书。不要将这些测试参数用于线上部署。脚本核对未获批的第二个账号无法注册，分别批准后都可以登录，第一个账号退出全部会话后，第二个仍可访问自己的会话。随后接入同一个临时 D1，在 closed 下验证第二个账号可以重新登录，已撤销会话保持无效。第三个账号已有批准但无法注册，切回 approved 后才可以注册。
+
+默认演练同一包的配置变更。要跨版本，在上述 Python 命令的候选包三项参数之后追加旧版的提交、摘要和 ZIP 路径。脚本依次运行旧版、候选版和旧版，仅用于两套都经过独立核实、信任且协议兼容的发布包。发布验证使用从同一提交源码独立重建、文件内容与归档核对一致的 Worker。
 
 ### 准备正式参数
 

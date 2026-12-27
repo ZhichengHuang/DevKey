@@ -39,11 +39,11 @@ def request(path, status, body=None, secret=None):
 
 
 @contextlib.contextmanager
-def serving(env, directory):
+def serving(env, directory, state):
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind((HOST, PORT))
-    command = ["wrangler", "dev", "--local", "--config", "wrangler.toml",
+    command = ["wrangler", "dev", "--local", "--config", "wrangler.toml", "--persist-to", state,
                "--ip", HOST, "--port", str(PORT), "--local-protocol", "https",
                "--infer-origin-from-routes=false", "--var", "AUDIENCE:" + ORIGIN]
     proc = subprocess.Popen(command, cwd=directory, env=env, start_new_session=True,
@@ -70,7 +70,7 @@ def serving(env, directory):
                 proc.wait()
 
 
-def drill(root, tools, pinned):
+def drill(root, tools, pinned, previous):
     env = dict(HOME=str(root), PATH=os.environ["PATH"], WRANGLER_SEND_METRICS="false",
                WRANGLER_HIDE_BANNER="true", CI="true")
     plan = root / "plan"
@@ -89,12 +89,33 @@ def drill(root, tools, pinned):
 
     assert "4.173.1" in run("wrangler", "--version")
     review = tools / "devkey-review"
-    report = json.loads(run(review, "prepare-accounts", *pinned, *args))
+    report = json.loads(run(review, "prepare-accounts", *previous, *args))
     assert report["prepared"] and report["registration"] == "approved"
     dry = run("wrangler", "deploy", "--dry-run", "--config", config)
     assert all(word in dry for word in ("join.example.org", "AUTH_LIMIT", "devkey-test-db", "approved"))
-    assert json.loads(run(review, "check-accounts", *pinned, *args)) == dict(report, prepared=False)
-    run("wrangler", "d1", "migrations", "apply", "DB", "--local", "--config", config)
+    assert json.loads(run(review, "check-accounts", *previous, *args)) == dict(report, prepared=False)
+
+    def revise(old, new, source, target, mode):
+        result = json.loads(run(review, "revise-accounts", *old, *new, target[1],
+                                "--next-registration", mode, *source))
+        assert result["registration"] == mode and result["previousRegistration"] != mode
+        assert not result["cloudChanged"] and not result["deploymentAuthorized"]
+        directory = target[1] / "accounts"
+        dry = run("wrangler", "deploy", "--dry-run", "--config", directory / "wrangler.toml")
+        assert all(word in dry for word in ("join.example.org", "AUTH_LIMIT", "devkey-test-db", mode))
+        assert json.loads(run(review, "check-accounts", *new, *target))["registration"] == mode
+        return directory
+
+    closed = [args[0], root / "upgrade", *args[2:-2]]
+    reopened = [args[0], root / "rollback", *args[2:]]
+    upgrade = revise(previous, pinned, args, closed, "closed")
+    rollback = revise(pinned, previous, closed, reopened, "approved")
+    state = config.parent / ".wrangler/state"
+    def migrate(directory):
+        run("wrangler", "d1", "migrations", "apply", "DB", "--local", "--config",
+            directory / "wrangler.toml", "--persist-to", state)
+
+    migrate(config.parent)
     assert "accounts=0 disabled=0 sessions=0" in admin("check-site")
     print("Verified archived Worker, custom host, approved mode and four local D1 migrations.")
 
@@ -111,26 +132,48 @@ def drill(root, tools, pinned):
     admin("approve", first)
     second = proof()
     assert first["account_id"] != second["account_id"]
-    with serving(env, config.parent):
+    with serving(env, config.parent, state):
         login(second, 0, 403)
         login(first, 0, 200)
         login(first, 1, 200)
         login(second, 0, 403)
     assert "accounts=1 disabled=0 sessions=2 unrevoked_sessions=2 approvals=0" in admin("check-site")
     admin("approve", second)
-    with serving(env, config.parent):
+    with serving(env, config.parent, state):
         login(second, 0, 200)
         request("logout-all", 200, {}, first["sessions"][1]["secret"])
         for session in first["sessions"][:2]:
             request("me", 403, {}, session["secret"])
         assert request("me", 200, {}, second["sessions"][0]["secret"])["account_id"] == second["account_id"]
-    assert "accounts=2 disabled=0 sessions=3 unrevoked_sessions=1 approvals=0" in admin("check-site")
+    migrate(upgrade)
+    with serving(env, upgrade, state):
+        login(second, 1, 200)
+        for session in first["sessions"][:2]:
+            request("me", 403, {}, session["secret"])
+        assert request("me", 200, {}, second["sessions"][0]["secret"])["account_id"] == second["account_id"]
+    assert "accounts=2 disabled=0 sessions=4 unrevoked_sessions=2 approvals=0" in admin("check-site")
     print("Verified two local approvals, rejection before approval and independent session revocation.")
 
 
+    third = proof()
+    admin("approve", third)
+    with serving(env, upgrade, state):
+        login(third, 0, 403)
+    with serving(env, rollback, state):
+        login(third, 0, 200)
+        request("me", 403, {}, first["sessions"][0]["secret"])
+        assert request("me", 200, {}, second["sessions"][1]["secret"])["account_id"] == second["account_id"]
+    assert "accounts=3 disabled=0 sessions=5 unrevoked_sessions=3 approvals=0" in admin("check-site")
+    print("Verified local upgrade and rollback, existing login, session isolation and closed registration.")
+
+
 if __name__ == "__main__":
-    if not __debug__ or os.geteuid() == 0 or len(sys.argv) != 5 or not shutil.which("wrangler"):
-        sys.exit("Usage: python3 -I checks/site-drill.py DEBUG_BIN_DIR REV SHA256 ACCOUNTS_ZIP (needs Wrangler)")
+    if not __debug__ or os.geteuid() == 0 or len(sys.argv) not in (5, 8) or not shutil.which("wrangler"):
+        sys.exit("Usage: python3 -I checks/site-drill.py DEBUG_BIN_DIR REV SHA256 ACCOUNTS_ZIP [OLD_REV OLD_SHA OLD_ZIP] (needs Wrangler)")
+    os.umask(0o077)
+    def release(offset):
+        return [*sys.argv[offset:offset+2], Path(sys.argv[offset+2]).resolve(strict=True)]
+
     with tempfile.TemporaryDirectory() as folder:
         drill(Path(folder), Path(sys.argv[1]).resolve(strict=True),
-              [*sys.argv[2:4], Path(sys.argv[4]).resolve(strict=True)])
+              release(2), release(5 if len(sys.argv) == 8 else 2))

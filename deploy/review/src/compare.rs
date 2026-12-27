@@ -54,17 +54,21 @@ pub(super) fn drift(files: &Members) -> Vec<&'static str> {
         .collect()
 }
 
+pub(super) fn changes(current: &Members, candidate: &Members) -> Vec<&'static str> {
+    current
+        .keys()
+        .copied()
+        .filter(|&name| current[name] != candidate[name])
+        .collect()
+}
+
 pub(super) fn run(args: &[String]) -> Result<ExitCode> {
     let [old_rev, old_sha, old_zip, new_rev, new_sha, new_zip] = args else {
         bail!("expected two pinned packages")
     };
     let current = verified(old_rev, old_sha, old_zip, false)?.hashes;
     let candidate = verified(new_rev, new_sha, new_zip, false)?.hashes;
-    let changed: Vec<_> = current
-        .keys()
-        .copied()
-        .filter(|&name| current[name] != candidate[name])
-        .collect();
+    let changed = changes(&current, &candidate);
     let conflict = old_rev == new_rev && !changed.is_empty();
     let previous_drift = drift(&current);
     let next_drift = drift(&candidate);

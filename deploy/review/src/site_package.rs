@@ -95,14 +95,23 @@ fn verify(args: &[OsString], archive: &Archive) -> Result<Accounts> {
     Ok(plan)
 }
 
-fn prepare(args: &[OsString], archive: &Archive) -> Result<()> {
-    let dest = Path::new(&args[1]);
+fn parent_dir(dest: &Path) -> Result<&Path> {
     let parent = dest.parent().context(INVALID)?;
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
         parent
     };
+    Ok(parent)
+}
+
+fn prepare(
+    args: &[OsString],
+    archive: &Archive,
+    recheck: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let dest = Path::new(&args[1]);
+    let parent = parent_dir(dest)?;
     let staging = tempfile::Builder::new()
         .prefix(".devkey-")
         .tempdir_in(parent)?;
@@ -113,16 +122,14 @@ fn prepare(args: &[OsString], archive: &Archive) -> Result<()> {
     install(&ready.join("accounts"), archive)?;
     verify(&staged, archive)?;
     File::open(&ready)?.sync_all()?;
+    recheck()?;
     // Even an empty destination or a concurrent winner must survive.
     renameat_with(CWD, &ready, CWD, dest, RenameFlags::NOREPLACE)?;
     File::open(parent)?.sync_all()?;
     Ok(())
 }
 
-pub(super) fn run(create: bool, args: &[String]) -> Result<()> {
-    let [rev, hash, zip, zone, dest, options @ ..] = args else {
-        anyhow::bail!(INVALID)
-    };
+fn checked(rev: &str, hash: &str, zip: &str) -> Result<Archive> {
     let archive = compare::verified(rev, hash, zip, true)?;
     ensure!(compare::drift(&archive.hashes).is_empty(), INVALID);
     ensure!(
@@ -130,10 +137,94 @@ pub(super) fn run(create: bool, args: &[String]) -> Result<()> {
             == devkey_site::packaged_worker_template()?.as_bytes(),
         INVALID
     );
+    Ok(archive)
+}
+
+fn revise(args: &[String]) -> Result<()> {
+    let [
+        old_rev,
+        old_hash,
+        old_zip,
+        rev,
+        hash,
+        zip,
+        dest,
+        flag,
+        mode,
+        zone,
+        current,
+        options @ ..,
+    ] = args
+    else {
+        anyhow::bail!(INVALID)
+    };
+    ensure!(
+        flag == "--next-registration" && matches!(mode.as_str(), "closed" | "approved"),
+        INVALID
+    );
+    ensure!(old_rev != rev || old_hash == hash, INVALID);
+    let old = checked(old_rev, old_hash, old_zip)?;
+    let next = checked(rev, hash, zip)?;
+    let changed = compare::changes(&old.hashes, &next.hashes);
+    let mut source = vec![OsString::from(zone), OsString::from(current)];
+    source.extend(options.iter().map(OsString::from));
+    let original = verify(&source, &old)?;
+    ensure!(
+        !parent_dir(Path::new(dest))?
+            .canonicalize()?
+            .starts_with(Path::new(current).canonicalize()?),
+        INVALID
+    );
+
+    // Only the output directory and explicit enrollment policy may change.
+    let mut plan = source.clone();
+    plan[1] = dest.into();
+    if original.approved {
+        let i = plan
+            .iter()
+            .skip(2)
+            .position(|s| s == "--registration")
+            .context(INVALID)?
+            + 2;
+        plan.drain(i..i + 2);
+    }
+    if mode == "approved" {
+        plan.extend(["--registration".into(), "approved".into()]);
+    }
+    let recheck = || {
+        ensure!(verify(&source, &old)? == original, INVALID);
+        Ok(())
+    };
+    prepare(&plan, &next, recheck)?;
+    recheck()?;
+    let site = verify(&plan, &next)?;
+    let report = json!({
+        "format":"devkey.accounts.revision.v1",
+        "previousRevision":old_rev, "previousSha256":old_hash,
+        "revision":rev, "sha256":hash, "host":site.host,
+        "previousRegistration":if original.approved {"approved"}else{"closed"},
+        "registration":mode,
+        "changedFiles":changed,
+        "workerChanged":changed.contains(&"build/index.js") || changed.contains(&"build/index_bg.wasm"),
+        "databaseChecked":false, "deploymentAuthorized":false, "cloudChanged":false
+    });
+    writeln!(std::io::stdout().lock(), "{report}")?;
+    Ok(())
+}
+
+pub(super) fn run(action: &str, args: &[String]) -> Result<()> {
+    if action == "revise-accounts" {
+        return revise(args);
+    }
+    let create = action == "prepare-accounts";
+    let [rev, hash, zip, zone, dest, options @ ..] = args else {
+        anyhow::bail!(INVALID)
+    };
+    let archive = checked(rev, hash, zip)?;
     let mut plan = vec![OsString::from(zone), OsString::from(dest)];
     plan.extend(options.iter().map(OsString::from));
     if create {
-        prepare(&plan, &archive)?;
+        prepare(&plan, &archive, || Ok(()))?;
     }
     let site = verify(&plan, &archive)?;
     let report = json!({
