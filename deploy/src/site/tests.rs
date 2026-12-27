@@ -1,8 +1,6 @@
 use super::*;
-use std::{
-    os::unix::fs::{PermissionsExt, symlink},
-    path::PathBuf,
-};
+use crate::tests::Tmp;
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 const ZONE: &str = "Example.Org";
 const A: &str = "a1f7c798-bbdc-4a71-9a11-d3c2e1b81bd2";
@@ -18,25 +16,6 @@ const DB: &[&str] = &[
     C,
     "28170",
 ];
-
-struct Tmp(PathBuf);
-impl Tmp {
-    fn new() -> Self {
-        let path = env!("CARGO_PKG_NAME");
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("{path}-{}-{unique}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn independent_sites_select_only_requested_services() {

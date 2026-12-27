@@ -112,7 +112,53 @@ pub fn generate(zone: &str, dest: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use std::{
+        collections::BTreeSet,
+        os::unix::fs::DirBuilderExt,
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    pub(crate) struct Tmp(pub(crate) PathBuf);
+
+    impl Tmp {
+        pub(crate) fn new() -> Self {
+            // Parallel tests on macOS can observe the same wall-clock tick.
+            // Only claim a directory we actually created, even after PID reuse.
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let pid = std::process::id();
+            for _ in 0..128 {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!("devkey-site-{pid}-{n}"));
+                match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("could not create test directory: {e}"),
+                }
+            }
+            panic!("exhausted test directory attempts")
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn parallel_site_fixtures_are_independent() {
+        let roots = (0..16)
+            .map(|_| std::thread::spawn(Tmp::new))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect::<Vec<_>>();
+        let unique = roots.iter().map(|dir| &dir.0).collect::<BTreeSet<_>>();
+        assert_eq!(unique.len(), roots.len());
+        assert!(unique.iter().all(|dir| dir.is_dir()));
+    }
+
     #[test]
     fn requires_dns_labels_and_leaves_room_for_each_host() {
         for value in [
@@ -208,14 +254,8 @@ mod tests {
     }
     #[test]
     fn staging_preserves_closed_worker_and_separates_ingress_without_overwrite() {
-        let dir = std::env::temp_dir().join(format!(
-            "devkey-site-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = Tmp::new();
+        let dir = root.0.join("staging");
         assert!(generate("invalid", &dir).is_err());
         assert!(!dir.exists());
         generate("Example.Org", &dir).unwrap();
@@ -254,6 +294,5 @@ mod tests {
             assert_eq!(yml.matches("service:").count(), 2);
             assert!(rules.contains(&format!("http.host eq \"devkey-{mode}.example.org\"")));
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 }
