@@ -85,6 +85,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         "signing/keychain.rs",
         "signing/failure.rs",
         "signing/stability.rs",
+        "signing/screen.rs",
         "ios/install.rs",
         "preflight.rs",
         "prebuild.rs",
@@ -98,11 +99,14 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         for exe in ["security", "xcrun", "codesign", "lipo", "ditto"]:
             text = text.replace('"/usr/bin/' + exe + '"', json.dumps(str(tools / exe)))
         if name == "signing.rs":
-            # Shorten the deadline in this isolated copy only. There is
-            # no production override and no change to the poll loop.
+            # Shorten the deadlines only in this isolated copy. No production override.
             limit = "const QUERY_LIMIT: Duration = Duration::from_secs(30);"
             assert text.count(limit) == 1
             text = text.replace(limit, limit.replace("(30)", "(3)"))
+            for actual, short in [(300, 6), (15, 4)]:
+                value = f"Duration::from_secs({actual})"
+                assert text.count(value) == 1
+                text = text.replace(value, f"Duration::from_secs({short})")
         if name in ("ios.rs", "ios/install.rs", "signing.rs"):
             assert '"/usr/bin/' not in text or (
                 "/usr/bin/id" in text and text.count('"/usr/bin/') == 1
@@ -110,6 +114,10 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         file.write_text(text)
     (source / "main.rs").write_text(r"""
 #![allow(dead_code)]
+#[path = "../../devkey/console.rs"]
+mod console;
+#[path = "../../devkey/src/clock.rs"]
+mod clock;
 mod distribution;
 mod preflight;
 mod prebuild;
@@ -153,6 +161,19 @@ fn main()->Result<()> {
         r"""
 pub(super) fn current(_: u32) -> Option<(u32, bool)> {
     let base = std::env::current_dir().ok()?;
+    if let Some(case) = base.file_name()?.to_str()?.strip_prefix("chain-screen-") {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        std::fs::write(base.join(format!("sample-{n}")), []).ok()?;
+        match case {
+            "switch" if n > 0 => return Some((483714, false)),
+            "timeout" => return Some((483713, true)),
+            "busy" => std::thread::sleep(std::time::Duration::from_secs(30)),
+            _ => {}
+        }
+        return Some((483713, n == 0 || n == 2));
+    }
     let review = base.parent()?.ends_with("review");
     Some((483713, !review || !base.join("desktop").exists()))
 }
@@ -461,7 +482,17 @@ QUERY_FAILURES = {
 }
 
 
+SCREEN = {
+    "chain-screen-cycle": b"last=noLockSignal sawLock=true sawClearAfterLock=true sawRelock=true",
+    "chain-screen-switch": b"unavailable",
+    "chain-screen-timeout": b"last=locked sawLock=true sawClearAfterLock=false sawRelock=false",
+    "chain-screen-busy": b"notSampled",
+    "chain-screen-ok": b"last=noLockSignal sawLock=true sawClearAfterLock=true sawRelock=false",
+}
 SIGN_FAILURES = {
+    **{name: (b"errSecInternalComponent", b"was unlocked at the post-failure check")
+       for name in SCREEN if name not in {"chain-screen-ok", "chain-screen-timeout"}},
+    "chain-screen-timeout": (b"codesign timed out", b"was unlocked at the post-failure check"),
     "chain-locked": (b"requires user interaction", b"was unlocked at the post-failure check"),
     "chain-sign-relock": (b"errSecInternalComponent", b"was locked at the post-failure check"),
     "chain-sign-unknown": (b"was cancelled", b"status was unavailable at the post-failure check"),
@@ -511,6 +542,10 @@ def check(exe, tools, tmp, name, seen):
         DEVKEY_APPLE_TEAM_ID=TEAM,
     )
     keychain = base / "PRIVATE_TEST_keys with spaces.keychain-db"
+    if name in SCREEN:
+        env["DEVKEY_SIGNING_SCREEN"] = "1"
+    elif name == "chain-sign-large":
+        env["DEVKEY_SIGNING_SCREEN"] = "true"  # only the literal 1 enables sampling
     if name.startswith("chain-"):
         keychain.write_bytes(b"fixture")
         keychain.chmod(0o600)
@@ -530,7 +565,10 @@ def check(exe, tools, tmp, name, seen):
         # consume later diagnostic lines into Python's private buffer.
         first = b""
         if not early:
-            first = proc.stderr.readline()
+            if name == "chain-screen-ok":
+                first = proc.stderr.readline()
+                assert first.startswith(b"DevKey codesign screen (end): "), first
+            first += proc.stderr.readline()
             assert b"INSTALL" in first, (name, first)
             app = base / "build" / "verify" / "Payload" / "DevKey.app"
             plist = app / "Info.plist"
@@ -554,7 +592,15 @@ def check(exe, tools, tmp, name, seen):
         out, err = proc.communicate(answer, timeout=15)
         err = first + err
         events = (base / "events").read_text().splitlines() if (base / "events").exists() else []
-        success = name in ["ok", "chain-ok"]
+        lines = [line for line in err.splitlines() if line.startswith(b"DevKey codesign screen")]
+        expected_lines = []
+        if name == "chain-screen-timeout":
+            expected_lines.append(b"DevKey codesign screen (waiting): " + SCREEN[name])
+        if name in SCREEN:
+            expected_lines.append(b"DevKey codesign screen (end): " + SCREEN[name])
+        assert lines == expected_lines, (name, err)
+        assert b"483713" not in err and b"483714" not in err
+        success = name in ["ok", "chain-ok", "chain-screen-ok"]
         submitted = success or name in ["wrong-receipt", "broken-receipt", "failed-exit"]
         assert events.count("install") == int(submitted), (name, events)
         # A failed subprocess or unrelated early error must not masquerade
@@ -650,6 +696,7 @@ if __name__ == "__main__":
         cases = [
             "ok",
             "chain-ok",
+            "chain-screen-ok",
             *QUERY_FAILURES,
             "chain-initial-lock",
             "chain-unknown",

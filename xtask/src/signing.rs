@@ -4,6 +4,8 @@
 pub(crate) mod failure;
 #[path = "signing/keychain.rs"]
 mod keychain;
+#[path = "signing/screen.rs"]
+mod screen;
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use keychain::{Keychain, State};
 use std::{
@@ -293,10 +295,21 @@ fn capture(cmd: &mut Command, task: Task, limit: Duration) -> Result<Vec<u8>> {
         Task::Profile => cmd.stdout(Stdio::piped()).stderr(Stdio::null()),
     };
     let mut child = cmd.spawn().context("cannot start Apple signing tool")?;
-    let result = poll(&mut child, task, start, limit);
+    let observe = task == Task::Sign
+        && env::var_os("DEVKEY_SIGNING_SCREEN").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let mut watch = if observe {
+        screen::Watch::start()
+    } else {
+        None
+    };
+    let result = poll(&mut child, task, start, limit, &mut watch);
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
+    }
+    if observe {
+        screen::Watch::log(&watch, "end");
+        drop(watch);
     }
     let (status, message, diagnostics) = result?;
     if task == Task::Identities {
@@ -378,6 +391,7 @@ fn poll(
     task: Task,
     start: Instant,
     limit: Duration,
+    watch: &mut Option<screen::Watch>,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut primary = if task == Task::Sign {
         Pipe::new(
@@ -408,7 +422,14 @@ fn poll(
     loop {
         let elapsed = start.elapsed();
         ensure!(elapsed < limit, task.timeout());
+        let status = child.try_wait().context("check Apple signing tool")?;
+        if status.is_none() && watch.is_some() {
+            screen::Watch::tick(watch);
+        }
         if !warned && elapsed >= Duration::from_secs(15) {
+            if watch.is_some() {
+                screen::Watch::log(watch, "waiting");
+            }
             warned = true;
             eprintln!(
                 "{}",
@@ -420,7 +441,6 @@ fn poll(
                 }
             );
         }
-        let status = child.try_wait().context("check Apple signing tool")?;
         let mut progress = primary.drain(status.is_some(), task == Task::Sign)?;
         if let Some(extra) = &mut diagnostics {
             progress |= extra.drain(status.is_some(), false)?;

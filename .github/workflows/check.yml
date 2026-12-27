@@ -79,7 +79,10 @@ jobs:
         run: bash xtask/check-prebuild.sh mac
       - name: Verify ad hoc Mac bundle and headless UI
         run: |
-          cargo run --manifest-path xtask/Cargo.toml --locked -- mac
+          set -eo pipefail
+          DEVKEY_SIGNING_SCREEN=1 cargo run --manifest-path xtask/Cargo.toml --locked -- mac 2>&1 | tee "$RUNNER_TEMP/mac-preview-sign.log"
+          # Only the helper and app are signed. Hosted runners may lack a GUI session.
+          test "$(grep -c '^DevKey codesign screen (end): ' "$RUNNER_TEMP/mac-preview-sign.log")" = 2
           cargo test --manifest-path devkey/desktop/Cargo.toml --lib --locked --target aarch64-apple-darwin
       - name: Launch the archived Mac app in an isolated preview directory
         run: |

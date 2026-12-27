@@ -126,6 +126,19 @@ elif exe == "codesign":
         info = plistlib.loads((Path(args[-1]) / "Info.plist").read_bytes())
         assert "DevKeyDevelopmentBuildID" in info
         event("sign")
+        assert not any(k.startswith("DEVKEY_") for k in os.environ)
+        if case.startswith("chain-screen-"):
+            if case == "chain-screen-timeout":
+                time.sleep(30)
+                raise AssertionError("signer should have timed out")
+            last = {"cycle": 3, "switch": 1, "busy": 0, "ok": 1}[case.removeprefix("chain-screen-")]
+            deadline = time.monotonic() + 5
+            while not (base / f"sample-{last}").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            time.sleep(0.15)
+            if case != "chain-screen-ok":
+                sys.exit("PRIVATE_TEST_path: errSecInternalComponent")
         if case == "chain-locked":
             sys.exit("PRIVATE_TEST_keys: errSecInteractionNotAllowed")
         if case == "chain-sign-relock":

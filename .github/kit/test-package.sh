@@ -40,6 +40,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   # Exercise the isolated install build as soon as the xtask dependencies
   # are cached, before building the larger application crates.
   cargo test --locked --manifest-path xtask/Cargo.toml | tee -a "$work/tests.log"
+  grep -Fxq 'test signing::screen::tests::transient_locks_survive_later_clear_without_identifying_the_console ... ok' "$work/tests.log"
+  grep -Fxq 'test signing::screen::tests::never_continue_a_trace_across_a_gap_clock_fault_or_session_change ... ok' "$work/tests.log"
   for check in lookup_and_sign_use_one_keychain_without_changing_default_search \
       keychain_read_checks_the_selected_file_on_both_sides_and_skips_search_list \
       no_fallback_on_missing_shared_or_replaced_keychain \
@@ -85,6 +87,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'Verified 33 combined CLI and MCP diagnostics under a simulated lock without signing.' "$work/ios-install.log"
   for check in chain-ok chain-query-lock chain-slow-profile chain-slow-identity \
       chain-blocked chain-cancelled chain-failed-lock chain-large-diagnostic chain-diagnostic-path \
+      chain-screen-cycle chain-screen-switch chain-screen-busy chain-screen-timeout chain-screen-ok \
       chain-sign-relock chain-sign-unknown chain-sign-swap chain-sign-path chain-sign-large \
       chain-large-identity chain-duplicate-identity chain-initial-lock chain-unknown chain-relock chain-locked chain-swap chain-absent chain-changed; do
     grep -Fxq "$check passed" "$work/ios-install.log"

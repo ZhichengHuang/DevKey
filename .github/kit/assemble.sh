@@ -105,7 +105,7 @@ collect() {
   printf '%s %s https://github.com/%s/actions/runs/%s %s\n' "$dest" "$sha" "$GITHUB_REPOSITORY" "$run" "$digest" >> "$kit/BUILDS"
 }
 collect check DevKey-macOS-arm64-preview DevKey.zip DevKey-Mac.zip devkey protocol gateway xtask LICENSE
-collect phone DevKey-iOS-simulator DevKey-Simulator.zip DevKey-Simulator.zip phone protocol xtask LICENSE cloud/routes cloud/src cloud/Cargo.toml cloud/Cargo.lock
+collect phone DevKey-iOS-simulator DevKey-Simulator.zip DevKey-Simulator.zip phone protocol xtask devkey/console.rs devkey/src/clock.rs LICENSE cloud/routes cloud/src cloud/Cargo.toml cloud/Cargo.lock
 collect edge DevKey-edge DevKey-edge.zip DevKey-edge.zip edge protocol gateway cloud/routes LICENSE
 collect accounts DevKey-accounts DevKey-accounts.zip DevKey-accounts.zip cloud LICENSE
 

@@ -318,6 +318,8 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 普通共享不发送通知。需要在 Mac 锁屏时接收一次通用提醒，可先按 source/docs/alerts.md 登记审批提醒。在目标 Mac 选择「共享 15 分钟并允许一次提醒」，在 iPhone 的「连接设置」点「本次共享锁屏时提醒一次」。请在锁屏前完成两端确认。收到后手动刷新并核对目标机，实际送达待真机验收。
 
+如需在打包 DevKey 时排查锁屏，在本次构建命令前加 `DEVKEY_SIGNING_SCREEN=1`。参见 source/docs/apple.md 的「签名期间记录锁屏变化」。仅在可信终端启用，锁屏提示可能进入日志。
+
 xtask 查询身份和解析 iPhone 描述文件各限 30 秒。所选钥匙串在查询结束时已锁定会停止打包。按 source/docs/apple.md 的「签名时卡住或失败」检查后再启动新构建。
 
 打包中断时，按 source/docs/apple.md 的「一次排查锁屏和打包中断」同时核对控制台、独立钥匙串和签名身份。仅在需要 Codex 检查时另行配置 devkey_build。

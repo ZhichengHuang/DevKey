@@ -1,4 +1,9 @@
 //! Apple builds. Only mac-notarize submits to Apple. Only ios-install writes to a phone. No key export or root operations.
+#[allow(dead_code)]
+#[path = "../../devkey/src/clock.rs"]
+mod clock;
+#[path = "../../devkey/console.rs"]
+mod console;
 mod distribution;
 mod ios;
 mod prebuild;

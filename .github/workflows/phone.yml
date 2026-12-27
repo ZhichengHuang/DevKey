@@ -2,7 +2,7 @@ name: DevKey iPhone simulator
 on:
   push:
     branches: [main]
-    paths: ['cloud/routes/**', 'phone/**', 'protocol/**', 'cloud/src/**', 'cloud/Cargo.*', 'xtask/**', '.github/workflows/phone.yml']
+    paths: ['cloud/routes/**', 'phone/**', 'protocol/**', 'cloud/src/**', 'cloud/Cargo.*', 'xtask/**', 'devkey/console.rs', 'devkey/src/clock.rs', '.github/workflows/phone.yml']
   workflow_dispatch:
   workflow_call:
     outputs:
