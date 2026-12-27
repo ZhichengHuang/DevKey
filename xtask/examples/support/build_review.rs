@@ -2,7 +2,11 @@
 //! usable by background builders without any console inspection.
 use super::{Report, Selection, State, Visibility, clock, console, stability, valid_label};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::Duration,
+};
 
 #[derive(Default)]
 struct Observations {
@@ -66,9 +70,36 @@ pub(super) fn run(
         },
         || console::current(uid),
         || selected.inspect(),
-        || selected.check(),
+        |sample| watched_lookup(|| selected.check(), sample),
         pause,
     )
+}
+
+// Only the explicit joint review observes the console during lookup. Keep
+// the pinned file checks and the single identity query together. A scoped
+// worker cannot outlive the request, even when a sample invalidates it.
+fn watched_lookup(
+    query: impl FnOnce() -> Report + Send,
+    sample: &mut dyn FnMut() -> Option<()>,
+) -> Option<Report> {
+    thread::scope(|scope| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let _ = tx.send(query());
+            })
+            .ok()?;
+        let result = loop {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(report) => break Some(report),
+                Err(RecvTimeoutError::Disconnected) => break None,
+                Err(RecvTimeoutError::Timeout) if sample().is_none() => break None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        };
+        worker.join().ok()?;
+        result
+    })
 }
 
 fn observe(
@@ -76,7 +107,7 @@ fn observe(
     mut now: impl FnMut() -> Option<Duration>,
     mut screen: impl FnMut() -> Option<(u32, bool)>,
     mut inspect: impl FnMut() -> State,
-    query: impl FnOnce() -> Report,
+    query: impl FnOnce(&mut dyn FnMut() -> Option<()>) -> Option<Report>,
     mut pause: impl FnMut(Duration) -> bool,
 ) -> Option<Value> {
     let target = selected.target;
@@ -130,23 +161,45 @@ fn observe(
     if !pause(Duration::ZERO) {
         return None;
     }
-    let checked = query();
+    let Some(mut previous) = now() else {
+        return seen.stopped(target, "interrupted");
+    };
+    let mut end = previous;
+    let mut sample = || {
+        let start = now()?;
+        if start < end {
+            return None;
+        }
+        if seen.lock(screen())? {
+            seen.interruption = Some("screenRelocked");
+            return None;
+        }
+        end = now()?;
+        if end < start || end.checked_sub(previous)? > Duration::from_secs(2) {
+            return None;
+        }
+        previous = start;
+        Some(())
+    };
+    let result = query(&mut sample);
+    // Even a lookup that returned before the first tick needs a final
+    // sample. Never turn an interrupted lookup into a fresh baseline.
+    let continuous = result.is_some() && sample().is_some();
+    if !pause(Duration::ZERO) {
+        return None;
+    }
+    let Some(checked) = result else {
+        return seen.stopped(target, "interrupted");
+    };
     seen.file_lock |= checked.signing_keychain == State::Locked;
-    let last = seen.lock(screen());
-    if last == Some(true) {
-        seen.interruption = Some("screenRelocked");
-    } else if last == Some(false) {
+    if continuous {
         seen.interruption = match checked.signing_keychain {
             State::Unlocked => None,
             State::Locked => Some("keychainRelocked"),
             _ => Some("keychainUnavailable"),
         };
     }
-    let clear = seen.interruption.is_none() && now().is_some();
-    if !pause(Duration::ZERO) {
-        return None;
-    }
-    if !clear {
+    if !continuous || seen.interruption.is_some() {
         return seen.stopped(target, "interrupted");
     }
     Some(seen.report(target, "stable", checked))
@@ -163,6 +216,103 @@ mod tests {
             label: "Apple Development: PRIVATE_CANARY".into(),
             chain: None,
             default_file: false,
+        }
+    }
+
+    #[test]
+    fn transient_relock_during_identity_lookup_discards_a_later_success() {
+        let now = Cell::new(Duration::ZERO);
+        let locked = Cell::new(false);
+        let (release, gate) = mpsc::sync_channel(1);
+        let result = observe(
+            &fixture(),
+            || Some(now.get()),
+            || Some((4711, locked.get())),
+            || State::Unlocked,
+            |sample| {
+                watched_lookup(
+                    move || {
+                        gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                        Report::new(State::Unlocked, Visibility::Visible)
+                    },
+                    &mut || {
+                        locked.set(true);
+                        let observation = sample();
+                        locked.set(false);
+                        release.send(()).unwrap();
+                        observation
+                    },
+                )
+            },
+            |delay| {
+                now.set(now.get() + delay);
+                true
+            },
+        )
+        .unwrap();
+        assert!(!locked.get());
+        assert_eq!(result["wait"], "interrupted");
+        assert_eq!(result["interruption"], "screenRelocked");
+        assert_eq!(result["screenLockObserved"], true);
+        assert_eq!(result["identity"], "notChecked");
+        assert_eq!(result["resumeAllowed"], false);
+        assert!(!result.to_string().contains("4711"));
+        assert!(!result.to_string().contains("PRIVATE_CANARY"));
+    }
+
+    #[test]
+    fn lookup_sampling_requires_the_same_console_and_bounded_gaps() {
+        for cause in ["clear", "switch", "missing", "gap", "backwards", "lost"] {
+            let now = Cell::new(Duration::ZERO);
+            let during = Cell::new(false);
+            let result = observe(
+                &fixture(),
+                || Some(now.get()),
+                || match (during.get(), cause) {
+                    (true, "switch") => Some((2, false)),
+                    (true, "missing") => None,
+                    _ => Some((1, false)),
+                },
+                || State::Unlocked,
+                |sample| {
+                    if cause == "lost" {
+                        return None;
+                    }
+                    for _ in 0..12 {
+                        during.set(true);
+                        now.set(match cause {
+                            "gap" => now.get() + Duration::from_millis(2001),
+                            "backwards" => Duration::ZERO,
+                            _ => now.get() + Duration::from_millis(250),
+                        });
+                        let observation = sample();
+                        during.set(false);
+                        observation?;
+                    }
+                    Some(Report::new(State::Unlocked, Visibility::Visible))
+                },
+                |delay| {
+                    now.set(now.get() + delay);
+                    true
+                },
+            )
+            .unwrap();
+            assert_eq!(result["resumeAllowed"], false);
+            if cause == "clear" {
+                assert_eq!(result["wait"], "stable");
+                assert_eq!(result["identity"], "visible");
+                continue;
+            }
+            assert_eq!(result["wait"], "interrupted");
+            assert_eq!(result["identity"], "notChecked");
+            assert_eq!(
+                result["interruption"],
+                match cause {
+                    "switch" => "sessionChanged",
+                    "missing" => "consoleUnavailable",
+                    _ => "samplingInterrupted",
+                }
+            );
         }
     }
 
@@ -186,10 +336,10 @@ mod tests {
                     State::Unlocked
                 }
             },
-            || {
+            |_| {
                 // The second half of the 3000ms sample observed a relock.
                 assert_eq!(ms.get(), 5500);
-                Report::new(State::Unlocked, Visibility::Visible)
+                Some(Report::new(State::Unlocked, Visibility::Visible))
             },
             |d| {
                 ms.set(ms.get() + d.as_millis() as u64);
@@ -240,7 +390,7 @@ mod tests {
                         State::Unlocked
                     }
                 },
-                || panic!("unexpected lookup for {cause}"),
+                |_| panic!("unexpected lookup for {cause}"),
                 |d| {
                     at.set(
                         at.get()
@@ -300,13 +450,13 @@ mod tests {
                     _ => Some((1, false)),
                 },
                 || State::Unlocked,
-                || {
+                |_| {
                     queried.set(true);
-                    match cause {
+                    Some(match cause {
                         "file" => Report::new(State::Locked, Visibility::NotChecked),
                         "blocked" => Report::new(State::Unlocked, Visibility::InteractionBlocked),
                         _ => Report::new(State::Unlocked, Visibility::Visible),
-                    }
+                    })
                 },
                 |d| {
                     at.set(at.get() + d);
