@@ -334,8 +334,12 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         return match &args[1..] {
             [] => project::run(check, None, false),
             [flag] if flag == "--git" => project::run(check, None, true),
-            [flag, name] if flag == "--draft" && !check => project::run(false, Some(name), false),
-            _ => bail!("scan [--check] --project [--git] or scan --project --draft PROJECT"),
+            [flag, name, extra @ ..] if flag == "--draft" && !check => {
+                project::run(false, Some((name, extra)), false)
+            }
+            _ => bail!(
+                "scan [--check] --project [--git] or scan --project --draft PROJECT [--github OWNER/REPO | --github-origin] [--worker NAME]"
+            ),
         };
     }
     let compare = flag(args, "--compare");

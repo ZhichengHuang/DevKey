@@ -14,6 +14,7 @@ use std::{
 mod draft;
 mod git;
 mod signals;
+mod targets;
 pub(in crate::scan) mod vault;
 
 fn publish_private(output: &str, buf: &[u8]) -> Result<()> {
@@ -66,6 +67,8 @@ type Label = &'static str;
 struct Project {
     #[serde(skip)]
     draft_fields: Option<BTreeSet<String>>,
+    #[serde(skip)]
+    targets: targets::Targets,
     env_files: Vec<Inventory>,
     #[serde(skip_serializing_if = "Option::is_none")]
     git: Option<git::Review>,
@@ -109,10 +112,15 @@ impl Project {
             self.dependencies(&v)?;
         } else if name.starts_with("wrangler.") {
             self.wrangler_files += 1;
-            self.wrangler(name, text)?;
+            self.wrangler(name, text, prefix.is_empty())?;
         } else {
             let (rows, keys) = parse(&buf.bytes).ok().context(INVALID)?;
             if let Some(fields) = self.draft_fields.as_mut() {
+                if prefix.is_empty() && name == ".dev.vars" && self.targets.worker.is_some() {
+                    self.targets
+                        .bindings
+                        .extend(keys.keys().map(|k| k.to_string()));
+                }
                 fields.extend(keys.into_keys().map(str::to_owned));
             }
             self.rows += rows.len();
@@ -291,11 +299,12 @@ impl Project {
     }
 }
 
-pub(super) fn run(check: bool, draft: Option<&str>, git: bool) -> Result<()> {
+pub(super) fn run(check: bool, draft: Option<(&str, &[String])>, git: bool) -> Result<()> {
     let root = File::open(".")?;
     let mut p = Project {
         git: git.then(git::Review::read).transpose()?,
         draft_fields: draft.map(|_| BTreeSet::new()),
+        targets: targets::Targets::parse(draft.map_or(&[][..], |(_, args)| args))?,
         ..Default::default()
     };
     p.walk(&root, "", 0, false, false, root.metadata()?.dev())
@@ -307,7 +316,7 @@ pub(super) fn run(check: bool, draft: Option<&str>, git: bool) -> Result<()> {
         && p.unresolved_workflow_references == 0
         && p.env_files.iter().all(|f| !f.rows.is_empty())
         && (p.rows > 0 || !p.workflow_references.is_empty());
-    if let Some(name) = draft {
+    if let Some((name, _)) = draft {
         return draft::publish(&p, name);
     }
     let mut out = std::io::stdout().lock();

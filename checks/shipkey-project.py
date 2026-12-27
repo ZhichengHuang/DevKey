@@ -45,7 +45,96 @@ CURRENT = {
 }
 
 
-def check(helper, root, extension, command):
+# Only test code. The optional upstream checkout supplies exact scanner and
+# merge functions. DevKey's runtime never imports or executes these files.
+PIN = "5d4e8054c4bb3d16a0e588d61c81d75d4acb7e45"
+HASHES = {
+    "scanner/parsers/dotenv": "eb1179d21300055ff02dd6b40acbf393ab72d003d870e26ef605e07b4195a8c2",
+    "scanner/parsers/workflow": "682001923db6a3b44ea966a9448418b774010b00bf5e363a3c85db5c4c0ab63f",
+    "scanner/parsers/wrangler": "05dcf2ad7909bacb2fb63d63425cf1df407613a62a860702570782a09bcb93da",
+    "scanner/index": "c14dde1aa8f9ba66f34bb3927d1953f87f2440c31d2248e55893638eefbc753b",
+    "scanner/project": "d1e75d5a110561fd0047c9cc88145e2c3449a3545fc2e1dee6b06920260bca5f",
+    "config": "af8572224b8b25c1c988046e37ce0940ac6f3ec59ef0734e725c856a49c23862",
+}
+
+
+def reference(checkout, directory):
+    import hashlib
+    import shutil
+    node = Path(shutil.which("node")).resolve(strict=True)
+    parts = {}
+    for name, expected in HASHES.items():
+        data = (checkout / "src" / (name + ".ts")).read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            sys.exit(f"Expected unmodified ShipKey {PIN} scanner inputs.")
+        parts[name] = data.decode()
+    # Node 24 strips TS types. Expose the two internal helpers without a
+    # project install. Pass a known repository instead of calling Git.
+    entry = directory / "compare.mts"
+    project, config = parts["scanner/project"], parts["config"]
+    entry.write_text("\n".join([
+        'import { readdir, readFile } from "node:fs/promises";',
+        'import { join, relative, dirname } from "node:path";',
+        *("\n".join(line for line in parts[name].splitlines() if not line.startswith("import "))
+          for name in ("scanner/parsers/dotenv", "scanner/parsers/workflow",
+                       "scanner/parsers/wrangler", "scanner/index")),
+        project[project.index("function buildTargets("):project.index("async function detectProjectName(")],
+        project[project.index("function collectDevVarsKeys("):],
+        config[config.index("export function fieldProviders("):config.index("export interface ProjectContext")],
+        config[config.index("export function mergeConfigs("):],
+        """const root = process.cwd();
+const targets = buildTargets(await scanWorkflows(root), await scanWrangler(root),
+    "demo/source", await scan(root));
+const existing = JSON.parse(await readFile("shipkey.json", "utf8"));
+console.log(JSON.stringify(mergeConfigs(existing, {targets}).targets));""",
+    ]))
+
+    def upstream(root):
+        result = subprocess.run([node, entry], cwd=root, env={}, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10, check=True)
+        return json.loads(result.stdout)
+    return upstream
+
+
+def targets(scan, root, active, draft, upstream):
+    # Use the same workflow and Wrangler inputs as the permission checks.
+    # Exercise both provider mappings without mixing environment variants.
+    (root / ".dev.vars").write_text("DEMO_API=private-test-value\nWORKER_KEY=op://demo/app/key\n")
+    (root / ".dev.vars.example").write_text("NOT_FOR_WORKER=\n")
+    github = ["CLOUDFLARE_TOKEN", "OPENAI_DEMO", "STRIPE_SAMPLE"]
+    worker = ["DEMO_API", "WORKER_KEY"]
+    for mode in ("fresh", "append", "aliases"):
+        prior, expected = {}, {}
+        summary = {}
+        for kind, dest, keys in (("github", "demo/source", github), ("cloudflare", "demo", worker)):
+            if mode == "append":
+                prior[kind] = {dest: ["FIELD", keys[0]]}
+            if mode == "aliases":
+                prior[kind] = {dest: {keys[0]: "FIELD"}}
+            expected[kind] = {dest: ({"fresh": keys, "append": ["FIELD", *keys],
+                                      "aliases": {keys[0]: "FIELD"}}[mode])}
+            summary[kind] = {
+                "detected": len(keys), "aliasMapPreserved": mode == "aliases",
+                "added": {"fresh": len(keys), "append": len(keys)-1, "aliases": 0}[mode],
+                "unmapped": len(keys)-1 if mode == "aliases" else 0,
+            }
+        prior.setdefault("github", {})["demo/unrelated"] = ["FIELD"]
+        expected["github"]["demo/unrelated"] = ["FIELD"]
+        config = dict(CURRENT, targets=prior, providers={"Manual": {"fields": ["FIELD", "OPENAI_DEMO"]}})
+        active.write_text(json.dumps(config))
+        original = active.read_bytes()
+        draft.unlink()
+        if upstream:
+            assert upstream(root) == expected
+        counts = scan("--draft", "demo", "--github", "demo/source", "--worker", "demo")
+        assert counts == {"draftCreated": True, "activeConfigChanged": False, "targetReview": summary}
+        assert active.read_bytes() == original and stat.S_IMODE(draft.stat().st_mode) == 0o600
+        data = draft.read_bytes()
+        assert b"private-test-value" not in data and b"op://" not in data
+        assert json.loads(data)["targets"] == expected
+
+
+def check(helper, root, extension, command, upstream):
     def scan(*args, success=True):
         result = subprocess.run(
             [helper, "scan", "--project", *args], cwd=root, env={},
@@ -104,17 +193,21 @@ def check(helper, root, extension, command):
     assert {k: {h["permission"] for h in p["permissions"]}
             for k, p in providers.items() if "permissions" in p} == expected
     assert b"op://" not in data
+    targets(scan, root, active, draft, upstream)
     return set.union(*expected.values())
 
 
 if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 2:
-        sys.exit("Run python3 -I checks/shipkey-project.py /absolute/path/to/devkey")
+    if not __debug__ or len(sys.argv) not in (2, 3):
+        sys.exit("Run python3 -I checks/shipkey-project.py /absolute/path/to/devkey [SHIPKEY_CHECKOUT]")
     helper = Path(sys.argv[1]).resolve(strict=True)
     permissions = set()
-    for extension in ("toml", "json", "jsonc"):
-        for command in COMMANDS:
-            with TemporaryDirectory() as path:
-                permissions.update(check(helper, Path(path), extension, command))
+    with TemporaryDirectory() as harness:
+        upstream = reference(Path(sys.argv[2]), Path(harness)) if len(sys.argv) == 3 else None
+        for extension in ("toml", "json", "jsonc"):
+            for command in COMMANDS:
+                with TemporaryDirectory() as path:
+                    permissions.update(check(helper, Path(path), extension, command, upstream))
     assert len(permissions) == 21
     print("Verified 24 synthetic ShipKey project baselines, 21 permission names and private draft preservation.")
+    print("Verified 72 GitHub and Worker draft mappings against", PIN if upstream else "fixed fixtures")

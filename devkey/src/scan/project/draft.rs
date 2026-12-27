@@ -120,7 +120,7 @@ fn merge(p: &Project, name: &str, mut v: Value) -> Result<Value> {
     Ok(v)
 }
 
-fn prepare(p: &Project, name: &str) -> Result<()> {
+fn prepare(p: &Project, name: &str) -> Result<Value> {
     ensure!(
         valid_name(name) && fs::metadata(".")?.mode() & 0o022 == 0,
         ERROR
@@ -132,17 +132,17 @@ fn prepare(p: &Project, name: &str) -> Result<()> {
         }
         Err(_) => bail!(ERROR),
     };
-    let v = merge(p, name, config)?;
+    let mut v = merge(p, name, config)?;
+    let mut report = json!({"draftCreated":true,"activeConfigChanged":false});
+    p.targets.merge(&mut v, &mut report)?;
     let mut buf = Zeroizing::new(serde_json::to_vec_pretty(&v)?);
     buf.push(b'\n');
-    publish_private(OUTPUT, &buf)
+    publish_private(OUTPUT, &buf)?;
+    Ok(report)
 }
 
 pub(super) fn publish(p: &Project, name: &str) -> Result<()> {
-    prepare(p, name).map_err(|_| anyhow::anyhow!(ERROR))?;
-    println!(
-        "{}",
-        json!({"draftCreated":true,"activeConfigChanged":false})
-    );
+    let report = prepare(p, name).map_err(|_| anyhow::anyhow!(ERROR))?;
+    println!("{report}");
     Ok(())
 }

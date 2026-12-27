@@ -840,6 +840,11 @@ PYTHON
   grep -Fxq 'test git_exposure_matches_real_tracked_ignored_and_visible_files_without_paths ... ok' "$work/tests.log"
   grep -Fxq 'test git_inventory_rejects_truncation_ambiguity_and_unreported_files ... ok' "$work/tests.log"
   python3 -I checks/git-exposure.py "$CARGO_TARGET_DIR/debug/devkey"
+  for check in git_draft_targets_keep_workflow_and_worker_sources_separate_and_feed_vault_review \
+      git_draft_targets_reject_ambiguous_mappings_and_wrong_environments \
+      git_draft_origin_is_bounded_credential_free_and_never_disclosed; do
+    grep -Fxq "test $check ... ok" "$work/tests.log"
+  done
   python3 -I checks/shipkey-project.py "$CARGO_TARGET_DIR/debug/devkey"
   for check in onepassword_references_match_shipkey_and_never_read_environment_files \
       bitwarden_preserves_item_and_custom_field_identity_with_no_inline_secret \

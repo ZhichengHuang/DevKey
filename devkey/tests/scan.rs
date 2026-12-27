@@ -588,3 +588,190 @@ fn scanner_accepts_spaced_vault_and_item_titles_from_private_selection() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["files"][0]["rows"][0]["kind"], "referenceLike");
 }
+
+fn target_project() -> Project {
+    let p = Project::new();
+    fs::create_dir_all(p.0.join(".github/workflows")).unwrap();
+    fs::write(
+        p.0.join(".github/workflows/build.yml"),
+        r#"env:
+  token: ${{ secrets.GITHUB_TOKEN }}
+  infra: ${{ secrets.DEPLOY_CANARY }}
+  other: ${{ secrets['BUILD_CANARY'] || secrets.DEPLOY_CANARY }}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        p.0.join("wrangler.jsonc"),
+        r#"{
+        // A nested environment must not override the root.
+        "name":"demo", "env":{"prod":{"name":"another"}},
+    }"#,
+    )
+    .unwrap();
+    fs::write(p.0.join(".dev.vars"), "SECRET_CANARY=literal-canary\n").unwrap();
+    fs::write(p.0.join(".dev.vars.prod"), "PROD_CANARY=\n").unwrap();
+    fs::write(p.0.join(".dev.vars.example"), "TEMPLATE_CANARY=\n").unwrap();
+    fs::create_dir(p.0.join("child")).unwrap();
+    fs::write(p.0.join("child/.dev.vars"), "OTHER_CANARY=\n").unwrap();
+    fs::write(p.0.join("child/wrangler.toml"), "name = 'another'").unwrap();
+    p
+}
+
+const TARGETS: &[&str] = &[
+    "--project",
+    "--draft",
+    "demo",
+    "--github",
+    "user/repository",
+    "--worker",
+    "demo",
+];
+
+#[test]
+fn git_draft_targets_keep_workflow_and_worker_sources_separate_and_feed_vault_review() {
+    let p = target_project();
+    let draft = p.0.join("shipkey.draft.json");
+    let output = p.run(TARGETS);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({
+            "draftCreated":true, "activeConfigChanged":false, "targetReview":{
+                "github":{"detected":2,"added":2,"unmapped":0,"aliasMapPreserved":false},
+                "cloudflare":{"detected":1,"added":1,"unmapped":0,"aliasMapPreserved":false}
+            }
+        })
+    );
+    let data = fs::read_to_string(&draft).unwrap();
+    assert!(!data.contains("literal-canary") && !data.contains("GITHUB_TOKEN"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&data).unwrap()["targets"],
+        json!({
+            "github":{"user/repository":["BUILD_CANARY","DEPLOY_CANARY"]},
+            "cloudflare":{"demo":["SECRET_CANARY"]}
+        })
+    );
+    assert_eq!(
+        fs::metadata(&draft).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    p.fail(TARGETS);
+    assert_eq!(fs::read_to_string(&draft).unwrap(), data);
+    assert!(!p.0.join("shipkey.json").exists());
+    fs::rename(draft, p.0.join("shipkey.json")).unwrap();
+    for (kind, dest, count) in [("github", "user/repository", 2), ("cloudflare", "demo", 1)] {
+        let result = Command::new(helper())
+            .env_clear()
+            .current_dir(&p.0)
+            .args(["vault", "target", "dev", kind, dest])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let review: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(review["requiredNames"], count);
+        assert_eq!(review["changed"], false);
+    }
+}
+
+#[test]
+fn git_draft_targets_reject_ambiguous_mappings_and_wrong_environments() {
+    let p = target_project();
+    let draft = p.0.join("shipkey.draft.json");
+    for repo in ["User/repository", "user/repository"] {
+        let config = json!({"project":"demo","vault":"test","targets":{"github":{(repo):["deploy_canary"]}}});
+        fs::write(p.0.join("shipkey.json"), config.to_string()).unwrap();
+        p.fail(TARGETS);
+    }
+    fs::remove_file(p.0.join("shipkey.json")).unwrap();
+    for args in [
+        &["--worker", "another"][..],
+        &["--github", "user/repo.git"],
+        &["--github", "CANARY/a/b"],
+        &["--worker", "demo", "--worker", "demo"],
+        &["--github", "user/repo", "--github", "user/other"],
+    ] {
+        p.fail(&[&["--project", "--draft", "demo"][..], args].concat());
+    }
+    fs::write(p.0.join(".env"), "deploy_canary=\n").unwrap();
+    p.fail(TARGETS);
+    fs::remove_file(p.0.join(".env")).unwrap();
+    let wrangler = p.0.join("wrangler.toml");
+    fs::write(&wrangler, "name='demo'").unwrap();
+    p.fail(TARGETS);
+    fs::remove_file(wrangler).unwrap();
+    for text in [
+        r#"{"name":"another","na\u006de":"demo"}"#,
+        r#"{"env":{"prod":{"name":"demo"}}}"#,
+        r#"{"name":"demo","pages_build_output_dir":"out"}"#,
+        r#"{"name":"demo","vars":{"SECRET_CANARY":"ordinary"}}"#,
+    ] {
+        fs::write(p.0.join("wrangler.jsonc"), text).unwrap();
+        p.fail(TARGETS);
+    }
+    fs::remove_file(p.0.join("wrangler.jsonc")).unwrap();
+    p.fail(TARGETS);
+    fs::write(p.0.join("wrangler.json"), r#"{"name":"demo"}"#).unwrap();
+    fs::remove_file(p.0.join(".dev.vars")).unwrap();
+    p.fail(TARGETS);
+    assert!(!draft.exists());
+}
+
+#[test]
+fn git_draft_origin_is_bounded_credential_free_and_never_disclosed() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let p = target_project();
+    let draft = p.0.join("shipkey.draft.json");
+    let run = |raw: &str| {
+        let mut child = Command::new(helper())
+            .env_clear()
+            .current_dir(&p.0)
+            .args(["scan", "--project", "--draft", "demo", "--github-origin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(raw.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("CANARY"));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("CANARY"));
+        out
+    };
+    for url in [
+        "https://CANARY@github.com/owner/repo",
+        "https://github.com.evil.invalid/owner/repo",
+        "https://github.com/user/repo?CANARY",
+        "git@github.com:owner/repo\nhttps://github.com/user/project",
+        "ssh://git@github.com/owner/repo/other",
+        "git@github.com:owner/repo.git.git",
+        "https://github.com/../CANARY",
+        &"a".repeat(514),
+    ] {
+        let out = run(url);
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(!draft.exists());
+    }
+    for url in [
+        "git@github.com:owner/CANARY.git\n",
+        "ssh://git@github.com/owner/CANARY.git/\r\n",
+        "https://github.com/owner/CANARY",
+    ] {
+        assert!(run(url).status.success());
+        let config: Value = serde_json::from_slice(&fs::read(&draft).unwrap()).unwrap();
+        assert_eq!(
+            config["targets"],
+            json!({"github":{"owner/CANARY":["BUILD_CANARY","DEPLOY_CANARY"]}})
+        );
+        fs::remove_file(&draft).unwrap();
+    }
+}

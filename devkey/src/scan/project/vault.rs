@@ -7,7 +7,7 @@ use serde_json::json;
 use std::io::IsTerminal;
 
 mod bw;
-mod destination;
+pub(super) mod destination;
 mod envrc;
 mod exchange;
 #[cfg(any(test, target_os = "macos"))]

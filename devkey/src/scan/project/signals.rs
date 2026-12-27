@@ -45,16 +45,17 @@ impl Project {
         Ok(())
     }
 
-    pub(super) fn wrangler(&mut self, name: &str, text: &str) -> Result<()> {
+    pub(super) fn wrangler(&mut self, name: &str, text: &str, root: bool) -> Result<()> {
+        let selected = root && self.targets.worker.is_some();
         let (v, source): (Value, Label) = match name {
             "wrangler.toml" => (toml::from_str(text).ok().context(INVALID)?, "wrangler.toml"),
-            "wrangler.jsonc" => (jsonc(text)?, "wrangler.jsonc"),
-            _ => (
-                serde_json::from_str(text).ok().context(INVALID)?,
-                "wrangler.json",
-            ),
+            "wrangler.jsonc" => (jsonc(text, selected)?, "wrangler.jsonc"),
+            _ => (parse_json(text.as_bytes(), selected)?, "wrangler.json"),
         };
         let top = v.as_object().context(INVALID)?;
+        if selected {
+            self.targets.check_worker(&v)?;
+        }
         self.hint(CF, SCRIPT, source);
         let mut sections = vec![top];
         if let Some(env) = top.get("env") {
@@ -218,6 +219,9 @@ impl Project {
                 continue;
             }
             if let Some(fields) = self.draft_fields.as_mut() {
+                if self.targets.github.is_some() {
+                    self.targets.secrets.insert(name.to_owned());
+                }
                 fields.insert(name.to_string());
             }
             let label = providers::guess(name);
@@ -229,7 +233,7 @@ impl Project {
 
 // Whitespace substitution keeps tokens separated. Preserve URLs, escaped
 // quotes and comment markers in strings. Reject unterminated block comments.
-fn jsonc(text: &str) -> Result<Value> {
+fn jsonc(text: &str, unique: bool) -> Result<Value> {
     let mut bytes = Zeroizing::new(text.as_bytes().to_vec());
     let mut i = 0;
     let mut comma = None;
@@ -287,5 +291,13 @@ fn jsonc(text: &str) -> Result<Value> {
             }
         }
     }
-    serde_json::from_slice(&bytes).ok().context(INVALID)
+    parse_json(&bytes, unique)
+}
+
+fn parse_json(bytes: &[u8], unique: bool) -> Result<Value> {
+    if unique {
+        draft::unique_json(bytes)
+    } else {
+        serde_json::from_slice(bytes).ok().context(INVALID)
+    }
 }

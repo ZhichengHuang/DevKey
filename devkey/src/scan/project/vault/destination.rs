@@ -15,13 +15,13 @@ const MAPPING: &str = "Check the selected target in shipkey.json. Use an exact d
 const INPUT: &str = "Expected a bounded JSON name list from gh secret list --json name or wrangler secret list --format json. Do not supply values.";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Target {
+pub(in crate::scan::project) enum Target {
     GitHub,
     Worker,
 }
 
 impl Target {
-    fn select(kind: &str, dest: &str) -> Result<Self> {
+    pub(in crate::scan::project) fn select(kind: &str, dest: &str) -> Result<Self> {
         match kind {
             "github" => {
                 let (owner, repo) = dest.split_once('/').context(MAPPING)?;
@@ -55,7 +55,7 @@ impl Target {
             _ => bail!(MAPPING),
         }
     }
-    fn normalize(self, name: &str) -> Result<String> {
+    pub(in crate::scan::project) fn normalize(self, name: &str) -> Result<String> {
         ensure!(field_name(name), MAPPING);
         if self == Self::GitHub {
             let key = name.to_ascii_uppercase();

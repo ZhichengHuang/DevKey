@@ -93,12 +93,34 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 "$helper" scan --project --draft demo
 ```
 
-命令在当前目录新建权限为 0600 的 **shipkey.draft.json**，不会替换已有文件或链接。请在本机私下检查草稿，避免将其提交到仓库。与普通报告不同，草稿会包含变量名和原配置中已有的自定义内容。新发现的环境变量只写字段名，原值和 op:// 地址不从环境文件复制。终端成功时只显示 draftCreated 和 activeConfigChanged。
+命令在当前目录新建权限为 0600 的 **shipkey.draft.json**，不会替换已有文件或链接。请在本机私下检查草稿，避免将其提交到仓库。与普通报告不同，草稿会包含变量名和原配置中已有的自定义内容。新发现的环境变量只写字段名，原值和 op:// 地址不从环境文件复制。未选择部署目标时，终端成功后只显示 draftCreated 和 activeConfigChanged。
 
 - 没有 shipkey.json 时使用指定项目名和默认 vault 值 shipkey。
-- 已有 shipkey.json 时，参数必须匹配其中的 project。已有字段即使移动到了其他服务商也保留原归属。已有的 vault、backend、服务商权限、targets、自定义字段和 rotation 保留。新发现的字段按推断的服务商追加。草稿不会自动推断远程收件方。发布前需分别复核目标、字段与权限，特别是普通配置和命名相似的变量。
+- 已有 shipkey.json 时，参数必须匹配其中的 project。已有字段即使移动到了其他服务商也保留原归属。已有的 vault、backend、服务商权限、targets、自定义字段和 rotation 保留。新发现的字段按推断的服务商追加。默认不推断远程收件方。发布前需分别复核目标、字段与权限，特别是普通配置和命名相似的变量。
 - 发现重复的环境定义、无法解析的工作流引用、重复 JSON 键、文件不安全或已有草稿时拒绝写入。原配置和输出大小均限制为 128 KiB。草稿允许从含 literal 的文件提取字段名，不接受 --check。命令不会启用草稿、连接密钥库、同步、部署或改写原有环境文件。
 - 重新生成时，请先把检查过的旧草稿移到安全位置。不要直接将草稿当作经审查的权限清单。
+
+### 在草稿中推断部署目标
+
+例如你在同一个项目中用 GitHub Actions 部署 Worker，希望把工作流密钥和 Worker 运行时密钥分开。先用 `scan --project` 检查范围，然后选下面一条命令。示例中的项目名、GitHub 仓库和 Worker 名需要替换。可单独使用一种目标。两种一起用时，先写 GitHub 参数。
+
+```sh
+"$helper" scan --project --draft demo --github owner/repository
+"$helper" scan --project --draft demo --worker demo-worker
+"$helper" scan --project --draft demo --github owner/repository --worker demo-worker
+```
+
+- **GitHub**　从根目录 `.github/workflows` 中可静态识别的 `secrets.NAME` 和 `secrets['NAME']` 收集字段。排除 GitHub 提供的 `GITHUB_*`。同一字段多次引用只计一次。工作流不能证明名称属于仓库、组织或部署环境。请在采用草稿前自行确认作用范围，尤其是使用 environment 的作业。
+- **Cloudflare**　根目录需要恰好一份支持的 Wrangler 配置，顶层 name 必须与参数完全相同。只用根目录 `.dev.vars` 中的名称。不会把子目录、模板、`.dev.vars.prod`、普通 `.env` 的字段追加到 Worker。它们仍可能进入 providers 清单。检测到 Pages 配置、顶层 vars 与候选名称冲突或找不到字段时停止。请另行检查其他资源绑定、实际部署参数和账户。普通配置也可能出现在 `.dev.vars` 中。
+- **已有目标**　数组保留原顺序，按名称排序追加尚未配置的字段。手工编写的别名对象完整保留，不会增加映射或替换来源。无关目标保持原样。目标模式最多接受 1024 个项目字段。配置含重复归属、仅大小写不同的字段、GitHub 仓库大小写冲突或目标不明确时，请先核对原配置。任一选定目标失败都不产生草稿。
+
+**从 origin 识别 GitHub 仓库**　也可将 `--github owner/repository` 换为 `--github-origin`，通过标准输入提供一个无凭据的远程地址，最多 512 字节。支持 `https://github.com/owner/repository.git`、`git@github.com:owner/repository.git` 和 `ssh://git@github.com/owner/repository.git`，末尾可省略 .git。只在已核实 Git 程序、配置和远程地址的可信仓库中使用以下管道。若地址中有用户名、令牌或查询参数，请改用上面的仓库名。DevKey 不执行 Git，也不核实仓库的所有权。
+
+```sh
+git remote get-url origin | "$helper" scan --project --draft demo --github-origin
+```
+
+**查看结果**　成功时，终端的 targetReview 按服务分别列出 detected（本次识别）、added（新追加）、aliasMapPreserved（已有别名表）和 unmapped（别名表未覆盖的名称数）。例如识别 3 个，手写映射中只有 1 个，则 added 为 0，unmapped 为 2。请在私有编辑器中查看 shipkey.draft.json，逐项核对 targets、别名和来源。命令不会读取远程名称、执行部署或将字段值写入草稿。人工审核并采用配置后，可用 [vault target](destinations.md) 继续离线核对。
 
 ## 读懂报告
 
@@ -128,7 +150,7 @@ cargo test --manifest-path devkey/Cargo.toml --locked --test scan
 cargo test --manifest-path devkey/Cargo.toml --locked --bin devkey scan::
 ```
 
-项目模式参考 [ShipKey 项目扫描](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/scanner)。草稿合并参考 [ShipKey mergeConfigs](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/config.ts)，保留已有权限提示，未实现目标自动推断、密钥库迁移、同步和回滚。当前命令不能验证引用可读取或替换应用运行时的环境变量。不要因为扫描成功就删除原有配置。
+项目模式参考 [ShipKey 项目扫描](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/scanner)。草稿合并参考 [ShipKey mergeConfigs](https://github.com/chekusu/shipkey/blob/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac/src/config.ts)，保留已有权限提示。扫描命令不会迁移密钥库、同步或回滚。当前命令不能验证引用可读取或替换应用运行时的环境变量。不要因为扫描成功就删除原有配置。
 
 ### 对照 ShipKey 的项目样本
 
@@ -141,4 +163,12 @@ python3 -I checks/shipkey-project.py "${CARGO_TARGET_DIR:-devkey/target}/debug/d
 
 [复测程序](../checks/shipkey-project.py)记录了 ShipKey 5f0f7d6 的预期结果。生成基准时，用上游的 scanWorkflows、scanWrangler、scanPackageJsons、parseDotenv、groupByProvider、inferPermissions 和 mergeConfigs 处理同一批虚构输入。三个配置格式分别搭配八条命令，共 24 组。对照六个字段的归属、21 种权限名称的集合，以及原有的目标、轮换规则、密钥库、后端和自定义字段。复测另行检查每条命令的来源、草稿权限和重复生成拒绝。
 
-对照忽略提示的排列顺序、相同权限的多次出现、服务商指南和网址。上游可按权限名称去重，项目报告保留不同来源。上述输入从已有配置保留部署目标，不测试新目标推断、密钥库可用性或云端权限是否实际生效。
+对照忽略提示的排列顺序、相同权限的多次出现、服务商指南和网址。上游可按权限名称去重，项目报告保留不同来源。这 24 组基准只检查原有目标。测试不验证密钥库可用性或云端权限。
+
+另对照 [ShipKey 5d4e805 的 buildTargets](https://github.com/chekusu/shipkey/blob/5d4e8054c4bb3d16a0e588d61c81d75d4acb7e45/src/scanner/project.ts) 与 mergeConfigs。在以上 24 组样本上分别测试新建、追加、手写别名三种配置，共 72 组。默认使用固定预期值。若本机有该版本的可信 ShipKey 源码和 Node.js 24，可运行下列命令。脚本先核对六份上游文件的摘要，再在临时目录调用对应解析和合并函数，传入固定仓库名，不运行 Git 或上游安装脚本。
+
+```sh
+python3 -I checks/shipkey-project.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey" /path/to/shipkey
+```
+
+这些样本的字段在输入中已按名称排列。DevKey 只为一个明确指定的根 Worker 生成目标，排序及多环境文件选择与上游可能不同。另用 Rust 测试拒绝带凭据的 origin、混淆的目标和跨环境合并，检查草稿能交给 vault target。
