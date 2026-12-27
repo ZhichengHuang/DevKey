@@ -181,6 +181,7 @@ fn network_proposals_are_exact_and_single_use() {
         reported_code: None,
         network_rounds: false,
         network_receipt: false,
+        network_baseline: false,
         restart_receipt: false,
         reason_revision: 0,
         scope: Scope {
@@ -428,6 +429,7 @@ fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
         reported_code: None,
         network_rounds: false,
         network_receipt: false,
+        network_baseline: false,
         restart_receipt: false,
         reason_revision: 0,
         scope: Scope {
@@ -647,6 +649,7 @@ pub(super) mod reader {
         } else {
             input.starts_with(b"devkey.inbox.v1\n")
                 || input.starts_with(b"devkey.receipt.v1\n")
+                || input.starts_with(b"devkey.network-baseline.v1\n")
                 || input.starts_with(b"devkey.network-receipt.v1\n")
                 || input.starts_with(b"devkey.restart-receipt.v1\n")
         });
@@ -795,6 +798,7 @@ pub(super) mod reader {
                     | "revoke"
                     | receipt::QUERY
                     | receipt::RESTART_QUERY
+                    | receipt::BASELINE_QUERY
                     | receipt::NETWORK_QUERY
                     | devkey_protocol::NETWORK_ROUNDS
                     | devkey_protocol::alerts::ACTION
@@ -808,7 +812,10 @@ pub(super) mod reader {
             nonces.push(p.id.clone());
             let is_readback = matches!(
                 p.action.as_str(),
-                receipt::QUERY | receipt::NETWORK_QUERY | receipt::RESTART_QUERY
+                receipt::QUERY
+                    | receipt::BASELINE_QUERY
+                    | receipt::NETWORK_QUERY
+                    | receipt::RESTART_QUERY
             );
             let response = if p.action == devkey_protocol::alerts::LOCK_ACTION {
                 assert_eq!(hint, Some("absent"));
@@ -1590,8 +1597,16 @@ pub(super) mod reader {
         ))
         .unwrap();
         assert_eq!(transport.requests().len(), 4);
+        app.press("最近决定 · 1").unwrap();
+        let check = format!("只读复查网络设置 · {code} · network.vpn\n申请 {id}");
+        app.wait_for(&check).unwrap();
+        app.press(&check).unwrap();
+        app.wait_for(&proof("会话任务已结束","当时已核实恢复。当前连接请在 Mac 核查。\n本次复查 · 模拟目标符合初始状态。未检查系统网络。")).unwrap();
+        assert_eq!(transport.requests().len(), 5);
         let lock = server.lock().unwrap();
         assert_eq!(lock.0.snapshot()["grants"], json!([]));
+        assert_ne!(lock.1[3], lock.1[4]);
+        assert_eq!(lock.1[3].split(':').nth(2), lock.1[4].split(':').nth(2));
         assert_ne!(lock.1[2], lock.1[3]);
         assert_eq!(lock.1[2].split(':').nth(2), lock.1[3].split(':').nth(2));
         std::fs::remove_dir(&dir)?;
@@ -2228,6 +2243,7 @@ fn cloud_catalog_phone_signs_only_the_reviewed_gateway_and_deadline() -> Result<
         reported_code: None,
         network_rounds: false,
         network_receipt: false,
+        network_baseline: false,
         restart_receipt: false,
         reason_revision: 0,
         scope: Scope {

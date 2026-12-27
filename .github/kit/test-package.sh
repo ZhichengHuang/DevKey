@@ -524,6 +524,7 @@ PYTHON
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   for check in network_evidence_is_domain_separated_bounded_and_read_only \
+      phone_baseline_is_fresh_scoped_rate_limited_and_never_restores \
       local_network_recovery_requires_matching_history_and_current_baseline \
       recovery_check::tests::recovery_mcp_accepts_only_an_exact_round_and_filters_peer_failures \
       recovery_check::tests::recovery_pipe_is_bounded_private_and_never_drops_a_partial_round \

@@ -5432,3 +5432,54 @@ fn observed_baseline_survives_marker_failure_before_cleanup_and_repair() {
         assert!(!journal.exists());
     }
 }
+
+#[test]
+fn phone_baseline_is_fresh_scoped_rate_limited_and_never_restores() {
+    use devkey_protocol::receipt;
+    for (on, error, expected) in [
+        (false, false, "ready"),
+        (true, false, "alreadyActive"),
+        (true, true, "unknown"),
+    ] {
+        let dir = Temp::new();
+        let driver = Driver::default();
+        let (mut m, s, t) = round_task(&dir, &driver, Fake::default());
+        let digest = receipt::digest(&sign(&s, "network-rounds"));
+        let query = |at| {
+            let id = format!("{at}:{}:{digest}", random());
+            let sig: Signature = key(1).sign(receipt::baseline_message(&s.mac, &id).as_bytes());
+            Phone {
+                action: receipt::BASELINE_QUERY.into(),
+                id,
+                signature: B64.encode(sig.to_der()),
+            }
+        };
+        let args = json!({"id":s.id,"callId":"test"});
+        m.local("a", "mac_perform", args.clone(), t).unwrap();
+        assert_eq!(m.phone(query(t), t).unwrap()["baseline"], "notChecked");
+        m.local("a", "mac_restore_network", args, t).unwrap();
+        assert_eq!(m.phone(query(t), t).unwrap()["baseline"], "notChecked");
+        m.finish("a");
+        driver.0.store(on, Ordering::SeqCst);
+        driver.1.store(error, Ordering::SeqCst);
+        let before = m.snapshot();
+        let mut forged = network_lookup(&s.mac, &digest, t);
+        forged.action = receipt::BASELINE_QUERY.into();
+        assert!(m.phone(forged, t).is_err());
+        let mut downgrade = query(t);
+        downgrade.action = receipt::NETWORK_QUERY.into();
+        assert!(m.phone(downgrade, t).is_err());
+        assert!(m.phone(query(t - 61), t).is_err());
+        let q = query(t);
+        let replay = serde_json::from_value(json!(q)).unwrap();
+        let observation = m.phone(q, t).unwrap();
+        assert!(m.phone(replay, t).is_err());
+        let proof = m.phone(network_lookup(&s.mac, &digest, t), t).unwrap();
+        assert_eq!(proof["progress"]["recovery"], "restored");
+        assert_eq!(observation, json!({"receipt":proof,"baseline":expected}));
+        assert_eq!(m.phone(query(t), t).unwrap()["baseline"], "cooldown");
+        assert!(m.phone(query(t + 600), t + 600).is_err());
+        assert_eq!(driver.0.load(Ordering::SeqCst), on);
+        assert_eq!(before, m.snapshot());
+    }
+}

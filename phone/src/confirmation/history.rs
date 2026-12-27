@@ -244,6 +244,18 @@ impl History {
             && self.entries.with(|e| e.trackable(prior, false))
     }
 
+    pub(crate) fn can_recheck(self, prior: &Last) -> bool {
+        prior.supports_baseline()
+            && self.entries.with(|e| {
+                e.records.iter().any(|r| {
+                    r.decision == *prior
+                        && !r.superseded
+                        && (!self.pending_only.get() || !r.received)
+                        && r.valid(crate::now(), nsh_core::time::now())
+                })
+            })
+    }
+
     pub(crate) fn contains(self, prior: &Last) -> bool {
         self.entries.with(|e| {
             e.records
@@ -352,7 +364,7 @@ impl History {
         status: Signal<String>,
         selected: impl Fn() -> Option<Site> + Copy + 'static,
         browse: impl Fn() + Copy + 'static,
-        verify: impl Fn(Last) + Copy + 'static,
+        verify: impl Fn(Last, &'static str) + Copy + 'static,
         track: impl Fn(Last) + Copy + 'static,
     ) -> impl IntoElement {
         let shortcut = move || {
@@ -366,7 +378,7 @@ impl History {
                         && !self.browsing()
                         && let Some(prior) = self.latest()
                     {
-                        verify(prior);
+                        verify(prior, devkey_protocol::receipt::QUERY);
                     }
                 })
                 .child(text(move || {
@@ -416,6 +428,8 @@ impl History {
                 let follow = r
                     .trackable(crate::now(), nsh_core::time::now())
                     .then(|| r.decision.clone());
+                let recheck =
+                    (!r.superseded && r.decision.supports_baseline()).then(|| r.decision.clone());
                 let decision = r.decision;
                 let focused = focus.is_some();
                 let matches_view = move |digest: &str| {
@@ -435,7 +449,7 @@ impl History {
                         .disabled(move || busy.get())
                         .on_press(move || {
                             if !busy.get() && matches_view(&decision.digest) {
-                                verify(decision.clone());
+                                verify(decision.clone(), devkey_protocol::receipt::QUERY);
                             }
                         })
                         .child(
@@ -445,6 +459,26 @@ impl History {
                                 .child(text(label)),
                         ),
                 );
+                if let Some(prior) = recheck {
+                    let label = format!("只读复查网络设置 · {}", prior.track_subject());
+                    list = list.child(
+                        button()
+                            .p_2()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(move || theme().input)
+                            .disabled(move || busy.get())
+                            .on_press(move || {
+                                if !busy.get()
+                                    && matches_view(&prior.digest)
+                                    && self.can_recheck(&prior)
+                                {
+                                    verify(prior.clone(), devkey_protocol::receipt::BASELINE_QUERY);
+                                }
+                            })
+                            .child(text(label)),
+                    );
+                }
                 if let Some(prior) = follow {
                     let label = format!("跟踪此申请的网络恢复 · {}", prior.track_subject());
                     list = list.child(
@@ -595,6 +629,7 @@ mod tests {
             operation: "network.vpn".into(),
             network: true,
             receipt_preview: Some(true),
+            network_baseline: true,
             restart_preview: None,
         }
     }

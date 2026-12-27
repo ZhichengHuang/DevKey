@@ -19,6 +19,7 @@ pub(super) struct Last {
     network: bool,
     // Present only if this verified network entry advertised the extension.
     receipt_preview: Option<bool>,
+    network_baseline: bool,
     restart_preview: Option<bool>,
 }
 
@@ -44,6 +45,7 @@ impl Last {
             .transpose()?;
         Ok(Self {
             receipt_preview,
+            network_baseline: entry.network_baseline,
             restart_preview: entry
                 .restart_receipt
                 .then_some(entry.scope.resource == "preview"),
@@ -58,13 +60,33 @@ impl Last {
     }
 
     pub fn query(&self, site: &Site, at: u64) -> Result<Phone> {
+        self.signed_read(site, at, false)
+    }
+
+    pub fn supports_baseline(&self) -> bool {
+        self.network_baseline
+            && self.receipt_preview.is_some()
+            && matches!(
+                self.action.as_str(),
+                "once" | devkey_protocol::NETWORK_ROUNDS | "revoke"
+            )
+    }
+
+    pub fn baseline_query(&self, site: &Site, at: u64) -> Result<Phone> {
+        ensure!(self.supports_baseline(), "baseline unavailable");
+        self.signed_read(site, at, true)
+    }
+
+    fn signed_read(&self, site: &Site, at: u64, baseline: bool) -> Result<Phone> {
         ensure!(site == &self.site && site.verified_mode(), "wrong site");
         let (mac, _) = site
             .code
             .split_once('.')
             .ok_or_else(|| anyhow::anyhow!("missing pin"))?;
         let id = format!("{at}:{}:{}", Uuid::new_v4(), self.digest);
-        let (action, text) = if self.receipt_preview.is_some() {
+        let (action, text) = if baseline {
+            (receipt::BASELINE_QUERY, receipt::baseline_message(mac, &id))
+        } else if self.receipt_preview.is_some() {
             (receipt::NETWORK_QUERY, receipt::network_message(mac, &id))
         } else if self.restart_preview.is_some() {
             (receipt::RESTART_QUERY, receipt::restart_message(mac, &id))
@@ -118,6 +140,35 @@ impl Last {
         self.report(body).map(|(text, _)| text)
     }
 
+    pub fn describe_baseline(&self, body: &str) -> Result<String> {
+        use receipt::Baseline::*;
+        let result: receipt::BaselineConfirmation = serde_json::from_str(body)?;
+        let r = result.receipt;
+        ensure!(
+            self.supports_baseline() && self.receipt_preview == Some(r.preview),
+            "wrong baseline mode"
+        );
+        ensure!(
+            r.can_recheck() == (result.baseline != NotChecked),
+            "inconsistent baseline"
+        );
+        let mut note = self
+            .checked_parts(r.decision, Some((r.preview, r.progress)), None)?
+            .note;
+        note.push_str("\n本次复查 · ");
+        note.push_str(match result.baseline {
+            NotChecked => "未读取设置。需先结束申请并确认恢复和审计，且 Mac 未停用。",
+            Ready if r.preview => "模拟目标符合初始状态。未检查系统网络。",
+            Ready => "读取时登记目标符合初始状态。实际流量仍需单独确认。",
+            AlreadyActive if r.preview => "模拟目标已启用。未检查系统网络。",
+            AlreadyActive => "读取时登记目标已启用，请在 Mac 核实。未更改设置。",
+            Unknown => "无法确认初始状态，请在 Mac 核实。",
+            Busy => "另有网络任务，请稍后复查。",
+            Cooldown => "未读取设置，请间隔 5 秒再试。",
+        });
+        Ok(note)
+    }
+
     // Only a fully verified network receipt can sustain another read.
     // A restored round may still have a live multi-round approval.
     pub fn report(&self, body: &str) -> Result<(String, bool)> {
@@ -144,6 +195,15 @@ impl Last {
                 None,
             )
         };
+        self.checked_parts(reply, progress, restart)
+    }
+
+    fn checked_parts(
+        &self,
+        reply: receipt::Confirmation,
+        progress: Option<(bool, receipt::Progress)>,
+        restart: Option<(bool, receipt::RestartProgress)>,
+    ) -> Result<Checked> {
         ensure!(
             self.site
                 .code

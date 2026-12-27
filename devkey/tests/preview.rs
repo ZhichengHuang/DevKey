@@ -385,6 +385,7 @@ fn codex_to_bridge_and_back() {
         let entry = post(addr, &inbox, 200)["grants"][0].clone();
         assert_eq!(entry["scope"], g["scope"]);
         assert_eq!(entry["networkReceipt"], true);
+        assert_eq!(entry["networkBaseline"], true);
         post(addr, &inbox, 403);
         post(
             addr,
@@ -508,6 +509,28 @@ fn codex_to_bridge_and_back() {
                 post(addr, &progress(), 200)["progress"]["recovery"],
                 "restored"
             );
+            if op == "network.vpn" {
+                use devkey_protocol::receipt;
+                let digest = receipt::digest(&serde_json::from_value(decision.clone()).unwrap());
+                let read = || {
+                    let id = format!("{}:{}:{digest}", now(), random());
+                    signed(
+                        &reader,
+                        receipt::BASELINE_QUERY,
+                        &id,
+                        &receipt::baseline_message(&s.mac, &id),
+                    )
+                };
+                let before = fs::read(home.0.join("audit.jsonl")).unwrap();
+                let request = read();
+                let observation = post(addr, &request, 200);
+                assert_eq!(
+                    observation,
+                    json!({"baseline":"ready","receipt":post(addr,&progress(),200)})
+                );
+                post(addr, &request, 403);
+                assert_eq!(fs::read(home.0.join("audit.jsonl")).unwrap(), before);
+            }
             let out = local_check(&s.check_code());
             assert!(out.status.success(), "{op}: {:?}", out.stderr);
             assert_eq!(

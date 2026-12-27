@@ -269,6 +269,7 @@ mod tests {
                 reported_code: None,
                 network_rounds: false,
                 network_receipt: false,
+                network_baseline: false,
                 restart_receipt: false,
                 reason_revision: 0,
                 state: "waiting".into(),
@@ -444,8 +445,13 @@ mod tests {
                     .describe(&decision.to_string())?
                     .contains("已核实恢复")
             );
+            entry.network_baseline = true;
+            assert!(!entry.matches_scope(&entry.scope.mac));
             entry.network_receipt = true;
-            let prior = Last::sent(site, &entry, &p)?;
+            let prior = Last::sent(site.clone(), &entry, &p)?;
+            entry.network_baseline = false;
+            let history_only = Last::sent(site, &entry, &p)?;
+            assert!(!history_only.supports_baseline());
             let body = json!({"decision":decision,"preview":preview,"progress":{"attempt":1,"recovery":"restored"}});
             let message = prior.describe(&body.to_string())?;
             assert!(message.contains(if preview {
@@ -456,6 +462,28 @@ mod tests {
             assert!(message.contains("当时已核实恢复"));
             assert!(prior.describe(&decision.to_string()).is_err());
             assert!(legacy.describe(&body.to_string()).is_err());
+            let check = |receipt: &serde_json::Value, baseline: &str| {
+                json!({"receipt":receipt,"baseline":baseline}).to_string()
+            };
+            let ready = check(&body, "ready");
+            assert!(prior.describe_baseline(&ready)?.contains(if preview {
+                "未检查系统网络"
+            } else {
+                "实际流量仍需单独确认"
+            }));
+            assert!(history_only.describe_baseline(&ready).is_err());
+            assert!(prior.describe(&ready).is_err());
+            assert!(prior.describe_baseline(&body.to_string()).is_err());
+            assert!(
+                prior
+                    .describe_baseline(&check(&body, "notChecked"))
+                    .is_err()
+            );
+            assert!(
+                prior
+                    .describe_baseline(&check(&body, "alreadyActive"))?
+                    .contains("已启用")
+            );
             for (field, value) in [
                 ("/preview", json!(!preview)),
                 ("/decision/state", json!("applied")),
@@ -474,9 +502,19 @@ mod tests {
                 let mut bad = body.clone();
                 *bad.pointer_mut(field).unwrap() = value;
                 assert!(prior.describe(&bad.to_string()).is_err(), "{field}");
+                assert!(
+                    prior.describe_baseline(&check(&bad, "ready")).is_err(),
+                    "{field}"
+                );
             }
             let mut failed = body.clone();
             failed["progress"]["recovery"] = json!("restoredWithoutLog");
+            assert!(prior.describe_baseline(&check(&failed, "ready")).is_err());
+            assert!(
+                prior
+                    .describe_baseline(&check(&failed, "notChecked"))?
+                    .contains("未读取设置")
+            );
             assert!(
                 prior
                     .describe(&failed.to_string())?

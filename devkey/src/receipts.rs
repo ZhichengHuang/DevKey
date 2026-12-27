@@ -28,7 +28,10 @@ struct Decision {
 }
 
 #[derive(Default)]
-pub(super) struct Recent(VecDeque<Decision>);
+pub(super) struct Recent {
+    entries: VecDeque<Decision>,
+    last_baseline: Option<Instant>,
+}
 
 // The local result table is capped at MAX_RESTART_USES. Derive the
 // summary from its distinct calls, including failures and lost audit writes.
@@ -44,7 +47,7 @@ fn restart_progress(g: &Grant) -> Option<receipt::RestartProgress> {
 impl Recent {
     pub fn update_restart(&mut self, g: &Grant) {
         if let Some(progress) = restart_progress(g) {
-            for item in &mut self.0 {
+            for item in &mut self.entries {
                 if item.id == g.scope.id && item.restart.is_some() {
                     item.restart = Some(progress);
                 }
@@ -53,7 +56,7 @@ impl Recent {
     }
 
     pub fn expire(&mut self, at: u64) {
-        self.0.retain(|item| {
+        self.entries.retain(|item| {
             at >= item.created && at - item.created < TTL && item.start.elapsed().as_secs() < TTL
         });
     }
@@ -69,16 +72,16 @@ impl Recent {
         // after its live roundCheck has already been cleared.
         let round_digest = grant.filter(|g| g.revoked_by_phone).and_then(|g| {
             let attempt = g.progress?.attempt;
-            self.0
+            self.entries
                 .iter()
                 .rev()
                 .find(|d| d.id == p.id && d.network.is_some_and(|old| old.attempt == attempt))
                 .and_then(|d| d.round_digest)
         });
-        if self.0.len() == CAPACITY {
-            self.0.pop_front();
+        if self.entries.len() == CAPACITY {
+            self.entries.pop_front();
         }
-        self.0.push_back(Decision {
+        self.entries.push_back(Decision {
             digest: receipt::digest(p),
             id: p.id.clone(),
             action: p.action.clone(),
@@ -101,7 +104,7 @@ impl Recent {
         // the association for that attempt. A failed later attempt with
         // no pin still invalidates the old one.
         let digest = new_pin.map(round_digest);
-        for item in &mut self.0 {
+        for item in &mut self.entries {
             if item.id == id
                 && let Some(old) = &mut item.network
             {
@@ -114,7 +117,7 @@ impl Recent {
     }
 
     pub fn finish(&mut self, g: &Grant) {
-        for item in &mut self.0 {
+        for item in &mut self.entries {
             if item.id == g.scope.id && item.terminal.is_none() {
                 item.terminal = Some(match g.state {
                     "active" | "applied" | "waiting" => "finished",
@@ -128,10 +131,10 @@ impl Recent {
 impl<H: Handler> Manager<H> {
     // Called only after verifying the domain-separated read and consuming
     // its nonce. A missing result gives no evidence about delivery.
-    pub(super) fn confirmation(&self, digest: &str, query: &str) -> Result<serde_json::Value> {
+    fn decision(&self, digest: &str) -> Result<(&Decision, Confirmation)> {
         let item = self
             .recent
-            .0
+            .entries
             .iter()
             .find(|item| item.digest == digest)
             .context("no confirmation")?;
@@ -149,6 +152,56 @@ impl<H: Handler> Manager<H> {
             recovery_required: self.recovery_required(),
             pause_saved: item.pause_saved,
         };
+        Ok((item, decision))
+    }
+
+    pub(super) fn baseline_confirmation(
+        &mut self,
+        digest: &str,
+        at: u64,
+    ) -> Result<serde_json::Value> {
+        use receipt::Baseline;
+        let (item, decision) = self.decision(digest)?;
+        let receipt = NetworkConfirmation {
+            decision,
+            preview: self.config.service == "preview",
+            progress: item.network.context("no network confirmation")?,
+        };
+        let baseline = if !receipt.can_recheck() {
+            Baseline::NotChecked
+        } else if self
+            .recent
+            .last_baseline
+            .is_some_and(|t| t.elapsed().as_secs() < 5)
+        {
+            Baseline::Cooldown
+        } else {
+            let target = item.local.as_ref().context("no network target")?.1.clone();
+            let status = self.network_readiness(&target);
+            // One shared cooldown across all decisions. Do not cache the result.
+            self.recent.last_baseline = Some(Instant::now());
+            self.recent.expire(self.handler.wall_time().max(at));
+            ensure!(
+                self.recent.entries.iter().any(|d| d.digest == digest),
+                "no confirmation"
+            );
+            match status {
+                Readiness::Ready => Baseline::Ready,
+                Readiness::AlreadyActive => Baseline::AlreadyActive,
+                Readiness::Busy => Baseline::Busy,
+                Readiness::Unknown | Readiness::RecoveryRequired | Readiness::Stopped => {
+                    Baseline::Unknown
+                }
+            }
+        };
+        Ok(serde_json::to_value(receipt::BaselineConfirmation {
+            receipt,
+            baseline,
+        })?)
+    }
+
+    pub(super) fn confirmation(&self, digest: &str, query: &str) -> Result<serde_json::Value> {
+        let (item, decision) = self.decision(digest)?;
         if query == receipt::RESTART_QUERY {
             return Ok(serde_json::to_value(receipt::RestartConfirmation {
                 decision,
@@ -190,14 +243,12 @@ fn round_digest(pin: &str) -> [u8; 32] {
 
 impl RecoveryCheck {
     pub fn confirmed(&self) -> bool {
-        matches!(
-            self.state.as_str(),
-            "finished" | "expired" | "revoked" | "spent"
-        ) && (1..=devkey_protocol::MAX_NETWORK_ROUNDS).contains(&self.progress.attempt)
-            && self.progress.recovery == receipt::Recovery::Restored
-            && self.readiness == Readiness::Ready
-            && !self.stopped
-            && !self.recovery_required
+        receipt::restored(
+            &self.state,
+            self.progress,
+            self.stopped,
+            self.recovery_required,
+        ) && self.readiness == Readiness::Ready
     }
 }
 
@@ -253,7 +304,7 @@ impl<H: Handler> Manager<H> {
         };
         let target = self
             .recent
-            .0
+            .entries
             .iter()
             .rev()
             .find(lookup)
@@ -266,7 +317,7 @@ impl<H: Handler> Manager<H> {
         self.recent.expire(self.handler.wall_time().max(at));
         let item = self
             .recent
-            .0
+            .entries
             .iter()
             .rev()
             .find(lookup)

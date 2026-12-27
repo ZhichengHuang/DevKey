@@ -256,12 +256,20 @@ DEVKEY_PAIRED_TEST=wake cargo test --locked --manifest-path devkey/Cargo.toml --
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager network_readback
+cargo test --locked --manifest-path devkey/Cargo.toml --test manager phone_baseline
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager network_evidence
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager recovery_retry_updates
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview codex_to_bridge_and_back
 cargo test --locked --manifest-path phone/Cargo.toml --lib encrypted_screen_confirms_simulated_recovery
 cargo test --locked --manifest-path phone/Cargo.toml --lib network_receipt_requires
 ```
+
+## 真机复查网络设置
+
+1. 在已配对的新版本上批准一次模拟 VPN。测试进行中从「最近决定」选择原申请的「只读复查网络设置」，确认显示未读取设置，原任务仍在。
+2. 断开原 Codex 连接，等模拟恢复完成。复查原记录，核对完整编号、终态、轮次及「未检查系统网络」。快速连续复查时应提示稍候。确认没有新审批或新增网络写入。
+3. 另做一次手机撤销，确认同一申请只有撤销条目可以复查。切换连接，确认不能从其他 Mac 的历史中查询。服务重启后复查旧记录应失败。
+4. 系统模式仅在[通过准入的隔离设备](system-network.md)上测试。任务结束后对照系统设置和历史回执。由设备所有人在不影响管理通道的条件下手动启用同一登记目标，再隔至少 5 秒复查。应保留历史恢复记录并报告读取时已启用。确认目标没有被自动关闭，再由本人恢复环境。切勿改变承载当前远程桌面或审批通道的网络。
 
 ## 真机检查恢复跟踪
 

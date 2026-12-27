@@ -231,7 +231,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test interrupted -- --no
 
 要提前结束某一项测试，可在 Mac 上[撤销单项申请](devices.md#在-mac-撤销单项申请)。这会取消所有剩余轮次。若只想结束当前轮并保留后续轮次，请由原 Codex 连接使用 mac_restore_network。
 
-在 iPhone 上[核对该申请的恢复记录](bridge.md#在手机核对网络恢复)，再到 Mac 检查当前状态。原 Codex 连接断开时，手机仍可在决定记录有效期内查询。如果 Mac 授权服务已重启，旧决定查询会失效。此时以本机核查为准。
+在 iPhone 上[核对该申请的恢复记录](bridge.md#在手机核对网络恢复)。任务结束且恢复与审计均已确认时，可[从手机只读复查指定目标](bridge.md#从手机复查网络设置)。实际流量与其他设置请在 Mac 检查。原 Codex 连接断开时，手机仍可在决定记录有效期内查询。如果 Mac 授权服务已重启，旧决定查询会失效。此时以本机核查为准。
 
 单次或多轮执行结果的审计写入失败时，服务会耗尽本次授权并尝试恢复。即使 mac_perform 返回 ok 为 true，只要 auditRecorded 为 false，就不能继续使用该网络设置。请在 Mac 核对实际状态，报告审计缺失。结束时用原申请编号取得结束回执，该回执无法补写执行时的审计事件。
 

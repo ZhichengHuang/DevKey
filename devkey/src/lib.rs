@@ -603,7 +603,10 @@ impl<H: Handler> Manager<H> {
         }
         let lookup = matches!(
             p.action.as_str(),
-            receipt::QUERY | receipt::NETWORK_QUERY | receipt::RESTART_QUERY
+            receipt::BASELINE_QUERY
+                | receipt::QUERY
+                | receipt::NETWORK_QUERY
+                | receipt::RESTART_QUERY
         );
         if p.action == "inbox" || lookup {
             let (ts, tail) = p.id.split_once(':').context("bad nonce")?;
@@ -627,7 +630,9 @@ impl<H: Handler> Manager<H> {
                     && self.nonces.len() < 1024,
                 "stale read"
             );
-            let text = if p.action == receipt::RESTART_QUERY {
+            let text = if p.action == receipt::BASELINE_QUERY {
+                receipt::baseline_message(&self.config.mac, &p.id)
+            } else if p.action == receipt::RESTART_QUERY {
                 receipt::restart_message(&self.config.mac, &p.id)
             } else if p.action == receipt::NETWORK_QUERY {
                 receipt::network_message(&self.config.mac, &p.id)
@@ -639,6 +644,9 @@ impl<H: Handler> Manager<H> {
             verify(&self.config.reader, &text, &p.signature)?;
             self.nonces.insert(p.id.clone(), at.saturating_add(125));
             return match query {
+                Some(digest) if p.action == receipt::BASELINE_QUERY => {
+                    self.baseline_confirmation(digest, at)
+                }
                 Some(digest) => self.confirmation(digest, &p.action),
                 None => {
                     let mut inbox = self.snapshot();
@@ -646,6 +654,7 @@ impl<H: Handler> Manager<H> {
                         for grant in grants {
                             if grant.get("networkRounds").is_some() {
                                 grant["networkReceipt"] = json!(true);
+                                grant["networkBaseline"] = json!(true);
                             } else if grant["scope"]["operation"] == "service.restart" {
                                 grant["restartReceipt"] = json!(true);
                             }

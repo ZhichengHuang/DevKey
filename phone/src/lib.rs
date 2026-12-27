@@ -144,6 +144,8 @@ struct Entry {
     network_rounds: bool,
     #[serde(default, rename = "networkReceipt")]
     network_receipt: bool,
+    #[serde(default, rename = "networkBaseline")]
+    network_baseline: bool,
     #[serde(default, rename = "restartReceipt")]
     restart_receipt: bool,
     #[serde(rename = "reasonRevision", default)]
@@ -157,6 +159,7 @@ impl Entry {
     fn matches_scope(&self, mac: &str) -> bool {
         valid_scope(&self.scope, mac)
             && (!self.restart_receipt || self.scope.operation == "service.restart")
+            && (!self.network_baseline || self.network_receipt)
             && (!self.network_receipt || self.scope.operation.starts_with("network."))
             && self.reason_revision <= devkey_protocol::MAX_REASON_REVISIONS
             && self
@@ -842,7 +845,9 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         {
             return;
         }
-        let read = matches!(action, "inbox" | receipt::QUERY);
+        let baseline = action == receipt::BASELINE_QUERY;
+        let querying = baseline || action == receipt::QUERY;
+        let read = action == "inbox" || querying;
         if lifecycle() != nsh_core::platform::Lifecycle::Active
             || busy.get()
             || unavailable
@@ -851,11 +856,14 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         {
             return;
         }
-        if (action == receipt::QUERY) != lookup.is_some() || (history.browsing() && !read) {
+        if querying != lookup.is_some()
+            || (baseline && !history.browsing())
+            || (history.browsing() && !read)
+        {
             return;
         }
         if let Some(prior) = &lookup
-            && !history.contains(prior)
+            && (!history.contains(prior) || (baseline && !history.can_recheck(prior)))
         {
             status.set("本机查询入口已过期，请在 Mac 核实。".into());
             return;
@@ -933,7 +941,13 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             let outcome = async {
                 let p = if let Some(prior) = &lookup {
                     ensure!(history.contains(prior), "expired decision");
-                    prior.query(&saved_site().context("no verified site")?, now())?
+                    let site = saved_site().context("no verified site")?;
+                    if baseline {
+                        ensure!(history.can_recheck(prior), "superseded decision");
+                        prior.baseline_query(&site, now())?
+                    } else {
+                        prior.query(&site, now())?
+                    }
                 } else {
                     if !read {
                         review.check(selected.as_ref().context("no selection")?)?;
@@ -953,7 +967,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 };
                 // Bound the transport after signing. A lost reply is ambiguous:
                 // never resend a decision or advance to a different request.
-                let limit = if action == "inbox" {
+                let limit = if baseline || action == "inbox" {
                     wait::READ_TIMEOUT
                 } else {
                     std::time::Duration::from_secs(45)
@@ -969,6 +983,14 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 }
                 if let Some(prior) = &lookup {
                     ensure!(history.contains(prior), "expired decision");
+                    if baseline {
+                        ensure!(
+                            history.can_recheck(prior)
+                                && lifecycle() == nsh_core::platform::Lifecycle::Active,
+                            "baseline no longer visible"
+                        );
+                        return prior.describe_baseline(&body);
+                    }
                     return prior.describe(&body);
                 }
                 if action == "inbox" {
@@ -1049,7 +1071,9 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             }
             busy.set(false);
             status.set(outcome.unwrap_or_else(|error| {
-                if from_list {
+                if baseline {
+                    "未能复查网络设置。请在 Mac 核对，无需重新审批。".into()
+                } else if from_list {
                     "未能核实所选决定。请在 Mac 核对原申请，勿重复提交。".into()
                 } else if action == receipt::QUERY {
                     "未能核实上次决定。记录可能已过期、服务重启或连接中断。请在 Mac 核实，勿重复提交。".into()
@@ -1716,7 +1740,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                         rows.set(vec![]);
                                         status.set("按核对码、决定和完整编号选择记录。".into());
                                     },
-                                    move |prior| run(receipt::QUERY, Some(prior), None),
+                                    move |prior, kind| run(kind, Some(prior), None),
                                     start_tracking,
                                 )
                             },

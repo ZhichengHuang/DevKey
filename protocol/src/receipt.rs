@@ -91,3 +91,45 @@ pub struct RestartConfirmation {
     pub preview: bool,
     pub progress: RestartProgress,
 }
+
+// An explicit read of the original network target. Ordinary receipts, batch
+// reads and tracking never request this observation.
+pub const BASELINE_QUERY: &str = "network-baseline";
+
+pub fn baseline_message(mac: &str, query_id: &str) -> String {
+    format!("devkey.network-baseline.v1\n{mac}\n{query_id}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Baseline {
+    NotChecked,
+    Ready,
+    AlreadyActive,
+    Unknown,
+    Busy,
+    Cooldown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BaselineConfirmation {
+    pub receipt: NetworkConfirmation,
+    pub baseline: Baseline,
+}
+
+pub fn restored(state: &str, progress: Progress, stopped: bool, recovery_required: bool) -> bool {
+    matches!(state, "finished" | "expired" | "revoked" | "spent")
+        && (1..=crate::MAX_NETWORK_ROUNDS).contains(&progress.attempt)
+        && progress.recovery == Recovery::Restored
+        && !stopped
+        && !recovery_required
+}
+
+impl NetworkConfirmation {
+    pub fn can_recheck(&self) -> bool {
+        let d = &self.decision;
+        matches!(d.action.as_str(), "once" | crate::NETWORK_ROUNDS | "revoke")
+            && restored(&d.state, self.progress, d.stopped, d.recovery_required)
+    }
+}
