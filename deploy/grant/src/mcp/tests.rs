@@ -677,6 +677,26 @@ fn gateway_probe_requires_latest_local_snapshot_and_spends_every_attempt() {
     }
 }
 
+fn accept_fixture(listener: &std::net::TcpListener) -> std::net::TcpStream {
+    let timeout = Duration::from_secs(5);
+    let start = Instant::now();
+    let socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && start.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("missing loopback call: {e}"),
+        }
+    };
+    // macOS can inherit O_NONBLOCK from the listener. The peer may still
+    // be writing headers, so use bounded blocking IO on this stream only.
+    socket.set_nonblocking(false).unwrap();
+    socket.set_read_timeout(Some(timeout)).unwrap();
+    socket.set_write_timeout(Some(timeout)).unwrap();
+    socket
+}
+
 #[test]
 fn gateway_mode_gets_only_the_public_marker_and_never_returns_untrusted_content() {
     use std::io::BufReader;
@@ -701,15 +721,7 @@ fn gateway_mode_gets_only_the_public_marker_and_never_returns_untrusted_content(
             "params":{"name":"check_gateway","arguments":{"checkGuard":guard}}});
         std::thread::scope(|scope| {
             scope.spawn(||{
-                let start=Instant::now();
-                let mut sock=loop {
-                    match listener.accept() {
-                        Ok((s,_))=>break s,
-                        Err(e) if e.kind()==io::ErrorKind::WouldBlock && start.elapsed()<Duration::from_secs(5)=> std::thread::sleep(Duration::from_millis(5)),
-                        Err(e)=>panic!("loopback: {e}")
-                    }
-                };
-                sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut sock = accept_fixture(&listener);
                 let mut lines=BufReader::new(&sock).lines();
                 assert_eq!(lines.next().unwrap().unwrap(),"GET /catalog.example.org/healthz HTTP/1.1");
                 for line in lines {
@@ -898,15 +910,7 @@ fn enrollment_requires_matching_account_then_gateway_before_one_submission() {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 let receive=|line:&str| {
-                    let start=Instant::now();
-                    let socket=loop {
-                        match listener.accept(){
-                            Ok((s,_))=>break s,
-                            Err(e) if e.kind()==io::ErrorKind::WouldBlock && start.elapsed()<Duration::from_secs(5)=>std::thread::sleep(Duration::from_millis(5)),
-                            Err(e)=>panic!("missing loopback call: {e}")
-                        }
-                    };
-                    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let socket = accept_fixture(&listener);
                     let mut reader=BufReader::new(&socket);
                     let mut headers=(&mut reader).lines();
                     assert_eq!(headers.next().unwrap().unwrap(),line);
