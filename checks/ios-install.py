@@ -136,6 +136,9 @@ fn run(cmd: &mut Command) -> Result<()> {
 fn build_mac(_: &Path, _: &Path, _: bool) -> Result<std::path::PathBuf> {
     panic!("unexpected Mac build in iPhone harness")
 }
+fn signed_mac(_: &Path, _: &Path, _: bool) -> Result<std::path::PathBuf> {
+    panic!("unexpected Mac signing in iPhone harness")
+}
 fn main()->Result<()> {
     let root=Path::new("project").canonicalize()?;
     if std::env::args().nth(1).as_deref()==Some("prebuild") {
