@@ -1,6 +1,6 @@
 //! Populate normal compiler caches with the production target and check
 //! the staged layout. The temporary app is never an input to a later build.
-mod staging;
+pub(crate) mod staging;
 use anyhow::{Result, bail};
 use staging::temporary;
 use std::path::Path;

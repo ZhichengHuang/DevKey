@@ -1,5 +1,6 @@
-//! Compare content across copies, and check custody only at the fixed system
-//! location. Nothing from the app under review is executed.
+//! Compare content across copies. System releases and user previews have
+//! separate custody checks. Never execute the application under review.
+pub mod preview;
 use super::{inspect, signatures};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -158,11 +159,21 @@ fn snapshot(app: &Path, installed: bool) -> Result<Snapshot> {
             installed_parents.push((meta.dev(), meta.ino()));
         }
     }
+    bundle_snapshot(app, true, installed_parents, |path, meta| {
+        open_checked(path, meta, installed)
+    })
+}
+
+fn bundle_snapshot(
+    app: &Path,
+    release: bool,
+    installed_parents: Vec<(u64, u64)>,
+    open: impl Fn(&Path, &Metadata) -> Result<File>,
+) -> Result<Snapshot> {
     let mut items = BTreeMap::new();
     let mut hashes = BTreeMap::new();
-    inspect(app, true, true, |relative, path, meta| {
-        let mut file = open_checked(path, meta, installed)
-            .with_context(|| format!("check {}", path.display()))?;
+    inspect(app, release, release, |relative, path, meta| {
+        let mut file = open(path, meta).with_context(|| format!("check {}", path.display()))?;
         if meta.is_file() {
             let mut digest = Sha256::new();
             ensure!(
@@ -187,7 +198,11 @@ fn snapshot(app: &Path, installed: bool) -> Result<Snapshot> {
     // The stapler can add a ticket, but cannot replace the reviewed code.
     let fingerprint = |with_ticket: bool| {
         let mut digest = Sha256::new();
-        digest.update(b"DevKey release bundle v1\0");
+        if release {
+            digest.update(b"DevKey release bundle v1\0");
+        } else {
+            digest.update(b"DevKey local preview v1\0");
+        }
         for (path, hash) in &hashes {
             if !with_ticket && path == Path::new(super::TICKET) {
                 continue;

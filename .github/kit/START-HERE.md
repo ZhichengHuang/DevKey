@@ -17,6 +17,16 @@ cargo run --quiet --locked --manifest-path source/xtask/Cargo.toml -- preflight 
 
 若要对接自己的 Cloudflare 测试域名，请看 source/deploy/README.md 的「使用指定测试域名」。先用 devkey-site 生成并核对本地文件，再检查独立的 Cloudflare 账号和 DNS。预览桥与账号域名必须分开，首次测试可仅启用预览桥。
 
+## 从源码首次安装 Mac 预览版
+
+完成上面的摘要与来源核对后，可在本目录直接执行。使用当前登录的普通用户，需要 Apple Silicon Mac、macOS 14 或更新版本、完整 Xcode 和稳定版 Rust。首次构建会下载依赖。
+
+```sh
+cargo run --quiet --locked --manifest-path source/xtask/Cargo.toml -- mac-preview-install
+```
+
+工具从本包源码构建并安装到 `~/Applications/DevKey.app`，已有应用会保留。保存输出中的 preview-sha256，按 source/docs/install.md 的「从源码首次安装到个人目录」复核，再由本人打开应用并配对。不会自动注册后台服务，无需 sudo。只需验证时可跳过安装，继续下一节。
+
 ## 从不修改网络的验证开始
 
 在包含本说明的目录执行。若摘要不符请停止。测试需要稳定版 Rust 和 Xcode 命令行工具，第一次编译需要下载依赖。使用临时目录和模拟手机签名，无需管理员密码或 Apple 证书。

@@ -189,3 +189,29 @@ fn prebuild_refuses_unknown_targets_and_external_app_or_command_arguments() {
         assert!(!error.contains("private-test"));
     }
 }
+
+#[test]
+fn preview_install_refuses_external_inputs_and_redirected_homes() {
+    let exe = env!("CARGO_BIN_EXE_devkey-xtask");
+    for args in [
+        &["mac-preview-install", "/tmp/private-test/DevKey.app"][..],
+        &["mac-preview-installed-check"],
+        &["mac-preview-installed-check", "private-test"],
+        &[
+            "mac-preview-installed-check",
+            &"a".repeat(64),
+            "private-test",
+        ],
+        &["mac-preview-install"],
+    ] {
+        let out = Command::new(exe)
+            .args(args)
+            .env("HOME", "/tmp/nonexistent-devkey-private-test")
+            .env("DEVKEY_HOME", "/tmp/private-test")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private-test"));
+    }
+}

@@ -1,4 +1,4 @@
-//! A private, disposable directory for compile checks.
+//! A private disposable directory for compile checks and new local builds.
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
@@ -7,8 +7,11 @@ use std::{
     path::Path,
 };
 
-pub(super) fn temporary<T>(build: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
-    let base = env::temp_dir().canonicalize()?;
+pub(crate) fn temporary<T>(build: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    temporary_in(&env::temp_dir().canonicalize()?, build)
+}
+
+pub(crate) fn temporary_in<T>(base: &Path, build: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     let mut bytes = [0; 16];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     let dir = base.join(format!(

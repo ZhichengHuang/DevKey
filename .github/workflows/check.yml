@@ -182,6 +182,32 @@ jobs:
           cargo test --manifest-path cloud/Cargo.toml --locked
           cargo build --manifest-path cloud/Cargo.toml --target wasm32-unknown-unknown --locked
 
+      - name: Install a fresh user preview and verify its receipt on a disposable Mac
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          task=(cargo run --quiet --locked --manifest-path xtask/Cargo.toml --)
+          app="$HOME/Applications/DevKey.app"
+          test ! -e "$app"
+          test ! -e "$HOME/.devkey/config.json"
+          "${task[@]}" mac-preview-install | tee "$RUNNER_TEMP/preview-install.log"
+          pin="$(awk '$1 == "preview-sha256" {print $2}' "$RUNNER_TEMP/preview-install.log")"
+          [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
+          test ! -e "$app/Contents/Library/LaunchDaemons"
+          codesign --verify --deep --strict "$app"
+          "${task[@]}" mac-preview-installed-check "$pin"
+          if "${task[@]}" mac-preview-installed-check "$(printf '%064d' 0)" 2>"$RUNNER_TEMP/wrong-pin.log"; then
+            exit 1
+          fi
+          grep -F 'differs from installation receipt' "$RUNNER_TEMP/wrong-pin.log"
+          if "${task[@]}" mac-preview-install 2>"$RUNNER_TEMP/duplicate.log"; then
+            exit 1
+          fi
+          grep -F 'no replacement performed' "$RUNNER_TEMP/duplicate.log"
+          "${task[@]}" mac-preview-installed-check "$pin"
+          test ! -e "$HOME/.devkey/config.json"
+          test ! -e "$HOME/.devkey/control.sock"
+          echo 'Verified local preview install, refusal to overwrite and pinned recheck.'
       - name: Check preview contents
         run: |
           cd dist/mac-*

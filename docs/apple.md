@@ -557,6 +557,8 @@ xtask 在查询签名身份、解析 iPhone 描述文件以及执行每次 codes
 
 ## Mac 预览
 
+需要在开发机上首次安装时，可直接运行 `cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-install`。它使用下面相同的预览构建和签名方式，写入个人应用目录并输出安装摘要。复核、拒绝覆盖与移除步骤见[从源码首次安装到个人目录](install.md#从源码首次安装到个人目录)。
+
 mac 模式生成仅供本机测试的 ad hoc 签名 DevKey.app 和 DevKey.zip。每次构建写入新的 dist 子目录，失败时目录内可能有未签名的中间文件，仅使用成功退出时打印的路径。打包程序检查 plist、ARM64 架构、内嵌 CLI 和主应用签名。它不会安装守护进程，也不申请管理员权限。
 
 将应用放在稳定目录并参照[安装与后台服务](install.md)进行桌面配对。若选择手动调试，可使用包内的 `Contents/Helpers/devkey` 启动进程。同一模式只能使用一种启动方式。

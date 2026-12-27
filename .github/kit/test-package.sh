@@ -114,6 +114,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       distribution::notary::tests::successful_exit_alone_cannot_authorize_stapling \
       distribution::notary::tests::uncertain_upload_never_retries_or_waits \
       notary_status_refuses_missing_and_extra_arguments_before_apple_calls \
+      preview_install_refuses_external_inputs_and_redirected_homes \
+      distribution::installed::preview::tests::preview_installs_once_checks_both_locations_and_detects_drift \
+      distribution::installed::preview::tests::preview_never_overwrites_late_targets_or_follows_links \
+      distribution::installed::preview::tests::preview_rejects_unsafe_parents_build_errors_and_signature_changes \
+      distribution::installed::preview::tests::preview_post_install_error_never_deletes_published_app \
       installed_check_never_accepts_an_alternate_app_or_exposes_invalid_inputs \
       prebuild::tests::private_staging_is_fresh_and_cleaned_after_success_or_failure \
       prebuild_refuses_unknown_targets_and_external_app_or_command_arguments \

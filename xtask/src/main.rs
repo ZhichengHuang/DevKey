@@ -113,7 +113,7 @@ fn build_mac(root: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
     Ok(app)
 }
 
-fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
+fn signed_mac(root: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
     let team = release.then(distribution::expected_team).transpose()?;
     let (keychain, identity) = match team.as_deref() {
         Some(team) => {
@@ -139,6 +139,11 @@ fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
         })?;
     }
     distribution::check(&app, team.as_deref(), false)?;
+    Ok(app)
+}
+
+fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
+    let app = signed_mac(root, dir, release)?;
     distribution::archive(
         &app,
         &dir.join(if release {
@@ -180,6 +185,31 @@ fn main() -> Result<()> {
             .canonicalize()?;
         return prebuild::run(&root, target);
     }
+    if matches!(mode, "mac-preview-install" | "mac-preview-installed-check") {
+        let pin = if mode == "mac-preview-installed-check" {
+            Some(
+                args.next()
+                    .context("provide the preview SHA-256 from installation")?,
+            )
+        } else {
+            None
+        };
+        ensure!(args.next().is_none(), "unexpected arguments");
+        ensure!(
+            cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            "requires an Apple Silicon Mac"
+        );
+        if let Some(pin) = pin {
+            return distribution::installed::preview::check(
+                pin.to_str().context("invalid preview SHA-256")?,
+            );
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .canonicalize()?;
+        return distribution::installed::preview::install(&root);
+    }
     let input = match mode {
         "mac"
         | "signing-status"
@@ -198,7 +228,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
+            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check SHA256, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");

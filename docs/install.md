@@ -11,6 +11,30 @@
 
 两种模式有不同的配置目录、Mac ID 和配对码。手机审批通过[加密桥](bridge.md)。如独立启用[模型列表](catalog.md)，普通用户服务会直接向所选服务商发出只读 HTTPS 请求。手机桥只在对应用户登录后运行。系统服务没有 HTTP 监听器，默认没有服务重启权限。
 
+### 从源码首次安装到个人目录
+
+在实际使用 Codex 的 Mac 登录账户下操作。需要 macOS 14 或更新版本、Apple Silicon、完整 Xcode、稳定版 Rust 和 `aarch64-apple-darwin` 标准库。先核对源码和提交，确保构建环境可信。首次构建需要下载依赖并执行构建脚本。若用已验证的完整预览包，先进入 `DevKey/source`。确认没有其他位置的 DevKey 在运行或注册后台服务。已安装的用户请先阅读[升级与卸载检查](#升级与卸载检查)。
+
+```sh
+git rev-parse HEAD   # 仅在 Git 检出目录运行
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-install
+```
+
+1. 仅使用普通账户，无需管理员密码或 Apple 签名身份。工具使用系统账户的主目录，核对 HOME，要求未设置 DEVKEY_HOME。它会检查构建条件。失败时运行 `cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- preflight preview` 查看缺项。
+2. 工具在个人 Applications 中新建私有临时目录，从当前源码构建并以 ad hoc 签名。它会检查 ARM64 主程序和辅助程序、启动项、文件清单、签名和权限。核验后以不可覆盖的方式移动到 `~/Applications/DevKey.app`，再次校验并比对摘要。无需寻找 dist 目录，也不接收外部应用或目标路径。不会启动应用、初始化配对、注册后台服务或变更系统网络。
+3. 仅在退出码为 0 时保存提交号和输出中 `preview-sha256` 后的 64 位小写十六进制值。请独立保存，后续在同一份可信源码中用原值复核。下面的命令会等待你粘贴这段摘要并按回车。
+
+```sh
+read -r preview_sha256
+cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-installed-check "$preview_sha256"
+```
+
+检查通过后，在 Finder 按 Command + Shift + G 前往 `~/Applications`，打开 DevKey，继续[桌面接入](#从桌面接入)。预览摘要按相对路径和普通文件内容计算。它只能比对这次本机构建，不等于 ZIP 摘要，也不能验证开发者身份或替代 Apple 公证。换机器、重新签名或重新构建时摘要可能改变。
+
+**遇到安装失败**　已有同名项目（包括失效链接）时会拒绝覆盖，安装前发现 `/Applications/DevKey.app` 也会停止。命令不扫描其他位置。若主目录或个人 Applications 被重定向、所有者不符、允许其他用户写入或包含额外授权 ACL，请核对原因，不要为此关闭系统保护或放宽权限。移动成功后若最终校验或清理失败，可能留下应用，先不要打开。中途中断可能留下 `~/Applications/devkey-prebuild-*` 临时目录，请本人核实来源，勿从临时目录启动。若 macOS 拒绝运行，请使用可信的签名公证版本。
+
+**移除和升级**　如果安装后从未启动或注册服务，可以在 Finder 核对路径后将个人目录的应用移到废纸篓。若已使用，先按[停用、备份和卸载流程](#升级回滚与卸载)处理网络恢复、配对与后台服务。安装命令不删除已有配置、注册记录或旧版本。需要单独生成 ZIP 或手动升级时，使用下一节的构建方式。
+
 ### 构建或核对预览包
 
 按照 [Apple 构建](apple.md) 在本机打包。在 GitHub [Actions](https://github.com/ZhichengHuang/DevKey/actions/workflows/check.yml) 成功运行的 Artifacts 中也可下载对应提交的预览归档，保留七天。解开外层归档，在包含 SHA256SUMS 的目录中执行
