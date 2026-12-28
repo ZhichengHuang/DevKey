@@ -63,6 +63,34 @@ def package(source, binary, revision, versions):
     return out.getvalue()
 
 
+def native_tools(target):
+    # Read the markers actually present in the ELF. The default system
+    # linker may differ from the one rustc chose. Do not publish raw
+    # .comment records, distribution descriptions or host paths.
+    markers = run("readelf", "-W", "-p", ".comment", target).decode(errors="replace")
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        release = {}
+
+    def field(name, pattern):
+        value = release.get(name, "")
+        return value if re.fullmatch(pattern, value) else None
+
+    def versions(prefix):
+        return sorted(set(re.findall(prefix + r"([0-9]+(?:[.][0-9]+){1,3})\b", markers)))
+
+    libc = os.confstr("CS_GNU_LIBC_VERSION") if "CS_GNU_LIBC_VERSION" in os.confstr_names else None
+    return {
+        "distribution": field("ID", r"[a-z0-9._-]{1,36}"),
+        "release": field("VERSION_ID", r"[0-9]{1,8}(?:[.][0-9]{1,8}){0,3}"),
+        "hostGlibc": libc[6:] if libc and re.fullmatch(r"glibc [0-9]+[.][0-9]+", libc) else None,
+        "elfGcc": versions(r"GCC: (?:[(][^()\n]*[)] )?"),
+        "elfClang": versions(r"clang version "),
+        "elfLld": versions(r"Linker: LLD "),
+    }
+
+
 def build(source, home, installer, slot, revision):
     home.mkdir(mode=0o700)
     run("bash", installer, "--offline", repo, home=home, cwd=source)
@@ -77,6 +105,7 @@ def build(source, home, installer, slot, revision):
     glibc = max(re.findall(r"GLIBC_([0-9.]+)", elf), key=lambda v: tuple(map(int, v.split("."))))
     versions = {"rustc": run("rustc", "-V").decode().strip(), "cargo": run("cargo", "-V").decode().strip(),
                 "arch": "linux-x86_64", "highestGlibcSymbol": glibc, "revision": revision,
+                "nativeTools": native_tools(target),
                 "sha256": digest(data), "lockSha256": digest((source/"deploy/grant/Cargo.lock").read_bytes())}
     return package(source, data, revision, versions)
 
@@ -118,6 +147,10 @@ with tempfile.TemporaryDirectory(prefix="devkey-publish-") as tmp:
             path.chmod((member.external_attr >> 16) & 0o777)
     run("sha256sum", "-c", "SHA256SUMS", cwd=unpacked)
     assert (unpacked/"REVISION").read_text().strip() == revision
+    recorded = json.loads((unpacked/"BUILD.json").read_bytes())
+    assert recorded["nativeTools"] == native_tools(unpacked/"devkey-grant")
+    assert recorded["sha256"] == digest((unpacked/"devkey-grant").read_bytes())
+    print("Verified Linux build metadata", json.dumps(recorded["nativeTools"], sort_keys=True))
     print(run(sys.executable, "-I", source/".github/kit/check-cloud-setup.py",
               "--client", unpacked/"devkey-grant", cwd=unpacked).decode().strip())
     print(run(sys.executable, "-I", source/"checks/cloud-mcp.py",
