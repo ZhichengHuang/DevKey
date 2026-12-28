@@ -16,6 +16,8 @@ cargo test --locked --manifest-path devkey/Cargo.toml sync_run
 
 ## 先检查全部目标
 
+如有[Worker 身份绑定](scan.md#绑定-worker-的账号和脚本)，每组 --worker 的账号及脚本 tag 都必须与本地记录一致。即使 GitHub 目标排在前面，后面的 Worker 参数不符也会拒绝整份计划。启动任务后不要更改绑定，原配置是任务记录的一部分。
+
 按 [GitHub 准备步骤](github-sync.md#准备) 和 [Worker 准备步骤](worker-sync.md#前提)核实官方客户端、本人登录、仓库数字 ID、gh 文件摘要、测试 Worker 的账号与脚本 tag。沿用两篇文档中的变量，另将测试脚本名记为 worker。Cloudflare 的短期受限令牌只在本机隐藏提示中输入，预检与发送时分别提供，用完撤销。不要把令牌或字段值放进参数、配置、环境、日志或聊天。名称和 ID 会出现在进程列表与历史中。请使用普通用户可信 Mac 本地终端，避免共享、录屏、远程控制和重定向。
 
 在自己拥有、其他用户不可写的临时项目中使用如下 shipkey.json，把两个目标改为实际测试名称。把 `.devkey-sync*.json` 加入该项目的 Git 忽略规则，避免同步到云盘或打包。

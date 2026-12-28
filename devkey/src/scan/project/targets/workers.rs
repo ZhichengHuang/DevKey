@@ -1,6 +1,7 @@
 //! Bind an explicitly selected Wrangler environment to one input file and
 //! one reviewed Worker. Never merge fields across environments.
 use super::*;
+use vault::destination::worker_identity;
 
 const LIMIT_WORKERS: usize = 8;
 
@@ -9,6 +10,9 @@ struct Worker {
     prefix: String,
     name: String,
     environment: Option<String>,
+    // Only the digest goes into the draft. Keep the supplied account locally
+    // until we have checked the selected Wrangler section.
+    identity: Option<(String, String)>,
     fields: BTreeSet<String>,
     plain: BTreeSet<String>,
     required: Option<BTreeSet<String>>,
@@ -31,7 +35,14 @@ impl Worker {
                 || self.vault_env() == other.vault_env())
     }
 
-    fn check(&mut self, section: &Value) -> Result<()> {
+    fn check(&mut self, config: &Value, section: &Value) -> Result<()> {
+        if let Some((account, _)) = &self.identity
+            && let Some(configured) = section
+                .get("account_id")
+                .or_else(|| config.get("account_id"))
+        {
+            ensure!(configured.as_str() == Some(account.as_str()), INVALID);
+        }
         ensure!(
             section.is_object() && section.get("pages_build_output_dir").is_none(),
             INVALID
@@ -100,7 +111,18 @@ impl Workers {
                 );
             }
             Target::select("cloudflare", name)?;
+            let (identity, tail) = match tail {
+                [flag, account, tag, rest @ ..] if flag == "--worker-pin" => (
+                    Some((
+                        account.clone(),
+                        worker_identity::digest(name, account, tag)?,
+                    )),
+                    rest,
+                ),
+                _ => (None, tail),
+            };
             let worker = Worker {
+                identity,
                 prefix,
                 name: name.clone(),
                 environment,
@@ -165,10 +187,10 @@ impl Workers {
             if let Some(env) = &worker.environment {
                 let section = config["env"].get(env).context(INVALID)?;
                 ensure!(resolve(root, env, section)? == worker.name, INVALID);
-                worker.check(section)?;
+                worker.check(config, section)?;
             } else {
                 ensure!(worker.name == root, INVALID);
-                worker.check(config)?;
+                worker.check(config, config)?;
             }
         }
         Ok(())
@@ -199,7 +221,21 @@ impl Workers {
             {
                 require_coverage(older, &worker.fields)?;
             }
-            let review = merge_one(config, "cloudflare", name, &worker.fields)?;
+            let mut review = merge_one(config, "cloudflare", name, &worker.fields)?;
+            let pins = worker_identity::KEY;
+            if let Some(old) = config[pins].get(name) {
+                ensure!(
+                    worker
+                        .identity
+                        .as_ref()
+                        .is_some_and(|(_, digest)| old.as_str() == Some(digest.as_str())),
+                    INVALID
+                );
+            }
+            if let Some((_, digest)) = &worker.identity {
+                config[pins][name] = json!(digest);
+                review["workerIdentityBound"] = json!(true);
+            }
             // A project has one vault namespace per environment. Do not infer
             // shared credentials just because two directories use the same
             // binding name. Handwritten aliases can select distinct sources.

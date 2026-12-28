@@ -1193,3 +1193,89 @@ fn git_draft_worker_subprojects_reject_ambiguous_services_and_shared_sources() {
         json!({"child-production":"prod","another":"prod"})
     );
 }
+
+#[test]
+fn git_draft_worker_identity_uses_effective_account_and_never_retargets() {
+    let p = target_project();
+    let account = "a".repeat(32);
+    let tag = "b".repeat(32);
+    let other = "c".repeat(32);
+    let pin = "df03719faf34507bd466029bc8f7702dbfa920c8a0eb1c527e0304e85f80473d";
+    let cfg = p.0.join("child/wrangler.toml");
+    let draft = p.0.join("shipkey.draft.json");
+    let active = p.0.join("shipkey.json");
+    fs::write(
+        p.0.join("child/.dev.vars.prod"),
+        "ONLY_CANARY=private-value\n",
+    )
+    .unwrap();
+    let base = &[
+        "--project",
+        "--draft",
+        "demo",
+        "--worker-env-at",
+        "child",
+        "prod",
+        "demo-worker",
+    ][..];
+    let selected = [base, &["--worker-pin", account.as_str(), &tag]].concat();
+    let write = |root: &str, section: &str| {
+        fs::write(
+            &cfg,
+            format!("name='app'\n{root}\n[env.prod]\nname='demo-worker'\n{section}"),
+        )
+        .unwrap()
+    };
+    let wrong = format!("account_id='{other}'");
+    let correct = format!("account_id='{account}'");
+    for (top, env) in [
+        (wrong.as_str(), ""),
+        (correct.as_str(), wrong.as_str()),
+        ("", "account_id=''"),
+        ("", "account_id=1"),
+    ] {
+        write(top, env);
+        p.fail(&selected);
+    }
+    write(&correct, "");
+    for (a, t) in [
+        ("invalid", tag.clone()),
+        (&account, account.clone()),
+        (&account, "0".repeat(32)),
+        (&account, "A".repeat(32)),
+    ] {
+        p.fail(&[base, &["--worker-pin", a, &t]].concat());
+    }
+    p.fail(&[&selected[..], &["--worker-pin", &account, &tag]].concat());
+    p.fail(&[
+        "--project",
+        "--draft",
+        "demo",
+        "--worker-pin",
+        &account,
+        &tag,
+    ]);
+    assert!(!draft.exists());
+    let result = p.run(&selected);
+    assert!(result.status.success(), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        report["targetReview"]["workerEnvironments"][0]["workerIdentityBound"],
+        true
+    );
+    let data = fs::read_to_string(&draft).unwrap();
+    let config: Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(config["devkeyWorkerIdentities"], json!({"demo-worker":pin}));
+    for word in [account.as_str(), tag.as_str(), "private-value"] {
+        assert!(!data.contains(word) && !report.to_string().contains(word));
+    }
+    assert!(!report.to_string().contains(pin));
+    fs::rename(&draft, &active).unwrap();
+    write(&wrong, &correct);
+    p.fail(base);
+    p.fail(&[base, &["--worker-pin", &account, &other]].concat());
+    assert!(!draft.exists());
+    assert!(p.run(&selected).status.success());
+    assert_eq!(fs::read_to_string(&draft).unwrap(), data);
+    assert_eq!(fs::read_to_string(&active).unwrap(), data);
+}

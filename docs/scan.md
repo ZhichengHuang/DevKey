@@ -219,6 +219,46 @@ JSON
 
 **离线复测**　在源码根目录构建 devkey 后运行 `python3 -I checks/worker-environments.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"`。可在末尾附加可信的本地 Wrangler 4.173.1 软件包目录，使用 Node.js 24 调用其配置解析函数。覆盖三种格式、显式命名与默认命名、三个环境，共 18 项根目录和 12 项子项目名称与必需字段对照。DevKey 另做 90 次密钥库环境选择检查。不运行 Wrangler 部署命令。
 
+### 绑定 Worker 的账号和脚本
+
+如果多个 Cloudflare 账号有同名 Worker，或删除脚本后又用原名创建了一个新脚本，可提前把审核过的目标固定在配置中。在相应的 `--worker`、`--worker-env` 或 `--worker-env-at` 后紧接 `--worker-pin CF_ACCOUNT SCRIPT_TAG`。一个参数组只作用于紧邻的前一个目标。多目标时请分别指定。
+
+从可信的测试账号独立核对账号 ID 和服务元数据里的 `default_environment.script.tag`。两者应为不同的 32 位小写十六进制标识，不能全为零。不要用版本号、部署编号或 API Token。标识会出现在终端历史和进程参数中。权限要求见[同步前提](worker-sync.md#前提)。
+
+**离线试跑**　示例使用虚构标识，只在新建的私有临时目录中将样本草稿改名为测试配置。不会读取账号、使用令牌或部署脚本。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  account=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  tag=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  cat > wrangler.toml <<'TOML'
+name = "demo"
+account_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+[env.development]
+name = "demo-worker"
+TOML
+  printf 'API_KEY=\n' > .dev.vars.development
+  "$helper" scan --project --draft demo \
+    --worker-env development demo-worker --worker-pin "$account" "$tag"
+  mv shipkey.draft.json shipkey.json
+  "$helper" vault target dev cloudflare demo-worker --worker-pin "$account" "$tag"
+  printf '%s\n' '[{"name":"API_KEY","type":"secret_text"}]' |
+    "$helper" vault audit dev cloudflare demo-worker --worker-pin "$account" "$tag"
+)
+```
+
+第一步预期显示 `workerIdentityBound: true`，后两步应有 `workerPinMatched: true`。换成另一个有效的测试 tag 后，带参数的检查应失败。实际使用时请先在本地独立审阅草稿和当前配置，保留备份，不要直接覆盖原件。
+
+- 生成草稿时，如果 Wrangler 配置声明了 account_id，先用选定环境的值，未声明时继承顶层值。与命令参数不符时拒绝整个草稿。没有 account_id 时以本人提供的标识为准。DevKey 不读取 Wrangler 登录信息或命令行覆盖参数。
+- 草稿的 `devkeyWorkerIdentities` 以目标名为键，保存带版本标识、Worker 名、账号 ID 和脚本 tag 的 SHA-256 摘要。不会因这个选项把原始账号 ID 和 tag 写入草稿。摘要用于一致性检查，不能防止有写权限的人替换配置。旧版工具可能忽略此字段。
+- 重新选择已有绑定时，必须提供与原绑定一致的两项标识。缺失、改号、换脚本、重复指定或配置损坏都会停止生成。未选中的目标保留原绑定。确需迁移账号或重建脚本时，先结束旧同步任务，在隔离副本中重新审查目标和配置变化，再决定是否采用新配置。请勿直接删除正式绑定绕过检查。
+- `vault target` 和 `vault audit` 不加参数时仍只核对映射或输入清单。加参数时，未绑定或与已存摘要不符都会失败。成功只说明本次输入匹配本地记录，不能证明名称清单来自这个账号，仍需检查 Wrangler 实际使用的账号和线上脚本。只要采用了绑定，DevKey 的[单次同步](worker-sync.md)和[分步同步](sync-run.md)会自动用各自原有的账号和 tag 参数进行检查。
+- 可运行上文的离线复测脚本，用 18 份虚构映射检查账号继承及覆盖，并核对 36 次账号或脚本 tag 不符时的拒绝结果。Wrangler 只用于验证配置解析规则。
+
 ## 读懂报告
 
 | 字段 | 怎样使用 |

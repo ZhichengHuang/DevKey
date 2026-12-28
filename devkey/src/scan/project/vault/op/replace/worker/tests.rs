@@ -195,7 +195,11 @@ fn respond(mut stream: TcpStream, mode: &str, present: bool, calls: &mut Calls) 
 }
 
 fn attempt(action: &str, present: bool, mode: &'static str) -> (Result<Value>, Calls, usize) {
-    let cfg = config();
+    let mut cfg = config();
+    // Exercise the complete loopback transaction with and without a local pin.
+    if present {
+        cfg["devkeyWorkerIdentities"] = json!({"demo-worker":destination::worker_identity::digest("demo-worker",ACCOUNT,TAG).unwrap()});
+    }
     let values = args(action);
     let req = Request::new(&cfg, &values).unwrap();
     let ((res, reads), calls) = with_server(&req, present, mode, |worker| {
@@ -504,4 +508,31 @@ fn worker_sync_rejects_other_environments_before_accessing_any_client() {
         a[1] = "prod".into();
         assert!(Request::new(&cfg, &a).is_ok());
     }
+}
+
+#[test]
+fn worker_sync_checks_pinned_account_and_tag_before_client_or_receipt() {
+    let mut cfg = config();
+    let id = destination::worker_identity::digest("demo-worker", ACCOUNT, TAG).unwrap();
+    cfg["devkeyWorkerIdentities"] = json!({"demo-worker":id});
+    for action in ["check", "create", "replace"] {
+        let good = args(action);
+        assert!(Request::new(&cfg, &good).is_ok());
+        let recorded = |a: &[String]| {
+            let mut input = vec!["--record".to_owned()];
+            input.extend_from_slice(a);
+            batch::Tracking::parse(&cfg, "cloudflare", &input).is_ok()
+        };
+        assert_eq!(recorded(&good), action != "check");
+        for index in [3, 4] {
+            let mut bad = good.clone();
+            bad[index] = "c".repeat(32);
+            let err = Request::new(&cfg, &bad).err().unwrap();
+            assert_eq!(err.to_string(), BEFORE);
+            assert!(!recorded(&bad));
+        }
+    }
+    cfg["devkeyWorkerIdentities"]["demo-worker"] =
+        json!(destination::worker_identity::digest("other", ACCOUNT, TAG).unwrap());
+    assert!(Request::new(&cfg, &args("check")).is_err());
 }

@@ -3648,3 +3648,74 @@ fn github_source_scopes_audit_status_and_rotation_with_stable_positions() {
     p.configure(&config);
     p.refuses(&["target", "dev", "github", "example/two"]);
 }
+
+#[test]
+fn worker_pin_comparison_is_offline_explicit_and_redacted() {
+    let p = Project::new();
+    let mut cfg = sample();
+    cfg["targets"]["cloudflare"] = json!({"demo-worker":["KEY_NAME"],"demo-other":["KEY_NAME"]});
+    let account = "a".repeat(32);
+    let tag = "b".repeat(32);
+    let digest = "df03719faf34507bd466029bc8f7702dbfa920c8a0eb1c527e0304e85f80473d";
+    let mut check = [
+        "target",
+        "dev",
+        "cloudflare",
+        "demo-worker",
+        "--worker-pin",
+        &account,
+        &tag,
+    ];
+    p.configure(&cfg);
+    p.refuses(&check);
+    cfg["devkeyWorkerEnvironments"] = json!({"demo-worker":"dev"});
+    cfg["devkeyWorkerIdentities"] = json!({"demo-worker":digest});
+    p.configure(&cfg);
+    let untested = p.check(&check[..4]);
+    assert_eq!(untested["workerIdentityBound"], true);
+    assert!(untested.get("workerPinMatched").is_none());
+    assert_eq!(
+        p.check(&["target", "dev", "cloudflare", "demo-other"])["workerIdentityBound"],
+        false
+    );
+    for action in ["target", "audit"] {
+        check[0] = action;
+        let out = p.run(&check, WORKER, true);
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["workerPinMatched"], true);
+        assert_eq!(report["environmentBound"], true);
+        assert_eq!(report["checkedNames"], action == "audit");
+        assert_eq!(report["valuesVerified"], false);
+        for word in [account.as_str(), tag.as_str(), digest, "demo-worker"] {
+            assert!(!report.to_string().contains(word));
+        }
+        for (index, value) in [
+            (1, "prod"),
+            (2, "github"),
+            (3, "demo-other"),
+            (5, "cccccccccccccccccccccccccccccccc"),
+            (6, "dddddddddddddddddddddddddddddddd"),
+        ] {
+            let mut bad = check;
+            bad[index] = value;
+            let err = p.run(&bad, WORKER, false);
+            assert!(err.stdout.is_empty());
+            for word in [account.as_str(), tag.as_str(), digest, "demo-worker"] {
+                assert!(!String::from_utf8_lossy(&err.stderr).contains(word));
+            }
+        }
+    }
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!([]),
+        json!({"missing":digest}),
+        json!({"demo-worker":digest.to_uppercase()}),
+        json!({"demo-worker":"0".repeat(64)}),
+        json!({"demo-worker":true}),
+    ] {
+        cfg["devkeyWorkerIdentities"] = invalid;
+        p.configure(&cfg);
+        p.refuses(&["target", "dev", "cloudflare", "demo-worker"]);
+    }
+}

@@ -1,4 +1,5 @@
 """Offline Worker scope checks, optionally with a trusted local Wrangler package."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -14,7 +15,7 @@ const api = require(process.argv[1])
 const names = {}
 for (const env of process.argv.slice(3)) {
     const config = api.unstable_readConfig({config:process.argv[2], env}, {hideWarnings:true})
-    names[env] = {name:config.name, required:config.secrets.required}
+    names[env] = {name:config.name, required:config.secrets.required, account:config.account_id}
 }
 console.log(JSON.stringify(names))
 """
@@ -22,22 +23,30 @@ console.log(JSON.stringify(names))
 
 def check(helper, root, fmt, override, package):
     workers = {}
-    config = {"name": "demo", "env": {}}
-    lines = ['name = "demo"']
+    account, alternate = "a" * 32, "b" * 32
+    config = {"name": "demo", "account_id": account, "env": {}}
+    lines = ['name = "demo"', f'account_id = "{account}"']
+    identities = {}
     args = ["scan", "--project", "--draft", "sample"]
     (root / ".dev.vars").write_text("ROOT_ONLY=fixture\n")
     for env, source in SCOPES.items():
         fields = ["COMMON", "ONLY_" + source.upper()]
         dest = ("custom-" if override else "demo-") + env
-        workers[env] = dict(name=dest, required=fields)
+        effective = alternate if env == "production" else account
+        tag = "cde"[len(workers)] * 32
+        identities[dest] = (effective, tag)
+        workers[env] = dict(name=dest, required=fields, account=effective)
         section = {"secrets": {"required": fields}}
         lines.append(f"[env.{env}]")
+        if effective != account:
+            section["account_id"] = effective
+            lines.append(f'account_id = "{effective}"')
         if override:
             section["name"] = dest
             lines.append(f'name = "{dest}"')
         lines.append("secrets.required = " + json.dumps(fields))
         config["env"][env] = section
-        args.extend(["--worker-env", env, dest])
+        args.extend(["--worker-env", env, dest, "--worker-pin", effective, tag])
         (root / (".dev.vars." + env)).write_text("".join(f"{k}=hidden-value\n" for k in fields))
     path = root / ("wrangler." + fmt)
     text = json.dumps(config)
@@ -60,6 +69,8 @@ def check(helper, root, fmt, override, package):
         assert (result.returncode == 0) == success, (fmt, command)
         for word in [b"hidden-value", b"COMMON", b"ONLY_", b"custom-", b"demo-"]:
             assert word not in result.stdout + result.stderr
+        for pair in identities.values():
+            assert all(value.encode() not in result.stdout + result.stderr for value in pair)
         if success:
             assert not result.stderr
             return json.loads(result.stdout)
@@ -67,14 +78,27 @@ def check(helper, root, fmt, override, package):
 
     draft = root / "shipkey.draft.json"
     active = root / "shipkey.json"
+    for pos, (name, (effective, tag)) in enumerate(identities.items()):
+        bad = args.copy()
+        bad[4 + 6 * pos + 4] = alternate if effective == account else account
+        run(*bad, success=False)
+        assert not draft.exists()
     for added in (2, 0):
         summary = run(*args)["targetReview"]["workerEnvironments"]
         assert len(summary) == len(SCOPES)
+        assert all(row["workerIdentityBound"] for row in summary)
         assert all(row["added"] == added and row["detected"] == 2 for row in summary)
         data = draft.read_bytes()
         assert b"hidden-value" not in data
         result = json.loads(data)
         assert result["targets"] == {"cloudflare": {w["name"]: w["required"] for w in workers.values()}}
+        assert result["devkeyWorkerIdentities"] == {
+            name: hashlib.sha256(json.dumps(["devkey.worker.identity.v1", name, *pair],
+                                           separators=(",", ":")).encode()).hexdigest()
+            for name, pair in identities.items()
+        }
+        for pair in identities.values():
+            assert all(value.encode() not in data for value in pair)
         assert result["devkeyWorkerEnvironments"] == {workers[k]["name"]: v for k, v in SCOPES.items()}
         if not added:
             assert active.read_bytes() == data
@@ -82,6 +106,11 @@ def check(helper, root, fmt, override, package):
             assert not active.exists()
             draft.rename(active)
     for env, worker in workers.items():
+        effective, tag = identities[worker["name"]]
+        query = ["vault", "target", SCOPES[env], "cloudflare", worker["name"], "--worker-pin"]
+        assert run(*query, effective, tag)["workerPinMatched"] is True
+        run(*query, "f" * 32, tag, success=False)
+        run(*query, effective, "f" * 32, success=False)
         for source in SCOPES.values():
             run("vault", "target", source, "cloudflare", worker["name"], success=source == SCOPES[env])
 
@@ -174,6 +203,7 @@ if __name__ == "__main__":
         for override in (True, False):
             with TemporaryDirectory() as path:
                 check(binary, Path(path), fmt, override, package)
+    print("Verified 18 Worker identity bindings and rejected 36 mismatched account or tag checks offline.")
     print("Verified 18 named Worker mappings and 54 source checks against",
           "Wrangler 4.173.1" if package else "fixed fixtures")
     for override in (True, False):

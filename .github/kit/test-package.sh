@@ -856,6 +856,8 @@ PYTHON
       git_draft_worker_subprojects_need_their_own_config_and_exact_file \
       git_draft_worker_subprojects_reject_ambiguous_services_and_shared_sources \
       worker_environment_pins_scope_review_status_and_rotation \
+      git_draft_worker_identity_uses_effective_account_and_never_retargets \
+      worker_pin_comparison_is_offline_explicit_and_redacted \
       git_draft_origin_is_bounded_credential_free_and_never_disclosed; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
@@ -985,6 +987,8 @@ PYTHON
       scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_rejects_older_unlinked_archived_and_uncertain_sync \
       scan::project::vault::op::replace::batch::tests::rotation::sync_run_rotation_rechecks_under_lock_and_records_once_across_processes \
       worker_sync_rejects_noninteractive_checks_and_writes \
+      scan::project::vault::op::replace::worker::tests::worker_sync_checks_pinned_account_and_tag_before_client_or_receipt \
+      scan::project::vault::op::replace::batch::tests::sync_run_rejects_retargeted_pinned_worker_in_a_mixed_plan \
       scan::project::vault::op::replace::worker::tests::worker_sync_rejects_other_environments_before_accessing_any_client \
       scan::project::vault::op::replace::worker::tests::worker_sync_pins_mapping_and_cloud_identity \
       scan::project::vault::op::replace::worker::tests::worker_sync_test_client_requires_an_explicit_loopback_server \

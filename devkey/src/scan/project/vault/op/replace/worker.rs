@@ -13,14 +13,6 @@ mod tests;
 const BEFORE: &str = "Worker sync stopped before submission. Check the account, script tag, deployment, binding, 1Password item and confirmations.";
 const AFTER: &str = "Worker sync outcome uncertain. A new version may be serving traffic. Inspect Cloudflare deployment history and bindings before any retry. No rollback attempted.";
 
-fn hex_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        && id.bytes().any(|c| c != b'0')
-}
-
 pub(super) struct Request<'a> {
     action: &'a str,
     worker: &'a str,
@@ -49,13 +41,11 @@ impl<'a> Request<'a> {
             bail!(BEFORE)
         };
         ensure!(
-            matches!(action.as_str(), "check" | "create" | "replace")
-                && valid_id(item_id)
-                && hex_id(account)
-                && hex_id(tag)
-                && account != tag,
+            matches!(action.as_str(), "check" | "create" | "replace") && valid_id(item_id),
             BEFORE
         );
+        destination::worker_identity::matches(config, worker, account, tag)
+            .map_err(|_| anyhow::anyhow!(BEFORE))?;
         destination::sync_mapping("cloudflare", config, env, worker, name, field)?;
         let target = Target::from_config(config, Backend::Op, env, field, op_account, vault)?;
         Ok(Self {

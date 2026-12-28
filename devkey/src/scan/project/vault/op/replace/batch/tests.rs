@@ -1010,3 +1010,19 @@ fn sync_run_worker_chain_rejects_split_preflight_drift_and_replay() {
     assert_eq!(report["targets"][2]["comparison"], "uncertain");
     assert_eq!(p.sent("bindings"), 2);
 }
+
+#[test]
+fn sync_run_rejects_retargeted_pinned_worker_in_a_mixed_plan() {
+    let mut cfg = config();
+    let a = args();
+    let pin = destination::worker_identity::digest(&a[13], &a[14], &a[15]).unwrap();
+    let unbound = Scope::new(&cfg, &a).unwrap().binding;
+    cfg["devkeyWorkerIdentities"] = json!({"demo-worker":pin});
+    let bound = Scope::new(&cfg, &a).unwrap().binding;
+    assert_ne!(bound, unbound);
+    for index in [14, 15] {
+        let mut other = a.clone();
+        other[index] = "c".repeat(32);
+        assert!(Scope::new(&cfg, &other).is_err());
+    }
+}

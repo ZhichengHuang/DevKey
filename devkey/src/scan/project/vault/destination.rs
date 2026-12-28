@@ -6,6 +6,7 @@ use super::*;
 pub(super) mod ledger;
 pub(super) use ledger::run as ledger_status;
 mod status;
+pub(in crate::scan::project) mod worker_identity;
 pub(super) use status::run as project_status;
 pub(super) mod rotation;
 const LIMIT_TARGETS: usize = 128;
@@ -126,6 +127,7 @@ pub(in crate::scan::project) fn valid_source(env: &str) -> bool {
 }
 
 pub(in crate::scan::project) fn validate_sources(config: &Value) -> Result<()> {
+    worker_identity::validate(config)?;
     for (kind, key) in [("github", GITHUB_SOURCES), ("cloudflare", WORKER_ENVS)] {
         let Some(scopes) = config.get(key) else {
             continue;
@@ -339,7 +341,13 @@ fn configured<'a>(
     Ok(result)
 }
 
-pub(super) fn run(audit: bool, env: &str, kind: &str, dest: &str) -> Result<()> {
+pub(super) fn run(
+    audit: bool,
+    env: &str,
+    kind: &str,
+    dest: &str,
+    pin: Option<(&str, &str)>,
+) -> Result<()> {
     let target = Target::select(kind, dest)?;
     let (config, backend) = active().map_err(|_| anyhow::anyhow!(MAPPING))?;
     let plan = plan(&config, backend, env).map_err(|_| anyhow::anyhow!(MAPPING))?;
@@ -350,6 +358,16 @@ pub(super) fn run(audit: bool, env: &str, kind: &str, dest: &str) -> Result<()> 
         "checkedNames":audit,"sourceIdentityVerified":false,"valuesVerified":false,"changed":false});
     if let Some(scopes) = config.get(target.scope_key()) {
         result["environmentBound"] = json!(scopes.get(dest).is_some());
+    }
+    if target == Target::Worker && config.get(worker_identity::KEY).is_some() {
+        result["workerIdentityBound"] = json!(config[worker_identity::KEY].get(dest).is_some());
+    }
+    if let Some((account, tag)) = pin {
+        ensure!(
+            target == Target::Worker && worker_identity::matches(&config, dest, account, tag)?,
+            MAPPING
+        );
+        result["workerPinMatched"] = json!(true);
     }
     if !audit {
         println!("{result}");

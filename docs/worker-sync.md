@@ -6,6 +6,8 @@
 
 [已绑定环境的 Worker](scan.md#分开配置多个-worker-环境)只能使用配置指定的来源环境。比如 demo-live 绑定 prod 时，用 dev 请求 check、create、replace 都会在访问密钥库或 Worker 前停止。分步同步也使用这一检查。直接使用其他工具仍需自行控制作用范围。
 
+同名脚本跨账号部署时，可先在本地[绑定账号和脚本](scan.md#绑定-worker-的账号和脚本)。一旦正式配置含该 Worker 的绑定，check、create、replace 和带 --record 的同步均会先检查原有参数中的账号和脚本 tag。无需追加参数。若二者不匹配，命令在打开客户端、索取令牌或创建回执之前终止。匹配后仍会独立核实远端服务身份、部署版本和绑定。未绑定的目标仍沿用原流程。
+
 ## 前提
 
 - 已核实的 Apple Silicon Mac 辅助程序与官方 1Password CLI。按[新建测试条目](op-create.md)准备 Demo Vault 的 Test Provider、分区 demo-dev、字段 KEY_NAME，只使用虚构值。沿用 helper、account、vault_id 三个变量。另在官方客户端核实并记下条目 ID 为 item_id。条目遵守[单字段限制](op-replace.md#适用范围)。
