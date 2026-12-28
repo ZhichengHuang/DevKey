@@ -34,7 +34,7 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 可在目标 Mac 上[向配对 iPhone 共享锁屏提示 15 分钟或 1 小时](docs/remote-desktop.md#在-iphone-查看目标-mac-的锁屏提示)。手机刷新或汇总申请时按连接查看上次读数。默认关闭，提示不会触发解锁或自动恢复输入。需要主动提醒时，可在 Mac 和手机分别确认[本次共享锁屏时提醒一次](docs/alerts.md#mac-锁屏时提醒一次)。
 
-iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphone-查看操作步骤)，查看打包与跨 Mac 测试步骤。可选择[打开 Screens 中已保存的 Mac](docs/remote-desktop.md#从-devkey-打开-screens)，由本人在原会话完成 macOS 认证。断开后可能重新锁屏。
+在 Mac「接入设置」点[「查看远程解锁方法」](docs/remote-desktop.md#在-mac-打开共享设置或客户端)，可打开本机共享设置或屏幕共享客户端。iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphone-查看操作步骤)，查看打包与跨 Mac 测试步骤。可选择[打开 Screens 中已保存的 Mac](docs/remote-desktop.md#从-devkey-打开-screens)，由本人在原会话完成 macOS 认证。断开后可能重新锁屏。
 
 打包出现钥匙串提示或远程 UI 测试停在锁屏时，可[从 iPhone 或另一台 Mac 连接原桌面](docs/remote-desktop.md)，由本人完成 macOS 认证。借助[目标机只读检查](docs/remote-desktop.md#检查桌面与钥匙串)，可分别查看桌面和默认文件钥匙串状态，还可让[本机 Codex 等候解锁](docs/remote-desktop.md#让-codex-等候解锁)。DevKey 的 Mac 发布包和 iPhone 真机包可[指定独立签名钥匙串](docs/apple.md#使用独立签名钥匙串)。其他项目可用[独立命令或 Codex 在打包前检查](docs/apple.md#其他项目打包前检查)。
 

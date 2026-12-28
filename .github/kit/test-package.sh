@@ -1305,6 +1305,7 @@ PYTHON
       services::enrollment::tests::enrollment_rejects_unexpected_helper_receipts \
       services::enrollment::tests::enrollment_requires_visible_current_review_before_initialization \
       services::enrollment::tests::enrollment_replacement_forgets_confirmation_on_key_edit \
+      screen_sharing::tests::owner_opens_only_local_sharing_controls_without_a_destination \
       lock_hint::tests::lock_hint_accepts_only_the_matching_real_service_mode \
       lock_hint::tests::hour_requires_exact_opt_in_expires_and_never_rearms_or_extends \
       build_hint::tests::build_probe_requires_same_private_default_before_and_after_each_read \

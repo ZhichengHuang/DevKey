@@ -475,6 +475,7 @@ pub(crate) fn settings(
                     .child(action("撤销手机", Some(Action::RevokePhone))),
             )
             .child(lock_hint.panel(system, running, fingerprint))
+            .child(crate::screen_sharing::panel(running, reset_selection))
             .child(when(move || !system.get() && !fingerprint.get().is_empty(),
                 move || text("换机请先撤销旧手机、恢复网络并注销服务，再到上方粘贴新公钥并点「核对换机指纹」。")
                 .text_color(move ||theme().muted_foreground)))

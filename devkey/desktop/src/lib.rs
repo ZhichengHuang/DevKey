@@ -13,6 +13,7 @@ mod prepare;
 mod qr;
 mod recovery;
 mod reminders;
+mod screen_sharing;
 mod scripts;
 mod services;
 mod setup;
