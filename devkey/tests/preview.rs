@@ -2223,20 +2223,24 @@ fn lock_notice_requires_both_opt_ins_and_is_spent_before_delivery() {
         let state = inbox();
         assert!(state.get("lockAlertChallenge").is_none());
         let sample = |locked| json!({"kind":"lock-hint","locked":locked});
-        let share = |kind: &str| {
+        let share = |kind: &str, hour: bool| {
             let mut send = session();
-            assert_eq!(
-                send(json!({"kind":kind,"service":"preview","phoneId":state["phoneId"]}))["accepted"],
-                true
-            );
-            send(sample(false));
+            let mut request = json!({"kind":kind,"service":"preview","phoneId":state["phoneId"]});
+            let mut expected = json!({"accepted":true});
+            if hour {
+                request["durationSeconds"] = json!(3600);
+                expected["durationSeconds"] = json!(3600);
+            }
+            assert_eq!(send(request), expected);
+            assert_eq!(send(sample(false)), json!({"accepted":true}));
+            assert!(inbox().get("durationSeconds").is_none());
             send
         };
-        let quiet = share("begin-lock-hint");
+        let quiet = share("begin-lock-hint", true);
         assert!(inbox().get("lockAlertChallenge").is_none());
         drop(quiet);
         wait_for(|| inbox().get("screenLockHint").is_none());
-        let mut send = share("begin-lock-hint-alert");
+        let mut send = share("begin-lock-hint-alert", false);
         assert!(inbox().get("lockAlertChallenge").is_none());
         assert_eq!(next()["enrolled"], true);
         let ask = |key: &SigningKey, at: u64| {
@@ -2259,7 +2263,7 @@ fn lock_notice_requires_both_opt_ins_and_is_spent_before_delivery() {
         assert_eq!(next()["enrolled"], true);
         drop(send);
         wait_for(|| inbox().get("screenLockHint").is_none());
-        send = share("begin-lock-hint-alert");
+        send = share("begin-lock-hint-alert", true);
         post(&stale, 403);
         let current = ask(approver, now());
         send(sample(true));
@@ -2286,7 +2290,7 @@ fn lock_notice_requires_both_opt_ins_and_is_spent_before_delivery() {
         post(&current, 403);
         drop(send);
         wait_for(|| inbox().get("screenLockHint").is_none());
-        let _fresh = share("begin-lock-hint-alert");
+        let _fresh = share("begin-lock-hint-alert", false);
         let prior = ask(approver, now());
         register("off");
         post(&prior, 403);

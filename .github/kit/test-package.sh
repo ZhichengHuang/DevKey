@@ -1293,6 +1293,9 @@ PYTHON
       services::enrollment::tests::enrollment_requires_visible_current_review_before_initialization \
       services::enrollment::tests::enrollment_replacement_forgets_confirmation_on_key_edit \
       lock_hint::tests::lock_hint_accepts_only_the_matching_real_service_mode \
+      lock_hint::tests::hour_requires_exact_opt_in_expires_and_never_rearms_or_extends \
+      lock_hint::tests::hour_requires_exact_ack_before_publishing_and_cannot_restart_on_clock_changes \
+      lock_hint::tests::stop_during_sampling_discards_handshake_or_pending_lock_bit \
       lock_hint::tests::lock_notice_requires_fresh_baseline_and_continuous_samples \
       lock_notice_requires_both_opt_ins_and_is_spent_before_delivery \
       alerts::lock_notice_yields_to_grants_and_cannot_follow_a_new_registration \

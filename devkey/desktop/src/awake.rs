@@ -68,7 +68,7 @@ struct Session {
 
 // A calendar change cannot extend the monotonic deadline. Stop on a large
 // jump (including sleep on macOS), never re-arm an assertion on wake.
-fn remaining(limit: Duration, elapsed: Duration, wall: Option<Duration>) -> Option<u64> {
+pub(super) fn remaining(limit: Duration, elapsed: Duration, wall: Option<Duration>) -> Option<u64> {
     let wall = wall?;
     if elapsed.abs_diff(wall) > Duration::from_secs(2) {
         return None;

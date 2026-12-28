@@ -32,7 +32,7 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 **DevKey 无法解锁 Mac 桌面、登录账户或解锁 FileVault。** iPhone 只批准预先登记的操作。离开 Mac 屏幕后，可从本人私有 Codex 会话[复制查找链接到 iPhone](docs/bridge.md#从-codex-粘贴申请链接)定位待审申请。离开电脑后需要继续测试时，可先用 [lock-check 独立检查锁屏标志](docs/paired.md#先独立检查锁屏标志)，再用 [locked 验证锁屏期间的审批、撤销与恢复](docs/paired.md#在锁屏期间审批和撤销)。两项均需真机验收。
 
-可在目标 Mac 上[向配对 iPhone 共享锁屏提示 15 分钟](docs/remote-desktop.md#在-iphone-查看目标-mac-的锁屏提示)。手机刷新或汇总申请时按连接查看上次读数。默认关闭，提示不会触发解锁或自动恢复输入。需要主动提醒时，可在 Mac 和手机分别确认[本次共享锁屏时提醒一次](docs/alerts.md#mac-锁屏时提醒一次)。
+可在目标 Mac 上[向配对 iPhone 共享锁屏提示 15 分钟或 1 小时](docs/remote-desktop.md#在-iphone-查看目标-mac-的锁屏提示)。手机刷新或汇总申请时按连接查看上次读数。默认关闭，提示不会触发解锁或自动恢复输入。需要主动提醒时，可在 Mac 和手机分别确认[本次共享锁屏时提醒一次](docs/alerts.md#mac-锁屏时提醒一次)。
 
 iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphone-查看操作步骤)，查看打包与跨 Mac 测试步骤。可选择[打开 Screens 中已保存的 Mac](docs/remote-desktop.md#从-devkey-打开-screens)，由本人在原会话完成 macOS 认证。断开后可能重新锁屏。
 

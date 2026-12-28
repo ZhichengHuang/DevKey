@@ -4,7 +4,10 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-const LIMIT: Duration = Duration::from_secs(900);
+#[path = "../lock_window.rs"]
+mod lock_window;
+use lock_window::Window;
+
 const FRESH: Duration = Duration::from_secs(5);
 
 enum Alert {
@@ -22,6 +25,7 @@ struct Session {
     locked_since: Option<Duration>,
     owner: String,
     start: Duration,
+    limit: Duration,
     last: Duration,
     hint: Option<(Duration, bool)>,
 }
@@ -40,7 +44,7 @@ impl Publisher {
         if self
             .0
             .as_ref()
-            .is_some_and(|s| at < s.last || at - s.last >= FRESH || at - s.start >= LIMIT)
+            .is_some_and(|s| at < s.last || at - s.last >= FRESH || at - s.start >= s.limit)
         {
             self.0 = None;
         }
@@ -70,13 +74,17 @@ impl Publisher {
                 Some(false) => "preview",
                 None => anyhow::bail!("invalid service"),
             };
-            ensure!(
-                self.0.is_none()
-                    && state["phoneId"].is_string()
-                    && req
-                        == &json!({"kind":req["kind"],"phoneId":state["phoneId"],"service":mode}),
-                "cannot start lock hint"
-            );
+            ensure!(self.0.is_none(), "cannot start lock hint");
+            let Some(phone) = state["phoneId"].as_str().filter(|id| !id.is_empty()) else {
+                anyhow::bail!("no paired phone")
+            };
+            // Never accept an arbitrary lifetime or an implicit extension.
+            let Some(window) = [Window::Quarter, Window::Hour]
+                .into_iter()
+                .find(|window| req == &window.begin(mode, phone, alert))
+            else {
+                anyhow::bail!("cannot start lock hint")
+            };
             self.0 = Some(Session {
                 window: devkey::random(),
                 episode: devkey::random(),
@@ -88,9 +96,11 @@ impl Publisher {
                 locked_since: None,
                 owner: owner.into(),
                 start: at,
+                limit: window.limit(),
                 last: at,
                 hint: None,
             });
+            return Ok(window.ack());
         } else {
             let Some(s) = self.0.as_mut().filter(|s| s.owner == owner) else {
                 anyhow::bail!("no lock hint session")
@@ -193,6 +203,96 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hour_requires_exact_opt_in_expires_and_never_rearms_or_extends() {
+        let state = json!({"phoneId":"A","service":"preview","phoneRevoked":false,"stopped":false,"recoveryRequired":false,
+            "alerts":{"until":1,"nonce":"reg"}});
+        let at = Duration::from_secs;
+        let mut p = Publisher::default();
+        let begin = json!({"kind":"begin-lock-hint-alert","service":"preview","phoneId":"A","durationSeconds":3600});
+        for duration in [
+            json!(null),
+            json!(true),
+            json!(900),
+            json!(3599),
+            json!(3601),
+            json!("3600"),
+            json!(3600.0),
+        ] {
+            let mut bad = begin.clone();
+            bad["durationSeconds"] = duration;
+            assert!(p.accept("a", &bad, &state, at(0)).is_err());
+        }
+        for (key, value) in [
+            ("service", "system"),
+            ("phoneId", "B"),
+            ("extra", "not-allowed"),
+        ] {
+            let mut bad = begin.clone();
+            bad[key] = json!(value);
+            assert!(p.accept("a", &bad, &state, at(0)).is_err());
+        }
+        let sample = |locked: bool| json!({"kind":"lock-hint","locked":locked});
+        assert_eq!(
+            p.accept("a", &begin, &state, at(10)).unwrap(),
+            json!({"accepted":true,"durationSeconds":3600})
+        );
+        let mut challenge = None;
+        for t in (10..3610).step_by(2) {
+            let locked = (912..920).contains(&t);
+            p.accept("a", &sample(locked), &state, at(t)).unwrap();
+            let mut inbox = state.clone();
+            p.attach(&mut inbox, at(t), true);
+            assert_eq!(
+                inbox["screenLockHint"],
+                if locked { "locked" } else { "absent" }
+            );
+            assert!(inbox.get("durationSeconds").is_none());
+            if t == 10 {
+                challenge = Some(inbox["lockAlertChallenge"].as_str().unwrap().to_owned());
+            }
+            if t == 910 {
+                assert!(p.accept("a", &begin, &state, at(t)).is_err());
+                assert!(p.accept("b", &begin, &state, at(t)).is_err());
+                assert!(p.accept("b", &sample(true), &state, at(t)).is_err());
+                assert!(
+                    p.accept(
+                        "a",
+                        &json!({"kind":"lock-hint","locked":false,"durationSeconds":3600}),
+                        &state,
+                        at(t)
+                    )
+                    .is_err()
+                );
+                p.arm(at(t), |id| {
+                    assert_eq!(Some(id), challenge.as_deref());
+                    Ok("reg".into())
+                })
+                .unwrap();
+            }
+            if t == 914 {
+                assert_eq!(p.eligible(at(t)), Some("reg"));
+                p.spend();
+            } else if t > 914 {
+                assert!(p.eligible(at(t)).is_none());
+                assert!(
+                    inbox.get("lockAlertArmed").is_none()
+                        && inbox.get("lockAlertChallenge").is_none()
+                );
+            }
+        }
+        let mut last = state.clone();
+        p.attach(&mut last, at(3609), true);
+        assert_eq!(last["screenLockHint"], "absent");
+        assert!(p.arm(at(3609), |_| unreachable!()).is_err());
+        assert!(p.accept("a", &sample(true), &state, at(3610)).is_err());
+        let mut expired = state.clone();
+        p.attach(&mut expired, at(3610), true);
+        assert_eq!(expired, state);
+        p.accept("a", &begin, &state, at(3611)).unwrap();
+        assert!(p.accept("a", &sample(true), &state, at(3616)).is_err());
+    }
 
     #[test]
     fn lock_hint_continuity_rotates_only_on_new_lock_or_sharing_window() {

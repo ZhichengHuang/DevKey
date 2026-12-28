@@ -7,22 +7,51 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-const LIMIT: Duration = Duration::from_secs(900);
+#[path = "../../lock_window.rs"]
+mod lock_window;
+use lock_window::Window;
+
 const INTERVAL: Duration = Duration::from_secs(2);
 
-fn accepted(peer: &mut BufReader<UnixStream>, request: Value) -> Option<()> {
+fn accepted(peer: &mut BufReader<UnixStream>, request: Value, expected: Value) -> Option<()> {
     writeln!(peer.get_mut(), "{request}").ok()?;
     let mut reply = String::new();
     peer.take(128).read_line(&mut reply).ok()?;
     (reply.ends_with('\n')
-        && serde_json::from_str::<Value>(&reply).ok()? == json!({"result":{"accepted":true}}))
+        && serde_json::from_str::<Value>(&reply).ok()? == json!({"result":expected}))
     .then_some(())
 }
 
+#[derive(Clone, Copy)]
+struct Countdown {
+    window: Window,
+    start: Instant,
+    wall: SystemTime,
+}
+
+impl Countdown {
+    fn new(window: Window) -> Self {
+        Self {
+            window,
+            start: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    fn left(self) -> Option<u64> {
+        crate::awake::remaining(
+            self.window.limit(),
+            self.start.elapsed(),
+            self.wall.elapsed().ok(),
+        )
+    }
+}
+
 struct Target {
+    clock: Countdown,
     system: bool,
     phone: String,
     alert: bool,
@@ -36,7 +65,11 @@ fn publish(
     stop: Receiver<()>,
     interval: Duration,
 ) -> Option<()> {
-    let start = Instant::now();
+    let clock = target.clock;
+    let active = || matches!(stop.try_recv(), Err(TryRecvError::Empty)) && clock.left().is_some();
+    if !active() {
+        return None;
+    }
     let (session, false) = sample()? else {
         return None;
     };
@@ -45,29 +78,34 @@ fn publish(
         .ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
     let mut peer = BufReader::new(stream);
+    if !active() {
+        return None;
+    }
     let service = if target.system { "system" } else { "preview" };
-    let kind = if target.alert {
-        "begin-lock-hint-alert"
-    } else {
-        "begin-lock-hint"
-    };
     accepted(
         &mut peer,
-        json!({"kind":kind,"phoneId":target.phone,"service":service}),
+        clock.window.begin(service, &target.phone, target.alert),
+        clock.window.ack(),
     )?;
     let mut first = true;
-    while matches!(stop.try_recv(), Err(TryRecvError::Empty)) && start.elapsed() < LIMIT {
+    while active() {
         let (id, locked) = sample()?;
-        if id != session {
+        if id != session || !active() {
             break;
         }
-        accepted(&mut peer, json!({"kind":"lock-hint","locked":locked}))?;
+        accepted(
+            &mut peer,
+            json!({"kind":"lock-hint","locked":locked}),
+            json!({"accepted":true}),
+        )?;
         if first {
             ready.send(()).ok()?;
             first = false;
         }
         if !matches!(
-            stop.recv_timeout(interval),
+            stop.recv_timeout(
+                interval.min(clock.window.limit().saturating_sub(clock.start.elapsed()))
+            ),
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
             break;
@@ -77,6 +115,7 @@ fn publish(
 }
 
 struct Worker {
+    clock: Countdown,
     _stop: Sender<()>,
     ready: Receiver<()>,
 }
@@ -92,6 +131,7 @@ impl Worker {
             return None;
         }
         let path = crate::home(target.system)?.join("control.sock");
+        let clock = target.clock;
         let (cancel, stop) = mpsc::channel();
         let (ready, rx) = mpsc::channel();
         std::thread::Builder::new()
@@ -109,6 +149,7 @@ impl Worker {
             })
             .ok()?;
         Some(Self {
+            clock,
             _stop: cancel,
             ready: rx,
         })
@@ -119,7 +160,7 @@ impl Worker {
 enum State {
     Off,
     Starting,
-    Sharing,
+    Sharing(u64),
     Ended,
     Lost,
 }
@@ -139,21 +180,33 @@ impl Control {
             alert: signal(false),
         };
         set_interval(Duration::from_millis(500), move || {
-            let result = this.worker.with(|w| w.as_ref().map(|x| x.ready.try_recv()));
-            match result {
-                Some(Ok(())) => this.state.set(State::Sharing),
-                Some(Err(TryRecvError::Disconnected)) => {
+            let next = this.worker.with(|w| {
+                let w = w.as_ref()?;
+                let Some(left) = w.clock.left() else {
+                    return Some(State::Lost);
+                };
+                Some(match w.ready.try_recv() {
+                    Err(TryRecvError::Disconnected) => State::Lost,
+                    Err(TryRecvError::Empty) if this.state.get() == State::Starting => {
+                        State::Starting
+                    }
+                    _ => State::Sharing(left),
+                })
+            });
+            if let Some(state) = next {
+                if state == State::Lost {
                     this.worker.replace(None);
-                    this.state.set(State::Lost);
                 }
-                _ => (),
+                if state != this.state.get() {
+                    this.state.set(state);
+                }
             }
         });
         this
     }
 
     fn active(self) -> bool {
-        matches!(self.state.get(), State::Starting | State::Sharing)
+        matches!(self.state.get(), State::Starting | State::Sharing(_))
     }
 
     pub fn stop(self) {
@@ -170,14 +223,19 @@ impl Control {
                 view()
                     .gap_2()
                     .child(text(move || {
-                        if self.state.get() == State::Sharing {
-                            if self.alert.get() {
-                                "共享中 · 最长 15 分钟。请在 iPhone 单独开启本次锁屏提醒。"
+                        if let State::Sharing(left) = self.state.get() {
+                            let prompt = if self.alert.get() {
+                                " · 提醒需在 iPhone 单独开启"
                             } else {
-                                "正在向配对手机共享锁屏提示 · 最长 15 分钟"
-                            }
+                                ""
+                            };
+                            format!(
+                                "正在向配对手机共享锁屏提示 · 剩余 {:02}:{:02}{prompt}",
+                                left / 60,
+                                left % 60
+                            )
                         } else {
-                            "正在核对锁屏提示接收方…"
+                            "正在核对锁屏提示接收方…".to_owned()
                         }
                     }))
                     .child(
@@ -198,12 +256,13 @@ impl Control {
         busy: Signal<bool>,
         phone: Signal<String>,
     ) -> impl IntoElement {
-        let start = move |alert: bool| {
+        let start = move |window: Window, alert: bool| {
             let id = phone.get();
             if busy.get() || self.active() || id.is_empty() {
                 return;
             }
             if let Some(w) = Worker::start(Target {
+                clock: Countdown::new(window),
                 system: system.get(),
                 phone: id,
                 alert,
@@ -215,35 +274,30 @@ impl Control {
                 self.state.set(State::Lost);
             }
         };
+        let choice = move |window, alert, title: &'static str| {
+            button()
+                .p_2()
+                .bg(move || theme().secondary)
+                .rounded(px(9.))
+                .disabled(move || busy.get())
+                .on_press(move || start(window, alert))
+                .child(text(title))
+        };
         let enable = move || {
             view()
                 .gap_2()
                 .child(
-                    text("共享锁屏信号，手机可核对两次读取间是否曾锁屏。不发送画面或钥匙串状态。退出应用即停止。")
+                    text("共享锁屏信号，手机可核对两次读取间是否曾锁屏。不发送画面或钥匙串状态。到期或退出应用即停止，不会保持唤醒。")
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(
-                    button()
-                        .p_2()
-                        .bg(move || theme().secondary)
-                        .rounded(px(9.))
-                        .disabled(move || busy.get())
-                        .on_press(move || start(false))
-                        .child(text("向此手机共享锁屏提示 15 分钟")),
-                )
+                .child(choice(Window::Quarter, false, "向此手机共享锁屏提示 15 分钟"))
+                .child(choice(Window::Hour, false, "向此手机共享锁屏提示 1 小时"))
                 .child(
                     text("也可允许配对手机为本次共享开启一次通用推送。需另行登记审批提醒。")
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(
-                    button()
-                        .p_2()
-                        .bg(move || theme().secondary)
-                        .rounded(px(9.))
-                        .disabled(move || busy.get())
-                        .on_press(move || start(true))
-                        .child(text("共享 15 分钟并允许一次提醒")),
-                )
+                .child(choice(Window::Quarter, true, "共享 15 分钟并允许一次提醒"))
+                .child(choice(Window::Hour, true, "共享 1 小时并允许一次提醒"))
         };
         let message = move || match self.state.get() {
             State::Lost => "锁屏提示共享已到期或中断。请检查当前用户、服务和手机指纹。",
@@ -276,6 +330,7 @@ mod tests {
             publish(
                 a,
                 Target {
+                    clock: Countdown::new(Window::Quarter),
                     system: true,
                     phone: "A".into(),
                     alert: false,
@@ -302,6 +357,116 @@ mod tests {
         assert_eq!(rx.into_iter().count(), 1);
     }
 
+    #[test]
+    fn hour_requires_exact_ack_before_publishing_and_cannot_restart_on_clock_changes() {
+        for (alert, reply, valid) in [
+            (false, json!({"accepted":true}), false),
+            (true, json!({"accepted":true,"durationSeconds":900}), false),
+            (false, json!({"accepted":true,"durationSeconds":3600}), true),
+            (true, json!({"accepted":true,"durationSeconds":3600}), true),
+        ] {
+            let (a, b) = UnixStream::pair().unwrap();
+            let (_stop, receiver) = mpsc::channel();
+            let (ready, rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let mut samples = [(51, false), (51, true), (52, false)].into_iter();
+                publish(
+                    a,
+                    Target {
+                        clock: Countdown::new(Window::Hour),
+                        system: false,
+                        phone: "A".into(),
+                        alert,
+                    },
+                    || samples.next(),
+                    ready,
+                    receiver,
+                    Duration::ZERO,
+                )
+            });
+            let mut peer = BufReader::new(b);
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            let kind = if alert {
+                "begin-lock-hint-alert"
+            } else {
+                "begin-lock-hint"
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"kind":kind,"service":"preview","phoneId":"A","durationSeconds":3600})
+            );
+            writeln!(peer.get_mut(), "{}", json!({"result":reply})).unwrap();
+            if valid {
+                line.clear();
+                peer.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"kind":"lock-hint","locked":true})
+                );
+                writeln!(peer.get_mut(), "{}", json!({"result":{"accepted":true}})).unwrap();
+            }
+            assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
+            assert_eq!(worker.join().unwrap().is_some(), valid);
+            assert_eq!(rx.into_iter().count(), usize::from(valid));
+        }
+        let mut clock = Countdown::new(Window::Hour);
+        assert!(clock.left().is_some_and(|s| s > 900 && s <= 3600));
+        clock.wall -= Duration::from_secs(30);
+        assert!(clock.left().is_none());
+        clock.wall += Duration::from_secs(60);
+        assert!(clock.left().is_none());
+    }
+
+    #[test]
+    fn stop_during_sampling_discards_handshake_or_pending_lock_bit() {
+        for cancel_at in [1, 2] {
+            let (a, b) = UnixStream::pair().unwrap();
+            let (stop, receiver) = mpsc::channel();
+            let (ready, rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let mut samples = 0;
+                let mut cancel = Some(stop);
+                publish(
+                    a,
+                    Target {
+                        clock: Countdown::new(Window::Hour),
+                        system: true,
+                        phone: "A".into(),
+                        alert: true,
+                    },
+                    || {
+                        samples += 1;
+                        if samples == cancel_at {
+                            drop(cancel.take());
+                        }
+                        Some((51, samples > 1))
+                    },
+                    ready,
+                    receiver,
+                    Duration::ZERO,
+                );
+                samples
+            });
+            let mut peer = BufReader::new(b);
+            peer.get_mut()
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            if cancel_at == 2 {
+                let mut line = String::new();
+                peer.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    Window::Hour.begin("system", "A", true)
+                );
+                writeln!(peer.get_mut(), "{}", json!({"result":Window::Hour.ack()})).unwrap();
+            }
+            assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
+            assert_eq!(worker.join().unwrap(), cancel_at);
+            assert!(rx.recv().is_err());
+        }
+    }
+
     #[component]
     fn Fixture() -> impl IntoElement {
         let control = Control::new();
@@ -317,7 +482,7 @@ mod tests {
             )
             .child(
                 button()
-                    .on_press(move || control.state.set(State::Sharing))
+                    .on_press(move || control.state.set(State::Sharing(3599)))
                     .child(text("active")),
             )
     }
@@ -331,10 +496,15 @@ mod tests {
             .unwrap();
         let start = "向此手机共享锁屏提示 15 分钟";
         let notice = "共享 15 分钟并允许一次提醒";
+        let long = "向此手机共享锁屏提示 1 小时";
+        let long_notice = "共享 1 小时并允许一次提醒";
         let stop = "停止共享锁屏提示";
         app.wait_for("pair").unwrap();
         assert!(!app.shows(start) && !app.shows(stop) && !app.shows(notice));
+        assert!(!app.shows(long) && !app.shows(long_notice));
         app.press("pair").unwrap();
+        app.wait_for(long).unwrap();
+        app.wait_for(long_notice).unwrap();
         app.wait_for(start).unwrap();
         app.wait_for(notice).unwrap();
         assert!(!app.shows(stop));
@@ -343,8 +513,13 @@ mod tests {
             .unwrap();
         app.press("active").unwrap();
         app.wait_for(stop).unwrap();
+        app.wait_for("正在向配对手机共享锁屏提示 · 剩余 59:59")
+            .unwrap();
+        assert!(!app.shows(long) && !app.shows(long_notice));
         assert!(!app.shows(start) && !app.shows(notice));
         app.press(stop).unwrap();
+        app.wait_for(long).unwrap();
+        app.wait_for(long_notice).unwrap();
         app.wait_for(start).unwrap();
         app.wait_for(notice).unwrap();
         assert!(!app.shows(stop));
