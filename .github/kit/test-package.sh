@@ -742,6 +742,7 @@ PYTHON
       network_update::tests::network_update_rejects_cancellation_stale_review_busy_service_and_identity_drift \
       network_update::tests::network_update_never_creates_a_lock_or_replaces_an_unsafe_policy \
       network_update::tests::network_update_rechecks_under_lock_after_confirmation_before_any_commit \
+      network_update::tests::network_update_rejects_an_inherited_busy_lock_before_confirmation \
       network_update_cli_shows_exact_delta_and_rejects_user_installation \
       script_review_compares_only_pinned_targets_and_separates_restoration \
       script_review_redacts_prompts_and_never_runs_input_or_guesses_dynamic_targets \

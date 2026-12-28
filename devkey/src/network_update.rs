@@ -210,7 +210,10 @@ mod tests {
             }
             storage::write(&home, "bridge.key", &[1; 32]).unwrap();
             storage::write(&home, "audit.jsonl", b"history").unwrap();
-            drop(server_lock(&home, true).unwrap());
+            // Model an already stopped service. Locking and immediately dropping
+            // this file can leave a forked parallel test holding the description
+            // until exec, preventing the first review from reaching confirmation.
+            storage::write(&home, "server.lock", b"").unwrap();
             Self { home, data }
         }
 
@@ -397,6 +400,28 @@ mod tests {
     }
 
     #[test]
+    fn network_update_rejects_an_inherited_busy_lock_before_confirmation() {
+        let lab = Lab::new(Some(OLD));
+        let proposed = lab.proposed(Some(NEXT));
+        let lock = server_lock(&lab.home, true).unwrap();
+        // Like fork before exec, a duplicate keeps the same file description.
+        let inherited = lock.try_clone().unwrap();
+        drop(lock);
+        let err = update(&lab.home, &policy::digest(OLD), &proposed, |_| {
+            panic!("busy")
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        ));
+        lab.check(Some(OLD));
+        inherited.unlock().unwrap();
+        update(&lab.home, &policy::digest(OLD), &proposed, |_| Ok(())).unwrap();
+        lab.check(Some(NEXT));
+    }
+
+    #[test]
     fn network_update_never_creates_a_lock_or_replaces_an_unsafe_policy() {
         let lab = Lab::new(Some(OLD));
         let proposed = lab.proposed(Some(NEXT));
@@ -436,11 +461,14 @@ mod tests {
             for network in [Some(NEXT), None] {
                 let lab = Lab::new(Some(OLD));
                 let input = lab.proposed(network);
+                let mut confirmed = false;
                 let err = update(&lab.home, &policy::digest(OLD), &input, |_| {
                     storage::write(&lab.home, name, b"changed")?;
+                    confirmed = true;
                     Ok(())
-                });
-                assert!(err.is_err(), "{name}");
+                })
+                .expect_err("a changed policy must never be committed");
+                assert!(confirmed, "failed before the {name} change: {err:#}");
                 assert_eq!(fs::read(lab.home.join(name)).unwrap(), b"changed");
                 if name != "network.json" {
                     assert_eq!(fs::read(lab.home.join("network.json")).unwrap(), OLD);
