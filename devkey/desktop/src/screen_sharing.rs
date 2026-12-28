@@ -3,7 +3,27 @@ use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 const SETTINGS: &str = "x-apple.systempreferences:com.apple.Sharing-Settings.extension";
-const CLIENT: &str = "/System/Library/CoreServices/Applications/Screen Sharing.app";
+// The app moved between macOS releases. Never use a copy in a
+// user-writable Applications folder or a user-registered URL handler.
+const CLIENTS: [&str; 4] = [
+    "/System/Applications/Utilities/Screen Sharing.app",
+    "/System/Library/CoreServices/Applications/Screen Sharing.app",
+    "/System/Applications/Screen Sharing.app",
+    "/System/Library/CoreServices/Screen Sharing.app",
+];
+
+fn select_client(present: impl Fn(&str) -> bool) -> Option<&'static str> {
+    CLIENTS.into_iter().find(|path| present(path))
+}
+
+fn client_path() -> Option<&'static str> {
+    select_client(|path| {
+        std::path::Path::new(path)
+            .join("Contents/Info.plist")
+            .is_file()
+    })
+}
+
 const SETTINGS_FALLBACK: &str = "若未打开，请手动进入「系统设置 → 通用 → 共享」。";
 const CLIENT_FALLBACK: &str = "若未打开，请使用聚焦搜索「屏幕共享」。";
 const SENT: &str = "已交给系统处理。请核对实际窗口，DevKey 无法确认共享设置或解锁结果。";
@@ -36,7 +56,11 @@ pub fn panel(running: Signal<bool>, reset: impl Fn() + Copy + 'static) -> impl I
             }
             reset();
             if client {
-                let request = open_path(CLIENT);
+                let Some(path) = client_path() else {
+                    feedback.set(CLIENT_FALLBACK);
+                    return;
+                };
+                let request = open_path(path);
                 spawn(async move {
                     feedback.set(if request.await.is_ok() {
                         SENT
@@ -71,13 +95,47 @@ pub fn panel(running: Signal<bool>, reset: impl Fn() + Copy + 'static) -> impl I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_system_client_locations_are_considered() {
+        for expected in CLIENTS {
+            assert!(expected.starts_with("/System/"));
+            assert!(expected.ends_with("/Screen Sharing.app"));
+            assert_eq!(select_client(|path| path == expected), Some(expected));
+        }
+        assert_eq!(
+            select_client(|path| path == "/Applications/Screen Sharing.app"),
+            None
+        );
+        assert_eq!(select_client(|_| false), None);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn system_screen_sharing_bundle_is_present() {
+        let Some(path) = client_path() else {
+            for candidate in CLIENTS {
+                let dir = std::path::Path::new(candidate).parent().unwrap();
+                for item in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                    if item.file_name().to_string_lossy().contains("Screen") {
+                        println!("System candidate {:?}", item.path());
+                    }
+                }
+            }
+            panic!("missing system Screen Sharing bundle");
+        };
+        println!("System Screen Sharing found at {path}");
+        let output = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+            .arg(std::path::Path::new(path).join("Contents/Info.plist"))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
         assert!(
-            std::path::Path::new(CLIENT)
-                .join("Contents/Info.plist")
-                .is_file()
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .eq_ignore_ascii_case("com.apple.ScreenSharing")
         );
     }
 
@@ -105,18 +163,26 @@ mod tests {
         app.wait_for(CLIENT_FALLBACK).unwrap();
         app.on_pick_paths(Vec::new()).unwrap();
         app.press("打开屏幕共享客户端").unwrap();
-        app.wait_for(SENT).unwrap();
+        if let Some(path) = client_path() {
+            app.wait_for(SENT).unwrap();
+            assert!(matches!(app.screen().file_requests(),
+                [nsh_core::file_dialog::FileRequest::OpenPath(actual)]
+                if actual == std::path::Path::new(path)));
+        } else {
+            app.wait_for(CLIENT_FALLBACK).unwrap();
+            assert!(app.screen().file_requests().is_empty());
+        }
         assert_eq!(
             app.screen().opened_urls(),
             ["x-apple.systempreferences:com.apple.Sharing-Settings.extension"]
         );
-        assert!(matches!(app.screen().file_requests(),
-            [nsh_core::file_dialog::FileRequest::OpenPath(path)]
-            if path == std::path::Path::new("/System/Library/CoreServices/Applications/Screen Sharing.app")));
         app.press("返回概览").unwrap();
         app.press("接入设置").unwrap();
         app.wait_for(help).unwrap();
         assert_eq!(app.screen().opened_urls().len(), 1);
-        assert_eq!(app.screen().file_requests().len(), 1);
+        assert_eq!(
+            app.screen().file_requests().len(),
+            usize::from(client_path().is_some())
+        );
     }
 }
