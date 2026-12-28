@@ -8,9 +8,9 @@ mod observer;
 mod recovery;
 pub use observer::{Observer, Reason};
 pub use recovery::{
-    FollowEvent, MonitoredPhase, MonitoredReview, Signal, Signals, StepPhase, StepReview,
-    WaitError, WaitReport, WatchEnd, follow_until_review, recheck_after_return, wait_for_review,
-    wait_for_review_report, watch_for_interruption,
+    FollowEvent, LockHistory, MonitoredPhase, MonitoredReview, Signal, Signals, StepPhase,
+    StepReview, WaitError, WaitHistory, WaitReport, WatchEnd, follow_until_review,
+    recheck_after_return, wait_for_review, wait_for_review_report, watch_for_interruption,
 };
 
 /// The local or second observer that ended a run. Local is the only

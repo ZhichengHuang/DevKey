@@ -5,7 +5,7 @@ mod ui_mcp;
 
 use devkey_ui_checkpoints::{
     FollowEvent, MonitoredError, MonitoredReview, Observer, Reason, Run, StepError, StepPhase,
-    StepReview, WaitError, WatchEnd, follow_until_review, wait_for_review_report,
+    StepReview, WaitError, WaitReport, WatchEnd, follow_until_review, wait_for_review_report,
     watch_for_interruption,
 };
 use serde_json::json;
@@ -80,22 +80,33 @@ async fn wait(local: Observer, second: Option<Observer>) -> ExitCode {
         );
     })
     .await;
+    if let Err(WaitError::Observer(stop)) = report.outcome {
+        eprintln!("观察中止 {:?} {:?}", stop.side, stop.reason);
+    }
+    let (frame, status) = wait_frame(&report);
+    println!("{frame}");
+    ExitCode::from(status)
+}
+
+fn wait_frame(report: &WaitReport) -> (serde_json::Value, u8) {
     let (event, status) = match report.outcome {
         Ok(()) => ("reviewRequired", 0),
         Err(WaitError::NoInitialLock) => ("noInitialLock", 2),
-        Err(WaitError::Observer(stop)) => {
-            eprintln!("观察中止 {:?} {:?}", stop.side, stop.reason);
-            ("observerFailed", 3)
-        }
+        Err(WaitError::Observer(_)) => ("observerFailed", 3),
         Err(WaitError::Interrupted) => ("interrupted", 3),
         Err(WaitError::Timeout) => ("timeout", 4),
     };
     let mut frame = json!({"event":event,"uiTested":false,"resumeAllowed":false});
     if let Some(history) = report.cleared_during_startup() {
         frame["initial"] = json!(history);
+    } else if let Some(history) = report.history {
+        frame["initial"] = json!(report.initial);
+        frame["lockObserved"] = json!({"local":history.local.locked,
+            "second":history.second.map(|peer| peer.locked)});
+        frame["relockObserved"] = json!({"local":history.local.relocked,
+            "second":history.second.map(|peer| peer.relocked)});
     }
-    println!("{frame}");
-    ExitCode::from(status)
+    (frame, status)
 }
 
 // The consumer must stop on any missing or invalid record, including a

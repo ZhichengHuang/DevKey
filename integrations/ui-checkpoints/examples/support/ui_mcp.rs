@@ -1,7 +1,6 @@
 //! Single-use read-only wait or post-return check. Discovery and rejected calls must never start
 //! either observer. The operator selects the topology outside the protocol.
 use super::{Observer, WaitError, second_mac, wait_for_review_report};
-use devkey_ui_checkpoints::{Signal, Signals};
 use serde_json::{Value, json};
 use std::{env, io, process::ExitCode, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -129,67 +128,19 @@ fn connect(pair: bool) -> io::Result<(Observer, Option<Observer>)> {
     Ok((local, second))
 }
 
-// Only a complete lock-free interval separates two observed locks.
-// PreviouslyLocked immediately after Locked can be the same lock clearing.
-#[derive(Default)]
-struct History {
-    locked: bool,
-    cleared: bool,
-    relocked: bool,
-}
-
-impl History {
-    fn observe(&mut self, signal: Signal) {
-        if signal == Signal::NoLockSignal {
-            self.cleared |= self.locked;
-        } else {
-            self.locked = true;
-            self.relocked |= self.cleared;
-        }
-    }
-}
-
 async fn review(local: Observer, second: Option<Observer>, mode: Review) -> Value {
     if mode == Review::Recheck {
         let (report, status) = super::recheck(local, second).await;
         return response(report, status != 0);
     }
     let pair = second.is_some();
-    let mut here = History::default();
-    let mut peer = History::default();
-    let wait = wait_for_review_report(local, second, |signals: Signals| {
-        here.observe(signals.local);
-        if let Some(signal) = signals.second {
-            peer.observe(signal);
-        }
-    })
-    .await;
-    let mut report = json!({"scope":scope(pair),"uiTested":false,"resumeAllowed":false});
-    let event = match wait.outcome {
-        Ok(()) => "reviewRequired",
-        Err(WaitError::NoInitialLock) => "noInitialLock",
-        Err(WaitError::Interrupted) => "interrupted",
-        Err(WaitError::Timeout) => "timeout",
-        Err(WaitError::Observer(stop)) => {
-            report["side"] = json!(stop.side);
-            report["reason"] = json!(stop.reason);
-            "observerFailed"
-        }
-    };
-    // Only summarize complete joint observations. Never present a cached
-    // clear reading as the current state, especially after a failure.
-    if let Some(history) = wait.cleared_during_startup() {
-        report["initial"] = json!(history);
-    } else if let Some(initial) = wait
-        .initial
-        .filter(|_| wait.outcome != Err(WaitError::NoInitialLock))
-    {
-        report["initial"] = json!(initial);
-        report["lockObserved"] = json!({"local":here.locked,"second":pair.then_some(peer.locked)});
-        report["relockObserved"] =
-            json!({"local":here.relocked,"second":pair.then_some(peer.relocked)});
+    let wait = wait_for_review_report(local, second, |_| {}).await;
+    let (mut report, _) = super::wait_frame(&wait);
+    report["scope"] = json!(scope(pair));
+    if let Err(WaitError::Observer(stop)) = wait.outcome {
+        report["side"] = json!(stop.side);
+        report["reason"] = json!(stop.reason);
     }
-    report["event"] = json!(event);
     response(report, wait.outcome.is_err())
 }
 
@@ -334,6 +285,12 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
     use tokio::io::duplex;
     let root = PathBuf::from(env::var_os("DEVKEY_UI_FIXTURE").unwrap());
     for (mode, a, b, expected) in [
+        (
+            Review::Wait,
+            "delayed-lock",
+            "early-relock",
+            "reviewRequired",
+        ),
         (Review::Wait, "late", "stable", "reviewRequired"),
         (Review::Wait, "late", "relock", "reviewRequired"),
         (Review::Wait, "relock", "late", "reviewRequired"),
@@ -397,7 +354,9 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
                     "reviewRequired" => {
                         assert_eq!(
                             data["initial"],
-                            if a == "relock" {
+                            if b == "early-relock" {
+                                json!({"local":"locked","second":"previouslyLocked"})
+                            } else if a == "relock" {
                                 json!({"local":"locked","second":"noLockSignal"})
                             } else {
                                 json!({"local":"noLockSignal","second":"locked"})
@@ -406,7 +365,7 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
                         assert_eq!(data["lockObserved"], json!({"local":true,"second":true}));
                         assert_eq!(
                             data["relockObserved"],
-                            json!({"local":a=="relock","second":b=="relock"})
+                            json!({"local":a=="relock","second":matches!(b,"relock"|"early-relock")})
                         );
                     }
                     "observerFailed" => {

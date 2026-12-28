@@ -608,6 +608,7 @@ async fn startup_history_retains_only_complete_joint_readings_without_starting_a
             };
             let report = wait_for_review_report(a, Some(b), |_| panic!("not a current lock")).await;
             assert_eq!(report.outcome, Err(WaitError::NoInitialLock));
+            assert!(report.history.is_none());
             let history = report.cleared_during_startup().unwrap();
             assert_eq!(
                 history.local,
@@ -641,6 +642,56 @@ async fn startup_history_retains_only_complete_joint_readings_without_starting_a
         }))
     ));
     assert!(report.initial.is_none());
+    assert!(report.history.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_counts_a_relock_within_an_unchanged_round_on_either_mac() {
+    for local_first in [true, false] {
+        for between in [OK, "past", "sampledLocked"] {
+            // Both complete rounds report the same locked side. Only one
+            // case contains a full clear interval inside the second round.
+            let fast = host(&["firstLocked", between, "sampledLocked", "end"]);
+            let slow = host(&[FIRST, "delayedSample", "end"]);
+            let (a, b) = if local_first {
+                (fast, slow)
+            } else {
+                (slow, fast)
+            };
+            let mut changes = 0;
+            let report = wait_for_review_report(a, Some(b), |_| changes += 1).await;
+            assert!(matches!(
+                report.outcome,
+                Err(WaitError::Observer(Stop {
+                    reason: Reason::Disconnected,
+                    ..
+                }))
+            ));
+            assert_eq!(changes, 1);
+            let history = report.history.unwrap();
+            let (local, second) = (history.local, history.second.unwrap());
+            let (fast, slow) = if local_first {
+                (local, second)
+            } else {
+                (second, local)
+            };
+            assert!(fast.locked);
+            assert_eq!(fast.relocked, between == OK);
+            assert_eq!(slow, LockHistory::default());
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_discards_an_unpaired_relock_when_the_peer_stalls() {
+    let fast = host(&["firstLocked", OK, "past", OK, OK, OK, OK]);
+    let slow = host(&[FIRST, OK, "stall"]);
+    let report = wait_for_review_report(fast, Some(slow), |_| {}).await;
+    assert_eq!(report.outcome, Err(WaitError::Interrupted));
+    let history = report.history.unwrap();
+    assert!(history.local.locked);
+    assert!(!history.local.relocked);
+    assert_eq!(history.second, Some(LockHistory::default()));
 }
 
 #[tokio::test(start_paused = true)]

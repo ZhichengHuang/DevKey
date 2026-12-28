@@ -49,6 +49,7 @@ pub struct Observer {
     child: Option<Child>,
     // Each side has its own reply age even after the joined sample.
     confirmed: Option<(Tick, Tick)>,
+    pub(super) history: super::LockHistory,
     // Follow and step review subscribe. Send once per side,
     // without blocking the read or cancelling an in-flight peer request.
     pub(super) first_lock: Option<(Side, tokio::sync::mpsc::Sender<Stop>)>,
@@ -191,6 +192,7 @@ impl Observer {
             writer: Box::new(writer),
             child: None,
             confirmed: None,
+            history: super::LockHistory::default(),
             first_lock: None,
             id: 0,
         }
@@ -290,6 +292,11 @@ impl Observer {
             .verify(initial, purpose)
         })
         .await?;
+        // Record the verified interval before check() folds fast refreshes
+        // into a single signal while waiting for the slower peer.
+        if purpose == Purpose::Wait {
+            self.history.observe(signal);
+        }
         if let Some(reason) = signal.lock_reason()
             && let Some((side, sender)) = self.first_lock.take()
         {

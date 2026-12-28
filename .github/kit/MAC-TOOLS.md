@@ -89,9 +89,11 @@ tool_timeout_sec = 315
 
 在已暂停自动输入与录制后，可选用 devkey-ui-rehearse 的 mcp-wait-pair。需要前述受限连接。将 ~/.codex/config.toml 中独立的 [mcp_servers.devkey_ui] 配置为该程序的绝对路径，args 为 `["mcp-wait-pair"]`，tool_timeout_sec 为 135。只查本机使用 `["mcp-wait-local"]`，不连接 SSH。
 
-重开 Codex。双机用 `{"scope":"pair"}`，单机用 `{"scope":"local"}` 调用 wait_for_ui_review。每条连接一次。本人通过系统认证后，reviewRequired 才提示人工核对原桌面。其他结果或无结果均保持暂停。本人需独立核实原窗口和最后一次操作。完整配置及停用步骤见预览包 source/docs/remote-desktop.md。
+重开 Codex。双机用 `{"scope":"pair"}`，单机用 `{"scope":"local"}` 调用 wait_for_ui_review。每条连接一次。reviewRequired 表示等候期间连续至少两秒未见锁屏信号，无法判断系统认证是否完成。其他结果或无结果均保持暂停。本人需独立核实原窗口和最后一次操作。完整配置及停用步骤见预览包 source/docs/remote-desktop.md。
 
 新版 `wait_for_ui_review` 在取得完整初始锁屏记录后，按端返回 `lockObserved` 和 `relockObserved`。local 是运行 Codex 的 Mac，second 是第二台，单机时为 null。后一项为 true 表示同一端先报告过锁屏，至少一个完整观察间隔未见锁屏，然后再报告锁屏，包含间隔内的短暂锁屏。A 解锁后 B 第一次锁屏不算任何一端重锁。连续锁定、只看到一次锁屏解除或采样遗漏也可能得到 false。旧版或没有完整初始锁屏记录时可能缺少此项。
+
+使用本版的 `wait-pair`、`wait-local` 或 Codex 等候时，检查最后一条结果中的 `relockObserved`。一台 Mac 还在连接时，已连上的另一台可以报告多次变化。历史按每台机器的实际采样计算，只纳入两端都已完成的轮次。若有中断，先检查连接并保持暂停。更新严格解析 JSON 的调用方，使其接受最后一行新增的 `initial`、`lockObserved` 和 `relockObserved`。
 
 报告人工复核前，工具重新检查两端的观察进程和各自最后一次读数。任一进程已退出、请求耗时达到两秒或读数已满 500 毫秒时，保持暂停。SSH 观察进程仍在运行也无法证明屏幕共享窗口可以操作。
 

@@ -14,6 +14,8 @@ for name in both_observers_are_checked_before_and_after_each_action \
   reject_malformed_stale_and_contradictory_observations \
   timeout_stops_the_pair_and_a_lock_does_not_wait_for_a_stalled_peer \
   startup_observes_either_mac_before_the_other_handshake_finishes \
+  wait_counts_a_relock_within_an_unchanged_round_on_either_mac \
+  wait_discards_an_unpaired_relock_when_the_peer_stalls \
   startup_history_retains_only_complete_joint_readings_without_starting_a_wait \
   startup_wait_requires_a_current_lock_in_the_joint_reading \
   startup_finishes_in_flight_reads_before_creating_a_run \

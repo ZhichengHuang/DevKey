@@ -299,12 +299,43 @@ pub async fn wait_for_review(
     wait_for_review_report(local, second, changed).await.outcome
 }
 
+/// Historical evidence for one observer, never its current state.
+/// Only a complete lock-free interval separates two observed locks.
+/// PreviouslyLocked immediately after Locked can be the same lock clearing.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockHistory {
+    pub locked: bool,
+    cleared: bool,
+    pub relocked: bool,
+}
+
+impl LockHistory {
+    pub(super) fn observe(&mut self, signal: Signal) {
+        if signal == Signal::NoLockSignal {
+            self.cleared |= self.locked;
+        } else {
+            self.locked = true;
+            self.relocked |= self.cleared;
+        }
+    }
+}
+
+/// Per-side observations committed only at complete, validated joins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitHistory {
+    pub local: LockHistory,
+    pub second: Option<LockHistory>,
+}
+
 /// The first *complete* reading may include a lock that already cleared
 /// while the other observer was connecting. It is historical only.
 #[must_use]
 #[derive(Debug)]
 pub struct WaitReport {
     pub initial: Option<Signals>,
+    /// Only present if a current lock started the wait. Failed or partial
+    /// rounds never overwrite the last complete history.
+    pub history: Option<WaitHistory>,
     pub outcome: Result<(), WaitError>,
 }
 
@@ -326,13 +357,25 @@ pub async fn wait_for_review_report(
     changed: impl FnMut(Signals),
 ) -> WaitReport {
     let mut initial = None;
-    let outcome = wait_inner(Sampler::new(local, second), &mut initial, changed).await;
-    WaitReport { initial, outcome }
+    let mut history = None;
+    let outcome = wait_inner(
+        Sampler::new(local, second),
+        &mut initial,
+        &mut history,
+        changed,
+    )
+    .await;
+    WaitReport {
+        initial,
+        history,
+        outcome,
+    }
 }
 
 async fn wait_inner(
     mut sampler: Sampler,
     first: &mut Option<Signals>,
+    history: &mut Option<WaitHistory>,
     mut changed: impl FnMut(Signals),
 ) -> Result<(), WaitError> {
     let mut previous = None;
@@ -348,6 +391,12 @@ async fn wait_inner(
         if initial && signals.local != Signal::Locked && signals.second != Some(Signal::Locked) {
             return Err(WaitError::NoInitialLock);
         }
+        // A joined signal can stay the same across a complete relock.
+        // Commit every round, not just those sent to the change callback.
+        *history = Some(WaitHistory {
+            local: sampler.pair.0.history,
+            second: sampler.pair.1.as_ref().map(|peer| peer.history),
+        });
         if previous != Some(signals) {
             changed(signals);
             previous = Some(signals);

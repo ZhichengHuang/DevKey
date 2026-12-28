@@ -25,6 +25,14 @@ def serve():
         if request["method"] == "notifications/initialized":
             continue
         if request["method"] == "initialize":
+            if case == "delayed-lock":
+                # Join only after the faster peer has sampled a second lock.
+                marker = Path(__file__).parent.parent / "early-relock" / "sampled"
+                for _ in range(500):
+                    if marker.exists():
+                        break
+                    time.sleep(0.01)
+                assert marker.exists()
             if case == "slow":
                 # Give the other process time to see a lock clear before
                 # the first joint reading. Never contact another machine.
@@ -35,7 +43,7 @@ def serve():
             assert request["method"] == "tools/call"
             assert request["params"] == dict(name="get_screen_status", arguments={})
             first = count == 0
-            locked = first and case in {"gap", "bad", "stable", "relock"}
+            locked = first and case in {"gap", "bad", "stable", "relock", "delayed-lock", "early-relock"}
             if case.startswith("watch-") and count == 2:
                 if case == "watch-bad":
                     print("INVALID_PRIVATE_REPLY", flush=True)
@@ -65,7 +73,9 @@ def serve():
                     interval = "interrupted"
             if case == "late":
                 observed = count == 3
-            if case == "relock":
+            if case == "early-relock" and count == 3:
+                Path(__file__).with_name("sampled").touch(exist_ok=False)
+            if case in ("relock", "early-relock"):
                 # The first interval includes the initial lock. A later
                 # transient lock follows one completely clear interval.
                 observed = count in (1, 3)
@@ -143,6 +153,7 @@ def check(root, exe):
     for case, status, event in [
         ("clear", 2, "noInitialLock"), ("gap", 3, "observerFailed"),
         ("bad", 3, "observerFailed"), ("stable", 0, "reviewRequired"),
+        ("relock", 0, "reviewRequired"),
     ]:
         (root / "case").write_text(case)
         run = subprocess.run([program, "wait-local"], timeout=15, capture_output=True,
@@ -150,13 +161,18 @@ def check(root, exe):
         assert run.returncode == status, (case, run.returncode)
         assert b"PRIVATE" not in run.stdout + run.stderr
         events = [json.loads(line) for line in run.stdout.splitlines()]
-        assert events.pop() == dict(event=event, **flags)
+        terminal = dict(event=event, **flags)
+        if case != "clear":
+            terminal.update(initial=dict(local="locked", second=None),
+                            lockObserved=dict(local=True, second=None),
+                            relockObserved=dict(local=case == "relock", second=None))
+        assert events.pop() == terminal
         expected = [] if case == "clear" else ["locked"]
-        if case == "stable":
-            expected += ["previouslyLocked", "noLockSignal"]
+        if case in ("stable", "relock"):
+            expected += ["previouslyLocked", "noLockSignal"] * (2 if case == "relock" else 1)
         assert events == [dict(event="observing", local=value, second=None, **flags)
                           for value in expected]
-    print("Verified wait-local CLI with lock clearance, no initial lock, coverage loss and malformed input.")
+    print("Verified wait-local CLI with lock clearance, relock history, no initial lock, coverage loss and malformed input.")
 
     for case, status, event, reason in [
         ("stable", 2, "lockObserved", "locked"),

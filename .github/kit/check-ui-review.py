@@ -28,7 +28,8 @@ def helper(directory, case):
 
 def pair_test():
     with fixture() as root:
-        for case in ["stable", "gap", "late", "bad", "clear", "relock", "fresh", "lost", "slow"]:
+        for case in ["stable", "gap", "late", "bad", "clear", "relock", "fresh", "lost", "slow",
+                     "early-relock", "delayed-lock"]:
             (root / case).mkdir()
             helper(root / case, case)
         test = "ui_mcp::pair_review_uses_both_original_pipes_or_stops"
@@ -38,7 +39,7 @@ def pair_test():
                                 env={**os.environ, "DEVKEY_UI_FIXTURE": str(root)}, timeout=65,
                                 check=True, text=True, stdout=subprocess.PIPE)
         assert f"test {test} ... ok" in result.stdout
-    print("Verified joint MCP wait, transient second lock, missing coverage and bad peer with two synthetic processes.")
+    print("Verified joint MCP wait, relock during peer startup, transient second lock, missing coverage and bad peer with two synthetic processes.")
 
 
 def check(root, case, name=wait, shared=False):
