@@ -2076,6 +2076,136 @@ mod tickets {
     }
 
     #[test]
+    fn declared_task_and_spend_are_bound_to_the_signed_request_and_never_edited() {
+        let mut m = Manager::new(config(), Fake::default(), false).unwrap();
+        let t = now();
+        let mut args = restart();
+        args["title"] = json!("预览回归");
+        args["spend"] = json!({"limitUsd":8.25,"estimateUsd":5.15,"services":["runpod","fal"]});
+        let initial = m.local("a", ASK, args.clone(), t).unwrap();
+        assert_eq!(initial["title"], args["title"]);
+        assert_eq!(initial["spend"], args["spend"]);
+        let s = scope(&mut m, t);
+        assert_eq!(initial["checkCode"], s.check_code());
+        assert_eq!(m.local("a", ASK, args.clone(), t + 1).unwrap(), initial);
+        let mut altered = args.clone();
+        altered["spend"]["limitUsd"] = json!(9);
+        assert!(m.local("a", ASK, altered, t + 1).is_err());
+        assert!(m.local("a", ASK, restart(), t + 1).is_err());
+        let mut wire = serde_json::to_value(&s).unwrap();
+        for change in [
+            "/title",
+            "/spend/limitUsd",
+            "/spend/estimateUsd",
+            "/spend/services/0",
+        ] {
+            let mut forged = wire.clone();
+            *forged["details"].pointer_mut(change).unwrap() = if change.ends_with("Usd") {
+                json!(6)
+            } else {
+                json!("fake")
+            };
+            let forged: Scope = serde_json::from_value(forged).unwrap();
+            assert_ne!(s.check_code(), forged.check_code());
+            assert!(m.phone(sign(&forged, "once"), t + 1).is_err());
+        }
+        wire.as_object_mut().unwrap().remove("details");
+        let legacy: Scope = serde_json::from_value(wire).unwrap();
+        assert!(legacy.message("once").starts_with("devkey.mac.v1\n"));
+        assert!(m.phone(sign(&legacy, "once"), t + 1).is_err());
+        let mut edit =
+            json!({"ticket":initial["ticket"],"why":"clarification","spend":args["spend"]});
+        assert!(m.local("a", "add_reason", edit.clone(), t + 2).is_err());
+        edit.as_object_mut().unwrap().remove("spend");
+        let revision = m.local("a", "add_reason", edit, t + 2).unwrap();
+        assert_eq!(revision["title"], args["title"]);
+        assert_eq!(revision["spend"], args["spend"]);
+        assert_ne!(revision["checkCode"], initial["checkCode"]);
+        assert!(m.phone(sign(&s, "once"), t + 3).is_err());
+        let current = scope(&mut m, t + 3);
+        m.phone(sign(&current, "once"), t + 4).unwrap();
+        assert_eq!(poll(&mut m, &revision, t + 5)["spend"], args["spend"]);
+    }
+
+    #[test]
+    fn invalid_declarations_never_create_a_ticket_or_silently_drop_the_amount() {
+        let mut m = Manager::new(config(), Fake::default(), false).unwrap();
+        let t = now();
+        for title in [
+            json!(""),
+            json!(" "),
+            json!(" prefix"),
+            json!("a\nb"),
+            json!("a\u{202e}b"),
+            json!("测".repeat(81)),
+            json!(42),
+            Value::Null,
+        ] {
+            let mut ask = restart();
+            ask["title"] = title;
+            assert!(m.local("a", ASK, ask, t).is_err());
+        }
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!({"limitUsd":-1}),
+            json!({"limitUsd":0.001}),
+            json!({"limitUsd":1000000.01}),
+            json!({"limitUsd":1,"estimateUsd":1.01}),
+            json!({"limitUsd":"5"}),
+            json!({"limitUsd":0,"currency":"EUR"}),
+            json!({"limitUsd":2,"services":"api"}),
+            json!({"limitUsd":2,"services":["-x"]}),
+            json!({"limitUsd":2,"services":["api","api"]}),
+            json!({"limitUsd":2,"services":["x.y"]}),
+            json!({"limitUsd":2,"services":["x".repeat(42)]}),
+            json!({"limitUsd":2,"services":(0..21).map(|n|n.to_string()).collect::<Vec<_>>()}),
+        ] {
+            let mut ask = restart();
+            ask["spend"] = bad;
+            assert!(m.local("a", ASK, ask, t).is_err());
+        }
+        assert!(m.snapshot()["grants"].as_array().unwrap().is_empty());
+        let mut ask = restart();
+        ask["title"] = json!("测".repeat(80));
+        let title = m.local("a", ASK, ask, t).unwrap();
+        assert!(title.get("spend").is_none());
+        let mut ask = restart();
+        ask["spend"] = json!({"limitUsd":1_000_000,"estimateUsd":0});
+        let spend = m.local("b", ASK, ask, t).unwrap();
+        assert!(spend.get("title").is_none());
+        assert_eq!(spend["spend"]["estimateUsd"], 0.0);
+    }
+
+    #[test]
+    fn disclosure_budget_preserves_space_for_a_full_encrypted_inbox() {
+        let mut m = Manager::new(config(), Fake::default(), false).unwrap();
+        let t = now();
+        let mut full = restart();
+        full["why"] = json!("\"".repeat(240));
+        let mut declared = full.clone();
+        declared["title"] = json!("🚀".repeat(80));
+        declared["spend"] = json!({"limitUsd":1_000_000,"services":(0..20).map(|i|format!("{i:041}")).collect::<Vec<_>>()});
+        let mut accepted = 0;
+        for _ in 0..32 {
+            let session = random();
+            if m.local(&session, ASK, declared.clone(), t).is_ok() {
+                accepted += 1;
+            } else {
+                m.local(&session, ASK, full.clone(), t).unwrap();
+            }
+        }
+        assert!((1..32).contains(&accepted));
+        let snap = m.snapshot();
+        assert_eq!(snap["grants"].as_array().unwrap().len(), 32);
+        let wire = serde_json::to_vec(&snap).unwrap();
+        let identity = devkey_protocol::wire::Identity::generate().unwrap();
+        let (req, pending) = devkey_protocol::wire::start(&identity.public(), b"inbox").unwrap();
+        let (_, reply) = identity.open(&req).unwrap();
+        assert_eq!(pending.finish(&reply.seal(&wire).unwrap()).unwrap(), wire);
+    }
+
+    #[test]
     fn tickets_are_local_private_and_never_executable() {
         let fake = Fake::default();
         let mut m = Manager::new(config(), fake.clone(), false).unwrap();

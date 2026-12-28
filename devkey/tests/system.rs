@@ -726,6 +726,7 @@ tool_timeout_sec = 60
             operation: target.operation().into(),
             resource: target.resource(false),
             reason: reason.into(),
+            details: None,
             deadline: now() + 120,
         }
     }

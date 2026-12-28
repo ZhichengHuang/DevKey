@@ -10,6 +10,8 @@
 
 12 月 25 日（北京时间）核对了 [ShipKey 最新路由变化](https://github.com/chekusu/shipkey/compare/fd684ea...5d4e805)。iOS 仍为 ba6e925，Agent 插件仍为 b877c61。新增的[按签发来源匹配和按已签范围跳过单条规则](../gateway/README.md#按请求方法和路径核对权限)已移植到 Rust 库与 Mac 工具。通过 [120 组离线对照](../checks/shipkey-routes.cjs)，另有 24 组缺少上下文或包含编码路径的拒绝检查。仅限逐请求授权校验。尚未接入通用转发、手机批准媒体费用和对应范围的签发。
 
+本轮对照 [ShipKey 签发服务 7c09f1e](https://github.com/chekusu/shipkey/commit/7c09f1e117defe245e1d1bc22ffe68c5e25f9b9b)、[Agent 插件 d19f28f](https://github.com/chekusu/shipkey-agent-plugin/commit/d19f28fb31fa2f3332e43162343c41386fdd60f9) 和 [iOS 5159c8a](https://github.com/chekusu/shipkey-ios/commit/5159c8a431c83fa22b9b8b03054fba3b1a549199)。本机单项申请已支持[任务、费用与服务名](codex.md#在-iphone-上核对任务和费用)，手机签名覆盖整份声明，理由可另行修改。DevKey 仅接受整美分，拒绝重复服务名与不合规标题。费用不强制执行。云端签发、邮件、网页和历史列表中的同类展示尚未迁移。
+
 ## 从使用场景判断
 
 | 想做的事 | 当前可以验证 | 仍缺或尚未验收 |
@@ -29,7 +31,7 @@
 | DevKey 服务 | 对应工具 | 范围 |
 | --- | --- | --- |
 | devkey | get_deployment、list_capabilities、get_status | 已绑定的 Mac、已登记的目标和当前会话 |
-| devkey | request_capability、add_reason、wait_for_approval | 按完整能力名申请临时权限、改理由、等待。改理由不会延长期限 |
+| devkey | request_capability、add_reason、wait_for_approval | 按完整能力名申请临时权限、申报任务和费用、改理由、等待。改理由不会延长期限 |
 | [devkey_grants](grant-mcp.md) | request_grant，也提供部分查询、改理由和等待工具 | 固定环境、服务商和受众的一次本机校验。Codex 拿到票据与结果，不能借此领取通用外部凭据 |
 | [devkey_deploy](deploy-status.md) | check_deploy | 查询预先指定的 ShipKey 签发站点和 GitHub 或 Hayabuild 仓库，支持独立审批页。十份原版查询回复已对照，尚未与实际签发站点联调。此工具本身不能批准、签发或上线 |
 
@@ -62,7 +64,7 @@
 | app | `$devkey:app` 提供安装说明，[devkey-tunnel app](../deploy/tunnel/README.md#查看-iphone-安装指南) 离线显示公开指南二维码或 JSON。支持[安装预检和指定设备开发安装](apple.md#从终端安装到指定-iphone)，缺直接分发、按部署发现应用和网页审批通用链接 |
 | pair | `$devkey:pair` 只读检查当前 Mac 绑定并引导本人在桌面或[独立终端扫码](../deploy/tunnel/README.md#按计划扫码)。仍需提前登记手机公钥，缺少上游签发站点的配对流程 |
 | gateway | `$devkey:gateway` 支持本机测试池及[单独绑定的云网关](../deploy/grant/README.md#从-codex-单独核对网关)。可离线核对模型列表路由，另行开启后只请求一次公开状态。独立客户端支持[九家服务商的地址核对、网关标记和获批读取回执](../deploy/grant/README.md#核对网关地址与连通性)。仍缺自动发现签发方、列出全部活跃授权和通用 SDK 转发 |
-| need | `$devkey:need` 显式申请一项已登记的操作，获批后停止。修改理由、执行和恢复另用综合入口。尚不能给整个云环境追加长期能力 |
+| need | `$devkey:need` 显式申请一项已登记的操作，可附任务标题与费用声明，获批后停止。修改理由、执行和恢复另用综合入口。尚不能给整个云环境追加长期能力 |
 | cloud-setup | `$devkey:cloud-setup` 引导生成[六种平台安装计划](../deploy/grant/README.md#云开发环境)，Linux 初始化脚本固定版本并核对公开路由。已登记的客户端可用独立指纹核对设备、账号和完整路由，再[联网核对登记和网关](../deploy/grant/README.md#联网核对登记和网关)。支持[独立只读设备密钥目录](../deploy/grant/README.md#独立只读密钥目录)，重建后可用[原申请完整编号离线核实是否能继续](../deploy/grant/README.md#离线核对中断的申请)。支持固定公钥、租户和主体的 WAG 校验与[一次性 OAuth 兑换](../deploy/grant/README.md#一次性-oauth-兑换)。需另行登记客户端，缺少原版环境密钥、通用 skwa1 互通、JWKS 发现与更新、自动续期和各平台在线实测 |
 
 另见[插件执行脚本](https://github.com/chekusu/shipkey-agent-plugin/blob/b877c61e9cc47b3305494831db7303a4023a4843/plugins/shipkey/skills/shipkey/shipkey-agent.mjs)。它还包括为子进程准备临时授权环境、设置远程 MCP 和提交密钥池变更等命令。DevKey 的密钥池检查、请求签名和本地 Codex 配置只覆盖其中部分步骤。

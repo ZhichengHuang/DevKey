@@ -756,7 +756,16 @@ fn tools() -> Vec<Value> {
  if name == "mac_update_reason" {
      props["expectedRevision"]=json!({"type":"integer","minimum":0,"maximum":devkey_protocol::MAX_REASON_REVISIONS});
  }
- if name=="request_capability" {props["capability"]=json!({"type":"string","minLength":1,"maxLength":41});}
+ if name=="request_capability" {
+     props["capability"]=json!({"type":"string","minLength":1,"maxLength":41});
+     props["title"]=json!({"type":"string","minLength":1,"maxLength":80,
+         "description":"Optional immutable task label shown on the paired phone. One line, no secrets. Requires updated Mac and phone."});
+     let amount=json!({"type":"number","minimum":0,"maximum":1000000,"multipleOf":0.01});
+     props["spend"]=json!({"type":"object","required":["limitUsd"],"additionalProperties":false,
+         "description":"Optional immutable declaration only, not an enforced budget or a route selection. Only use owner-confirmed USD in whole cents and service names. Requires updated Mac and phone.",
+         "properties":{"limitUsd":amount,"estimateUsd":amount,
+            "services":{"type":"array","maxItems":20,"uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,40}$"}}}});
+ }
  if matches!(name,"request_capability"|"add_reason") {
      props["why"]=json!({"type":"string","minLength":1,"maxLength":240,"description":"One sentence, at most 240 UTF-8 bytes. No secrets."});
  }

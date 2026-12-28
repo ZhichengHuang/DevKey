@@ -182,7 +182,10 @@ def verify_request(call, home):
     assert audit.read_bytes() == before
     guard = call("get_status", 19)["requestGuard"]
     assert len(guard) == 36
-    pending = call("request_capability", 11, capability=cap["name"], why="Check preview HTTPS only", requestGuard=guard)
+    details = dict(title="Preview connection test", spend=dict(limitUsd=3.25, estimateUsd=0.05, services=["demo"]))
+    pending = call("request_capability", 11, capability=cap["name"], why="Check preview HTTPS only",
+                   requestGuard=guard, **details)
+    assert all(pending[key] == value for key, value in details.items())
     assert guard not in json.dumps(pending)
     assert pending["state"] == "pending" and pending["approvalLink"] is None
     assert pending["env"] == "Plugin" and pending["resource"] == target["resource"]
@@ -195,6 +198,7 @@ def verify_request(call, home):
         assert grant["state"] == status["task"]["state"] == "waiting"
         assert grant["scope"]["id"] == status["task"]["id"] == pending["requestId"]
         assert grant["checkCode"] == pending["checkCode"]
+        assert grant["scope"]["details"] == details
         assert not current["receipts"] and not current["networkConfirmed"]
         assert not status["liveGrants"] and len(status["waiting"]) == 1
         assert pending["ticket"] not in json.dumps([status, current])
@@ -205,6 +209,7 @@ def verify_request(call, home):
                         deadline=grant["scope"]["deadline"])
     after = audit.read_bytes()
     assert hint["url"].encode() not in after
+    assert details["title"].encode() not in after and b"limitUsd" not in after
     assert after.startswith(before) and pending["ticket"].encode() not in after
     entry, = after[len(before):].splitlines()
     assert json.loads(entry)["event"] == "requested" and json.loads(entry)["id"] == pending["requestId"]

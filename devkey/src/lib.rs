@@ -1,6 +1,7 @@
 //! The privileged boundary. No HTTP, shell, or caller-supplied paths enter the executor.
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use devkey_protocol::details::Details;
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -759,6 +760,7 @@ impl<H: Handler> Manager<H> {
         resource: String,
         reason: &str,
         network_target: Option<Network>,
+        details: Option<Details>,
         at: u64,
     ) -> Result<Value> {
         ensure!(devkey_protocol::valid_reason(reason), "invalid reason");
@@ -768,6 +770,7 @@ impl<H: Handler> Manager<H> {
         }) {
             ensure!(
                 g.submitted_reason(reason)
+                    && g.scope.details == details
                     && g.scope.operation == operation
                     && g.scope.resource == resource,
                 "finish existing task first"
@@ -787,10 +790,23 @@ impl<H: Handler> Manager<H> {
             && g.submitted_reason(reason)
             && g.scope.resource == resource
         {
+            ensure!(g.scope.details == details, "finish existing task first");
             return Ok(json!(g));
         }
         // Bound the entire inbox below one Noise response.
         ensure!(self.grants.len() < 32, "too many requests");
+        if let Some(d) = &details {
+            // Reserve space for all 32 ordinary entries, later reason
+            // revisions, recovery state and the phone's alert offer.
+            let size = |v: &Details| serde_json::to_vec(v).expect("validated details").len() + 11;
+            let used: usize = self
+                .grants
+                .values()
+                .filter_map(|g| g.scope.details.as_ref())
+                .map(size)
+                .sum();
+            ensure!(used + size(d) <= 8192, "request details inbox full");
+        }
         if let Some(target) = network_target {
             match self.network_readiness(&target) {
                 Readiness::Ready => (),
@@ -815,6 +831,7 @@ impl<H: Handler> Manager<H> {
             operation: operation.into(),
             resource,
             reason: reason.into(),
+            details,
             deadline,
         };
         self.handler.record(at, &id, "requested")?;
@@ -1151,10 +1168,22 @@ impl<H: Handler> Manager<H> {
             );
             self.request_guards.remove(session);
         }
-        self.native_tool(session, name, args, at)
+        let details = if name == "request_capability" {
+            tickets::take_details(&mut args)?
+        } else {
+            None
+        };
+        self.native_tool(session, name, args, details, at)
     }
 
-    fn native_tool(&mut self, session: &str, name: &str, args: Value, at: u64) -> Result<Value> {
+    fn native_tool(
+        &mut self,
+        session: &str,
+        name: &str,
+        args: Value,
+        details: Option<Details>,
+        at: u64,
+    ) -> Result<Value> {
         let fields = args.as_object().context("expected object")?;
         let allowed: &[&str] = match name {
             "mac_finish" if !fields.is_empty() => &["id"],
@@ -1189,7 +1218,7 @@ impl<H: Handler> Manager<H> {
             "invalid arguments"
         );
         match name {
-            "request_capability" => return self.request_capability(session, &args, at),
+            "request_capability" => return self.request_capability(session, &args, details, at),
             "add_reason" => return self.add_reason(session, &args, at),
             "mac_current_task" => return self.current_task(session, at),
             "mac_list_operations" => return Ok(self.operations()),
@@ -1211,6 +1240,7 @@ impl<H: Handler> Manager<H> {
                     resource,
                     args["reason"].as_str().unwrap(),
                     None,
+                    details,
                     at,
                 );
             }
@@ -1227,7 +1257,15 @@ impl<H: Handler> Manager<H> {
                     )
                 };
                 let reason = args["reason"].as_str().unwrap();
-                return self.propose(session, operation, resource, reason, network_target, at);
+                return self.propose(
+                    session,
+                    operation,
+                    resource,
+                    reason,
+                    network_target,
+                    details,
+                    at,
+                );
             }
             _ => (),
         }

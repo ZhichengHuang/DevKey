@@ -269,6 +269,7 @@ mod tests {
             operation: "service.restart".into(),
             resource: "preview".into(),
             reason: "test".into(),
+            details: None,
             deadline: 120,
         };
         for i in 1..=3 {

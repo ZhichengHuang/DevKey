@@ -202,7 +202,7 @@ impl<H: Handler> Manager<H> {
                 // Commit the guard to this grant under the manager lock. An
                 // audit/preflight error must not leave a replayable proposal.
                 let result = self
-                    .propose(session, OPERATION, resource.into(), why, None, at)
+                    .propose(session, OPERATION, resource.into(), why, None, None, at)
                     .inspect_err(|_| {
                         self.grant_guards.remove(session);
                     })?;

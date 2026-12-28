@@ -442,6 +442,11 @@ PYTHON
       grant_guards_expire_on_sleep_disconnect_and_failed_audit \
       grant_profiles_require_explicit_selection_and_keep_one_signed_target \
       grant_lookup_is_pending_only_and_tracks_the_exact_revision \
+      tickets::declared_task_and_spend_are_bound_to_the_signed_request_and_never_edited \
+      tickets::invalid_declarations_never_create_a_ticket_or_silently_drop_the_amount \
+      tickets::disclosure_budget_preserves_space_for_a_full_encrypted_inbox \
+      tasks::tests::task_card_only_attaches_a_valid_declaration_with_a_matching_code \
+      tests::signed_declaration_survives_phone_inbox_and_cannot_override_the_target \
       tests::phone_distinguishes_gateway_tokens_from_mac_commands \
       grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request codex_to_bridge_and_back; do
     grep -Fxq "test $check ... ok" "$work/tests.log"

@@ -338,6 +338,7 @@ fn valid_scope(s: &Scope, mac: &str) -> bool {
                     || grant::parse_verification(&s.resource).is_some()))
             || (s.operation == catalog::OPERATION && catalog::parse_any(&s.resource).is_some())
             || Network::parse(&s.operation, &s.resource).is_some())
+        && s.valid_details()
         && devkey_protocol::valid_reason(&s.reason)
 }
 fn request(
@@ -478,8 +479,12 @@ fn describe(e: &Entry) -> String {
     } else {
         String::new()
     };
+    let declaration = s
+        .details
+        .as_ref()
+        .map_or_else(String::new, |details| format!("{}\n", details.display()));
     format!(
-        "{notice}{state}\n{label}\n项目 {} · 用户 {}\nMac {}\n申请 {}\n会话 {}\n申请理由（来自客户端）\n{}",
+        "{notice}{state}\n{declaration}{label}\n项目 {} · 用户 {}\nMac {}\n申请 {}\n会话 {}\n申请理由（来自客户端）\n{}",
         s.project, s.uid, s.mac, s.id, s.session, s.reason
     )
 }

@@ -3,6 +3,28 @@
 //! match. Never put a ticket into the phone inbox, audit log or a receipt.
 use super::*;
 
+// Strip only the two optional, write-once fields before validating
+// the regular request. A malformed declaration must never disappear.
+pub(super) fn take_details(args: &mut Value) -> Result<Option<Details>> {
+    let fields = args.as_object_mut().context("expected object")?;
+    let title = fields
+        .remove("title")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("invalid title"))?;
+    let spend = fields
+        .remove("spend")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("invalid spend"))?;
+    if title.is_none() && spend.is_none() {
+        return Ok(None);
+    }
+    let details = Details { title, spend };
+    ensure!(details.valid(), "invalid task or spend");
+    Ok(Some(details))
+}
+
 pub(super) struct Ticket {
     current: String,
     previous: Option<String>,
@@ -49,14 +71,23 @@ impl Grant {
             "denied" => "rejected",
             _ => "lapsed",
         };
-        Ok(json!({
+        let mut reply = json!({
             "state":state, "taskState":self.state, "scope":"macConnection",
             "ticket":ticket, "requestId":self.scope.id, "capability":capability,
             "operation":self.scope.operation,"resource":self.scope.resource,
             "env":self.scope.project,"why":self.scope.reason,"reasonRevision":self.reason_revision,
             "approvalLink":null,"checkCode":self.check_code,"decisionDeadline":self.scope.deadline,
             "remaining":self.remaining,"until":self.until
-        }))
+        });
+        if let Some(details) = &self.scope.details {
+            if let Some(title) = &details.title {
+                reply["title"] = json!(title);
+            }
+            if let Some(spend) = &details.spend {
+                reply["spend"] = json!(spend);
+            }
+        }
+        Ok(reply)
     }
 }
 
@@ -75,13 +106,14 @@ impl<H: Handler> Manager<H> {
         &mut self,
         session: &str,
         args: &Value,
+        details: Option<Details>,
         at: u64,
     ) -> Result<Value> {
         let (method, request) =
             self.resolve_capability(args["capability"].as_str().unwrap(), &args["why"])?;
         // Re-enter only the fixed native request handlers. They retain the
         // original preflight, deduplication and request lifetime.
-        let grant = self.native_tool(session, method, request, at)?;
+        let grant = self.native_tool(session, method, request, details, at)?;
         let g = self
             .current_tasks
             .get(session)

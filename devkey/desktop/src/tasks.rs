@@ -35,8 +35,13 @@ impl Card {
                     && snapshot["uid"] == s.uid
                     && grant["checkCode"] == s.check_code()
                     && !s.id.is_empty()
+                    && s.valid_details()
                     && devkey_protocol::valid_reason(&s.reason)
             });
+        let text = match target.as_ref().and_then(|s| s.details.as_ref()) {
+            Some(details) => format!("{text}\n{}", details.display()),
+            None => text,
+        };
         let lookup = target
             .as_ref()
             .filter(|_| {
@@ -268,6 +273,7 @@ mod tests {
             operation: "network.dns".into(),
             resource: "preview|Wi-Fi|127.0.0.1|300s".into(),
             reason: "local demo".into(),
+            details: None,
             deadline: 100,
         }
     }
@@ -276,6 +282,27 @@ mod tests {
         json!({"mac":s.mac,"uid":s.uid,"project":s.project,"service":"preview","stopped":false,
             "recoveryRequired":false,"grants":[{"scope":s,"checkCode":s.check_code(),"state":"applied"}]})
     }
+    #[test]
+    fn task_card_only_attaches_a_valid_declaration_with_a_matching_code() {
+        let mut snap = snapshot();
+        let mut s = fixture();
+        s.details = Some(
+            serde_json::from_value(json!({
+                "title":"路由测试", "spend":{"limitUsd":4.75,"services":["demo"]}
+            }))
+            .unwrap(),
+        );
+        snap["grants"][0]["scope"] = json!(s);
+        let card = |v: &Value| Card::grant(false, v, &v["grants"][0], "network.dns".into());
+        assert!(card(&snap).target.is_none());
+        assert_eq!(card(&snap).text, "network.dns");
+        snap["grants"][0]["checkCode"] = json!(s.check_code());
+        let current = card(&snap);
+        assert!(current.target.is_some());
+        assert!(current.text.contains("路由测试") && current.text.contains("USD 4.75"));
+        assert!(current.text.contains("不强制限额") && current.text.contains("demo"));
+    }
+
     fn receipt() -> Value {
         let s = fixture();
         json!({"id":s.id,"state":"revoked","checkCode":s.check_code(),"preview":true,"replayed":false,

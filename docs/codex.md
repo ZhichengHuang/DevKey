@@ -315,11 +315,34 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 
 | 工具 | 参数示例 | 结果 |
 | --- | --- | --- |
-| request_capability | `{"capability":"network.https","why":"在预览环境验证 HTTPS 代理恢复","requestGuard":"本次空闲编号"}` | 按完整 name 查找目标。只接受已登记的名称和说明，返回 requestId、ticket、checkCode、resource、state 等字段 |
+| request_capability | `{"capability":"network.https","why":"在预览环境验证 HTTPS 代理恢复","requestGuard":"本次空闲编号"}` | 按完整 name 查找目标。允许附上任务标题和费用声明，返回 requestId、ticket、checkCode、resource、state 等字段 |
 | add_reason | `{"ticket":"上次返回的票据","why":"只验证 HTTPS 代理开关和测试后的恢复"}` | 仅允许修改当前待审批申请的理由。文字改变后重新展示核对码，换用返回的新票据 |
 | wait_for_approval | `{"ticket":"最新票据","seconds":25}` | 查询手机决定，默认等待 25 秒，允许 0 到 50 的整数秒。0 只查一次。调用结束不会执行或续期 |
 
 调用 request_capability 前核对 get_deployment、get_status 和 mac_current_task。capability 是 list_capabilities 返回的完整 name。例如，gateway.models.openai 只能申请指定服务商的模型列表。gateway.models、gateway.grant 和任意命令都不接受。why 必须是一句不含凭据、控制字符或双向文本控制符的说明，最多 240 个 UTF-8 字节。不能额外指定主机、端口、权限等级、次数或审批期限。系统模式下的实际变更需要预先审核并安装系统服务。
+
+### 在 iPhone 上核对任务和费用
+
+本机 `devkey` 的 `request_capability` 可在首次申请中附带 `title` 和 `spend`。两者均可省略。只有用户明确提供时才填写。**金额是申请人声明，DevKey 不执行消费限额。** 服务名仅用于核对用途，不能把实际目标改成其他服务。审批前请同时看实际操作、目标、次数和期限。申报内容可能出现在 Mac、已配对手机和 Codex 记录里，请勿填写密码、密钥、客户信息或敏感路径。
+
+**升级顺序**　先更新 iPhone 和 Mac 应用、同一版的后台服务与辅助程序，再按[绑定本机授权服务](#绑定本机授权服务)重新生成 Codex 配置并重启 Codex。工具参数变化会改变原绑定。旧版手机可能无法打开含新声明的收件箱。尚未更新时不要使用这两个字段。已发出的申请不要去掉金额重发，请在原连接核对状态，必要时在 Mac 上结束原申请。
+
+以下为预览环境中的虚构示例。先完成前述绑定、空闲状态、目标和网络检查，把 requestGuard 换成本连接刚取得的值。
+
+```json
+{
+  "capability": "network.https",
+  "why": "在本地模拟代理恢复，准备后续外部测试",
+  "title": "代理回归测试",
+  "spend": {"limitUsd": 8.25, "estimateUsd": 5, "services": ["demo"]},
+  "requestGuard": "本次空闲编号"
+}
+```
+
+- 标题最多 80 个 Unicode 字符，无首尾空白、换行或方向控制符。费用声明必须提供 limitUsd，可附 estimateUsd。单位为美元，范围为 0 到 100 万，最多两位小数，预计值不能超过申报上限。没有声明时不推断为免费。
+- services 可省略，按空列表处理。最多 20 个不同名称，每个符合 `^[a-z0-9][a-z0-9-]{0,40}$`。不支持的格式会被拒绝。服务中所有保留申请共用 8 KiB 声明空间，按 JSON 编码后的大小计算。空间不足会拒绝新声明。
+- 在申请结果、wait_for_approval 和 add_reason 回执核对 title 和 spend。在 mac_current_task 核对 grant.scope.details。手机会将声明和实际操作分开显示，并把标题、金额和服务顺序一起签入决定。修改理由不能改变声明。金额有误时，先核实并结束原申请，再由本人决定是否重新申请。
+- 无声明时保留原申请签名格式。此处只支持本机单项申请，不能在 `request_grant`、云端授权或原生 `mac_request` 上混用这些参数。
 
 ### 票据与申请编号
 

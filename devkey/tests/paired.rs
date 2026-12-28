@@ -192,6 +192,7 @@ fn locked_probe_stops_before_effect_on_early_approval_or_missing_evidence() {
                         operation: "network.socks".into(),
                         resource: "preview|local".into(),
                         reason: args["reason"].as_str().unwrap().into(),
+                        details: None,
                         deadline: devkey::now() + 120,
                     };
                     grant = json!({"scope":scope,"state":"waiting","checkCode":scope.check_code(),"remaining":0,"revokedByPhone":false});

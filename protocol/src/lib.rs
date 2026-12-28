@@ -1,5 +1,6 @@
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde::{Deserialize, Serialize};
+pub mod details;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
@@ -11,6 +12,8 @@ pub struct Scope {
     pub operation: String,
     pub resource: String,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<details::Details>,
     pub deadline: u64,
 }
 /// A signed, deny-only action on a live grant or catalog request.
@@ -20,13 +23,21 @@ pub const PAUSE_ENVIRONMENT: &str = "pause-environment";
 pub const MAX_REASON_REVISIONS: usize = 3;
 
 pub fn valid_reason(reason: &str) -> bool {
-    !reason.trim().is_empty()
-        && reason.len() <= 240
-        && !reason.chars().any(|c| c.is_control()
+    !reason.trim().is_empty() && reason.len() <= 240 && single_line(reason)
+}
+
+fn single_line(reason: &str) -> bool {
+    !reason.chars().any(|c| c.is_control()
             || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
 
 impl Scope {
+    pub fn valid_details(&self) -> bool {
+        self.details
+            .as_ref()
+            .is_none_or(|d| self.operation != grant::OPERATION && d.valid())
+    }
+
     /// A display hint shared by the requester and reviewer. This reserved
     /// label is never a decision. Sign and verify the full scope as usual.
     pub fn check_code(&self) -> String {
@@ -59,7 +70,7 @@ impl Scope {
 
     // Only ASCII labels, decimal integers, base64 and random UUIDs. No JSON reserialization.
     fn local_message(&self, decision: &str) -> String {
-        format!(
+        let legacy = format!(
             "devkey.mac.v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             decision,
             self.mac,
@@ -71,7 +82,11 @@ impl Scope {
             self.resource,
             B64.encode(&self.reason),
             self.deadline
-        )
+        );
+        match &self.details {
+            None => legacy,
+            Some(details) => format!("devkey.mac.v2\n{legacy}\n{}", details.canonical()),
+        }
     }
 }
 #[derive(Deserialize, Serialize)]

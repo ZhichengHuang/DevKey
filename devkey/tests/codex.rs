@@ -1073,7 +1073,8 @@ fn codex_discovers_and_calls_devkey() {
 
         // The ticket never leaves this MCP connection. Exercise a fresh
         // network grant with the same manager, bridge and actual Codex CLI.
-        let ask = json!({"capability":"network.https","why":"verify preview routing"});
+        let ask = json!({"capability":"network.https","why":"verify preview routing",
+            "title":"Preview routing","spend":{"limitUsd":2.75,"estimateUsd":0.25,"services":["demo"]}});
         tool(
             52000,
             "request_capability",
@@ -1088,6 +1089,8 @@ fn codex_discovers_and_calls_devkey() {
         tool(57107, "get_status", query, false);
         assert_eq!(ticketed["state"], "pending");
         assert_eq!(ticketed["capability"], "network.https");
+        assert_eq!(ticketed["title"], ask["title"]);
+        assert_eq!(ticketed["spend"], ask["spend"]);
         assert_eq!(tool(52002, "request_capability", ask, true), ticketed);
         let task = tool(52003, "mac_current_task", json!({}), true);
         let original: devkey::Scope =
@@ -1107,6 +1110,8 @@ fn codex_discovers_and_calls_devkey() {
         let change = json!({"ticket":ticketed["ticket"],"why":"verify the HTTPS preview only"});
         let updated = tool(52005, "add_reason", change.clone(), true);
         assert_eq!(tool(52006, "add_reason", change, true), updated);
+        assert_eq!(updated["title"], ticketed["title"]);
+        assert_eq!(updated["spend"], ticketed["spend"]);
         assert_ne!(updated["ticket"], ticketed["ticket"]);
         assert_ne!(updated["checkCode"], ticketed["checkCode"]);
         assert_eq!(updated["decisionDeadline"], ticketed["decisionDeadline"]);

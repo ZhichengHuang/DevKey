@@ -285,6 +285,7 @@ mod tests {
                     project: "Test".into(),
                     resource: target.resource(preview),
                     reason: "test".into(),
+                    details: None,
                     operation: target.operation().into(),
                     deadline: crate::now() + 120,
                 },

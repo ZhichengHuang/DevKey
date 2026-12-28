@@ -78,6 +78,74 @@ fn phone_and_mac_interoperate() -> Result<()> {
     Ok(())
 }
 #[test]
+fn signed_declaration_survives_phone_inbox_and_cannot_override_the_target() -> Result<()> {
+    let key = |decision: bool| SigningKey::from_slice(&[if decision { 2 } else { 1 }; 32]).unwrap();
+    let public = |d| B64.encode(key(d).verifying_key().to_encoded_point(false).as_bytes());
+    let sign = |d: bool, input: &[u8]| {
+        let sig: Signature = key(d).sign(input);
+        Ok(sig.to_der().as_bytes().to_vec())
+    };
+    let mac = random();
+    let mut manager = Manager::new(
+        Config {
+            mac: mac.clone(),
+            project: "VPN".into(),
+            uid: 501,
+            service: "preview".into(),
+            reader: public(false),
+            approver: public(true),
+        },
+        Preview,
+        false,
+    )?;
+    let t = now();
+    let session = random();
+    let ask = manager.local(
+        &session,
+        "request_capability",
+        json!({
+            "capability":"service.restart","why":"核对预览","title":"测试构建",
+            "spend":{"limitUsd":8,"estimateUsd":0.29,"services":["fal","runpod"]}
+        }),
+        t,
+    )?;
+    let wire = serde_json::to_vec(&manager.phone(request(&mac, None, "inbox", t, sign)?, t)?)?;
+    let inbox: Inbox = serde_json::from_slice(&wire)?;
+    let e = &inbox.grants[0];
+    let text = describe(e);
+    for field in [
+        "申请方声明",
+        "测试构建",
+        "USD 8.00",
+        "USD 0.29",
+        "不强制限额",
+        "fal、runpod",
+        "模拟测试",
+        "不会重启真实服务",
+        "核对预览",
+        &session,
+    ] {
+        assert!(text.contains(field), "{field}");
+    }
+    assert!(text.find("测试构建") < text.find("核对预览"));
+    assert_eq!(ask["checkCode"], e.scope.check_code());
+    let mut changed = e.clone();
+    changed.scope.details.as_mut().unwrap().title = Some("更换任务".into());
+    assert!(request(&mac, Some(&changed), "once", t, |_, _| panic!("stale code")).is_err());
+    changed.scope.details.as_mut().unwrap().title = Some("invalid\nlabel".into());
+    changed.reported_code = Some(changed.scope.check_code());
+    assert!(
+        request(&mac, Some(&changed), "once", t, |_, _| panic!(
+            "invalid data"
+        ))
+        .is_err()
+    );
+    let decision = request(&mac, Some(e), "once", t, sign)?;
+    assert_eq!(manager.phone(decision, t)?["state"], "active");
+    Ok(())
+}
+
+#[test]
 fn requires_a_host_and_mac_id() {
     let mac = random();
     assert_eq!(
@@ -193,6 +261,7 @@ fn network_proposals_are_exact_and_single_use() {
             operation: "network.socks".into(),
             resource: "system|Wi-Fi|127.0.0.1:1080|300s".into(),
             reason: "测试代理".into(),
+            details: None,
             deadline: t + 120,
         },
         state: "waiting".into(),
@@ -441,6 +510,7 @@ fn external_provider_approval_never_reuses_test_token_buttons() -> Result<()> {
             operation: "gateway.models".into(),
             resource: catalog::Provider::Openai.resource("demo"),
             reason: "Check available models".into(),
+            details: None,
             deadline: at + 120,
         },
         state: "waiting".into(),
@@ -2286,6 +2356,7 @@ fn cloud_catalog_phone_signs_only_the_reviewed_gateway_and_deadline() -> Result<
             )
             .unwrap(),
             reason: "private application reason".into(),
+            details: None,
             deadline: at + 60,
         },
         state: "waiting".into(),
