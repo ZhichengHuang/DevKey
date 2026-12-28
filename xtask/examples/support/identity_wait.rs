@@ -134,12 +134,28 @@ fn observe(
     if !pause(Duration::ZERO) {
         return None;
     }
-    let result = continuous_lookup(now, || (inspect() == State::Unlocked).then_some(()), query);
+    let mut saw_lock = false;
+    let result = continuous_lookup(
+        now,
+        || {
+            let file = inspect();
+            saw_lock |= file == State::Locked;
+            (file == State::Unlocked).then_some(())
+        },
+        query,
+    );
     if !pause(Duration::ZERO) {
         return None;
     }
     let Some(checked) = result else {
-        return failed("interrupted", State::Unavailable);
+        // The worker may have finished well after the interrupted sample.
+        // Only report a persistent lock if the pinned file confirms it now.
+        let state = if saw_lock && inspect() == State::Locked {
+            State::Locked
+        } else {
+            State::Unavailable
+        };
+        return failed("interrupted", state);
     };
     // A relock or file replacement during lookup must end this session.
     if checked.relocked {
@@ -293,7 +309,12 @@ mod tests {
             } else {
                 assert_eq!(result["wait"], "interrupted", "{fault}");
                 assert_eq!(result["identity"], "notChecked", "{fault}");
-                assert_eq!(result["signingKeychain"], "unavailable", "{fault}");
+                let expected = if fault == "final" {
+                    "locked"
+                } else {
+                    "unavailable"
+                };
+                assert_eq!(result["signingKeychain"], expected, "{fault}");
             }
         }
     }

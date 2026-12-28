@@ -45,6 +45,13 @@ if exe == "security":
         if case == "chain-absent":
             sys.exit(0)
         print("  1) " + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
+        if case == "chain-query-transient":
+            # Hold the synthetic lock only until a live observer sees it.
+            (base / "locked").touch()
+            deadline = time.monotonic() + 2
+            while not (base / "sampled-lock").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            (base / "locked").unlink()
         if case in ("chain-query-lock", "chain-failed-lock"):
             (base / "locked").touch()
         if case in ("chain-blocked", "chain-failed-lock", "chain-wait-blocked"):

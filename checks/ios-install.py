@@ -62,6 +62,10 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
     let base = file.path.parent().unwrap();
     match base.file_name().unwrap().to_str().unwrap() {
         "chain-initial-lock" => Some(false),
+        "chain-query-transient" if base.join("locked").exists() => {
+            std::fs::write(base.join("sampled-lock"), b"seen").unwrap();
+            Some(false)
+        },
         name if name.starts_with("chain-wait-") && name != "chain-wait-cli" => {
             std::fs::write(base.join("sample"), b"seen").unwrap();
             Some(base.join("release").exists())
@@ -246,8 +250,9 @@ def check_wait_probe(exe, tmp, review=False, default=False):
         assert review
         tool = "wait_for_default_build_review"
         tmp = tmp / "default"
-    for case in ["cli", "release", "blocked", "replace", "relock", "cancel", "eof", "bad-label"]:
-        base = tmp / ("review" if review else "wait") / ("chain-query-lock" if case == "relock" else "chain-wait-" + case)
+    for case in ["cli", "release", "blocked", "replace", "relock", "transient", "cancel", "eof", "bad-label"]:
+        scenario = {"relock": "chain-query-lock", "transient": "chain-query-transient"}
+        base = tmp / ("review" if review else "wait") / scenario.get(case, "chain-wait-" + case)
         base.mkdir(parents=True)
         key = base / "PRIVATE_TEST_keys with spaces.keychain-db"
         key.write_bytes(b"fixture")
@@ -256,10 +261,10 @@ def check_wait_probe(exe, tmp, review=False, default=False):
         env = dict(PATH="/usr/bin:/bin", HOME=str(base), TRIAL=str(base), TARGET=UDID,
                    CORE=CORE, BUNDLE=BUNDLE, LABEL=label, DEVKEY_SIGNING_KEYCHAIN=str(key),
                    DEVKEY_IOS_IDENTITY=label)
-        mode = "wait" if case in ("cli", "bad-label", "relock") else "mcp-wait"
+        mode = "wait" if case in ("cli", "bad-label", "relock", "transient") else "mcp-wait"
         if review:
             mode += "-review"
-            if case in ("cli", "relock"):
+            if case in ("cli", "relock", "transient"):
                 (base / "desktop").touch()
         command = [probe, mode, "ios"]
         if default:
@@ -291,10 +296,10 @@ def check_wait_probe(exe, tmp, review=False, default=False):
             if review:
                 expected.update(screen="noLockSignal" if wait == "stable" else "unknown",
                                 uiTested=False, screenLockObserved=case in ("release", "blocked", "replace"),
-                                keychainLockObserved=case in ("release", "blocked", "replace", "relock"))
+                                keychainLockObserved=case in ("release", "blocked", "replace", "relock", "transient"))
                 if wait == "interrupted":
                     expected.update(signingKeychain="unavailable",
-                                    interruption="keychainRelocked" if case == "relock" else "keychainUnavailable")
+                                    interruption="keychainRelocked" if case in ("relock", "transient") else "keychainUnavailable")
             return expected
 
         try:
@@ -354,10 +359,13 @@ def check_wait_probe(exe, tmp, review=False, default=False):
                 assert not err and "PRIVATE" not in out and "483713" not in out
                 expected = {"cli": report("stable", "unlocked", "visible"),
                             "relock": report("interrupted", "locked"),
+                            "transient": report("interrupted", "unavailable"),
                             "bad-label": report("invalidLabel", "unavailable")}[case]
                 assert proc.returncode == (0 if case == "cli" else 2) and json.loads(out) == expected, case
+            if case == "transient":
+                assert (base / "sampled-lock").exists() and not (base / "locked").exists()
             recorded = queries.read_text().splitlines() if queries.exists() else []
-            assert recorded == (["find-identity"] if case in ("cli", "release", "relock", "blocked") else []), case
+            assert recorded == (["find-identity"] if case in ("cli", "release", "relock", "transient", "blocked") else []), case
             assert not (base / "events").exists()
             assert (base / "default-read").exists() == default
         finally:
@@ -365,12 +373,12 @@ def check_wait_probe(exe, tmp, review=False, default=False):
                 proc.kill()
                 proc.wait()
     if default:
-        print("Verified eight default-file CLI and MCP joint waits under simulated locks.", flush=True)
+        print("Verified nine default-file CLI and MCP joint waits under simulated locks.", flush=True)
         return
     if review:
-        print("Verified eight isolated desktop and signing identity waits including delayed desktop recovery.", flush=True)
+        print("Verified nine isolated desktop and signing identity waits including delayed desktop recovery.", flush=True)
         return
-    print("Verified eight isolated identity waits with blocked interaction, cancellation, EOF, relock and file replacement.", flush=True)
+    print("Verified nine isolated identity waits with blocked interaction, cancellation, EOF, relock and file replacement.", flush=True)
 
 
 def check_probe(exe, tmp, default=False):
