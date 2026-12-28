@@ -307,6 +307,44 @@ mod roster_checks {
     const KB: &str =
         "BHzyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E=";
 
+    #[test]
+    fn single_account_requires_an_explicit_state_and_matching_site_key() {
+        use account::Expected::{self, *};
+        assert!(Expected::parse(&[]).is_err());
+        assert!(Expected::parse(&["--enable".into()]).is_err());
+        let id = Id::read(A.as_bytes(), false).unwrap();
+        let mut row = snapshot(0, 0, 1);
+        row["public_key"] = json!(KA);
+        row["unrevoked"] = json!(2);
+        row["devices"] = json!(1);
+        row["inconsistent"] = json!(0);
+        assert_eq!(
+            Enabled.verify(HOST, &id, &row).unwrap(),
+            "check-account verified. account=enabled approval=none active_sessions=1 site_key=matched unrevoked_sessions=2 unrevoked_devices=1"
+        );
+        assert!(Disabled.verify(HOST, &id, &row).is_err());
+        assert!(Enabled.verify("other.example.org", &id, &row).is_err());
+        for (field, value) in [
+            ("public_key", json!(KB)),
+            ("public_key", json!(null)),
+            ("devices", json!(1u64 << 53)),
+            ("unrevoked", json!(0)),
+            ("inconsistent", json!(1)),
+            ("triggers", json!(2)),
+        ] {
+            let mut bad = row.clone();
+            bad[field] = value;
+            assert!(Enabled.verify(HOST, &id, &bad).is_err(), "{field}");
+        }
+        row["active"] = json!(0);
+        row["disabled"] = json!(-1);
+        assert!(Enabled.verify(HOST, &id, &row).is_err());
+        row["disabled"] = json!(1);
+        assert!(Disabled.verify(HOST, &id, &row).is_err());
+        row["unrevoked"] = json!(0);
+        assert!(Disabled.verify(HOST, &id, &row).is_ok());
+    }
+
     fn manifest() -> String {
         format!("devkey-roster-v1 https://{HOST} 2\nenabled {A}\ndisabled {B}\n")
     }

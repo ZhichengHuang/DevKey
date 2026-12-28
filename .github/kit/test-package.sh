@@ -644,6 +644,7 @@ PYTHON
     python3 -I checks/shipkey-issuer.py --check-fixture
     node deploy/admin/check-logout.cjs "$account_worker" | tee "$work/account-logout.log"
     grep -Fxq 'Verified admin logout with local D1, rejected old sessions and proofs, preserved other user and fresh login.' "$work/account-logout.log"
+    grep -Fxq 'Verified single account state, scoped revocation and rejection of a mismatched site key.' "$work/account-logout.log"
     node deploy/admin/check-https.cjs "$account_worker" | tee "$work/account-https.log"
     grep -Fxq 'Verified two and eight account routes over local TLS, untrusted CA and blocked registration.' "$work/account-https.log"
     node cloud/check-grants.cjs "$account_worker" "$work/independent/edge" | tee "$work/grants.log"

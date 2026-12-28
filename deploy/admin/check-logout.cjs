@@ -58,14 +58,27 @@ async function exercise(cwd, root, real) {
     env.PATH = cwd;
     env.NODE_PATH = process.env.NODE_PATH;
   }
-  function run(name, args, input) {
+  function run(name, args, input, rejection) {
     const bin = resolve(process.env.CARGO_TARGET_DIR, "debug", "devkey-" + name);
     const res = spawnSync(bin, [...args, ...plan], {cwd, env, input, encoding:"utf8", timeout:120000});
+    if (rejection) {
+      assert.equal(res.status, 1);
+      assert.equal(res.stdout, "");
+      assert(res.stderr.includes(rejection));
+      assert(!res.stderr.includes(input.trim()));
+      return;
+    }
     assert.equal(res.status, 0, "local command failed: " + args[0]);
     return res.stdout.trim();
   }
   run("site", ["prepare"]);
   const a = user(), b = user();
+  function check(u, state, count, rejection) {
+    const output = run("accounts",["check-account","--local","--expect-" + state],u.id+"\n",rejection);
+    if (!rejection) assert.equal(output, "check-account verified. account=" + state +
+      " approval=none active_sessions=" + count + " site_key=matched unrevoked_sessions=" +
+      count + " unrevoked_devices=0");
+  }
   let a1, a2, b1;
   const build = resolve(root,"build");
   async function worker(test) {
@@ -106,6 +119,8 @@ async function exercise(cwd, root, real) {
       await call("me",s,200,u);
     }
   });
+  check(a,"enabled",2);
+  check(a,"disabled",0,"state differs from expectation");
   assert.equal(run("accounts",["logout-all","--local"],a.id+"\n"),
     "logout-all verified. revoked_sessions=2 account=enabled approval=none active_sessions=0");
   await worker(async (db, call) => {
@@ -121,6 +136,20 @@ async function exercise(cwd, root, real) {
     await call("me",fresh,200,a);
     assert.equal(await db.prepare("SELECT count(*) FROM sessions WHERE revoked=1").first("count(*)"),2);
   });
+  check(a,"enabled",1);
+  run("accounts",["disable","--local"],a.id+"\n");
+  check(a,"disabled",0);
+  check(b,"enabled",1);
+  await worker(async (db, call) => {
+    await call("session",a.login(),403);
+    await call("me",b1,200,b);
+    // Deliberately break the binding in this disposable database.
+    await db.prepare("UPDATE accounts SET public_key=? WHERE id=?")
+      .bind(user().login().proof.public_key,a.id).run();
+  });
+  check(a,"disabled",0,"key does not match");
+  check(b,"enabled",1);
+  console.log("Verified single account state, scoped revocation and rejection of a mismatched site key.");
   console.log("Verified admin logout with local D1, rejected old sessions and proofs, preserved other user and fresh login.");
 }
 
