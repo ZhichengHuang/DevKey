@@ -548,6 +548,9 @@ tool_timeout_sec = 45
 # 立即检查。即使桌面锁着，文件已解锁时也可能查询身份并触发系统提示
 ./devkey-signing-check diagnose mac --default-file
 
+# 后台打包只依赖默认文件时，等该文件稳定解锁后查一次，不观察桌面
+./devkey-signing-check wait mac --default-file
+
 # 等本人回到原桌面且文件解锁，再查询一次
 ./devkey-signing-check wait-review mac --default-file
 ```
@@ -555,9 +558,25 @@ tool_timeout_sec = 45
 - `keychainSource` 为 `defaultFile`。程序通过 Security.framework 选定启动时的默认文件，只接受当前用户独占且可读的普通文件。每次读取前后重新核对默认选择。只要检测到选择改变、文件被替换或不能核实，就丢弃身份结果。不会改查整个搜索列表，不支持数据保护钥匙串。
 - `screen` 为 `locked` 时，由本人连接原会话并完成系统认证。`signingKeychain` 为 `locked` 时，不查询身份。需要时在原账户手动核对钥匙串。`invalid` 或 `unavailable` 时先核实构建用户、默认文件、权限和文件是否改变，不要放宽文件权限。
 - `identity` 为 `missing` 表示该文件中未找到唯一名称对应的有效身份，`ambiguous` 表示重名。`interactionBlocked` 表示查询无法进行交互，不能据此判断屏幕上有待确认的弹窗。取消或超时请保持暂停。
-- 等待时沿用上面的联合复核规则，最长等 120 秒，稳定至少 2 秒后只查一次，查询最多 30 秒。查看 `wait` 和 `interruption`。即使 `identity` 为 `visible`，实际签名仍可能要求私钥授权。工具不测试签名、不解锁、不恢复任务，也不更改系统默认文件、搜索列表或授权设置。
+- `wait` 和 `wait-review` 最长等 120 秒，稳定至少 2 秒后只查一次，查询最多 30 秒。`wait` 不读取控制台，不返回 screen，也不要求桌面解锁。文件仍锁着时，需要本人在原构建账户处理。`wait-review` 还要核对原控制台。即使 `identity` 为 `visible`，实际签名仍可能要求私钥授权。工具不测试签名、不解锁、不恢复任务，也不更改系统默认文件、搜索列表或授权设置。
 
-**本机 Codex**　以下示例只启用等待后复核。只在可信的本机设置里使用。由有相应变量的构建终端启动 Codex，不希望它继承证书名称时请单独使用上面的终端命令。
+**后台打包只查文件和身份**　桌面锁定时默认文件有可能仍可用。先确认构建实际使用这个文件，暂停签名重试。只在可信的本机配置中启用所需的一项。由设置了相应变量的构建终端启动 Codex。如果不希望 Codex 继承证书名称，请单独使用上面的终端命令。打包 iPhone 应用时将 mac 和 DEVKEY_MAC_IDENTITY 同时替换成 ios 和 DEVKEY_IOS_IDENTITY。
+
+```toml
+[mcp_servers.devkey_default_identity]
+command = "/Users/you/Tools/DevKey/devkey-signing-check"
+args = ["mcp-wait", "mac", "--default-file"]
+env_vars = ["DEVKEY_MAC_IDENTITY"]
+tool_timeout_sec = 180
+```
+
+插件 0.34.0 可以按以下请求调用一次 `wait_for_default_build_identity`，参数为空对象。查询期间仍可能弹出系统提示。不要提供钥匙串密码。
+
+> $devkey:devkey 请仅用 devkey_default_identity 等候默认文件钥匙串稳定解锁，核对一次 Mac 签名身份。不要检查桌面、签名或重试打包。
+
+核对 target、keychainSource、wait、signingKeychain 和 identity。只有 `stable` 和 `visible` 同时出现才表示指定身份唯一可见。若报告 `interruption=keychainRelocked`，表示查询期间曾观察到重锁。只有结束时再次核实锁定，才报告 `signingKeychain=locked`。中断、取消、超时或服务不可用时停止，不会改查独立文件或重试。每条连接只接受一次有效调用。
+
+**还需核对原桌面时**　选择以下配置。
 
 ```toml
 [mcp_servers.devkey_default_build]

@@ -11,6 +11,7 @@ use std::{
 const TOOL: &str = "get_build_signing_status";
 const DEFAULT_TOOL: &str = "get_default_build_signing_status";
 const DEFAULT_REVIEW: &str = "wait_for_default_build_review";
+const DEFAULT_WAIT: &str = "wait_for_default_build_identity";
 const WAIT: &str = "wait_for_build_identity";
 const REVIEW: &str = "wait_for_build_review";
 const LIMIT: u64 = 16 * 1024;
@@ -41,7 +42,7 @@ fn tools(target: &str, name: &str) -> Value {
         format!(
             "Once per connection, wait up to 120 seconds for two seconds of stable observations on the original Mac console and selected {target} signing keychain, then check one exact identity. The lookup can take 30 more seconds and may prompt. Discard the result if the file relocks or observation is interrupted. Only report observations. Never authenticate, sign or resume work automatically."
         )
-    } else if name == WAIT {
+    } else if matches!(name, WAIT | DEFAULT_WAIT) {
         format!(
             "Once per connection, wait up to 120 seconds for the operator-selected {target} signing keychain to be stable, then check one exact identity. The lookup can take 30 more seconds and may prompt. Discard the result if the file relocks or observation is interrupted. No screen check, authentication, signing or automatic resumption."
         )
@@ -50,7 +51,7 @@ fn tools(target: &str, name: &str) -> Value {
             "Check the operator-selected {target} build once per process. Read the Mac lock signal and one file keychain. Look up one exact identity only when that file is unlocked. A system prompt is possible. Never authenticate, sign or resume work from this result."
         )
     };
-    let scope = if matches!(name, DEFAULT_TOOL | DEFAULT_REVIEW) {
+    let scope = if matches!(name, DEFAULT_TOOL | DEFAULT_REVIEW | DEFAULT_WAIT) {
         " Only the default file keychain pinned at startup is checked, never the search list."
     } else {
         ""
@@ -111,6 +112,7 @@ pub(super) enum Wait {
 impl Wait {
     fn name(&self, default_file: bool) -> &'static str {
         match self {
+            Self::Identity if default_file => DEFAULT_WAIT,
             Self::Identity => WAIT,
             Self::Review(_) if default_file => DEFAULT_REVIEW,
             Self::Review(_) => REVIEW,
@@ -124,9 +126,9 @@ impl Wait {
     ) -> Option<Value> {
         match self {
             Self::Identity => identity_wait::run(selected, pause),
-            Self::Review(uid) => build_review::run(selected, *uid, pause)
-                .map(|report| selected.scoped_report(report)),
+            Self::Review(uid) => build_review::run(selected, *uid, pause),
         }
+        .map(|report| selected.scoped_report(report))
     }
 }
 
@@ -309,13 +311,25 @@ mod tests {
     #[test]
     fn default_file_mcp_names_are_isolated_and_never_accept_selectors() {
         assert_eq!(Wait::Review(501).name(true), DEFAULT_REVIEW);
-        for name in [DEFAULT_TOOL, DEFAULT_REVIEW] {
+        assert_eq!(Wait::Identity.name(true), "wait_for_default_build_identity");
+        assert_eq!(Wait::Identity.name(false), WAIT);
+        for name in [DEFAULT_TOOL, DEFAULT_REVIEW, DEFAULT_WAIT] {
             let call = |id, name, args| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
             let wire = [
                 json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
                 json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
                 call(3, TOOL, json!({})),
                 call(4, REVIEW, json!({})),
+                call(9, WAIT, json!({})),
+                call(
+                    10,
+                    if name == DEFAULT_REVIEW {
+                        DEFAULT_WAIT
+                    } else {
+                        DEFAULT_REVIEW
+                    },
+                    json!({}),
+                ),
                 call(5, name, json!({"path":"PRIVATE_CANARY"})),
                 call(6, name, json!({"identity":"PRIVATE_CANARY"})),
                 call(7, name, json!({})),
@@ -343,7 +357,7 @@ mod tests {
                 .lines()
                 .map(|s| serde_json::from_str(s).unwrap())
                 .collect();
-            assert_eq!(rows.len(), 8);
+            assert_eq!(rows.len(), 10);
             let tools = &rows[1]["result"]["tools"];
             assert_eq!(tools.as_array().unwrap().len(), 1);
             assert_eq!(tools[0]["name"], name);
@@ -353,11 +367,19 @@ mod tests {
                     .unwrap()
                     .contains("default file")
             );
-            for index in [2, 3, 4, 5, 7] {
+            if name == DEFAULT_WAIT {
+                assert!(
+                    tools[0]["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains("No screen check")
+                );
+            }
+            for index in [2, 3, 4, 5, 6, 7, 9] {
                 assert_eq!(rows[index]["result"]["isError"], true);
             }
             assert_eq!(
-                rows[6]["result"]["structuredContent"]["keychainSource"],
+                rows[8]["result"]["structuredContent"]["keychainSource"],
                 "defaultFile"
             );
         }

@@ -35,9 +35,10 @@ const HELP: &str = "DevKey · 检查指定钥匙串中的签名身份
 ./devkey-signing-check diagnose mac  同一次检查桌面锁屏信号、独立钥匙串和签名身份。iOS 请改用 diagnose ios。
 ./devkey-signing-check mcp mac  为本机 Codex 提供一次独立检查。iOS 请改用 mcp ios。
 默认要求在构建账户中指定 DEVKEY_SIGNING_KEYCHAIN 的绝对路径和完整身份名称。
-只在明确使用默认文件签名时，可在 diagnose、wait-review、mcp 或 mcp-wait-review 的目标后加 --default-file。请先取消设置 DEVKEY_SIGNING_KEYCHAIN。
+只在明确使用默认文件签名时，可在 diagnose、wait、wait-review、mcp、mcp-wait 或 mcp-wait-review 的目标后加 --default-file。请先取消设置 DEVKEY_SIGNING_KEYCHAIN。
 例如 ./devkey-signing-check diagnose mac --default-file。只核对启动时的默认文件，查询可能触发系统提示。
-默认文件模式仅提供 get_default_build_signing_status 或 wait_for_default_build_review。
+./devkey-signing-check wait mac --default-file  仅等候默认文件并核对身份，桌面可能仍锁屏。
+默认文件模式根据启动参数仅提供 get_default_build_signing_status、wait_for_default_build_identity 或 wait_for_default_build_review 中的一项。
 只检查有效身份是否唯一匹配，不执行签名或解锁。不会输出名称、证书指纹或文件路径。";
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -239,7 +240,14 @@ fn main() -> ExitCode {
             if flag == "--default-file"
                 && matches!(
                     mode.to_str(),
-                    Some("diagnose" | "wait-review" | "mcp" | "mcp-wait-review")
+                    Some(
+                        "diagnose"
+                            | "wait"
+                            | "wait-review"
+                            | "mcp"
+                            | "mcp-wait"
+                            | "mcp-wait-review"
+                    )
                 ) =>
         {
             (&args[..2], true)

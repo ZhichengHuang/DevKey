@@ -32,9 +32,14 @@ mac = sys.platform == "darwin"
 assert __debug__ and (not mac or os.environ.get("GITHUB_ACTIONS") == "true")
 server = "devkey_screen_a" if screen else "devkey_desktop"
 if default_build:
-    assert build and not identity_wait and codex
+    assert build and codex
 if build:
+    assert not (build_review and identity_wait)
     server = "devkey_build_review" if build_review else "devkey_build"
+    if default_build:
+        server = "devkey_default_build"
+    if identity_wait:
+        server = "devkey_default_identity" if default_build else "devkey_identity"
 signal.alarm(60)
 fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
 def check_screen(data, first=True):
@@ -162,6 +167,8 @@ tool_timeout_sec = 315
                 probe = "wait_for_build_identity" if identity_wait else "get_build_signing_status"
                 if default_build:
                     probe = "wait_for_default_build_review" if build_review else "get_default_build_signing_status"
+                    if identity_wait:
+                        probe = "wait_for_default_build_identity"
                 elif build_review:
                     probe = "wait_for_build_review"
                 if build_review:
@@ -173,8 +180,11 @@ tool_timeout_sec = 315
                 assert call(41, probe, {"target": "ios"})["isError"]
                 if identity_wait:
                     assert call(38, probe, {"seconds": 10})["isError"]
-                    assert os.environ.get("DEVKEY_FIXTURE_WAIT") == "empty-file" and codex
-                    print("Waiting for empty signing file", flush=True)
+                    if default_build:
+                        assert "No screen check" in tools[probe]["description"]
+                    else:
+                        assert os.environ.get("DEVKEY_FIXTURE_WAIT") == "empty-file" and codex
+                        print("Waiting for empty signing file", flush=True)
                 check = call(42, probe, {})
                 assert not check.get("isError")
                 expected = os.environ.get("DEVKEY_FIXTURE_STATUS", "invalid")
@@ -183,7 +193,10 @@ tool_timeout_sec = 315
                     assert report.pop("keychainSource") == "defaultFile"
                     state = report["signingKeychain"]
                     assert state in ("locked","unlocked","invalid","unavailable")
-                    if build_review:
+                    if identity_wait:
+                        assert report == dict(target=build, wait="invalidLabel", signingKeychain="unavailable",
+                                              identity="notChecked", signingTested=False, resumeAllowed=False)
+                    elif build_review:
                         assert report == dict(target=build, wait="invalidLabel", screen="unknown",
                                               screenLockObserved=False, keychainLockObserved=False,
                                               signingKeychain="unavailable", identity="notChecked",

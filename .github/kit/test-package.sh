@@ -84,6 +84,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo build --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check
   python3 -I .github/kit/check-signing-failure.py "$CARGO_TARGET_DIR/debug/examples/devkey-signing-check"
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
+  grep -Fxq 'Verified 12 default-file identity waits without console access or signing.' "$work/ios-install.log"
   grep -Fxq 'Verified nine default-file CLI and MCP joint waits under simulated locks.' "$work/ios-install.log"
   grep -Fxq 'Verified nine isolated desktop and signing identity waits including delayed desktop recovery.' "$work/ios-install.log"
   grep -Fxq 'Verified 8 device prebuild cases without signing, profile lookup or install.' "$work/ios-install.log"

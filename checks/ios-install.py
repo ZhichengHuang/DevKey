@@ -183,6 +183,7 @@ pub(super) fn current(_: u32) -> Option<(u32, bool)> {
         }
         return Some((483713, n == 0 || n == 2));
     }
+    std::fs::write(base.join("console-read"), []).ok()?;
     let review = base.parent()?.ends_with("review");
     Some((483713, !review || !base.join("desktop").exists()))
 }
@@ -247,26 +248,36 @@ def check_wait_probe(exe, tmp, review=False, default=False):
     probe = exe.parent / "examples" / "devkey-signing-check"
     tool = "wait_for_build_review" if review else "wait_for_build_identity"
     if default:
-        assert review
-        tool = "wait_for_default_build_review"
+        tool = "wait_for_default_build_review" if review else "wait_for_default_build_identity"
         tmp = tmp / "default"
-    for case in ["cli", "release", "blocked", "replace", "relock", "transient", "cancel", "eof", "bad-label"]:
-        scenario = {"relock": "chain-query-lock", "transient": "chain-query-transient"}
+    cases = ["cli", "release", "blocked", "replace", "relock", "transient", "cancel", "eof", "bad-label"]
+    if default and not review:
+        cases += ["switch", "during-query", "missing"]
+    for case in cases:
+        scenario = {"relock": "chain-query-lock", "transient": "chain-query-transient",
+                    "during-query": "chain-default-switch", "missing": "chain-absent"}
         base = tmp / ("review" if review else "wait") / scenario.get(case, "chain-wait-" + case)
         base.mkdir(parents=True)
         key = base / "PRIVATE_TEST_keys with spaces.keychain-db"
         key.write_bytes(b"fixture")
         key.chmod(0o600)
-        label = LABEL if case != "bad-label" else "bad"
+        target = "mac" if default and not review and case in ("cli", "release", "during-query", "missing") else "ios"
+        label = "Developer ID Application: PRIVATE_TEST" if target == "mac" else LABEL
+        if case == "bad-label":
+            label = "bad"
         env = dict(PATH="/usr/bin:/bin", HOME=str(base), TRIAL=str(base), TARGET=UDID,
-                   CORE=CORE, BUNDLE=BUNDLE, LABEL=label, DEVKEY_SIGNING_KEYCHAIN=str(key),
-                   DEVKEY_IOS_IDENTITY=label)
-        mode = "wait" if case in ("cli", "bad-label", "relock", "transient") else "mcp-wait"
+                   CORE=CORE, BUNDLE=BUNDLE, LABEL=label, DEVKEY_SIGNING_KEYCHAIN=str(key))
+        env[f"DEVKEY_{target.upper()}_IDENTITY"] = label
+        mode = "wait" if case in ("cli", "bad-label", "relock", "transient", "during-query", "missing") else "mcp-wait"
+        if case in ("switch", "during-query"):
+            other = base / "other.keychain-db"
+            other.write_bytes(b"new default")
+            other.chmod(0o600)
         if review:
             mode += "-review"
             if case in ("cli", "relock", "transient"):
                 (base / "desktop").touch()
-        command = [probe, mode, "ios"]
+        command = [probe, mode, target]
         if default:
             del env["DEVKEY_SIGNING_KEYCHAIN"]
             command.append("--default-file")
@@ -289,10 +300,12 @@ def check_wait_probe(exe, tmp, review=False, default=False):
             return message["result"]
 
         def report(wait, state, identity="notChecked"):
-            expected = dict(target="ios", wait=wait, signingKeychain=state, identity=identity,
+            expected = dict(target=target, wait=wait, signingKeychain=state, identity=identity,
                             signingTested=False, resumeAllowed=False)
             if default:
                 expected["keychainSource"] = "defaultFile"
+            if not review and case in ("relock", "transient"):
+                expected["interruption"] = "keychainRelocked"
             if review:
                 expected.update(screen="noLockSignal" if wait == "stable" else "unknown",
                                 uiTested=False, screenLockObserved=case in ("release", "blocked", "replace"),
@@ -330,6 +343,9 @@ def check_wait_probe(exe, tmp, review=False, default=False):
                     send(10, "ping")
                     assert receive(10) == {}
                     (base / "release").touch()
+                elif case == "switch":
+                    # The original file remains accessible. Never follow a new default.
+                    (base / "changed").touch()
                 elif case == "replace":
                     key.rename(base / "original")
                     key.write_bytes(b"changed")
@@ -342,9 +358,10 @@ def check_wait_probe(exe, tmp, review=False, default=False):
                             time.sleep(3)
                             assert proc.poll() is None and not queries.exists()
                         (base / "desktop").touch()
-                if case in ("release", "replace", "blocked"):
+                if case in ("release", "replace", "switch", "blocked"):
                     expected = {"release": report("stable", "unlocked", "visible"),
                                 "blocked": report("stable", "unlocked", "interactionBlocked"),
+                                "switch": report("interrupted", "invalid"),
                                 "replace": report("interrupted", "invalid")}[case]
                     value = receive(7)
                     assert not value["isError"]
@@ -360,18 +377,25 @@ def check_wait_probe(exe, tmp, review=False, default=False):
                 expected = {"cli": report("stable", "unlocked", "visible"),
                             "relock": report("interrupted", "locked"),
                             "transient": report("interrupted", "unavailable"),
+                            "during-query": report("interrupted", "unavailable"),
+                            "missing": report("stable", "unlocked", "missing"),
                             "bad-label": report("invalidLabel", "unavailable")}[case]
                 assert proc.returncode == (0 if case == "cli" else 2) and json.loads(out) == expected, case
             if case == "transient":
                 assert (base / "sampled-lock").exists() and not (base / "locked").exists()
             recorded = queries.read_text().splitlines() if queries.exists() else []
-            assert recorded == (["find-identity"] if case in ("cli", "release", "relock", "transient", "blocked") else []), case
+            assert recorded == (["find-identity"] if case in ("cli", "release", "relock", "transient", "blocked", "during-query", "missing") else []), case
             assert not (base / "events").exists()
             assert (base / "default-read").exists() == default
+            if not review:
+                assert not (base / "console-read").exists()
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+    if default and not review:
+        print(f"Verified {len(cases)} default-file identity waits without console access or signing.", flush=True)
+        return
     if default:
         print("Verified nine default-file CLI and MCP joint waits under simulated locks.", flush=True)
         return
@@ -767,6 +791,7 @@ if __name__ == "__main__":
         check_prebuild(exe, tools, tmp)
         check_probe(exe, tmp)
         check_probe(exe, tmp, default=True)
+        check_wait_probe(exe, tmp, default=True)
         check_wait_probe(exe, tmp, review=True, default=True)
         check_wait_probe(exe, tmp)
         check_wait_probe(exe, tmp, review=True)

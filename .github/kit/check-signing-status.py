@@ -320,22 +320,22 @@ def check_build_review(path):
     print("Verified archived build review CLI", data["wait"])
 
 
-# Check both Codex entry points on the disposable host with an invalid
+# Check the three default-file Codex entry points on the disposable host with an invalid
 # label, without listing identities or changing the default/search list.
 before = settings()
 script = Path(__file__).with_name("check-desktop-mcp.py")
-for options in [["--build-mac"], ["--build-ios", "--build-review"]]:
+for options in [["--build-mac"], ["--build-ios", "--build-review"], ["--build-mac", "--identity-wait"]]:
     subprocess.run([sys.executable, "-I", script, probe, "--codex", "--default-build", *options],
                    env=environment, stdin=subprocess.DEVNULL, check=True, timeout=70)
     assert settings() == before
-for mode in ["diagnose", "wait-review", "mcp", "mcp-wait-review"]:
+for mode in ["diagnose", "wait", "wait-review", "mcp", "mcp-wait", "mcp-wait-review"]:
     result = subprocess.run([probe, mode, "mac", "--default-file"],
                             env=dict(environment, DEVKEY_SIGNING_KEYCHAIN="PRIVATE_CANARY"),
                             input=b"", capture_output=True, timeout=5)
     assert result.returncode == 1 and not result.stdout and b"PRIVATE" not in result.stderr
 
-for args in [[], ["wait-review"], ["mac", "--default-file"], ["wait", "mac", "--default-file"],
-             ["mcp-wait", "ios", "--default-file"], ["diagnose","mac","--default-file","PRIVATE_CANARY"], ["mcp-wait-review"], ["wait-review", "ios", "PRIVATE_CANARY"],
+for args in [[], ["wait-review"], ["mac", "--default-file"], ["wait", "mac", "--default-file", "--default-file"],
+             ["mcp-wait", "ios", "--default-file", "PRIVATE_CANARY"], ["diagnose","mac","--default-file","PRIVATE_CANARY"], ["mcp-wait-review"], ["wait-review", "ios", "PRIVATE_CANARY"],
              ["mcp-wait-review", "mac", "PRIVATE_CANARY"], ["wait"], ["mcp-wait"], ["wait", "ios", "PRIVATE_CANARY"],
              ["mcp-wait", "mac", "PRIVATE_CANARY"], ["mcp"], ["diagnose"], ["mcp", "mac", "PRIVATE_CANARY"],
              ["diagnose", "ios", "PRIVATE_CANARY"], ["mcp", "PRIVATE_CANARY"], ["mac", "PRIVATE_CANARY"], ["ios", "PRIVATE_CANARY"], ["PRIVATE_CANARY"]]:

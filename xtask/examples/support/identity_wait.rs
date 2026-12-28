@@ -147,20 +147,25 @@ fn observe(
     if !pause(Duration::ZERO) {
         return None;
     }
-    let Some(checked) = result else {
-        // The worker may have finished well after the interrupted sample.
-        // Only report a persistent lock if the pinned file confirms it now.
-        let state = if saw_lock && inspect() == State::Locked {
+    // A lock can be visible only to the lookup worker. Keep that
+    // observation distinct from the state of the file after it joins.
+    if saw_lock
+        || result
+            .as_ref()
+            .is_some_and(|r| r.relocked || r.signing_keychain == State::Locked)
+    {
+        let state = if inspect() == State::Locked {
             State::Locked
         } else {
             State::Unavailable
         };
-        return failed("interrupted", state);
-    };
-    // A relock or file replacement during lookup must end this session.
-    if checked.relocked {
-        return failed("interrupted", State::Unavailable);
+        let mut outcome = failed("interrupted", state)?;
+        outcome["interruption"] = json!("keychainRelocked");
+        return Some(outcome);
     }
+    let Some(checked) = result else {
+        return failed("interrupted", State::Unavailable);
+    };
     let status = if checked.signing_keychain == State::Unlocked {
         "stable"
     } else {
@@ -255,7 +260,15 @@ mod tests {
     #[test]
     fn background_lookup_discards_transient_locks_file_changes_and_sampling_gaps() {
         for fault in [
-            "relock", "swapped", "missing", "gap", "clock", "final", "worker", "clear",
+            "relock",
+            "swapped",
+            "missing",
+            "gap",
+            "clock",
+            "final",
+            "worker",
+            "workerLocked",
+            "clear",
         ] {
             let at = Cell::new(Duration::ZERO);
             let file = Cell::new(State::Unlocked);
@@ -290,6 +303,10 @@ mod tests {
                             || State::Unlocked,
                             |_| Err(crate::QueryIssue::Locked.into()),
                         )
+                    } else if fault == "workerLocked" {
+                        // The worker sampled a lock. It cleared before the
+                        // main thread's last file check.
+                        Report::new(State::Locked, Visibility::NotChecked)
                     } else {
                         Report::new(State::Unlocked, Visibility::Visible)
                     })
@@ -315,6 +332,11 @@ mod tests {
                     "unavailable"
                 };
                 assert_eq!(result["signingKeychain"], expected, "{fault}");
+                if matches!(fault, "relock" | "final" | "worker" | "workerLocked") {
+                    assert_eq!(result["interruption"], "keychainRelocked", "{fault}");
+                } else {
+                    assert!(result.get("interruption").is_none(), "{fault}");
+                }
             }
         }
     }
