@@ -508,6 +508,34 @@ initial 反映等候开始时的联合读数，lockObserved 汇总本轮完整�
 
 **真机验收**　分别演练仅锁 A、仅锁 B、先后解锁、短暂重锁、切换桌面用户、中途断开 B 的观察连接、等候期间取消。断开屏幕共享不一定中断 SSH，需另行检查实际窗口。核实一次调用只用一组观察连接，期间没有自动输入或录制。停用时删除 devkey_ui 配置并重启 Codex，另行撤销不再需要的远程访问。
 
+### 固定配置下选择等候或复查
+
+同一台开发机有时还在锁屏，有时你已经通过 iPhone 认证并断开连接。新版工具和插件 0.29.0 可保留一份 `devkey_ui` 配置，按每次实际情况选择一种检查。先按[双机准备工作](#用-codex-同时等候两台-mac)核实两端的观察命令、用户和 SSH 配置。只需本机时用 `mcp-review-local`，不需要 SSH。
+
+```toml
+[mcp_servers.devkey_ui]
+command = "/Users/you/Tools/DevKey/devkey-ui-rehearse"
+args = ["mcp-review-pair"]
+tool_timeout_sec = 135
+```
+
+替换路径。若已有同名配置，只改原段落，重开 Codex。暂停自动输入、截图和录制后，按实际状态**只选一行**。双机参数固定为 `{"scope":"pair"}`，单机固定为 `{"scope":"local"}`。
+
+| 现在的情况 | 可以对 Codex 说 | 工具 |
+| --- | --- | --- |
+| 仍有 Mac 锁屏，准备本人认证 | 两台 Mac 已暂停测试，请等我解锁，报告哪台看到锁屏。不要恢复测试。 | wait_for_ui_review |
+| 本人已回到原桌面，已断开手机远程控制 | 两台 Mac 仍暂停测试，帮我复查是否重新锁屏。不要恢复测试。 | recheck_ui_after_return |
+
+**每条 MCP 连接两项共用一次检查。** 列出工具不会启动观察。首个有效请求开始后，即使失败、取消或返回 `noInitialLock`，也不能改用另一项。另一次独立检查须由本人确认后使用新连接，不必编辑配置。旧的 mcp-wait 和 mcp-recheck 启动参数仍只开放各自的一项。
+
+例如 A 先报告锁屏，本人在 B 的观察连接就绪前解锁了 A，第一组完整读数已经没有当前锁屏。新版 wait-pair 和 wait_for_ui_review 会报告以下字段。命令行仍以 2 退出，MCP 仍返回错误状态。
+
+```json
+{"event":"noInitialLock","initial":{"local":"previouslyLocked","second":"noLockSignal"},"uiTested":false,"resumeAllowed":false}
+```
+
+这里的 `previouslyLocked` 只表示准备期间该端曾报告锁屏。首轮没有采到短暂锁屏时，`noInitialLock` 不带 `initial`。任一端失联或读数无效时，没有完整的双机结果。请保持暂停，核对原用户、共享窗口与上一步效果，不要自动复查或重放。
+
 ### 解锁后复查是否重锁
 
 适用于本人已经回到原桌面、希望检查断开 iPhone 远程控制后有没有再次锁屏的情况。例如 B 已经解锁，A 上的 `wait-pair` 才完成连接并返回 `noInitialLock`。这个结果无法说明之前发生过什么。请先保持输入、截图、录屏和排队任务暂停，核实原来的 Mac 用户和测试窗口。结束用于解锁的远程控制连接。若 A 需要保留到 B 的测试连接，另行确认该窗口仍处于获准的控制模式。

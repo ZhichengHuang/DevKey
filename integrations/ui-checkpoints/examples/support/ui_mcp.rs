@@ -1,6 +1,6 @@
 //! Single-use read-only wait or post-return check. Discovery and rejected calls must never start
 //! either observer. The operator selects the topology outside the protocol.
-use super::{Observer, WaitError, second_mac, wait_for_review};
+use super::{Observer, WaitError, second_mac, wait_for_review_report};
 use devkey_ui_checkpoints::{Signal, Signals};
 use serde_json::{Value, json};
 use std::{env, io, process::ExitCode, time::Duration};
@@ -26,7 +26,15 @@ pub(super) fn scope(pair: bool) -> &'static str {
     if pair { "pair" } else { "local" }
 }
 
-fn tools(pair: bool, mode: Review) -> Value {
+fn tools(pair: bool, modes: &[Review]) -> Value {
+    let entries: Vec<_> = modes
+        .iter()
+        .map(|&mode| tool(pair, mode, modes.len() > 1))
+        .collect();
+    json!({"tools":entries})
+}
+
+fn tool(pair: bool, mode: Review, shared: bool) -> Value {
     let target = if pair {
         "this Mac and the operator-configured second Mac over SSH"
     } else {
@@ -40,12 +48,17 @@ fn tools(pair: bool, mode: Review) -> Value {
             "check {target} once for at least five seconds. Only call after the owner has returned and disconnected remote control. Any lock ends the check. Results cover only new observations."
         ),
     };
-    json!({"tools":[{
+    let shared = if shared {
+        " Choose only the check explicitly requested by the owner. Both tools share one call per connection, including cancellation or failure."
+    } else {
+        ""
+    };
+    json!({
         "name":mode.name(),
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":pair,"idempotentHint":false},
-        "description":format!("After the owner requests a check and input, screenshots and recording are stopped, {action} Never unlocks, confirms login or permits resuming. Always have the owner verify the original desktop(s), window and last action. Do not retry automatically."),
+        "description":format!("After the owner requests a check and input, screenshots and recording are stopped, {action} Never unlocks, confirms login or permits resuming. Always have the owner verify the original desktop(s), window and last action. Do not retry automatically.{shared}"),
         "inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":[scope(pair)]}},"required":["scope"],"additionalProperties":false}
-    }]})
+    })
 }
 
 fn failure(message: &'static str) -> Value {
@@ -142,11 +155,9 @@ async fn review(local: Observer, second: Option<Observer>, mode: Review) -> Valu
         return response(report, status != 0);
     }
     let pair = second.is_some();
-    let mut first = None;
     let mut here = History::default();
     let mut peer = History::default();
-    let result = wait_for_review(local, second, |signals: Signals| {
-        first.get_or_insert(signals);
+    let wait = wait_for_review_report(local, second, |signals: Signals| {
         here.observe(signals.local);
         if let Some(signal) = signals.second {
             peer.observe(signal);
@@ -154,7 +165,7 @@ async fn review(local: Observer, second: Option<Observer>, mode: Review) -> Valu
     })
     .await;
     let mut report = json!({"scope":scope(pair),"uiTested":false,"resumeAllowed":false});
-    let event = match result {
+    let event = match wait.outcome {
         Ok(()) => "reviewRequired",
         Err(WaitError::NoInitialLock) => "noInitialLock",
         Err(WaitError::Interrupted) => "interrupted",
@@ -167,24 +178,29 @@ async fn review(local: Observer, second: Option<Observer>, mode: Review) -> Valu
     };
     // Only summarize complete joint observations. Never present a cached
     // clear reading as the current state, especially after a failure.
-    if let Some(initial) = first {
+    if let Some(history) = wait.cleared_during_startup() {
+        report["initial"] = json!(history);
+    } else if let Some(initial) = wait
+        .initial
+        .filter(|_| wait.outcome != Err(WaitError::NoInitialLock))
+    {
         report["initial"] = json!(initial);
         report["lockObserved"] = json!({"local":here.locked,"second":pair.then_some(peer.locked)});
         report["relockObserved"] =
             json!({"local":here.relocked,"second":pair.then_some(peer.relocked)});
     }
     report["event"] = json!(event);
-    response(report, result.is_err())
+    response(report, wait.outcome.is_err())
 }
 
 fn response(report: Value, failed: bool) -> Value {
     json!({"isError":failed,"content":[{"type":"text","text":report.to_string()}],"structuredContent":report})
 }
 
-pub(super) async fn run(pair: bool, mode: Review) -> ExitCode {
+pub(super) async fn run(pair: bool, modes: &[Review]) -> ExitCode {
     match serve(
         pair,
-        mode,
+        modes,
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
         connect,
@@ -206,7 +222,7 @@ async fn send(output: &mut (impl tokio::io::AsyncWrite + Unpin), reply: Value) -
 
 async fn serve(
     pair: bool,
-    mode: Review,
+    modes: &[Review],
     mut input: impl tokio::io::AsyncBufRead + Unpin,
     mut output: impl tokio::io::AsyncWrite + Unpin,
     connect: impl FnOnce(bool) -> io::Result<(Observer, Option<Observer>)>,
@@ -242,7 +258,10 @@ async fn serve(
             return Err(invalid());
         }
         let method = req["method"].as_str().ok_or_else(invalid)?;
-        let valid = method == "tools/call" && matches_call(&line, &req, pair, mode);
+        let selected = modes
+            .iter()
+            .copied()
+            .find(|&mode| method == "tools/call" && matches_call(&line, &req, pair, mode));
         line.clear();
         let Some(id) = req.get("id") else {
             if method == "notifications/initialized" && initialized {
@@ -276,9 +295,13 @@ async fn serve(
                             "serverInfo":{"name":"devkey-ui-review","version":env!("CARGO_PKG_VERSION")}});
             }
             "ping" => msg["result"] = json!({}),
-            "tools/list" if ready => msg["result"] = tools(pair, mode),
-            "tools/call" if ready && valid => {
+            "tools/list" if ready => msg["result"] = tools(pair, modes),
+            "tools/call" if ready && selected.is_some() => {
+                let mode = selected.unwrap();
                 msg["result"] = match connect.take() {
+                    None if modes.len() > 1 => {
+                        failure("The shared check was already used. Keep automation paused.")
+                    }
                     None => failure(match mode {
                         Review::Wait => "This wait was already used. Keep automation paused.",
                         Review::Recheck => "This recheck was already used. Keep automation paused.",
@@ -317,6 +340,8 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
         (Review::Wait, "stable", "gap", "observerFailed"),
         (Review::Wait, "stable", "bad", "observerFailed"),
         (Review::Wait, "clear", "clear", "noInitialLock"),
+        (Review::Wait, "stable", "slow", "noInitialLock"),
+        (Review::Wait, "slow", "stable", "noInitialLock"),
         (Review::Recheck, "fresh", "fresh", "reviewRequired"),
         (Review::Recheck, "fresh", "stable", "lockObserved"),
         (Review::Recheck, "fresh", "late", "lockObserved"),
@@ -327,7 +352,8 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
         let mut lines = BufReader::new(reader).lines();
         let (read, write) = tokio::io::split(server);
         let helper = |case: &str| Observer::local(&root.join(case).join("devkey-lock-check"));
-        let server = serve(true, mode, BufReader::new(read), write, |pair| {
+        let modes = [Review::Wait, Review::Recheck];
+        let server = serve(true, &modes, BufReader::new(read), write, |pair| {
             assert!(pair);
             Ok((helper(a)?, Some(helper(b)?)))
         });
@@ -393,6 +419,18 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
                                 "invalidReply"
                             }
                         );
+                    }
+                    "noInitialLock" if a == "slow" || b == "slow" => {
+                        assert_eq!(
+                            data["initial"],
+                            if a == "slow" {
+                                json!({"local":"noLockSignal","second":"previouslyLocked"})
+                            } else {
+                                json!({"local":"previouslyLocked","second":"noLockSignal"})
+                            }
+                        );
+                        assert!(data.get("lockObserved").is_none());
+                        assert!(data.get("relockObserved").is_none());
                     }
                     _ => {
                         for name in ["initial", "lockObserved", "relockObserved"] {

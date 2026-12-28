@@ -294,14 +294,55 @@ pub async fn recheck_after_return(
 pub async fn wait_for_review(
     local: Observer,
     second: Option<Observer>,
+    changed: impl FnMut(Signals),
+) -> Result<(), WaitError> {
+    wait_for_review_report(local, second, changed).await.outcome
+}
+
+/// The first *complete* reading may include a lock that already cleared
+/// while the other observer was connecting. It is historical only.
+#[must_use]
+#[derive(Debug)]
+pub struct WaitReport {
+    pub initial: Option<Signals>,
+    pub outcome: Result<(), WaitError>,
+}
+
+impl WaitReport {
+    /// A complete first reading with a historical lock but no current
+    /// one. Does not imply that either desktop is accessible.
+    pub fn cleared_during_startup(&self) -> Option<Signals> {
+        self.initial
+            .filter(|signals| self.outcome == Err(WaitError::NoInitialLock) && !signals.clear())
+    }
+}
+
+/// Like [wait_for_review], but retain the joint initial reading even for
+/// [WaitError::NoInitialLock]. The callback still requires a current lock.
+/// No partial result is exposed when the initial join fails.
+pub async fn wait_for_review_report(
+    local: Observer,
+    second: Option<Observer>,
+    changed: impl FnMut(Signals),
+) -> WaitReport {
+    let mut initial = None;
+    let outcome = wait_inner(Sampler::new(local, second), &mut initial, changed).await;
+    WaitReport { initial, outcome }
+}
+
+async fn wait_inner(
+    mut sampler: Sampler,
+    first: &mut Option<Signals>,
     mut changed: impl FnMut(Signals),
 ) -> Result<(), WaitError> {
-    let mut sampler = Sampler::new(local, second);
     let mut previous = None;
     let mut stable = Stable::default();
     loop {
         let initial = previous.is_none();
         let (begin, signals) = sampler.next(Purpose::Wait).await?;
+        if initial {
+            *first = Some(signals);
+        }
         // A lock may have cleared while the other Mac was connecting.
         // Only a current lock in the first joint reading can start a wait.
         if initial && signals.local != Signal::Locked && signals.second != Some(Signal::Locked) {

@@ -84,6 +84,8 @@ tool_timeout_sec = 315
 
 ### 让 Codex 一次等候两台 Mac
 
+若想保留一份 devkey_ui 配置，按需选择等候或复查，用 mcp-review-local 或 mcp-review-pair。每条连接共用一次检查，失败或取消也不会重置。双机等候返回 noInitialLock 时，若 initial 中某端为 previouslyLocked，表示准备期间该端曾报告锁屏。保持暂停。详见[固定配置下选择等候或复查](../../docs/remote-desktop.md#固定配置下选择等候或复查)。
+
 在已暂停自动输入与录制后，可选用 devkey-ui-rehearse 的 mcp-wait-pair。需要前述受限连接。将 ~/.codex/config.toml 中独立的 [mcp_servers.devkey_ui] 配置为该程序的绝对路径，args 为 `["mcp-wait-pair"]`，tool_timeout_sec 为 135。只查本机使用 `["mcp-wait-local"]`，不连接 SSH。
 
 重开 Codex。双机用 `{"scope":"pair"}`，单机用 `{"scope":"local"}` 调用 wait_for_ui_review。每条连接一次。本人通过系统认证后，reviewRequired 才提示人工核对原桌面。其他结果或无结果均保持暂停。本人需独立核实原窗口和最后一次操作。完整配置及停用步骤见预览包 source/docs/remote-desktop.md。

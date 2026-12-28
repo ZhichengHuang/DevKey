@@ -207,6 +207,10 @@ Rust 接口 `recheck_after_return(local, second).await` 消耗新连接。所有
 
 ## 在 Codex 中等候
 
+需要在等候和复查之间选择时，可用 [mcp-review-local 或 mcp-review-pair](../../docs/remote-desktop.md#固定配置下选择等候或复查)。两项共用一次有效调用，失败或取消也会用掉机会，不自动接续。原单项配置可继续使用。
+
+Rust 调用方需要区分准备期间的锁屏时，用 `wait_for_review_report` 代替 `wait_for_review`，检查返回的 `outcome`。若为 `Err(WaitError::NoInitialLock)`，`cleared_during_startup()` 可返回含 `PreviouslyLocked` 的首组完整读数。没有完整首组时 `initial` 为 None。两种接口都只在首轮存在当前锁屏时才开始通知回调。
+
 按[单机与双机配置说明](../../docs/remote-desktop.md#用-codex-同时等候两台-mac)为 devkey_ui 选择 mcp-wait-local 或 mcp-wait-pair。两者只提供 wait_for_ui_review，调用时才启动观察进程。每条 MCP 连接最多一次有效调用，复用 wait_for_review 的原会话检查与共同期限。工具不连接已有的 Run，不观察调用前的空档，不会返回可继续执行的 Run。可在源码根目录用 .github/kit/check-ui-review.py 验证模拟进程，指定 --codex 可验证本机 Codex 客户端。
 
 新版 `wait_for_ui_review` 在取得完整初始锁屏记录后，按端返回 `lockObserved` 和 `relockObserved`。local 是运行 Codex 的 Mac，second 是第二台，单机时为 null。后一项为 true 表示同一端先报告过锁屏，至少一个完整观察间隔未见锁屏，然后再报告锁屏，包含间隔内的短暂锁屏。A 解锁后 B 第一次锁屏不算任何一端重锁。连续锁定、只看到一次锁屏解除或采样遗漏也可能得到 false。旧版或没有完整初始锁屏记录时可能缺少此项。

@@ -25,6 +25,10 @@ def serve():
         if request["method"] == "notifications/initialized":
             continue
         if request["method"] == "initialize":
+            if case == "slow":
+                # Give the other process time to see a lock clear before
+                # the first joint reading. Never contact another machine.
+                time.sleep(1.25)
             result = dict(protocolVersion="2025-06-18", serverInfo=dict(name="devkey-desktop"),
                           capabilities=dict(tools={}))
         else:

@@ -5,7 +5,8 @@ mod ui_mcp;
 
 use devkey_ui_checkpoints::{
     FollowEvent, MonitoredError, MonitoredReview, Observer, Reason, Run, StepError, StepPhase,
-    StepReview, WaitError, WatchEnd, follow_until_review, wait_for_review, watch_for_interruption,
+    StepReview, WaitError, WatchEnd, follow_until_review, wait_for_review_report,
+    watch_for_interruption,
 };
 use serde_json::json;
 use std::process::Stdio;
@@ -71,7 +72,7 @@ fn second_observer_has_a_fixed_destination_and_no_interactive_fallback() {
 // This branch consumes both observers. It cannot start a Run, send input,
 // launch a user command, or return a previous session for reuse.
 async fn wait(local: Observer, second: Option<Observer>) -> ExitCode {
-    let outcome = wait_for_review(local, second, |signals| {
+    let report = wait_for_review_report(local, second, |signals| {
         println!(
             "{}",
             json!({"event":"observing","local":signals.local,"second":signals.second,
@@ -79,7 +80,7 @@ async fn wait(local: Observer, second: Option<Observer>) -> ExitCode {
         );
     })
     .await;
-    let (event, status) = match outcome {
+    let (event, status) = match report.outcome {
         Ok(()) => ("reviewRequired", 0),
         Err(WaitError::NoInitialLock) => ("noInitialLock", 2),
         Err(WaitError::Observer(stop)) => {
@@ -89,10 +90,11 @@ async fn wait(local: Observer, second: Option<Observer>) -> ExitCode {
         Err(WaitError::Interrupted) => ("interrupted", 3),
         Err(WaitError::Timeout) => ("timeout", 4),
     };
-    println!(
-        "{}",
-        json!({"event":event,"uiTested":false,"resumeAllowed":false})
-    );
+    let mut frame = json!({"event":event,"uiTested":false,"resumeAllowed":false});
+    if let Some(history) = report.cleared_during_startup() {
+        frame["initial"] = json!(history);
+    }
+    println!("{frame}");
     ExitCode::from(status)
 }
 
@@ -353,10 +355,16 @@ enum Mode {
 async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (pair, mode) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
-        (Some("mcp-wait-local"), None) => return ui_mcp::run(false, Review::Wait).await,
-        (Some("mcp-wait-pair"), None) => return ui_mcp::run(true, Review::Wait).await,
-        (Some("mcp-recheck-local"), None) => return ui_mcp::run(false, Review::Recheck).await,
-        (Some("mcp-recheck-pair"), None) => return ui_mcp::run(true, Review::Recheck).await,
+        (Some("mcp-wait-local"), None) => return ui_mcp::run(false, &[Review::Wait]).await,
+        (Some("mcp-wait-pair"), None) => return ui_mcp::run(true, &[Review::Wait]).await,
+        (Some("mcp-recheck-local"), None) => return ui_mcp::run(false, &[Review::Recheck]).await,
+        (Some("mcp-recheck-pair"), None) => return ui_mcp::run(true, &[Review::Recheck]).await,
+        (Some("mcp-review-local"), None) => {
+            return ui_mcp::run(false, &[Review::Wait, Review::Recheck]).await;
+        }
+        (Some("mcp-review-pair"), None) => {
+            return ui_mcp::run(true, &[Review::Wait, Review::Recheck]).await;
+        }
         (Some("recheck-local"), None) => (false, Mode::Recheck),
         (Some("recheck-pair"), None) => (true, Mode::Recheck),
         (Some("local"), None) => (false, Mode::Rehearse),
@@ -386,6 +394,8 @@ async fn main() -> ExitCode {
 ./devkey-ui-rehearse step-local  本机空步骤演练，遇到锁屏保留原连接等待人工复核
 ./devkey-ui-rehearse step-pair   双机空步骤演练，区分动作前 before 和动作后 after，后者不得重放
 step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。不能自动继续。
+./devkey-ui-rehearse mcp-review-local  Codex 本机等候或复查，共用一次机会
+./devkey-ui-rehearse mcp-review-pair   Codex 双机等候或复查，共用一次机会
 ./devkey-ui-rehearse mcp-wait-local  Codex 只读等候本机，每条连接限一次
 ./devkey-ui-rehearse mcp-wait-pair   Codex 只读等候两台 Mac，调用时才连接 devkey-ui-b
 ./devkey-ui-rehearse wait-local  仅等待本机

@@ -48,7 +48,7 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 暂停输入和录制后，可让 [Codex 一次等候两台 Mac](docs/remote-desktop.md#用-codex-同时等候两台-mac)。双机模式须预先核实专用连接。本人完成认证后，Codex 可报告哪端见过锁屏并提示复核原窗口，不能自动恢复测试。
 
-本人已解锁并断开手机远程控制时，可[复查是否再次锁屏](docs/remote-desktop.md#解锁后复查是否重锁)。在工具目录运行 `./devkey-ui-rehearse recheck-local` 或已配置的 `recheck-pair`，也可通过 Codex 插件 0.28.0 请求一次复查。会连续观察至少五秒，发现锁屏或断线就停止，不会操作桌面。
+本人已解锁并断开手机远程控制时，可[复查是否再次锁屏](docs/remote-desktop.md#解锁后复查是否重锁)。在工具目录运行 `./devkey-ui-rehearse recheck-local` 或已配置的 `recheck-pair`，也可通过 Codex 插件 0.29.0 在[同一配置下选择等候或复查](docs/remote-desktop.md#固定配置下选择等候或复查)。会连续观察至少五秒，发现锁屏或断线就停止，不会操作桌面。
 
 Rust UI 测试可在[锁屏时取消异步等待](integrations/ui-checkpoints/README.md#锁屏时取消异步等待)，用 `guard-local` 或 `guard-pair` 演练十秒可取消的等待。需要在取消后等候本人认证时，可用 [guard-review-local 或 guard-review-pair](integrations/ui-checkpoints/README.md#取消等待后复核原桌面) 保留原观察连接。
 

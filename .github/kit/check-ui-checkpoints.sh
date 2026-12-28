@@ -14,6 +14,7 @@ for name in both_observers_are_checked_before_and_after_each_action \
   reject_malformed_stale_and_contradictory_observations \
   timeout_stops_the_pair_and_a_lock_does_not_wait_for_a_stalled_peer \
   startup_observes_either_mac_before_the_other_handshake_finishes \
+  startup_history_retains_only_complete_joint_readings_without_starting_a_wait \
   startup_wait_requires_a_current_lock_in_the_joint_reading \
   startup_finishes_in_flight_reads_before_creating_a_run \
   startup_keeps_one_budget_and_bounds_the_first_status_read \
@@ -69,7 +70,7 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair step-local step-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'guard-pair'
@@ -77,6 +78,7 @@ done
 "$demo" --help | grep -Fq 'watch-pair'
 "$demo" --help | grep -Fq 'follow-pair'
 "$demo" --help | grep -Fq 'mcp-wait-pair'
+"$demo" --help | grep -Fq 'mcp-review-pair'
 python3 -I .github/kit/check-ui-review.py "$demo"
 python3 -I .github/kit/check-ui-wait.py "$demo"
 status=0

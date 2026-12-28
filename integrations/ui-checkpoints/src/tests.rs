@@ -596,6 +596,54 @@ async fn startup_observes_either_mac_before_the_other_handshake_finishes() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn startup_history_retains_only_complete_joint_readings_without_starting_a_wait() {
+    for local_first in [true, false] {
+        for tags in [[FIRST, "past", OK], ["firstLocked", OK, OK]] {
+            let fast = host(&tags);
+            let slow = delayed(&[FIRST], 1250);
+            let (a, b) = if local_first {
+                (fast, slow)
+            } else {
+                (slow, fast)
+            };
+            let report = wait_for_review_report(a, Some(b), |_| panic!("not a current lock")).await;
+            assert_eq!(report.outcome, Err(WaitError::NoInitialLock));
+            let history = report.cleared_during_startup().unwrap();
+            assert_eq!(
+                history.local,
+                if local_first {
+                    Signal::PreviouslyLocked
+                } else {
+                    Signal::NoLockSignal
+                }
+            );
+            assert_eq!(
+                history.second,
+                Some(if local_first {
+                    Signal::NoLockSignal
+                } else {
+                    Signal::PreviouslyLocked
+                })
+            );
+        }
+    }
+    let report = wait_for_review_report(
+        host(&["firstLocked", OK, OK]),
+        Some(delayed(&["private"], 1250)),
+        |_| panic!("incomplete join"),
+    )
+    .await;
+    assert!(matches!(
+        report.outcome,
+        Err(WaitError::Observer(Stop {
+            side: Side::Second,
+            ..
+        }))
+    ));
+    assert!(report.initial.is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn startup_wait_requires_a_current_lock_in_the_joint_reading() {
     // A has unlocked before B connected, including a possible transient lock.
     for last in [OK, "past"] {

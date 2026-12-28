@@ -10,7 +10,7 @@ import sys
 import time
 
 assert __debug__
-signal.alarm(90)
+signal.alarm(120)
 program = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
@@ -28,7 +28,7 @@ def helper(directory, case):
 
 def pair_test():
     with fixture() as root:
-        for case in ["stable", "gap", "late", "bad", "clear", "relock", "fresh", "lost"]:
+        for case in ["stable", "gap", "late", "bad", "clear", "relock", "fresh", "lost", "slow"]:
             (root / case).mkdir()
             helper(root / case, case)
         test = "ui_mcp::pair_review_uses_both_original_pipes_or_stops"
@@ -41,7 +41,7 @@ def pair_test():
     print("Verified joint MCP wait, transient second lock, missing coverage and bad peer with two synthetic processes.")
 
 
-def check(root, case, name=wait):
+def check(root, case, name=wait, shared=False):
     tool = root / program.name
     shutil.copyfile(program, tool)
     tool.chmod(0o700)
@@ -51,6 +51,9 @@ def check(root, case, name=wait):
     env = dict(HOME=str(root), PATH=os.environ["PATH"], CODEX_HOME=str(home),
                DEVKEY_WAIT_CANARY="private", NO_COLOR="1")
     mode = "mcp-recheck-local" if name == recheck else "mcp-wait-local"
+    if shared:
+        mode = "mcp-review-local"
+    other = wait if name == recheck else recheck
     command = [tool, mode]
     if codex:
         (home / "config.toml").write_text(f'''model_provider = "devkey-test"
@@ -89,11 +92,11 @@ tool_timeout_sec = 135
                     return reply["result"]
             raise RuntimeError(method)
 
-        def call(i, args, **kw):
+        def call(i, args, tool_name=name, **kw):
             if codex:
                 return rpc(i, "mcpServer/tool/call", dict(threadId=thread, server="devkey_ui",
-                                                          tool=name, arguments=args))
-            return rpc(i, "tools/call", dict(name=name, arguments=args), **kw)
+                                                          tool=tool_name, arguments=args))
+            return rpc(i, "tools/call", dict(name=tool_name, arguments=args), **kw)
 
         try:
             args = {"scope": "local"}
@@ -111,9 +114,11 @@ tool_timeout_sec = 135
                 rpc(None, "notifications/initialized", {})
                 tools = {t["name"]: t for t in rpc(3, "tools/list", {})["tools"]}
                 assert call(4, args, duplicate=True)["isError"]
-                other = wait if name == recheck else recheck
-                assert rpc(10, "tools/call", dict(name=other, arguments=args))["isError"]
-            assert set(tools) == {name}
+                assert call(10, args, "unknown" if shared else other)["isError"]
+            assert set(tools) == ({wait, recheck} if shared else {name})
+            if shared:
+                assert call(16, {"scope": "pair"}, other)["isError"]
+                assert all("share one call" in item["description"] for item in tools.values())
             schema = tools[name]["inputSchema"]
             assert schema["properties"]["scope"]["enum"] == ["local"]
             assert schema["required"] == ["scope"] and schema["additionalProperties"] is False
@@ -129,14 +134,16 @@ tool_timeout_sec = 135
                         break
                     time.sleep(.01)
                 assert (root / "started").exists()
-                assert call(12, args)["isError"]
+                assert call(12, args, other if shared else name)["isError"]
                 rpc(None, "notifications/cancelled", {"requestId": 11})
                 assert rpc(13, "ping", {}) == {}
-                assert call(14, args)["isError"]
+                assert call(14, args, other if shared else name)["isError"]
                 time.sleep(2.2)
                 assert rpc(15, "ping", {}) == {}
                 return
             result = call(11, args)
+            if shared:
+                assert call(17, args, other)["isError"]
             data = json.loads(result["content"][0]["text"])
             if name == recheck:
                 expected = dict(scope="local", check="afterReturn", uiTested=False, resumeAllowed=False)
@@ -166,6 +173,8 @@ tool_timeout_sec = 135
 if not codex:
     pair_test()
     with fixture() as root:
+        check(root, "cancel", shared=True)
+    with fixture() as root:
         check(root, "cancel")
     with fixture() as root:
         check(root, "cancel", recheck)
@@ -179,3 +188,8 @@ with fixture() as root:
     check(root, "relock")
 print("Verified per-side relock history after a clear interval via", "Codex" if codex else "stdio")
 print("Verified one-shot UI review, scope and argument restrictions via", "Codex" if codex else "stdio")
+
+for case, name in [("stable", wait), ("late", recheck)]:
+    with fixture() as root:
+        check(root, case, name, shared=True)
+print("Verified shared wait and recheck budget via", "Codex" if codex else "stdio")
