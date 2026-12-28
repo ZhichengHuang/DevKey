@@ -194,6 +194,29 @@ impl<'a> Client<'a> {
     }
 }
 
+// Return a local journal view with no request locator or one-use material.
+// Read only under the same lock as submission, recovery and redemption.
+pub(crate) fn local_summary(
+    dir: &Path,
+    profile: &Profile,
+    key: &SigningKey,
+) -> Result<serde_json::Value> {
+    let client = Client::new(dir, profile, key)?;
+    let _lock = lock(dir)?;
+    let at = now()?;
+    let Some(record) = client.read(at)? else {
+        return Ok(json!({"state":"empty","expired":null,"deadline":null}));
+    };
+    // The journal MAC covers the profile, device, stage and issue time.
+    // Do not derive a pickup secret or reconstruct a grant ID for this view.
+    let deadline = record.issued + REVIEW;
+    Ok(json!({
+        "state":record.stage,
+        "expired":at >= deadline,
+        "deadline":deadline
+    }))
+}
+
 // Return only a locator and comparison fields. Reconstruct the entire
 // original receipt while holding the journal lock so that a resumed wait,
 // another submission, or a different client cannot inherit this lookup.
@@ -542,6 +565,36 @@ mod tests {
             nonce: B64.encode([5; 32]),
             stage: Stage::Unconfirmed,
             tag: String::new(),
+        }
+    }
+    #[test]
+    fn local_summary_authenticates_the_record_without_exposing_a_locator() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let client = client(&d, &p, &key);
+        let at = now().unwrap();
+        for stage in [
+            Stage::Unconfirmed,
+            Stage::Submitted,
+            Stage::Waiting,
+            Stage::Denied,
+            Stage::Reading,
+            Stage::Read,
+        ] {
+            for expired in [false, true] {
+                let mut r = record(if expired { at - REVIEW } else { at });
+                client.publish(&lock(&d.0).unwrap(), &mut r, stage).unwrap();
+                let bytes = fs::read(d.0.join(FILE)).unwrap();
+                assert_eq!(
+                    local_summary(&d.0, &p, &key).unwrap(),
+                    json!({
+                        "state":stage,"expired":expired,"deadline":r.issued+REVIEW
+                    })
+                );
+                assert!(local_summary(&d.0, &p, &SigningKey::random(&mut OsRng)).is_err());
+                assert_eq!(bytes, fs::read(d.0.join(FILE)).unwrap());
+            }
         }
     }
     #[test]

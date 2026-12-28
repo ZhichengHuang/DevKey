@@ -391,10 +391,22 @@ supports_websockets = false
             assert caps["probeRequired"] == probe
             status_fields = tools["get_status"]["inputSchema"]["properties"]
             assert ("reviewId" in status_fields) == allow and "resumeId" in status_fields
+            assert status_fields["summaryOnly"]["enum"] == [True]
+            overview = tool(75, "get_status", dict(summaryOnly=True))
+            assert overview == dict(localOnly=True, remoteChecked=False,
+                deployment={k:v for k,v in plan.items() if k != "probeGuard"},
+                capabilities=caps, catalog=dict(state="empty", expired=None, deadline=None),
+                processBudget=dict(approvalChecksRemaining=8 if watch else 0,
+                    windowChecksRemaining=4 if window else 0,
+                    submissionAttemptsRemaining=int(allow), windowReadAttemptsRemaining=int(spend)))
+            if not codex:
+                tool(76, "get_status", dict(summaryOnly=True, resumeId="cg-"+owner), fail=True)
+                tool(77, "get_status", dict(summaryOnly=False), fail=True)
             if watch:
                 limits = tools["wait_for_approval"]["inputSchema"]["properties"]["maxChecks"]
                 assert (limits["minimum"], limits["maximum"]) == (1, 4)
             status = tool(6, "get_status")
+            assert tool(78, "get_status", dict(summaryOnly=True)) == overview
             tool(62, "get_status", dict(resumeId="cg-"+owner), fail=True)
             assert tool(63, "get_status") == status
             assert status["state"] == "empty" and status["localOnly"]
@@ -423,6 +435,8 @@ supports_websockets = false
                     bad_args.update(provider="openai")
                 tool(7, "request_grant", bad_args, fail=True)
                 assert "requestGuard" not in tool(8, "get_status")
+                spent = tool(79, "get_status", dict(summaryOnly=True))
+                assert spent["processBudget"]["submissionAttemptsRemaining"] == 0
             elif not codex:
                 tool(7, "request_grant", fail=True)
             if watch or not codex:

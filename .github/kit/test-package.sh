@@ -425,7 +425,10 @@ PYTHON
   python3 -I .github/kit/check-grant-client.py
   python3 -I .github/kit/check-cloud-setup.py --install
   python3 -I checks/cloud-mcp.py "$CARGO_TARGET_DIR/debug/devkey-grant" --codex
-  for check in mcp::tests::enrollment_probe_is_explicit_pinned_and_spent_before_io \
+  for check in mcp::tests::offline_summary_preserves_guards_and_reports_only_process_budgets \
+      mcp::tests::offline_summary_does_not_create_an_enrollment_offer \
+      read::catalog::tests::local_summary_authenticates_the_record_without_exposing_a_locator \
+      mcp::tests::enrollment_probe_is_explicit_pinned_and_spent_before_io \
       mcp::tests::enrollment_expiry_blocks_a_previously_issued_request_guard \
       mcp::tests::enrollment_requires_matching_account_then_gateway_before_one_submission \
       mcp_input::tests::cancelled_wait_drains_racing_decision_and_requires_separate_ack \

@@ -78,6 +78,13 @@ pub(in crate::mcp) fn exercise(dir: &Path, pin: &str, http: read::Transport) {
         call("get_window_status", json!({"device":"other"}), true);
         call("read_window_models", json!({}), true);
         call("request_grant", json!({}), true);
+        let summary = call("get_status", json!({"summaryOnly":true}), false);
+        assert_eq!(
+            summary["processBudget"]["windowChecksRemaining"],
+            4 - channel * 2
+        );
+        assert_eq!(summary["processBudget"]["windowReadAttemptsRemaining"], 0);
+        assert!(summary.get("remainingUses").is_none());
         if channel < 2 {
             for _ in 0..2 {
                 let report = call("get_window_status", json!({}), false);

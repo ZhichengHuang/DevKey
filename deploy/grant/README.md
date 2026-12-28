@@ -365,6 +365,25 @@ unlink "$draft"
 python3 -I .github/kit/check-cloud-setup.py --client "$grant" --gemini "$(command -v gemini)"
 ```
 
+### 在 Codex 只读核对客户端权限
+
+适用于已配置的 [devkey_cloud](#从-codex-申请云端模型列表) 或[经 SSH 连接的 devkey_remote](#通过-ssh-连接远程-mcp)。例如，工作中断后先查明当前客户端连着哪个环境、是否留有申请记录，以及当前进程还允许查询几次。将示例站点、环境和服务商替换为本人预先核实的值。
+
+> 只在 devkey_cloud 调一次 get_status，参数为 `{"summaryOnly":true}`。核对 https://accounts.example.org 的 demo 环境和 openai，列出可用操作、本地记录状态与剩余查询次数。不要发起申请或向签发站点查询。
+
+也可使用 [Codex 插件](../../docs/codex-plugin.md) 0.31.0 的 `$devkey:keys`。新版工具只接受单独的 `summaryOnly=true`。旧版缺少此参数时请先升级。不要改传空对象，普通状态查询可能生成申请所需的临时参数。
+
+| 返回字段 | 如何判断 |
+| --- | --- |
+| deployment | 检查站点、环境、服务商及客户端指纹是否匹配。identityMatched 只反映本地绑定。 |
+| capabilities | 当前客户端配置允许哪些工具。开启申请功能后，即使已经用掉唯一一次尝试，该配置仍会显示开启。 |
+| catalog | 当前设备目录中最近一条经验证的记录。empty 表示无记录，此时 deadline 和 expired 为空。其他状态附带复核截止时间（Unix 秒）和是否已过期。unconfirmed 或 reading 时先核实原申请，不要重提。 |
+| processBudget | approvalChecksRemaining 和 windowChecksRemaining 分别为审批状态、授权时段的剩余查询次数。submissionAttemptsRemaining 和 windowReadAttemptsRemaining 分别为提交申请和通过时段读取模型的剩余尝试上限。禁用的操作显示零。 |
+
+这些次数由进程维护。HTTP 连接共用同一服务进程的次数，查询摘要也会计入传输层请求总量。摘要不会消耗上表四项次数、生成或替换临时参数、返回申请编号或核对码。它不会联系签发站点或模型服务商。远程 MCP 请求仍经过已建立的连接。设备记录被占用、损坏或绑定不匹配时检查失败。
+
+`localOnly=true` 和 `remoteChecked=false` 表明未核实服务端登记、最新手机决定或已批准的用量。即使仍有尝试次数，也不能据此调用模型。要查看手机批准的时段及可用次数，请另行使用 [get_window_status](#核对设备时段和剩余次数)。
+
 ### 从 Codex 申请云端模型列表
 
 仅在受信任的独立主机上使用，先按上节核实原设备和指纹，再按[联网核对登记和网关](#联网核对登记和网关)用 probe 核实登记。Codex CLI 在同一台主机用标准输入输出启动 devkey-grant。默认不联网，不开放网络端口。显式开启后，提交和查询只连接预先绑定的 HTTPS 账号服务，获批读取还会访问固定的网关。需要工作负载身份时按上节单独部署和配置。请勿在共享执行器、临时项目或不受信任的 PR 上配置私有目录。

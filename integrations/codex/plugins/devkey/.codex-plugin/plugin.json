@@ -1,13 +1,13 @@
 {
   "name": "devkey",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "description": "Use independently bound DevKey MCP services for Mac operations and cloud model catalog requests reviewed on iPhone.",
   "license": "MIT",
   "homepage": "https://github.com/ZhichengHuang/DevKey",
   "skills": "./skills/",
   "interface": {
     "displayName": "DevKey",
-    "shortDescription": "Mac 权限检查与 iPhone 申请查找",
+    "shortDescription": "Mac 和云端权限核对与 iPhone 申请查找",
     "category": "Developer Tools",
     "defaultPrompt": [
       "只读检查 DevKey 的项目、模式、绑定与可用操作，不发起申请。",

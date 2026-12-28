@@ -31,6 +31,23 @@ pub(crate) fn fixture_request(dir: &Path, pin: &str, http: read::Transport, lost
         if lost { "unconfirmed" } else { "submitted" }
     );
     assert!(state.get("requestGuard").is_none());
+    let before = fs::read(dir.join("catalog-request.json")).unwrap();
+    let overview = session
+        .call(&json!({"name":"get_status","arguments":{"summaryOnly":true}}))
+        .unwrap();
+    assert_eq!(
+        overview["catalog"],
+        json!({"state":state["state"],"deadline":state["deadline"],"expired":false})
+    );
+    assert_eq!(overview["processBudget"]["submissionAttemptsRemaining"], 0);
+    for field in ["grantId", "checkCode"] {
+        assert!(
+            !overview
+                .to_string()
+                .contains(state[field].as_str().unwrap())
+        );
+    }
+    assert_eq!(before, fs::read(dir.join("catalog-request.json")).unwrap());
     let query = json!({"name":"get_status","arguments":{"reviewId":state["grantId"]}});
     if lost {
         assert!(session.call(&query).is_err());
@@ -124,6 +141,11 @@ fn pinned_session_stops_if_a_broken_record_appears_after_startup() {
     let args = request(&mut session);
     let path = f.0.join("catalog-request.json");
     save(&path, b"{}").unwrap();
+    assert!(
+        session
+            .call(&json!({"name":"get_status","arguments":{"summaryOnly":true}}))
+            .is_err()
+    );
     for name in ["get_deployment", "list_capabilities", "get_status"] {
         assert!(session.call(&json!({"name":name})).is_err());
     }
@@ -1058,4 +1080,93 @@ fn enrollment_requires_matching_account_then_gateway_before_one_submission() {
             io::ErrorKind::WouldBlock
         );
     }
+}
+
+#[test]
+fn offline_summary_preserves_guards_and_reports_only_process_budgets() {
+    let f = Temp::new();
+    let view = json!({"name":"get_status","arguments":{"summaryOnly":true}});
+    let mut s = f.session(true);
+    s.watch = true;
+    s.queries = 3;
+    let summary = s.call(&view).unwrap();
+    assert!(s.guard.is_none());
+    let (profile, _) = s.identity().unwrap();
+    assert_eq!(
+        summary,
+        json!({
+            "localOnly":true,"remoteChecked":false,"deployment":deployment(&profile),
+            "capabilities":s.call(&json!({"name":"list_capabilities"})).unwrap(),
+            "catalog":{"state":"empty","deadline":null,"expired":null},
+            "processBudget":{"approvalChecksRemaining":5,"windowChecksRemaining":0,
+                "submissionAttemptsRemaining":1,"windowReadAttemptsRemaining":0}
+        })
+    );
+    let params = request(&mut s);
+    for invalid in [
+        json!({"summaryOnly":false}),
+        json!({"summaryOnly":1}),
+        json!({"summaryOnly":"true"}),
+        json!({"summaryOnly":true,"reviewId":null}),
+        json!({"summaryOnly":true,"resumeId":"other"}),
+        json!({"summaryOnly":true,"provider":"openai"}),
+    ] {
+        assert!(
+            s.call(&json!({"name":"get_status","arguments":invalid}))
+                .is_err()
+        );
+    }
+    assert_eq!(s.call(&view).unwrap(), summary);
+    assert_eq!(
+        s.guard.as_ref().unwrap().token,
+        params["arguments"]["requestGuard"]
+    );
+    assert_eq!(s.queries, 3);
+    assert!(!s.attempted);
+    // A failed submission spends the attempt even when capabilities stay enabled.
+    assert!(
+        s.call(&json!({"name":"request_grant","arguments":{}}))
+            .is_err()
+    );
+    assert_eq!(
+        s.call(&view).unwrap()["processBudget"]["submissionAttemptsRemaining"],
+        0
+    );
+
+    let mut w = f.session(false);
+    w.window_read = true;
+    w.window_checks = Some(2);
+    let guard = Guard::new(json!({})).unwrap();
+    let token = guard.token.clone();
+    w.window_permit = Some((guard, read::catalog::window::Permit::fixture(100)));
+    let status = w.call(&view).unwrap();
+    assert!(!status.to_string().contains(&token));
+    assert_eq!(
+        status["processBudget"],
+        json!({"windowChecksRemaining":2,"windowReadAttemptsRemaining":1,
+        "approvalChecksRemaining":0,"submissionAttemptsRemaining":0})
+    );
+    assert_eq!(w.window_permit.as_ref().unwrap().0.token, token);
+    assert_eq!(w.window_checks, Some(2));
+    let lock = fs::File::open(&f.0).unwrap();
+    lock.try_lock().unwrap();
+    assert!(w.call(&view).is_err());
+    drop(lock);
+    assert_eq!(w.call(&view).unwrap(), status);
+    f.no_request();
+}
+
+#[test]
+fn offline_summary_does_not_create_an_enrollment_offer() {
+    let f = Temp::new();
+    let mut s = f.session(true);
+    s.probe = Some(probe::Gate::default());
+    let view = s
+        .call(&json!({"name":"get_status","arguments":{"summaryOnly":true}}))
+        .unwrap();
+    assert_eq!(view["capabilities"]["probeRequired"], true);
+    assert!(view["deployment"].get("probeGuard").is_none());
+    assert!(matches!(s.probe.unwrap().channel, probe::Channel::Idle));
+    assert!(s.guard.is_none());
+    f.no_request();
 }

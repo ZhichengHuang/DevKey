@@ -2,7 +2,9 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用 Mac 权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.30.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+插件 0.31.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+
+0.31.0 为 `$devkey:keys` 增加了[云端客户端只读摘要](../deploy/grant/README.md#在-codex-只读核对客户端权限)。需另行配置新版 devkey-grant。插件不会安装客户端或连接服务器。
 
 0.30.0 增加了[跨目标核对同名环境](../deploy/grant/README.md#跨目标核对同名环境)的说明。cloud-setup 只提供操作指引，清单和目标由本人在本地核对。
 
@@ -57,6 +59,7 @@
 | [核对网关](../integrations/codex/plugins/devkey/skills/gateway/SKILL.md) | `$devkey:gateway 核对本机测试池 Demo、环境 demo 和 openai 的受众，不申请权限。` |
 | [获取手机端](../integrations/codex/plugins/devkey/skills/app/SKILL.md) | `$devkey:app 怎么在自己的 iPhone 上安装开发版，能从网页打开审批吗？` |
 | [配对引导](../integrations/codex/plugins/devkey/skills/pair/SKILL.md) | `$devkey:pair 只读核对 Demo 预览服务是否适合继续配对，告诉我接下来如何在自己的 Mac 上扫码。` |
+| [云端客户端](../deploy/grant/README.md#在-codex-只读核对客户端权限) | `$devkey:keys 用 devkey_cloud 核对 https://accounts.example.org 上 demo 环境的 openai，列出本地记录状态和剩余查询次数，不联系签发站点。` |
 | [查看权限](../integrations/codex/plugins/devkey/skills/keys/SKILL.md) | `$devkey:keys 只读核对我绑定的项目和模式，列出代理测试目标以及本连接正在等待的申请。` |
 | [只申请一项](../integrations/codex/plugins/devkey/skills/need/SKILL.md) | `$devkey:need 仅在项目 Demo 的预览模式下，为 Wi-Fi 上登记的 network.https 申请一次权限。理由是核对模拟 HTTPS 代理恢复。收到审批结果后停止，不执行。` |
 | [打包前检查](apple.md#其他项目打包前检查) | `$devkey:devkey 只调用 get_signing_keychain_status，检查预先指定的签名钥匙串，报告状态后停止。不要打包或签名。` |

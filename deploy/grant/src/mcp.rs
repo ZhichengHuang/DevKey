@@ -126,6 +126,8 @@ fn tools(
         let mut description = description.to_owned();
         if name == "get_status" {
             schema["maxProperties"] = json!(1);
+            schema["properties"]["summaryOnly"] = json!({"type":"boolean","enum":[true],
+                "description":"Pass true alone for a local deployment, capability, journal and process budget summary. No guards, request identifiers or issuer contact. Remaining checks are not approved uses."});
             schema["properties"]["resumeId"] = json!({"type":"string","pattern":GRANT_PATTERN,
                 "description":"Original grantId from a prior receipt. Do not infer from the directory being checked. No network, pickup or submission."});
             if allow {
@@ -254,6 +256,24 @@ impl<'a> Session<'a> {
         Ok((p, key))
     }
 
+    fn capabilities(&self) -> Value {
+        let read = self.model_read || self.window_read;
+        json!({
+            "probeRequired":self.probe.is_some(),
+            "oauthExchange":self.exchange,
+            "workloadAssertionRequired":self.require_wag,
+            "separateKeyDirectory":self.mount.is_some(),
+            "windowStatusEnabled":self.window_checks.is_some(),
+            "windowRead":self.window_read,
+            "catalogRequestEnabled":self.allow,
+            "catalogReviewLinkEnabled":self.allow,
+            "watchEnabled":self.watch,
+            "phoneReviewRequired":true,
+            "collect":read,"gatewayRead":read,
+            "returnsCredentials":false,"paidGeneration":false,"macOperations":false
+        })
+    }
+
     fn call(&mut self, params: &Value) -> Result<Value> {
         if self.gateway.is_some() {
             return self.gateway_call(params);
@@ -376,10 +396,24 @@ impl<'a> Session<'a> {
                 self.http,
             ),
 
-            "list_capabilities" => Ok(
-                json!({"probeRequired":self.probe.is_some(),"oauthExchange":self.exchange,"workloadAssertionRequired":self.require_wag,"separateKeyDirectory":self.mount.is_some(),"windowStatusEnabled":self.window_checks.is_some(),"windowRead":self.window_read,"catalogRequestEnabled":self.allow,"catalogReviewLinkEnabled":self.allow,"watchEnabled":self.watch,"phoneReviewRequired":true,
-                "collect":self.model_read || self.window_read,"gatewayRead":self.model_read || self.window_read,"returnsCredentials":false,"paidGeneration":false,"macOperations":false}),
-            ),
+            "list_capabilities" => Ok(self.capabilities()),
+            "get_status" if args == json!({"summaryOnly":true}) => {
+                // Avoid calling the ordinary deployment/status handlers. Both
+                // may mint a guard even when the caller only wants a summary.
+                let record = read::catalog::local_summary(self.dir, &p, &key)?;
+                Ok(json!({
+                    "localOnly":true,"remoteChecked":false,
+                    "deployment":deployment(&p),
+                    "capabilities":self.capabilities(),
+                    "catalog":record,
+                    "processBudget":{
+                        "approvalChecksRemaining":if self.watch { WATCH_BUDGET.saturating_sub(self.queries) } else { 0 },
+                        "windowChecksRemaining":self.window_checks.unwrap_or(0),
+                        "submissionAttemptsRemaining":u8::from(self.allow && !self.attempted),
+                        "windowReadAttemptsRemaining":u8::from(self.window_read && !self.attempted)
+                    }
+                }))
+            }
             "get_status" if args.get("resumeId").is_some() => {
                 // Same locked, local-only comparison as check-resume. Do not
                 // mint a guard or recover another connection's review link.
