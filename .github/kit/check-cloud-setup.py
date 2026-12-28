@@ -270,7 +270,14 @@ with tempfile.TemporaryDirectory() as tmp:
             journal.chmod(0o600)
             return "cg-"+b64(hashlib.sha256(ticket.encode()).digest()), issued+180
 
-        def mcp_resume(gid, expected=None):
+        def outcome(stage, deadline, expired=False):
+            return dict(localOnly=True, remoteChecked=False, identityMatched=True,
+                        requestMatched=True, state=stage, deadline=deadline, expired=expired,
+                        pickupEvidence={"denied":"denied", "reading":"verified", "read":"verified"}.get(stage,"unconfirmed"),
+                        modelListEvidence={"reading":"uncertain", "read":"verified"}.get(stage,"notRecorded"),
+                        deliveryConfirmed=False, retryAuthorized=False)
+
+        def mcp_resume(gid, expected=None, historical=None):
             # Start an independent default, offline connection. A link remains
             # confined to the original submission even with the correct ID.
             rpc = [
@@ -278,34 +285,40 @@ with tempfile.TemporaryDirectory() as tmp:
                 dict(method="notifications/initialized"),
             ]
             for i, args in enumerate([dict(resumeId=gid), dict(reviewId=gid),
-                                      dict(resumeId=gid, reviewId=gid), dict(resumeId="cg-"+owner)], 2):
+                                      dict(resumeId=gid, reviewId=gid), dict(resumeId="cg-"+owner),
+                                      dict(outcomeId=gid), dict(outcomeId="cg-"+owner),
+                                      dict(outcomeId=gid, resumeId=gid), dict(outcomeId=gid, summaryOnly=True)], 2):
                 rpc.append(dict(id=i, method="tools/call", params=dict(name="get_status", arguments=args)))
             stream = "".join(json.dumps(dict(msg, jsonrpc="2.0"))+"\n" for msg in rpc)
             output = run(*cmd, "mcp", stdin=stream)
             assert not any(private in output for private in (owner, gid, binding, device, "devkey-pair:"))
             frames = [json.loads(line) for line in output.splitlines()]
-            assert [f["id"] for f in frames] == [1, 2, 3, 4, 5]
+            assert [f["id"] for f in frames] == list(range(1, 10))
             for frame in frames[1:]:
                 result = frame["result"]
-                if frame["id"] == 2 and expected is not None:
+                wanted = {2: expected, 6: historical}.get(frame["id"])
+                if wanted is not None:
                     assert result["isError"] is False
-                    assert json.loads(result["content"][0]["text"]) == result["structuredContent"] == expected
+                    assert json.loads(result["content"][0]["text"]) == result["structuredContent"] == wanted
                 else:
                     assert result["isError"] is True and "structuredContent" not in result
 
         run(*cmd, "check-resume", "cg-"+owner, fail=True)
+        run(*cmd, "check-outcome", "cg-"+owner, fail=True)
         mcp_resume("cg-"+owner)
         assert not journal.exists()
         for stage in ["unconfirmed", "submitted", "waiting", "denied", "reading", "read"]:
             gid, deadline = fixture(stage)
             before = journal.read_bytes()
+            historical = outcome(stage, deadline)
+            assert json.loads(run(*cmd, "check-outcome", gid)) == historical
             if stage in ["unconfirmed", "submitted", "waiting"]:
                 expected = dict(ok, requestMatched=True, state=stage, deadline=deadline, canWait=True)
                 assert json.loads(run(*cmd, "check-resume", gid)) == expected
-                mcp_resume(gid, expected)
+                mcp_resume(gid, expected, historical)
             else:
                 run(*cmd, "check-resume", gid, fail=True)
-                mcp_resume(gid)
+                mcp_resume(gid, historical=historical)
             if stage in ("submitted", "waiting"):
                 issued = str(deadline - 180)
                 message = "\n".join(["devkey.cloud.catalog.request.v1", route["site"], owner,
@@ -318,17 +331,20 @@ with tempfile.TemporaryDirectory() as tmp:
             else:
                 run(*cmd, "review-link", gid, fail=True)
             assert journal.read_bytes() == before
-        gid, _ = fixture("submitted", 181)
+        gid, deadline = fixture("submitted", 181)
         run(*cmd, "check-resume", gid, fail=True)
-        mcp_resume(gid)
+        historical = outcome("submitted", deadline, True)
+        assert json.loads(run(*cmd, "check-outcome", gid)) == historical
+        mcp_resume(gid, historical=historical)
         run(*cmd, "review-link", gid, fail=True)
         gid, _ = fixture("submitted")
         for tail in [[], [gid[3:]], [gid+"x"], ["cg-"+owner], [gid, "--gateway-report"]]:
             run(*cmd, "check-resume", *tail, fail=True)
+            run(*cmd, "check-outcome", *tail, fail=True)
             run(*cmd, "review-link", *tail, fail=True)
         for malformed in ["{}", journal.read_text().replace("submitted", "waiting")]:
             journal.write_text(malformed)
-            for tail in [("check",), ("check-resume", gid), ("review-link", gid), ("status",), ("mcp",)]:
+            for tail in [("check",), ("check-resume", gid), ("check-outcome", gid), ("review-link", gid), ("status",), ("mcp",)]:
                 run(*cmd, *tail, fail=True)
             assert journal.read_text() == malformed
         journal.unlink()
@@ -354,6 +370,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check_gemini(mounted)
         print("Verified eight Gemini settings profiles against live stdio capabilities in both key layouts.")
         check_resume(mounted)
+        print("Verified offline outcome matching after reconnect for all six journal stages in both key layouts.")
         for path in [link, keys.name, client_dir, missing, str(keys)+"/../"+keys.name]:
             run(*prefix, "--key-dir", path, "check", fail=True)
         for tail in [[], ["--key-dir", keys, "check"], ["mcp","--key-dir",keys], ["init"]]:

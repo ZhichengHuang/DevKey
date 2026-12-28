@@ -511,6 +511,10 @@ fn review_link_requires_this_submission_and_does_not_spend_the_request_guard() {
             status["inputSchema"]["properties"]["resumeId"]["pattern"],
             GRANT_PATTERN
         );
+        assert_eq!(
+            status["inputSchema"]["properties"]["outcomeId"]["pattern"],
+            GRANT_PATTERN
+        );
         assert_eq!(status["annotations"]["openWorldHint"], false);
         assert_eq!(status["annotations"]["readOnlyHint"], true);
         let ordinary = json!({"name":"get_status"});
@@ -524,6 +528,11 @@ fn review_link_requires_this_submission_and_does_not_spend_the_request_guard() {
             json!({"resumeId":id}),
             json!({"resumeId":"bad"}),
             json!({"resumeId":null}),
+            json!({"outcomeId":null}),
+            json!({"outcomeId":"bad"}),
+            json!({"outcomeId":id,"resumeId":id}),
+            json!({"outcomeId":id,"summaryOnly":true}),
+            json!({"outcomeId":id,"reviewId":id}),
             json!({"resumeId":id,"reviewId":id}),
             json!({"resumeId":id,"host":"untrusted"}),
             json!([]),

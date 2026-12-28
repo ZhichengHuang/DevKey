@@ -392,6 +392,8 @@ supports_websockets = false
             status_fields = tools["get_status"]["inputSchema"]["properties"]
             assert ("reviewId" in status_fields) == allow and "resumeId" in status_fields
             assert status_fields["summaryOnly"]["enum"] == [True]
+            assert status_fields["outcomeId"]["pattern"] == status_fields["resumeId"]["pattern"]
+            tool(74, "get_status", dict(outcomeId="cg-"+owner), fail=True)
             overview = tool(75, "get_status", dict(summaryOnly=True))
             assert overview == dict(localOnly=True, remoteChecked=False,
                 deployment={k:v for k,v in plan.items() if k != "probeGuard"},

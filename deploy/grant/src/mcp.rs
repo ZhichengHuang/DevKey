@@ -128,6 +128,8 @@ fn tools(
             schema["maxProperties"] = json!(1);
             schema["properties"]["summaryOnly"] = json!({"type":"boolean","enum":[true],
                 "description":"Pass true alone for a local deployment, capability, journal and process budget summary. No guards, request identifiers or issuer contact. Remaining checks are not approved uses."});
+            schema["properties"]["outcomeId"] = json!({"type":"string","pattern":GRANT_PATTERN,
+                "description":"Original grantId from an independent receipt. Match this device's local pickup and model-list evidence, even for an expired or finished request. No network, replay, delivery confirmation or permission to retry."});
             schema["properties"]["resumeId"] = json!({"type":"string","pattern":GRANT_PATTERN,
                 "description":"Original grantId from a prior receipt. Do not infer from the directory being checked. No network, pickup or submission."});
             if allow {
@@ -414,22 +416,22 @@ impl<'a> Session<'a> {
                     }
                 }))
             }
-            "get_status" if args.get("resumeId").is_some() => {
-                // Same locked, local-only comparison as check-resume. Do not
-                // mint a guard or recover another connection's review link.
-                let id = args["resumeId"].as_str().ok_or(INVALID)?;
-                if args != json!({"resumeId":id}) || !id.strip_prefix("cg-").is_some_and(grants::id)
+            "get_status" if args.get("resumeId").is_some() || args.get("outcomeId").is_some() => {
+                // Keep historical matching separate from resume eligibility.
+                // Neither view mints, refreshes or consumes a guard.
+                let (field, mode) = if args.get("outcomeId").is_some() {
+                    ("outcomeId", "check-outcome")
+                } else {
+                    ("resumeId", "check-resume")
+                };
+                let id = args[field].as_str().ok_or(INVALID)?;
+                if args.as_object().map(|m| m.len()) != Some(1)
+                    || !id.strip_prefix("cg-").is_some_and(grants::id)
                 {
                     return Err(INVALID);
                 }
-                let out = read::catalog::run(
-                    self.dir,
-                    &p,
-                    &key,
-                    self.http,
-                    "check-resume",
-                    &[id.to_owned()],
-                )?;
+                let out =
+                    read::catalog::run(self.dir, &p, &key, self.http, mode, &[id.to_owned()])?;
                 decode(out.as_bytes())
             }
             "get_status" if args != json!({}) => {

@@ -24,6 +24,37 @@ module.exports=async({scenario,server,cli,wag,profile,compile,sequence,state,onL
     if(info.grantId){
       const args=keys ? ["--key-dir",keys] : [];
       const before=readFileSync(join(dir,"catalog-request.json"));
+      // Use the original request ID observed by the isolated issuer.
+      // A fresh default connection has no permission to submit or redeem.
+      const outcomeId=state().gid;
+      assert.equal(outcomeId,info.grantId);
+      const snapshot=[...sequence];
+      const expected={
+        localOnly:true,remoteChecked:false,identityMatched:true,requestMatched:true,
+        state:info.state,deadline:info.deadline,expired:info.expired,
+        pickupEvidence:({reading:"verified",read:"verified",denied:"denied"})[info.state]||"unconfirmed",
+        modelListEvidence:({reading:"uncertain",read:"verified"})[info.state]||"notRecorded",
+        deliveryConfirmed:false,retryAuthorized:false
+      };
+      const report=client("cloud-client",pin,...args,"check-outcome",outcomeId);
+      assert.equal(report.status,0);
+      assert.deepEqual(JSON.parse(report.stdout),expected);
+      const frames=[
+        {id:1,method:"initialize",params:{protocolVersion:"2025-11-25"}},
+        {method:"notifications/initialized"},
+        {id:2,method:"tools/call",params:{name:"get_status",arguments:{outcomeId}}}
+      ];
+      const fresh=spawnSync(cli,["cloud-client",dir,pin,...args,"mcp"],{
+        encoding:"utf8",timeout:4000,
+        input:frames.map(frame=>JSON.stringify({jsonrpc:"2.0",...frame})).join("\n")+"\n"
+      });
+      assert.equal(fresh.status,0);
+      assert.equal(fresh.stderr,"");
+      const reply=JSON.parse(fresh.stdout.trim().split("\n").at(-1)).result;
+      assert.equal(reply.isError,false);
+      assert.deepEqual(reply.structuredContent,expected);
+      assert.deepEqual(JSON.parse(reply.content[0].text),expected);
+      assert.deepEqual(sequence,snapshot);
       const check=client("cloud-client",pin,...args,"check-resume",info.grantId);
       assert.equal(check.status,info.canWait?0:1);
       if(info.canWait){

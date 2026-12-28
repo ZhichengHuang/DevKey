@@ -441,6 +441,33 @@ wait_for_approval 可选参数 maxChecks 为 1 到 4 的整数，默认 4。设�
 
 get_status 的空参数用法保持不变。reviewId 只在原提交连接中用于获取本人明确请求的查找链接，与 resumeId 互斥。离线核对与命令行 check-resume 共用文件锁和校验逻辑，不会检测同一申请的旧备份回滚。标准输入输出与 HTTP 模式均支持，专用网关检查模式没有这些工具。若仍在本人原来的获批读取连接，重新调用 wait_for_approval 会使旧 readGuard 失效。新读数仍受原配置约束。
 
+### 断线后核对领取和读取结果
+
+如果手机已批准，Codex 却没收到模型列表，先暂停操作。使用原申请回执中独立保存的完整 `cg-` 编号、原设备的密钥和原目录。此检查也适用于已拒绝、已读取和已过期的申请。请勿从待查目录的 status 复制编号来验证它自身。遗失编号、目标不明或申请记录已被替换时，先与原设备操作者核对，勿重发。
+
+在已核实的客户端运行下列命令之一。第二行适用于单独存放设备密钥的配置。
+
+```bash
+"$grant" cloud-client "$dir" "$PIN" check-outcome "$GRANT_ID"
+"$grant" cloud-client "$dir" "$PIN" --key-dir "$keys" check-outcome "$GRANT_ID"
+```
+
+Codex 可在原主机的 devkey_cloud 或已核实的 devkey_remote 上调用 `get_status`，只传 `{"outcomeId":"cg-原回执的完整编号"}`。在通过 SSH 连接的情况下，该编号会送达对应的 MCP 主机。使用 [Codex 插件](../../docs/codex-plugin.md) 0.32.0 时，可在已有原回执的私有对话中这样说。
+
+> $devkey:keys 请在 devkey_cloud 核对 https://accounts.example.org 的 demo 环境和 openai，使用我之前保存的原回执核对领取和读取结果。不要联网查询审批或再调用模型。
+
+先确认 localOnly、identityMatched 和 requestMatched 均为 true，remoteChecked、deliveryConfirmed 和 retryAuthorized 均为 false。deadline 是原申请的截止时间，expired 表示检查时是否已过期。收到成功回执仅表示本机记录与编号匹配。
+
+| 本地 state | pickupEvidence | modelListEvidence | 这份记录能说明什么 |
+| --- | --- | --- | --- |
+| unconfirmed、submitted | unconfirmed | notRecorded | 没有已核实的领取结果。submitted 仅确认曾收到提交回执。 |
+| waiting | unconfirmed | notRecorded | 可能已经领取，但领取回复丢失。不要重试。 |
+| denied | denied | notRecorded | 领取时收到拒绝结果。仅在手机上拒绝、尚未领取时，本机记录可能还停在提交阶段。 |
+| reading | verified | uncertain | 已核实领取的令牌。网关调用可能已经发生，无法确认是否拿到模型列表。 |
+| read | verified | verified | 本机曾校验模型列表，无法证明结果已经送达 Codex。不会重放列表。 |
+
+客户端读取时会锁定当前记录，验证身份、记录完整性和完整编号。记录正忙、丢失、已换成另一笔申请或校验失败时不会给出结论。每个目录只保留最近一条记录，无法检测同一申请的旧备份回滚。检查不改写文件，不联系签发站点或网关，也不发放新权限。需要确认当前手机决定时，请另行核实原申请是否仍可查询。不要根据返回码、过期标志或 notRecorded 自动重试。
+
 ### 让 Codex 在申请前核实设备登记
 
 设备已被手机撤销时，磁盘上的客户端文件可能完全没变。更新 devkey-grant，确认管理员已按[联网核对登记和网关](#联网核对登记和网关)启用设备查询。此检查默认关闭，不要求开启公开注册。它只约束加了此选项的 MCP 进程，不能代替服务端撤销或授权策略。

@@ -75,6 +75,12 @@ bearer_token_env_var = "DEVKEY_TEST_MCP_TOKEN"
     assert.deepEqual(receipt,status());
     await verifyLookup(tool,receipt);
     const before=[...sequence];
+    await tool("get_status",{outcomeId:"cg-"+profile.owner},true);
+    assert.deepEqual(await tool("get_status",{outcomeId:grantId}),{
+      localOnly:true,remoteChecked:false,identityMatched:true,requestMatched:true,
+      state:"submitted",deadline:receipt.deadline,expired:false,pickupEvidence:"unconfirmed",
+      modelListEvidence:"notRecorded",deliveryConfirmed:false,retryAuthorized:false
+    });
     assert.deepEqual(await tool("get_status",{resumeId:grantId}),{
       localOnly:true,identityMatched:true,requestMatched:true,state:receipt.state,
       deadline:receipt.deadline,canWait:true,enrollmentChecked:false,permissionChecked:false

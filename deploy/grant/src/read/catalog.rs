@@ -86,6 +86,38 @@ impl<'a> Client<'a> {
         .to_string())
     }
 
+    // Historical evidence only. Expiry and terminal stages prevent further
+    // action but must not hide a completed or interrupted gateway read.
+    fn check_outcome(&self, id: &str) -> Result<String> {
+        const WRONG_RECEIPT: &str =
+            "Cannot match this receipt to the current local record. Do not retry the operation.";
+        let _lock = lock(self.dir)?;
+        let at = now()?;
+        let record = self.read(at)?.ok_or(WRONG_RECEIPT)?;
+        let (claim, _) = self.recover(&record)?;
+        if id.strip_prefix("cg-") != Some(claim.ticket.as_str()) {
+            return Err(WRONG_RECEIPT);
+        }
+        // poll() persists Reading before sending the request, Read only
+        // after parsing its response. Neither proves delivery to the user.
+        let (pickup, models) = match record.stage {
+            Stage::Unconfirmed | Stage::Submitted | Stage::Waiting => {
+                ("unconfirmed", "notRecorded")
+            }
+            Stage::Denied => ("denied", "notRecorded"),
+            Stage::Reading => ("verified", "uncertain"),
+            Stage::Read => ("verified", "verified"),
+        };
+        let deadline = record.issued + REVIEW;
+        Ok(json!({
+            "localOnly":true,"remoteChecked":false,"identityMatched":true,"requestMatched":true,
+            "state":record.stage,"deadline":deadline,"expired":at >= deadline,
+            "pickupEvidence":pickup,"modelListEvidence":models,
+            "deliveryConfirmed":false,"retryAuthorized":false
+        })
+        .to_string())
+    }
+
     // Release the journal lock before waiting for the user to hide a QR.
     // A local receipt says submitted, never that the server is still waiting.
     fn lookup_link(&self, id: &str) -> Result<(CatalogLink, u64)> {
@@ -397,6 +429,9 @@ pub(crate) fn run(
         }
         terminal_qr::display(&screen, remaining.min(60))?;
         return Ok(String::new());
+    }
+    if let ("check-outcome", [id]) = (mode, args) {
+        return client.check_outcome(id);
     }
     if let ("check-resume", [id]) = (mode, args) {
         return client.check_resume(id);
@@ -871,6 +906,66 @@ mod tests {
             .publish(&lock(&d.0).unwrap(), &mut other, Stage::Submitted)
             .unwrap();
         assert_eq!(review(&receipt), Err(MISMATCH));
+    }
+
+    #[test]
+    fn outcome_matches_only_the_saved_request_without_reopening_it() {
+        let d = Temp::new();
+        let p = profile();
+        let key = SigningKey::random(&mut OsRng);
+        let client = client(&d, &p, &key);
+        let at = now().unwrap();
+        let outcome = |id: &str, signer: &SigningKey| {
+            run(
+                &d.0,
+                &p,
+                signer,
+                Transport::default(),
+                "check-outcome",
+                &[id.to_owned()],
+            )
+        };
+        let mut previous = format!("cg-{}", B64.encode([1; 32]));
+        assert!(outcome(&previous, &key).is_err());
+        for expired in [false, true] {
+            for (stage, pickup, models) in [
+                (Stage::Unconfirmed, "unconfirmed", "notRecorded"),
+                (Stage::Submitted, "unconfirmed", "notRecorded"),
+                (Stage::Waiting, "unconfirmed", "notRecorded"),
+                (Stage::Denied, "denied", "notRecorded"),
+                (Stage::Reading, "verified", "uncertain"),
+                (Stage::Read, "verified", "verified"),
+            ] {
+                let mut r = record(if expired { at - REVIEW } else { at });
+                r.nonce = random().unwrap().to_string();
+                let (claim, _) = client.recover(&r).unwrap();
+                let id = format!("cg-{}", claim.ticket);
+                let guard = lock(&d.0).unwrap();
+                client.publish(&guard, &mut r, stage).unwrap();
+                assert_eq!(outcome(&id, &key), Err(BUSY));
+                drop(guard);
+                let before = fs::read(d.0.join(FILE)).unwrap();
+                assert!(outcome(&previous, &key).is_err());
+                assert!(outcome(&id, &SigningKey::random(&mut OsRng)).is_err());
+                assert!(outcome(&claim.ticket, &key).is_err());
+                let data = outcome(&id, &key).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&data).unwrap(),
+                    json!({
+                        "localOnly":true,"remoteChecked":false,"identityMatched":true,"requestMatched":true,
+                        "state":stage,"deadline":r.issued+REVIEW,"expired":expired,
+                        "pickupEvidence":pickup,"modelListEvidence":models,
+                        "deliveryConfirmed":false,"retryAuthorized":false
+                    })
+                );
+                assert_eq!(
+                    client.check_resume(&id).is_ok(),
+                    !expired && stage.can_wait()
+                );
+                assert_eq!(before, fs::read(d.0.join(FILE)).unwrap());
+                previous = id;
+            }
+        }
     }
 
     #[test]

@@ -73,6 +73,14 @@ module.exports=async({dir,keys,wag,pin,profile,scenario,server,binary,state,stat
     assert.deepEqual(sequence,["health","request","watch","watch"]);
     const approved=approval.remoteState==="approved";
     assert.equal(typeof approval.readGuard,approved?"string":"undefined");
+    // The offline view cannot claim a remote approval, or consume the
+    // original channel's one-use read guard.
+    const local=await tool("get_status",{outcomeId:grantId});
+    assert.equal(local.state,"submitted");
+    assert.equal(local.pickupEvidence,"unconfirmed");
+    assert.equal(local.modelListEvidence,"notRecorded");
+    assert.equal(local.retryAuthorized,false);
+    assert(!local.readGuard&&!local.requestGuard&&!local.review);
     const args={grantId,readGuard:approval.readGuard||requestGuard};
     const swapped=scenario==="recover-mcp-swap";
     const success=scenario==="recover-mcp-read"||Boolean(wag);

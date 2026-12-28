@@ -66,6 +66,12 @@ module.exports=async({child,profile,pin,wag,state,status,sequence,verifyLookup,c
   assert.notEqual(sid,ownerChannel);
   await tool("get_status",{resumeId:grantId,reviewId:grantId},true);
   await tool("get_status",{resumeId:"cg-"+profile.owner},true);
+  await tool("get_status",{outcomeId:"cg-"+profile.owner},true);
+  assert.deepEqual(await tool("get_status",{outcomeId:grantId}),{
+    localOnly:true,remoteChecked:false,identityMatched:true,requestMatched:true,
+    state:"submitted",deadline:receipt.deadline,expired:false,pickupEvidence:"unconfirmed",
+    modelListEvidence:"notRecorded",deliveryConfirmed:false,retryAuthorized:false
+  });
   assert.deepEqual(await tool("get_status",{resumeId:grantId}),{
     localOnly:true,identityMatched:true,requestMatched:true,state:receipt.state,
     deadline:receipt.deadline,canWait:true,enrollmentChecked:false,permissionChecked:false

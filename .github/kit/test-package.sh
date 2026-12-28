@@ -427,6 +427,7 @@ PYTHON
   python3 -I checks/cloud-mcp.py "$CARGO_TARGET_DIR/debug/devkey-grant" --codex
   for check in mcp::tests::offline_summary_preserves_guards_and_reports_only_process_budgets \
       mcp::tests::offline_summary_does_not_create_an_enrollment_offer \
+      read::catalog::tests::outcome_matches_only_the_saved_request_without_reopening_it \
       read::catalog::tests::local_summary_authenticates_the_record_without_exposing_a_locator \
       mcp::tests::enrollment_probe_is_explicit_pinned_and_spent_before_io \
       mcp::tests::enrollment_expiry_blocks_a_previously_issued_request_guard \
