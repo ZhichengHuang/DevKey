@@ -90,7 +90,7 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 有多条待审批申请时，可用 `$devkey:approve-link` 核对当前任务，在 Mac 概览点「手机查找」，用已配对的 iPhone [扫码定位](docs/bridge.md#扫码查找指定申请)。手机需手动刷新并点开匹配项，扫码不会批准。
 
-在 Codex Cloud、Claude、Cursor、Copilot、[Gemini CLI](deploy/grant/README.md#接入-gemini-cli) 或通用 Linux 容器中使用独立测试网关时，选择 `$devkey:cloud-setup` 查看[生成安装计划和核对路由的步骤](deploy/grant/README.md#云开发环境)。需要另行登记和本人授权。
+在 Codex Cloud、Claude、Cursor、Copilot、[Gemini CLI](deploy/grant/README.md#接入-gemini-cli) 或通用 Linux 容器中使用独立测试网关时，选择 `$devkey:cloud-setup` 查看[生成安装计划和核对路由的步骤](deploy/grant/README.md#云开发环境)。需要另行登记和本人授权。多个站点共用相同的环境名时，可先[核对路由清单并选定安装目标](deploy/grant/README.md#跨目标核对同名环境)。
 
 云端还可使用[Linux x86_64 客户端预览和跨目录复建检查](docs/linux-grant.md)。容器重建后可[核实原客户端](deploy/grant/README.md#重建后核实原客户端)，每次用独立保存的指纹确认设备、账号和路由。需要核对手机撤销是否已生效时，可[联网检查设备登记与网关](deploy/grant/README.md#联网核对登记和网关)。
 

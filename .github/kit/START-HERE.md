@@ -88,7 +88,7 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 另一台可信开发主机上的 devkey-grant 可通过 SSH 转发供 Codex 使用。按 source/deploy/grant/README.md 的「通过 SSH 连接远程 MCP」先测试只读模式。要核实时段和剩余次数，可在端口后加 --allow-window-status。此入口不提供管理员权限或模型读取。
 
-独立工具包中的 devkey-grant 可以生成六种云开发环境的安装计划。Gemini CLI 可在专属测试环境用 gemini-config 和 gemini-check 生成并核对配置。默认只开放三项本地查询。参阅 source/deploy/grant/README.md。插件入口为 `$devkey:cloud-setup`。Linux 脚本只安装固定版本的客户端和公开路由，不授予 Mac 管理权限。已有专属云设备可按同一文档的「独立只读密钥目录」用 --key-dir 分离密钥和持久记录。另可在独立测试站点按「平台工作负载断言」配置固定签发公钥和 --require-wag。如需兑换模式，按同一文档「一次性 OAuth 兑换」准备独立站点，使用 --exchange-wag 代替 --require-wag。尚未联调真实平台签发。
+独立工具包中的 devkey-grant 可以生成六种云开发环境的安装计划。先用 cloud-routes 检查多个站点的同名环境，再按 GRANT.md 中的「跨目标核对同名环境」生成指定路由的安装计划。Gemini CLI 可在专属测试环境用 gemini-config 和 gemini-check 生成并核对配置。默认只开放三项本地查询。参阅 source/deploy/grant/README.md。插件入口为 `$devkey:cloud-setup`。Linux 脚本只安装固定版本的客户端和公开路由，不授予 Mac 管理权限。已有专属云设备可按同一文档的「独立只读密钥目录」用 --key-dir 分离密钥和持久记录。另可在独立测试站点按「平台工作负载断言」配置固定签发公钥和 --require-wag。如需兑换模式，按同一文档「一次性 OAuth 兑换」准备独立站点，使用 --exchange-wag 代替 --require-wag。尚未联调真实平台签发。
 
 新版 Mac 概览支持「手机查找」。更新手机应用，在已验证的对应连接下用系统相机扫描申请码，再点「刷新并查找申请」。详见 source/docs/bridge.md。插件的 `$devkey:approve-link` 查找 Mac 申请时只核对当前等待的申请，链接不会批准或执行。无法扫码时，可在本人私有对话里明确要求显示查找链接，复制后打开已配对的 iPhone，在对应 Mac 首页点「粘贴申请链接」和「检查链接格式」。确认当前连接后再刷新查找。重新打开同一链接时，已处理的申请若仍保留，手机只显示状态说明。超时表示申请状态未知。请通过「最近决定」或原 Codex 会话核实，勿重复提交。
 

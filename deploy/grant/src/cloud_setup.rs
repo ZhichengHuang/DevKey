@@ -1,5 +1,6 @@
 //! Render an installation plan offline. Installation never enrolls a device.
 //! No user-supplied paths, repository names, credentials or shell fragments.
+mod inventory;
 use super::*;
 use serde_json::json;
 
@@ -12,7 +13,10 @@ struct Route {
 
 impl Route {
     fn parse(bytes: &[u8]) -> Result<Self> {
-        let r: Self = decode(bytes)?;
+        decode::<Self>(bytes)?.validate()
+    }
+
+    fn validate(self) -> Result<Self> {
         // Do not suggest network allowlists for local names, IP literals or
         // alternate numeric host forms. A DNS name is not proof of ownership.
         let host = |name: &str| {
@@ -22,13 +26,25 @@ impl Route {
                     && !matches!(suffix, "localhost" | "local" | "internal" | "invalid")
             })
         };
-        if !r.target.valid(&r.site)
-            || !host(r.site.trim_start_matches("https://"))
-            || !host(&r.target.gateway)
+        if !self.target.valid(&self.site)
+            || !host(self.site.trim_start_matches("https://"))
+            || !host(&self.target.gateway)
         {
             return Err(INVALID);
         }
-        Ok(r)
+        Ok(self)
+    }
+}
+
+pub(super) fn routes(options: &[String], source: impl Read) -> Result<String> {
+    match options {
+        [] => inventory::report(&read_limit(source, inventory::MAX_BYTES)?),
+        [flag, digest, resource] if flag == "--select" => {
+            let selection = inventory::Selection::new(digest, resource)?;
+            let (route, _) = selection.select(&read_limit(source, inventory::MAX_BYTES)?)?;
+            serde_json::to_string(&route).map_err(|_| INVALID)
+        }
+        _ => Err(USAGE),
     }
 }
 
@@ -96,6 +112,7 @@ pub(super) struct Options<'a> {
     platform: &'a str,
     revision: &'a str,
     output: &'a str,
+    selection: Option<inventory::Selection<'a>>,
     where_to: &'static str,
 }
 
@@ -114,6 +131,12 @@ impl<'a> Options<'a> {
         {
             return Err(USAGE);
         }
+        let (selection, rest) = match rest {
+            [flag, digest, resource, tail @ ..] if flag == "--inventory" => {
+                (Some(inventory::Selection::new(digest, resource)?), tail)
+            }
+            _ => (None, rest),
+        };
         let output = match rest {
             [] => "markdown",
             [opt] if opt == "--script" || opt == "--json" => opt.as_str(),
@@ -144,12 +167,24 @@ impl<'a> Options<'a> {
             platform,
             revision,
             output,
+            selection,
             where_to,
         })
     }
 
+    pub(super) fn input_limit(&self) -> usize {
+        if self.selection.is_some() {
+            inventory::MAX_BYTES
+        } else {
+            4096
+        }
+    }
+
     pub(super) fn render(&self, bytes: &[u8]) -> Result<String> {
-        let r = Route::parse(bytes)?;
+        let (r, same_name) = match self.selection {
+            Some(selection) => selection.select(bytes)?,
+            None => (Route::parse(bytes)?, 1),
+        };
         let data = serde_json::to_string(&r).map_err(|_| INVALID)?;
         let resource = r.target.resource(&r.site);
         let slot = format!(".devkey-cloud/{}-{resource}", self.revision);
@@ -188,15 +223,27 @@ impl<'a> Options<'a> {
         ];
         let build = ["github.com", "index.crates.io", "static.crates.io"];
         let instructions = "只在已核实的独立容器内安装。不要在设置、缓存或镜像中放入私钥。新容器中即使环境同名也要核实原身份。已登记时用 cloud-client 和独立保存的指纹核对，缺少原目录或指纹不符时停止，不要自动重复登记。恢复中断的模型列表申请前，用 check-resume 和原申请完整编号做离线核对，勿自动重发。首次登记由管理员核对公钥或签发一次性登记码。登记码只能在可信终端使用，禁止写入初始化设置。读取前仍需手机逐次批准。";
+        let instructions = if same_name > 1 {
+            format!(
+                "清单中有 {same_name} 个同名目标（忽略大小写）。请核对站点、服务商、网关和签发公钥，勿复用其他目标的身份。{instructions}"
+            )
+        } else {
+            instructions.to_owned()
+        };
         if self.output == "--json" {
-            return serde_json::to_string(&json!({
+            let mut plan = json!({
                 "platform":self.platform,"ref":self.revision,"repository":"https://github.com/ZhichengHuang/DevKey.git",
                 "route":r,"resource":resource,"audience":r.target.audience(),"directory":slot,
                 "buildHosts":build,"runtimeHosts":hosts,"script":install,
                 "steps":[{"where":self.where_to,"language":language,"body":body},
                          {"where":"在新任务中核对公开路由","language":"bash","body":verify}],
                 "instructions":instructions,"enrolled":false,"runtimeChecked":false,"renewsWithoutOwner":false
-            })).map_err(|_|INVALID);
+            });
+            if let Some(selection) = self.selection {
+                plan["inventorySha256"] = json!(selection.digest);
+                plan["sameNameCount"] = json!(same_name);
+            }
+            return serde_json::to_string(&plan).map_err(|_| INVALID);
         }
         let file = if self.platform == "cursor" {
             format!("\n.cursor/devkey-setup.sh\n\n```bash\n{install}```\n")
@@ -225,6 +272,72 @@ mod tests {
     use serde_json::Value;
 
     const PIN: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn inventory_names_never_select_or_merge_resources() {
+        let mut entries = vec![example()];
+        for (field, value) in [
+            ("environment", "Demo"),
+            ("gateway", "other.example.org"),
+            ("provider", "gemini"),
+            ("issuer", "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08"),
+        ] {
+            let mut next = example();
+            next["target"][field] = json!(value);
+            entries.push(next);
+        }
+        let mut site = example();
+        site["site"] = json!("https://another.example.org");
+        entries.push(site);
+        let raw = json!({"routes":entries}).to_string();
+        let report: Value =
+            serde_json::from_str(&inventory::report(raw.as_bytes()).unwrap()).unwrap();
+        assert_eq!(report["sameNameGroups"], 1);
+        for row in report["entries"].as_array().unwrap() {
+            assert_eq!(row["sameNameCount"], entries.len());
+            let digest = report["inventorySha256"].as_str().unwrap();
+            let key = row["resource"].as_str().unwrap();
+            let select = inventory::Selection::new(digest, key).unwrap();
+            let (route, count) = select.select(raw.as_bytes()).unwrap();
+            assert_eq!(count, entries.len());
+            assert_eq!(serde_json::to_value(route).unwrap(), row["route"]);
+        }
+        entries.reverse();
+        let reordered = json!({"routes":entries}).to_string();
+        assert_eq!(
+            inventory::report(raw.as_bytes()).unwrap(),
+            inventory::report(reordered.as_bytes()).unwrap()
+        );
+    }
+
+    #[test]
+    fn inventory_checks_the_whole_set_before_preparing_any_installation() {
+        let mut entries = vec![];
+        for n in 0..64 {
+            let mut entry = example();
+            entry["target"]["environment"] = json!(format!("demo-{n}"));
+            entries.push(entry);
+        }
+        let raw = json!({"routes":entries}).to_string();
+        let report: Value =
+            serde_json::from_str(&inventory::report(raw.as_bytes()).unwrap()).unwrap();
+        let digest = report["inventorySha256"].as_str().unwrap();
+        let selected = route(entries[0].to_string().as_bytes(), None).unwrap();
+        let selection = inventory::Selection::new(digest, &selected).unwrap();
+        assert_eq!(selection.select(raw.as_bytes()).unwrap().1, 1);
+        assert_eq!(report["sameNameGroups"], 0);
+        assert!(inventory::Selection::new(digest, "demo-0").is_err());
+        assert!(inventory::Selection::new(&digest.to_uppercase(), &selected).is_err());
+        entries[63]["target"]["environment"] = json!("changed");
+        assert!(
+            selection
+                .select(json!({"routes":entries}).to_string().as_bytes())
+                .is_err()
+        );
+        entries.push(example());
+        assert!(inventory::report(json!({"routes":entries}).to_string().as_bytes()).is_err());
+        assert!(routes(&[], vec![b' '; 65537].as_slice()).is_err());
+    }
 
     fn example() -> Value {
         json!({"site":"https://accounts.example.org","target":{

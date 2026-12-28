@@ -61,9 +61,50 @@ with tempfile.TemporaryDirectory() as tmp:
         pin = run(*git,"rev-parse","HEAD")
         # An uncommitted change in the checkout must not be built.
         (repo/"deploy/grant/src/main.rs").write_text('compile_error!("dirty checkout");')
+    # The inventory pin is computed independently from the sorted route IDs.
+    alternate = dict(route, site="https://second.example.org",
+                     target=dict(route["target"], environment="Demo", provider="anthropic"))
+    separate = dict(route, target=dict(route["target"], environment="other"))
+    inventory = [route, alternate, separate]
+    raw = json.dumps({"routes":inventory})
+    report = json.loads(run(binary,"cloud-routes",stdin=raw))
+    assert report == json.loads(run(binary,"cloud-routes",stdin=json.dumps({"routes":inventory[::-1]})))
+    assert report["localOnly"] and not report["enrollmentChecked"]
+    assert report["sameNameGroups"] == 1
+    ids = sorted(run(binary,"cloud-route",stdin=json.dumps(r)) for r in inventory)
+    assert [e["resource"] for e in report["entries"]] == ids
+    assert {e["route"]["target"]["environment"]:e["sameNameCount"]
+            for e in report["entries"]} == {"Demo":2,"demo":2,"other":1}
+    digest = hashlib.sha256(chr(0).join(["devkey.cloud.routes.v1",*ids,""]).encode()).hexdigest()
+    assert report["inventorySha256"] == digest
+    select = (binary,"cloud-routes","--select",digest,resource)
+    assert json.loads(run(*select,stdin=raw)) == route
+    changed = json.dumps({"routes":[route, alternate, dict(separate, site="https://changed.example.org")]})
+    run(*select,stdin=changed,fail=True)
+    run(binary,"cloud-routes","--select",digest,owner,stdin=raw,fail=True)
+    run(binary,"cloud-routes","--select",digest,"demo",stdin=raw,fail=True)
+    for bad in [data, raw + "{}", json.dumps({"routes":[]}), json.dumps({"routes":[route,route]}),
+                raw.replace('"routes":','"routes":[], "routes":'),
+                raw.replace('"issuer":','"issuer":"canary", "issuer":'),
+                raw.replace('"target":','"secret":"canary", "target":'),
+                raw.replace("second.example.org","localhost"), " "*65537+raw,
+                json.dumps({"routes":[dict(route,target=list(route["target"].values()))]}),
+                json.dumps({"routes":[dict(route,owner=owner)]})]:
+        run(binary,"cloud-routes",stdin=bad,fail=True)
     for platform in ["codex","claude","cursor","copilot","gemini","generic"]:
         args = [binary,"cloud-setup","--platform",platform,"--ref",pin]
         plan = json.loads(run(*args,"--json",stdin=data))
+        reviewed = [*args,"--inventory",digest,resource]
+        bound = json.loads(run(*reviewed,"--json",stdin=raw))
+        assert bound["sameNameCount"] == 2 and bound["inventorySha256"] == digest
+        assert bound["route"] == route and bound["resource"] == resource
+        assert "second.example.org" not in json.dumps(bound)
+        assert "2 个同名目标" in bound["instructions"] and "2 个同名目标" in run(*reviewed,stdin=raw)
+        assert "sameNameCount" not in plan and "inventorySha256" not in plan
+        assert bound["script"] == plan["script"]
+        assert run(*reviewed,"--script",stdin=raw) == plan["script"].strip()
+        run(*reviewed,"--script",stdin=changed,fail=True)
+        run(*args,"--inventory",digest,owner,"--json",stdin=raw,fail=True)
         script = run(*args,"--script",stdin=data)
         assert plan["script"].strip() == script
         assert plan["resource"] == resource and plan["ref"] == pin
@@ -93,6 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args[:-1],"main",stdin=data,fail=True)
     run(*args,"--json","--script",stdin=data,fail=True)
     assert not list(home.iterdir())
+    print("Verified cross-site inventory, same-name warnings and exact selection on all six platforms.")
     print("Verified six cloud setup plans, independent route digest and eight input refusals.")
     # A plan can be copied. Only the independently pinned client may
     # continue across jobs. Never use an actual network or phone here.

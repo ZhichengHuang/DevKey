@@ -108,6 +108,40 @@ rev="$(cat REVISION)"
 | gemini | Gemini CLI 专属 Linux 作业的初始化步骤，另行[核对 MCP 配置](#接入-gemini-cli) |
 | generic | Linux 自定义容器的用户初始化脚本 |
 
+### 跨目标核对同名环境
+
+例如两个团队都把环境叫作 demo。管理多个网关时，可先在 Mac 或 Linux 上离线核对站点、服务商、环境名、网关和签发公钥，再选一个目标生成计划。工具只读标准输入，不搜索安装目录、不查询 D1 或网络，也不读取设备密钥。清单只反映主动提供的路由，不代表全站设备。
+
+在私有目录准备 routes.json。下例的域名和公钥只用于演练。每项使用上文 route.json 的格式，禁止加入私钥、账号 ID、登记码或密钥路径。清单和检查输出包含公开路由，避免上传私有部署信息。
+
+```json
+{
+  "routes": [
+    {"site":"https://accounts.example.org","target":{"gateway":"catalog.example.org","provider":"openai","environment":"demo","issuer":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}},
+    {"site":"https://second.example.org","target":{"gateway":"another.example.org","provider":"anthropic","environment":"Demo","issuer":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}}
+  ]
+}
+```
+
+```bash
+"$grant" cloud-routes < routes.json
+```
+
+1. 对照管理员单独提供的信息，检查 entries 里的每个 route 和完整 resource。sameNameGroups 是出现重名的组数。每项 sameNameCount 包含它自己。示例有一组重名，两项都显示 2。只在提示重名时忽略 ASCII 大小写，实际路由编号保留环境名大小写。
+2. 从已核对的报告记录完整 inventorySha256 和所选目标的 resource，分别设置为下方的 reviewed 和 selected。不要按第一行、环境名或同名数量选择，也不要自动从待检查的文件重新计算预期值。
+3. 使用先前核实的 grant 和 rev，按所选平台生成计划。命令只打印结果。客户端不安装或登记其他目标。
+
+```bash
+reviewed='替换成核对过的 64 位小写十六进制清单摘要'
+selected='替换成核对过的 43 字符 resource'
+"$grant" cloud-setup --platform codex --ref "$rev" --inventory "$reviewed" "$selected" < routes.json
+```
+
+- 追加 `--json` 会在计划中返回 inventorySha256 和 sameNameCount。追加 `--script` 只输出所选目标的安装脚本，和使用该目标单份 route.json 生成的脚本一致，不包含其他路由和清单信息。先查看默认输出中的重名提示。
+- 需要衔接 cloud-profile 或 cloud-pin 时，用 `"$grant" cloud-routes --select "$reviewed" "$selected" < routes.json` 单独输出该目标的 route.json。检查退出码和输出后再使用，避免覆盖已有配置。路由编号不能代替原设备指纹，仍要[核实原客户端](#重建后核实原客户端)。
+- 清单限 1 到 64 条不同路由，最多 65536 字节。存在重复、无效或多余字段时拒绝整份清单。排序或 JSON 空白变化不影响摘要。即使只改动未选中的路由也要重新核对。摘要可检查输入是否变化，不能证明域名归属、部署状态或签发权限。
+- 独立复算时，将 `devkey.cloud.routes.v1` 和按 ASCII 升序排列的所有 resource 分别追加一个零字节，连接后计算 SHA-256，输出小写十六进制。
+
 ### 部署和验证
 
 使用有 Bash、Git、GNU coreutils、tar、cmp、稳定版 Rust 与编译工具的可信 Linux 环境。在新建的独立目录生成脚本。已有部署请先审阅差异，不要覆盖原设置。示例在下载源码前先让你核对内容。

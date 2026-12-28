@@ -26,6 +26,8 @@ cat REVISION BUILD.json
 ./devkey-grant cloud-route < route.json
 ```
 
+管理多条路由时，先用 `./devkey-grant cloud-routes < routes.json` 核对同名环境，按 GRANT.md 中的「跨目标核对同名环境」选择完整路由编号。清单不含设备密钥，不能证明身份。
+
 在已有私有目录和独立保存的指纹时，可按「重建后核实原客户端」执行离线检查。dir 是原客户端目录的绝对路径，PIN 是从原登记记录核对的 dc1- 指纹。
 
 ```bash
