@@ -8,14 +8,25 @@ pub(crate) enum Window {
     Quarter,
     Hour,
     Build,
+    Selected,
 }
 
 impl Window {
     pub(crate) fn limit(self) -> Duration {
         Duration::from_secs(match self {
-            Self::Quarter | Self::Build => 900,
+            Self::Quarter | Self::Build | Self::Selected => 900,
             Self::Hour => 3600,
         })
+    }
+
+    // The local frame distinguishes the two sources without transmitting
+    // the file name or accepting a path from a peer.
+    pub(crate) fn file_field(self) -> Option<&'static str> {
+        match self {
+            Self::Build => Some("defaultFileLocked"),
+            Self::Selected => Some("selectedFileLocked"),
+            _ => None,
+        }
     }
 
     fn tag(self, mut message: Value) -> Value {
@@ -24,6 +35,9 @@ impl Window {
         }
         if self == Self::Build {
             message["defaultFile"] = json!(true);
+        }
+        if self == Self::Selected {
+            message["selectedFile"] = json!(true);
         }
         message
     }

@@ -1295,6 +1295,10 @@ PYTHON
       lock_hint::tests::lock_hint_accepts_only_the_matching_real_service_mode \
       lock_hint::tests::hour_requires_exact_opt_in_expires_and_never_rearms_or_extends \
       build_hint::tests::build_probe_requires_same_private_default_before_and_after_each_read \
+      build_hint::tests::selected_file_requires_a_single_private_database_and_stops_on_replacement \
+      lock_hint::tests::selected_file_picker_requires_pairing_and_forgets_cancelled_or_rejected_paths \
+      lock_hint::tests::selected_file_window_rejects_default_samples_paths_alerts_and_long_sessions \
+      tests::reader::overview::screens::selected_file_is_distinct_from_default_and_stale_or_mixed_labels_are_hidden \
       lock_hint::tests::build_hint_needs_exact_consent_and_discards_partial_samples \
       lock_hint::tests::build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts \
       build_hint_pairs_equal_length_states_only_in_authenticated_inbox \

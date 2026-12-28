@@ -126,9 +126,18 @@ impl Inbox {
     fn file_label(&self) -> Option<&'static str> {
         self.lock_hint?.label()?;
         Continuity::parse(&self.lock_continuity)?;
-        match self.file_lock.as_str()? {
-            "L" => Some("默认文件钥匙串已锁定。请本人核对打包账户和钥匙串。"),
-            "U" => Some("默认文件钥匙串已解锁。尚未验证签名私钥。"),
+        // Never infer which source was meant by a mixed or malformed reply.
+        let (selected, value) = match (self.file_lock.is_null(), self.selected_file_lock.is_null())
+        {
+            (false, true) => (false, self.file_lock.as_str()?),
+            (true, false) => (true, self.selected_file_lock.as_str()?),
+            _ => return None,
+        };
+        match (selected, value) {
+            (true, "L") => Some("所选钥匙串已锁定。请本人核对打包命令使用的文件。"),
+            (true, "U") => Some("所选钥匙串已解锁。尚未验证签名私钥。"),
+            (false, "L") => Some("默认文件钥匙串已锁定。请本人核对打包账户和钥匙串。"),
+            (false, "U") => Some("默认文件钥匙串已解锁。尚未验证签名私钥。"),
             _ => None,
         }
     }

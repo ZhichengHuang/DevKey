@@ -851,8 +851,12 @@ pub(super) mod reader {
                 }
                 Err(e) => panic!("Unexpected failure: {e}"),
             };
-            if inbox && !file.is_null() {
-                result["defaultFileLock"] = file;
+            if inbox {
+                for key in ["defaultFileLock", "selectedFileLock"] {
+                    if let Some(value) = file.get(key) {
+                        result[key] = value.clone();
+                    }
+                }
             }
             if inbox && let Some(hint) = hint {
                 result["screenLockHint"] = json!(hint);

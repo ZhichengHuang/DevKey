@@ -924,11 +924,11 @@ const FILE_OPEN: &str = "默认文件钥匙串已解锁。尚未验证签名私�
 fn build_hint_is_per_mac_transient_and_cannot_authorize() -> Result<()> {
     let (a, one) =
         mock_mac_with_sensors(MAC, 7, None, Duration::ZERO, (0, Duration::ZERO), |_| {
-            (marked("absent", 2, 3), json!("L"))
+            (marked("absent", 2, 3), json!({"defaultFileLock":"L"}))
         })?;
     let (b, two) =
         mock_mac_with_sensors(OTHER, 8, None, Duration::ZERO, (0, Duration::ZERO), |_| {
-            (marked("locked", 4, 5), json!("U"))
+            (marked("locked", 4, 5), json!({"defaultFileLock":"U"}))
         })?;
     let (mut app, wire) = start_screen(
         nsh_engine::Root::of::<MultiMac>(),
@@ -977,10 +977,16 @@ fn build_hint_handoff_drops_file_state_and_ignores_unsupported_values() -> Resul
         Duration::ZERO,
         (0, Duration::ZERO),
         |i| match i {
-            1 => (marked("locked", 2, 3), json!("L")),
-            2 => (marked("absent", 2, 3), json!("U")),
-            3 => (marked("absent", 2, 3), json!("UNTRUSTED")),
-            _ => ((Some("absent"), serde_json::Value::Null), json!("L")),
+            1 => (marked("locked", 2, 3), json!({"defaultFileLock":"L"})),
+            2 => (marked("absent", 2, 3), json!({"defaultFileLock":"U"})),
+            3 => (
+                marked("absent", 2, 3),
+                json!({"defaultFileLock":"UNTRUSTED"}),
+            ),
+            _ => (
+                (Some("absent"), serde_json::Value::Null),
+                json!({"defaultFileLock":"L"}),
+            ),
         },
     )?;
     let (mut app, wire) = start_screen(
@@ -1020,5 +1026,60 @@ fn build_hint_handoff_drops_file_state_and_ignores_unsupported_values() -> Resul
     assert!(!app.screen().texts().join("").contains(FILE_LOCKED));
     assert_eq!(wire.requests().len(), 4);
     assert_eq!(mac.lock().unwrap().1.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn selected_file_is_distinct_from_default_and_stale_or_mixed_labels_are_hidden() -> Result<()> {
+    let (a, one) = mock_mac_with_sensors(MAC, 7, None, Duration::ZERO, (0, Duration::ZERO), |n| {
+        let v = match n {
+            1 => json!({"selectedFileLock":"L"}),
+            2 => json!({"selectedFileLock":"U"}),
+            3 => json!({"defaultFileLock":"L","selectedFileLock":"U"}),
+            _ => json!({"selectedFileLock":"PRIVATE_CANARY"}),
+        };
+        (marked("absent", 2, 3), v)
+    })?;
+    let (b, two) =
+        mock_mac_with_sensors(OTHER, 8, None, Duration::ZERO, (0, Duration::ZERO), |_| {
+            (marked("locked", 4, 5), json!({"defaultFileLock":"L"}))
+        })?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<MultiMac>(),
+        [
+            ("POST https://watch.example.org/devkey/v2".into(), one),
+            ("POST https://second.example.org/devkey/v2".into(), two),
+        ],
+    )?;
+    let selected = "所选钥匙串已锁定。请本人核对打包命令使用的文件。";
+    let open = "所选钥匙串已解锁。尚未验证签名私钥。";
+    app.press("刷新申请").unwrap();
+    app.wait_for(&format!(
+        "上次读取时未见锁屏信号。请核对原桌面，暂勿自动恢复测试。\n{selected}"
+    ))
+    .unwrap();
+    background_and_return(&mut app);
+    assert!(!app.screen().texts().join("").contains(selected));
+    app.press("连接设置").unwrap();
+    select_pair(&mut app);
+    app.press(START_WATCH).unwrap();
+    app.wait_for(&snapshot(
+        1,
+        &format!("{CLEAR}\n{open}"),
+        &format!("{LOCK}\n{FILE_LOCKED}"),
+    ))
+    .unwrap();
+    for round in [2, 3] {
+        app.fast_forward(Duration::from_secs(5)).unwrap();
+        app.wait_for(&snapshot(round, CLEAR, &format!("{LOCK}\n{FILE_LOCKED}")))
+            .unwrap();
+        let shown = app.screen().texts().join("");
+        assert!(!shown.contains("PRIVATE_CANARY") && !shown.contains(open));
+    }
+    app.press(STOP).unwrap();
+    assert!(!app.screen().texts().join("").contains(FILE_LOCKED));
+    assert_eq!(wire.requests().len(), 7);
+    assert_eq!(a.lock().unwrap().1.len(), 4);
+    assert_eq!(b.lock().unwrap().1.len(), 3);
     Ok(())
 }

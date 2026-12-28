@@ -237,6 +237,8 @@ struct Inbox {
     lock_hint: Option<ScreenLockHint>,
     #[serde(default, rename = "defaultFileLock")]
     file_lock: serde_json::Value,
+    #[serde(default, rename = "selectedFileLock")]
+    selected_file_lock: serde_json::Value,
     // Only an explicit comparison consumes these volatile markers.
     #[serde(default, rename = "screenLockContinuity")]
     lock_continuity: serde_json::Value,

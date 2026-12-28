@@ -80,12 +80,17 @@ impl Publisher {
                 anyhow::bail!("no paired phone")
             };
             // Never accept an arbitrary lifetime or an implicit extension.
-            let Some(window) = [Window::Quarter, Window::Hour, Window::Build]
-                .into_iter()
-                .find(|window| {
-                    (!alert || *window != Window::Build) && req == &window.begin(mode, phone, alert)
-                })
-            else {
+            let Some(window) = [
+                Window::Quarter,
+                Window::Hour,
+                Window::Build,
+                Window::Selected,
+            ]
+            .into_iter()
+            .find(|window| {
+                (!alert || window.file_field().is_none())
+                    && req == &window.begin(mode, phone, alert)
+            }) else {
                 anyhow::bail!("cannot start lock hint")
             };
             self.0 = Some(Session {
@@ -113,11 +118,11 @@ impl Publisher {
                 anyhow::bail!("invalid lock hint")
             };
             let mut expected = json!({"kind":"lock-hint","locked":locked});
-            let file = if s.mode == Window::Build {
-                let Some(value) = req["defaultFileLocked"].as_bool() else {
+            let file = if let Some(field) = s.mode.file_field() {
+                let Some(value) = req[field].as_bool() else {
                     anyhow::bail!("invalid build hint")
                 };
-                expected["defaultFileLocked"] = json!(value);
+                expected[field] = json!(value);
                 Some(value)
             } else {
                 None
@@ -208,7 +213,12 @@ impl Publisher {
             // Equal-length values avoid disclosing the bit via packet length.
             inbox["screenLockHint"] = json!(if locked { "locked" } else { "absent" });
             if let Some(file_locked) = s.file_locked {
-                inbox["defaultFileLock"] = json!(if file_locked { "L" } else { "U" });
+                let key = match s.mode {
+                    Window::Selected => "selectedFileLock",
+                    Window::Build => "defaultFileLock",
+                    _ => return,
+                };
+                inbox[key] = json!(if file_locked { "L" } else { "U" });
             }
             inbox["screenLockContinuity"] = json!({"window":s.window,"episode":s.episode});
         }
@@ -218,6 +228,59 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_file_window_rejects_default_samples_paths_alerts_and_long_sessions() {
+        let state = json!({"phoneId":"A","service":"preview","phoneRevoked":false,"stopped":false,"recoveryRequired":false,
+            "alerts":{"until":1,"nonce":"reg"}});
+        let at = Duration::from_secs;
+        let mut p = Publisher::default();
+        let begin = Window::Selected.begin("preview", "A", false);
+        let frame = json!({"kind":"lock-hint","locked":false,"selectedFileLocked":false});
+        let default = json!({"kind":"lock-hint","locked":false,"defaultFileLocked":false});
+        for (key, value) in [
+            ("durationSeconds", json!(3600)),
+            ("kind", json!("begin-lock-hint-alert")),
+            ("defaultFile", json!(true)),
+            ("path", json!("PRIVATE_CANARY")),
+        ] {
+            let mut bad = begin.clone();
+            bad[key] = value;
+            assert!(p.accept("a", &bad, &state, at(0)).is_err());
+        }
+        for mode in [Window::Build, Window::Hour, Window::Quarter] {
+            p.accept("a", &mode.begin("preview", "A", false), &state, at(0))
+                .unwrap();
+            assert!(p.accept("a", &frame, &state, at(0)).is_err());
+            p.close("a");
+        }
+        assert_eq!(
+            p.accept("a", &begin, &state, at(0)).unwrap(),
+            json!({"accepted":true,"selectedFile":true})
+        );
+        assert!(p.accept("b", &frame, &state, at(0)).is_err());
+        assert!(p.accept("a", &default, &state, at(0)).is_err());
+        for (key, value) in [
+            ("defaultFileLocked", json!(true)),
+            ("selectedFileLocked", json!("bad")),
+            ("path", json!("PRIVATE_CANARY")),
+        ] {
+            let mut bad = frame.clone();
+            bad[key] = value;
+            assert!(p.accept("a", &bad, &state, at(0)).is_err());
+        }
+        for t in (0..900).step_by(2) {
+            p.accept("a", &frame, &state, at(t)).unwrap();
+        }
+        assert!(p.arm(at(899), |_| unreachable!()).is_err());
+        let mut last = state.clone();
+        p.attach(&mut last, at(899), true);
+        assert_eq!(last["selectedFileLock"], "U");
+        assert!(last.get("defaultFileLock").is_none() && last.get("lockAlertChallenge").is_none());
+        let mut end = state.clone();
+        p.attach(&mut end, at(900), true);
+        assert_eq!(end, state);
+    }
 
     #[test]
     fn build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts() {

@@ -2499,48 +2499,64 @@ fn stop_maintenance_verifies_revoked_pair_and_detects_consistent_history_rollbac
 
 #[test]
 fn build_hint_pairs_equal_length_states_only_in_authenticated_inbox() {
-    lock_fixture(|home, _, _, _, _, inbox, sock| {
-        let state = inbox();
-        let mut peer = BufReader::new(std::os::unix::net::UnixStream::connect(sock).unwrap());
-        let mut send = |v: Value| {
-            writeln!(peer.get_mut(), "{v}").unwrap();
-            let mut line = String::new();
-            peer.read_line(&mut line).unwrap();
-            serde_json::from_str::<Value>(&line).unwrap()
-        };
-        assert_eq!(
-            send(
-                json!({"kind":"begin-lock-hint","phoneId":state["phoneId"],"service":"preview","defaultFile":true})
-            )["result"],
-            json!({"accepted":true,"defaultFile":true})
-        );
-        assert!(inbox().get("defaultFileLock").is_none());
-        let mut lengths = std::collections::BTreeSet::new();
-        for screen in [false, true] {
-            for file in [true, false] {
-                assert_eq!(
-                    send(json!({"kind":"lock-hint","locked":screen,"defaultFileLocked":file}))["result"],
-                    json!({"accepted":true})
-                );
-                let view = inbox();
-                assert_eq!(view["defaultFileLock"], if file { "L" } else { "U" });
-                assert_eq!(
-                    view["screenLockHint"],
-                    if screen { "locked" } else { "absent" }
-                );
-                assert!(view.get("lockAlertChallenge").is_none());
-                assert_eq!(view["grants"], state["grants"]);
-                lengths.insert(view.to_string().len());
-                let public = send(json!({"kind":"status"}));
-                assert!(public["result"].is_object());
-                assert!(!public.to_string().contains("defaultFile"));
+    for (tag, field, key, other) in [
+        (
+            "defaultFile",
+            "defaultFileLocked",
+            "defaultFileLock",
+            "selectedFileLock",
+        ),
+        (
+            "selectedFile",
+            "selectedFileLocked",
+            "selectedFileLock",
+            "defaultFileLock",
+        ),
+    ] {
+        lock_fixture(|home, _, _, _, _, inbox, sock| {
+            let state = inbox();
+            let mut peer = BufReader::new(std::os::unix::net::UnixStream::connect(sock).unwrap());
+            let mut send = |v: Value| {
+                writeln!(peer.get_mut(), "{v}").unwrap();
+                let mut line = String::new();
+                peer.read_line(&mut line).unwrap();
+                serde_json::from_str::<Value>(&line).unwrap()
+            };
+            assert_eq!(
+                send(
+                    json!({"kind":"begin-lock-hint","phoneId":state["phoneId"],"service":"preview",(tag):true})
+                )["result"],
+                json!({"accepted":true,(tag):true})
+            );
+            assert!(inbox().get(key).is_none());
+            let mut lengths = std::collections::BTreeSet::new();
+            for screen in [false, true] {
+                for file in [true, false] {
+                    assert_eq!(
+                        send(json!({"kind":"lock-hint","locked":screen,(field):file}))["result"],
+                        json!({"accepted":true})
+                    );
+                    let view = inbox();
+                    assert!(view.get(other).is_none());
+                    assert_eq!(view[key], if file { "L" } else { "U" });
+                    assert_eq!(
+                        view["screenLockHint"],
+                        if screen { "locked" } else { "absent" }
+                    );
+                    assert!(view.get("lockAlertChallenge").is_none());
+                    assert_eq!(view["grants"], state["grants"]);
+                    lengths.insert(view.to_string().len());
+                    let public = send(json!({"kind":"status"}));
+                    assert!(public["result"].is_object());
+                    assert!(!public.to_string().contains(tag));
+                }
             }
-        }
-        assert_eq!(lengths.len(), 1);
-        drop(peer);
-        wait_for(|| inbox().get("defaultFileLock").is_none());
-        assert!(inbox().get("screenLockHint").is_none());
-        let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap_or_default();
-        assert!(!audit.contains("defaultFile") && !audit.contains("lock-hint"));
-    });
+            assert_eq!(lengths.len(), 1);
+            drop(peer);
+            wait_for(|| inbox().get(key).is_none());
+            assert!(inbox().get("screenLockHint").is_none());
+            let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap_or_default();
+            assert!(!audit.contains(tag) && !audit.contains("lock-hint"));
+        });
+    }
 }

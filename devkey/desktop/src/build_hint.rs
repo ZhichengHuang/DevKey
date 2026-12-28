@@ -4,11 +4,36 @@
 #[path = "../../../xtask/src/signing/keychain.rs"]
 mod keychain;
 use keychain::{Keychain, State};
-use std::sync::Mutex;
+use std::{path::Path, sync::Mutex};
 
 // Serialize Security.framework interaction guards even if an earlier worker
 // is still returning from a read when the owner starts a new window.
 static READING: Mutex<()> = Mutex::new(());
+
+// Chosen locally in the macOS sheet. Keep the original private file
+// identity pinned for the entire window, including the first sample.
+// No fallback to Security.framework's default or an environment variable.
+pub(super) struct Selected(Keychain);
+
+impl Selected {
+    pub(super) fn pin(path: &Path) -> Option<Self> {
+        if path.extension()?.to_str()? != "keychain-db" {
+            return None;
+        }
+        let file = Keychain::resolve(None, Some(path)).ok()?;
+        file.check().ok()?;
+        Some(Self(file))
+    }
+
+    pub(super) fn locked(&self) -> Option<bool> {
+        let _guard = READING.try_lock().ok()?;
+        match self.0.inspect().ok()? {
+            State::Locked => Some(true),
+            State::Unlocked => Some(false),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Probe(Option<Keychain>);
@@ -64,6 +89,8 @@ mod tests {
             Ok("unlocked") => false,
             _ => panic!("missing fixture state"),
         };
+        let selected = Selected::pin(&path).unwrap();
+        assert_eq!(selected.locked(), Some(expected));
         let mut probe = Probe::default();
         let resolve = || Keychain::resolve(None, Some(&path)).ok();
         for _ in 0..2 {
@@ -72,6 +99,39 @@ mod tests {
                 Some(expected)
             );
         }
+    }
+
+    #[test]
+    fn selected_file_requires_a_single_private_database_and_stops_on_replacement() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("selected-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("PRIVATE_CANARY.keychain-db");
+        let link = dir.join("link.keychain-db");
+        let make = |p: &Path| {
+            fs::write(p, b"fixture").unwrap();
+            fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let wrong = dir.join("wrong.p12");
+        make(&wrong);
+        assert!(Selected::pin(&wrong).is_none());
+        make(&path);
+        symlink(&path, &link).unwrap();
+        assert!(Selected::pin(&link).is_none());
+        let selected = Selected::pin(&path).unwrap();
+        fs::hard_link(&path, dir.join("alias")).unwrap();
+        assert!(selected.0.check().is_err());
+        assert!(Selected::pin(&path).is_none());
+        fs::remove_file(dir.join("alias")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Selected::pin(&path).is_none());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let original = Selected::pin(&path).unwrap();
+        fs::rename(&path, dir.join("before")).unwrap();
+        make(&path);
+        // inspect() must reject the changed inode before calling Security.
+        assert_eq!(original.locked(), None);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

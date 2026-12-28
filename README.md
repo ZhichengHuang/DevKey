@@ -38,7 +38,7 @@ iPhone 上可点[「查看 Mac 解锁方法」](docs/remote-desktop.md#在-iphon
 
 打包出现钥匙串提示或远程 UI 测试停在锁屏时，可[从 iPhone 或另一台 Mac 连接原桌面](docs/remote-desktop.md)，由本人完成 macOS 认证。借助[目标机只读检查](docs/remote-desktop.md#检查桌面与钥匙串)，可分别查看桌面和默认文件钥匙串状态，还可让[本机 Codex 等候解锁](docs/remote-desktop.md#让-codex-等候解锁)。DevKey 的 Mac 发布包和 iPhone 真机包可[指定独立签名钥匙串](docs/apple.md#使用独立签名钥匙串)。其他项目可用[独立命令或 Codex 在打包前检查](docs/apple.md#其他项目打包前检查)。
 
-打包卡住时，可在 Mac 另选[共享锁屏与默认钥匙串状态 15 分钟](docs/remote-desktop.md#在-iphone-区分锁屏和默认钥匙串锁定)。iPhone 刷新后可分开核对两个状态。默认关闭，不读取条目，也不会解锁或尝试签名。
+打包卡住时，可在 Mac 另选[共享锁屏与默认钥匙串状态 15 分钟](docs/remote-desktop.md#在-iphone-区分锁屏和默认钥匙串锁定)。若构建指定了独立文件，可改用[选择签名钥匙串并共享状态 15 分钟](docs/remote-desktop.md#在-iphone-查看所选签名钥匙串状态)。iPhone 刷新后可分开核对两个状态。默认关闭，不读取条目，也不会解锁或尝试签名。
 
 只有一台打包机时，可在 iPhone「连接设置」点[观察一台 Mac 锁屏](docs/remote-desktop.md#在-iphone-观察一台-mac-锁屏)。开启限时共享后可单独核对该机，断开屏幕共享后再间隔 5 秒复查。
 
