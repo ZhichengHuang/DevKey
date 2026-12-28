@@ -124,6 +124,20 @@ def check(selected, expected):
     print("Verified signing-status", expected)
 
 
+def check_build_hint(path, state):
+    test = "build_hint::tests::hosted_empty_file_reports_real_lock_state"
+    before = settings()
+    result = subprocess.run([
+        "cargo", "test", "--locked", "--manifest-path", "devkey/desktop/Cargo.toml",
+        "--target-dir", str(Path(os.environ["RUNNER_TEMP"]) / "cli"),
+        "--lib", test, "--", "--ignored", "--exact"],
+        env=dict(os.environ, DEVKEY_EMPTY_BUILD_FIXTURE=str(path), DEVKEY_EMPTY_BUILD_LOCK=state),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, timeout=90)
+    assert result.returncode == 0 and ("test " + test + " ... ok") in result.stdout.splitlines()
+    assert settings() == before
+    print("Verified Mac build hint with disposable file", state, "and unchanged keychain selection.")
+
+
 def check_release(path, locked):
     # Use the same disposable empty keychain. No build, codesign invocation,
     # developer certificate or access to an existing signing key is required.
@@ -349,9 +363,11 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
             security("set-keychain-settings", *flags, str(path))
             check_policy(dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path)), "unlocked", timer, sleep)
         check(path, "unlocked")
+        check_build_hint(path, "unlocked")
         check_release(path, locked=False)
         check_lock_during_build(path)
         check(path, "locked")
+        check_build_hint(path, "locked")
         check_release(path, locked=True)
         check_codex(path, "locked")
         check(path, "locked")

@@ -120,8 +120,32 @@ impl Continuity {
     }
 }
 
+// Only display a known, fixed-size status paired with a valid sharing
+// window and a screen sample. Never interpolate remote diagnostic text.
+impl Inbox {
+    fn file_label(&self) -> Option<&'static str> {
+        self.lock_hint?.label()?;
+        Continuity::parse(&self.lock_continuity)?;
+        match self.file_lock.as_str()? {
+            "L" => Some("默认文件钥匙串已锁定。请本人核对打包账户和钥匙串。"),
+            "U" => Some("默认文件钥匙串已解锁。尚未验证签名私钥。"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn desktop_label(&self) -> Option<String> {
+        let mut message = self.lock_hint?.label()?.to_owned();
+        if let Some(note) = self.file_label() {
+            message.push('\n');
+            message.push_str(note);
+        }
+        Some(message)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Sample {
+    file: Option<&'static str>,
     reading: Reading,
     marker: Option<Continuity>,
 }
@@ -129,6 +153,7 @@ struct Sample {
 impl Sample {
     fn unavailable() -> Self {
         Self {
+            file: None,
             reading: Reading::Unavailable,
             marker: None,
         }
@@ -152,6 +177,7 @@ impl Sample {
 }
 
 fn hint(book: &Book, site: &Site, mut inbox: Inbox) -> Sample {
+    let file = inbox.file_label();
     let marker = inbox.lock_continuity.take();
     let hint = inbox.lock_hint;
     if !matches!(
@@ -172,7 +198,11 @@ fn hint(book: &Book, site: &Site, mut inbox: Inbox) -> Sample {
         Some(ScreenLockHint::NoLockSignal) => Reading::Absent,
         None | Some(ScreenLockHint::Unknown) => Reading::Missing,
     };
-    Sample { reading, marker }
+    Sample {
+        reading,
+        marker,
+        file,
+    }
 }
 
 async fn read_one(book: &Book, site: &Site, until: Instant) -> Sample {
@@ -444,7 +474,7 @@ impl Overview {
                 };
                 seen[index] |= reading == Reading::Locked || new_lock;
                 lines.push(format!(
-                    "{} · {}\n{}",
+                    "{} · {}\n{}{}",
                     if scope == Scope::One {
                         "所选 Mac"
                     } else if index == 0 {
@@ -463,6 +493,14 @@ impl Overview {
                         _ if mode == Mode::Twice && !complete && reading.valid() =>
                             "未能同时核实两端",
                         _ => reading.label(seen[index]),
+                    },
+                    if complete {
+                        sample
+                            .file
+                            .map(|note| format!("\n{note}"))
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
                     }
                 ));
             }

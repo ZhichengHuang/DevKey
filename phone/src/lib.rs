@@ -235,6 +235,8 @@ impl ScreenLockHint {
 struct Inbox {
     #[serde(default, rename = "screenLockHint")]
     lock_hint: Option<ScreenLockHint>,
+    #[serde(default, rename = "defaultFileLock")]
+    file_lock: serde_json::Value,
     // Only an explicit comparison consumes these volatile markers.
     #[serde(default, rename = "screenLockContinuity")]
     lock_continuity: serde_json::Value,
@@ -528,7 +530,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let history = confirmation::History::new(status, busy, book);
     let waiting = wait::Wait::new(status);
     // Transient advice only, independent of every approval and lookup.
-    let desktop = signal(None::<(&'static str, nsh_core::time::Instant)>);
+    let desktop = signal(None::<(String, nsh_core::time::Instant)>);
     effect(move || {
         if lifecycle() != nsh_core::platform::Lifecycle::Active
             || settings.get()
@@ -739,17 +741,12 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         adding.set(false);
         settings.set(false);
         if !waiting.running() && lifecycle() == nsh_core::platform::Lifecycle::Active {
-            desktop.set(
-                inbox
-                    .lock_hint
-                    .and_then(ScreenLockHint::label)
-                    .map(|label| {
-                        (
-                            label,
-                            nsh_core::time::now() + std::time::Duration::from_secs(30),
-                        )
-                    }),
-            );
+            desktop.set(inbox.desktop_label().map(|label| {
+                (
+                    label,
+                    nsh_core::time::now() + std::time::Duration::from_secs(30),
+                )
+            }));
         }
         let mut list: Vec<_> = inbox
             .grants
@@ -1724,7 +1721,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                             move || !overview.comparing() && desktop.get().is_some(),
                             move || {
                                 text(move || {
-                                    desktop.get().map(|(message, _)| message).unwrap_or("")
+                                    desktop
+                                        .get()
+                                        .map(|(message, _)| message)
+                                        .unwrap_or_default()
                                 })
                                 .text_color(move || theme().muted_foreground)
                             },

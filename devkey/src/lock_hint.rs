@@ -25,7 +25,8 @@ struct Session {
     locked_since: Option<Duration>,
     owner: String,
     start: Duration,
-    limit: Duration,
+    mode: Window,
+    file_locked: Option<bool>,
     last: Duration,
     hint: Option<(Duration, bool)>,
 }
@@ -44,7 +45,7 @@ impl Publisher {
         if self
             .0
             .as_ref()
-            .is_some_and(|s| at < s.last || at - s.last >= FRESH || at - s.start >= s.limit)
+            .is_some_and(|s| at < s.last || at - s.last >= FRESH || at - s.start >= s.mode.limit())
         {
             self.0 = None;
         }
@@ -79,9 +80,11 @@ impl Publisher {
                 anyhow::bail!("no paired phone")
             };
             // Never accept an arbitrary lifetime or an implicit extension.
-            let Some(window) = [Window::Quarter, Window::Hour]
+            let Some(window) = [Window::Quarter, Window::Hour, Window::Build]
                 .into_iter()
-                .find(|window| req == &window.begin(mode, phone, alert))
+                .find(|window| {
+                    (!alert || *window != Window::Build) && req == &window.begin(mode, phone, alert)
+                })
             else {
                 anyhow::bail!("cannot start lock hint")
             };
@@ -96,7 +99,8 @@ impl Publisher {
                 locked_since: None,
                 owner: owner.into(),
                 start: at,
-                limit: window.limit(),
+                mode: window,
+                file_locked: None,
                 last: at,
                 hint: None,
             });
@@ -108,10 +112,18 @@ impl Publisher {
             let Some(locked) = req["locked"].as_bool() else {
                 anyhow::bail!("invalid lock hint")
             };
-            ensure!(
-                req == &json!({"kind":"lock-hint","locked":locked}),
-                "invalid lock hint"
-            );
+            let mut expected = json!({"kind":"lock-hint","locked":locked});
+            let file = if s.mode == Window::Build {
+                let Some(value) = req["defaultFileLocked"].as_bool() else {
+                    anyhow::bail!("invalid build hint")
+                };
+                expected["defaultFileLocked"] = json!(value);
+                Some(value)
+            } else {
+                None
+            };
+            ensure!(req == &expected, "invalid lock hint");
+            s.file_locked = file;
             // The desktop samples after the preceding acknowledgment. Bound
             // freshness by that earlier instant, including transport stalls.
             if locked {
@@ -195,6 +207,9 @@ impl Publisher {
             }
             // Equal-length values avoid disclosing the bit via packet length.
             inbox["screenLockHint"] = json!(if locked { "locked" } else { "absent" });
+            if let Some(file_locked) = s.file_locked {
+                inbox["defaultFileLock"] = json!(if file_locked { "L" } else { "U" });
+            }
             inbox["screenLockContinuity"] = json!({"window":s.window,"episode":s.episode});
         }
     }
@@ -203,6 +218,63 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts() {
+        let state = json!({"phoneId":"A","service":"network-only","phoneRevoked":false,"stopped":false,"recoveryRequired":false,
+            "alerts":{"until":1,"nonce":"reg"}});
+        let at = Duration::from_secs;
+        let mut p = Publisher::default();
+        let begin = Window::Build.begin("system", "A", false);
+        let ordinary = json!({"kind":"lock-hint","locked":false});
+        let paired = json!({"kind":"lock-hint","locked":false,"defaultFileLocked":true});
+        for (key, v) in [
+            ("defaultFile", json!(false)),
+            ("durationSeconds", json!(3600)),
+            ("kind", json!("begin-lock-hint-alert")),
+            ("phoneId", json!("other")),
+        ] {
+            let mut bad = begin.clone();
+            bad[key] = v;
+            assert!(p.accept("a", &bad, &state, at(0)).is_err());
+        }
+        for mode in [Window::Quarter, Window::Hour] {
+            p.accept("a", &mode.begin("system", "A", false), &state, at(0))
+                .unwrap();
+            assert!(p.accept("a", &paired, &state, at(0)).is_err());
+            p.accept("a", &ordinary, &state, at(0)).unwrap();
+            let mut read = state.clone();
+            p.attach(&mut read, at(0), true);
+            assert!(read.get("defaultFileLock").is_none());
+            p.close("a");
+        }
+        assert_eq!(
+            p.accept("a", &begin, &state, at(0)).unwrap(),
+            json!({"accepted":true,"defaultFile":true})
+        );
+        assert!(p.accept("b", &paired, &state, at(0)).is_err());
+        assert!(p.accept("a", &ordinary, &state, at(0)).is_err());
+        for (key, v) in [
+            ("defaultFileLocked", json!("yes")),
+            ("file", json!("private")),
+            ("defaultFileLocked", json!(null)),
+        ] {
+            let mut bad = paired.clone();
+            bad[key] = v;
+            assert!(p.accept("a", &bad, &state, at(0)).is_err());
+        }
+        for t in (0..900).step_by(2) {
+            p.accept("a", &paired, &state, at(t)).unwrap();
+        }
+        assert!(p.arm(at(899), |_| unreachable!()).is_err());
+        let mut last = state.clone();
+        p.attach(&mut last, at(899), true);
+        assert_eq!(last["defaultFileLock"], "L");
+        assert!(last.get("lockAlertChallenge").is_none());
+        let mut end = state.clone();
+        p.attach(&mut end, at(900), true);
+        assert_eq!(end, state);
+    }
 
     #[test]
     fn hour_requires_exact_opt_in_expires_and_never_rearms_or_extends() {

@@ -916,3 +916,109 @@ fn two_mac_watch_discards_both_readings_on_changed_window_or_inconsistent_marker
     }
     Ok(())
 }
+
+const FILE_LOCKED: &str = "默认文件钥匙串已锁定。请本人核对打包账户和钥匙串。";
+const FILE_OPEN: &str = "默认文件钥匙串已解锁。尚未验证签名私钥。";
+
+#[test]
+fn build_hint_is_per_mac_transient_and_cannot_authorize() -> Result<()> {
+    let (a, one) =
+        mock_mac_with_sensors(MAC, 7, None, Duration::ZERO, (0, Duration::ZERO), |_| {
+            (marked("absent", 2, 3), json!("L"))
+        })?;
+    let (b, two) =
+        mock_mac_with_sensors(OTHER, 8, None, Duration::ZERO, (0, Duration::ZERO), |_| {
+            (marked("locked", 4, 5), json!("U"))
+        })?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<MultiMac>(),
+        [
+            ("POST https://watch.example.org/devkey/v2".into(), one),
+            ("POST https://second.example.org/devkey/v2".into(), two),
+        ],
+    )?;
+    let clear = format!("上次读取时未见锁屏信号。请核对原桌面，暂勿自动恢复测试。\n{FILE_LOCKED}");
+    let locked = format!("上次读取时 Mac 报告锁屏。请本人连接原桌面解锁。\n{FILE_OPEN}");
+    app.press("刷新申请").unwrap();
+    app.wait_for(&clear).unwrap();
+    assert!(!app.screen().texts().join("").contains(FILE_OPEN));
+    app.fast_forward(Duration::from_secs(31)).unwrap();
+    assert!(!app.shows(&clear));
+    let request_a = foreground_request(&a)?;
+    let request_b = foreground_request(&b)?;
+    app.press("连接设置").unwrap();
+    app.press(START).unwrap();
+    app.wait_for(FULL).unwrap();
+    app.wait_for(&format!(
+        "{}\n{clear}",
+        label("watch.example.org", MAC, &request_a.scope.check_code())
+    ))
+    .unwrap();
+    app.wait_for(&format!(
+        "{}\n{locked}",
+        label("second.example.org", OTHER, &request_b.scope.check_code())
+    ))
+    .unwrap();
+    assert!(!app.shows("允许一次"));
+    background_and_return(&mut app);
+    assert!(!app.screen().texts().join("").contains("默认文件钥匙串"));
+    assert_eq!(wire.requests().len(), 3);
+    assert_eq!(a.lock().unwrap().1.len(), 2);
+    assert_eq!(b.lock().unwrap().1.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn build_hint_handoff_drops_file_state_and_ignores_unsupported_values() -> Result<()> {
+    let (mac, route) = mock_mac_with_sensors(
+        MAC,
+        7,
+        None,
+        Duration::ZERO,
+        (0, Duration::ZERO),
+        |i| match i {
+            1 => (marked("locked", 2, 3), json!("L")),
+            2 => (marked("absent", 2, 3), json!("U")),
+            3 => (marked("absent", 2, 3), json!("UNTRUSTED")),
+            _ => ((Some("absent"), serde_json::Value::Null), json!("L")),
+        },
+    )?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<OneDesktop>(),
+        [("POST https://watch.example.org/devkey/v2".into(), route)],
+    )?;
+    app.press("连接设置").unwrap();
+    select_one(&mut app, first());
+    app.press(ONCE).unwrap();
+    app.wait_for(&one_report("单次核对", &format!("{LOCK}\n{FILE_LOCKED}")))
+        .unwrap();
+    app.press(HELP).unwrap();
+    app.wait_for("选择 devkey-a").unwrap();
+    assert!(!app.screen().texts().join("").contains(FILE_LOCKED));
+    app.press(BACK).unwrap();
+    app.wait_for(&format!("已选 · {}", first())).unwrap();
+    assert_eq!(wire.requests().len(), 1);
+    app.press(TWICE).unwrap();
+    app.wait_for(&one_report(
+        "首次核对 · 5 秒后复查",
+        &format!("{CLEAR}\n{FILE_OPEN}"),
+    ))
+    .unwrap();
+    app.fast_forward(Duration::from_secs(5)).unwrap();
+    app.wait_for(&one_report(
+        "两次核对结果",
+        "两次均未见锁屏信号 · 仍需核对原桌面",
+    ))
+    .unwrap();
+    let report = app.screen().texts().join("");
+    assert!(!report.contains("UNTRUSTED") && !report.contains("默认文件钥匙串"));
+    app.press(HELP).unwrap();
+    app.press(BACK).unwrap();
+    app.wait_for(&format!("已选 · {}", first())).unwrap();
+    app.press(ONCE).unwrap();
+    app.wait_for(&one_report("单次核对", CLEAR)).unwrap();
+    assert!(!app.screen().texts().join("").contains(FILE_LOCKED));
+    assert_eq!(wire.requests().len(), 4);
+    assert_eq!(mac.lock().unwrap().1.len(), 4);
+    Ok(())
+}

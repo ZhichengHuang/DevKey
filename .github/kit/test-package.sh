@@ -1294,6 +1294,12 @@ PYTHON
       services::enrollment::tests::enrollment_replacement_forgets_confirmation_on_key_edit \
       lock_hint::tests::lock_hint_accepts_only_the_matching_real_service_mode \
       lock_hint::tests::hour_requires_exact_opt_in_expires_and_never_rearms_or_extends \
+      build_hint::tests::build_probe_requires_same_private_default_before_and_after_each_read \
+      lock_hint::tests::build_hint_needs_exact_consent_and_discards_partial_samples \
+      lock_hint::tests::build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts \
+      build_hint_pairs_equal_length_states_only_in_authenticated_inbox \
+      tests::reader::overview::screens::build_hint_is_per_mac_transient_and_cannot_authorize \
+      tests::reader::overview::screens::build_hint_handoff_drops_file_state_and_ignores_unsupported_values \
       lock_hint::tests::hour_requires_exact_ack_before_publishing_and_cannot_restart_on_clock_changes \
       lock_hint::tests::stop_during_sampling_discards_handshake_or_pending_lock_bit \
       lock_hint::tests::lock_notice_requires_fresh_baseline_and_continuous_samples \

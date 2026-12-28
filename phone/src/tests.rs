@@ -747,6 +747,19 @@ pub(super) mod reader {
         delayed_read: (usize, Duration),
         hints: impl Fn(usize) -> MockSample + Send + Sync + 'static,
     ) -> Result<(Server, StubRoute)> {
+        mock_mac_with_sensors(id, seed, controller, delay, delayed_read, move |i| {
+            (hints(i), serde_json::Value::Null)
+        })
+    }
+
+    fn mock_mac_with_sensors(
+        id: &str,
+        seed: u8,
+        controller: Option<devkey::network::Controller>,
+        delay: Duration,
+        delayed_read: (usize, Duration),
+        hints: impl Fn(usize) -> (MockSample, serde_json::Value) + Send + Sync + 'static,
+    ) -> Result<(Server, StubRoute)> {
         let public = |n| {
             B64.encode(
                 SigningKey::from_slice(&[n; 32])
@@ -811,7 +824,7 @@ pub(super) mod reader {
             let delayed = p.action == "once";
             let mut lock = state.lock().unwrap();
             let (manager, nonces) = &mut *lock;
-            let (hint, continuity) = hints(nonces.len() + 1);
+            let ((hint, continuity), file) = hints(nonces.len() + 1);
             nonces.push(p.id.clone());
             let is_readback = matches!(
                 p.action.as_str(),
@@ -838,6 +851,9 @@ pub(super) mod reader {
                 }
                 Err(e) => panic!("Unexpected failure: {e}"),
             };
+            if inbox && !file.is_null() {
+                result["defaultFileLock"] = file;
+            }
             if inbox && let Some(hint) = hint {
                 result["screenLockHint"] = json!(hint);
                 if !continuity.is_null() {

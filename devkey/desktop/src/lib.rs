@@ -2,6 +2,7 @@
 #[path = "../../approval_policy.rs"]
 mod approval;
 mod awake;
+mod build_hint;
 #[path = "../../console.rs"]
 mod console;
 mod handoff;

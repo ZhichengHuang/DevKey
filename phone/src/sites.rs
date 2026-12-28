@@ -258,6 +258,7 @@ mod tests {
         Inbox {
             alerts: None,
             lock_hint: None,
+            file_lock: serde_json::Value::Null,
             lock_continuity: serde_json::Value::Null,
             lock_alert_armed: false,
             lock_alert_challenge: None,

@@ -64,8 +64,12 @@ fn publish(
     ready: Sender<()>,
     stop: Receiver<()>,
     interval: Duration,
+    mut file_locked: impl FnMut() -> Option<bool>,
 ) -> Option<()> {
     let clock = target.clock;
+    if clock.window == Window::Build && target.alert {
+        return None;
+    }
     let active = || matches!(stop.try_recv(), Err(TryRecvError::Empty)) && clock.left().is_some();
     if !active() {
         return None;
@@ -93,11 +97,17 @@ fn publish(
         if id != session || !active() {
             break;
         }
-        accepted(
-            &mut peer,
-            json!({"kind":"lock-hint","locked":locked}),
-            json!({"accepted":true}),
-        )?;
+        let mut message = json!({"kind":"lock-hint","locked":locked});
+        if clock.window == Window::Build {
+            let file = file_locked()?;
+            // Discard both readings on session change, lock transition,
+            // interrupted sampling or owner cancellation.
+            if sample()? != (session, locked) || !active() {
+                break;
+            }
+            message["defaultFileLocked"] = json!(file);
+        }
+        accepted(&mut peer, message, json!({"accepted":true}))?;
         if first {
             ready.send(()).ok()?;
             first = false;
@@ -137,6 +147,7 @@ impl Worker {
         std::thread::Builder::new()
             .spawn(move || {
                 if let Ok(stream) = UnixStream::connect(path) {
+                    let mut probe = crate::build_hint::Probe::default();
                     publish(
                         stream,
                         target,
@@ -144,6 +155,7 @@ impl Worker {
                         ready,
                         stop,
                         INTERVAL,
+                        || probe.locked(),
                     );
                 }
             })
@@ -170,6 +182,7 @@ pub(crate) struct Control {
     worker: Stored<Option<Worker>>,
     state: Signal<State>,
     alert: Signal<bool>,
+    build: Signal<bool>,
 }
 
 impl Control {
@@ -178,6 +191,7 @@ impl Control {
             worker: stored(None),
             state: signal(State::Off),
             alert: signal(false),
+            build: signal(false),
         };
         set_interval(Duration::from_millis(500), move || {
             let next = this.worker.with(|w| {
@@ -224,7 +238,9 @@ impl Control {
                     .gap_2()
                     .child(text(move || {
                         if let State::Sharing(left) = self.state.get() {
-                            let prompt = if self.alert.get() {
+                            let prompt = if self.build.get() {
+                                " · 含默认文件钥匙串锁定状态"
+                            } else if self.alert.get() {
                                 " · 提醒需在 iPhone 单独开启"
                             } else {
                                 ""
@@ -261,6 +277,7 @@ impl Control {
             if busy.get() || self.active() || id.is_empty() {
                 return;
             }
+            self.build.set(window == Window::Build);
             if let Some(w) = Worker::start(Target {
                 clock: Countdown::new(window),
                 system: system.get(),
@@ -287,7 +304,7 @@ impl Control {
             view()
                 .gap_2()
                 .child(
-                    text("共享锁屏信号，手机可核对两次读取间是否曾锁屏。不发送画面或钥匙串状态。到期或退出应用即停止，不会保持唤醒。")
+                    text("普通共享只发送锁屏信号，手机可核对两次读取间是否曾锁屏。不发送画面或钥匙串状态。到期或退出应用即停止，不会保持唤醒。")
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(choice(Window::Quarter, false, "向此手机共享锁屏提示 15 分钟"))
@@ -298,8 +315,13 @@ impl Control {
                 )
                 .child(choice(Window::Quarter, true, "共享 15 分钟并允许一次提醒"))
                 .child(choice(Window::Hour, true, "共享 1 小时并允许一次提醒"))
+                .child(text("打包排查另可向此手机共享当前默认文件钥匙串是否锁定。只读状态，不读取条目，不能确认签名可用。此模式无推送。").text_color(move || theme().muted_foreground))
+                .child(choice(Window::Build, false, "共享锁屏与默认钥匙串状态 15 分钟"))
         };
         let message = move || match self.state.get() {
+            State::Lost if self.build.get() => {
+                "打包排查已到期或中断。请检查默认文件钥匙串、登录会话、服务版本和手机指纹。"
+            }
             State::Lost => "锁屏提示共享已到期或中断。请检查当前用户、服务和手机指纹。",
             State::Ended => "已请求停止共享。之前的读取结果可能仍在手机上显示。",
             _ => "锁屏提示默认关闭。先点「核对手机」，确认指纹后可让该手机刷新查看本机锁屏信号。",
@@ -339,6 +361,7 @@ mod tests {
                 ready,
                 receiver,
                 Duration::ZERO,
+                || unreachable!(),
             )
         });
         let mut peer = BufReader::new(b);
@@ -382,6 +405,7 @@ mod tests {
                     ready,
                     receiver,
                     Duration::ZERO,
+                    || unreachable!(),
                 )
             });
             let mut peer = BufReader::new(b);
@@ -445,6 +469,7 @@ mod tests {
                     ready,
                     receiver,
                     Duration::ZERO,
+                    || unreachable!(),
                 );
                 samples
             });
@@ -464,6 +489,74 @@ mod tests {
             assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
             assert_eq!(worker.join().unwrap(), cancel_at);
             assert!(rx.recv().is_err());
+        }
+    }
+
+    #[test]
+    fn build_hint_needs_exact_consent_and_discards_partial_samples() {
+        for case in ["old", "relock", "switch", "missing", "cancel", "paired"] {
+            let (a, b) = UnixStream::pair().unwrap();
+            let (stop, receiver) = mpsc::channel();
+            let (ready, rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let mut reads = 0;
+                let mut cancel = Some(stop);
+                let last = match case {
+                    "switch" => (52, true),
+                    "relock" => (51, false),
+                    _ => (51, true),
+                };
+                let mut samples = [(51, false), (51, true), last].into_iter();
+                publish(
+                    a,
+                    Target {
+                        clock: Countdown::new(Window::Build),
+                        system: true,
+                        phone: "A".into(),
+                        alert: false,
+                    },
+                    || samples.next(),
+                    ready,
+                    receiver,
+                    Duration::ZERO,
+                    || {
+                        reads += 1;
+                        if case == "cancel" {
+                            drop(cancel.take());
+                        }
+                        (case != "missing").then_some(false)
+                    },
+                );
+                reads
+            });
+            let mut peer = BufReader::new(b);
+            peer.get_mut()
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"kind":"begin-lock-hint","phoneId":"A","service":"system","defaultFile":true})
+            );
+            let ack = if case == "old" {
+                Window::Quarter.ack()
+            } else {
+                Window::Build.ack()
+            };
+            writeln!(peer.get_mut(), "{}", json!({"result":ack})).unwrap();
+            if case == "paired" {
+                line.clear();
+                peer.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"kind":"lock-hint","locked":true,"defaultFileLocked":false})
+                );
+                writeln!(peer.get_mut(), "{}", json!({"result":{"accepted":true}})).unwrap();
+            }
+            assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
+            assert_eq!(worker.join().unwrap(), usize::from(case != "old"));
+            assert_eq!(rx.into_iter().count(), usize::from(case == "paired"));
         }
     }
 
@@ -496,18 +589,22 @@ mod tests {
             .unwrap();
         let start = "向此手机共享锁屏提示 15 分钟";
         let notice = "共享 15 分钟并允许一次提醒";
+        let build = "共享锁屏与默认钥匙串状态 15 分钟";
         let long = "向此手机共享锁屏提示 1 小时";
         let long_notice = "共享 1 小时并允许一次提醒";
         let stop = "停止共享锁屏提示";
         app.wait_for("pair").unwrap();
         assert!(!app.shows(start) && !app.shows(stop) && !app.shows(notice));
-        assert!(!app.shows(long) && !app.shows(long_notice));
+        assert!(!app.shows(long) && !app.shows(long_notice) && !app.shows(build));
         app.press("pair").unwrap();
         app.wait_for(long).unwrap();
         app.wait_for(long_notice).unwrap();
         app.wait_for(start).unwrap();
         app.wait_for(notice).unwrap();
         assert!(!app.shows(stop));
+        app.press(build).unwrap();
+        app.wait_for("打包排查已到期或中断。请检查默认文件钥匙串、登录会话、服务版本和手机指纹。")
+            .unwrap();
         app.press(start).unwrap();
         app.wait_for("锁屏提示共享已到期或中断。请检查当前用户、服务和手机指纹。")
             .unwrap();
@@ -515,7 +612,7 @@ mod tests {
         app.wait_for(stop).unwrap();
         app.wait_for("正在向配对手机共享锁屏提示 · 剩余 59:59")
             .unwrap();
-        assert!(!app.shows(long) && !app.shows(long_notice));
+        assert!(!app.shows(long) && !app.shows(long_notice) && !app.shows(build));
         assert!(!app.shows(start) && !app.shows(notice));
         app.press(stop).unwrap();
         app.wait_for(long).unwrap();

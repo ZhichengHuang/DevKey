@@ -22,7 +22,7 @@ enum Summary {
         active: usize,
         codes: Vec<Hint>,
         paused: bool,
-        desktop: Option<&'static str>,
+        desktop: Option<String>,
     },
     Warning(&'static str),
     Unavailable,
@@ -59,7 +59,7 @@ fn summarize(book: &Book, site: &Site, inbox: Inbox, at: u64) -> Result<Summary>
         active,
         codes,
         paused: !inbox.paused.is_empty(),
-        desktop: inbox.lock_hint.and_then(crate::ScreenLockHint::label),
+        desktop: inbox.desktop_label(),
     })
 }
 

@@ -638,6 +638,7 @@ dependencies = [
 name = "devkey-desktop"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "core-foundation",
  "devkey-protocol",
@@ -655,6 +656,7 @@ dependencies = [
  "p256 0.13.2",
  "qrcodegen",
  "rqrr",
+ "security-framework",
  "serde",
  "serde_json",
  "uuid",

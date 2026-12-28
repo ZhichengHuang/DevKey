@@ -7,12 +7,13 @@ use std::time::Duration;
 pub(crate) enum Window {
     Quarter,
     Hour,
+    Build,
 }
 
 impl Window {
     pub(crate) fn limit(self) -> Duration {
         Duration::from_secs(match self {
-            Self::Quarter => 900,
+            Self::Quarter | Self::Build => 900,
             Self::Hour => 3600,
         })
     }
@@ -20,6 +21,9 @@ impl Window {
     fn tag(self, mut message: Value) -> Value {
         if self == Self::Hour {
             message["durationSeconds"] = json!(self.limit().as_secs());
+        }
+        if self == Self::Build {
+            message["defaultFile"] = json!(true);
         }
         message
     }
