@@ -87,6 +87,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         "signing/stability.rs",
         "signing/screen.rs",
         "ios/install.rs",
+        "ios/install/upgrade.rs",
         "preflight.rs",
         "prebuild.rs",
         "prebuild/staging.rs",
@@ -145,7 +146,8 @@ fn main()->Result<()> {
         return prebuild::run(&root,prebuild::Target::Iphone);
     }
     let out=Path::new("build").canonicalize()?;
-    ios::install::build_and_install(&root,&out,ios::Device::check(&root)?)
+    let previous = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    ios::install::build_and_install(&root,&out,ios::Device::check(&root)?,previous.as_deref())
 }
 """)
     # Compile the standalone command against the same isolated path substitutions
@@ -505,6 +507,49 @@ SIGN_FAILURES = {
 }
 
 
+UPGRADE_BLOCKED = ["upgrade-team", "upgrade-prefix", "upgrade-extra", "upgrade-group",
+                   "upgrade-release", "upgrade-signature", "upgrade-bundle",
+                   "upgrade-no-id", "upgrade-access", "upgrade-link", "upgrade-push"]
+
+
+def previous_build(tmp, base, case):
+    # Use the complete synthetic development output from the earlier successful
+    # installation. Only the fake codesign tool consumes the separate rights file.
+    old = base / "previous"
+    old.mkdir(mode=0o700)
+    source = tmp / "ok/build"
+    shutil.copytree(source / "verify", old / "verify")
+    app = old / "verify/Payload/DevKey.app"
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    marker = info["DevKeyDevelopmentBuildID"]
+    rights = plistlib.loads((source / "DevKey.entitlements").read_bytes())
+    if case == "upgrade-team":
+        rights["com.apple.developer.team-identifier"] = "TEAM000002"
+    if case == "upgrade-prefix":
+        rights["application-identifier"] = "PREFIX0001." + BUNDLE
+        rights["keychain-access-groups"] = [rights["application-identifier"]]
+    if case == "upgrade-extra":
+        rights["keychain-access-groups"].append(TEAM + ".second")
+    if case == "upgrade-group":
+        rights["keychain-access-groups"] = [TEAM + ".*"]
+    if case == "upgrade-release":
+        rights["get-task-allow"] = False
+    if case in ("upgrade-apns", "upgrade-push"):
+        rights["aps-environment"] = "development" if case == "upgrade-apns" else "production"
+    if case == "upgrade-bundle":
+        info["CFBundleIdentifier"] = "org.example.other"
+    if case == "upgrade-no-id":
+        del info["DevKeyDevelopmentBuildID"]
+    (old / "rights").write_bytes(plistlib.dumps(rights))
+    (app / "Info.plist").write_bytes(plistlib.dumps(info))
+    if case == "upgrade-access":
+        old.chmod(0o755)
+    if case == "upgrade-link":
+        (app / "DevKey").rename(old / "binary")
+        (app / "DevKey").symlink_to(old / "binary")
+    return old, marker
+
+
 def check(exe, tools, tmp, name, seen):
     base = tmp / name
     (base / "project" / "phone").mkdir(parents=True)
@@ -553,8 +598,11 @@ def check(exe, tools, tmp, name, seen):
         keychain.write_bytes(b"fixture")
         keychain.chmod(0o600)
         env["DEVKEY_SIGNING_KEYCHAIN"] = str(keychain)
+    upgrade = name.startswith("upgrade-")
+    if upgrade:
+        old, prior_id = previous_build(tmp, base, name)
     proc = subprocess.Popen(
-        [exe],
+        [exe, old] if upgrade else [exe],
         cwd=base,
         env=env,
         stdin=subprocess.PIPE,
@@ -562,7 +610,7 @@ def check(exe, tools, tmp, name, seen):
         stderr=subprocess.PIPE,
     )
     try:
-        early = name in QUERY_FAILURES or name in SIGN_FAILURES or name in ["chain-initial-lock", "chain-relock", "chain-unknown", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
+        early = name in UPGRADE_BLOCKED or name in QUERY_FAILURES or name in SIGN_FAILURES or name in ["chain-initial-lock", "chain-relock", "chain-unknown", "chain-swap", "chain-absent", "simulator", "duplicate", "wrong-leaf", "preassigned-id", "missing-id"]
         assert select.select([proc.stderr], [], [], 15)[0], "test coordinator did not reach prompt"
         # Reading a line with BufferedReader before communicate() can
         # consume later diagnostic lines into Python's private buffer.
@@ -572,7 +620,7 @@ def check(exe, tools, tmp, name, seen):
                 first = proc.stderr.readline()
                 assert first.startswith(b"DevKey codesign screen (end): "), first
             first += proc.stderr.readline()
-            assert b"INSTALL" in first, (name, first)
+            assert (b"UPGRADE" if upgrade else b"INSTALL") in first, (name, first)
             app = base / "build" / "verify" / "Payload" / "DevKey.app"
             plist = app / "Info.plist"
             info = plistlib.loads(plist.read_bytes())
@@ -592,6 +640,13 @@ def check(exe, tools, tmp, name, seen):
             if name == "changed-profile":
                 profile.write_bytes(profile.read_bytes() + b"\n")
         answer = b"" if early else b"NO\n" if name == "cancel" else b"INSTALL\n"
+        if upgrade and not early:
+            if name == "upgrade-swap":
+                (old / "verify/Payload/DevKey.app/DevKey").write_bytes(b"substitute")
+            if name == "upgrade-changed":
+                (old / "rights").write_bytes(b"PRIVATE_TEST_invalid")
+            if name != "upgrade-install":
+                answer = ("UPGRADE " + (marker if name == "upgrade-new-id" else prior_id) + "\n").encode()
         out, err = proc.communicate(answer, timeout=15)
         err = first + err
         events = (base / "events").read_text().splitlines() if (base / "events").exists() else []
@@ -603,7 +658,7 @@ def check(exe, tools, tmp, name, seen):
             expected_lines.append(b"DevKey codesign screen (end): " + SCREEN[name])
         assert lines == expected_lines, (name, err)
         assert b"483713" not in err and b"483714" not in err
-        success = name in ["ok", "chain-ok", "chain-screen-ok"]
+        success = name in ["ok", "chain-ok", "chain-screen-ok", "upgrade-ok", "upgrade-apns"]
         submitted = success or name in ["wrong-receipt", "broken-receipt", "failed-exit"]
         assert events.count("install") == int(submitted), (name, events)
         # A failed subprocess or unrelated early error must not masquerade
@@ -620,6 +675,9 @@ def check(exe, tools, tmp, name, seen):
         ]
         expected = {
             **dict.fromkeys(QUERY_FAILURES, 0),
+            **dict.fromkeys(UPGRADE_BLOCKED, 0),
+            "upgrade-swap": 5, "upgrade-install": 5, "upgrade-new-id": 5,
+            "upgrade-changed": 5, "upgrade-phone": 6,
             "chain-absent": 0,
             "chain-initial-lock": 0,
             "chain-unknown": 0,
@@ -642,6 +700,15 @@ def check(exe, tools, tmp, name, seen):
         }
         assert events == sequence[: expected.get(name, len(sequence))], (name, events)
         ids = [line for line in out.splitlines() if line.startswith(b"Development build ID: ")]
+        if upgrade:
+            assert prior_id.encode() not in out + err
+            if early:
+                assert b"UPGRADE" not in err and not list((base / "build").iterdir())
+                assert b"previous private development build" in err or b"Keychain access differs" in err
+            if success or name in ("upgrade-phone", "upgrade-swap"):
+                assert (base / "prior-checks").read_text().splitlines() == ["--verify","--display","--verify"] * 2
+            if name in ("upgrade-install", "upgrade-new-id"):
+                assert b"installation cancelled" in err
         if name in ["chain-initial-lock", "chain-relock", "chain-unknown"]:
             assert not (base / "build" / "candidate.ipa").exists()
             message = b"cannot verify selected" if name == "chain-unknown" else b"signing keychain is locked"
@@ -723,6 +790,9 @@ if __name__ == "__main__":
             "wrong-receipt",
             "broken-receipt",
             "failed-exit",
+            *UPGRADE_BLOCKED,
+            "upgrade-ok", "upgrade-apns", "upgrade-install", "upgrade-new-id",
+            "upgrade-changed", "upgrade-phone", "upgrade-swap",
         ]
         for case in cases:
             check(exe, tools, tmp, case, seen)

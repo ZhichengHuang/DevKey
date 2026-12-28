@@ -61,6 +61,9 @@ fn ios_install_rejects_external_inputs_and_noninteractive_use_before_building() 
         &["ios-install"][..],
         &["ios-install", "private-test.ipa"],
         &["ios-install", "--yes"],
+        &["ios-upgrade"],
+        &["ios-upgrade", "private-test"],
+        &["ios-upgrade", "private-test", "--yes"],
     ] {
         let out = Command::new(exe)
             .args(args)
@@ -73,6 +76,7 @@ fn ios_install_rejects_external_inputs_and_noninteractive_use_before_building() 
         assert!(!error.contains("private-test"));
         assert!(
             error.contains("unexpected arguments")
+                || error.contains("previous development build directory")
                 || error.contains("interactive Mac terminal")
                 || error.contains("require a Mac")
         );

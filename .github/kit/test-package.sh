@@ -87,6 +87,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'Verified eight isolated identity waits with blocked interaction, cancellation, EOF, relock and file replacement.' "$work/ios-install.log"
   grep -Fxq 'Verified 16 isolated signing visibility cases without codesign.' "$work/ios-install.log"
   grep -Fxq 'Verified 33 combined CLI and MCP diagnostics under a simulated lock without signing.' "$work/ios-install.log"
+  for check in upgrade-team upgrade-prefix upgrade-extra upgrade-group upgrade-release upgrade-signature \
+      upgrade-bundle upgrade-no-id upgrade-access upgrade-link upgrade-push upgrade-ok upgrade-apns \
+      upgrade-install upgrade-new-id upgrade-changed upgrade-phone upgrade-swap; do
+    grep -Fxq "$check passed" "$work/ios-install.log"
+  done
   for check in chain-ok chain-query-lock chain-slow-profile chain-slow-identity \
       chain-blocked chain-cancelled chain-failed-lock chain-large-diagnostic chain-diagnostic-path \
       chain-screen-cycle chain-screen-switch chain-screen-busy chain-screen-timeout chain-screen-ok \

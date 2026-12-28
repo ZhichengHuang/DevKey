@@ -77,13 +77,34 @@ fn only_development_team_and_explicit_phone_are_eligible() {
 fn install_never_runs_on_cancel_expiry_or_changed_selection() {
     let now = Instant::now();
     for answer in ["", "install\n", "INSTALL", "INSTALL \n", "YES\n"] {
-        assert!(perform(answer.as_bytes(), now, || panic!(), || panic!(), BUNDLE).is_err());
+        assert!(
+            perform(
+                "INSTALL",
+                answer.as_bytes(),
+                now,
+                || panic!(),
+                || panic!(),
+                BUNDLE
+            )
+            .is_err()
+        );
     }
     if let Some(start) = now.checked_sub(Duration::from_secs(121)) {
-        assert!(perform(&b"INSTALL\n"[..], start, || panic!(), || panic!(), BUNDLE).is_err());
+        assert!(
+            perform(
+                "INSTALL",
+                &b"INSTALL\n"[..],
+                start,
+                || panic!(),
+                || panic!(),
+                BUNDLE
+            )
+            .is_err()
+        );
     }
     assert!(
         perform(
+            "INSTALL",
             &b"INSTALL\n"[..],
             now,
             || bail!(CHANGED),
@@ -100,6 +121,7 @@ fn install_needs_one_exact_receipt_and_does_not_retry_or_echo_failures() {
     let success = reply(json!({"installedApplications":[app]}));
     let mut calls = 0;
     perform(
+        "INSTALL",
         &b"INSTALL\n"[..],
         Instant::now(),
         || Ok(()),
@@ -126,6 +148,7 @@ fn install_needs_one_exact_receipt_and_does_not_retry_or_echo_failures() {
     ] {
         let mut tries = 0;
         let err = perform(
+            "INSTALL",
             &b"INSTALL\n"[..],
             Instant::now(),
             || Ok(()),

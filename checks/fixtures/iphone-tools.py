@@ -118,7 +118,20 @@ elif exe == "lipo":
         if case == "prebuild-bad-arch":
             sys.exit(1)
 elif exe == "codesign":
-    if args[0] == "--force":
+    if args[-1] == str(base / "previous/verify/Payload/DevKey.app"):
+        assert not any(k.startswith("DEVKEY_") for k in os.environ)
+        assert sys.stdin.buffer.read(1) == b""
+        if args[0] == "--verify":
+            assert args[:-1] == ["--verify", "--deep", "--strict",
+                f'-R=anchor apple generic and identifier "{bundle}" and certificate leaf[subject.OU] = "TEAM000001"']
+            if case == "upgrade-signature":
+                sys.exit("PRIVATE_TEST_signature")
+        else:
+            assert args[:-1] == ["--display", "--entitlements", "-", "--xml"]
+            sys.stdout.buffer.write((base / "previous/rights").read_bytes())
+        with (base / "prior-checks").open("a") as log:
+            print(args[0], file=log)
+    elif args[0] == "--force":
         assert args[:3] == ["--force", "--sign", hashlib.sha1(leaf).hexdigest().upper()]
         assert args[3:-2] == (["--keychain", str(chain)] if selected else []) + [
             "--generate-entitlement-der", "--entitlements"
@@ -202,7 +215,7 @@ elif exe == "xcrun":
             deviceProperties=dict(name="PRIVATE_TEST_PHONE"),
             connectionProperties=dict(pairingState="paired"),
         )
-        if after and case == "replaced":
+        if after and case in ["replaced", "upgrade-phone"]:
             phone["identifier"] = "01020304-df01-4e17-94e3-000123456780"
         result = dict(
             devices=(

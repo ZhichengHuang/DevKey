@@ -1,5 +1,6 @@
 //! Explicit, single-device development install. Never accept an external
 //! artifact or select a default device. Keep CoreDevice reports off stdout.
+mod upgrade;
 use super::*;
 use crate::preflight;
 use serde::Deserialize;
@@ -19,7 +20,7 @@ const UNCERTAIN: &str = "Install could not be confirmed. Compare the development
 pub(crate) fn ready() -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stderr().is_terminal(),
-        "ios-install requires an interactive Mac terminal"
+        "iPhone installation requires an interactive Mac terminal"
     );
     let uid = output(Command::new("/usr/bin/id").arg("-u"))?;
     ensure!(
@@ -44,7 +45,7 @@ fn target(device: &Device) -> Result<&str> {
                 .team
                 .as_deref()
                 .is_some_and(distribution::valid_team),
-        "ios-install requires a development profile and explicit team"
+        "iPhone installation requires a development profile and explicit team"
     );
     device
         .settings
@@ -226,6 +227,7 @@ fn install_command(id: &str, app: &Path) -> Command {
 }
 
 fn perform(
+    expected: &str,
     input: impl BufRead,
     start: Instant,
     recheck: impl FnOnce() -> Result<()>,
@@ -233,10 +235,12 @@ fn perform(
     bundle: &str,
 ) -> Result<()> {
     let mut answer = String::new();
-    input.take(16).read_line(&mut answer)?;
+    input.take(64).read_line(&mut answer)?;
+    let line = answer
+        .strip_suffix('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
     ensure!(
-        matches!(answer.as_str(), "INSTALL\n" | "INSTALL\r\n")
-            && start.elapsed() < Duration::from_secs(120),
+        line == Some(expected) && start.elapsed() < Duration::from_secs(120),
         "installation cancelled"
     );
     recheck()?;
@@ -249,24 +253,42 @@ fn perform(
     Ok(())
 }
 
-pub(crate) fn build_and_install(root: &Path, dir: &Path, device: Device) -> Result<()> {
+pub(crate) fn build_and_install(
+    root: &Path,
+    dir: &Path,
+    device: Device,
+    prior: Option<&Path>,
+) -> Result<()> {
     let udid = target(&device)?;
+    let previous = prior.map(|p| upgrade::read(p, &device)).transpose()?;
     let selected = resolve(dir, udid)?;
     let build_id = package(root, dir, Some(&device))?.context(CHANGED)?;
     let app = dir.join("verify/Payload/DevKey.app");
     let verified = hash(&app)?;
     let bundle = &device.settings.id;
-    eprintln!(
-        "将安装或更新 {bundle}，设备标识末六位 {}。现有应用可能被替换。请在 Xcode 核对目标，120 秒内输入 INSTALL 确认。",
-        &udid[udid.len() - 6..]
-    );
+    let suffix = &udid[udid.len() - 6..];
+    let expected = if let Some(old) = &previous {
+        ensure!(old.marker != build_id, CHANGED);
+        eprintln!(
+            "将升级 {bundle}，设备标识末六位 {suffix}。请在 Xcode 核对目标。120 秒内输入 UPGRADE、一个空格和手机当前显示的完整旧开发包编号（含连字符）。"
+        );
+        format!("UPGRADE {}", old.marker)
+    } else {
+        eprintln!(
+            "将安装 {bundle}，设备标识末六位 {suffix}。可能覆盖原应用，已有配对请取消并改用 ios-upgrade。请在 Xcode 核对目标，120 秒内输入 INSTALL 确认。"
+        );
+        "INSTALL".into()
+    };
     io::stderr().flush()?;
     perform(
+        &expected,
         io::stdin().lock(),
         Instant::now(),
         || {
             ensure!(
-                Device::load(root)? == device && resolve(dir, udid)? == selected,
+                Device::load(root)? == device
+                    && prior.map(|p| upgrade::read(p, &device)).transpose()? == previous
+                    && resolve(dir, udid)? == selected,
                 CHANGED
             );
             ensure!(

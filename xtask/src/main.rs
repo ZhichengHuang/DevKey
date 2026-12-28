@@ -1,4 +1,4 @@
-//! Apple builds. Only mac-notarize submits to Apple. Only ios-install writes to a phone. No key export or root operations.
+//! Apple builds. Only mac-notarize submits to Apple. Only ios-install and ios-upgrade write to a phone. No key export or root operations.
 #[allow(dead_code)]
 #[path = "../../devkey/src/clock.rs"]
 mod clock;
@@ -230,6 +230,10 @@ fn main() -> Result<()> {
         | "ios-check"
         | "ios-install"
         | "ios-simulator" => None,
+        "ios-upgrade" => Some(PathBuf::from(
+            args.next()
+                .context("provide the private previous development build directory")?,
+        )),
         "mac-preview-check"
         | "mac-candidate-check"
         | "mac-verify"
@@ -239,7 +243,7 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
+            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-upgrade PREVIOUS_BUILD_DIR, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
     ensure!(args.next().is_none(), "unexpected arguments");
@@ -294,14 +298,14 @@ fn main() -> Result<()> {
                 println!("{mode} passed for {}", app.display());
                 return Ok(());
             }
-            "mac-notarize" | "mac-finalize" => (),
+            "mac-notarize" | "mac-finalize" | "ios-upgrade" => (),
             _ => unreachable!(),
         }
     }
-    if mode == "ios-install" {
+    if matches!(mode, "ios-install" | "ios-upgrade") {
         ios::install::ready()?;
     }
-    let device = matches!(mode, "ios" | "ios-check" | "ios-install")
+    let device = matches!(mode, "ios" | "ios-check" | "ios-install" | "ios-upgrade")
         .then(|| ios::Device::check(&root))
         .transpose()?;
     if mode == "ios-check" {
@@ -321,10 +325,11 @@ fn main() -> Result<()> {
         "mac-notarize" | "mac-finalize" => {
             distribution::finalize(input.as_deref().unwrap(), &dir, mode == "mac-notarize")
         }
-        "ios-install" => ios::install::build_and_install(
+        "ios-install" | "ios-upgrade" => ios::install::build_and_install(
             &root,
             &dir,
             device.context("missing development signing")?,
+            input.as_deref(),
         ),
         _ => ios::package(&root, &dir, device.as_ref()).map(|_| ()),
     }
