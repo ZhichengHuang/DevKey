@@ -113,7 +113,12 @@ round=${1:?需要本轮 roundCheck}
 3. 若还有下一轮，调用 mac_restore_network，参数仍为 `{"id":"原申请编号","callId":"cycle-1"}`。只有本连接的当前轮次可以恢复。确认 restored、confirmedBeforeRestore 和 auditRecorded 都为 true。重新读取当前任务，按下方步骤核对本轮恢复回执及初始设置。此时可以验证恢复后的连接行为。
 4. 下一轮沿用 id，使用新编号 cycle-2，单独核对该步骤的 expectedRemaining 为 2。原样重试只返回已有的执行回执，旧恢复请求无法关闭新一轮。结束测试时直接用原申请编号调用 mac_finish，服务会尝试恢复并结束整项授权。不要为了用满次数而继续执行。两轮之间同样可以在手机撤销，撤销会取消全部剩余次数。
 
-轮次之间恢复时，服务先恢复设置，再记录 network_restored 和本次申请的 round_restored。两条记录都写入成功才允许继续使用剩余授权。若任意一条写入失败，即使设置已恢复，auditRecorded 仍为 false，剩余次数为零。授权终止后不要通过重试继续启用。若看到 round_invalidated，检查原设置或恢复审计是否异常。恢复失败时优先处理 recoveryRequired。
+轮次间的恢复回执会分别回答两个问题。
+
+- `restored=true` 表示已核实初始设置并完成清理。用户或其他程序手动恢复时，也可能收到此结果。
+- 继续使用剩余次数还要求 `confirmedBeforeRestore=true`。DevKey 必须在恢复命令前仍读到本轮测试设置，使用本轮的恢复记录执行命令，并在清理时核对原样保留的验证标记。如果恢复前已是初始设置，或发现记录丢失、已被使用、标记内容改变，即使清理成功也会返回 `confirmedBeforeRestore=false`，剩余次数归零。读数相同仍无法排除两次检查之间的短暂变化。
+
+服务会记录清理结果 network_restored 和本次申请的 round_restored 或 round_invalidated。只有 round_restored 且两条记录均写入成功才可继续使用有效授权。若任意一条写入失败，即使设置已恢复，auditRecorded 仍为 false，剩余次数为零。若看到 round_invalidated，检查原设置和审计记录，不要重试启用。恢复失败时优先处理 recoveryRequired。
 
 ### 核对轮次间的恢复
 

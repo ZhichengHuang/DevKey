@@ -327,9 +327,12 @@ fn read_journal(dir: &Path) -> Result<Option<Journal>> {
     let Some(bytes) = read_bytes(dir)? else {
         return Ok(None);
     };
-    let record: Journal = serde_json::from_slice(&bytes)?;
+    Ok(Some(decode_journal(&bytes)?))
+}
+fn decode_journal(bytes: &[u8]) -> Result<Journal> {
+    let record: Journal = serde_json::from_slice(bytes)?;
     ensure!(record.target().valid(), "invalid recovery journal");
-    Ok(Some(record))
+    Ok(record)
 }
 
 // The exclusive service lock serializes journal writers. Publish only
@@ -432,6 +435,14 @@ impl Pending {
     }
 }
 
+// A verified baseline is enough to finish cleanup. Only a tracked undo
+// can also support the next round of an existing approval.
+pub(crate) enum Restoration {
+    VerifiedOnly,
+    TrackedUndo,
+    UntrackedUndo,
+}
+
 pub struct Controller {
     dir: PathBuf,
     driver: Box<dyn Platform>,
@@ -462,8 +473,8 @@ impl Controller {
         if let Some(target) = controller.pending() {
             let operation = target.operation();
             let event = match controller.restore_pending() {
-                Ok(true) => "network_restored",
-                Ok(false) => "network_baseline_confirmed",
+                Ok(Restoration::VerifiedOnly) => "network_baseline_confirmed",
+                Ok(Restoration::TrackedUndo | Restoration::UntrackedUndo) => "network_restored",
                 Err(_) => "recovery_required",
             };
             controller.startup = Some(StartupRecovery { operation, event });
@@ -610,9 +621,11 @@ impl Controller {
         ensure!(self.confirm_applied(target), "activation not verified");
         Ok(())
     }
-    fn clear(&mut self) -> Result<()> {
+    fn clear(&mut self) -> Result<Option<Vec<u8>>> {
         let path = self.dir.join(JOURNAL);
-        if let Some(disk) = read_journal(&self.dir)? {
+        let removed = read_bytes(&self.dir)?;
+        if let Some(bytes) = &removed {
+            let disk = decode_journal(bytes)?;
             ensure!(
                 Some(disk.target()) == self.pending()
                     && matches!(disk, Journal::Verify { .. }) == self.verification_only(),
@@ -622,22 +635,20 @@ impl Controller {
         }
         File::open(&self.dir)?.sync_all()?;
         self.pending = None;
-        Ok(())
+        Ok(removed)
     }
     pub fn restore(&mut self) -> Result<()> {
         self.restore_pending().map(|_| ())
     }
-    // True only when the setter ran, the baseline was confirmed and the
-    // recovery record was cleared. Failure at any stage stays unconfirmed.
-    fn restore_pending(&mut self) -> Result<bool> {
+    pub(crate) fn restore_pending(&mut self) -> Result<Restoration> {
         let Some(pending) = self.pending.as_mut() else {
-            return Ok(false);
+            return Ok(Restoration::VerifiedOnly);
         };
         if pending.phase == Phase::Preparing {
             // Publication, sync or the last approval check failed. Only
             // clean up our journal, never change someone else's setting.
             self.clear()?;
-            return Ok(false);
+            return Ok(Restoration::VerifiedOnly);
         }
         let target = &pending.target;
         let verifying = matches!(pending.phase, Phase::Verify { .. });
@@ -664,9 +675,9 @@ impl Controller {
         if changed {
             let current = read_bytes(&self.dir)?;
             ensure!(
-                match permit {
-                    Undo::Published(bytes) => current == Some(bytes),
-                    Undo::Lost(before) => current == before,
+                match &permit {
+                    Undo::Published(bytes) => current.as_ref() == Some(bytes),
+                    Undo::Lost(before) => &current == before,
                     Undo::AlreadyConsumed => false,
                 },
                 "journal changed"
@@ -675,8 +686,12 @@ impl Controller {
             self.driver.wait_for_change(target, false)?;
         }
         ensure!(!self.driver.active(target)?, "restoration not verified");
-        self.clear()?;
-        Ok(changed)
+        let removed = self.clear()?;
+        Ok(match permit {
+            _ if !changed => Restoration::VerifiedOnly,
+            Undo::Published(bytes) if removed.as_ref() == Some(&bytes) => Restoration::TrackedUndo,
+            _ => Restoration::UntrackedUndo,
+        })
     }
 }
 

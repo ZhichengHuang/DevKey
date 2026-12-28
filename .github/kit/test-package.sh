@@ -769,6 +769,7 @@ PYTHON
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   for check in interrupted_network_recovery \
+      round_restore_never_rearms_after_external_cleanup_or_lost_marker \
       observed_baseline_prevents_disabling_a_later_external_activation \
       observed_baseline_survives_marker_failure_before_cleanup_and_repair \
       failed_marker_validation_blocks_undo_even_after_permission_repair \

@@ -181,6 +181,12 @@ pub trait Handler: Send {
     fn record(&mut self, at: u64, id: &str, event: &str) -> Result<()>;
     fn restart(&mut self) -> Result<()>;
 }
+#[derive(Default)]
+struct Cleanup {
+    logged: bool,
+    tracked_undo: bool,
+}
+
 pub struct Manager<H> {
     pub config: Config,
     handler: H,
@@ -271,15 +277,14 @@ impl<H: Handler> Manager<H> {
         self.network.as_ref().and_then(|n| n.pending()).is_some()
             && !self.grants.values().any(|g| g.state == "applied")
     }
-    // True only for a completed and audited restoration. Ordinary cleanup
-    // never depends on audit availability, but reusing authority does.
-    fn restore_if_idle(&mut self) -> bool {
+    fn restore_if_idle(&mut self) -> Cleanup {
         if !self.recovery_required() {
-            return false;
+            return Cleanup::default();
         }
         let network = self.network.as_mut().unwrap();
         let attempted = network.activation_attempted();
-        let ok = network.restore().is_ok();
+        let outcome = network.restore_pending();
+        let ok = outcome.is_ok();
         let logged = self.handler.record(
             now(),
             "-",
@@ -321,7 +326,10 @@ impl<H: Handler> Manager<H> {
                 }
             }
         }
-        ok && logged.is_ok()
+        Cleanup {
+            logged: ok && logged.is_ok(),
+            tracked_undo: matches!(outcome, Ok(network::Restoration::TrackedUndo)),
+        }
     }
     pub fn tick(&mut self, at: u64) {
         self.expire_alerts(at);
@@ -403,8 +411,7 @@ impl<H: Handler> Manager<H> {
             }
         });
         if !self.stopped && self.recovery_required() {
-            let restored_and_logged = self.restore_if_idle();
-            recorded &= restored_and_logged;
+            recorded &= self.restore_if_idle().logged;
         }
         recorded
     }
@@ -490,7 +497,7 @@ impl<H: Handler> Manager<H> {
         let logged = self.handler.record(at, id, "local_revoke").is_ok();
         // Never skip recovery when the revocation log fails. Do not touch
         // another session's network test when retiring a different grant.
-        let restored_and_logged = applied && self.restore_if_idle();
+        let restored_and_logged = applied && self.restore_if_idle().logged;
         let required = self.recovery_required();
         let receipt = json!({"id":id, "checkCode":code, "preview":preview,
             "stateBeforeRevoke":previous, "state":"revoked", "replayed":false,
@@ -1004,14 +1011,17 @@ impl<H: Handler> Manager<H> {
         g.close("spent");
         // Cleanup must still run when the audit disk fills or a setting
         // changes. A conflict latches the same stop as expiry or revoke.
-        let recovery_logged = self.restore_if_idle();
+        let cleanup = self.restore_if_idle();
+        // A baseline observed during cleanup or a missing verification marker
+        // invalidates the earlier observation even if recovery succeeded.
+        let confirmed = confirmed && cleanup.tracked_undo;
         ensure!(!self.recovery_required(), "network recovery required");
         let round_logged = self
             .handler
             .record(
                 at,
                 id,
-                if confirmed && recovery_logged {
+                if confirmed && cleanup.logged {
                     "round_restored"
                 } else {
                     "round_invalidated"
@@ -1019,7 +1029,7 @@ impl<H: Handler> Manager<H> {
             )
             .is_ok();
         let g = self.grants.get_mut(id).unwrap();
-        let recorded = recovery_logged && round_logged;
+        let recorded = cleanup.logged && round_logged;
         if recorded && confirmed && remaining > 0 {
             g.remaining = remaining;
             g.state = "active";

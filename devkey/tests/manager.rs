@@ -2606,9 +2606,12 @@ fn grant_verification_fails_closed_on_loss_of_permission() {
 }
 
 fn round_task(dir: &Temp, d: &Driver, handler: Fake) -> (Manager<Fake>, Scope, u64) {
+    round_grant(controller(dir, d), handler)
+}
+fn round_grant(network: Controller, handler: Fake) -> (Manager<Fake>, Scope, u64) {
     let mut m = Manager::new(config(), handler, false)
         .unwrap()
-        .with_network(controller(dir, d));
+        .with_network(network);
     let t = now();
     let args = json!({"operation":"network.dns","reason":"repeat test"});
     let proposal = m.local("a", "mac_request_network", args, t).unwrap();
@@ -3059,6 +3062,108 @@ fn network_rounds_end_on_loss_of_authority_or_recovery_evidence() {
                 .is_err(),
             "{reason}"
         );
+    }
+}
+
+#[test]
+fn round_restore_never_rearms_after_external_cleanup_or_lost_marker() {
+    struct Interruption {
+        fault: &'static str,
+        path: PathBuf,
+        restoring: bool,
+        on: bool,
+        undos: Arc<AtomicUsize>,
+    }
+    impl Platform for Interruption {
+        fn active_for_restore(&mut self, _: &Network) -> anyhow::Result<bool> {
+            self.restoring = true;
+            match self.fault {
+                "manual" => self.on = false,
+                "lost-undo" => fs::remove_file(&self.path)?,
+                "consumed" => {
+                    fs::write(
+                        &self.path,
+                        json!({"verifyOnly":{"kind":"dns","service":"Wi-Fi"}}).to_string(),
+                    )?;
+                    self.on = false;
+                }
+                _ => (),
+            }
+            Ok(self.on)
+        }
+        fn active(&mut self, _: &Network) -> anyhow::Result<bool> {
+            if self.restoring && self.fault == "manual-after-sync" {
+                self.on = false;
+            }
+            Ok(self.on)
+        }
+        fn set(&mut self, _: &Network, on: bool) -> anyhow::Result<()> {
+            if !on {
+                self.undos.fetch_add(1, Ordering::SeqCst);
+                match self.fault {
+                    "lost-marker" => fs::remove_file(&self.path)?,
+                    "rewritten-marker" => {
+                        // Same target, but no longer the bytes we published.
+                        let mut bytes = fs::read(&self.path)?;
+                        bytes.push(b' ');
+                        fs::write(&self.path, bytes)?;
+                    }
+                    _ => (),
+                }
+            }
+            self.on = on;
+            Ok(())
+        }
+    }
+    for fault in [
+        "manual",
+        "manual-after-sync",
+        "consumed",
+        "lost-undo",
+        "lost-marker",
+        "rewritten-marker",
+    ] {
+        let dir = Temp::new();
+        let path = dir.0.join("pending-network.json");
+        let undos = Arc::new(AtomicUsize::new(0));
+        let driver = Interruption {
+            fault,
+            path: path.clone(),
+            restoring: false,
+            on: false,
+            undos: undos.clone(),
+        };
+        let network = Controller::recover(&dir.0, Box::new(driver))
+            .unwrap()
+            .configure(vec![Network::Dns {
+                service: "Wi-Fi".into(),
+            }])
+            .unwrap();
+        let (mut m, s, t) = round_grant(network, Fake::default());
+        let args = |call| json!({"id":s.id,"callId":call});
+        m.local("a", "mac_perform", args("first"), t).unwrap();
+        let r = m
+            .local("a", "mac_restore_network", args("first"), t)
+            .unwrap();
+        assert_eq!(r["restored"], true, "{fault}");
+        assert_eq!(r["auditRecorded"], true, "{fault}");
+        assert_eq!(r["remaining"], 0, "{fault}");
+        assert_eq!(r["state"], "spent", "{fault}");
+        assert_eq!(r["confirmedBeforeRestore"], false, "{fault}");
+        assert!(
+            m.local("a", "mac_perform", args("second"), t).is_err(),
+            "{fault}"
+        );
+        assert_eq!(
+            undos.load(Ordering::SeqCst),
+            usize::from(matches!(
+                fault,
+                "lost-undo" | "lost-marker" | "rewritten-marker"
+            )),
+            "{fault}"
+        );
+        assert!(!path.exists(), "{fault}");
+        assert_eq!(m.snapshot()["recoveryRequired"], false, "{fault}");
     }
 }
 
