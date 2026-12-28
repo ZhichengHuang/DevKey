@@ -6,7 +6,7 @@ use serde_json::json;
 use std::io::IsTerminal;
 mod workers;
 
-const USAGE: &str = "Expected [--github OWNER/REPO | --github-origin] [--github-source ENV] [--worker NAME] [--worker-env ENV NAME]... Check the repository and a single matching root Wrangler configuration.";
+const USAGE: &str = "Expected [--github OWNER/REPO | --github-origin] [--github-source ENV] [--worker NAME] [--worker-env ENV NAME | --worker-env-at DIR ENV NAME]... Check the repository and one matching Wrangler configuration per selected directory.";
 
 // Accept a single credential-free URL from a trusted operator. Do not run
 // git or load config, includes, helpers or URL rewrites from a scanned tree.

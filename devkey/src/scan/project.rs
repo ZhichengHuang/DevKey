@@ -112,13 +112,11 @@ impl Project {
             self.dependencies(&v)?;
         } else if name.starts_with("wrangler.") {
             self.wrangler_files += 1;
-            self.wrangler(name, text, prefix.is_empty())?;
+            self.wrangler(name, text, prefix)?;
         } else {
             let (rows, keys) = parse(&buf.bytes).ok().context(INVALID)?;
             if let Some(fields) = self.draft_fields.as_mut() {
-                if prefix.is_empty() {
-                    self.targets.workers.record(name, &keys);
-                }
+                self.targets.workers.record(prefix, name, &keys);
                 fields.extend(keys.into_keys().map(str::to_owned));
             }
             self.rows += rows.len();

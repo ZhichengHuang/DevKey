@@ -852,6 +852,8 @@ PYTHON
       github_source_scopes_audit_status_and_rotation_with_stable_positions \
       git_draft_named_workers_match_exact_files_and_keep_manual_aliases \
       git_draft_named_workers_never_fall_back_or_publish_a_partial_match \
+      git_draft_worker_subprojects_need_their_own_config_and_exact_file \
+      git_draft_worker_subprojects_reject_ambiguous_services_and_shared_sources \
       worker_environment_pins_scope_review_status_and_rotation \
       git_draft_origin_is_bounded_credential_free_and_never_disclosed; do
     grep -Fxq "test $check ... ok" "$work/tests.log"

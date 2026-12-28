@@ -1064,3 +1064,132 @@ fn git_draft_github_source_refuses_retargeting_and_unreviewed_names() {
     );
     assert_eq!(fs::read_to_string(active).unwrap(), config.to_string());
 }
+
+const NESTED_ARGS: &[&str] = &[
+    "--project",
+    "--draft",
+    "demo",
+    "--worker-env-at",
+    "child",
+    "production",
+    "child-production",
+];
+
+#[test]
+fn git_draft_worker_subprojects_need_their_own_config_and_exact_file() {
+    let p = target_project();
+    let config = p.0.join("child/wrangler.toml");
+    let correct = "name='child'\n[env.production]\n";
+    fs::write(&config, correct).unwrap();
+    let draft = p.0.join("shipkey.draft.json");
+    let vars = p.0.join("child/.dev.vars.production");
+    for decoy in [
+        ".dev.vars.production",
+        "child/.dev.vars.prod",
+        "child/.dev.vars.production.local",
+        "child/.dev.vars.production.example",
+        "child/.env.production",
+    ] {
+        fs::write(p.0.join(decoy), "DECOY_CANARY=\n").unwrap();
+    }
+    p.fail(NESTED_ARGS);
+    fs::write(&vars, "ONLY_CANARY=private-value\n").unwrap();
+    for text in [
+        "name='child'",
+        "name='other'\n[env.production]",
+        "name='child'\n[env.production.vars]\nONLY_CANARY='no'",
+        "name='child'\n[env.production.secrets]\nrequired=['UNRELATED']",
+    ] {
+        fs::write(&config, text).unwrap();
+        p.fail(NESTED_ARGS);
+    }
+    fs::write(&config, correct).unwrap();
+    let extra = p.0.join("child/wrangler.json");
+    fs::write(&extra, r#"{"name":"child","env":{"production":{}}}"#).unwrap();
+    p.fail(NESTED_ARGS);
+    fs::remove_file(&config).unwrap();
+    fs::write(
+        &extra,
+        r#"{"name":"other","name":"child","env":{"production":{}}}"#,
+    )
+    .unwrap();
+    p.fail(NESTED_ARGS);
+    fs::write(&extra, r#"{"name":"child","env":{"production":{}}}"#).unwrap();
+    symlink("child", p.0.join("alias")).unwrap();
+    for invalid in [
+        "",
+        ".",
+        "..",
+        "./child",
+        "child/.",
+        "/child",
+        "child/",
+        "dir/../child",
+        "nested//child",
+        ".hidden",
+        "node_modules",
+        "alias",
+        "CHILD",
+        "child\\other",
+        "CANARY",
+    ] {
+        let mut args = NESTED_ARGS.to_vec();
+        args[4] = invalid;
+        p.fail(&args);
+    }
+    assert!(!draft.exists());
+    let output = p.run(NESTED_ARGS);
+    assert!(output.status.success(), "{output:?}");
+    let data = fs::read_to_string(&draft).unwrap();
+    let value: Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(
+        value["targets"]["cloudflare"],
+        json!({"child-production":["ONLY_CANARY"]})
+    );
+    for private in ["child", "production", "CANARY", "private-value"] {
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(private));
+    }
+    assert!(!data.contains("private-value"));
+}
+
+#[test]
+fn git_draft_worker_subprojects_reject_ambiguous_services_and_shared_sources() {
+    let p = target_project();
+    let config = p.0.join("child/wrangler.toml");
+    let correct = "name='child'\n[env.production]\n";
+    fs::write(&config, correct).unwrap();
+    let vars = p.0.join("child/.dev.vars.production");
+    fs::write(&vars, "PROD_CANARY=\n").unwrap();
+    let args = [NESTED_ARGS, &["--worker-env", "prod", "another"]].concat();
+    // prod and production select the same vault environment.
+    p.fail(&args);
+    fs::write(&vars, "CHILD_CANARY=\n").unwrap();
+    fs::write(&config, format!("{correct}[env.preview]\nname='another'")).unwrap();
+    p.fail(&args);
+    fs::write(&config, correct).unwrap();
+    for suffix in [
+        &["--worker-env", "prod", "child-production"][..],
+        &["--worker-env-at", "child", "prod", "child-prod"],
+        &["--worker-env-at", "missing", "prod", "missing-prod"],
+    ] {
+        p.fail(&[NESTED_ARGS, suffix].concat())
+    }
+    let active = p.0.join("shipkey.json");
+    let mut old = json!({"project":"demo","vault":"demo","providers":{"Service":{"fields":["FIRST","SECOND"]}},
+        "targets":{"cloudflare":{"another":{"PROD_CANARY":"FIRST"},"child-production":{"CHILD_CANARY":"op://demo/Service/demo-prod/FIRST"}}}});
+    fs::write(&active, old.to_string()).unwrap();
+    p.fail(&args);
+    let draft = p.0.join("shipkey.draft.json");
+    assert!(!draft.exists());
+    old["targets"]["cloudflare"]["child-production"]["CHILD_CANARY"] = json!("SECOND");
+    fs::write(&active, old.to_string()).unwrap();
+    let output = p.run(&args);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(active).unwrap(), old.to_string());
+    let data: Value = serde_json::from_slice(&fs::read(&draft).unwrap()).unwrap();
+    assert_eq!(data["targets"], old["targets"]);
+    assert_eq!(
+        data["devkeyWorkerEnvironments"],
+        json!({"child-production":"prod","another":"prod"})
+    );
+}

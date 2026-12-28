@@ -86,6 +86,81 @@ def check(helper, root, fmt, override, package):
             run("vault", "target", source, "cloudflare", worker["name"], success=source == SCOPES[env])
 
 
+def subprojects(helper, root, override, package):
+    # Deliberately reverse traversal order and use a parent and a child
+    # config. The developer's real projects and account are never opened.
+    (root / "package.json").write_text("{}")
+    (root / ".dev.vars.production").write_text("DECOY=hidden-value\n")
+    args = ["scan", "--project", "--draft", "sample"]
+    expected, pins, counts = {}, {}, []
+    for i, (folder, fmt) in enumerate([
+        ("apps/site/api", "toml"), ("apps/site", "jsonc"), ("apps/other", "json")
+    ]):
+        path = root / folder
+        path.mkdir(parents=True, exist_ok=True)
+        service = f"private-{i}"
+        config = {"name": service, "env": {}}
+        lines = [f'name = "{service}"']
+        workers = {}
+        for env, source in (("production", "prod"), ("development", "dev")):
+            dest = f"custom-{i}-{env}" if override else f"{service}-{env}"
+            fields = [f"PRIVATE_{i}_{j}" for j in range(i + 1)]
+            section = {"secrets": {"required": fields}}
+            lines.append(f"[env.{env}]")
+            if override:
+                section["name"] = dest
+                lines.append(f'name = "{dest}"')
+            lines.append("secrets.required = " + json.dumps(fields))
+            config["env"][env] = section
+            workers[env] = dict(name=dest, required=fields)
+            (path / (".dev.vars." + env)).write_text("".join(
+                f"{k}=hidden-value\n" for k in fields))
+            args.extend(["--worker-env-at", folder, env, dest])
+            expected[dest] = fields
+            pins[dest] = source
+            counts.append(len(fields))
+        target = path / ("wrangler." + fmt)
+        if fmt == "toml":
+            target.write_text("\n".join(lines) + "\n")
+        else:
+            target.write_text(("// fixture\n" if fmt == "jsonc" else "") + json.dumps(config))
+        if package:
+            result = subprocess.run(
+                [Path(shutil.which("node")).resolve(strict=True), "-e", ORACLE, package, target, *workers],
+                env={"HOME": str(root), "WRANGLER_SEND_METRICS": "false"},
+                cwd=path, capture_output=True, stdin=subprocess.DEVNULL, timeout=30, check=True)
+            assert json.loads(result.stdout) == workers
+    draft = root / "shipkey.draft.json"
+    active = root / "shipkey.json"
+    for initial in (True, False):
+        result = subprocess.run([helper, *args], env={}, cwd=root, timeout=15,
+                                stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        assert not result.stderr
+        assert not any(term in result.stdout for term in
+                       [b"apps", b"private-", b"custom-", b"PRIVATE_", b"hidden-value"])
+        report = json.loads(result.stdout)["targetReview"]["workerEnvironments"]
+        assert [r["detected"] for r in report] == counts
+        assert [r["added"] for r in report] == (counts if initial else [0] * len(counts))
+        raw = draft.read_bytes()
+        assert b"hidden-value" not in raw and b"apps/" not in raw
+        data = json.loads(raw)
+        assert data["targets"] == {"cloudflare": expected}
+        assert data["devkeyWorkerEnvironments"] == pins
+        if initial:
+            assert not active.exists()
+            draft.rename(active)
+        else:
+            assert active.read_bytes() == raw
+    for dest, source in pins.items():
+        for env in SCOPES.values():
+            result = subprocess.run([helper, "vault", "target", env, "cloudflare", dest],
+                                    env={}, cwd=root, timeout=15, stdin=subprocess.DEVNULL,
+                                    capture_output=True)
+            assert (result.returncode == 0) == (source == env)
+            assert not any(word in result.stdout + result.stderr for word in
+                           [b"hidden-value", b"PRIVATE_", dest.encode()])
+
+
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) not in (2, 3):
         sys.exit("python3 -I checks/worker-environments.py DEVKEY [WRANGLER_PACKAGE_DIRECTORY]")
@@ -100,4 +175,9 @@ if __name__ == "__main__":
             with TemporaryDirectory() as path:
                 check(binary, Path(path), fmt, override, package)
     print("Verified 18 named Worker mappings and 54 source checks against",
+          "Wrangler 4.173.1" if package else "fixed fixtures")
+    for override in (True, False):
+        with TemporaryDirectory() as path:
+            subprojects(binary, Path(path), override, package)
+    print("Verified 12 subproject mappings and 36 source checks against",
           "Wrangler 4.173.1" if package else "fixed fixtures")

@@ -5,6 +5,8 @@ use super::*;
 const LIMIT_WORKERS: usize = 8;
 
 struct Worker {
+    // An exact traversal prefix only. Never open an operator-supplied path.
+    prefix: String,
     name: String,
     environment: Option<String>,
     fields: BTreeSet<String>,
@@ -19,6 +21,14 @@ impl Worker {
             "development" => "dev",
             other => other,
         })
+    }
+
+    // A root target without a vault scope can draw from every environment.
+    fn overlaps(&self, other: &Self) -> bool {
+        self.prefix != other.prefix
+            && (self.environment.is_none()
+                || other.environment.is_none()
+                || self.vault_env() == other.vault_env())
     }
 
     fn check(&mut self, section: &Value) -> Result<()> {
@@ -50,7 +60,7 @@ impl Worker {
 #[derive(Default)]
 pub(in crate::scan::project) struct Workers {
     selected: Vec<Worker>,
-    matched: bool,
+    matched: BTreeSet<String>,
 }
 
 impl Workers {
@@ -58,22 +68,40 @@ impl Workers {
         self.selected.is_empty()
     }
 
+    pub(in crate::scan::project) fn includes(&self, prefix: &str) -> bool {
+        self.selected.iter().any(|w| w.prefix == prefix)
+    }
+
     pub(super) fn parse(&mut self, mut args: &[String]) -> Result<()> {
         while !args.is_empty() {
-            let (environment, name, tail) = match args {
-                [flag, name, tail @ ..] if flag == "--worker" => (None, name, tail),
+            let (prefix, environment, name, tail) = match args {
+                [flag, name, tail @ ..] if flag == "--worker" => (String::new(), None, name, tail),
                 [flag, env, name, tail @ ..] if flag == "--worker-env" => {
+                    (String::new(), Some(env.clone()), name, tail)
+                }
+                [flag, dir, env, name, tail @ ..] if flag == "--worker-env-at" => {
                     ensure!(
-                        vault::valid_env(env)
-                            && !matches!(env.as_str(), "local" | "template" | "example"),
+                        dir.len() <= 512
+                            && dir.split('/').count() <= 16
+                            && dir.split('/').all(|part| draft::valid_name(part)
+                                && !part.starts_with(['.', '-'])
+                                && !SKIP.contains(&part)),
                         USAGE
                     );
-                    (Some(env.clone()), name, tail)
+                    (format!("{dir}/"), Some(env.clone()), name, tail)
                 }
                 _ => bail!(USAGE),
             };
+            if let Some(env) = &environment {
+                ensure!(
+                    vault::valid_env(env)
+                        && !matches!(env.as_str(), "local" | "template" | "example"),
+                    USAGE
+                );
+            }
             Target::select("cloudflare", name)?;
             let worker = Worker {
+                prefix,
                 name: name.clone(),
                 environment,
                 fields: BTreeSet::new(),
@@ -83,7 +111,8 @@ impl Workers {
             ensure!(
                 self.selected.len() < LIMIT_WORKERS
                     && self.selected.iter().all(|other| other.name != worker.name
-                        && other.vault_env() != worker.vault_env()),
+                        && (other.prefix != worker.prefix
+                            || other.vault_env() != worker.vault_env())),
                 USAGE
             );
             self.selected.push(worker);
@@ -92,8 +121,8 @@ impl Workers {
         Ok(())
     }
 
-    pub(in crate::scan::project) fn record(&mut self, name: &str, keys: &Keys<'_>) {
-        for worker in &mut self.selected {
+    pub(in crate::scan::project) fn record(&mut self, prefix: &str, name: &str, keys: &Keys<'_>) {
+        for worker in self.selected.iter_mut().filter(|w| w.prefix == prefix) {
             let matches = match &worker.environment {
                 None => name == ".dev.vars",
                 Some(env) => name.strip_prefix(".dev.vars.") == Some(env.as_str()),
@@ -104,9 +133,10 @@ impl Workers {
         }
     }
 
-    pub(in crate::scan::project) fn check(&mut self, config: &Value) -> Result<()> {
+    pub(in crate::scan::project) fn check(&mut self, prefix: &str, config: &Value) -> Result<()> {
         ensure!(
-            !self.matched && config.get("pages_build_output_dir").is_none(),
+            self.matched.insert(prefix.to_owned())
+                && config.get("pages_build_output_dir").is_none(),
             INVALID
         );
         let root = config["name"].as_str().context(INVALID)?;
@@ -116,12 +146,22 @@ impl Workers {
             // Include unselected siblings in the ambiguity check. An
             // explicit name can collide with a derived name or the root.
             let mut names = BTreeSet::from([root.to_owned()]);
-            for (env, section) in config["env"].as_object().context(INVALID)? {
-                let name = resolve(root, env, section)?;
-                ensure!(names.insert(name), INVALID);
+            if let Some(environments) = config.get("env") {
+                for (env, section) in environments.as_object().context(INVALID)? {
+                    let name = resolve(root, env, section)?;
+                    ensure!(names.insert(name), INVALID);
+                }
             }
+            // A selected deployment must not also be declared in another
+            // selected directory, even in an unselected sibling environment.
+            ensure!(
+                self.selected
+                    .iter()
+                    .all(|w| w.prefix == prefix || !names.contains(&w.name)),
+                INVALID
+            );
         }
-        for worker in &mut self.selected {
+        for worker in self.selected.iter_mut().filter(|w| w.prefix == prefix) {
             if let Some(env) = &worker.environment {
                 let section = config["env"].get(env).context(INVALID)?;
                 ensure!(resolve(root, env, section)? == worker.name, INVALID);
@@ -131,15 +171,15 @@ impl Workers {
                 worker.check(config)?;
             }
         }
-        self.matched = true;
         Ok(())
     }
 
     pub(super) fn merge(&self, config: &mut Value, report: &mut Value) -> Result<()> {
         let mut named = Vec::new();
+        let mut sources: Vec<(&Worker, BTreeSet<String>)> = Vec::new();
         for worker in &self.selected {
             ensure!(
-                self.matched
+                self.matched.contains(&worker.prefix)
                     && worker.plain.is_disjoint(&worker.fields)
                     && worker
                         .required
@@ -160,6 +200,18 @@ impl Workers {
                 require_coverage(older, &worker.fields)?;
             }
             let review = merge_one(config, "cloudflare", name, &worker.fields)?;
+            // A project has one vault namespace per environment. Do not infer
+            // shared credentials just because two directories use the same
+            // binding name. Handwritten aliases can select distinct sources.
+            if self.matched.len() > 1 {
+                let fields = mapped_sources(&config["targets"]["cloudflare"][name])?;
+                for (other, used) in &sources {
+                    if worker.overlaps(other) {
+                        ensure!(fields.is_disjoint(used), INVALID);
+                    }
+                }
+                sources.push((worker, fields));
+            }
             if let Some(env) = worker.vault_env() {
                 config[pin][name] = json!(env);
                 named.push(review);
@@ -172,6 +224,29 @@ impl Workers {
         }
         Ok(())
     }
+}
+
+// Compare source field identities, not local binding names. Full op://
+// references are independently validated by vault target before use.
+fn mapped_sources(mapping: &Value) -> Result<BTreeSet<String>> {
+    let Some(aliases) = mapping.as_object() else {
+        return Ok(mapping_names(mapping)?
+            .into_iter()
+            .map(str::to_ascii_uppercase)
+            .collect());
+    };
+    aliases
+        .values()
+        .map(|v| {
+            let source = v.as_str().context(INVALID)?;
+            let field = if source.starts_with("op://") {
+                source.rsplit('/').next().context(INVALID)?
+            } else {
+                source
+            };
+            Ok(Target::Worker.normalize(field)?.to_ascii_uppercase())
+        })
+        .collect()
 }
 
 // Wrangler 4 uses the explicit override, otherwise <root>-<environment>.

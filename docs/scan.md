@@ -175,11 +175,49 @@ TOML
 
 **如何选择**　根目录只能有一份支持的 Wrangler TOML、JSON 或 JSONC。必须有顶层 name 和对应的 env 配置。指定环境的 name 优先，省略时按 Wrangler 4 的规则拼成 `顶层名称-环境名`，必须与命令行提供的 Worker 名一致。不会用默认变量文件、其他环境、模板、子项目或 .local 文件补缺。选择环境的 vars 不能与选定字段同名。配置了 secrets 时，required 必须与该环境文件的字段集合完全相同。请另行核实账户、部署时覆盖参数和资源绑定。
 
-**使用限制**　可与 GitHub 选项和根 Worker 一起使用，GitHub 选项先写。一次最多选择 8 个 Worker，根目标也算一个。环境名支持 1 至 32 个小写英文字母、数字或下划线，保留 local、example、template。development、production 分别对应 dev、prod，其他名称原样保留。不能同时选择对应同一个密钥库环境的两项。发现重名 Worker、旧式 legacy_env、所选环境无字段、已有绑定冲突、旧目标中存在当前环境没有的字段，或任何一项验证失败时，不生成草稿。
+**使用限制**　可与 GitHub 选项和根 Worker 一起使用，GitHub 选项先写。一次最多选择 8 个 Worker，根目标也算一个。环境名支持 1 至 32 个小写英文字母、数字或下划线，保留 local、example、template。development、production 分别对应 dev、prod，其他名称原样保留。同一目录不能同时选择对应同一个密钥库环境的两项。发现重名 Worker、旧式 legacy_env、所选环境无字段、已有绑定冲突、旧目标中存在当前环境没有的字段，或任何一项验证失败时，不生成草稿。
 
 **启用后**　新字段 `devkeyWorkerEnvironments` 将选定的 Worker 名对应到密钥库环境。保留这一项并使用支持它的 DevKey 版本。以上游 ShipKey 或旧工具处理该文件时，不能依靠它阻止跨环境同步。该字段不限制 Cloudflare 账户权限，也不会分隔 GitHub Actions 仓库密钥。原有未绑定目标和单独的 `--worker` 保留原规则。使用自己的项目时，先私下检查草稿、别名及目标，采用后按[部署目标说明](destinations.md#cloudflare-workers)运行 `vault target prod cloudflare demo-live`。改用 dev 应被拒绝。
 
-**离线复测**　在源码根目录构建 devkey 后运行 `python3 -I checks/worker-environments.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"`。可在末尾附加可信的本地 Wrangler 4.173.1 软件包目录，使用 Node.js 24 调用其配置解析函数。覆盖三种格式、显式命名与默认命名、三个环境，共 18 项名称与必需字段对照。DevKey 另做 54 次密钥库环境选择检查。不运行 Wrangler 部署命令。
+### 为多个子项目分别选择 Worker
+
+在同一仓库部署多个 Worker 时，每个目标使用一组 `--worker-env-at DIR ENV NAME`。DIR 相对于运行扫描的项目根目录。ENV 是 Wrangler 环境名，NAME 是部署时预期使用的完整 Worker 名。目录只用于匹配此次扫描结果，不会写入草稿或作为独立的密钥库。
+
+下面的例子将两个服务都绑定到 prod。只在临时目录生成草稿，示例字段均为空，不需要 Cloudflare 账号。按本机路径调整第一行。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  printf '{}\n' > package.json
+  mkdir -p services/accounts services/gateway
+  cat > services/accounts/wrangler.toml <<'TOML'
+name = "demo-accounts"
+[env.production]
+secrets.required = ["ACCOUNT_TOKEN"]
+TOML
+  cat > services/gateway/wrangler.json <<'JSON'
+{"name":"demo-gateway","env":{"production":{"name":"demo-edge","secrets":{"required":["EDGE_TOKEN"]}}}}
+JSON
+  printf 'ACCOUNT_TOKEN=\n' > services/accounts/.dev.vars.production
+  printf 'EDGE_TOKEN=\n' > services/gateway/.dev.vars.production
+  "$helper" scan --project --draft demo \
+    --worker-env-at services/accounts production demo-accounts-production \
+    --worker-env-at services/gateway production demo-edge
+  cat shipkey.draft.json
+)
+```
+
+检查 `targets.cloudflare`。demo-accounts-production 只应包含 ACCOUNT_TOKEN，demo-edge 只应包含 EDGE_TOKEN。两者在 `devkeyWorkerEnvironments` 中均为 prod。报告里的 `workerEnvironments` 按命令参数顺序统计。和根目录选项共用 8 个目标的上限。根目录仍使用 `--worker-env`，GitHub 参数放在所有 Worker 之前。
+
+- 每个选中目录必须有且只有一份受支持的 Wrangler 配置，并有同目录的 `.dev.vars.环境名`。不会从父目录、子目录、其他项目或其他环境补字段。若同一部署名还出现在另一个选中目录的顶层或其他环境中，整个草稿都会被拒绝。
+- 使用相对目录名，按实际大小写填写。最多 16 层、共 512 个 ASCII 字符。每段限 1 至 128 个字母、数字、点、下划线或短横线，不能以点或短横线开头。路径之间用单个斜杠分隔。不要使用绝对路径、符号链接、隐藏目录、缓存目录或末尾斜杠。
+- 不同目录同时选择相同密钥库环境时，来源字段不能重叠。未绑定来源的根 Worker 视为可使用任意环境。若两个服务都叫 TOKEN，可在正式配置中为它们分别保留手写别名，如 `{"TOKEN":"ACCOUNT_TOKEN"}` 和 `{"TOKEN":"EDGE_TOKEN"}`，先在 providers 核对两个不同的来源。已有别名表不会自动补全，出现 unmapped 请先人工检查。
+- 冲突检查只覆盖本次一起选择的目录，项目的 providers 仍汇总全仓库。请一次列出要相互核对的目标，并独立复查其他旧映射。采用草稿前核对账号、实际部署目录、覆盖参数和密钥来源。此命令不执行项目脚本、不启动 Wrangler、不发布配置。
+
+**离线复测**　在源码根目录构建 devkey 后运行 `python3 -I checks/worker-environments.py "${CARGO_TARGET_DIR:-devkey/target}/debug/devkey"`。可在末尾附加可信的本地 Wrangler 4.173.1 软件包目录，使用 Node.js 24 调用其配置解析函数。覆盖三种格式、显式命名与默认命名、三个环境，共 18 项根目录和 12 项子项目名称与必需字段对照。DevKey 另做 90 次密钥库环境选择检查。不运行 Wrangler 部署命令。
 
 ## 读懂报告
 

@@ -45,8 +45,8 @@ impl Project {
         Ok(())
     }
 
-    pub(super) fn wrangler(&mut self, name: &str, text: &str, root: bool) -> Result<()> {
-        let selected = root && !self.targets.workers.is_empty();
+    pub(super) fn wrangler(&mut self, name: &str, text: &str, prefix: &str) -> Result<()> {
+        let selected = self.targets.workers.includes(prefix);
         let (v, source): (Value, Label) = match name {
             "wrangler.toml" => (toml::from_str(text).ok().context(INVALID)?, "wrangler.toml"),
             "wrangler.jsonc" => (jsonc(text, selected)?, "wrangler.jsonc"),
@@ -54,7 +54,7 @@ impl Project {
         };
         let top = v.as_object().context(INVALID)?;
         if selected {
-            self.targets.workers.check(&v)?;
+            self.targets.workers.check(prefix, &v)?;
         }
         self.hint(CF, SCRIPT, source);
         let mut sections = vec![top];
