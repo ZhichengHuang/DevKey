@@ -104,11 +104,13 @@ grep -Fxq 'test build_status::tests::only_one_explicit_empty_call_can_run_the_pr
 grep -Fxq 'test identity_wait::tests::relock_restarts_the_wait_and_only_one_redacted_lookup_follows ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test identity_wait::tests::timeout_lost_sampling_and_cancellation_do_not_launch_a_query ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test identity_wait::tests::cancellation_during_lookup_discards_the_result ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test identity_wait::tests::background_lookup_discards_transient_locks_file_changes_and_sampling_gaps ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_review::tests::joint_window_restarts_on_either_lock_and_reports_only_redacted_observations ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_review::tests::lost_console_file_deadline_or_cancel_prevents_identity_query ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_review::tests::session_changes_and_relocks_discard_the_lookup_even_after_success ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_review::tests::transient_relock_during_identity_lookup_discards_a_later_success ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_review::tests::lookup_sampling_requires_the_same_console_and_bounded_gaps ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test build_review::tests::transient_keychain_changes_invalidate_review_even_after_a_visible_identity ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test build_status::tests::build_review_is_isolated_and_spent_after_cancel ... ok' "$RUNNER_TEMP/visibility.log"
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check
 cargo build --locked --manifest-path gateway/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --bin devkey-grant-check

@@ -2,7 +2,11 @@
 //! No screen access. A currently locked desktop need not block a build.
 use super::{Report, Selection, State, Visibility, clock, stability, valid_label};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::Duration,
+};
 
 const SECONDS: u64 = 120;
 
@@ -11,13 +15,66 @@ fn report(target: &str, wait: &str, probe: Report) -> Value {
            "identity":probe.identity,"signingTested":false,"resumeAllowed":false})
 }
 
+// The scoped worker performs exactly one lookup. A failed sample discards
+// its result, but we still join it before returning to the caller.
+pub(super) fn watched_lookup(
+    query: impl FnOnce() -> Report + Send,
+    sample: &mut dyn FnMut() -> Option<()>,
+) -> Option<Report> {
+    thread::scope(|scope| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let _ = tx.send(query());
+            })
+            .ok()?;
+        let result = loop {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(report) => break Some(report),
+                Err(RecvTimeoutError::Disconnected) => break None,
+                Err(RecvTimeoutError::Timeout) if sample().is_none() => break None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        };
+        worker.join().ok()?;
+        result
+    })
+}
+
+// Check both sides of each metadata read. Even a lookup that returns before
+// the first timer tick needs a final sample inside the continuity window.
+pub(super) fn continuous_lookup(
+    mut now: impl FnMut() -> Option<Duration>,
+    mut verify: impl FnMut() -> Option<()>,
+    query: impl FnOnce(&mut dyn FnMut() -> Option<()>) -> Option<Report>,
+) -> Option<Report> {
+    let mut previous = now()?;
+    let mut end = previous;
+    let mut sample = || {
+        let start = now()?;
+        if start < end {
+            return None;
+        }
+        verify()?;
+        end = now()?;
+        if end < start || end.checked_sub(previous)? > Duration::from_secs(2) {
+            return None;
+        }
+        previous = start;
+        Some(())
+    };
+    let result = query(&mut sample)?;
+    sample()?;
+    Some(result)
+}
+
 pub(super) fn run(selected: &Selection, pause: impl FnMut(Duration) -> bool) -> Option<Value> {
     observe(
         selected.target,
         &selected.label,
         || clock::continuous_time().ok(),
         || selected.inspect(),
-        || selected.check(),
+        |sample| watched_lookup(|| selected.check(), sample),
         pause,
     )
 }
@@ -27,7 +84,7 @@ fn observe(
     label: &str,
     mut now: impl FnMut() -> Option<Duration>,
     mut inspect: impl FnMut() -> State,
-    query: impl FnOnce() -> Report,
+    query: impl FnOnce(&mut dyn FnMut() -> Option<()>) -> Option<Report>,
     mut pause: impl FnMut(Duration) -> bool,
 ) -> Option<Value> {
     let failed = |why, state| {
@@ -43,6 +100,7 @@ fn observe(
     let Ok(mut window) = stability::SigningWait::new(SECONDS, now()) else {
         return failed("interrupted", State::Unavailable);
     };
+    let mut confirming = false;
     loop {
         let mut sampled = State::Unavailable;
         let result = window.step(&mut now, || {
@@ -51,8 +109,14 @@ fn observe(
         });
         match result {
             Ok(Some(delay)) if !pause(delay) => return None,
-            Ok(Some(_)) => {}
-            Ok(None) => break,
+            Ok(Some(_)) => confirming = false,
+            Ok(None) if confirming => break,
+            Ok(None) => {
+                if !pause(Duration::ZERO) {
+                    return None;
+                }
+                confirming = true;
+            }
             Err(stability::TIMEOUT) => return failed("timeout", State::Unavailable),
             Err(_) => {
                 // Never advertise an unlocked reading after a clock discontinuity.
@@ -70,14 +134,23 @@ fn observe(
     if !pause(Duration::ZERO) {
         return None;
     }
-    let checked = query();
+    let result = continuous_lookup(now, || (inspect() == State::Unlocked).then_some(()), query);
+    if !pause(Duration::ZERO) {
+        return None;
+    }
+    let Some(checked) = result else {
+        return failed("interrupted", State::Unavailable);
+    };
     // A relock or file replacement during lookup must end this session.
+    if checked.relocked {
+        return failed("interrupted", State::Unavailable);
+    }
     let status = if checked.signing_keychain == State::Unlocked {
         "stable"
     } else {
         "interrupted"
     };
-    pause(Duration::ZERO).then(|| report(target, status, checked))
+    Some(report(target, status, checked))
 }
 
 #[cfg(test)]
@@ -101,9 +174,9 @@ mod tests {
                     State::Unlocked
                 }
             },
-            || {
+            |_| {
                 assert_eq!(ms.get(), 4500);
-                Report::new(State::Unlocked, Visibility::Visible)
+                Some(Report::new(State::Unlocked, Visibility::Visible))
             },
             |delay| {
                 ms.set(ms.get() + delay.as_millis() as u64);
@@ -138,7 +211,7 @@ mod tests {
                     "timeout" => State::Locked,
                     _ => State::Unlocked,
                 },
-                || panic!("must not query"),
+                |_| panic!("must not query"),
                 |delay| {
                     at.set(
                         at.get()
@@ -164,6 +237,68 @@ mod tests {
     }
 
     #[test]
+    fn background_lookup_discards_transient_locks_file_changes_and_sampling_gaps() {
+        for fault in [
+            "relock", "swapped", "missing", "gap", "clock", "final", "worker", "clear",
+        ] {
+            let at = Cell::new(Duration::ZERO);
+            let file = Cell::new(State::Unlocked);
+            let result = observe(
+                "mac",
+                NAME,
+                || Some(at.get()),
+                || file.get(),
+                |sample| {
+                    file.set(match fault {
+                        "relock" => State::Locked,
+                        "swapped" => State::Invalid,
+                        "missing" => State::Unavailable,
+                        _ => State::Unlocked,
+                    });
+                    at.set(match fault {
+                        "gap" => at.get() + Duration::from_millis(2001),
+                        "clock" => Duration::ZERO,
+                        _ => at.get() + Duration::from_millis(250),
+                    });
+                    let observation = sample();
+                    file.set(if fault == "final" {
+                        State::Locked
+                    } else {
+                        State::Unlocked
+                    });
+                    observation?;
+                    Some(if fault == "worker" {
+                        crate::probe(
+                            "mac",
+                            NAME,
+                            || State::Unlocked,
+                            |_| Err(crate::QueryIssue::Locked.into()),
+                        )
+                    } else {
+                        Report::new(State::Unlocked, Visibility::Visible)
+                    })
+                },
+                |delay| {
+                    at.set(at.get() + delay);
+                    true
+                },
+            )
+            .unwrap();
+            assert_eq!(result["resumeAllowed"], false);
+            assert!(result.get("screen").is_none());
+            assert!(!result.to_string().contains("PRIVATE_TEST"));
+            if fault == "clear" {
+                assert_eq!(result["wait"], "stable");
+                assert_eq!(result["identity"], "visible");
+            } else {
+                assert_eq!(result["wait"], "interrupted", "{fault}");
+                assert_eq!(result["identity"], "notChecked", "{fault}");
+                assert_eq!(result["signingKeychain"], "unavailable", "{fault}");
+            }
+        }
+    }
+
+    #[test]
     fn cancellation_during_lookup_discards_the_result() {
         let at = Cell::new(Duration::ZERO);
         let cancelled = Cell::new(false);
@@ -172,9 +307,9 @@ mod tests {
             NAME,
             || Some(at.get()),
             || State::Unlocked,
-            || {
+            |_| {
                 cancelled.set(true);
-                Report::new(State::Unlocked, Visibility::Visible)
+                Some(Report::new(State::Unlocked, Visibility::Visible))
             },
             |delay| {
                 at.set(at.get() + delay);

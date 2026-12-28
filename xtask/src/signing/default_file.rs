@@ -19,6 +19,7 @@ impl Keychain {
             fn SecKeychainGetPath(chain: *const c_void, length: *mut u32, path: *mut c_char)
             -> i32;
         }
+        let _lock = super::INTERACTION.lock().ok()?;
         let _guard = if SecKeychain::user_interaction_allowed().ok()? {
             Some(SecKeychain::disable_user_interaction().ok()?)
         } else {

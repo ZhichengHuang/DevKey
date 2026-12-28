@@ -1,12 +1,9 @@
 //! Explicit desktop-dependent build review. The normal identity wait stays
 //! usable by background builders without any console inspection.
+use super::identity_wait::{continuous_lookup, watched_lookup};
 use super::{Report, Selection, State, Visibility, clock, console, stability, valid_label};
 use serde_json::{Value, json};
-use std::{
-    sync::mpsc::{self, RecvTimeoutError},
-    thread,
-    time::Duration,
-};
+use std::time::Duration;
 
 #[derive(Default)]
 struct Observations {
@@ -75,33 +72,6 @@ pub(super) fn run(
     )
 }
 
-// Only the explicit joint review observes the console during lookup. Keep
-// the pinned file checks and the single identity query together. A scoped
-// worker cannot outlive the request, even when a sample invalidates it.
-fn watched_lookup(
-    query: impl FnOnce() -> Report + Send,
-    sample: &mut dyn FnMut() -> Option<()>,
-) -> Option<Report> {
-    thread::scope(|scope| {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let worker = thread::Builder::new()
-            .spawn_scoped(scope, move || {
-                let _ = tx.send(query());
-            })
-            .ok()?;
-        let result = loop {
-            match rx.recv_timeout(Duration::from_millis(250)) {
-                Ok(report) => break Some(report),
-                Err(RecvTimeoutError::Disconnected) => break None,
-                Err(RecvTimeoutError::Timeout) if sample().is_none() => break None,
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-        };
-        worker.join().ok()?;
-        result
-    })
-}
-
 fn observe(
     selected: &Selection,
     mut now: impl FnMut() -> Option<Duration>,
@@ -161,45 +131,47 @@ fn observe(
     if !pause(Duration::ZERO) {
         return None;
     }
-    let Some(mut previous) = now() else {
-        return seen.stopped(target, "interrupted");
-    };
-    let mut end = previous;
-    let mut sample = || {
-        let start = now()?;
-        if start < end {
-            return None;
-        }
-        if seen.lock(screen())? {
-            seen.interruption = Some("screenRelocked");
-            return None;
-        }
-        end = now()?;
-        if end < start || end.checked_sub(previous)? > Duration::from_secs(2) {
-            return None;
-        }
-        previous = start;
-        Some(())
-    };
-    let result = query(&mut sample);
-    // Even a lookup that returned before the first tick needs a final
-    // sample. Never turn an interrupted lookup into a fresh baseline.
-    let continuous = result.is_some() && sample().is_some();
+    let result = continuous_lookup(
+        now,
+        || {
+            if seen.lock(screen())? {
+                seen.interruption = Some("screenRelocked");
+                return None;
+            }
+            let file = inspect();
+            seen.file_lock |= file == State::Locked;
+            if seen.lock(screen())? {
+                seen.interruption = Some("screenRelocked");
+                return None;
+            }
+            match file {
+                State::Unlocked => Some(()),
+                State::Locked => {
+                    seen.interruption = Some("keychainRelocked");
+                    None
+                }
+                _ => {
+                    seen.interruption = Some("keychainUnavailable");
+                    None
+                }
+            }
+        },
+        query,
+    );
     if !pause(Duration::ZERO) {
         return None;
     }
     let Some(checked) = result else {
         return seen.stopped(target, "interrupted");
     };
-    seen.file_lock |= checked.signing_keychain == State::Locked;
-    if continuous {
-        seen.interruption = match checked.signing_keychain {
-            State::Unlocked => None,
-            State::Locked => Some("keychainRelocked"),
-            _ => Some("keychainUnavailable"),
-        };
-    }
-    if !continuous || seen.interruption.is_some() {
+    seen.file_lock |= checked.relocked || checked.signing_keychain == State::Locked;
+    seen.interruption = match checked.signing_keychain {
+        _ if checked.relocked => Some("keychainRelocked"),
+        State::Unlocked => None,
+        State::Locked => Some("keychainRelocked"),
+        _ => Some("keychainUnavailable"),
+    };
+    if seen.interruption.is_some() {
         return seen.stopped(target, "interrupted");
     }
     Some(seen.report(target, "stable", checked))
@@ -208,7 +180,7 @@ fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::{cell::Cell, sync::mpsc};
 
     fn fixture() -> Selection {
         Selection {
@@ -258,6 +230,49 @@ mod tests {
         assert_eq!(result["resumeAllowed"], false);
         assert!(!result.to_string().contains("4711"));
         assert!(!result.to_string().contains("PRIVATE_CANARY"));
+    }
+
+    #[test]
+    fn transient_keychain_changes_invalidate_review_even_after_a_visible_identity() {
+        for fault in [State::Locked, State::Invalid, State::Unavailable] {
+            for default_file in [false, true] {
+                let mut selected = fixture();
+                selected.default_file = default_file;
+                let now = Cell::new(Duration::ZERO);
+                let file = Cell::new(State::Unlocked);
+                let result = observe(
+                    &selected,
+                    || Some(now.get()),
+                    || Some((4711, false)),
+                    || file.get(),
+                    |sample| {
+                        file.set(fault);
+                        let observation = sample();
+                        file.set(State::Unlocked);
+                        observation?;
+                        Some(Report::new(State::Unlocked, Visibility::Visible))
+                    },
+                    |delay| {
+                        now.set(now.get() + delay);
+                        true
+                    },
+                )
+                .unwrap();
+                assert_eq!(result["wait"], "interrupted");
+                assert_eq!(
+                    result["interruption"],
+                    if fault == State::Locked {
+                        "keychainRelocked"
+                    } else {
+                        "keychainUnavailable"
+                    }
+                );
+                assert_eq!(result["keychainLockObserved"], fault == State::Locked);
+                assert_eq!(result["screenLockObserved"], false);
+                assert_eq!(result["identity"], "notChecked");
+                assert_eq!(result["resumeAllowed"], false);
+            }
+        }
     }
 
     #[test]
@@ -436,7 +451,7 @@ mod tests {
     #[test]
     fn session_changes_and_relocks_discard_the_lookup_even_after_success() {
         for cause in [
-            "missing", "screen", "file", "switch", "sleep", "cancel", "blocked",
+            "missing", "screen", "file", "worker", "switch", "sleep", "cancel", "blocked",
         ] {
             let queried = Cell::new(false);
             let at = Cell::new(Duration::ZERO);
@@ -453,6 +468,12 @@ mod tests {
                 |_| {
                     queried.set(true);
                     Some(match cause {
+                        "worker" => crate::probe(
+                            "ios",
+                            &fixture().label,
+                            || State::Unlocked,
+                            |_| Err(crate::QueryIssue::Locked.into()),
+                        ),
                         "file" => Report::new(State::Locked, Visibility::NotChecked),
                         "blocked" => Report::new(State::Unlocked, Visibility::InteractionBlocked),
                         _ => Report::new(State::Unlocked, Visibility::Visible),
@@ -482,7 +503,7 @@ mod tests {
                 match cause {
                     "missing" => "consoleUnavailable",
                     "screen" => "screenRelocked",
-                    "file" => "keychainRelocked",
+                    "file" | "worker" => "keychainRelocked",
                     "switch" => "sessionChanged",
                     _ => "samplingInterrupted",
                 }

@@ -35,6 +35,7 @@ pub(crate) fn with_verified<T>(
     }
     // The guard restores interaction when dropped. Leave a process with
     // interaction already disabled alone. xtask runs signing serially.
+    let _lock = super::INTERACTION.lock().ok()?;
     let _guard = if SecKeychain::user_interaction_allowed().ok()? {
         Some(SecKeychain::disable_user_interaction().ok()?)
     } else {

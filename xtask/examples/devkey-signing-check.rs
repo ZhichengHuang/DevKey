@@ -29,7 +29,7 @@ const HELP: &str = "DevKey · 检查指定钥匙串中的签名身份
 ./devkey-signing-check ios  使用 DEVKEY_IOS_IDENTITY
 ./devkey-signing-check wait mac  等候独立钥匙串稳定解锁后核对一次身份。iOS 请改用 wait ios。
 ./devkey-signing-check mcp-wait mac  为本机 Codex 单独启用一次等候和核对。iOS 请改用 mcp-wait ios。
-等候最多 120 秒，随后查询身份最多 30 秒。不检查桌面或自动继续打包。
+等候最多 120 秒，随后查询身份最多 30 秒。查询期间继续检查文件，观察到重锁会丢弃结果。不检查桌面或自动继续打包。
 ./devkey-signing-check wait-review mac  同时等候原桌面和签名钥匙串稳定，再核对一次身份。iOS 请改用 wait-review ios。
 ./devkey-signing-check mcp-wait-review mac  仅提供一次 wait_for_build_review。等候最多 120 秒，随后查询身份最多 30 秒。
 ./devkey-signing-check diagnose mac  同一次检查桌面锁屏信号、独立钥匙串和签名身份。iOS 请改用 diagnose ios。
@@ -60,6 +60,10 @@ struct Report {
     signing_keychain: State,
     identity: Visibility,
     signing_tested: bool,
+    // The identity worker also reads the file around security(1). It may
+    // catch a lock too brief to appear in either surrounding observation.
+    #[serde(skip)]
+    relocked: bool,
 }
 
 impl Report {
@@ -68,6 +72,7 @@ impl Report {
             signing_keychain,
             identity,
             signing_tested: false,
+            relocked: false,
         }
     }
 
@@ -123,6 +128,11 @@ fn probe(
             Some(IdentityIssue::Missing) => Visibility::Missing,
             Some(IdentityIssue::Ambiguous) => Visibility::Ambiguous,
             None => match e.downcast_ref::<QueryIssue>() {
+                Some(QueryIssue::Locked) => {
+                    let mut report = Report::new(after, Visibility::Unavailable);
+                    report.relocked = true;
+                    return report;
+                }
                 Some(QueryIssue::InteractionBlocked) => Visibility::InteractionBlocked,
                 Some(QueryIssue::Cancelled) => Visibility::Cancelled,
                 Some(QueryIssue::IdentityTimeout) => Visibility::TimedOut,

@@ -39,11 +39,11 @@ pub(super) fn snapshot(
 fn tools(target: &str, name: &str) -> Value {
     let description = if matches!(name, REVIEW | DEFAULT_REVIEW) {
         format!(
-            "Once per connection, wait up to 120 seconds for two seconds of stable observations on the original Mac console and selected {target} signing keychain, then check one exact identity. The lookup can take 30 more seconds and may prompt. Only report observations. Never authenticate, sign or resume work automatically."
+            "Once per connection, wait up to 120 seconds for two seconds of stable observations on the original Mac console and selected {target} signing keychain, then check one exact identity. The lookup can take 30 more seconds and may prompt. Discard the result if the file relocks or observation is interrupted. Only report observations. Never authenticate, sign or resume work automatically."
         )
     } else if name == WAIT {
         format!(
-            "Once per connection, wait up to 120 seconds for the operator-selected {target} signing keychain to be stable, then check one exact identity. The lookup can take 30 more seconds and may prompt. No screen check, authentication, signing or automatic resumption."
+            "Once per connection, wait up to 120 seconds for the operator-selected {target} signing keychain to be stable, then check one exact identity. The lookup can take 30 more seconds and may prompt. Discard the result if the file relocks or observation is interrupted. No screen check, authentication, signing or automatic resumption."
         )
     } else {
         format!(

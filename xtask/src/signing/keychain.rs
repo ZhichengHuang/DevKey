@@ -11,6 +11,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// The wait observer and the identity worker can inspect the same file.
+// Serialize Security.framework interaction guards so one reader cannot
+// restore prompts while another is still reading metadata.
+#[cfg(target_os = "macos")]
+static INTERACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const SETTING: &str = "DEVKEY_SIGNING_KEYCHAIN";
 const INVALID: &str = "DEVKEY_SIGNING_KEYCHAIN must name an existing, private, user-owned keychain file outside the checkout (absolute path, no file links)";
 pub(super) const CHANGED: &str = "signing keychain changed, stop and repeat preflight";
