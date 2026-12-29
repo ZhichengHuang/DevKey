@@ -8,7 +8,7 @@ use std::path::Path;
 
 const MARKER: &str = ".devkey-op-push.pending";
 const REFUSED: &str = "1Password batch stopped. Check the private environment file, selection, sections, item, account and confirmations.";
-const PENDING: &str = "1Password batch not confirmed. Do not submit again. Inspect the vault and use the corresponding op-verify-push, op-verify-many or op-verify-create with the same arguments.";
+const PENDING: &str = "1Password batch not confirmed. Do not submit again. Inspect the vault and use the corresponding op-verify-push, op-verify-many, op-verify-mixed or op-verify-create with the same arguments.";
 
 fn lock(home: &Path) -> Result<File> {
     ensure!(home.is_absolute() && home.canonicalize()? == home, REFUSED);

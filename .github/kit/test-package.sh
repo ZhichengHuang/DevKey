@@ -1061,6 +1061,11 @@ PYTHON
       scan::project::vault::op::replace::github::tests::github_sync_refuses_ambiguous_state_drift_and_cancelled_prompts \
       scan::project::vault::op::replace::github::tests::github_sync_lost_reply_or_stale_metadata_is_never_retried \
       op_list_refuses_pipes_and_unrecognized_options_without_project_changes \
+      scan::project::vault::op::client::process_tests::op_mixed_process_matches_both_shipkey_orders_and_keeps_staging \
+      scan::project::vault::op::replace::batch_push::many::mixed::tests::mixed_preserves_order_skips_matching_edits_and_never_reuses_a_title \
+      scan::project::vault::op::replace::batch_push::many::mixed::tests::mixed_recovers_only_the_pending_creation_or_edit_without_replay \
+      scan::project::vault::op::replace::batch_push::many::mixed::tests::mixed_bounds_all_groups_and_fields_together \
+      scan::project::vault::op::replace::batch_push::many::mixed::tests::mixed_blocks_drift_cancellation_and_ineligible_selections \
       scan::project::vault::op::client::process_tests::op_create_many_process_groups_new_items_and_only_reads_back_tagged_creations \
       scan::project::vault::op::replace::batch_push::create::tests::op_create_many_groups_fields_and_recovers_lost_reply_without_replay \
       scan::project::vault::op::replace::batch_push::create::tests::op_create_many_limits_scope_and_group_size \

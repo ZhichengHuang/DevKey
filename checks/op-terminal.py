@@ -23,9 +23,10 @@ def verify(helper, project):
     bw_batch = ("bw-push", "bw-verify-push")
     op_batch = ("op-push", "op-verify-push")
     op_new = ("op-create-many", "op-verify-create")
+    mixed = ("op-push-mixed", "op-verify-mixed")
     op_many = ("op-push-many", "op-verify-many")
     bw_many = ("bw-push-many", "bw-verify-many")
-    for action in (*op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "sync-worker-record", "sync-github-record", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *multi, *many, *fields):
+    for action in (*mixed, *op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "sync-worker-record", "sync-github-record", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *multi, *many, *fields):
         batch_reference = action in multi
         if batch_reference:
             action = action.removesuffix("-batch")
@@ -45,6 +46,9 @@ def verify(helper, project):
                     "--item", "invalid", "KEY_NAME", "--item", "invalid", "PEER"]
         if action == "op-ledger-many":
             args = [action, "dev", "invalid", "invalid", "--item", "ONE", "invalid", "--item", "TWO", "invalid"]
+        if action in mixed:
+            args = [action, "dev", ".env.dev", "invalid", "invalid",
+                    "--create", "ONE", "--item", "invalid", "update:TWO"]
         if action in op_new:
             args = [action, "dev", ".env.dev", "invalid", "invalid", "KEY_NAME"]
         if action in op_many:
@@ -103,6 +107,11 @@ def verify(helper, project):
                 elif action in op_new:
                     if sys.platform == "darwin":
                         assert b"1Password batch creation stopped" in output
+                    else:
+                        assert b"macOS" in output
+                elif action in mixed:
+                    if sys.platform == "darwin":
+                        assert b"1Password mixed operation stopped" in output
                     else:
                         assert b"macOS" in output
                 elif action in op_many:
@@ -185,3 +194,4 @@ if __name__ == "__main__":
     print("Verified 14 partial terminal refusals and two invalid scopes for 1Password multi-item operations.")
     print("Verified seven partial terminal refusals and one invalid scope for multi-item 1Password ledger comparisons.")
     print("Verified 14 partial terminal refusals and two invalid scopes for 1Password batch creation.")
+    print("Verified 14 partial terminal refusals and two invalid scopes for mixed 1Password operations.")

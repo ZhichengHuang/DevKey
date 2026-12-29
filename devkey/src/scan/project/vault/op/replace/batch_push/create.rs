@@ -6,10 +6,10 @@ use super::*;
 const STOP_CREATE: &str = "1Password batch creation stopped. Check signed CLI, project, private file, confirmations and absence of all titles including archived items.";
 const UNCERTAIN: &str = "1Password creation unconfirmed. Do not resubmit. Inspect the vault and run op-verify-create with exactly the original arguments for an interrupted creation.";
 
-struct NewItem<'a> {
-    target: Target<'a>,
-    names: Vec<&'a str>,
-    scope: fields::Scope,
+pub(super) struct NewItem<'a> {
+    pub(super) target: Target<'a>,
+    pub(super) names: Vec<&'a str>,
+    pub(super) scope: fields::Scope,
 }
 
 pub(in crate::scan::project::vault::op) struct Plan<'a> {
@@ -17,12 +17,12 @@ pub(in crate::scan::project::vault::op) struct Plan<'a> {
     groups: Vec<NewItem<'a>>,
 }
 
-struct Submission {
+pub(super) struct Submission {
     record: Record,
     bytes: Zeroizing<Vec<u8>>,
 }
 
-fn with_tag(binding: &str, tag: &str) -> String {
+pub(super) fn with_tag(binding: &str, tag: &str) -> String {
     crate::policy::digest(format!("{binding}.{tag}").as_bytes())
 }
 
@@ -31,7 +31,7 @@ fn layout(section: &str, ids: &[&str]) -> Result<String> {
 }
 
 impl NewItem<'_> {
-    fn prepare(&self, source: &Input, binding: &str) -> Result<Submission> {
+    pub(super) fn prepare(&self, source: &Input, binding: &str) -> Result<Submission> {
         let entries = push::batch_entries(source)?;
         let sid = &new_id()[..13];
         let section = Section {
@@ -78,7 +78,27 @@ impl NewItem<'_> {
         })
     }
 
-    fn tagged(&self, cli: &impl Editor, user: &str, tag: &str) -> Result<String> {
+    pub(super) fn submit(
+        &self,
+        cli: &impl Editor,
+        (dir, path): (&File, &Path),
+        user: &str,
+        submission: Submission,
+        source: &Input,
+        unchanged: impl Fn() -> bool,
+    ) -> Result<()> {
+        let Submission { record, bytes } = submission;
+        record.arm(dir, path)?;
+        ensure!(unchanged(), UNCERTAIN);
+        cli.create(self.target.vault_id, &bytes)?;
+        drop(bytes);
+        ensure!(unchanged(), UNCERTAIN);
+        self.verify(cli, user, source, &record, None)?;
+        ensure!(unchanged(), UNCERTAIN);
+        record.finish(dir, path)
+    }
+
+    pub(super) fn tagged(&self, cli: &impl Editor, user: &str, tag: &str) -> Result<String> {
         let t = &self.target;
         let query = |archive| -> Result<String> {
             let (owner, rows) = inventory(cli, t, archive)?;
@@ -100,7 +120,7 @@ impl NewItem<'_> {
         Ok(id)
     }
 
-    fn verify(
+    pub(super) fn verify(
         &self,
         cli: &impl Editor,
         user: &str,
@@ -350,24 +370,14 @@ impl<'a> Plan<'a> {
             );
             self.absent(cli, 0, &user)?;
             let mut states = vec!["not-submitted"; n];
-            for (i, Submission { record, bytes }) in plans.into_iter().enumerate() {
+            for (i, submission) in plans.into_iter().enumerate() {
                 if (i > 0 && self.absent(cli, i, &user).is_err()) || !unchanged() {
                     break;
                 }
                 states[i] = "unconfirmed";
-                if record.arm(&dir, &path).is_err()
-                    || !unchanged()
-                    || cli.create(t.vault_id, &bytes).is_err()
-                {
-                    break;
-                }
-                drop(bytes);
-                if !unchanged()
-                    || self.groups[i]
-                        .verify(cli, &user, &source, &record, None)
-                        .is_err()
-                    || !unchanged()
-                    || record.finish(&dir, &path).is_err()
+                if self.groups[i]
+                    .submit(cli, (&dir, &path), &user, submission, &source, unchanged)
+                    .is_err()
                 {
                     break;
                 }

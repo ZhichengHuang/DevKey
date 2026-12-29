@@ -1,6 +1,7 @@
 //! Explicit groups of independent whole-item edits. Shared recovery marker
 //! with single batches, but the receipt also binds every group in order.
 use super::*;
+pub(in crate::scan::project::vault) mod mixed;
 
 const STOP_MANY: &str = "1Password multi-item operation stopped. Check the account, private source, exact item IDs, sections, actions and confirmations. Use op-verify-many before resuming interrupted work.";
 

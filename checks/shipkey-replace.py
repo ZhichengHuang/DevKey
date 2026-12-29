@@ -109,7 +109,7 @@ await new OnePasswordBackend().writeMany(JSON.parse(await Bun.stdin.text()));
 """
 
 
-def many(bun, checkout, directory, creating=False):
+def many(bun, checkout, directory, creating=False, mixed=None):
     # Only the shared synthetic receiver and cat are on PATH. The official CLI
     # must never be discovered, even when the host already has an account.
     src = Path(__file__).resolve().parents[1] / "devkey/src/scan/project/vault/op/replace/batch_push/many/fixture.py"
@@ -124,9 +124,15 @@ def many(bun, checkout, directory, creating=False):
     if creating:
         rows.append(dict(ref=dict(project="demo", env="dev", vault="Demo Vault", provider="Test Provider", field="EXTRA"),
                          value="SYNTHETIC_EXTRA"))
+    if mixed:
+        (directory / "mixed").touch()
+        if mixed == "ec":
+            rows[0], rows[1] = rows[1], rows[0]
     subprocess.run([bun, "--no-env-file", "--no-install", "-e", MANY], cwd=checkout,
                    env=dict(PATH=str(directory), HOME=str(directory)), input=json.dumps(rows).encode(),
                    check=True, timeout=30)
+    if mixed:
+        assert (directory / "order").read_text() == mixed
     if creating:
         assert len(json.loads((directory / "items").read_text())) == 2
     else:
@@ -152,3 +158,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         many(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), Path(d), creating=True)
     print("Verified ShipKey 5f0f7d6 writeMany creates two ordered items from three interleaved fields.")
+
+    for order in ("ce", "ec"):
+        with tempfile.TemporaryDirectory() as d:
+            many(*(Path(p).resolve(strict=True) for p in sys.argv[1:]), Path(d), creating=True, mixed=order)
+    print("Verified ShipKey 5f0f7d6 mixed writeMany in both orders, with the staging section unchanged.")

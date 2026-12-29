@@ -133,6 +133,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 批量创建新的 1Password 测试条目时，先看 source/docs/op-create-many.md。只读核实上次中断的创建时用 op-verify-create。不要重发整批。
 
+同一批既有新条目又有已有条目时，可按 source/docs/op-mixed.md 在 Mac 交互终端运行 op-push-mixed。条目按选择顺序独立生效，中断后用 op-verify-mixed 仅核实待确认的一项。请先在专用测试库用虚构值演练。
+
 如需从一份环境文件更新多个 1Password 测试条目，请看 source/docs/op-many.md。op-push-many 逐条生效，不自动回滚。先用 op-verify-many 核实中断结果。
 
 如需一次向同一 1Password 测试条目写入多个字段，请看 source/docs/op-push.md。先用 `cargo test --locked --manifest-path source/devkey/Cargo.toml --bin devkey op_push` 复测模拟客户端。真实命令会读取并提交整个条目。回执丢失时用 op-verify-push 核实，禁止自动重发。

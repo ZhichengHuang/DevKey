@@ -397,6 +397,61 @@ mod process_tests {
     }
 
     #[test]
+    fn op_mixed_process_matches_both_shipkey_orders_and_keeps_staging() {
+        let _lease = super::super::tests::SERIAL.lock().unwrap();
+        for order in ["ce", "ec"] {
+            let lab = Lab::new();
+            let home = lab.0.canonicalize().unwrap();
+            let program = home.join("simulated-op");
+            fs::write(
+                &program,
+                include_str!("replace/batch_push/create/fixture.py"),
+            )
+            .unwrap();
+            fs::write(home.join("mixed"), []).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            let account = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let cli = Op {
+                account,
+                home: home.clone(),
+                stub: Some(program),
+            };
+            let config = json!({"project":"demo","vault":"Demo Vault","providers":{"Test (Provider)":{"fields":["KEY_NAME","EXTRA"]},"Beta":{"fields":["SECOND"]}}});
+            let mut args = [
+                "dev",
+                ".env.dev",
+                account,
+                "cccccccccccccccccccccccccc",
+                "--create",
+                "KEY_NAME",
+                "EXTRA",
+                "--item",
+                "eeeeeeeeeeeeeeeeeeeeeeeeee",
+                "update:SECOND",
+                "--preserve",
+                "staging",
+            ]
+            .map(String::from);
+            if order == "ec" {
+                args[4..].rotate_left(3);
+            }
+            let plan = replace::batch_push::many::mixed::Mixed::new(&config, &args).unwrap();
+            let report=plan.execute(&cli,&home,false,|| Ok(Input{
+                mode:0o600,bytes:Zeroizing::new(b"KEY_NAME=SYNTHETIC_KEY_NAME\nSECOND=SYNTHETIC_SECOND\nEXTRA=SYNTHETIC_EXTRA\nNOT_SENT=SYNTHETIC_LOCAL\n".to_vec())
+            }),||true,|msg|{
+                assert!(!msg.contains("SYNTHETIC"));
+                let answer=if msg.contains("Type READ"){"READ MIXED 2 cccccc"}else{"PUSH MIXED 1 1 cccccc"};
+                assert!(msg.contains(answer));
+                Ok(Zeroizing::new(answer.as_bytes().to_vec()))
+            }).unwrap();
+            assert_eq!(report["complete"], true);
+            assert!(!report.to_string().contains("SYNTHETIC"));
+            assert_eq!(fs::read_to_string(home.join("order")).unwrap(), order);
+            assert!(!home.join(".devkey-op-push.pending").exists());
+        }
+    }
+
+    #[test]
     fn op_create_many_process_groups_new_items_and_only_reads_back_tagged_creations() {
         let _lease = super::super::tests::SERIAL.lock().unwrap();
         let lab = Lab::new();
