@@ -26,6 +26,16 @@ def intercept():
         if not sql.startswith("SELECT"):
             with open("writes", "a", encoding="ascii") as audit:
                 audit.write("attempt\n")
+        if sql.startswith("UPDATE devices"):
+            if os.getenv("DEVICE_RACE") == "late":
+                now = con.execute("SELECT unixepoch()").fetchone()[0]
+                con.create_function("unixepoch", 0, lambda: now + 121)
+            if os.getenv("DEVICE_RACE") == "key":
+                con.execute("UPDATE devices SET public_key='private-response-canary'")
+            if os.getenv("DEVICE_RACE") == "state":
+                con.execute("UPDATE accounts SET disabled=1")
+            if os.getenv("DEVICE_RACE") == "trigger":
+                con.execute("CREATE TRIGGER extra AFTER UPDATE ON devices BEGIN SELECT 1; END")
         if os.getenv("SWAP_TRIGGER") and sql.startswith("UPDATE accounts"):
             con.execute("DROP TRIGGER disable_sessions")
             con.execute("CREATE TRIGGER disable_sessions AFTER UPDATE ON accounts BEGIN SELECT 1; END")
@@ -162,7 +172,7 @@ def check(root, directory):
     assert not writes.exists()
     # Use a private pseudo-terminal and the same fake executable to
     # exercise the confirmation branch without a Cloudflare session.
-    def interactive(scenario, action="approve", options=()):
+    def interactive(scenario, action="approve", options=(), owner=first, device=None):
         prior = writes.read_bytes() if writes.exists() else b""
         master, slave = pty.openpty()
         cfg = directory / "plan/accounts/wrangler.toml"
@@ -179,9 +189,14 @@ def check(root, directory):
                 return data
             until(b"Public account ID > ")
             pasted = "\napprove AAAAAAAA" if scenario == "paste" else ""
-            os.write(master, (first+pasted+"\n").encode())
+            if device:
+                os.write(master, (owner+"\n").encode())
+                until(b"Public device ID > ")
+            os.write(master, ((device or owner)+pasted+"\n").encode())
             prompt = until(b"to continue > ")
-            assert first.encode() in prompt and args[5].encode() in prompt
+            assert owner.encode() in prompt and args[5].encode() in prompt
+            if device:
+                assert device.encode() in prompt and b"across all routes" in prompt
             if action == "logout-all":
                 assert b"Active sessions at preflight: 2." in prompt and b"can sign in again" in prompt
             answer = re.search(rb"Type (" + action.encode() + rb" [0-9a-f]{8}) to continue", prompt).group(1)
@@ -444,6 +459,76 @@ def check(root, directory):
     print("Verified read-only site and restore checks, schema drift, stale sessions and retained commitments.")
     db.close()
     print("Verified local registration, stale changes, lost responses and isolated suspension in SQLite.")
+
+
+    # A separate disposable DB exercises the actual review and mutation SQL.
+    (directory / "state").unlink()
+    db = sqlite3.connect(directory / "state")
+    for path in sorted((root / "cloud/migrations").glob("*.sql")):
+        db.executescript(path.read_text())
+    origin = "https://devkey-accounts.example.org"
+    digest = hashlib.sha256(("devkey.cloud.client.v1\0"+origin+"\0"+key_b).encode()).digest()
+    client = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    with db:
+        db.execute("INSERT INTO accounts VALUES (?,?,1,0)", (a,key_a))
+        db.execute("INSERT INTO devices VALUES (?,?,?,0)", (a,client,key_b))
+
+    def device_command(action, data, remote=False, pin=None, ok=False, **extra):
+        flags = ["--reviewed",pin] if pin else []
+        ctx = env | extra
+        if remote:
+            ctx["SIMULATE_CONFIRM"] = "yes"
+        if action == "review-devices":
+            ctx["INSPECT"] = "1"
+        proc = subprocess.run([bins / "devkey-accounts",action,"--remote" if remote else "--local",
+                               *flags,*args], cwd=directory, env=ctx, input=data, text=True,
+                              capture_output=True, timeout=10)
+        assert (proc.returncode == 0) == ok
+        assert all(k not in proc.stdout+proc.stderr for k in [a,b,key_a,key_b,client,"canary"])
+        return proc.stdout
+
+    header = f"devkey-devices-v1 {origin} {args[5]} {a} "
+    data = f"{header}1\n{client}\n"
+    pair = f"{a}\n{client}\n"
+    def entry(remote=False):
+        return json.loads(device_command("review-devices",data,remote,ok=True))["entries"][0]
+    pin = entry()["reviewSha256"]
+    remote_pin = entry(True)["reviewSha256"]
+    assert remote_pin != pin
+    unknown = json.loads(device_command("review-devices", header+"0\n"))
+    assert not unknown["matched"] and unknown["unlisted"]["unrevoked"] == 1
+    previous = writes.read_text()
+    for bad in [data+client+"\n", data.replace(origin, "https://other.org"),
+                data.replace(args[5], "x"), data.replace(client, "bad"), data.replace(" 1\n"," 2\n")]:
+        assert not device_command("review-devices", bad)
+    for mode, key, value in [(True,remote_pin,pair),(False,remote_pin,pair),(False,pin,pair+"extra\n"),
+                             (False,pin,a+"\n"+first+"\n"),(False,None,pair)]:
+        assert not device_command("revoke-device",value,mode,key)
+    for scenario in ["swapped", "paste"]:
+        interactive(scenario,"revoke-device",["--reviewed",remote_pin],a,client)
+    assert writes.read_text()==previous
+
+    for race in ["key","state","trigger","late"]:
+        assert not device_command("revoke-device",pair,pin=pin,DEVICE_RACE=race)
+        assert db.execute("SELECT revoked FROM devices").fetchone()==(0,)
+        if race=="key":
+            assert not device_command("review-devices",data)
+        if race=="state":
+            assert entry()["reviewSha256"] != pin
+        with db:
+            db.execute("UPDATE devices SET public_key=?", (key_b,))
+            db.execute("UPDATE accounts SET disabled=0")
+            db.execute("DROP TRIGGER IF EXISTS extra")
+    assert not device_command("revoke-device",pair,pin=pin,LOST="1")
+    assert entry()=={"position":1,"state":"revoked"}
+    # Restore the isolated fixture only, for the terminal confirmation case.
+    with db:
+        db.execute("UPDATE devices SET revoked=0")
+    interactive("confirmed","revoke-device",["--reviewed",remote_pin],a,client)
+    assert entry(True)=={"position":1,"state":"revoked"}
+    assert not device_command("revoke-device",pair,pin=pin)
+    db.close()
+    print("Verified device list isolation, local and remote review separation, lost receipt and conditional revocation.")
 
 
 if __name__ == "__main__":

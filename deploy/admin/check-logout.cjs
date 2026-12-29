@@ -40,7 +40,10 @@ function user() {
   const digest = (tag, bytes) => createHash("sha256").update(tag + "\0" + origin + "\0")
     .update(bytes).digest("base64url");
   const public_key = raw.toString("base64");
-  return {id: digest("devkey.account.v1", raw), login() {
+  return {id: digest("devkey.account.v1", raw), public_key,
+    device: digest("devkey.cloud.client.v1", public_key),
+    sign: msg => sign("sha256", Buffer.from(msg), pair.privateKey).toString("base64"),
+    login() {
     const secret = randomBytes(32);
     const session_hash = digest("devkey.session.secret.v1", secret);
     const timestamp = Math.floor(Date.now()/1000);
@@ -73,24 +76,44 @@ async function exercise(cwd, root, real) {
   }
   run("site", ["prepare"]);
   const a = user(), b = user();
-  function check(u, state, count, rejection) {
+  function check(u, state, count, rejection, devices=0) {
     const output = run("accounts",["check-account","--local","--expect-" + state],u.id+"\n",rejection);
     if (!rejection) assert.equal(output, "check-account verified. account=" + state +
       " approval=none active_sessions=" + count + " site_key=matched unrevoked_sessions=" +
-      count + " unrevoked_devices=0");
+      count + " unrevoked_devices=" + devices);
   }
-  let a1, a2, b1;
+  const issuer = generateKeyPairSync("ed25519").publicKey.export({format:"jwk"}).x;
+  const gateway = "registry.example.com";
+  const resource = createHash("sha256").update(["devkey.cloud.catalog.test.v1",origin,
+    "https://" + gateway + "/openai/v1/models","demo",issuer].join("\0")).digest("base64url");
+  let a1, a2, b1, fresh;
   const build = resolve(root,"build");
   async function worker(test) {
     const mf = new Miniflare(convertV4MiniflareOptions({
       ...storage(cwd), modulesRoot: build, compatibilityDate: "2026-03-01",
       modules:[{type:"ESModule",path:resolve(build,"index.js")},
         {type:"CompiledWasm",path:resolve(build,"index_bg.wasm")}],
-      bindings: {AUDIENCE:origin, REGISTRATION:"approved"},
-      ratelimits:{AUTH_LIMIT:{namespace_id:"28170",simple:{limit:30,period:60}}}
+      bindings: {AUDIENCE:origin, REGISTRATION:"approved", GRANT_STATE:"catalog-test",
+        GRANT_ENROLLMENT:"invite-test", GRANT_GATEWAY:gateway, GRANT_PROVIDER:"openai",
+        GRANT_ENVIRONMENT:"demo", GRANT_PUBLIC_KEY:issuer},
+      ratelimits:{GRANT_LIMIT:{namespace_id:"28171",simple:{limit:30,period:60}}, AUTH_LIMIT:{namespace_id:"28170",simple:{limit:30,period:60}}}
     }));
     try {
       const db = await mf.getD1Database("DB");
+      async function probe(owner,client,status) {
+        const issued = Math.floor(Date.now()/1000)-1, nonce = randomBytes(32).toString("base64url");
+        const message = ["devkey.catalog.enrollment.v1","check",owner.id,resource,
+          client.device,issued,nonce,""].join("\n");
+        const reply = await mf.dispatchFetch(origin+"/v1/grants/enroll", {
+          method:"POST", headers:{"content-type":"application/json","cf-connecting-ip":"192.0.2.1"},
+          body:JSON.stringify({action:"check",owner:owner.id,device:client.device,
+            public_key:client.public_key,resource,issued,nonce,invite:"",authorization:"",
+            signature:client.sign(message)})
+        });
+        assert.equal(reply.status,status);
+        if (status === 200) assert.deepEqual(await reply.json(),{device:client.device,nonce,state:"active"});
+        else await reply.text();
+      }
       await test(db, async (path, session, status, expected) => {
         const headers = {"content-type":"application/json", "cf-connecting-ip":"192.0.2.1"};
         if (path !== "session") headers.authorization = "Bearer " + session.token;
@@ -102,7 +125,7 @@ async function exercise(cwd, root, real) {
         const body = await reply.text();
         assert(!body.includes(session.token));
         if (expected) assert(JSON.parse(body).account_id === expected.id);
-      });
+      }, probe);
     } finally { await mf.dispose(); }
   }
   await worker(async (db, call) => {
@@ -131,15 +154,54 @@ async function exercise(cwd, root, real) {
       await call("session",s,403);
     }
     await call("me",b1,200,b);
-    const fresh = a.login();
+    fresh = a.login();
     await call("session",fresh,200,a);
     await call("me",fresh,200,a);
     assert.equal(await db.prepare("SELECT count(*) FROM sessions WHERE revoked=1").first("count(*)"),2);
   });
   check(a,"enabled",1);
+  // A manual client enrolled by two users, plus a second device for A.
+  const shared = user(), sibling = user();
+  await worker(async (db, call, probe) => {
+    for (const [owner,client] of [[a,shared],[a,sibling],[b,shared]]) {
+      await db.prepare("INSERT INTO devices VALUES(?,?,?,0)").bind(owner.id,client.device,client.public_key).run();
+      await probe(owner,client,200);
+    }
+  });
+  function review(u, clients) {
+    const data = ["devkey-devices-v1 " + origin + " " + uuid + " " + u.id + " " + clients.length,
+      ...clients.map(c=>c.device),""].join("\n");
+    const raw = run("accounts",["review-devices","--local"],data);
+    for (const value of [u.id,u.public_key,...clients.flatMap(c=>[c.device,c.public_key])]) {
+      assert(!raw.includes(value));
+    }
+    const report = JSON.parse(raw);
+    assert(report.matched && report.account==="enabled" && report.records===clients.length);
+    assert.deepEqual(report.unlisted,{unrevoked:0,revoked:0});
+    return report.entries;
+  }
+  const entries = review(a,[sibling,shared]);
+  const pin = entries[1].reviewSha256;
+  assert.match(pin,/^[a-f0-9]{64}$/);
+  assert.notEqual(pin,entries[0].reviewSha256);
+  const revoke = (owner,device,err) => run("accounts",["revoke-device","--local","--reviewed",pin],
+    owner.id+"\n"+device.device+"\n",err);
+  revoke(b,shared,"does not match");
+  revoke(a,sibling,"does not match");
+  assert.equal(revoke(a,shared),"revoke-device verified. device=revoked");
+  revoke(a,shared,"does not match");
+  assert.deepEqual(review(a,[shared,sibling]),[{position:1,state:"revoked"},{...entries[0],position:2}]);
+  await worker(async (db,call,probe) => {
+    await probe(a,shared,403);
+    await probe(a,sibling,200);
+    await probe(b,shared,200);
+    await call("me",fresh,200,a);
+    await call("me",b1,200,b);
+  });
+  console.log("Verified account-scoped device review, pinned revocation and six signed client checks with local D1.");
   run("accounts",["disable","--local"],a.id+"\n");
-  check(a,"disabled",0);
-  check(b,"enabled",1);
+  check(a,"disabled",0,null,1);
+  check(b,"enabled",1,null,1);
   await worker(async (db, call) => {
     await call("session",a.login(),403);
     await call("me",b1,200,b);
@@ -148,7 +210,7 @@ async function exercise(cwd, root, real) {
       .bind(user().login().proof.public_key,a.id).run();
   });
   check(a,"disabled",0,"key does not match");
-  check(b,"enabled",1);
+  check(b,"enabled",1,null,1);
   console.log("Verified single account state, scoped revocation and rejection of a mismatched site key.");
   console.log("Verified admin logout with local D1, rejected old sessions and proofs, preserved other user and fresh login.");
 }

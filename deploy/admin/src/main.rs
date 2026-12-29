@@ -1,6 +1,7 @@
 //! An operator utility, never part of the public Worker or Codex toolset.
 mod account;
 mod approvals;
+mod devices;
 mod https;
 mod inspection;
 mod operation;
@@ -17,7 +18,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|logout-all|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-account --local|--remote --expect-enabled|--expect-disabled PLAN_ARGS | review-approvals --local|--remote PLAN_ARGS < LIST | cancel --local|--remote --reviewed SHA256 PLAN_ARGS | check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
+const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|logout-all|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-account --local|--remote --expect-enabled|--expect-disabled PLAN_ARGS | review-devices --local|--remote PLAN_ARGS < LIST | revoke-device --local|--remote --reviewed SHA256 PLAN_ARGS | review-approvals --local|--remote PLAN_ARGS < LIST | cancel --local|--remote --reviewed SHA256 PLAN_ARGS | check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
 const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0004 and access. Check status before retrying any change.";
 const UNCERTAIN: &str =
     "Change unconfirmed. Check status on the same database before taking further action.";
@@ -87,13 +88,6 @@ fn logout_receipt(data: &[u8]) -> Result<Value> {
 }
 
 fn confirm(action: Action, id: &Id, target: &Accounts, before: &Status) -> Result<()> {
-    // An account ID may come from a pasted multi-line message. The next
-    // line cannot serve as an unattended, predictable confirmation.
-    let mut bytes = [0_u8; 4];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut bytes))
-        .map_err(|_| "No confirmation code available. Cancelled.")?;
-    let response = format!("{} {:08x}", action.name(), u32::from_ne_bytes(bytes));
     eprintln!(
         "REMOTE · {} · {} · {}\nAccount {}\n{}",
         target.host,
@@ -108,6 +102,17 @@ fn confirm(action: Action, id: &Id, target: &Accounts, before: &Status) -> Resul
             before.active()
         );
     }
+    challenge(action.name())
+}
+
+fn challenge(action: &str) -> Result<()> {
+    // An account ID may come from a pasted multi-line message. The next
+    // line cannot serve as an unattended, predictable confirmation.
+    let mut bytes = [0_u8; 4];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|_| "No confirmation code available. Cancelled.")?;
+    let response = format!("{} {:08x}", action, u32::from_ne_bytes(bytes));
     eprint!("Type {response} to continue > ");
     io::stderr().flush().map_err(|_| "Cancelled.")?;
     let mut typed = String::new();
@@ -120,6 +125,16 @@ fn confirm(action: Action, id: &Id, target: &Accounts, before: &Status) -> Resul
         return Err("Cancelled.");
     }
     Ok(())
+}
+
+fn review_pin(pin: &OsString) -> Result<&str> {
+    pin.to_str()
+        .filter(|v| {
+            v.len() == 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or(USAGE)
 }
 
 fn check_version() -> Result<()> {
@@ -182,6 +197,9 @@ fn run(args: &[OsString]) -> Result<()> {
             }
         );
         return Ok(());
+    }
+    if matches!(name, "review-devices" | "revoke-device") {
+        return devices::run(remote, name == "revoke-device", plan);
     }
     if name == "review-approvals" {
         if io::stdin().is_terminal() {
@@ -254,14 +272,7 @@ fn run(args: &[OsString]) -> Result<()> {
     };
     let (reviewed, plan) = match plan {
         [flag, pin, rest @ ..] if flag == "--reviewed" && action == Action::Cancel => {
-            let pin = pin
-                .to_str()
-                .filter(|v| {
-                    v.len() == 64
-                        && v.bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                })
-                .ok_or(USAGE)?;
+            let pin = review_pin(pin)?;
             (Some(pin), rest)
         }
         _ => (None, plan),
