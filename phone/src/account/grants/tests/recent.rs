@@ -43,6 +43,7 @@ fn pair() -> (Claim, Claim) {
     paid.device = URL_SAFE_NO_PAD.encode([24; 32]);
     paid.ticket = URL_SAFE_NO_PAD.encode([25; 32]);
     paid.generation = Some(devkey_cloud::grants::Generation {
+        details: None,
         model: "demo-model".into(),
         text: "不可暂存的计费正文".into(),
         max_tokens: 32,

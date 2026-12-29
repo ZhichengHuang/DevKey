@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
         repo = work / "local source"
         for folder in ["cloud/src", "cloud/routes/src", "deploy/grant/src"]:
             shutil.copytree(root/folder, repo/folder)
-        for file in ["cloud/Cargo.toml", "cloud/routes/Cargo.toml", "deploy/grant/Cargo.toml",
+        for file in ["protocol/src/details.rs", "cloud/Cargo.toml", "cloud/routes/Cargo.toml", "deploy/grant/Cargo.toml",
                      "deploy/grant/Cargo.lock", "edge/review-spent.sql"]:
             (repo/file).parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(root/file, repo/file)

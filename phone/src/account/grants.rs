@@ -95,7 +95,7 @@ impl Review {
         ensure!(shape["target"].is_object(), "invalid request");
         ensure!(
             if paid {
-                shape["generation"].is_object()
+                devkey_cloud::grants::Generation::named_input(&shape["generation"])
             } else {
                 shape.get("generation").is_none()
             },
@@ -705,6 +705,7 @@ impl Panel {
                 };
                 format!("{scope} · 测试池\n授权编号 cg-{}\n核对码 {}\n{}\n环境 {}\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.target.audience(),c.target.environment,c.owner,c.device,c.target.issuer,seconds.get())
             }))
+            .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()?.details.as_ref()).map(|d|d.display()).unwrap_or_default())))
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()).map(|g|format!("待发送的用户文本（仅供核对）\n{}",g.text)).unwrap_or_default())))
             .child(text(move||if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
             .child(choose(false)).child(choose(true))
@@ -868,6 +869,7 @@ mod tests {
         for paid in [false, true] {
             if paid {
                 c.generation = Some(devkey_cloud::grants::Generation {
+                    details: None,
                     model: "demo-model".into(),
                     text: "private test content".into(),
                     max_tokens: 32,
@@ -1028,6 +1030,9 @@ mod tests {
                     && displayed.contains(&g.model)
                     && displayed.contains(&format!("{} token", g.max_tokens))
             );
+            if let Some(details) = &g.details {
+                assert!(displayed.contains(&details.display()));
+            }
             if c.target.provider == "ark" {
                 assert!(displayed.contains("火山方舟 · 北京区域"));
             }
@@ -1291,6 +1296,7 @@ mod tests {
     fn paid_status_clears_prompt_and_never_confirms_a_spent_or_swapped_ticket() {
         let mut c = claim();
         c.generation = Some(devkey_cloud::grants::Generation {
+            details: None,
             model: "demo-model".into(),
             text: "只回复 OK".into(),
             max_tokens: 32,
@@ -1324,6 +1330,7 @@ mod tests {
             "https://catalog.example.org/ark/api/v3/models"
         );
         c.generation = Some(devkey_cloud::grants::Generation {
+            details: None,
             model: "ep-202601-test".into(),
             text: "只回复 OK".into(),
             max_tokens: 32,
@@ -1347,11 +1354,35 @@ mod tests {
     }
 
     #[test]
+    fn paid_review_signs_the_displayed_declaration() {
+        let mut c = claim();
+        c.generation = Some(serde_json::from_value(serde_json::json!({
+            "model":"demo-model","text":"请回复 OK","max_tokens":32,
+            "details":{"title":"验收支付流程","spend":{"limitUsd":1.50,"estimateUsd":0.11,"services":["openai"]}}
+        })).unwrap());
+        for approve in [true, false] {
+            let d = review_and_sign(c.clone(), approve);
+            assert_eq!(d.claim, c);
+        }
+        let mut invalid = serde_json::to_value(&c).unwrap();
+        for details in [
+            serde_json::Value::Null,
+            serde_json::json!(["task", null]),
+            serde_json::json!({"spend":[1,0,[]]}),
+            serde_json::json!({"title":"task","spend":null}),
+        ] {
+            invalid["generation"]["details"] = details;
+            assert!(Review::load(&session(), &invalid.to_string(), now(), true).is_err());
+        }
+    }
+
+    #[test]
     fn paid_review_requires_matching_inbox_and_visible_terms() {
         let mut c = claim();
         let s = session();
         assert!(Review::load(&s, &serde_json::to_string(&c).unwrap(), now(), true).is_err());
         c.generation = Some(devkey_cloud::grants::Generation {
+            details: None,
             model: "demo-model".into(),
             text: "只回复 OK".into(),
             max_tokens: 32,

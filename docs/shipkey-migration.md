@@ -10,7 +10,7 @@
 
 12 月 25 日（北京时间）核对了 [ShipKey 最新路由变化](https://github.com/chekusu/shipkey/compare/fd684ea...5d4e805)。iOS 仍为 ba6e925，Agent 插件仍为 b877c61。新增的[按签发来源匹配和按已签范围跳过单条规则](../gateway/README.md#按请求方法和路径核对权限)已移植到 Rust 库与 Mac 工具。通过 [120 组离线对照](../checks/shipkey-routes.cjs)，另有 24 组缺少上下文或包含编码路径的拒绝检查。仅限逐请求授权校验。尚未接入通用转发、手机批准媒体费用和对应范围的签发。
 
-本轮对照 [ShipKey 签发服务 7c09f1e](https://github.com/chekusu/shipkey/commit/7c09f1e117defe245e1d1bc22ffe68c5e25f9b9b)、[Agent 插件 d19f28f](https://github.com/chekusu/shipkey-agent-plugin/commit/d19f28fb31fa2f3332e43162343c41386fdd60f9) 和 [iOS 5159c8a](https://github.com/chekusu/shipkey-ios/commit/5159c8a431c83fa22b9b8b03054fba3b1a549199)。本机单项申请已支持[任务、费用与服务名](codex.md#在-iphone-上核对任务和费用)，手机签名覆盖整份声明，理由可另行修改。DevKey 仅接受整美分，拒绝重复服务名与不合规标题。费用不强制执行。云端签发、邮件、网页和历史列表中的同类展示尚未迁移。
+本轮对照 [ShipKey 签发服务 7c09f1e](https://github.com/chekusu/shipkey/commit/7c09f1e117defe245e1d1bc22ffe68c5e25f9b9b)、[Agent 插件 d19f28f](https://github.com/chekusu/shipkey-agent-plugin/commit/d19f28fb31fa2f3332e43162343c41386fdd60f9) 和 [iOS 5159c8a](https://github.com/chekusu/shipkey-ios/commit/5159c8a431c83fa22b9b8b03054fba3b1a549199)。本机单项申请已支持[任务、费用与服务名](codex.md#在-iphone-上核对任务和费用)，手机签名覆盖整份声明，理由可另行修改。DevKey 仅接受整美分，拒绝重复服务名与不合规标题。费用不强制执行。[云端一次性计费文本生成](../deploy/grant/REVIEWED.md#申报任务和费用)也可由 CLI 申报，账号服务加密存储，iPhone 核对并签名。未迁移到通用环境签发、云端只读 MCP、邮件、网页和历史列表。
 
 ## 从使用场景判断
 

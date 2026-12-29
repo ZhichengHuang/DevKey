@@ -474,6 +474,7 @@ fn reviewed_ticket_requires_the_exact_canonical_body() {
         (Target::Openrouter, "org/sample"),
     ] {
         let g = devkey_catalog_routes::stream::Generation {
+            details: None,
             model: model.into(),
             text: "只回复 OK".into(),
             max_tokens: 24,

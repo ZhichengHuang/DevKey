@@ -115,7 +115,7 @@ assert re.fullmatch("[0-9a-f]{40}", revision)
 with tempfile.TemporaryDirectory(prefix="devkey-publish-") as tmp:
     work = Path(tmp).resolve()
     source = work/"source"
-    raw = run("git", "archive", revision, "cloud", "deploy/grant", "edge/review-spent.sql",
+    raw = run("git", "archive", revision, "cloud", "protocol/src/details.rs", "deploy/grant", "edge/review-spent.sql",
               "LICENSE", "checks/cloud-mcp.py", ".github/kit/check-cloud-setup.py", "docs/linux-grant.md")
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
         archive.extractall(source, filter="data")

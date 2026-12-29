@@ -170,6 +170,7 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
                         "paid" | "turn-paid" | "detail-kind" => {
                             claim["generation"] =
                                 serde_json::to_value(devkey_cloud::grants::Generation {
+                                    details: None,
                                     model: "demo-model".into(),
                                     text: "PRIVATE-CANARY".into(),
                                     max_tokens: 32,

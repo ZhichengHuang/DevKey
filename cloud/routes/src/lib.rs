@@ -1,5 +1,10 @@
 //! Fixed catalog routes shared by the account issuer, phone, CLI and gateway.
 //! A provider name never supplies an arbitrary path, hostname or secret binding.
+// Use the same declaration format as local approvals without pulling
+// the Mac pairing and transport dependencies into the grant client.
+#[path = "../../../protocol/src/details.rs"]
+pub mod details;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

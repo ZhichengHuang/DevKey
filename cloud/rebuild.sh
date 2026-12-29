@@ -23,7 +23,8 @@ export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=$home=
 mkdir -m 700 "$1"
 cd "$1"
 work=$(pwd -P)
-mkdir -p cloud/routes
+mkdir -p cloud/routes protocol/src
+cp "$source_dir"/../protocol/src/details.rs protocol/src/
 cp "$source_dir"/{Cargo.toml,Cargo.lock} cloud/
 cp -R "$source_dir"/{src,migrations} cloud/
 cp -R "$source_dir"/routes/{Cargo.toml,src} cloud/routes/

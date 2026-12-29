@@ -98,6 +98,7 @@ fn catalog_link_rechecks_the_full_request_before_display_and_signature() {
             5 => other.target.environment = "other".into(),
             _ => {
                 other.generation = Some(devkey_cloud::grants::Generation {
+                    details: None,
                     model: "test".into(),
                     text: "private text".into(),
                     max_tokens: 12,
@@ -190,6 +191,7 @@ fn pasted_catalog_link_drops_late_results_after_background() {
 fn generation() -> Claim {
     Claim {
         generation: Some(devkey_cloud::grants::Generation {
+            details: None,
             model: "example-text".into(),
             text: "只回复 OK".into(),
             max_tokens: 32,

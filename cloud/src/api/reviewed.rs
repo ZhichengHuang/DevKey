@@ -117,7 +117,9 @@ pub(super) async fn handle(
         let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
             return denied();
         };
-        if !v["claim"]["generation"].is_object() || !v["claim"]["target"].is_object() {
+        if !grants::Generation::named_input(&v["claim"]["generation"])
+            || !v["claim"]["target"].is_object()
+        {
             return denied();
         }
     }

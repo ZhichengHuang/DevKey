@@ -23,12 +23,7 @@ pub const PAUSE_ENVIRONMENT: &str = "pause-environment";
 pub const MAX_REASON_REVISIONS: usize = 3;
 
 pub fn valid_reason(reason: &str) -> bool {
-    !reason.trim().is_empty() && reason.len() <= 240 && single_line(reason)
-}
-
-fn single_line(reason: &str) -> bool {
-    !reason.chars().any(|c| c.is_control()
-            || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    !reason.trim().is_empty() && reason.len() <= 240 && details::single_line(reason)
 }
 
 impl Scope {

@@ -10,7 +10,7 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-const SIZE: usize = 1024;
+use devkey_catalog_routes::stream::REVIEW_BLOCK_BYTES as SIZE;
 const NONCE: usize = 24;
 const TAG: usize = 16;
 const VERSION: &str = "dk1.";
@@ -140,6 +140,7 @@ mod tests {
                 issuer: B64.encode([4; 32]),
             },
             generation: Some(Generation {
+                details: None,
                 model: "example-text".into(),
                 text: "test prompt".into(),
                 max_tokens: 32,

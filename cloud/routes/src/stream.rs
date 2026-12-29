@@ -32,6 +32,8 @@ pub struct Generation {
     pub model: String,
     pub text: String,
     pub max_tokens: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<super::details::Details>,
 }
 pub fn model_part(s: &str) -> bool {
     (1..=80).contains(&s.len())
@@ -65,11 +67,39 @@ pub fn model_valid(p: Provider, model: &str) -> bool {
         _ => false,
     }
 }
+// Fixed-size encrypted inbox block, including a two-byte length.
+pub const REVIEW_BLOCK_BYTES: usize = 1024;
+
 impl Generation {
+    // Serde also accepts positional arrays for named structs. Require
+    // named JSON fields and omit missing options instead of using null.
+    // Parse the original bytes into the typed struct afterwards so that
+    // unknown and duplicate fields are rejected as well.
+    pub fn named_input(value: &serde_json::Value) -> bool {
+        value.is_object()
+            && value.get("details").is_none_or(|d| {
+                d.is_object()
+                    && d.get("title").is_none_or(|s| s.is_string())
+                    && d.get("spend").is_none_or(|s| {
+                        s.is_object() && s.get("estimateUsd").is_none_or(|n| n.is_number())
+                    })
+            })
+    }
+
+    fn valid_declaration(&self) -> bool {
+        let Some(d) = &self.details else { return true };
+        d.valid()
+            && d.title
+                .as_ref()
+                .is_none_or(|s| !s.contains("sk1.") && !s.contains("sk-"))
+            && serde_json::to_vec(self)
+                .is_ok_and(|v| Zeroizing::new(v).len() <= REVIEW_BLOCK_BYTES - 2)
+    }
+
     pub fn wire(&self, p: Provider) -> Option<String> {
         // A short, single visible line for review. No bidi controls or invisible
         // separators that could change how the approval screen reads.
-        if !model_valid(p,&self.model) || !(1..=64).contains(&self.max_tokens)
+        if !self.valid_declaration() || !model_valid(p,&self.model) || !(1..=64).contains(&self.max_tokens)
             || self.text.trim()!=self.text || self.text.is_empty() || self.text.len()>240
             || self.text.contains("sk1.") || self.text.contains("sk-")
             || !self.text.chars().all(|c|matches!(c,' '..='~'|'\u{4e00}'..='\u{9fff}'|'，'|'。'|'！'|'？'|'：'|'、'|'（'|'）')){

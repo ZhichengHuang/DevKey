@@ -2,7 +2,7 @@
 //! The reviewed bearer stays within the private service binding.
 use super::{STANDARD, URL_SAFE_NO_PAD as B64, identity};
 use base64::Engine;
-pub use devkey_catalog_routes::{Provider, stream::Generation};
+pub use devkey_catalog_routes::{Provider, details::Details, stream::Generation};
 use ed25519_dalek::{Signer, SigningKey};
 use p256::ecdsa::{Signature, signature::Verifier};
 use serde::{Deserialize, Serialize};
@@ -156,11 +156,9 @@ impl Claim {
         }
     }
     pub fn stream_resource(&self, origin: &str) -> Option<String> {
-        let wire = self
-            .generation
-            .as_ref()?
-            .wire(Provider::parse(&self.target.provider)?)?;
-        Some(digest(
+        let generation = self.generation.as_ref()?;
+        let wire = Zeroizing::new(generation.wire(Provider::parse(&self.target.provider)?)?);
+        let base = digest(
             "devkey.stream.resource.v1",
             &[
                 origin,
@@ -169,7 +167,13 @@ impl Claim {
                 &self.target.issuer,
                 &wire,
             ],
-        ))
+        );
+        // Bind the declaration to request, locator, decision and pickup.
+        // Keep it out of the provider payload and the private bearer.
+        Some(match &generation.details {
+            None => base,
+            Some(d) => digest("devkey.stream.resource.v2", &[&base, &d.canonical()]),
+        })
     }
     pub fn message(&self, origin: &str) -> String {
         if self.generation.is_some() {
@@ -515,6 +519,74 @@ mod tests {
     }
 
     #[test]
+    fn paid_declaration_binds_both_signers_but_never_changes_dispatch() {
+        let (mut c, key) = fixture();
+        let cli = Phone::from_slice(&[2; 32]).unwrap();
+        let phone = Phone::from_slice(&[3; 32]).unwrap();
+        let public =
+            |k: &Phone| STANDARD.encode(k.verifying_key().to_encoded_point(false).as_bytes());
+        let sign = |k: &Phone, m: String| {
+            let sig: Signature = k.sign(m.as_bytes());
+            STANDARD.encode(sig.to_der())
+        };
+        c.device = device(ORIGIN, &public(&cli)).unwrap();
+        c.owner = crate::enrollment_id(ORIGIN, &public(&phone)).unwrap();
+        c.generation = Some(serde_json::from_value(serde_json::json!({
+            "model":"demo-model","text":"test","max_tokens":32,
+            "details":{"title":"核对费用","spend":{"limitUsd":1.25,"estimateUsd":0.03,"services":["openai","ark"]}}
+        })).unwrap());
+        let session = B64.encode([6; 16]);
+        let mut request = Request {
+            claim: c.clone(),
+            public_key: public(&cli),
+            signature: sign(&cli, c.message(ORIGIN)),
+        };
+        let mut decision = Decision {
+            claim: c.clone(),
+            session_id: session.clone(),
+            approve: true,
+            signature: String::new(),
+        };
+        decision.signature = sign(&phone, decision.message(ORIGIN));
+        assert!(request.valid(ORIGIN, 1001));
+        assert!(decision.valid(ORIGIN, &public(&phone), &session, 1001));
+        let dispatch = |claim: &Claim| {
+            stream_dispatch(
+                ORIGIN,
+                claim,
+                &key,
+                1001,
+                1061,
+                devkey_catalog_routes::stream::ReviewGrant::Scoped,
+            )
+            .unwrap()
+        };
+        for details in [
+            None,
+            Some(
+                serde_json::json!({"title":"核对费用","spend":{"limitUsd":1.25,"estimateUsd":0.03,"services":["ark","openai"]}}),
+            ),
+            Some(
+                serde_json::json!({"title":"核对费用","spend":{"limitUsd":1.25,"estimateUsd":0,"services":["openai","ark"]}}),
+            ),
+            Some(
+                serde_json::json!({"title":"核对任务","spend":{"limitUsd":1.25,"estimateUsd":0.03,"services":["openai","ark"]}}),
+            ),
+        ] {
+            let mut changed = c.clone();
+            changed.generation.as_mut().unwrap().details =
+                details.map(|v| serde_json::from_value(v).unwrap());
+            assert!(changed.valid(ORIGIN, 1001));
+            assert_ne!(changed.code(ORIGIN), c.code(ORIGIN));
+            assert_eq!(dispatch(&changed), dispatch(&c));
+            request.claim = changed.clone();
+            decision.claim = changed;
+            assert!(!request.valid(ORIGIN, 1001));
+            assert!(!decision.valid(ORIGIN, &public(&phone), &session, 1001));
+        }
+    }
+
+    #[test]
     fn reviewed_request_binds_prompt_budget_and_purpose() {
         use devkey_catalog_routes::stream::ReviewGrant::{Legacy, Scoped};
         let (mut c, k) = fixture();
@@ -523,6 +595,7 @@ mod tests {
         assert_ne!(ticket(ORIGIN, &secret).unwrap(), c.ticket);
         assert!(stream_dispatch(ORIGIN, &c, &k, 1001, 1061, Legacy).is_none());
         c.generation = Some(Generation {
+            details: None,
             model: "example-text".into(),
             text: "只回复 OK".into(),
             max_tokens: 32,

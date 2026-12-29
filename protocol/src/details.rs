@@ -1,8 +1,13 @@
 //! Optional, immutable statements from the requester. They never select
 //! resources, authorize operations, or enforce billing limits.
-use super::B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
+
+pub(super) fn single_line(reason: &str) -> bool {
+    !reason.chars().any(|c| c.is_control()
+            || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "f64", into = "f64")]
@@ -75,14 +80,14 @@ impl Details {
                 !title.is_empty()
                     && title.trim() == title
                     && title.chars().count() <= 80
-                    && super::single_line(title)
+                    && single_line(title)
             })
             && self.spend.as_ref().is_none_or(Spend::valid)
     }
 
     // Bind the exact title, amounts in integer cents and ordered ASCII
     // service names. An absent estimate is distinct from zero.
-    pub(super) fn canonical(&self) -> String {
+    pub fn canonical(&self) -> String {
         let title = B64.encode(self.title.as_deref().unwrap_or_default());
         match &self.spend {
             None => format!("{title}\n-"),

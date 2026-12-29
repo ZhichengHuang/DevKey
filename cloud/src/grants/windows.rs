@@ -238,6 +238,7 @@ mod tests {
         r.claim.target.environment = "production".into();
         assert!(!valid(SITE, &r, 1001));
         r.claim.generation = Some(crate::grants::Generation {
+            details: None,
             model: "example-text".into(),
             text: "test".into(),
             max_tokens: 4,

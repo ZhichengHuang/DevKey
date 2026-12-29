@@ -221,6 +221,7 @@ mod tests {
         other.target.environment = "different".into();
         assert!(!link.matches(site, &other, 1201));
         other.generation = Some(crate::grants::Generation {
+            details: None,
             model: "demo".into(),
             text: "private".into(),
             max_tokens: 12,

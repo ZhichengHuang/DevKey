@@ -29,7 +29,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use workload-schema | window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|gemini|generic --ref COMMIT [--inventory SHA256 RESOURCE] [--script|--json] | cloud-routes [--select SHA256 RESOURCE] < routes.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN [--key-dir KEYDIR] gemini-config|gemini-check [--allow-request] [--allow-watch] | cloud-client DIR PIN [--key-dir KEYDIR] mcp-http PORT [--allow-watch] [--allow-window-status | [--require-probe] [--allow-request --exchange-wag]] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --gateway [--allow-health] | cloud-client DIR PIN [--key-dir KEYDIR] mcp [--require-probe] [--allow-request] [--require-wag|--exchange-wag] [--allow-watch] [--allow-model-read] [--allow-window-status] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --allow-window-status --allow-window-read | cloud-client DIR PIN [--key-dir KEYDIR] window-status | cloud-client DIR PIN [--key-dir KEYDIR] watch GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-resume GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-outcome GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] review-link GRANT_ID [--qr] | cloud-client DIR PIN [--key-dir KEYDIR] check|check-wag|check-oauth|probe|status|request|request-wag|request-oauth|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | review-link DIR GRANT_ID [--qr] | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | request-text DIR MODEL MAX_TOKENS [--review-link|--review-qr] < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use workload-schema | window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|gemini|generic --ref COMMIT [--inventory SHA256 RESOURCE] [--script|--json] | cloud-routes [--select SHA256 RESOURCE] < routes.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN [--key-dir KEYDIR] gemini-config|gemini-check [--allow-request] [--allow-watch] | cloud-client DIR PIN [--key-dir KEYDIR] mcp-http PORT [--allow-watch] [--allow-window-status | [--require-probe] [--allow-request --exchange-wag]] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --gateway [--allow-health] | cloud-client DIR PIN [--key-dir KEYDIR] mcp [--require-probe] [--allow-request] [--require-wag|--exchange-wag] [--allow-watch] [--allow-model-read] [--allow-window-status] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --allow-window-status --allow-window-read | cloud-client DIR PIN [--key-dir KEYDIR] window-status | cloud-client DIR PIN [--key-dir KEYDIR] watch GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-resume GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-outcome GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] review-link GRANT_ID [--qr] | cloud-client DIR PIN [--key-dir KEYDIR] check|check-wag|check-oauth|probe|status|request|request-wag|request-oauth|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | review-link DIR GRANT_ID [--qr] | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | check-text-json PROVIDER MODEL MAX_TOKENS < request.json | request-text-json DIR MODEL MAX_TOKENS [--review-link|--review-qr] < request.json | request-text DIR MODEL MAX_TOKENS [--review-link|--review-qr] < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +58,7 @@ impl Profile {
     // Offline plan. No file access, signer, prompt, ticket or transport.
     fn text_plan(&self, model: &str, limit: &str) -> Result<grants::Claim> {
         let generation = grants::Generation {
+            details: None,
             model: model.into(),
             max_tokens: limit.parse().map_err(|_| INVALID)?,
             text: "example".into(),
@@ -270,6 +271,49 @@ fn profile_and_key(dir: &Path, bytes: &[u8]) -> Result<(Profile, SigningKey)> {
     Ok((p, SigningKey::from_slice(bytes).map_err(|_| INVALID)?))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclaredText {
+    text: String,
+    details: grants::Details,
+}
+
+fn text_input(
+    bytes: &[u8],
+    declared: bool,
+    model: &str,
+    limit: &str,
+    provider: &str,
+) -> Result<grants::Generation> {
+    let (text, details) = if declared {
+        let shape: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if !grants::Generation::named_input(&shape) {
+            return Err(INVALID);
+        }
+        let input: DeclaredText = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        (input.text, Some(input.details))
+    } else {
+        // Refuse a misplaced declaration rather than forwarding it as a
+        // literal prompt when the caller forgets the JSON subcommand.
+        if serde_json::from_slice::<serde_json::Value>(bytes)
+            .is_ok_and(|v| v.get("details").is_some())
+        {
+            return Err(INVALID);
+        }
+        let raw = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
+        (raw.strip_suffix('\n').unwrap_or(raw).to_owned(), None)
+    };
+    let generation = grants::Generation {
+        details,
+        text,
+        model: model.into(),
+        max_tokens: limit.parse().map_err(|_| INVALID)?,
+    };
+    let provider = grants::Provider::parse(provider).ok_or(INVALID)?;
+    let _body = Zeroizing::new(generation.wire(provider).ok_or(INVALID)?);
+    Ok(generation)
+}
+
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
@@ -382,6 +426,10 @@ fn run() -> Result<String> {
             let profile: Profile = decode(&bounded(io::stdin().lock())?)?;
             control::statement(&profile, model, actions)
         }
+        [mode, provider, model, limit] if mode == "check-text-json" => {
+            text_input(&bounded(io::stdin().lock())?, true, model, limit, provider)?;
+            Ok(serde_json::json!({"localOnly":true,"inputValid":true,"submitted":false,"spendEnforced":false}).to_string())
+        }
         [mode, model, limit] if mode == "inspect-text" => {
             let profile: Profile = decode(&bounded(io::stdin().lock())?)?;
             profile.inspect_text(model, limit)
@@ -436,7 +484,7 @@ fn run() -> Result<String> {
                     && (tail.len() == 1 || (tail.len() == 2 && tail[1] == "--qr")))
                 || (mode == "wait"
                     && (tail.len() == 1 || (tail.len() == 2 && tail[1] == "--gateway-report")))
-                || (mode == "request-text"
+                || (matches!(mode.as_str(), "request-text" | "request-text-json")
                     && (tail.len() == 2
                         || (tail.len() == 3
                             && matches!(tail[2].as_str(), "--review-link" | "--review-qr")))) =>
@@ -460,15 +508,14 @@ fn run() -> Result<String> {
             };
             if matches!(mode.as_str(), "join" | "device-status") {
                 read::enroll::run(&profile, &key, read::Transport::default(), mode == "join")
-            } else if mode == "request-text" {
-                let input = bounded(io::stdin().lock())?;
-                let text = std::str::from_utf8(&input).map_err(|_| INVALID)?;
-                let text = text.strip_suffix('\n').unwrap_or(text);
-                let generation = grants::Generation {
-                    model: tail[0].clone(),
-                    max_tokens: tail[1].parse().map_err(|_| INVALID)?,
-                    text: text.to_string(),
-                };
+            } else if matches!(mode.as_str(), "request-text" | "request-text-json") {
+                let generation = text_input(
+                    &bounded(io::stdin().lock())?,
+                    mode == "request-text-json",
+                    &tail[0],
+                    &tail[1],
+                    &profile.target.provider,
+                )?;
                 read::paid(
                     &profile,
                     &key,

@@ -73,6 +73,7 @@ fn pinned_lookup_rejects_same_name_device_and_route_swaps_before_display() {
             6 => c.ticket = URL_SAFE_NO_PAD.encode([42; 32]),
             _ => {
                 c.generation = Some(devkey_cloud::grants::Generation {
+                    details: None,
                     model: "demo-model".into(),
                     text: "private test content".into(),
                     max_tokens: 32,

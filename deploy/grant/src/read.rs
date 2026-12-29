@@ -690,6 +690,36 @@ mod tests {
         assert!(verify(&t, &c, 120).is_err());
     }
     #[test]
+    fn declared_text_requires_explicit_mode_and_fits_the_encrypted_inbox() {
+        let check = |bytes: &[u8], declared| text_input(bytes, declared, "demo", "32", "openai");
+        let simple = br#"{"text":"hi","details":{"title":"approval"}}"#;
+        assert!(check(simple, true).is_ok());
+        assert!(check(simple, false).is_err());
+        assert!(check(b"hello", true).is_err());
+        for bad in [
+            r#"{"text":"hi","details":null}"#,
+            r#"{"text":"hi","details":["task",null]}"#,
+            r#"{"text":"hi","details":{"spend":[1,0,[]]}}"#,
+            r#"{"text":"hi","details":{"title":"task","spend":null}}"#,
+            r#"{"text":"hi","details":{"title":"first","title":"second"}}"#,
+            r#"{"text":"hi","details":{"title":"sk-token"}}"#,
+            r#"{"text":"hi","details":{"title":"masked\u202etext"}}"#,
+            r#"{"text":"hi","details":{"spend":{"limitUsd":0.01,"estimateUsd":0.02}}}"#,
+            r#"{"text":"hi","details":{"spend":{"limitUsd":0.001}}}"#,
+        ] {
+            assert!(check(bad.as_bytes(), true).is_err());
+        }
+        let mut v = serde_json::json!({"text":"x","details":{"title":"验".repeat(80),
+            "spend":{"limitUsd":2,"services":(0..14).map(|i|format!("service-{i:030}")).collect::<Vec<_>>()}}});
+        let g = check(&serde_json::to_vec(&v).unwrap(), true).unwrap();
+        let remaining = 1022 - serde_json::to_vec(&g).unwrap().len();
+        v["text"] = "x".repeat(1 + remaining).into();
+        assert!(check(&serde_json::to_vec(&v).unwrap(), true).is_ok());
+        v["text"] = "x".repeat(2 + remaining).into();
+        assert!(check(&serde_json::to_vec(&v).unwrap(), true).is_err());
+    }
+
+    #[test]
     fn paid_client_rejects_tokens_swaps_and_extra_fields() {
         let c = Claim {
             owner: B64.encode([1; 32]),
@@ -698,6 +728,7 @@ mod tests {
             ticket: B64.encode([3; 32]),
             target: target().0,
             generation: Some(grants::Generation {
+                details: None,
                 model: "sample".into(),
                 max_tokens: 16,
                 text: "hello".into(),
@@ -902,10 +933,25 @@ mod tests {
                 Transport {
                     loopback: Some(addr),
                 },
-                grants::Generation {
-                    model: model.into(),
-                    text: "只回复 OK".into(),
-                    max_tokens: 32,
+                if matches!(scenario, "xai" | "deny") {
+                    let input = serde_json::json!({"text":"只回复 OK","details":{"title":"生成测试","spend":{"limitUsd":1.50,"estimateUsd":0.11,"services":[profile.target.provider]}}});
+                    text_input(
+                        &serde_json::to_vec(&input).unwrap(),
+                        true,
+                        model,
+                        "32",
+                        &profile.target.provider,
+                    )
+                    .unwrap()
+                } else {
+                    text_input(
+                        "只回复 OK".as_bytes(),
+                        false,
+                        model,
+                        "32",
+                        &profile.target.provider,
+                    )
+                    .unwrap()
                 },
                 None,
             );

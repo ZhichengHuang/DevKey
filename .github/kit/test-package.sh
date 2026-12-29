@@ -679,6 +679,7 @@ PYTHON
     grep -Fxq 'Verified Native Shell paid receipt recovery and withdrawal with local D1.' "$work/paid-review.log"
     grep -Fxq 'Verified both paid inbox page boundaries and access revocation.' "$work/paid-review.log"
     grep -Fxq 'Verified paid inbox metadata isolation before full review.' "$work/paid-review.log"
+    grep -Fxq 'Verified signed paid declaration and provider payload isolation.' "$work/paid-review.log"
     grep -Fxq 'Verified scoped paid counts without opening review details.' "$work/paid-review.log"
     grep -Fxq 'Verified encrypted D1 review and rejection of plaintext, tampered and swapped rows.' "$work/paid-review.log"
     grep -Fxq 'Verified live D1 revocation after the first gateway stream chunk.' "$work/paid-review.log"

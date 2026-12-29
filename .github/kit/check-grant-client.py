@@ -279,6 +279,11 @@ with tempfile.TemporaryDirectory() as scratch:
         run("inspect-text", model, n, data=profile, fail=True)
     plan = json.loads(run("inspect-text", "example", "32", data=profile))
     assert plan["maxUses"] == 1 and plan["mayBill"] and plan["maxTokens"] == 32
+    declared = {"text": "canary", "details": {"title": "canary", "spend": {"limitUsd": 0.08}}}
+    checked = run("check-text-json", "openai", "example", "32", data=declared)
+    assert json.loads(checked) == dict(localOnly=True, inputValid=True, submitted=False, spendEnforced=False)
+    run("check-text-json", "openai", "example", "32", data=dict(declared, details={}), fail=True)
+    run("request-text-json", client, "example", "32", data=dict(declared, details={}), fail=True)
     run("request-text", client, "example", "65", data="canary", fail=True)
     for display in ("--review-link", "--review-qr"):
         # Redirected descriptors must fail before any request or link output.

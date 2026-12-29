@@ -96,6 +96,7 @@ mod tests {
                 ),
             },
             generation: Some(grants::Generation {
+                details: None,
                 model: "example-text".into(),
                 text: "只回复 OK".into(),
                 max_tokens: 32,

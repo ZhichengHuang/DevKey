@@ -2,7 +2,7 @@ name: DevKey local account deployment
 on:
   push:
     branches: [main]
-    paths: ['cloud/**', '.github/workflows/accounts.yml']
+    paths: ['protocol/src/details.rs', 'cloud/**', '.github/workflows/accounts.yml']
   workflow_dispatch:
   workflow_call:
     outputs:

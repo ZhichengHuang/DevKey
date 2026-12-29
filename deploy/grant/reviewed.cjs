@@ -57,6 +57,24 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     const audience="https://"+target.gateway+"/"+provider+(provider==="ark"?"/api/v3/chat/completions":"/v1/chat/completions");
     const field=provider==="openai"?"max_completion_tokens":"max_tokens";
     const prompt="只回复 OK";
+    const declared=scenario==="xai"||scenario==="deny";
+    const details={title:"生成测试",spend:{limitUsd:1.50,estimateUsd:0.11,services:[provider]}};
+    const generation={text:prompt,model,max_tokens:32,...(declared?{details}:{})};
+    if(declared){
+      const check=(body,valid)=>{
+        const result=spawnSync(cli,["check-text-json",provider,model,"32"],{input:JSON.stringify(body),encoding:"utf8"});
+        assert.equal(result.status===0,valid);
+        if(valid)assert.deepEqual(JSON.parse(result.stdout),{localOnly:true,inputValid:true,submitted:false,spendEnforced:false});
+        else assert.equal(result.stdout,"");
+        assert(!result.stderr.includes(prompt)&&!result.stderr.includes(details.title));
+      };
+      check({text:prompt,details},true);
+      for(const d of [null,{}, {title:"a\nb"}, {spend:{limitUsd:0.001}}, {spend:{limitUsd:0.01,estimateUsd:1}},
+        {spend:{limitUsd:1,services:["a","a"]}}, {title:"测".repeat(80),spend:{limitUsd:1,services:Array.from({length:20},(_,i)=>"a".repeat(38)+i)}}]){
+        check({text:prompt,details:d},false);
+      }
+      check({text:prompt,model,details},false);
+    }
     const wire={[field]:32,messages:[{content:prompt,role:"user"}],model,stream:true};
     let success=Boolean(endpoints[route])||scenario==="race";
     let billed=success||scenario==="live-midstream"||scenario.endsWith("-flight")||scenario==="in-flight"||scenario==="truncated";
@@ -167,14 +185,22 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
         assert.equal("https://"+req.url.slice(1),site+"/v1/"+path);
         const chunks=[];for await(const chunk of req)chunks.push(chunk);
         const data=JSON.parse(Buffer.concat(chunks)),c=data.claim;
-        assert.deepEqual(c.generation,{text:prompt,model,max_tokens:32});assert.deepEqual(c.target,target);
+        assert.deepEqual(c.generation,generation);assert.deepEqual(c.target,target);
         assert.equal(c.owner,owner);let reply;
         if(requests===1){
           enrollment={site,owner,device:c.device,public_key:data.public_key};
           assert.equal((await db.prepare(sql("enroll")).first()).device,c.device);
           if(scenario!=="no-access")assert.equal((await db.prepare(sql("enable-text")).first()).device,c.device);
           gid="rg-"+c.ticket+"."+hash("devkey.reviewed.body.v1\0",JSON.stringify(wire));
-          const resource=hash(["devkey.stream.resource.v1",site,audience,"demo",target.issuer,JSON.stringify(wire)].join("\0"));
+          const base=hash(["devkey.stream.resource.v1",site,audience,"demo",target.issuer,JSON.stringify(wire)].join("\0"));
+          const canonical=[Buffer.from(details.title).toString("base64"),150,11,provider].join("\n");
+          const resource=declared?hash(["devkey.stream.resource.v2",base,canonical].join("\0")):base;
+          if(declared){
+            const missing={...c,generation:{text:prompt,model,max_tokens:32}};
+            await post(path,{...data,claim:missing},false,403);
+            const positional={...c,generation:{...generation,details:[details.title,details.spend]}};
+            await post(path,{...data,claim:positional},false,403);
+          }
           const msg=["devkey.stream.request.v1",site,owner,c.device,c.ticket,c.issued,resource].join("\n");
           // Independent encoding of the same pending claim. The phone must
           // still look up its exact ticket and sign a separate decision.
@@ -189,6 +215,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
             assert.match(row.details,/^dk1\.[A-Za-z0-9_-]{1419}$/);
             assert(!row.details.includes(prompt)&&!row.details.includes(model));
             assert.notEqual(row.resource,resource);
+            if(declared)assert(!row.details.includes(details.title)&&!locator.includes(details.title));
             await post(path,data,false,403);
             if(scenario==="openai"){
               await summary(1);
@@ -300,6 +327,13 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
           const decision=JSON.parse(result.stdout.match(/TEST_CATALOG_DECISION=(.+)/)[1]);
           const altered={...claim,generation:{...claim.generation,text:"NO"}};
           await post("streams/decide",{...decision,claim:altered},true,403);
+          if(declared){
+            for(const d of [undefined, {...details,title:"另一项任务"}, {...details,spend:{...details.spend,limitUsd:2}},
+                            {...details,spend:{...details.spend,estimateUsd:0.01}}, {...details,spend:{...details.spend,services:["ark"]}}]){
+              const changed={...claim,generation:{...generation,details:d}};
+              await post("streams/decide",{...decision,claim:changed},true,403);
+            }
+          }
           await post("streams/decide",{...decision,approve:!decision.approve},true,403);
           const ack=JSON.parse((await post("streams/decide",decision,true,200)).body);
           if(scenario==="openai"){
@@ -310,6 +344,9 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
           await post("streams/decide",decision,true,403);
           assert.equal((await db.prepare("SELECT details FROM review_requests").first()).details,null);
           await post(path,{...data,claim:altered},false,403);
+          if(declared){
+            await post(path,{...data,claim:{...claim,generation:{text:prompt,model,max_tokens:32}}},false,403);
+          }
           await post(path,{...data,secret:b64(Buffer.alloc(32,23))},false,403);
           query={ticket:c.ticket,issued:c.issued,device:c.device,withdraw:false};
           const status=async (q)=>JSON.parse((await post("streams/status",q,true,200)).body);
@@ -448,6 +485,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
       if(problem)throw problem;
       assert.equal(exitCode,0,"Rust transport failed "+scenario+" after "+requests);
       assert.equal(output.includes("TEST_PAID_LOCATOR="+locator),!early);
+      if(declared&&success)console.log("Verified signed paid declaration and provider payload isolation.");
       if(!early && scenario==="deny")console.log("Verified paid QR lookup through Native Shell and both decision paths with local D1.");
       if(scenario==="withdraw-race")assert.equal(output.includes("Withdrawal won."),!success);
       assert.equal(requests,early?1:3);assert.equal(calls,Number(billed),scenario);

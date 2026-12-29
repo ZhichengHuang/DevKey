@@ -37,7 +37,7 @@ export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
 git init -q --bare repo
 git -C repo -c credential.helper= -c http.followRedirects=false fetch -q --no-tags --depth=1 -- "$source_url" "$revision"
 [[ $(git -C repo rev-parse 'FETCH_HEAD^{commit}') == "$revision" ]]
-git -C repo archive "$revision" cloud deploy/grant edge/review-spent.sql | tar -xf -
+git -C repo archive "$revision" cloud protocol/src/details.rs deploy/grant edge/review-spent.sql | tar -xf -
 # Keep every local path dependency under the same workspace root. Otherwise
 # Cargo uses absolute paths for dependencies outside deploy/grant and rustc
 # path remapping alone cannot make the release independent of HOME.
