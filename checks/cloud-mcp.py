@@ -199,6 +199,82 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
     print("Verified loopback HTTP MCP", allow, watch)
 
 
+def write_config(config, section):
+    (config/"config.toml").write_text(f'''model_provider = "devkey-test"
+[model_providers.devkey-test]
+name = "No model requests"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+supports_websockets = false
+
+{section}
+''')
+
+
+def check_profile(work, env, config, private, keys, run, device, pin, args, codex):
+    before = {p.name: p.read_bytes() for p in private.iterdir()}
+    base, options = args[:args.index("mcp")], args[args.index("mcp")+1:]
+    section = run(*base, "codex-config", *options, data={})
+    assert section.startswith("[mcp_servers.devkey_cloud]\n")
+    assert owner not in section and device not in section and "client.key" not in section
+    assert pin in section and not (config/"config.toml").exists()
+    entry = dict(name=server, enabled=True, disabled_reason=None,
+                 transport=dict(type="stdio", command=str(binary), args=args, env=None,
+                                env_vars=[], cwd=None),
+                 enabled_tools=json.loads(next(line.split(" = ", 1)[1] for line in
+                                               section.splitlines() if line.startswith("enabled_tools = "))),
+                 disabled_tools=None, startup_timeout_sec=10.0, tool_timeout_sec=60.0)
+
+    def verify(selected, fail=False):
+        result = subprocess.run([binary, *base, "codex-check", *options],
+                                input=selected if isinstance(selected, str) else json.dumps(selected), cwd=work, env=env,
+                                text=True, capture_output=True, timeout=10)
+        assert all(secret not in result.stdout + result.stderr for secret in
+                   (pin, owner, device, "CANARY", str(private), str(keys)))
+        if fail:
+            assert result.returncode != 0 and not result.stdout
+            return
+        assert result.returncode == 0
+        report = json.loads(result.stdout)
+        assert report["identityMatched"] and report["profileMatched"] and report["localOnly"]
+        assert not any(report[k] for k in ("permissionChecked", "enrollmentChecked", "runtimeChecked"))
+        return report
+
+    profile = verify(entry)
+    if not codex and not options:
+        # Even two valid clients on an identical route must not be interchangeable.
+        for other_owner, other_device in [(owner, secrets.token_urlsafe(32)),
+                                          (secrets.token_urlsafe(32), device)]:
+            other_pin = run("cloud-pin", other_owner, other_device, data=route)
+            verify(dict(entry, transport=dict(entry["transport"],
+                   args=[*args[:2], other_pin, *args[3:]])), fail=True)
+        verify(dict(entry, transport=dict(entry["transport"], env={"PRIVATE": "CANARY"})), fail=True)
+        verify(dict(entry, transport=dict(entry["transport"], args=args+["--allow-request"])), fail=True)
+        verify(dict(entry, enabled_tools=None), fail=True)
+        for action in ("codex-config", "codex-check"):
+            bad = subprocess.run([binary, *base[:2], "dc1-"+owner, *base[3:], action],
+                                 input=json.dumps(entry), cwd=work, env=env, text=True,
+                                 capture_output=True, timeout=10)
+            assert bad.returncode != 0 and not bad.stdout and owner not in bad.stderr
+    assert before == {p.name: p.read_bytes() for p in private.iterdir()}
+    if codex:
+        def selected(section):
+            write_config(config, section)
+            return subprocess.run(["codex", "mcp", "get", server, "--json"], env=env,
+                                  cwd=work, check=True, text=True, capture_output=True, timeout=20).stdout
+
+        if options == ["--require-probe"]:
+            # Exercise an actual account switch with a second valid client on the same route.
+            other = private.parent / "second client"
+            other_owner = secrets.token_urlsafe(32)
+            other_device = json.loads(run("init", other, data=dict(route, owner=other_owner)))["device"]
+            other_pin = run("cloud-pin", other_owner, other_device, data=route)
+            other_config = run("cloud-client", other, other_pin, "codex-config", *options, data={})
+            verify(selected(other_config), fail=True)
+        assert verify(selected(section)) == profile
+    return profile
+
+
 def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stack, spend, gateway, probe):
     endpoint = "devkey_gateway" if gateway else server
     home = work / "isolated home"
@@ -279,17 +355,13 @@ def exercise(work, allow, watch, read, window, codex, mounted, wag, remote, stac
         transport = start_remote(stack, work, env, args, private, allow, watch, codex)
         if not codex:
             return
+    profile = None
+    section = f"[mcp_servers.{endpoint}]\n{transport}"
+    if not gateway and not remote:
+        profile = check_profile(work, env, config, private, keys, run, device, pin, args, codex)
+    elif codex:
+        write_config(config, section)
     if codex:
-        (config/"config.toml").write_text(f'''model_provider = "devkey-test"
-[model_providers.devkey-test]
-name = "No model requests"
-base_url = "http://127.0.0.1:1/v1"
-wire_api = "responses"
-supports_websockets = false
-
-[mcp_servers.{endpoint}]
-{transport}
-''')
         command = ["codex", "app-server", "--stdio"]
 
     with subprocess.Popen(command, cwd=work, env=env, text=True, stdin=subprocess.PIPE,
@@ -398,6 +470,8 @@ supports_websockets = false
             assert plan["environment"] == "demo" and not plan["enrollmentChecked"]
             assert ("probeGuard" in plan) == probe
             caps = tool(5, "list_capabilities")
+            if profile is not None:
+                assert set(profile["tools"]) == expected and profile["capabilities"] == caps
             assert caps["workloadAssertionRequired"] == bool(wag)
             assert caps["oauthExchange"] == (wag == "oauth")
             assert caps["separateKeyDirectory"] == mounted

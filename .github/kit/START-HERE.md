@@ -92,6 +92,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 新版 Mac 概览支持「手机查找」。更新手机应用，在已验证的对应连接下用系统相机扫描申请码，再点「刷新并查找申请」。详见 source/docs/bridge.md。插件的 `$devkey:approve-link` 查找 Mac 申请时只核对当前等待的申请，链接不会批准或执行。无法扫码时，可在本人私有对话里明确要求显示查找链接，复制后打开已配对的 iPhone，在对应 Mac 首页点「粘贴申请链接」和「检查链接格式」。确认当前连接后再刷新查找。重新打开同一链接时，已处理的申请若仍保留，手机只显示状态说明。超时表示申请状态未知。请通过「最近决定」或原 Codex 会话核实，勿重复提交。
 
+同一站点有多个账号时，请在运行 Codex 的主机上用 devkey-grant 核对选中的设备和允许的工具。见 source/deploy/grant/README.md 的「生成并核对 Codex 云端客户端配置」。
+
 云端模型列表申请需要另行接入 devkey_cloud。插件 0.28.0 可在提交成功的原私有对话中用 `$devkey:approve-link` 明确要求显示云端模型列表查找链接。复制到 iPhone「独立部署账号设置」中的「粘贴模型列表查找链接」，在原账号下核对后再决定。详见 source/deploy/grant/README.md。
 
 新版插件的 `$devkey:gateway` 可查询本机测试池，也可在个人配置中单独启用 devkey_gateway。请按 source/deploy/grant/README.md 的「从 Codex 单独核对网关」先离线核对，再按需启用一次公开状态检查。独立客户端的配置、公开标记及本次获批读取回执见 source/deploy/grant/README.md。新网关只在已启用的测试来源池模式开放 /healthz，旧网关可能不支持。

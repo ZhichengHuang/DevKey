@@ -25,6 +25,7 @@ done
 - devkey-accounts 是独立站点管理员工具。在工具目录设置 `site="$(pwd -P)/devkey-site"` 与 `admin="$(pwd -P)/devkey-accounts"` 即可跳过两条 cargo build 命令和编译路径设置。可按 ACCOUNTS.md 运行 site-link 离线生成账号站点地址，加 --qr 可在本机前台终端显示二维码。已部署站点可直接按 ACCOUNTS.md 运行 check-https 核对公开入口。加上 --all-routes 可覆盖注册、会话查询和退出等 8 条标准账号路由。管理数据库前先安装 Node.js 24 和 Wrangler 4.173.1，再回到完整包的 DevKey 目录，按「本地演练」验证 D1 初始化、批准及撤回。在 ACCOUNTS.md 的「批量核对注册批准」中查看名单格式和按摘要撤回的步骤。若要保留账号并退出其所有有效会话，请阅读 ACCOUNTS.md 的「保留账号并退出全部会话」，核对身份及范围后再用 logout-all。不要将管理程序交给 Codex 或在生产库使用示例 ID。
 - `./devkey-grant cloud-routes < routes.json` 离线核对多个站点和同名环境。按 GRANT.md 的「跨目标核对同名环境」使用清单摘要和目标编号。
 - `./devkey-grant cloud-setup --platform codex --ref "$(cat REVISION)" < route.json` 生成 Linux 安装计划。请先按 GRANT.md 核对公开路由与安装位置，不要在镜像中存放密钥。已有登记时请按 GRANT.md 的「重建后核实原客户端」使用独立保存的指纹，避免重复登记。check 只核对本机，probe 可在本站启用登记查询时联网检查登记与网关，不发起授权。
+- 在运行 Codex 的主机上，按 GRANT.md 的「生成并核对 Codex 云端客户端配置」使用 devkey-grant 的 codex-config 和 codex-check。它们只核对云端客户端，不授予 Mac 管理员权限。
 - `./devkey-grant review-link DIR GRANT_ID --qr` 在本人终端离线显示已提交的模型列表查找码。省略 --qr 可输出专用链接。先在 iPhone 核对当前登录站点，按 GRANT.md 选择扫码或粘贴。打开链接不会批准申请。
 - `./devkey-grant status DIR` 离线检查模型列表申请。按 GRANT.md 核对原编号后，wait 可继续等待并在获批后读取。不要重新提交或用于计费文本。
 - 要在 Codex 单独核对固定网关，请按 GRANT.md 的「从 Codex 单独核对网关」配置 devkey_gateway。默认离线，另加 --allow-health 可查一次公开状态。

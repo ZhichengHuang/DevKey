@@ -144,7 +144,7 @@ impl<'a> Options<'a> {
         };
         let where_to = match platform.as_str() {
             "codex" => {
-                "Codex Cloud 环境设置的 Setup script。更新后重新构建容器，确认任务使用相同的 HOME 和用户。"
+                "Codex Cloud 环境设置的 Setup script。更新后重新构建容器，确认任务使用相同的 HOME 和用户。核实设备指纹后，按 GRANT.md 用 codex-config 生成专用配置，用 codex-check 核对 Codex 选中的条目。"
             }
             "claude" => {
                 "Claude Code 网页版的云环境 Setup script。更新环境缓存后，在新会话检查安装目录。"

@@ -388,6 +388,8 @@ PYTHON
       cloud_setup::tests::inventory_names_never_select_or_merge_resources \
       cloud_setup::tests::inventory_checks_the_whole_set_before_preparing_any_installation \
       cloud_setup::tests::plans_for_six_platforms_are_public_pinned_and_offline \
+      mcp::codex::tests::codex_profile_tracks_explicit_stdio_scope_without_starting_a_client \
+      mcp::codex::tests::codex_check_rejects_drift_and_duplicate_keys_even_if_the_last_value_matches \
       gemini::tests::gemini_requires_exact_literal_paths_and_explicit_tool_sets \
       gemini::tests::gemini_refuses_config_drift_duplicates_and_hidden_authority \
       cloud_setup::tests::cloud_route_binds_the_profile_and_all_catalog_provider_paths \

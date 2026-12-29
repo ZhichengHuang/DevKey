@@ -1,5 +1,6 @@
 //! Stdio and loopback HTTP bridges to a single independently pinned cloud client. Never
 //! expose a token. Redemption requires explicit opt-in and phone approval. No URL, key or path comes from MCP.
+mod codex;
 mod gateway;
 mod probe;
 pub(super) mod remote;
@@ -265,6 +266,17 @@ impl<'a> Session<'a> {
             return Err(INVALID);
         }
         Ok((p, key))
+    }
+
+    fn catalog_tools(&self) -> Value {
+        tools(
+            self.allow,
+            self.watch,
+            self.model_read,
+            self.window_checks.is_some(),
+            self.window_read,
+            self.probe.is_some(),
+        )
     }
 
     fn capabilities(&self) -> Value {
@@ -610,14 +622,7 @@ impl<'a> Session<'a> {
             {
                 mode.tools()
             }
-            "tools/list" if *phase == 2 => tools(
-                self.allow,
-                self.watch,
-                self.model_read,
-                self.window_checks.is_some(),
-                self.window_read,
-                self.probe.is_some(),
-            ),
+            "tools/list" if *phase == 2 => self.catalog_tools(),
             "tools/call" if *phase == 2 => match self.call(params) {
                 Ok(v) => {
                     json!({"isError":false,"content":[{"type":"text","text":v.to_string()}],"structuredContent":v})
@@ -712,6 +717,17 @@ pub(super) fn run(
         });
         return s.serve(io::stdin().lock(), io::stdout().lock());
     }
+    catalog_session(dir, pin, mount, options)?.serve(io::stdin().lock(), io::stdout().lock())
+}
+
+// Parse the exact same stdio scope for configuration, verification and use.
+// No HTTP listener, gateway-only mode or live tool call belongs here.
+fn catalog_session<'a>(
+    dir: &'a Path,
+    pin: &'a str,
+    mount: Option<mount::Mount<'a>>,
+    options: &[String],
+) -> Result<Session<'a>> {
     let (mut allow, mut watch, mut model_read) = (false, false, false);
     let mut probe = false;
     let mut window = false;
@@ -752,8 +768,10 @@ pub(super) fn run(
     if model_read {
         s = s.enable_read()?;
     }
-    s.serve(io::stdin().lock(), io::stdout().lock())
+    Ok(s)
 }
+
+pub(super) use codex::profile as codex_profile;
 
 #[cfg(test)]
 pub(super) mod tests;

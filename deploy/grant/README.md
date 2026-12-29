@@ -388,6 +388,35 @@ python3 -I .github/kit/check-cloud-setup.py --client "$grant" --gemini "$(comman
 
 `localOnly=true` 和 `remoteChecked=false` 表明未核实服务端登记、最新手机决定或已批准的用量。即使仍有尝试次数，也不能据此调用模型。要查看手机批准的时段及可用次数，请另行使用 [get_window_status](#核对设备时段和剩余次数)。
 
+### 生成并核对 Codex 云端客户端配置
+
+两个账号可以共用一个站点、环境和公开路由编号。要确认 Codex 选中了哪台设备，请用[独立保存的完整设备指纹](#重建后核实原客户端)核对。不要从待检查的配置里复制指纹作为依据。以下命令仅用于同机 stdio 的 `devkey_cloud`，不检查本机 Mac 权限服务、`devkey_gateway` 或 SSH 转发的 `devkey_remote`。
+
+在本人控制的专用主机上，用 Bash 设置好 `grant`（已核实的 devkey-grant）、`dir`（原客户端目录）和 `PIN`（完整 dc1- 指纹）。请用规范绝对路径，只含文字、数字、点、短横线、下划线、目录分隔符和名称内部的空格。
+
+```bash
+set -euo pipefail
+client=( "$grant" cloud-client "$dir" "$PIN" )
+# 密钥另行挂载时，用下一行替换上一行
+# client=( "$grant" cloud-client "$dir" "$PIN" --key-dir "$keys" )
+flags=()
+"${client[@]}" codex-config "${flags[@]}"
+```
+
+程序只打印一个 TOML 段落，默认只开放本地的 get_deployment、list_capabilities 和 get_status。核对程序位置和工具清单后，手动合并到当前用户的 `~/.codex/config.toml`，自定义 CODEX_HOME 时以该目录为准。保留其他设置，只留一个 `[mcp_servers.devkey_cloud]`。片段包含本机路径和公开指纹，请勿发到聊天或提交到仓库。
+
+在同一用户、相同 CODEX_HOME 和实际使用的可信工作目录中，直接核对 Codex CLI 选中的条目。
+
+```bash
+codex mcp get devkey_cloud --json | "${client[@]}" codex-check "${flags[@]}"
+```
+
+仅当管道成功并返回 `profileMatched=true` 和 `identityMatched=true` 时继续。检查器只读取本机原客户端和管道输入，不执行输入里的命令。它按 Codex CLI 0.177.3 的 JSON 格式逐项核对启用状态、程序、参数顺序、工具白名单、超时和环境设置。字段缺失、额外字段、重复键、输入超过 16 KiB 或版本差异都可能导致拒绝。失败时先查明配置来源，不要提交申请。
+
+`localOnly=true` 表示检查过程离线。CLI 没有显示的设置、已启动的进程、云端登记和实际权限仍需单独确认。重启 Codex，按[只读检查](#在-codex-只读核对客户端权限)核实运行中的服务，再按需[联网核对登记](#联网核对登记和网关)。
+
+需要申请和查询时，把 `flags=()` 改成 `flags=(--require-probe --allow-request --allow-watch)`，重新生成、审阅、合并并用相同参数复查。下文手写的 args 示例用于说明各开关。只改 args 会使工具白名单过期，请用 codex-config 生成完整段落。
+
 ### 从 Codex 申请云端模型列表
 
 仅在受信任的独立主机上使用，先按上节核实原设备和指纹，再按[联网核对登记和网关](#联网核对登记和网关)用 probe 核实登记。Codex CLI 在同一台主机用标准输入输出启动 devkey-grant。默认不联网，不开放网络端口。显式开启后，提交和查询只连接预先绑定的 HTTPS 账号服务，获批读取还会访问固定的网关。需要工作负载身份时按上节单独部署和配置。请勿在共享执行器、临时项目或不受信任的 PR 上配置私有目录。
