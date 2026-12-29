@@ -82,6 +82,41 @@ fn codex_discovers_and_calls_devkey() {
     println!(
         "Codex deploy: GitHub and Hayabuild profiles expose only check_deploy and reject mismatched pages."
     );
+    let inspect = hayabuild.replace(
+        r#""https://review.example.org/team/release","#,
+        r#""https://review.example.org/team/release", "--show-target","#,
+    );
+    client::run_server(
+        &mut client::Session::new(),
+        &inspect,
+        "devkey_deploy",
+        |tool| {
+            let view = tool(4, "get_deployment", json!({}), true);
+            assert_eq!(view["scope"], "externalDeployLookup");
+            assert_eq!(view["localOnly"], true);
+            assert_eq!(view["remoteChecked"], false);
+            assert_eq!(view["issuer"], "https://issuer.example.org/issuer");
+            assert_eq!(
+                view["deployApprovalPage"],
+                "https://review.example.org/team/release"
+            );
+            assert_eq!(view["repository"], "forgejo:owner/project");
+            assert_eq!(
+                view["repoUrl"],
+                "https://git.example.org/team/owner/project"
+            );
+            assert_eq!(view["workflow"], "hayabuild.json#deploy");
+            tool(
+                5,
+                "get_deployment",
+                json!({"link":"ca-0123456789abcdef01234567"}),
+                false,
+            );
+        },
+    );
+    println!(
+        "Codex deploy: opt-in local inspection matched the pinned Hayabuild repository, issuer and separate CI page."
+    );
     let mut session = client::Session::new();
     let home = session.home.clone();
     // The running helper and the temporary Codex profile must have distinct homes.
@@ -335,6 +370,9 @@ fn codex_discovers_and_calls_devkey() {
         "devkey_grants",
         |tool| {
             let info = tool(4, "get_deployment", json!({}), true);
+            assert_eq!(info["app"], true);
+            assert_eq!(info["newEnvironments"], "localPairingRequired");
+            assert_eq!(info["remoteChecked"], false);
             assert_eq!(info["profiles"], json!(["openai", "anthropic"]));
             assert_eq!(info["profileRequired"], true);
             let guard = tool(30, "get_status", json!({}), true)["requestGuard"].clone();

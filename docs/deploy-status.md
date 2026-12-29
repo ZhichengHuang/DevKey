@@ -1,6 +1,6 @@
 # 在 Codex 查看 ShipKey 部署审批
 
-已有 ShipKey 签发站点的用户可以在 Codex 中按链接或编号查询一次 GitHub 或 Hayabuild 部署审批。这个可选服务只提供 `check_deploy`，无需 Mac 守护进程、iPhone 配对、管理员权限或登录令牌。普通 DevKey Mac 审批用户可以跳过。DevKey 账号 Worker 和手机桥都没有这个接口。
+已有 ShipKey 签发站点的用户可以在 Codex 中按链接或编号查询一次 GitHub 或 Hayabuild 部署审批。这个可选服务默认只提供 `check_deploy`，无需 Mac 守护进程、iPhone 配对、管理员权限或登录令牌。普通 DevKey Mac 审批用户可以跳过。DevKey 账号 Worker 和手机桥都没有这个接口。
 
 如果要核对 DevKey 自己的账号 Worker 包，参阅[离线发布审批](../deploy/review/README.md)。这两套系统彼此独立。离线编号即使格式相同也只在本地发布机有意义，请勿把编号、申请或签名传给外部签发站点。
 
@@ -17,7 +17,7 @@ startup_timeout_sec = 10
 tool_timeout_sec = 20
 ```
 
-3. 重连 Codex，执行 `codex mcp list` 核对 devkey_deploy。它只列出一个工具。Mac 的 devkey 仍然只报告本地状态，get_deployment 中的 deployApprovals 仍为 false。两个服务各自运行，停止 Mac 审批服务不会停止外部查询。停用外部查询需移除 devkey_deploy 配置并断开对应连接。
+3. 重连 Codex，执行 `codex mcp list` 核对 devkey_deploy。上述默认配置只列出一个工具。Mac 的 devkey 仍然只报告本地状态，get_deployment 中的 deployApprovals 仍为 false。两个服务各自运行，停止 Mac 审批服务不会停止外部查询。停用外部查询需移除 devkey_deploy 配置并断开对应连接。
 
 ### 使用独立审批页
 
@@ -46,6 +46,27 @@ args = [
 - `--hayabuild` 后依次是规则里的 gitServer 和 check。Git 服务地址采用与签发站点相同的格式限制。示例要求返回的 repoUrl 恰为 `https://git.example.org/team/owner/project`。工具不连接该地址，也不把它传给模型。check 限 1 至 40 位，与项目名使用相同字符集，示例的 workflow 必须为 `hayabuild.json#deploy`。
 - 即使仓库名没有来源前缀，也必须选明 Hayabuild 模式。GitHub 模式仅接受 GitHub 工作流路径且 repoUrl 缺失或为 null。两种模式不会相互回退。
 - ShipKey 用当前规则构造 repoUrl。因此 Hayabuild 模式要求所有状态的 ruleCurrent 都为 true。历史规则更改后无法确认原 Git 站点，查询只返回失败。工具不校验任务身份令牌，也不能判定任务运行结果。
+
+## 发送审批编号前核对目标
+
+当同一台 Mac 要查看不同仓库或自部署站点时，可以先在本机核对本次连接的目标。只有愿意向 MCP 客户端公开指定的内部域名、路径、仓库和检查名称时，才把 `"--show-target"` 加在整个 `args` 数组的最后。不要把令牌或保密路径放进启动参数。这个选项只决定是否通过 MCP 提供目标信息，启动命令本身仍保存在本机配置中。
+
+```toml
+[mcp_servers.devkey_deploy]
+command = "/Users/your-name/Applications/DevKey.app/Contents/Helpers/devkey"
+args = ["deploy-mcp", "https://issuer.example.org/issuer", "owner/project",
+        "--approval-page", "https://review.example.org/team/release", "--show-target"]
+tool_timeout_sec = 20
+```
+
+替换路径和示例值后重开 Codex。此时除了 `check_deploy`，还应看到只读的 `get_deployment`。只向 **devkey_deploy** 的后者传空对象。不要传审批编号、等待日志或网址。安装[插件 0.39.0](codex-plugin.md)后可这样说。
+
+> $devkey:keys 请离线核对 devkey_deploy。预期签发地址为 https://issuer.example.org/issuer，部署审批页为 https://review.example.org/team/release，GitHub 仓库为 owner/project。只报告各项是否相符，不查审批。
+
+- 确认 `scope=externalDeployLookup`、`localOnly=true`、`remoteChecked=false`。没有访问签发站点、审批页或代码托管服务。工具不能批准或部署，`canApprove`、`canDeploy` 均为 false。
+- 核对 `issuer`、`deployApprovalPage`、`repository` 和 `forge`。未另设审批页时使用签发基础路径下的 `/deploy`。此处的部署审批页只用于部署记录，不是给新环境发放权限的页面。
+- GitHub 模式下 `repoUrl` 和 `workflow` 是 null。启动配置只固定仓库，实际工作流和提交仍要在查询后人工核对。Hayabuild 模式还会显示配置固定的完整仓库地址和 `hayabuild.json#检查名`，请逐一核实。
+- 如果工具缺失或地址不符，停止并核对本机配置。不根据返回的地址自动发起请求。目标一致也无法证明站点在线、审批规则有效或部署已获准。查询具体审批需另外明确调用 `check_deploy`。
 
 ## 查询与判断
 
@@ -80,7 +101,7 @@ Waiting for a passkey approval: https://issuer.example.org/issuer/deploy#ca-0123
 
 ## 复测
 
-在仓库根目录执行。第一条检查固定样本和本机 HTTP 回环请求，第二条用 Codex CLI 0.177.3 分别启动两种查询配置和本地预览服务，检查工具清单、拒绝路径与原有 Mac 预览功能。两者均无需真实部署或签发密钥。
+在仓库根目录执行。第一条检查固定样本和本机 HTTP 回环请求，第二条用 Codex CLI 0.177.3 分别启动两种默认查询配置、开启目标检查的独立审批页配置和本地预览服务，检查工具清单、拒绝路径与原有 Mac 预览功能。两者均无需真实部署或签发密钥。
 
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey deploy::

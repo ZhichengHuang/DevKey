@@ -33,7 +33,7 @@
 | devkey | get_deployment、list_capabilities、get_status | 已绑定的 Mac、已登记的目标和当前会话 |
 | devkey | request_capability、add_reason、wait_for_approval | 按完整能力名申请临时权限、申报任务和费用、改理由、等待。改理由不会延长期限 |
 | [devkey_grants](grant-mcp.md) | request_grant，也提供部分查询、改理由和等待工具 | 固定环境、服务商和受众的一次本机校验，支持[申报任务和费用](grant-mcp.md#核对本机校验的任务与费用)、在 iPhone 签署和查询注销结果。Codex 拿到票据与结果，不能借此领取通用外部凭据 |
-| [devkey_deploy](deploy-status.md) | check_deploy | 查询预先指定的 ShipKey 签发站点和 GitHub 或 Hayabuild 仓库，支持独立审批页。十份原版查询回复已对照，尚未与实际签发站点联调。此工具本身不能批准、签发或上线 |
+| [devkey_deploy](deploy-status.md) | check_deploy、可选 get_deployment | 查询预先指定的 ShipKey 签发站点和 GitHub 或 Hayabuild 仓库，支持独立审批页。十份原版查询回复已对照，尚未与实际签发站点联调。此工具本身不能批准、签发或上线 |
 
 另可在受信任的云开发主机启动 [devkey_cloud](../deploy/grant/README.md#从-codex-申请云端模型列表)。它复用 get_deployment、list_capabilities 和 get_status，另可显式打开 request_grant，通过原设备签名向独立站点申请一次测试模型列表。可单独开启 [wait_for_approval](../deploy/grant/README.md#只查远程审批结果) 查询手机决定，这一步不会消耗授权。手机审批后可由操作者领取，也可预先开启 [read_approved_models](../deploy/grant/README.md#由-codex-读取一次获批的模型列表)，限制为本连接提交的一笔申请、一次读取，最多显示 50 个模型 ID。[get_window_status](../deploy/grant/README.md#核对设备时段和剩余次数) 可单独查询手机开启的五分钟授权、剩余次数与两端占用时间，可由操作者运行 read-window，或单独为本机开启 [read_window_models](../deploy/grant/README.md#由-codex-使用一次手机时段授权) 读取一次。本机 stdio 可要求[平台工作负载断言](../deploy/grant/README.md#平台工作负载断言)，在专用站点核验平台与设备双签名。仅覆盖一次测试模型列表申请，尚无托管远程 MCP 服务。
 
@@ -42,6 +42,19 @@
 可让另一台可信机器上的 Codex [经 SSH 连接 HTTP MCP](../deploy/grant/README.md#通过-ssh-连接远程-mcp)。三个查询工具默认可用，可选 request_grant 和 wait_for_approval。也可开启 get_window_status，只查手机授权时段和剩余次数，不能与申请或登记检查同时启用。只支持一个已登记的设备和固定测试模型列表。申请必须启用一次性 OAuth 兑换，远程工具不提供模型读取。
 
 可在源码根目录用 Codex CLI 0.177.3 执行 `cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored --nocapture`。核对三段工具清单和测试结果。完整差异见[迁移验收表](acceptance.md#shipkey-迁移)。
+
+### 核对部署信息的来源
+
+[ShipKey 的 get_deployment](https://github.com/chekusu/shipkey/blob/7c09f1e117defe245e1d1bc22ffe68c5e25f9b9b/packages/issuer/src/mcp.ts) 读取签发站点的配置。DevKey 按已选择的 MCP 服务回答同名查询，参数为空对象。先核对服务名，再核对回复中的 scope。不要把多个站点的结果合并成一份权限清单。
+
+| 服务与 scope | 可以核对 | 不能据此判断 |
+| --- | --- | --- |
+| devkey · macConnection | Mac 项目、服务模式、配对、停止和恢复标志 | 云端站点和发布审批 |
+| [devkey_grants](grant-mcp.md) · localTestGrant | 当前测试环境、受众、限定的 profiles、配对、暂停及恢复标志 | 其他环境可选服务或某个服务已获准 |
+| [devkey_cloud 或 devkey_remote](../deploy/grant/README.md#在-codex-只读核对客户端权限) · cloudTestCatalog | 已固定的站点、公开路由摘要 resource、环境、服务商和受众 | 远端登记是否仍有效、手机在线或已有批准 |
+| [devkey_deploy](deploy-status.md#发送审批编号前核对目标) · externalDeployLookup | 显式启用 --show-target 后查看配置中的签发地址、CI 审批页、仓库和来源 | 规则、真实工作流、批准结果或部署结果 |
+
+前两项的 app 只反映本机手机配对是否已撤销。云端查询使用固定站点域名作为 name，app 为 null 表示未查登记。三者的 approvalPage 均为 null，deployApprovals 为 false。外部部署审批页单独使用 deployApprovalPage。DevKey 不接受 ShipKey 原有的环境注册码、票据或授权配置。
 
 ## iPhone 上还能做哪些事
 

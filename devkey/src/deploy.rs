@@ -15,7 +15,7 @@ const WAITING: &str = "Waiting for a passkey approval: ";
 const BAD_LINK: &str = "Use one ca- ID, the configured approval page link, or its waiting line.";
 const FAILED: &str = "Deployment status unavailable. Check the configured issuer and repository. No approval can be inferred.";
 
-pub(super) fn tool() -> Value {
+fn tool() -> Value {
     json!({
         "name":"check_deploy",
         "description":"Check one ShipKey deployment approval for the configured GitHub or Hayabuild repository. Sends only its ID. A snapshot, never authority to deploy. Only a person can approve. Never retry automatically.",
@@ -30,6 +30,7 @@ pub(super) struct Site {
     page: String,
     repository: String,
     source: Source,
+    show_target: bool,
     #[cfg(test)]
     local: Option<std::net::SocketAddr>,
 }
@@ -110,7 +111,7 @@ impl Site {
     pub(super) fn parse(args: &[String]) -> Result<Self> {
         let [base, repository, options @ ..] = args else {
             anyhow::bail!(
-                "deploy-mcp HTTPS_ISSUER REPOSITORY [--hayabuild HTTPS_GIT_SERVER CHECK] [--approval-page HTTPS_URL]"
+                "deploy-mcp HTTPS_ISSUER REPOSITORY [--hayabuild HTTPS_GIT_SERVER CHECK] [--approval-page HTTPS_URL] [--show-target]"
             );
         };
         ensure!(
@@ -146,6 +147,12 @@ impl Site {
                 (Source::Github, options)
             }
         };
+        // Explicit opt-in because even discovery can disclose internal
+        // repository names and private hostnames to the MCP client.
+        let (rest, show_target) = match rest {
+            [args @ .., flag] if flag == "--show-target" => (args, true),
+            _ => (rest, false),
+        };
         // Only the issuer receives requests. The separately pinned page
         // is for matching the log line and rebuilding the operator's link.
         let page = match rest {
@@ -168,8 +175,39 @@ impl Site {
             page,
             repository: repository.clone(),
             source,
+            show_target,
             #[cfg(test)]
             local: None,
+        })
+    }
+
+    pub(super) fn tools(&self) -> Value {
+        let mut tools = vec![tool()];
+        if self.show_target {
+            tools.push(json!({
+                "name":"get_deployment",
+                "description":"Inspect the locally pinned ShipKey issuer, deployment approval page and repository before sending an approval ID. No server contact. This does not verify the issuer, rule or decision.",
+                "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+                "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
+            }));
+        }
+        json!({"tools":tools})
+    }
+
+    // The page is a CI approval page. Do not advertise it for a grant,
+    // infer an issuer display name or make claims about the remote policy.
+    fn target(&self) -> Value {
+        let (forge, repo_url, workflow) = match &self.source {
+            Source::Github => ("github", None, None),
+            Source::Hayabuild { repo_url, workflow } => {
+                ("hayabuild", Some(repo_url), Some(workflow))
+            }
+        };
+        json!({
+            "scope":"externalDeployLookup", "localOnly":true, "remoteChecked":false,
+            "issuer":self.base, "deployApprovalPage":self.page,
+            "repository":self.repository,"forge":forge,"repoUrl":repo_url,"workflow":workflow,
+            "canApprove":false,"canDeploy":false
         })
     }
 
@@ -309,6 +347,17 @@ impl Site {
     pub(super) async fn call(&self, params: &Value) -> Value {
         let error =
             |message: &str| json!({"isError":true,"content":[{"type":"text","text":message}]});
+        if self.show_target && params["name"] == "get_deployment" {
+            if !params.as_object().is_some_and(|m| {
+                m.keys()
+                    .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
+                    && m.get("arguments").is_none_or(|args| args == &json!({}))
+            }) {
+                return error("Deployment inspection takes no arguments.");
+            }
+            let result = self.target();
+            return json!({"isError":false,"content":[{"type":"text","text":result.to_string()}],"structuredContent":result});
+        }
         let Some(id) = self.id(params) else {
             return error(BAD_LINK);
         };

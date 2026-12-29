@@ -1476,6 +1476,7 @@ PYTHON
   done
   echo 'Verified all 25 simulated network scenarios through Codex.'
   grep -Fxq 'test codex_discovers_and_calls_devkey ... ok' "$work/codex.log"
+  grep -Fxq 'Codex deploy: opt-in local inspection matched the pinned Hayabuild repository, issuer and separate CI page.' "$work/codex.log"
   grep -Fxq 'Codex deploy: GitHub and Hayabuild profiles expose only check_deploy and reject mismatched pages.' "$work/codex.log"
   for check in approval_pages_are_pinned_independently_of_the_issuer \
       hayabuild_requires_exact_source_forge_repository_check_and_current_rule \

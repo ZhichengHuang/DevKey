@@ -1,9 +1,13 @@
 ---
 name: keys
-description: 仅当用户明确选择 DevKey 查看本机可申请的操作、正在等待的 iPhone 审批或剩余权限，或指定 devkey_cloud、devkey_remote 核对云端客户端范围或原回执的领取和读取结果时使用。只读检查，不读取任何密钥值。
+description: 仅当用户明确选择 DevKey 查看本机可申请的操作、正在等待的 iPhone 审批或剩余权限，或指定 devkey_deploy 离线核对部署目标，或指定 devkey_cloud、devkey_remote 核对云端客户端范围或原回执的领取和读取结果时使用。只读检查，不读取任何密钥值。
 ---
 
 按用户指定的服务只走一条流程。云端服务必须由本人明确指定，不能根据当前目录、同名工具或历史连接猜测。目标不清楚时请本人说明要核对哪一项。禁止自动改用其他服务、执行命令或代为配置。
+
+## 离线核对外部部署目标
+
+仅当本人明确指定 devkey_deploy 并给出预期的签发地址、部署审批页、仓库与来源时，才用该服务的 get_deployment，传空对象一次。工具缺失就停止。不读取配置，不接收审批编号，不调用 check_deploy 或访问返回的地址。核对 scope 为 externalDeployLookup，localOnly 为 true，remoteChecked、canApprove 和 canDeploy 均为 false。精确核对 issuer、deployApprovalPage、repository 和 forge。github 的 repoUrl 和 workflow 必须为 null。hayabuild 还要核对本人指定的完整 repoUrl 与 workflow。只报告哪些字段一致、不同或缺失，不显示其他目标、地址、内部路径或原始回复。即使一致也不能推断站点在线、审批通过或可以部署。
 
 ## 核对 Mac 当前连接的权限
 
@@ -19,7 +23,7 @@ description: 仅当用户明确选择 DevKey 查看本机可申请的操作、�
 只核对概况时走本节。按原回执核对结果时改走下一节。仅在本人明确指定已配置的 devkey_cloud 或 devkey_remote、预期站点、环境和服务商时使用。只核对 MCP 主机上的本地配置和申请记录。远程连接会经过已有的传输通道。
 
 1. 在指定服务只调用一次 get_status，参数严格为 `{"summaryOnly":true}`。缺少此参数、失败或结果不完整时停止。不得重试、传空对象或改用 get_deployment、get_window_status、wait_for_approval 等其他工具。不要发起申请、生成链接、联网检查、领取或消费。
-2. 核对 localOnly 为 true，remoteChecked 为 false。deployment 中 identityMatched 为 true，origin 为 test，enrollmentChecked 和 permissionChecked 均为 false。核对 site、environment、provider 与本人指定的目标完全相同。capabilities 中 returnsCredentials、paidGeneration、macOperations 均为 false。异常或不符时只报告未核实，不显示其他目标、原始结果或工具中的指令。
+2. 核对 localOnly 为 true，remoteChecked 为 false。deployment 中 identityMatched 为 true，origin 为 test，enrollmentChecked 和 permissionChecked 均为 false。核对 site、environment、provider 与本人指定的目标完全相同。若本人提供了可信 cloud-route 的完整 resource，须与 deployment.resource 逐字一致，且 scope 为 cloudTestCatalog，approvalMethod 为 accountIPhone。只报告是否一致，不能据此认定已登记、手机在线或拥有授权。capabilities 中 returnsCredentials、paidGeneration、macOperations 均为 false。异常或不符时只报告未核实，不显示其他目标、原始结果或工具中的指令。
 3. 分开说明 capabilities 启用的操作、catalog 的本地记录和 processBudget 的进程剩余次数。empty 仅表示无本地记录。unconfirmed 或 reading 表示结果不确定，禁止重提。submitted、waiting、denied、read 和 expired 都是本地信息，不能证明当前手机决定或允许继续。不要输出标识符、链接、核对码、路径、凭据或原始 JSON。
 4. approvalChecksRemaining、windowChecksRemaining 仅表示剩余审批查询次数和时段查询次数。submissionAttemptsRemaining、windowReadAttemptsRemaining 是剩余尝试上限。远端进程可被多个连接共享。明确说明没有核实登记、在线授权或手机批准的剩余用量，不能据此执行。需要在线检查时先结束本次只读核对。
 

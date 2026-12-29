@@ -80,6 +80,8 @@ def inspect(home, env, installed, bound, *, multiple=False):
                                   profiles=["openai", "anthropic"] if multiple else ["openai"],
                                   profileRequired=multiple, audience="https://gateway.example.com",
                                   approvalMethod="pairedIPhone", paused=False, stopped=False,
+                                  app=True, approvalPage=None, newEnvironments="localPairingRequired",
+                                  deployApprovals=False, recoveryRequired=False, remoteChecked=False,
                                   phoneRevoked=False, renewsWithoutOwner=False, returnsCredentials=False)
             grants, = (s for s in servers if s["name"] == "devkey_grants")
             schema = grants["tools"]["request_grant"]["inputSchema"]

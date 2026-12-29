@@ -33,6 +33,22 @@ owner = base64.urlsafe_b64encode(b"a"*32).decode().rstrip("=")
 server = "devkey_cloud"
 
 
+def check_deployment(plan):
+    resource = subprocess.run([binary, "cloud-route"], input=json.dumps(route), text=True,
+                              capture_output=True, check=True, timeout=10).stdout.strip()
+    assert len(resource) == 43
+    expected = dict(scope="cloudTestCatalog", site=route["site"], resource=resource,
+                    name="accounts.example.org", nameSource="siteHost",
+                    approvalPage=None, approvalMethod="accountIPhone", app=None,
+                    newEnvironments="deviceEnrollmentRequired", deployApprovals=False,
+                    profiles=[], profileRequired=False, provider="openai", environment="demo",
+                    localOnly=True, remoteChecked=False, identityMatched=True,
+                    permissionChecked=False, enrollmentChecked=False, origin="test",
+                    audience="https://catalog.example.org/openai/v1/models")
+    assert {k: v for k, v in plan.items() if k != "probeGuard"} == expected
+    assert owner not in json.dumps(plan) and route["target"]["issuer"] not in json.dumps(plan)
+
+
 def timeout(*_):
     raise TimeoutError("No response from client")
 
@@ -153,6 +169,8 @@ def start_remote(stack, work, env, args, private, allow, watch, codex):
         assert result["isError"] == fail
         return result.get("structuredContent", {})
 
+    check_deployment(tool(a, "get_deployment"))
+    tool(a, "get_deployment", {"owner": "other"}, fail=True)
     caps = tool(a, "list_capabilities")
     assert not any(caps[k] for k in ("collect", "macOperations", "gatewayRead", "returnsCredentials"))
     assert caps["oauthExchange"] == caps["catalogRequestEnabled"] == allow
@@ -375,6 +393,8 @@ supports_websockets = false
                 expected.add("read_window_models")
             assert set(tools) == expected
             plan = tool(4, "get_deployment")
+            check_deployment(plan)
+            tool(91, "get_deployment", dict(environment="other"), fail=True)
             assert plan["environment"] == "demo" and not plan["enrollmentChecked"]
             assert ("probeGuard" in plan) == probe
             caps = tool(5, "list_capabilities")

@@ -5422,6 +5422,34 @@ fn undo_rechecks_the_live_target_and_marker_before_the_command() {
 }
 
 #[test]
+fn grant_deployment_tracks_local_pairing_without_creating_a_request() {
+    let mut m = grant_manager(Fake::default());
+    let t = now();
+    let read = |m: &mut Manager<Fake>| {
+        m.grant_tool("s", VERIFY_TARGET, "get_deployment", &json!({}), t)
+            .unwrap()
+    };
+    let view = read(&mut m);
+    assert_eq!(view.get("approvalPage"), Some(&serde_json::Value::Null));
+    assert_eq!(view["app"], true);
+    assert_eq!(view["newEnvironments"], "localPairingRequired");
+    assert_eq!(view["deployApprovals"], false);
+    assert_eq!(view["remoteChecked"], false);
+    assert_eq!(view["recoveryRequired"], false);
+    assert!(view.get("requestGuard").is_none());
+    assert!(view.get("grant").is_none());
+    assert_eq!(view["profiles"], json!(["openai"]));
+    assert_eq!(m.snapshot()["grants"], json!([]));
+    let id = m.phone_id().to_owned();
+    m.revoke_phone(&id, |_| Ok(())).unwrap();
+    let revoked = read(&mut m);
+    assert_eq!(revoked["app"], false);
+    assert_eq!(revoked["stopped"], true);
+    assert_eq!(revoked["phoneRevoked"], true);
+    assert!(!revoked.to_string().contains(&id));
+}
+
+#[test]
 fn grant_profiles_require_explicit_selection_and_keep_one_signed_target() {
     let mut m = grant_manager(Fake::default());
     let t = now();

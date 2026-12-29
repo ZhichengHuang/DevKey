@@ -1179,3 +1179,40 @@ fn offline_summary_does_not_create_an_enrollment_offer() {
     assert!(s.guard.is_none());
     f.no_request();
 }
+
+#[test]
+fn deployment_identifies_a_public_route_without_claiming_registration() {
+    let f = Temp::new();
+    let mut session = f.session(true);
+    let (mut profile, key) = session.identity().unwrap();
+    let device = Enrollment::new(&profile, &key).unwrap().device;
+    let view = session
+        .call(&json!({"name":"get_deployment","arguments":{}}))
+        .unwrap();
+    assert_eq!(view["scope"], "cloudTestCatalog");
+    assert_eq!(view["resource"], profile.target.resource(&profile.site));
+    assert_eq!(view["name"], "accounts.example.org");
+    assert_eq!(view["newEnvironments"], "deviceEnrollmentRequired");
+    for field in ["approvalPage", "app"] {
+        assert_eq!(view.get(field), Some(&Value::Null));
+    }
+    for field in [
+        "remoteChecked",
+        "permissionChecked",
+        "enrollmentChecked",
+        "deployApprovals",
+    ] {
+        assert_eq!(view[field], false);
+    }
+    let raw = view.to_string();
+    for private in [&device, &profile.owner, &profile.target.issuer, &f.1] {
+        assert!(!raw.contains(private.as_str()));
+    }
+    assert_eq!(deployment(&profile), view);
+    profile.owner = B64.encode([4; 32]);
+    assert_eq!(deployment(&profile), view);
+    profile.target.environment = "stage".into();
+    assert_ne!(deployment(&profile)["resource"], view["resource"]);
+    assert!(!session.attempted && session.guard.is_none());
+    f.no_request();
+}

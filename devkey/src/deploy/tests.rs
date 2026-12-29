@@ -470,3 +470,81 @@ async fn split_page_mcp_only_queries_the_issuer_and_never_uses_returned_links() 
     assert!(error.get("structuredContent").is_none());
     assert!(!error.to_string().contains(PROJECT));
 }
+
+#[tokio::test]
+async fn deployment_inspection_is_explicit_offline_and_not_a_decision() {
+    let inspect = json!({"name":"get_deployment","arguments":{}});
+    for hidden in [
+        site(),
+        hayabuild(),
+        configured(&[BASE, PROJECT, "--hayabuild", FORGE, "--show-target"]).unwrap(),
+    ] {
+        assert_eq!(hidden.tools(), json!({"tools":[tool()]}));
+        let response = hidden.call(&inspect).await;
+        assert_eq!(response["isError"], true);
+        assert!(!response.to_string().contains(BASE));
+    }
+    assert!(configured(&[BASE, REPO, "--show-target", "--show-target"]).is_err());
+    assert!(configured(&[BASE, REPO, "--show-target", "--approval-page", PAGE]).is_err());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    for (mut site, forge, page, repo, url, workflow) in [
+        (
+            configured(&[BASE, REPO, "--show-target"]).unwrap(),
+            "github",
+            format!("{BASE}/deploy"),
+            REPO,
+            Value::Null,
+            Value::Null,
+        ),
+        (
+            configured(&[
+                BASE,
+                PROJECT,
+                "--hayabuild",
+                FORGE,
+                "deploy",
+                "--approval-page",
+                PAGE,
+                "--show-target",
+            ])
+            .unwrap(),
+            "hayabuild",
+            PAGE.to_string(),
+            PROJECT,
+            json!(format!("{FORGE}/{REPO}")),
+            json!("hayabuild.json#deploy"),
+        ),
+    ] {
+        site.local = Some(listener.local_addr().unwrap());
+        let tools = site.tools();
+        assert_eq!(tools["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(tools["tools"][0], tool());
+        assert_eq!(tools["tools"][1]["name"], "get_deployment");
+        assert_eq!(tools["tools"][1]["annotations"]["openWorldHint"], false);
+        for invalid in [
+            json!({"name":"get_deployment","arguments":{"link":ID}}),
+            json!({"name":"get_deployment","arguments":[]}),
+            json!({"name":"get_deployment","arguments":null}),
+            json!({"name":"get_deployment","issuer":BASE}),
+        ] {
+            let result = site.call(&invalid).await;
+            assert_eq!(result["isError"], true);
+            assert!(!result.to_string().contains(BASE));
+        }
+        let state = site.call(&inspect).await;
+        assert_eq!(state["isError"], false);
+        let expected = json!({"scope":"externalDeployLookup","localOnly":true,"remoteChecked":false,
+            "issuer":BASE,"deployApprovalPage":page,"repository":repo,"forge":forge,
+            "repoUrl":url,"workflow":workflow,"canApprove":false,"canDeploy":false});
+        assert_eq!(state["structuredContent"], expected);
+        assert_eq!(state["content"][0]["text"], expected.to_string());
+        assert_eq!(site.call(&json!({"name":"get_deployment"})).await, state);
+        assert_eq!(site.id(&params(&format!("{page}#{ID}"))), Some(ID));
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

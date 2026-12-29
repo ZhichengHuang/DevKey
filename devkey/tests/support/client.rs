@@ -165,7 +165,9 @@ supports_websockets = false
             json!(["id", "checkCode", "operation", "roundCheck"])
         );
     } else if server_name == "devkey_deploy" {
-        assert_eq!(tools.len(), 1);
+        let inspect = config.contains(r#""--show-target""#);
+        assert_eq!(tools.len(), if inspect { 2 } else { 1 });
+        assert_eq!(tools.contains_key("get_deployment"), inspect);
         assert!(tools.contains_key("check_deploy"));
     } else if server_name == "devkey_grants" {
         let expected = [

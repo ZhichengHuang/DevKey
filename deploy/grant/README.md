@@ -367,6 +367,10 @@ python3 -I .github/kit/check-cloud-setup.py --client "$grant" --gemini "$(comman
 
 ### 在 Codex 只读核对客户端权限
 
+在 devkey_cloud 或 devkey_remote 上调用 `get_deployment({})`，或使用下方不生成临时参数的摘要。核对 `scope=cloudTestCatalog`、site、environment、provider 和 audience。若有独立核实过的站点路由文件，在可信管理机运行 `"$grant" cloud-route < route.json`。将完整结果与 `resource` 逐字比较。这个公开摘要同时覆盖站点、网关受众、环境和签发公钥，不含账号和设备身份。不同用户使用同一条路由时可能相同，不能替代设备绑定或审批。
+
+`name` 使用本机配置中的站点域名，`nameSource=siteHost`。审批方式是登录对应站点的 iPhone App，新环境需要登记设备。没有网页授权审批或部署审批，`approvalPage` 为 null，`deployApprovals` 为 false。此连接只有一个固定服务商，`profiles` 为空。由于查询未访问站点，`app` 为 null，不能推断当前账号的手机登记状态。开启登记检查时，get_deployment 还可能附带临时 probeGuard，不要复制到公开位置。
+
 适用于已配置的 [devkey_cloud](#从-codex-申请云端模型列表) 或[经 SSH 连接的 devkey_remote](#通过-ssh-连接远程-mcp)。例如，工作中断后先查明当前客户端连着哪个环境、是否留有申请记录，以及当前进程还允许查询几次。将示例站点、环境和服务商替换为本人预先核实的值。
 
 > 只在 devkey_cloud 调一次 get_status，参数为 `{"summaryOnly":true}`。核对 https://accounts.example.org 的 demo 环境和 openai，列出可用操作、本地记录状态与剩余查询次数。不要发起申请或向签发站点查询。

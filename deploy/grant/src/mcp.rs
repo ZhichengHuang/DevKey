@@ -94,9 +94,18 @@ struct Session<'a> {
 }
 
 fn deployment(p: &Profile) -> Value {
-    json!({"site":p.site,"environment":p.target.environment,
-        "provider":p.target.provider,"audience":p.target.audience(),"identityMatched":true,
-        "enrollmentChecked":false,"permissionChecked":false,"origin":"test"})
+    // This is the same public route fingerprint as cloud-route. Never expose
+    // the device/owner pin, and never infer a live app registration locally.
+    json!({
+        "scope":"cloudTestCatalog", "name":p.site.trim_start_matches("https://"),
+        "nameSource":"siteHost", "site":p.site, "resource":p.target.resource(&p.site),
+        "environment":p.target.environment, "provider":p.target.provider,
+        "audience":p.target.audience(), "origin":"test", "identityMatched":true,
+        "localOnly":true, "remoteChecked":false, "enrollmentChecked":false,
+        "permissionChecked":false, "approvalMethod":"accountIPhone", "approvalPage":null,
+        "app":null, "newEnvironments":"deviceEnrollmentRequired",
+        "profiles":[], "profileRequired":false, "deployApprovals":false
+    })
 }
 
 fn tools(
@@ -111,7 +120,7 @@ fn tools(
     for (name, description) in [
         (
             "get_deployment",
-            "Inspect the pinned cloud site, test catalog provider and environment. Offline only.",
+            "Inspect the pinned cloud site, public route resource, fixed test provider, environment and iPhone approval method. Offline only. Compare resource with the operator’s cloud-route. App registration is unknown. No selectable profiles.",
         ),
         (
             "list_capabilities",

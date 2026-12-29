@@ -146,7 +146,16 @@ impl<H: Handler> Manager<H> {
                     "env":env,"profile":fixed,"profiles":profiles,"profileRequired":fixed.is_none(),"audience":format!("https://{host}"),
                     "approvalMethod":"pairedIPhone","paused":paused,"stopped":self.stopped,
                     "phoneRevoked":self.phone_revoked,"renewsWithoutOwner":false,"returnsCredentials":false});
-                if name == "get_status" {
+                if name == "get_deployment" {
+                    // Describe only this grant connection. Pairing is local
+                    // configuration, not proof of a reachable phone.
+                    view["approvalPage"] = Value::Null;
+                    view["app"] = json!(!self.phone_revoked);
+                    view["newEnvironments"] = json!("localPairingRequired");
+                    view["deployApprovals"] = json!(false);
+                    view["recoveryRequired"] = json!(self.recovery_required());
+                    view["remoteChecked"] = json!(false);
+                } else {
                     if current.is_none() && ready {
                         let mint = || GrantGuard {
                             key: random(),
