@@ -1,4 +1,5 @@
 // Two encrypted Mac authorities, one iPhone reader, no live network.
+mod declarations;
 mod screens;
 use super::*;
 

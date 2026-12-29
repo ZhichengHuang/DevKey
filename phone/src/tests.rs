@@ -708,13 +708,16 @@ pub(super) mod reader {
     }
     pub fn sign(decision: bool, input: &[u8]) -> Result<Vec<u8>> {
         ensure!(ENABLED.get(), "Requires iPhone");
+        // V2 wraps the original decision and appends the signed declaration.
+        // Inspect its action for the mock biometric check, sign the full input.
+        let action_message = input.strip_prefix(b"devkey.mac.v2\n").unwrap_or(input);
         assert!(if decision {
             input.starts_with(b"devkey.alerts.v1\n")
                 || input.starts_with(b"devkey.lock-alert.v1\n")
                 || ["deny", "once", "revoke", devkey_protocol::NETWORK_ROUNDS]
                     .iter()
                     .any(|action| {
-                        input.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes())
+                        action_message.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes())
                     })
         } else {
             input.starts_with(b"devkey.inbox.v1\n")
@@ -723,7 +726,10 @@ pub(super) mod reader {
                 || input.starts_with(b"devkey.network-receipt.v1\n")
                 || input.starts_with(b"devkey.restart-receipt.v1\n")
         });
-        if decision && input.starts_with(b"devkey.mac.v1\nonce\n") && CANCEL_ONCE.replace(false) {
+        if decision
+            && action_message.starts_with(b"devkey.mac.v1\nonce\n")
+            && CANCEL_ONCE.replace(false)
+        {
             anyhow::bail!("cancelled signature");
         }
         if decision && UNPAIR_DURING_SIGNATURE.replace(false) {

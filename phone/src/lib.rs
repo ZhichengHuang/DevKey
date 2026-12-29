@@ -966,9 +966,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                         // Signing can block on the user's biometric prompt.
                         review.check(entry)?;
                         recheck_pairing()?;
-                        let decision = confirmation::Last::sent(site, entry, &p)?;
-                        history.remember(decision.clone());
-                        signed = Some(decision);
+                        signed = Some(history.remember_signed(site, entry, &p)?);
                     }
                     p
                 };

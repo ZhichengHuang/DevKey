@@ -2,6 +2,7 @@
 //! The complete signed decision is never retained or replayed.
 mod activity;
 mod batch;
+mod declarations;
 use super::Last;
 use crate::sites::{Book, LIMIT, Site};
 use nsh_base::{button, theme};
@@ -14,6 +15,8 @@ const TTL: u64 = 600;
 #[derive(Clone, PartialEq)]
 struct Record {
     decision: Last,
+    // Kept out of Last, which also travels through tracking and batch queries.
+    declaration: Option<devkey_protocol::details::Details>,
     // Historical receipt only. Never cache live authority or recovery status.
     received: bool,
     // A later signed decision for this request permanently retires the
@@ -76,7 +79,13 @@ impl Entries {
         }
     }
 
-    fn remember(&mut self, decision: Last, wall: u64, instant: Instant) {
+    fn remember(
+        &mut self,
+        decision: Last,
+        declaration: Option<&devkey_protocol::details::Details>,
+        wall: u64,
+        instant: Instant,
+    ) {
         self.prune(wall, instant);
         if self
             .records
@@ -99,6 +108,7 @@ impl Entries {
             0,
             Record {
                 decision,
+                declaration: declaration.cloned(),
                 received: false,
                 superseded: false,
                 created: wall,
@@ -157,6 +167,7 @@ pub(crate) struct History {
     batch: batch::Batch,
     entries: Signal<Entries>,
     keep: Signal<bool>,
+    declarations: declarations::Declarations,
     inactive: Stored<Inactive>,
     activity: Signal<Option<std::rc::Rc<activity::Snapshot>>>,
     open: Signal<bool>,
@@ -171,6 +182,7 @@ impl History {
             batch: batch::Batch::new(busy, status, book),
             entries: signal(Entries::default()),
             keep: signal(false),
+            declarations: declarations::Declarations::new(),
             inactive: stored(Inactive::default()),
             activity: signal(None),
             open: signal(false),
@@ -188,6 +200,7 @@ impl History {
         self.refresh_activity();
         data.prune(wall, instant);
         if data.records.len() != before {
+            self.declarations.prune(&data);
             if self.focused.with(|focus| {
                 focus.as_ref().is_some_and(|digest| {
                     !data.records.iter().any(|r| &r.decision.digest == digest)
@@ -210,9 +223,27 @@ impl History {
         self.close();
         self.entries.update(|e| e.shortcut = false);
     }
-    pub(crate) fn remember(self, decision: Last) {
-        self.entries
-            .update(|e| e.remember(decision, crate::now(), nsh_core::time::now()));
+    pub(crate) fn remember_signed(
+        self,
+        site: Site,
+        entry: &crate::Entry,
+        packet: &crate::Phone,
+    ) -> anyhow::Result<Last> {
+        let decision = Last::sent(site, entry, packet)?;
+        let declaration = entry
+            .scope
+            .details
+            .as_ref()
+            .filter(|_| self.declarations.enabled());
+        self.entries.update(|e| {
+            e.remember(
+                decision.clone(),
+                declaration,
+                crate::now(),
+                nsh_core::time::now(),
+            )
+        });
+        Ok(decision)
     }
     pub(crate) fn confirm(self, decision: &Last) {
         if self.entries.with(|e| {
@@ -300,6 +331,7 @@ impl History {
 
     pub(crate) fn clear(self) {
         self.keep.set(false);
+        self.declarations.reset();
         self.inactive.replace(Inactive::default());
         self.close();
         self.entries.set(Entries::default());
@@ -343,16 +375,18 @@ impl History {
                     if self.keep.get() {
                         "已开启 · 各连接独立保留最近 8 条，最多 10 分钟。退出应用进程后清空。"
                     } else {
-                        "默认关闭。开启后仅在内存中保留每个连接的查询入口，不保存签名或申请理由。"
+                        "默认关闭。开启后仅在内存中保留各连接的记录，不保存签名或申请理由。"
                     }
                 })
                 .text_color(move || theme().muted_foreground),
             )
+            .child(self.declaration_setting(busy))
     }
     pub(crate) fn browsing(self) -> bool {
         self.open.get()
     }
     pub(crate) fn close(self) {
+        self.declarations.hide();
         self.hide_activity();
         self.open.set(false);
         self.pending_only.set(false);
@@ -430,6 +464,7 @@ impl History {
                     .then(|| r.decision.clone());
                 let recheck =
                     (!r.superseded && r.decision.supports_baseline()).then(|| r.decision.clone());
+                let declaration = self.declaration_panel(&r, busy);
                 let decision = r.decision;
                 let focused = focus.is_some();
                 let matches_view = move |digest: &str| {
@@ -459,6 +494,9 @@ impl History {
                                 .child(text(label)),
                         ),
                 );
+                if let Some(panel) = declaration {
+                    list = list.child(panel);
+                }
                 if let Some(prior) = recheck {
                     let label = format!("只读复查网络设置 · {}", prior.track_subject());
                     list = list.child(
@@ -530,6 +568,7 @@ impl History {
                         .on_press(move || {
                             if self.browsing() && !busy.get() {
                                 self.prune(status);
+                                self.declarations.hide();
                                 self.focused.set(None);
                             }
                         })
@@ -547,6 +586,7 @@ impl History {
                         .disabled(move || busy.get())
                         .on_press(move || {
                             if self.browsing() && !busy.get() && self.focused.with(Option::is_none) {
+                                self.declarations.hide();
                                 self.pending_only.update(|p| *p = !*p);
                             }
                         })
@@ -640,13 +680,13 @@ mod tests {
         let first = decision(1);
         let mut second = decision(2);
         second.action = devkey_protocol::NETWORK_ROUNDS.into();
-        e.remember(first.clone(), 100, start);
-        e.remember(second.clone(), 101, start);
+        e.remember(first.clone(), None, 100, start);
+        e.remember(second.clone(), None, 101, start);
         assert!(e.records.iter().all(|r| r.trackable(101, start)));
         let mut revoke = first.clone();
         revoke.action = "revoke".into();
         revoke.digest = decision(3).digest;
-        e.remember(revoke, 105, start);
+        e.remember(revoke, None, 105, start);
         assert!(!e.records[0].trackable(105, start));
         assert!(e.records[1].trackable(105, start));
         assert!(!e.records[2].trackable(105, start));
@@ -665,7 +705,7 @@ mod tests {
                 _ => d.action = "deny".into(),
             }
             let mut list = Entries::default();
-            list.remember(d, 100, start);
+            list.remember(d, None, 100, start);
             assert!(!list.records[0].trackable(101, start));
         }
     }
@@ -675,14 +715,14 @@ mod tests {
         let mut e = Entries::default();
         let start = Instant::now();
         for i in 0..10 {
-            e.remember(decision(i), 100 + i as u64, start);
+            e.remember(decision(i), None, 100 + i as u64, start);
         }
         assert_eq!(e.records.len(), CAPACITY);
         assert!(e.records[0].decision == decision(9));
         assert!(e.records[7].decision == decision(2));
         let mut different = decision(9);
         different.site.host = "different.example.org".into();
-        e.remember(different.clone(), 111, start);
+        e.remember(different.clone(), None, 111, start);
         assert_eq!(e.records.len(), 1);
         assert!(e.records[0].decision == different);
     }
@@ -690,16 +730,16 @@ mod tests {
     fn lookup_and_duplicate_packets_cannot_extend_either_deadline() {
         let mut e = Entries::default();
         let start = Instant::now();
-        e.remember(decision(0), 100, start);
-        e.remember(decision(0), 600, start + Duration::from_secs(500));
+        e.remember(decision(0), None, 100, start);
+        e.remember(decision(0), None, 600, start + Duration::from_secs(500));
         assert_eq!(e.records.len(), 1);
         e.prune(700, start + Duration::from_secs(501));
         assert!(e.records.is_empty() && !e.shortcut);
-        e.remember(decision(1), 700, start);
+        e.remember(decision(1), None, 700, start);
         e.prune(701, start + Duration::from_secs(TTL));
         assert!(e.records.is_empty());
-        e.remember(decision(1), 701, start);
-        e.remember(decision(2), 705, start);
+        e.remember(decision(1), None, 701, start);
+        e.remember(decision(2), None, 705, start);
         e.prune(702, start);
         assert_eq!(e.records.len(), 1);
         assert!(!e.shortcut);
@@ -712,8 +752,8 @@ mod tests {
         let mut second = first.clone();
         second.digest = decision(2).digest;
         let mut e = Entries::default();
-        e.remember(first.clone(), 100, start);
-        e.remember(second.clone(), 105, start + Duration::from_secs(5));
+        e.remember(first.clone(), None, 100, start);
+        e.remember(second.clone(), None, 105, start + Duration::from_secs(5));
         let mut different = first.clone();
         different.site.host = "different.example.org".into();
         e.confirm(&different, 110, start + Duration::from_secs(10));
@@ -737,7 +777,7 @@ mod tests {
         let mut inactive = Inactive::default();
         let first = decision(1);
         let mut group = Entries::default();
-        group.remember(first.clone(), 100, start);
+        group.remember(first.clone(), None, 100, start);
         inactive.park(group.clone());
         for field in ["host", "mac", "key", "mode"] {
             let mut altered = serde_json::to_value(&first.site).unwrap();
