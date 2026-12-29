@@ -22,6 +22,8 @@
 
 用户明确要求等候独立签名钥匙串时，先暂停自动输入、截图和录制。仅在 devkey_desktop 的 get_signing_keychain_status 刚返回 locked 时，向同一连接的 wait_for_signing_keychain 传入 seconds，按要求等待一次，默认 120 秒，范围 10 至 300 秒。工具缺失、取消、断开、超时或结果不明时保持暂停，不循环查询。解锁由用户本人完成。即使返回 unlocked，也只报告文件状态，不自动签名、重试构建、发布或恢复桌面操作。
 
+用户要求分析 Rust UI 测试中断时，仅按本轮实际返回的 review_point 或步骤事件报告步骤号、阶段和待核对项。before 表示动作未创建，after 表示回调返回成功、效果待本人确认，during 表示取消时可能已有外部效果。不要按 completed 推算下一步。restart-local 和 restart-pair 仅供本人在交互终端做空步骤演练，不代填确认、不生成 OperatorReview、不重放输入。测试程序经本人核实后才能用新连接开新一轮，下一步以原计划 next_step 为准。没有可核实记录时明确说明结果未知。
+
 若 devkey_ui 同时提供 wait_for_ui_review 和 recheck_ui_after_return，两者在同一连接共用一次检查。已经调用、失败或取消后，不再尝试另一项。用户没有说明是等候解锁还是断开远程控制后复查时，先询问，不猜测。
 
 用户明确要求在本人解锁并断开远程控制后复查时，确认已暂停输入、截图和录制。仅用配置好的 devkey_ui 调用一次 recheck_ui_after_return，单机传 {"scope":"local"}，明确要求双机时传 {"scope":"pair"}。只报告本次新观察期间的结果。lockObserved 包含间隔内短暂锁屏，报告 side 和 reason。reviewRequired 仍需本人核实原桌面、窗口焦点和上一步效果。工具或范围不匹配、连接失败或中断时保持暂停。不能代替等候命令或在 noInitialLock 后自行调用，不切换范围、重试、自动恢复或重放。

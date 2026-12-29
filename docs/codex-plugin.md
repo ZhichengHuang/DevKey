@@ -2,7 +2,9 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用 Mac 权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.35.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+插件 0.36.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+
+0.36.0 可根据用户提供的[测试步骤中断记录](../integrations/ui-checkpoints/README.md#人工核对后从原计划继续)区分动作前、动作中和动作后。插件不会代替本人确认或恢复输入。无需新增 MCP 权限。
 
 0.35.0 在 `$devkey:need` 支持[任务标题和费用声明](codex.md#在-iphone-上核对任务和费用)。只在本人明确提供时附上，不能据此限制账单。更新手机、Mac 服务及本机 Codex 绑定后可使用。
 

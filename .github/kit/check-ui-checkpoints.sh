@@ -25,6 +25,10 @@ for name in both_observers_are_checked_before_and_after_each_action \
   monitor_rejects_gaps_and_invalid_peers_before_any_heartbeat \
   monitor_stops_at_the_gap_limit_and_cancellation_closes_both_pipes \
   monitor_never_extends_the_shared_deadline \
+  reviewed_restart_keeps_plan_position_and_checks_the_same_new_pipes \
+  reviewed_restart_rejects_wrong_scope_step_phase_and_expiry \
+  reviewed_restart_refuses_relock_or_loss_on_either_side \
+  reviewed_restart_excludes_unfinished_actions_and_incomplete_reviews \
   live_checks_refresh_the_first_reply_before_starting_or_confirming_an_action \
   live_monitor_rechecks_the_responding_mac_while_the_other_stalls \
   live_wait_never_loses_a_transient_lock_during_a_refresh \
@@ -72,7 +76,7 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair step-local step-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair restart-local restart-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'guard-pair'
@@ -82,6 +86,7 @@ done
 "$demo" --help | grep -Fq 'mcp-wait-pair'
 "$demo" --help | grep -Fq 'mcp-review-pair'
 python3 -I .github/kit/check-ui-review.py "$demo"
+python3 -I .github/kit/check-ui-restart.py "$demo"
 python3 -I .github/kit/check-ui-wait.py "$demo"
 status=0
 "$demo" local > "$log" 2>&1 || status=$?

@@ -17,7 +17,7 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-只有 mcp-wait-pair、mcp-recheck-pair、recheck-pair、pair、step-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 mcp-wait-pair、mcp-recheck-pair、recheck-pair、pair、step-pair、restart-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
 ### 两台 Mac 连接速度不同时
 
@@ -115,6 +115,44 @@ MonitoredReview::Paused 在首次有效锁屏读数后发出，不等另一台�
 | timeout | 4 | 在时限内未观察到稳定读数，保留暂停状态 |
 
 启动或用法错误返回 1。初始检查失败时 step 为 0。若锁屏与另一端的观察故障同时发生，可能只报告故障。
+
+## 人工核对后从原计划继续
+
+这项功能只适用于接入本库的 Rust 测试。先在没有真实 UI 动作时演练。原来的 `step-local`、`step-pair` 和 Codex MCP 都保持原有的停止行为。新命令只做三个各约三秒的空等待，不能指定外部程序。
+
+```sh
+# 在本机交互终端选一条，双机须已核对本文开头的受限连接
+./devkey-ui-rehearse restart-local
+./devkey-ui-rehearse restart-pair
+```
+
+1. 在两台 Mac 旁先确认测试账户、桌面和目标。看到第一个空步骤开始后，手动锁定其中一台。等暂停通知，在原会话中由本人完成认证。停止其他自动化、录屏和截图。
+2. 两端连续至少两秒没有锁屏信号后，本人核实原桌面、共享窗口、应用、焦点、最后一个动作的实际效果，结束手机远程控制。只有确认安全时才在原终端输入提示的整行，包含本次随机后缀。它只是防止旧输入被误用，不验证操作者身份。不确定时按回车退出，不要让 Agent 代填。
+3. `START` 表示本步尚未启动，下轮从这一步开始。`DONE` 仅用于本步已经返回成功、且本人独立核对效果的情况，下轮从下一步开始。比如在第 2 步完成点击后检测到锁屏，确认只提交了一次才选 `DONE`，下一步为 3。没有回执、效果不明确或业务操作仍在进行就停止。
+4. 程序重新连接原范围的观察进程，建立连接后再连续复查至少 5 秒。人工核对、重连和复查共用 120 秒。任一端重锁、断线、超时或收到错误确认都会停止。首次启动就锁屏时没有可继续的步骤。退出码 0 只表示空等待结束，1 表示启动或用法错误，2 表示演练停止。
+
+### 让 Rust 测试保存中断位置
+
+通过 `step_with_review` 或 `step_monitored_with_review` 执行每一个步骤。只有动作开始前、或动作返回成功后检测到锁屏，并在同一组连接上完整观察到稳定恢复，才会产生 `review_point()`。异步动作中途被取消、回调报错、观察丢失、旧版无复核步骤或进程退出都不能用这个入口继续。状态只保留在原进程内，不写入磁盘。
+
+```rust
+use devkey_ui_checkpoints::{Observer, OperatorReview, RestartError, Run};
+
+// 由测试程序从人工复核界面获得 review。只接受操作人明确选择的
+// NotStarted { step } 或 EffectVerified { step }。不能从锁屏信号推导。
+async fn after_human_review(
+    stopped: Run,
+    review: OperatorReview,
+    new_local: Observer,
+    new_second: Option<Observer>,
+) -> Result<Run, RestartError> {
+    stopped.restart_after_review(review, new_local, new_second).await
+}
+```
+
+- 调用方必须独立验证操作者、同一份不可变测试计划、原机器与账户、观察程序路径和连接身份。库只验证步骤号、阶段、观察端数量和新观察结果。双机不能退回单机。新连接无法证明旧会话没有切换。没有可信人工确认通道时保持暂停。
+- `restart_after_review` 消耗已停止的 Run，即使失败也不能重复使用。返回新的 Run 后，**只按 `next_step()` 给出的从 1 开始的编号**选择原计划条目，并让新一轮的步骤前检查通过。新一轮的 `completed()` 重新从 0 计数，只统计这一轮通过事后检查的回调，不能作为计划下标。参看[演练代码](examples/support/restart.rs)。
+- 库不保存回调、参数、目标窗口或应用返回值，无法识别调用方给错的动作。对支付、发布等不可重复操作仍须核对业务回执并使用应用的防重复机制。动作已经发出但结果不明时，不得重放。
 
 ## 提前观察两台 Mac 的锁屏中断
 

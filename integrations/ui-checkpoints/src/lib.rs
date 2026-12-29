@@ -6,12 +6,14 @@
 
 mod observer;
 mod recovery;
+mod restart;
 pub use observer::{Observer, Reason};
 pub use recovery::{
     FollowEvent, LockHistory, MonitoredPhase, MonitoredReview, Signal, Signals, StepPhase,
     StepReview, WaitError, WaitHistory, WaitReport, WatchEnd, follow_until_review,
     recheck_after_return, wait_for_review, wait_for_review_report, watch_for_interruption,
 };
+pub use restart::{OperatorReview, RestartError, ReviewPoint};
 
 /// The local or second observer that ended a run. Local is the only
 /// observer in a single-host run. A failure on one says nothing about the other.
@@ -113,6 +115,8 @@ impl Pair {
 pub struct Run {
     live: Option<Pair>,
     completed: u64,
+    offset: u64,
+    pending: Option<restart::Pending>,
 }
 
 impl Run {
@@ -123,10 +127,12 @@ impl Run {
         Ok(Self {
             live: Some(pair),
             completed: 0,
+            offset: 0,
+            pending: None,
         })
     }
 
-    /// Number of successful callbacks with a completed post-check.
+    /// Number of successful callbacks with a completed post-check in this run only.
     pub fn completed(&self) -> u64 {
         self.completed
     }
@@ -185,10 +191,22 @@ impl Run {
         Fut: Future<Output = Result<T, E>>,
     {
         let pair = self.live.take().ok_or(MonitoredError::Ended)?;
-        let pair = recovery::boundary(pair, MonitoredPhase::Before, &mut emit)
-            .await
-            .map_err(MonitoredError::Before)?;
-        let (pair, result) = recovery::monitored(pair, action, Some(emit)).await?;
+        let paired = pair.1.is_some();
+        let mut cleared = None;
+        let outcome = async {
+            let mut notify = |e| restart::observe(&mut cleared, &mut emit, e);
+            let pair = recovery::boundary(pair, MonitoredPhase::Before, &mut notify)
+                .await
+                .map_err(MonitoredError::Before)?;
+            recovery::monitored(pair, action, Some(notify)).await
+        }
+        .await;
+        match &outcome {
+            Err(MonitoredError::Before(_)) => self.remember(StepPhase::Before, paired, cleared),
+            Err(MonitoredError::After(_)) => self.remember(StepPhase::After, paired, cleared),
+            _ => {}
+        }
+        let (pair, result) = outcome?;
         self.completed += 1;
         self.live = Some(pair);
         Ok(result)
@@ -211,13 +229,26 @@ impl Run {
         Fut: Future<Output = Result<T, E>>,
     {
         let pair = self.live.take().ok_or(StepError::Ended)?;
-        let pair = recovery::boundary(pair, StepPhase::Before, &mut emit)
-            .await
-            .map_err(StepError::Before)?;
-        let result = action().await.map_err(StepError::Action)?;
-        let pair = recovery::boundary(pair, StepPhase::After, &mut emit)
-            .await
-            .map_err(StepError::After)?;
+        let paired = pair.1.is_some();
+        let mut cleared = None;
+        let outcome = async {
+            let mut notify = |e| restart::observe(&mut cleared, &mut emit, e);
+            let pair = recovery::boundary(pair, StepPhase::Before, &mut notify)
+                .await
+                .map_err(StepError::Before)?;
+            let result = action().await.map_err(StepError::Action)?;
+            let pair = recovery::boundary(pair, StepPhase::After, &mut notify)
+                .await
+                .map_err(StepError::After)?;
+            Ok((pair, result))
+        }
+        .await;
+        match &outcome {
+            Err(StepError::Before(_)) => self.remember(StepPhase::Before, paired, cleared),
+            Err(StepError::After(_)) => self.remember(StepPhase::After, paired, cleared),
+            _ => {}
+        }
+        let (pair, result) = outcome?;
         self.completed += 1;
         self.live = Some(pair);
         Ok(result)

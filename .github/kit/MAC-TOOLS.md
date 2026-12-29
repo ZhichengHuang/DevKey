@@ -109,6 +109,12 @@ tool_timeout_sec = 315
 
 保留进程，在原会话由本人解锁。两端原观察连接连续两秒未见锁屏后报告 reviewRequired，退出码为 2。核对共享窗口、焦点和动作实际结果。首次检查失败、会话变化、采样断开或其他检查失败返回 3，等候超出 120 秒返回 4。只有正常完成 20 个空步骤才返回 0。缺失记录或异常退出均需保持暂停。完整说明和 Rust 接口见 source/integrations/ui-checkpoints/README.md。
 
+### 核对上一步后开启新一轮
+
+在本人操作的交互终端运行 `./devkey-ui-rehearse restart-local`。已核实上面的专用连接时可在 A 使用 `./devkey-ui-rehearse restart-pair`。演练只做三个空等待。手动锁屏，看到暂停后由本人恢复原会话。核对窗口、焦点和动作效果后，结束远程控制，在本机按提示输入整行。START 表示本步未执行，DONE 表示本人已确认本步效果，新一轮从下一步开始。不要提交密码或让 Agent 代填。无法确认时按回车结束。
+
+新一轮重新建立原范围的连接并复查至少 5 秒。人工核对、连接和复查共用 120 秒。输入不符、任一端重锁或失联会停止。成功仅表示完成空步骤。真实 Rust 测试请参阅同版源码 integrations/ui-checkpoints/README.md 的「人工核对后从原计划继续」。
+
 ### 连续观察到本人复核
 
 在启动测试前用 `./devkey-ui-rehearse follow-local`。已核实双机专用连接时，在 A 用 `./devkey-ui-rehearse follow-pair`。异步逐行读取，收到 lockObserved 立即由测试端停止输入、截屏和录制。保留同一进程，按 observing 核对原两端变化。本人认证后连续两秒未见锁屏才提示 reviewRequired。任何结果都不允许自动恢复。连接中断、记录缺失或超时须保持暂停。观察和等候共用 120 秒。详细协议见预览包 source/integrations/ui-checkpoints/README.md。

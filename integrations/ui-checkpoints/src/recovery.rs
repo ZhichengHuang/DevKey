@@ -273,6 +273,14 @@ pub async fn recheck_after_return(
     local: Observer,
     second: Option<Observer>,
 ) -> Result<(), WatchEnd> {
+    rechecked_pair(local, second).await.map(drop)
+}
+
+// Reuse the fully checked connections, never a receipt plus a new blind interval.
+pub(super) async fn rechecked_pair(
+    local: Observer,
+    second: Option<Observer>,
+) -> Result<Pair, WatchEnd> {
     const WINDOW: Duration = Duration::from_secs(5);
     let mut sampler = Sampler::new(local, second);
     // Monitor rejects lock signals immediately. Exclude both setup time
@@ -282,7 +290,8 @@ pub async fn recheck_after_return(
     loop {
         let (begin, _) = sampler.next(Purpose::Monitor).await?;
         if begin.monotonic.saturating_duration_since(first) >= WINDOW {
-            return sampler.confirm_review();
+            sampler.confirm_review()?;
+            return Ok(sampler.pair);
         }
     }
 }

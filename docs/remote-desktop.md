@@ -452,6 +452,12 @@ lockObserved 为 false 无法证明从未锁屏，短于采样间隔的变化可
 
 需要在本步中等候本人解锁，可使用 [Run::step_with_review 和 step-pair 演练](../integrations/ui-checkpoints/README.md#区分动作前和动作后的锁屏)。工具会保留同一组观察连接，标明中断发生在动作前或动作返回成功后。原观察连接仍然可用也不能保证屏幕共享窗口没有断开或切换。收到 reviewRequired 后，先人工核对两端原会话和动作效果。不要依据 completed 重放点击。
 
+### 人工核对后继续双机测试
+
+接入 Rust 测试库后，可在本人确认原桌面和上一步效果后，使用 [restart_after_review](../integrations/ui-checkpoints/README.md#人工核对后从原计划继续) 开新一轮。未启动的步骤从本步开始。已经返回成功且本人核实效果的步骤直接跳过。执行中取消或结果不明时停止。新连接复查至少 5 秒，任一端重锁就停止。
+
+已配置专用连接时，在 A 的交互终端运行 `./devkey-ui-rehearse restart-pair` 进行三个空步骤的演练。单机用 `restart-local`。不能把交互提示交给 Codex 填写。该命令只适用于演练，真实测试须接入库，并由测试程序验证操作者和原测试计划。
+
 ### 锁屏后保留双机观察连接
 
 如果希望 A 上的测试程序在 B 锁屏时立即收到通知，并继续核对原来的两端，先按[专用观察连接说明](#可选地从-a-查询-b)准备固定的 devkey-ui-b 和 --screen-watch。测试开始前运行 `./devkey-ui-rehearse follow-pair`。程序要[逐行接收事件](../integrations/ui-checkpoints/README.md#保留原连接等候解锁)，看到 lockObserved 就停止输入、截图和录制。本人可从 iPhone 或另一台 Mac 连接原会话并完成认证。两端连续至少两秒未见锁屏后会收到 reviewRequired，仍需本人复核。不会自动恢复测试。任一端断线或超时都应保持暂停。总时限 120 秒。只在本机测试可用 follow-local。

@@ -1713,3 +1713,247 @@ async fn recheck_rejects_lost_coverage_and_drops_both_observers_on_cancel() {
         assert!(buf.contains("initialize"));
     }
 }
+
+async fn stopped_for_review(phase: StepPhase, paired: bool, monitored: bool) -> Run {
+    let mut sequence = [OK; 18];
+    sequence[0] = FIRST;
+    let other = paired.then(|| host(&sequence));
+    sequence[if phase == StepPhase::Before { 3 } else { 4 }] = "sampledLocked";
+    let mut run = Run::start(host(&sequence), other).await.unwrap();
+    assert_eq!(run.next_step(), Some(1));
+    run.step(no_op).await.unwrap();
+    let calls = Cell::new(0);
+    let action = || {
+        calls.set(calls.get() + 1);
+        no_op()
+    };
+    if monitored {
+        assert!(
+            run.step_monitored_with_review(action, |_| {})
+                .await
+                .is_err()
+        );
+    } else {
+        assert!(run.step_with_review(action, |_| {}).await.is_err());
+    }
+    assert_eq!(calls.get(), u8::from(phase == StepPhase::After));
+    assert_eq!(run.next_step(), None);
+    assert_eq!(
+        run.review_point(),
+        Some(ReviewPoint {
+            step: 2,
+            phase,
+            paired
+        })
+    );
+    assert_eq!(run.step(no_op).await, Err(StepError::Ended));
+    run
+}
+
+fn fresh() -> Observer {
+    let mut samples = [OK; 22];
+    samples[0] = FIRST;
+    host(&samples)
+}
+
+#[tokio::test(start_paused = true)]
+async fn reviewed_restart_keeps_plan_position_and_checks_the_same_new_pipes() {
+    for monitored in [false, true] {
+        for paired in [false, true] {
+            for (phase, review, expected) in [
+                (StepPhase::Before, OperatorReview::NotStarted { step: 2 }, 2),
+                (
+                    StepPhase::After,
+                    OperatorReview::EffectVerified { step: 2 },
+                    3,
+                ),
+            ] {
+                let old = stopped_for_review(phase, paired, monitored).await;
+                let begin = tokio::time::Instant::now();
+                let mut run = old
+                    .restart_after_review(review, fresh(), paired.then(fresh))
+                    .await
+                    .unwrap();
+                assert!(begin.elapsed() >= Duration::from_secs(5));
+                assert_eq!(run.next_step(), Some(expected));
+                assert_eq!(run.completed(), 0);
+                assert_eq!(run.review_point(), None);
+                run.step(no_op).await.unwrap();
+                assert_eq!(run.next_step(), Some(expected + 1));
+                assert_eq!(run.completed(), 1);
+            }
+        }
+    }
+    // A second pause in a fresh run refers to the original plan, not step one.
+    let old = stopped_for_review(StepPhase::After, true, false).await;
+    let mut samples = [OK; 22];
+    samples[0] = FIRST;
+    samples[11] = "past";
+    let mut run = old
+        .restart_after_review(
+            OperatorReview::EffectVerified { step: 2 },
+            fresh(),
+            Some(host(&samples)),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        run.step_with_review(panic_action, |_| {}).await,
+        Err(StepError::Before(_))
+    ));
+    assert_eq!(
+        run.review_point(),
+        Some(ReviewPoint {
+            step: 3,
+            phase: StepPhase::Before,
+            paired: true
+        })
+    );
+}
+
+fn panic_action() -> std::future::Ready<Result<(), ()>> {
+    panic!("action already performed or not cleared")
+}
+
+#[tokio::test(start_paused = true)]
+async fn reviewed_restart_rejects_wrong_scope_step_phase_and_expiry() {
+    use OperatorReview::*;
+    for (phase, paired, review, second, why) in [
+        (
+            StepPhase::Before,
+            true,
+            NotStarted { step: 2 },
+            false,
+            RestartError::WrongScope,
+        ),
+        (
+            StepPhase::Before,
+            false,
+            NotStarted { step: 2 },
+            true,
+            RestartError::WrongScope,
+        ),
+        (
+            StepPhase::After,
+            true,
+            EffectVerified { step: 1 },
+            true,
+            RestartError::WrongStep,
+        ),
+        (
+            StepPhase::Before,
+            false,
+            EffectVerified { step: 2 },
+            false,
+            RestartError::WrongPhase,
+        ),
+        (
+            StepPhase::After,
+            true,
+            NotStarted { step: 2 },
+            true,
+            RestartError::WrongPhase,
+        ),
+    ] {
+        let run = stopped_for_review(phase, paired, false).await;
+        assert_eq!(
+            run.restart_after_review(review, fresh(), second.then(fresh))
+                .await
+                .err(),
+            Some(why)
+        );
+    }
+    for delay in [116, 120] {
+        let run = stopped_for_review(StepPhase::Before, false, true).await;
+        let start = tokio::time::Instant::now();
+        tokio::time::advance(Duration::from_secs(delay)).await;
+        assert_eq!(run.review_point().is_some(), delay < 120);
+        assert_eq!(
+            run.restart_after_review(NotStarted { step: 2 }, fresh(), None)
+                .await
+                .err(),
+            Some(RestartError::Expired)
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(120));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reviewed_restart_refuses_relock_or_loss_on_either_side() {
+    for (tag, reason) in [
+        ("past", Reason::PreviouslyLocked),
+        ("sampledLocked", Reason::Locked),
+        ("end", Reason::Disconnected),
+        ("unsafe", Reason::InvalidReply),
+    ] {
+        for side in [Side::Local, Side::Second] {
+            let run = stopped_for_review(StepPhase::After, true, true).await;
+            let mut samples = [OK; 11];
+            samples[0] = FIRST;
+            samples[10] = tag;
+            let (a, b) = if side == Side::Local {
+                (host(&samples), fresh())
+            } else {
+                (fresh(), host(&samples))
+            };
+            let err = run
+                .restart_after_review(OperatorReview::EffectVerified { step: 2 }, a, Some(b))
+                .await
+                .err();
+            assert_eq!(
+                err,
+                Some(RestartError::Recheck(WatchEnd::Observer(Stop {
+                    side,
+                    reason
+                })))
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reviewed_restart_excludes_unfinished_actions_and_incomplete_reviews() {
+    let expect_closed = |run: Run| async move {
+        assert_eq!(run.review_point(), None);
+        assert_eq!(
+            run.restart_after_review(OperatorReview::NotStarted { step: 1 }, fresh(), None)
+                .await
+                .err(),
+            Some(RestartError::NotReviewable)
+        );
+    };
+    expect_closed(Run::start(fresh(), None).await.unwrap()).await;
+    let mut run = Run::start(fresh(), None).await.unwrap();
+    assert!(
+        run.step_with_review(|| async { Err::<(), _>(42) }, |_| {})
+            .await
+            .is_err()
+    );
+    expect_closed(run).await;
+    let mut run = Run::start(host(&[FIRST, "past", "end"]), None)
+        .await
+        .unwrap();
+    assert!(run.step_with_review(panic_action, |_| {}).await.is_err());
+    expect_closed(run).await;
+    let mut run = Run::start(host(&[FIRST, OK, "past", OK, OK, OK, OK, OK, OK]), None)
+        .await
+        .unwrap();
+    let mut success = false;
+    assert!(matches!(
+        run.step_monitored_with_review(pending::<Result<(), ()>>, |e| success |=
+            matches!(e, StepReview::Finished(Ok(()))))
+            .await,
+        Err(MonitoredError::During(_))
+    ));
+    assert!(success);
+    expect_closed(run).await;
+    let mut run = Run::start(host(&[FIRST, OK, "past", OK, OK, OK, OK, OK]), None)
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(POLL, run.step_with_review(no_op, |_| {}))
+            .await
+            .is_err()
+    );
+    expect_closed(run).await;
+}

@@ -322,6 +322,8 @@ Mac「接入设置 → 查看远程解锁方法」可在目标机打开共享设
 
 想区分锁屏是在动作前还是动作返回成功后发生，可在 Mac 工具目录先用 `./devkey-ui-rehearse step-local` 进行空步骤演练。核实受限连接后才用 step-pair。即使收到 reviewRequired，也需人工核对原窗口和本步结果，不能自动重放。
 
+核对动作效果后，可在 Mac 工具目录用 `./devkey-ui-rehearse restart-local` 演练开新一轮，双机配置已核实时可用 restart-pair。只由本人在终端按提示核对空步骤。真实测试接入方式和重连限制见 source/integrations/ui-checkpoints/README.md。插件 0.36.0 能根据提供的记录说明步骤阶段，不代替本人确认。
+
 本人解锁并断开手机远程控制后，保持输入、截图和录制暂停。运行 `./devkey-ui-rehearse recheck-local`，需核实两台时使用已配置的 recheck-pair。连续观察至少五秒。参阅 source/docs/remote-desktop.md 的「解锁后复查是否重锁」。即使收到 reviewRequired 也要本人核对原会话和最近一步。
 
 更新至插件 0.29.0 后，devkey_ui 可选用 mcp-review-local 或 mcp-review-pair。每条连接可等候或复查一次。双机首轮若在 noInitialLock 的 initial 中看到 previouslyLocked，说明建立观察时该机曾报告锁屏，保持暂停。参阅 source/docs/remote-desktop.md 中的「固定配置下选择等候或复查」。

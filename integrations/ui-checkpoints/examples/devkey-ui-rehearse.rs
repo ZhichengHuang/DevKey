@@ -1,5 +1,7 @@
 //! A dry run, with no UI access. The optional second observer must already
 //! be a dedicated, independently authenticated screen-watch transport.
+#[path = "support/restart.rs"]
+mod restart;
 #[path = "support/ui_mcp.rs"]
 mod ui_mcp;
 
@@ -352,9 +354,30 @@ async fn steps(local: Observer, second: Option<Observer>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn observers(pair: bool) -> Option<(Observer, Option<Observer>)> {
+    let Ok(exe) = env::current_exe() else {
+        return None;
+    };
+    let Ok(local) = Observer::local(&exe.with_file_name("devkey-lock-check")) else {
+        eprintln!("无法启动同目录的 devkey-lock-check");
+        return None;
+    };
+    let second = if pair {
+        let Ok(observer) = second_mac().spawn().and_then(Observer::from_child) else {
+            eprintln!("无法启动第二台 Mac 的观察连接。");
+            return None;
+        };
+        Some(observer)
+    } else {
+        None
+    };
+    Some((local, second))
+}
+
 enum Mode {
     Rehearse,
     Steps,
+    Restart,
     Guard(bool),
     Wait,
     Recheck,
@@ -383,6 +406,8 @@ async fn main() -> ExitCode {
         (Some("guard-pair"), None) => (true, Mode::Guard(false)),
         (Some("guard-review-local"), None) => (false, Mode::Guard(true)),
         (Some("guard-review-pair"), None) => (true, Mode::Guard(true)),
+        (Some("restart-local"), None) => (false, Mode::Restart),
+        (Some("restart-pair"), None) => (true, Mode::Restart),
         (Some("step-local"), None) => (false, Mode::Steps),
         (Some("step-pair"), None) => (true, Mode::Steps),
         (Some("wait-local"), None) => (false, Mode::Wait),
@@ -405,6 +430,8 @@ async fn main() -> ExitCode {
 ./devkey-ui-rehearse step-local  本机空步骤演练，遇到锁屏保留原连接等待人工复核
 ./devkey-ui-rehearse step-pair   双机空步骤演练，区分动作前 before 和动作后 after，后者不得重放
 step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。不能自动继续。
+./devkey-ui-rehearse restart-local  仅终端，人工核对后从相应步骤开启新一轮空操作
+./devkey-ui-rehearse restart-pair   仅终端，双机复核后用新连接复查至少 5 秒，禁止重放
 ./devkey-ui-rehearse mcp-review-local  Codex 本机等候或复查，共用一次机会
 ./devkey-ui-rehearse mcp-review-pair   Codex 双机等候或复查，共用一次机会
 ./devkey-ui-rehearse mcp-wait-local  Codex 只读等候本机，每条连接限一次
@@ -429,21 +456,11 @@ follow 收到 lockObserved 须立即暂停输入和录制。全程共用 120 秒
         }
         _ => return ExitCode::FAILURE,
     };
-    let Ok(exe) = env::current_exe() else {
+    if matches!(mode, Mode::Restart) {
+        return restart::dry_run(pair).await;
+    }
+    let Some((local, second)) = observers(pair) else {
         return ExitCode::FAILURE;
-    };
-    let Ok(local) = Observer::local(&exe.with_file_name("devkey-lock-check")) else {
-        eprintln!("无法启动同目录的 devkey-lock-check");
-        return ExitCode::FAILURE;
-    };
-    let second = if pair {
-        let Ok(observer) = second_mac().spawn().and_then(Observer::from_child) else {
-            eprintln!("无法启动第二台 Mac 的观察连接。");
-            return ExitCode::FAILURE;
-        };
-        Some(observer)
-    } else {
-        None
     };
     match mode {
         Mode::Guard(review) => return guard(local, second, review).await,
@@ -457,6 +474,7 @@ follow 收到 lockObserved 须立即暂停输入和录制。全程共用 120 秒
             return ExitCode::from(status);
         }
         Mode::Rehearse => {}
+        Mode::Restart => unreachable!(),
     }
     let mut run = match Run::start(local, second).await {
         Ok(run) => run,

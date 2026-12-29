@@ -19,6 +19,12 @@ def serve():
     if case.startswith(("follow-", "step-", "guard-", "review-")):
         # A second observer would lose the original session binding.
         Path(__file__).with_name("once").touch(exist_ok=False)
+    if case.startswith("restart-"):
+        connections = Path(__file__).with_name("connections")
+        with connections.open("a") as log:
+            print("open", file=log)
+        attempt = len(connections.read_text().splitlines())
+        assert attempt <= 2
     count = 0
     for line in sys.stdin:
         request = json.loads(line)
@@ -67,6 +73,10 @@ def serve():
                 print("INVALID_PRIVATE_REPLY", flush=True)
                 return
             observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
+            if case.startswith("restart-"):
+                # First action, before its creation or after it returned.
+                boundary = 2 if case == "restart-after" else 1
+                observed = count == boundary if attempt == 1 else case == "restart-relock" and count == 3
             if case in ("fresh", "lost"):
                 observed = False
                 if case == "lost" and count == 2:
