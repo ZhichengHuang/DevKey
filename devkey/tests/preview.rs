@@ -453,8 +453,26 @@ fn codex_to_bridge_and_back() {
             // A different observer's completion must fail even with its
             // input held open. EOF without completion is also a failure.
             let (mut other, _) = start_watch();
-            writeln!(other.0.stdin.as_mut().unwrap(), "done {id}").unwrap();
+            // The helper can exit at the first mismatched byte. writeln!
+            // may split the ID and LF across writes and race a broken pipe.
+            // Submit this short frame in one atomic pipe write (< PIPE_BUF).
+            let stale = format!("done {id}\n");
+            assert_eq!(
+                other
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write(stale.as_bytes())
+                    .unwrap(),
+                stale.len()
+            );
             other.watch_stopped();
+            // Even a single wrong prefix byte must stop the observer
+            // immediately, without waiting for the rest of a line or EOF.
+            let (mut partial, _) = start_watch();
+            partial.0.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+            partial.watch_stopped();
             let (mut incomplete, _) = start_watch();
             drop(incomplete.0.stdin.take());
             incomplete.watch_stopped();

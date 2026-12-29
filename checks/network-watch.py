@@ -16,6 +16,36 @@ OP = "network.https"
 PIN = "nr1-" + str(uuid.uuid4())
 
 
+async def split_completion(home, extra):
+    """A valid prefix may span writes. Only a complete frame and EOF count."""
+    pipe = asyncio.subprocess.PIPE
+    child = await asyncio.create_subprocess_exec(
+        str(HELPER), "watch-network-round", OP, "10", stdin=pipe, stdout=pipe, stderr=pipe,
+        env={"HOME": str(home), "DEVKEY_HOME": str(home)})
+    try:
+        child.stdin.write((PIN + "\n").encode())
+        ready = json.loads(await child.stdout.readline())
+        assert ready["event"] == "ready"
+        for part in ("done ", ready["watchId"], "\n"):
+            child.stdin.write(part.encode("ascii"))
+            await child.stdin.drain()
+            await asyncio.sleep(.03)
+        if extra:
+            # This byte must fail even when the writer holds the pipe open.
+            child.stdin.write(b"x")
+            assert await asyncio.wait_for(child.wait(), 4) != 0
+        else:
+            child.stdin.close()
+            assert json.loads(await child.stdout.readline()) == dict(ready, event="checked")
+            assert await child.wait() == 0
+        assert not await child.stdout.read() and PIN.encode() not in await child.stderr.read()
+    finally:
+        child.stdin.close()
+        if child.returncode is None:
+            child.kill()
+        await child.wait()
+
+
 async def scenario(home, case):
     observations = []
     transitions = []
@@ -69,6 +99,11 @@ async def scenario(home, case):
 
     server = await asyncio.start_unix_server(serve, path=str(home / "control.sock"))
     async with server:
+        if case in ("split", "trailing"):
+            await split_completion(home, case == "trailing")
+            await closed.wait()
+            assert observations
+            return
         attempt = asyncio.create_task(run())
         if case == "cancel":
             await started.wait()
@@ -105,7 +140,8 @@ async def reject(home, payload, seconds="10"):
 async def main():
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         home = Path(tmp)
-        for case in ("offline", "success", "changed", "revoke", "cancel", "timeout", "error"):
+        for case in ("offline", "success", "changed", "revoke", "cancel", "timeout", "error",
+                     "split", "trailing"):
             await asyncio.wait_for(scenario(home, case), 15)
         await reject(home, PIN)
         await reject(home, PIN + "\n", "300")
