@@ -14,18 +14,7 @@ const FAILED: &str = "network round not confirmed; stop tests and inspect mac_cu
 const LIMIT: Duration = Duration::from_secs(5);
 
 pub(super) fn validate_round(operation: &str, pin: &str) -> Result<()> {
-    ensure!(
-        matches!(
-            operation,
-            "network.dns" | "network.socks" | "network.http" | "network.https" | "network.vpn"
-        ),
-        USAGE
-    );
-    let id = pin.strip_prefix("nr1-").context(USAGE)?;
-    ensure!(
-        uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 4 && u.to_string() == id),
-        USAGE
-    );
+    ensure!(devkey::round_guard::valid_round(operation, pin), USAGE);
     Ok(())
 }
 

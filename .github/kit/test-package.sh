@@ -464,6 +464,15 @@ PYTHON
       tasks::tests::task_card_only_attaches_a_valid_declaration_with_a_matching_code \
       tests::signed_declaration_survives_phone_inbox_and_cannot_override_the_target \
       tests::phone_distinguishes_gateway_tokens_from_mac_commands \
+      round_guard::tests::strict_round_checks_bind_mode_pin_operation_and_first_deadline \
+      round_guard::tests::clock_loss_or_suspend_invalidates_elapsed_time \
+      round_guard::tests::incomplete_and_oversized_frames_cannot_start_a_test \
+      round_guard::tests::rejected_initial_sample_never_constructs_action_or_retries \
+      round_guard::tests::action_cannot_advance_during_an_unconfirmed_readback \
+      round_guard::tests::monitor_samples_a_long_step_then_checks_again_after_completion \
+      round_guard::tests::successful_action_requires_a_distinct_final_readback \
+      round_guard::tests::revoked_round_drops_pending_future_without_replaying \
+      round_guard::tests::dropped_service_and_budget_exhaustion_never_report_success \
       grant_mcp_cannot_switch_protocols_or_keep_an_abandoned_request codex_to_bridge_and_back; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done

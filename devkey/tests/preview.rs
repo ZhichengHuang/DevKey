@@ -336,6 +336,12 @@ fn codex_to_bridge_and_back() {
         &signed(&approver, "once", &scope.id, &scope.message("once")),
         403,
     );
+    use devkey::round_guard::{self, Failure, Mode, Stop};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mode = Mode::Preview(&home.0);
     let journal = home.0.join("pending-network.json");
     let check = |state: &str| {
         let res = command().arg("check-network").output().unwrap();
@@ -422,6 +428,14 @@ fn codex_to_bridge_and_back() {
         assert_eq!(task["receipts"]["first"], result);
         assert_eq!(task["networkConfirmed"], true);
         let pin = task["roundCheck"].as_str().unwrap();
+        // Check the library against the real preview socket, with the
+        // caller's original MCP still holding the applied setting.
+        assert_eq!(
+            runtime.block_on(round_guard::run(mode, op, pin, 5, || async {
+                Ok::<_, ()>(42)
+            })),
+            Ok(42)
+        );
         let output = command()
             .args(["check-network-round", op, pin, "5"])
             .output()
@@ -502,8 +516,26 @@ fn codex_to_bridge_and_back() {
             assert_eq!(r["readiness"], "busy");
             let mut parallel = spawn(&["mcp"]);
             assert!(parallel.tool("mac_current_task", json!({}))["grant"].is_null());
-            drop(mcp);
+            // Losing the original owner while an async test is waiting
+            // must drop that test, even though this observer remains open.
+            let outcome = runtime.block_on(round_guard::run(mode, op, pin, 15, || async move {
+                drop(mcp);
+                std::future::pending::<Result<(), ()>>().await
+            }));
+            assert_eq!(outcome, Err(Failure::During(Stop::Unconfirmed)));
             wait_for(|| !journal.exists());
+            assert_eq!(
+                runtime.block_on(round_guard::run(
+                    mode,
+                    op,
+                    pin,
+                    5,
+                    || -> std::future::Ready<Result<(), ()>> {
+                        panic!("a restored round must not start another test")
+                    }
+                )),
+                Err(Failure::Before(Stop::Unconfirmed))
+            );
             assert_eq!(post(addr, &query(), 200)["state"], "finished");
             assert_eq!(
                 post(addr, &progress(), 200)["progress"]["recovery"],
@@ -683,14 +715,18 @@ fn codex_to_bridge_and_back() {
             break;
         }
         if exit == "revoke" {
-            assert_eq!(
-                post(
-                    addr,
-                    &signed(&approver, "revoke", &s.id, &s.message("revoke")),
-                    200
-                )["state"],
-                "revoked"
-            );
+            let outcome = runtime.block_on(round_guard::run(mode, op, pin, 15, || async {
+                assert_eq!(
+                    post(
+                        addr,
+                        &signed(&approver, "revoke", &s.id, &s.message("revoke")),
+                        200
+                    )["state"],
+                    "revoked"
+                );
+                std::future::pending::<Result<(), ()>>().await
+            }));
+            assert_eq!(outcome, Err(Failure::During(Stop::Unconfirmed)));
             assert!(!journal.exists());
         }
         assert_eq!(mcp.tool("mac_finish", json!({}))["finished"], true);

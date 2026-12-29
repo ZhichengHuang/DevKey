@@ -28,6 +28,7 @@ mod tickets;
 use devkey_protocol::catalog as models;
 use devkey_protocol::receipt;
 pub mod network;
+pub mod round_guard;
 use devkey_protocol::grant::OPERATION as GATEWAY;
 use devkey_protocol::{LEASE_SECONDS, MAX_NETWORK_ROUNDS, NETWORK_ROUNDS, Network};
 use network::Readiness;
