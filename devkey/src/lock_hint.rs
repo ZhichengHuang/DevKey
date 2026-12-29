@@ -16,6 +16,13 @@ enum Alert {
     Armed(String),
 }
 
+// Only present for the two opt-in file windows. A new lock carries no
+// event count, timestamp, path or stable file identifier.
+struct FileSample {
+    locked: bool,
+    episode: String,
+}
+
 struct Session {
     // Opaque, fixed-width comparison values. The phone can distinguish a
     // new sharing window from a lock sampled between two inbox reads.
@@ -26,7 +33,7 @@ struct Session {
     owner: String,
     start: Duration,
     mode: Window,
-    file_locked: Option<bool>,
+    file: Option<FileSample>,
     last: Duration,
     hint: Option<(Duration, bool)>,
 }
@@ -105,7 +112,7 @@ impl Publisher {
                 owner: owner.into(),
                 start: at,
                 mode: window,
-                file_locked: None,
+                file: None,
                 last: at,
                 hint: None,
             });
@@ -128,7 +135,16 @@ impl Publisher {
                 None
             };
             ensure!(req == &expected, "invalid lock hint");
-            s.file_locked = file;
+            if let Some(locked) = file {
+                let sample = s.file.get_or_insert_with(|| FileSample {
+                    locked,
+                    episode: devkey::random(),
+                });
+                if locked && !sample.locked {
+                    sample.episode = devkey::random();
+                }
+                sample.locked = locked;
+            }
             // The desktop samples after the preceding acknowledgment. Bound
             // freshness by that earlier instant, including transport stalls.
             if locked {
@@ -212,13 +228,14 @@ impl Publisher {
             }
             // Equal-length values avoid disclosing the bit via packet length.
             inbox["screenLockHint"] = json!(if locked { "locked" } else { "absent" });
-            if let Some(file_locked) = s.file_locked {
+            if let Some(file) = &s.file {
                 let key = match s.mode {
                     Window::Selected => "selectedFileLock",
                     Window::Build => "defaultFileLock",
                     _ => return,
                 };
-                inbox[key] = json!(if file_locked { "L" } else { "U" });
+                inbox[key] = json!(if file.locked { "L" } else { "U" });
+                inbox["fileLockEpisode"] = json!(file.episode);
             }
             inbox["screenLockContinuity"] = json!({"window":s.window,"episode":s.episode});
         }
@@ -427,6 +444,77 @@ mod tests {
         assert_eq!(expired, state);
         p.accept("a", &begin, &state, at(3611)).unwrap();
         assert!(p.accept("a", &sample(true), &state, at(3616)).is_err());
+    }
+
+    #[test]
+    fn file_locks_are_independent_of_desktop_locks_and_do_not_outlive_sharing() {
+        let state = json!({"phoneId":"A","service":"preview","phoneRevoked":false,
+            "stopped":false,"recoveryRequired":false});
+        let at = Duration::from_secs;
+        for mode in [Window::Build, Window::Selected] {
+            let mut p = Publisher::default();
+            let begin = mode.begin("preview", "A", false);
+            let read = |p: &mut Publisher, t| {
+                let mut v = state.clone();
+                p.attach(&mut v, at(t), true);
+                v
+            };
+            let sample = |p: &mut Publisher, t, screen: bool, locked: bool| {
+                let frame =
+                    json!({"kind":"lock-hint","locked":screen,(mode.file_field().unwrap()):locked});
+                p.accept("a", &frame, &state, at(t)).unwrap();
+            };
+            p.accept("a", &begin, &state, at(0)).unwrap();
+            let key = "fileLockEpisode";
+            assert!(read(&mut p, 0).get(key).is_none());
+            sample(&mut p, 1, false, false);
+            let before = read(&mut p, 1);
+            assert_eq!(
+                uuid::Uuid::parse_str(before[key].as_str().unwrap())
+                    .unwrap()
+                    .get_version_num(),
+                4
+            );
+            sample(&mut p, 2, false, true);
+            sample(&mut p, 3, false, false);
+            let after = read(&mut p, 3);
+            assert_ne!(before[key], after[key]);
+            assert_eq!(
+                before["screenLockContinuity"],
+                after["screenLockContinuity"]
+            );
+            assert_eq!(before.to_string().len(), after.to_string().len());
+            sample(&mut p, 4, true, false);
+            assert_eq!(after[key], read(&mut p, 4)[key]);
+            sample(&mut p, 5, true, true);
+            let locked = read(&mut p, 5);
+            assert_ne!(after[key], locked[key]);
+            sample(&mut p, 6, false, true);
+            assert_eq!(locked[key], read(&mut p, 6)[key]);
+            sample(&mut p, 7, false, false);
+            assert_eq!(locked[key], read(&mut p, 7)[key]);
+            assert!(read(&mut p, 12).get(key).is_none());
+            p.accept("a", &begin, &state, at(13)).unwrap();
+            sample(&mut p, 14, false, false);
+            assert_ne!(locked[key], read(&mut p, 14)[key]);
+            p.close("a");
+            assert!(read(&mut p, 14).get(key).is_none());
+            p.accept(
+                "a",
+                &Window::Quarter.begin("preview", "A", false),
+                &state,
+                at(15),
+            )
+            .unwrap();
+            p.accept(
+                "a",
+                &json!({"kind":"lock-hint","locked":true}),
+                &state,
+                at(16),
+            )
+            .unwrap();
+            assert!(read(&mut p, 16).get(key).is_none());
+        }
     }
 
     #[test]

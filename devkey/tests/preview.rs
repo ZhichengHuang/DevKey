@@ -2626,6 +2626,7 @@ fn build_hint_pairs_equal_length_states_only_in_authenticated_inbox() {
                 json!({"accepted":true,(tag):true})
             );
             assert!(inbox().get(key).is_none());
+            let mut previous: Option<String> = None;
             let mut lengths = std::collections::BTreeSet::new();
             for screen in [false, true] {
                 for file in [true, false] {
@@ -2634,6 +2635,11 @@ fn build_hint_pairs_equal_length_states_only_in_authenticated_inbox() {
                         json!({"accepted":true})
                     );
                     let view = inbox();
+                    let marker = view["fileLockEpisode"].as_str().unwrap();
+                    if let Some(last) = &previous {
+                        assert_eq!(marker != last, file);
+                    }
+                    previous = Some(marker.to_string());
                     assert!(view.get(other).is_none());
                     assert_eq!(view[key], if file { "L" } else { "U" });
                     assert_eq!(
@@ -2646,13 +2652,16 @@ fn build_hint_pairs_equal_length_states_only_in_authenticated_inbox() {
                     let public = send(json!({"kind":"status"}));
                     assert!(public["result"].is_object());
                     assert!(!public.to_string().contains(tag));
+                    assert!(!public.to_string().contains(marker));
                 }
             }
             assert_eq!(lengths.len(), 1);
             drop(peer);
             wait_for(|| inbox().get(key).is_none());
             assert!(inbox().get("screenLockHint").is_none());
+            assert!(inbox().get("fileLockEpisode").is_none());
             let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap_or_default();
+            assert!(!audit.contains(&previous.unwrap()));
             assert!(!audit.contains(tag) && !audit.contains("lock-hint"));
         });
     }

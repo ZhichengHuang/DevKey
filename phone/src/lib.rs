@@ -259,6 +259,8 @@ struct Inbox {
     file_lock: serde_json::Value,
     #[serde(default, rename = "selectedFileLock")]
     selected_file_lock: serde_json::Value,
+    #[serde(default, rename = "fileLockEpisode")]
+    file_episode: serde_json::Value,
     // Only an explicit comparison consumes these volatile markers.
     #[serde(default, rename = "screenLockContinuity")]
     lock_continuity: serde_json::Value,

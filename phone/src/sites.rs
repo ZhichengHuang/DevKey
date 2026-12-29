@@ -260,6 +260,7 @@ mod tests {
             lock_hint: None,
             file_lock: serde_json::Value::Null,
             selected_file_lock: serde_json::Value::Null,
+            file_episode: serde_json::Value::Null,
             lock_continuity: serde_json::Value::Null,
             lock_alert_armed: false,
             lock_alert_challenge: None,

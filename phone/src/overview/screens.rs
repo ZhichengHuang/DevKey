@@ -1,7 +1,9 @@
 //! Explicit foreground checks of one or two existing encrypted inboxes.
 //! No authority to select a grant, write to a Mac or change a connection.
+mod file;
 use super::*;
 use crate::ScreenLockHint;
+use file::{FileHistory, FileSample};
 use nsh_core::time::Instant;
 use std::{future::poll_fn, pin::pin, task::Poll};
 
@@ -103,16 +105,17 @@ struct Continuity {
     episode: uuid::Uuid,
 }
 
+fn tag(value: &serde_json::Value) -> Option<uuid::Uuid> {
+    let text = value.as_str()?;
+    let id = uuid::Uuid::parse_str(text).ok()?;
+    (id.get_version_num() == 4
+        && id.get_variant() == uuid::Variant::RFC4122
+        && id.to_string() == text)
+        .then_some(id)
+}
+
 impl Continuity {
     fn parse(value: &serde_json::Value) -> Option<Self> {
-        fn tag(value: &serde_json::Value) -> Option<uuid::Uuid> {
-            let text = value.as_str()?;
-            let id = uuid::Uuid::parse_str(text).ok()?;
-            (id.get_version_num() == 4
-                && id.get_variant() == uuid::Variant::RFC4122
-                && id.to_string() == text)
-                .then_some(id)
-        }
         let fields = value.as_object()?;
         let window = tag(fields.get("window")?)?;
         let episode = tag(fields.get("episode")?)?;
@@ -123,30 +126,11 @@ impl Continuity {
 // Only display a known, fixed-size status paired with a valid sharing
 // window and a screen sample. Never interpolate remote diagnostic text.
 impl Inbox {
-    fn file_label(&self) -> Option<&'static str> {
-        self.lock_hint?.label()?;
-        Continuity::parse(&self.lock_continuity)?;
-        // Never infer which source was meant by a mixed or malformed reply.
-        let (selected, value) = match (self.file_lock.is_null(), self.selected_file_lock.is_null())
-        {
-            (false, true) => (false, self.file_lock.as_str()?),
-            (true, false) => (true, self.selected_file_lock.as_str()?),
-            _ => return None,
-        };
-        match (selected, value) {
-            (true, "L") => Some("所选钥匙串已锁定。请本人核对打包命令使用的文件。"),
-            (true, "U") => Some("所选钥匙串已解锁。尚未验证签名私钥。"),
-            (false, "L") => Some("默认文件钥匙串已锁定。请本人核对打包账户和钥匙串。"),
-            (false, "U") => Some("默认文件钥匙串已解锁。尚未验证签名私钥。"),
-            _ => None,
-        }
-    }
-
     pub(crate) fn desktop_label(&self) -> Option<String> {
         let mut message = self.lock_hint?.label()?.to_owned();
-        if let Some(note) = self.file_label() {
+        if let Some(file) = self.file_sample() {
             message.push('\n');
-            message.push_str(note);
+            message.push_str(file.label());
         }
         Some(message)
     }
@@ -154,7 +138,7 @@ impl Inbox {
 
 #[derive(Clone, Copy)]
 struct Sample {
-    file: Option<&'static str>,
+    file: Option<FileSample>,
     reading: Reading,
     marker: Option<Continuity>,
 }
@@ -186,7 +170,7 @@ impl Sample {
 }
 
 fn hint(book: &Book, site: &Site, mut inbox: Inbox) -> Sample {
-    let file = inbox.file_label();
+    let file = inbox.file_sample();
     let marker = inbox.lock_continuity.take();
     let hint = inbox.lock_hint;
     if !matches!(
@@ -412,6 +396,7 @@ impl Overview {
         let wall = crate::now();
         let expires = start + LIFETIME;
         let mut seen = vec![false; sites.len()];
+        let mut files = vec![FileHistory::default(); sites.len()];
         let target = if scope == Scope::One {
             "所选 Mac"
         } else {
@@ -504,10 +489,7 @@ impl Overview {
                         _ => reading.label(seen[index]),
                     },
                     if complete {
-                        sample
-                            .file
-                            .map(|note| format!("\n{note}"))
-                            .unwrap_or_default()
+                        files[index].note(first, sample.file)
                     } else {
                         String::new()
                     }

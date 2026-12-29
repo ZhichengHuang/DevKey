@@ -987,7 +987,7 @@ pub(super) mod reader {
                 Err(e) => panic!("Unexpected failure: {e}"),
             };
             if inbox {
-                for key in ["defaultFileLock", "selectedFileLock"] {
+                for key in ["defaultFileLock", "selectedFileLock", "fileLockEpisode"] {
                     if let Some(value) = file.get(key) {
                         result[key] = value.clone();
                     }

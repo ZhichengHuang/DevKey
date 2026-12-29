@@ -1083,3 +1083,197 @@ fn selected_file_is_distinct_from_default_and_stale_or_mixed_labels_are_hidden()
     assert_eq!(b.lock().unwrap().1.len(), 3);
     Ok(())
 }
+
+const FILE_DURING: &str = "两次读取间钥匙串曾锁定，请核对打包结果。";
+const FILE_INTERRUPTED: &str = "钥匙串状态无法连续核实，请重新观察。";
+
+fn file_marker(n: u8) -> String {
+    format!("efab1234-1234-4000-8000-{n:012}")
+}
+
+#[test]
+fn paired_recheck_separates_file_and_screen_episodes_per_machine() -> Result<()> {
+    let (a, one) = mock_mac_with_sensors(MAC, 7, None, Duration::ZERO, (0, Duration::ZERO), |i| {
+        (
+            marked("absent", 2, if i == 1 { 3 } else { 4 }),
+            json!({"fileLockEpisode":file_marker(1),"defaultFileLock":"U"}),
+        )
+    })?;
+    let (b, two) =
+        mock_mac_with_sensors(OTHER, 8, None, Duration::ZERO, (0, Duration::ZERO), |i| {
+            (
+                marked("absent", 7, 8),
+                json!({"fileLockEpisode":file_marker(if i==1 {1} else {2}),"selectedFileLock":"U"}),
+            )
+        })?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<MultiMac>(),
+        [
+            ("POST https://watch.example.org/devkey/v2".into(), one),
+            ("POST https://second.example.org/devkey/v2".into(), two),
+        ],
+    )?;
+    app.press("连接设置").unwrap();
+    select_pair(&mut app);
+    app.press(TWICE).unwrap();
+    app.wait_for(STOP).unwrap();
+    app.fast_forward(Duration::from_secs(5)).unwrap();
+    app.wait_for(&second_round(
+        &format!("{DURING}\n{FILE_OPEN}"),
+        &format!("两次均未见锁屏信号 · 仍需核对原桌面\n所选钥匙串已解锁。尚未验证签名私钥。\n{FILE_DURING}")
+    )).unwrap();
+    assert!(!app.screen().texts().join("").contains("efab1234-"));
+    assert!(app.screen().clipboard().is_none());
+    background_and_return(&mut app);
+    assert!(!app.screen().texts().join("").contains(FILE_DURING));
+    assert_eq!(wire.requests().len(), 4);
+    assert_eq!(a.lock().unwrap().1.len(), 2);
+    assert_eq!(b.lock().unwrap().1.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn file_watch_tracks_short_locks_and_forgets_them_on_handoff() -> Result<()> {
+    let (mac, route) = mock_mac_with_sensors(
+        MAC,
+        7,
+        None,
+        Duration::ZERO,
+        (0, Duration::ZERO),
+        |i| {
+            let id = match i {
+                1 => 1,
+                2 | 3 => 2,
+                4 => 3,
+                5 => 4,
+                _ => 5,
+            };
+            let locked = matches!(i, 4 | 5);
+            (
+                marked("absent", 2, 3),
+                json!({"fileLockEpisode":file_marker(id),"defaultFileLock":if locked {"L"} else {"U"}}),
+            )
+        },
+    )?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<OneDesktop>(),
+        [("POST https://watch.example.org/devkey/v2".into(), route)],
+    )?;
+    app.press("连接设置").unwrap();
+    select_one(&mut app, first());
+    app.press(START_WATCH).unwrap();
+    for (n, file) in [
+        (1, FILE_OPEN.into()),
+        (2, format!("{FILE_OPEN}\n{FILE_DURING}")),
+        (
+            3,
+            format!("{FILE_OPEN}\n本轮观察中钥匙串曾锁定，请核对打包结果。"),
+        ),
+        (4, FILE_LOCKED.into()),
+        (5, format!("{FILE_LOCKED}\n两次读取间钥匙串再次锁定。")),
+    ] {
+        if n > 1 {
+            app.fast_forward(Duration::from_secs(5)).unwrap();
+        }
+        app.wait_for(&one_report(
+            &format!("第 {n}/12 次读取"),
+            &format!("{CLEAR}\n{file}"),
+        ))
+        .unwrap();
+    }
+    app.press(HELP).unwrap();
+    app.wait_for(BACK).unwrap();
+    assert!(!app.screen().texts().join("").contains(FILE_LOCKED));
+    app.press(BACK).unwrap();
+    app.wait_for(TWICE).unwrap();
+    app.press(TWICE).unwrap();
+    app.wait_for(&one_report(
+        "首次核对 · 5 秒后复查",
+        &format!("{CLEAR}\n{FILE_OPEN}"),
+    ))
+    .unwrap();
+    app.fast_forward(Duration::from_secs(5)).unwrap();
+    app.wait_for(&one_report(
+        "两次核对结果",
+        &format!("两次均未见锁屏信号 · 仍需核对原桌面\n{FILE_OPEN}"),
+    ))
+    .unwrap();
+    assert_eq!(wire.requests().len(), 7);
+    assert_eq!(mac.lock().unwrap().1.len(), 7);
+    Ok(())
+}
+
+#[test]
+fn inconsistent_file_history_hides_file_readings_without_hiding_a_desktop_lock() -> Result<()> {
+    for fault in [
+        "missing",
+        "different",
+        "invalid",
+        "copied",
+        "mixed",
+        "contradiction",
+    ] {
+        let (_, route) = mock_mac_with_sensors(
+            MAC,
+            7,
+            None,
+            Duration::ZERO,
+            (0, Duration::ZERO),
+            move |i| {
+                let mut file = json!({"defaultFileLock":"U","fileLockEpisode":file_marker(1)});
+                if i == 2 {
+                    match fault {
+                        "missing" => file = json!({"defaultFileLock":"U"}),
+                        "different" => {
+                            file = json!({"selectedFileLock":"U","fileLockEpisode":file_marker(2)})
+                        }
+                        "invalid" => file["fileLockEpisode"] = json!("PRIVATE_CANARY"),
+                        "copied" => {
+                            file["fileLockEpisode"] = marked("locked", 2, 4).1["window"].clone()
+                        }
+                        "mixed" => file["selectedFileLock"] = json!("L"),
+                        "contradiction" => file["defaultFileLock"] = json!("L"),
+                        _ => unreachable!(),
+                    }
+                }
+                (
+                    if i == 1 {
+                        marked("absent", 2, 3)
+                    } else {
+                        marked("locked", 2, 4)
+                    },
+                    file,
+                )
+            },
+        )?;
+        let (mut app, wire) = start_screen(
+            nsh_engine::Root::of::<OneDesktop>(),
+            [("POST https://watch.example.org/devkey/v2".into(), route)],
+        )?;
+        app.press("连接设置").unwrap();
+        select_one(&mut app, first());
+        app.press(START_WATCH).unwrap();
+        app.wait_for(&one_report(
+            "第 1/12 次读取",
+            &format!("{CLEAR}\n{FILE_OPEN}"),
+        ))
+        .unwrap();
+        for i in 2..=3 {
+            app.fast_forward(Duration::from_secs(5)).unwrap();
+            app.wait_for(&one_report(
+                &format!("第 {i}/12 次读取"),
+                &format!("{LOCK}\n{FILE_INTERRUPTED}"),
+            ))
+            .unwrap();
+            let text = app.screen().texts().join("");
+            assert!(
+                !text.contains("PRIVATE_CANARY")
+                    && !text.contains(FILE_OPEN)
+                    && !text.contains(FILE_LOCKED)
+            );
+        }
+        app.press(STOP).unwrap();
+        assert_eq!(wire.requests().len(), 3);
+    }
+    Ok(())
+}

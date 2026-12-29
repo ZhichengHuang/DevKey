@@ -1371,6 +1371,10 @@ PYTHON
       tests::reader::overview::screens::selected_file_is_distinct_from_default_and_stale_or_mixed_labels_are_hidden \
       lock_hint::tests::build_hint_needs_exact_consent_and_discards_partial_samples \
       lock_hint::tests::build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts \
+      lock_hint::tests::file_locks_are_independent_of_desktop_locks_and_do_not_outlive_sharing \
+      tests::reader::overview::screens::paired_recheck_separates_file_and_screen_episodes_per_machine \
+      tests::reader::overview::screens::file_watch_tracks_short_locks_and_forgets_them_on_handoff \
+      tests::reader::overview::screens::inconsistent_file_history_hides_file_readings_without_hiding_a_desktop_lock \
       build_hint_pairs_equal_length_states_only_in_authenticated_inbox \
       tests::reader::overview::screens::build_hint_is_per_mac_transient_and_cannot_authorize \
       tests::reader::overview::screens::build_hint_handoff_drops_file_state_and_ignores_unsupported_values \
