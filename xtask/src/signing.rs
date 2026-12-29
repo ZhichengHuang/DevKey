@@ -6,6 +6,9 @@ pub(crate) mod failure;
 mod keychain;
 #[path = "signing/screen.rs"]
 mod screen;
+#[allow(dead_code)]
+#[path = "signing/trial.rs"]
+pub(crate) mod trial;
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use keychain::{Keychain, State};
 use std::{
@@ -36,6 +39,28 @@ impl std::fmt::Display for IdentityIssue {
     }
 }
 impl std::error::Error for IdentityIssue {}
+
+// The same label must be used by the build. Do not accept a partial name,
+// hash, pattern or path in place of an Apple code signing identity.
+#[allow(dead_code)]
+pub(crate) fn valid_label(target: &str, name: &str) -> bool {
+    let prefixes: &[&str] = match target {
+        "mac" => &[
+            "Developer ID Application: ",
+            "Apple Development: ",
+            "Apple Distribution: ",
+        ],
+        "ios" => &["Apple Development: ", "Apple Distribution: "],
+        _ => return false,
+    };
+    name.len() <= 1024
+        && !name.contains('"')
+        && !name.chars().any(char::is_control)
+        && prefixes.iter().any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|rest| !rest.is_empty() && rest == rest.trim())
+        })
+}
 
 // Apple's security find-identity and codesign use SHA-1 as an identity
 // selector. Trust and validity are checked by the platform. After signing
@@ -302,7 +327,7 @@ fn capture(cmd: &mut Command, task: Task, limit: Duration) -> Result<Vec<u8>> {
     } else {
         None
     };
-    let result = poll(&mut child, task, start, limit, &mut watch);
+    let result = poll(&mut child, task, start, limit, &mut watch, || Ok(()));
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -392,6 +417,7 @@ fn poll(
     start: Instant,
     limit: Duration,
     watch: &mut Option<screen::Watch>,
+    mut guard: impl FnMut() -> Result<()>,
 ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let mut primary = if task == Task::Sign {
         Pipe::new(
@@ -420,6 +446,7 @@ fn poll(
     };
     let mut warned = false;
     loop {
+        guard()?;
         let elapsed = start.elapsed();
         ensure!(elapsed < limit, task.timeout());
         let status = child.try_wait().context("check Apple signing tool")?;

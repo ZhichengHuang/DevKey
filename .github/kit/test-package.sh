@@ -60,6 +60,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test test_manifest::tests::refuses_missing_invalid_oversized_and_redirected_test_manifests ... ok' "$work/xcode.log"
   grep -Fxq 'test tests::rejects_overrides_actions_and_indirect_project_files ... ok' "$work/xcode.log"
   grep -Fxq 'test tests::timeout_and_command_failure_cannot_report_a_pass ... ok' "$work/xcode.log"
+  cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-trial | tee "$work/trial.log"
+  grep -Fxq 'test tests::trial_requires_stable_lock_and_original_session ... ok' "$work/trial.log"
+  grep -Fxq 'test tests::incomplete_or_interrupted_observations_cannot_pass ... ok' "$work/trial.log"
+  grep -Fxq 'test signing::trial::tests::trial_guard_cancels_before_spawn_or_reaps_during_wait ... ok' "$work/trial.log"
+  cargo build --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-trial
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check | tee "$work/visibility.log"
   grep -Fxq 'test tests::default_selection_loss_on_either_side_discards_the_identity_result ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::default_file_mcp_names_are_isolated_and_never_accept_selectors ... ok' "$work/visibility.log"
@@ -82,6 +87,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test build_review::tests::transient_keychain_changes_invalidate_review_even_after_a_visible_identity ... ok' "$work/visibility.log"
   grep -Fxq 'test build_status::tests::build_review_is_isolated_and_spent_after_cancel ... ok' "$work/visibility.log"
   cargo build --locked --offline --manifest-path xtask/Cargo.toml --example devkey-signing-check
+  python3 -I .github/kit/check-signing-trial.py "$CARGO_TARGET_DIR/debug/examples/devkey-signing-trial"
   python3 -I .github/kit/check-signing-failure.py "$CARGO_TARGET_DIR/debug/examples/devkey-signing-check"
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
   grep -Fxq 'Verified 12 default-file identity waits without console access or signing.' "$work/ios-install.log"

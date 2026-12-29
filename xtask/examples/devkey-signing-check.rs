@@ -82,26 +82,7 @@ impl Report {
     }
 }
 
-// The same label must be used by the build. Do not accept a partial name,
-// hash, pattern or path in place of an Apple code signing identity.
-fn valid_label(target: &str, name: &str) -> bool {
-    let prefixes: &[&str] = match target {
-        "mac" => &[
-            "Developer ID Application: ",
-            "Apple Development: ",
-            "Apple Distribution: ",
-        ],
-        "ios" => &["Apple Development: ", "Apple Distribution: "],
-        _ => return false,
-    };
-    name.len() <= 1024
-        && !name.contains('"')
-        && !name.chars().any(char::is_control)
-        && prefixes.iter().any(|prefix| {
-            name.strip_prefix(prefix)
-                .is_some_and(|rest| !rest.is_empty() && rest == rest.trim())
-        })
-}
+use signing::valid_label;
 
 fn probe(
     target: &str,

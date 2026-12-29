@@ -5,17 +5,18 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-xcode-check devkey-ui-rehearse devkey-paired-check; do
+for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-signing-trial devkey-xcode-check devkey-ui-rehearse devkey-paired-check; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-十二份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+十三份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
 - devkey-grant-check 用于核对 ShipKey 短期令牌。按 GATEWAY.md 使用 --request 逐个检查方法、服务路径和来源范围，结果不触发调用。
 - devkey-signing-check 可[检查指定签名身份](#检查指定签名身份)，只对选定的已解锁文件查询，不执行签名。
+- devkey-signing-trial 可由本人[对比锁屏前后的私钥访问](#对比锁屏前后的私钥访问)，只对固定临时文本执行一次试签。
 - devkey-paired-check 用于[核对已配对的预览服务](#核对已配对的预览服务)。可选择只检查本机，或由本人使用 iPhone 参与模拟网络测试。
 - devkey-lock-check 用于[检查测试中断](#检查测试中断)和[只读检查 Mac 锁屏标志](#只读检查-mac-锁屏标志)，无需先安装应用、配对手机或运行 Codex。
 - devkey-site 用于生成和核对本机 Cloudflare Tunnel、WAF 和账号服务配置，见 SITE.md。先在工具目录设置 `tool="$(pwd -P)/devkey-site"`，即可跳过编译。prepare 和 check 不读取隧道凭据，不绑定 DNS，也不会发布服务。
@@ -423,6 +424,27 @@ tool_timeout_sec = 315
 查询只识别系统工具在标准错误中返回的部分完整英文诊断和错误名。未识别的失败仍可能显示 unavailable。即使清单列出了匹配身份，明确报告交互受阻或取消也会阻止本轮签名。若查询期间文件再次锁定或被替换，优先报告文件状态，identity 为 notChecked。请勿把真实证书、系统提示或命令原始输出发到会话里。
 
 仅 `unlocked` 与 `visible` 同时出现时返回 0。检查未通过返回 2，不支持的系统、用户或参数返回 1。跳过或丢弃查询时 identity 为 notChecked。只在指定文件报告 unlocked 时运行系统的 `security find-identity -v -p codesigning` 并附加该文件路径，限制查询为 30 秒，前后复核文件及锁定状态。输出不含名称、指纹和路径。查询不执行签名或解锁，`signingTested` 始终为 false。不能凭报告确认私钥可无交互使用、证书与描述文件匹配或应用可以发布。上述两条命令不启动 MCP，也不发起手机审批。检查结束后清除仅为本次检查临时设置的变量。
+
+### 对比锁屏前后的私钥访问
+
+适用于签名身份已经可见，但只在离开 Mac 后打包失败的情况。先用[身份检查](#检查指定签名身份)核对构建账户、实际使用的文件钥匙串和完整证书名称。试签要求显式设置 `DEVKEY_SIGNING_KEYCHAIN` 和 `DEVKEY_MAC_IDENTITY` 或 `DEVKEY_IOS_IDENTITY`。不会回退到默认搜索列表。没有独立指定的文件时，请先用只读检查或已有失败日志。
+
+**试签会请求真实私钥操作。** 仅在可信、已核对的 Apple Silicon Mac 前台终端由本人运行。先暂停自动输入和录屏。请勿交给 Agent、MCP、后台任务或远程脚本执行。终端确认只防误操作，无法证明本人在场。系统可能显示私钥访问提示，核实证书和调用方，存疑时取消。不要在工具中输入密码，也不要为测试授予永久访问。
+
+1. 在实际构建用户的终端运行 `./devkey-signing-trial mac`。按提示确认，检查 `dryRunPassed`。如需系统交互，记录这一点。若失败，先处理当前会话的问题。
+2. 保持相同的用户、钥匙串和身份，运行 `./devkey-signing-trial mac --on-lock`。**看到锁屏提示后**再按 Control-Command-Q。保持 Mac 唤醒，约 35 秒后本人解锁回到原终端。测试 iPhone 签名时，两条命令均把 `mac` 改为 `ios`。
+3. 对照两次结果。若第一轮刚批准过访问，系统缓存可能影响第二轮。再按真实的离开时长观察打包日志和钥匙串自动锁定策略，不要仅凭短测修改安全设置。
+
+| 结果 | 如何处理 |
+| --- | --- |
+| `codesignStarted=false` | 未启动试签。检查 `issue`。例如 `keychainLocked` 表示观察到所选文件已锁定，`identityMissing` 表示找不到匹配的有效身份 |
+| `stableLockObserved=true` 且 `dryRunPassed=true` | 本次在采样显示锁屏时完成了试签。若项目仍失败，核对实际构建进程、证书选择、项目签名参数、描述文件和时间戳服务 |
+| `codesignFailed` | 查 `diagnostic`。`interactionBlocked` 指向交互受限。`internalComponent` 还需检查证书信任和访问条件，单凭此项无法确定锁屏是原因 |
+| `lockTimeout`、`trialTimeout`、`observationLost`、`sessionLost`、`lockCleared` 或 `unexpectedLock` | 本次无有效结论。回原终端查看有无遗留提示。若已启动试签，可能已经使用了私钥，工具不会重试 |
+
+工具先在原会话中查询一次身份。锁屏模式随后最多等 120 秒，要求连续采样到同一桌面锁屏至少 2 秒。启动试签后约 30 秒超时。会话变化、文件失效、钥匙串重锁或采样中断会停止检查。采样可能漏掉瞬时变化，部分系统也可能不给出锁屏标志。
+
+工具只在私有临时目录对固定的非可执行文本调用一次 `/usr/bin/codesign --dryrun --timestamp=none`，正常退出时删除样本。不会保留签名、改动 App、解锁桌面或启动构建。系统仍可能检查证书信任。只有试签通过才返回 0。所测权限仅限当前调用环境，不能代表 Xcode、SSH、其他 Agent、完整 App、正式分发或公证一定成功。
 
 ### 等待解锁并核对签名身份
 

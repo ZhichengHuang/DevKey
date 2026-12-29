@@ -358,6 +358,29 @@ tool_timeout_sec = 315
 
 从源码独立编译可执行 `cargo build --locked --manifest-path xtask/Cargo.toml --example devkey-signing-check`，默认产物为 `xtask/target/debug/examples/devkey-signing-check`。安装时单独放到受信工具目录。升级前核对同提交构件及摘要并替换旧文件，卸载时移除该可执行文件和相关脚本调用即可，无后台服务或账号数据。
 
+### 对比锁屏前后的私钥访问
+
+适用于签名身份已经可见，但只在离开 Mac 后打包失败的情况。先用[身份检查](#检查指定签名身份)核对构建账户、实际使用的文件钥匙串和完整证书名称。试签要求显式设置 `DEVKEY_SIGNING_KEYCHAIN` 和 `DEVKEY_MAC_IDENTITY` 或 `DEVKEY_IOS_IDENTITY`。不会回退到默认搜索列表。没有独立指定的文件时，请先用只读检查或已有失败日志。
+
+**试签会请求真实私钥操作。** 仅在可信、已核对的 Apple Silicon Mac 前台终端由本人运行。先暂停自动输入和录屏。请勿交给 Agent、MCP、后台任务或远程脚本执行。终端确认只防误操作，无法证明本人在场。系统可能显示私钥访问提示，核实证书和调用方，存疑时取消。不要在工具中输入密码，也不要为测试授予永久访问。
+
+1. 在实际构建用户的终端运行 `./devkey-signing-trial mac`。按提示确认，检查 `dryRunPassed`。如需系统交互，记录这一点。若失败，先处理当前会话的问题。
+2. 保持相同的用户、钥匙串和身份，运行 `./devkey-signing-trial mac --on-lock`。**看到锁屏提示后**再按 Control-Command-Q。保持 Mac 唤醒，约 35 秒后本人解锁回到原终端。测试 iPhone 签名时，两条命令均把 `mac` 改为 `ios`。
+3. 对照两次结果。若第一轮刚批准过访问，系统缓存可能影响第二轮。再按真实的离开时长观察打包日志和钥匙串自动锁定策略，不要仅凭短测修改安全设置。
+
+| 结果 | 如何处理 |
+| --- | --- |
+| `codesignStarted=false` | 未启动试签。检查 `issue`。例如 `keychainLocked` 表示观察到所选文件已锁定，`identityMissing` 表示找不到匹配的有效身份 |
+| `stableLockObserved=true` 且 `dryRunPassed=true` | 本次在采样显示锁屏时完成了试签。若项目仍失败，核对实际构建进程、证书选择、项目签名参数、描述文件和时间戳服务 |
+| `codesignFailed` | 查 `diagnostic`。`interactionBlocked` 指向交互受限。`internalComponent` 还需检查证书信任和访问条件，单凭此项无法确定锁屏是原因 |
+| `lockTimeout`、`trialTimeout`、`observationLost`、`sessionLost`、`lockCleared` 或 `unexpectedLock` | 本次无有效结论。回原终端查看有无遗留提示。若已启动试签，可能已经使用了私钥，工具不会重试 |
+
+工具先在原会话中查询一次身份。锁屏模式随后最多等 120 秒，要求连续采样到同一桌面锁屏至少 2 秒。启动试签后约 30 秒超时。会话变化、文件失效、钥匙串重锁或采样中断会停止检查。采样可能漏掉瞬时变化，部分系统也可能不给出锁屏标志。
+
+工具只在私有临时目录对固定的非可执行文本调用一次 `/usr/bin/codesign --dryrun --timestamp=none`，正常退出时删除样本。不会保留签名、改动 App、解锁桌面或启动构建。系统仍可能检查证书信任。只有试签通过才返回 0。所测权限仅限当前调用环境，不能代表 Xcode、SSH、其他 Agent、完整 App、正式分发或公证一定成功。
+
+在源码根目录可用 `cargo build --locked --manifest-path xtask/Cargo.toml --example devkey-signing-trial` 构建。若未设置 `CARGO_TARGET_DIR`，将上面的命令路径改为 `./xtask/target/debug/examples/devkey-signing-trial`。独立预览工具包已包含此命令。
+
 ### 等待解锁并核对签名身份
 
 打包遇到独立钥匙串锁定时，可让 Codex 等你在「钥匙串访问」解锁该文件。先按上一节在实际构建账户设置文件路径和目标的完整身份名称。停下失败的签名步骤，按目标运行其中一条。

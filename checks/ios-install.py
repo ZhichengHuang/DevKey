@@ -90,6 +90,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         "signing/failure.rs",
         "signing/stability.rs",
         "signing/screen.rs",
+        "signing/trial.rs",
         "ios/install.rs",
         "ios/install/upgrade.rs",
         "preflight.rs",

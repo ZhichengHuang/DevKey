@@ -93,6 +93,12 @@ grep -Fxq 'test paired::preview_check_is_read_only_and_rejects_unbound_or_change
 grep -Fxq 'test tests::private_preview_socket_must_belong_to_the_user ... ok' "$RUNNER_TEMP/paired-tool.log"
 grep -Fxq 'test preview::signature_must_have_one_matching_identifier_and_one_adhoc_marker ... ok' "$RUNNER_TEMP/paired-tool.log"
 cargo build --locked --manifest-path devkey/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-lock-check --example devkey-paired-check
+cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-trial | tee "$RUNNER_TEMP/trial.log"
+grep -Fxq 'test tests::trial_requires_stable_lock_and_original_session ... ok' "$RUNNER_TEMP/trial.log"
+grep -Fxq 'test tests::incomplete_or_interrupted_observations_cannot_pass ... ok' "$RUNNER_TEMP/trial.log"
+grep -Fxq 'test signing::trial::tests::trial_guard_cancels_before_spawn_or_reaps_during_wait ... ok' "$RUNNER_TEMP/trial.log"
+grep -Fxq 'test signing::trial::tests::apple_adhoc_trial_does_not_persist_a_signature ... ok' "$RUNNER_TEMP/trial.log"
+cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-trial
 cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check | tee "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test tests::skip_lookup_on_unsafe_files_or_bad_labels_and_discard_stale_results ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test signing::tests::concurrent_keychain_fixtures_are_isolated_on_the_same_clock_tick ... ok' "$RUNNER_TEMP/visibility.log"
@@ -118,10 +124,10 @@ cp gateway/README.md "$stage/GATEWAY.md"
 cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-ui-rehearse
 cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-check
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-check
-tools=(devkey-xcode-check devkey-ui-rehearse devkey-grant-check devkey-signing-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
+tools=(devkey-xcode-check devkey-ui-rehearse devkey-grant-check devkey-signing-check devkey-signing-trial devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
 for tool in "${tools[@]}"; do
   source_dir="$RUNNER_TEMP/cli/debug"
-  if [[ "$tool" == devkey-xcode-check || "$tool" == devkey-ui-rehearse || "$tool" == devkey-signing-check || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
+  if [[ "$tool" == devkey-xcode-check || "$tool" == devkey-ui-rehearse || "$tool" == devkey-signing-check || "$tool" == devkey-signing-trial || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
   install -m 0755 "$source_dir/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done
@@ -160,6 +166,7 @@ PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$che
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --screen-only
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex --screen-watch
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-desktop-mcp.py "$check/devkey-lock-check" --codex
+python3 -I .github/kit/check-signing-trial.py "$check/devkey-signing-trial"
 python3 -I .github/kit/check-signing-failure.py "$check/devkey-signing-check"
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-signing-status.py "$RUNNER_TEMP/cli/debug/devkey-xtask" "$check/devkey-lock-check" "$check/devkey-signing-check"
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I checks/cloud-mcp.py "$check/devkey-grant" --codex --gateway-only

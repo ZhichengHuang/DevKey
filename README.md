@@ -68,6 +68,8 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 使用系统默认文件签名时，可以[等待本人解锁后在默认文件核对签名身份](docs/apple.md#在默认文件钥匙串核对签名身份)。只读检查一份文件，不执行签名或自动重试。
 
+身份可见但锁屏后打包失败时，可由本人在 Mac 前台[对比锁屏前后的私钥访问](docs/apple.md#对比锁屏前后的私钥访问)。独立工具 `devkey-signing-trial` 使用真实私钥对固定临时文本试签一次，不会解锁桌面或签署项目。
+
 打包中断后，可用 [devkey-signing-check diagnose mac 或 ios](docs/apple.md#一次排查锁屏和打包中断) 在同一次检查中区分桌面锁屏、独立钥匙串锁定和签名身份不可见，也可由本机 Codex 单次检查。若系统明确报告身份查询无法交互或已取消，工具分别返回 `interactionBlocked` 或 `cancelled`，并停止本轮操作。
 
 打包暂停后，可用 [`./devkey-lock-check wait-signing-review 300`](docs/apple.md#同时等候桌面和签名钥匙串) 或本机 Codex 同时等候原桌面和独立签名文件。两项稳定两秒后提示人工复核，不自动签名或恢复输入。
