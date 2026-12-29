@@ -2030,3 +2030,182 @@ async fn continuous_return_does_not_reset_the_deadline_for_verification() {
     assert_eq!(report.outcome, Err(WaitError::Timeout));
     assert_eq!(start.elapsed(), Duration::from_secs(120));
 }
+
+fn live_sequence() -> [&'static str; 40] {
+    let mut sequence = [OK; 40];
+    sequence[0] = FIRST;
+    sequence[1] = "sampledLocked";
+    sequence
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_review_covers_operator_time_and_keeps_position_without_replaying() {
+    use tokio::time::{Instant, sleep};
+    for paired in [false, true] {
+        for phase in [StepPhase::Before, StepPhase::After] {
+            let mut sequence = live_sequence();
+            sequence[1] = OK;
+            let other = paired.then(|| host(&sequence));
+            sequence[if phase == StepPhase::Before { 3 } else { 4 }] = "past";
+            let mut run = Run::start(host(&sequence), other).await.unwrap();
+            run.step(no_op).await.unwrap();
+            let calls = Cell::new(0);
+            let point = ReviewPoint {
+                step: 2,
+                phase,
+                paired,
+            };
+            let began = Instant::now();
+            let (run, event) = run
+                .step_with_live_review(
+                    || {
+                        calls.set(calls.get() + 1);
+                        no_op()
+                    },
+                    |_| {},
+                    |p| async move {
+                        assert_eq!(p, point);
+                        sleep(Duration::from_millis(1700)).await;
+                        Some(match phase {
+                            StepPhase::Before => OperatorReview::NotStarted { step: 2 },
+                            StepPhase::After => OperatorReview::EffectVerified { step: 2 },
+                        })
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(began.elapsed() >= Duration::from_millis(9200));
+            assert_eq!(event, LiveStep::Reviewed(point));
+            assert_eq!(calls.get(), u8::from(phase == StepPhase::After));
+            let next = if phase == StepPhase::Before { 2 } else { 3 };
+            assert_eq!(run.next_step(), Some(next));
+            assert_eq!(run.completed(), 0);
+            let (run, result) = run
+                .step_with_live_review(
+                    || async { Ok::<_, ()>(37) },
+                    |_| panic!(),
+                    |_| async { panic!("unexpected confirmation") },
+                )
+                .await
+                .unwrap();
+            assert_eq!(result, LiveStep::Completed(37));
+            assert_eq!(run.next_step(), Some(next + 1));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_review_refuses_interruptions_before_during_and_after_confirmation() {
+    for side in [Side::Local, Side::Second] {
+        for (index, tag, reason, prompted) in [
+            (7, "past", Reason::PreviouslyLocked, false),
+            (8, "sampledLocked", Reason::Locked, true),
+            (9, "end", Reason::Disconnected, true),
+            (10, "gapLocked", Reason::CoverageLost, true),
+            (11, "past", Reason::PreviouslyLocked, true),
+            (15, "unknown", Reason::Unknown, true),
+        ] {
+            let mut sequence = live_sequence();
+            sequence[index] = tag;
+            let mut a = host(&sequence);
+            let mut b = fresh();
+            if side == Side::Second {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let run = Run::start(a, Some(b)).await.unwrap();
+            let asked = Cell::new(false);
+            let result = run
+                .step_with_live_review(
+                    || -> std::future::Ready<Result<(), ()>> {
+                        panic!("action should never be created")
+                    },
+                    |_| {},
+                    |_| {
+                        asked.set(true);
+                        async {
+                            tokio::time::sleep(Duration::from_millis(1200)).await;
+                            Some(OperatorReview::NotStarted { step: 1 })
+                        }
+                    },
+                )
+                .await;
+            assert_eq!(asked.get(), prompted);
+            assert_eq!(
+                result.err(),
+                Some(LiveStepError::Review(RestartError::Recheck(
+                    WatchEnd::Observer(Stop { side, reason })
+                )))
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_review_validates_decision_and_never_extends_the_original_deadline() {
+    for (answer, expected) in [
+        (None, LiveStepError::Declined),
+        (
+            Some(OperatorReview::NotStarted { step: 2 }),
+            LiveStepError::Review(RestartError::WrongStep),
+        ),
+        (
+            Some(OperatorReview::EffectVerified { step: 1 }),
+            LiveStepError::Review(RestartError::WrongPhase),
+        ),
+    ] {
+        let run = Run::start(host(&live_sequence()), None).await.unwrap();
+        let result = run
+            .step_with_live_review(no_op, |_| {}, |_| async { answer })
+            .await;
+        assert_eq!(result.err(), Some(expected));
+    }
+    for delay in [114, 150] {
+        let mut samples = [OK; 260];
+        samples[0] = FIRST;
+        samples[1] = "past";
+        let run = Run::start(host(&samples), None).await.unwrap();
+        let start = tokio::time::Instant::now();
+        let result = run
+            .step_with_live_review(
+                no_op,
+                |_| {},
+                |_| async {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    Some(OperatorReview::NotStarted { step: 1 })
+                },
+            )
+            .await;
+        assert_eq!(
+            result.err(),
+            Some(LiveStepError::Review(RestartError::Recheck(
+                WatchEnd::Timeout
+            )))
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(120));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_review_cancellation_drops_the_prompt_and_prevents_any_replay() {
+    let run = Run::start(host(&live_sequence()), Some(fresh()))
+        .await
+        .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (answer, waiting) = tokio::sync::oneshot::channel();
+    let job = tokio::spawn(run.step_with_live_review(
+        || -> std::future::Ready<Result<(), ()>> { panic!("must not run") },
+        |_| {},
+        |_| async move {
+            tx.send(()).unwrap();
+            waiting.await.unwrap()
+        },
+    ));
+    rx.await.unwrap();
+    job.abort();
+    assert!(job.await.is_err_and(|err| err.is_cancelled()));
+    assert!(
+        answer
+            .send(Some(OperatorReview::NotStarted { step: 1 }))
+            .is_err()
+    );
+}

@@ -77,6 +77,8 @@ def serve():
                 # First action, before its creation or after it returned.
                 boundary = 2 if case == "restart-after" else 1
                 observed = count == boundary if attempt == 1 else case == "restart-relock" and count == 3
+                if case == "restart-while-typing" and Path(__file__).with_name("relock").exists():
+                    observed = True
             if case in ("fresh", "lost"):
                 observed = False
                 if case == "lost" and count == 2:

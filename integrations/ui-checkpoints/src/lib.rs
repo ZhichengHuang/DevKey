@@ -14,7 +14,7 @@ pub use recovery::{
     observe_ui_return, recheck_after_return, wait_for_review, wait_for_review_report,
     watch_for_interruption,
 };
-pub use restart::{OperatorReview, RestartError, ReviewPoint};
+pub use restart::{LiveStep, LiveStepError, OperatorReview, RestartError, ReviewPoint};
 
 /// The local or second observer that ended a run. Local is the only
 /// observer in a single-host run. A failure on one says nothing about the other.
@@ -65,6 +65,25 @@ const POLL: std::time::Duration = std::time::Duration::from_millis(500);
 struct Pair(Observer, Option<Observer>);
 
 impl Pair {
+    async fn reviewed_step<T, E, F>(
+        self,
+        action: impl FnOnce() -> F,
+        emit: &mut impl FnMut(StepReview),
+        retained: &mut Option<recovery::Sampler>,
+    ) -> Result<(Pair, T), StepError<E>>
+    where
+        F: Future<Output = Result<T, E>>,
+    {
+        let pair = recovery::boundary(self, StepPhase::Before, emit, retained)
+            .await
+            .map_err(StepError::Before)?;
+        let result = action().await.map_err(StepError::Action)?;
+        let pair = recovery::boundary(pair, StepPhase::After, emit, retained)
+            .await
+            .map_err(StepError::After)?;
+        Ok((pair, result))
+    }
+
     async fn check(&mut self, initial: bool) -> Result<(), Stop> {
         self.observe(initial, Purpose::Step).await.map(|_| ())
     }
@@ -196,7 +215,7 @@ impl Run {
         let mut cleared = None;
         let outcome = async {
             let mut notify = |e| restart::observe(&mut cleared, &mut emit, e);
-            let pair = recovery::boundary(pair, MonitoredPhase::Before, &mut notify)
+            let pair = recovery::boundary(pair, MonitoredPhase::Before, &mut notify, &mut None)
                 .await
                 .map_err(MonitoredError::Before)?;
             recovery::monitored(pair, action, Some(notify)).await
@@ -232,18 +251,13 @@ impl Run {
         let pair = self.live.take().ok_or(StepError::Ended)?;
         let paired = pair.1.is_some();
         let mut cleared = None;
-        let outcome = async {
-            let mut notify = |e| restart::observe(&mut cleared, &mut emit, e);
-            let pair = recovery::boundary(pair, StepPhase::Before, &mut notify)
-                .await
-                .map_err(StepError::Before)?;
-            let result = action().await.map_err(StepError::Action)?;
-            let pair = recovery::boundary(pair, StepPhase::After, &mut notify)
-                .await
-                .map_err(StepError::After)?;
-            Ok((pair, result))
-        }
-        .await;
+        let outcome = pair
+            .reviewed_step(
+                action,
+                &mut |e| restart::observe(&mut cleared, &mut emit, e),
+                &mut None,
+            )
+            .await;
         match &outcome {
             Err(StepError::Before(_)) => self.remember(StepPhase::Before, paired, cleared),
             Err(StepError::After(_)) => self.remember(StepPhase::After, paired, cleared),

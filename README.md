@@ -50,6 +50,8 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 如果担心解锁后重复点击，先用 [step-local 或 step-pair](integrations/ui-checkpoints/README.md#区分动作前和动作后的锁屏) 演练。Rust 接口 `Run::step_with_review` 在锁屏后保留原观察连接，区分动作尚未开始和动作已返回成功但效果待核实两种情况。
 
+在 iPhone 解锁 Mac 后，担心人工核对时再次锁屏，可用 [restart-live-pair 双机空步骤演练](integrations/ui-checkpoints/README.md#在人工确认期间沿用原连接)。原观察连接一直保留到本人确认和最后 5 秒复查结束。单机使用 `restart-live-local`。
+
 需要在本人复核后继续原测试计划时，可使用 [Rust 测试库的中断位置](integrations/ui-checkpoints/README.md#人工核对后从原计划继续)。先用 `./devkey-ui-rehearse restart-local` 或 `restart-pair` 在交互终端演练。新一轮会重新观察至少 5 秒，只有确认上一步已生效才跳过它。结果不明时保持暂停。
 
 从 iPhone 解锁开发机时，Codex 可[在原连接等候并连续复查 5 秒](docs/remote-desktop.md#等候解锁后沿用原连接复查)。复查期间任一端再次锁屏就停止，结果只供本人核实。

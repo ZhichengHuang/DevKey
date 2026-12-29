@@ -116,6 +116,8 @@ Codex 可另选 mcp-return-local 或 mcp-return-pair。暂停输入、录制与�
 
 ### 核对上一步后开启新一轮
 
+若需要在本人核对效果和输入确认期间继续观察，用 `./devkey-ui-rehearse restart-live-local`。已核实受限双机连接时可用 `restart-live-pair`。沿用原连接，等候解锁、本人确认和末尾至少 5 秒的复查共用 120 秒。出现确认提示后任一端再锁屏就停止。只演练空步骤，不会解锁 Mac 或控制窗口。
+
 在本人操作的交互终端运行 `./devkey-ui-rehearse restart-local`。已核实上面的专用连接时可在 A 使用 `./devkey-ui-rehearse restart-pair`。演练只做三个空等待。手动锁屏，看到暂停后由本人恢复原会话。核对窗口、焦点和动作效果后，结束远程控制，在本机按提示输入整行。START 表示本步未执行，DONE 表示本人已确认本步效果，新一轮从下一步开始。不要提交密码或让 Agent 代填。无法确认时按回车结束。
 
 新一轮重新建立原范围的连接并复查至少 5 秒。人工核对、连接和复查共用 120 秒。输入不符、任一端重锁或失联会停止。成功仅表示完成空步骤。真实 Rust 测试请参阅同版源码 integrations/ui-checkpoints/README.md 的「人工核对后从原计划继续」。

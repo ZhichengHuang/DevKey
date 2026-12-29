@@ -99,7 +99,7 @@ fn check_time(now: &Tick, start: &Tick, prior: Option<&Tick>) -> Result<(), Watc
 }
 
 // One deadline covers setup, both peers, callbacks and all later observations.
-struct Sampler {
+pub(super) struct Sampler {
     pair: Pair,
     start: Tick,
     prior: Option<Tick>,
@@ -581,6 +581,7 @@ pub(super) async fn boundary<P>(
     mut pair: Pair,
     phase: P,
     emit: &mut impl FnMut(StepReview<P>),
+    retained: &mut Option<Sampler>,
 ) -> Result<Pair, Stop> {
     let mut first = pair.subscribe();
     let start = Tick::now();
@@ -613,9 +614,12 @@ pub(super) async fn boundary<P>(
         prior: Some(start),
         last_end: Tick::now(),
     };
-    sampler
+    if sampler
         .review(sample.map_err(WatchEnd::Observer), emit)
-        .await;
+        .await
+    {
+        *retained = Some(sampler);
+    }
     Err(stop)
 }
 
@@ -654,7 +658,7 @@ impl Sampler {
         &mut self,
         sample: Result<Signals, WatchEnd>,
         emit: &mut impl FnMut(StepReview<P>),
-    ) {
+    ) -> bool {
         let outcome = async {
             let signals = sample?;
             self.confirm_delivery()?;
@@ -670,6 +674,40 @@ impl Sampler {
         }
         .await;
         emit(StepReview::Finished(outcome));
+        outcome.is_ok()
+    }
+
+    // Poll the operator only between complete rounds. Never abandon a
+    // pending request to accept an answer and reuse its buffered reply.
+    pub(super) async fn decision<T>(
+        &mut self,
+        ask: impl Future<Output = T>,
+    ) -> Result<T, WatchEnd> {
+        self.read(Purpose::Monitor).await?;
+        tokio::pin!(ask);
+        loop {
+            self.confirm_delivery()?;
+            self.check_observers(Observer::check_alive)?;
+            let until = (self.last_end.monotonic + POLL)
+                .min(self.start.monotonic + LIMIT)
+                .min(self.prior.unwrap().monotonic + MAX_GAP);
+            tokio::select! {
+                biased;
+                _ = sleep_until(until) => { self.read(Purpose::Monitor).await?; }
+                decision = &mut ask => {
+                    self.confirm_delivery()?;
+                    return Ok(decision);
+                }
+            }
+        }
+    }
+
+    pub(super) async fn after_decision(mut self) -> Result<Pair, WatchEnd> {
+        // Cover the last interval through the operator's response before
+        // starting the five-second window. Keep the original deadline.
+        self.read(Purpose::Monitor).await?;
+        self.verify_clear_window().await?;
+        Ok(self.pair)
     }
 }
 

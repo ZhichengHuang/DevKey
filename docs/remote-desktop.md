@@ -477,6 +477,8 @@ lockObserved 为 false 无法证明从未锁屏，短于采样间隔的变化可
 
 已配置专用连接时，在 A 的交互终端运行 `./devkey-ui-rehearse restart-pair` 进行三个空步骤的演练。单机用 `restart-local`。不能把交互提示交给 Codex 填写。该命令只适用于演练，真实测试须接入库，并由测试程序验证操作者和原测试计划。
 
+如果要覆盖本人核对窗口和输入确认的这段时间，在 A 用 `./devkey-ui-rehearse restart-live-pair`，单机用 `restart-live-local`。它会[在人工确认期间沿用原连接](../integrations/ui-checkpoints/README.md#在人工确认期间沿用原连接)，从触发暂停的检查起，解锁、确认和最后至少 5 秒的复查共用 120 秒。提示出现后任一端再次报告锁屏，即使未回车也会停止。只在本人可使用原交互终端时演练，无法确认就保持暂停。
+
 ### 锁屏后保留双机观察连接
 
 如果希望 A 上的测试程序在 B 锁屏时立即收到通知，并继续核对原来的两端，先按[专用观察连接说明](#可选地从-a-查询-b)准备固定的 devkey-ui-b 和 --screen-watch。测试开始前运行 `./devkey-ui-rehearse follow-pair`。程序要[逐行接收事件](../integrations/ui-checkpoints/README.md#保留原连接等候解锁)，看到 lockObserved 就停止输入、截图和录制。本人可从 iPhone 或另一台 Mac 连接原会话并完成认证。两端连续至少两秒未见锁屏后会收到 reviewRequired，仍需本人复核。不会自动恢复测试。任一端断线或超时都应保持暂停。总时限 120 秒。只在本机测试可用 follow-local。

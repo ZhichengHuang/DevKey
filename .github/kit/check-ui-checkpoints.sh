@@ -28,6 +28,10 @@ for name in both_observers_are_checked_before_and_after_each_action \
   monitor_rejects_gaps_and_invalid_peers_before_any_heartbeat \
   monitor_stops_at_the_gap_limit_and_cancellation_closes_both_pipes \
   monitor_never_extends_the_shared_deadline \
+  live_review_covers_operator_time_and_keeps_position_without_replaying \
+  live_review_refuses_interruptions_before_during_and_after_confirmation \
+  live_review_validates_decision_and_never_extends_the_original_deadline \
+  live_review_cancellation_drops_the_prompt_and_prevents_any_replay \
   reviewed_restart_keeps_plan_position_and_checks_the_same_new_pipes \
   reviewed_restart_rejects_wrong_scope_step_phase_and_expiry \
   reviewed_restart_refuses_relock_or_loss_on_either_side \
@@ -79,9 +83,10 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair step-local step-pair restart-local restart-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-return-local mcp-return-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair restart-local restart-pair restart-live-local restart-live-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-return-local mcp-return-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
+"$demo" --help | grep -Fq 'restart-live-pair'
 "$demo" --help | grep -Fq 'guard-pair'
 "$demo" --help | grep -Fq 'guard-review-pair'
 "$demo" --help | grep -Fq 'watch-pair'

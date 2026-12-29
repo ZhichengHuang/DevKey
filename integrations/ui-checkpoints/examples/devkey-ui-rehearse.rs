@@ -377,7 +377,7 @@ fn observers(pair: bool) -> Option<(Observer, Option<Observer>)> {
 enum Mode {
     Rehearse,
     Steps,
-    Restart,
+    Restart(bool),
     Guard(bool),
     Wait,
     Recheck,
@@ -408,8 +408,10 @@ async fn main() -> ExitCode {
         (Some("guard-pair"), None) => (true, Mode::Guard(false)),
         (Some("guard-review-local"), None) => (false, Mode::Guard(true)),
         (Some("guard-review-pair"), None) => (true, Mode::Guard(true)),
-        (Some("restart-local"), None) => (false, Mode::Restart),
-        (Some("restart-pair"), None) => (true, Mode::Restart),
+        (Some("restart-live-local"), None) => (false, Mode::Restart(true)),
+        (Some("restart-live-pair"), None) => (true, Mode::Restart(true)),
+        (Some("restart-local"), None) => (false, Mode::Restart(false)),
+        (Some("restart-pair"), None) => (true, Mode::Restart(false)),
         (Some("step-local"), None) => (false, Mode::Steps),
         (Some("step-pair"), None) => (true, Mode::Steps),
         (Some("wait-local"), None) => (false, Mode::Wait),
@@ -432,6 +434,8 @@ async fn main() -> ExitCode {
 ./devkey-ui-rehearse step-local  本机空步骤演练，遇到锁屏保留原连接等待人工复核
 ./devkey-ui-rehearse step-pair   双机空步骤演练，区分动作前 before 和动作后 after，后者不得重放
 step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。不能自动继续。
+./devkey-ui-rehearse restart-live-local  本机沿用原连接，人工确认期间继续检查锁屏
+./devkey-ui-rehearse restart-live-pair   双机沿用原连接，等候解锁、本人确认和 5 秒复查共用 120 秒
 ./devkey-ui-rehearse restart-local  仅终端，人工核对后从相应步骤开启新一轮空操作
 ./devkey-ui-rehearse restart-pair   仅终端，双机复核后用新连接复查至少 5 秒，禁止重放
 ./devkey-ui-rehearse mcp-return-local  Codex 本机等候锁屏解除后沿用原连接复查 5 秒
@@ -460,8 +464,8 @@ follow 收到 lockObserved 须立即暂停输入和录制。全程共用 120 秒
         }
         _ => return ExitCode::FAILURE,
     };
-    if matches!(mode, Mode::Restart) {
-        return restart::dry_run(pair).await;
+    if let Mode::Restart(live) = mode {
+        return restart::dry_run(pair, live).await;
     }
     let Some((local, second)) = observers(pair) else {
         return ExitCode::FAILURE;
@@ -478,7 +482,7 @@ follow 收到 lockObserved 须立即暂停输入和录制。全程共用 120 秒
             return ExitCode::from(status);
         }
         Mode::Rehearse => {}
-        Mode::Restart => unreachable!(),
+        Mode::Restart(_) => unreachable!(),
     }
     let mut run = match Run::start(local, second).await {
         Ok(run) => run,

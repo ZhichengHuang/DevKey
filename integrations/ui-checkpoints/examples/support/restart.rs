@@ -1,6 +1,6 @@
 // Only an interactive demonstration. There is no external command or UI input.
 use super::observers;
-use devkey_ui_checkpoints::{OperatorReview, ReviewPoint, Run, StepPhase, StepReview};
+use devkey_ui_checkpoints::{LiveStep, OperatorReview, ReviewPoint, Run, StepPhase, StepReview};
 use std::{
     io::{self, BufRead, IsTerminal, Read},
     process::ExitCode,
@@ -51,7 +51,7 @@ async fn confirm(point: ReviewPoint) -> Option<OperatorReview> {
         .then_some(decision)
 }
 
-pub(super) async fn dry_run(pair: bool) -> ExitCode {
+pub(super) async fn dry_run(pair: bool, live: bool) -> ExitCode {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
         eprintln!("请在本机交互终端演练，不能重定向。");
         return ExitCode::FAILURE;
@@ -68,24 +68,39 @@ pub(super) async fn dry_run(pair: bool) -> ExitCode {
             println!("3 个空步骤结束，未执行 UI 操作。");
             return ExitCode::SUCCESS;
         }
-        let outcome = run
-            .step_with_review(
-                || async {
-                    println!("空步骤 {step} 开始");
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    println!("空步骤 {step} 返回");
-                    Ok::<_, ()>(())
-                },
-                |e| {
-                    if let StepReview::Paused(_, stop) = e {
-                        eprintln!(
-                            "已暂停 {:?} {:?}，请停止自动输入和录制，由本人解锁。",
-                            stop.side, stop.reason
-                        );
+        let action = || async {
+            println!("空步骤 {step} 开始");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            println!("空步骤 {step} 返回");
+            Ok::<_, ()>(())
+        };
+        let notice = |e| {
+            if let StepReview::Paused(_, stop) = e {
+                eprintln!(
+                    "已暂停 {:?} {:?}，请停止自动输入和录制，由本人解锁。",
+                    stop.side, stop.reason
+                );
+                if live {
+                    eprintln!("请在本次 120 秒内完成解锁和确认，预留至少 5 秒复查。");
+                }
+            }
+        };
+        if live {
+            match run.step_with_live_review(action, notice, confirm).await {
+                Ok((next, outcome)) => {
+                    run = next;
+                    if matches!(outcome, LiveStep::Reviewed(_)) {
+                        println!("原连接复查通过");
                     }
-                },
-            )
-            .await;
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!("原连接演练中止 {error:?}");
+                    break;
+                }
+            }
+        }
+        let outcome = run.step_with_review(action, notice).await;
         if outcome.is_ok() {
             continue;
         }

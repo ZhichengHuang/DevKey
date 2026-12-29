@@ -2,7 +2,7 @@
 
 适合把已有测试拆成短步骤的 Rust 和 Tokio 项目。例如在 A 操作共享窗口中的 B，先由机主确认两端原桌面和当前窗口，再让测试程序逐步调用。只在 B 本地执行测试时，可以只在 B 启动一份本地观察。
 
-**能力边界**。此库能阻止下一次通过 `Run::step` 或 `Run::step_with_review` 调用的动作。另可在可安全取消的异步等待中使用 `Run::step_monitored` 或 `Run::step_monitored_with_review`。库无法撤销已发出的点击、终止阻塞调用、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
+**能力边界**。此库能阻止下一次通过 `Run::step`、`Run::step_with_review` 或 `Run::step_with_live_review` 调用的动作。另可在可安全取消的异步等待中使用 `Run::step_monitored` 或 `Run::step_monitored_with_review`。库无法撤销已发出的点击、终止阻塞调用、后台子任务或其他进程，无法判断共享窗口是否仍连接、有焦点或显示了登录界面。不要用它向认证窗口输入内容。远程登录前请另行停止测试、录屏和截图，并确认没有排队的输入。已中断的 Run 不能恢复。
 
 ## 先用空步骤演练
 
@@ -17,7 +17,7 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-只有 mcp-return-pair、mcp-review-pair、mcp-wait-pair、mcp-recheck-pair、recheck-pair、pair、step-pair、restart-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 mcp-return-pair、mcp-review-pair、mcp-wait-pair、mcp-recheck-pair、recheck-pair、pair、step-pair、restart-pair、restart-live-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
 ### 两台 Mac 连接速度不同时
 
@@ -153,6 +153,53 @@ async fn after_human_review(
 - 调用方必须独立验证操作者、同一份不可变测试计划、原机器与账户、观察程序路径和连接身份。库只验证步骤号、阶段、观察端数量和新观察结果。双机不能退回单机。新连接无法证明旧会话没有切换。没有可信人工确认通道时保持暂停。
 - `restart_after_review` 消耗已停止的 Run，即使失败也不能重复使用。返回新的 Run 后，**只按 `next_step()` 给出的从 1 开始的编号**选择原计划条目，并让新一轮的步骤前检查通过。新一轮的 `completed()` 重新从 0 计数，只统计这一轮通过事后检查的回调，不能作为计划下标。参看[演练代码](examples/support/restart.rs)。
 - 库不保存回调、参数、目标窗口或应用返回值，无法识别调用方给错的动作。对支付、发布等不可重复操作仍须核对业务回执并使用应用的防重复机制。动作已经发出但结果不明时，不得重放。
+
+## 在人工确认期间沿用原连接
+
+适用于 A 正通过屏幕共享测试 B，担心在核实上一步效果时任何一台又锁过屏的场景。上面的 restart-pair 在本人确认后建立新连接，无法观察两次连接之间的变化。希望确认期间也检查锁屏时，使用本节的独立命令。原连接中断后没有切换到重连模式的选项。
+
+```sh
+# 单机演练
+./devkey-ui-rehearse restart-live-local
+
+# 双机演练。先按本文开头核实专用 SSH 别名、远端固定命令与用户
+./devkey-ui-rehearse restart-live-pair
+```
+
+仅限交互终端和三个空步骤。收到暂停提示后，停止两端的真实输入、截图和录制。本人解锁原桌面，结束手机远控，核实共享连接、焦点、用户、计划和动作结果。两端连续至少两秒未见锁屏且再次核对通过后，才显示一次性确认行。沿用上文的 START 和 DONE 规则。效果不明请按回车停止。确认行不能用作身份凭据，不能交给 Agent 输入。
+
+- 从发现锁屏的那轮步骤检查开始，等候、人工确认和最后复查共用 120 秒。请为确认后的复查预留至少 5 秒和通信时间。工具在等答复期间约每半秒核对一次，收到答复后立即复查，再观察至少 5 秒。期间若发现任一端重锁、曾短暂锁屏、读数过期或连接丢失，整次演练停止。
+- 真机验证时先在两端旁完成一次正常演练，确认每个空步骤只执行一次。再单独演练提示已出现但还未回答时锁 A、锁 B 和断开 B 观察通道。另测答复后 5 秒内锁 B。每次异常都应停止且不进入下一步，不要再向已经结束的提示输入文字。请独立核对屏幕共享窗口，观察工具无法判断其内容和焦点。
+
+### 接入 Rust 测试
+
+每次 `step_with_live_review` 消耗一个 Run。动作须是短小、完整的单步。此入口只在动作前后检查，不会取消执行中的动作。以下示例使用空步骤，调用方负责接入自己的人工确认界面，确保只接受测试负责人的本次答复。
+
+```rust,no_run
+use devkey_ui_checkpoints::{
+    LiveStep, LiveStepError, OperatorReview, ReviewPoint, Run, StepReview,
+};
+
+async fn one_step<D: Future<Output = Option<OperatorReview>>>(
+    run: Run,
+    stop_input_and_recording: impl Fn(),
+    ask_operator: impl FnOnce(ReviewPoint) -> D,
+) -> Result<(Run, LiveStep<()>), LiveStepError<()>> {
+    run.step_with_live_review(
+        || async { Ok::<(), ()>(()) },
+        |event| {
+            if let StepReview::Paused(_, _) = event {
+                stop_input_and_recording();
+            }
+        },
+        ask_operator,
+    ).await
+}
+```
+
+- 回调必须立即返回，确认使用异步、可随时丢弃的等待。取消后销毁旧提示，不缓存确认，不启动独立 UI 操作。Finished 只表示初次等候的结果，仍需等待整个方法返回。
+- 正常完成返回 `LiveStep::Completed(value)`。若发生暂停，`NotStarted` 仅匹配动作前，`EffectVerified` 仅匹配动作成功返回后，步号也须相同。返回 `None` 代表放弃。验证成功返回 `LiveStep::Reviewed(point)` 和新一轮 Run，保留原连接，不重放旧动作。两种成功情况都只按返回的 `Run::next_step()` 选择相同计划的下一项，实际执行前还会再次检查。
+- 错误或取消不会返回可继续的 Run。暂停期间即使一直未见重锁，也不能证明原屏幕共享窗口已恢复。观察和实际输入之间仍有时间差。动作或外部效果不确定时，停止测试并独立核实。
 
 ## 提前观察两台 Mac 的锁屏中断
 
