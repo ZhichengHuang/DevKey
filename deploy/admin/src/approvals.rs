@@ -59,6 +59,10 @@ impl Window {
 pub struct List(Vec<String>);
 
 impl List {
+    pub fn into_ids(self) -> Vec<String> {
+        self.0
+    }
+
     pub fn read(site: &Accounts, input: impl Read) -> Result<Self> {
         let mut data = String::new();
         input

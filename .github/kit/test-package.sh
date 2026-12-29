@@ -692,6 +692,7 @@ PYTHON
     done
     python3 -I checks/shipkey-issuer.py --check-fixture
     node deploy/admin/check-logout.cjs "$account_worker" | tee "$work/account-logout.log"
+    grep -Fxq 'Verified reviewed batch approval, selective cancellation and registration consumption in local D1.' "$work/account-logout.log"
     grep -Fxq 'Verified account-scoped device review, pinned revocation and six signed client checks with local D1.' "$work/account-logout.log"
     grep -Fxq 'Verified admin logout with local D1, rejected old sessions and proofs, preserved other user and fresh login.' "$work/account-logout.log"
     grep -Fxq 'Verified single account state, scoped revocation and rejection of a mismatched site key.' "$work/account-logout.log"

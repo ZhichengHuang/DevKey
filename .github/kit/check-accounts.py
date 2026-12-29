@@ -26,6 +26,16 @@ def intercept():
         if not sql.startswith("SELECT"):
             with open("writes", "a", encoding="ascii") as audit:
                 audit.write("attempt\n")
+        batch = os.getenv("BATCH_RACE") if sql.startswith("WITH wanted") else None
+        if batch == "late":
+            now = con.execute("SELECT unixepoch()").fetchone()[0]
+            con.create_function("unixepoch", 0, lambda: now + 121)
+        if batch == "window":
+            con.execute("UPDATE registration_approvals SET expires=expires+1 WHERE account_id=?", ("A"*43,))
+        if batch == "registered":
+            con.execute("INSERT INTO accounts VALUES(?,?,unixepoch(),0)", ("A"*43, "race"))
+        if batch == "trigger":
+            con.execute("CREATE TRIGGER extra AFTER UPDATE ON accounts BEGIN SELECT 1; END")
         if sql.startswith("UPDATE devices"):
             if os.getenv("DEVICE_RACE") == "late":
                 now = con.execute("SELECT unixepoch()").fetchone()[0]
@@ -62,6 +72,10 @@ def intercept():
         if sql.startswith("UPDATE sessions") and os.getenv("POST_LOGIN"):
             con.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)",
                         ("P"*43, "A"*43))
+    if batch == "lost":
+        sys.exit("private-response-canary")
+    if batch == "partial":
+        rows.pop()
     if os.getenv("LOST") and sql.startswith("UPDATE"):
         sys.exit("private-response-canary")
     print(json.dumps([{"success": True, "results": rows}]))
@@ -187,16 +201,22 @@ def check(root, directory):
                     assert len(data) < 4096 and select.select([master], [], [], 5)[0]
                     data += os.read(master, 1024)
                 return data
-            until(b"Public account ID > ")
+            bulk = action in ("approve-list", "cancel-list")
             pasted = "\napprove AAAAAAAA" if scenario == "paste" else ""
-            if device:
-                os.write(master, (owner+"\n").encode())
-                until(b"Public device ID > ")
-            os.write(master, ((device or owner)+pasted+"\n").encode())
+            if not bulk:
+                until(b"Public account ID > ")
+                if device:
+                    os.write(master, (owner+"\n").encode())
+                    until(b"Public device ID > ")
+                os.write(master, ((device or owner)+pasted+"\n").encode())
             prompt = until(b"to continue > ")
             assert owner.encode() in prompt and args[5].encode() in prompt
             if device:
                 assert device.encode() in prompt and b"across all routes" in prompt
+            if bulk:
+                assert prompt.index(second.encode()) < prompt.index(first.encode())
+                if scenario == "list-drift":
+                    roster([first, second])
             if action == "logout-all":
                 assert b"Active sessions at preflight: 2." in prompt and b"can sign in again" in prompt
             answer = re.search(rb"Type (" + action.encode() + rb" [0-9a-f]{8}) to continue", prompt).group(1)
@@ -206,7 +226,11 @@ def check(root, directory):
                 os.write(master, answer+b"\n")
             result, _ = proc.communicate(timeout=10)
             if scenario == "confirmed":
-                assert proc.returncode == 0 and action.encode()+b" verified" in result
+                assert proc.returncode == 0
+                if bulk:
+                    assert json.loads(result)["verified"] is True
+                else:
+                    assert action.encode()+b" verified" in result
             else:
                 assert proc.returncode != 0 and not result
                 assert (writes.read_bytes() if writes.exists() else b"") == prior
@@ -287,6 +311,99 @@ def check(root, directory):
     cancel_reviewed(pin)
     assert review([])["records"] == 0
     print("Verified private registration approval review, guarded cancellation and concurrent window changes.")
+    path = directory / "list.txt"
+    def roster(ids):
+        path.write_text(f"devkey-approvals-v1 https://devkey-accounts.example.org {args[5]} {len(ids)}\n"
+                        + "".join(owner+"\n" for owner in ids))
+        path.chmod(0o600)
+
+    def bulk(action, pin=None, *, ok=True, remote=False, race="", file=path):
+        flags = {"SIMULATE_CONFIRM": "yes"} if remote else {}
+        if pin is None:
+            flags["INSPECT"] = "1"
+        if race:
+            flags["BATCH_RACE"] = race
+        command = [bins / "devkey-accounts", ("plan-" if pin is None else "") + action + "-list",
+                   "--remote" if remote else "--local"]
+        if pin is not None:
+            command.extend(["--reviewed", pin])
+        res = subprocess.run([*command, "--list", file, *args], cwd=directory, input="", text=True,
+                             capture_output=True, timeout=15, env=env | flags)
+        assert (res.returncode == 0) == ok, (action, race, res.stderr)
+        assert not any(text in res.stdout+res.stderr for text in [first, second, "private-response-canary"])
+        if race:
+            assert "Change unconfirmed" in res.stderr
+        if res.stdout:
+            data = json.loads(res.stdout)
+            if pin is None:
+                assert data["ready"] == ok and bool(data["review"]) == ok
+                assert data["reviewUntil"] == data["checkedAt"]+120
+            else:
+                assert ok and data["verified"]
+            return data
+        assert not ok
+
+    before = writes.read_text()
+    many = [f"{n:042}A" for n in range(33)]
+    for invalid in ([], [first,first], many):
+        roster(invalid)
+        bulk("approve", ok=False)
+    roster(many[:-1])
+    assert len(bulk("approve")["entries"]) == 32
+    roster(pair)
+    link = directory / "link"
+    link.symlink_to(path)
+    bulk("approve", ok=False, file=link)
+    bulk("approve", ok=False, file=path.name)
+    path.chmod(0o644)
+    bulk("approve", ok=False)
+    path.chmod(0o600)
+    pin = bulk("approve")["review"]
+    bulk("cancel", pin, ok=False)
+    roster(pair[::-1])
+    bulk("approve", pin, ok=False)
+    roster(pair)
+    live = bulk("approve", remote=True)["review"]
+    bulk("approve", live, ok=False)
+    bulk("approve", live, remote=True, ok=False)
+    opts = ("--reviewed", live, "--list", path)
+    interactive("swapped", "approve-list", opts)
+    interactive("list-drift", "approve-list", opts)
+    roster(pair)
+    assert writes.read_text() == before
+    for race in ("late", "trigger", "registered"):
+        bulk("approve", pin, ok=False, race=race)
+        assert db.execute("SELECT count(*) FROM registration_approvals").fetchone() == (0,)
+        if race == "registered":
+            assert bulk("approve", ok=False)["entries"][1]["state"] == "enabled"
+            with db:
+                db.execute("UPDATE accounts SET disabled=1")
+            assert bulk("approve", ok=False)["entries"][1]["state"] == "disabled"
+            with db:
+                db.execute("DELETE FROM accounts")
+        if race == "trigger":
+            with db:
+                db.execute("DROP TRIGGER extra")
+    interactive("confirmed", "approve-list", opts)
+    assert review(pair)["records"] == 2
+    bulk("approve", ok=False)
+    pin = bulk("cancel")["review"]
+    bulk("cancel", pin, ok=False, race="window")
+    assert review(pair)["records"] == 2
+    bulk("cancel", pin, ok=False)
+    bulk("cancel", bulk("cancel")["review"], ok=False, race="partial")
+    assert review([])["records"] == 0
+    bulk("approve", bulk("approve")["review"], ok=False, race="lost")
+    assert review(pair)["records"] == 2
+    bulk("cancel", bulk("cancel")["review"], ok=False, race="registered")
+    assert review([second])["records"] == 1
+    with db:
+        db.execute("DELETE FROM accounts")
+    bulk("approve", ok=False)
+    bulk("cancel", ok=False)
+    run("cancel", "approval=none", second)
+    print("Verified atomic list approvals, terminal review, concurrent registration and missing receipts.")
+
     with db:
         db.execute("INSERT INTO registration_approvals VALUES (?,unixepoch()-100,unixepoch()-1)", (first,))
     run("approve", "approval=pending")

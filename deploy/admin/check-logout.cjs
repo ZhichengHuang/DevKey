@@ -128,19 +128,45 @@ async function exercise(cwd, root, real) {
       }, probe);
     } finally { await mf.dispose(); }
   }
-  await worker(async (db, call) => {
+  await worker(async db => {
     const migrations = resolve(root,"migrations");
     for (const name of readdirSync(migrations).filter(n=>n.endsWith(".sql")).sort()) {
       const sql = readFileSync(resolve(migrations,name),"utf8").replace(/^--.*$/gm,"");
       for (const statement of sql.trim().split(/\n(?=CREATE )/)) await db.prepare(statement).run();
     }
-    for (const u of [a,b]) await db.prepare(
-      "INSERT INTO registration_approvals VALUES(?,unixepoch(),unixepoch()+900)").bind(u.id).run();
+    await db.prepare("INSERT INTO registration_approvals VALUES(?,unixepoch()-100,unixepoch()-1)")
+      .bind(a.id).run();
+  });
+  const c = user(), d = user();
+  function change(action, users, expected) {
+    const path = resolve(cwd, "approvals.txt");
+    const ids = users.map(u => u.id);
+    writeFileSync(path, [`devkey-approvals-v1 ${origin} ${uuid} ${ids.length}`, ...ids, ""].join("\n"),
+      {mode:0o600});
+    const list = ["--list",path];
+    const raw = run("accounts",["plan-"+action,"--local",...list],"");
+    assert(ids.every(id => !raw.includes(id)));
+    const report = JSON.parse(raw);
+    assert.equal(report.ready,true);
+    assert.match(report.review,/^[0-9]+\.[a-f0-9]{64}$/);
+    assert.deepEqual(report.entries.map(e => e.state),expected);
+    const receipt = JSON.parse(run("accounts",[action,"--local","--reviewed",report.review,...list],""));
+    assert.equal(receipt.verified,true);
+    assert.equal(receipt.count,ids.length);
+    assert.equal(receipt.action,action);
+  }
+  change("approve-list",[a,b,c,d],["expired","absent","absent","absent"]);
+  change("cancel-list",[c,d],["pending","pending"]);
+  await worker(async (db, call) => {
+    assert.equal(await db.prepare("SELECT count(*) AS n FROM registration_approvals").first("n"),2);
+    for (const u of [c,d]) await call("session",u.login(),403);
     a1 = a.login(); a2 = a.login(); b1 = b.login();
     for (const [u,s] of [[a,a1],[a,a2],[b,b1]]) {
       await call("session",s,200,u);
       await call("me",s,200,u);
     }
+    assert.equal(await db.prepare("SELECT count(*) AS n FROM registration_approvals").first("n"),0);
+    console.log("Verified reviewed batch approval, selective cancellation and registration consumption in local D1.");
   });
   check(a,"enabled",2);
   check(a,"disabled",0,"state differs from expectation");

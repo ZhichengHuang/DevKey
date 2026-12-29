@@ -192,6 +192,7 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，使用原申请
 - [服务商模型列表](docs/catalog.md) 可单独启用。手机每批准一次，Mac 普通用户服务可以读取一次真实 OpenAI 或 Anthropic 模型 ID，凭据从默认钥匙串获取。可[在 Mac 终端离线新增、替换和移除测试密钥](docs/catalog.md#在-mac-管理模型密钥)。读取支持 CLI、Codex 和[单次本机 HTTP 请求](docs/catalog.md#让本机-http-客户端读取一次)。默认关闭，不支持通用转发。
 - [一次性客户端登记码](deploy/grant/README.md#一次性登记码)支持自部署管理员在隔离测试池为指定账号登记新设备、查询或撤销，模型读取仍由 iPhone 单独批准。
 - 独立站点可让指定用户[在 iPhone 查看并撤销自己账号的云端客户端](deploy/grant/README.md#在-iphone-管理本站全部云端客户端)，包括手工登记和邀请已归档的设备。此权限默认关闭，撤销覆盖该账号下该设备的全部路由。
+- 独立站点可[批量批准和撤回首次注册](deploy/admin/README.md#批量批准和撤回首次注册)。每批最多 32 人，预览有效期为 120 秒。
 - 管理员可[按账号核对设备清单并撤销单台云端客户端](deploy/admin/README.md#按账号核对和撤销云端客户端)，覆盖手工和邀请登记。保留其他账号、其他客户端和登录会话。
 - [Cloudflare Worker](cloud/README.md) 支持独立部署、公钥注册、15 分钟登录会话及在 iPhone [管理其他会话](cloud/README.md#管理其他会话)。注册默认关闭，可用 [Rust 账号管理命令](deploy/admin/README.md)查询、限时批准、取消批准及停用单个账号，可[单独核对已注册账号与会话](deploy/admin/README.md#单独核对已注册账号)，还可[按名单核对注册批准并按摘要撤销](deploy/admin/README.md#批量核对注册批准)，或[检查站点和备份恢复结果](deploy/admin/README.md#站点检查与备份恢复)。还可以依照独立名单[逐个核对账号、停用状态及公钥](deploy/admin/README.md#逐个核对账号与公钥)。也可[在 D1 中逐个批准](cloud/PACKAGE.md#按账号批准注册)。iPhone 可离线复制本站账号 ID。注册和登录共享[边缘限流](cloud/README.md#注册和登录限流)，云端没有 Mac 执行权。它尚未实现设备同步或通知中继。
 
