@@ -5,6 +5,7 @@ use crate::grants::{self, Claim, Decision, Pickup, Receipt, Target, workload};
 use zeroize::Zeroizing;
 const WINDOW_STATUS: &str = "/v1/grants/window-status";
 const WINDOW: &str = "/v1/grants/window-request";
+const CLIENTS: &str = "/v1/grants/clients";
 const INVITE: &str = "/v1/grants/invite";
 const ENROLL: &str = "/v1/grants/enroll";
 const REQUEST: &str = "/v1/grants/request";
@@ -114,7 +115,7 @@ pub(super) async fn handle(
         (Some("catalog-wag-test" | "catalog-oauth-test"), Some(s))
             if !s.is_empty()
                 && s.len() <= 4096
-                && !matches!(path, WINDOW | WINDOW_STATUS | INVITE) =>
+                && !matches!(path, WINDOW | WINDOW_STATUS | INVITE | CLIENTS) =>
         {
             Some(s)
         }
@@ -130,6 +131,7 @@ pub(super) async fn handle(
                 | WINDOW_STATUS
                 | WINDOW
                 | INVITE
+                | CLIENTS
                 | ENROLL
                 | REQUEST
                 | NEXT
@@ -138,6 +140,7 @@ pub(super) async fn handle(
                 | WATCH
                 | PICKUP
         )
+        || (path == CLIENTS && env.var("GRANT_CLIENT_MANAGERS").is_err())
         || (matches!(path, ENROLL | INVITE | WINDOW | WINDOW_STATUS)
             && env
                 .var("GRANT_ENROLLMENT")
@@ -165,7 +168,7 @@ pub(super) async fn handle(
         env,
         origin,
         match path {
-            INVITE | NEXT | DECIDE | STATUS => Admission::Session,
+            CLIENTS | INVITE | NEXT | DECIDE | STATUS => Admission::Session,
             workload::TOKEN_PATH => Admission::Form,
             REQUEST if exchange => Admission::Access,
             _ => Admission::Public,
@@ -207,6 +210,12 @@ pub(super) async fn handle(
     }
     if path == WINDOW {
         return windows::request(env, origin, &target, &body).await;
+    }
+    if path == CLIENTS {
+        if let Some(query) = grants::clients::Request::parse(&body) {
+            return clients::handle(env, origin, &hash, &resource, query).await;
+        }
+        return denied();
     }
     if path == INVITE {
         return invitations::handle(env, origin, &hash, target, &body).await;

@@ -728,6 +728,7 @@ PYTHON
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"
+    grep -Fxq 'Verified account-wide iPhone client management without invitations and isolated signed revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: invite' "$work/catalog-join.log"
     grep -Fxq 'Verified pinned client before and after revocation: invite' "$work/catalog-join.log"
     grep -Fxq 'Verified pinned client before and after revocation: phone-invite' "$work/catalog-join.log"

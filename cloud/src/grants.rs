@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+pub mod clients;
 pub mod enrollment;
 pub mod invitations;
 pub mod link;

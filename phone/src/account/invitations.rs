@@ -155,12 +155,12 @@ impl Screen {
     }
 }
 
-fn label(s: &Session) -> Result<String> {
+pub(super) fn label(s: &Session) -> Result<String> {
     let hash = session_hash(&s.origin, &s.secret).context("expired session")?;
     session_id(&s.origin, &hash).context("invalid session")
 }
 
-fn secret() -> Result<Zeroizing<String>> {
+pub(super) fn secret() -> Result<Zeroizing<String>> {
     let mut buf = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(buf.as_mut()).map_err(|_| anyhow::anyhow!("no entropy"))?;
     Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(buf.as_slice())))

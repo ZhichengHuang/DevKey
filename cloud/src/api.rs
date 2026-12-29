@@ -1,4 +1,5 @@
 mod catalog;
+mod clients;
 mod enrollment;
 mod invitations;
 mod oauth;

@@ -211,6 +211,7 @@ mod tests {
             "/v1/grants/request",
             "/v1/grants/enroll",
             "/v1/grants/invite",
+            "/v1/grants/clients",
             "/v1/grants/window-request",
             "/v1/grants/window-status",
             "/v1/grants/next",

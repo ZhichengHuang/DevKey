@@ -1,5 +1,6 @@
 //! Volatile self-hosted account sessions. No token or signing material is
 //! available to the Mac approval bridge or its pairing UI.
+mod clients;
 mod grants;
 mod invitations;
 mod manage;
@@ -25,6 +26,8 @@ struct Session {
 
 #[derive(Copy, Clone, PartialEq)]
 enum Action {
+    Clients,
+    Client(clients::Step, u64),
     Invitations,
     Invite(invitations::Step, u64),
     OpenLookup(grants::Kind),
@@ -189,6 +192,7 @@ pub(super) struct Panel {
     busy: Signal<bool>,
     cooldown: Signal<Option<Cooldown>>,
     confirm: Signal<Option<Action>>,
+    clients: Signal<Option<clients::Screen>>,
     inventory: Signal<Option<manage::Page>>,
     info: Signal<String>,
     lookup: Signal<Option<grants::Lookup>>,
@@ -210,6 +214,7 @@ impl Panel {
             busy: signal(false),
             cooldown: signal(None),
             confirm: signal(None),
+            clients: signal(None),
             inventory: signal(None),
             lookup: signal(None),
             grant: signal(None),
@@ -236,6 +241,7 @@ impl Panel {
         set_interval(Duration::from_secs(5), move || {
             panel.expire_site();
             panel.expire_code();
+            panel.expire_clients();
             panel.expire_reviews();
             panel.expire_unclaimed();
             if !panel.busy.get()
@@ -286,6 +292,15 @@ impl Panel {
     }
     fn perform(self, action: Action) {
         if self.busy.get() || self.site_draft.with(Option::is_some) {
+            return;
+        }
+        if matches!(action, Action::Clients | Action::Client(..)) {
+            if let Some(s) = self.current.get() {
+                self.manage_clients(s, action);
+            }
+            return;
+        }
+        if self.clients.with(Option::is_some) {
             return;
         }
         if matches!(action, Action::Invitations | Action::Invite(..)) {
@@ -436,7 +451,7 @@ impl Panel {
             .child(
                 when(
                     move || self.current.with(Option::is_some),
-                    move || {
+                    move || when(move || self.clients.with(Option::is_some),move || self.client_card()).otherwise(move || {
                         view()
                             .gap_2()
                             .child(control("刷新会话", Action::Refresh))
@@ -485,6 +500,7 @@ impl Panel {
                             .child(when(move|| self.can_browse_receipts(),move|| self.receipts_panel()))
                             .child(when(move||self.show_saved(),move||self.saved_panel()))
                             .child(when(move||self.invitation.with(Option::is_none),move||control("邀请新客户端",Action::Invitations)))
+                            .child(when(move||self.can_open_clients(),move||control("管理本站云端客户端", Action::Clients)))
                             .child(control("查看其他会话", Action::Review))
                             .child(when(
                                 move || self.inventory.with(Option::is_some),
@@ -500,7 +516,7 @@ impl Panel {
                             ))
                             .child(control("退出登录", Action::Logout))
                             .child(control("退出所有会话", Action::LogoutAll))
-                    },
+                    }),
                 )
                 .otherwise(move || {
                     when(move || self.site_draft.with(Option::is_some), move || self.site_card())

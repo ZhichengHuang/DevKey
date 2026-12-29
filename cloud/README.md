@@ -118,6 +118,10 @@ curl --noproxy '*' --insecure --json "$proof" https://127.0.0.1:8989/v1/register
 2. 续页响应包含原样的 `cursor` 和与首页相同结构的 `inventory`。要单独退出该页中的登录，向 `/v1/revoke-session` 发送目标的 `session_id` 和该页的 `cursor` 对象。成功响应的 `removed` 必须与请求完整一致，`inventory` 为新的首页。手机不会仅凭首页没有目标短码就判定退出成功。
 3. 每次查询和选择都核对当前登录、总数和上一页末条的位置。参数不合法返回 400，登录失效返回 403，页面边界或选择失效返回 409。各次查询读取当时仍有效的会话，不能保证跨页数据完全不变。发生并发登录或过期时，请从首页重新核对。
 
+## 管理云端客户端
+
+模型列表测试站点可单独启用 [iPhone 管理本站全部云端客户端](../deploy/grant/README.md#在-iphone-管理本站全部云端客户端)。`GRANT_CLIENT_MANAGERS` 与邀请名单相互独立。只允许本人核对自己的登记，撤销另需账号签名。登录会话和 Mac 配对保持不变。
+
 ## 升级与恢复
 
 保留原有 AUDIENCE、数据库和迁移历史。先备份 D1，在预发布实例验证 0001 至 0004 迁移后，按顺序为线上数据库补齐[会话迁移](migrations/0002_sessions.sql)、[注册批准迁移](migrations/0003_registration_approvals.sql)和[模型申请迁移](migrations/0004_catalog_grants.sql)，再发布新 Worker，最后升级手机端。旧客户端仍可使用原注册接口。回滚 Worker 前先暂停流量、清空注册批准并撤销全部会话，保留向后兼容的表及触发器。恢复 D1 备份时不要恢复会话访问权。按[恢复演练](PACKAGE.md#备份恢复演练)核对停用清单、清空注册批准、撤销会话并等待旧签名失效。

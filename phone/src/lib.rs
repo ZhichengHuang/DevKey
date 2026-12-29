@@ -77,6 +77,26 @@ mod enclave {
             Ok(())
         }
     }
+    pub fn account_client_revocation(
+        site: &str,
+        command: &mut devkey_cloud::grants::clients::Revocation,
+    ) -> anyhow::Result<()> {
+        #[cfg(not(test))]
+        {
+            let _ = (site, command);
+            anyhow::bail!("Requires iPhone")
+        }
+        #[cfg(test)]
+        {
+            use super::{B64, Engine};
+            use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+            anyhow::ensure!(enrollment_id(site)? == command.owner, "wrong test account");
+            let sig: Signature =
+                SigningKey::from_slice(&[8; 32])?.sign(command.message(site).as_bytes());
+            command.signature = B64.encode(sig.to_der());
+            Ok(())
+        }
+    }
     #[cfg(test)]
     pub fn login(
         site: &str,

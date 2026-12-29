@@ -21,6 +21,7 @@ impl Panel {
             || self.busy.get()
             || self.lookup.with(Option::is_some)
             || self.grant.with(Option::is_some)
+            || self.clients.with(Option::is_some)
             || self.invitation.with(Option::is_some)
             || self.last_review.with(Option::is_some)
             || self.unclaimed.with(Option::is_some)

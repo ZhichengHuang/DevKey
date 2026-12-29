@@ -68,7 +68,7 @@ impl Saved {
         }
     }
 
-    pub(super) fn empty(&self) -> bool {
+    pub(in crate::account) fn empty(&self) -> bool {
         self.0.iter().all(Option::is_none)
     }
     // Never shift slots underneath a button. Never silently replace an

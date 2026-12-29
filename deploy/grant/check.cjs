@@ -97,6 +97,7 @@ async function run(scenario,windowRead=false){
   const audience="https://"+target.gateway+"/"+provider+(provider==="fish"?"/model":gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
+  const clients=scenario==="clients";
   let windowTest,observedAt;
   const recovering=scenario.startsWith("recover-");
   const oauth=scenario==="recover-mcp-oauth"||scenario==="recover-mcp-http";
@@ -113,6 +114,7 @@ async function run(scenario,windowRead=false){
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
     ...wag?.bindings,
     ...(recovering?{GRANT_WATCH:"catalog-test"}:{}),
+    ...(clients?{GRANT_CLIENT_MANAGERS:owner}:{}),
     ...(inviting?{GRANT_ENROLLMENT:"invite-test"}:{}),
     ...(timed||mobile?{GRANT_INVITERS:owner}:{}),
     ...(timed?{GRANT_WINDOWS:owner,GRANT_WINDOW_STATUS:"catalog-test"}:{}),
@@ -415,6 +417,15 @@ async function run(scenario,windowRead=false){
     const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
     const user=await phonePost("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},true);
     assert.equal(user.account_id,owner);
+    if(clients)return await require("./phone-clients.cjs")({
+      ui,db,site,owner,resource,otherSession,receive,secret,session_id,b64,hash,signature
+    });
+    if(mobile){
+      const closed=await receive(site+"/v1/grants/clients",{method:"POST",
+        body:JSON.stringify({client_action:"list",after:"",nonce:b64(randomBytes(32))}),
+        headers:{authorization:"Bearer "+secret,"content-type":"application/json","cf-connecting-ip":"192.0.2.17"}});
+      assert.equal(closed.status,404);
+    }
     if(timed) windowTest=await require("./window.cjs")({cli,ui,db,site,owner,target,resource,invitation,otherSession,receive,secret,session_id,b64,hash});
     else if(mobile) invitation=await require("./phone-invite.cjs")({
       ui,db,site,owner,target,resource,invitation,otherSession,receive,secret,session_id,b64,hash
@@ -494,7 +505,7 @@ async function run(scenario,windowRead=false){
 if(repeat||mode==="--window"){
   run("window").then(()=>repeat?undefined:run("window",true)).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--enrollment"){
-  run("invite").then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
+  run("clients").then(()=>run("invite")).then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--reviewed"){
   require("./reviewed.cjs")({recoverReceipt,accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
     .catch(e=>{console.error(e);process.exitCode=1});

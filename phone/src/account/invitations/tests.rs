@@ -22,6 +22,16 @@ fn InvitationScreen() -> impl IntoElement {
 }
 
 fn open(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> (Headless, Arc<StubNetwork>) {
+    open_on("邀请新客户端", "invite", handler)
+}
+
+mod clients;
+
+fn open_on(
+    entry: &str,
+    endpoint: &str,
+    handler: impl Fn(&str) -> String + Send + Sync + 'static,
+) -> (Headless, Arc<StubNetwork>) {
     let mut cfg = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<InvitationScreen>());
     cfg.clock = nsh_core::time::Clock::manual(std::time::UNIX_EPOCH);
     let route = StubRoute::Handler(Arc::new(move |req, reply| {
@@ -44,14 +54,14 @@ fn open(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> (Headless, 
         reply.send(out);
     }));
     let network = Arc::new(
-        StubNetwork::new([(format!("POST {SITE}/v1/grants/invite"), route)])
+        StubNetwork::new([(format!("POST {SITE}/v1/grants/{endpoint}"), route)])
             .with_clock(cfg.clock.clone()),
     );
     cfg.network = Some(network.clone());
     let mut app = Headless::start(cfg).unwrap();
     app.first_render().unwrap();
     app.pause_clock().unwrap();
-    app.press("邀请新客户端").unwrap();
+    app.press(entry).unwrap();
     (app, network)
 }
 

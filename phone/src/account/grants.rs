@@ -626,6 +626,11 @@ impl Panel {
     }
 
     fn close_review(self) {
+        if self.clients.with(Option::is_some) {
+            self.clients.set(None);
+            self.confirm.set(None);
+            self.info.set("已关闭设备管理，请重新查询。".into());
+        }
         self.declarations.close(self.saved);
         if self.unclaimed.with(Option::is_some) {
             self.unclaimed.set(None);

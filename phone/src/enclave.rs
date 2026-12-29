@@ -213,6 +213,27 @@ pub fn account_invitation(
     Ok(())
 }
 
+// Only signs the account-wide retirement of one registration.
+pub fn account_client_revocation(
+    origin: &str,
+    c: &mut devkey_cloud::grants::clients::Revocation,
+) -> Result<()> {
+    let (key, public) = account_key(origin, false)?;
+    anyhow::ensure!(
+        c.ready(origin, &public, super::now()),
+        "invalid client revocation"
+    );
+    let der = key
+        .create_signature(
+            Algorithm::ECDSASignatureMessageX962SHA256,
+            c.message(origin).as_bytes(),
+        )
+        .map_err(|_| anyhow!("client revocation signature cancelled"))?;
+    c.signature = B64.encode(der);
+    anyhow::ensure!(c.valid(origin, &public, super::now()), "invalid signature");
+    Ok(())
+}
+
 // Only an explicit, confirmed user gesture may export a code. Restrict
 // the iOS pasteboard item to this device and limit its lifetime.
 pub fn copy_invitation(code: &str, seconds: u64) -> Result<()> {
