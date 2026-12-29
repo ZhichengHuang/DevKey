@@ -2,7 +2,7 @@ name: DevKey checks
 on:
   push:
     branches: [main]
-    paths: ['checks/project-status.py', 'checks/pull-set.py', 'checks/bw-create.py', 'devkey/src/scan/project/vault/bw/edit/batch/many/fixture.py', 'devkey/src/scan/project/vault/bw/edit/fixture.py', 'devkey/src/scan/project/vault/bw/create/fixture.py', 'checks/bw-list.py', 'checks/envrc.py', 'checks/sync-history.py', 'checks/ledger-status.py', 'checks/rotation.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
+    paths: ['checks/network-watch.py', 'devkey/examples/devkey_round.py', 'checks/project-status.py', 'checks/pull-set.py', 'checks/bw-create.py', 'devkey/src/scan/project/vault/bw/edit/batch/many/fixture.py', 'devkey/src/scan/project/vault/bw/edit/fixture.py', 'devkey/src/scan/project/vault/bw/create/fixture.py', 'checks/bw-list.py', 'checks/envrc.py', 'checks/sync-history.py', 'checks/ledger-status.py', 'checks/rotation.py', '**/*.rs', '**/Cargo.*', '**/*.json', '**/*.plist', '.github/workflows/check.yml']
   workflow_dispatch:
   workflow_call:
     outputs:
@@ -116,6 +116,8 @@ jobs:
           bash devkey/check-removal.sh "$app/Contents/Helpers/devkey"
           DEVKEY_TEST_HELPER="$app/Contents/Helpers/devkey" cargo test --manifest-path devkey/Cargo.toml --locked --test preview stop_
           codesign --verify --strict --deep "$app"
+      - name: Verify network watch cancellation with the archived Mac helper
+        run: python3 -I checks/network-watch.py "$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
       - name: Check both optional tunnel login items with the archived helper
         run: python3 -I checks/tunnel-login.py "$RUNNER_TEMP/installed/DevKey.app/Contents/Helpers/devkey"
       - name: Verify reminder shutdown and encrypted enrollment with the archived helper

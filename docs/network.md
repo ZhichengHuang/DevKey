@@ -99,6 +99,37 @@ round=${1:?需要本轮 roundCheck}
 - 失败时返回非零，停止后续用例。若服务实际观察到设置或恢复记录无法确认，本次编号及未用轮次失效，即使随后又读到相同设置也不再有效。编号输错或预计时间不足本身不会取消授权。用原连接核对任务并按原申请编号执行 mac_finish 收尾，遇到恢复冲突时按[恢复与限制](#恢复与限制)处理。
 - 这是检查时刻的状态。手机可随时撤销，脚本需自行约束单组耗时，不能依赖检查自动中断已运行的进程。另行验证 DNS 响应、代理监听程序、隧道路由和实际流量。
 
+## 在脚本中监测本轮授权
+
+已经有 Python 或其他语言编写的短时网络测试，可让**普通用户的测试进程**通过私有管道启动 DevKey 监测。DevKey 只检查当前一轮，不接收脚本、命令行或测试内容，也不会替调用者终止测试。只接入可及时取消的异步 I/O。
+
+先按[单次流程](#codex-单次测试流程)核对原连接的申请、目标、模式、执行回执和剩余时间。保持 Codex 原连接，仅在本次 `mac_current_task` 已确认生效时取出同一回复的 `roundCheck`。不要把编号写入日志、共享文件或项目配置。
+
+[Python asyncio 示例](../devkey/examples/devkey_round.py)只依赖标准库。将已核对的示例放到测试项目的导入路径，用可信的 DevKey 可执行文件绝对路径。以下演练仅在本人的 HTTPS 代理预览轮次等待三秒，不发送流量。
+
+```python
+import asyncio
+from devkey_round import watch_round
+
+async def rehearse(helper, preview_home, pin):
+    return await watch_round(
+        helper, "network.https", pin, 10,
+        lambda: asyncio.sleep(3, result="演练结束"),
+        preview_home=preview_home,
+    )
+```
+
+`helper` 和预览目录都用绝对路径的 `pathlib.Path`。只有在已安装并验收系统版、且已确认真实目标后，才显式传 `preview_home=None`。任何异常、取消、超时都要停止，不能自动改模式、重试或提交下一组。
+
+其他语言可实现同样的管道协议。
+
+1. 不经 shell 启动 `devkey watch-network-round OPERATION SECONDS`。系统版在子命令前加 `--system`。操作为 network.dns、network.http、network.https、network.socks 或 network.vpn。预算 1 至 299 整秒，必须小于授权剩余整秒数。
+2. 在 5 秒内向标准输入发送一行 ASCII 本轮编号，以 LF 结束，保持输入打开。标准输出每行一个 JSON 对象。第一行必须只有 `event`、`operation`、`preview`、`seconds` 和 `watchId`。核对事件为 `ready`、操作与预算相符、模式正确，保留本次新的 UUID v4。初检失败禁止启动测试。
+3. 边测试边监测子进程及输出，另设测试超时。提前退出、任何额外字节、关闭输出或超时都应取消测试。测试失败就关闭输入，不发结束消息。成功后才依次写入 ASCII 的 `done`、一个空格、原样的 `watchId` 和 LF，立即关闭输入。
+4. 末次独立核对通过后，第二行应与第一行完全匹配，只有事件变为 `checked`。还要确认没有多余输出、收到 EOF、进程退出码为 0。初检和收尾各设独立超时，示例各用 12 秒。读写失败或结果不确定时，先核对实际影响。
+
+约每秒核对一次，每次读回最多等待约 5 秒。外部测试在读回期间仍会运行，撤销与取消之间有延迟。不得阻塞事件循环、忽略取消或留下后台任务。已发出的流量不能撤回，监测也不能证明流量按预期转发。无论测试成败，都应由原 Codex 连接执行 `mac_finish` 并检查恢复。若已断线，用之前保留的申请编号、核对码、操作和本轮编号[指定轮次核对恢复](#指定轮次核对恢复)。
+
 ## 在 Rust 异步测试中监测本轮授权
 
 适用于要等待一段时间的 DNS、HTTP、HTTPS、SOCKS 或 VPN 测试。若手机撤销批准、原 Codex 连接结束、网络设置不再匹配，测试应停止发起后续请求。[`devkey::round_guard::run`](../devkey/src/round_guard.rs) 在普通用户的 Tokio 进程内监测一轮，使用已有本机接口。无需新增 MCP 工具、端口或管理员权限。

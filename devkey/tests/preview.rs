@@ -59,6 +59,11 @@ impl Process {
         assert_eq!(self.1.read_line(&mut tail).unwrap(), 0);
     }
 
+    fn watch_stopped(&mut self) {
+        wait_for(|| self.0.try_wait().unwrap().is_some_and(|s| !s.success()));
+        assert_eq!(self.1.read_line(&mut String::new()).unwrap(), 0);
+    }
+
     fn cancel_wait(&mut self, params: &Value) {
         let stdin = self.0.stdin.as_mut().unwrap();
         let cancel = |id: Value| json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
@@ -428,6 +433,40 @@ fn codex_to_bridge_and_back() {
         assert_eq!(task["receipts"]["first"], result);
         assert_eq!(task["networkConfirmed"], true);
         let pin = task["roundCheck"].as_str().unwrap();
+        let start_watch = || {
+            let mut observer = spawn(&["watch-network-round", op, "15"]);
+            writeln!(observer.0.stdin.as_mut().unwrap(), "{pin}").unwrap();
+            let ready: Value = serde_json::from_str(&observer.line()).unwrap();
+            let id = ready["watchId"].as_str().unwrap();
+            assert!(round_guard::valid_round(op, &format!("nr1-{id}")));
+            assert_ne!(format!("nr1-{id}"), pin);
+            assert_eq!(
+                ready,
+                json!({"event":"ready","operation":op,"preview":true,
+                                     "seconds":15,"watchId":id})
+            );
+            (observer, ready)
+        };
+        let (mut observer, mut event) = start_watch();
+        let id = event["watchId"].as_str().unwrap();
+        if exit == "finish" {
+            // A different observer's completion must fail even with its
+            // input held open. EOF without completion is also a failure.
+            let (mut other, _) = start_watch();
+            writeln!(other.0.stdin.as_mut().unwrap(), "done {id}").unwrap();
+            other.watch_stopped();
+            let (mut incomplete, _) = start_watch();
+            drop(incomplete.0.stdin.take());
+            incomplete.watch_stopped();
+        }
+        writeln!(observer.0.stdin.as_mut().unwrap(), "done {id}").unwrap();
+        drop(observer.0.stdin.take());
+        event["event"] = json!("checked");
+        assert_eq!(
+            serde_json::from_str::<Value>(&observer.line()).unwrap(),
+            event
+        );
+        observer.end_input();
         // Check the library against the real preview socket, with the
         // caller's original MCP still holding the applied setting.
         assert_eq!(
@@ -518,11 +557,13 @@ fn codex_to_bridge_and_back() {
             assert!(parallel.tool("mac_current_task", json!({}))["grant"].is_null());
             // Losing the original owner while an async test is waiting
             // must drop that test, even though this observer remains open.
+            let (mut pending, _) = start_watch();
             let outcome = runtime.block_on(round_guard::run(mode, op, pin, 15, || async move {
                 drop(mcp);
                 std::future::pending::<Result<(), ()>>().await
             }));
             assert_eq!(outcome, Err(Failure::During(Stop::Unconfirmed)));
+            pending.watch_stopped();
             wait_for(|| !journal.exists());
             assert_eq!(
                 runtime.block_on(round_guard::run(
@@ -715,6 +756,7 @@ fn codex_to_bridge_and_back() {
             break;
         }
         if exit == "revoke" {
+            let (mut pending, _) = start_watch();
             let outcome = runtime.block_on(round_guard::run(mode, op, pin, 15, || async {
                 assert_eq!(
                     post(
@@ -727,6 +769,7 @@ fn codex_to_bridge_and_back() {
                 std::future::pending::<Result<(), ()>>().await
             }));
             assert_eq!(outcome, Err(Failure::During(Stop::Unconfirmed)));
+            pending.watch_stopped();
             assert!(!journal.exists());
         }
         assert_eq!(mcp.tool("mac_finish", json!({}))["finished"], true);

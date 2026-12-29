@@ -214,6 +214,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   done
   # Keep the stop session open across a real, isolated preview restart.
   cargo build --locked --offline --manifest-path devkey/Cargo.toml --bin devkey
+  python3 -I checks/network-watch.py "$CARGO_TARGET_DIR/debug/devkey"
   bash devkey/check-removal.sh "$CARGO_TARGET_DIR/debug/devkey" | tee "$work/removal.log"
   echo 'Verified Apple preflight targets, redacted reports and separate custom subdomains.'
   # Use the archived accounts ZIP as data. The phone UI runs headlessly
