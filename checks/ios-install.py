@@ -103,6 +103,11 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         text = (src / name).read_text()
         for exe in ["security", "xcrun", "codesign", "lipo", "ditto"]:
             text = text.replace('"/usr/bin/' + exe + '"', json.dumps(str(tools / exe)))
+        if name == "prebuild.rs":
+            # A finite pause only in this Linux fixture. Production has no override.
+            token = "SigningWait::new(120,"
+            assert text.count(token) == 1
+            text = text.replace(token, "SigningWait::new(6,")
         if name == "signing.rs":
             # Shorten the deadlines only in this isolated copy. No production override.
             limit = "const QUERY_LIMIT: Duration = Duration::from_secs(30);"
@@ -141,7 +146,7 @@ fn run(cmd: &mut Command) -> Result<()> {
 fn build_mac(_: &Path, _: &Path, _: bool) -> Result<std::path::PathBuf> {
     panic!("unexpected Mac build in iPhone harness")
 }
-fn signed_mac(_: &Path, _: &Path, _: bool) -> Result<std::path::PathBuf> {
+fn signed_mac(_: &Path, _: &Path, _: Option<signing::Keychain>) -> Result<std::path::PathBuf> {
     panic!("unexpected Mac signing in iPhone harness")
 }
 fn main()->Result<()> {
@@ -150,8 +155,13 @@ fn main()->Result<()> {
         return prebuild::run(&root,prebuild::Target::Iphone);
     }
     let out=Path::new("build").canonicalize()?;
+    if std::env::args().nth(1).as_deref()==Some("package-wait") {
+        let selected=prebuild::package_keychain(&root,prebuild::Target::Iphone,true)?;
+        let device=ios::Device::check(&root,selected)?;
+        return ios::package(&root,&out,Some(&device)).map(|_|());
+    }
     let previous = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    ios::install::build_and_install(&root,&out,ios::Device::check(&root)?,previous.as_deref())
+    ios::install::build_and_install(&root,&out,ios::Device::check(&root,signing::Keychain::configured(&root)?)?,previous.as_deref())
 }
 """)
     # Compile the standalone command against the same isolated path substitutions
@@ -582,6 +592,56 @@ def previous_build(tmp, base, case):
     return old, marker
 
 
+def check_packaging_wait(exe, base, env, keychain, scenario):
+    warm = ["version", "package", "arch"]
+    temp = base / "scratch"
+    temp.mkdir()
+    env["TMPDIR"] = str(temp)
+    if scenario == "unset":
+        env.pop("DEVKEY_SIGNING_KEYCHAIN")
+    proc = subprocess.Popen([exe, "package-wait"], cwd=base, env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def records(file):
+        path = base / file
+        return path.read_text().splitlines() if path.exists() else []
+
+    try:
+        if scenario not in ("unset", "compile"):
+            deadline = time.monotonic() + 12
+            while not (base / "sample").exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert (base / "sample").exists(), scenario
+            assert records("events") == warm and not records("queries"), scenario
+            assert not list(temp.iterdir()) and not list((base / "build").iterdir())
+            if scenario == "swap":
+                keychain.rename(base / "original")
+                keychain.write_bytes(b"another")
+                keychain.chmod(0o600)
+            elif scenario == "cancel":
+                proc.terminate()
+            if scenario not in ("timeout", "cancel"):
+                (base / "release").touch()
+        out, err = proc.communicate(timeout=15)
+        assert (proc.returncode == 0) == (scenario == "ok"), (scenario, err[-300:])
+        assert b"PRIVATE_TEST" not in out + err and b"INSTALL" not in err
+        assert not (base / "console-read").exists() and not (base / "default-read").exists()
+        assert (base / "build/DevKey.ipa").is_file() == (scenario == "ok")
+        assert not list(temp.iterdir())
+        expected = {"unset": [], "compile": warm[:2], "ok": warm + ["package", "arch", "sign", "verify", "verify", "arch"],
+                    "relock": warm + ["package", "arch"], "failed": warm + ["package", "arch", "sign"]}
+        assert records("events") == expected.get(scenario, warm), (scenario, records("events"))
+        assert records("queries") == (["cms", "find-identity"] if scenario in ("ok","relock","failed") else [])
+        if scenario == "timeout":
+            assert "等待签名钥匙串超时" in err.decode()
+        if scenario == "ok":
+            assert b"Waiting up to 120s" in err and b"Verified development IPA" in out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def check(exe, tools, tmp, name, seen):
     base = tmp / name
     (base / "project" / "phone").mkdir(parents=True)
@@ -630,6 +690,8 @@ def check(exe, tools, tmp, name, seen):
         keychain.write_bytes(b"fixture")
         keychain.chmod(0o600)
         env["DEVKEY_SIGNING_KEYCHAIN"] = str(keychain)
+    if name.startswith("chain-wait-package-"):
+        return check_packaging_wait(exe, base, env, keychain, name.removeprefix("chain-wait-package-"))
     upgrade = name.startswith("upgrade-")
     if upgrade:
         old, prior_id = previous_build(tmp, base, name)
@@ -789,6 +851,9 @@ if __name__ == "__main__":
         tmp = Path(directory).resolve()
         exe, tools = build(Path(__file__).resolve().parents[1], tmp)
         check_prebuild(exe, tools, tmp)
+        for case in ("ok", "unset", "compile", "swap", "cancel", "timeout", "relock", "failed"):
+            check(exe, tools, tmp, "chain-wait-package-" + case, set())
+        print("Verified 8 packaging wait cases with no install, no stale app and no signature retries.", flush=True)
         check_probe(exe, tmp)
         check_probe(exe, tmp, default=True)
         check_wait_probe(exe, tmp, default=True)

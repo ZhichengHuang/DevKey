@@ -20,6 +20,7 @@ name = os.environ["LABEL"]
 leaf = b"public fixture, not a signing certificate"
 chain = base / "PRIVATE_TEST_keys with spaces.keychain-db"
 selected = case.startswith("chain-")
+package_wait = case.startswith("chain-wait-package-")
 
 
 def event(tag):
@@ -76,7 +77,7 @@ if exe == "security":
             print("X" * 100000)
             print('  2) ' + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
 elif exe == "nsh":
-    if case.startswith("prebuild-"):
+    if case.startswith("prebuild-") or package_wait:
         assert sys.stdin.buffer.read(1) == b""
         assert not any(k.startswith("DEVKEY_") for k in os.environ)
         if args == ["--version"]:
@@ -95,6 +96,8 @@ elif exe == "nsh":
         ]
     )
     event("package")
+    if case == "chain-wait-package-relock" and (base / "queries").exists():
+        (base / "release").unlink()
     if case == "chain-swap":
         chain.rename(base / "old")
         chain.write_bytes(b"fixture")
@@ -110,7 +113,7 @@ elif exe == "nsh":
         NSFaceIDUsageDescription="test",
         CFBundleURLTypes=[dict(CFBundleURLSchemes=["devkey-pair"], CFBundleURLName=bundle)],
     )
-    if case == "prebuild-compile-error":
+    if case in ("prebuild-compile-error", "chain-wait-package-compile"):
         sys.exit(7)
     if case == "prebuild-embedded":
         (app / "embedded.mobileprovision").write_bytes(b"fixture")
@@ -119,7 +122,7 @@ elif exe == "nsh":
     (app / "Info.plist").write_bytes(plistlib.dumps(info))
 elif exe == "lipo":
     assert args[-2:] == ["-verify_arch", "arm64"]
-    if case.startswith("prebuild-"):
+    if case.startswith("prebuild-") or package_wait:
         assert not any(k.startswith("DEVKEY_") for k in os.environ)
         event("arch")
         if case == "prebuild-bad-arch":
@@ -146,6 +149,8 @@ elif exe == "codesign":
         info = plistlib.loads((Path(args[-1]) / "Info.plist").read_bytes())
         assert "DevKeyDevelopmentBuildID" in info
         event("sign")
+        if case == "chain-wait-package-failed":
+            sys.exit("PRIVATE_TEST_path: errSecAuthFailed")
         assert not any(k.startswith("DEVKEY_") for k in os.environ)
         if case.startswith("chain-screen-"):
             if case == "chain-screen-timeout":

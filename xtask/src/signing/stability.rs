@@ -1,4 +1,4 @@
-//! Shared monotonic sampling window for both standalone signing observers.
+//! Shared monotonic sampling window for signing observers and opt-in packaging.
 //! Only the caller may read a file or look up an identity.
 use super::State;
 use std::time::Duration;

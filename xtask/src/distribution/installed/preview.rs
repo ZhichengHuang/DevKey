@@ -208,7 +208,7 @@ pub fn install(root: &Path) -> Result<()> {
         &home,
         uid,
         |dir| {
-            crate::signed_mac(root, dir, false)?;
+            crate::signed_mac(root, dir, None)?;
             absent(Path::new("/Applications/DevKey.app"))
         },
         |app| signatures(app, None, false),

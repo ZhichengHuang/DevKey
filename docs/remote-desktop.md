@@ -172,6 +172,8 @@ Mac 在选择后固定路径和文件身份，读取前后复核。检测到替�
 
 ## 检查桌面与钥匙串
 
+只为打包时，先核对项目实际使用的钥匙串。若已确认需要签名，DevKey 的 Mac 和 iPhone 构建可以[在同一命令里等待文件解锁并继续打包](apple.md#解锁指定钥匙串后自动继续打包)。其他项目可在[原有签名步骤前等候](apple.md#其他项目打包前检查)。这两种方式都不要求自动化操作登录窗口。
+
 在实际运行测试或构建的 Apple Silicon Mac 上，用相同的普通用户、相同的启动环境执行。A 机的读数无法代表共享窗口里的 B 机。先[核对工具包](../.github/kit/MAC-TOOLS.md)，进入解压目录。也可在源码根目录执行 `cargo build --locked --manifest-path devkey/Cargo.toml --example devkey-lock-check`，再进入 devkey/target/debug/examples。自设 CARGO_TARGET_DIR 时使用该目录下的 debug/examples。
 
 ```sh

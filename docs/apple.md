@@ -144,6 +144,30 @@ iPhone 开发包将上方的 release 换为 iphone。只核对描述文件和身
 
 如果仅在桌面锁屏期间失败，可在打包用户的终端沿用相同的 DEVKEY_SIGNING_KEYCHAIN，用 [observe-signing 比较三个时点的文件状态](remote-desktop.md#比较锁屏前后的签名钥匙串)。此命令不查询证书，也不会使用私钥。
 
+### 解锁指定钥匙串后自动继续打包
+
+适合已经核对过签名配置、希望在 Mac 锁屏期间开始编译 DevKey 的用户。**启动这条命令即同意按配置签名打包。** 文件如果已经解锁，等待条件很快就会满足，桌面可以仍在锁屏。想先看状态或逐项确认，请使用上面的 `signing-status` 或 [prebuild](#锁屏期间预构建)。
+
+在 Apple Silicon Mac 上使用可信的独立检出目录。先在本人在场时完成对应的签名预检，再在同一个构建账户中设置 [DEVKEY_SIGNING_KEYCHAIN](#使用独立签名钥匙串) 与目标的签名配置。iPhone 开发包需要 Apple Development 身份和匹配的描述文件。Mac 发布候选包需要 Developer ID Application 身份。等待期间不要让其他任务修改源码、配置、描述文件或编译缓存。工具不会把源码固定到某个提交。
+
+在源码根目录按目标选一条执行。
+
+```sh
+# iPhone 开发或分发包，不安装
+cargo run --locked --manifest-path xtask/Cargo.toml -- ios --wait-keychain
+
+# Mac 发布候选包，不提交公证
+cargo run --locked --manifest-path xtask/Cargo.toml -- mac-release --wait-keychain
+```
+
+1. 程序先记录指定文件的路径和文件标识，在私有临时目录中预构建，检查应用结构并清理临时包。这一步不使用开发者私钥。只保留常规编译缓存。
+2. 看到 `Waiting up to 120s` 后，如文件锁定，请本人通过[屏幕共享回到原账户](remote-desktop.md#连接并解锁)，在「钥匙串访问」解锁指定文件。Mac 桌面与文件可能分别锁定。无需向 Codex 提供密码。想取消时在原终端按 Control-C。
+3. 每约半秒检查一次，连续至少 2 秒报告解锁后，原命令继续执行常规签名配置与身份检查，在新目录从当前源码构建、签名并验包。系统仍可能要求本人确认私钥访问。以最终命令退出码和验包结果为准，不能将 `prebuild ... passed` 当作打包成功。
+
+等待上限从预构建结束后开始计时，包含休眠。重新锁定会清零稳定时长。文件被替换、权限变化、采样间隔超过 2 秒、状态不可用或等待超时均停止，不会自动改用其他文件。尚未返回的系统调用可能延迟退出。恢复打包后的身份检查或签名前复查若发现重锁，按原有规则停止，不再进入等待。不会重试失败的签名、续接旧的失败任务、自动安装、上传或修改钥匙串设置。Mac 辅助程序与主应用各有一次独立签名。
+
+**在场验收**　选用测试用独立文件，在本人可操作 Mac 时锁定该文件，运行一条命令。先确认等待阶段没有身份查询或签名，再本人解锁，检查新包和签名。另做一次保持锁定的超时演练，确认没有新签名包。测试中不要锁定正在用于其他任务的钥匙串。去掉 `--wait-keychain` 即恢复普通打包流程。
+
 ### 其他项目打包前检查
 
 在 Apple Silicon Mac 上使用已核对的 devkey-lock-check，无需编译 DevKey 源码。把下面的检查放在自己的构建脚本中，按实际安装位置和独立钥匙串路径调整。紧邻签名步骤执行可缩短检查后再次锁定的时间窗口。
@@ -153,6 +177,8 @@ export DEVKEY_SIGNING_KEYCHAIN="$HOME/Library/Keychains/DevKeyBuild.keychain-db"
 "$HOME/Tools/DevKey/devkey-lock-check" signing-status || exit 1
 # 从这里继续项目已有的签名步骤
 ```
+
+若希望在**尚未开始签名**时等候本人解锁，可把上述 `signing-status` 一行换成 `"$HOME/Tools/DevKey/devkey-lock-check" wait-signing 120 || exit 1`，下一行保留项目原先的签名命令。需要确认身份时改用[等候并核对身份](#等待解锁并核对签名身份)。这些检查不会接管已经启动的 Xcode 或恢复此前失败的签名。
 
 只有指定文件报告 unlocked 时命令才返回 0。locked、notSelected、invalid 或 unavailable 返回 2。其他错误同样应停止。可在「钥匙串访问」中由构建用户手动核对并解锁，再重新检查。这个环境变量仅供 DevKey 选择文件，不会替 Xcode 或第三方脚本选择签名身份。确保项目实际使用同一个文件，私钥仍可能要求单独确认。若使用普通系统搜索列表，请勿添加这个需要指定文件的步骤。
 

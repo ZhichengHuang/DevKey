@@ -225,3 +225,52 @@ fn preview_install_refuses_external_inputs_and_redirected_homes() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains("private-test"));
     }
 }
+
+#[test]
+fn package_wait_is_explicit_and_excludes_install_and_upload() {
+    let exe = env!("CARGO_BIN_EXE_devkey-xtask");
+    for args in [
+        &["mac", "--wait-keychain"][..],
+        &["ios-simulator", "--wait-keychain"],
+        &["ios-check", "--wait-keychain"],
+        &["ios-install", "--wait-keychain"],
+        &["ios-upgrade", "--wait-keychain"],
+        &["ios-upgrade", "private-test", "--wait-keychain"],
+        &["mac-notarize", "--wait-keychain"],
+        &["mac-notarize", "private-test", "--wait-keychain"],
+        &["mac-release", "--wait-keychain", "--wait-keychain"],
+        &["ios", "--wait-keychain", "private-test"],
+    ] {
+        let out = Command::new(exe)
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("unexpected arguments") && !error.contains("private-test"),
+            "{args:?}"
+        );
+    }
+    for command in ["mac-release", "ios"] {
+        let out = Command::new(exe)
+            .args([command, "--wait-keychain"])
+            .env("PATH", "")
+            .env_remove("DEVKEY_SIGNING_KEYCHAIN")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        let expected = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "requires an explicit DEVKEY_SIGNING_KEYCHAIN"
+        } else if cfg!(target_os = "macos") {
+            "requires Apple Silicon"
+        } else {
+            "Apple builds require a Mac"
+        };
+        assert!(error.contains(expected), "{command}: {error}");
+    }
+}

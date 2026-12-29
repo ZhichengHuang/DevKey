@@ -113,15 +113,13 @@ fn build_mac(root: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
     Ok(app)
 }
 
-fn signed_mac(root: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
+fn signed_mac(root: &Path, dir: &Path, selected: Option<signing::Keychain>) -> Result<PathBuf> {
+    let release = selected.is_some();
     let team = release.then(distribution::expected_team).transpose()?;
-    let (keychain, identity) = match team.as_deref() {
-        Some(team) => {
-            let keychain = signing::Keychain::configured(root)?;
-            let identity = keychain.identity(&distribution::identity(team)?)?;
-            (keychain, identity)
-        }
-        None => (signing::Keychain::default(), "-".to_owned()),
+    let keychain = selected.unwrap_or_default();
+    let identity = match team.as_deref() {
+        Some(team) => keychain.identity(&distribution::identity(team)?)?,
+        None => "-".to_owned(),
     };
     let app = build_mac(root, dir, release)?;
     let contents = app.join("Contents");
@@ -142,8 +140,9 @@ fn signed_mac(root: &Path, dir: &Path, release: bool) -> Result<PathBuf> {
     Ok(app)
 }
 
-fn mac(root: &Path, dir: &Path, release: bool) -> Result<()> {
-    let app = signed_mac(root, dir, release)?;
+fn mac(root: &Path, dir: &Path, selected: Option<signing::Keychain>) -> Result<()> {
+    let release = selected.is_some();
+    let app = signed_mac(root, dir, selected)?;
     distribution::archive(
         &app,
         &dir.join(if release {
@@ -243,13 +242,28 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release, mac-installed-check, ios-check, ios, ios-install, ios-upgrade PREVIOUS_BUILD_DIR, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
+            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release [--wait-keychain], mac-installed-check, ios-check, ios [--wait-keychain], ios-install, ios-upgrade PREVIOUS_BUILD_DIR, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
-    ensure!(args.next().is_none(), "unexpected arguments");
+    let wait = match (mode, args.next()) {
+        (_, None) => false,
+        ("mac-release" | "ios", Some(flag)) if flag == "--wait-keychain" => true,
+        _ => bail!("unexpected arguments"),
+    };
+    ensure!(
+        args.next().is_none()
+            && !input
+                .as_ref()
+                .is_some_and(|p| p == Path::new("--wait-keychain")),
+        "unexpected arguments"
+    );
     ensure!(
         cfg!(target_os = "macos"),
         "Apple builds require a Mac with Xcode"
+    );
+    ensure!(
+        !wait || cfg!(target_arch = "aarch64"),
+        "--wait-keychain requires Apple Silicon"
     );
     if mode == "mac-installed-check" {
         return distribution::installed::check(&distribution::expected_team()?);
@@ -306,11 +320,19 @@ fn main() -> Result<()> {
         ios::install::ready()?;
     }
     let device = matches!(mode, "ios" | "ios-check" | "ios-install" | "ios-upgrade")
-        .then(|| ios::Device::check(&root))
+        .then(|| {
+            ios::Device::check(
+                &root,
+                prebuild::package_keychain(&root, prebuild::Target::Iphone, wait)?,
+            )
+        })
         .transpose()?;
     if mode == "ios-check" {
         return Ok(());
     }
+    let mac_keychain = (mode == "mac-release")
+        .then(|| prebuild::package_keychain(&root, prebuild::Target::Mac, wait))
+        .transpose()?;
     let dist = root.join("dist");
     fs::create_dir_all(&dist)?;
     let dir = dist.join(format!(
@@ -321,7 +343,7 @@ fn main() -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     match mode {
-        "mac" | "mac-release" => mac(&root, &dir, mode == "mac-release"),
+        "mac" | "mac-release" => mac(&root, &dir, mac_keychain),
         "mac-notarize" | "mac-finalize" => {
             distribution::finalize(input.as_deref().unwrap(), &dir, mode == "mac-notarize")
         }

@@ -238,6 +238,9 @@ pub struct Device {
 
 impl Device {
     fn load(root: &Path) -> Result<Self> {
+        Self::load_selected(root, Keychain::configured(root)?)
+    }
+    fn load_selected(root: &Path, keychain: Keychain) -> Result<Self> {
         let settings = Settings::read()?;
         settings.development()?;
         let path =
@@ -256,7 +259,6 @@ impl Device {
         let decoded = Value::from_reader_xml(xml.as_slice())
             .ok()
             .context("invalid provisioning plist")?;
-        let keychain = Keychain::configured(root)?;
         let identity = keychain.identity(&settings.identity)?;
         let plan = plan(
             &settings,
@@ -278,8 +280,8 @@ impl Device {
             && device.settings.team.is_some()
             && device.settings.device.is_some())
     }
-    pub fn check(root: &Path) -> Result<Self> {
-        let device = Self::load(root)?;
+    pub fn check(root: &Path, keychain: Keychain) -> Result<Self> {
+        let device = Self::load_selected(root, keychain)?;
         let plan = &device.plan;
         let settings = &device.settings;
         println!(

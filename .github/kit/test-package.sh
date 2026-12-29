@@ -87,6 +87,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'Verified 12 default-file identity waits without console access or signing.' "$work/ios-install.log"
   grep -Fxq 'Verified nine default-file CLI and MCP joint waits under simulated locks.' "$work/ios-install.log"
   grep -Fxq 'Verified nine isolated desktop and signing identity waits including delayed desktop recovery.' "$work/ios-install.log"
+  grep -Fxq 'Verified 8 packaging wait cases with no install, no stale app and no signature retries.' "$work/ios-install.log"
   grep -Fxq 'Verified 8 device prebuild cases without signing, profile lookup or install.' "$work/ios-install.log"
   grep -Fxq 'Verified nine isolated identity waits with blocked interaction, cancellation, EOF, relock and file replacement.' "$work/ios-install.log"
   grep -Fxq 'Verified 16 isolated signing visibility cases without codesign.' "$work/ios-install.log"
@@ -136,6 +137,8 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       distribution::installed::preview::tests::preview_post_install_error_never_deletes_published_app \
       installed_check_never_accepts_an_alternate_app_or_exposes_invalid_inputs \
       prebuild::tests::private_staging_is_fresh_and_cleaned_after_success_or_failure \
+      prebuild::tests::package_wait_requires_two_stable_seconds_after_the_last_lock \
+      package_wait_is_explicit_and_excludes_install_and_upload \
       prebuild_refuses_unknown_targets_and_external_app_or_command_arguments \
       blocked_preflight_is_machine_readable_private_and_never_builds \
       ios_install_rejects_external_inputs_and_noninteractive_use_before_building \
