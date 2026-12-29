@@ -265,6 +265,59 @@ pin=$(python3 -c 'import json; print(json.load(open("plan.json"))["sha256"])')
 
 执行 `python3 -I checks/pull-set.py /absolute/path/to/devkey` 可离线复测 12 组目标、每份文件共 312 个选中字段及 24 次单文件缺失后的续办。`checks/shipkey-pull.py` 使用原版命令和虚构 op 核对引用位置。全量选择时每份文件共对照 624 个位置，12 组空白模板各选取一半字段时每份共对照 312 个位置。两项测试均未访问真实密钥库。
 
+### 同时更新主文件和 .envrc
+
+适用于原先由 `vault pull-set` 生成的两份文件都还在，1Password 库名或条目位置发生了变化。更新会替换相同字段集合的静态引用。不会读取明文密钥、调用 1Password、执行脚本或批准 direnv。含本地值、自定义导出、注释或其他修改的文件会被拒绝。单独修改主文件请用[单文件更新](#更新已有的-1password-引用)。
+
+**准备工作**
+
+1. 停止自动加载、编辑器自动保存、构建和其他写入者。确认项目目录由本人控制，Git 忽略两个目标、旧配置、清单和恢复目录。先独立备份。
+2. 保留可信旧配置为 `shipkey.previous.json`，将新配置放在 `shipkey.json`。二者都使用 1Password，项目名相同，所有选中字段在新旧配置中均存在，至少一个位置变化。主文件遵循[项目类型和环境命名规则](#按-shipkey-规则生成环境文件)。旧配置和两个目标都须是本人所有、权限 0600、无硬链接或符号链接的普通文件。
+3. 在项目外同一卷准备一个本人所有、权限 0700 的空恢复目录。使用绝对路径，保留到复核结束。按当前配置准备一个环境的完整名称清单。以下示例中的 `DEMO_ONE DEMO_TWO` 可全程换成 `--template .env.example`，模板只能选择空白项。
+4. 计划和写入均从标准输入读取当前完整清单。若用 ShipKey 的单环境分组文本，四个命令末尾都加 `--shipkey-list`。这种格式没有库名，请另行核对。检查和撤销不需要输入清单。
+
+仅在私有临时目录中尝试以下演练。自动取用摘要仅供虚构数据测试。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  lab="$(mktemp -d)"
+  mkdir "$lab/project" "$lab/recovery"
+  cd "$lab/project"
+  printf '%s\n' '{"project":"demo","vault":"Before","providers":{"Sample":{"fields":["DEMO_ONE","DEMO_TWO"]}}}' >shipkey.json
+  printf '%s\n' '[{"vault":"Before","provider":"Sample","project":"demo","env":"dev","field":"DEMO_ONE"},{"vault":"Before","provider":"Sample","project":"demo","env":"dev","field":"DEMO_TWO"}]' >old.json
+  "$helper" vault pull-set-plan dev DEMO_ONE DEMO_TWO <old.json >initial.json
+  initial=$(python3 -c 'import json; print(json.load(open("initial.json"))["sha256"])')
+  "$helper" vault pull-set dev "$initial" DEMO_ONE DEMO_TWO <old.json
+  mv shipkey.json shipkey.previous.json
+  sed 's/Before/After/g' shipkey.previous.json >shipkey.json
+  sed 's/Before/After/g' old.json >names.json
+  "$helper" vault pull-update-plan dev "$lab/recovery" DEMO_ONE DEMO_TWO <names.json >plan.json
+  cat plan.json
+  pin=$(python3 -c 'import json; print(json.load(open("plan.json"))["sha256"])')
+  "$helper" vault pull-update dev "$pin" "$lab/recovery" DEMO_ONE DEMO_TWO <names.json
+  "$helper" vault pull-update-status dev "$pin" "$lab/recovery" DEMO_ONE DEMO_TWO
+  "$helper" vault pull-update-undo dev "$pin" "$lab/recovery" DEMO_ONE DEMO_TWO
+  grep -q 'op://Before/' .env.development.local
+  grep -q 'op://Before/' .envrc
+)
+```
+
+**实际项目请人工审核** `target`、`secondary`、`selectedPositions` 和 `refreshPositions`。两组序号都按当前完整配置中的字段名 ASCII 升序从 1 计数。摘要绑定项目及恢复目录身份、两个原文件的身份、环境、目标、清单格式、完整的新旧引用映射、选中字段和模板名。它不验证真实密钥值。复核后保留这次的 `sha256`，更新、检查和撤销都要用它。
+
+**遇到中断先执行 `pull-update-status`**。返回成功表示状态可核实，只有 `complete=true` 表示两份文件都已更新。更新先替换主文件，再替换 .envrc。撤销顺序相反。每次只交换一个文件，两个交换之间其他进程可能看到不同版本。整个过程请保持自动加载和构建暂停。
+
+| phase | 已核实的项目文件 | 下一步 |
+| --- | --- | --- |
+| original | 都是旧版，恢复目录为空 | 执行更新 |
+| prepared | 都是旧版，恢复目录里是新版 | 已备好或已撤销，可用原摘要重新更新 |
+| primaryUpdated | 主文件是新版，.envrc 是旧版 | 用原摘要继续更新，或撤销回旧版 |
+| updated | 都是新版，恢复目录里是旧版 | 复核完成后再投入使用，或按原摘要撤销 |
+
+恢复目录包含 `DevKey.primary`、`DevKey.envrc` 和 `DevKey.check`。不要执行、提交或分开移动。若在准备这三份文件时中断且状态无法核实，请保留原目录，独立确认两个项目文件仍是旧版，再用新的空目录重新做计划。若发生手工编辑、文件替换、权限变化或无法确定当前状态，请先保留现场并核查独立备份。撤销只恢复两个项目文件，不改配置或外部密钥库。
+
 ## 合并已有环境文件并撤销
 
 已有目标文件时可以用单独的合并命令。默认只处理当前 1Password 映射中**为空或缺失**的字段。已匹配的引用、未配置项、行内注释和 export 前缀保持原样。与 ShipKey 的明文 pull 有两处重要差异。DevKey 写入引用，默认在遇到同名明文或其他引用时拒绝整次合并。更新已知旧引用时需[显式指定字段和旧配置](#更新已有的-1password-引用)。

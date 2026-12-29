@@ -4,6 +4,7 @@ use super::*;
 use std::io::ErrorKind;
 pub(super) mod merge;
 mod set;
+mod update;
 
 const ERROR: &str = "Check the 1Password configuration, names-only inventory, environment, Wrangler markers and exact target. Existing files are never replaced.";
 
@@ -87,6 +88,12 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
 }
 
 pub(super) fn run(action: &str, env: &str, args: &[String]) -> Result<()> {
+    if matches!(
+        action,
+        "pull-update-plan" | "pull-update" | "pull-update-status" | "pull-update-undo"
+    ) {
+        return update::run(action, env, args);
+    }
     if matches!(action, "pull-set-plan" | "pull-set" | "pull-set-check") {
         return set::run(action, env, args);
     }

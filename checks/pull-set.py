@@ -55,7 +55,8 @@ def main():
                         assert not reply["envrcCreated"]
                     else:
                         assert reply["secondary"] == ".envrc"
-                    assert reply["referencesOnly"] and reply["inventoryChecked"]
+                    assert reply["referencesOnly"]
+                    assert reply["inventoryChecked"] == (action not in ("pull-update-status", "pull-update-undo"))
                     assert not any(reply[k] for k in ("direnvInvoked", "vaultAccessed", "valuesVerified"))
                     return reply
 
@@ -198,6 +199,49 @@ def main():
                 assert made["primaryCreated"] and made["envrcCreated"] and made["complete"]
                 assert primary.read_bytes() == render(fields) and rc.read_bytes() == script
                 assert call("pull-set-check", review, *opts)["checked"]
+                # Rotate a generated pair to a different vault. No real
+                # secrets, external commands, shell evaluation or direnv.
+                prior = root / "shipkey.previous.json"
+                prior.write_text(json.dumps({**config, "vault": "Old Vault"}))
+                prior.chmod(0o600)
+                old = [file.read_bytes().replace(b"op://Demo Vault/", b"op://Old Vault/")
+                       for file in (primary, rc)]
+                for file, content in zip((primary, rc), old):
+                    file.write_bytes(content)
+                original = [identity(f) for f in (primary, rc)]
+                with tempfile.TemporaryDirectory() as private:
+                    recovery = Path(private)
+                    proposed = call("pull-update-plan", private, *opts)
+                    assert proposed["phase"] == "original" and proposed["templateSelected"]
+                    assert proposed["vaultNameCompared"]
+                    assert proposed["refreshPositions"] == proposed["selectedPositions"] == list(range(1, 53, 2))
+                    assert not proposed["changed"] and not list(recovery.iterdir())
+                    update_pin = proposed["sha256"]
+                    assert update_pin != review
+                    args = (update_pin, private, *opts)
+                    for different in (fields, ("--template", other.name), (*opts, "--shipkey-list")):
+                        assert call("pull-update", update_pin, private, *different, code=1) is None
+                    template.write_text(blank.replace(fields[0], names[1], 1))
+                    assert call("pull-update", *args, code=1) is None
+                    template.write_text(blank)
+                    prior.write_text(json.dumps({**config, "vault": "Wrong Vault"}))
+                    assert call("pull-update", *args, code=1) is None
+                    prior.write_text(json.dumps({**config, "vault": "Old Vault"}))
+                    assert call("pull-update", *args, data=b"[]", code=1) is None
+                    assert not list(recovery.iterdir())
+                    assert call("pull-update", *args)["complete"]
+                    assert primary.read_bytes() == render(fields) and rc.read_bytes() == script
+                    assert call("pull-update-status", *args, data=b"")["phase"] == "updated"
+                    assert call("pull-set-check", review, *opts)["checked"]
+                    assert sorted(file.name for file in recovery.iterdir()) == [
+                        "DevKey.check", "DevKey.envrc", "DevKey.primary"]
+                    for file in recovery.iterdir():
+                        identity(file)
+                    assert call("pull-update-undo", *args, data=b"")["restored"]
+                    assert [identity(f) for f in (primary, rc)] == original
+                    assert call("pull-update-status", *args, data=b"")["phase"] == "prepared"
+                    assert call("pull-update", *args)["complete"]
+                prior.unlink()
                 kept_id = identity(primary)
                 rc.unlink()
                 template.write_text(blank.replace(fields[0], names[1], 1))
@@ -268,6 +312,7 @@ def main():
                 assert primary.read_bytes() == b"CANARY=local\n" and identity(rc) == preserved
                 if not marker:
                     assert (root / ".dev.vars").read_text() == "LEAVE=CANARY\n"
+    print("Verified 12 paired template updates, 312 references per file and exact reversal before reapplying.")
     print("Verified 12 primary-only pulls with 312 selected references and untouched custom or linked .envrc files.")
     print("Verified 12 blank template plans with JSON and ShipKey lists, including changed selections and partial resumes.")
     print("Verified 12 two-file pull plans, 312 selected references per file and 24 partial resumes.")

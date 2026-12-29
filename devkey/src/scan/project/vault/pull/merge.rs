@@ -25,13 +25,13 @@ struct Selection<'a> {
 
 // A refresh can replace only exact references rendered from an independently
 // supplied prior configuration. Never infer old locations from local values.
-struct Previous {
+pub(super) struct Previous {
     config: Value,
     refs: BTreeMap<String, String>,
 }
 
 impl Previous {
-    fn read() -> Result<Value> {
+    pub(super) fn read() -> Result<Value> {
         let input = load("shipkey.previous.json")?;
         ensure!(input.mode == 0o600, FAIL);
         let config = draft::existing(&input.bytes)?;

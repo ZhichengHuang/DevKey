@@ -554,4 +554,6 @@ Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的�
 
 同时准备主文件与 .envrc 时，先读 source/docs/vault-review.md 的双文件示例。vault pull-set-plan、pull-set 和 pull-set-check 使用同一份完整清单和同一组选定字段。也可在三步中都用 `--template .env.dev.example` 选择已审查的空白模板，确认 templateSelected 为 true。只生成静态引用。两份文件分开写入，中断后先按原摘要检查，再决定是否补缺。
 
+改动 1Password 引用位置时，若两份文件都与旧配置的生成结果完全一致，可在 source/docs/vault-review.md 的「同时更新主文件和 .envrc」中试用 vault pull-update-plan、pull-update、pull-update-status 和 pull-update-undo。先停用目录钩子并备份。两次文件交换之间可能中断，先核实 phase 再继续或撤销。不要执行恢复目录里的文件。
+
 从命令行停止授权时，同时核对 stop 的退出码与 JSON。遇到非零先保留进程并核对网络恢复、暂停及撤销记录，详见 source/docs/install.md。停止授权不会注销服务。

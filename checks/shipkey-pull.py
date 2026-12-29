@@ -116,6 +116,27 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                 assert (paired / target).read_bytes() == refs.read_bytes()
                 assert sorted((paired / ".envrc").read_text().splitlines()[1:]) == sorted(
                     f"export {uri.rsplit('/', 1)[1]}='{uri}'" for uri in locations)
+                # Reproduce the same two sets of reference locations starting
+                # from the old vault, and verify the independent reverse path.
+                prior = paired / "shipkey.previous.json"
+                prior.write_text(config.replace("Demo Vault", "Old Vault"))
+                prior.chmod(0o600)
+                pair = [paired / target, paired / ".envrc"]
+                expected_pair = [file.read_bytes() for file in pair]
+                old_pair = [data.replace(b"op://Demo Vault/", b"op://Old Vault/")
+                            for data in expected_pair]
+                for file, old_bytes in zip(pair, old_pair):
+                    file.write_bytes(old_bytes)
+                recovery = root / f"pair-{stage}-{index}"
+                recovery.mkdir(mode=0o700)
+                review = call(paired, ["pull-update-plan", stage, str(recovery), *keys], listing)
+                update = [stage, review["sha256"], str(recovery), *reversed(keys)]
+                assert call(paired, ["pull-update", *update], listing)["complete"]
+                assert [file.read_bytes() for file in pair] == expected_pair
+                assert call(paired, ["pull-update-status", *update, "--shipkey-list"], None)["complete"]
+                assert call(paired, ["pull-update-undo", *update, "--shipkey-list"], None)["restored"]
+                assert [file.read_bytes() for file in pair] == old_pair
+                prior.unlink()
                 # Select alternating entries from the actual upstream request
                 # list. Only the selected paths should reach the paired output.
                 subset = keys[::2]
@@ -298,6 +319,7 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
         print("Compared 312 named locations in primary-only pulls and existing-file merges with 12 independent restores.")
         print("Compared 12 template selections against 312 ShipKey locations in each file.")
         print("Compared 312 selected merge locations with ShipKey requests, then restored all 12 originals.")
+        print("Compared 12 paired updates against 624 ShipKey locations in each file and restored both originals.")
         print("Compared 12 paired pulls against 624 ShipKey locations in both the primary file and .envrc.")
         print("Compared 156 envrc reference paths across three environments and preserved both custom files in each.")
         print("Compared three existing .dev.vars files, 156 placements and independent undo. No absent companion was created.")

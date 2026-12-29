@@ -30,6 +30,11 @@ pub(super) fn inode(file: &File) -> Result<(u64, u64)> {
     Ok((m.dev(), m.ino()))
 }
 pub(super) fn read(dir: &File, name: &str) -> Result<Zeroizing<Vec<u8>>> {
+    Ok(identified(dir, name)?.0)
+}
+
+pub(super) type Identity = (u64, u64);
+pub(super) fn identified(dir: &File, name: &str) -> Result<(Zeroizing<Vec<u8>>, Identity)> {
     let f = File::from(openat(dir, name, FLAGS, Mode::empty())?);
     let check = |file: &File| -> Result<_> {
         let m = file.metadata()?;
@@ -60,7 +65,7 @@ pub(super) fn read(dir: &File, name: &str) -> Result<Zeroizing<Vec<u8>>> {
             && check(&File::from(openat(dir, name, FLAGS, Mode::empty())?))? == start,
         INVALID
     );
-    Ok(data)
+    Ok((data, (start.0, start.1)))
 }
 pub(super) fn create(dir: &File, name: &str, data: &[u8]) -> Result<()> {
     let mut f = File::from(openat(
@@ -100,7 +105,7 @@ impl<'a> Locations<'a> {
         Ok(s)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         let a = self.project.metadata()?;
         let b = self.recovery.metadata()?;
         ensure!(
@@ -143,6 +148,21 @@ impl<'a> Locations<'a> {
         Ok(())
     }
 
+    // Both directories must already be locked and their contents verified.
+    pub(super) fn swap(&self, target: &str, staged: &str) -> Result<()> {
+        self.validate()?;
+        renameat_with(
+            &self.project,
+            target,
+            &self.recovery,
+            staged,
+            RenameFlags::EXCHANGE,
+        )?;
+        self.project.sync_all()?;
+        self.recovery.sync_all()?;
+        Ok(())
+    }
+
     // Caller holds both advisory locks and has verified the input. Recheck
     // both paths immediately before and after the same-volume exchange.
     pub(super) fn exchange(
@@ -160,15 +180,7 @@ impl<'a> Locations<'a> {
         }
         ensure!(unchanged(), INVALID);
         self.verify(local, backup, seal)?;
-        renameat_with(
-            &self.project,
-            self.file,
-            &self.recovery,
-            COPY,
-            RenameFlags::EXCHANGE,
-        )?;
-        self.project.sync_all()?;
-        self.recovery.sync_all()?;
+        self.swap(self.file, COPY)?;
         self.verify(backup, local, seal)?;
         ensure!(unchanged(), INVALID);
         Ok(())

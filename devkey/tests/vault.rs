@@ -3719,3 +3719,299 @@ fn worker_pin_comparison_is_offline_explicit_and_redacted() {
         p.refuses(&["target", "dev", "cloudflare", "demo-worker"]);
     }
 }
+
+fn update_fixture() -> (Project, Project) {
+    let (p, recovery) = refresh_project();
+    let old = RC_PRIMARY
+        .strip_prefix("LOCAL=CANARY\n")
+        .unwrap()
+        .replace("Demo Vault", "Previous Vault");
+    fs::write(p.0.join(MERGE_FILE), old).unwrap();
+    (p, recovery)
+}
+
+fn update_pin(project: &Project, dir: &str) -> String {
+    let output = project.run(
+        &["pull-update-plan", "dev", dir, "KEY_NAME", "--shipkey-list"],
+        MERGE_LIST.as_bytes(),
+        true,
+    );
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["phase"], "original");
+    assert_eq!(plan["selectedPositions"], json!([2]));
+    assert_eq!(plan["refreshPositions"], json!([2]));
+    assert_eq!(plan["vaultNameCompared"], false);
+    assert_eq!(plan["inventoryChecked"], true);
+    assert_eq!(plan["changed"], false);
+    assert_eq!(plan["target"], MERGE_FILE);
+    assert_eq!(plan["secondary"], ".envrc");
+    plan["sha256"].as_str().unwrap().to_owned()
+}
+
+// Simulate loss of the process immediately after one of the two swaps.
+// Preserve the file identities, including those in the recovery directory.
+fn swap_fixture(first: &std::path::Path, second: &std::path::Path) {
+    let temp = second.with_extension("fixture");
+    fs::rename(first, &temp).unwrap();
+    fs::rename(second, first).unwrap();
+    fs::rename(temp, second).unwrap();
+}
+
+#[test]
+fn pull_update_resumes_or_reverses_a_verified_partial_pair() {
+    use std::os::unix::fs::MetadataExt;
+    let (p, r) = update_fixture();
+    let dir = r.0.to_str().unwrap();
+    let primary = p.0.join(MERGE_FILE);
+    let rc = p.0.join(".envrc");
+    let versions = || {
+        [primary.as_path(), rc.as_path()]
+            .map(|name| (fs::metadata(name).unwrap().ino(), fs::read(name).unwrap()))
+    };
+    let original = versions();
+    let pin = update_pin(&p, dir);
+    let status = [
+        "pull-update-status",
+        "dev",
+        &pin,
+        dir,
+        "KEY_NAME",
+        "--shipkey-list",
+    ];
+    let mut write = status;
+    write[0] = "pull-update";
+    let mut undo = status;
+    undo[0] = "pull-update-undo";
+    let update = || -> Value {
+        serde_json::from_slice(&p.run(&write, MERGE_LIST.as_bytes(), true).stdout).unwrap()
+    };
+    assert_eq!(p.check(&status)["phase"], "original");
+    p.refuses(&undo);
+    assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    assert_eq!(update()["complete"], true);
+    let updated = versions();
+    assert_ne!(updated, original);
+    assert_eq!(
+        fs::read_to_string(&rc).unwrap(),
+        RC_BEFORE.replace("Previous Vault", "Demo Vault")
+    );
+    assert_eq!(
+        fs::read_to_string(&primary).unwrap(),
+        RC_PRIMARY.strip_prefix("LOCAL=CANARY\n").unwrap()
+    );
+    assert_eq!(p.check(&status)["phase"], "updated");
+    assert_eq!(update()["changed"], false);
+    assert_eq!(versions(), updated);
+    for resume in [true, false] {
+        swap_fixture(&rc, &r.0.join("DevKey.envrc"));
+        let partial = p.check(&status);
+        assert_eq!(partial["phase"], "primaryUpdated");
+        assert_eq!(partial["complete"], false);
+        assert_eq!(versions(), [updated[0].clone(), original[1].clone()]);
+        if resume {
+            assert_eq!(update()["before"], "primaryUpdated");
+            assert_eq!(versions(), updated);
+        } else {
+            assert_eq!(p.check(&undo)["restored"], true);
+            assert_eq!(versions(), original);
+        }
+    }
+    assert_eq!(p.check(&status)["phase"], "prepared");
+    assert_eq!(p.check(&undo)["changed"], false);
+    assert_eq!(update()["before"], "prepared");
+    assert_eq!(p.check(&undo)["restored"], true);
+    assert_eq!(versions(), original);
+}
+
+#[test]
+fn pull_update_rejects_drift_and_never_touches_custom_files() {
+    let (p, r) = update_fixture();
+    let dir = r.0.to_str().unwrap();
+    let pin = update_pin(&p, dir);
+    let data = MERGE_LIST.as_bytes();
+    let write = [
+        "pull-update",
+        "dev",
+        &pin,
+        dir,
+        "KEY_NAME",
+        "--shipkey-list",
+    ];
+    let primary = p.0.join(MERGE_FILE);
+    let rc = p.0.join(".envrc");
+    let before = fs::read(&primary).unwrap();
+    for bad in [
+        "echo CANARY\n",
+        "export KEY_NAME=CANARY\n",
+        &format!("{RC_BEFORE}touch CANARY\n"),
+    ] {
+        fs::write(&rc, bad).unwrap();
+        p.run(&write, data, false);
+        assert_eq!(fs::read_to_string(&rc).unwrap(), bad);
+        assert_eq!(fs::read(&primary).unwrap(), before);
+        assert!(!p.0.join("CANARY").exists());
+    }
+    fs::write(&rc, RC_BEFORE).unwrap();
+    let other = Project::new();
+    let mut wrong = write;
+    wrong[3] = other.0.to_str().unwrap();
+    p.run(&wrong, data, false);
+    p.run(&write[..5], data, false);
+    p.run(&write, b"Found 0 keys:\n", false);
+    p.run(
+        &[
+            "pull-update",
+            "dev",
+            &pin,
+            dir,
+            "KEY_NAME",
+            "KEY_NAME",
+            "--shipkey-list",
+        ],
+        data,
+        false,
+    );
+    let template = p.0.join(".env.example");
+    fs::write(&template, "KEY_NAME=\n").unwrap();
+    p.run(
+        &[
+            "pull-update",
+            "dev",
+            &pin,
+            dir,
+            "--template",
+            ".env.example",
+            "--shipkey-list",
+        ],
+        data,
+        false,
+    );
+    let extra = p.0.join("alias");
+    fs::hard_link(&primary, &extra).unwrap();
+    p.run(&write, data, false);
+    fs::remove_file(extra).unwrap();
+    fs::rename(&rc, p.0.join("saved")).unwrap();
+    symlink("saved", &rc).unwrap();
+    p.run(&write, data, false);
+    fs::remove_file(&rc).unwrap();
+    fs::rename(p.0.join("saved"), &rc).unwrap();
+    fs::write(r.0.join("DevKey.primary"), "CANARY").unwrap();
+    p.run(&write, data, false);
+    fs::remove_file(r.0.join("DevKey.primary")).unwrap();
+    let extra = p.0.join("held");
+    fs::rename(&primary, &extra).unwrap();
+    fs::write(&primary, &before).unwrap();
+    fs::set_permissions(&primary, fs::Permissions::from_mode(0o600)).unwrap();
+    p.run(&write, data, false);
+    assert_ne!(pin, update_pin(&p, dir));
+    assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(rc).unwrap(), RC_BEFORE);
+    assert_eq!(fs::read(primary).unwrap(), before);
+}
+
+#[test]
+fn pull_update_refuses_unsealed_recovery_replacement_and_reverse_order() {
+    let (p, r) = update_fixture();
+    let dir = r.0.to_str().unwrap();
+    let pin = update_pin(&p, dir);
+    let write = [
+        "pull-update",
+        "dev",
+        &pin,
+        dir,
+        "KEY_NAME",
+        "--shipkey-list",
+    ];
+    p.run(&write, MERGE_LIST.as_bytes(), true);
+    let primary = p.0.join(MERGE_FILE);
+    let rc = p.0.join(".envrc");
+    let check = || {
+        let original = [fs::read(&primary).unwrap(), fs::read(&rc).unwrap()];
+        for action in ["pull-update", "pull-update-status", "pull-update-undo"] {
+            let mut action_args = write;
+            action_args[0] = action;
+            assert!(
+                p.run(&action_args, MERGE_LIST.as_bytes(), false)
+                    .stdout
+                    .is_empty()
+            );
+        }
+        assert_eq!(
+            original,
+            [fs::read(&primary).unwrap(), fs::read(&rc).unwrap()]
+        );
+    };
+    let swap = r.0.join("DevKey.primary");
+    swap_fixture(&primary, &swap);
+    check();
+    swap_fixture(&primary, &swap);
+    let receipt = r.0.join("DevKey.check");
+    let saved = fs::read(&receipt).unwrap();
+    fs::write(&receipt, [0; 32]).unwrap();
+    check();
+    fs::write(&receipt, saved).unwrap();
+    let script = fs::read(&rc).unwrap();
+    fs::write(&rc, "echo CANARY\n").unwrap();
+    check();
+    fs::write(&rc, &script).unwrap();
+    fs::rename(&rc, p.0.join("original")).unwrap();
+    fs::write(&rc, &script).unwrap();
+    fs::set_permissions(&rc, fs::Permissions::from_mode(0o600)).unwrap();
+    check();
+}
+
+#[test]
+fn pull_update_distinguishes_selected_from_changed_positions() {
+    let (p, r) = update_fixture();
+    let dir = r.0.to_str().unwrap();
+    let old = json!({"project":"sample-app","vault":"Demo Vault","providers":{
+        "Sample (Test) [API]":{"fields":["A_CANARY"]},"Previous":{"fields":["KEY_NAME"]}}});
+    let path = p.0.join("shipkey.previous.json");
+    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let a = "op://Demo Vault/Sample Test API/sample-app-dev/A_CANARY";
+    let b = "op://Demo Vault/Previous/sample-app-dev/KEY_NAME";
+    let primary = format!("A_CANARY=\"{a}\"\nKEY_NAME=\"{b}\"\n");
+    let script = format!(
+        "# DevKey references only. Review before direnv allow.\nexport A_CANARY='{a}'\nexport KEY_NAME='{b}'\n"
+    );
+    fs::write(p.0.join(MERGE_FILE), &primary).unwrap();
+    fs::write(p.0.join(".envrc"), &script).unwrap();
+    let data = MERGE_LIST.as_bytes();
+    let proposed = p.run(
+        &[
+            "pull-update-plan",
+            "dev",
+            dir,
+            "KEY_NAME",
+            "A_CANARY",
+            "--shipkey-list",
+        ],
+        data,
+        true,
+    );
+    let plan: Value = serde_json::from_slice(&proposed.stdout).unwrap();
+    assert_eq!(plan["selectedPositions"], json!([1, 2]));
+    assert_eq!(plan["refreshPositions"], json!([2]));
+    let update = [
+        "pull-update",
+        "dev",
+        plan["sha256"].as_str().unwrap(),
+        dir,
+        "A_CANARY",
+        "KEY_NAME",
+        "--shipkey-list",
+    ];
+    let mut drift = old.clone();
+    drift["providers"]["Unselected"] = json!({"fields":["OTHER_CANARY"]});
+    fs::write(&path, serde_json::to_vec(&drift).unwrap()).unwrap();
+    p.run(&update, data, false);
+    assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    p.run(&update, data, true);
+    for (file, content) in [(MERGE_FILE, primary), (".envrc", script)] {
+        assert_eq!(
+            fs::read_to_string(p.0.join(file)).unwrap(),
+            content.replace("/Previous/", "/Sample Test API/")
+        );
+    }
+}

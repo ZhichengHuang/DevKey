@@ -38,6 +38,30 @@ fn digest(parts: &[&[u8]], with_rc: bool) -> String {
     format!("{:x}", hash.finalize())
 }
 
+pub(super) fn render_pair(
+    config: &Value,
+    expected: &Plan<'_>,
+    env: &str,
+    fields: &[String],
+) -> Result<(Zeroizing<Vec<u8>>, Vec<u8>)> {
+    // The same explicit allowlist, including all shell restrictions, applies
+    // to both outputs. The inventory must still cover the entire project.
+    let rc = envrc::script(expected, fields)?;
+    let mut selected = BTreeMap::new();
+    for key in fields {
+        let item = expected.assignments.get(key.as_str()).context(FAIL)?;
+        selected.insert(key.as_str(), item.clone());
+    }
+    let bytes = render(
+        config["vault"].as_str().context(FAIL)?,
+        config["project"].as_str().context(FAIL)?,
+        env,
+        Backend::Op,
+        &selected,
+    )?;
+    Ok((bytes, rc))
+}
+
 fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
     let (args, from_cli) = match args {
         [rest @ .., flag] if flag == "--shipkey-list" => (rest, true),
@@ -63,21 +87,7 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
     let (config, backend) = active()?;
     ensure!(backend == Backend::Op, FAIL);
     let expected = plan(&config, backend, env)?;
-    // The same explicit allowlist, including all shell restrictions, applies
-    // to both outputs. The inventory must still cover the entire project.
-    let rc = envrc::script(&expected, fields)?;
-    let mut selected = BTreeMap::new();
-    for key in fields {
-        let item = expected.assignments.get(key.as_str()).context(FAIL)?;
-        selected.insert(key.as_str(), item.clone());
-    }
-    let bytes = render(
-        config["vault"].as_str().context(FAIL)?,
-        config["project"].as_str().context(FAIL)?,
-        env,
-        backend,
-        &selected,
-    )?;
+    let (bytes, rc) = render_pair(&config, &expected, env, fields)?;
     let format = [from_cli as u8];
     let mut parts: Vec<&[u8]> = vec![
         env.as_bytes(),
@@ -134,7 +144,7 @@ fn process(action: &str, env: &str, args: &[String]) -> Result<(Value, bool)> {
     let complete = after[0] && (!with_rc || after[1]);
     Ok((
         json!({
-            "target":primary, "secondary":with_rc.then_some(RC), "templateSelected":template.is_some(), "sha256":hash, "fields":selected.len(),
+            "target":primary, "secondary":with_rc.then_some(RC), "templateSelected":template.is_some(), "sha256":hash, "fields":fields.len(),
             "primaryPresent":after[0], "envrcPresent":with_rc.then_some(after[1]),
             "primaryCreated":apply && !before[0], "envrcCreated":apply && with_rc && !before[1],
             "complete":complete, "checked":check && complete,
