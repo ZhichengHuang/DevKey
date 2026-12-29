@@ -359,6 +359,10 @@ PYTHON
       account::grants::tests::unclaimed::opening_an_unclaimed_receipt_is_offline_and_withdrawal_needs_two_taps \
       account::grants::tests::unclaimed::unclaimed_pages_never_accept_swaps_or_fall_back_to_pending \
       account::grants::tests::unclaimed::unclaimed_pages_clear_on_navigation_background_and_expiry \
+      account::grants::tests::recent::declarations::retention_is_per_approval_and_defaults_off \
+      account::grants::tests::recent::declarations::only_the_matching_receipt_reveals_details_without_a_new_request \
+      account::grants::tests::recent::declarations::declaration_hides_on_interruption_and_expires_with_its_receipt \
+      account::grants::tests::recent::declarations::late_approval_after_background_does_not_restore_a_declaration \
       account::grants::tests::recent::saved_cloud_receipts_keep_separate_tickets_and_require_fresh_withdrawal \
       account::grants::tests::recent::saved_receipts_clear_on_background_expiry_or_manual_removal_without_requests \
       account::grants::tests::recent::saved_receipt_expiry_does_not_close_a_new_paid_review \

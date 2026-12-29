@@ -197,6 +197,7 @@ pub(super) struct Panel {
     unclaimed: Signal<Option<grants::Unclaimed>>,
     last_review: Signal<Option<grants::Tracked>>,
     saved: Signal<grants::Saved>,
+    declarations: grants::Declarations,
     epoch: Signal<u64>,
 }
 impl Panel {
@@ -216,6 +217,7 @@ impl Panel {
             unclaimed: signal(None),
             last_review: signal(None),
             saved: signal(grants::Saved::default()),
+            declarations: grants::Declarations::new(),
             epoch: signal(0),
             info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
         };
@@ -440,6 +442,17 @@ impl Panel {
                             .child(control("刷新会话", Action::Refresh))
                             .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
                             .child(when(move||self.invitation.with(Option::is_some),move||self.invitation_card()))
+                            .child(when(move||self.last_review.with(Option::is_some),move||{
+                                let epoch = self.epoch.get();
+                                view().gap_2()
+                                  .child(text(move||self.last_review.with(|q|q.as_ref().map(grants::Tracked::label).unwrap_or_default())))
+                                  .child(control("查询领取状态",Action::CheckApproval(epoch)))
+                                  .child(control("撤回本次批准",Action::WithdrawApproval(epoch)))
+                                  .child(self.receipt_declaration(epoch))
+                                  .child(text("仅在当前账号页面暂存，收起或退到后台即清除。"))
+                                  .child(control("暂存回执并返回",Action::KeepApproval(epoch)))
+                                  .child(control("移除本机这笔回执",Action::ForgetApproval(epoch)))
+                            }))
                             .child(when(move || self.lookup.with(Option::is_some), move || {
                                 let epoch = self.epoch.get();
                                 let kind = self.lookup.with(|v| v.as_ref().map(|v|v.kind).unwrap_or(grants::Kind::Catalog));
@@ -469,16 +482,6 @@ impl Panel {
                                 .child(control("按编号查找申请",Action::OpenLookup(grants::Kind::Catalog)))
                                 .child(control("查看云端模型申请",Action::NextGrant))
                                 .child(control("查看计费生成申请",Action::NextStream))))
-                            .child(when(move||self.last_review.with(Option::is_some),move||{
-                                let epoch = self.epoch.get();
-                                view().gap_2()
-                                  .child(text(move||self.last_review.with(|q|q.as_ref().map(grants::Tracked::label).unwrap_or_default())))
-                                  .child(control("查询领取状态",Action::CheckApproval(epoch)))
-                                  .child(control("撤回本次批准",Action::WithdrawApproval(epoch)))
-                                  .child(text("仅在当前账号页面暂存，收起或退到后台即清除。"))
-                                  .child(control("暂存回执并返回",Action::KeepApproval(epoch)))
-                                  .child(control("移除本机这笔回执",Action::ForgetApproval(epoch)))
-                            }))
                             .child(when(move|| self.can_browse_receipts(),move|| self.receipts_panel()))
                             .child(when(move||self.show_saved(),move||self.saved_panel()))
                             .child(when(move||self.invitation.with(Option::is_none),move||control("邀请新客户端",Action::Invitations)))

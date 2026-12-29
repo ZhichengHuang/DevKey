@@ -233,3 +233,5 @@ fn matching_ticket_text_never_merges_paid_and_catalog_or_drops_unknown_results()
     assert!(app.screen().texts().join("").contains(&catalog.device));
     assert_eq!(net.requests().len(), 6);
 }
+
+mod declarations;

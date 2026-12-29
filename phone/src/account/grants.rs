@@ -1,8 +1,10 @@
 //! Catalog approvals stay separate from Mac permissions and login proofs.
+mod declarations;
 mod link;
 mod saved;
 mod unclaimed;
 use super::*;
+pub(super) use declarations::Declarations;
 use devkey_cloud::grants::link::LookupLink;
 use devkey_cloud::{
     grants::{Claim, Decision, REVIEW, Receipt, ReviewStatus, client_fingerprint},
@@ -462,6 +464,7 @@ impl Panel {
             self.confirm.set(Some(action));
             return;
         }
+        let keep_declaration = approve && self.declarations.selected();
         self.close_review();
         let epoch = self.epoch.get();
         let Ok(d) = r.decision(&s, approve) else {
@@ -502,7 +505,7 @@ impl Panel {
                         .current
                         .with(|v| v.as_ref().is_some_and(|current| Rc::ptr_eq(current, &s)))
                 {
-                    self.last_review.set(Some(Tracked {
+                    let entry = Tracked {
                         session: d.session_id.clone(),
                         owner: d.claim.owner.clone(),
                         seen: r.seen,
@@ -516,7 +519,11 @@ impl Panel {
                             issued: d.claim.issued,
                             withdraw: false,
                         },
-                    }));
+                    };
+                    if keep_declaration {
+                        self.declarations.remember(&entry, &d);
+                    }
+                    self.last_review.set(Some(entry));
                 }
                 let note = match (accepted.is_ok(), approve) {
                     (true, true) if d.claim.generation.is_some() => {
@@ -538,6 +545,7 @@ impl Panel {
         if self.busy.get() || lifecycle() != Lifecycle::Active || !tracked.valid_for(&s) {
             return;
         }
+        self.declarations.hide();
         let mut q = tracked.query.clone();
         let paid = tracked.paid;
         if matches!(action, Action::WithdrawApproval(_)) && self.confirm.get() != Some(action) {
@@ -618,6 +626,7 @@ impl Panel {
     }
 
     fn close_review(self) {
+        self.declarations.close(self.saved);
         if self.unclaimed.with(Option::is_some) {
             self.unclaimed.set(None);
             self.info.set("已关闭未领取授权列表。".into());
@@ -708,6 +717,7 @@ impl Panel {
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()?.details.as_ref()).map(|d|d.display()).unwrap_or_default())))
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()).map(|g|format!("待发送的用户文本（仅供核对）\n{}",g.text)).unwrap_or_default())))
             .child(text(move||if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
+            .child(self.declaration_choice(epoch))
             .child(choose(false)).child(choose(true))
     }
 }

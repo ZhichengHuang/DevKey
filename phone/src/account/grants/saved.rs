@@ -7,7 +7,7 @@ const LIMIT: usize = 8;
 pub(in crate::account) struct Saved([Option<Tracked>; LIMIT]);
 
 impl Tracked {
-    fn fresh(&self, at: u64) -> bool {
+    pub(super) fn fresh(&self, at: u64) -> bool {
         let clock = nsh_core::time::now();
         !self.query.withdraw
             && self.query.current(at)
@@ -42,6 +42,10 @@ impl Tracked {
 }
 
 impl Saved {
+    pub(super) fn contains(&self, entry: &Tracked) -> bool {
+        self.0.iter().flatten().any(|saved| saved == entry)
+    }
+
     // Prefer an exact existing receipt. Never use a ticket alone to select
     // a saved device or copy a withdrawal intent from a previous screen.
     pub(super) fn recover(&self, entry: Tracked) -> Option<Tracked> {
@@ -102,6 +106,7 @@ impl Saved {
 impl Panel {
     pub(in crate::account) fn expire_reviews(self) {
         let at = now();
+        self.declarations.expire(at);
         if self
             .saved
             .with(|saved| saved.0.iter().flatten().any(|r| !r.fresh(at)))
