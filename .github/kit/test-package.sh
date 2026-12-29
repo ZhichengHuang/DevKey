@@ -523,6 +523,10 @@ PYTHON
       tests::reader::history_expires_and_browsing_clears_pending_controls \
       tests::reader::history_never_substitutes_an_old_receipt_after_cancelled_signing \
       confirmation::history::tests::retained_history_requires_every_binding_field_and_prunes_forgotten_sites \
+      tests::reader::overview::declarations::retained_history_declaration_opt_in_cannot_restore_earlier_records \
+      tests::reader::overview::declarations::retained_history_declaration_is_private_to_one_row_and_purged_across_macs \
+      tests::reader::overview::declarations::retained_history_declaration_survives_lost_reply_but_not_filter_or_readback \
+      tests::reader::overview::declarations::retained_history_declaration_does_not_capture_cancelled_signatures \
       tests::reader::overview::retained_history_activity_filters_pending_before_explicit_lookup \
       tests::reader::overview::retained_timeline_orders_both_sites_and_opens_one_exact_decision \
       tests::reader::overview::retained_timeline_pages_offline_then_drops_expired_selection \
