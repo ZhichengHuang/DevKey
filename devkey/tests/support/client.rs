@@ -364,6 +364,149 @@ pub fn preview_ready(tool: &mut Tool<'_>) -> (String, String) {
     (project.to_owned(), resource.to_owned())
 }
 
+fn start_preview(tool: &mut Tool<'_>, service: &Path, reason: &str) -> (devkey::Scope, fs::File) {
+    let (project, resource) = preview_ready(tool);
+    let journal = service.join("pending-network.json");
+    assert!(!journal.try_exists().unwrap(), "finish other tests first");
+    let mut audit = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(service.join("audit.jsonl"))
+        .unwrap();
+    assert!(audit.metadata().unwrap().is_file());
+    audit.seek(SeekFrom::End(0)).unwrap();
+    let grant = tool(
+        21,
+        "mac_request_network",
+        json!({"operation":"network.socks","reason":reason}),
+        true,
+    );
+    assert!(
+        grant["state"] == "waiting" && grant["remaining"] == 0 && grant["revokedByPhone"] == false
+    );
+    let scope: devkey::Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
+    assert_eq!(grant["checkCode"], scope.check_code());
+    assert_eq!(scope.operation, "network.socks");
+    assert_eq!(scope.resource, resource);
+    assert_eq!(scope.reason, reason);
+    assert_eq!(scope.project, project);
+    let at = devkey::now();
+    assert!(scope.deadline > at && scope.deadline - at <= 120);
+    let id = &scope.id;
+    assert!(!id.is_empty() && !scope.session.is_empty() && scope.uid == unsafe { libc::geteuid() });
+    (scope, audit)
+}
+
+fn locked_pending(
+    tool: &mut Tool<'_>,
+    scope: &devkey::Scope,
+    mut checkpoint: impl FnMut(Checkpoint),
+) {
+    let id = &scope.id;
+    checkpoint(Checkpoint::Start);
+    // The user has reviewed this ID on the Mac before locking. A phone
+    // decision made before the locked waiting state invalidates the test.
+    let pending = tool(22, "mac_status", json!({"id":id}), true);
+    assert!(
+        pending["scope"] == json!(scope)
+            && pending["state"] == "waiting"
+            && pending["remaining"] == 0
+            && pending["revokedByPhone"] == false
+            && devkey::now() < scope.deadline,
+        "expected the same pending request after locking, do not decide early"
+    );
+    checkpoint(Checkpoint::Waiting);
+}
+
+fn events(mut audit: fs::File, service: &Path) -> Vec<Value> {
+    use std::os::unix::fs::MetadataExt;
+    let original = audit.metadata().unwrap();
+    let current = service.join("audit.jsonl").symlink_metadata().unwrap();
+    assert!(
+        current.is_file() && (original.dev(), original.ino()) == (current.dev(), current.ino())
+    );
+    let mut bytes = Vec::new();
+    (&mut audit).take(65537).read_to_end(&mut bytes).unwrap();
+    assert!(bytes.len() <= 65536 && bytes.ends_with(b"\n"));
+    BufReader::new(&bytes[..])
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).expect("invalid event"))
+        .collect()
+}
+
+// Keep this path separate from positive authorization. Even an unexpected
+// approval is only ever followed by scoped cleanup, never mac_perform.
+pub fn deny_probe(
+    tool: &mut Tool<'_>,
+    service: &Path,
+    mut lock: Option<&mut dyn FnMut(Checkpoint) -> bool>,
+    prompt: impl FnOnce(&devkey::Scope),
+) -> devkey::Scope {
+    let reason = if lock.is_some() {
+        "Codex 模拟 SOCKS 锁屏验收，仅拒绝，请勿批准"
+    } else {
+        "Codex 模拟 SOCKS 验收，仅拒绝，请勿批准"
+    };
+    let (scope, audit) = start_preview(tool, service, reason);
+    let id = &scope.id;
+    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        prompt(&scope);
+        if let Some(check) = lock.as_mut() {
+            locked_pending(tool, &scope, |point| assert!(check(point)));
+        }
+        wait_state(tool, &scope, 30, "waiting", "denied", scope.deadline, false);
+        if let Some(check) = lock.as_mut() {
+            assert!(check(Checkpoint::Denied));
+        }
+    }));
+    let done = tool(801, "mac_finish", json!({"id":id}), true);
+    attempt.unwrap_or_else(|error| std::panic::resume_unwind(error));
+    assert_eq!(
+        done,
+        json!({"finished":true,"preview":true,"id":id,"stateBeforeFinish":"denied",
+        "auditRecorded":true,"restoredOnFinish":false,"appliedCallId":null})
+    );
+    let report = tool(803, "get_status", json!({"finishId":id}), true);
+    assert!(
+        report["finishReceipt"] == done
+            && report.get("task") == Some(&Value::Null)
+            && report["liveGrants"] == 0
+            && report.get("networkRecovery").is_none()
+    );
+    assert!(!service.join("pending-network.json").try_exists().unwrap());
+    let rows = events(audit, service);
+    assert!(
+        rows.len() == 3
+            && rows
+                .iter()
+                .zip(["requested", "deny", "finished"])
+                .all(|(row, action)| row["id"] == *id && row["event"] == action),
+        "expected only the request, phone denial and finish"
+    );
+    if let Some(check) = lock {
+        assert!(check(Checkpoint::Finished));
+    }
+    scope
+}
+
+pub fn check_denial(command: &mut Command, scope: &devkey::Scope) {
+    let output = command
+        .args(["check-network-recovery", &scope.id, &scope.check_code()])
+        .output()
+        .expect("cannot read local denial evidence");
+    // The helper deliberately returns nonzero when no change was applied.
+    // Only the exact negative result and matching zero-attempt record count.
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.stderr,
+        b"Error: recovery not confirmed, inspect status and network settings\n"
+    );
+    let expected = json!({"id":scope.id,"preview":true,"operation":"network.socks","state":"denied",
+        "progress":{"attempt":0,"recovery":"noRecord"},"readiness":"ready",
+        "stopped":false,"recoveryRequired":false,"confirmed":false});
+    assert_eq!(output.stdout, format!("{expected}\n").as_bytes());
+}
+
 pub fn probe(
     tool: &mut Tool<'_>,
     service: &Path,
@@ -379,16 +522,6 @@ pub fn probe(
             "missing or interrupted lock evidence at {step:?}"
         );
     };
-    let (project, resource) = preview_ready(tool);
-    let journal = service.join("pending-network.json");
-    assert!(!journal.try_exists().unwrap(), "finish other tests first");
-    let mut audit = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(service.join("audit.jsonl"))
-        .unwrap();
-    assert!(audit.metadata().unwrap().is_file());
-    audit.seek(SeekFrom::End(0)).unwrap();
     let reason = if locked {
         "Codex 模拟 SOCKS 锁屏验收，执行后请在手机撤销"
     } else if wake {
@@ -396,38 +529,14 @@ pub fn probe(
     } else {
         "Codex 模拟 SOCKS 测试，手机撤销后恢复"
     };
-    let grant = tool(
-        21,
-        "mac_request_network",
-        json!({"operation":"network.socks","reason":reason}),
-        true,
-    );
-    assert_eq!(grant["state"], "waiting");
-    let scope: devkey::Scope = serde_json::from_value(grant["scope"].clone()).unwrap();
-    assert_eq!(grant["checkCode"], scope.check_code());
-    assert_eq!(scope.operation, "network.socks");
-    assert_eq!(scope.resource, resource);
-    assert_eq!(scope.reason, reason);
-    assert_eq!(scope.project, project);
+    let (scope, audit) = start_preview(tool, service, reason);
     let id = &scope.id;
-    assert!(!id.is_empty() && !scope.session.is_empty() && scope.uid == unsafe { libc::geteuid() });
+    let journal = service.join("pending-network.json");
     let mut finished = false;
     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if locked {
             prompt(&scope, "lock");
-            checkpoint(Checkpoint::Start);
-            // The user has reviewed this ID on the Mac before locking. A phone
-            // decision made before the locked waiting state invalidates the test.
-            let pending = tool(22, "mac_status", json!({"id":id}), true);
-            assert!(
-                pending["scope"] == json!(scope)
-                    && pending["state"] == "waiting"
-                    && pending["remaining"] == 0
-                    && pending["revokedByPhone"] == false
-                    && devkey::now() < scope.deadline,
-                "expected the same pending request after locking, do not approve early"
-            );
-            checkpoint(Checkpoint::Waiting);
+            locked_pending(tool, &scope, &mut checkpoint);
         }
         // A paired user could act before the prompt. Never dispatch a mutation
         // until the operator has had the opportunity to compare the scope.
@@ -515,10 +624,7 @@ pub fn probe(
                     }),
             "originating Codex connection did not confirm SOCKS recovery"
         );
-        let events = BufReader::new(audit.take(65537))
-            .lines()
-            .map(|line| serde_json::from_str(&line.unwrap()).expect("invalid event"))
-            .collect::<Vec<Value>>();
+        let events = events(audit, service);
         assert!(
             check_events(&events, id, wake),
             "incomplete or concurrent audit sequence"

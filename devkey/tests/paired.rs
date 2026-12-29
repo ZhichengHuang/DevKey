@@ -16,13 +16,16 @@ fn paired_preview() {
         "requires Apple Silicon macOS"
     );
     assert_ne!(unsafe { libc::geteuid() }, 0);
-    let mode =
-        std::env::var("DEVKEY_PAIRED_TEST").expect("select revoke, wake, lock-check or locked");
+    let mode = std::env::var("DEVKEY_PAIRED_TEST")
+        .expect("select deny, locked-deny, revoke, wake, lock-check or locked");
     assert!(matches!(
         mode.as_str(),
-        "revoke" | "wake" | "locked" | "lock-check"
+        "deny" | "locked-deny" | "revoke" | "wake" | "locked" | "lock-check"
     ));
-    if matches!(mode.as_str(), "locked" | "lock-check") {
+    if matches!(
+        mode.as_str(),
+        "deny" | "locked-deny" | "locked" | "lock-check"
+    ) {
         assert!(
             std::io::stdin().is_terminal()
                 && std::io::stdout().is_terminal()
@@ -48,10 +51,18 @@ fn paired_preview() {
 }
 
 pub fn run_preview(mode: &str, helper: &str, home: &std::path::Path) {
-    assert!(matches!(mode, "check" | "locked" | "wake" | "revoke"));
+    assert!(matches!(
+        mode,
+        "check" | "deny" | "locked-deny" | "locked" | "wake" | "revoke"
+    ));
     assert!(std::path::Path::new(helper).ends_with("DevKey.app/Contents/Helpers/devkey"));
-    let mut watch = (mode == "locked")
-        .then(|| locked::Watch::new().expect("cannot establish lock test baseline"));
+    let mut watch = match mode {
+        "locked" => Some(locked::Watch::new()),
+        "locked-deny" => Some(locked::Watch::for_denial()),
+        _ => None,
+    }
+    .transpose()
+    .expect("cannot establish lock test baseline");
     assert!(
         home.join("control.sock").try_exists().unwrap(),
         "start the paired preview first"
@@ -64,11 +75,40 @@ pub fn run_preview(mode: &str, helper: &str, home: &std::path::Path) {
             return;
         }
         let mut sample = |step| watch.as_mut().is_some_and(|v| v.checkpoint(step));
-        let monitor = if mode == "locked" {
+        let monitor = if matches!(mode, "locked" | "locked-deny") {
             Some(&mut sample as &mut dyn FnMut(Checkpoint) -> bool)
         } else {
             None
         };
+        if matches!(mode, "deny" | "locked-deny") {
+            let scope = client::deny_probe(tool, home, monitor, |scope| {
+                eprintln!(
+                    "请核对项目 {}、核对码 {}、申请 {}、目标 {} 和理由「{}」。请勿批准。",
+                    scope.project,
+                    scope.check_code(),
+                    scope.id,
+                    scope.resource,
+                    scope.reason
+                );
+                if mode == "locked-deny" {
+                    eprintln!(
+                        "暂勿决定。45 秒内按 Control + Command + Q，看到 Mac 锁屏后等 5 秒。再从 iPhone 刷新，仅拒绝此申请。等 10 秒再自行解锁。"
+                    );
+                } else {
+                    eprintln!("在 iPhone 刷新，仅拒绝此申请。");
+                }
+            });
+            client::check_denial(
+                client::command(&session_home, helper).env("DEVKEY_HOME", home),
+                &scope,
+            );
+            if let Some(watch) = watch {
+                let count = watch.finish().expect("Mac lock evidence incomplete");
+                println!("4 个阶段及本机拒绝复查均有锁定标志，累计 {count} 个样本。");
+            }
+            println!("已核实手机拒绝、结束回执和审计，模拟 SOCKS 执行尝试为 0 次。");
+            return;
+        }
         let (scope, pin) = client::probe(tool, home, mode == "wake", monitor, |scope, action| {
             match action {
                 "lock" => eprintln!(
@@ -362,5 +402,137 @@ fn preview_check_is_read_only_and_rejects_unbound_or_changed_targets() {
         }));
         assert!(result.is_err(), "{key}");
         assert_eq!(count.get(), stage + 1);
+    }
+}
+
+#[test]
+fn denial_never_performs_even_after_approval_or_lost_evidence() {
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        panic::{AssertUnwindSafe, catch_unwind},
+    };
+    for case in [
+        "control",
+        "early",
+        "approved",
+        "changed",
+        "interrupted",
+        "lost-lock",
+        "wrong-finish",
+        "wrong-lookup",
+        "pending",
+        "live",
+        "wrong-id",
+        "executed",
+        "replaced",
+        "truncated",
+    ] {
+        let lab = client::Session::new();
+        let log = lab.home.join("audit.jsonl");
+        fs::write(&log, []).unwrap();
+        let id = devkey::random();
+        let mut pending = Value::Null;
+        let mut calls = Vec::new();
+        let mut finishes = Vec::new();
+        let done = json!({"id":id,"preview":true,"finished":true,"stateBeforeFinish":"denied",
+            "appliedCallId":null,"restoredOnFinish":false,"auditRecorded":true});
+        let mut tool = |_: i32, name: &str, args: Value, ok: bool| {
+            calls.push(name.to_owned());
+            assert!(ok);
+            match name {
+                "get_deployment" | "mac_list_operations" | "mac_check_network" => {
+                    preview_reply(name)
+                }
+                "mac_request_network" => {
+                    let scope = devkey::Scope {
+                        mac: "mac".into(),
+                        id: id.clone(),
+                        session: "fixture".into(),
+                        uid: unsafe { libc::geteuid() },
+                        project: "demo".into(),
+                        operation: "network.socks".into(),
+                        resource: "preview|local".into(),
+                        reason: args["reason"].as_str().unwrap().into(),
+                        details: None,
+                        deadline: devkey::now() + 120,
+                    };
+                    pending = json!({"scope":scope,"state":"waiting","checkCode":scope.check_code(),
+                        "remaining":0,"revokedByPhone":false});
+                    pending.clone()
+                }
+                "mac_status" | "mac_wait_for_approval" => {
+                    assert_eq!(args, json!({"id":id}));
+                    if name == "mac_wait_for_approval" || case == "early" {
+                        assert_ne!(case, "interrupted");
+                        pending["state"] = json!("denied");
+                        if case == "changed" {
+                            pending["scope"]["session"] = json!("other");
+                        }
+                        if case == "approved" {
+                            pending["state"] = json!("active");
+                            pending["remaining"] = json!(1);
+                        }
+                    }
+                    pending.clone()
+                }
+                "mac_finish" => {
+                    finishes.push(args);
+                    let mut rows = String::new();
+                    for event in ["requested", "deny", "finished"] {
+                        let key = if case == "wrong-id" && event == "deny" {
+                            "other"
+                        } else {
+                            &id
+                        };
+                        rows.push_str(&format!("{}\n", json!({"id":key,"event":event})));
+                    }
+                    match case {
+                        "executed" => {
+                            rows.push_str(&format!("{}\n", json!({"id":id,"event":"reserved"})))
+                        }
+                        "pending" => fs::write(lab.home.join("pending-network.json"), []).unwrap(),
+                        "replaced" => {
+                            fs::write(&log, &rows).unwrap();
+                            fs::rename(&log, lab.home.join("old.jsonl")).unwrap();
+                        }
+                        "truncated" => {
+                            rows.pop();
+                        }
+                        "wrong-finish" => return json!({"id":"other"}),
+                        _ => {}
+                    }
+                    fs::write(&log, rows).unwrap();
+                    done.clone()
+                }
+                "get_status" => {
+                    assert_eq!(args, json!({"finishId":id}));
+                    let mut report = json!({"finishReceipt":done,"task":null,"liveGrants":0});
+                    if case == "wrong-lookup" {
+                        report["finishReceipt"]["id"] = json!("other");
+                    }
+                    if case == "live" {
+                        report["liveGrants"] = json!(1);
+                    }
+                    report
+                }
+                _ => panic!("unexpected tool"),
+            }
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            client::deny_probe(
+                &mut tool,
+                &lab.home,
+                Some(&mut |point| case != "lost-lock" || point != Checkpoint::Denied),
+                |_| {},
+            )
+        }));
+        assert_eq!(result.is_ok(), case == "control", "{case}");
+        assert_eq!(finishes, [json!({"id":id})], "{case}");
+        assert!(!calls.iter().any(|name| name == "mac_perform"), "{case}");
+        assert_eq!(
+            calls.iter().filter(|n| *n == "mac_request_network").count(),
+            1
+        );
     }
 }

@@ -34,11 +34,39 @@ command -v codex
 
 | 验收步骤 | 工具目录下的命令 |
 | --- | --- |
+| [手机只拒绝](#首次配对只拒绝一次) | `./devkey-paired-check deny "$app"` |
+| [锁屏后只拒绝](#锁屏后只拒绝一次) | `./devkey-paired-check locked-deny "$app"` |
 | [手机主动撤销](#第一次手机批准后主动撤销) | `./devkey-paired-check revoke "$app"` |
 | [锁屏期间审批](#在锁屏期间审批和撤销) | `./devkey-paired-check locked "$app"` |
 | [睡眠后恢复](#第二次mac-睡眠后自动恢复) | `./devkey-paired-check wake "$app"` |
 
 预编译工具成功时应显示相应模式的核对结果，并正常退出。下文的测试计数只适用于 Cargo。工具出错会隐藏原始回复。若无法确认结果，请按[异常处理](#如何判断证据)核实 Mac 和手机，勿直接重试。若系统阻止运行，请保持系统安全设置并按源码方式验收。
+
+## 首次配对只拒绝一次
+
+先通过上面的 check。想在首次验收时核实手机能收到申请、Mac 能收到本人的拒绝，可以先做这一轮。请在隔离账户的私人终端使用工具包中的 `./devkey-paired-check deny "$app"`。从源码运行时改用下面的命令。每次只选一种入口。
+
+```sh
+DEVKEY_PAIRED_TEST=deny cargo test --locked --manifest-path devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
+```
+
+1. 等 Mac 打印本次编号。在 iPhone 刷新，逐项对照 Mac、项目、完整申请编号、核对码和模拟 SOCKS 目标。理由应为「Codex 模拟 SOCKS 验收，仅拒绝，请勿批准」。
+2. 只在匹配后点「拒绝」。如误点批准，不要继续下一项。工具只尝试按原编号结束申请，永远不会在拒绝模式调用 mac_perform。若连接中断，请在 Mac 独立复核，必要时撤销。
+3. 核对命令正常结束且报告「模拟 SOCKS 执行尝试为 0 次」。源码方式还应有一项测试通过。只记录模式、两个设备系统版本、使用的网络和通过与否。不要公开申请、终端输出或配对内容。
+
+验收要求原连接看到同一申请的拒绝、零剩余次数和相同的结束回执，且没有活动授权或待恢复记录。预览审计从本轮开始应只有该编号的 requested、deny、finished。随后用本机辅助程序另查同一编号和核对码，必须明确读到 denied、0 次、noRecord 和 ready。未执行过变更，因此此处不会报告已恢复。断线、过期、撤销、其他申请的回执或空回复都无法通过。测试不验证批准后执行、真实网络变更或推送送达。
+
+### 锁屏后只拒绝一次
+
+先完成普通拒绝和[锁屏标志预检](#先独立检查锁屏标志)。保持 Mac 唤醒、iPhone 前台联网。运行 `./devkey-paired-check locked-deny "$app"`，或从源码执行以下命令。
+
+```sh
+DEVKEY_PAIRED_TEST=locked-deny cargo test --locked --manifest-path devkey/Cargo.toml --test paired paired_preview -- --ignored --exact --nocapture
+```
+
+先对照同一申请，理由为「Codex 模拟 SOCKS 锁屏验收，仅拒绝，请勿批准」。暂不点决定。提示出现后 45 秒内在 Mac 按 Control + Command + Q，看到锁屏后等 5 秒，再在 iPhone 刷新，核实后仅拒绝这条申请。等 10 秒再由本人正常解锁，回到原终端查看结果。必须同时看到四个阶段的锁定检查通过、累计样本数和零次执行。
+
+四个阶段分别是观察到锁定、确认仍待决定、收到拒绝、核完结束回执和审计。后台持续采样直至本机复查完毕。提前拒绝、切换用户、锁屏信号丢失或采样超时均无法证明锁屏期间收到决定。采样间隙仍可能漏掉极短的状态变化。工具不会解锁 Mac 或读取登录密码。
 
 ## 真机检查前台等待
 

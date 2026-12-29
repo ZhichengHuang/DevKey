@@ -20,6 +20,8 @@ const HELP: &str = "DevKey · Codex 与 iPhone 预览验收
 请先核对预览包来源和 Codex CLI，启动已配对的普通用户预览服务。
 check   只检查本地绑定和模拟 SOCKS，不提交申请，无法确认手机在线。
 将 check 替换为以下一项会向手机发起一条模拟 SOCKS 申请。仅在隔离测试账号使用。
+deny    在手机仅拒绝，核对执行尝试为 0 次。
+locked-deny  本人锁屏后在手机仅拒绝，再由本人解锁。两种拒绝模式都不会执行模拟操作。
 revoke  本人批准一次后在手机撤销。
 locked  本人锁屏后在手机批准一次并撤销，再由本人解锁。工具不会解锁 Mac。
 wake    本人批准一次后手动睡眠并唤醒。睡眠会撤销该服务的其他有效授权。
@@ -30,7 +32,8 @@ fn command(args: &[OsString]) -> Result<Option<(&str, &Path)>, &'static str> {
         [arg] if arg == "--help" => Ok(None),
         [mode, app] => {
             let app = Path::new(app);
-            if let Some(mode @ ("check" | "revoke" | "locked" | "wake")) = mode.to_str()
+            if let Some(mode @ ("check" | "deny" | "locked-deny" | "revoke" | "locked" | "wake")) =
+                mode.to_str()
                 && app.is_absolute()
                 && app.ends_with("DevKey.app")
                 && !app.components().any(|p| p == Component::ParentDir)
@@ -93,6 +96,7 @@ fn run() -> Result<(), &'static str> {
         match mode {
             "check" =>
                 "本地预检通过。Codex 已连接绑定的预览服务，模拟 SOCKS 就绪。未发起审批，未验证手机在线。",
+            "deny" | "locked-deny" => return Ok(()),
             "revoke" => "已核对本次手机撤销和模拟 SOCKS 恢复。",
             "wake" => "已核对本次唤醒撤销和模拟 SOCKS 恢复。",
             "locked" => "请由本人正常解锁后核对结果。",
@@ -126,7 +130,7 @@ mod tests {
 
     #[test]
     fn requires_explicit_mode_and_absolute_preview_path() {
-        for mode in ["check", "revoke", "wake", "locked"] {
+        for mode in ["check", "deny", "locked-deny", "revoke", "wake", "locked"] {
             let args = [mode.into(), "/Applications/My Test/DevKey.app".into()];
             assert_eq!(command(&args).unwrap().unwrap().0, mode);
         }

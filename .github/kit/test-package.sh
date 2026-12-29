@@ -1326,12 +1326,14 @@ PYTHON
   python3 -I .github/kit/check-paired-tool.py "$CARGO_TARGET_DIR/debug/examples/devkey-paired-check"
   for check in locked::locked_samples_require_same_session_continuity_and_order \
       locked::locked_worker_catches_breaks_between_synchronous_samples \
+      denial_never_performs_even_after_approval_or_lost_evidence \
       locked_readback_requires_one_restored_attempt_on_this_preview \
       locked_probe_stops_before_effect_on_early_approval_or_missing_evidence \
       wake_evidence_requires_the_exact_cause_and_request; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done
   grep -Fxq 'Codex paired preflight: bound simulated SOCKS ready without changing the audit.' "$work/codex.log"
+  grep -Fxq 'Codex paired denial: two signed refusals and zero SOCKS attempts verified.' "$work/codex.log"
   grep -Fxq 'Codex lock rehearsal: seven simulated checkpoints, phone revocation and local SOCKS recovery verified.' "$work/codex.log"
   grep -Fxq 'Codex network preflight: wrong target rejected, clean baseline without a request, current task preserved.' "$work/codex.log"
   for check in bridge_check::tests::bridge_check_is_single_use_short_lived_session_bound_and_bounded \

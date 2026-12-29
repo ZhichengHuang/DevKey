@@ -1374,6 +1374,42 @@ fn codex_discovers_and_calls_devkey() {
             "Codex local revoke: VPN restored, later round refused and encrypted phone readback verified."
         );
 
+        for locked in [false, true] {
+            let mut sampled = Vec::new();
+            let pending = std::cell::Cell::new(None::<Value>);
+            let mut sample = |step| {
+                sampled.push(step);
+                if step == Checkpoint::Waiting {
+                    assert_eq!(post(&pending.take().unwrap())["state"], "denied");
+                }
+                true
+            };
+            let monitor = locked.then_some(&mut sample as &mut dyn FnMut(Checkpoint) -> bool);
+            let scope = client::deny_probe(tool, &service, monitor, |scope| {
+                let message = signed(&approver, "deny", &scope.id, &scope.message("deny"));
+                if locked {
+                    pending.set(Some(message));
+                } else {
+                    assert_eq!(post(&message)["state"], "denied");
+                }
+            });
+            client::check_denial(&mut command(bin), &scope);
+            if locked {
+                assert_eq!(
+                    sampled,
+                    [
+                        Checkpoint::Start,
+                        Checkpoint::Waiting,
+                        Checkpoint::Denied,
+                        Checkpoint::Finished
+                    ]
+                );
+            } else {
+                assert!(sampled.is_empty());
+            }
+        }
+        println!("Codex paired denial: two signed refusals and zero SOCKS attempts verified.");
+
         client::probe(tool, &service, false, None, |scope, action| {
             let message = signed(&approver, action, &scope.id, &scope.message(action));
             let response = post(&message);

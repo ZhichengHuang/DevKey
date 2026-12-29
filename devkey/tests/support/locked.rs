@@ -20,9 +20,17 @@ const STEPS: [Checkpoint; 7] = [
     Checkpoint::Finished,
 ];
 
+const DENIAL: [Checkpoint; 4] = [
+    Checkpoint::Start,
+    Checkpoint::Waiting,
+    Checkpoint::Denied,
+    Checkpoint::Finished,
+];
+
 include!("../../console.rs");
 
 struct Evidence {
+    steps: &'static [Checkpoint],
     sensor: fn() -> Option<Reading>,
     console: Console,
     last: Duration,
@@ -45,7 +53,7 @@ impl Evidence {
             || start < self.last
             || end < start
             || end.saturating_sub(self.last) > MAX_GAP
-            || step.is_some_and(|s| STEPS.get(self.step) != Some(&s));
+            || step.is_some_and(|s| self.steps.get(self.step) != Some(&s));
         if self.failed {
             return false;
         }
@@ -84,6 +92,7 @@ impl Drop for Worker {
 }
 
 pub(super) struct Watch {
+    steps: &'static [Checkpoint],
     console: Console,
     worker: Option<Worker>,
 }
@@ -94,8 +103,16 @@ impl Watch {
             current(uid).context("cannot establish an active macOS console session")?;
         ensure!(!locked, "start at your own signed-in desktop");
         Ok(Self {
+            steps: &STEPS,
             console: Console { uid, session },
             worker: None,
+        })
+    }
+
+    pub(super) fn for_denial() -> Result<Self> {
+        Ok(Self {
+            steps: &DENIAL,
+            ..Self::new()?
         })
     }
 
@@ -118,6 +135,7 @@ impl Watch {
 
     fn begin(&mut self, sensor: fn() -> Option<Reading>) -> Result<()> {
         let mut proof = Evidence {
+            steps: self.steps,
             sensor,
             console: self.console,
             last: devkey::continuous_time()?,
@@ -169,7 +187,8 @@ impl Watch {
     }
 
     pub(super) fn finish(self) -> Result<usize> {
-        self.close(STEPS.len())
+        let expected = self.steps.len();
+        self.close(expected)
     }
 
     fn close(mut self, expected: usize) -> Result<usize> {
@@ -210,6 +229,7 @@ fn locked_samples_require_same_session_continuity_and_order() {
         locked: true,
     };
     let new = || Evidence {
+        steps: &STEPS,
         sensor: read,
         console,
         last: Duration::ZERO,
@@ -217,6 +237,27 @@ fn locked_samples_require_same_session_continuity_and_order() {
         count: 0,
         failed: false,
     };
+    let ms = Duration::from_millis;
+    let mut denial = Evidence {
+        steps: &DENIAL,
+        ..new()
+    };
+    for (i, step) in DENIAL.into_iter().enumerate() {
+        let t = ms(i as u64 * 200);
+        assert!(denial.record(t, Some(reading), t, Some(step)));
+    }
+    assert_eq!(denial.step, DENIAL.len());
+    for (steps, wrong) in [
+        (&STEPS[..], Checkpoint::Denied),
+        (&DENIAL[..], Checkpoint::Approved),
+        (&DENIAL[..], Checkpoint::Finished),
+    ] {
+        let mut evidence = Evidence { steps, ..new() };
+        for step in [Checkpoint::Start, Checkpoint::Waiting] {
+            assert!(evidence.record(ms(100), Some(reading), ms(101), Some(step)));
+        }
+        assert!(!evidence.record(ms(200), Some(reading), ms(201), Some(wrong)));
+    }
     let mut proof = new();
     for (i, step) in STEPS.into_iter().enumerate() {
         let t = Duration::from_millis((i * 200) as u64);
@@ -224,7 +265,6 @@ fn locked_samples_require_same_session_continuity_and_order() {
         assert!(proof.record(t, Some(reading), t, None));
     }
     assert_eq!(proof.step, STEPS.len());
-    let ms = Duration::from_millis;
     for (start, end, value, step) in [
         (200, 210, None, None),
         (
@@ -281,6 +321,7 @@ fn locked_worker_catches_breaks_between_synchronous_samples() {
         session: 999,
     };
     let new = || Watch {
+        steps: &STEPS,
         console: CONSOLE,
         worker: None,
     };

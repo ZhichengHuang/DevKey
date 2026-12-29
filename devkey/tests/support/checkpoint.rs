@@ -2,6 +2,7 @@
 pub enum Checkpoint {
     Start,
     Waiting,
+    Denied,
     Approved,
     Performing,
     Applied,
