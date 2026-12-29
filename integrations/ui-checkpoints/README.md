@@ -17,7 +17,7 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-只有 mcp-wait-pair、mcp-recheck-pair、recheck-pair、pair、step-pair、restart-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 mcp-return-pair、mcp-review-pair、mcp-wait-pair、mcp-recheck-pair、recheck-pair、pair、step-pair、restart-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
 ### 两台 Mac 连接速度不同时
 
@@ -242,6 +242,12 @@ Rust 程序可直接使用 `follow_until_review`。回调需迅速返回，向�
 Rust 接口 `recheck_after_return(local, second).await` 消耗新连接。所有观察端就绪后，连续至少五秒未见锁屏才返回 `Ok(())`，只提示本人复核。观察到锁屏，包括准备期间和两个读数之间的短暂锁屏，立即以 `WatchEnd::Observer` 结束。整个过程中断或超时都应停止。不会生成 Run 或确认此前操作。
 
 在 Codex 中按需独立选择 mcp-recheck-local 或 mcp-recheck-pair，只提供一次 recheck_ui_after_return。请按实际范围调用并核实 scope 与 check。不要将复查成功解释为曾经解锁、可重放操作或已取得控制权。
+
+## 沿用原连接观察解锁后的五秒
+
+在测试已暂停时，Rust 调用 `observe_ui_return(local, second).await`。Codex 使用[单独配置](../../docs/remote-desktop.md#等候解锁后沿用原连接复查)的 mcp-return-local 或 mcp-return-pair。两者都需要首组读数中有当前锁屏或连接期间看到的历史锁屏。初始就没有锁屏证据会停止。共用原连接和 120 秒期限，首个两端都未见锁屏的完整区间之后还需连续观察至少五秒。期间任何锁屏都终止检查，包括在最后一次采样才发现的历史锁屏。
+
+`ReturnReport.initial` 是首组完整读数。`waiting_history` 只覆盖进入五秒复查之前的完整观察。`checking_clear_window` 表示已进入复查，不能据此判断结果。检查 `outcome` 了解停止原因，成功也只提示本人核对原桌面、焦点和上一步效果。该调用消耗观察连接，不返回测试执行器。
 
 ## 在 Codex 中等候
 

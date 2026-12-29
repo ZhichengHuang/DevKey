@@ -9,9 +9,10 @@ mod recovery;
 mod restart;
 pub use observer::{Observer, Reason};
 pub use recovery::{
-    FollowEvent, LockHistory, MonitoredPhase, MonitoredReview, Signal, Signals, StepPhase,
-    StepReview, WaitError, WaitHistory, WaitReport, WatchEnd, follow_until_review,
-    recheck_after_return, wait_for_review, wait_for_review_report, watch_for_interruption,
+    FollowEvent, LockHistory, MonitoredPhase, MonitoredReview, ReturnReport, Signal, Signals,
+    StepPhase, StepReview, WaitError, WaitHistory, WaitReport, WatchEnd, follow_until_review,
+    observe_ui_return, recheck_after_return, wait_for_review, wait_for_review_report,
+    watch_for_interruption,
 };
 pub use restart::{OperatorReview, RestartError, ReviewPoint};
 

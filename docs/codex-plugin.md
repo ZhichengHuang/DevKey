@@ -2,7 +2,9 @@
 
 如果你希望在多个项目里按需调用 DevKey，可以把操作说明安装到当前 Codex 用户配置中。仅希望为一个项目添加说明时，可继续[合并项目示例](../devkey/codex/AGENTS.example.md)。使用 Mac 权限相关入口时，两种方式都要先[独立绑定 Mac 权限服务](codex.md#绑定本机授权服务)。项目原有的权限限制仍然有效。
 
-插件 0.37.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+插件 0.38.0 包含[清单](../integrations/codex/plugins/devkey/.codex-plugin/plugin.json)、八个技能的操作说明、[配对引导](../integrations/codex/plugins/devkey/skills/pair/agents/openai.yaml)和[单项申请的显式选择设置](../integrations/codex/plugins/devkey/skills/need/agents/openai.yaml)。它不附带可执行程序、钩子、MCP 配置、密钥或授权链接。安装不会注册 Mac 守护进程，不会代替手机决定。它参考 [ShipKey Agent 插件](https://github.com/chekusu/shipkey-agent-plugin)的本地市场形式，覆盖本机 DevKey 权限流程，以及已单独接入的 devkey_grants 的只读网关查询。插件不配置远程站点、云端 Codex 或 devkey_deploy。
+
+0.38.0 支持[沿用原连接等候解锁并复查](remote-desktop.md#等候解锁后沿用原连接复查)。需单独更新 Mac 工具包并选择 mcp-return-local 或 mcp-return-pair。插件不会打开屏幕共享或代替本人认证。
 
 0.37.0 的 `$devkey:approve-link` 在显示本机网关查找链接前，还会核对[任务与费用声明](grant-mcp.md#核对本机校验的任务与费用)。它不会在链接旁输出声明、发起申请或执行校验。
 
@@ -78,6 +80,7 @@
 | [只申请一项](../integrations/codex/plugins/devkey/skills/need/SKILL.md) | `$devkey:need 仅在项目 Demo 的预览模式下，为 Wi-Fi 上登记的 network.https 申请一次权限。理由是核对模拟 HTTPS 代理恢复。收到审批结果后停止，不执行。` |
 | [打包前检查](apple.md#其他项目打包前检查) | `$devkey:devkey 只调用 get_signing_keychain_status，检查预先指定的签名钥匙串，报告状态后停止。不要打包或签名。` |
 | [限时等候](apple.md#等待独立签名钥匙串解锁) | `$devkey:devkey 检查独立签名钥匙串。若已锁定，用 wait_for_signing_keychain 等我 120 秒。只报告结果，不执行签名。` |
+| [等候后连续复查](remote-desktop.md#等候解锁后沿用原连接复查) | `$devkey:devkey 两台 Mac 的输入、截图和录制已暂停。用 devkey_ui 在原连接等候两台 Mac 锁屏解除并连续复查。报告结果，不恢复测试。` |
 | [双机等候](remote-desktop.md#用-codex-同时等候两台-mac) | `$devkey:devkey 已暂停两台 Mac 的输入、截图和录制。只用已配置的 devkey_ui 同时等候两台 Mac，报告哪端见过锁屏和是否需要人工复核。不要恢复操作。` |
 | [桌面中断](remote-desktop.md#让-codex-等候解锁) | `$devkey:devkey 仅用已接入的 devkey_desktop 检查本机锁屏状态。如果明确锁屏，等待我解锁 120 秒，不恢复 UI 操作。` |
 | [执行和恢复](../integrations/codex/plugins/devkey/skills/devkey/SKILL.md) | `$devkey:devkey 在原连接检查刚才已获批的 Demo 预览任务。编号与我指定的一致后，只执行一次模拟 HTTPS 测试，完成后核实恢复。不新建申请。` |

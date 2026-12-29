@@ -1957,3 +1957,76 @@ async fn reviewed_restart_excludes_unfinished_actions_and_incomplete_reviews() {
     );
     expect_closed(run).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn continuous_return_requires_lock_evidence_and_a_full_clear_window() {
+    let report = observe_ui_return(host(&[FIRST]), Some(host(&[FIRST]))).await;
+    assert_eq!(report.outcome, Err(WaitError::NoInitialLock));
+    assert!(!report.checking_clear_window);
+    assert!(report.waiting_history.is_none());
+
+    let mut a = [OK; 24];
+    let mut b = [OK; 24];
+    a[0] = "firstLocked";
+    b[0] = FIRST;
+    let start = tokio::time::Instant::now();
+    let report = observe_ui_return(host(&a), Some(delayed(&b, 1250))).await;
+    assert_eq!(report.initial.unwrap().local, Signal::PreviouslyLocked);
+    assert!(report.waiting_history.unwrap().local.locked);
+    assert_eq!(report.outcome, Ok(()));
+    assert!(report.checking_clear_window);
+    assert!(start.elapsed() >= Duration::from_millis(6750));
+
+    // B stays locked while A briefly relocks. Only a joint clear interval
+    // starts the final check. Keep history separate from that result.
+    a[3] = "past";
+    b[..5].fill("sampledLocked");
+    b[0] = "firstLocked";
+    let start = tokio::time::Instant::now();
+    let report = observe_ui_return(host(&a), Some(host(&b))).await;
+    assert_eq!(report.outcome, Ok(()));
+    assert!(report.waiting_history.unwrap().local.relocked);
+    assert!(start.elapsed() >= Duration::from_millis(7500));
+}
+
+#[tokio::test(start_paused = true)]
+async fn continuous_return_rejects_a_relock_on_either_side_and_lost_coverage() {
+    for side in [Side::Local, Side::Second] {
+        for (tag, reason) in [
+            ("past", Reason::PreviouslyLocked),
+            ("sampledLocked", Reason::Locked),
+            ("gapLocked", Reason::CoverageLost),
+            ("end", Reason::Disconnected),
+        ] {
+            let mut samples = [OK; 25];
+            samples[0] = "firstLocked";
+            let a = host(&samples);
+            // Last sample of the five-second window.
+            samples[11] = tag;
+            let b = host(&samples);
+            let (local, second) = if side == Side::Local { (b, a) } else { (a, b) };
+            let report = observe_ui_return(local, Some(second)).await;
+            assert!(report.checking_clear_window);
+            assert_eq!(
+                report.outcome,
+                Err(WaitError::Observer(Stop { side, reason }))
+            );
+            assert!(!report.waiting_history.unwrap().local.relocked);
+        }
+    }
+    let report = observe_ui_return(host(&["firstLocked", "end"]), None).await;
+    assert!(!report.checking_clear_window);
+    assert!(matches!(report.outcome, Err(WaitError::Observer(_))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn continuous_return_does_not_reset_the_deadline_for_verification() {
+    let mut samples = ["sampledLocked"; 260];
+    samples[0] = "firstLocked";
+    samples[233..].fill(OK);
+    let start = tokio::time::Instant::now();
+    let report = observe_ui_return(host(&samples), None).await;
+    assert!(report.checking_clear_window);
+    assert_eq!(report.outcome, Err(WaitError::Timeout));
+    assert_eq!(start.elapsed(), Duration::from_secs(120));
+}

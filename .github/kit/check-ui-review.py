@@ -17,6 +17,7 @@ fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fix
 source = Path(__file__).with_name("check-ui-wait.py").read_text()
 wait = "wait_for_ui_review"
 recheck = "recheck_ui_after_return"
+continuous = "observe_ui_return"
 
 
 def helper(directory, case):
@@ -37,7 +38,8 @@ def pair_test():
                                  "integrations/ui-checkpoints/Cargo.toml", "--example",
                                  "devkey-ui-rehearse", "--", "--ignored", "--exact", test],
                                 env={**os.environ, "DEVKEY_UI_FIXTURE": str(root)}, timeout=65,
-                                check=True, text=True, stdout=subprocess.PIPE)
+                                text=True, stdout=subprocess.PIPE)
+        assert result.returncode == 0, result.stdout
         assert f"test {test} ... ok" in result.stdout
     print("Verified joint MCP wait, relock during peer startup, transient second lock, missing coverage and bad peer with two synthetic processes.")
 
@@ -51,7 +53,8 @@ def check(root, case, name=wait, shared=False):
     home.mkdir(mode=0o700)
     env = dict(HOME=str(root), PATH=os.environ["PATH"], CODEX_HOME=str(home),
                DEVKEY_WAIT_CANARY="private", NO_COLOR="1")
-    mode = "mcp-recheck-local" if name == recheck else "mcp-wait-local"
+    mode = {recheck: "mcp-recheck-local", wait: "mcp-wait-local",
+            continuous: "mcp-return-local"}[name]
     if shared:
         mode = "mcp-review-local"
     other = wait if name == recheck else recheck
@@ -146,6 +149,24 @@ tool_timeout_sec = 135
             if shared:
                 assert call(17, args, other)["isError"]
             data = json.loads(result["content"][0]["text"])
+            if name == continuous:
+                assert data["scope"] == "local" and data["check"] == "continuousReturn"
+                assert data["uiTested"] is False and data["resumeAllowed"] is False
+                if case == "fresh":
+                    assert data["event"] == "noInitialLock" and data["phase"] == "waiting"
+                    assert result["isError"] and "waiting" not in data
+                else:
+                    assert data["phase"] == "verifyClear"
+                    assert data["initial"] == dict(local="locked", second=None)
+                    assert data["waiting"] == dict(lockObserved=dict(local=True, second=None),
+                                                   relockObserved=dict(local=False, second=None))
+                    if case == "stable":
+                        assert not result.get("isError") and data["event"] == "reviewRequired"
+                    else:
+                        assert result["isError"] and data["event"] == "lockObserved"
+                        assert data["side"] == "local" and data["reason"] == "previouslyLocked"
+                assert call(12, args)["isError"]
+                return
             if name == recheck:
                 expected = dict(scope="local", check="afterReturn", uiTested=False, resumeAllowed=False)
                 if case == "fresh":
@@ -179,6 +200,12 @@ if not codex:
         check(root, "cancel")
     with fixture() as root:
         check(root, "cancel", recheck)
+    with fixture() as root:
+        check(root, "cancel", continuous)
+for case in ("fresh", "relock", "stable"):
+    with fixture() as root:
+        check(root, case, continuous)
+print("Verified continuous return and stop on relock via", "Codex" if codex else "stdio")
 for case in ("fresh", "late"):
     with fixture() as root:
         check(root, case, recheck)

@@ -50,6 +50,8 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 需要在本人复核后继续原测试计划时，可使用 [Rust 测试库的中断位置](integrations/ui-checkpoints/README.md#人工核对后从原计划继续)。先用 `./devkey-ui-rehearse restart-local` 或 `restart-pair` 在交互终端演练。新一轮会重新观察至少 5 秒，只有确认上一步已生效才跳过它。结果不明时保持暂停。
 
+从 iPhone 解锁开发机时，Codex 可[在原连接等候并连续复查 5 秒](docs/remote-desktop.md#等候解锁后沿用原连接复查)。复查期间任一端再次锁屏就停止，结果只供本人核实。
+
 暂停输入和录制后，可让 [Codex 一次等候两台 Mac](docs/remote-desktop.md#用-codex-同时等候两台-mac)。双机模式须预先核实专用连接。本人完成认证后，Codex 可报告哪端见过锁屏并提示复核原窗口，不能自动恢复测试。
 
 本人已解锁并断开手机远程控制时，可[复查是否再次锁屏](docs/remote-desktop.md#解锁后复查是否重锁)。在工具目录运行 `./devkey-ui-rehearse recheck-local` 或已配置的 `recheck-pair`，也可通过 Codex 插件 0.29.0 在[同一配置下选择等候或复查](docs/remote-desktop.md#固定配置下选择等候或复查)。会连续观察至少五秒，发现锁屏或断线就停止，不会操作桌面。

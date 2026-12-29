@@ -9,6 +9,9 @@ cargo fmt --manifest-path "$manifest" --check
 cargo test --locked --manifest-path "$manifest" --doc
 cargo test --locked --manifest-path "$manifest" --all-targets | tee "$log"
 for name in both_observers_are_checked_before_and_after_each_action \
+  continuous_return_requires_lock_evidence_and_a_full_clear_window \
+  continuous_return_rejects_a_relock_on_either_side_and_lost_coverage \
+  continuous_return_does_not_reset_the_deadline_for_verification \
   lock_between_steps_stops_before_creating_the_future \
   post_check_does_not_confirm_or_replay_the_last_action \
   reject_malformed_stale_and_contradictory_observations \
@@ -76,7 +79,7 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair step-local step-pair restart-local restart-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair restart-local restart-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-return-local mcp-return-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'guard-pair'
@@ -84,6 +87,7 @@ done
 "$demo" --help | grep -Fq 'watch-pair'
 "$demo" --help | grep -Fq 'follow-pair'
 "$demo" --help | grep -Fq 'mcp-wait-pair'
+"$demo" --help | grep -Fq 'mcp-return-pair'
 "$demo" --help | grep -Fq 'mcp-review-pair'
 python3 -I .github/kit/check-ui-review.py "$demo"
 python3 -I .github/kit/check-ui-restart.py "$demo"

@@ -389,6 +389,8 @@ enum Mode {
 async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (pair, mode) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
+        (Some("mcp-return-local"), None) => return ui_mcp::run(false, &[Review::Return]).await,
+        (Some("mcp-return-pair"), None) => return ui_mcp::run(true, &[Review::Return]).await,
         (Some("mcp-wait-local"), None) => return ui_mcp::run(false, &[Review::Wait]).await,
         (Some("mcp-wait-pair"), None) => return ui_mcp::run(true, &[Review::Wait]).await,
         (Some("mcp-recheck-local"), None) => return ui_mcp::run(false, &[Review::Recheck]).await,
@@ -432,6 +434,8 @@ async fn main() -> ExitCode {
 step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。不能自动继续。
 ./devkey-ui-rehearse restart-local  仅终端，人工核对后从相应步骤开启新一轮空操作
 ./devkey-ui-rehearse restart-pair   仅终端，双机复核后用新连接复查至少 5 秒，禁止重放
+./devkey-ui-rehearse mcp-return-local  Codex 本机等候锁屏解除后沿用原连接复查 5 秒
+./devkey-ui-rehearse mcp-return-pair   Codex 两台 Mac 共用 120 秒，复查时再锁屏立即中止
 ./devkey-ui-rehearse mcp-review-local  Codex 本机等候或复查，共用一次机会
 ./devkey-ui-rehearse mcp-review-pair   Codex 双机等候或复查，共用一次机会
 ./devkey-ui-rehearse mcp-wait-local  Codex 只读等候本机，每条连接限一次

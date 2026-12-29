@@ -334,6 +334,8 @@ Mac「接入设置 → 查看远程解锁方法」可在目标机打开共享设
 
 本人解锁并断开手机远程控制后，保持输入、截图和录制暂停。运行 `./devkey-ui-rehearse recheck-local`，需核实两台时使用已配置的 recheck-pair。连续观察至少五秒。参阅 source/docs/remote-desktop.md 的「解锁后复查是否重锁」。即使收到 reviewRequired 也要本人核对原会话和最近一步。
 
+Codex 可另选 mcp-return-local 或 mcp-return-pair。暂停输入、录制与截图后，仅调用一次 observe_ui_return，在等候本人解锁后沿用同一组连接复查 5 秒。复查时再锁屏就停止。按 source/docs/remote-desktop.md 的「等候解锁后沿用原连接复查」核对历史和结果，始终由本人核实原桌面。
+
 更新至插件 0.29.0 后，devkey_ui 可选用 mcp-review-local 或 mcp-review-pair。每条连接可等候或复查一次。双机首轮若在 noInitialLock 的 initial 中看到 previouslyLocked，说明建立观察时该机曾报告锁屏，保持暂停。参阅 source/docs/remote-desktop.md 中的「固定配置下选择等候或复查」。
 
 暂停输入和录制后，插件 0.28.0 可使用独立配置的 devkey_ui 一次等候本机或两台 Mac。工具包中的 devkey-ui-rehearse 支持 mcp-wait-local 和 mcp-wait-pair。双机需要已核实的专用连接。参阅 source/docs/remote-desktop.md 中的「用 Codex 同时等候两台 Mac」。任何结果都不自动恢复测试。

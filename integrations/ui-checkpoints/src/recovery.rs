@@ -281,18 +281,84 @@ pub(super) async fn rechecked_pair(
     local: Observer,
     second: Option<Observer>,
 ) -> Result<Pair, WatchEnd> {
-    const WINDOW: Duration = Duration::from_secs(5);
     let mut sampler = Sampler::new(local, second);
     // Monitor rejects lock signals immediately. Exclude both setup time
     // and the final round trip from the observed window.
     sampler.next(Purpose::Monitor).await?;
-    let first = sampler.last_end.monotonic;
-    loop {
-        let (begin, _) = sampler.next(Purpose::Monitor).await?;
-        if begin.monotonic.saturating_duration_since(first) >= WINDOW {
-            sampler.confirm_review()?;
-            return Ok(sampler.pair);
+    sampler.verify_clear_window().await?;
+    Ok(sampler.pair)
+}
+
+impl Sampler {
+    fn history(&self) -> WaitHistory {
+        WaitHistory {
+            local: self.pair.0.history,
+            second: self.pair.1.as_ref().map(|peer| peer.history),
         }
+    }
+
+    // Both callers enter only after a complete clear reading. Keep the
+    // original deadline, observers, coverage checks and last interval.
+    async fn verify_clear_window(&mut self) -> Result<(), WatchEnd> {
+        let first = self.last_end.monotonic;
+        loop {
+            let (begin, _) = self.next(Purpose::Monitor).await?;
+            if begin.monotonic.saturating_duration_since(first) >= Duration::from_secs(5) {
+                return self.confirm_review();
+            }
+        }
+    }
+}
+
+/// Read-only evidence from one continuous observation. No UI action can be
+/// resumed from this report. A startup lock may already be historical.
+#[derive(Debug)]
+#[must_use]
+pub struct ReturnReport {
+    /// None if the first joint reading failed.
+    pub initial: Option<Signals>,
+    /// Only complete joint readings through the waiting phase, excluding
+    /// the later verification window. A failed reading is never committed.
+    pub waiting_history: Option<WaitHistory>,
+    /// A complete clear interval was seen after the initial lock evidence.
+    /// This flag alone says nothing about the following five seconds.
+    pub checking_clear_window: bool,
+    pub outcome: Result<(), WaitError>,
+}
+
+/// Wait for an observed lock to clear, then require five more seconds
+/// without any lock on either original connection. Accept a lock already
+/// cleared during the initial join, but reject a completely clear start.
+/// A new lock during verification ends the check, never resets the window.
+/// Both phases share a single 120-second deadline. Only for paused tests.
+pub async fn observe_ui_return(local: Observer, second: Option<Observer>) -> ReturnReport {
+    let mut sampler = Sampler::new(local, second);
+    let mut initial = None;
+    let mut waiting_history = None;
+    let mut checking_clear_window = false;
+    let outcome = async {
+        let (_, signals) = sampler.next(Purpose::Wait).await?;
+        initial = Some(signals);
+        if signals.clear() {
+            return Err(WaitError::NoInitialLock);
+        }
+        waiting_history = Some(sampler.history());
+        loop {
+            let (_, signals) = sampler.next(Purpose::Wait).await?;
+            waiting_history = Some(sampler.history());
+            if signals.clear() {
+                break;
+            }
+        }
+        checking_clear_window = true;
+        sampler.verify_clear_window().await.map_err(WaitError::from)
+    }
+    .await;
+    ReturnReport {
+        initial,
+        waiting_history,
+        checking_clear_window,
+        outcome,
     }
 }
 
@@ -402,10 +468,7 @@ async fn wait_inner(
         }
         // A joined signal can stay the same across a complete relock.
         // Commit every round, not just those sent to the change callback.
-        *history = Some(WaitHistory {
-            local: sampler.pair.0.history,
-            second: sampler.pair.1.as_ref().map(|peer| peer.history),
-        });
+        *history = Some(sampler.history());
         if previous != Some(signals) {
             changed(signals);
             previous = Some(signals);

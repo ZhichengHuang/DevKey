@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Review {
     Wait,
+    Return,
     Recheck,
 }
 
@@ -15,6 +16,7 @@ impl Review {
     fn name(self) -> &'static str {
         match self {
             Self::Wait => "wait_for_ui_review",
+            Self::Return => "observe_ui_return",
             Self::Recheck => "recheck_ui_after_return",
         }
     }
@@ -42,6 +44,9 @@ fn tool(pair: bool, mode: Review, shared: bool) -> Value {
     let action = match mode {
         Review::Wait => format!(
             "wait once up to 120 seconds on {target}. Requires an initial lock. relockObserved means a lock, a clear interval and another lock on that same side."
+        ),
+        Review::Return => format!(
+            "observe {target} once for up to 120 seconds. Requires a lock observed at startup, even if it cleared during connection. After the first complete clear interval, any lock during a five-second check stops observation."
         ),
         Review::Recheck => format!(
             "check {target} once for at least five seconds. Only call after the owner has returned and disconnected remote control. Any lock ends the check. Results cover only new observations."
@@ -134,6 +139,35 @@ async fn review(local: Observer, second: Option<Observer>, mode: Review) -> Valu
         return response(report, status != 0);
     }
     let pair = second.is_some();
+    if mode == Review::Return {
+        let observed = devkey_ui_checkpoints::observe_ui_return(local, second).await;
+        let mut report = match observed.outcome {
+            Ok(()) => json!({"event":"reviewRequired","resumeAllowed":false,"uiTested":false}),
+            Err(WaitError::NoInitialLock) => {
+                json!({"event":"noInitialLock","resumeAllowed":false,"uiTested":false})
+            }
+            Err(WaitError::Observer(stop)) => super::stop_frame(super::WatchEnd::Observer(stop)).0,
+            Err(WaitError::Interrupted) => super::stop_frame(super::WatchEnd::Interrupted).0,
+            Err(WaitError::Timeout) => super::stop_frame(super::WatchEnd::Timeout).0,
+        };
+        report["scope"] = json!(scope(pair));
+        report["check"] = json!("continuousReturn");
+        report["phase"] = json!(if observed.checking_clear_window {
+            "verifyClear"
+        } else {
+            "waiting"
+        });
+        if let Some(initial) = observed.initial {
+            report["initial"] = json!(initial);
+        }
+        if let Some(history) = observed.waiting_history {
+            report["waiting"] = json!({
+                "lockObserved": {"local":history.local.locked,"second":history.second.map(|h| h.locked)},
+                "relockObserved": {"local":history.local.relocked,"second":history.second.map(|h| h.relocked)}
+            });
+        }
+        return response(report, observed.outcome.is_err());
+    }
     let wait = wait_for_review_report(local, second, |_| {}).await;
     let (mut report, _) = super::wait_frame(&wait);
     report["scope"] = json!(scope(pair));
@@ -255,6 +289,9 @@ async fn serve(
                     }
                     None => failure(match mode {
                         Review::Wait => "This wait was already used. Keep automation paused.",
+                        Review::Return => {
+                            "This observation was already used. Keep automation paused."
+                        }
                         Review::Recheck => "This recheck was already used. Keep automation paused.",
                     }),
                     Some(open) => match open(pair) {
@@ -299,6 +336,9 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
         (Review::Wait, "clear", "clear", "noInitialLock"),
         (Review::Wait, "stable", "slow", "noInitialLock"),
         (Review::Wait, "slow", "stable", "noInitialLock"),
+        (Review::Return, "slow", "stable", "reviewRequired"),
+        (Review::Return, "fresh", "relock", "lockObserved"),
+        (Review::Return, "stable", "lost", "observerFailed"),
         (Review::Recheck, "fresh", "fresh", "reviewRequired"),
         (Review::Recheck, "fresh", "stable", "lockObserved"),
         (Review::Recheck, "fresh", "late", "lockObserved"),
@@ -309,8 +349,12 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
         let mut lines = BufReader::new(reader).lines();
         let (read, write) = tokio::io::split(server);
         let helper = |case: &str| Observer::local(&root.join(case).join("devkey-lock-check"));
-        let modes = [Review::Wait, Review::Recheck];
-        let server = serve(true, &modes, BufReader::new(read), write, |pair| {
+        let modes: &[Review] = if mode == Review::Return {
+            &[Review::Return]
+        } else {
+            &[Review::Wait, Review::Recheck]
+        };
+        let server = serve(true, modes, BufReader::new(read), write, |pair| {
             assert!(pair);
             Ok((helper(a)?, Some(helper(b)?)))
         });
@@ -334,7 +378,43 @@ async fn pair_review_uses_both_original_pipes_or_stops() {
             assert_eq!(data["resumeAllowed"], false);
             assert_eq!(data["uiTested"], false);
             assert_eq!(result["isError"], expected != "reviewRequired");
-            if mode == Review::Recheck {
+            if mode == Review::Return {
+                assert_eq!(data["check"], "continuousReturn");
+                assert_eq!(
+                    data["phase"],
+                    if b == "lost" {
+                        "waiting"
+                    } else {
+                        "verifyClear"
+                    }
+                );
+                match b {
+                    "stable" => {
+                        assert_eq!(
+                            data["initial"],
+                            json!({"local":"noLockSignal","second":"previouslyLocked"})
+                        );
+                        // The slow fixture has a clear initial read but
+                        // a short lock in its very next sampled interval.
+                        assert_eq!(
+                            data["waiting"]["lockObserved"],
+                            json!({"local":true,"second":true})
+                        );
+                    }
+                    "relock" | "lost" => {
+                        assert_eq!(data["side"], "second");
+                        assert_eq!(
+                            data["reason"],
+                            if b == "lost" {
+                                "coverageLost"
+                            } else {
+                                "previouslyLocked"
+                            }
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+            } else if mode == Review::Recheck {
                 assert_eq!(data["check"], "afterReturn");
                 assert!(data.get("initial").is_none());
                 if b != "fresh" {
