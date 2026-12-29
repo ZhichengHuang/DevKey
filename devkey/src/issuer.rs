@@ -270,7 +270,17 @@ impl<H: Handler> Manager<H> {
                 ensure!(policy.providers.contains(provider), "unknown provider");
                 let resource = grant::resource(&policy.environment, provider, &policy.host)
                     .context("invalid policy")?;
-                return self.propose(session, OPERATION, resource, reason, None, None, at);
+                return self.propose(
+                    session,
+                    Proposal {
+                        operation: OPERATION,
+                        resource,
+                        reason,
+                        network_target: None,
+                        details: None,
+                    },
+                    at,
+                );
             }
             Command::Finish {} => {
                 self.finish(session);

@@ -12,6 +12,14 @@ pub(super) fn take_details(args: &mut Value) -> Result<Option<Details>> {
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| anyhow::anyhow!("invalid title"))?;
+    // Serde accepts positional arrays for structs, and explicit null for
+    // Option. Neither is a valid declaration under the two MCP schemas.
+    if let Some(spend) = fields.get("spend") {
+        ensure!(
+            spend.is_object() && spend.get("estimateUsd").is_none_or(Value::is_number),
+            "invalid spend"
+        );
+    }
     let spend = fields
         .remove("spend")
         .map(serde_json::from_value)
@@ -54,6 +62,17 @@ impl Ticket {
 }
 
 impl Grant {
+    pub(super) fn append_declaration(&self, reply: &mut Value) {
+        if let Some(details) = &self.scope.details {
+            if let Some(title) = &details.title {
+                reply["title"] = json!(title);
+            }
+            if let Some(spend) = &details.spend {
+                reply["spend"] = json!(spend);
+            }
+        }
+    }
+
     fn ticket_reply(&self) -> Result<Value> {
         let ticket = &self.ticket.as_ref().context("no ticket")?.current;
         let capability = if self.scope.operation == models::OPERATION {
@@ -79,14 +98,7 @@ impl Grant {
             "approvalLink":null,"checkCode":self.check_code,"decisionDeadline":self.scope.deadline,
             "remaining":self.remaining,"until":self.until
         });
-        if let Some(details) = &self.scope.details {
-            if let Some(title) = &details.title {
-                reply["title"] = json!(title);
-            }
-            if let Some(spend) = &details.spend {
-                reply["spend"] = json!(spend);
-            }
-        }
+        self.append_declaration(&mut reply);
         Ok(reply)
     }
 }

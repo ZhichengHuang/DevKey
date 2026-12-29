@@ -303,6 +303,34 @@ mod tests {
         assert!(current.text.contains("不强制限额") && current.text.contains("demo"));
     }
 
+    #[test]
+    fn grant_card_shows_declarations_only_for_local_verification() {
+        use devkey_protocol::grant;
+        let mut snap = snapshot();
+        let mut s = fixture();
+        s.operation = grant::OPERATION.into();
+        s.details = Some(
+            serde_json::from_value(json!({"title":"测试签发", "spend":{"limitUsd":0}})).unwrap(),
+        );
+        for (resource, allowed) in [
+            (
+                grant::verification("demo", "openai", "gateway.example.com").unwrap(),
+                true,
+            ),
+            (
+                grant::resource("demo", "openai", "gateway.example.com").unwrap(),
+                false,
+            ),
+        ] {
+            s.resource = resource;
+            snap["grants"][0] = json!({"scope":s,"checkCode":s.check_code(),"state":"waiting"});
+            let card = Card::grant(false, &snap, &snap["grants"][0], "本机网关".into());
+            assert_eq!(card.target.is_some(), allowed);
+            assert_eq!(card.text.contains("测试签发"), allowed);
+            assert_eq!(card.text.contains("USD 0.00"), allowed);
+        }
+    }
+
     fn receipt() -> Value {
         let s = fixture();
         json!({"id":s.id,"state":"revoked","checkCode":s.check_code(),"preview":true,"replayed":false,

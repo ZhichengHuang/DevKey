@@ -342,7 +342,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 - 标题最多 80 个 Unicode 字符，无首尾空白、换行或方向控制符。费用声明必须提供 limitUsd，可附 estimateUsd。单位为美元，范围为 0 到 100 万，最多两位小数，预计值不能超过申报上限。没有声明时不推断为免费。
 - services 可省略，按空列表处理。最多 20 个不同名称，每个符合 `^[a-z0-9][a-z0-9-]{0,40}$`。不支持的格式会被拒绝。服务中所有保留申请共用 8 KiB 声明空间，按 JSON 编码后的大小计算。空间不足会拒绝新声明。
 - 在申请结果、wait_for_approval 和 add_reason 回执核对 title 和 spend。在 mac_current_task 核对 grant.scope.details。手机会将声明和实际操作分开显示，并把标题、金额和服务顺序一起签入决定。修改理由不能改变声明。金额有误时，先核实并结束原申请，再由本人决定是否重新申请。
-- 无声明时保留原申请签名格式。此处只支持本机单项申请，不能在 `request_grant`、云端授权或原生 `mac_request` 上混用这些参数。
+- 无声明时保留原申请签名格式。本机测试网关的 [devkey_grants.request_grant](grant-mcp.md#核对本机校验的任务与费用) 也支持这两项声明。云端 devkey_cloud.request_grant 和原生 mac_request 不接受这两个参数。
 
 ### 票据与申请编号
 

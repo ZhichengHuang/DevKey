@@ -219,3 +219,72 @@ fn retained_history_declaration_does_not_capture_cancelled_signatures() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn grant_declaration_is_reviewed_offline_then_verified_against_the_same_receipt() -> Result<()> {
+    let manager = preview_manager(MAC)?.with_gateway(serde_json::from_str(include_str!(
+        "../../../../../devkey/macos/gateway.example.json"
+    ))?)?;
+    let (server, route) = mock_transport(manager, 7, Duration::ZERO, (0, Duration::ZERO), |_| {
+        ((None, json!(null)), json!(null))
+    })?;
+    let (mut app, wire) = start_screen(
+        nsh_engine::Root::of::<WaitingApp>(),
+        [("POST https://watch.example.org/devkey/v2".into(), route)],
+    )?;
+    let site = grant::verification("demo", "anthropic", "gateway.example.com").unwrap();
+    let session = random();
+    let call = |name: &str, args| {
+        server
+            .lock()
+            .unwrap()
+            .0
+            .grant_tool(&session, &site, name, &args, now())
+    };
+    let guard = call("get_status", json!({}))?;
+    let task = call(
+        "request_grant",
+        json!({"requestGuard":guard["requestGuard"],"why":REASON,
+        "title":"校验构建环境","spend":{"limitUsd":8,"estimateUsd":0.29,"services":["fal","runpod"]}}),
+    )?;
+    let ticket = json!({"ticket":task["ticket"]});
+    let id = task["requestId"].as_str().unwrap();
+    let code = task["checkCode"].as_str().unwrap();
+    app.press("连接设置").unwrap();
+    app.press(ON).unwrap();
+    app.wait_for(OFF).unwrap();
+    app.press("收起").unwrap();
+    app.press("刷新申请").unwrap();
+    let approve = "允许本机校验一次 · 60 秒内";
+    app.wait_for(approve).unwrap();
+    let entry: Entry =
+        serde_json::from_value(server.lock().unwrap().0.snapshot()["grants"][0].clone())?;
+    app.wait_for(&describe(&entry)).unwrap();
+    assert!(describe(&entry).contains("服务 anthropic · 环境 demo"));
+    assert!(describe(&entry).contains("申报服务 · fal、runpod"));
+    hidden(&app, &["签发测试令牌", "允许续期", "dk1-", "sk1."]);
+    app.press(approve).unwrap();
+    app.wait_for("最近决定 · 1").unwrap();
+    assert_eq!(
+        call("wait_for_approval", ticket.clone())?["state"],
+        "approved"
+    );
+    app.press("最近决定 · 1").unwrap();
+    app.press(&format!("查看声明 · {code} · 允许本机校验一次\n申请 {id}"))
+        .unwrap();
+    app.wait_for(&declaration("校验构建环境")).unwrap();
+    hidden(&app, &[REASON, "dk1-", "sk1."]);
+    assert_eq!(wire.requests().len(), 2);
+    let verified = call("verify_grant", ticket.clone())?;
+    assert_eq!(verified["verifiedAndRetired"], true);
+    assert_eq!(verified["profile"], "anthropic");
+    app.press(&format!(
+        "核实 · {code} · 允许本机校验一次\ngateway.grant\n申请 {id}"
+    ))
+    .unwrap();
+    app.wait_for(&format!("Mac 已收到「允许本机校验一次」 · 核对码 {code}\n申请 {id}\n授权状态 · 本机校验通过，令牌已注销\n执行结果请在 Mac 核实。")).unwrap();
+    hidden(&app, &["校验构建环境", "dk1-", "sk1."]);
+    assert_eq!(wire.requests().len(), 3);
+    call("finish_grant", ticket)?;
+    Ok(())
+}

@@ -351,13 +351,16 @@ fn codex_discovers_and_calls_devkey() {
                 false,
             );
             let why = "verify the selected test service";
-            let pending = tool(
-                7,
-                "request_grant",
-                json!({"why":why,"profile":"anthropic","requestGuard":guard}),
-                true,
-            );
+            let request = json!({"why":why,"profile":"anthropic","requestGuard":guard,
+                "title":"Private issuer verification","spend":{"limitUsd":1.25,"estimateUsd":0.09,"services":["demo"]}});
+            let pending = tool(7, "request_grant", request.clone(), true);
             assert_eq!(pending["profile"], "anthropic");
+            assert_eq!(pending["title"], request["title"]);
+            assert_eq!(pending["spend"], request["spend"]);
+            let mut changed = request.clone();
+            changed["spend"]["limitUsd"] = json!(2);
+            tool(31, "request_grant", changed, false);
+            assert_eq!(tool(32, "get_status", json!({}), true)["grant"], pending);
             tool(
                 8,
                 "request_grant",
@@ -375,6 +378,16 @@ fn codex_discovers_and_calls_devkey() {
             );
             let lookup = tool(11, "get_status", query.clone(), true);
             assert_ne!(first["review"]["url"], lookup["review"]["url"]);
+            assert_eq!(updated["title"], pending["title"]);
+            assert_eq!(updated["spend"], pending["spend"]);
+            for private in [
+                "Private issuer verification",
+                "limitUsd",
+                "estimateUsd",
+                "dk1-",
+            ] {
+                assert!(!lookup.to_string().contains(private));
+            }
             let nonce = format!("{}:{}", devkey::now(), devkey::random());
             let inbox = post(&signed(
                 &reader,
@@ -385,6 +398,10 @@ fn codex_discovers_and_calls_devkey() {
             let scope: devkey::Scope =
                 serde_json::from_value(inbox["grants"][0]["scope"].clone()).unwrap();
             assert_eq!(scope.id, updated["requestId"]);
+            assert_eq!(
+                inbox["grants"][0]["scope"]["details"],
+                json!({"title":request["title"],"spend":request["spend"]})
+            );
             assert_eq!(
                 scope.resource,
                 "verify|demo|anthropic|gateway.example.com|once"
@@ -411,13 +428,19 @@ fn codex_discovers_and_calls_devkey() {
             );
             let verified = tool(14, "verify_grant", ticket.clone(), true);
             assert_eq!(verified["profile"], "anthropic");
+            assert_eq!(verified["spend"], request["spend"]);
+            assert_eq!(verified["title"], request["title"]);
             assert_eq!(verified["verifiedAndRetired"], true);
             assert_eq!(tool(15, "finish_grant", ticket, true)["finished"], true);
             let log = fs::read_to_string(service.join("audit.jsonl")).unwrap();
+            assert!(!log.contains("Private issuer verification") && !log.contains("limitUsd"));
             assert_eq!(log.matches("gateway_issued").count(), 2);
             assert_eq!(log.matches("gateway_verified_retired").count(), 2);
             assert!(
                 !log.contains("devkey-pair:") && !log.contains("dk1-") && !log.contains("sk1.")
+            );
+            println!(
+                "Codex grant declaration: matched signed scope and receipts, private link and audit excluded the declaration."
             );
             println!(
                 "Codex grant profiles: selected second profile, matched revised iPhone link and retired one test token."

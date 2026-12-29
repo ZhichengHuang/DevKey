@@ -28,9 +28,13 @@ pub fn valid_reason(reason: &str) -> bool {
 
 impl Scope {
     pub fn valid_details(&self) -> bool {
-        self.details
-            .as_ref()
-            .is_none_or(|d| self.operation != grant::OPERATION && d.valid())
+        // Only verification-only MCP grants can carry a declaration.
+        // Private-pipe issuance and renewal keep their original scope.
+        self.details.as_ref().is_none_or(|d| {
+            d.valid()
+                && (self.operation != grant::OPERATION
+                    || grant::parse_verification(&self.resource).is_some())
+        })
     }
 
     /// A display hint shared by the requester and reviewer. This reserved

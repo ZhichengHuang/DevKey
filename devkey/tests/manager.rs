@@ -2150,6 +2150,8 @@ mod tickets {
             json!({}),
             json!({"limitUsd":-1}),
             json!({"limitUsd":0.001}),
+            json!([1, 0.5, ["api"]]),
+            json!({"limitUsd":1,"estimateUsd":null}),
             json!({"limitUsd":1000000.01}),
             json!({"limitUsd":1,"estimateUsd":1.01}),
             json!({"limitUsd":"5"}),
@@ -2517,6 +2519,103 @@ fn grant_guards_expire_on_sleep_disconnect_and_failed_audit() {
             assert_ne!(status["requestGuard"].as_str().unwrap(), guard);
         }
     }
+}
+
+#[test]
+fn grant_declaration_binds_the_signed_verification_and_cannot_change_the_profile() {
+    let mut m = grant_manager(Fake::default());
+    let t = now();
+    let guard = grant_guard(&mut m, "agent", &json!(VERIFY_TARGET), t);
+    let base = json!({"requestGuard":guard,"why":"check test pool"});
+    let mut ask = base.clone();
+    ask["title"] = json!("测试签发器");
+    ask["spend"] = json!({"limitUsd":2.5,"estimateUsd":0.09,"services":["anthropic","demo"]});
+    let submit = |m: &mut Manager<Fake>, req: &serde_json::Value| {
+        m.grant_tool("agent", VERIFY_TARGET, "request_grant", req, t)
+    };
+    for (field, value) in [
+        ("title", json!("unsafe\nlabel")),
+        ("title", json!(null)),
+        ("spend", json!({"limitUsd":2,"estimateUsd":2.01})),
+        ("spend", json!({"limitUsd":2,"estimateUsd":null})),
+        ("spend", json!([0, 0, []])),
+        ("spend", json!({"limitUsd":2,"services":["demo","demo"]})),
+        ("spend", json!({"limitUsd":0.001})),
+        ("spend", json!(null)),
+        ("profile", json!("anthropic")),
+        ("details", json!({"title":"other"})),
+    ] {
+        let mut bad = ask.clone();
+        bad[field] = value;
+        assert!(submit(&mut m, &bad).is_err());
+    }
+    assert_eq!(m.snapshot()["grants"], json!([]));
+    let pending = submit(&mut m, &ask).unwrap();
+    let original = current_scope(&m);
+    assert_eq!(original.resource, VERIFY_TARGET);
+    assert_eq!(pending["profile"], "openai");
+    assert_eq!(pending["title"], ask["title"]);
+    assert_eq!(pending["spend"], ask["spend"]);
+    assert!(original.valid_details());
+    assert!(submit(&mut m, &base).is_err());
+    let mut edited = ask.clone();
+    edited["spend"]["estimateUsd"] = json!(0.10);
+    assert!(submit(&mut m, &edited).is_err());
+    assert_eq!(submit(&mut m, &ask).unwrap(), pending);
+    let private = m
+        .grant_tool(
+            "agent",
+            VERIFY_TARGET,
+            "get_status",
+            &json!({"reviewId":original.id}),
+            t,
+        )
+        .unwrap()
+        .to_string();
+    for secret in ["测试签发器", "anthropic", "limitUsd", "dk1-"] {
+        assert!(!private.contains(secret));
+    }
+    let edit = json!({"ticket":pending["ticket"],"why":"review test issuer"});
+    let mut injected = edit.clone();
+    injected["title"] = ask["title"].clone();
+    assert!(
+        m.grant_tool("agent", VERIFY_TARGET, "add_reason", &injected, t)
+            .is_err()
+    );
+    let revised = m
+        .grant_tool("agent", VERIFY_TARGET, "add_reason", &edit, t)
+        .unwrap();
+    let current = current_scope(&m);
+    assert_eq!(current.details, original.details);
+    assert_eq!(current.deadline, original.deadline);
+    assert_ne!(pending["checkCode"], revised["checkCode"]);
+    assert!(m.phone(sign(&original, "verify-grant"), t).is_err());
+    for change in [
+        None,
+        Some(json!({"title":"测试签发器"})),
+        Some(json!({"title":"测试签发器","spend":edited["spend"]})),
+        Some(
+            json!({"title":"测试签发器","spend":{"limitUsd":2.5,"estimateUsd":0.09,"services":["demo","anthropic"]}}),
+        ),
+    ] {
+        let mut other = current.clone();
+        other.details = change.map(|c| serde_json::from_value(c).unwrap());
+        assert_ne!(other.check_code(), current.check_code());
+        assert!(m.phone(sign(&other, "verify-grant"), t).is_err());
+    }
+    m.phone(sign(&current, "verify-grant"), t).unwrap();
+    let ticket = json!({"ticket":revised["ticket"]});
+    let done = m
+        .grant_tool("agent", VERIFY_TARGET, "verify_grant", &ticket, t)
+        .unwrap();
+    assert_eq!(done["verifiedAndRetired"], true);
+    assert_eq!(done["profile"], "openai");
+    assert_eq!(done["title"], ask["title"]);
+    assert_eq!(done["spend"], ask["spend"]);
+    assert!(!done.to_string().contains("sk1."));
+    assert!(submit(&mut m, &edited).is_err());
+    assert!(submit(&mut m, &base).is_err());
+    assert_eq!(submit(&mut m, &ask).unwrap(), done);
 }
 
 #[test]

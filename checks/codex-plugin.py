@@ -86,6 +86,11 @@ def inspect(home, env, installed, bound, *, multiple=False):
             assert schema["properties"]["profile"]["enum"] == gateway["profiles"]
             assert schema["required"] == (["why", "profile"] if multiple else ["why"]) + ["requestGuard"]
             assert schema["properties"]["requestGuard"]["maxLength"] == 36
+            local, = (s for s in servers if s["name"] == "devkey")
+            capability = local["tools"]["request_capability"]["inputSchema"]
+            for field in ("title", "spend"):
+                assert schema["properties"][field] == capability["properties"][field]
+                assert field not in grants["tools"]["add_reason"]["inputSchema"]["properties"]
             idle = call("get_status", 22, server="devkey_grants")
             assert idle["grant"] is None and len(idle["requestGuard"]) == 36
             assert idle == call("get_status", 23, server="devkey_grants")

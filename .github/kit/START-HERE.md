@@ -184,6 +184,8 @@ Codex CLI 自动化使用模拟手机审批和模拟 HTTPS 代理。Codex round 
 
 要在同一环境和受众下按任务选一个服务，可改用 source/devkey/codex/grant-profiles.example.toml。核对 get_deployment 的 profiles 后，按本人选择显式指定 profile。若需要在手机上查找待批申请，可在原 devkey_grants 连接用完整 requestId 作为 get_status 的 reviewId，只复制返回的 review.url。请勿分享票据。更正理由后需重新取得链接。
 
+若本人要求在本机网关校验附带任务标题或费用，按 source/docs/grant-mcp.md 在首次 request_grant 中提供 title 或 spend。核对手机上实际服务与申报的服务列表。声明不改变校验对象，也不强制执行费用限制。插件 0.37.0 查找待批链接时会复核原声明。此扩展不适用于云端模型列表。
+
 上方 Codex 联调命令用临时密钥模拟手机，相应成功日志包含 Codex request_grant、Codex grant guard 和 Codex grant profiles。真机需要重新签名并安装新版手机应用。旧手机无法批准这种申请，不要改用私有管道的「签发测试令牌」或「允许续期」。
 
 ## 可选的 ShipKey 部署审批查询

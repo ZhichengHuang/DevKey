@@ -1,7 +1,7 @@
 //! The preview MCP session can ask for exactly one configured test grant.
 //! No token, key, arbitrary collection command or renewal crosses this API.
 use super::*;
-use crate::tickets::Ticket;
+use crate::tickets::{Ticket, take_details};
 
 impl Grant {
     fn grant_view(&self) -> Result<Value> {
@@ -15,7 +15,7 @@ impl Grant {
             "verified" => "verified",
             _ => "lapsed",
         };
-        Ok(json!({
+        let mut reply = json!({
             "state":state,"taskState":self.state,"scope":"localTestGrant","pool":"test",
             "ticket":ticket.value(),"requestId":self.scope.id,"checkCode":self.check_code,
             "why":self.scope.reason,"reasonRevision":self.reason_revision,
@@ -23,7 +23,9 @@ impl Grant {
             "project":self.scope.project,"approvalLink":null,
             "decisionDeadline":self.scope.deadline,"until":self.until,
             "verifiedAndRetired":self.state=="verified"
-        }))
+        });
+        self.append_declaration(&mut reply);
+        Ok(reply)
     }
 }
 
@@ -166,7 +168,9 @@ impl<H: Handler> Manager<H> {
                 return Ok(view);
             }
             "request_grant" => {
-                fields(args, &["why", "requestGuard"], &["profile", "env"])?;
+                let mut args = args.clone();
+                let details = take_details(&mut args)?;
+                fields(&args, &["why", "requestGuard"], &["profile", "env"])?;
                 ensure!(ready, "test grant unavailable");
                 ensure!(
                     self.grant_guards
@@ -194,7 +198,9 @@ impl<H: Handler> Manager<H> {
                 if let Some(g) = current {
                     // Even terminal decisions remain sticky until explicitly finished.
                     ensure!(
-                        g.scope.resource == resource && g.submitted_reason(why),
+                        g.scope.resource == resource
+                            && g.scope.details == details
+                            && g.submitted_reason(why),
                         "finish existing grant first"
                     );
                     return g.grant_view();
@@ -202,7 +208,17 @@ impl<H: Handler> Manager<H> {
                 // Commit the guard to this grant under the manager lock. An
                 // audit/preflight error must not leave a replayable proposal.
                 let result = self
-                    .propose(session, OPERATION, resource.into(), why, None, None, at)
+                    .propose(
+                        session,
+                        Proposal {
+                            operation: OPERATION,
+                            resource: resource.into(),
+                            reason: why,
+                            network_target: None,
+                            details,
+                        },
+                        at,
+                    )
                     .inspect_err(|_| {
                         self.grant_guards.remove(session);
                     })?;

@@ -384,7 +384,8 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
         &other,
         &profiles,
         "request_grant",
-        &json!({"profile":"anthropic","why":"核验另一项本机服务","requestGuard":idle["requestGuard"]}),
+        &json!({"profile":"anthropic","why":"核验另一项本机服务","requestGuard":idle["requestGuard"],
+            "title":"验证开发环境","spend":{"limitUsd":1.25,"estimateUsd":0.25,"services":["demo"]}}),
         at,
     )?;
     let lookup = |manager: &mut Manager<Preview>| -> Result<ReviewLink> {
@@ -415,6 +416,32 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     assert_eq!(entry.scope.check_code(), revised["checkCode"]);
     let details = describe(&entry);
     assert!(details.contains("anthropic") && !details.contains("openai"));
+    assert_eq!(revised["title"], "验证开发环境");
+    assert_eq!(revised["spend"], pending["spend"]);
+    for term in [
+        "任务 · 验证开发环境",
+        "USD 1.25",
+        "USD 0.25",
+        "不强制限额",
+        "申报服务 · demo",
+        "不会访问外部服务",
+    ] {
+        assert!(details.contains(term), "{term}");
+    }
+    let mut changed = entry.clone();
+    changed.scope.details = None;
+    assert!(
+        request(&mac, Some(&changed), grant::VERIFY, at, |_, _| panic!(
+            "stale code"
+        ))
+        .is_err()
+    );
+    changed.reported_code = Some(changed.scope.check_code());
+    assert!(
+        manager
+            .phone(request(&mac, Some(&changed), grant::VERIFY, at, sign)?, at)
+            .is_err()
+    );
     assert!(entry.offers(grant::VERIFY) && !entry.offers("issue") && !entry.offers("renewable"));
     manager.phone(request(&mac, Some(&entry), grant::VERIFY, at, sign)?, at)?;
     let ticket = json!({"ticket":revised["ticket"]});
@@ -442,7 +469,18 @@ fn phone_distinguishes_gateway_tokens_from_mac_commands() -> Result<()> {
     assert!(
         text.contains("openai") && text.contains("demo") && text.contains("gateway.example.com")
     );
+    // The same declaration cannot decorate a private-pipe issue or renewal.
+    let mut forged = e.clone();
+    forged.scope.details = entry.scope.details.clone();
+    assert!(forged.scope.details.is_some());
+    forged.reported_code = Some(forged.scope.check_code());
     for action in ["issue", "renewable", "deny", PAUSE_ENVIRONMENT] {
+        assert!(
+            request(&mac, Some(&forged), action, at, |_, _| panic!(
+                "unexpected signature"
+            ))
+            .is_err()
+        );
         assert!(e.offers(action));
     }
     for action in ["session", "once", "revoke", grant::VERIFY] {
@@ -714,11 +752,17 @@ pub(super) mod reader {
         assert!(if decision {
             input.starts_with(b"devkey.alerts.v1\n")
                 || input.starts_with(b"devkey.lock-alert.v1\n")
-                || ["deny", "once", "revoke", devkey_protocol::NETWORK_ROUNDS]
-                    .iter()
-                    .any(|action| {
-                        action_message.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes())
-                    })
+                || [
+                    "deny",
+                    "once",
+                    "revoke",
+                    grant::VERIFY,
+                    devkey_protocol::NETWORK_ROUNDS,
+                ]
+                .iter()
+                .any(|action| {
+                    action_message.starts_with(format!("devkey.mac.v1\n{action}\n").as_bytes())
+                })
         } else {
             input.starts_with(b"devkey.inbox.v1\n")
                 || input.starts_with(b"devkey.receipt.v1\n")
@@ -828,14 +872,7 @@ pub(super) mod reader {
         })
     }
 
-    fn mock_mac_with_sensors(
-        id: &str,
-        seed: u8,
-        controller: Option<devkey::network::Controller>,
-        delay: Duration,
-        delayed_read: (usize, Duration),
-        hints: impl Fn(usize) -> (MockSample, serde_json::Value) + Send + Sync + 'static,
-    ) -> Result<(Server, StubRoute)> {
+    fn preview_manager(id: &str) -> Result<Manager<Preview>> {
         let public = |n| {
             B64.encode(
                 SigningKey::from_slice(&[n; 32])
@@ -845,7 +882,7 @@ pub(super) mod reader {
                     .as_bytes(),
             )
         };
-        let manager = Manager::new(
+        Manager::new(
             Config {
                 mac: id.into(),
                 uid: 501,
@@ -856,12 +893,33 @@ pub(super) mod reader {
             },
             Preview,
             false,
-        )?;
+        )
+    }
+
+    fn mock_mac_with_sensors(
+        id: &str,
+        seed: u8,
+        controller: Option<devkey::network::Controller>,
+        delay: Duration,
+        delayed_read: (usize, Duration),
+        hints: impl Fn(usize) -> (MockSample, serde_json::Value) + Send + Sync + 'static,
+    ) -> Result<(Server, StubRoute)> {
+        let manager = preview_manager(id)?;
         let manager = if let Some(controller) = controller {
             manager.with_network(controller)
         } else {
             manager
         };
+        mock_transport(manager, seed, delay, delayed_read, hints)
+    }
+
+    fn mock_transport(
+        manager: Manager<Preview>,
+        seed: u8,
+        delay: Duration,
+        delayed_read: (usize, Duration),
+        hints: impl Fn(usize) -> (MockSample, serde_json::Value) + Send + Sync + 'static,
+    ) -> Result<(Server, StubRoute)> {
         let server = Arc::new(Mutex::new((manager, Vec::<String>::new())));
         let state = server.clone();
         let identity = wire::Identity::load(&[seed; 32])?;
@@ -888,6 +946,7 @@ pub(super) mod reader {
                     | "deny"
                     | "once"
                     | "revoke"
+                    | grant::VERIFY
                     | receipt::QUERY
                     | receipt::RESTART_QUERY
                     | receipt::BASELINE_QUERY

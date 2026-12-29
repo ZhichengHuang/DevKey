@@ -26,7 +26,7 @@ tool_timeout_sec = 60
 
 1. 本人要求新校验时，在原连接调用 `get_status({})`。仅当 grant 为空且服务可用时读取 requestGuard。该标识自生成起最多 120 秒有效，截止时间为 requestGuardDeadline（Unix 秒）。重复查询不会延长时间。
 2. 在截止前把标识原样填入下文示例的占位符。它只能创建一项申请，不能授权或签发。提交成功后按新申请的 decisionDeadline 等待手机决定。不要转发标识或完整状态。
-3. 回复不确定时只查原连接的状态。已有申请期间，相同标识、目标和已提交理由只返回已有结果。结束、断开或休眠后旧标识无法发起另一项申请。即使查到新的标识也不要自动补发，等本人明确要求新的校验。
+3. 回复不确定时只查原连接的状态。已有申请期间，相同标识、目标、声明和已提交理由只返回已有结果。结束、断开或休眠后旧标识无法发起另一项申请。即使查到新的标识也不要自动补发，等本人明确要求新的校验。
 
 ## 从多个测试服务中选一个
 
@@ -43,11 +43,30 @@ args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.
 
 以上名字只用于本机测试令牌的范围校验。选择服务不访问服务商 API，也不授权读取真实凭据。
 
+## 核对本机校验的任务与费用
+
+在 Mac 和已配对 iPhone 上同时升级 DevKey，再连接 Codex。仅当本人提供声明时，在第一次 `devkey_grants.request_grant` 中加入 `title` 或 `spend`。例如，本人选择 anthropic 校验本机测试网关，同时申报整个开发任务的预计费用时，可使用以下参数。替换一次性标识，不要照抄示例金额或推测费用。
+
+```json
+{
+  "requestGuard": "填入原连接的一次性标识",
+  "profile": "anthropic",
+  "why": "检查测试池签发与注销",
+  "title": "开发环境验收",
+  "spend": {"limitUsd": 1.25, "estimateUsd": 0.09, "services": ["demo"]}
+}
+```
+
+1. 对照 Mac 和手机的「申请方声明」，核对标题、申报上限、预计费用和服务列表。单独检查「Codex · 本机测试网关校验」中的服务、环境与受众。本例只校验 anthropic，申报的 demo 不影响签发。校验在本机完成，不访问服务商。金额不代表扣费，DevKey 不执行费用上限。
+2. 在申请、改理由、等待和校验结果中检查原有的 title 与 spend。也可在原连接用空参数 get_status 查看 grant。声明和目标都参与签名，更正理由不改变声明。若内容有误，先结束申请，由本人决定是否新建。旧手机可能拒绝带声明的申请，请升级后再核对，勿自动删减重发。
+3. 两个字段遵循[单项申请的格式与容量限制](codex.md#在-iphone-上核对任务和费用)。不填时直接省略，不传 null。声明可出现在 Mac、已配对手机和 Codex 记录里，请勿填写敏感信息。手机可选[在最近决定离线回看](bridge.md#回看签署时的任务与费用声明)。
+4. 此扩展仅适用于本机一次性校验。直接领取或续期测试令牌、云端 `devkey_cloud.request_grant` 不接受这两个字段。
+
 ## 用 iPhone 查找待审批的校验
 
-使用[插件 0.28.0](codex-plugin.md)时，可在含原提交回执的私有对话中输入 `$devkey:approve-link 请在本次私有对话中显示刚才 devkey_grants 本机校验的查找链接，不要重提。`
+使用[插件 0.37.0](codex-plugin.md)时，可在含原提交回执的私有对话中输入 `$devkey:approve-link 请在本次私有对话中显示刚才 devkey_grants 本机校验的查找链接，不要重提。`
 
-仅当本人要求在私有会话中查找时，在原 `devkey_grants` 连接调用 `get_status({"reviewId":"完整的 requestId"})`。以原申请编号替换示例文字。返回值只有 review 对象，包含 id、checkCode、deadline 和 url，不含票据、理由或令牌。请避免将链接放入共享聊天、日志或仓库。普通状态查询仍会返回会话票据，请勿转发完整结果。
+仅当本人要求在私有会话中查找时，在原 `devkey_grants` 连接调用 `get_status({"reviewId":"完整的 requestId"})`。以原申请编号替换示例文字。返回值只有 review 对象，包含 id、checkCode、deadline 和 url，不含票据、理由、任务标题、费用声明或令牌。请避免将链接放入共享聊天、日志或仓库。普通状态查询仍会返回会话票据，请勿转发完整结果。
 
 复制 review.url，在已配对的 iPhone 上按[粘贴并核对步骤](bridge.md#从-codex-粘贴申请链接)选择原 Mac，点「粘贴申请链接」和「刷新并查找申请」。手机会在加密收件箱里独立匹配。链接本身不能批准、执行、登录或解锁 Mac。更正理由后要重新查找，旧链接无法匹配新内容。已批准、超时、暂停、停止、结束或连接不符时，不能再请求待批链接。查询失败请核对原任务，不要重发申请。
 
@@ -63,7 +82,7 @@ args = ["grant-mcp", "demo", "--profiles", "openai,anthropic", "gateway.example.
 | --- | --- | --- |
 | get_deployment | `{}` | 当前预览服务与绑定目标。profiles 只列启动参数指定的服务 |
 | get_status | `{}` | 同一连接的当前 grant。没有申请时为 null，用于找回等待结果及最新票据 |
-| request_grant | `{"requestGuard":"填入原连接的一次性标识","why":"验证本机网关签名与注销"}` | why 为不含凭据的一句话，最多 240 个 UTF-8 字节。env 必须与绑定值相同，可以省略。多服务时必须添加 profile，单服务时可省略。审批窗口 120 秒 |
+| request_grant | `{"requestGuard":"填入原连接的一次性标识","why":"验证本机网关签名与注销"}` | why 为不含凭据的一句话，最多 240 个 UTF-8 字节。env 必须与绑定值相同，可以省略。多服务时必须添加 profile，单服务时可省略。首次申请可选 title、spend。审批窗口 120 秒 |
 | add_reason | `ticket`、`why` | 等待中最多更正三次，审批期限不变。重新核对 checkCode 并改用新票据。旧签名不再有效 |
 | wait_for_approval | `ticket`，可选整数 `seconds` | 0 至 50 秒，默认 25 秒。仅 pending 可继续等待，不触发签发 |
 | verify_grant | `ticket` | 仅批准后 60 秒内可首次校验。测试签发器在同一临界区签发、核验、撤销，再用同一校验器确认拒绝。只有 verifiedAndRetired 为 true 才算成功 |

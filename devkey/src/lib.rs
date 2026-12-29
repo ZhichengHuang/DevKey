@@ -92,6 +92,16 @@ fn verify(key: &str, message: &str, sig: &str) -> Result<()> {
         .verify(message.as_bytes(), &sig)
         .map_err(|_| anyhow::anyhow!("invalid signature"))
 }
+// Bind the resolved operation and optional declaration before creating a
+// phone request. Only propose() assigns identity, session and deadline.
+struct Proposal<'a> {
+    operation: &'a str,
+    resource: String,
+    reason: &'a str,
+    network_target: Option<Network>,
+    details: Option<Details>,
+}
+
 #[derive(Serialize)]
 pub struct Grant {
     #[serde(rename = "checkCode")]
@@ -753,16 +763,14 @@ impl<H: Handler> Manager<H> {
         );
         Ok(json!({"id":p.id,"state":status}))
     }
-    fn propose(
-        &mut self,
-        session: &str,
-        operation: &str,
-        resource: String,
-        reason: &str,
-        network_target: Option<Network>,
-        details: Option<Details>,
-        at: u64,
-    ) -> Result<Value> {
+    fn propose(&mut self, session: &str, proposal: Proposal<'_>, at: u64) -> Result<Value> {
+        let Proposal {
+            operation,
+            resource,
+            reason,
+            network_target,
+            details,
+        } = proposal;
         ensure!(devkey_protocol::valid_reason(reason), "invalid reason");
         if let Some(g) = self.grants.values().find(|g| {
             g.scope.session == session
@@ -834,6 +842,7 @@ impl<H: Handler> Manager<H> {
             details,
             deadline,
         };
+        ensure!(scope.valid_details(), "invalid declaration for this target");
         self.handler.record(at, &id, "requested")?;
         self.request_guards.remove(session);
         self.finished_tasks.remove(session);
@@ -1236,11 +1245,13 @@ impl<H: Handler> Manager<H> {
                 let resource = self.catalog_resource(provider)?;
                 return self.propose(
                     session,
-                    models::OPERATION,
-                    resource,
-                    args["reason"].as_str().unwrap(),
-                    None,
-                    details,
+                    Proposal {
+                        operation: models::OPERATION,
+                        resource,
+                        reason: args["reason"].as_str().unwrap(),
+                        network_target: None,
+                        details,
+                    },
                     at,
                 );
             }
@@ -1259,11 +1270,13 @@ impl<H: Handler> Manager<H> {
                 let reason = args["reason"].as_str().unwrap();
                 return self.propose(
                     session,
-                    operation,
-                    resource,
-                    reason,
-                    network_target,
-                    details,
+                    Proposal {
+                        operation,
+                        resource,
+                        reason,
+                        network_target,
+                        details,
+                    },
                     at,
                 );
             }
