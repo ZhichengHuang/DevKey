@@ -17,6 +17,8 @@ mod console;
 mod identity_wait;
 #[path = "../src/signing/stability.rs"]
 mod stability;
+#[path = "support/xcode_failure.rs"]
+mod xcode_failure;
 
 use anyhow::Result;
 use serde::Serialize;
@@ -24,6 +26,7 @@ use signing::{IdentityIssue, Keychain, QueryIssue, State};
 use std::{env, process::ExitCode};
 
 const HELP: &str = "DevKey · 检查指定钥匙串中的签名身份
+./devkey-signing-check explain-xcode < xcodebuild.log  仅离线分析本次 Xcode 构建的签名错误，最多 16 MiB，报告后退出码 2。
 ./devkey-signing-check explain-failure < codesign.stderr  仅离线分析一次失败的 codesign 标准错误，最多 64 KiB，报告后退出码 2。无需配置钥匙串。
 ./devkey-signing-check mac  使用 DEVKEY_MAC_IDENTITY
 ./devkey-signing-check ios  使用 DEVKEY_IOS_IDENTITY
@@ -240,6 +243,7 @@ fn main() -> ExitCode {
             println!("{HELP}");
             return ExitCode::SUCCESS;
         }
+        [arg] if arg == "explain-xcode" => return xcode_failure::run(),
         [arg] if arg == "explain-failure" => return explain_failure(),
         [arg] => ("check", arg.to_str()),
         [mode, arg] if mode == "diagnose" => ("diagnose", arg.to_str()),

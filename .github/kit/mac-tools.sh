@@ -101,6 +101,11 @@ grep -Fxq 'test signing::trial::tests::apple_adhoc_trial_does_not_persist_a_sign
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-trial
 cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check | tee "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test tests::skip_lookup_on_unsafe_files_or_bad_labels_and_discard_stale_results ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test signing::tests::post_exit_pipe_grace_accepts_only_prompt_eof_never_late_output ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test xcode_failure::tests::xcode_keeps_distinct_failures_and_only_reports_known_categories ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test xcode_failure::tests::only_contiguous_failed_invocations_can_supply_a_signer_diagnostic ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test xcode_failure::tests::project_errors_do_not_infer_a_locked_screen_or_keychain ... ok' "$RUNNER_TEMP/visibility.log"
+grep -Fxq 'test xcode_failure::tests::refuse_even_a_late_binary_or_terminal_sequence_in_the_log ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test signing::tests::concurrent_keychain_fixtures_are_isolated_on_the_same_clock_tick ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test signing::tests::identity_diagnostics_are_exact_redacted_and_independent_of_the_listing ... ok' "$RUNNER_TEMP/visibility.log"
 grep -Fxq 'test signing::tests::identity_streams_are_bounded_and_drained_before_trusting_success ... ok' "$RUNNER_TEMP/visibility.log"

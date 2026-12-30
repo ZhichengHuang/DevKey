@@ -374,6 +374,8 @@ xtask 查询身份和解析 iPhone 描述文件各限 30 秒。所选钥匙串�
 
 若签名身份可见、锁屏后仍打包失败，按 source/docs/apple.md 的「对比锁屏前后的私钥访问」在构建机前台运行 devkey-signing-trial。这会请求真实私钥操作，请由本人确认。
 
+只有 xcodebuild 文本日志时，在单独下载的 Apple Silicon 工具目录执行 `./devkey-signing-check explain-xcode < xcodebuild.log`。按 source/docs/apple.md 中的「从 Xcode 构建日志定位签名错误」核对行号、目标和具体排查项。不要把日志交给 Agent。
+
 已保存单次 codesign 失败的标准错误时，可在工具目录运行 `./devkey-signing-check explain-failure < codesign.stderr` 离线分类。输出诊断后仍返回 2。不要发送原始日志或为分析而重签。详见 source/docs/apple.md 的「离线分析一次签名失败」。
 
 若身份在系统默认文件钥匙串，按 MAC-TOOLS.md 的「在默认文件钥匙串核对签名身份」指定身份名称，运行 `./devkey-signing-check wait-review mac --default-file`，由本人回到原桌面后复核。不会尝试签名。

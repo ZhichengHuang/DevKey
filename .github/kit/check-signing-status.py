@@ -47,6 +47,17 @@ def check_codesign_failure(path):
     report = json.loads(result.stdout)
     assert report["diagnostic"] == "identityNotFound", report["diagnostic"]
     assert not report["signingTested"] and not report["keychainChecked"] and not report["retryAllowed"]
+    # Wrap the real diagnostic in an Xcode-shaped fixture. Do not rerun
+    # codesign or pass command arguments from the test into the log.
+    log = (b"    /usr/bin/codesign --force --sign PRIVATE PRIVATE\n" + failure.stderr.rstrip(b"\r\n")
+           + b"\nCommand CodeSign failed with a nonzero exit code\n")
+    parsed = subprocess.run([probe, "explain-xcode"], input=log, env=environment,
+                            capture_output=True, timeout=5)
+    assert parsed.returncode == 2 and not parsed.stderr and b"PRIVATE" not in parsed.stdout
+    findings = json.loads(parsed.stdout)["findings"]
+    assert len(findings) == 1 and findings[0]["diagnostic"] == "identityNotFound"
+    assert findings[0]["firstLine"] == log.count(b"\n")
+    print("Verified Xcode fixture with real missing identity stderr and no repeated signing.")
     assert target.read_bytes() == data and settings() == before
     print("Verified real codesign missing-identity dry run on a disposable empty keychain, unchanged target and redacted diagnosis.")
 

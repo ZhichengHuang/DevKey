@@ -72,6 +72,8 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 想知道打包期间 Mac 是否曾锁屏，可在 DevKey 构建命令前加 `DEVKEY_SIGNING_SCREEN=1`，查看[每次签名期间的锁屏变化](docs/apple.md#签名期间记录锁屏变化)。默认关闭，结果只写到标准错误。
 
+只有 xcodebuild 文本日志时，用 [explain-xcode](docs/apple.md#从-xcode-构建日志定位签名错误) 在本机找出签名、团队、描述文件与权限声明的错误类别和行号。可把分类交给 Codex，原始日志留在本机。
+
 已有一次失败的 codesign 标准错误时，可在本机[离线判断签名错误类别](docs/apple.md#离线分析一次签名失败)。指定独立签名钥匙串的 DevKey 构建还会在签名失败后单独复查文件状态，不自动重签。
 
 使用系统默认文件签名时，可以[等待本人解锁后在默认文件核对签名身份](docs/apple.md#在默认文件钥匙串核对签名身份)。只读检查一份文件，不执行签名或自动重试。

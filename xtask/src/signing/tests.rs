@@ -239,11 +239,14 @@ fn signing_queries_require_complete_bounded_output_and_hide_private_data() -> Re
         assert!(bytes.ends_with(b"OK"));
         let err = run("echo PRIVATE >&2; echo PRIVATE; exit 1", task).unwrap_err();
         assert!(!format!("{err:#}").contains("PRIVATE"));
-        assert!(err.to_string().contains(if task == Task::Identities {
-            "signing identities"
-        } else {
-            "provisioning profile"
-        }));
+        assert!(
+            err.to_string().contains(if task == Task::Identities {
+                "signing identities"
+            } else {
+                "provisioning profile"
+            }),
+            "unexpected signing query error: {err:#}"
+        );
     }
     // Reaching the boundary is valid, returning a truncated success is not.
     let exact = run("printf '%1048576s' OK", Task::Identities)?;
@@ -425,5 +428,49 @@ fn codesign_never_classifies_a_truncated_diagnostic_prefix() -> Result<()> {
             .contains("codesign failed. Verify signing settings")
     );
     assert!(!format!("{err:#}").contains("PRIVATE"));
+    Ok(())
+}
+
+#[test]
+fn post_exit_pipe_grace_accepts_only_prompt_eof_never_late_output() -> Result<()> {
+    use std::{io::Write, os::unix::net::UnixStream};
+    let ms = Duration::from_millis;
+    let start = || -> Result<_> {
+        let (reader, mut writer) = UnixStream::pair()?;
+        let mut pipe = Pipe::new(reader, 1024)?;
+        writer.write_all(b"original")?;
+        assert!(pipe.drain(true, false, ms(10))?);
+        assert!(!pipe.drain(true, false, ms(11))?);
+        assert!(!pipe.eof);
+        Ok((pipe, writer))
+    };
+    let (mut pipe, writer) = start()?;
+    drop(writer);
+    assert!(!pipe.drain(true, false, ms(12))?);
+    assert!(pipe.eof && !pipe.partial);
+    assert_eq!(pipe.bytes, b"original");
+
+    for late_data in [false, true] {
+        for diagnostic in [false, true] {
+            let (mut pipe, mut writer) = start()?;
+            let elapsed = if late_data {
+                writer.write_all(b"late")?;
+                ms(12)
+            } else {
+                assert!(!pipe.drain(true, diagnostic, ms(60))?);
+                ms(61)
+            };
+            let result = pipe.drain(true, diagnostic, elapsed);
+            if diagnostic {
+                assert!(!result? && pipe.eof && pipe.partial);
+            } else {
+                assert_eq!(
+                    result.unwrap_err().downcast_ref::<QueryIssue>(),
+                    Some(&QueryIssue::Incomplete)
+                );
+            }
+            assert_eq!(pipe.bytes, b"original");
+        }
+    }
     Ok(())
 }

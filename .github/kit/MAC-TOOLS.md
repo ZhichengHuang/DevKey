@@ -624,6 +624,8 @@ tool_timeout_sec = 165
 
 ### 离线分析一次签名失败
 
+只有 Xcode 纯文本日志时，在私有终端执行 `./devkey-signing-check explain-xcode < xcodebuild.log`。上限 16 MiB。按 findings 中的 firstLine 在本机核对目标。空数组表示未识别到支持的类别。命令只读取标准输入，报告后返回 2。不能据此推断锁屏或自动重试。
+
 已有一次失败的 codesign 标准错误时，在私有目录中执行 `./devkey-signing-check explain-failure < codesign.stderr`。只传该次标准错误，最多 64 KiB。不要传入密码、证书、私钥或整份构建日志。没有输入、读取失败、过长或参数无效返回 1。输出诊断后返回 2，不能据此继续构建。此命令不读取钥匙串，也不执行签名。
 
 只需分享 diagnostic 字段。interactionBlocked 或 authenticationFailed 需要核对原用户会话和私钥访问。identityNotFound 需核对身份及配套私钥。internalComponent、unknown 或 conflicting 无法确定失败原因。任何类别都不能单独证明桌面或钥匙串被锁定。完整说明见 source/docs/apple.md。

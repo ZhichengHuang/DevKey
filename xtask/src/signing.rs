@@ -358,6 +358,7 @@ struct Pipe {
     limit: usize,
     eof: bool,
     partial: bool,
+    empty_after_exit: Option<Duration>,
 }
 
 impl Pipe {
@@ -376,18 +377,29 @@ impl Pipe {
             limit,
             eof: false,
             partial: false,
+            empty_after_exit: None,
         })
     }
 
     // One block per stream per pass prevents a busy writer on either
     // descriptor from starving the other stream or the deadline.
-    fn drain(&mut self, exited: bool, allow_prefix: bool) -> Result<bool> {
+    fn drain(&mut self, exited: bool, allow_prefix: bool, elapsed: Duration) -> Result<bool> {
         if self.eof {
             return Ok(false);
+        }
+        // With concurrent spawns another process can briefly hold the
+        // close-on-exec write end. After an empty read following child
+        // exit allow only EOF, never bytes supplied later by another writer.
+        if self
+            .empty_after_exit
+            .is_some_and(|at| elapsed.saturating_sub(at) >= Duration::from_millis(50))
+        {
+            return self.incomplete(allow_prefix);
         }
         let mut buffer = [0; 4096];
         match self.file.read(&mut buffer) {
             Ok(0) => self.eof = true,
+            Ok(_) if self.empty_after_exit.is_some() => return self.incomplete(allow_prefix),
             Ok(n) => {
                 let remaining = self.limit - self.bytes.len();
                 ensure!(allow_prefix || n <= remaining, QueryIssue::Oversize);
@@ -397,16 +409,19 @@ impl Pipe {
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 if exited {
-                    // A descendant may hold the pipe open. Never accept a
-                    // partial query. Only codesign's error text can truncate.
-                    ensure!(allow_prefix, QueryIssue::Incomplete);
-                    self.partial = true;
-                    self.eof = true;
+                    self.empty_after_exit.get_or_insert(elapsed);
                 }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => return Ok(true),
             Err(_) => bail!("cannot read Apple signing tool output"),
         }
+        Ok(false)
+    }
+
+    fn incomplete(&mut self, allow_prefix: bool) -> Result<bool> {
+        ensure!(allow_prefix, QueryIssue::Incomplete);
+        self.partial = true;
+        self.eof = true;
         Ok(false)
     }
 }
@@ -468,9 +483,9 @@ fn poll(
                 }
             );
         }
-        let mut progress = primary.drain(status.is_some(), task == Task::Sign)?;
+        let mut progress = primary.drain(status.is_some(), task == Task::Sign, elapsed)?;
         if let Some(extra) = &mut diagnostics {
-            progress |= extra.drain(status.is_some(), false)?;
+            progress |= extra.drain(status.is_some(), false, elapsed)?;
         }
         if progress {
             continue;

@@ -557,6 +557,32 @@ tool_timeout_sec = 165
 
 请 Codex 只调用一次 `wait_for_default_build_review`，参数为空对象。需要即时诊断时，将配置中的 mcp-wait-review 换为 mcp，重启后使用 `get_default_build_signing_status`。两种模式都只接受一次有效调用。调用者不能传入文件路径、证书名或命令。报告可能保存在本地会话中。
 
+### 从 Xcode 构建日志定位签名错误
+
+如果只保留了 `xcodebuild` 文本日志，在本机用 [Apple Silicon 工具包](../.github/kit/MAC-TOOLS.md) 中的命令读取**一次**失败的构建。它不运行 Xcode、读取钥匙串、签名或联网。在私人终端执行，替换为已有日志的实际路径。不要为采集日志重新打包。
+
+```sh
+./devkey-signing-check explain-xcode < "$HOME/Library/Logs/MyBuild/xcodebuild.log"
+```
+
+结果中的 `findings` 按首次出现顺序列出已知分类。例如，下面表示第 284 行有一次签名失败，相关错误提示用户交互受限。同一错误类别共出现两次。行号从 1 开始，重复错误可能来自同一构建的不同目标。
+
+```json
+{"findings":[{"diagnostic":"interactionBlocked","firstLine":284,"occurrences":2,"message":"codesign requires user interaction or could not display it. Check the build user's keychain and private key access from the original Mac session."}],"screenChecked":false,"keychainChecked":false,"signingTested":false,"retryAllowed":false,"resumeAllowed":false}
+```
+
+| 报告类别 | 在本机查看对应行和附近的构建目标 |
+| --- | --- |
+| `interactionBlocked`、`authenticationFailed` | 核对构建用户、启动方式和私钥交互要求。结合[桌面、钥匙串和身份读数](#一次排查锁屏和打包中断)判断是否需要本人回到原会话 |
+| `developmentTeam`、`signingCertificate` | 检查该目标和构建配置所选的开发团队、签名证书和私钥 |
+| `provisioningProfile`、`entitlements` | 核对描述文件的有效期、设备、应用标识及权限声明。VPN 项目尤其要分别检查主应用和 Network Extension 目标 |
+| `codeSignFailed` | 只定位到签名失败，未能可靠归类。回看该行附近的完整上下文 |
+| 其他 `codesign` 类别 | 参阅[单次签名诊断表](#离线分析一次签名失败) |
+
+- 输入为不超过 16 MiB 的 UTF-8 纯文本，支持 LF 和 CRLF。空白、非法编码、终端控制序列、超长输入或多余参数返回 1，不输出报告。不要传入二进制 xcresult、钥匙串或证书文件。
+- 部分英文项目错误会直接定位到错误行。签名工具的分类定位到 `Command CodeSign failed with a nonzero exit code` 所在行，只关联前面以 `/usr/bin/codesign --` 开头、紧邻且可识别的诊断，最多 64 KiB。交错输出、折叠日志和本地化文本可能无法识别。工具不能验证日志来源或完整性。没有匹配时 `findings` 为空。
+- 生成报告仍返回 2。请保留原构建的退出码，不要自动重试。工具没有检查桌面或钥匙串，无法从日志证明发生过锁屏。向 Codex 求助时只分享所需分类、次数和行号。原日志可能含路径、私钥名称和环境变量，请留在个人设备上。
+
 ### 离线分析一次签名失败
 
 适用于自己的 Mac 或 iPhone 项目。若已有一次失败的 `/usr/bin/codesign` 调用的标准错误，可用 [Apple Silicon 工具包](../.github/kit/MAC-TOOLS.md) 中的 devkey-signing-check 在本地分析。无需指定钥匙串和身份，也不需要管理员权限。请使用已保存的原始诊断文件，不要为了采集日志重复签名。只向工具提供该次标准错误，勿输入密码、完整构建日志、证书、私钥文件或其他命令的输出。
