@@ -2,17 +2,18 @@
 //! BitwardenBackend.write (MIT, Copyright (c) 2026 chekusu, Inc.).
 //! Never edit, create folders, submit twice or keep a copy of the value.
 use super::*;
+pub(in crate::scan::project::vault) mod fields;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::Path;
 
 const STOP: &str = "Bitwarden stopped before submission. Check consent, the CLI, account, folder, unique title and field, configuration and pending creation record.";
-const PENDING: &str = "Bitwarden creation is unconfirmed. Do not resubmit. Inspect the account, sync separately and use bw-recover to check the existing receipt.";
+const PENDING: &str = "Bitwarden creation is unconfirmed. Do not resubmit. Inspect the account, sync separately and use bw-recover for manual entry or bw-verify-create for file input.";
 const EDIT_PENDING: &str = "An edit needs review. Use bw-verify-edit for a single edit, bw-verify-push for one batch or bw-verify-many for multiple notes.";
 use super::CREATE_RECORD as RECORD;
 
 pub(super) struct Target<'a> {
     pub(super) user: &'a str,
-    folder: &'a str,
+    pub(super) folder: &'a str,
     vault: &'a str,
     pub(super) title: String,
     pub(super) field: String,
@@ -55,7 +56,7 @@ impl<'a> Target<'a> {
         Ok(s)
     }
 
-    fn absent(&self, cli: &Local) -> Result<Status> {
+    fn absent(&self, cli: &Local, names: &[&str]) -> Result<Status> {
         let before = self.identity(cli)?;
         for flags in [
             &[][..],
@@ -78,11 +79,9 @@ impl<'a> Target<'a> {
                         && n.organization_id.is_none()
                         && n.deleted_date.is_some() == flags.contains(&"--trash")
                         && !n.name.trim().eq_ignore_ascii_case(&self.title)
-                        && !n
-                            .fields
+                        && !n.fields.iter().flatten().any(|Object(f)| names
                             .iter()
-                            .flatten()
-                            .any(|Object(f)| f.name.trim().eq_ignore_ascii_case(&self.field)),
+                            .any(|name| f.name.trim().eq_ignore_ascii_case(name))),
                     STOP
                 );
             }
@@ -91,7 +90,7 @@ impl<'a> Target<'a> {
         Ok(before)
     }
 
-    fn verify(&self, cli: &Local, binding: &str, tag: &str) -> Result<()> {
+    fn verify(&self, cli: &Local, binding: &str, tag: &str, names: &[&str]) -> Result<String> {
         let before = self.identity(cli)?;
         ensure!(self.binding(&before)? == binding, PENDING);
         let bytes = cli.read(&["list", "items", "--folderid", self.folder])?;
@@ -111,14 +110,20 @@ impl<'a> Target<'a> {
             );
             let fields = n.fields.as_deref().unwrap_or_default();
             if n.name.trim().eq_ignore_ascii_case(&self.title)
-                || fields
-                    .iter()
-                    .any(|Object(f)| f.name.trim().eq_ignore_ascii_case(&self.field))
+                || fields.iter().any(|Object(f)| {
+                    names
+                        .iter()
+                        .any(|name| f.name.trim().eq_ignore_ascii_case(name))
+                })
             {
                 ensure!(
                     found.is_none()
                         && n.name == self.title
-                        && matches!(fields,[Object(f)] if f.kind==1 && f.name==self.field),
+                        && fields.len() == names.len()
+                        && fields
+                            .iter()
+                            .zip(names)
+                            .all(|(Object(f), name)| f.kind == 1 && f.name == *name),
                     PENDING
                 );
                 found = Some(index);
@@ -138,7 +143,7 @@ impl<'a> Target<'a> {
         );
         drop(bytes);
         ensure!(self.identity(cli)? == before, PENDING);
-        Ok(())
+        Ok(notes[index].0.id.clone())
     }
 }
 
@@ -168,7 +173,7 @@ struct NewNote<'a> {
     folder_id: &'a str,
     notes: String,
     secure_note: Secure,
-    fields: [Hidden<'a>; 1],
+    fields: &'a [Hidden<'a>],
 }
 #[derive(Serialize)]
 struct Secure {
@@ -176,11 +181,11 @@ struct Secure {
     kind: u8,
 }
 #[derive(Serialize)]
-struct Hidden<'a> {
+pub(super) struct Hidden<'a> {
     #[serde(rename = "type")]
     kind: u8,
-    name: &'a str,
-    value: &'a str,
+    pub(super) name: &'a str,
+    pub(super) value: &'a str,
 }
 
 fn encode(t: &Target, tag: &str, secret: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
@@ -191,19 +196,29 @@ fn encode(t: &Target, tag: &str, secret: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
             && !secret.starts_with(b"op://"),
         STOP
     );
+    encode_item(
+        t,
+        tag,
+        &[Hidden {
+            kind: 1,
+            name: &t.field,
+            value: std::str::from_utf8(secret)?,
+        }],
+    )
+}
+
+fn encode_item(t: &Target, tag: &str, fields: &[Hidden]) -> Result<Zeroizing<Vec<u8>>> {
+    ensure!(valid_id(tag) && (1..=8).contains(&fields.len()), STOP);
     let item = NewNote {
         kind: 2,
         name: &t.title,
         folder_id: t.folder,
         notes: format!("devkey-bw-{tag}"),
         secure_note: Secure { kind: 0 },
-        fields: [Hidden {
-            kind: 1,
-            name: &t.field,
-            value: std::str::from_utf8(secret)?,
-        }],
+        fields,
     };
-    let mut plain = Zeroizing::new(Vec::with_capacity(4096));
+    // Reserve enough for the largest batch before writing any secret bytes.
+    let mut plain = Zeroizing::new(Vec::with_capacity(16384));
     serde_json::to_writer(&mut *plain, &item)?;
     let mut data = Zeroizing::new(vec![0u8; plain.len().div_ceil(3) * 4 + 1]);
     let n = STANDARD.encode_slice(&plain, &mut data[..])?;
@@ -270,11 +285,37 @@ fn execute(
         t.user, t.vault, t.folder, t.title, t.field
     ))?;
     ensure!(consent.as_slice() == phrase.as_bytes() && unchanged(), STOP);
+    submit(cli, t, None, recover, unchanged, prompt)
+}
+
+fn submit(
+    cli: &Local,
+    t: &Target,
+    group: Option<&fields::Group<'_>>,
+    recover: bool,
+    unchanged: impl Fn() -> bool,
+    mut prompt: impl FnMut(&str) -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<Value> {
+    let suffix = &t.folder[30..];
+    let names = match group {
+        Some(g) => g.fields.iter().map(|f| f.name).collect::<Vec<_>>(),
+        None => vec![t.field.as_str()],
+    };
     let root = cli.home.join(".local");
     let path = root.join(RECORD);
     // Validate the CLI, directory and current identity before taking a lock.
     let account = t.identity(cli)?;
-    let binding = t.binding(&account)?;
+    let base = t.binding(&account)?;
+    // Domain separation keeps even a one-field file receipt out of manual recovery.
+    let binding = match group {
+        Some(g) => crate::policy::digest(&serde_json::to_vec(&(
+            "bw-create-fields-v1",
+            &base,
+            g.file,
+            &names,
+        ))?),
+        None => base.clone(),
+    };
     let dir = File::open(&root)?;
     dir.try_lock()?;
     ensure!(unchanged(), STOP);
@@ -289,20 +330,28 @@ fn execute(
             matches!(fs::symlink_metadata(&path), Err(e) if e.kind()==std::io::ErrorKind::NotFound),
             PENDING
         );
-        ensure!(t.absent(cli)? == account && unchanged(), STOP);
-        let phrase = format!("CREATE {} {suffix}", t.field);
+        ensure!(t.absent(cli, &names)? == account && unchanged(), STOP);
+        let (review, phrase) = match group {
+            Some(g) => (
+                g.review.as_str(),
+                format!("CREATE FIELDS {} {suffix}", names.len()),
+            ),
+            None => ("", format!("CREATE {} {suffix}", t.field)),
+        };
         let confirm = prompt(&format!(
-            "Create one personal Secure Note with a receipt in notes. Type {phrase} (hidden): "
+            "{review}Create one personal Secure Note with a receipt in notes. Type {phrase} (hidden): "
         ))?;
         ensure!(confirm.as_slice() == phrase.as_bytes(), STOP);
         let tag = devkey::random();
-        let data = {
+        let data = if let Some(g) = group {
+            encode_item(t, &tag, &g.fields)?
+        } else {
             let key = prompt("New Bitwarden value (hidden): ")?;
             ensure!(key == prompt("Repeat Bitwarden value (hidden): ")?, STOP);
             encode(t, &tag, &key)?
         };
         ensure!(
-            unchanged() && t.absent(cli)? == account && unchanged(),
+            unchanged() && t.absent(cli, &names)? == account && unchanged(),
             STOP
         );
         let cmd = cli.command(&["create", "item"])?;
@@ -314,13 +363,23 @@ fn execute(
         tag
     };
     let finish = || -> Result<()> {
-        t.verify(cli, &binding, &tag)?;
+        let id = t.verify(cli, &base, &tag, &names)?;
+        if let Some(g) = group {
+            ensure!(unchanged(), PENDING);
+            edit::verify_created(cli, t, g, &id, &tag, &base)?;
+        }
         ensure!(unchanged() && load_record(&path, &binding)? == tag, PENDING);
         fs::remove_file(path)?;
         dir.sync_all()?;
         Ok(())
     };
     finish().map_err(|_| anyhow::anyhow!(PENDING))?;
+    if group.is_some() {
+        return Ok(
+            json!({"backend":"bitwarden","submitted":!recover,"recovered":recover,
+        "receiptVerified":true,"selectedFieldsVerified":names.len(),"sourceChanged":false}),
+        );
+    }
     Ok(
         json!({"backend":"bitwarden","submitted":!recover,"recovered":recover,
         "receiptVerified":true,"fieldMetadataVerified":true,"valueVerified":false}),

@@ -22,7 +22,11 @@ answers = [b"READ 6c801a", b"CREATE example-devkey-dev.DEMO_TEST 6c801a",
 def drive(helper, home, digest, replies, success=False, recover=False, edit=None):
     action = "bw-recover" if recover else "bw-create"
     args = [str(helper), "vault", action, "dev", "DEMO_TEST", user, folder, digest]
-    if edit:
+    creating = edit in ("bw-create-fields", "bw-verify-create")
+    if creating:
+        args = [str(helper), "vault", edit, "dev", ".env.dev", user, folder, digest, "DEMO_TEST", "DEMO_EXTRA"]
+        recover = edit == "bw-verify-create"
+    elif edit:
         args[2] = edit
         args.insert(-1, "68b73687-5007-4e1f-8291-c872c2857e11")
         recover = edit in ("bw-verify-edit", "bw-verify-push")
@@ -81,7 +85,10 @@ def drive(helper, home, digest, replies, success=False, recover=False, edit=None
             assert [r["position"] for r in report["notes"]] == [1, 2, 3]
             assert not any(v in json.dumps(report) for v in ("KEY_", "EXTRA", user, folder, ".env.dev"))
             return report
-        if success and batch:
+        if success and creating:
+            assert lines == [dict(backend="bitwarden", submitted=not recover, recovered=recover,
+                                  receiptVerified=True, selectedFieldsVerified=2, sourceChanged=False)]
+        elif success and batch:
             assert lines == [dict(backend="bitwarden", submitted=not recover,
                                   recovered=recover, selectedFieldsVerified=2,
                                   otherContentsVerified=not recover, sourceChanged=False)]
@@ -115,11 +122,14 @@ def check(helper, home, mode, editing=False):
     project = home / "project"
     project.mkdir(mode=0o700)
     settings = dict(config)
-    if editing:
+    if editing or mode.startswith("fields"):
         settings["providers"] = {"Example (Test)": {"fields": ["DEMO_TEST", "DEMO_KEEP", "DEMO_EXTRA"]}}
     (project / "shipkey.json").write_text(json.dumps(settings))
     record = folder.parent / "devkey-bw-create.pending"
     (home / "mode").write_text(mode)
+    if mode.startswith("fields"):
+        check_fields(helper, home, sha, mode, record)
+        return
     if mode.startswith("batch"):
         check_batch(helper, home, sha, mode)
         return
@@ -160,6 +170,37 @@ def check_edit(helper, home, sha, mode):
     calls = (home / "calls").read_text()
     assert calls.splitlines().count("edit item 68b73687-5007-4e1f-8291-c872c2857e11") == int(mode != "race")
     assert "create item" not in calls and "SYNTHETIC_ONLY" not in calls and "PRIVATE_" not in calls
+
+
+def check_fields(helper, home, sha, mode, record):
+    source = home / "project/.env.dev"
+    template = b"DEMO_EXTRA='PRIVATE_ADDED'\nIGNORE=PRIVATE_UNUSED\nDEMO_TEST=SYNTHETIC_ONLY\n"
+    source.write_bytes(template)
+    source.chmod(0o600)
+    read = [answers[0]]
+    replies = read + [b"CREATE FIELDS 2 6c801a"]
+    if mode == "fields-link":
+        source.rename(home / "original")
+        source.symlink_to(home / "original")
+        replies = read
+    elif mode == "fields-conflict":
+        replies = read
+    elif mode == "fields-cancel":
+        replies[-1] = b"cancel"
+    drive(helper, home, sha, replies, success=mode == "fields", edit="bw-create-fields")
+    if mode == "fields-lost":
+        assert record.is_file()
+        drive(helper, home, sha, read, edit="bw-create-fields")
+        drive(helper, home, sha, read, recover=True)
+        source.write_bytes(template.replace(b"PRIVATE_ADDED", b"PRIVATE_WRONG"))
+        drive(helper, home, sha, read, edit="bw-verify-create")
+        assert record.is_file()
+        source.write_bytes(template)
+        drive(helper, home, sha, read, success=True, edit="bw-verify-create")
+    assert not record.exists() and source.read_bytes() == template
+    calls = (home / "calls").read_text() if (home / "calls").exists() else ""
+    assert calls.splitlines().count("create item") == int(mode in ("fields", "fields-lost"))
+    assert "edit item" not in calls and "SYNTHETIC_ONLY" not in calls and "PRIVATE_" not in calls
 
 
 def check_batch(helper, home, sha, mode):
@@ -244,6 +285,10 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as temp:
             check(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve(), mode)
     print("Verified Bitwarden Mac hidden input, cancellation, archive conflict, create and read-only recovery.")
+    for mode in ("fields", "fields-lost", "fields-cancel", "fields-conflict", "fields-link"):
+        with tempfile.TemporaryDirectory() as temp:
+            check(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve(), mode)
+    print("Verified Bitwarden file-based creation, full value checks, cancellation and no replay.")
     for mode in ("ok", "add", "race", "lost"):
         with tempfile.TemporaryDirectory() as temp:
             check(Path(sys.argv[1]).resolve(strict=True), Path(temp).resolve(), mode, editing=True)

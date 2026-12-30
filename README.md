@@ -177,6 +177,7 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，使用原申请
 - [1Password 与 Bitwarden](docs/vault.md) 可从正式 shipkey.json 生成分环境的引用文件或字段清单，检查本地文件是否匹配，并脱敏显示官方 CLI 报告的状态。支持[按模板选择字段、逐行检查引用及核对 ShipKey 清单](docs/vault-review.md)。可用一份清单和已审查的摘要[同时准备环境文件和 .envrc](docs/vault-review.md#同时生成环境文件和-envrc)，中断后只补缺失文件。更换 1Password 库或条目位置时，可[一起更新两份生成文件并撤销](docs/vault-review.md#同时更新主文件和-envrc)。无 Wrangler 配置的项目可[补齐已有 .dev.vars 中的 1Password 引用并单独撤销](docs/vault-review.md#补齐已有的-devvars)。使用 direnv 时可[为选定变量生成静态引用](docs/vault-review.md#为-direnv-生成引用文件)，创建时会保留已有的 .envrc。迁移后可单独[更新已生成的 .envrc 并撤销](docs/vault-review.md#更新已生成的-envrc-并撤销)。这些映射和检查命令不从密钥库取回或同步实际值。
 - [多份环境文件的来源检查](docs/push.md)可用 `devkey vault push-plan dev .env .env.development.local` 定位覆盖和冲突。支持生成独立的引用或字段清单，保留原文件，不会自动上传原值。
 - [Bitwarden 跨笔记写入](docs/bw-many.md)支持在 Mac 上按顺序更新 2 至 8 条已有个人笔记，先核对全部目标，遇到异常即停。可只读核实并跳过已经匹配的条目。仅用虚构客户端测试。
+- [Bitwarden 从文件新建笔记](docs/bw-create.md#从环境文件一次新建多个字段)可在 Mac 选择同一标题的 1 至 8 个字段，一次提交并逐项回读。结果不明时可只读核实。真实账号待验收。
 - [Bitwarden 批量写入](docs/bw-push.md)可从一个私有环境文件选择 2 至 8 个字段，在 Mac 终端确认后提交到同一条个人笔记。保留原文件，支持中断后逐项核对，真实账号待验收。
 - [Bitwarden 项目字段核对](docs/bw-list.md)支持用本人核实过的 bw 客户端检查一个专用文件夹。CLI 会返回条目值，报告只列统计和位置。限本机普通用户终端。
 - [Bitwarden 单字段编辑](docs/bw-edit.md)支持在个人安全笔记中追加或替换一个隐藏字段，提交前复查内容和版本，中断后可只读核对。仅用虚构客户端测试。

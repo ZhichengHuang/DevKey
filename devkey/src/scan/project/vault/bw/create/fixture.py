@@ -16,6 +16,12 @@ user = "1194ff34-5ab1-4000-8093-c64fbbd2b359"
 folder = "62b0293a-f456-475f-ac46-0b08b26c801a"
 item = "68b73687-5007-4e1f-8291-c872c2857e11"
 field = "example-devkey-dev.DEMO_TEST"
+group = mode.startswith("fields")
+fields = [dict(type=1, name=field, value="SYNTHETIC_ONLY")]
+if group and mode != "fields-one":
+    fields.append(dict(type=1, name="example-devkey-dev.DEMO_EXTRA", value="PRIVATE_ADDED"))
+if mode == "fields-eight":
+    fields.extend(dict(type=1, name=f"example-devkey-dev.MORE_{i}", value="X"*512) for i in range(6))
 argv = sys.argv[1:]
 log = home / "calls"
 previous = log.read_text().splitlines() if log.exists() else []
@@ -34,10 +40,12 @@ elif argv[:4] == ["list", "items", "--folderid", folder]:
     flag = " ".join(argv[4:])
     assert flag in ("", "--archived", "--trash", "--trash --archived")
     note = dict(type=2, id=item, name="Example (Test)", folderId=folder,
-                fields=[dict(type=1, name=field, value="SYNTHETIC_ONLY")])
+                fields=fields)
     reply = []
     if saved.exists() and not flag:
         note["notes"] = saved.read_text()
+        if mode == "fields-order":
+            note["fields"].reverse()
         if mode == "mismatch":
             note["notes"] = "unrelated"
         if mode == "bad-field":
@@ -45,6 +53,8 @@ elif argv[:4] == ["list", "items", "--folderid", folder]:
         reply = [note]
         if mode == "duplicate":
             reply.append(dict(note, id=user))
+    elif mode == "fields-conflict" and flag == "--trash --archived":
+        reply = [dict(note, name="Other", fields=[fields[-1]], deletedDate="2026-12-19")]
     elif mode == "exists" and not flag:
         reply = [dict(note, name=note["name"].upper(), fields=[])]
     elif mode == "misplaced" and not flag:
@@ -55,6 +65,14 @@ elif argv[:4] == ["list", "items", "--folderid", folder]:
         reply = [dict(note, deletedDate="2026-12-19")]
     elif mode == "race" and flag == "--trash --archived" and " ".join(argv) in previous:
         reply = [dict(note, deletedDate="2026-12-19")]
+elif group and argv == ["get", "item", item]:
+    reply = dict(object="item", type=2, id=item, name="Example (Test)", folderId=folder,
+                 creationDate="2026-12-18T10:00:00Z", revisionDate="2026-12-18T10:00:00Z",
+                 fields=fields, notes=saved.read_text(), favorite=False, reprompt=0, secureNote={"type": 0})
+    if mode == "fields-corrupt":
+        fields[-1]["value"] = "PRIVATE_WRONG"
+    if mode == "fields-replaced":
+        reply["notes"] = "PRIVATE_CHANGED"
 elif argv == ["create", "item"]:
     marker = home / ".local/devkey-bw-create.pending"
     assert (marker.stat().st_mode & 0o777) == 0o600 and not saved.exists()
@@ -62,10 +80,10 @@ elif argv == ["create", "item"]:
     assert len(binding) == 64 and len(opaque) == 36
     data = json.loads(base64.b64decode(sys.stdin.buffer.read().strip(), validate=True))
     assert data == dict(type=2, name="Example (Test)", folderId=folder, secureNote={"type": 0},
-                        fields=[dict(type=1, name=field, value="SYNTHETIC_ONLY")],
+                        fields=fields,
                         notes="devkey-bw-" + opaque)
     saved.write_text(data["notes"])
-    if mode == "lost":
+    if mode in ("lost","fields-lost"):
         sys.exit(7)
     reply = data
 else:

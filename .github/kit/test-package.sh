@@ -1101,6 +1101,9 @@ PYTHON
       scan::project::vault::bw::edit::tests::bitwarden_edit_matches_shipkey_merge \
       scan::project::vault::bw::edit::tests::bitwarden_edit_rejects_unsupported_notes \
       scan::project::vault::bw::create::tests::bitwarden_create_matches_shipkey_note_layout \
+      scan::project::vault::bw::create::tests::bitwarden_create_fields_submits_once_and_checks_all_values \
+      scan::project::vault::bw::create::tests::bitwarden_create_fields_refuses_wrong_scope_conflicts_drift_and_cancellation \
+      scan::project::vault::bw::create::tests::bitwarden_create_fields_recovery_binds_source_order_and_receipt_without_replay \
       scan::project::vault::bw::create::tests::bitwarden_create_single_hidden_field_and_receipt \
       scan::project::vault::bw::create::tests::bitwarden_absence_requires_all_states_and_stable_identity \
       scan::project::vault::bw::create::tests::bitwarden_unconfirmed_create_only_rechecks_the_original_receipt \

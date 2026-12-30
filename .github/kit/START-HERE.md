@@ -122,7 +122,7 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 在本包 DevKey 目录中运行 `python3 -I source/checks/ledger-status.py "$PWD/DevKey.app/Contents/Helpers/devkey"` 可用虚构客户端检查原版同步记录和 Bitwarden 当前值的比较。还会核对 30 对使用不同盐值的虚构记录，确认 --peer 不直接比较不同盐值的短指纹。该测试不使用本机密钥库。真实操作的条件与报告含义见 source/docs/ledger-status.md。
 
-在本包 DevKey 目录中运行 `python3 -I source/checks/bw-create.py "$PWD/DevKey.app/Contents/Helpers/devkey"` 可用虚构客户端复测 Bitwarden 首次创建、追加、替换、批量写入和中断核实。单条笔记的批量写入和恢复见 source/docs/bw-push.md。跨笔记写入、部分完成和核实见 source/docs/bw-many.md。真实 CLI 会读取整个文件夹并提交整条笔记。请先看 source/docs/bw-edit.md，真实账号尚待验证。
+在本包 DevKey 目录中运行 `python3 -I source/checks/bw-create.py "$PWD/DevKey.app/Contents/Helpers/devkey"` 可用虚构客户端复测 Bitwarden 首次创建、追加、替换、批量写入和中断核实。从文件新建一条包含 1 至 8 个隐藏字段的个人笔记见 source/docs/bw-create.md。结果不明时请用 bw-verify-create 只读核实。单条已有笔记的批量写入和恢复见 source/docs/bw-push.md。跨笔记写入、部分完成和核实见 source/docs/bw-many.md。真实 CLI 会读取整个文件夹并提交整条笔记。请先看 source/docs/bw-edit.md，真实账号尚待验证。
 
 可选的 Mac 命令 `vault op-list` 会直接访问已登录的官方 1Password 客户端，核对配置中的标题与条目类型。仅在私人终端用专用测试库验收。默认只输出统计，字段和值未核实。见 source/docs/vault-review.md。
 

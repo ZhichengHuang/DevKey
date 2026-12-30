@@ -11,7 +11,7 @@ pub(in crate::scan::project::vault) mod batch;
 const STOP: &str = "Bitwarden stopped before edit. Check the configuration, CLI, identity, personal Secure Note, hidden fields, current version and consent.";
 const PENDING: &str = "Edit not confirmed. Do not resubmit. Inspect and sync the vault separately, then use bw-verify-edit for a single edit, bw-verify-push for one batch or bw-verify-many for multiple notes.";
 const CREATE_PENDING: &str =
-    "Resolve the existing Bitwarden creation with bw-recover before editing.";
+    "Resolve the existing Bitwarden creation with bw-recover or bw-verify-create before editing.";
 
 #[derive(PartialEq)]
 struct Private(Zeroizing<String>);
@@ -274,6 +274,36 @@ impl Item {
 }
 
 use pending::Record;
+
+// Verify the full new note through the same strict item reader used for
+// editing. A receipt and matching metadata alone do not confirm values.
+pub(super) fn verify_created(
+    cli: &Local,
+    t: &create::Target,
+    g: &create::fields::Group,
+    id: &str,
+    tag: &str,
+    base: &str,
+) -> Result<()> {
+    let account = t.identity(cli)?;
+    ensure!(t.binding(&account)? == base, STOP);
+    let target = Edit::new(g.config, g.stage, g.first, t.user, t.folder, id)?;
+    let item = target.fetch(cli, &account)?;
+    ensure!(
+        item.notes
+            .as_ref()
+            .is_some_and(|n| n.0.as_str() == format!("devkey-bw-{tag}"))
+            && item.fields.len() == g.fields.len()
+            && item
+                .fields
+                .iter()
+                .zip(&g.fields)
+                .all(|(Object(f), wanted)| f.name == wanted.name
+                    && f.value.0.as_str() == wanted.value),
+        STOP
+    );
+    Ok(())
+}
 
 fn key(bytes: &[u8]) -> Result<Private> {
     ensure!(

@@ -210,7 +210,7 @@ fn bitwarden_create_matches_shipkey_note_layout() {
             let [title, field, _, custom]: [&str; 4] =
                 row.split('\t').collect::<Vec<_>>().try_into().unwrap();
             let cfg = json!({"backend":"bitwarden","project":"example-devkey","vault":"Demo Vault",
-                "providers":{(title):{"fields":[field]}}});
+                "providers":{(title):{"fields":[field,"DEMO_EXTRA"]}}});
             let t = Target::new(&cfg, stage, field, USER, FOLDER).unwrap();
             let data = encode(&t, &tag, b"SYNTHETIC_ONLY").unwrap();
             let bytes = STANDARD.decode(data.strip_suffix(b"\n").unwrap()).unwrap();
@@ -221,8 +221,242 @@ fn bitwarden_create_matches_shipkey_note_layout() {
                 "notes":format!("devkey-bw-{tag}"),"folderId":FOLDER,
                 "fields":[{"type":1,"name":custom.replace("-dev.",&format!("-{stage}.")),"value":"SYNTHETIC_ONLY"}]})
             );
+            let extra = Target::new(&cfg, stage, "DEMO_EXTRA", USER, FOLDER).unwrap();
+            let data = encode_item(
+                &t,
+                &tag,
+                &[
+                    Hidden {
+                        kind: 1,
+                        name: &t.field,
+                        value: "SYNTHETIC_ONLY",
+                    },
+                    Hidden {
+                        kind: 1,
+                        name: &extra.field,
+                        value: "PRIVATE_ADDED",
+                    },
+                ],
+            )
+            .unwrap();
+            let bytes = STANDARD.decode(data.strip_suffix(b"\n").unwrap()).unwrap();
+            let mut expected = payload;
+            expected["fields"].as_array_mut().unwrap().push(json!({
+                "type":1,"name":format!("example-devkey-{stage}.DEMO_EXTRA"),"value":"PRIVATE_ADDED"
+            }));
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
             count += 1;
         }
     }
     assert_eq!(count, 156);
+}
+
+const MULTI: &[u8] =
+    b"DEMO_EXTRA='PRIVATE_ADDED'\nIGNORE=PRIVATE_UNUSED\nDEMO_TEST=SYNTHETIC_ONLY\n";
+const CHOICES: [&str; 2] = ["READ 6c801a", "CREATE FIELDS 2 6c801a"];
+fn request() -> Vec<String> {
+    [
+        "dev",
+        ".env.dev",
+        USER,
+        FOLDER,
+        "digest",
+        "DEMO_TEST",
+        "DEMO_EXTRA",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+fn file_attempt(
+    lab: &Lab,
+    args: &[String],
+    verify: bool,
+    answers: &[&str],
+    source: &[u8],
+    drift: bool,
+) -> Result<Value> {
+    let mut keys = vec!["DEMO_TEST".to_owned(), "DEMO_EXTRA".to_owned()];
+    keys.extend((0..6).map(|i| format!("MORE_{i}")));
+    let cfg = json!({"backend":"bitwarden","project":"example-devkey","vault":"Demo Vault",
+        "providers":{"Example (Test)":{"fields":keys},"Other":{"fields":["OTHER"]}}});
+    let cli = Local {
+        home: lab.0.clone(),
+        sha: &crate::policy::digest(CLI),
+        session: Zeroizing::new("FAKE_SESSION".to_owned()),
+    };
+    let changed = std::cell::Cell::new(false);
+    let mut replies = answers.iter();
+    let result = fields::execute_fields(
+        &cli,
+        &cfg,
+        args,
+        verify,
+        |name| {
+            assert!(name.starts_with(".env.dev"));
+            Ok(Input {
+                mode: 0o600,
+                bytes: Zeroizing::new(if changed.get() {
+                    b"changed".to_vec()
+                } else {
+                    source.to_vec()
+                }),
+            })
+        },
+        || true,
+        |msg| {
+            assert!(!msg.contains("PRIVATE_") && !msg.contains("SYNTHETIC_ONLY"));
+            if msg.contains("CREATE FIELDS") {
+                assert!(msg.contains("Line 3: ADD example-devkey-dev.DEMO_TEST"));
+                if args.len() == 7 {
+                    assert!(msg.contains("Line 1: ADD example-devkey-dev.DEMO_EXTRA"));
+                }
+                changed.set(drift);
+            }
+            Ok(Zeroizing::new(
+                replies
+                    .next()
+                    .expect("unexpected prompt")
+                    .as_bytes()
+                    .to_vec(),
+            ))
+        },
+    );
+    assert!(replies.next().is_none());
+    result
+}
+
+#[test]
+fn bitwarden_create_fields_submits_once_and_checks_all_values() {
+    for mode in ["fields", "fields-one", "fields-eight"] {
+        let mut source = MULTI.to_vec();
+        let lab = Lab::new(mode);
+        let mut args = request();
+        let mut choices = CHOICES;
+        if mode == "fields-one" {
+            args.pop();
+            choices[1] = "CREATE FIELDS 1 6c801a";
+        }
+        if mode == "fields-eight" {
+            choices[1] = "CREATE FIELDS 8 6c801a";
+            for i in 0..6 {
+                args.push(format!("MORE_{i}"));
+                source.extend_from_slice(format!("MORE_{i}={}\n", "X".repeat(512)).as_bytes());
+            }
+        }
+        let result = file_attempt(&lab, &args, false, &choices, &source, false).unwrap();
+        assert_eq!(
+            result,
+            json!({"backend":"bitwarden","submitted":true,"recovered":false,
+            "receiptVerified":true,"selectedFieldsVerified":args.len()-5,"sourceChanged":false})
+        );
+        assert!(!lab.record().exists());
+        assert!(file_attempt(&lab, &args, false, &choices[..1], &source, false).is_err());
+        assert_eq!(lab.submits(), 1);
+        let calls = fs::read_to_string(lab.0.join("calls")).unwrap();
+        assert!(
+            calls.contains("get item ")
+                && !calls.contains("edit item")
+                && !calls.contains("PRIVATE_")
+                && !calls.contains("SYNTHETIC_ONLY")
+        );
+    }
+}
+
+#[test]
+fn bitwarden_create_fields_refuses_wrong_scope_conflicts_drift_and_cancellation() {
+    let lab = Lab::new("fields");
+    for (index, value) in [
+        (1, ".env"),
+        (1, ".env.test"),
+        (1, "../.env.dev"),
+        (6, "OTHER"),
+        (6, "DEMO_TEST"),
+        (6, "demo_test"),
+    ] {
+        let mut args = request();
+        args[index] = value.to_owned();
+        assert!(file_attempt(&lab, &args, false, &[], MULTI, false).is_err());
+    }
+    let mut too_many = request();
+    too_many.extend((0..7).map(|i| format!("MORE_{i}")));
+    for invalid in [&too_many[..], &request()[..5]] {
+        assert!(file_attempt(&lab, invalid, false, &[], MULTI, false).is_err());
+    }
+    for bad in [
+        "",
+        "DEMO_TEST=A\nDEMO_EXTRA=op://x",
+        "DEMO_TEST=A\nDEMO_EXTRA=${OTHER}",
+        "DEMO_TEST=A\nDEMO_EXTRA=B\nDEMO_test=C",
+    ] {
+        assert!(
+            file_attempt(
+                &lab,
+                &request(),
+                false,
+                &CHOICES[..1],
+                bad.as_bytes(),
+                false
+            )
+            .is_err()
+        );
+    }
+    assert!(!lab.0.join("calls").exists());
+    assert!(
+        file_attempt(
+            &lab,
+            &request(),
+            false,
+            &[CHOICES[0], "cancel"],
+            MULTI,
+            false
+        )
+        .is_err()
+    );
+    assert!(file_attempt(&lab, &request(), false, &CHOICES, MULTI, true).is_err());
+    fs::write(lab.0.join("mode"), "fields-conflict").unwrap();
+    assert!(file_attempt(&lab, &request(), false, &CHOICES[..1], MULTI, false).is_err());
+    assert_eq!(lab.submits(), 0);
+    assert!(!lab.record().exists());
+}
+
+#[test]
+fn bitwarden_create_fields_recovery_binds_source_order_and_receipt_without_replay() {
+    for mode in [
+        "fields-lost",
+        "fields-corrupt",
+        "fields-order",
+        "fields-replaced",
+    ] {
+        let lab = Lab::new(mode);
+        let args = request();
+        assert_eq!(
+            file_attempt(&lab, &args, false, &CHOICES, MULTI, false)
+                .unwrap_err()
+                .to_string(),
+            PENDING
+        );
+        let record = fs::read_to_string(lab.record()).unwrap();
+        assert_eq!(record.len(), 102);
+        assert!(!record.contains("PRIVATE_") && !record.contains("SYNTHETIC_ONLY"));
+        let mut wrong = args.clone();
+        wrong.swap(5, 6);
+        assert!(file_attempt(&lab, &wrong, true, &CHOICES[..1], MULTI, false).is_err());
+        wrong = args.clone();
+        wrong[1] = ".env.dev.local".into();
+        assert!(file_attempt(&lab, &wrong, true, &CHOICES[..1], MULTI, false).is_err());
+        assert!(lab.attempt(true, &CHOICES[..1], false).is_err());
+        assert!(file_attempt(&lab, &args, false, &CHOICES[..1], MULTI, false).is_err());
+        fs::write(lab.0.join("mode"), "fields").unwrap();
+        let other = String::from_utf8(MULTI.to_vec())
+            .unwrap()
+            .replace("PRIVATE_ADDED", "PRIVATE_NEW");
+        assert!(file_attempt(&lab, &args, true, &CHOICES[..1], other.as_bytes(), false).is_err());
+        assert_eq!(fs::read_to_string(lab.record()).unwrap(), record);
+        let result = file_attempt(&lab, &args, true, &CHOICES[..1], MULTI, false).unwrap();
+        assert_eq!(result["recovered"], true);
+        assert_eq!(result["submitted"], false);
+        assert_eq!(lab.submits(), 1);
+        assert!(!lab.record().exists());
+    }
 }

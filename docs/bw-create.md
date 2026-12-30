@@ -1,6 +1,8 @@
 # 在 Mac 上新建 Bitwarden 安全笔记
 
-`bw-create` 只在已有的专用个人文件夹里新建一条安全笔记，包含一个隐藏自定义字段。需要本机普通用户在终端确认。创建成功后，笔记正文包含形如 `devkey-bw-随机编号` 的核对标记。此命令不修改已有条目（另见[单字段编辑](bw-edit.md)），不自动创建文件夹，不同步到部署目标，也不向 Codex、iPhone 或系统服务开放此命令。
+已有私有环境文件时可用 [bw-create-fields](#从环境文件一次新建多个字段)，一次创建含 1 至 8 个隐藏字段的笔记。若笔记已存在，请按[单字段编辑](bw-edit.md)或[批量写入](bw-push.md)核对修改范围。
+
+手动输入时，`bw-create` 只在已有的专用个人文件夹里新建一条安全笔记，包含一个隐藏自定义字段。需要本机普通用户在终端确认。创建成功后，笔记正文包含形如 `devkey-bw-随机编号` 的核对标记。此命令不修改已有条目（另见[单字段编辑](bw-edit.md)），不自动创建文件夹，不同步到部署目标，也不向 Codex、iPhone 或系统服务开放此命令。
 
 **这是写入操作。** 目前只用虚构客户端和测试值验证了流程。请先用隔离测试账号，不要用于生产密钥。官方 CLI 读取文件夹时会返回其中的字段值，包括其他项目、环境、归档和回收站里的条目。专用文件夹中不要混放个人资料。不要把密码、密钥、会话、真实目录清单或终端录屏发给他人或助手。
 
@@ -19,6 +21,51 @@ cargo test --locked --offline --manifest-path devkey/Cargo.toml --bin devkey bw:
 ```
 
 如已备好可信且依赖齐全的 [ShipKey 参考版本](https://github.com/chekusu/shipkey/tree/5f0f7d66e8a4251d68caacafb2fad9ce3c90c8ac)，可另运行 `python3 -I checks/shipkey-bw-create.py /absolute/path/bun /absolute/path/shipkey`。它给上游 write 和 Rust 编码器使用同一组虚构字段，分别核对 52 个条目在三个环境中的写入结构。共同核对的部分包括文件夹、标题、笔记类型、隐藏字段名称、类型和值。上游使用模板内容，DevKey 在正文放入随机标记，其余模板默认字段不在对照范围内。
+
+还会把每次新建的虚构笔记交给原版 write 再追加一个字段，并用同一组预期字段检查 Rust 的一次提交结果。覆盖 156 组单字段和 156 组双字段。比对的是笔记结构和字段内容，调用次数、正文和服务器生成的编号另计。
+
+## 从环境文件一次新建多个字段
+
+`bw-create-fields` 只在 Mac 本人终端使用。先按 [Bitwarden 准备步骤](bw-list.md#准备)检查 CLI、用户 UUID、专用个人文件夹 UUID 和 SHA-256。请在可信终端与官方客户端分别确认服务器、同步状态、归档和回收站的可见范围，停止并发编辑。在隔离的测试项目中核对 shipkey.json，例如下面的两个字段都映射到 Example (Test)。
+
+```json
+{
+  "backend": "bitwarden",
+  "project": "example-devkey",
+  "vault": "Demo Vault",
+  "providers": {
+    "Example (Test)": { "fields": ["DEMO_TEST", "DEMO_EXTRA"] }
+  }
+}
+```
+
+在项目根目录准备一个属于当前用户、权限 0600 或 0400、未纳入版本控制的普通文件 .env.dev。使用以下虚构内容。不要把原值写在命令参数中。
+
+```dotenv
+DEMO_EXTRA='PRIVATE_ADDED'
+IGNORE=PRIVATE_UNUSED
+DEMO_TEST=SYNTHETIC_ONLY
+```
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+"$helper" vault bw-create-fields dev .env.dev USER_UUID FOLDER_UUID BW_SHA256 DEMO_TEST DEMO_EXTRA
+```
+
+1. 把三个大写占位符换成核实过的标识和摘要。命令末尾按笔记内的预期顺序指定字段，示例中的 IGNORE 不会被提交。选择 1 至 8 个同标题字段。仅接受对应环境的文件，拒绝共享 .env、其他环境、链接及大小写重名。选定值解析后限 1 至 512 字节，只接受 ASCII 字母、数字和 `_./:+~=-`，不展开变量或读取 op:// 引用。
+2. 核对用户、文件夹、标题、文件名和字段清单。输入 READ 短语后才读取环境文件和库。程序按活动、归档、回收站、归档后删除四种筛选检查标题和每个字段。检查受 CLI 可见范围影响，不能排除其他设备并发写入。
+3. 按行号和目标字段逐项核对。输入程序显示的 CREATE FIELDS 短语后，程序复查文件权限与全部内容、配置、账号和冲突，再通过标准输入提交一次 `bw create item`。源文件保留，所有值仍在本机。此命令不会编辑已有笔记、自动同步或修改部署目标。
+4. 程序通过当前 CLI 查找唯一回执，按笔记编号读取完整条目。示例成功时，submitted 与 receiptVerified 为 true，selectedFieldsVerified 为 2，表示顺序、名称、隐藏类型和对应值都已核对。请在官方客户端单独同步检查。这里无法证明远端同步完成或服务商已接受这些值。
+
+### 文件导入结果不明时
+
+**不要重复创建。** 先在官方客户端自行同步、核对原笔记及本机源文件，再从原项目用相同参数和字段顺序运行只读核实。
+
+```sh
+"$helper" vault bw-verify-create dev .env.dev USER_UUID FOLDER_UUID BW_SHA256 DEMO_TEST DEMO_EXTRA
+```
+
+只输入 READ 短语。成功时 recovered 为 true、submitted 为 false。此操作与手工输入共用同一份待核实记录，文件导入还绑定文件名和字段顺序。两种核实命令不能互换，即使只选一个字段。记录不保存值或值摘要，核实时比较的是当前源文件和当前笔记。若两边都被改动，无法据此还原原始值。回执、字段、笔记或来源未通过检查时保留记录，按[中断后核实](#中断后核实)的注意事项处理。不要通过删除记录来重跑创建。
 
 ## 首次测试写入
 

@@ -19,6 +19,7 @@ def verify(helper, project):
     fields = ("op-add-field", "op-update-field")
     rotations = ("start-rotation", "record-rotation")
     bw_create = ("bw-create", "bw-recover")
+    bw_fields = ("bw-create-fields", "bw-verify-create")
     bw_edit = ("bw-add-field", "bw-update-field", "bw-verify-edit")
     bw_batch = ("bw-push", "bw-verify-push")
     op_batch = ("op-push", "op-verify-push")
@@ -26,7 +27,7 @@ def verify(helper, project):
     mixed = ("op-push-mixed", "op-verify-mixed")
     op_many = ("op-push-many", "op-verify-many")
     bw_many = ("bw-push-many", "bw-verify-many")
-    for action in (*mixed, *op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "sync-worker-record", "sync-github-record", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *multi, *many, *fields):
+    for action in (*mixed, *op_new, *op_many, *bw_many, *bw_batch, *op_batch, "op-ledger-many", "op-ledger-status", "bw-ledger-status", *bw_create, *bw_fields, *bw_edit, *rotations, "sync-run-review", "sync-run-status", "sync-run", "sync-worker", "sync-github", "sync-worker-record", "sync-github-record", "op-list", "op-list-details", "op-check", "op-create", "op-replace", *migration, *multi, *many, *fields):
         batch_reference = action in multi
         if batch_reference:
             action = action.removesuffix("-batch")
@@ -54,6 +55,8 @@ def verify(helper, project):
         if action in op_many:
             args = [action, "dev", ".env.dev", "invalid", "invalid",
                     "--item", "invalid", "add:ONE", "--item", "invalid", "update:TWO"]
+        if action in bw_fields:
+            args = [action, "dev", ".env.dev", "invalid", "invalid", "invalid", "KEY_NAME"]
         if action in bw_many:
             args = [action, "dev", ".env.dev", "invalid", "invalid", "invalid",
                     "--item", "invalid", "add:ONE", "--item", "invalid", "update:TWO"]
@@ -117,6 +120,11 @@ def verify(helper, project):
                 elif action in op_many:
                     if sys.platform == "darwin":
                         assert b"1Password multi-item operation stopped" in output
+                    else:
+                        assert b"macOS" in output
+                elif action in bw_fields:
+                    if sys.platform == "darwin":
+                        assert b"Bitwarden creation stopped" in output or b"Bitwarden creation is unconfirmed" in output
                     else:
                         assert b"macOS" in output
                 elif action in bw_many:
@@ -187,6 +195,7 @@ if __name__ == "__main__":
     print("Verified 14 partial terminal refusals and two invalid scopes for linked rotation.")
     print("Verified 35 partial terminal refusals and five invalid scopes for Bitwarden writes and recovery.")
     print("Verified seven partial terminal refusals and one invalid scope for Bitwarden ledger review.")
+    print("Verified 14 partial terminal refusals and two invalid scopes for Bitwarden file creation.")
     print("Verified 14 partial terminal refusals and two invalid scopes for Bitwarden batch push and verification.")
     print("Verified 14 partial terminal refusals and two invalid scopes for multi-note Bitwarden operations.")
     print("Verified seven partial terminal refusals and one invalid scope for 1Password ledger comparisons.")
