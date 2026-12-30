@@ -18,7 +18,7 @@ def verified(name, expected):
         raise SystemExit(f"Unexpected input digest for {name}. Review the source before updating its pin.")
     return data.decode()
 
-source = verified("cloud/check-grants.cjs", "efcd183dd06d530b9072060aeb24bcd9295e302a8f30779914172d96cdad1b08")
+source = verified("cloud/check-grants.cjs", "4d5cc1813bace619070ffa6eaec02d5c5d01fd787d43abdae59e97f21a6f6de9")
 if fixture_only:
     print("Verified the pinned local catalog fixture.")
     sys.exit(0)

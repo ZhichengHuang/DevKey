@@ -149,6 +149,7 @@ done
 check=$(mktemp -d "$RUNNER_TEMP/check-tools.XXXXXXXX")
 unzip -q "$out/DevKey-Tools.zip" -d "$check"
 (cd "$check" && shasum -a 256 -c SHA256SUMS)
+cmp deploy/grant/TEAM.md "$check/TEAM.md"
 for tool in "${tools[@]}"; do
   test -x "$check/$tool"
   test "$(lipo -archs "$check/$tool")" = arm64
