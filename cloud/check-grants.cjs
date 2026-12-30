@@ -74,12 +74,84 @@ async function read(token,ticket,root){
     console.log("Verified cloud sk1 issuance, one isolated model read and gateway revocation.");
   }finally{await edge.dispose()}
 }
+async function migrate(db,root){
+  for(const name of readdirSync(resolve(root,"migrations")).sort()){
+    const sql=readFileSync(resolve(root,"migrations",name),"utf8").replace(/^--.*$/gm,"");
+    for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
+  }
+}
+async function checkReadiness(root,opts,policy){
+  const local=new Miniflare(options(root,{AUDIENCE:site,REGISTRATION:policy},opts));
+  try{
+    const db=await local.getD1Database("DB");
+    await migrate(db,root);
+    const a=user(), b=user();
+    const send=async(data,status=200,path="session")=>{
+      const res=await local.dispatchFetch(site+"/v1/"+path,{method:"POST",
+        headers:{"content-type":"application/json","cf-connecting-ip":"192.0.2.30"},body:JSON.stringify(data)});
+      assert.equal(res.status,status);
+      assert.equal(res.headers.get("cache-control"),"no-store");
+      return status===200 ? res.json() : res.text();
+    };
+    function check(u,origin=site,timestamp=now()){
+      const readiness_nonce=b64(randomBytes(16));
+      const signature=u.sign(["devkey.registration.check.v1",origin,u.pub,readiness_nonce,timestamp].join("\n"));
+      return {public_key:u.pub,readiness_nonce,timestamp,signature};
+    }
+    async function expect(u,state,extra={}){
+      const q=check(u), r=await send(q);
+      assert.ok(Math.abs(r.observed-now())<5);
+      assert.deepEqual(r,{account_id:u.id,readiness_nonce:q.readiness_nonce,observed:r.observed,registration:{state,...extra}});
+    }
+    const initial=policy==="approved"?"missing":policy;
+    await expect(a,initial);
+    const q=check(a);
+    await send(q,400,"register");
+    await send({...q,enroll:true},400);
+    await send({...q,public_key:b.pub},403);
+    await send({...q,readiness_nonce:check(b).readiness_nonce},403);
+    await send(check(a,"https://other.example.com"),403);
+    await send(check(a,site,now()-95),403);
+    const expires=now()+600;
+    const approve=async(start,end)=>db.prepare("INSERT OR REPLACE INTO registration_approvals(account_id,approved_at,expires) VALUES(?,?,?)").bind(a.id,start,end).run();
+    if(policy==="approved"){
+      await approve(now()-600,now()-1);
+      await expect(a,"expired");
+      await approve(now()+120,expires);
+      await expect(a,"future");
+    }
+    await approve(now()-1,expires);
+    for(let i=0;i<2;i++){
+      if(policy==="approved")await expect(a,"approved",{expires});
+      else await expect(a,initial);
+      await expect(b,initial);
+    }
+    const count=async table=>(await db.prepare("SELECT count(*) AS n FROM "+table).first()).n;
+    assert.equal(await count("accounts"),0);
+    assert.equal(await count("sessions"),0);
+    assert.equal(await count("registration_approvals"),1);
+    if(policy==="closed"){
+      await send(session(a).proof,403);
+    }else{
+      assert.equal((await send(session(a).proof)).account_id,a.id);
+      assert.equal(await count("registration_approvals"),0);
+      await expect(a,"registered");
+      await expect(b,initial);
+      assert.equal(await count("sessions"),1);
+      await db.prepare("UPDATE accounts SET disabled=1 WHERE id=?").bind(a.id).run();
+      await expect(a,"disabled");
+      await send(session(a).proof,403);
+    }
+    console.log("Verified read-only registration checks with policy "+policy+".");
+  }finally{await local.dispose()}
+}
 async function run(){
   const root=resolve(process.argv[2]||".");
   const bindings={AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:gateway,GRANT_PROVIDER:"openai",
     GRANT_ENVIRONMENT:"demo",GRANT_PUBLIC_KEY:issuerPublic,GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d};
   const opts={d1Databases:["DB"],ratelimits:{AUTH_LIMIT:limit("11111"),GRANT_LIMIT:limit("11112")},
     outboundService:()=>{throw Error("unexpected outbound request")}};
+  for(const policy of ["closed","approved","open"])await checkReadiness(root,opts,policy);
   const closed=new Miniflare(options(root,{AUDIENCE:site,REGISTRATION:"closed"},opts));
   try{
     for(const path of ["next","status"]){
@@ -97,10 +169,7 @@ async function run(){
   let count=0,counts=0,pages=0,windows=0,receipts=0;
   try{
     const db=await mf.getD1Database("DB");
-    for(const name of readdirSync(resolve(root,"migrations")).sort()){
-      const sql=readFileSync(resolve(root,"migrations",name),"utf8").replace(/^--.*$/gm,"");
-      for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
-    }
+    await migrate(db,root);
     const alice=user(),bob=user(),sa=session(alice),sb=session(bob),sa2=session(alice);
     const client=user(),other=user();
     const add=(owner,agent)=>db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner.id,agent.device,agent.pub).run();

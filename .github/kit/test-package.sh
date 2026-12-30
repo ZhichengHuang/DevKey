@@ -349,6 +349,10 @@ PYTHON
       inbox::tests::sealed_review_binds_site_row_target_and_key \
       inbox::tests::review_storage_hides_length_and_plain_hash \
       sessions::tests::older_pages_require_boundaries_counts_and_a_distinct_visible_label \
+      readiness::tests::check_cannot_register_login_or_switch_site \
+      readiness::tests::only_active_windows_apply_to_unregistered_users_under_approved_policy \
+      account::readiness::tests::registration_check_is_one_explicit_read_and_hides_on_expiry_or_dismissal \
+      account::readiness::tests::no_login_fallback_for_unknown_stale_or_mismatched_readiness \
       account::manage::tests::older_session_pages_revoke_only_the_confirmed_row_and_return_to_latest \
       account::manage::tests::older_sessions_reject_stale_boundaries_and_wrong_receipts \
       account::manage::tests::older_sessions_hide_on_background_and_reject_labels_from_any_page \
@@ -699,6 +703,9 @@ PYTHON
     node deploy/admin/check-https.cjs "$account_worker" | tee "$work/account-https.log"
     grep -Fxq 'Verified two and eight account routes over local TLS, untrusted CA and blocked registration.' "$work/account-https.log"
     node cloud/check-grants.cjs "$account_worker" "$work/independent/edge" | tee "$work/grants.log"
+    for policy in closed approved open; do
+      grep -Fxq "Verified read-only registration checks with policy $policy." "$work/grants.log"
+    done
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::page_is_bounded_ordered_and_unambiguous ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::paged_reads_bind_direction_and_preserve_legacy_first_page ... ok' "$work/tests.log"

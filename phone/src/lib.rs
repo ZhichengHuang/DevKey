@@ -97,6 +97,32 @@ mod enclave {
             Ok(())
         }
     }
+    pub fn registration_check(
+        site: &str,
+        timestamp: u64,
+        readiness_nonce: String,
+    ) -> anyhow::Result<devkey_cloud::readiness::Query> {
+        #[cfg(not(test))]
+        {
+            let _ = (site, timestamp, readiness_nonce);
+            anyhow::bail!("Requires iPhone")
+        }
+        #[cfg(test)]
+        {
+            use super::{B64, Engine};
+            use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+            let key = SigningKey::from_slice(&[8; 32])?;
+            let mut proof = devkey_cloud::readiness::Query {
+                public_key: B64.encode(key.verifying_key().to_encoded_point(false).as_bytes()),
+                timestamp,
+                readiness_nonce,
+                signature: String::new(),
+            };
+            let sig: Signature = key.sign(proof.message(site).as_bytes());
+            proof.signature = B64.encode(sig.to_der());
+            Ok(proof)
+        }
+    }
     #[cfg(test)]
     pub fn login(
         site: &str,

@@ -117,6 +117,36 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
             Response::from_json(&serde_json::json!({"account_id":id}))
         }
         "/v1/session" => {
+            // A distinct signed, read-only message shares the existing firewall
+            // path and rate limit. Both schemas reject unknown fields.
+            if body.first() == Some(&b'{')
+                && let Ok(query) = serde_json::from_slice::<readiness::Query>(&body)
+            {
+                let Some(id) = query.account_id(&origin, now) else {
+                    return denied();
+                };
+                let row = db
+                    .prepare(
+                        "SELECT unixepoch() AS observed, a.disabled, r.approved_at, r.expires
+                     FROM (SELECT ?1 AS owner) x
+                     LEFT JOIN accounts a ON a.id=x.owner
+                     LEFT JOIN registration_approvals r ON r.account_id=x.owner
+                     WHERE a.id IS NULL OR a.public_key=?2",
+                    )
+                    .bind(&[id.as_str().into(), query.public_key.as_str().into()])?
+                    .first::<readiness::Row>(None)
+                    .await?;
+                let Some(row) = row else { return denied() };
+                let Some(registration) = row.state(&policy) else {
+                    return denied();
+                };
+                return Response::from_json(&readiness::Snapshot {
+                    account_id: id,
+                    readiness_nonce: query.readiness_nonce,
+                    observed: row.observed,
+                    registration,
+                });
+            }
             let Ok(proof) = serde_json::from_slice::<Login>(&body) else {
                 return Response::error("Bad login", 400);
             };

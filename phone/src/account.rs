@@ -4,6 +4,7 @@ mod clients;
 mod grants;
 mod invitations;
 mod manage;
+mod readiness;
 mod site_link;
 mod summary;
 use super::{enclave, now, origin};
@@ -41,6 +42,7 @@ enum Action {
     WithdrawApproval(u64),
     Decide(bool, u64),
     CopyId,
+    CheckRegistration,
     Enroll,
     Login,
     Refresh,
@@ -190,6 +192,7 @@ pub(super) struct Panel {
     site_draft: Signal<Option<site_link::Draft>>,
     current: Signal<Option<Rc<Session>>>,
     busy: Signal<bool>,
+    readiness: Signal<Option<String>>,
     cooldown: Signal<Option<Cooldown>>,
     confirm: Signal<Option<Action>>,
     clients: Signal<Option<clients::Screen>>,
@@ -212,6 +215,7 @@ impl Panel {
             site_draft: signal(None),
             current: signal(None),
             busy: signal(false),
+            readiness: signal(None),
             cooldown: signal(None),
             confirm: signal(None),
             clients: signal(None),
@@ -355,7 +359,10 @@ impl Panel {
         self.confirm.set(None);
         self.inventory.set(None);
         if let Some(session) = self.current.get() {
-            if matches!(action, Action::CopyId | Action::Enroll | Action::Login) {
+            if matches!(
+                action,
+                Action::CopyId | Action::CheckRegistration | Action::Enroll | Action::Login
+            ) {
                 return;
             }
             self.busy.set(true);
@@ -375,7 +382,10 @@ impl Panel {
                 self.busy.set(false);
             });
         } else {
-            if !matches!(action, Action::CopyId | Action::Enroll | Action::Login) {
+            if !matches!(
+                action,
+                Action::CopyId | Action::CheckRegistration | Action::Enroll | Action::Login
+            ) {
                 return;
             }
             let Ok(site) = origin(&self.domain.get()) else {
@@ -394,6 +404,9 @@ impl Panel {
                 }
             }
             self.busy.set(true);
+            if action == Action::CheckRegistration {
+                return self.check_registration(site);
+            }
             self.info.set("正在验证本站专用密钥…".into());
             self.launch(async move {
                 match start(site, action == Action::Enroll).await {
@@ -405,9 +418,9 @@ impl Panel {
                         self.active(&session, count);
                         self.current.set(Some(session));
                     }
-                    Err(_) => self
-                        .info
-                        .set("未能登录，请核对本站注册设置、生物识别和设备时间".into()),
+                    Err(_) => self.info.set(
+                        "未能登录，请点「检查我的注册状态」，并核对生物识别和设备时间。".into(),
+                    ),
                 }
                 self.busy.set(false);
             });
@@ -447,7 +460,7 @@ impl Panel {
             .bg(move || theme().secondary)
             .rounded(px(12.))
             .child(text("独立部署账号").text_size(px(18.)))
-            .child(text(move || self.info.get()))
+            .child(text(move || self.readiness.get().unwrap_or_else(|| self.info.get())))
             .child(
                 when(
                     move || self.current.with(Option::is_some),
@@ -529,6 +542,7 @@ impl Panel {
                                 .placeholder("账号域名，如 accounts.example.com")
                                 .on_change(move |s: &str| {
                                     if !self.busy.get() && self.site_draft.with(Option::is_none) {
+                                        self.readiness.set(None);
                                         self.domain.set(s.trim().to_ascii_lowercase());
                                         self.info.set(
                                             "登录有效期为 15 分钟，退出应用后需重新登录。".into(),
@@ -544,7 +558,9 @@ impl Panel {
                         .child(control("登录已有账号", Action::Login))
                         .child(control("注册并登录", Action::Enroll))
                         .child(text("若需管理员批准，请先复制本站账号 ID。首次复制会在本机创建密钥，无需联网，不会注册。"))
-                        .child(control("复制本站账号 ID", Action::CopyId)))
+                        .child(control("复制本站账号 ID", Action::CopyId))
+                        .child(text("检查会使用生物识别，向本站发送公钥和查询签名。首次检查会创建本站密钥，不注册、不登录。"))
+                        .child(control("检查我的注册状态", Action::CheckRegistration)))
                 }),
             )
     }

@@ -20,6 +20,7 @@ pub fn message(origin: &str, public_key: &str, timestamp: u64) -> String {
 pub mod grants;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod inbox;
+pub mod readiness;
 pub mod sessions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod site_link;

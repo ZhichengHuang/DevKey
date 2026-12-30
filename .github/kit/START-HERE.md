@@ -542,6 +542,8 @@ Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的�
 
 小范围试用可先将 D1 迁移至 0004，部署时将 REGISTRATION 设为 approved。新用户在真机「独立部署账号设置」中填入账号域名，点「复制本站账号 ID」。管理员核实身份和完整 ID 后，可按 source/deploy/admin/README.md 编译 devkey-accounts，先在本地演练，再选择线上账号操作。管理命令依赖 Wrangler 4.173.1 和对应的设备计划，支持查询、15 分钟注册批准、取消待用批准、保留账号并退出全部会话（logout-all）和停用。可用 review-approvals 按私有名单核对全站注册批准，再用 cancel --reviewed 只撤销核对过的那条记录。也可按账号包内说明使用 D1 控制台。用户再点「注册并登录」。可用 check-account 单独核对该账号的站点公钥绑定、启用或停用状态及会话数。换机会创建新账号，旧账号停用和 Mac 撤销配对需分别处理。
 
+先更新账号 Worker，再更新手机。在未登录的「独立部署账号设置」中点「检查我的注册状态」。首次检查会创建本站密钥并要求生物识别，查询不消耗批准。核对域名和本站 ID，看到已获批准后再点「注册并登录」。管理员可按 source/docs/acceptance.md 的「按账号注册验收」用两部真机复核隔离和过期。
+
 同一站点集中邀请 1 至 32 人时，按 source/deploy/admin/README.md 的「批量批准和撤回首次注册」先运行 plan-approve-list，再在 120 秒内确认 approve-list。撤回未用批准需另做 plan-cancel-list。
 
 退役云开发机前，可按 source/deploy/admin/README.md 的「按账号核对和撤销云端客户端」先只读比对登记清单，再按需撤销原账号下的一台设备。撤销覆盖该登记的全部路由。Mac 配对需单独处理。

@@ -617,6 +617,7 @@ impl Panel {
         });
     }
     pub(crate) fn dismiss_grant(self) {
+        self.readiness.set(None);
         self.cancel_site();
         if !self.saved.with(Saved::empty) {
             self.saved.set(Saved::default());

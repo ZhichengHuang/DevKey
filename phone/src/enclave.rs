@@ -126,6 +126,28 @@ pub fn enrollment_id(origin: &str) -> Result<String> {
     devkey_cloud::enrollment_id(origin, &public_key).context("invalid account key")
 }
 
+pub fn registration_check(
+    origin: &str,
+    timestamp: u64,
+    readiness_nonce: String,
+) -> Result<devkey_cloud::readiness::Query> {
+    let (key, public_key) = account_key(origin, true)?;
+    let mut proof = devkey_cloud::readiness::Query {
+        public_key,
+        timestamp,
+        readiness_nonce,
+        signature: String::new(),
+    };
+    let der = key
+        .create_signature(
+            Algorithm::ECDSASignatureMessageX962SHA256,
+            proof.message(origin).as_bytes(),
+        )
+        .map_err(|_| anyhow!("registration check cancelled"))?;
+    proof.signature = B64.encode(der);
+    Ok(proof)
+}
+
 pub fn login(
     origin: &str,
     timestamp: u64,
