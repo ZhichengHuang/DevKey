@@ -46,6 +46,7 @@ pub fn render_profile(
         "codex-config" => ("devkey", "mcp-bound"),
         "codex-recovery-config" => ("devkey_recovery", "mcp-recovery"),
         "codex-startup-config" => ("devkey_startup", "mcp-startup"),
+        "codex-baseline-config" => ("devkey_baseline", "mcp-baseline"),
         _ => return None,
     };
     let mut text = format!(

@@ -164,9 +164,14 @@ supports_websockets = false
             schema["required"],
             json!(["id", "checkCode", "operation", "roundCheck"])
         );
-    } else if server_name == "devkey_startup" {
+    } else if matches!(server_name, "devkey_startup" | "devkey_baseline") {
         assert_eq!(tools.len(), 1);
-        let schema = &tools["get_startup_recovery"]["inputSchema"];
+        let name = if server_name == "devkey_startup" {
+            "get_startup_recovery"
+        } else {
+            "check_startup_baseline"
+        };
+        let schema = &tools[name]["inputSchema"];
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["properties"], json!({}));
     } else if server_name == "devkey_deploy" {

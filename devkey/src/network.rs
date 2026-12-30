@@ -449,6 +449,9 @@ pub struct Controller {
     targets: Vec<Network>,
     pending: Option<Pending>,
     startup: Option<StartupRecovery>,
+    // Kept private until policy load. Drop stale targets rather than
+    // matching just the operation name after a service restart.
+    startup_target: Option<Network>,
 }
 impl Controller {
     /// Called by the exclusive lock holder, before opening any new policy or keys.
@@ -469,9 +472,11 @@ impl Controller {
                 },
             }),
             startup: None,
+            startup_target: None,
         };
         if let Some(target) = controller.pending() {
             let operation = target.operation();
+            controller.startup_target = Some(target.clone());
             let event = match controller.restore_pending() {
                 Ok(Restoration::VerifiedOnly) => "network_baseline_confirmed",
                 Ok(Restoration::TrackedUndo | Restoration::UntrackedUndo) => "network_restored",
@@ -489,8 +494,16 @@ impl Controller {
     }
     pub fn configure(mut self, targets: Vec<Network>) -> Result<Self> {
         validate_targets(&targets)?;
+        self.startup_target = self
+            .startup_target
+            .filter(|target| targets.contains(target));
         self.targets = targets;
         Ok(self)
+    }
+    pub(super) fn startup_target(&self) -> Option<&Network> {
+        self.startup_target
+            .as_ref()
+            .filter(|t| self.targets.contains(t))
     }
     pub fn targets(&self) -> &[Network] {
         &self.targets

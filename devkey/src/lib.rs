@@ -597,6 +597,12 @@ impl<H: Handler> Manager<H> {
             .as_mut()
             .map_or(Readiness::Unknown, |n| n.check(target))
     }
+    /// Local startup readback, independent of grant history. Only inspect
+    /// the exact recovered setting if the loaded policy still contains it.
+    pub fn startup_readiness(&mut self) -> Option<Readiness> {
+        let target = self.network.as_ref()?.startup_target()?.clone();
+        Some(self.network_readiness(&target))
+    }
     /// A local-only diagnostic. It neither creates a grant nor accepts a target.
     pub fn network_report(&mut self) -> Value {
         let targets = self

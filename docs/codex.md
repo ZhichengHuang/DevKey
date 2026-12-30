@@ -514,6 +514,35 @@ Mac 操作者可以在[本机单独撤销申请](devices.md#在-mac-撤销单项
 - `networkPending` 为 true 时，可能还有正在使用设置的测试。`recoveryRequired` 为 true 时需要在 Mac 上检查恢复。`stopped` 表示服务已停止接受新任务。即使都为 false，也需要本人核实实际设置。查询不发起恢复，服务原有的到期处理仍会运行。
 - `requestMatched`、`currentSettingsChecked` 和 `resumeAllowed` 始终为 false。查询不会返回网络目标或申请编号，也不证明某轮测试已结束。核实前不要重放请求或继续 UI 操作。
 
+### 重启后复查原网络目标
+
+如果需要核实**当前设置**，可单独启用 `devkey_baseline`。它只提供 `check_startup_baseline`，包括上节的启动记录和当前目标检查。已有的 `devkey_startup` 权限保持不变。两项都可能涉及本机其他会话的测试，只在你同意共享对应状态时配置。
+
+测试前更新本机辅助程序和授权服务。在预览版执行第一条命令，已核对策略的系统版在空闲时执行第二条。
+
+```sh
+./devkey/target/debug/devkey codex-baseline-config
+
+"/Applications/DevKey.app/Contents/Helpers/devkey" --system codex-baseline-config --reviewed "${DEVKEY_CONFIG_SHA256:?}" "${DEVKEY_NETWORK_SHA256:?}"
+```
+
+检查输出的 `[mcp_servers.devkey_baseline]`、路径、`mcp-baseline` 和绑定摘要，核实系统模式带有 `--system`。合并到可信的用户配置，重启 Codex。停用时仅删除该表并重启。服务重启后保持测试暂停，在新连接中先核对工具列表。绑定变化、旧版服务、超时或不可信回复均应停止并在 Mac 上人工核查，避免自动更新绑定。
+
+> 只用 devkey_baseline 的 check_startup_baseline 查询一次，参数为 {}。分开报告运行模式、启动记录、审计是否写入、目标是否匹配和当前设置。不要修改网络或恢复测试。
+
+本次启动处理过的目标必须与当前服务加载的策略完全一致。代理要求网络服务、代理类型和端口均相同，DNS 要求相同网络服务，VPN 要求相同 UUID。调用者不能指定目标。查询结果不包含服务名、地址、端口、VPN UUID、原始系统输出或申请编号。启动时的恢复操作按原规则独立进行，新增查询不会执行恢复。服务的常规到期和休眠处理仍然生效。
+
+| readiness | 含义和处置 |
+| --- | --- |
+| null | `targetMatched` 为 false。没有本次启动记录或旧目标已不在当前策略内。没有读取任何替代目标。 |
+| ready | 当前读取符合初始设置。检查 `targetMatched` 和 `currentSettingsChecked` 都为 true。只有 `preview` 为 false 才涉及实际 Mac 设置。 |
+| already_active | 当前读取仍符合测试启用状态，或同一设置后来又被启用。请确认归属，勿自动关闭。 |
+| busy | 另有网络任务或正在使用设置，未独立回读。 |
+| stopped、recovery_required | 在 Mac 核对服务状态及[恢复步骤](network.md#恢复与限制)。 |
+| unknown | 读取出错、状态不明或存在意外恢复记录，检查目标和系统设置。 |
+
+只有 ready 和 already_active 表示已读到明确设置。`startupRecovery.auditRecorded` 只说明启动审计写入情况。即使当前为 ready 也无法证明过往任务、审计或流量正确。`requestMatched` 与 `resumeAllowed` 固定为 false。不要用此结果重试原任务或恢复自动输入。
+
 ## 补充等待中的申请理由
 
 同一任务的原申请理由不够清楚时，可以让 Codex 在同一 MCP 连接调用 `mac_update_reason`。适用于测试服务、网络测试和模型列表。一个申请最多更正三次，仍需手机明确批准。只在用户要求澄清、操作与目标不变时使用。网关测试令牌使用独立管道，不接受这项操作。

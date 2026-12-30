@@ -86,7 +86,43 @@ def check(helper, pair, home):
             "requestMatched": False, "currentSettingsChecked": False, "resumeAllowed": False
         }
 
-    def inspect(target=None, *, fail_log=False, fail_marker=False):
+    def check_baseline(state, matched):
+        config = run("codex-baseline-config").decode()
+        assert config.startswith("[mcp_servers.devkey_baseline]\n")
+        match = re.search(r'^args = \["mcp-baseline", "([a-f0-9]{64})"\]$', config, re.M)
+        assert match
+        tool = "check_startup_baseline"
+        calls = [(tool, {"target": "private"}), ("mac_perform", {}),
+                 ("get_startup_recovery", {}), (tool, {})]
+        frames = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                         "params": {"name": name, "arguments": args}}) + "\n"
+                         for i, (name, args) in enumerate(calls))
+        data = subprocess.check_output(
+            [helper, "mcp-baseline", match.group(1)], env=env, cwd=home, timeout=10,
+            input=frames.encode()
+        )
+        assert b"private" not in data
+        replies = [json.loads(line)["result"] for line in data.splitlines()]
+        assert [item["isError"] for item in replies] == [True, True, True, False]
+        readiness = None
+        if matched:
+            readiness = ("recovery_required" if state["recoveryRequired"] else
+                         "stopped" if state["stopped"] else "ready")
+        result = replies[-1]
+        assert result["structuredContent"] == json.loads(result["content"][0]["text"]) == {
+            "preview": True, "startupRecovery": state["startupRecovery"],
+            "stopped": state["stopped"], "recoveryRequired": state["recoveryRequired"],
+            "networkPending": state["pendingNetwork"] is not None,
+            "targetMatched": matched, "readiness": readiness, "requestMatched": False,
+            "currentSettingsChecked": readiness == "ready", "resumeAllowed": False
+        }
+
+    def inspect(target=None, *, fail_log=False, fail_marker=False, configured=None):
+        nonlocal profile
+        if configured is not None:
+            profile = None
+            (root / "network.json").write_text(json.dumps([configured]))
+        matched = configured is not None and configured == target
         if target:
             with pending.open("x") as file:
                 # When the marker exists, cleanup needs no write even if audit fails.
@@ -103,6 +139,7 @@ def check(helper, pair, home):
                     time.sleep(0.02)
                 state = json.loads(run("status"))
                 check_startup(state)
+                check_baseline(state, matched)
                 if fail_marker:
                     assert state["stopped"] is True and state["grants"] == []
                     assert state["recoveryRequired"] is True and state["recoveryVerifyOnly"] is True
@@ -125,6 +162,7 @@ def check(helper, pair, home):
                     assert stopped["pendingNetwork"] is None and not pending.exists()
                     check_binding(True)
                     check_startup(stopped)
+                    check_baseline(stopped, matched)
                     return
                 assert state["stopped"] is False and state["grants"] == []
                 assert state["recoveryVerifyOnly"] is False
@@ -145,12 +183,14 @@ def check(helper, pair, home):
                         assert json.loads(delta) == {"id": "-", "event": report["event"], "at": report["at"]}
                 else:
                     assert report is None
-                assert json.loads(run("check-network"))["checks"] == []
+                checks = json.loads(run("check-network"))["checks"]
+                assert checks == ([] if configured is None else [{"target": configured, "readiness": "ready"}])
                 check_binding(False)
                 stopped = json.loads(run("stop"))
                 assert stopped["stopped"] is True and stopped["startupRecovery"] == report
                 assert json.loads(run("status"))["startupRecovery"] == report
                 check_binding(True)
+                check_baseline(stopped, matched)
             finally:
                 service.terminate()
                 try:
@@ -169,6 +209,21 @@ def check(helper, pair, home):
         inspect(target, fail_log=True)
         inspect(target, fail_marker=True)
         inspect()
+
+    # A valid replacement of the same kind must not become the old target.
+    for target in targets:
+        inspect(target, configured=target)
+        changed = dict(target)
+        if "port" in changed:
+            changed["port"] += 1
+        elif "service" in changed:
+            changed["service"] = "Ethernet"
+        else:
+            changed["uuid"] = "00000000-0000-4000-8000-000000000002"
+        inspect(target, configured=changed)
+    inspect(targets[0], configured=targets[0], fail_marker=True)
+    inspect(targets[0], configured=targets[0], fail_log=True)
+    print("Verified startup baseline for five exact targets, policy drift, failed recovery and missing audit.")
 
 
 if __name__ == "__main__":

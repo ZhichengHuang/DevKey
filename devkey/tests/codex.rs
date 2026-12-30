@@ -132,6 +132,7 @@ fn codex_discovers_and_calls_devkey() {
         |sk: &SigningKey| B64.encode(sk.verifying_key().to_encoded_point(false).as_bytes());
     let keys = format!("{}.{}", public(&reader), public(&approver));
     review_system_candidate(bin, &session.home, &keys);
+    check_startup_baseline(bin, &keys);
     assert!(
         command(bin)
             .args(["init", "Codex", &keys])
@@ -1820,5 +1821,77 @@ fn review_system_candidate(bin: &str, home: &std::path::Path, keys: &str) {
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     println!(
         "Codex policy review: five offline system candidates and paired phone fingerprint verified."
+    );
+}
+
+// A separate daemon with a pending VPN journal, never the user's settings.
+fn check_startup_baseline(bin: &str, keys: &str) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut session = client::Session::new();
+    let home = session.home.clone();
+    let service = home.join("baseline");
+    let command = || {
+        let mut cmd = client::command(&home, bin);
+        cmd.env("DEVKEY_HOME", &service);
+        cmd
+    };
+    assert!(
+        command()
+            .args(["init", "Baseline", keys])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        command()
+            .arg("preview-network-examples")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let targets: Vec<Value> =
+        serde_json::from_slice(&fs::read(service.join("network.json")).unwrap()).unwrap();
+    let vpn = targets.iter().find(|t| t["kind"] == "vpn").unwrap();
+    let pending = service.join("pending-network.json");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&pending)
+        .unwrap();
+    serde_json::to_writer(file, vpn).unwrap();
+    session
+        .children
+        .push(command().arg("serve").spawn().unwrap());
+    let until = Instant::now() + Duration::from_secs(8);
+    while !service.join("control.sock").exists() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(25));
+    }
+    let profile = command().arg("codex-baseline-config").output().unwrap();
+    assert!(profile.status.success());
+    let audit = fs::read(service.join("audit.jsonl")).unwrap();
+    client::run_server(
+        &mut session,
+        &String::from_utf8(profile.stdout).unwrap(),
+        "devkey_baseline",
+        |tool| {
+            let result = tool(4, "check_startup_baseline", json!({}), true);
+            let at = result["startupRecovery"]["at"].as_u64().unwrap();
+            assert!(at > 0 && at <= devkey::now());
+            assert_eq!(
+                result,
+                json!({"preview":true,"stopped":false,"networkPending":false,
+            "recoveryRequired":false,"startupRecovery":{"event":"network_baseline_confirmed",
+                "operation":"network.vpn","at":at,"auditRecorded":true,"preview":true},
+            "currentSettingsChecked":true,"targetMatched":true,"readiness":"ready",
+            "resumeAllowed":false,"requestMatched":false})
+            );
+        },
+    );
+    assert!(!pending.exists());
+    assert_eq!(fs::read(service.join("audit.jsonl")).unwrap(), audit);
+    println!(
+        "Codex startup baseline: exact simulated VPN rechecked without a task or audit change."
     );
 }

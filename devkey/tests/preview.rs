@@ -816,6 +816,17 @@ fn codex_to_bridge_and_back() {
                 "content":[{"type":"text","text":expected.to_string()}]})
             );
             observer.end_input();
+            // The connection binding was captured before the crash. Only
+            // this service's own startup can supply a matching target.
+            let mut baseline = spawn(&["mcp-baseline", startup_args[1]]);
+            let fresh = baseline.tool("check_startup_baseline", json!({}));
+            let mut expected = expected;
+            let matched = exit == "crash";
+            expected["targetMatched"] = json!(matched);
+            expected["currentSettingsChecked"] = json!(matched);
+            expected["readiness"] = json!(matched.then_some("ready"));
+            assert_eq!(fresh, expected);
+            baseline.end_input();
             post(addr, &decision, 403);
             post(addr, &query(), 403);
             post(addr, &progress(), 403);
@@ -2141,7 +2152,9 @@ fn bound_codex_profile_rejects_drift_before_any_request() {
     rejected(&["mcp-recovery", &"0".repeat(64)]);
     rejected(&["mcp-recovery", &original, "ignored"]);
     rejected(&["mcp-startup", &"0".repeat(64)]);
+    rejected(&["mcp-baseline", &"0".repeat(64)]);
     rejected(&["mcp-startup", &original, "ignored"]);
+    rejected(&["mcp-baseline", &original, "ignored"]);
     drop(server);
     let server = serve();
     assert_eq!(pin(), original);
@@ -2177,6 +2190,7 @@ fn bound_codex_profile_rejects_drift_before_any_request() {
         rejected(&["mcp-bound", &original]);
         rejected(&["mcp-recovery", &original]);
         rejected(&["mcp-startup", &original]);
+        rejected(&["mcp-baseline", &original]);
         original = next.clone();
         let mut bound = home.spawn(&["mcp-bound", &next]);
         assert_eq!(

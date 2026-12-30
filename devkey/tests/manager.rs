@@ -375,6 +375,39 @@ fn network_only_policy_offers_no_restart_even_with_valid_phone_keys() {
 }
 
 #[test]
+fn startup_readback_is_target_bound_and_distinct_from_history() {
+    use devkey::network::Readiness::*;
+    let dir = Temp::new();
+    let d = Driver::default();
+    let (old, _, _) = applied(&dir, &d);
+    assert!(d.0.load(Ordering::SeqCst));
+    drop(old);
+    let recovered = controller(&dir, &d);
+    assert_eq!(recovered.startup_event(), Some("network_restored"));
+    let mut m = Manager::new(config(), Fake::default(), false)
+        .unwrap()
+        .with_network(recovered);
+    assert_eq!(m.startup_readiness(), Some(Ready));
+    d.0.store(true, Ordering::SeqCst);
+    assert_eq!(m.startup_readiness(), Some(AlreadyActive));
+    assert!(d.0.load(Ordering::SeqCst));
+    d.1.store(true, Ordering::SeqCst);
+    assert_eq!(m.startup_readiness(), Some(Unknown));
+    d.1.store(false, Ordering::SeqCst);
+    d.0.store(false, Ordering::SeqCst);
+    m.local(
+        "other",
+        "mac_request_network",
+        json!({"operation":"network.dns","reason":"another test"}),
+        now(),
+    )
+    .unwrap();
+    assert_eq!(m.startup_readiness(), Some(Busy));
+    m.stop();
+    assert_eq!(m.startup_readiness(), Some(Stopped));
+}
+
+#[test]
 fn failed_startup_undo_keeps_the_service_stopped_until_inspection() {
     let dir = Temp::new();
     let driver = Driver::default();
@@ -388,6 +421,10 @@ fn failed_startup_undo_keeps_the_service_stopped_until_inspection() {
         .with_network(network);
     assert_eq!(restarted.snapshot()["stopped"], true);
     assert_eq!(restarted.snapshot()["recoveryRequired"], true);
+    assert_eq!(
+        restarted.startup_readiness(),
+        Some(devkey::network::Readiness::RecoveryRequired)
+    );
     driver.1.store(false, Ordering::SeqCst);
     restarted.tick(t + 301);
     assert!(

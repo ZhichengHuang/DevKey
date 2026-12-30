@@ -1,21 +1,49 @@
 //! Separate opt-in view of this authority's startup, never a task receipt.
 use super::{BufReader, Result, UnixStream, Value, exchange, json, round_check};
 
-const TOOL: &str = "get_startup_recovery";
+#[derive(Clone, Copy)]
+pub(super) enum View {
+    History,
+    Baseline,
+}
 const FAILED: &str = "Startup recovery unavailable. Inspect the Mac and its network settings. Do not resume or replay.";
 
-pub(super) fn tool(preview: bool) -> Value {
-    let mode = if preview {
-        "Simulated preview."
-    } else {
-        "System mode."
-    };
-    json!({
-        "name":TOOL,
-        "description":format!("{mode} Read this Mac service's startup network event and current pending flags only. Null means no startup observation. Never confirms a task, current settings or traffic. Keep tests paused and inspect the Mac. Do not replay."),
-        "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-        "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
-    })
+impl View {
+    pub(super) fn server_name(self) -> &'static str {
+        match self {
+            Self::History => "devkey-startup",
+            Self::Baseline => "devkey-baseline",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::History => "get_startup_recovery",
+            Self::Baseline => "check_startup_baseline",
+        }
+    }
+
+    pub(super) fn tool(self, preview: bool) -> Value {
+        let mode = if preview {
+            "Simulated preview."
+        } else {
+            "System mode."
+        };
+        let detail = match self {
+            Self::History => {
+                "Read this Mac service's startup network event and current pending flags only. Null means no startup observation. Never confirms a task, current settings or traffic."
+            }
+            Self::Baseline => {
+                "Read this Mac service's startup event and check the current setting only for an exact policy match. Null readiness means no matching startup target. Only ready indicates a sampled baseline. Never confirms a task, audit completeness or traffic."
+            }
+        };
+        json!({
+            "name":self.name(),
+            "description":format!("{mode} {detail} Keep tests paused and inspect the Mac. Do not replay."),
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
+        })
+    }
 }
 
 // Rebuild from allowed values and require an exact reply. In particular,
@@ -59,30 +87,85 @@ fn report(reply: &Value, preview: bool, now: u64) -> Option<Value> {
     Some(result)
 }
 
-pub(super) async fn call(
-    peer: &mut BufReader<UnixStream>,
-    preview: bool,
-    params: &Value,
-) -> Result<Value> {
-    let unavailable = || json!({"isError":true,"content":[{"type":"text","text":FAILED}]});
-    if params["name"] != TOOL
-        || params
-            .get("arguments")
-            .is_some_and(|args| args != &json!({}))
-    {
-        return Ok(unavailable());
+// A successful startup event says nothing about the current setting.
+// Only a fresh, conclusive read may set currentSettingsChecked.
+fn baseline_report(mut reply: Value, preview: bool, now: u64) -> Option<Value> {
+    use devkey::network::Readiness;
+    let value = reply
+        .get_mut("result")?
+        .as_object_mut()?
+        .remove("readiness")?;
+    if !value.is_null() && !value.is_string() {
+        return None;
     }
-    // Transport failure terminates this bound connection. Never reconnect
-    // silently to a different service or reuse a delayed response.
-    let (reply, now) =
-        round_check::timed(exchange(peer, json!({"kind":"startup-recovery"})), FAILED)
+    let readiness: Option<Readiness> = serde_json::from_value(value).ok()?;
+    let mut result = report(&reply, preview, now)?;
+    let matched = readiness.is_some();
+    let checked = if let Some(state) = readiness {
+        if result["startupRecovery"].is_null() {
+            return None;
+        }
+        let required = result["recoveryRequired"].as_bool()?;
+        let stopped = result["stopped"].as_bool()?;
+        let pending = result["networkPending"].as_bool()?;
+        if result["startupRecovery"]["event"] == "recovery_required" && !stopped {
+            return None;
+        }
+        // Match the authority's precedence, including an idle-looking
+        // service with a waiting grant (busy without a journal).
+        let consistent = match state {
+            Readiness::RecoveryRequired => required,
+            Readiness::Stopped => stopped && !required,
+            Readiness::Busy => !required && !stopped,
+            _ => !required && !stopped && !pending,
+        };
+        if !consistent {
+            return None;
+        }
+        matches!(state, Readiness::Ready | Readiness::AlreadyActive)
+    } else {
+        false
+    };
+    result["targetMatched"] = json!(matched);
+    result["readiness"] = json!(readiness);
+    result["currentSettingsChecked"] = json!(checked);
+    Some(result)
+}
+
+impl View {
+    pub(super) async fn call(
+        self,
+        peer: &mut BufReader<UnixStream>,
+        preview: bool,
+        params: &Value,
+    ) -> Result<Value> {
+        let unavailable = || json!({"isError":true,"content":[{"type":"text","text":FAILED}]});
+        if params["name"] != self.name()
+            || params
+                .get("arguments")
+                .is_some_and(|args| args != &json!({}))
+        {
+            return Ok(unavailable());
+        }
+        // Transport failure terminates this bound connection. Never reconnect
+        // silently to a different service or reuse a delayed response.
+        let kind = match self {
+            Self::History => "startup-recovery",
+            Self::Baseline => "startup-baseline",
+        };
+        let (reply, now) = round_check::timed(exchange(peer, json!({"kind":kind})), FAILED)
             .await
             .map_err(|_| anyhow::anyhow!(FAILED))?;
-    let Some(result) = report(&reply, preview, now) else {
-        return Ok(unavailable());
-    };
-    Ok(json!({"isError":false,"structuredContent":result,
+        let result = match self {
+            Self::History => report(&reply, preview, now),
+            Self::Baseline => baseline_report(reply, preview, now),
+        };
+        let Some(result) = result else {
+            return Ok(unavailable());
+        };
+        Ok(json!({"isError":false,"structuredContent":result,
         "content":[{"type":"text","text":result.to_string()}]}))
+    }
 }
 
 #[cfg(test)]
@@ -128,5 +211,51 @@ mod tests {
             .unwrap()
             .remove("startupRecovery");
         assert!(report(&old, false, 12).is_none());
+    }
+
+    #[test]
+    fn baseline_requires_a_fresh_consistent_read_and_the_bound_mode() {
+        let reply = json!({"result":{"preview":false, "stopped":false,
+            "networkPending":false,"recoveryRequired":false,"readiness":"ready",
+            "startupRecovery":{"event":"network_restored","operation":"network.https",
+                "at":10,"preview":false,"auditRecorded":false}}});
+        assert!(report(&reply, false, 11).is_none());
+        assert!(baseline_report(reply.clone(), true, 11).is_none());
+        assert!(baseline_report(reply.clone(), false, 9).is_none());
+        for (state, checked) in [
+            ("ready", true),
+            ("already_active", true),
+            ("unknown", false),
+            ("busy", false),
+        ] {
+            let mut r = reply.clone();
+            r["result"]["readiness"] = json!(state);
+            let out = baseline_report(r, false, 11).unwrap();
+            assert_eq!(out["currentSettingsChecked"], checked);
+            assert_eq!(out["targetMatched"], true);
+            assert_eq!(out["requestMatched"], false);
+            assert_eq!(out["resumeAllowed"], false);
+            assert_eq!(out["startupRecovery"]["auditRecorded"], false);
+        }
+        let mut missing = reply.clone();
+        missing["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("readiness");
+        assert!(baseline_report(missing, false, 11).is_none());
+        for (name, value) in [
+            ("startupRecovery", Value::Null),
+            ("target", json!("private")),
+            ("networkPending", json!(true)),
+            ("stopped", json!(true)),
+            ("readiness", json!("stopped")),
+            ("readiness", json!("recovery_required")),
+            ("readiness", json!({"ready":null})),
+            ("readiness", json!("private")),
+        ] {
+            let mut bad = reply.clone();
+            bad["result"][name] = value;
+            assert!(baseline_report(bad, false, 11).is_none());
+        }
     }
 }

@@ -137,20 +137,25 @@ pub async fn server(sock: &Path, system: bool, args: &[String]) -> Result<Mcp> {
     let expected = match args {
         [name] if name == "mcp" => None,
         [name, value]
-            if matches!(name.as_str(), "mcp-bound" | "mcp-recovery" | "mcp-startup")
-                && codex_config::valid(value) =>
+            if matches!(
+                name.as_str(),
+                "mcp-bound" | "mcp-recovery" | "mcp-startup" | "mcp-baseline"
+            ) && codex_config::valid(value) =>
         {
             Some(value)
         }
         _ => bail!(
-            "Expected mcp or a bound profile from codex-config, codex-recovery-config or codex-startup-config"
+            "Expected mcp or a bound profile from codex-config, codex-recovery-config, codex-startup-config or codex-baseline-config"
         ),
     };
     let mut peer = connect(sock, system).await?;
     if let Some(pin) = expected {
         ensure!(&inspect(&mut peer, system).await? == pin, MISMATCH);
         if args[0] == "mcp-startup" {
-            return Ok(Mcp::Startup(peer, !system));
+            return Ok(Mcp::Startup(peer, !system, startup_check::View::History));
+        }
+        if args[0] == "mcp-baseline" {
+            return Ok(Mcp::Startup(peer, !system, startup_check::View::Baseline));
         }
         if args[0] == "mcp-recovery" {
             return Ok(Mcp::Recovery(peer, !system));
@@ -222,6 +227,19 @@ mod tests {
             assert_eq!(text.contains("DEVKEY_HOME"), !system);
             assert!(text.contains("mcp-recovery") && !text.contains("mcp-bound"));
             assert!(text.contains(&json!(bin).to_string()) && text.contains(&pin));
+            let baseline = codex_config::render_profile(
+                bin,
+                system,
+                &pin,
+                Some(home),
+                "codex-baseline-config",
+            )
+            .unwrap();
+            assert_eq!(
+                baseline,
+                text.replace("devkey_recovery", "devkey_baseline")
+                    .replace("mcp-recovery", "mcp-baseline")
+            );
             let startup =
                 codex_config::render_profile(bin, system, &pin, Some(home), "codex-startup-config")
                     .unwrap();
