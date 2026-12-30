@@ -1,5 +1,7 @@
 //! Review a single owner's catalog clients, including manual enrollments.
 //! A review pin selects one immutable registration, never authorizes a write.
+mod text;
+
 use crate::{Accounts, FAILED, Id, Result, USAGE, account, inspection};
 use devkey_cloud::{enrollment_id, grants};
 use serde_json::{Value, json};
@@ -213,7 +215,9 @@ impl Snapshot {
     }
 }
 
-pub fn run(remote: bool, write: bool, args: &[OsString]) -> Result<()> {
+pub fn run(remote: bool, action: &str, args: &[OsString]) -> Result<()> {
+    let write = matches!(action, "revoke-device" | "disable-text-access");
+    let paid = matches!(action, "review-text-access" | "disable-text-access");
     let (pin, plan) = if write {
         let [flag, pin, plan @ ..] = args else {
             return Err(USAGE);
@@ -237,20 +241,30 @@ pub fn run(remote: bool, write: bool, args: &[OsString]) -> Result<()> {
         }
         Ok(())
     };
-    let read = |owner: &Id| {
+    let query = |sql: &str| -> Result<Value> {
         check()?;
-        let row = crate::execute(&site, remote, &Snapshot::sql(owner))?;
+        let row = crate::execute(&site, remote, sql)?;
         check()?;
-        Snapshot::parse(&site, owner, &row)
+        Ok(row)
     };
+    let read = |owner: &Id| Snapshot::parse(&site, owner, &query(&Snapshot::sql(owner))?);
     let Some(pin) = pin else {
         if interactive {
             return Err("Redirect the private device list on stdin.");
         }
         let list = List::read(&site, io::stdin().lock())?;
         crate::check_version()?;
-        let (output, complete) = read(&list.owner)?.report(&site, remote, &list)?;
+        let (output, complete) = if paid {
+            text::Access::read(&site, &list.owner, &query)?.report(&site, remote, &list)?
+        } else {
+            read(&list.owner)?.report(&site, remote, &list)?
+        };
         println!("{output}");
+        if !complete && paid {
+            return Err(
+                "Missing devices or unlisted enabled text permissions. Reconcile the device list.",
+            );
+        }
         if !complete {
             return Err(
                 "Missing devices or unlisted unrevoked registrations. Reconcile the device list.",
@@ -271,6 +285,9 @@ pub fn run(remote: bool, write: bool, args: &[OsString]) -> Result<()> {
     drop(input);
     let device = device.as_str();
     crate::check_version()?;
+    if paid {
+        return text::disable(&site, remote, &owner, device, pin, &query);
+    }
     let before = read(&owner)?;
     if before.pin(&site, remote, &owner, device)? != pin {
         return Err(STALE);
@@ -347,6 +364,49 @@ mod tests {
         ] {
             assert!(List::read(&site, other.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn paid_text_review_requires_complete_registered_flags_and_separate_pin() {
+        let site = site();
+        let owner = Id::read(enrollment_id(SITE, OWNER_KEY).unwrap().as_bytes(), false).unwrap();
+        let id = grants::device(SITE, CLIENT_KEY).unwrap();
+        let mut row = json!({"public_key":OWNER_KEY,"disabled":0,"approval":0,"approval_start":0,"active":0,
+            "checked":1000,"triggers":3,"unrevoked":0,"devices":1,"inconsistent":0,
+            "n":1,"clients":json!([[id,CLIENT_KEY,0]]).to_string(),
+            "access_count":1,"access_valid":1,"access_rows":json!([[id,1]]).to_string()});
+        let pin = |data: &Value, remote| {
+            text::Access::parse(&site, &owner, data)?.pin(&site, remote, &owner, &id)
+        };
+        let paid = pin(&row, false).unwrap();
+        assert_ne!(paid, pin(&row, true).unwrap());
+        assert_ne!(
+            paid,
+            Snapshot::parse(&site, &owner, &row)
+                .unwrap()
+                .pin(&site, false, &owner, &id)
+                .unwrap()
+        );
+        for (count, flags) in [
+            (1, json!([])),
+            (1, json!([[id, 2]])),
+            (1, json!([[owner.as_str(), 1]])),
+            (2, json!([[id, 1], [id, 0]])),
+            (1, json!([[id, true]])),
+        ] {
+            let mut invalid = row.clone();
+            invalid["access_rows"] = json!(flags.to_string());
+            invalid["access_count"] = json!(count);
+            assert!(text::Access::parse(&site, &owner, &invalid).is_err());
+        }
+        row["disabled"] = json!(1);
+        let suspended = pin(&row, false).unwrap();
+        assert_ne!(paid, suspended);
+        row["devices"] = json!(0);
+        row["clients"] = json!(json!([[id, CLIENT_KEY, 1]]).to_string());
+        assert_ne!(suspended, pin(&row, false).unwrap());
+        row["access_rows"] = json!(json!([[id, 0]]).to_string());
+        assert!(pin(&row, false).is_err());
     }
 
     #[test]

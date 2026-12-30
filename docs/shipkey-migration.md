@@ -12,6 +12,8 @@
 
 本轮对照 [ShipKey 签发服务 7c09f1e](https://github.com/chekusu/shipkey/commit/7c09f1e117defe245e1d1bc22ffe68c5e25f9b9b)、[Agent 插件 d19f28f](https://github.com/chekusu/shipkey-agent-plugin/commit/d19f28fb31fa2f3332e43162343c41386fdd60f9) 和 [iOS 5159c8a](https://github.com/chekusu/shipkey-ios/commit/5159c8a431c83fa22b9b8b03054fba3b1a549199)。本机单项申请已支持[任务、费用与服务名](codex.md#在-iphone-上核对任务和费用)，手机签名覆盖整份声明，理由可另行修改。DevKey 仅接受整美分，拒绝重复服务名与不合规标题。费用不强制执行。[云端一次性计费文本生成](../deploy/grant/REVIEWED.md#申报任务和费用)也可由 CLI 申报，账号服务加密存储，iPhone 核对并签名。iPhone 可选择[在本机申请的最近决定中回看签署时的声明](bridge.md#回看签署时的任务与费用声明)。独立部署账号也能按次选择[随计费回执回看声明](../deploy/grant/REVIEWED.md#随计费回执回看声明)，只在本机前台有效。未迁移到通用环境签发、云端只读 MCP、邮件、网页或服务端历史列表。
 
+继续核对了 ShipKey [成员和所有者](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/issuer/src/people.ts)及[声明支出的审批规则](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/issuer/src/grants.ts#L410-L433)。DevKey 站点管理员现在可[逐账号核对并单独停用设备的计费文本许可](../deploy/admin/README.md#只停用单台设备的计费文本生成)，保留普通登记和登录会话。当前独立账号仍由本人在手机上逐次审批生成。共享团队角色、按环境授权成员以及成员确认后由所有者决定支出的流程仍待迁移。
+
 ## 从使用场景判断
 
 | 想做的事 | 当前可以验证 | 仍缺或尚未验收 |

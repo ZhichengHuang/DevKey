@@ -19,7 +19,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|logout-all|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-account --local|--remote --expect-enabled|--expect-disabled PLAN_ARGS | review-devices --local|--remote PLAN_ARGS < LIST | revoke-device --local|--remote --reviewed SHA256 PLAN_ARGS | plan-approve-list|plan-cancel-list --local|--remote --list FILE PLAN_ARGS | approve-list|cancel-list --local|--remote --reviewed TIME.SHA256 --list FILE PLAN_ARGS | review-approvals --local|--remote PLAN_ARGS < LIST | cancel --local|--remote --reviewed SHA256 PLAN_ARGS | check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
+const USAGE: &str = "Usage: devkey-accounts site-link [--qr] PLAN_ARGS | status|approve|cancel|logout-all|disable --local|--remote ZONE PLAN --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]. Supply one public account ID on stdin. Or: devkey-accounts check-account --local|--remote --expect-enabled|--expect-disabled PLAN_ARGS | review-devices|review-text-access --local|--remote PLAN_ARGS < LIST | revoke-device|disable-text-access --local|--remote --reviewed SHA256 PLAN_ARGS | plan-approve-list|plan-cancel-list --local|--remote --list FILE PLAN_ARGS | approve-list|cancel-list --local|--remote --reviewed TIME.SHA256 --list FILE PLAN_ARGS | review-approvals --local|--remote PLAN_ARGS < LIST | cancel --local|--remote --reviewed SHA256 PLAN_ARGS | check-https --remote [--all-routes] PLAN_ARGS | check-site --local|--remote [--roster-stdin] PLAN_ARGS | check-restore --local|--remote [--roster-stdin] --expect-accounts N --expect-disabled D --expect-sessions S PLAN_ARGS.";
 const FAILED: &str = "Could not verify D1 result. Check Wrangler, migration 0004 and access. Check status before retrying any change.";
 const UNCERTAIN: &str =
     "Change unconfirmed. Check status on the same database before taking further action.";
@@ -205,8 +205,11 @@ fn run(args: &[OsString]) -> Result<()> {
         );
         return Ok(());
     }
-    if matches!(name, "review-devices" | "revoke-device") {
-        return devices::run(remote, name == "revoke-device", plan);
+    if matches!(
+        name,
+        "review-devices" | "revoke-device" | "review-text-access" | "disable-text-access"
+    ) {
+        return devices::run(remote, name, plan);
     }
     if matches!(
         name,

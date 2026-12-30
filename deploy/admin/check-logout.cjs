@@ -194,15 +194,17 @@ async function exercise(cwd, root, real) {
       await probe(owner,client,200);
     }
   });
-  function review(u, clients) {
+  function review(u, clients, action="review-devices") {
     const data = ["devkey-devices-v1 " + origin + " " + uuid + " " + u.id + " " + clients.length,
       ...clients.map(c=>c.device),""].join("\n");
-    const raw = run("accounts",["review-devices","--local"],data);
+    const raw = run("accounts",[action,"--local"],data);
     for (const value of [u.id,u.public_key,...clients.flatMap(c=>[c.device,c.public_key])]) {
       assert(!raw.includes(value));
     }
     const report = JSON.parse(raw);
-    assert(report.matched && report.account==="enabled" && report.records===clients.length);
+    assert(report.matched && report.account==="enabled");
+    if (action==="review-text-access") return report.entries;
+    assert.equal(report.records,clients.length);
     assert.deepEqual(report.unlisted,{unrevoked:0,revoked:0});
     return report.entries;
   }
@@ -210,6 +212,33 @@ async function exercise(cwd, root, real) {
   const pin = entries[1].reviewSha256;
   assert.match(pin,/^[a-f0-9]{64}$/);
   assert.notEqual(pin,entries[0].reviewSha256);
+  await worker(async db => {
+    const sql = readFileSync(resolve(__dirname,"../../cloud/review-schema.sql"),"utf8").replace(/^--.*$/gm,"");
+    for (const statement of sql.trim().split(/\n(?=CREATE )/)) await db.prepare(statement).run();
+    for (const [owner,client] of [[a,shared],[a,sibling],[b,shared]]) {
+      await db.prepare("INSERT INTO review_access VALUES(?,?,1)").bind(owner.id,client.device).run();
+    }
+  });
+  const paid = () => review(a,[shared,sibling],"review-text-access");
+  const [selected,other] = paid();
+  assert.equal(selected.textAccess,"enabled");
+  assert.match(selected.disableSha256,/^[a-f0-9]{64}$/);
+  const stop = (owner,client,err) => run("accounts",["disable-text-access","--local","--reviewed",
+    selected.disableSha256],owner.id+"\n"+client.device+"\n",err);
+  stop(b,shared,"does not match");
+  stop(a,sibling,"does not match");
+  assert.equal(stop(a,shared),"disable-text-access verified. textAccess=disabled");
+  stop(a,shared,"does not match");
+  assert.deepEqual(paid(),[{position:1,registration:"unrevoked",textAccess:"disabled"},other]);
+  await worker(async (db,call,probe) => {
+    for (const [owner,client,enabled] of [[a,shared,0],[a,sibling,1],[b,shared,1]]) {
+      assert.equal(await db.prepare("SELECT enabled FROM review_access WHERE owner=? AND device=?")
+        .bind(owner.id,client.device).first("enabled"),enabled);
+    }
+    await probe(a,shared,200);
+    await call("me",fresh,200,a);
+  });
+  console.log("Verified scoped paid text disable with shared client, sibling device and retained session in local D1.");
   const revoke = (owner,device,err) => run("accounts",["revoke-device","--local","--reviewed",pin],
     owner.id+"\n"+device.device+"\n",err);
   revoke(b,shared,"does not match");

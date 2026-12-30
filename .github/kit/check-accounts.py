@@ -36,7 +36,11 @@ def intercept():
             con.execute("INSERT INTO accounts VALUES(?,?,unixepoch(),0)", ("A"*43, "race"))
         if batch == "trigger":
             con.execute("CREATE TRIGGER extra AFTER UPDATE ON accounts BEGIN SELECT 1; END")
-        if sql.startswith("UPDATE devices"):
+        if sql.startswith(("UPDATE devices","UPDATE review_access")):
+            if os.getenv("DEVICE_RACE") == "billing":
+                con.execute("CREATE TRIGGER extra AFTER UPDATE ON review_access BEGIN UPDATE devices SET revoked=1; END")
+            if os.getenv("DEVICE_RACE") == "revoke":
+                con.execute("UPDATE devices SET revoked=1")
             if os.getenv("DEVICE_RACE") == "late":
                 now = con.execute("SELECT unixepoch()").fetchone()[0]
                 con.create_function("unixepoch", 0, lambda: now + 121)
@@ -72,6 +76,9 @@ def intercept():
             if os.getenv("DRIFT"):
                 cfg.write_bytes(cfg.read_bytes().replace(b"28170", b"28171"))
         rows = [dict(r) for r in con.execute(sql)]
+        if sql.startswith("UPDATE review_access") and os.getenv("IGNORE_CHANGE"):
+            assert len(rows)==1 and rows[0]["enabled"]==0
+            con.rollback()
         if os.getenv("POST_ACCOUNT_KEY") and sql.startswith("UPDATE sessions"):
             con.execute("UPDATE accounts SET public_key='private-response-canary' WHERE id=?",
                         (os.environ["LOGIN_OWNER"],))
@@ -225,7 +232,11 @@ def check(root, directory):
             prompt = until(b"to continue > ")
             assert owner.encode() in prompt and args[5].encode() in prompt
             if device:
-                assert device.encode() in prompt and b"across all routes" in prompt
+                assert device.encode() in prompt
+                if action == "disable-text-access":
+                    assert b"disable paid text" in prompt and b"incur charges" in prompt
+                else:
+                    assert b"across all routes" in prompt
             if bulk:
                 assert prompt.index(second.encode()) < prompt.index(first.encode())
                 if scenario == "list-drift":
@@ -646,7 +657,7 @@ def check(root, directory):
         ctx = env | extra
         if remote:
             ctx["SIMULATE_CONFIRM"] = "yes"
-        if action == "review-devices":
+        if action in ("review-devices","review-text-access"):
             ctx["INSPECT"] = "1"
         proc = subprocess.run([bins / "devkey-accounts",action,"--remote" if remote else "--local",
                                *flags,*args], cwd=directory, env=ctx, input=data, text=True,
@@ -675,6 +686,52 @@ def check(root, directory):
     for scenario in ["swapped", "paste"]:
         interactive(scenario,"revoke-device",["--reviewed",remote_pin],a,client)
     assert writes.read_text()==previous
+
+    review_paid = "review-text-access"
+    stop_paid = "disable-text-access"
+    assert not device_command(review_paid,data)
+    db.executescript((root/"cloud/review-schema.sql").read_text())
+    def paid(remote=False):
+        return json.loads(device_command(review_paid,data,remote,ok=True))["entries"][0]
+    assert paid()=={"position":1,"registration":"unrevoked","textAccess":"notGranted"}
+    with db:
+        db.execute("INSERT INTO review_access VALUES(?,?,1)",(a,client))
+    missing=json.loads(device_command(review_paid,header+"0\n"))
+    assert not missing["matched"] and missing["unlistedEnabled"]==1
+    extra=json.loads(device_command(review_paid,header+f"2\n{client}\n{a}\n"))
+    assert extra["entries"][1]["textAccess"] is None and "disableSha256" not in str(extra)
+    paid_pin=paid()["disableSha256"]
+    live_pin=paid(True)["disableSha256"]
+    assert len({pin,remote_pin,paid_pin,live_pin})==4
+    for action,key,mode in [(stop_paid,pin,False),("revoke-device",paid_pin,False),
+                            (stop_paid,live_pin,False),(stop_paid,live_pin,True)]:
+        assert not device_command(action,pair,mode,key)
+    for scenario in ["swapped","paste"]:
+        interactive(scenario,stop_paid,["--reviewed",live_pin],a,client)
+    assert writes.read_text()==previous
+    for race in ["key","state","trigger","late","billing","revoke"]:
+        assert not device_command(stop_paid,pair,pin=paid_pin,DEVICE_RACE=race)
+        assert db.execute("SELECT enabled FROM review_access").fetchone()==(1,)
+        if race=="billing":
+            assert not device_command(review_paid,data)
+            assert db.execute("SELECT revoked FROM devices").fetchone()==(0,)
+        if race=="revoke":
+            assert paid()["registration"]=="revoked" and paid()["disableSha256"]!=paid_pin
+        with db:
+            db.execute("DROP TRIGGER IF EXISTS extra")
+            db.execute("UPDATE devices SET public_key=?,revoked=0",(key_b,))
+            db.execute("UPDATE accounts SET disabled=0")
+    # Even an apparently correct receipt cannot substitute for a fresh read.
+    assert not device_command(stop_paid,pair,pin=paid_pin,IGNORE_CHANGE="1")
+    assert paid()["textAccess"]=="enabled"
+    assert not device_command(stop_paid,pair,pin=paid_pin,LOST="1")
+    assert paid()=={"position":1,"registration":"unrevoked","textAccess":"disabled"}
+    assert not device_command(stop_paid,pair,pin=paid_pin)
+    with db:
+        db.execute("UPDATE review_access SET enabled=1")
+    interactive("confirmed",stop_paid,["--reviewed",live_pin],a,client)
+    assert paid(True)["textAccess"]=="disabled" and entry()["reviewSha256"]==pin
+    print("Verified text permission inventory, conditional updates, terminal confirmation and lost response.")
 
     for race in ["key","state","trigger","late"]:
         assert not device_command("revoke-device",pair,pin=pin,DEVICE_RACE=race)

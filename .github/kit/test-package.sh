@@ -333,6 +333,7 @@ PYTHON
       https::tests::all_routes_cover_the_firewall_and_stop_on_the_first_mismatch \
       https::tests::changed_plan_stops_before_between_and_after_public_requests \
       devices::tests::device_list_requires_exact_target_count_and_unique_public_ids \
+      devices::tests::paid_text_review_requires_complete_registered_flags_and_separate_pin \
       devices::tests::reviewed_device_binds_owner_database_mode_and_site_keys \
       tests::approval_checks::review_orders_private_list_and_counts_unlisted_windows \
       tests::approval_checks::review_rejects_wrong_site_bad_list_and_inconsistent_snapshot \
@@ -706,6 +707,7 @@ PYTHON
     done
     node deploy/admin/check-logout.cjs "$account_worker" | tee "$work/account-logout.log"
     grep -Fxq 'Verified reviewed batch approval, selective cancellation and registration consumption in local D1.' "$work/account-logout.log"
+    grep -Fxq 'Verified scoped paid text disable with shared client, sibling device and retained session in local D1.' "$work/account-logout.log"
     grep -Fxq 'Verified account-scoped device review, pinned revocation and six signed client checks with local D1.' "$work/account-logout.log"
     grep -Fxq 'Verified admin logout with local D1, rejected old sessions and proofs, preserved other user and fresh login.' "$work/account-logout.log"
     grep -Fxq 'Verified single account state, scoped revocation and rejection of a mismatched site key.' "$work/account-logout.log"
