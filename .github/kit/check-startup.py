@@ -63,6 +63,28 @@ def check(helper, pair, home):
         assert deployment["bindingChecked"] is True and deployment["preview"] is True
         assert deployment["name"] == "Example" and deployment["stopped"] is stopped
         assert "recoveryVerifyRecorded" not in deployment and "recoveryVerifyOnly" not in deployment
+        assert "startupRecovery" not in deployment
+
+    def check_startup(state):
+        config = run("codex-startup-config").decode()
+        assert config.startswith("[mcp_servers.devkey_startup]\n")
+        match = re.search(r'^args = \["mcp-startup", "([a-f0-9]{64})"\]$', config, re.M)
+        assert match
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "get_startup_recovery", "arguments": {}
+        }}
+        response = subprocess.check_output(
+            [helper, "mcp-startup", match.group(1)], env=env, cwd=home, timeout=10,
+            input=(json.dumps(request) + "\n").encode()
+        )
+        result = json.loads(response)["result"]
+        assert result["isError"] is False
+        assert result["structuredContent"] == json.loads(result["content"][0]["text"]) == {
+            "preview": True, "startupRecovery": state["startupRecovery"],
+            "stopped": state["stopped"], "recoveryRequired": state["recoveryRequired"],
+            "networkPending": state["pendingNetwork"] is not None,
+            "requestMatched": False, "currentSettingsChecked": False, "resumeAllowed": False
+        }
 
     def inspect(target=None, *, fail_log=False, fail_marker=False):
         if target:
@@ -80,6 +102,7 @@ def check(helper, pair, home):
                     assert service.poll() is None and time.monotonic() < deadline
                     time.sleep(0.02)
                 state = json.loads(run("status"))
+                check_startup(state)
                 if fail_marker:
                     assert state["stopped"] is True and state["grants"] == []
                     assert state["recoveryRequired"] is True and state["recoveryVerifyOnly"] is True
@@ -101,6 +124,7 @@ def check(helper, pair, home):
                     assert stopped["recoveryVerifyRecorded"] is None
                     assert stopped["pendingNetwork"] is None and not pending.exists()
                     check_binding(True)
+                    check_startup(stopped)
                     return
                 assert state["stopped"] is False and state["grants"] == []
                 assert state["recoveryVerifyOnly"] is False

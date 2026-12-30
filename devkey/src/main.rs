@@ -50,6 +50,7 @@ mod round_check;
 mod round_watch;
 mod scan;
 mod script_review;
+mod startup_check;
 #[path = "../stop.rs"]
 mod stop;
 mod storage;
@@ -116,7 +117,7 @@ fn record_startup(network: &Controller, executor: &mut Executor) -> Option<Value
 struct Server {
     codex_binding: Value,
     loaded_policy: Option<binding::Loaded>,
-    // Local status and stop only. Do not put this in the shared phone inbox.
+    // Local status, stop and explicit startup diagnostics only. Do not put this in the shared phone inbox.
     startup_recovery: Option<Value>,
     home: PathBuf,
     authority: Arc<Mutex<Manager<Executor>>>,
@@ -276,6 +277,16 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             loaded.reply(&shared.codex_binding, &manager.snapshot())
         }
         Some("status") => Ok(local_status(&manager)),
+        Some("startup-recovery") if req == json!({"kind":"startup-recovery"}) => {
+            let status = manager.snapshot();
+            Ok(json!({
+                "startupRecovery":shared.startup_recovery,
+                "preview":shared.codex_binding["preview"],
+                "stopped":status["stopped"],
+                "recoveryRequired":status["recoveryRequired"],
+                "networkPending":!status.get("pendingNetwork").context("missing network state")?.is_null(),
+            }))
+        }
         Some(kind @ ("reminder-desktop" | "reminder")) if req["noticeVersion"] == 1 => {
             let desktop = kind == "reminder-desktop";
             let mut hints = shared.hints.lock().await;
@@ -967,6 +978,7 @@ async fn grants(sock: &Path) -> Result<()> {
 enum Mcp {
     Mac(BufReader<UnixStream>, bool),
     Recovery(BufReader<UnixStream>, bool),
+    Startup(BufReader<UnixStream>, bool),
     Deploy(deploy::Site),
     Grant(BufReader<UnixStream>, Value),
 }
@@ -999,6 +1011,7 @@ async fn serve_mcp(
                     .unwrap_or("2025-06-18");
                 let name = match &server {
                     Mcp::Mac(..) => "devkey",
+                    Mcp::Startup(..) => "devkey-startup",
                     Mcp::Recovery(..) => "devkey-recovery",
                     Mcp::Deploy(_) => "devkey-deploy",
                     Mcp::Grant(..) => "devkey-grants",
@@ -1008,6 +1021,7 @@ async fn serve_mcp(
             Some("ping") => json!({}),
             Some("tools/list") => match &server {
                 Mcp::Mac(..) => json!({"tools":tools()}),
+                Mcp::Startup(_, preview) => json!({"tools":[startup_check::tool(*preview)]}),
                 Mcp::Recovery(_, preview) => json!({"tools":[recovery_check::tool(*preview)]}),
                 Mcp::Deploy(site) => site.tools(),
                 Mcp::Grant(_, targets) => json!({"tools":grant_mcp::tools(targets)?}),
@@ -1021,6 +1035,7 @@ async fn serve_mcp(
                     };
                     grant_mcp::result(reply)
                 }
+                Mcp::Startup(peer, preview) => startup_check::call(peer, *preview, params).await?,
                 Mcp::Recovery(peer, preview) => {
                     recovery_check::call(peer, *preview, params).await?
                 }
@@ -1345,11 +1360,11 @@ async fn main() -> Result<()> {
         "plan-script" => binding::plan::run(&sock, system, &args[1..]).await?,
         "codex-doctor" if args.len() == 1 => binding::doctor::run(&sock, system).await?,
         "codex-check" if args.len() == 1 => binding::check::run(&sock, system).await?,
-        "codex-config" | "codex-recovery-config" => print!(
+        "codex-config" | "codex-recovery-config" | "codex-startup-config" => print!(
             "{}",
-            binding::profile(&sock, system, &args[1..], cmd == "codex-recovery-config").await?
+            binding::profile(&sock, system, &args[1..], cmd).await?
         ),
-        "mcp" | "mcp-bound" | "mcp-recovery" => {
+        "mcp" | "mcp-bound" | "mcp-recovery" | "mcp-startup" => {
             mcp(binding::server(&sock, system, &args).await?).await?
         }
         "catalog-binding" if !system && args.len() == 1 => {
@@ -1457,7 +1472,7 @@ async fn main() -> Result<()> {
             );
         }
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--private | --local-port PORT | --https HOST] | codex-config|codex-recovery-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp-recovery CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST | grant-mcp ENV --profiles PROFILE,PROFILE HOST (preview only) | deploy-mcp HTTPS_ISSUER REPOSITORY [--hayabuild HTTPS_GIT_SERVER CHECK] [--approval-page HTTPS_URL] [--show-target] | draft-network KIND SERVICE_OR_VPN_UUID [...] | review-handoff UID | check-handoff-network UID CONFIG_SHA NETWORK_SHA | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | check-policy-network UID CONFIG_SHA256 NETWORK_SHA256_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | plan-script [--check-network] < script | review-script [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] < script | review-policy (offline system candidates in current directory) | vault sync-run history [--scope [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS...] | vault sync-run status [RUN] | vault sync-run start-rotation ROTATION [--manual] [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run record-rotation ROTATION RUN [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run review RUN [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run start [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run send RUN POSITION [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run archive|abandon RUN | vault sync-worker (check | [--record] create|replace) ENV WORKER CF_ACCOUNT SCRIPT_TAG NAME FIELD OP_ACCOUNT VAULT_ID ITEM_ID | vault sync-github (check | [--record] create|replace) ENV REPO REPO_ID NAME FIELD ACCOUNT_ID VAULT_ID ITEM_ID GH_SHA256 | vault bw-list|bw-ledger-status ENV USER_ID FOLDER_ID BW_SHA256 | vault bw-create|bw-recover ENV FIELD USER_ID FOLDER_ID BW_SHA256 | vault bw-create-fields|bw-verify-create ENV FILE USER_ID FOLDER_ID BW_SHA256 FIELD... | vault bw-add-field|bw-update-field|bw-verify-edit ENV FIELD USER_ID FOLDER_ID ITEM_ID BW_SHA256 | vault bw-push-many|bw-verify-many ENV FILE USER_ID FOLDER_ID BW_SHA256 --item ITEM_ID add:FIELD|update:FIELD ... --item ... | vault bw-push|bw-verify-push ENV FILE USER_ID FOLDER_ID ITEM_ID BW_SHA256 add:FIELD|update:FIELD ... | vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE [--also FIELD...] | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR [--also FIELD...] | vault reference-plan-many ENV FILE --item FIELD... --item FIELD... | vault op-reference-many|op-undo-reference-many ENV FILE ACCOUNT_ID VAULT_ID RECOVERY_DIR --item ITEM_ID FIELD... --item ITEM_ID FIELD... | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault envrc-plan ENV FIELD... [--shipkey-list] | vault envrc-create ENV SHA256 FIELD... [--shipkey-list] | vault envrc-check ENV FIELD... | vault pull-merge-plan ENV TARGET [--template FILE | --fields FIELD... | --refresh-refs FIELD...] [--from PRIMARY] [--shipkey-list] | vault pull-merge ENV TARGET RECOVERY_DIR [--template FILE SHA256 | --fields FIELD... --sha256 SHA256 | --refresh-refs FIELD... --sha256 SHA256] [--from PRIMARY] [--shipkey-list] | vault pull-merge-check|pull-undo ENV TARGET RECOVERY_DIR [--template FILE | --fields FIELD... | --refresh-refs FIELD...] [--from PRIMARY] | vault pull-update-plan ENV RECOVERY_DIR (FIELD... | --template FILE) [--with-dev-vars [--no-envrc]] [--shipkey-list] | vault pull-update|pull-update-status|pull-update-undo ENV SHA256 RECOVERY_DIR (FIELD... | --template FILE) [--with-dev-vars [--no-envrc]] [--shipkey-list] | vault pull-set-plan ENV (FIELD... | --template FILE) [--no-envrc] [--shipkey-list] | vault pull-set|pull-set-check ENV SHA256 (FIELD... | --template FILE) [--no-envrc] [--shipkey-list] | vault pull-plan ENV [--shipkey-list] | vault pull-refs|pull-check ENV TARGET [--shipkey-list] | vault project-status ENV [--ledger /absolute/path/to/synced.json [--compare FILE]] | vault ledger-status ENV /absolute/path/to/synced.json [--peer /other/path/to/synced.json] [--compare FILE] | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION [--worker-pin CF_ACCOUNT SCRIPT_TAG] | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT [--github OWNER/REPO | --github-origin] [--github-source ENV] [(--worker NAME | --worker-env ENV NAME | --worker-env-at DIR ENV NAME) [--worker-pin CF_ACCOUNT SCRIPT_TAG]]... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | maintenance-pin | maintenance-check SHA256 | check-tunnel-login | check-network | check-network-round OPERATION ROUND_CHECK MIN_SECONDS | watch-network-round OPERATION SECONDS (pipes only) | check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK] | check-network-recovery --stdin | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--private | --local-port PORT | --https HOST] | codex-config|codex-recovery-config|codex-startup-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp-recovery CHECKSUM | mcp-startup CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST | grant-mcp ENV --profiles PROFILE,PROFILE HOST (preview only) | deploy-mcp HTTPS_ISSUER REPOSITORY [--hayabuild HTTPS_GIT_SERVER CHECK] [--approval-page HTTPS_URL] [--show-target] | draft-network KIND SERVICE_OR_VPN_UUID [...] | review-handoff UID | check-handoff-network UID CONFIG_SHA NETWORK_SHA | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | check-policy-network UID CONFIG_SHA256 NETWORK_SHA256_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | plan-script [--check-network] < script | review-script [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] < script | review-policy (offline system candidates in current directory) | vault sync-run history [--scope [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS...] | vault sync-run status [RUN] | vault sync-run start-rotation ROTATION [--manual] [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run record-rotation ROTATION RUN [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run review RUN [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run start [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run send RUN POSITION [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run archive|abandon RUN | vault sync-worker (check | [--record] create|replace) ENV WORKER CF_ACCOUNT SCRIPT_TAG NAME FIELD OP_ACCOUNT VAULT_ID ITEM_ID | vault sync-github (check | [--record] create|replace) ENV REPO REPO_ID NAME FIELD ACCOUNT_ID VAULT_ID ITEM_ID GH_SHA256 | vault bw-list|bw-ledger-status ENV USER_ID FOLDER_ID BW_SHA256 | vault bw-create|bw-recover ENV FIELD USER_ID FOLDER_ID BW_SHA256 | vault bw-create-fields|bw-verify-create ENV FILE USER_ID FOLDER_ID BW_SHA256 FIELD... | vault bw-add-field|bw-update-field|bw-verify-edit ENV FIELD USER_ID FOLDER_ID ITEM_ID BW_SHA256 | vault bw-push-many|bw-verify-many ENV FILE USER_ID FOLDER_ID BW_SHA256 --item ITEM_ID add:FIELD|update:FIELD ... --item ... | vault bw-push|bw-verify-push ENV FILE USER_ID FOLDER_ID ITEM_ID BW_SHA256 add:FIELD|update:FIELD ... | vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE [--also FIELD...] | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR [--also FIELD...] | vault reference-plan-many ENV FILE --item FIELD... --item FIELD... | vault op-reference-many|op-undo-reference-many ENV FILE ACCOUNT_ID VAULT_ID RECOVERY_DIR --item ITEM_ID FIELD... --item ITEM_ID FIELD... | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault envrc-plan ENV FIELD... [--shipkey-list] | vault envrc-create ENV SHA256 FIELD... [--shipkey-list] | vault envrc-check ENV FIELD... | vault pull-merge-plan ENV TARGET [--template FILE | --fields FIELD... | --refresh-refs FIELD...] [--from PRIMARY] [--shipkey-list] | vault pull-merge ENV TARGET RECOVERY_DIR [--template FILE SHA256 | --fields FIELD... --sha256 SHA256 | --refresh-refs FIELD... --sha256 SHA256] [--from PRIMARY] [--shipkey-list] | vault pull-merge-check|pull-undo ENV TARGET RECOVERY_DIR [--template FILE | --fields FIELD... | --refresh-refs FIELD...] [--from PRIMARY] | vault pull-update-plan ENV RECOVERY_DIR (FIELD... | --template FILE) [--with-dev-vars [--no-envrc]] [--shipkey-list] | vault pull-update|pull-update-status|pull-update-undo ENV SHA256 RECOVERY_DIR (FIELD... | --template FILE) [--with-dev-vars [--no-envrc]] [--shipkey-list] | vault pull-set-plan ENV (FIELD... | --template FILE) [--no-envrc] [--shipkey-list] | vault pull-set|pull-set-check ENV SHA256 (FIELD... | --template FILE) [--no-envrc] [--shipkey-list] | vault pull-plan ENV [--shipkey-list] | vault pull-refs|pull-check ENV TARGET [--shipkey-list] | vault project-status ENV [--ledger /absolute/path/to/synced.json [--compare FILE]] | vault ledger-status ENV /absolute/path/to/synced.json [--peer /other/path/to/synced.json] [--compare FILE] | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION [--worker-pin CF_ACCOUNT SCRIPT_TAG] | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT [--github OWNER/REPO | --github-origin] [--github-source ENV] [(--worker NAME | --worker-env ENV NAME | --worker-env-at DIR ENV NAME) [--worker-pin CF_ACCOUNT SCRIPT_TAG]]... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | maintenance-pin | maintenance-check SHA256 | check-tunnel-login | check-network | check-network-round OPERATION ROUND_CHECK MIN_SECONDS | watch-network-round OPERATION SECONDS (pipes only) | check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK] | check-network-recovery --stdin | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

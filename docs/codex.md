@@ -492,6 +492,28 @@ Mac 操作者可以在[本机单独撤销申请](devices.md#在-mac-撤销单项
 
 > 只用 devkey_recovery 的 check_network_recovery，按这次任务最后一轮已确认的四个字段查询一次。分别报告测试模式、恢复记录、当前设置和确认结果。不要运行命令、更改网络、截图或恢复 UI 操作。
 
+## 服务重启后查看启动记录
+
+先区分断开的是哪个进程。只有 Codex 断线，授权服务仍在运行时，优先[按最后一轮核对恢复](#断线后用独立连接核对恢复)。如果授权服务也重启了，旧授权和轮次记录已丢失。可选的 `devkey_startup` 只报告**当前服务进程启动时**的处理结果和查询时的几个状态标记。它可能涉及这台 Mac 上另一个会话的网络测试。需要向 Codex 共享这些信息时再启用。
+
+测试前先更新辅助程序和授权服务。系统模式需在服务空闲、策略已核对时准备配置。根据使用模式执行其中一条。
+
+```sh
+./devkey/target/debug/devkey codex-startup-config
+
+"/Applications/DevKey.app/Contents/Helpers/devkey" --system codex-startup-config --reviewed "${DEVKEY_CONFIG_SHA256:?}" "${DEVKEY_NETWORK_SHA256:?}"
+```
+
+核对生成的 `[mcp_servers.devkey_startup]`、绝对路径、`mcp-startup` 和校验值。系统模式还应有 `--system`。手动合并到本人的 Codex 用户配置并重启 Codex。该表可单独使用，其他工具和终端权限不变。停用时删除该表并重启 Codex。
+
+服务重启后保持测试暂停。先确认本机没有其他在运行的任务，再用原配置新建 MCP 连接，核对该服务只有 `get_startup_recovery`。旧连接不会自动跟随重启。若绑定不匹配、超时、服务版本过旧或读取失败，请在 Mac 上分别检查服务、策略和网络设置，不要自动换绑。
+
+> 只调用 devkey_startup 的 get_startup_recovery 一次，参数为 {}。告诉我是否为模拟、启动时看到什么、现在是否仍有待处理项。保持测试暂停，不执行任何网络操作。
+
+- `preview` 为 true 时只涉及模拟设置。`startupRecovery` 为 null 表示本次启动没有观察记录。即使上次启动曾尝试恢复，也可能得到 null。非空时按[事件表](network.md#重启后核对网络恢复)核对操作种类、启动处理时间和审计写入结果。
+- `networkPending` 为 true 时，可能还有正在使用设置的测试。`recoveryRequired` 为 true 时需要在 Mac 上检查恢复。`stopped` 表示服务已停止接受新任务。即使都为 false，也需要本人核实实际设置。查询不发起恢复，服务原有的到期处理仍会运行。
+- `requestMatched`、`currentSettingsChecked` 和 `resumeAllowed` 始终为 false。查询不会返回网络目标或申请编号，也不证明某轮测试已结束。核实前不要重放请求或继续 UI 操作。
+
 ## 补充等待中的申请理由
 
 同一任务的原申请理由不够清楚时，可以让 Codex 在同一 MCP 连接调用 `mac_update_reason`。适用于测试服务、网络测试和模型列表。一个申请最多更正三次，仍需手机明确批准。只在用户要求澄清、操作与目标不变时使用。网关测试令牌使用独立管道，不接受这项操作。

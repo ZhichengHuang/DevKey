@@ -27,7 +27,7 @@ fn absolute(path: &Path) -> Option<&str> {
 }
 
 pub fn render(binary: &Path, system: bool, pin: &str, home: Option<&Path>) -> Option<String> {
-    render_profile(binary, system, pin, home, false)
+    render_profile(binary, system, pin, home, "codex-config")
 }
 
 pub fn render_profile(
@@ -35,17 +35,18 @@ pub fn render_profile(
     system: bool,
     pin: &str,
     home: Option<&Path>,
-    recovery: bool,
+    profile: &str,
 ) -> Option<String> {
     if !valid(pin) {
         return None;
     }
     let command = json!(absolute(binary)?);
     let mode = if system { r#""--system", "# } else { "" };
-    let (server, command_mode) = if recovery {
-        ("devkey_recovery", "mcp-recovery")
-    } else {
-        ("devkey", "mcp-bound")
+    let (server, command_mode) = match profile {
+        "codex-config" => ("devkey", "mcp-bound"),
+        "codex-recovery-config" => ("devkey_recovery", "mcp-recovery"),
+        "codex-startup-config" => ("devkey_startup", "mcp-startup"),
+        _ => return None,
     };
     let mut text = format!(
         "[mcp_servers.{server}]\ncommand = {command}\nargs = [{mode}\"{command_mode}\", \"{pin}\"]\nstartup_timeout_sec = 10\ntool_timeout_sec = 60\n"

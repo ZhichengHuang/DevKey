@@ -845,6 +845,7 @@ PYTHON
       recovery::tests::verification_only_requires_a_valid_local_recovery \
       activation_cannot_report_success_when_its_recovery_record_is_lost \
       retry_after_aborted_preparation_clears_only_the_record \
+      startup_check::tests::startup_history_is_independent_of_current_recovery_and_never_confirms_a_task \
       failed_startup_undo_keeps_the_service_stopped_until_inspection \
       install_tests::startup_audit_failure_is_reported_without_restoring_twice \
       recovery::tests::startup_note_is_historical_and_separate_from_current_recovery \
@@ -1525,6 +1526,7 @@ PYTHON
     done
   done
   echo 'Verified all 25 simulated network scenarios through Codex.'
+  grep -Fxq 'Codex startup profile read no event and granted no permission to resume.' "$work/codex.log"
   grep -Fxq 'test codex_discovers_and_calls_devkey ... ok' "$work/codex.log"
   grep -Fxq 'Codex deploy: opt-in local inspection matched the pinned Hayabuild repository, issuer and separate CI page.' "$work/codex.log"
   grep -Fxq 'Codex deploy: GitHub and Hayabuild profiles expose only check_deploy and reject mismatched pages.' "$work/codex.log"

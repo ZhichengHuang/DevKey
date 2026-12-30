@@ -106,6 +106,8 @@ codex mcp get devkey --json | "/Applications/DevKey.app/Contents/Helpers/devkey"
 
 确认是新网络任务且连接空闲时，从同一条登记记录复制 operation 和完整 resource 给 mac_check_network。核对项目、模式和目标一致。只有 readiness 为 ready 才可按用户原意申请。current_task 需查原任务，busy 不应干预其他连接。已启用或状态不明时停止。该检查不申请权限，不证明流量正常。详见 source/docs/codex.md。
 
+如果担心 VPN 或代理测试期间授权服务重启，可以在测试前按 source/docs/codex.md 的「服务重启后查看启动记录」单独配置 codex-startup-config。重启后用新连接调用 get_startup_recovery。没有记录时请在 Mac 核实网络，不能据此恢复旧任务。
+
 本版本的 Codex 测试会创建八个临时示例目标，检查六项模拟操作和两项外部模型列表的影响说明。用模拟手机核对代理申请等待、批准、生效、撤销时的可用次数。测试不会从钥匙串获取真实凭据或调用服务商。
 
 ## 本地检查环境配置

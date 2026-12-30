@@ -276,7 +276,7 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 | network_restored | 服务执行了恢复，重新读取并核实初始条件，已清理恢复记录。 |
 | recovery_required | 无法确认恢复或清理已完成。检查当前状态和实际网络，按下节处理。 |
 
-- `operation` 仅标明操作种类。启动结果不包含旧目标、申请编号、凭据或用户信息。该字段组只出现在本机 status 和 stop 回复中。手机和 Codex 不会收到它。
+- `operation` 仅标明操作种类。启动结果不包含旧目标、申请编号、凭据或用户信息。本机 status 和 stop 会返回这组字段。需要让本机 Codex 查看时，可单独启用 [devkey_startup](codex.md#服务重启后查看启动记录)。手机收件箱、常规 Codex 工具和按轮次查询都不提供这组字段。
 - `preview` 为 true 时只核对了模拟设置。`at` 为启动处理结果的 Unix 时间戳，单位为秒。若 `auditRecorded` 为 false，表示没有确认写入启动审计，请在本机单独核对。恢复动作不依赖审计写入成功。
 - 当前状态看 `recoveryRequired`、`pendingNetwork` 和系统设置。手动处理后再次执行 stop 不会改写启动时的结果。若当前有新测试，之前的恢复成功不代表新测试也已结束。
 - 本次启动没有待处理记录时 `startupRecovery` 为 null。旧服务无此字段。若恢复后加载配置失败，服务无法提供状态，下一次启动也不会重放上次结果。请核对系统设置和受保护的 audit.jsonl。旧版启动审计中的 network_restored 也可能表示当时已经符合初始条件。

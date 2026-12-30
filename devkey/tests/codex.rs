@@ -1093,7 +1093,24 @@ fn codex_discovers_and_calls_devkey() {
                 }
             },
         );
+        let startup = command(bin).arg("codex-startup-config").output().unwrap();
+        assert!(startup.status.success());
+        client::run_server(
+            &mut client::Session::new(),
+            &String::from_utf8(startup.stdout).unwrap(),
+            "devkey_startup",
+            |check| {
+                let report = check(4, "get_startup_recovery", json!({}), true);
+                assert_eq!(
+                    report,
+                    json!({"preview":true,"startupRecovery":null,"networkPending":false,
+                    "stopped":false,"recoveryRequired":false,"requestMatched":false,
+                    "currentSettingsChecked":false,"resumeAllowed":false})
+                );
+            },
+        );
         assert_eq!(fs::read(service.join("audit.jsonl")).unwrap(), audit_before);
+        println!("Codex startup profile read no event and granted no permission to resume.");
         println!(
             "Codex recovery-only profile: independent binding, final round and unchanged audit verified."
         );

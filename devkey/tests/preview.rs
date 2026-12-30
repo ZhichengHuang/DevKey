@@ -145,6 +145,22 @@ fn codex_to_bridge_and_back() {
     .unwrap();
     let mut authority = spawn(&["serve"]);
     wait_for(|| home.0.join("control.sock").exists());
+    // Set up the observer before any requests. After a restart it must
+    // establish a fresh connection using the same reviewed binding.
+    let startup = command().arg("codex-startup-config").output().unwrap();
+    assert!(startup.status.success());
+    let config = String::from_utf8(startup.stdout).unwrap();
+    assert!(config.starts_with("[mcp_servers.devkey_startup]"));
+    let args: Vec<String> = serde_json::from_str(
+        config
+            .lines()
+            .find_map(|line| line.strip_prefix("args = "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(args[0], "mcp-startup");
+    assert_eq!(args.len(), 2);
+    let startup_args = [args[0].as_str(), args[1].as_str()];
     let mut bridge = spawn(&["bridge", "0"]);
     let addr: SocketAddr = bridge.line().parse().unwrap();
     assert!(addr.ip().is_loopback());
@@ -534,6 +550,15 @@ fn codex_to_bridge_and_back() {
                 .unwrap()
         };
         if exit == "disconnect" {
+            let mut observer = spawn(&startup_args);
+            let active = observer.tool("get_startup_recovery", json!({}));
+            assert_eq!(
+                active,
+                json!({"preview":true, "startupRecovery":null,"networkPending":true,
+                "recoveryRequired":false,"stopped":false,"requestMatched":false,
+                "currentSettingsChecked":false,"resumeAllowed":false})
+            );
+            observer.end_input();
             // Only the caller-held last-round values cross the disconnect.
             let profile = command().arg("codex-recovery-config").output().unwrap();
             assert!(profile.status.success());
@@ -761,6 +786,36 @@ fn codex_to_bridge_and_back() {
             } else {
                 assert!(recovery.is_null());
             }
+            let mut observer = spawn(&startup_args);
+            assert_eq!(
+                observer.rpc("initialize", json!({}))["serverInfo"]["name"],
+                "devkey-startup"
+            );
+            let name = "get_startup_recovery";
+            let tools = observer.rpc("tools/list", json!({}));
+            assert_eq!(tools["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(tools["tools"][0]["name"], name);
+            for (tool, arguments) in [
+                ("mac_perform", json!({})),
+                ("check_network_recovery", json!({})),
+                (name, json!({"id":s.id})),
+                (name, Value::Null),
+            ] {
+                let rejected =
+                    observer.rpc("tools/call", json!({"name":tool,"arguments":arguments}));
+                assert_eq!(rejected["isError"], true);
+                assert!(!rejected.to_string().contains(&s.id));
+            }
+            let result = observer.rpc("tools/call", json!({"name":name,"arguments":{}}));
+            let expected = json!({"preview":true,"startupRecovery":recovery,"networkPending":false,
+                "recoveryRequired":false,"stopped":false,"requestMatched":false,
+                "currentSettingsChecked":false,"resumeAllowed":false});
+            assert_eq!(
+                result,
+                json!({"isError":false,"structuredContent":expected,
+                "content":[{"type":"text","text":expected.to_string()}]})
+            );
+            observer.end_input();
             post(addr, &decision, 403);
             post(addr, &query(), 403);
             post(addr, &progress(), 403);
@@ -2085,6 +2140,8 @@ fn bound_codex_profile_rejects_drift_before_any_request() {
     rejected(&["mcp-bound", &"0".repeat(64)]);
     rejected(&["mcp-recovery", &"0".repeat(64)]);
     rejected(&["mcp-recovery", &original, "ignored"]);
+    rejected(&["mcp-startup", &"0".repeat(64)]);
+    rejected(&["mcp-startup", &original, "ignored"]);
     drop(server);
     let server = serve();
     assert_eq!(pin(), original);
@@ -2119,6 +2176,7 @@ fn bound_codex_profile_rejects_drift_before_any_request() {
         assert_ne!(next, original);
         rejected(&["mcp-bound", &original]);
         rejected(&["mcp-recovery", &original]);
+        rejected(&["mcp-startup", &original]);
         original = next.clone();
         let mut bound = home.spawn(&["mcp-bound", &next]);
         assert_eq!(
