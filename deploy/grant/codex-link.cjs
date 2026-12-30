@@ -2,7 +2,8 @@
 // listener. No model turns, user configuration, external issuer or provider.
 const assert = require("node:assert/strict");
 const {spawn} = require("node:child_process");
-const {mkdtempSync, mkdirSync, writeFileSync, rmSync} = require("node:fs");
+const {mkdtempSync, mkdirSync, writeFileSync} = require("node:fs");
+const {rm} = require("node:fs/promises");
 const {tmpdir} = require("node:os");
 const {join} = require("node:path");
 const {once} = require("node:events");
@@ -98,11 +99,21 @@ bearer_token_env_var = "DEVKEY_TEST_MCP_TOKEN"
     assert.deepEqual(sequence,["health","request","watch","watch"]);
     console.log("Verified Codex offline receipt match and separate pending and approved checks without pickup.");
   } finally {
-    if(child){
-      child.stdin.end();
-      child.kill();
-      await closed;
+    try {
+      if(child){
+        // Allow app-server to finish its background writes on EOF.
+        const stop = setTimeout(()=>child.kill(),2000);
+        try {
+          child.stdin.end();
+          await closed;
+        } finally {
+          clearTimeout(stop);
+        }
+      }
+    } finally {
+      // A helper can still finish a file after the parent closes. Retry
+      // transient filesystem races only, and fail if cleanup cannot finish.
+      await rm(home,{recursive:true,force:true,maxRetries:5,retryDelay:100});
     }
-    rmSync(home,{recursive:true,force:true});
   }
 };
