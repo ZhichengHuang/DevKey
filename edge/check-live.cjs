@@ -1,7 +1,7 @@
 // Isolated account-status service and real gateway. The service callback
 // allows controlled loss, stale responses and revocation during a request.
 const assert=require("node:assert/strict");
-const {sign,randomBytes,createHash}=require("node:crypto");
+const {sign,randomBytes,createHash,generateKeyPairSync}=require("node:crypto");
 const {readFileSync}=require("node:fs");
 const {resolve}=require("node:path");
 const {Miniflare,Response,convertV4MiniflareOptions}=require("miniflare");
@@ -17,6 +17,15 @@ const worker=(bindings,extra)=>new Miniflare(convertV4MiniflareOptions({
 let requests=0,forwards=0,checks=0;
 async function run(provider,registry){
   const site="https://accounts.example.org",host="models.example.org";
+  // Derive IDs independently using the two enrollment encodings.
+  const point=()=>generateKeyPairSync("ec",{namedCurve:"prime256v1"}).publicKey
+    .export({type:"spki",format:"der"}).subarray(-65);
+  const accountPoint=point(),accountKey=accountPoint.toString("base64");
+  const deviceKey=point().toString("base64"),replacement=point().toString("base64");
+  const owner=createHash("sha256").update("devkey.account.v1\0"+site+"\0")
+    .update(accountPoint).digest("base64url");
+  const device=createHash("sha256").update(["devkey.cloud.client.v1",site,deviceKey].join("\0")).digest("base64url");
+  const privateFields=[owner,device,accountKey,deviceKey,replacement];
   const gemini=provider==="gemini",anthropic=provider==="anthropic",eleven=provider==="elevenlabs";
   const aud="https://"+host+"/"+provider+(provider==="fish"?"/model":gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
   const prefix=gemini?"models/":provider==="openrouter"?"org/":"";
@@ -45,6 +54,7 @@ async function run(provider,registry){
     assert.deepEqual(Object.keys(payload).sort(),["exp","iat","nonce","resource","ticket"]);
     assert(!nonces.has(payload.nonce));nonces.add(payload.nonce);
     assert(!body.includes("sk1.")&&!body.includes(session));
+    assert(privateFields.every(field=>!body.includes(field)));
     assert.equal(payload.resource,resource);
     const headers={"content-type":"application/json"};
     if(action==="wrong-site")payload.resource=rand();
@@ -54,6 +64,8 @@ async function run(provider,registry){
     if(action==="redirect")return new Response(null,{status:307,headers:{location:"https://external.invalid/"}});
     if(action==="slow")await new Promise(r=>setTimeout(r,2650));
     const res=await status.dispatchFetch(req.url,{method:"POST",headers,body:JSON.stringify(payload)});
+    assert(privateFields.every(field=>!JSON.stringify([...res.headers]).includes(field)));
+    if(res.status!==204)assert(!res.headers.has("x-devkey-active"));
     if(res.status===204&&!replay){
       accepted={url:req.url,body:JSON.stringify(payload)};
       replay=Object.fromEntries(res.headers);
@@ -121,10 +133,10 @@ async function run(provider,registry){
       "catalog_grants(owner,device,ticket,resource,issued,expires,state,approval_session,approved_until)"
     ])await sql("CREATE TABLE "+table);
     const iat=now()-1,exp=iat+60;
-    await sql("INSERT INTO accounts VALUES ('a','p',0)");
-    await sql("INSERT INTO devices VALUES ('a','d','q',0)");
-    await sql("INSERT INTO sessions VALUES (?,'a',?,?,0)",session,iat-5,exp+20);
-    await sql("INSERT INTO catalog_grants VALUES ('a','d',?,?,?,?,'collected',?,?)",ticket,resource,iat-4,iat+176,session,exp);
+    await sql("INSERT INTO accounts VALUES (?,?,0)",owner,accountKey);
+    await sql("INSERT INTO devices VALUES (?,?,?,0)",owner,device,deviceKey);
+    await sql("INSERT INTO sessions VALUES (?,?,?,?,0)",session,owner,iat-5,exp+20);
+    await sql("INSERT INTO catalog_grants VALUES (?,?,?,?,?,?,'collected',?,?)",owner,device,ticket,resource,iat-4,iat+176,session,exp);
     if(registry){
       const pool=await edge.getD1Database("POOL_DB");
       for(const statement of readFileSync("pool-migrations/0001_pool.sql","utf8").split("-- statement"))await pool.prepare(statement).run();
@@ -138,6 +150,7 @@ async function run(provider,registry){
       const before=seen.length,prior=checks;
       const reply=await endpoint.dispatchFetch(aud+suffix,{headers:{"x-private":"hidden",...extra,"cf-connecting-ip":"192.0.2.3",authorization:"Bearer "+token}});
       const body=await reply.text();
+      assert(privateFields.every(field=>!body.includes(field)&&!JSON.stringify([...reply.headers]).includes(field)));
       assert.equal(reply.status,expected,[provider,registry,action,requests,checks,body.slice(0,30)].join("/"));
       assert.equal(seen.length-before,n);
       if(n)assert.equal(seen.at(-1),upstream);
@@ -187,7 +200,9 @@ async function run(provider,registry){
     await sql("DELETE FROM catalog_grants WHERE rowid=2");
     for(const [table,field,valid,inactive] of [
       ["accounts","disabled",0,1],["devices","revoked",0,1],["sessions","revoked",0,1],
-      ["sessions","owner","a","b"],["catalog_grants","state","collected","denied"],
+      // Simulate a mismatched restore both in flight and before admission.
+      ["accounts","public_key",accountKey,replacement],["devices","public_key",deviceKey,replacement],
+      ["sessions","owner",owner,rand()],["catalog_grants","state","collected","denied"],
       ["catalog_grants","state","collected","approved"],["catalog_grants","resource",resource,rand()]
     ]){
       interrupt=()=>sql("UPDATE "+table+" SET "+field+"=?",inactive);

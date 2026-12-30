@@ -4,7 +4,7 @@ use super::{
     lease::{clock, within},
     *,
 };
-use crate::live::{Check, resource};
+use crate::live::{Check, Registration, resource};
 use devkey_gateway::Pool;
 
 const ENDPOINT: &str = "https://devkey-status.invalid/v1/check";
@@ -83,7 +83,9 @@ impl Service {
 // Only an active collected ticket can pass. Check the current owner, device,
 // session, signed resource and exact deadline in one primary database read.
 // INDEXED BY makes a missing index fail closed instead of scanning all tenants.
-const ACTIVE: &str = "SELECT g.ticket FROM catalog_grants AS g INDEXED BY devkey_live_ticket
+const ACTIVE: &str =
+    "SELECT g.ticket,g.owner,a.public_key AS owner_key,g.device,d.public_key AS device_key
+    FROM catalog_grants AS g INDEXED BY devkey_live_ticket
     JOIN devices d ON d.owner=g.owner AND d.device=g.device
     JOIN accounts a ON a.id=g.owner
     JOIN sessions s ON s.owner=g.owner AND s.session_hash=g.approval_session
@@ -92,6 +94,10 @@ const ACTIVE: &str = "SELECT g.ticket FROM catalog_grants AS g INDEXED BY devkey
     AND g.approved_until=?4 AND s.expires>=?4 AND s.issued<=?3
     AND unixepoch()>=?3 AND unixepoch()<?4 AND a.disabled=0 AND s.revoked=0
     AND d.revoked=0 AND d.public_key<>a.public_key
+    AND typeof(g.owner)='text' AND length(CAST(g.owner AS BLOB))=43
+    AND typeof(g.device)='text' AND length(CAST(g.device AS BLOB))=43
+    AND typeof(a.public_key)='text' AND length(CAST(a.public_key AS BLOB))=88
+    AND typeof(d.public_key)='text' AND length(CAST(d.public_key AS BLOB))=88
     AND (SELECT COUNT(*) FROM catalog_grants INDEXED BY devkey_live_ticket WHERE ticket=?1)=1";
 
 pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
@@ -135,7 +141,8 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
     ) else {
         return failure(503);
     };
-    let Some(target) = resource(&env.var("ACCOUNT_SITE")?.to_string(), &route, &issuer) else {
+    let site = env.var("ACCOUNT_SITE")?.to_string();
+    let Some(target) = resource(&site, &route, &issuer) else {
         return failure(503);
     };
     let bytes = req.bytes().await?;
@@ -158,10 +165,13 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
             (check.iat as f64).into(),
             (check.exp as f64).into(),
         ])?
-        .first::<String>(Some("ticket"))
+        .first::<Registration>(None)
         .await?;
     let now = clock();
-    if active.as_ref() != Some(&check.ticket) || now < before || !check.valid(&target, now) {
+    if !active.is_some_and(|row| row.matches(&site, &check.ticket))
+        || now < before
+        || !check.valid(&target, now)
+    {
         return failure(403);
     }
     let mut reply = Response::empty()?.with_status(204);

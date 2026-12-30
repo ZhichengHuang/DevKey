@@ -2,7 +2,10 @@
 //! The service binding is trusted. The per-check random challenge prevents
 //! cached, late or unrelated positive responses from authorizing a read.
 use super::Route;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},
+};
 use devkey_gateway::Pool;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -43,6 +46,51 @@ pub(crate) fn resource(site: &str, route: &Route, issuer: &str) -> Option<String
         "devkey.cloud.catalog.test.v1",
         &[site, &route.path, &route.environment, issuer],
     ))
+}
+
+// Private to the status Worker. Only a fresh acknowledgment may cross
+// the service binding. Never serialize a database row or return either key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Registration {
+    ticket: String,
+    owner: String,
+    owner_key: String,
+    device: String,
+    device_key: String,
+}
+
+fn point(key: &str) -> Option<[u8; 65]> {
+    if key.len() != 88 {
+        return None;
+    }
+    let bytes: [u8; 65] = STANDARD.decode(key).ok()?.try_into().ok()?;
+    if bytes[0] != 4 || STANDARD.encode(bytes) != key {
+        return None;
+    }
+    p256::ecdsa::VerifyingKey::from_sec1_bytes(&bytes).ok()?;
+    Some(bytes)
+}
+
+impl Registration {
+    pub(crate) fn matches(&self, site: &str, ticket: &str) -> bool {
+        if self.ticket != ticket || self.owner_key == self.device_key {
+            return false;
+        }
+        // Mirror the issuer's two distinct enrollment formats. Account
+        // IDs bind the raw uncompressed point, client IDs the base64 text.
+        let Some(owner) = point(&self.owner_key) else {
+            return false;
+        };
+        let mut hash = Sha256::new();
+        hash.update(b"devkey.account.v1\0");
+        hash.update(site);
+        hash.update([0]);
+        hash.update(owner);
+        self.owner == B64.encode(hash.finalize())
+            && point(&self.device_key).is_some()
+            && self.device == digest("devkey.cloud.client.v1", &[site, &self.device_key])
+    }
 }
 
 #[derive(Deserialize)]
@@ -146,6 +194,56 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
+
+    #[test]
+    fn live_registration_binds_both_site_keys_and_rejects_inconsistent_rows() {
+        let site = "https://devkey-accounts.example.org";
+        let valid = json!({
+            "ticket":B64.encode([8;32]),
+            "owner":"zE7OwLWMbZsic8vPfCpwTjpRqQLhBKwwmSEEOpaBuog",
+            "owner_key":"BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=",
+            "device":"BxX0wC8qiSvkp0H3ZPJKXpvaguZxfrTTDUcHZMfWPgo",
+            "device_key":"BHzyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E="
+        });
+        let ticket = valid["ticket"].as_str().unwrap();
+        let matches = |row| {
+            serde_json::from_value::<Registration>(row).is_ok_and(|r| r.matches(site, ticket))
+        };
+        assert!(matches(valid.clone()));
+        let registration: Registration = serde_json::from_value(valid.clone()).unwrap();
+        assert!(!registration.matches("https://other.example.org", ticket));
+        for field in [
+            "ticket",
+            "owner",
+            "device",
+            "owner_key",
+            "device_key",
+            "extra",
+        ] {
+            let mut row = valid.clone();
+            row[field] = json!(B64.encode([9; 32]));
+            assert!(!matches(row));
+        }
+        // Even a matching digest cannot turn an invalid point or the
+        // account's own key into an independent device registration.
+        let mut invalid = [0; 65];
+        invalid[0] = 4;
+        for key in [
+            valid["owner_key"].as_str().unwrap().to_owned(),
+            STANDARD.encode(invalid),
+            STANDARD.encode([3; 65]),
+            valid["device_key"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches('=')
+                .to_owned(),
+        ] {
+            let mut row = valid.clone();
+            row["device"] = json!(digest("devkey.cloud.client.v1", &[site, &key]));
+            row["device_key"] = json!(key);
+            assert!(!matches(row));
+        }
+    }
 
     #[test]
     fn live_bindings_are_test_only_and_site_specific() {

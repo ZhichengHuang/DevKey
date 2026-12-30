@@ -693,10 +693,11 @@ PYTHON
     cp edge/account-ticket.sql "$work/independent/edge/"
     cp -R edge/pool-migrations "$work/independent/edge/"
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs") | tee "$work/live-status.log"
-    grep -Fxq 'Verified 140 live account pool requests, 184 private checks and 36 single forwards.' "$work/live-status.log"
+    grep -Fxq 'Verified 156 live account pool requests, 216 private checks and 44 single forwards.' "$work/live-status.log"
     (cd "$work/independent/edge"; node "$kit/source/edge/check-live.cjs" --providers) | tee "$work/provider-status.log"
-    grep -Fxq 'Verified 574 live account pool requests, 700 private checks and 154 single forwards.' "$work/provider-status.log"
+    grep -Fxq 'Verified 630 live account pool requests, 812 private checks and 182 single forwards.' "$work/provider-status.log"
     for check in live::tests::live_bindings_are_test_only_and_site_specific \
+        live::tests::live_registration_binds_both_site_keys_and_rejects_inconsistent_rows \
         live::tests::live_checks_require_exact_signed_scope_deadline_and_fresh_challenge; do
       grep -Fxq "test $check ... ok" "$work/tests.log"
     done
