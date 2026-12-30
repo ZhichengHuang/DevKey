@@ -57,6 +57,34 @@ mod enclave {
         d.signature = B64.encode(sig.to_der());
         Ok(())
     }
+    pub fn account_cosign(
+        site: &str,
+        vote: &mut devkey_cloud::grants::team::cosign::Vote,
+    ) -> anyhow::Result<()> {
+        #[cfg(not(test))]
+        {
+            let _ = (site, vote);
+            anyhow::bail!("Requires iPhone")
+        }
+        #[cfg(test)]
+        {
+            use super::{B64, Engine};
+            use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+            anyhow::ensure!(
+                vote.offer.valid(
+                    site,
+                    &enrollment_id(site)?,
+                    &vote.offer.session_id,
+                    super::now()
+                ),
+                "invalid test endorsement"
+            );
+            let sig: Signature =
+                SigningKey::from_slice(&[8; 32])?.sign(vote.message(site).as_bytes());
+            vote.signature = B64.encode(sig.to_der());
+            Ok(())
+        }
+    }
     pub fn account_invitation(
         site: &str,
         command: &mut devkey_cloud::grants::invitations::Command,

@@ -1,10 +1,19 @@
 //! Offline roster operations for one dedicated catalog deployment. Only
 //! validated identifiers reach SQL. No account session can change membership.
 use super::{INVALID, Profile, Result, grants};
-use grants::team::schema_guard;
+use grants::team::{self, cosign};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+
+fn schema_guard() -> String {
+    format!(
+        "{} AND ({} OR {})",
+        team::schema_guard(),
+        cosign::ABSENT,
+        cosign::schema_guard()
+    )
+}
 
 pub fn operation(
     profile: &Profile,

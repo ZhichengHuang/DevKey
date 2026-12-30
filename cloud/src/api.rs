@@ -33,7 +33,10 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
             || env.var("GRANT_STATE").is_ok_and(|v| {
                 matches!(
                     v.to_string().as_str(),
-                    "catalog-wag-test" | "catalog-oauth-test" | "catalog-team-test"
+                    "catalog-wag-test"
+                        | "catalog-oauth-test"
+                        | "catalog-team-test"
+                        | "catalog-team-dual-test"
                 )
             })
         {

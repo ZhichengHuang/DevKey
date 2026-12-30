@@ -582,6 +582,14 @@ def check(root, directory):
     inspect("check-restore", None, 2, 1, 2)  # A wildcard would apply to future devices.
     with db:
         db.execute("DROP TABLE catalog_team")
+        db.execute("CREATE TABLE catalog_cosigns(ticket TEXT PRIMARY KEY)")
+    inspect("check-restore", None, 2, 1, 2)
+    with db:
+        db.execute("DROP TABLE catalog_cosigns")
+        db.execute("CREATE UNIQUE INDEX devkey_cosign_session ON sessions(session_hash,revoked)")
+    inspect("check-restore", None, 2, 1, 2)
+    with db:
+        db.execute("DROP INDEX devkey_cosign_session")
     inspect("check-restore", "check-restore verified. accounts=2 disabled=1 sessions=2 unrevoked_sessions=0 approvals=0",
             2, 1, 2)
     print("Verified isolated restore refuses retained team access even without any device.")

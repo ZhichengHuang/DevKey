@@ -196,6 +196,33 @@ pub fn account_grant_decision(origin: &str, d: &mut devkey_cloud::grants::Decisi
     Ok(())
 }
 
+// A distinct domain for endorsing a different account's read. Never
+// reinterpret this as the member's authorization or a paid decision.
+pub fn account_cosign(
+    origin: &str,
+    vote: &mut devkey_cloud::grants::team::cosign::Vote,
+) -> Result<()> {
+    let (key, public) = account_key(origin, false)?;
+    let reviewer = devkey_cloud::enrollment_id(origin, &public).context("invalid reviewer")?;
+    anyhow::ensure!(
+        vote.offer
+            .valid(origin, &reviewer, &vote.offer.session_id, super::now()),
+        "invalid endorsement"
+    );
+    let der = key
+        .create_signature(
+            Algorithm::ECDSASignatureMessageX962SHA256,
+            vote.message(origin).as_bytes(),
+        )
+        .map_err(|_| anyhow!("endorsement cancelled"))?;
+    vote.signature = B64.encode(der);
+    anyhow::ensure!(
+        vote.valid(origin, &public, &vote.offer.session_id, super::now()),
+        "invalid endorsement signature"
+    );
+    Ok(())
+}
+
 // A release reviewer must be enrolled separately from the Mac and login keys.
 const RELEASE: &str = "dev.devkey.accounts-review.v1";
 

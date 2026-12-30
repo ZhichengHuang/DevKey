@@ -15,8 +15,8 @@ const hash=(...parts)=>{const h=createHash("sha256");for(const p of parts)h.upda
 const issuer=generateKeyPairSync("ed25519"),signer=generateKeyPairSync("ed25519");
 const [accounts,edge,mode]=process.argv.slice(2);
 const repeat=mode==="--window-repeat";
-const live=mode==="--codex-link"||repeat||mode==="--window"||mode==="--enrollment"||mode==="--live"||mode==="--reviewed"||mode==="--recovery";
-assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --codex-link, --window-repeat, --window, --enrollment, --live, --recovery or --reviewed");
+const live=mode==="--cosign"||mode==="--codex-link"||repeat||mode==="--window"||mode==="--enrollment"||mode==="--live"||mode==="--reviewed"||mode==="--recovery";
+assert(accounts&&edge&&(!mode||live),"pass two verified Worker directories and optional --cosign, --codex-link, --window-repeat, --window, --enrollment, --live, --recovery or --reviewed");
 // Match only the non-iOS fixture in phone/src/lib.rs.
 function testPhone(){
   const crypto=require("node:crypto"),ec=crypto.createECDH("prime256v1"),d=Buffer.alloc(32,8);
@@ -97,7 +97,7 @@ async function run(scenario,windowRead=false){
   const audience="https://"+target.gateway+"/"+provider+(provider==="fish"?"/model":gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
-  const team=scenario==="team";
+  const dual=scenario==="dual",team=scenario==="team";
   let roster;
   const clients=scenario==="clients";
   let windowTest,observedAt;
@@ -115,7 +115,7 @@ async function run(scenario,windowRead=false){
   const envelope=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),signer.privateKey))});
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
     ...wag?.bindings,
-    ...(team?{GRANT_STATE:"catalog-team-test",GRANT_TEAM:resource}:{}),
+    ...(team||dual?{GRANT_STATE:dual?"catalog-team-dual-test":"catalog-team-test",GRANT_TEAM:resource}:{}),
     ...(recovering?{GRANT_WATCH:"catalog-test"}:{}),
     ...(clients?{GRANT_CLIENT_MANAGERS:owner,REVIEW_CLIENT_MANAGERS:owner,
       REVIEW_STATE:"paid-once-scoped",REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,
@@ -448,6 +448,7 @@ async function run(scenario,windowRead=false){
     }
     await (await runtime.getKVNamespace("POOL_STORE","gateway")).put("pools",envelope);
     if(!live)await (await runtime.getKVNamespace("REVOCATIONS","gateway")).put("revoked",JSON.stringify({at:Date.now()-50,revoked:[]}));
+    if(dual)return await require("./cosign.cjs")({cli,ui,db,site,target,owner,resource,receive,secret,session_id,b64,hash,signature,phonePost,audience,calls:()=>calls});
     server.listen(0,"127.0.0.1");await once(server,"listening");
     if(recovering){
       await require("./recovery.cjs")({scenario,server,cli,wag,profile:{site,owner,target},compile,sequence,codex:mode==="--codex-link",
@@ -514,6 +515,8 @@ async function run(scenario,windowRead=false){
 }
 if(repeat||mode==="--window"){
   run("window").then(()=>repeat?undefined:run("window",true)).catch(e=>{console.error(e);process.exitCode=1});
+}else if(mode==="--cosign"){
+  run("dual").catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--enrollment"){
   run("team").then(()=>run("clients")).then(()=>run("invite")).then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--reviewed"){

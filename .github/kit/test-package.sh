@@ -746,6 +746,8 @@ PYTHON
         scoped-{,live-}{openai,xai,deepseek,openrouter,ark,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream scoped-disable; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
+    node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --cosign | tee "$work/catalog-cosign.log"
+    grep -Fxq 'Verified Native Shell owner endorsement, separate member approval and live revocation by either account.' "$work/catalog-cosign.log"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: team' "$work/catalog-join.log"
     grep -Fxq 'Verified team roster swaps and refusal of writes with a replaced D1 removal trigger.' "$work/catalog-join.log"

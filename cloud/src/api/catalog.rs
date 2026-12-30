@@ -1,5 +1,6 @@
 //! Optional issuer for a single read-only pool. D1 selects the owner from
 //! a live session for both review and decision. No bearer token is stored.
+mod cosign;
 use super::*;
 use crate::grants::{self, Claim, Decision, Pickup, Receipt, Target, workload};
 use zeroize::Zeroizing;
@@ -109,7 +110,8 @@ pub(super) async fn handle(
 ) -> Result<Response> {
     let mode = env.var("GRANT_STATE").ok().map(|v| v.to_string());
     let trust = env.var("GRANT_WAG").ok().map(|v| v.to_string());
-    let team = mode.as_deref() == Some("catalog-team-test");
+    let dual = mode.as_deref() == Some("catalog-team-dual-test");
+    let team = dual || mode.as_deref() == Some("catalog-team-test");
     let pin = env.var("GRANT_TEAM").ok().map(|v| v.to_string());
     if team != pin.is_some()
         || (team
@@ -128,7 +130,7 @@ pub(super) async fn handle(
     }
     let exchange = mode.as_deref() == Some("catalog-oauth-test");
     let policy = match (mode.as_deref(), trust.as_deref()) {
-        (Some("catalog-test" | "catalog-team-test"), None) => None,
+        (Some("catalog-test" | "catalog-team-test" | "catalog-team-dual-test"), None) => None,
         (Some("catalog-wag-test" | "catalog-oauth-test"), Some(s))
             if !s.is_empty()
                 && s.len() <= 4096
@@ -218,13 +220,24 @@ pub(super) async fn handle(
     // All three writes bind ?1=account, ?2=device and ?4=resource.
     // Check membership inside the statement that grants authority, in
     // the same D1 serialization order as the roster deletion trigger.
-    let access = if team {
+    let access = if dual {
+        let mut sql = format!(
+            "AND {} AND {} AND EXISTS(SELECT 1 FROM catalog_team WHERE resource=?4 AND owner=?1 AND scope=?2)",
+            grants::team::schema_guard(),
+            grants::team::cosign::schema_guard()
+        );
+        if path != REQUEST {
+            sql.push_str(&format!(" AND {} IS NOT NULL", cosign::DEADLINE));
+        }
+        sql
+    } else if team {
         format!(
-            "AND {} AND EXISTS(SELECT 1 FROM catalog_team WHERE resource=?4 AND owner=?1 AND scope IN ('owner',?2))",
+            "AND {} AND {} AND EXISTS(SELECT 1 FROM catalog_team WHERE resource=?4 AND owner=?1 AND scope IN ('owner',?2))",
+            grants::team::cosign::ABSENT,
             grants::team::schema_guard()
         )
     } else {
-        String::new()
+        format!("AND {}", grants::team::cosign::ABSENT)
     };
     let body = Zeroizing::new(req.bytes().await?);
     if body.len() != size {
@@ -264,6 +277,25 @@ pub(super) async fn handle(
     }
     if path == STATUS {
         return status(env, &body, &hash, &resource).await;
+    }
+    if dual && matches!(path, NEXT | DECIDE) {
+        let Ok(shape) = serde_json::from_slice::<serde_json::Value>(&body) else {
+            return denied();
+        };
+        if !shape.is_object() {
+            return denied();
+        }
+        if (path == NEXT && shape.get("cosign_ticket").is_some())
+            || (path == DECIDE && shape.get("offer").is_some())
+        {
+            if path == DECIDE
+                && (!shape["offer"]["claim"]["target"].is_object()
+                    || shape["offer"]["claim"].get("generation").is_some())
+            {
+                return denied();
+            }
+            return cosign::handle(&env.d1("DB")?, origin, &target, &hash, path, &body).await;
+        }
     }
     // Serde also accepts positional structs. Reject arrays on the wire.
     if path != NEXT {
@@ -382,16 +414,23 @@ pub(super) async fn handle(
             let Some(ticket) = next_ticket(&body) else {
                 return denied();
             };
-            let row=db.prepare(
+            let ready = if dual {
+                "AND EXISTS(SELECT 1 FROM catalog_cosigns e JOIN sessions rs ON rs.session_hash=e.reviewer_session AND rs.owner=e.reviewer
+                 WHERE e.member=g.owner AND e.device=g.device AND e.resource=g.resource AND e.ticket=g.ticket AND e.issued=g.issued
+                 AND e.endorsed=1 AND e.revoked=0 AND rs.revoked=0 AND rs.expires>unixepoch())"
+            } else {
+                ""
+            };
+            let row=db.prepare(format!(
                 "SELECT g.owner,g.device,g.ticket,g.issued FROM sessions s JOIN accounts a ON s.owner=a.id
                  JOIN catalog_grants g ON g.owner=s.owner JOIN devices d ON d.owner=g.owner AND d.device=g.device
                  WHERE s.session_hash=?1 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()
-                 AND a.disabled=0 AND d.revoked=0 AND g.state='pending' AND g.resource=?2
+                 AND a.disabled=0 AND d.revoked=0 AND g.state='pending' AND g.resource=?2 {ready}
                  AND g.issued<=unixepoch() AND g.expires>unixepoch() AND (?3='' OR
                    (g.ticket=?3 AND NOT EXISTS (SELECT 1 FROM catalog_grants other
                     WHERE other.owner=g.owner AND other.ticket=?3 AND other.device<>g.device)))
                  ORDER BY g.issued,g.device LIMIT 1"
-            ).bind(&[hash.as_str().into(),resource.as_str().into(),ticket.as_str().into()])?.first::<Pending>(None).await?;
+            )).bind(&[hash.as_str().into(),resource.as_str().into(),ticket.as_str().into()])?.first::<Pending>(None).await?;
             let Some(p) = row else { return denied() };
             let claim = Claim {
                 owner: p.owner,
@@ -427,9 +466,10 @@ pub(super) async fn handle(
                 return denied();
             }
             let state = if d.approve { "approved" } else { "denied" };
+            let deadline = if dual { cosign::DEADLINE } else { "expires" };
             let saved=db.prepare(format!(
                 "UPDATE catalog_grants SET state=?6,approval_session=?7,
-                    approved_until=MIN(expires,unixepoch()+60,(SELECT expires FROM sessions WHERE session_hash=?7))
+                    approved_until=MIN(expires,unixepoch()+60,{deadline},(SELECT expires FROM sessions WHERE session_hash=?7))
                  WHERE owner=?1 AND device=?2 AND ticket=?3 AND resource=?4 AND issued=?5
                  AND state='pending' {access} AND issued<=unixepoch() AND expires>unixepoch()
                  AND EXISTS(SELECT 1 FROM devices d JOIN accounts a ON a.id=d.owner JOIN sessions s ON s.owner=d.owner

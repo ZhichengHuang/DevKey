@@ -1,4 +1,5 @@
 //! Catalog approvals stay separate from Mac permissions and login proofs.
+mod cosign;
 mod declarations;
 mod link;
 mod saved;
@@ -19,6 +20,7 @@ pub(super) enum Kind {
     Catalog,
     Paid,
     Pinned,
+    Cosign,
     Link,
     PaidLink,
 }
@@ -34,6 +36,7 @@ pub(super) enum Source {
     Next,
     Ticket(String),
     Pinned(String, String),
+    Cosign(String, String),
     Row(devkey_cloud::grants::summary::Entry),
     Link(LookupLink),
 }
@@ -49,6 +52,7 @@ pub(super) struct Lookup {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Review {
+    cosign: Option<devkey_cloud::grants::team::cosign::Offer>,
     claim: Claim,
     expected_client: Option<String>,
     link: Option<LookupLink>,
@@ -111,6 +115,7 @@ impl Review {
         Ok(Self {
             claim,
             expected_client: None,
+            cosign: None,
             link: None,
             seen: at,
             opened: nsh_core::time::now(),
@@ -143,6 +148,7 @@ impl Review {
             s.expires > at
                 && self.remaining(at) > 0
                 && self.claim.valid(&s.origin, at)
+                && self.cosign.is_none()
                 && self.claim.owner == s.id
                 && self.client_matches(&s.origin)
                 && self
@@ -234,7 +240,7 @@ impl Panel {
                 "计费生成查找链接"
             } else if kind == Kind::Link {
                 "模型列表查找链接"
-            } else if kind == Kind::Pinned {
+            } else if matches!(kind, Kind::Pinned | Kind::Cosign) {
                 "模型列表授权编号 cg-…"
             } else {
                 "授权编号或计费申请编号"
@@ -294,6 +300,10 @@ impl Panel {
             let next = async {
                 ensure!(current(), "account view closed");
                 let wanted = match &source {
+                    Source::Cosign(ticket, pin) => {
+                        ensure!(!paid, "wrong scope");
+                        return cosign::lookup(&s, ticket, pin).await;
+                    }
                     Source::Next => None,
                     Source::Ticket(id) | Source::Pinned(id, _) => Some(id.as_str()),
                     Source::Row(row) => Some(row.ticket.as_str()),
@@ -325,6 +335,7 @@ impl Panel {
                         );
                         review.link = Some(link.clone());
                     }
+                    Source::Cosign(..) => anyhow::bail!("unexpected cosign"),
                     Source::Next | Source::Ticket(_) => {}
                 }
                 Ok::<_, anyhow::Error>(review)
@@ -349,6 +360,9 @@ impl Panel {
                 Err(_) if matches!(source, Source::Row(_)) => self
                     .info
                     .set("无法核实所选申请，可能已变化或失效。请重新汇总。".into()),
+                Err(_) if matches!(source, Source::Cosign(..)) => self.info.set(
+                    "无法联签，请核对本站所有者身份、双人模式、成员申请编号和客户端指纹。".into(),
+                ),
                 Err(_) if matches!(source, Source::Pinned(..)) => self.info.set(
                     "未能同时核实申请和客户端。请核对原编号、指纹、站点、设备和有效期。".into(),
                 ),
@@ -385,7 +399,7 @@ impl Panel {
                     self.lookup.set(Some(Lookup {
                         ticket: String::new(),
                         kind,
-                        fingerprint: (kind == Kind::Pinned).then(String::new),
+                        fingerprint: matches!(kind, Kind::Pinned | Kind::Cosign).then(String::new),
                     }));
                     if kind == Kind::PaidLink {
                         self.info.set("核对计费生成查找链接".into());
@@ -415,7 +429,9 @@ impl Panel {
                     }
                     return;
                 }
-                if (kind == Kind::Pinned) != input.fingerprint.is_some() {
+                if matches!(kind, Kind::Pinned | Kind::Cosign) != input.fingerprint.is_some()
+                    || ((kind == Kind::Cosign || input.kind == Kind::Cosign) && input.kind != kind)
+                {
                     return;
                 }
                 let Some(ticket) = lookup_ticket(&input.ticket, paid) else {
@@ -439,6 +455,9 @@ impl Panel {
                     return;
                 }
                 match pin {
+                    Some(pin) if kind == Kind::Cosign => {
+                        Source::Cosign(ticket.to_owned(), pin.to_owned())
+                    }
                     Some(pin) => Source::Pinned(ticket.to_owned(), pin.to_owned()),
                     None => Source::Ticket(ticket.to_owned()),
                 }
@@ -467,6 +486,10 @@ impl Panel {
         let keep_declaration = approve && self.declarations.selected();
         self.close_review();
         let epoch = self.epoch.get();
+        if r.cosign.is_some() {
+            self.cosign(s, r, approve, epoch);
+            return;
+        }
         let Ok(d) = r.decision(&s, approve) else {
             self.info.set("未签名或已过期，请重新核对申请。".into());
             return;
@@ -678,6 +701,10 @@ impl Panel {
                 .with(|r| r.as_ref().is_some_and(|r| r.claim.generation.is_some()))
         };
         let epoch = self.epoch.get();
+        let cosign = move || {
+            self.grant
+                .with(|r| r.as_ref().is_some_and(|r| r.cosign.is_some()))
+        };
         let choose = move |approve: bool| {
             let action = Action::Decide(approve, epoch);
             button()
@@ -691,6 +718,8 @@ impl Panel {
                 .on_press(move || self.perform(action))
                 .child(text(move || {
                     match (approve, self.confirm.get() == Some(action)) {
+                        (true, false) if cosign() => "已核对成员，联签读取",
+                        (true, true) if cosign() => "确认所有者联签",
                         (true, false) if paid() => "已核对，批准一次计费生成",
                         (true, true) if paid() => "确认签名并允许计费",
                         (true, false) => "已核对，批准读取",
@@ -713,6 +742,9 @@ impl Panel {
                     let region = if c.target.provider == "ark" { "\n火山方舟 · 北京区域" } else { "" };
                     return format!("计费生成 · 仅一次{region}\n申请 {}\n核对码 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.audience(),c.target.environment,g.model,g.max_tokens,c.owner,c.device,c.target.issuer,seconds.get())
                 }
+                if r.cosign.is_some(){
+                    return format!("所有者联签 · 仅限成员查看模型列表\n成员账号 {}\n客户端 {}\n授权编号 cg-{}\n核对码 {}\n{}\n环境 {}\n签发公钥 {}\n还剩 {} 秒",c.owner,c.device,c.ticket,c.code(&s.origin),c.target.audience(),c.target.environment,c.target.issuer,seconds.get())
+                }
                 let scope = if c.target.provider == "fish" {
                     "Fish Audio 公开语音模型编号"
                 } else {
@@ -722,7 +754,7 @@ impl Panel {
             }))
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()?.details.as_ref()).map(|d|d.display()).unwrap_or_default())))
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()).map(|g|format!("待发送的用户文本（仅供核对）\n{}",g.text)).unwrap_or_default())))
-            .child(text(move||if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
+            .child(text(move||if cosign(){"联签后还需成员本人批准，最长可重复读取 60 秒，可能产生用量。退出本次会话可停止后续访问。"}else if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
             .child(self.declaration_choice(epoch))
             .child(choose(false)).child(choose(true))
     }
@@ -952,6 +984,7 @@ mod tests {
         app.wait_for("查看云端模型申请").unwrap();
         assert!(net.requests().is_empty());
     }
+    mod cosign;
     mod locator;
     mod pinned;
     mod recent;

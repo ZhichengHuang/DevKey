@@ -1,6 +1,8 @@
 //! Optional D1 roster. The issuer and the offline operator must agree on
 //! the exact removal semantics before either of them changes authority.
 
+pub mod cosign;
+
 const DEFINITIONS: [&str; 4] = [
     "CREATE TABLE catalog_team (
     resource TEXT NOT NULL CHECK(length(resource)=43),
@@ -36,8 +38,8 @@ pub fn schema() -> String {
 /// One uncorrelated expression inside each conditional write. Include only
 /// trusted DDL, never request data. Keep literal semicolons out of the
 /// generated statement so Wrangler's SQL splitter sees a single query.
-pub fn schema_guard() -> String {
-    let expected = DEFINITIONS
+fn definitions_sql(definitions: &[&str]) -> String {
+    definitions
         .iter()
         .map(|sql| {
             format!(
@@ -46,7 +48,11 @@ pub fn schema_guard() -> String {
             )
         })
         .collect::<Vec<_>>()
-        .join(",");
+        .join(",")
+}
+
+pub fn schema_guard() -> String {
+    let expected = definitions_sql(&DEFINITIONS);
     format!("(SELECT COUNT(*)=4 AND COUNT(CASE WHEN replace(sql,char(13)||char(10),char(10)) IN ({expected}) THEN 1 END)=4
         FROM sqlite_master WHERE (lower(tbl_name)='catalog_team' AND type IN ('view','table','trigger'))
         OR (lower(tbl_name)='catalog_grants' AND type='trigger'))")

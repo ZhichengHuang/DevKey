@@ -72,7 +72,7 @@ WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE id='ACCOUNT_ID');
 
 ## 备份恢复演练
 
-团队库恢复还需关闭团队签发和网关。只在隔离恢复副本移除 catalog_team 及其触发器，禁止带着旧分配恢复服务。即使没有旧设备，旧 owner 角色仍可能适用于新设备。执行同版 devkey-accounts check-restore，轮换签发密钥，再按 deploy/grant/TEAM.md 的「恢复团队站点」重新分配和核对。
+团队库恢复还需关闭团队签发和网关。双人模式先在隔离恢复副本移除 catalog_cosigns 及其触发器，再移除 devkey_cosign_session 索引。两种模式都应在隔离恢复副本移除 catalog_team 及其触发器，禁止带着旧分配恢复服务。即使没有旧设备，旧 owner 角色仍可能适用于新设备。执行同版 devkey-accounts check-restore，轮换签发密钥，再按 deploy/grant/TEAM.md 的「恢复团队站点」重新分配和核对。
 
 先用不含真实用户数据的隔离实例演练。仓库的账号工作流使用本地 D1 导出和导入，检查两个账号、三个会话、一条待注册批准、四份迁移、三个触发器和外键。真实 D1 备份、权限、恢复时长和流量切换还需在部署账户独立验证。
 
@@ -86,7 +86,7 @@ WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE id='ACCOUNT_ID');
 
 ## 可选的云端模型列表签发
 
-若要在独立测试环境按团队分配权限，先读同一提交的 deploy/grant/TEAM.md。团队模式使用 catalog-team-test、GRANT_TEAM 完整资源编号和额外的 D1 表及触发器。必须配套实时状态检查。下方普通模式 catalog-test 不检查团队权限。
+若要在独立测试环境按团队分配权限，先读同一提交的 deploy/grant/TEAM.md。团队模式使用 catalog-team-test、GRANT_TEAM 完整资源编号和额外的 D1 表及触发器。必须配套实时状态检查。双人模式使用独立站点、catalog-team-dual-test、同样的资源编号校验和额外的 team-cosign-schema，要求所有者联签和成员本人批准。下方普通模式 catalog-test 不检查团队权限。
 
 默认关闭。未配置 GRANT_STATE 时，可选的签发和客户端管理路径均返回 404。只为一个独立的测试密钥池配置，不能用于 Mac 管理、文本生成、流式访问或付费池。账号登录本身不能签发。每个部署都要使用单独的 Ed25519 签发密钥、账号数据库、客户端身份、限流编号、撤销源和网关。服务商仍可能按请求收费。
 
