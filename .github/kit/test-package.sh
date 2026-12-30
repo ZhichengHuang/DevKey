@@ -1433,6 +1433,11 @@ PYTHON
       lock_hint::tests::sharing_control_is_opt_in_requires_phone_and_preserves_stop \
       tests::reader::overview::desktop_help_before_pairing_ignores_links_and_leaves_setup_intact \
       tests::reader::overview::desktop_help_discards_stale_review_and_never_connects_or_approves \
+      tests::reader::overview::screens::after_sharing::uses_four_fresh_paired_reads_after_return_without_grant_or_restart \
+      tests::reader::overview::screens::after_sharing::stops_at_first_current_or_transient_lock_on_either_mac \
+      tests::reader::overview::screens::after_sharing::no_partial_result_on_legacy_changed_missing_or_late_peer \
+      tests::reader::overview::screens::after_sharing::one_mac_recheck_cancels_on_interrupt_or_missed_round \
+      tests::reader::overview::screens::after_sharing::one_mac_retains_short_keychain_lock_warning_until_report_expires \
       tests::reader::overview::screens::one_mac_watch_remembers_a_sampled_lock_only_until_handoff \
       tests::reader::overview::screens::two_mac_recheck_reports_a_lock_between_clear_samples_only_on_the_matching_mac \
       tests::reader::overview::screens::two_mac_watch_discards_both_readings_on_changed_window_or_inconsistent_markers \

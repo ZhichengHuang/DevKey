@@ -12,6 +12,13 @@ const ENDED: &str = "观察已结束。请重新核对两台 Mac 的原桌面。
 const LOST: &str = "已停止观察。至少一台 Mac 无法核实，请检查共享、网络和原会话。";
 
 const ROUNDS: usize = 12;
+// Four fresh samples with three full breaks. The user ends screen sharing
+// before starting this check. The phone cannot detect a disconnect.
+const RECHECKS: usize = 4;
+const RECHECK_LOST: &str =
+    "无法连续核实锁屏提示。请检查各台 Mac 的服务版本、共享和连接，保持测试暂停。";
+const RECHECK_LOCK: &str = "复查期间发现锁屏。请保持测试暂停，由本人核对原桌面。";
+const RECHECK_DONE: &str = "复查结束，读数已清空。请本人核对原窗口、焦点和打包状态。";
 const RETURN_LIMIT: Duration = Duration::from_secs(300);
 const DISPLAY: Duration = Duration::from_secs(10);
 const CHECKED: &str = "单次核对已结束，读数已清空。请核对原窗口、焦点和上一步结果。";
@@ -20,6 +27,7 @@ const CHECKED: &str = "单次核对已结束，读数已清空。请核对原窗
 enum Mode {
     Once,
     Twice,
+    AfterSharing,
     Watch,
 }
 
@@ -402,7 +410,9 @@ impl Overview {
         } else {
             "两台 Mac"
         };
-        let lost = if scope == Scope::One {
+        let lost = if mode == Mode::AfterSharing {
+            RECHECK_LOST
+        } else if scope == Scope::One {
             "已停止观察。无法核实所选 Mac，请检查共享、网络和原会话。"
         } else {
             LOST
@@ -423,12 +433,16 @@ impl Overview {
         let rounds = match mode {
             Mode::Once => 1,
             Mode::Twice => 2,
+            Mode::AfterSharing => RECHECKS,
             Mode::Watch => ROUNDS,
         };
         let mut prior: Option<Vec<Sample>> = None;
         let mut next_deadline = expires;
         for i in 1..=rounds {
             if !active()? {
+                if mode == Mode::AfterSharing {
+                    return Ok(lost);
+                }
                 break;
             }
             let until = (now() + PER_SITE).min(next_deadline);
@@ -437,6 +451,7 @@ impl Overview {
             }
             self.message.set(match mode {
                 Mode::Twice => format!("正在核对{target} · 第 {i}/2 次"),
+                Mode::AfterSharing => format!("正在复查{target} · 第 {i}/{RECHECKS} 次"),
                 Mode::Once => format!("正在核对{target} · 仅读取一次"),
                 Mode::Watch => format!("正在读取{target} · 第 {i}/{ROUNDS} 次"),
             });
@@ -446,7 +461,15 @@ impl Overview {
                 return Ok(lost);
             }
             let complete = readings.iter().all(|v| v.reading.valid());
+            // A missing marker cannot rule out a lock between two reads.
+            // Don't silently downgrade either peer to point samples.
+            if mode == Mode::AfterSharing
+                && (!complete || readings.iter().any(|r| r.marker.is_none()))
+            {
+                return Ok(lost);
+            }
             let mut lines = vec![match mode {
+                Mode::AfterSharing => format!("断开后复查 · 第 {i}/{RECHECKS} 次 · 请保持测试暂停"),
                 Mode::Twice if !complete => "本轮无法核实 · 请保持测试暂停".into(),
                 Mode::Twice if i == 1 => "首次核对 · 5 秒后复查 · 请保持测试暂停".into(),
                 Mode::Twice => "两次核对结果 · 请保持测试暂停".into(),
@@ -501,23 +524,37 @@ impl Overview {
                 timer_until(expires.min(now() + DISPLAY)).await;
                 return Ok(lost);
             }
+            let end = match mode {
+                Mode::AfterSharing if seen.iter().any(|v| *v) => {
+                    lines.push("发现锁屏，已停止复查。请核对上方对应的 Mac。".into());
+                    Some(RECHECK_LOCK)
+                }
+                Mode::AfterSharing if i == rounds => {
+                    lines.push("至少 15 秒内未见锁屏提示。仍需本人核对原桌面和签名状态。".into());
+                    Some(RECHECK_DONE)
+                }
+                Mode::Once => Some(CHECKED),
+                Mode::Twice if i == rounds => {
+                    Some("两次核对已结束，读数已清空。请核对原窗口、焦点和上一步结果。")
+                }
+                _ => None,
+            };
             self.message.set(lines.join("\n\n"));
-            if mode != Mode::Watch && i == rounds {
+            if let Some(message) = end {
                 timer_until(expires.min(now() + DISPLAY)).await;
-                return Ok(if mode == Mode::Twice {
-                    "两次核对已结束，读数已清空。请核对原窗口、焦点和上一步结果。"
-                } else {
-                    CHECKED
-                });
+                return Ok(message);
             }
-            let next = expires.min(now() + BREAK);
+            let due = now() + BREAK;
+            let next = expires.min(due);
             prior = Some(readings);
-            if mode == Mode::Twice {
-                // A late wake-up may shorten the second request's time
-                // budget but must never restart it.
+            if matches!(mode, Mode::Twice | Mode::AfterSharing) {
+                // A late wake-up can shorten the next round, never restart it.
                 next_deadline = expires.min(next + PER_SITE);
             }
             timer_until(next).await;
+            if mode == Mode::AfterSharing && now() < due {
+                return Ok(lost);
+            }
         }
         Ok(if scope == Scope::One {
             "观察已结束。请重新核对所选 Mac 的原桌面。"
@@ -619,10 +656,11 @@ impl Overview {
                         }
                     }))
             };
-            let note = "断开共享后可间隔 5 秒核对两次。新版服务还会提示期间采到的锁屏，仍可能漏掉短暂变化。单次和两次核对的最终结果最多显示 10 秒。连续观察每台最多查询 12 次。离开前台即停止，不会批准、解锁或恢复输入。";
+            let note = "请先断开远控再复查。15 秒复查每台最多读 4 次，间隔 5 秒。发现锁屏或无法连续核实时提前停止。仍可能漏掉短暂锁屏。离开前台即停止，不会解锁或恢复输入。";
             list.child(text(note))
                 .child(action("仅核对一次", Mode::Once))
                 .child(action("间隔 5 秒核对两次", Mode::Twice))
+                .child(action("断开后复查 15 秒", Mode::AfterSharing))
                 .child(action("开始观察 · 最多 1 分钟", Mode::Watch))
         };
         view()

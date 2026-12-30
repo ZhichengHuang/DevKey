@@ -120,7 +120,7 @@ pub(super) fn page(open: Signal<bool>, from_comparison: bool) -> impl IntoElemen
                     ))
                     .child(when(
                         move || from_comparison,
-                        || text("已停止观察并清空读数。5 分钟内返回可核对原先选中的 Mac，请手动复查。断开屏幕共享后，可选「间隔 5 秒核对两次」。请独立核对 Screens 中的连接。"),
+                        || text("已停止观察并清空读数。5 分钟内返回可核对原先选中的 Mac，请手动复查。结束远控后，可选「断开后复查 15 秒」检查是否重锁。请独立核对 Screens 中的连接。"),
                     ))
                     .child(choices)
                     .child(dynamic(move || {
