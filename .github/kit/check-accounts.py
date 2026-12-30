@@ -575,6 +575,16 @@ def check(root, directory):
     inspect("check-restore", None, 2, 1, 2)
     with db:
         db.execute("DROP TABLE catalog_windows")
+        db.execute("CREATE TABLE catalog_team(resource TEXT,owner TEXT,scope TEXT)")
+    inspect("check-restore", None, 2, 1, 2)  # Isolate even empty optional team tables.
+    with db:
+        db.execute("INSERT INTO catalog_team SELECT ?,id,'owner' FROM accounts WHERE disabled=0", ("R"*43,))
+    inspect("check-restore", None, 2, 1, 2)  # A wildcard would apply to future devices.
+    with db:
+        db.execute("DROP TABLE catalog_team")
+    inspect("check-restore", "check-restore verified. accounts=2 disabled=1 sessions=2 unrevoked_sessions=0 approvals=0",
+            2, 1, 2)
+    print("Verified isolated restore refuses retained team access even without any device.")
     original = "\n".join(db.iterdump())
     with db:
         db.execute("DELETE FROM sessions")

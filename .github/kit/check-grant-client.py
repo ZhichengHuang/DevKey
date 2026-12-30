@@ -285,6 +285,55 @@ with tempfile.TemporaryDirectory() as scratch:
     assert db.execute(run("team-add", *role, data=profile)).fetchall() == [(team, owner, device)]
     assert db.execute(run("team-check", *role, data=profile)).fetchone() == (1,)
     assert db.execute(run("team-check", team, owner, "owner", data=profile)).fetchone() == (0,)
+    def team_query(entries, fail=False):
+        roster = dict(version=1, site=site, target=profile["target"], assignments=entries)
+        digest = hashlib.sha256(json.dumps(roster).encode()).hexdigest()
+        query = run("team-audit", team, digest, data=roster, fail=fail)
+        return digest, query
+
+    member = dict(account=owner, role="member", device=device)
+    full = dict(account=owner, role="owner")
+    for entries in [[member, full], [full, member], [member, member], [dict(member, role="owner")],
+                    [dict(member, device="owner")], [dict(full, extra="canary")],
+                    [dict(full, account="canary")], [dict(member, device="' OR 1--")],
+                    [dict(member, device=base64.urlsafe_b64encode(bytes([i])*32).decode().rstrip("="))
+                     for i in range(129)]]:
+        team_query(entries, fail=True)
+    expected_pin, audit = team_query([member])
+    roster = dict(version=1, site=site, target=profile["target"], assignments=[member])
+    run("team-audit", owner, expected_pin, data=roster, fail=True)
+    run("team-audit", team, "0"*64, data=roster, fail=True)
+
+    def check_audit(query, pin, success, **fields):
+        cursor = db.execute(query)
+        result = dict(zip([x[0] for x in cursor.description], cursor.fetchone(), strict=True))
+        assert all(result[key] == n for key,n in fields.items())
+        data = [dict(success=True, results=[result], meta={})]
+        out = run("team-verify", team, pin, data=data, fail=not success)
+        if success:
+            assert out == "Verified team snapshot. assignments=" + str(result["assignments"])
+            run("team-verify", team, "0"*64, data=data, fail=True)
+            run("team-verify", owner, pin, data=data, fail=True)
+            for invalid in [data * 2, [dict(success=False, results=[result])],
+                            [dict(success=True, results=[dict(result, extra="canary")])],
+                            [dict(success=True, results=[dict(result, observed=result["observed"]-121)])],
+                            [dict(success=True, results=[dict(result, observed=result["observed"]+600)])],
+                            [dict(success=True, results=[list(result.values())])]]:
+                run("team-verify", team, pin, data=invalid, fail=True)
+
+    check_audit(audit, expected_pin, True, assignments=1)
+    db.execute("UPDATE devices SET revoked=1")
+    check_audit(audit, expected_pin, False, inactive=1)
+    db.execute("UPDATE devices SET revoked=0")
+    db.execute("INSERT INTO catalog_grants VALUES(?,?,?, ?,unixepoch(),unixepoch()+180,'pending',NULL,NULL)",
+               (owner, device, ticket, team))
+    empty_pin, empty = team_query([])
+    check_audit(empty, empty_pin, False, unexpected=1, outside_roster=1)
+    db.execute("DELETE FROM catalog_grants")
+    db.execute("CREATE TRIGGER conflicting AFTER DELETE ON catalog_team BEGIN SELECT 1; END")
+    check_audit(audit, expected_pin, False, schema_ok=0)
+    assert db.execute(run("team-remove", *role, data=profile)).fetchone() is None
+    db.execute("DROP TRIGGER conflicting")
     for invalid in ["UPDATE catalog_team SET scope='owner'", run("team-add", team, owner, "owner", data=profile),
                     run("team-add", team, owner, "member", ticket, data=profile)]:
         try:
@@ -294,6 +343,8 @@ with tempfile.TemporaryDirectory() as scratch:
         raise AssertionError("unsafe roster change")
     assert db.execute(run("team-remove", *role, data=profile)).fetchall() == [(team, owner, device)]
     assert db.execute(run("team-check", *role, data=profile)).fetchone() == (0,)
+    check_audit(empty, empty_pin, True, assignments=0)
+    print("Verified pinned team inventory, empty roster, stale devices and inconsistent grants.")
     db.executescript(Path("cloud/review-schema.sql").read_text())
     for model, n in (("org/example", "32"), ("model", "0"), ("model", "65")):
         run("inspect-text", model, n, data=profile, fail=True)

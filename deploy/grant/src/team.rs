@@ -1,32 +1,10 @@
 //! Offline roster operations for one dedicated catalog deployment. Only
 //! validated identifiers reach SQL. No account session can change membership.
 use super::{INVALID, Profile, Result, grants};
-
-pub const SCHEMA: &str = "CREATE TABLE catalog_team (
-    resource TEXT NOT NULL CHECK(length(resource)=43),
-    owner TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    scope TEXT NOT NULL CHECK(scope='owner' OR length(scope)=43),
-    PRIMARY KEY(resource,owner,scope)
-);
-CREATE TRIGGER catalog_team_add BEFORE INSERT ON catalog_team
-WHEN EXISTS(SELECT 1 FROM catalog_team WHERE resource=NEW.resource AND owner=NEW.owner
-            AND (scope='owner' OR NEW.scope='owner' OR scope=NEW.scope))
-  OR NOT EXISTS(SELECT 1 FROM accounts WHERE id=NEW.owner AND disabled=0)
-  OR (NEW.scope<>'owner' AND NOT EXISTS(SELECT 1 FROM devices WHERE owner=NEW.owner
-            AND device=NEW.scope AND revoked=0))
-BEGIN
-    SELECT RAISE(ABORT,'Unavailable account, device or conflicting role');
-END;
-CREATE TRIGGER catalog_team_immutable BEFORE UPDATE ON catalog_team
-BEGIN
-    SELECT RAISE(ABORT,'Remove old scope first');
-END;
-CREATE TRIGGER catalog_team_remove AFTER DELETE ON catalog_team
-BEGIN
-    UPDATE catalog_grants SET state=CASE WHEN state='collected' THEN state ELSE 'denied' END,
-        approved_until=NULL
-    WHERE resource=OLD.resource AND owner=OLD.owner AND (OLD.scope='owner' OR device=OLD.scope);
-END;";
+use grants::team::schema_guard;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 pub fn operation(
     profile: &Profile,
@@ -47,16 +25,146 @@ pub fn operation(
         _ => return Err(INVALID),
     };
     let filter = format!("resource='{resource}' AND owner='{account}' AND scope='{scope}'");
+    let guard = schema_guard();
     match mode {
         "team-add" => Ok(format!(
-            "INSERT INTO catalog_team(resource,owner,scope) VALUES('{resource}','{account}','{scope}') RETURNING resource,owner,scope;"
+            "INSERT INTO catalog_team(resource,owner,scope) SELECT '{resource}','{account}','{scope}' WHERE {guard} RETURNING resource,owner,scope;"
         )),
         "team-remove" => Ok(format!(
-            "DELETE FROM catalog_team WHERE {filter} RETURNING resource,owner,scope;"
+            "DELETE FROM catalog_team WHERE {filter} AND {guard} RETURNING resource,owner,scope;"
         )),
         "team-check" => Ok(format!(
-            "SELECT EXISTS(SELECT 1 FROM catalog_team WHERE {filter}) AS assigned;"
+            "SELECT EXISTS(SELECT 1 FROM catalog_team WHERE {filter}) AS assigned WHERE {guard};"
         )),
         _ => Err(INVALID),
     }
+}
+
+const MAX_ASSIGNMENTS: usize = 128;
+const MISMATCH: &str = "Team audit failed. Keep access closed and check the database, schema, roster and active grants.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Roster {
+    version: u8,
+    site: String,
+    target: grants::Target,
+    assignments: Vec<Assignment>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "role", rename_all = "lowercase", deny_unknown_fields)]
+enum Assignment {
+    Owner { account: String },
+    Member { account: String, device: String },
+}
+
+/// Use one private read-only statement so a concurrent change cannot
+/// cause a torn read. Compare sets in both directions, not just totals.
+pub fn audit(resource: &str, pin: &str, raw: &[u8]) -> Result<String> {
+    let roster: Roster = super::decode(raw)?;
+    if roster.version != 1
+        || !roster.target.valid(&roster.site)
+        || roster.target.resource(&roster.site) != resource
+        || roster.assignments.len() > MAX_ASSIGNMENTS
+        || format!("{:x}", Sha256::digest(raw)) != pin
+    {
+        return Err(INVALID);
+    }
+    let mut rows = BTreeSet::new();
+    for a in &roster.assignments {
+        let (account, scope) = match a {
+            Assignment::Owner { account } => (account, "owner"),
+            Assignment::Member { account, device } if grants::id(device) => {
+                (account, device.as_str())
+            }
+            _ => return Err(INVALID),
+        };
+        if !grants::id(account) || !rows.insert((account, scope)) {
+            return Err(INVALID);
+        }
+    }
+    if rows
+        .iter()
+        .any(|(account, scope)| *scope != "owner" && rows.contains(&(account, "owner")))
+    {
+        return Err(INVALID);
+    }
+    let expected = if rows.is_empty() {
+        "SELECT NULL,NULL WHERE 0".into()
+    } else {
+        let values = rows
+            .iter()
+            .map(|(account, scope)| format!("('{account}','{scope}')"))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("VALUES {values}")
+    };
+    let schema = schema_guard();
+    Ok(format!("WITH expected(owner,scope) AS ({expected})
+SELECT '{resource}' AS resource,'{pin}' AS roster_sha256,unixepoch() AS observed,{schema} AS schema_ok,
+    (SELECT COUNT(*) FROM expected) AS assignments,
+    (SELECT COUNT(*) FROM expected e WHERE NOT EXISTS(
+        SELECT 1 FROM catalog_team t WHERE t.resource='{resource}' AND t.owner=e.owner AND t.scope=e.scope)) AS missing,
+    (SELECT COUNT(*) FROM catalog_team t WHERE t.resource<>'{resource}' OR NOT EXISTS(
+        SELECT 1 FROM expected e WHERE t.owner=e.owner AND t.scope=e.scope)) AS unexpected,
+    (SELECT COUNT(*) FROM expected e WHERE NOT EXISTS(
+        SELECT 1 FROM accounts a WHERE a.id=e.owner AND a.disabled=0 AND
+        (e.scope='owner' OR EXISTS(SELECT 1 FROM devices d WHERE d.owner=e.owner
+            AND d.device=e.scope AND d.revoked=0 AND d.public_key<>a.public_key)))) AS inactive,
+    (SELECT COUNT(*) FROM catalog_grants g WHERE g.expires>unixepoch()
+        AND (g.state='pending' OR (g.state IN ('approved','collected') AND g.approved_until>unixepoch()))
+        AND (g.resource<>'{resource}' OR NOT EXISTS(
+            SELECT 1 FROM expected e WHERE g.owner=e.owner AND e.scope IN ('owner',g.device)))) AS outside_roster;"))
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    success: bool,
+    results: [Report; 1],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Report {
+    resource: String,
+    roster_sha256: String,
+    observed: u64,
+    schema_ok: u8,
+    assignments: usize,
+    missing: u64,
+    unexpected: u64,
+    inactive: u64,
+    outside_roster: u64,
+}
+
+pub fn verify(resource: &str, pin: &str, raw: &[u8]) -> Result<String> {
+    let shape: serde_json::Value = serde_json::from_slice(raw).map_err(|_| MISMATCH)?;
+    if !shape[0]["results"][0].is_object() {
+        return Err(MISMATCH);
+    }
+    let [reply]: [Reply; 1] = serde_json::from_slice(raw).map_err(|_| MISMATCH)?;
+    let [r] = reply.results;
+    let now = super::read::now().map_err(|_| MISMATCH)?;
+    if !reply.success
+        || !grants::id(resource)
+        || pin.len() != 64
+        || !pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        || r.resource != resource
+        || r.roster_sha256 != pin
+        || r.observed > now.saturating_add(5)
+        || now.saturating_sub(r.observed) > 120
+        || r.assignments > MAX_ASSIGNMENTS
+        || r.schema_ok != 1
+        || r.missing != 0
+        || r.unexpected != 0
+        || r.inactive != 0
+        || r.outside_roster != 0
+    {
+        return Err(MISMATCH);
+    }
+    Ok(format!(
+        "Verified team snapshot. assignments={}",
+        r.assignments
+    ))
 }

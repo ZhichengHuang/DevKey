@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ureq::{Agent, http::HeaderValue};
 const DENIED: &str = "Request unavailable, expired or rejected. Check enrollment and current approval. No automatic retry.";
 const LOST: &str = "Response unavailable. The operation may have reached the server. Check status before a new request.";
-fn now() -> Result<u64> {
+pub(super) fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| DENIED)?

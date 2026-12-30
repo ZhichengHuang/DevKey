@@ -98,7 +98,7 @@ impl Inspection {
                 }
                 if grants != 0 || unrevoked != 0 || approvals != 0 {
                     return Err(
-                        "Restore incomplete. Verify all sessions are revoked and all registration approvals removed, including expired entries. Clear grants, remove the optional invitation table and revoke client devices.",
+                        "Restore incomplete. Verify all sessions are revoked and all registration approvals removed, including expired entries. Clear grants, remove optional invitation, window and team tables and revoke client devices.",
                     );
                 }
                 "check-restore"
@@ -187,7 +187,7 @@ pub fn query() -> String {
       (SELECT COUNT(*) FROM sessions WHERE revoked=0) AS unrevoked,
       (SELECT COUNT(*) FROM registration_approvals) AS approvals,
       ((SELECT COUNT(*) FROM catalog_grants)+(SELECT COUNT(*) FROM devices WHERE revoked=0)
-        +EXISTS(SELECT 1 FROM sqlite_master WHERE lower(name) IN ('catalog_invites','catalog_windows'))) AS grant_access,
+        +EXISTS(SELECT 1 FROM sqlite_master WHERE lower(name) IN ('catalog_invites','catalog_windows','catalog_team'))) AS grant_access,
       (EXISTS(SELECT 1 FROM catalog_grants g LEFT JOIN devices d ON g.owner=d.owner AND g.device=d.device
           WHERE d.owner IS NULL OR g.expires<>g.issued+180)
        OR EXISTS(SELECT 1 FROM sessions s LEFT JOIN accounts a ON s.owner=a.id

@@ -1,6 +1,6 @@
 // Real local account Worker, ephemeral keys and the operator CLI's exact SQL.
 const assert=require("node:assert/strict");
-const {generateKeyPairSync,sign,randomBytes}=require("node:crypto");
+const {generateKeyPairSync,sign,randomBytes,createHash}=require("node:crypto");
 const {execFileSync}=require("node:child_process");
 
 module.exports=async ({cli,db,site,target,owner,resource,receive,secret,b64,hash})=>{
@@ -12,6 +12,17 @@ module.exports=async ({cli,db,site,target,owner,resource,receive,secret,b64,hash
     const result=await db.prepare(sql(action,id,...role)).first();
     assert.deepEqual(result,{resource,owner:id,scope});
     assert.equal((await db.prepare(sql("check",id,...role)).first()).assigned,Number(action==="add"));
+  }
+  async function audit(assignments,ok=true){
+    const input=JSON.stringify({version:1,site,target,assignments});
+    const pin=createHash("sha256").update(input).digest("hex");
+    const query=execFileSync(cli,["team-audit",resource,pin],{input,encoding:"utf8"});
+    const snapshot=await db.prepare(query).all();
+    const verify=()=>execFileSync(cli,["team-verify",resource,pin],{
+      input:JSON.stringify([snapshot]),encoding:"utf8",stdio:["pipe","pipe","pipe"]});
+    if(ok)assert.equal(verify().trim(),"Verified team snapshot. assignments="+assignments.length);
+    else assert.throws(verify);
+    return snapshot.results[0];
   }
   const call=async (path,data,bearer,status=200)=>{
     const headers={"content-type":"application/json","cf-connecting-ip":"192.0.2.78"};
@@ -52,9 +63,33 @@ module.exports=async ({cli,db,site,target,owner,resource,receive,secret,b64,hash
   const a=await fixture(),b=await fixture(),c=await fixture();
   await a.request(503); // Missing optional schema cannot grant access.
   const schema=execFileSync(cli,["team-schema"],{encoding:"utf8"});
-  for(const statement of schema.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
+  const statements=schema.trim().split(/\n(?=CREATE )/);
+  for(const statement of statements)await db.prepare(statement).run();
+  const removal=statements.find(s=>s.startsWith("CREATE TRIGGER catalog_team_remove "));
+  const tamper=async()=>{
+    await db.prepare("DROP TRIGGER catalog_team_remove").run();
+    await db.prepare("CREATE TRIGGER catalog_team_remove AFTER DELETE ON catalog_team BEGIN SELECT 1; END").run();
+  };
+  const repair=async()=>{
+    await db.prepare("DROP TRIGGER catalog_team_remove").run();
+    await db.prepare(removal).run();
+  };
+  const member=client=>({account:id,role:"member",device:client.device});
+  await audit([]);
   await a.request(403);
   await a.add();
+  await audit([member(a)]);
+  const swapped=await audit([member(b)],false);
+  assert.equal(swapped.unexpected,1);
+  assert.equal(swapped.missing,1);
+  await tamper();
+  assert.equal((await audit([member(a)],false)).schema_ok,0);
+  await a.request(403);
+  assert.equal(await db.prepare(sql("remove",id,"member",a.device)).first(),null);
+  assert.equal(await db.prepare(sql("add",id,"member",b.device)).first(),null);
+  assert.equal(await db.prepare(sql("check",id,"member",a.device)).first(),null);
+  await repair();
+  await audit([member(a)]);
   await assert.rejects(db.prepare(sql("add",id,"owner")).run());
   await b.request(403);
   await a.request();
@@ -67,7 +102,14 @@ module.exports=async ({cli,db,site,target,owner,resource,receive,secret,b64,hash
   await b.add();
   await b.request();
   assert.deepEqual(await call("grants/next",{},bearer),b.claim);
+  await tamper();
+  await b.decide(403);
+  await repair();
   assert.equal((await b.decide()).state,"approved");
+  await tamper();
+  await b.collect(403);
+  await repair();
+  await audit([member(a),member(b)]);
   await a.remove();
   await c.request(403);
   await b.remove();
@@ -77,11 +119,14 @@ module.exports=async ({cli,db,site,target,owner,resource,receive,secret,b64,hash
   await b.remove();
   await change("add",id,"owner");
   await assert.rejects(db.prepare(sql("add",id,"member",c.device)).run());
+  await audit([{account:id,role:"owner"}]);
   await c.request();
   await c.decide();
   assert((await c.collect()).startsWith("sk1."));
   await change("remove",id,"owner");
   assert.equal((await db.prepare("SELECT approved_until FROM catalog_grants WHERE owner=? AND device=?").bind(id,c.device).first()).approved_until,null);
+  await audit([]);
+  console.log("Verified team roster swaps and refusal of writes with a replaced D1 removal trigger.");
   return {
     assign:device=>change("add",owner,"member",device),
     async retire(device){

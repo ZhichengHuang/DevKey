@@ -219,9 +219,12 @@ pub(super) async fn handle(
     // Check membership inside the statement that grants authority, in
     // the same D1 serialization order as the roster deletion trigger.
     let access = if team {
-        "AND EXISTS(SELECT 1 FROM catalog_team WHERE resource=?4 AND owner=?1 AND scope IN ('owner',?2))"
+        format!(
+            "AND {} AND EXISTS(SELECT 1 FROM catalog_team WHERE resource=?4 AND owner=?1 AND scope IN ('owner',?2))",
+            grants::team::schema_guard()
+        )
     } else {
-        ""
+        String::new()
     };
     let body = Zeroizing::new(req.bytes().await?);
     if body.len() != size {
