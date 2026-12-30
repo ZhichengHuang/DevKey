@@ -213,7 +213,15 @@ pub(super) async fn handle(
     }
     if path == CLIENTS {
         if let Some(query) = grants::clients::Request::parse(&body) {
-            return clients::handle(env, origin, &hash, &resource, query).await;
+            return clients::handle(
+                env,
+                origin,
+                &hash,
+                &resource,
+                query,
+                grants::clients::Scope::Registration,
+            )
+            .await;
         }
         return denied();
     }

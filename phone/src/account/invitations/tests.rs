@@ -53,9 +53,13 @@ fn open_on(
         out.status = if out.body == b"DENIED\n" { 403 } else { 200 };
         reply.send(out);
     }));
+    let path = if endpoint == "streams/clients" {
+        "/v1/streams/clients".to_owned()
+    } else {
+        format!("/v1/grants/{endpoint}")
+    };
     let network = Arc::new(
-        StubNetwork::new([(format!("POST {SITE}/v1/grants/{endpoint}"), route)])
-            .with_clock(cfg.clock.clone()),
+        StubNetwork::new([(format!("POST {SITE}{path}"), route)]).with_clock(cfg.clock.clone()),
     );
     cfg.network = Some(network.clone());
     let mut app = Headless::start(cfg).unwrap();

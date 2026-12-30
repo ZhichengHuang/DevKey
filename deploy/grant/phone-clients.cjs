@@ -7,14 +7,14 @@ const {randomBytes,generateKeyPairSync}=require("node:crypto");
 const {createInterface}=require("node:readline");
 const {once}=require("node:events");
 
-module.exports=async function({ui,db,site,owner,resource,otherSession,receive,secret,session_id,b64,hash,signature}){
+module.exports=async function({textResource,ui,db,site,owner,resource,otherSession,receive,secret,session_id,b64,hash,signature}){
   const sibling=await otherSession(false),foreign=await otherSession(true);
   const other=(await db.prepare("SELECT id FROM accounts WHERE id<>?").bind(owner).first()).id;
   const nonce=()=>b64(randomBytes(32));
   async function post(body,status=200,session=secret,path="clients"){
     const headers={"cf-connecting-ip":"192.0.2.120","content-type":"application/json"};
     if(session)headers.authorization="Bearer "+session;
-    const r=await receive(site+"/v1/grants/"+path,{method:"POST",body:JSON.stringify(body),headers});
+    const r=await receive(site+(path==="paid"?"/v1/streams/clients":"/v1/grants/"+path),{method:"POST",body:JSON.stringify(body),headers});
     assert.equal(r.status,status,path+" "+body.client_action+" expected "+status+", got "+r.status);
     if(status!==200){
       assert(!r.body.includes(owner)&&!r.body.includes("device"));
@@ -23,7 +23,7 @@ module.exports=async function({ui,db,site,owner,resource,otherSession,receive,se
     const reply=JSON.parse(r.body);
     assert.equal(reply.owner,owner);
     assert.equal(reply.session_id,session_id);
-    assert.equal(reply.resource,resource);
+    assert.equal(reply.resource,path==="paid"?textResource:resource);
     assert.equal(reply.nonce,body.nonce);
     assert(!r.body.includes("public_key"));
     return reply;
@@ -55,6 +55,63 @@ module.exports=async function({ui,db,site,owner,resource,otherSession,receive,se
   await db.prepare(setKey).bind(records.get(outside),owner,last).run();
   await post(inspect,403);
   await db.prepare(setKey).bind(records.get(last),owner,last).run();
+  const schema=require("node:fs").readFileSync(require("node:path").resolve(__dirname,"../../cloud/review-schema.sql"),"utf8");
+  for(const statement of schema.replace(/^--.*$/gm,"").trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
+  const enable="INSERT INTO review_access(owner,device,enabled) VALUES(?,?,1)";
+  for(const [user,device] of [[owner,last],[owner,ids[1]],[other,last]])await db.prepare(enable).bind(user,device).run();
+  const paid=(body,status=200,token=secret)=>post(body,status,token,"paid");
+  await paid(list,403,foreign);
+  await paid(inspect,403,"");
+  await paid({...inspect,device:outside},403);
+  const page=await paid(list);
+  assert.deepEqual(page.clients.map(c=>c.text_access),["not_granted","enabled","not_granted","not_granted"]);
+  assert.equal(page.scope,"paid_text");
+  assert.equal((await post(inspect)).clients[0].text_access,undefined);
+  const phone=spawn(ui,["account::invitations::tests::clients::paid_client_with_worker",
+    "--exact","--ignored","--nocapture"],{env:{...process.env,DEVKEY_TEST_CLIENT_ID:last},
+    stdio:["pipe","pipe","ignore"],timeout:30000});
+  const finished=once(phone,"close"),actions=[],seen=new Set();
+  try{
+    for await(const line of createInterface({input:phone.stdout})){
+      if(!line.startsWith("POST_PAID="))continue;
+      const q=JSON.parse(line.slice("POST_PAID=".length));
+      actions.push(q.client_action);
+      assert(!seen.has(q.nonce));seen.add(q.nonce);
+      if(q.client_action==="disable_text"){
+        assert.equal(q.device,last);
+        await paid(q,403,foreign);
+        await paid(q,403,sibling);
+        await post(q,403);
+        await post({...q,client_action:"revoke",resource},403);
+        for(const patch of [{device:ids[1]},{resource},{nonce:nonce()},{owner:other},{signature:""},{client_action:"revoke"}])
+          await paid({...q,...patch},403);
+        for(const [domain,issued] of [["revoke-all-routes",q.issued],["disable-paid-text",q.issued-90],["disable-paid-text",q.issued+90]]){
+          const proof=signature(["devkey.cloud.client."+domain+".v1",site,owner,session_id,textResource,last,q.nonce,issued].join("\n"));
+          await paid({...q,issued,signature:proof},403);
+        }
+        await db.prepare("CREATE TRIGGER extra AFTER UPDATE ON review_access BEGIN UPDATE devices SET revoked=1; END").run();
+        await paid(q,403);
+        await db.prepare("DROP TRIGGER extra").run();
+      }
+      const r=await paid(q);
+      if(q.client_action==="disable_text"){
+        assert.equal(r.kind,"text_disabled");
+        assert.deepEqual(r.clients,[{device:last,revoked:false,text_access:"disabled"}]);
+        await paid(q,403);
+      }
+      phone.stdin.write(JSON.stringify(r)+"\n");
+    }
+    assert.equal((await finished)[0],0);
+    assert.deepEqual(actions,["list","list","inspect","disable_text","inspect","list","list"]);
+  }finally{
+    phone.stdin.end();
+    if(phone.exitCode===null)phone.kill();
+  }
+  for(const [user,id,value] of [[owner,last,0],[owner,ids[1],1],[other,last,1]]){
+    assert.equal(await db.prepare("SELECT enabled FROM review_access WHERE owner=? AND device=?").bind(user,id).first("enabled"),value);
+  }
+  assert.deepEqual((await post(inspect)).clients,[{device:last,revoked:false}]);
+  console.log("Verified separate iPhone paid permission disable, signed scope and independent D1 readback.");
   const pin="dc1-"+hash(["devkey.cloud.client.v1",resource,owner,last,""].join("\0"));
   const child=spawn(ui,["account::invitations::tests::clients::account_client_with_worker",
     "--exact","--ignored","--nocapture"],{env:{...process.env,DEVKEY_TEST_CLIENT_ID:last,

@@ -46,7 +46,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
       cases.push("scoped-"+prefix+name);
     }
   }
-  cases.push("scoped-revoked","scoped-live-midstream");
+  cases.push("scoped-revoked","scoped-live-midstream","scoped-disable");
   for(const testCase of cases) {
     const scoped=testCase.startsWith("scoped-"),scenario=testCase.replace(/^scoped-/,"");
     const live=scenario.startsWith("live-"),route=scenario.replace(/^live-/,"");
@@ -81,7 +81,8 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     const early=["no-access","off","no-store","reused-key","no-cleanup"].includes(scenario);
     const storage=scenario==="reused-key"?issuer.privateKey.export({format:"jwk"}).d:b64(randomBytes(32));
     let query,db,kv,spent,release,code,locator,calls=0,requests=0,enrollment,gid,problem;
-    const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":scopedIssuer?"paid-once-scoped":"paid-once",
+    const managePaid=testCase==="scoped-disable";
+    const account=worker(accounts,{...(managePaid?{REVIEW_CLIENT_MANAGERS:owner}:{}),AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":scopedIssuer?"paid-once-scoped":"paid-once",
       REVIEW_CLEANUP:scenario==="no-cleanup"?"off":"expired-only",
       ...(scenario==="no-store"?{}:{REVIEW_STORE_KEY:storage}),
       REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,REVIEW_PROVIDER:provider,
@@ -385,7 +386,19 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
           if(scenario==="device")assert.equal((await db.prepare(sql("revoke")).first()).device,c.device);
           if(scenario==="account")await db.prepare("UPDATE accounts SET disabled=1 WHERE id=?").bind(owner).run();
           if(scenario==="retire")assert.equal((await db.prepare(sql("retire-text",c.ticket)).first()).ticket,c.ticket);
-          if(scenario==="disable")assert.equal((await db.prepare(sql("disable-text")).first()).device,c.device);
+          if(managePaid){
+            // A paid-only site has no catalog management or registry secrets.
+            const inspect={client_action:"inspect",device:c.device,nonce:b64(randomBytes(32))};
+            await post("grants/clients",inspect,true,404);
+            const before=JSON.parse((await post("streams/clients",inspect,true,200)).body);
+            assert.equal(before.clients[0].text_access,"enabled");
+            const {session_id,resource}=before,issued=Math.floor(Date.now()/1000)-1,nonce=b64(randomBytes(32));
+            const message=["devkey.cloud.client.disable-paid-text.v1",site,owner,session_id,resource,c.device,nonce,issued].join("\n");
+            const disable={client_action:"disable_text",owner,session_id,resource,device:c.device,nonce,issued,signature:signature(message)};
+            const after=JSON.parse((await post("streams/clients",disable,true,200)).body);
+            assert.deepEqual(after.clients,[{device:c.device,revoked:false,text_access:"disabled"}]);
+            await post("streams/clients",disable,true,403);
+          }else if(scenario==="disable")assert.equal((await db.prepare(sql("disable-text")).first()).device,c.device);
           if(scenario==="logout")await post("logout",{},true,200);
           if(scenario==="expired")await db.prepare("UPDATE review_requests SET approved_until=unixepoch()").run();
           if(["device","disable","expired"].includes(scenario))await unclaimed();
@@ -475,6 +488,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
       }
       const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
       await post("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},false,200);
+      if(scenario==="disable"&&!managePaid)await post("streams/clients",{client_action:"list",after:"",nonce:b64(randomBytes(32))},true,404);
       server.listen(0,"127.0.0.1");await once(server,"listening");
       const child=spawn(test,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
         env:{...process.env,DEVKEY_GRANT_TEST_CASE:"paid-"+scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,

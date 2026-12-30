@@ -114,13 +114,15 @@ async function run(scenario,windowRead=false){
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
     ...wag?.bindings,
     ...(recovering?{GRANT_WATCH:"catalog-test"}:{}),
-    ...(clients?{GRANT_CLIENT_MANAGERS:owner}:{}),
+    ...(clients?{GRANT_CLIENT_MANAGERS:owner,REVIEW_CLIENT_MANAGERS:owner,
+      REVIEW_STATE:"paid-once-scoped",REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,
+      REVIEW_PROVIDER:provider,REVIEW_MODEL:"example-text",REVIEW_PUBLIC_KEY:signer.publicKey.export({format:"jwk"}).x}:{}),
     ...(inviting?{GRANT_ENROLLMENT:"invite-test"}:{}),
     ...(timed||mobile?{GRANT_INVITERS:owner}:{}),
     ...(timed?{GRANT_WINDOWS:owner,GRANT_WINDOW_STATUS:"catalog-test"}:{}),
     GRANT_ENVIRONMENT:target.environment,GRANT_PROVIDER:target.provider,GRANT_PUBLIC_KEY:target.issuer,
     GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d},
-    {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts-test"},ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102")},
+    {name:"account",routes:["accounts.example.org/*"],d1Databases:{DB:"accounts-test"},ratelimits:{AUTH_LIMIT:limit("10101"),GRANT_LIMIT:limit("10102"),REVIEW_LIMIT:limit("10105")},
       outboundService:()=>{throw Error("unexpected network call")}});
   let calls=0,code,enrollment,originalPin,gid,lookupLink,failed=false,deniedAfterRevocation=false;
   const gateway=worker(edge,{...shared,CATALOG_STATE:live?"account-pool":"pool-catalog",
@@ -418,6 +420,7 @@ async function run(scenario,windowRead=false){
     const user=await phonePost("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},true);
     assert.equal(user.account_id,owner);
     if(clients)return await require("./phone-clients.cjs")({
+      textResource:hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,signer.publicKey.export({format:"jwk"}).x].join("\0")),
       ui,db,site,owner,resource,otherSession,receive,secret,session_id,b64,hash,signature
     });
     if(mobile){

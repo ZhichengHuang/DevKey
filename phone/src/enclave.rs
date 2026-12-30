@@ -235,9 +235,10 @@ pub fn account_invitation(
     Ok(())
 }
 
-// Only signs the account-wide retirement of one registration.
+// The signature domain separates registration retirement from paid access.
 pub fn account_client_revocation(
     origin: &str,
+    scope: devkey_cloud::grants::clients::Scope,
     c: &mut devkey_cloud::grants::clients::Revocation,
 ) -> Result<()> {
     let (key, public) = account_key(origin, false)?;
@@ -248,11 +249,14 @@ pub fn account_client_revocation(
     let der = key
         .create_signature(
             Algorithm::ECDSASignatureMessageX962SHA256,
-            c.message(origin).as_bytes(),
+            c.message(origin, scope).as_bytes(),
         )
         .map_err(|_| anyhow!("client revocation signature cancelled"))?;
     c.signature = B64.encode(der);
-    anyhow::ensure!(c.valid(origin, &public, super::now()), "invalid signature");
+    anyhow::ensure!(
+        c.valid(origin, &public, super::now(), scope),
+        "invalid signature"
+    );
     Ok(())
 }
 

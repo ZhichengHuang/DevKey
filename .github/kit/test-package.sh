@@ -743,10 +743,11 @@ PYTHON
     for scenario in openai xai deepseek openrouter ark race deny off no-access disable logout expired in-flight truncated revoked device account retire wrong-key no-store reused-key no-cleanup withdraw withdraw-race \
         live-openai live-openrouter live-xai live-deepseek live-ark live-empty live-missing live-paused live-block \
         live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream \
-        scoped-{,live-}{openai,xai,deepseek,openrouter,ark,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream; do
+        scoped-{,live-}{openai,xai,deepseek,openrouter,ark,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream scoped-disable; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"
+    grep -Fxq 'Verified separate iPhone paid permission disable, signed scope and independent D1 readback.' "$work/catalog-join.log"
     grep -Fxq 'Verified account-wide iPhone client management without invitations and isolated signed revocation.' "$work/catalog-join.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: invite' "$work/catalog-join.log"
     grep -Fxq 'Verified pinned client before and after revocation: invite' "$work/catalog-join.log"

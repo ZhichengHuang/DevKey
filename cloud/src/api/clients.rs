@@ -3,7 +3,7 @@
 use super::*;
 use crate::grants::{
     self,
-    clients::{Client, Kind, PAGE, Reply, Request as Query},
+    clients::{Client, Kind, PAGE, Reply, Request as Query, Scope, TextAccess},
     invitations::allowed,
 };
 
@@ -17,8 +17,13 @@ pub(super) async fn handle(
     hash: &str,
     resource: &str,
     query: Query,
+    scope: Scope,
 ) -> Result<Response> {
-    let Ok(list) = env.var("GRANT_CLIENT_MANAGERS") else {
+    let setting = match scope {
+        Scope::Registration => "GRANT_CLIENT_MANAGERS",
+        Scope::PaidText => "REVIEW_CLIENT_MANAGERS",
+    };
+    let Ok(list) = env.var(setting) else {
         return denied();
     };
     let Some(session) = sessions::session_id(site, hash) else {
@@ -38,13 +43,20 @@ pub(super) async fn handle(
             (Kind::List, after, nonce)
         }
         Query::Inspect { device, nonce } if grants::id(device) => (Kind::Inspect, device, nonce),
-        Query::Revoke(c)
-            if c.owner == a.owner
+        Query::Revoke(c) | Query::DisableText(c)
+            if matches!(
+                (&query, scope),
+                (Query::Revoke(_), Scope::Registration) | (Query::DisableText(_), Scope::PaidText)
+            ) && c.owner == a.owner
                 && c.session_id == session
                 && c.resource == resource
-                && c.valid(site, &a.public_key, catalog::timestamp()) =>
+                && c.valid(site, &a.public_key, catalog::timestamp(), scope) =>
         {
-            (Kind::Revoked, &c.device, &c.nonce)
+            let changed = match scope {
+                Scope::Registration => Kind::Revoked,
+                Scope::PaidText => Kind::TextDisabled,
+            };
+            (changed, &c.device, &c.nonce)
         }
         _ => return denied(),
     };
@@ -57,10 +69,18 @@ pub(super) async fn handle(
     } else {
         "device=?4"
     };
+    // Ordinary accounts need no optional schema. Read the paid flag in the
+    // same snapshot as its registration, without opening any request bodies.
+    let access = match scope {
+        Scope::Registration => "NULL",
+        Scope::PaidText => {
+            "coalesce((SELECT enabled FROM review_access x WHERE x.owner=d.owner AND x.device=d.device),-1)"
+        }
+    };
     // An expired session cannot turn into a successful empty list.
     let sql = format!(
-        "SELECT (SELECT json_group_array(json_array(device,public_key,revoked)) FROM
-        (SELECT device,public_key,revoked FROM devices WHERE owner=?2 AND {filter}
+        "SELECT (SELECT json_group_array(json_array(device,public_key,revoked,access)) FROM
+        (SELECT device,public_key,revoked,{access} AS access FROM devices d WHERE owner=?2 AND {filter}
          ORDER BY device COLLATE BINARY LIMIT {})) AS entries WHERE {LIVE}",
         PAGE + 1
     );
@@ -78,7 +98,7 @@ pub(super) async fn handle(
     else {
         return denied();
     };
-    let Ok(rows) = serde_json::from_str::<Vec<(String, String, u8)>>(&raw) else {
+    let Ok(rows) = serde_json::from_str::<Vec<(String, String, u8, Option<i8>)>>(&raw) else {
         return denied();
     };
     if rows.len() > PAGE + 1
@@ -88,7 +108,7 @@ pub(super) async fn handle(
         return denied();
     }
     let mut clients = Vec::new();
-    for (device, key, revoked) in rows {
+    for (device, key, revoked, flag) in rows {
         if grants::device(site, &key).as_ref() != Some(&device)
             || key == a.public_key
             || revoked > 1
@@ -98,16 +118,32 @@ pub(super) async fn handle(
         let mut client = Client {
             device,
             revoked: revoked == 1,
+            text_access: match (scope, flag) {
+                (Scope::Registration, None) => None,
+                (Scope::PaidText, Some(-1)) => Some(TextAccess::NotGranted),
+                (Scope::PaidText, Some(0)) => Some(TextAccess::Disabled),
+                (Scope::PaidText, Some(1)) => Some(TextAccess::Enabled),
+                _ => return denied(),
+            },
         };
-        if let Query::Revoke(c) = &query {
+        if let Query::Revoke(c) | Query::DisableText(c) = &query {
             if client.revoked || client.device != c.device {
                 return denied();
             }
             params.extend([key.as_str().into(), (c.issued as f64).into()]);
-            let sql = format!(
-                "UPDATE devices SET revoked=1 WHERE owner=?2 AND device=?4 AND public_key=?5
-                AND revoked=0 AND unixepoch() BETWEEN ?6 AND ?6+30 AND {LIVE} RETURNING device"
-            );
+            let sql = match scope {
+                Scope::Registration => format!(
+                    "UPDATE devices SET revoked=1 WHERE owner=?2 AND device=?4 AND public_key=?5
+                    AND revoked=0 AND unixepoch() BETWEEN ?6 AND ?6+30 AND {LIVE} RETURNING device"
+                ),
+                Scope::PaidText if client.text_access == Some(TextAccess::Enabled) => format!(
+                    "UPDATE review_access SET enabled=0 WHERE owner=?2 AND device=?4 AND enabled=1
+                    AND EXISTS(SELECT 1 FROM devices WHERE owner=?2 AND device=?4 AND public_key=?5 AND revoked=0)
+                    AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND lower(tbl_name)='review_access')
+                    AND unixepoch() BETWEEN ?6 AND ?6+30 AND {LIVE} RETURNING device"
+                ),
+                _ => return denied(),
+            };
             let updated = db
                 .prepare(&sql)
                 .bind(&params)?
@@ -116,13 +152,17 @@ pub(super) async fn handle(
             if updated.as_ref() != Some(&c.device) {
                 return denied();
             }
-            client.revoked = true;
+            match scope {
+                Scope::Registration => client.revoked = true,
+                Scope::PaidText => client.text_access = Some(TextAccess::Disabled),
+            }
         }
         clients.push(client);
     }
     let more = clients.len() > PAGE;
     clients.truncate(PAGE);
     let reply = Reply {
+        scope,
         owner: a.owner.clone(),
         session_id: session.clone(),
         resource: resource.into(),
@@ -136,7 +176,7 @@ pub(super) async fn handle(
         clients,
         more,
     };
-    if !reply.matches(&query, &a.owner, &session) {
+    if !reply.matches(&query, &a.owner, &session, scope) {
         return denied();
     }
     Response::from_json(&reply)

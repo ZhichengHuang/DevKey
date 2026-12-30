@@ -45,6 +45,7 @@ def config(role):
 account, gateway = config("account"), config("gateway")
 assert account["services"] == [{"binding":"REVIEW_GATEWAY_SERVICE","service":gateway["name"]}]
 assert account["name"] != gateway["name"]
+assert "REVIEW_CLIENT_MANAGERS" not in account["vars"]
 assert account["d1_databases"][0]["binding"] == "DB"
 assert gateway["d1_databases"][0]["binding"] == "REVIEW_SPENT"
 assert "kv_namespaces" not in gateway

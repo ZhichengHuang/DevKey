@@ -27,7 +27,7 @@ struct Session {
 
 #[derive(Copy, Clone, PartialEq)]
 enum Action {
-    Clients,
+    Clients(clients::Scope),
     Client(clients::Step, u64),
     Invitations,
     Invite(invitations::Step, u64),
@@ -298,7 +298,7 @@ impl Panel {
         if self.busy.get() || self.site_draft.with(Option::is_some) {
             return;
         }
-        if matches!(action, Action::Clients | Action::Client(..)) {
+        if matches!(action, Action::Clients(_) | Action::Client(..)) {
             if let Some(s) = self.current.get() {
                 self.manage_clients(s, action);
             }
@@ -513,7 +513,8 @@ impl Panel {
                             .child(when(move|| self.can_browse_receipts(),move|| self.receipts_panel()))
                             .child(when(move||self.show_saved(),move||self.saved_panel()))
                             .child(when(move||self.invitation.with(Option::is_none),move||control("邀请新客户端",Action::Invitations)))
-                            .child(when(move||self.can_open_clients(),move||control("管理本站云端客户端", Action::Clients)))
+                            .child(when(move||self.can_open_clients(),move||control("管理本站云端客户端", Action::Clients(clients::Scope::Registration))))
+                            .child(when(move||self.can_open_clients(),move||control("管理设备计费许可", Action::Clients(clients::Scope::PaidText))))
                             .child(control("查看其他会话", Action::Review))
                             .child(when(
                                 move || self.inventory.with(Option::is_some),

@@ -79,11 +79,12 @@ mod enclave {
     }
     pub fn account_client_revocation(
         site: &str,
+        scope: devkey_cloud::grants::clients::Scope,
         command: &mut devkey_cloud::grants::clients::Revocation,
     ) -> anyhow::Result<()> {
         #[cfg(not(test))]
         {
-            let _ = (site, command);
+            let _ = (site, scope, command);
             anyhow::bail!("Requires iPhone")
         }
         #[cfg(test)]
@@ -92,7 +93,7 @@ mod enclave {
             use p256::ecdsa::{Signature, SigningKey, signature::Signer};
             anyhow::ensure!(enrollment_id(site)? == command.owner, "wrong test account");
             let sig: Signature =
-                SigningKey::from_slice(&[8; 32])?.sign(command.message(site).as_bytes());
+                SigningKey::from_slice(&[8; 32])?.sign(command.message(site, scope).as_bytes());
             command.signature = B64.encode(sig.to_der());
             Ok(())
         }

@@ -47,7 +47,9 @@ pub(super) async fn handle(
         Some("paid-once-scoped") => stream::ReviewGrant::Scoped,
         _ => return Response::error("Not found", 404),
     };
-    if !matches!(path, REQUEST | NEXT | DECIDE | COLLECT | STATUS)
+    let clients = path == grants::clients::Scope::PaidText.path();
+    if (clients && env.var("REVIEW_CLIENT_MANAGERS").is_err())
+        || (!clients && !matches!(path, REQUEST | NEXT | DECIDE | COLLECT | STATUS))
         || req.method() != Method::Post
         || req.url()?.as_str() != format!("{origin}{path}")
     {
@@ -57,7 +59,7 @@ pub(super) async fn handle(
         &req,
         env,
         origin,
-        if matches!(path, NEXT | DECIDE | STATUS) {
+        if clients || matches!(path, NEXT | DECIDE | STATUS) {
             Admission::Session
         } else {
             Admission::Public
@@ -93,6 +95,21 @@ pub(super) async fn handle(
             .is_some_and(|k| k.to_string() == target.issuer)
     {
         return denied();
+    }
+    // Managing a device permission never opens a request or signs a grant.
+    if clients {
+        let Some(query) = grants::clients::Request::parse(&body) else {
+            return denied();
+        };
+        return clients::handle(
+            env,
+            origin,
+            &hash,
+            &target.resource(origin),
+            query,
+            grants::clients::Scope::PaidText,
+        )
+        .await;
     }
     // Storage and signing are separate authorities. Do not accept the
     // original plaintext configuration after an upgrade.

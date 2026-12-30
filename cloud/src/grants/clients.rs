@@ -6,12 +6,41 @@ use serde::{Deserialize, Serialize};
 
 pub const PAGE: usize = 4;
 
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    Registration,
+    PaidText,
+}
+
+impl Scope {
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Registration => "/v1/grants/clients",
+            Self::PaidText => "/v1/streams/clients",
+        }
+    }
+    fn registration(&self) -> bool {
+        *self == Self::Registration
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAccess {
+    NotGranted,
+    Enabled,
+    Disabled,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "client_action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     List { after: String, nonce: String },
     Inspect { device: String, nonce: String },
     Revoke(Revocation),
+    DisableText(Revocation),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -37,9 +66,13 @@ impl Request {
 }
 
 impl Revocation {
-    pub fn message(&self, origin: &str) -> String {
+    pub fn message(&self, origin: &str, scope: Scope) -> String {
+        let domain = match scope {
+            Scope::Registration => "devkey.cloud.client.revoke-all-routes.v1",
+            Scope::PaidText => "devkey.cloud.client.disable-paid-text.v1",
+        };
         format!(
-            "devkey.cloud.client.revoke-all-routes.v1\n{origin}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{domain}\n{origin}\n{}\n{}\n{}\n{}\n{}\n{}",
             self.owner, self.session_id, self.resource, self.device, self.nonce, self.issued
         )
     }
@@ -54,9 +87,14 @@ impl Revocation {
             && self.issued <= now
             && now - self.issued <= 30
     }
-    pub fn valid(&self, origin: &str, public: &str, now: u64) -> bool {
+    pub fn valid(&self, origin: &str, public: &str, now: u64, scope: Scope) -> bool {
         self.ready(origin, public, now)
-            && signed(origin, public, &self.signature, &self.message(origin))
+            && signed(
+                origin,
+                public,
+                &self.signature,
+                &self.message(origin, scope),
+            )
     }
 }
 
@@ -65,6 +103,8 @@ impl Revocation {
 pub struct Client {
     pub device: String,
     pub revoked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_access: Option<TextAccess>,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
@@ -73,11 +113,14 @@ pub enum Kind {
     List,
     Inspect,
     Revoked,
+    TextDisabled,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
+    #[serde(default, skip_serializing_if = "Scope::registration")]
+    pub scope: Scope,
     pub owner: String,
     pub session_id: String,
     pub resource: String,
@@ -89,8 +132,13 @@ pub struct Reply {
 }
 
 impl Reply {
-    pub fn matches(&self, request: &Request, owner: &str, session: &str) -> bool {
-        if self.owner != owner
+    pub fn matches(&self, request: &Request, owner: &str, session: &str, scope: Scope) -> bool {
+        if self.scope != scope
+            || self
+                .clients
+                .iter()
+                .any(|c| c.text_access.is_some() != (scope == Scope::PaidText))
+            || self.owner != owner
             || self.session_id != session
             || !id(owner)
             || !sessions::valid_id(session)
@@ -119,17 +167,31 @@ impl Reply {
                     && self.clients.len() == 1
                     && self.clients[0].device == *device
             }
-            Request::Revoke(r) => {
-                self.kind == Kind::Revoked
+            Request::Revoke(r) | Request::DisableText(r) => {
+                if self.clients.len() != 1 {
+                    return false;
+                }
+                let client = &self.clients[0];
+                let expected = match request {
+                    Request::Revoke(_) => {
+                        scope == Scope::Registration && self.kind == Kind::Revoked && client.revoked
+                    }
+                    Request::DisableText(_) => {
+                        scope == Scope::PaidText
+                            && self.kind == Kind::TextDisabled
+                            && !client.revoked
+                            && client.text_access == Some(TextAccess::Disabled)
+                    }
+                    _ => false,
+                };
+                expected
                     && self.nonce == r.nonce
                     && self.resource == r.resource
                     && self.owner == r.owner
                     && self.session_id == r.session_id
                     && self.after.is_empty()
                     && !self.more
-                    && self.clients.len() == 1
-                    && self.clients[0].device == r.device
-                    && self.clients[0].revoked
+                    && client.device == r.device
             }
         }
     }
@@ -164,6 +226,65 @@ mod tests {
     }
 
     #[test]
+    fn paid_scope_requires_explicit_flags_and_cannot_confirm_registration_revocation() {
+        let owner = value(1);
+        let session = B64.encode([9; 16]);
+        let device = value(2);
+        let resource = value(3);
+        let nonce = value(4);
+        let inspect = Request::Inspect {
+            device: device.clone(),
+            nonce: nonce.clone(),
+        };
+        let mut reply = Reply {
+            owner: owner.clone(),
+            session_id: session.clone(),
+            scope: Scope::Registration,
+            resource: resource.clone(),
+            nonce: nonce.clone(),
+            kind: Kind::Inspect,
+            after: String::new(),
+            clients: vec![Client {
+                device: device.clone(),
+                revoked: false,
+                text_access: None,
+            }],
+            more: false,
+        };
+        let check = |r: &Reply, req: &Request, scope| r.matches(req, &owner, &session, scope);
+        let legacy = serde_json::to_value(&reply).unwrap();
+        assert!(legacy.get("scope").is_none() && legacy["clients"][0].get("text_access").is_none());
+        assert!(check(&reply, &inspect, Scope::Registration));
+        assert!(!check(&reply, &inspect, Scope::PaidText));
+        reply.scope = Scope::PaidText;
+        assert!(!check(&reply, &inspect, Scope::PaidText));
+        reply.clients[0].text_access = Some(TextAccess::Enabled);
+        assert!(check(&reply, &inspect, Scope::PaidText));
+        assert!(!check(&reply, &inspect, Scope::Registration));
+        let cmd = || Revocation {
+            owner: owner.clone(),
+            session_id: session.clone(),
+            device: device.clone(),
+            nonce: nonce.clone(),
+            resource: resource.clone(),
+            signature: String::new(),
+            issued: 123,
+        };
+        let stop = Request::DisableText(cmd());
+        reply.kind = Kind::TextDisabled;
+        assert!(!check(&reply, &stop, Scope::PaidText));
+        reply.clients[0].text_access = Some(TextAccess::Disabled);
+        assert!(check(&reply, &stop, Scope::PaidText));
+        assert!(!check(&reply, &Request::Revoke(cmd()), Scope::PaidText));
+        reply.clients[0].revoked = true;
+        assert!(!check(&reply, &stop, Scope::PaidText));
+        assert_ne!(
+            cmd().message("https://example.org", Scope::Registration),
+            cmd().message("https://example.org", Scope::PaidText)
+        );
+    }
+
+    #[test]
     fn pages_are_bound_to_session_nonce_and_strict_cursor_order() {
         let owner = value(1);
         let session = B64.encode([9; 16]);
@@ -172,6 +293,7 @@ mod tests {
             nonce: value(4),
         };
         let page = Reply {
+            scope: Scope::Registration,
             owner: owner.clone(),
             session_id: session.clone(),
             resource: value(5),
@@ -183,13 +305,14 @@ mod tests {
                 .map(|n| Client {
                     device: value(n),
                     revoked: n == 6,
+                    text_access: None,
                 })
                 .collect(),
         };
-        let valid = |r: &Reply| r.matches(&q, &owner, &session);
+        let valid = |r: &Reply| r.matches(&q, &owner, &session, Scope::Registration);
         assert!(valid(&page));
-        assert!(!page.matches(&q, &owner, &B64.encode([8; 16])));
-        assert!(!page.matches(&q, &value(2), &session));
+        assert!(!page.matches(&q, &owner, &B64.encode([8; 16]), Scope::Registration));
+        assert!(!page.matches(&q, &value(2), &session, Scope::Registration));
         let mut r = page.clone();
         r.clients.swap(0, 1);
         assert!(!valid(&r));
