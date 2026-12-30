@@ -728,6 +728,7 @@ PYTHON
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified paid QR lookup through Native Shell and both decision paths with local D1.' "$work/paid-review.log"
+    grep -Fxq 'Verified site-wide declaration limits, concurrent independent clients and atomic D1 redemption.' "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
     grep -Fxq 'Verified unclaimed paid paging after collection and access changes.' "$work/paid-review.log"
     grep -Fxq 'Verified Native Shell paid receipt recovery and withdrawal with local D1.' "$work/paid-review.log"
@@ -743,7 +744,8 @@ PYTHON
     for scenario in openai xai deepseek openrouter ark race deny off no-access disable logout expired in-flight truncated revoked device account retire wrong-key no-store reused-key no-cleanup withdraw withdraw-race \
         live-openai live-openrouter live-xai live-deepseek live-ark live-empty live-missing live-paused live-block \
         live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream \
-        scoped-{,live-}{openai,xai,deepseek,openrouter,ark,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream scoped-disable; do
+        scoped-{,live-}{openai,xai,deepseek,openrouter,ark,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream scoped-disable \
+        budget-{downgrade,xai,deny,withdraw,logout,truncated,revoked}; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --cosign | tee "$work/catalog-cosign.log"

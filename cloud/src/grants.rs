@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+pub mod budget;
 pub mod clients;
 pub mod enrollment;
 pub mod invitations;
@@ -18,6 +19,22 @@ pub mod team;
 pub mod unclaimed;
 pub mod windows;
 pub mod workload;
+
+/// One uncorrelated expression inside each conditional write. Include only
+/// trusted DDL, never request data. Keep literal semicolons out of the
+/// generated statement so Wrangler's SQL splitter sees a single query.
+fn definitions_sql(definitions: &[&str]) -> String {
+    definitions
+        .iter()
+        .map(|sql| {
+            format!(
+                "'{}'",
+                sql.replace('\'', "''").replace(';', "'||char(59)||'")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 pub const REVIEW: u64 = 180;
 pub const LIFETIME: u64 = 60;

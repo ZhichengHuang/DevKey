@@ -15,6 +15,7 @@ REVIEW_CLEANUP = "expired-only"
 AUDIENCE = "https://accounts.example.org"
 REGISTRATION = "closed"
 # Optional paired mode. paid-once-scoped requires scoped-review-chat-* on the private gateway.
+# For paid-once-budget, install budget-schema in dedicated account D1 first. Same scoped gateway.
 # Optional self-service after isolated testing. Omit to keep disabled.
 # REVIEW_CLIENT_MANAGERS = "REPLACE_WITH_VERIFIED_ACCOUNT_IDS"
 REVIEW_STATE = "disabled"

@@ -8,6 +8,7 @@ use crate::grants::{self, Claim, Decision, Pickup, Target};
 use crate::inbox::Inbox;
 use devkey_catalog_routes::stream;
 use futures_util::StreamExt;
+use grants::budget::Policy;
 use zeroize::Zeroizing;
 
 const REQUEST: &str = "/v1/streams/request";
@@ -37,14 +38,15 @@ pub(super) async fn handle(
     origin: &str,
     path: &str,
 ) -> Result<Response> {
-    let grant = match env
+    let (grant, budget) = match env
         .var("REVIEW_STATE")
         .ok()
         .map(|v| v.to_string())
         .as_deref()
     {
-        Some("paid-once") => stream::ReviewGrant::Legacy,
-        Some("paid-once-scoped") => stream::ReviewGrant::Scoped,
+        Some("paid-once") => (stream::ReviewGrant::Legacy, false),
+        Some("paid-once-scoped") => (stream::ReviewGrant::Scoped, false),
+        Some("paid-once-budget") => (stream::ReviewGrant::Scoped, true),
         _ => return Response::error("Not found", 404),
     };
     let clients = path == grants::clients::Scope::PaidText.path();
@@ -156,14 +158,17 @@ pub(super) async fn handle(
             let Some(details) = inbox.seal(origin, c) else {
                 return denied();
             };
-            let added=db.prepare("INSERT INTO review_requests(owner,device,ticket,resource,issued,expires,state,details)
+            let Some(policy) = Policy::for_claim(budget, c) else {
+                return denied();
+            };
+            let added=db.prepare(format!("INSERT INTO review_requests(owner,device,ticket,resource,issued,expires,state,details)
               SELECT d.owner,d.device,?3,?4,?5,?5+180,'pending',?7 FROM devices d JOIN accounts a ON a.id=d.owner
               JOIN review_access x ON x.owner=d.owner AND x.device=d.device
               WHERE d.owner=?1 AND d.device=?2 AND d.public_key=?6 AND x.enabled=1 AND a.disabled=0
-              AND d.revoked=0 AND d.public_key<>a.public_key AND unixepoch() BETWEEN ?5 AND ?5+30
+              AND d.revoked=0 AND d.public_key<>a.public_key AND unixepoch() BETWEEN ?5 AND ?5+30 AND {}
               ON CONFLICT(owner,device) DO UPDATE SET ticket=excluded.ticket,resource=excluded.resource,
                 issued=excluded.issued,expires=excluded.expires,state='pending',details=excluded.details,approval_session=NULL,approved_until=NULL
-              WHERE review_requests.expires<=unixepoch() RETURNING ticket")
+              WHERE review_requests.expires<=unixepoch() RETURNING ticket",policy.admit()))
               .bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),resource.as_str().into(),(c.issued as f64).into(),
                   r.public_key.as_str().into(),details.as_str().into()])?.first::<String>(Some("ticket")).await?;
             if added.as_ref() != Some(&c.ticket) {
@@ -233,14 +238,22 @@ pub(super) async fn handle(
                 return denied();
             }
             let state = if d.approve { "approved" } else { "denied" };
-            let saved=db.prepare("UPDATE review_requests SET state=?6,details=NULL,approval_session=?7,
+            let check = if d.approve {
+                let Some(policy) = Policy::for_claim(budget, c) else {
+                    return denied();
+                };
+                policy.admit()
+            } else {
+                "1".into()
+            };
+            let saved=db.prepare(format!("UPDATE review_requests SET state=?6,details=NULL,approval_session=?7,
                approved_until=MIN(expires,unixepoch()+60,(SELECT expires FROM sessions WHERE session_hash=?7))
                WHERE owner=?1 AND device=?2 AND ticket=?3 AND resource=?4 AND issued=?5 AND state='pending'
-               AND issued<=unixepoch() AND expires>unixepoch()
+               AND issued<=unixepoch() AND expires>unixepoch() AND {check}
                AND EXISTS(SELECT 1 FROM devices d JOIN accounts a ON a.id=d.owner JOIN sessions s ON s.owner=a.id
                  JOIN review_access x ON x.owner=d.owner AND x.device=d.device WHERE d.owner=?1 AND d.device=?2
                  AND d.revoked=0 AND x.enabled=1 AND a.disabled=0 AND a.public_key=?8 AND s.session_hash=?7
-                 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()) RETURNING ticket")
+                 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch()) RETURNING ticket"))
               .bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),resource.as_str().into(),
                (c.issued as f64).into(),state.into(),hash.as_str().into(),public.as_str().into()])?.first::<String>(Some("ticket")).await?;
             if saved.as_ref() != Some(&c.ticket) {
@@ -271,15 +284,23 @@ pub(super) async fn handle(
                 return denied();
             }
             let gateway = env.service("REVIEW_GATEWAY_SERVICE")?;
-            let Some(until)=db.prepare("UPDATE review_requests SET state='spent' WHERE owner=?1 AND device=?2 AND ticket=?3
-              AND resource=?4 AND issued=?5 AND state='approved' AND issued<=unixepoch() AND expires>unixepoch()
-              AND approved_until>unixepoch() AND EXISTS(SELECT 1 FROM devices d JOIN accounts a ON a.id=d.owner
-                JOIN sessions s ON s.owner=d.owner JOIN review_access x ON x.owner=d.owner AND x.device=d.device
-                WHERE d.owner=?1 AND d.device=?2 AND d.revoked=0 AND a.disabled=0 AND x.enabled=1
-                AND s.session_hash=review_requests.approval_session AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch())
-              RETURNING approved_until")
-              .bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),resource.as_str().into(),(c.issued as f64).into()])?
-              .first::<u64>(Some("approved_until")).await? else{return denied()};
+            let Some(policy) = Policy::for_claim(budget, c) else {
+                return denied();
+            };
+            let Some(until) = db
+                .prepare(policy.collect())
+                .bind(&[
+                    c.owner.as_str().into(),
+                    c.device.as_str().into(),
+                    c.ticket.as_str().into(),
+                    resource.as_str().into(),
+                    (c.issued as f64).into(),
+                ])?
+                .first::<u64>(Some("approved_until"))
+                .await?
+            else {
+                return denied();
+            };
             let start = timestamp();
             let Some((token, wire)) = grants::stream_dispatch(origin, c, &key, start, until, grant)
             else {

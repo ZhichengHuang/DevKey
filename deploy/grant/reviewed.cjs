@@ -47,8 +47,10 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     }
   }
   cases.push("scoped-revoked","scoped-live-midstream","scoped-disable");
+  cases.unshift("budget-downgrade","budget-xai","budget-deny","budget-withdraw","budget-logout","budget-truncated","budget-revoked");
   for(const testCase of cases) {
-    const scoped=testCase.startsWith("scoped-"),scenario=testCase.replace(/^scoped-/,"");
+    const budget=testCase.startsWith("budget-");
+    const scoped=budget||testCase.startsWith("scoped-"),scenario=testCase.replace(/^(budget|scoped)-/,"");
     const live=scenario.startsWith("live-"),route=scenario.replace(/^live-/,"");
     const scopedIssuer=scoped&&route!=="legacy-issuer",scopedEdge=scoped&&route!=="legacy-edge";
     const useKV=!live||["live-dual","live-typo"].includes(scenario);
@@ -57,7 +59,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     const audience="https://"+target.gateway+"/"+provider+(provider==="ark"?"/api/v3/chat/completions":"/v1/chat/completions");
     const field=provider==="openai"?"max_completion_tokens":"max_tokens";
     const prompt="只回复 OK";
-    const declared=scenario==="xai"||scenario==="deny";
+    const declared=budget||scenario==="xai"||scenario==="deny";
     const details={title:"生成测试",spend:{limitUsd:1.50,estimateUsd:0.11,services:[provider]}};
     const generation={text:prompt,model,max_tokens:32,...(declared?{details}:{})};
     if(declared){
@@ -78,11 +80,17 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     const wire={[field]:32,messages:[{content:prompt,role:"user"}],model,stream:true};
     let success=Boolean(endpoints[route])||scenario==="race";
     let billed=success||scenario==="live-midstream"||scenario.endsWith("-flight")||scenario==="in-flight"||scenario==="truncated";
-    const early=["no-access","off","no-store","reused-key","no-cleanup"].includes(scenario);
+    const early=["downgrade","no-access","off","no-store","reused-key","no-cleanup"].includes(scenario);
+    const state=budget&&scenario!=="downgrade"?"paid-once-budget":
+      scenario==="off"?"disabled":scopedIssuer?"paid-once-scoped":"paid-once";
+    // Keep the same-day assertions away from a real UTC rollover. The
+    // disposable ledger exercises rollover explicitly after the race.
+    const toMidnight=86400000-Date.now()%86400000;
+    if(budget&&toMidnight<=65000)await new Promise(done=>setTimeout(done,toMidnight+1000));
     const storage=scenario==="reused-key"?issuer.privateKey.export({format:"jwk"}).d:b64(randomBytes(32));
     let query,db,kv,spent,release,code,locator,calls=0,requests=0,enrollment,gid,problem;
     const managePaid=testCase==="scoped-disable";
-    const account=worker(accounts,{...(managePaid?{REVIEW_CLIENT_MANAGERS:owner}:{}),AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:scenario==="off"?"disabled":scopedIssuer?"paid-once-scoped":"paid-once",
+    const account=worker(accounts,{...(managePaid?{REVIEW_CLIENT_MANAGERS:owner}:{}),AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:state,
       REVIEW_CLEANUP:scenario==="no-cleanup"?"off":"expired-only",
       ...(scenario==="no-store"?{}:{REVIEW_STORE_KEY:storage}),
       REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,REVIEW_PROVIDER:provider,
@@ -460,6 +468,10 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
         const sql=readFileSync(file,"utf8").replace(/^--.*$/gm,"");
         for(const statement of sql.trim().split(/\n(?=CREATE )/))await db.prepare(statement).run();
       }
+      if(budget){
+        const ddl=execFileSync(cli,["budget-schema","100","150","300"],{encoding:"utf8"});
+        for(const statement of ddl.trim().split(/\n(?=CREATE |INSERT )/))await db.prepare(statement).run();
+      }
       spent=await runtime.getD1Database("REVIEW_SPENT","gateway");
       for(const statement of readFileSync(resolve(edge,"review-spent.sql"),"utf8").replace(/^--.*$/gm,"").trim().split(/\n(?=CREATE )/)){
         await spent.prepare(statement).run();
@@ -491,7 +503,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
       if(scenario==="disable"&&!managePaid)await post("streams/clients",{client_action:"list",after:"",nonce:b64(randomBytes(32))},true,404);
       server.listen(0,"127.0.0.1");await once(server,"listening");
       const child=spawn(test,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
-        env:{...process.env,DEVKEY_GRANT_TEST_CASE:"paid-"+scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
+        env:{...process.env,DEVKEY_GRANT_TEST_CASE:"paid-"+(budget?testCase:scenario),DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
           DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:60000});
       let output="";
       for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
@@ -506,6 +518,17 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
       assert.equal((await spent.prepare("SELECT count(*) AS n FROM review_spent").first()).n,Number(billed));
       assert(output.includes("Verified reviewed client."));if(!early)assert(output.includes("核对码 "+code));
       assert(!output.includes(prompt)&&!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));
+      if(budget){
+        const stats=execFileSync(cli,["budget-status"],{encoding:"utf8"});
+        const reserved=["xai","truncated","revoked"].includes(scenario)?150:0;
+        const balance=await db.prepare(stats).first();
+        assert.equal(balance.reserved_cents,reserved);
+        assert.equal(balance.reservations,Number(reserved>0));
+        if(scenario==="xai"){
+          await require("./budget.cjs")({db,stats,post,b64,hash,site,owner,target,session_hash,
+            generation,audience,wire,signature,cli,calls:()=>calls});
+        }
+      }
       const inspect=async (role,db,valid,restored=false)=>{
         const sql=execFileSync(cli,["cleanup-query",role],{encoding:"utf8",timeout:5000}).trim();
         const result=await db.prepare(sql).all();

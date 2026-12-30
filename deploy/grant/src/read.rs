@@ -922,6 +922,8 @@ mod tests {
             checked_pin = Some(pin);
         }
         if let Some(scenario) = case.strip_prefix("paid-") {
+            let budget = scenario.strip_prefix("budget-");
+            let scenario = budget.unwrap_or(scenario);
             let model = if profile.target.provider == "openrouter" {
                 "org/example-text"
             } else {
@@ -933,7 +935,7 @@ mod tests {
                 Transport {
                     loopback: Some(addr),
                 },
-                if matches!(scenario, "xai" | "deny") {
+                if matches!(scenario, "xai" | "deny") || budget.is_some() {
                     let input = serde_json::json!({"text":"只回复 OK","details":{"title":"生成测试","spend":{"limitUsd":1.50,"estimateUsd":0.11,"services":[profile.target.provider]}}});
                     text_input(
                         &serde_json::to_vec(&input).unwrap(),
@@ -968,11 +970,11 @@ mod tests {
                     );
                 }
                 "deny" | "retire" | "withdraw" => assert_eq!(result.unwrap_err(), DENIED),
-                "no-store" | "reused-key" | "no-cleanup" | "off" | "account" | "device"
-                | "wrong-key" | "no-access" | "disable" | "logout" | "in-flight" | "truncated"
-                | "expired" | "revoked" | "empty" | "missing" | "paused" | "block"
-                | "pause-flight" | "block-flight" | "version-flight" | "wrong-model" | "dual"
-                | "typo" | "future" | "midstream" | "legacy-issuer" | "legacy-edge" => {
+                "downgrade" | "no-store" | "reused-key" | "no-cleanup" | "off" | "account"
+                | "device" | "wrong-key" | "no-access" | "disable" | "logout" | "in-flight"
+                | "truncated" | "expired" | "revoked" | "empty" | "missing" | "paused"
+                | "block" | "pause-flight" | "block-flight" | "version-flight" | "wrong-model"
+                | "dual" | "typo" | "future" | "midstream" | "legacy-issuer" | "legacy-edge" => {
                     assert_eq!(result.unwrap_err(), LOST)
                 }
                 _ => panic!("unknown case"),

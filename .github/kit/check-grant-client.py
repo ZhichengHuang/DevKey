@@ -65,6 +65,40 @@ assert a["REVIEW_PUBLIC_KEY"].startswith("REPLACE_WITH_")
 print("Verified default-off private gateway and separate account bindings.")
 
 
+# The budget is an optional overlay on a dedicated paid site. An absent
+# or changed trigger must never yield a plausible clean balance.
+for invalid in [("0","2","3"), ("1","02","3"), ("2","1","3"), ("1","3","2"),
+                ("1","2","3;"), ("1","2","100000001"), ("1","2")]:
+    run("budget-schema", *invalid, fail=True)
+budget = sqlite3.connect(":memory:")
+budget.executescript(Path("cloud/review-schema.sql").read_text())
+budget.executescript(run("budget-schema", "100", "150", "300"))
+status = run("budget-status")
+assert status.startswith("SELECT ") and status.count(";") == 1
+
+
+def balance():
+    rows = budget.execute(status).fetchall()
+    assert len(rows) == 1 and rows[0][0] > 0
+    assert rows[0][1:] == (100,150,300,0,0,300)
+
+
+balance()
+for op in ["UPDATE review_budget SET used_cents=1,uses=1",
+           "DELETE FROM review_budget", "UPDATE review_budget SET max_cents=99"]:
+    try:
+        budget.execute(op)
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("unexpected budget mutation")
+    balance()
+budget.execute("DROP TRIGGER review_budget_required")
+assert not budget.execute(status).fetchall()
+budget.close()
+print("Verified optional daily declaration limits, rollback, status and trigger checks.")
+
+
 def cleanup(role, database, success, recovery=False):
     sql = run("cleanup-query", role)
     assert sql.startswith("SELECT ") and sql.count(";") == 1

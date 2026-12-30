@@ -93,7 +93,7 @@ pub fn schema() -> String {
 }
 
 pub fn schema_guard() -> String {
-    let expected = super::definitions_sql(&DEFINITIONS);
+    let expected = super::super::definitions_sql(&DEFINITIONS);
     format!("(SELECT COUNT(*)=5 AND COUNT(CASE WHEN replace(sql,char(13)||char(10),char(10)) IN ({expected}) THEN 1 END)=5
         FROM sqlite_master WHERE (lower(tbl_name)='catalog_cosigns' AND type IN ('view','table','trigger'))
         OR lower(name)='devkey_cosign_session')")

@@ -35,24 +35,8 @@ pub fn schema() -> String {
     format!("{};", DEFINITIONS.join(";\n"))
 }
 
-/// One uncorrelated expression inside each conditional write. Include only
-/// trusted DDL, never request data. Keep literal semicolons out of the
-/// generated statement so Wrangler's SQL splitter sees a single query.
-fn definitions_sql(definitions: &[&str]) -> String {
-    definitions
-        .iter()
-        .map(|sql| {
-            format!(
-                "'{}'",
-                sql.replace('\'', "''").replace(';', "'||char(59)||'")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 pub fn schema_guard() -> String {
-    let expected = definitions_sql(&DEFINITIONS);
+    let expected = super::definitions_sql(&DEFINITIONS);
     format!("(SELECT COUNT(*)=4 AND COUNT(CASE WHEN replace(sql,char(13)||char(10),char(10)) IN ({expected}) THEN 1 END)=4
         FROM sqlite_master WHERE (lower(tbl_name)='catalog_team' AND type IN ('view','table','trigger'))
         OR (lower(tbl_name)='catalog_grants' AND type='trigger'))")
