@@ -37,6 +37,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
+  # Verify the catalog script pin before starting the full build.
+  python3 -I checks/shipkey-issuer.py --check-fixture
   # Exercise the isolated install build as soon as the xtask dependencies
   # are cached, before building the larger application crates.
   cargo test --locked --manifest-path xtask/Cargo.toml | tee -a "$work/tests.log"
@@ -694,7 +696,6 @@ PYTHON
     for test in request_cli_checks_scope_and_revocations route_exceptions_require_the_matching_issuer_and_never_override_revocation malformed_configuration_and_ambiguous_request_paths_are_refused; do
       grep -Fxq "test requests::$test ... ok" "$work/tests.log"
     done
-    python3 -I checks/shipkey-issuer.py --check-fixture
     node deploy/admin/check-logout.cjs "$account_worker" | tee "$work/account-logout.log"
     grep -Fxq 'Verified reviewed batch approval, selective cancellation and registration consumption in local D1.' "$work/account-logout.log"
     grep -Fxq 'Verified account-scoped device review, pinned revocation and six signed client checks with local D1.' "$work/account-logout.log"
