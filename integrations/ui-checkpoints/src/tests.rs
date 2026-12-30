@@ -2209,3 +2209,144 @@ async fn live_review_cancellation_drops_the_prompt_and_prevents_any_replay() {
             .is_err()
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn supervised_cycle_needs_clear_start_current_target_lock_and_fifteen_more_seconds() {
+    use CyclePhase::*;
+    let mut clear = [OK; 44];
+    clear[0] = FIRST;
+    let mut target = clear;
+    target[4..6].fill("sampledLocked");
+    target[6] = "past";
+    for pair in [false, true] {
+        let mut phases = vec![];
+        let start = tokio::time::Instant::now();
+        let local = if pair { host(&clear) } else { host(&target) };
+        let second = pair.then(|| host(&target));
+        observe_lock_cycle(local, second, |p| phases.push((p, start.elapsed())))
+            .await
+            .unwrap();
+        assert_eq!(
+            phases.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [Baseline, WaitingForLock, WaitingForReturn, VerifyClear]
+        );
+        assert!(phases[1].1 >= Duration::from_millis(500));
+        assert!(phases[3].1 >= Duration::from_millis(3500));
+        assert!(start.elapsed() >= phases[3].1 + Duration::from_secs(15));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn supervised_cycle_rejects_the_wrong_mac_gaps_and_relock_on_the_last_sample() {
+    use CyclePhase::*;
+    let mut clear = [OK; 42];
+    clear[0] = FIRST;
+    let mut target = clear;
+    target[2] = "sampledLocked";
+    for (side, index, tag, reason, phase) in [
+        (Side::Second, 0, "firstLocked", Reason::Locked, Baseline),
+        (Side::Local, 1, "past", Reason::PreviouslyLocked, Baseline),
+        (
+            Side::Second,
+            2,
+            "past",
+            Reason::PreviouslyLocked,
+            WaitingForLock,
+        ),
+        (
+            Side::Local,
+            2,
+            "sampledLocked",
+            Reason::Locked,
+            WaitingForLock,
+        ),
+        (
+            Side::Local,
+            3,
+            "past",
+            Reason::PreviouslyLocked,
+            WaitingForReturn,
+        ),
+        (
+            Side::Second,
+            3,
+            "unknown",
+            Reason::Unknown,
+            WaitingForReturn,
+        ),
+        (
+            Side::Second,
+            3,
+            "end",
+            Reason::Disconnected,
+            WaitingForReturn,
+        ),
+        (
+            Side::Second,
+            4,
+            "gapLocked",
+            Reason::CoverageLost,
+            VerifyClear,
+        ),
+        (
+            Side::Second,
+            33,
+            "past",
+            Reason::PreviouslyLocked,
+            VerifyClear,
+        ),
+        (
+            Side::Local,
+            33,
+            "sampledLocked",
+            Reason::Locked,
+            VerifyClear,
+        ),
+    ] {
+        let mut a = clear;
+        let mut b = target;
+        if side == Side::Local {
+            a[index] = tag
+        } else {
+            b[index] = tag
+        }
+        let mut last = None;
+        let result = observe_lock_cycle(host(&a), Some(host(&b)), |p| last = Some(p)).await;
+        assert_eq!(
+            result,
+            Err(WatchEnd::Observer(Stop { side, reason })),
+            "{index} {tag}"
+        );
+        assert_eq!(last, Some(phase));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn supervised_cycle_never_extends_the_deadline_or_joins_separate_locks() {
+    use CyclePhase::*;
+    for (lock, phase) in [(None, WaitingForLock), (Some(220), VerifyClear)] {
+        let mut samples = [OK; 260];
+        samples[0] = FIRST;
+        if let Some(index) = lock {
+            samples[index] = "sampledLocked"
+        }
+        let start = tokio::time::Instant::now();
+        let mut last = None;
+        let result = observe_lock_cycle(host(&samples), None, |p| last = Some(p)).await;
+        assert_eq!(result, Err(WatchEnd::Timeout));
+        assert_eq!(last, Some(phase));
+        assert_eq!(start.elapsed(), Duration::from_secs(120));
+    }
+    let local = host(&[FIRST, OK, OK, "delayedSample"]);
+    let second = host(&[FIRST, OK, "sampledLocked", OK, "sampledLocked"]);
+    let mut last = None;
+    let result = observe_lock_cycle(local, Some(second), |p| last = Some(p)).await;
+    assert_eq!(
+        result,
+        Err(WatchEnd::Observer(Stop {
+            side: Side::Second,
+            reason: Reason::Locked
+        }))
+    );
+    assert_eq!(last, Some(WaitingForReturn));
+}

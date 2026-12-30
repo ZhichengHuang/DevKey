@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Review {
     Wait,
+    Cycle,
     Return,
     Recheck,
 }
@@ -16,6 +17,7 @@ impl Review {
     fn name(self) -> &'static str {
         match self {
             Self::Wait => "wait_for_ui_review",
+            Self::Cycle => "observe_ui_lock_cycle",
             Self::Return => "observe_ui_return",
             Self::Recheck => "recheck_ui_after_return",
         }
@@ -45,6 +47,16 @@ fn tool(pair: bool, mode: Review, shared: bool) -> Value {
         Review::Wait => format!(
             "wait once up to 120 seconds on {target}. Requires an initial lock. relockObserved means a lock, a clear interval and another lock on that same side."
         ),
+        Review::Cycle => {
+            let subject = if pair {
+                "the second Mac only, keeping this Mac clear"
+            } else {
+                "this Mac"
+            };
+            format!(
+                "observe {target} for one supervised rehearsal of up to 120 seconds. Start with no locks. The owner must manually lock and unlock {subject}. Check 15 seconds after a clear interval. Cannot tell whether remote control disconnected."
+            )
+        }
         Review::Return => format!(
             "observe {target} once for up to 120 seconds. Requires a lock observed at startup, even if it cleared during connection. After the first complete clear interval, any lock during a five-second check stops observation."
         ),
@@ -115,7 +127,7 @@ fn pair_supported() -> bool {
     false
 }
 
-fn connect(pair: bool) -> io::Result<(Observer, Option<Observer>)> {
+pub(super) fn connect(pair: bool) -> io::Result<(Observer, Option<Observer>)> {
     if pair && !pair_supported() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -134,6 +146,10 @@ fn connect(pair: bool) -> io::Result<(Observer, Option<Observer>)> {
 }
 
 async fn review(local: Observer, second: Option<Observer>, mode: Review) -> Value {
+    if mode == Review::Cycle {
+        let (report, status) = super::cycle(local, second, false).await;
+        return response(report, status != 0);
+    }
     if mode == Review::Recheck {
         let (report, status) = super::recheck(local, second).await;
         return response(report, status != 0);
@@ -289,7 +305,7 @@ async fn serve(
                     }
                     None => failure(match mode {
                         Review::Wait => "This wait was already used. Keep automation paused.",
-                        Review::Return => {
+                        Review::Cycle | Review::Return => {
                             "This observation was already used. Keep automation paused."
                         }
                         Review::Recheck => "This recheck was already used. Keep automation paused.",

@@ -133,6 +133,52 @@ async fn monitor(local: Observer, second: Option<Observer>) -> ExitCode {
 }
 
 // Share exactly one result format between the standalone check and Codex.
+async fn cycle(
+    local: Observer,
+    second: Option<Observer>,
+    progress: bool,
+) -> (serde_json::Value, u8) {
+    use devkey_ui_checkpoints::{CyclePhase, Side, observe_lock_cycle};
+    let scope = ui_mcp::scope(second.is_some());
+    let target = if second.is_some() {
+        Side::Second
+    } else {
+        Side::Local
+    };
+    let mut phase = CyclePhase::Baseline;
+    let frame = |mut row: serde_json::Value, phase| {
+        row["check"] = json!("lockCycle");
+        row["scope"] = json!(scope);
+        row["target"] = json!(target);
+        row["phase"] = json!(phase);
+        row["uiTested"] = json!(false);
+        row["resumeAllowed"] = json!(false);
+        row
+    };
+    let result = observe_lock_cycle(local, second, |next| {
+        phase = next;
+        if progress {
+            println!("{}", frame(json!({"event":"observing"}), next));
+        }
+    })
+    .await;
+    let (report, status) = match result {
+        Ok(()) => (json!({"event":"reviewRequired"}), 0),
+        Err(end) => stop_frame(end),
+    };
+    (frame(report, phase), status)
+}
+
+async fn cycle_cli(pair: bool) -> ExitCode {
+    let Ok((local, second)) = ui_mcp::connect(pair) else {
+        eprintln!("无法启动指定的观察连接。请保持测试暂停。");
+        return ExitCode::FAILURE;
+    };
+    let (report, status) = cycle(local, second, true).await;
+    println!("{report}");
+    ExitCode::from(status)
+}
+
 async fn recheck(local: Observer, second: Option<Observer>) -> (serde_json::Value, u8) {
     let scope = ui_mcp::scope(second.is_some());
     let (mut report, status) =
@@ -389,6 +435,10 @@ enum Mode {
 async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let (pair, mode) = match (args.next().as_deref().and_then(|a| a.to_str()), args.next()) {
+        (Some("cycle-local"), None) => return cycle_cli(false).await,
+        (Some("cycle-pair"), None) => return cycle_cli(true).await,
+        (Some("mcp-cycle-local"), None) => return ui_mcp::run(false, &[Review::Cycle]).await,
+        (Some("mcp-cycle-pair"), None) => return ui_mcp::run(true, &[Review::Cycle]).await,
         (Some("mcp-return-local"), None) => return ui_mcp::run(false, &[Review::Return]).await,
         (Some("mcp-return-pair"), None) => return ui_mcp::run(true, &[Review::Return]).await,
         (Some("mcp-wait-local"), None) => return ui_mcp::run(false, &[Review::Wait]).await,
@@ -438,6 +488,10 @@ step 模式锁屏后即使收到 reviewRequired 也会中止本轮并返回 2。
 ./devkey-ui-rehearse restart-live-pair   双机沿用原连接，等候解锁、本人确认和 5 秒复查共用 120 秒
 ./devkey-ui-rehearse restart-local  仅终端，人工核对后从相应步骤开启新一轮空操作
 ./devkey-ui-rehearse restart-pair   仅终端，双机复核后用新连接复查至少 5 秒，禁止重放
+./devkey-ui-rehearse cycle-local  先观察本机，再由本人锁屏和解锁，复查 15 秒
+./devkey-ui-rehearse cycle-pair   只在第二台 Mac 演练锁屏和解锁，本机保持未锁屏
+./devkey-ui-rehearse mcp-cycle-local  Codex 本机锁屏演练，测试须事先暂停
+./devkey-ui-rehearse mcp-cycle-pair   Codex 双机锁屏演练，目标为第二台 Mac
 ./devkey-ui-rehearse mcp-return-local  Codex 本机等候锁屏解除后沿用原连接复查 5 秒
 ./devkey-ui-rehearse mcp-return-pair   Codex 两台 Mac 共用 120 秒，复查时再锁屏立即中止
 ./devkey-ui-rehearse mcp-review-local  Codex 本机等候或复查，共用一次机会

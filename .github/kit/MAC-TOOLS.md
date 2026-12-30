@@ -86,6 +86,8 @@ tool_timeout_sec = 315
 
 双机模式 pair 需要预先核对本人管理的受限 SSH 别名 devkey-ui-b 和 B 上固定的 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch` 命令。先看完整预览包的 source/integrations/ui-checkpoints/README.md。未配置请继续在两端各自使用 local。
 
+需要从锁屏前开始观察时，先暂停自动化，运行 `./devkey-ui-rehearse cycle-local`。双机连接已核实时可选 cycle-pair，只在 B 锁屏。看到 waitingForLock 后再由本人锁屏，从手机连接原桌面、认证、断开。核对最后一行和原窗口，不能自动继续。详见[从锁屏前演练到断开远控](https://github.com/ZhichengHuang/DevKey/blob/main/docs/remote-desktop.md#从锁屏前演练到断开远控)。
+
 ### 让 Codex 一次等候两台 Mac
 
 Codex 可另选 mcp-return-local 或 mcp-return-pair。暂停输入、录制与截图后，仅调用一次 observe_ui_return，在等候本人解锁后沿用同一组连接复查 5 秒。复查时再锁屏就停止。按 [等候解锁后沿用原连接复查](https://github.com/ZhichengHuang/DevKey/blob/main/docs/remote-desktop.md#等候解锁后沿用原连接复查)核对历史和结果，始终由本人核实原桌面。

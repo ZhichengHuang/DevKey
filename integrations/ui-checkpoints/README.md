@@ -17,7 +17,7 @@
 3. 可选双机演练须先满足[受限 SSH 连接条件](../../docs/remote-desktop.md#可选地从-a-查询-b)。在 A 上单独核实 SSH 配置别名 devkey-ui-b、主机指纹和测试用户。B 上的服务端应把该连接限制为固定命令 `/Users/tester/Tools/DevKey/devkey-lock-check mcp --screen-watch`。预编译演练只支持这个别名和路径。若不匹配，请在 B 使用 local，或审查并调整[源码里的固定设置](examples/devkey-ui-rehearse.rs)再自行构建。不要放宽 SSH 权限或授权交互式 shell。
 4. 在 A 执行 `./devkey-ui-rehearse pair`。在两台机器旁分别演练只锁 B、只锁 A、关闭 B 的专用观察连接。每次重新开始前确认两端桌面。B 发生异常应见 Second，A 发生异常应见 Local。任一端失败都应停止，不能回退到单机模式。断开屏幕共享本身不一定改变锁屏信号，须独立测试。
 
-只有 mcp-return-pair、mcp-review-pair、mcp-wait-pair、mcp-recheck-pair、recheck-pair、pair、step-pair、restart-pair、restart-live-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
+只有 cycle-pair、mcp-cycle-pair、mcp-return-pair、mcp-review-pair、mcp-wait-pair、mcp-recheck-pair、recheck-pair、pair、step-pair、restart-pair、restart-live-pair、guard-pair、guard-review-pair、watch-pair、follow-pair 和 wait-pair 会请求连接第二台机器。命令不读取手机配对、钥匙串或任何屏幕内容。工具不保存日志。退出码 1 表示用法或启动错误，2 表示观察未通过。退出码 0 只表示空步骤结束，不能据此启动真实测试。
 
 ### 两台 Mac 连接速度不同时
 
@@ -281,6 +281,19 @@ Rust 程序可直接使用 `follow_until_review`。回调需迅速返回，向�
 在 Rust 测试调度程序里可独立调用 `wait_for_review(local, second, changed).await`。传入新的 Observer，changed 是只接收 Signals 的短回调，用于显示进度。该函数消耗连接，成功时返回 `Ok(())`，不保留上一次的动作。回调不应阻塞、执行测试或控制桌面。
 
 **两台真机验收**　在两台机器旁先用空步骤演练。只锁 B，在 A 启动 wait-pair，确认 second 为 locked 后正常解锁 B。再测试只锁 A、先后解锁两端、稳定期内重新锁屏和中途断开 B 的观察连接。若需要预留锁屏时间，可在 A 的测试终端先执行 `sleep 15 && ./devkey-ui-rehearse wait-pair` 再手动锁屏。只记录脱敏事件和退出码。屏幕共享断开未必改变锁屏信号，另行检查窗口。
+
+## 提前观察一次锁屏和返回
+
+由本人按[手机远控演练步骤](../../docs/remote-desktop.md#从锁屏前演练到断开远控)操作。测试须全程暂停。命令行用 cycle-local 或 cycle-pair，Codex 分别用 mcp-cycle-local 或 mcp-cycle-pair。Rust 可调用 `observe_lock_cycle(local, second, emit).await`。传入第二端时只观察 B 的锁屏与返回，A 出现锁屏也会中止。回调必须迅速返回，不要在其中等待人工确认。
+
+| CyclePhase | 命令行 phase | 条件 |
+| --- | --- | --- |
+| Baseline | baseline | 开始核对原连接，首次读取和首个完整间隔均须未见锁屏 |
+| WaitingForLock | waitingForLock | 可由本人锁定目标机。仅有短暂锁屏历史会停止 |
+| WaitingForReturn | waitingForReturn | 采到目标机当前锁屏，等候本人认证与完整无锁屏间隔 |
+| VerifyClear | verifyClear | 保持原观察连接至少 15 秒，任何一端再锁屏、采样中断或更换会话都停止 |
+
+终端输出每个阶段的 observing 行和一个最终结果。Codex 只返回最终结果。核对 `check=lockCycle` 和预期的 scope、target。只有 `reviewRequired` 对应退出码 0 和 Rust 的 Ok，仍需本人核实桌面。lockObserved 退出码 2，观察故障 3，超时 4，启动失败 1。两分钟期限包含建立连接和复查。观察器不读取远控软件的连接记录，复查窗口从采样结果起算。无法证明未采样时段没有发生切换。
 
 ## 解锁后复查
 

@@ -16,7 +16,7 @@ def serve():
     assert sys.argv[1:] == ["mcp", "--screen-watch"]
     assert "DEVKEY_WAIT_CANARY" not in os.environ
     case = Path(__file__).with_name("case").read_text()
-    if case.startswith(("follow-", "step-", "guard-", "review-")):
+    if case.startswith(("follow-", "step-", "guard-", "review-", "cycle-")):
         # A second observer would lose the original session binding.
         Path(__file__).with_name("once").touch(exist_ok=False)
     if case.startswith("restart-"):
@@ -83,6 +83,9 @@ def serve():
                 observed = False
                 if case == "lost" and count == 2:
                     interval = "interrupted"
+            if case.startswith("cycle-"):
+                locked = count == 2
+                observed = count == 3 or (case == "cycle-relock" and count == 5)
             if case == "late":
                 observed = count == 3
             if case == "early-relock" and count == 3:

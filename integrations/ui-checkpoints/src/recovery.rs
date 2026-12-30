@@ -5,6 +5,9 @@ use serde::Serialize;
 use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
+mod cycle;
+pub use cycle::{CyclePhase, observe_lock_cycle};
+
 const LIMIT: Duration = Duration::from_secs(120);
 const STABLE: Duration = Duration::from_secs(2);
 const MAX_GAP: Duration = Duration::from_secs(2);
@@ -297,13 +300,17 @@ impl Sampler {
         }
     }
 
-    // Both callers enter only after a complete clear reading. Keep the
+    // Callers enter only after a complete clear reading. Keep the
     // original deadline, observers, coverage checks and last interval.
     async fn verify_clear_window(&mut self) -> Result<(), WatchEnd> {
+        self.verify_clear_for(Duration::from_secs(5)).await
+    }
+
+    async fn verify_clear_for(&mut self, duration: Duration) -> Result<(), WatchEnd> {
         let first = self.last_end.monotonic;
         loop {
             let (begin, _) = self.next(Purpose::Monitor).await?;
-            if begin.monotonic.saturating_duration_since(first) >= Duration::from_secs(5) {
+            if begin.monotonic.saturating_duration_since(first) >= duration {
                 return self.confirm_review();
             }
         }

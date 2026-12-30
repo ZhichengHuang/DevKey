@@ -98,7 +98,7 @@ struct Snapshot {
 }
 
 impl Signal {
-    fn lock_reason(self) -> Option<Reason> {
+    pub(super) fn lock_reason(self) -> Option<Reason> {
         match self {
             Self::Locked => Some(Locked),
             Self::PreviouslyLocked => Some(PreviouslyLocked),

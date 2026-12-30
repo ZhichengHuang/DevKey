@@ -10,7 +10,7 @@ import sys
 import time
 
 assert __debug__
-signal.alarm(120)
+signal.alarm(150)
 program = Path(sys.argv[1]).resolve(strict=True)
 codex = "--codex" in sys.argv[2:]
 fixture = runpy.run_path(str(Path(__file__).with_name("codex-fixture.py")))["fixture"]
@@ -18,6 +18,7 @@ source = Path(__file__).with_name("check-ui-wait.py").read_text()
 wait = "wait_for_ui_review"
 recheck = "recheck_ui_after_return"
 continuous = "observe_ui_return"
+cycle = "observe_ui_lock_cycle"
 
 
 def helper(directory, case):
@@ -54,7 +55,7 @@ def check(root, case, name=wait, shared=False):
     env = dict(HOME=str(root), PATH=os.environ["PATH"], CODEX_HOME=str(home),
                DEVKEY_WAIT_CANARY="private", NO_COLOR="1")
     mode = {recheck: "mcp-recheck-local", wait: "mcp-wait-local",
-            continuous: "mcp-return-local"}[name]
+            continuous: "mcp-return-local", cycle: "mcp-cycle-local"}[name]
     if shared:
         mode = "mcp-review-local"
     other = wait if name == recheck else recheck
@@ -149,6 +150,18 @@ tool_timeout_sec = 135
             if shared:
                 assert call(17, args, other)["isError"]
             data = json.loads(result["content"][0]["text"])
+            if name == cycle:
+                expected = dict(scope="local", check="lockCycle", target="local", uiTested=False,
+                                resumeAllowed=False, phase="verifyClear")
+                assert (root / "once").is_file()
+                if case == "cycle-pass":
+                    assert not result.get("isError")
+                    assert data == dict(expected, event="reviewRequired")
+                else:
+                    assert result["isError"]
+                    assert data == dict(expected, event="lockObserved", reason="previouslyLocked", side="local")
+                assert call(12, args)["isError"]
+                return
             if name == continuous:
                 assert data["scope"] == "local" and data["check"] == "continuousReturn"
                 assert data["uiTested"] is False and data["resumeAllowed"] is False
@@ -193,6 +206,21 @@ tool_timeout_sec = 135
 
 
 if not codex:
+    with fixture() as root:
+        check(root, "cancel", cycle)
+    with fixture() as root:
+        tool = root / program.name
+        shutil.copyfile(program, tool)
+        tool.chmod(0o700)
+        helper(root, "cycle-relock")
+        result = subprocess.run([tool, "cycle-local"], capture_output=True, timeout=12)
+        assert result.returncode == 2
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        fields = dict(scope="local", target="local", check="lockCycle", uiTested=False, resumeAllowed=False)
+        assert rows[:-1] == [dict(fields, phase=p, event="observing") for p in
+                             ("baseline", "waitingForLock", "waitingForReturn", "verifyClear")]
+        assert rows[-1] == dict(fields, event="lockObserved", phase="verifyClear", side="local",
+                                reason="previouslyLocked")
     pair_test()
     with fixture() as root:
         check(root, "cancel", shared=True)
@@ -202,6 +230,9 @@ if not codex:
         check(root, "cancel", recheck)
     with fixture() as root:
         check(root, "cancel", continuous)
+with fixture() as root:
+    check(root, "cycle-pass" if codex else "cycle-relock", cycle)
+print("Verified supervised lock cycle via", "Codex" if codex else "stdio")
 for case in ("fresh", "relock", "stable"):
     with fixture() as root:
         check(root, case, continuous)

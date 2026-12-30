@@ -9,6 +9,9 @@ cargo fmt --manifest-path "$manifest" --check
 cargo test --locked --manifest-path "$manifest" --doc
 cargo test --locked --manifest-path "$manifest" --all-targets | tee "$log"
 for name in both_observers_are_checked_before_and_after_each_action \
+  supervised_cycle_needs_clear_start_current_target_lock_and_fifteen_more_seconds \
+  supervised_cycle_rejects_the_wrong_mac_gaps_and_relock_on_the_last_sample \
+  supervised_cycle_never_extends_the_deadline_or_joins_separate_locks \
   continuous_return_requires_lock_evidence_and_a_full_clear_window \
   continuous_return_rejects_a_relock_on_either_side_and_lost_coverage \
   continuous_return_does_not_reset_the_deadline_for_verification \
@@ -83,7 +86,7 @@ test -x "$demo"
 for command in 'pair extra' 'local extra' 'other' ''; do
     if "$demo" "$command"; then exit 1; fi
 done
-for command in local pair step-local step-pair restart-local restart-pair restart-live-local restart-live-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-return-local mcp-return-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
+for command in local pair step-local step-pair restart-local restart-pair restart-live-local restart-live-pair guard-local guard-pair guard-review-local guard-review-pair mcp-wait-local mcp-wait-pair mcp-return-local mcp-return-pair cycle-local cycle-pair mcp-cycle-local mcp-cycle-pair mcp-review-local mcp-review-pair recheck-local recheck-pair mcp-recheck-local mcp-recheck-pair wait-local wait-pair watch-local watch-pair follow-local follow-pair; do
     if "$demo" "$command" extra; then exit 1; else test "$?" = 1; fi
 done
 "$demo" --help | grep -Fq 'restart-live-pair'
@@ -92,6 +95,7 @@ done
 "$demo" --help | grep -Fq 'watch-pair'
 "$demo" --help | grep -Fq 'follow-pair'
 "$demo" --help | grep -Fq 'mcp-wait-pair'
+"$demo" --help | grep -Fq 'mcp-cycle-pair'
 "$demo" --help | grep -Fq 'mcp-return-pair'
 "$demo" --help | grep -Fq 'mcp-review-pair'
 python3 -I .github/kit/check-ui-review.py "$demo"
