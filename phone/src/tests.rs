@@ -987,7 +987,12 @@ pub(super) mod reader {
                 Err(e) => panic!("Unexpected failure: {e}"),
             };
             if inbox {
-                for key in ["defaultFileLock", "selectedFileLock", "fileLockEpisode"] {
+                for key in [
+                    "refreshCode",
+                    "defaultFileLock",
+                    "selectedFileLock",
+                    "fileLockEpisode",
+                ] {
                     if let Some(value) = file.get(key) {
                         result[key] = value.clone();
                     }
@@ -1166,11 +1171,55 @@ pub(super) mod reader {
         Ok(())
     }
 
+    fn refresh_screen(root: nsh_engine::Root) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+        let (server, route) =
+            mock_mac_with_sensors(MAC, 7, None, Duration::ZERO, (0, Duration::ZERO), |n| {
+                (
+                    (None, json!(null)),
+                    json!({"refreshCode":match n {
+                        1 => "A012-3456-BCDE",
+                        3 => "ZZZZ-0000-0000",
+                        _ => "0123-4567-89AB",
+                    }}),
+                )
+            })?;
+        let (app, network) = start_screen(
+            root,
+            [("POST https://watch.example.org/devkey/v2".into(), route)],
+        )?;
+        Ok((app, network, server))
+    }
+
+    #[test]
+    fn refresh_code_is_transient_and_never_grants_access() -> Result<()> {
+        let (mut app, network, server) = refresh_screen(nsh_engine::Root::of::<WaitingApp>())?;
+        let first = "本次刷新码 · A012-3456-BCDE";
+        let next = "本次刷新码 · 0123-4567-89AB";
+        app.press("刷新申请").unwrap();
+        app.wait_for(first).unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for(next).unwrap();
+        assert!(!app.shows(first));
+        app.press("刷新申请").unwrap();
+        app.wait_for("已验证 Mac · 暂无可处理的申请").unwrap();
+        assert!(!app.shows(next) && !app.shows("本次刷新码 · ZZZZ-0000-0000"));
+        app.press("刷新申请").unwrap();
+        app.wait_for(next).unwrap();
+        app.fast_forward(Duration::from_secs(31)).unwrap();
+        assert!(!app.shows(next));
+        app.press("刷新申请").unwrap();
+        app.wait_for(next).unwrap();
+        background_and_return(&mut app);
+        assert!(!app.shows(next));
+        assert_eq!(network.requests().len(), 5);
+        assert_eq!(server.lock().unwrap().0.snapshot()["grants"], json!([]));
+        Ok(())
+    }
+
     #[test]
     fn scanned_mac_must_authenticate_and_match_mode_before_storage() -> Result<()> {
         use devkey_protocol::pairing::Pairing;
-        let (mut app, network, server) =
-            simulated_screen(Duration::ZERO, nsh_engine::Root::of::<FirstRun>())?;
+        let (mut app, network, server) = refresh_screen(nsh_engine::Root::of::<FirstRun>())?;
         let code = format!("{MAC}.{}", wire::Identity::load(&[7; 32])?.public());
         for (index, system) in [true, false].into_iter().enumerate() {
             let pair = Pairing::new("watch.example.org", &code, system)?;
@@ -1183,10 +1232,12 @@ pub(super) mod reader {
             if system {
                 app.wait_for("连接与扫码时的服务模式或身份不符，未保存。请核对 Mac")
                     .unwrap();
+                assert!(!app.shows("本次刷新码 · A012-3456-BCDE"));
                 app.press("取消扫码").unwrap();
                 app.wait_for("复制配对公钥").unwrap();
             } else {
                 app.wait_for("已验证 Mac · 暂无可处理的申请").unwrap();
+                app.wait_for("本次刷新码 · 0123-4567-89AB").unwrap();
                 app.wait_for(&format!("预览服务 · watch.example.org\n{MAC}"))
                     .unwrap();
                 app.press("刷新申请").unwrap();
@@ -2265,7 +2316,7 @@ pub(super) mod reader {
 
     #[test]
     fn foreground_wait_reads_authenticated_inbox_and_leaves_grant_pending() -> Result<()> {
-        let (mut app, network, server) = paired_screen(Duration::ZERO)?;
+        let (mut app, network, server) = refresh_screen(nsh_engine::Root::of::<WaitingApp>())?;
         assert!(network.requests().is_empty());
         app.press("等待申请 · 前台最多 2 分钟").unwrap();
         app.wait_for("停止等待").unwrap();
@@ -2278,6 +2329,7 @@ pub(super) mod reader {
         )?;
         app.fast_forward(Duration::from_secs(5)).unwrap();
         app.wait_for("已验证 Mac · 可处理的申请 1").unwrap();
+        assert!(!app.shows("本次刷新码 · 0123-4567-89AB"));
         app.wait_for("允许一次 · 60 秒内开始").unwrap();
         assert!(!app.shows("停止等待") && !app.shows("等待申请 · 前台最多 2 分钟"));
         app.fast_forward(Duration::from_secs(130)).unwrap();

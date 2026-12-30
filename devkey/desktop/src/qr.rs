@@ -3,6 +3,7 @@ use devkey_protocol::pairing::Pairing;
 use nsh_core::prelude::*;
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::Value;
+mod refresh;
 
 pub fn mode_matches(system: bool, mode: &str) -> bool {
     devkey_protocol::pairing::system_service(mode) == Some(system)
@@ -87,6 +88,7 @@ pub fn display(pair: Pairing) -> impl IntoElement {
         .child(text(
             "用 iPhone 系统相机扫码。核对两端的域名、模式和连接指纹，再填入连接。",
         ))
+        .child(refresh::panel(pair))
 }
 
 #[cfg(test)]

@@ -178,6 +178,13 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
         state
     };
     match req["kind"].as_str() {
+        Some("refresh-check") if req == json!({"kind":"refresh-check"}) => {
+            shared.checks.lock().await.refresh(
+                &shared.identity,
+                &manager.snapshot(),
+                devkey::continuous_time()?,
+            )
+        }
         Some("bridge-check") if req == json!({"kind":"bridge-check"}) => {
             let status = manager.snapshot();
             shared.checks.lock().await.begin(
@@ -223,7 +230,7 @@ async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
             };
             if inbox {
                 let read = devkey::continuous_time().ok();
-                shared.checks.lock().await.last_read = read;
+                shared.checks.lock().await.record_inbox(&mut response, read);
                 if let Some(at) = read {
                     shared.hints.lock().await.attach(
                         &mut response,

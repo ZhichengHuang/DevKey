@@ -11,10 +11,43 @@ const TTL: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub struct Checks {
     pending: HashMap<String, (String, Duration)>,
-    pub last_read: Option<Duration>,
+    last_read: Option<Duration>,
+    refresh_code: Option<String>,
 }
 
 impl Checks {
+    // Called only after the reader signature and nonce have been accepted.
+    // Keep the code out of the general snapshot, bridge probe and audit log.
+    pub fn record_inbox(&mut self, response: &mut Value, read: Option<Duration>) {
+        self.last_read = read;
+        self.refresh_code = None;
+        if read.is_none() || ready_mode(response).is_none() {
+            return;
+        }
+        // First 48 random bits, before the UUID version field.
+        let id = random().to_ascii_uppercase();
+        let code = format!("{}-{}-{}", &id[..4], &id[4..8], &id[9..13]);
+        response["refreshCode"] = json!(code);
+        self.refresh_code = Some(code);
+    }
+
+    pub fn refresh(&self, identity: &Identity, state: &Value, at: Duration) -> Result<Value> {
+        let system = ready_mode(state).context("service unavailable")?;
+        let pairing = format!(
+            "{}.{}",
+            state["mac"].as_str().context("Mac ID")?,
+            identity.public()
+        );
+        let remaining = self
+            .last_read
+            .and_then(|read| at.checked_sub(read))
+            .and_then(|age| Duration::from_secs(60).checked_sub(age))
+            .map_or(0, |d| d.as_millis() as u64);
+        let code = self.refresh_code.as_deref().filter(|_| remaining > 0);
+        Ok(json!({"version":1,"preview":!system,"pairing":pairing,
+            "refreshCode":code,"remainingMillis": if code.is_some() {remaining} else {0}}))
+    }
+
     pub fn close(&mut self, session: &str) {
         self.pending.remove(session);
     }
@@ -70,6 +103,16 @@ impl Checks {
         self.close(&owner);
         Ok(())
     }
+}
+
+fn ready_mode(state: &Value) -> Option<bool> {
+    if state["recoveryRequired"] != false
+        || state["phoneRevoked"] != false
+        || state["stopped"] != false
+    {
+        return None;
+    }
+    devkey_protocol::pairing::system_service(state["service"].as_str()?)
 }
 
 fn fresh(start: Duration, at: Duration) -> bool {
@@ -216,6 +259,46 @@ pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_code_tracks_only_the_latest_ready_inbox() {
+        let id = Identity::generate().unwrap();
+        let state = json!({"service":"network-only","mac":random(),"stopped":false,"phoneRevoked":false,"recoveryRequired":false});
+        let t = Duration::from_secs(8);
+        let mut checks = Checks::default();
+        let get = |c: &Checks, at| c.refresh(&id, &state, at).unwrap();
+        assert_eq!(get(&checks, t)["refreshCode"], Value::Null);
+        let mut response = state.clone();
+        checks.record_inbox(&mut response, Some(t));
+        let first = &response["refreshCode"];
+        assert!(devkey_protocol::pairing::valid_refresh_code(
+            first.as_str().unwrap()
+        ));
+        let probe = checks.begin("local", &id, &state, t).unwrap();
+        assert!(probe.get("refreshCode").is_none());
+        let local = get(&checks, t + Duration::from_millis(59999));
+        assert_eq!(local["pairing"], probe["pairing"]);
+        assert_eq!(local["preview"], false);
+        assert_eq!(local["remainingMillis"], 1);
+        assert_eq!(local["refreshCode"], *first);
+        for at in [Duration::ZERO, t + Duration::from_secs(60)] {
+            assert!(get(&checks, at)["refreshCode"].is_null());
+            assert_eq!(get(&checks, at)["remainingMillis"], 0);
+        }
+        for key in ["phoneRevoked", "stopped", "recoveryRequired", "service"] {
+            let mut blocked = state.clone();
+            blocked[key] = json!(true);
+            checks.record_inbox(&mut state.clone(), Some(t));
+            assert!(checks.refresh(&id, &blocked, t).is_err());
+            checks.record_inbox(&mut blocked, Some(t));
+            assert!(blocked.get("refreshCode").is_none());
+            assert!(get(&checks, t)["refreshCode"].is_null());
+        }
+        checks.record_inbox(&mut state.clone(), Some(t));
+        assert_ne!(get(&checks, t)["refreshCode"], *first);
+        checks.record_inbox(&mut state.clone(), None);
+        assert!(get(&checks, t)["refreshCode"].is_null());
+    }
 
     #[test]
     fn bridge_check_is_single_use_short_lived_session_bound_and_bounded() {

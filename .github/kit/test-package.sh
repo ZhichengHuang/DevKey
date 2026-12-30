@@ -1352,6 +1352,11 @@ PYTHON
   grep -Fxq 'Codex network preflight: wrong target rejected, clean baseline without a request, current task preserved.' "$work/codex.log"
   for check in bridge_check::tests::bridge_check_is_single_use_short_lived_session_bound_and_bounded \
       bridge_check::tests::bridge_check_only_targets_loopback_or_explicit_pairing_host \
+      bridge_check::tests::refresh_code_tracks_only_the_latest_ready_inbox \
+      refresh_code_matches_sealed_inbox_only_after_reader_verification \
+      qr::refresh::tests::refresh_checks_identity_mode_lifetime_and_format \
+      qr::refresh::tests::refresh_code_requires_click_and_expires \
+      tests::reader::refresh_code_is_transient_and_never_grants_access \
       services::bridge::tests::bridge_check_messages_bind_route_mode_exit_and_signed_read_age; do
     grep -Fxq "test $check ... ok" "$work/tests.log"
   done

@@ -274,6 +274,7 @@ mod tests {
                             anyhow::ensure!(label != "error", "test error");
                             Ok(Inbox {
                                 alerts: None,
+                                refresh_code: serde_json::Value::Null,
                                 lock_hint: None,
                                 file_lock: serde_json::Value::Null,
                                 selected_file_lock: serde_json::Value::Null,

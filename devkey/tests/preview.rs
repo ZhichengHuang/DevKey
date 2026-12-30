@@ -2169,6 +2169,63 @@ fn cli_stop_requires_a_clear_journal_even_after_a_clean_response() {
 }
 
 #[test]
+fn refresh_code_matches_sealed_inbox_only_after_reader_verification() {
+    use std::os::unix::net::UnixStream;
+    lock_fixture(|home, mac, reader, approver, post, inbox, sock| {
+        let send = |v: Value| {
+            let mut peer = BufReader::new(UnixStream::connect(sock).unwrap());
+            writeln!(peer.get_mut(), "{v}").unwrap();
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let read = || send(json!({"kind":"refresh-check"}))["result"].clone();
+        let initial = read();
+        assert_eq!(initial["remainingMillis"], 0);
+        assert_eq!(initial["preview"], true);
+        assert_eq!(
+            initial["pairing"],
+            String::from_utf8(home.command().arg("pairing").output().unwrap().stdout)
+                .unwrap()
+                .trim()
+        );
+        let request = |key| {
+            let nonce = format!("{}:{}", now(), random());
+            signed(
+                key,
+                "inbox",
+                &nonce,
+                &format!("devkey.inbox.v1\n{mac}\n{nonce}"),
+            )
+        };
+        post(&request(approver), 403);
+        assert_eq!(read(), initial);
+        let valid = request(reader);
+        let sealed = post(&valid, 200);
+        let code = &sealed["refreshCode"];
+        assert!(devkey_protocol::pairing::valid_refresh_code(
+            code.as_str().unwrap()
+        ));
+        assert_eq!(&read()["refreshCode"], code);
+        post(&valid, 403);
+        assert!(
+            send(json!({"kind":"refresh-check","preview":false}))
+                .get("error")
+                .is_some()
+        );
+        for kind in ["status", "bridge-check"] {
+            let state = send(json!({"kind":kind}));
+            assert!(state["result"].is_object() && state["result"].get("refreshCode").is_none());
+        }
+        assert_eq!(&read()["refreshCode"], code);
+        let next = inbox();
+        assert_ne!(&next["refreshCode"], code);
+        assert_eq!(next["refreshCode"], read()["refreshCode"]);
+        assert_eq!(next["grants"], json!([]));
+    });
+}
+
+#[test]
 fn lock_hint_only_reaches_signed_inbox_while_local_publisher_is_connected() {
     lock_fixture(|_home, mac, _reader, approver, post, inbox, sock| {
         use std::os::unix::net::UnixStream;

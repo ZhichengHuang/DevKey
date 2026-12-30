@@ -6,6 +6,15 @@ use sha2::{Digest, Sha256};
 pub const SCHEME: &str = "devkey-pair";
 const PREFIX: &str = "devkey-pair://mac/v1/";
 
+/// Visual correlation only. Never a credential or a request check code.
+pub fn valid_refresh_code(code: &str) -> bool {
+    code.len() == 14
+        && code.bytes().enumerate().all(|(i, b)| match i {
+            4 | 9 => b == b'-',
+            _ => b.is_ascii_digit() || (b'A'..=b'F').contains(&b),
+        })
+}
+
 /// Map an actual configured service name to its wire mode. "system"
 /// itself is a mode label, never a valid network or launchd target.
 pub fn system_service(service: &str) -> Option<bool> {

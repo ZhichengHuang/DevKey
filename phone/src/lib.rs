@@ -253,6 +253,8 @@ impl ScreenLockHint {
 
 #[derive(Deserialize)]
 struct Inbox {
+    #[serde(default, rename = "refreshCode")]
+    refresh_code: serde_json::Value,
     #[serde(default, rename = "screenLockHint")]
     lock_hint: Option<ScreenLockHint>,
     #[serde(default, rename = "defaultFileLock")]
@@ -559,6 +561,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let history = confirmation::History::new(status, busy, book);
     let waiting = wait::Wait::new(status);
     // Transient advice only, independent of every approval and lookup.
+    let refresh = signal(None::<(String, nsh_core::time::Instant)>);
     let desktop = signal(None::<(String, nsh_core::time::Instant)>);
     effect(move || {
         if lifecycle() != nsh_core::platform::Lifecycle::Active
@@ -569,9 +572,17 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             || waiting.running()
         {
             desktop.set(None);
+            refresh.set(None);
         }
     });
     set_interval(std::time::Duration::from_secs(1), move || {
+        if refresh.with(|value| {
+            value
+                .as_ref()
+                .is_some_and(|(_, end)| nsh_core::time::now() >= *end)
+        }) {
+            refresh.set(None);
+        }
         if desktop
             .get()
             .is_some_and(|(_, end)| nsh_core::time::now() >= end)
@@ -631,6 +642,11 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
             }
         },
     );
+    effect(move || {
+        if help_open.get() || history.browsing() || scan.reviewing() || scan.finding() {
+            refresh.set(None);
+        }
+    });
     let managing = move || {
         settings.get()
             && !adding.get()
@@ -653,6 +669,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         }
     });
     let reset = move || {
+        refresh.set(None);
         overview.clear();
         scan.clear();
         history.leave();
@@ -770,6 +787,18 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
         adding.set(false);
         settings.set(false);
         if !waiting.running() && lifecycle() == nsh_core::platform::Lifecycle::Active {
+            refresh.set(
+                inbox
+                    .refresh_code
+                    .as_str()
+                    .filter(|code| devkey_protocol::pairing::valid_refresh_code(code))
+                    .map(|code| {
+                        (
+                            format!("本次刷新码 · {code}"),
+                            nsh_core::time::now() + std::time::Duration::from_secs(30),
+                        )
+                    }),
+            );
             desktop.set(inbox.desktop_label().map(|label| {
                 (
                     label,
@@ -1643,6 +1672,20 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                                     && (!settings.get() || adding.get())
                             },
                             move || action("刷新申请", "inbox"),
+                        ))
+                        .child(when(
+                            move || refresh.with(Option::is_some),
+                            move || {
+                                view()
+                                    .gap_1()
+                                    .child(text(move || {
+                                        refresh.get().map(|(label, _)| label).unwrap_or_default()
+                                    }))
+                                    .child(
+                                        text("仅供在 Mac 配对二维码下对照连接。")
+                                            .text_color(move || theme().muted_foreground),
+                                    )
+                            },
                         ))
                         .child(when(
                             move || can_find() && scan.find.with(Option::is_none),
