@@ -1,5 +1,5 @@
-//! Local desktop/helper contract. The 15-minute wire format stays unchanged.
-//! One hour needs an explicit request and matching acknowledgement.
+//! Local desktop/helper contract. Existing formats stay unchanged.
+//! A combined build window explicitly requests and acknowledges screen-only alerts.
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ impl Window {
         }
     }
 
-    fn tag(self, mut message: Value) -> Value {
+    fn tag(self, alert: bool, mut message: Value) -> Value {
         if self == Self::Hour {
             message["durationSeconds"] = json!(self.limit().as_secs());
         }
@@ -38,6 +38,10 @@ impl Window {
         }
         if self == Self::Selected {
             message["selectedFile"] = json!(true);
+        }
+        // Changing only the kind on a quiet window cannot enable alerts.
+        if alert && self.file_field().is_some() {
+            message["screenOnlyAlert"] = json!(true);
         }
         message
     }
@@ -48,10 +52,13 @@ impl Window {
         } else {
             "begin-lock-hint"
         };
-        self.tag(json!({"kind":kind,"service":service,"phoneId":phone}))
+        self.tag(
+            alert,
+            json!({"kind":kind,"service":service,"phoneId":phone}),
+        )
     }
 
-    pub(crate) fn ack(self) -> Value {
-        self.tag(json!({"accepted":true}))
+    pub(crate) fn ack(self, alert: bool) -> Value {
+        self.tag(alert, json!({"accepted":true}))
     }
 }

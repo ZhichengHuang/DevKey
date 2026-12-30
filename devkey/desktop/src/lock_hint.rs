@@ -71,9 +71,6 @@ fn publish(
     mut file_locked: impl FnMut() -> Option<bool>,
 ) -> Option<()> {
     let clock = target.clock;
-    if clock.window.file_field().is_some() && target.alert {
-        return None;
-    }
     let active = || matches!(stop.try_recv(), Err(TryRecvError::Empty)) && clock.left().is_some();
     if !active() {
         return None;
@@ -93,7 +90,7 @@ fn publish(
     accepted(
         &mut peer,
         clock.window.begin(service, &target.phone, target.alert),
-        clock.window.ack(),
+        clock.window.ack(target.alert),
     )?;
     let mut first = true;
     while active() {
@@ -256,13 +253,16 @@ impl Control {
                                 " · 含所选钥匙串锁定状态"
                             } else if self.mode.get() == Window::Build {
                                 " · 含默认文件钥匙串锁定状态"
-                            } else if self.alert.get() {
+                            } else {
+                                ""
+                            };
+                            let reminder = if self.alert.get() {
                                 " · 提醒需在 iPhone 单独开启"
                             } else {
                                 ""
                             };
                             format!(
-                                "正在向配对手机共享锁屏提示 · 剩余 {:02}:{:02}{prompt}",
+                                "正在向配对手机共享锁屏提示 · 剩余 {:02}:{:02}{prompt}{reminder}",
                                 left / 60,
                                 left % 60
                             )
@@ -310,7 +310,7 @@ impl Control {
                 self.state.set(State::Lost);
             }
         };
-        let select_file = move || {
+        let select_file = move |alert: bool| {
             let id = phone.get();
             let mode = system.get();
             if busy.get() || self.active() || id.is_empty() {
@@ -322,8 +322,12 @@ impl Control {
                 let dialog = OpenDialog::files()
                     .multiple(false)
                     .filter(FileFilter::new("文件钥匙串", ["keychain-db"]))
-                    .title("选择打包使用的 .keychain-db 文件。仅向配对手机共享锁屏和该文件的锁定状态 15 分钟。")
-                    .button_label("确认共享状态");
+                    .title(if alert {
+                        "共享锁屏和所选钥匙串状态 15 分钟，允许手机登记一次锁屏提醒。仅锁屏可触发。"
+                    } else {
+                        "选择打包使用的 .keychain-db 文件。仅向配对手机共享锁屏和该文件的锁定状态 15 分钟。"
+                    })
+                    .button_label(if alert {"共享并允许锁屏提醒"} else {"确认共享状态"});
                 let picked = pick_paths(dialog).await;
                 busy.set(false);
                 if self.state.get() != State::Choosing {
@@ -337,7 +341,7 @@ impl Control {
                     Ok(None) => self.state.set(State::Cancelled),
                     Ok(Some(paths)) if paths.len() == 1 => {
                         if let Some(file) = Selected::pin(&paths[0]) {
-                            start(Window::Selected, false, Some(file));
+                            start(Window::Selected, alert, Some(file));
                         } else {
                             self.state.set(State::InvalidFile);
                         }
@@ -355,7 +359,17 @@ impl Control {
                 .on_press(move || start(window, alert, None))
                 .child(text(title))
         };
+        let selected = move |alert, title: &'static str| {
+            button()
+                .p_2()
+                .bg(move || theme().secondary)
+                .rounded(px(9.))
+                .disabled(move || busy.get())
+                .on_press(move || select_file(alert))
+                .child(text(title))
+        };
         let enable = move || {
+            let extra = signal(false);
             view()
                 .gap_2()
                 .child(
@@ -370,11 +384,17 @@ impl Control {
                 )
                 .child(choice(Window::Quarter, true, "共享 15 分钟并允许一次提醒"))
                 .child(choice(Window::Hour, true, "共享 1 小时并允许一次提醒"))
-                .child(text("打包排查可共享默认或手动选择的文件钥匙串是否锁定。只读状态，不读取条目，不发推送。请自行核对打包命令实际使用的文件。").text_color(move || theme().muted_foreground))
+                .child(text("打包排查可共享默认或手动选择的文件钥匙串是否锁定。只读状态，不读取条目。以下两项不发推送。请自行核对打包命令实际使用的文件。").text_color(move || theme().muted_foreground))
                 .child(choice(Window::Build, false, "共享锁屏与默认钥匙串状态 15 分钟"))
+                .child(selected(false, "选择签名钥匙串并共享状态 15 分钟"))
                 .child(button().p_2().bg(move || theme().secondary).rounded(px(9.))
-                    .disabled(move || busy.get()).on_press(select_file)
-                    .child(text("选择签名钥匙串并共享状态 15 分钟")))
+                    .disabled(move || busy.get()).on_press(move || extra.set(!extra.get()))
+                    .child(text(move || if extra.get() {"收起打包提醒选项"} else {"打包时也需要锁屏提醒"})))
+                .child(when(move || extra.get(), move || view().gap_2()
+                    .child(text("仅共享 15 分钟。请在 iPhone 单独开启一次锁屏提醒。仅钥匙串锁定不会触发推送，通知不含文件信息。"))
+                    .child(choice(Window::Build, true, "共享默认钥匙串状态并允许一次锁屏提醒"))
+                    .child(selected(true, "选择签名钥匙串并允许一次锁屏提醒"))
+                ))
         };
         let message = move || match self.state.get() {
             State::Choosing => "请在系统对话框中核对本次打包使用的文件。",
@@ -550,7 +570,12 @@ mod tests {
                     serde_json::from_str::<Value>(&line).unwrap(),
                     Window::Hour.begin("system", "A", true)
                 );
-                writeln!(peer.get_mut(), "{}", json!({"result":Window::Hour.ack()})).unwrap();
+                writeln!(
+                    peer.get_mut(),
+                    "{}",
+                    json!({"result":Window::Hour.ack(true)})
+                )
+                .unwrap();
             }
             assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
             assert_eq!(worker.join().unwrap(), cancel_at);
@@ -564,9 +589,12 @@ mod tests {
             (Window::Build, "defaultFile", "defaultFileLocked"),
             (Window::Selected, "selectedFile", "selectedFileLocked"),
         ] {
-            for case in [
-                "old", "other", "relock", "switch", "missing", "cancel", "paired",
-            ] {
+            for (case, alert) in [false, true].into_iter().flat_map(|alert| {
+                [
+                    "old", "other", "mismatch", "relock", "switch", "missing", "cancel", "paired",
+                ]
+                .map(|case| (case, alert))
+            }) {
                 let (a, b) = UnixStream::pair().unwrap();
                 let (stop, receiver) = mpsc::channel();
                 let (ready, rx) = mpsc::channel();
@@ -585,7 +613,7 @@ mod tests {
                             clock: Countdown::new(mode),
                             system: true,
                             phone: "A".into(),
-                            alert: false,
+                            alert,
                         },
                         || samples.next(),
                         ready,
@@ -607,20 +635,25 @@ mod tests {
                     .unwrap();
                 let mut line = String::new();
                 peer.read_line(&mut line).unwrap();
-                assert_eq!(
-                    serde_json::from_str::<Value>(&line).unwrap(),
-                    json!({"kind":"begin-lock-hint","phoneId":"A","service":"system",(tag):true})
-                );
+                let mut expected =
+                    json!({"kind":"begin-lock-hint","phoneId":"A","service":"system",(tag):true});
+                if alert {
+                    expected["kind"] = json!("begin-lock-hint-alert");
+                    expected["screenOnlyAlert"] = json!(true);
+                }
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
                 let ack = if case == "old" {
-                    Window::Quarter.ack()
+                    Window::Quarter.ack(alert)
                 } else if case == "other" {
                     if mode == Window::Build {
-                        Window::Selected.ack()
+                        Window::Selected.ack(alert)
                     } else {
-                        Window::Build.ack()
+                        Window::Build.ack(alert)
                     }
+                } else if case == "mismatch" {
+                    mode.ack(!alert)
                 } else {
-                    mode.ack()
+                    mode.ack(alert)
                 };
                 writeln!(peer.get_mut(), "{}", json!({"result":ack})).unwrap();
                 if case == "paired" {
@@ -635,7 +668,7 @@ mod tests {
                 assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
                 assert_eq!(
                     worker.join().unwrap(),
-                    usize::from(!matches!(case, "old" | "other"))
+                    usize::from(!matches!(case, "old" | "other" | "mismatch"))
                 );
                 assert_eq!(rx.into_iter().count(), usize::from(case == "paired"));
             }
@@ -660,6 +693,47 @@ mod tests {
                     .on_press(move || control.state.set(State::Sharing(899)))
                     .child(text("active")),
             )
+            .child(
+                button()
+                    .on_press(move || {
+                        control.alert.set(true);
+                        control.state.set(State::Sharing(899));
+                    })
+                    .child(text("reminder")),
+            )
+    }
+
+    #[test]
+    fn build_reminder_choices_require_a_phone_and_explicit_selection() {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                Fixture,
+            >()))
+            .unwrap();
+        let more = "打包时也需要锁屏提醒";
+        let selected = "选择签名钥匙串并允许一次锁屏提醒";
+        let default = "共享默认钥匙串状态并允许一次锁屏提醒";
+        app.wait_for("pair").unwrap();
+        assert!(!app.shows(more) && !app.shows(default) && !app.shows(selected));
+        app.press("pair").unwrap();
+        app.wait_for(more).unwrap();
+        assert!(!app.shows(default) && !app.shows(selected));
+        app.press(more).unwrap();
+        app.wait_for(selected).unwrap();
+        app.on_pick_paths(vec![]).unwrap();
+        app.press(selected).unwrap();
+        app.wait_for("已取消或连接已变更，未共享所选文件状态。")
+            .unwrap();
+        assert!(!app.shows("停止共享锁屏提示"));
+        app.press(default).unwrap();
+        app.wait_for("打包排查已到期或中断。请检查默认文件钥匙串、登录会话、服务版本和手机指纹。")
+            .unwrap();
+        app.press("reminder").unwrap();
+        app.wait_for("正在向配对手机共享锁屏提示 · 剩余 14:59 · 含默认文件钥匙串锁定状态 · 提醒需在 iPhone 单独开启").unwrap();
+        assert!(!app.shows(more) && !app.shows(default) && !app.shows(selected));
+        app.press("停止共享锁屏提示").unwrap();
+        app.wait_for(more).unwrap();
+        assert!(!app.shows(default) && !app.shows("停止共享锁屏提示"));
     }
 
     #[test]

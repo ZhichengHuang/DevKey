@@ -58,7 +58,7 @@ helper="$HOME/Applications/DevKey.app/Contents/Helpers/devkey"
 适合在离开前安排一次短时间的打包或远程 UI 测试。仅需手动查看时，使用[普通锁屏共享](remote-desktop.md#在-iphone-查看目标-mac-的锁屏提示)即可，无需推送权限。开启审批提醒也不会自动开启锁屏提醒。
 
 1. 在实际运行测试的 Mac 上更新 DevKey、授权服务和提醒发送程序，在 iPhone 上安装同版本的推送签名包。按上文启动发送程序，在手机对应连接中开启审批提醒。请在锁屏前完成下列步骤。
-2. 在目标 Mac 的「接入设置」点「核对手机」，核实服务模式和手机指纹，选择「共享 15 分钟并允许一次提醒」或「共享 1 小时并允许一次提醒」。若已经开启普通共享，先停止再重新选择。保持应用和发送程序运行。
+2. 在目标 Mac 的「接入设置」点「核对手机」，核实服务模式和手机指纹，选择「共享 15 分钟并允许一次提醒」或「共享 1 小时并允许一次提醒」。若打包时还想在手机查看默认或所选钥匙串状态，改用[打包提醒选项](remote-desktop.md#打包时同时查看钥匙串状态和接收锁屏提醒)，时限 15 分钟。若已开启普通共享，先停止再重新选择。保持应用和发送程序运行。
 3. 在 iPhone 选择该 Mac，打开「连接设置 → 审批提醒」，点「本次共享锁屏时提醒一次」，完成生物识别。若结果未确认，点「查询提醒状态」。显示尚未发送表示服务仍在等待，其他状态无法证明是否送达。请检查版本、共享时限、当前桌面和审批提醒登记。
 4. 收到「有新提示。请打开 DevKey 并刷新。」后，手动刷新或汇总各台申请。若 Mac 报告锁屏，先暂停自动输入和截图，再通过[屏幕共享连接原桌面](remote-desktop.md#连接并解锁)，亲自完成 macOS 认证。打包签名还需单独核对钥匙串。通知本身不能解锁、批准、恢复测试或判断哪台机器需要处理。
 5. 要取消本次共享和未领取的提醒，在 Mac 点「停止共享锁屏提示」。若还要停用全部推送，在手机上点「关闭此 Mac 的提醒」。关闭或重新登记后，原有锁屏提醒授权失效。要再次接收，请在 Mac 重新开始一次共享并在手机重新确认。发送程序已领取的通知仍可能到达。
@@ -84,6 +84,7 @@ helper="$HOME/Applications/DevKey.app/Contents/Helpers/devkey"
 | 默认签名、环境不符、通知权限拒绝、取消生物识别 | 默认包不含推送权限。选择错误环境时打包失败。拒绝或取消首次登记后无推送，仍能手动刷新 |
 | 手机锁屏，用蜂窝网络接收申请 | 分别记录发送端受理、手机显示、点击打开、手动刷新及最终授权。锁屏没有敏感内容，点击不执行申请 |
 | Mac 锁屏，一次提醒 | 在普通共享、仅 Mac 允许、双端均确认三种情况下分别手动锁屏。只有第三种可领取通用提醒。同一窗口内再次锁屏不应重复领取，逐项记录 Apple 受理、手机实际显示、刷新结果、本人恢复原会话的情况 |
+| 打包时同时共享文件状态 | 在隔离账户用独立空测试钥匙串。双端确认后只锁文件，刷新应见文件锁定且无锁屏提醒。再单独锁屏并保持数秒，核对通用提醒、手动刷新和断开共享。重新共享后未再次确认时不应收到新提醒 |
 | 关闭或换登记 | 锁屏前分别停止共享、关闭提醒、重新登记、切换账户和等待共享到期。核实旧授权不会触发新领取，并复测普通审批提醒 |
 | 同时发起两项、修改一项理由 | 允许合并提醒。刷新后逐项核对，旧理由的签名无效，截止时间不变 |
 | Mac 或手机断网、超时后恢复 | 没有提醒也不自动批准，过期后不能执行。可重新提交并手动查询 |
@@ -99,9 +100,9 @@ helper="$HOME/Applications/DevKey.app/Contents/Helpers/devkey"
 ```sh
 cargo test --locked --manifest-path devkey/Cargo.toml --test manager alerts::
 cargo test --locked --manifest-path devkey/Cargo.toml --test preview sender_
-cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey --test preview -- lock_notice lock_hint
+cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey --test preview -- lock_notice lock_hint build_alert
 cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib lock_hint
-cargo test --locked --manifest-path phone/Cargo.toml --lib lock_notice
+cargo test --locked --manifest-path phone/Cargo.toml --lib -- lock_notice build_alert
 cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib reminders::
 cargo test --locked --manifest-path devkey/desktop/Cargo.toml --lib tests::window
 cargo test --locked --manifest-path devkey/Cargo.toml --bin devkey notify::tests

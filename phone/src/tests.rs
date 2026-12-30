@@ -1058,6 +1058,65 @@ pub(super) mod reader {
     }
 
     #[test]
+    fn build_alert_keeps_file_status_in_manual_inbox_and_requires_separate_consent() -> Result<()> {
+        let window = random();
+        let episode = random();
+        let file = random();
+        let (server, route) = mock_mac_with_sensors(
+            MAC,
+            7,
+            None,
+            Duration::ZERO,
+            (0, Duration::ZERO),
+            move |_| {
+                (
+                    (Some("absent"), json!({"window":window,"episode":episode})),
+                    json!({"selectedFileLock":"L","fileLockEpisode":file}),
+                )
+            },
+        )?;
+        let (mut app, network) = start_screen(
+            nsh_engine::Root::of::<WaitingApp>(),
+            [("POST https://watch.example.org/devkey/v2".into(), route)],
+        )?;
+        let sender = devkey::alerts::Sender {
+            instance: random(),
+            topic: "test.example.devkey".into(),
+            environment: "development".into(),
+        };
+        assert!(
+            server
+                .lock()
+                .unwrap()
+                .0
+                .poll_reminder(sender, now(), false, true, None)?
+                .is_null()
+        );
+        app.press("连接设置").unwrap();
+        app.wait_for("锁屏提醒仅在本次共享期间有效。只锁定钥匙串不会触发提醒。Apple 会收到通用通知和发送时间。").unwrap();
+        app.press("开启提醒 · 最长 8 小时").unwrap();
+        app.wait_for("已登记此 Mac 的提醒，最长 8 小时。收到后请手动刷新申请。")
+            .unwrap();
+        let before = network.requests().len();
+        app.press("查询提醒状态").unwrap();
+        app.wait_for("已登记提醒，实际送达取决于 Apple 和设备设置。")
+            .unwrap();
+        assert_eq!(network.requests().len(), before + 1);
+        app.press("本次共享锁屏时提醒一次").unwrap();
+        app.wait_for("已开启本次共享的锁屏提醒，最多一次。收到后请手动刷新。")
+            .unwrap();
+        assert_eq!(network.requests().len(), before + 3);
+        assert!(!app.screen().texts().join("").contains("所选钥匙串已锁定"));
+        app.press("收起").unwrap();
+        app.wait_for("刷新申请").unwrap();
+        app.press("刷新申请").unwrap();
+        app.wait_for("上次读取时未见锁屏信号。请核对原桌面，暂勿自动恢复测试。\n所选钥匙串已锁定。请本人核对打包命令使用的文件。").unwrap();
+        assert_eq!(network.requests().len(), before + 4);
+        assert_eq!(server.lock().unwrap().0.snapshot()["grants"], json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn lock_notice_requires_active_enrollment_and_separate_phone_consent() -> Result<()> {
         let (server, route) = mock_mac_with_hint(
             MAC,

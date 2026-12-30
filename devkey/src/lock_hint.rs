@@ -94,10 +94,7 @@ impl Publisher {
                 Window::Selected,
             ]
             .into_iter()
-            .find(|window| {
-                (!alert || window.file_field().is_none())
-                    && req == &window.begin(mode, phone, alert)
-            }) else {
+            .find(|window| req == &window.begin(mode, phone, alert)) else {
                 anyhow::bail!("cannot start lock hint")
             };
             self.0 = Some(Session {
@@ -116,7 +113,7 @@ impl Publisher {
                 last: at,
                 hint: None,
             });
-            return Ok(window.ack());
+            return Ok(window.ack(alert));
         } else {
             let Some(s) = self.0.as_mut().filter(|s| s.owner == owner) else {
                 anyhow::bail!("no lock hint session")
@@ -247,7 +244,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selected_file_window_rejects_default_samples_paths_alerts_and_long_sessions() {
+    fn quiet_selected_file_rejects_default_samples_paths_alerts_and_long_sessions() {
         let state = json!({"phoneId":"A","service":"preview","phoneRevoked":false,"stopped":false,"recoveryRequired":false,
             "alerts":{"until":1,"nonce":"reg"}});
         let at = Duration::from_secs;
@@ -300,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts() {
+    fn quiet_build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts() {
         let state = json!({"phoneId":"A","service":"network-only","phoneRevoked":false,"stopped":false,"recoveryRequired":false,
             "alerts":{"until":1,"nonce":"reg"}});
         let at = Duration::from_secs;
@@ -354,6 +351,107 @@ mod tests {
         let mut end = state.clone();
         p.attach(&mut end, at(900), true);
         assert_eq!(end, state);
+    }
+
+    #[test]
+    fn build_alert_only_tracks_screen_after_both_opt_ins_and_expires_with_file() {
+        let state = json!({"phoneId":"A","service":"network-only","phoneRevoked":false,"stopped":false,"recoveryRequired":false,
+            "alerts":{"until":1,"nonce":"reg"}});
+        let at = Duration::from_secs;
+        for (mode, source, other, field) in [
+            (
+                Window::Build,
+                "defaultFile",
+                "selectedFile",
+                "defaultFileLock",
+            ),
+            (
+                Window::Selected,
+                "selectedFile",
+                "defaultFile",
+                "selectedFileLock",
+            ),
+        ] {
+            let mut p = Publisher::default();
+            let begin = mode.begin("system", "A", true);
+            assert_eq!(
+                begin,
+                json!({"kind":"begin-lock-hint-alert","service":"system","phoneId":"A",(source):true,"screenOnlyAlert":true})
+            );
+            for (key, value) in [
+                ("durationSeconds", json!(3600)),
+                ("phoneId", json!("B")),
+                ("service", json!("preview")),
+                ("kind", json!("begin-lock-hint")),
+                ("screenOnlyAlert", json!(false)),
+                (other, json!(true)),
+                ("onFileLock", json!(true)),
+                ("path", json!("PRIVATE")),
+            ] {
+                let mut bad = begin.clone();
+                bad[key] = value;
+                assert!(p.accept("a", &bad, &state, at(0)).is_err());
+            }
+            let sample = |screen, file| json!({"kind":"lock-hint","locked":screen,(mode.file_field().unwrap()):file});
+            assert_eq!(
+                p.accept("a", &begin, &state, at(0)).unwrap(),
+                json!({"accepted":true,(source):true,"screenOnlyAlert":true})
+            );
+            assert!(p.arm(at(0), |_| unreachable!()).is_err());
+            assert!(
+                p.accept(
+                    "a",
+                    &json!({"kind":"lock-hint","locked":false}),
+                    &state,
+                    at(0)
+                )
+                .is_err()
+            );
+            assert!(p.accept("b", &sample(false, false), &state, at(0)).is_err());
+            for t in [0, 2] {
+                p.accept("a", &sample(true, true), &state, at(t)).unwrap();
+                assert!(p.eligible(at(t)).is_none());
+            }
+            assert!(p.arm(at(2), |_| unreachable!()).is_err());
+            p.accept("a", &sample(false, false), &state, at(4)).unwrap();
+            let mut first = state.clone();
+            p.attach(&mut first, at(4), true);
+            let challenge = first["lockAlertChallenge"].as_str().unwrap();
+            p.arm(at(4), |value| {
+                assert_eq!(value, challenge);
+                Ok("reg".into())
+            })
+            .unwrap();
+            for t in [6, 8] {
+                p.accept("a", &sample(false, true), &state, at(t)).unwrap();
+                assert!(p.eligible(at(t)).is_none());
+            }
+            let mut file = state.clone();
+            p.attach(&mut file, at(8), true);
+            assert_eq!(file["lockAlertArmed"], true);
+            assert_eq!(file[field], "L");
+            assert_eq!(first["screenLockContinuity"], file["screenLockContinuity"]);
+            assert_ne!(first["fileLockEpisode"], file["fileLockEpisode"]);
+            p.accept("a", &sample(true, true), &state, at(10)).unwrap();
+            assert!(p.eligible(at(10)).is_none());
+            p.accept("a", &sample(true, false), &state, at(12)).unwrap();
+            assert_eq!(p.eligible(at(12)), Some("reg"));
+            p.spend();
+            assert!(p.arm(at(12), |_| unreachable!()).is_err());
+            for t in (14..900).step_by(2) {
+                p.accept("a", &sample(true, false), &state, at(t)).unwrap();
+                assert!(p.eligible(at(t)).is_none());
+            }
+            let mut last = state.clone();
+            p.attach(&mut last, at(899), true);
+            assert_eq!(last[field], "U");
+            assert!(
+                last.get("lockAlertArmed").is_none() && last.get("lockAlertChallenge").is_none()
+            );
+            let mut end = state.clone();
+            p.attach(&mut end, at(900), true);
+            assert_eq!(end, state);
+        }
     }
 
     #[test]

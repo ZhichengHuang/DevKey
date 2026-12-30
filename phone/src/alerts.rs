@@ -69,7 +69,7 @@ async fn exchange(site: Site, book: Book, action: Action) -> Result<&'static str
             }
             let Some(challenge) = inbox.lock_alert_challenge else {
                 return Ok(
-                    "请在 Mac 核对手机后选择「共享 15 分钟并允许一次提醒」。每次共享最多提醒一次。",
+                    "请在 Mac 核对手机，选择允许提醒的共享。打包时可展开「打包时也需要锁屏提醒」。每次共享最多提醒一次。",
                 );
             };
             if inbox.lock_hint != Some(crate::ScreenLockHint::NoLockSignal) {
@@ -187,7 +187,7 @@ pub(super) fn panel(
         .child(text("仅限自己的 Mac。开启会将 Apple 设备令牌加密发给此 Mac，由它向 Apple 发送通用提醒。通知不能批准操作。").text_color(move||theme().muted_foreground))
         .child(control("查询提醒状态",Action::Check))
         .child(control("开启提醒 · 最长 8 小时",Action::Enable))
-        .child(text("锁屏提醒仅在本次共享期间有效。Apple 会收到通用通知和发送时间。").text_color(move||theme().muted_foreground))
+        .child(text("锁屏提醒仅在本次共享期间有效。只锁定钥匙串不会触发提醒。Apple 会收到通用通知和发送时间。").text_color(move||theme().muted_foreground))
         .child(control("本次共享锁屏时提醒一次",Action::LockOnce))
         .child(control("关闭此 Mac 的提醒",Action::Disable))
 }

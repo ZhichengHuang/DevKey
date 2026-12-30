@@ -2340,22 +2340,107 @@ fn lock_fixture(
     test(&home, mac, &reader, &approver, &post, &inbox, &sock);
 }
 
+fn lock_peer(sock: &std::path::Path) -> impl FnMut(Value) -> Value + use<> {
+    use std::os::unix::net::UnixStream;
+    let mut peer = BufReader::new(UnixStream::connect(sock).unwrap());
+    move |v: Value| {
+        writeln!(peer.get_mut(), "{v}").unwrap();
+        let mut line = String::new();
+        peer.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert!(reply.get("result").is_some());
+        reply["result"].clone()
+    }
+}
+
+#[test]
+fn build_alert_delivery_contains_no_file_fields_and_requires_a_screen_lock() {
+    use devkey_protocol::alerts::{ACTION, LOCK_ACTION, Offer};
+    lock_fixture(|home, mac, reader, approver, post, inbox, sock| {
+        let mut sender = lock_peer(sock);
+        let peer =
+            json!({"instance":random(),"topic":"org.example.test","environment":"development"});
+        let mut poll =
+            || sender(json!({"kind":"reminder-desktop","noticeVersion":1,"sender":peer}));
+        assert_eq!(poll()["enrolled"], false);
+        let offer: Offer = serde_json::from_value(inbox()["alerts"].clone()).unwrap();
+        let token = "fe".repeat(32);
+        let id = format!("{}:{token}", now());
+        post(
+            &signed(approver, ACTION, &id, &offer.message(mac, &id).unwrap()),
+            200,
+        );
+        let state = inbox();
+        let mut share = lock_peer(sock);
+        assert_eq!(
+            share(
+                json!({"kind":"begin-lock-hint-alert","phoneId":state["phoneId"],
+            "service":"preview","selectedFile":true,"screenOnlyAlert":true})
+            ),
+            json!({"accepted":true,"selectedFile":true,"screenOnlyAlert":true})
+        );
+        let mut sample = |screen, file| {
+            assert_eq!(
+                share(json!({"kind":"lock-hint","locked":screen,"selectedFileLocked":file})),
+                json!({"accepted":true})
+            );
+        };
+        sample(false, false);
+        let first = inbox();
+        let offer: Offer = serde_json::from_value(first["alerts"].clone()).unwrap();
+        let id = format!(
+            "{}:{}",
+            now(),
+            first["lockAlertChallenge"].as_str().unwrap()
+        );
+        let message = offer.lock_message(mac, &id).unwrap();
+        post(&signed(reader, LOCK_ACTION, &id, &message), 403);
+        let arm = signed(approver, LOCK_ACTION, &id, &message);
+        assert_eq!(post(&arm, 200)["armed"], true);
+        sample(false, true);
+        sleep(Duration::from_millis(2050));
+        sample(false, true);
+        assert!(poll()["delivery"].is_null());
+        let file_only = inbox();
+        assert_eq!(file_only["screenLockHint"], "absent");
+        assert_eq!(file_only["selectedFileLock"], "L");
+        assert_eq!(file_only["lockAlertArmed"], true);
+        sample(true, true);
+        assert!(poll()["delivery"].is_null());
+        sleep(Duration::from_millis(2050));
+        sample(true, false);
+        let notice = poll();
+        assert!(notice["delivery"]["until"].as_u64().is_some());
+        assert_eq!(
+            notice,
+            json!({"enrolled":true,"delivery":{
+            "token":token,"notice":true,"until":notice["delivery"]["until"]}})
+        );
+        post(&arm, 403);
+        let after = inbox();
+        assert_eq!(after["selectedFileLock"], "U");
+        assert_eq!(after["screenLockHint"], "locked");
+        assert_eq!(after["grants"], state["grants"]);
+        assert!(after.get("lockAlertArmed").is_none() && after.get("lockAlertChallenge").is_none());
+        assert!(poll()["delivery"].is_null());
+        let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
+        for private in [
+            &token[..],
+            "screenOnlyAlert",
+            "selectedFile",
+            "fileLockEpisode",
+            "lock-hint",
+        ] {
+            assert!(!audit.contains(private));
+        }
+    });
+}
+
 #[test]
 fn lock_notice_requires_both_opt_ins_and_is_spent_before_delivery() {
     use devkey_protocol::alerts::{ACTION, LOCK_ACTION, Offer};
-    use std::os::unix::net::UnixStream;
     lock_fixture(|home, mac, reader, approver, post, inbox, sock| {
-        let session = || {
-            let mut peer = BufReader::new(UnixStream::connect(sock).unwrap());
-            move |v: Value| {
-                writeln!(peer.get_mut(), "{v}").unwrap();
-                let mut line = String::new();
-                peer.read_line(&mut line).unwrap();
-                let reply: Value = serde_json::from_str(&line).unwrap();
-                assert!(reply.get("result").is_some());
-                reply["result"].clone()
-            }
-        };
+        let session = || lock_peer(sock);
         let mut poll = session();
         let sender =
             json!({"instance":random(),"topic":"org.example.test","environment":"development"});

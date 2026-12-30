@@ -1382,10 +1382,10 @@ PYTHON
       build_hint::tests::build_probe_requires_same_private_default_before_and_after_each_read \
       build_hint::tests::selected_file_requires_a_single_private_database_and_stops_on_replacement \
       lock_hint::tests::selected_file_picker_requires_pairing_and_forgets_cancelled_or_rejected_paths \
-      lock_hint::tests::selected_file_window_rejects_default_samples_paths_alerts_and_long_sessions \
+      lock_hint::tests::quiet_selected_file_rejects_default_samples_paths_alerts_and_long_sessions \
       tests::reader::overview::screens::selected_file_is_distinct_from_default_and_stale_or_mixed_labels_are_hidden \
       lock_hint::tests::build_hint_needs_exact_consent_and_discards_partial_samples \
-      lock_hint::tests::build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts \
+      lock_hint::tests::quiet_build_hint_never_extends_or_mixes_with_ordinary_sharing_or_alerts \
       lock_hint::tests::file_locks_are_independent_of_desktop_locks_and_do_not_outlive_sharing \
       tests::reader::overview::screens::paired_recheck_separates_file_and_screen_episodes_per_machine \
       tests::reader::overview::screens::file_watch_tracks_short_locks_and_forgets_them_on_handoff \
@@ -1396,6 +1396,10 @@ PYTHON
       lock_hint::tests::hour_requires_exact_ack_before_publishing_and_cannot_restart_on_clock_changes \
       lock_hint::tests::stop_during_sampling_discards_handshake_or_pending_lock_bit \
       lock_hint::tests::lock_notice_requires_fresh_baseline_and_continuous_samples \
+      lock_hint::tests::build_alert_only_tracks_screen_after_both_opt_ins_and_expires_with_file \
+      lock_hint::tests::build_reminder_choices_require_a_phone_and_explicit_selection \
+      build_alert_delivery_contains_no_file_fields_and_requires_a_screen_lock \
+      tests::reader::build_alert_keeps_file_status_in_manual_inbox_and_requires_separate_consent \
       lock_notice_requires_both_opt_ins_and_is_spent_before_delivery \
       alerts::lock_notice_yields_to_grants_and_cannot_follow_a_new_registration \
       notify::tests::http2_alert_has_no_identifiers_or_approval_action_in_payload \
