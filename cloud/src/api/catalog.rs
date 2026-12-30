@@ -109,9 +109,26 @@ pub(super) async fn handle(
 ) -> Result<Response> {
     let mode = env.var("GRANT_STATE").ok().map(|v| v.to_string());
     let trust = env.var("GRANT_WAG").ok().map(|v| v.to_string());
+    let team = mode.as_deref() == Some("catalog-team-test");
+    let pin = env.var("GRANT_TEAM").ok().map(|v| v.to_string());
+    if team != pin.is_some()
+        || (team
+            && (!matches!(path, REQUEST | NEXT | DECIDE | STATUS | WATCH | PICKUP)
+                || [
+                    "GRANT_ENROLLMENT",
+                    "GRANT_WINDOWS",
+                    "GRANT_INVITERS",
+                    "GRANT_CLIENT_MANAGERS",
+                    "REVIEW_STATE",
+                ]
+                .iter()
+                .any(|name| env.var(name).is_ok())))
+    {
+        return Response::error("Not found", 404);
+    }
     let exchange = mode.as_deref() == Some("catalog-oauth-test");
     let policy = match (mode.as_deref(), trust.as_deref()) {
-        (Some("catalog-test"), None) => None,
+        (Some("catalog-test" | "catalog-team-test"), None) => None,
         (Some("catalog-wag-test" | "catalog-oauth-test"), Some(s))
             if !s.is_empty()
                 && s.len() <= 4096
@@ -195,6 +212,17 @@ pub(super) async fn handle(
         return Response::error("Issuer unavailable", 503);
     }
     let resource = target.resource(origin);
+    if pin.as_ref().is_some_and(|v| v != &resource) {
+        return Response::error("Issuer unavailable", 503);
+    }
+    // All three writes bind ?1=account, ?2=device and ?4=resource.
+    // Check membership inside the statement that grants authority, in
+    // the same D1 serialization order as the roster deletion trigger.
+    let access = if team {
+        "AND EXISTS(SELECT 1 FROM catalog_team WHERE resource=?4 AND owner=?1 AND scope IN ('owner',?2))"
+    } else {
+        ""
+    };
     let body = Zeroizing::new(req.bytes().await?);
     if body.len() != size {
         return denied();
@@ -320,17 +348,17 @@ pub(super) async fn handle(
                 }
                 (proof.claim, proof.public_key, 0)
             };
-            let added=db.prepare(
+            let added=db.prepare(format!(
                 "INSERT INTO catalog_grants(owner,device,ticket,resource,issued,expires,state)
                  SELECT d.owner,d.device,?3,?4,?5,?5+180,'pending'
                  FROM devices d JOIN accounts a ON a.id=d.owner
                  WHERE d.owner=?1 AND d.device=?2 AND d.public_key=?6 AND d.revoked=0 AND a.disabled=0
                  AND a.public_key<>d.public_key AND unixepoch() BETWEEN ?5 AND ?5+30
-                 AND (?7=0 OR unixepoch()<?7)
+                 AND (?7=0 OR unixepoch()<?7) {access}
                  ON CONFLICT(owner,device) DO UPDATE SET ticket=excluded.ticket,resource=excluded.resource,
                     issued=excluded.issued,expires=excluded.expires,state='pending',approval_session=NULL,approved_until=NULL
                  WHERE catalog_grants.expires<=unixepoch() RETURNING ticket"
-            ).bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),
+            )).bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),
                 resource.as_str().into(),(c.issued as f64).into(),public_key.as_str().into(),(deadline as f64).into()])?
               .first::<String>(Some("ticket")).await?;
             if added.as_ref() != Some(&c.ticket) {
@@ -396,16 +424,16 @@ pub(super) async fn handle(
                 return denied();
             }
             let state = if d.approve { "approved" } else { "denied" };
-            let saved=db.prepare(
+            let saved=db.prepare(format!(
                 "UPDATE catalog_grants SET state=?6,approval_session=?7,
                     approved_until=MIN(expires,unixepoch()+60,(SELECT expires FROM sessions WHERE session_hash=?7))
                  WHERE owner=?1 AND device=?2 AND ticket=?3 AND resource=?4 AND issued=?5
-                 AND state='pending' AND issued<=unixepoch() AND expires>unixepoch()
+                 AND state='pending' {access} AND issued<=unixepoch() AND expires>unixepoch()
                  AND EXISTS(SELECT 1 FROM devices d JOIN accounts a ON a.id=d.owner JOIN sessions s ON s.owner=d.owner
                     WHERE d.owner=?1 AND d.device=?2 AND d.revoked=0 AND a.public_key=?8 AND a.disabled=0
                     AND s.session_hash=?7 AND s.revoked=0 AND s.issued<=unixepoch() AND s.expires>unixepoch())
                  RETURNING ticket"
-            ).bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),resource.as_str().into(),
+            )).bind(&[c.owner.as_str().into(),c.device.as_str().into(),c.ticket.as_str().into(),resource.as_str().into(),
                 (c.issued as f64).into(),state.into(),hash.as_str().into(),public.as_str().into()])?
                 .first::<String>(Some("ticket")).await?;
             if saved.as_ref() != Some(&c.ticket) {
@@ -450,15 +478,15 @@ pub(super) async fn handle(
                 return denied();
             }
             // Only the sole winner of this transition may mint the token.
-            let Some(until)=db.prepare(
+            let Some(until)=db.prepare(format!(
                 "UPDATE catalog_grants SET state='collected'
-                 WHERE owner=?1 AND device=?2 AND ticket=?3 AND resource=?4 AND issued=?5 AND state='approved'
+                 WHERE owner=?1 AND device=?2 AND ticket=?3 AND resource=?4 AND issued=?5 AND state='approved' {access}
                  AND issued<=unixepoch() AND expires>unixepoch() AND approved_until>unixepoch()
                  AND EXISTS(SELECT 1 FROM devices d JOIN accounts a ON a.id=d.owner JOIN sessions s ON s.owner=d.owner
                    WHERE d.owner=?1 AND d.device=?2 AND d.revoked=0 AND a.disabled=0 AND s.revoked=0
                    AND s.session_hash=catalog_grants.approval_session AND s.issued<=unixepoch() AND s.expires>unixepoch())
                  RETURNING approved_until"
-            ).bind(&args)?.first::<u64>(Some("approved_until")).await? else{return denied()};
+            )).bind(&args)?.first::<u64>(Some("approved_until")).await? else{return denied()};
             let Some(token) = grants::token(origin, c, &key, timestamp(), until) else {
                 return denied();
             };

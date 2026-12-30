@@ -97,6 +97,8 @@ async function run(scenario,windowRead=false){
   const audience="https://"+target.gateway+"/"+provider+(provider==="fish"?"/model":gemini?"/v1beta/models":provider==="ark"?"/api/v3/models":"/v1/models");
   const resource=hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,target.issuer].join("\0"));
   const timed=scenario==="window",mobile=scenario==="phone-invite", inviting=timed||mobile||scenario==="invite";
+  const team=scenario==="team";
+  let roster;
   const clients=scenario==="clients";
   let windowTest,observedAt;
   const recovering=scenario.startsWith("recover-");
@@ -113,6 +115,7 @@ async function run(scenario,windowRead=false){
   const envelope=JSON.stringify({doc,sig:b64(sign(null,Buffer.from("shipkey-pools:v1."+doc),signer.privateKey))});
   const account=worker(accounts,{AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:target.gateway,
     ...wag?.bindings,
+    ...(team?{GRANT_STATE:"catalog-team-test",GRANT_TEAM:resource}:{}),
     ...(recovering?{GRANT_WATCH:"catalog-test"}:{}),
     ...(clients?{GRANT_CLIENT_MANAGERS:owner,REVIEW_CLIENT_MANAGERS:owner,
       REVIEW_STATE:"paid-once-scoped",REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,
@@ -258,6 +261,7 @@ async function run(scenario,windowRead=false){
             assert.equal((await db.prepare("SELECT revoked FROM sessions WHERE session_hash=?").bind(session_hash).first()).revoked,1);
             assert.equal((await phonePost("logout",{},false,other)).signed_out,true);
           }
+          if(team)await roster.retire(enrollment.device);
           if(scenario==="ticket"){
             const sql=deviceSql("retire",gid);
             const row=await db.prepare(sql).first();
@@ -307,6 +311,7 @@ async function run(scenario,windowRead=false){
           }else if(live){
             const row=await db.prepare(deviceSql("enroll")).first();
             assert.equal(row.device,enrollment.device);
+            if(team)await roster.assign(enrollment.device);
           }else await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(owner,claim.device,public_key).run();
         }
         if(wag&&path==="collect")await wag.beforeCollect(receive,db,body);
@@ -419,6 +424,7 @@ async function run(scenario,windowRead=false){
     const login=signature(["devkey.session.v1",site,"enroll",pub,session_hash,timestamp].join("\n"));
     const user=await phonePost("session",{timestamp,session_hash,enroll:true,public_key:pub,signature:login},true);
     assert.equal(user.account_id,owner);
+    if(team)roster=await require("./team.cjs")({cli,db,site,target,owner,resource,receive,secret,b64,hash});
     if(clients)return await require("./phone-clients.cjs")({
       textResource:hash(["devkey.cloud.catalog.test.v1",site,audience,target.environment,signer.publicKey.export({format:"jwk"}).x].join("\0")),
       ui,db,site,owner,resource,otherSession,receive,secret,session_id,b64,hash,signature
@@ -456,7 +462,7 @@ async function run(scenario,windowRead=false){
     }
     const child=spawn("cargo",["test","--manifest-path",resolve(__dirname,"Cargo.toml"),"--offline","--locked",
       "grant_client_with_packaged_workers","--","--ignored","--nocapture"],{
-      env:{...process.env,DEVKEY_GRANT_TEST_CASE:mobile?"invite":scenario,DEVKEY_WINDOW_MCP:windowRead?"yes":"no",DEVKEY_WINDOW_REPEAT:repeat?"yes":"no",DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
+      env:{...process.env,DEVKEY_GRANT_TEST_CASE:team?"ticket":mobile?"invite":scenario,DEVKEY_WINDOW_MCP:windowRead?"yes":"no",DEVKEY_WINDOW_REPEAT:repeat?"yes":"no",DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
         DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:repeat?310000:100000});
     if(invitation)child.stdin.end(invitation.code);
     let output="";
@@ -501,6 +507,7 @@ async function run(scenario,windowRead=false){
       assert(output.includes("Verified pinned probe before and after device revocation."));
       console.log("Verified pinned client before and after revocation: "+scenario);
     }
+    if(team)console.log("Verified scoped team removal before approval, before collection and at live gateway use.");
     if(live) console.log("Verified Native Shell and Rust live grant case: "+scenario);
     else console.log("Verified Rust client, matching phone code, pending poll, signed decision and exactly one isolated gateway read.");
   }finally{server.close();await runtime.dispose()}
@@ -508,7 +515,7 @@ async function run(scenario,windowRead=false){
 if(repeat||mode==="--window"){
   run("window").then(()=>repeat?undefined:run("window",true)).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--enrollment"){
-  run("clients").then(()=>run("invite")).then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
+  run("team").then(()=>run("clients")).then(()=>run("invite")).then(()=>run("phone-invite")).catch(e=>{console.error(e);process.exitCode=1});
 }else if(mode==="--reviewed"){
   require("./reviewed.cjs")({recoverReceipt,accounts,edge,worker,issuer,limit,owner,site,b64,hash,pub,signature,ui,cli,compile})
     .catch(e=>{console.error(e);process.exitCode=1});

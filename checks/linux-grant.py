@@ -49,6 +49,7 @@ def package(source, binary, revision, versions):
              "LICENSE": (source/"LICENSE").read_bytes(),
              "GRANT.md": (source/"deploy/grant/README.md").read_bytes(),
              "REVIEWED.md": (source/"deploy/grant/REVIEWED.md").read_bytes(),
+             "TEAM.md": (source/"deploy/grant/TEAM.md").read_bytes(),
              "README.md": (source/"docs/linux-grant.md").read_bytes(),
              "BUILD.json": json.dumps(versions, indent=2, sort_keys=True).encode()+b"\n"}
     files["SHA256SUMS"] = sums(files)
@@ -139,7 +140,7 @@ with tempfile.TemporaryDirectory(prefix="devkey-publish-") as tmp:
     unpacked = work/"unpacked"
     unpacked.mkdir()
     with zipfile.ZipFile(io.BytesIO(first)) as archive:
-        assert archive.testzip() is None and len(set(archive.namelist())) == len(archive.namelist()) == 8
+        assert archive.testzip() is None and len(set(archive.namelist())) == len(archive.namelist()) == 9
         for member in archive.infolist():
             assert Path(member.filename).name == member.filename
             path = unpacked/member.filename

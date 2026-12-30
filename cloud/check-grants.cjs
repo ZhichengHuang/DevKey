@@ -160,6 +160,21 @@ async function run(){
       assert.equal(reply.headers.get("cache-control"),"no-store");
     }
   }finally{await closed.dispose()}
+  const team={GRANT_STATE:"catalog-team-test",GRANT_TEAM:resource};
+  for(const conflict of [{GRANT_TEAM:resource},{GRANT_STATE:team.GRANT_STATE},
+      {...team,GRANT_ENROLLMENT:"invite-test"},{...team,GRANT_WAG:"{}"},{...team,REVIEW_STATE:"paid-once-scoped"},
+      {...team,GRANT_TEAM:b64(randomBytes(32))}]){
+    const local=new Miniflare(options(root,{...bindings,...conflict},opts));
+    try{
+      for(const path of ["grants/request","streams/request"]){
+        const res=await local.dispatchFetch(site+"/v1/"+path,{method:"POST",body:"{}",
+          headers:{"content-type":"application/json","cf-connecting-ip":"192.0.2.7"}});
+        const mismatch=conflict.GRANT_TEAM&&conflict.GRANT_TEAM!==resource;
+        assert.equal(res.status,mismatch&&path==="grants/request"?503:404);
+        await res.text();
+      }
+    }finally{await local.dispose()}
+  }
   const legacy=new Miniflare(options(root,bindings,opts));
   try{
     const reply=await legacy.dispatchFetch(site+"/v1/grants/watch",{method:"POST",body:"{}"});

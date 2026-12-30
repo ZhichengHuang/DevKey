@@ -29,10 +29,11 @@ async fn route(mut req: Request, env: Env) -> Result<Response> {
     let path = req.path();
     if path.starts_with("/v1/streams/") {
         if env.var("GRANT_WAG").is_ok()
+            || env.var("GRANT_TEAM").is_ok()
             || env.var("GRANT_STATE").is_ok_and(|v| {
                 matches!(
                     v.to_string().as_str(),
-                    "catalog-wag-test" | "catalog-oauth-test"
+                    "catalog-wag-test" | "catalog-oauth-test" | "catalog-team-test"
                 )
             })
         {

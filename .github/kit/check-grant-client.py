@@ -275,6 +275,25 @@ with tempfile.TemporaryDirectory() as scratch:
     db.execute("UPDATE accounts SET disabled=0")
     assert db.execute(sql).fetchall() == [(device,)]
     ticket = base64.urlsafe_b64encode(b"t"*32).decode().rstrip("=")
+    db.executescript(run("team-schema"))
+    team = json.loads(run("inspect", data=profile))["resource"]
+    role = (team, owner, "member", device)
+    for op in ["team-add", "team-remove", "team-check"]:
+        for bad in [(owner, owner, "owner"), (team, device, "owner"), (team, owner, "owner", device),
+                    (team, owner, "member"), (team, owner, "member", "owner"), (team, owner, "member", "' OR 1--")]:
+            run(op, *bad, data=profile, fail=True)
+    assert db.execute(run("team-add", *role, data=profile)).fetchall() == [(team, owner, device)]
+    assert db.execute(run("team-check", *role, data=profile)).fetchone() == (1,)
+    assert db.execute(run("team-check", team, owner, "owner", data=profile)).fetchone() == (0,)
+    for invalid in ["UPDATE catalog_team SET scope='owner'", run("team-add", team, owner, "owner", data=profile),
+                    run("team-add", team, owner, "member", ticket, data=profile)]:
+        try:
+            db.execute(invalid)
+        except sqlite3.IntegrityError:
+            continue
+        raise AssertionError("unsafe roster change")
+    assert db.execute(run("team-remove", *role, data=profile)).fetchall() == [(team, owner, device)]
+    assert db.execute(run("team-check", *role, data=profile)).fetchone() == (0,)
     db.executescript(Path("cloud/review-schema.sql").read_text())
     for model, n in (("org/example", "32"), ("model", "0"), ("model", "65")):
         run("inspect-text", model, n, data=profile, fail=True)

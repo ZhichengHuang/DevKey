@@ -2,6 +2,8 @@
 
 一个站点、一个隔离测试网关、一个环境和一个服务商。DevKey 的 Rust 客户端签名申请，iPhone 登录本站后人工核对和签名，账号 Worker 在客户端领取时签发短期 sk1。网关持有服务商密钥，客户端仅输出第一页模型 ID。**此功能默认关闭，仍在开发预览阶段**。它不会批准 macOS 管理操作，也无法签发部署、文本生成或付费池权限。服务商仍可能计费。请用独立的测试用户、站点和密钥。
 
+在[团队只读环境](TEAM.md)可按账号和设备分配访问权，要求实时检查，仍需本人逐次审批。
+
 计费文本使用[独立的一次性计费审批](REVIEWED.md)，需要单独开通。本文的 inspect 和 read 只处理模型列表。
 
 ## 选择服务商
@@ -51,6 +53,7 @@ node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR"
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --live
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --recovery
 node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --window
+node deploy/grant/check.cjs "$ACCOUNTS_DIR" "$EDGE_DIR" --enrollment
 ```
 
 第一项覆盖 123 次请求，含同账号不同会话隔离、撤回与领取竞争、拒绝、换设备、停用、退出、并发领取和网关撤销。第二项通过仅测试编译启用的回环适配器运行 Rust 客户端，核对手机显示码并模拟签名，验证等待、领取和一次读取。第三项把同一份网关程序分开用作公网网关与私有状态服务，用真实的本地 workerd Service Binding 接通两个实例，并将状态服务指向账号 Worker 的本地 D1。Native Shell 无窗口测试取得实际申请，核对界面上的核对码、用户、客户端、公钥及目标，二次确认后将测试签名交给账号服务。手机界面的网络和成功回执仍由测试夹具模拟，脚本另行检查 D1 和真实 Worker 应答。覆盖手机在领取前撤回且上游调用为零、管理员单笔撤销、签名拒绝、退出、撤销客户端、停用、从另一会话定向撤销、服务商处理期间退出。复测使用开发测试密钥，切勿在部署中登记这些密钥。正式客户端只用 HTTPS，禁用代理和重定向。以上测试不覆盖公网 TLS、真机生物识别或线上传播延迟。

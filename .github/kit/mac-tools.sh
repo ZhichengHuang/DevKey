@@ -29,7 +29,7 @@ cargo build --locked --manifest-path deploy/tunnel/Cargo.toml --target-dir "$RUN
 cp deploy/admin/README.md "$stage/ACCOUNTS.md"
 cargo build --locked --manifest-path deploy/admin/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
 cargo build --locked --offline --manifest-path deploy/Cargo.toml --target-dir "$RUNNER_TEMP/cli"
-cp deploy/grant/REVIEWED.md "$stage/"
+cp deploy/grant/{REVIEWED,TEAM}.md "$stage/"
 cp deploy/grant/README.md "$stage/GRANT.md"
 cp deploy/review/README.md "$stage/REVIEW.md"
 cp deploy/review/{OIDC.md,devkey-export.yml.example} "$stage/"
@@ -141,7 +141,7 @@ for tool in "${tools[@]}"; do
 done
 (
   cd "$stage"
-  files=("${tools[@]}" LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GATEWAY.md GRANT.md REVIEWED.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
+  files=("${tools[@]}" LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GATEWAY.md GRANT.md REVIEWED.md TEAM.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
   shasum -a 256 "${files[@]}" > SHA256SUMS
   zip -q -X "$out/DevKey-Tools.zip" SHA256SUMS "${files[@]}"
 )
