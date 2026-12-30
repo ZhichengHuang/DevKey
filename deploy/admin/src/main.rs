@@ -97,6 +97,12 @@ fn confirm(action: Action, id: &Id, target: &Accounts, before: &Status) -> Resul
         id.as_str(),
         action.effect()
     );
+    if action == Action::Disable {
+        eprintln!(
+            "{}\nAll sessions, including new logins, will be revoked. Client registrations remain.",
+            before.account_summary()?
+        );
+    }
     if action == Action::LogoutAll {
         eprintln!(
             "Active sessions at preflight: {}. Count must still match, individual sessions may change.",
@@ -315,8 +321,18 @@ fn run(args: &[OsString]) -> Result<()> {
         println!("{}", expected.verify(&target.host, &id, &row)?);
         return Ok(());
     }
-    let status = || Status::parse(&read(&id.status_sql())?);
-    let before = status()?;
+    let status = |after: bool| match action {
+        Action::Disable | Action::LogoutAll => {
+            let expected = if after && action == Action::Disable {
+                account::Expected::Disabled
+            } else {
+                account::Expected::Enabled
+            };
+            expected.checked(&target.host, &id, &read(&account::query(&id))?)
+        }
+        _ => Status::parse(&read(&id.status_sql())?),
+    };
+    let before = status(false)?;
     if action == Action::Status {
         println!("{}", before.describe());
         return Ok(());
@@ -336,13 +352,18 @@ fn run(args: &[OsString]) -> Result<()> {
         row(&data)
     }
     .map_err(|_| UNCERTAIN)?;
-    let after = status().map_err(|_| UNCERTAIN)?;
+    let after = status(true).map_err(|_| UNCERTAIN)?;
     action.verify(&before, &receipt, &after)?;
     if action == Action::LogoutAll {
         println!(
             "logout-all verified. revoked_sessions={} {}",
             before.active(),
             after.describe()
+        );
+    } else if action == Action::Disable {
+        println!(
+            "disable verified. {}",
+            after.account_summary().map_err(|_| UNCERTAIN)?
         );
     } else {
         println!("{} verified. {}", action.name(), after.describe());

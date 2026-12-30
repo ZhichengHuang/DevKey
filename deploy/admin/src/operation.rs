@@ -52,6 +52,7 @@ impl Id {
 
 #[derive(Debug, PartialEq)]
 pub struct Status {
+    pub(super) enrollment: Option<crate::account::Enrollment>,
     disabled: i64,
     approval: Option<Window>,
     active: u64,
@@ -67,6 +68,7 @@ impl Status {
         let start = row["approval_start"].as_u64().ok_or(FAILED)?;
         let expires = row["approval"].as_u64().ok_or(FAILED)?;
         let s = Self {
+            enrollment: None,
             disabled: row["disabled"].as_i64().ok_or(FAILED)?,
             approval: if start == 0 && expires == 0 {
                 None
@@ -165,6 +167,12 @@ impl Action {
         }
     }
     pub fn sql(self, id: &Id, before: &Status) -> Result<String> {
+        // For existing users bind the conditional write to exactly the
+        // site-verified base64 public key. Never interpolate an unchecked row.
+        let key = match self {
+            Self::LogoutAll | Self::Disable => before.checked_key(id)?,
+            _ => "",
+        };
         let id = id.as_str();
         let (start, old) = before.approval.map_or((0, 0), |w| (w.start, w.expires));
         // Use the server clock at both ends. A stale interactive prompt
@@ -199,7 +207,7 @@ impl Action {
             Self::LogoutAll if before.disabled == 0 && before.active > 0 => format!(
                 "UPDATE sessions SET revoked=1
                  WHERE owner='{id}' AND revoked=0 AND expires>unixepoch() AND {time}
-                 AND EXISTS(SELECT 1 FROM accounts WHERE id='{id}' AND disabled=0)
+                 AND EXISTS(SELECT 1 FROM accounts WHERE id='{id}' AND disabled=0 AND public_key='{key}')
                  AND (SELECT COUNT(*) FROM sessions AS live
                       WHERE live.owner='{id}' AND live.revoked=0 AND live.expires>unixepoch())={}
                  RETURNING revoked AS result",
@@ -212,7 +220,7 @@ impl Action {
             }
             Self::Disable if before.disabled == 0 => format!(
                 "UPDATE accounts SET disabled=1
-                 WHERE id='{id}' AND disabled=0 AND {time}
+                 WHERE id='{id}' AND disabled=0 AND public_key='{key}' AND {time}
                  RETURNING disabled AS result"
             ),
             _ => {
@@ -247,12 +255,19 @@ impl Action {
             }
             Self::LogoutAll => {
                 before.disabled == 0
+                    && before.same_account(after)
                     && before.active > 0
                     && result == before.active
                     && after.disabled == 0
                     && after.active == 0
             }
-            Self::Disable => result == 1 && after.disabled == 1 && after.active == 0,
+            Self::Disable => {
+                before.disabled == 0
+                    && before.same_account(after)
+                    && receipt == &serde_json::json!({"result":1})
+                    && after.disabled == 1
+                    && after.active == 0
+            }
             Self::Status => false,
         };
         if matches { Ok(()) } else { Err(UNCERTAIN) }

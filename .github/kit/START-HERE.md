@@ -552,6 +552,8 @@ Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的�
 
 同一站点集中邀请 1 至 32 人时，按 source/deploy/admin/README.md 的「批量批准和撤回首次注册」先运行 plan-approve-list，再在 120 秒内确认 approve-list。撤回未用批准需另做 plan-cancel-list。
 
+需要停用已注册用户时，请按 source/deploy/admin/README.md 的「停用账号并核对撤销结果」核实站点公钥与账号 ID。停用后应见 unrevoked_sessions=0。若只要求重新登录，可选 logout-all。两种操作均不撤销 Mac 配对。
+
 退役云开发机前，可按 source/deploy/admin/README.md 的「按账号核对和撤销云端客户端」先只读比对登记清单，再按需撤销原账号下的一台设备。撤销覆盖该登记的全部路由。Mac 配对需单独处理。
 
 先升级 Worker 并核对八条账号路径，再更新手机。登录后可点「查看其他会话」核对每次登录的短码。还有更多登录时，点「查看更早的会话」逐页查看，每页最多六个其他登录。切到后台后需要重新查看。单独退出或「退出其他会话」均需再次确认并保留当前登录。批量处理包括未显示的会话。若结果未确认，重新查看列表。「退出所有会话」会同时结束当前登录。

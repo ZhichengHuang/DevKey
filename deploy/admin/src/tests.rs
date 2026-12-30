@@ -1,6 +1,32 @@
 use super::*;
 use serde_json::json;
 
+const HOST: &str = "devkey-accounts.example.org";
+// P-256 base point and twice the base point. Reference IDs computed
+// independently for the exact HTTPS origin in HOST.
+const A: &str = "zE7OwLWMbZsic8vPfCpwTjpRqQLhBKwwmSEEOpaBuog";
+const B: &str = "1bGkLN95k-0L6Jeqk5za68Ln6pVOpkJtxarSLRF3DFA";
+const KA: &str =
+    "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=";
+const KB: &str =
+    "BHzyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E=";
+
+fn enrolled(id: &str, key: &str, disabled: bool, active: u64) -> Status {
+    let mut row = snapshot(i64::from(disabled), 0, active);
+    row["public_key"] = json!(key);
+    row["devices"] = json!(1);
+    row["unrevoked"] = json!(active);
+    row["inconsistent"] = json!(0);
+    let expected = if disabled {
+        account::Expected::Disabled
+    } else {
+        account::Expected::Enabled
+    };
+    expected
+        .checked(HOST, &Id::read(id.as_bytes(), false).unwrap(), &row)
+        .unwrap()
+}
+
 fn id() -> Id {
     Id::read("A".repeat(43).as_bytes(), false).unwrap()
 }
@@ -78,7 +104,7 @@ fn reject_missing_triggers_and_inconsistent_account_evidence() {
 
 #[test]
 fn operations_do_not_renew_active_approvals_or_reopen_disabled_accounts() {
-    let id = id();
+    let id = Id::read(A.as_bytes(), false).unwrap();
     let cases = [
         (snapshot(-1, 0, 0), vec![Action::Approve]),
         (
@@ -91,7 +117,11 @@ fn operations_do_not_renew_active_approvals_or_reopen_disabled_accounts() {
         (snapshot(1, 0, 0), vec![]),
     ];
     for (s, allowed) in cases {
-        let status = Status::parse(&s).unwrap();
+        let status = if s["disabled"] == -1 {
+            Status::parse(&s).unwrap()
+        } else {
+            enrolled(A, KA, s["disabled"] == 1, s["active"].as_u64().unwrap())
+        };
         for action in [
             Action::Status,
             Action::Approve,
@@ -116,10 +146,12 @@ fn operations_do_not_renew_active_approvals_or_reopen_disabled_accounts() {
 #[test]
 fn logout_all_requires_exact_revocations_and_an_enabled_empty_account() {
     let action = Action::parse("logout-all").unwrap();
-    let active = Status::parse(&snapshot(0, 0, 2)).unwrap();
-    let cleared = Status::parse(&snapshot(0, 0, 0)).unwrap();
-    let disabled = Status::parse(&snapshot(1, 0, 0)).unwrap();
-    let sql = action.sql(&id(), &active).unwrap();
+    let active = enrolled(A, KA, false, 2);
+    let cleared = enrolled(A, KA, false, 0);
+    let disabled = enrolled(A, KA, true, 0);
+    let sql = action
+        .sql(&Id::read(A.as_bytes(), false).unwrap(), &active)
+        .unwrap();
     assert!(sql.starts_with("UPDATE sessions SET revoked=1"));
     assert!(sql.contains("live.expires>unixepoch())=2"));
     assert!(sql.ends_with("RETURNING revoked AS result"));
@@ -158,11 +190,49 @@ fn logout_all_requires_exact_revocations_and_an_enabled_empty_account() {
 }
 
 #[test]
+fn enrolled_changes_require_the_same_verified_key_before_during_and_after_write() {
+    let owner = Id::read(A.as_bytes(), false).unwrap();
+    let before = enrolled(A, KA, false, 1);
+    let unchecked = Status::parse(&snapshot(0, 0, 1)).unwrap();
+    let receipt = json!({"result":1});
+    for action in [Action::Disable, Action::LogoutAll] {
+        assert!(action.sql(&owner, &unchecked).is_err());
+        assert!(action.sql(&id(), &before).is_err());
+        let sql = action.sql(&owner, &before).unwrap();
+        assert!(sql.contains(&format!("public_key='{KA}'")));
+        let disabled = action == Action::Disable;
+        let correct = enrolled(A, KA, disabled, 0);
+        let wrong = enrolled(B, KB, disabled, 0);
+        assert!(action.verify(&before, &receipt, &correct).is_ok());
+        assert!(action.verify(&before, &receipt, &wrong).is_err());
+        assert!(action.verify(&unchecked, &receipt, &correct).is_err());
+        assert!(
+            action
+                .verify(
+                    &before,
+                    &receipt,
+                    &Status::parse(&snapshot(i64::from(disabled), 0, 0)).unwrap()
+                )
+                .is_err()
+        );
+    }
+    assert!(
+        Action::Disable
+            .verify(
+                &before,
+                &json!({"result":1,"extra":1}),
+                &enrolled(A, KA, true, 0)
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn verify_requires_matching_write_receipt_and_fresh_account_state() {
     let absent = Status::parse(&snapshot(-1, 0, 0)).unwrap();
     let pending = Status::parse(&snapshot(-1, 10900, 0)).unwrap();
-    let enabled = Status::parse(&snapshot(0, 0, 1)).unwrap();
-    let disabled = Status::parse(&snapshot(1, 0, 0)).unwrap();
+    let enabled = enrolled(A, KA, false, 1);
+    let disabled = enrolled(A, KA, true, 0);
     for (action, before, result, after) in [
         (Action::Approve, &absent, 10900, &pending),
         (Action::Cancel, &pending, 10900, &absent),
@@ -297,16 +367,6 @@ fn inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions() {
 mod roster_checks {
     use super::*;
     use crate::roster::Roster;
-    const HOST: &str = "devkey-accounts.example.org";
-    // P-256 base point and twice the base point. Reference IDs computed
-    // independently for the exact HTTPS origin in HOST.
-    const A: &str = "zE7OwLWMbZsic8vPfCpwTjpRqQLhBKwwmSEEOpaBuog";
-    const B: &str = "1bGkLN95k-0L6Jeqk5za68Ln6pVOpkJtxarSLRF3DFA";
-    const KA: &str =
-        "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=";
-    const KB: &str =
-        "BHzyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E=";
-
     #[test]
     fn single_account_requires_an_explicit_state_and_matching_site_key() {
         use account::Expected::{self, *};

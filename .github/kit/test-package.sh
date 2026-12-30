@@ -337,6 +337,7 @@ PYTHON
       tests::approval_checks::review_orders_private_list_and_counts_unlisted_windows \
       tests::approval_checks::review_rejects_wrong_site_bad_list_and_inconsistent_snapshot \
       tests::approval_checks::cancellation_matches_exact_window_account_and_deployment \
+      tests::enrolled_changes_require_the_same_verified_key_before_during_and_after_write \
       tests::logout_all_requires_exact_revocations_and_an_enabled_empty_account \
       tests::inspection_refuses_incomplete_inconsistent_or_untrusted_results \
       tests::inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions \

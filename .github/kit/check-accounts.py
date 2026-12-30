@@ -46,6 +46,9 @@ def intercept():
                 con.execute("UPDATE accounts SET disabled=1")
             if os.getenv("DEVICE_RACE") == "trigger":
                 con.execute("CREATE TRIGGER extra AFTER UPDATE ON devices BEGIN SELECT 1; END")
+        if os.getenv("SWAP_ACCOUNT_KEY") and sql.startswith(("UPDATE accounts", "UPDATE sessions")):
+            con.execute("UPDATE accounts SET public_key='private-response-canary' WHERE id=?",
+                        (os.environ["LOGIN_OWNER"],))
         if os.getenv("SWAP_TRIGGER") and sql.startswith("UPDATE accounts"):
             con.execute("DROP TRIGGER disable_sessions")
             con.execute("CREATE TRIGGER disable_sessions AFTER UPDATE ON accounts BEGIN SELECT 1; END")
@@ -57,7 +60,7 @@ def intercept():
             assert sql.endswith("RETURNING revoked AS result")
             if os.getenv("NEW_LOGIN"):
                 con.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)",
-                            ("N"*43, "A"*43))
+                            ("N"*43, os.environ["LOGIN_OWNER"]))
         if os.getenv("LATE") and sql.startswith(("INSERT", "UPDATE sessions")):
             now = con.execute("SELECT unixepoch()").fetchone()[0]
             con.create_function("unixepoch", 0, lambda: now + 121)
@@ -69,9 +72,14 @@ def intercept():
             if os.getenv("DRIFT"):
                 cfg.write_bytes(cfg.read_bytes().replace(b"28170", b"28171"))
         rows = [dict(r) for r in con.execute(sql)]
+        if os.getenv("POST_ACCOUNT_KEY") and sql.startswith("UPDATE sessions"):
+            con.execute("UPDATE accounts SET public_key='private-response-canary' WHERE id=?",
+                        (os.environ["LOGIN_OWNER"],))
+        if sql.startswith("UPDATE accounts") and os.getenv("STALE_SESSION"):
+            con.execute("INSERT INTO sessions VALUES(?,?,1,901,0)", ("Z"*43, os.environ["STALE_SESSION"]))
         if sql.startswith("UPDATE sessions") and os.getenv("POST_LOGIN"):
             con.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)",
-                        ("P"*43, "A"*43))
+                        ("P"*43, os.environ["LOGIN_OWNER"]))
     if batch == "lost":
         sys.exit("private-response-canary")
     if batch == "partial":
@@ -169,11 +177,14 @@ def check(root, directory):
     inspect("check-site", None, changed=True)
     inspect("check-restore", None, 0, 0, 0)  # Approved registration is still configured.
 
-    def run(action, expected, owner=first, mode="--local", **extra):
+    def run(action, expected, owner=None, mode="--local", **extra):
+        if owner is None:
+            owner = first
         proc = subprocess.run([bins / "devkey-accounts", action, mode, *args],
                               input=owner+"\n", text=True, capture_output=True,
                               cwd=directory, env=env | extra, timeout=15)
         assert owner not in proc.stdout + proc.stderr and "canary" not in proc.stderr
+        assert all(key not in proc.stdout + proc.stderr for key in sensitive)
         if expected is None:
             assert proc.returncode != 0 and not proc.stdout
         else:
@@ -186,7 +197,9 @@ def check(root, directory):
     assert not writes.exists()
     # Use a private pseudo-terminal and the same fake executable to
     # exercise the confirmation branch without a Cloudflare session.
-    def interactive(scenario, action="approve", options=(), owner=first, device=None):
+    def interactive(scenario, action="approve", options=(), owner=None, device=None):
+        if owner is None:
+            owner = first
         prior = writes.read_bytes() if writes.exists() else b""
         master, slave = pty.openpty()
         cfg = directory / "plan/accounts/wrangler.toml"
@@ -217,6 +230,9 @@ def check(root, directory):
                 assert prompt.index(second.encode()) < prompt.index(first.encode())
                 if scenario == "list-drift":
                     roster([first, second])
+            if action == "disable":
+                assert b"site_key=matched" in prompt and b"Client registrations remain" in prompt
+                assert key_a.encode() not in prompt
             if action == "logout-all":
                 assert b"Active sessions at preflight: 2." in prompt and b"can sign in again" in prompt
             answer = re.search(rb"Type (" + action.encode() + rb" [0-9a-f]{8}) to continue", prompt).group(1)
@@ -404,15 +420,39 @@ def check(root, directory):
     run("cancel", "approval=none", second)
     print("Verified atomic list approvals, terminal review, concurrent registration and missing receipts.")
 
+    # Use fixed public P-256 points and independently derive the account IDs.
+    import base64
+    def account_id(key):
+        raw = b"devkey.account.v1\0https://devkey-accounts.example.org\0" + base64.b64decode(key)
+        return base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+
+    key_a = "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU="
+    key_b = "BHzyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E="
+    a, b = account_id(key_a), account_id(key_b)
+    first, second = a, b
+    env["LOGIN_OWNER"] = a
+    sensitive = [a, b, key_a, key_b]
+
     with db:
         db.execute("INSERT INTO registration_approvals VALUES (?,unixepoch()-100,unixepoch()-1)", (first,))
     run("approve", "approval=pending")
     with db:
         for i, owner in enumerate((first, second)):
-            db.execute("INSERT INTO accounts VALUES(?,?,unixepoch(),0)", (owner, str(i)))
+            db.execute("INSERT INTO accounts VALUES(?,?,unixepoch(),0)", (owner, (key_a, key_b)[i]))
             db.execute("INSERT INTO sessions VALUES (?,?,unixepoch(),unixepoch()+900,0)", (str(i)*43, owner))
     run("status", "account=enabled approval=none active_sessions=1")
     run("cancel", None)
+    for action in ["logout-all", "disable"]:
+        # Simulate drift between the operator check and the conditional write.
+        run(action, None, SWAP_ACCOUNT_KEY="1")
+        assert db.execute("SELECT disabled FROM accounts WHERE id=?", (first,)).fetchone() == (0,)
+        assert db.execute("SELECT SUM(revoked) FROM sessions").fetchone() == (0,)
+        before = writes.read_bytes()
+        run(action, None)  # A mismatched key at preflight must not reach a write.
+        assert writes.read_bytes() == before
+        with db:
+            db.execute("UPDATE accounts SET public_key=? WHERE id=?", (key_a, first))
+    interactive("swapped", "disable")
     # Session management is account-scoped. Preserve replay commitments,
     # disabled flags and unrelated users even when the receipt is lost.
     with db:
@@ -451,6 +491,16 @@ def check(root, directory):
     run("status", "active_sessions=1")
     run("logout-all", "logout-all verified. revoked_sessions=1 account=enabled approval=none active_sessions=0")
     run("status", "active_sessions=1", second)
+    # Observe identity drift after a successful update. Never deliver a
+    # success receipt for this result or repeat the mutation automatically.
+    with db:
+        db.execute("INSERT INTO sessions VALUES(?,?,unixepoch(),unixepoch()+900,0)", ("H"*43, first))
+    before = writes.read_text()
+    run("logout-all", None, POST_ACCOUNT_KEY="1")
+    assert writes.read_text() == before + "attempt\n"
+    assert db.execute("SELECT revoked FROM sessions WHERE session_hash=?", ("H"*43,)).fetchone() == (1,)
+    with db:
+        db.execute("UPDATE accounts SET public_key=? WHERE id=?", (key_a, first))
     print("Verified isolated account logout, fresh login races, retained commitments and lost receipts.")
     # Start the existing disable/restore fixture with one session per owner.
     with db:
@@ -463,6 +513,17 @@ def check(root, directory):
     run("approve", None)
     run("disable", None)
     run("status", "account=enabled approval=none active_sessions=1", second)
+    # A valid disable receipt plus zero active sessions is insufficient
+    # if even one expired session still has revoked=0.
+    run("disable", None, second, STALE_SESSION=second)
+    assert db.execute("SELECT disabled FROM accounts WHERE id=?", (second,)).fetchone() == (1,)
+    with db:
+        db.execute("DELETE FROM sessions WHERE session_hash=?", ("Z"*43,))
+        db.execute("UPDATE accounts SET disabled=0 WHERE id=?", (second,))
+        db.execute("UPDATE sessions SET revoked=0 WHERE owner=?", (second,))
+    assert writes.read_text().count("attempt") == before + 2
+    before = writes.read_text().count("attempt")
+    print("Verified site-bound account writes, changed keys and an expired unrevoked session.")
     # Reuse the two test accounts after the first was disabled. Verify a
     # closed plan and keep stale session commitments during the restore.
     cfg = directory / "plan/accounts/wrangler.toml"
@@ -503,16 +564,6 @@ def check(root, directory):
     inspect("check-restore", None, 2, 1, 2)
     with db:
         db.execute("DROP TABLE catalog_windows")
-    # Use fixed public P-256 points and independently derive the account IDs.
-    import base64
-    def account_id(key):
-        raw = b"devkey.account.v1\0https://devkey-accounts.example.org\0" + base64.b64decode(key)
-        return base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
-
-    key_a = "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU="
-    key_b = "BHzyexiNA09+ilI4AwS1GsPAiWnid/IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E="
-    a, b = account_id(key_a), account_id(key_b)
-    sensitive = [a, b, key_a, key_b]
     original = "\n".join(db.iterdump())
     with db:
         db.execute("DELETE FROM sessions")
@@ -566,13 +617,13 @@ def check(root, directory):
         db.executescript(snapshot)
     run("disable", None, second, SWAP_TRIGGER="yes")
     assert db.execute("SELECT disabled FROM accounts WHERE id=?", (second,)).fetchone() == (0,)
-    assert writes.read_text().count("attempt") == before+2
+    assert writes.read_text().count("attempt") == before+1
     inspect("check-restore", None, 2, 1, 2)
     run("disable", None, second)
     with db:
         db.execute("DROP TRIGGER disable_sessions")
     run("disable", None, second)
-    assert writes.read_text().count("attempt") == before+2
+    assert writes.read_text().count("attempt") == before+1
     print("Verified read-only site and restore checks, schema drift, stale sessions and retained commitments.")
     db.close()
     print("Verified local registration, stale changes, lost responses and isolated suspension in SQLite.")

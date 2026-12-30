@@ -225,10 +225,27 @@ async function exercise(cwd, root, real) {
     await call("me",b1,200,b);
   });
   console.log("Verified account-scoped device review, pinned revocation and six signed client checks with local D1.");
-  run("accounts",["disable","--local"],a.id+"\n");
+  // Mismatched site identity must stop both actions without revoking a session.
+  await worker(async db => {
+    await db.prepare("UPDATE accounts SET public_key=? WHERE id=?").bind(user().public_key,a.id).run();
+  });
+  for (const action of ["logout-all","disable"]) {
+    run("accounts",[action,"--local"],a.id+"\n","key does not match");
+  }
+  await worker(async (db,call) => {
+    await db.prepare("UPDATE accounts SET public_key=? WHERE id=?").bind(a.public_key,a.id).run();
+    await call("me",fresh,200,a);
+    await db.prepare("INSERT INTO sessions VALUES(?,?,1,901,0)")
+      .bind(randomBytes(32).toString("base64url"),a.id).run();
+  });
+  assert.equal(run("accounts",["disable","--local"],a.id+"\n"),
+    "disable verified. account=disabled approval=none active_sessions=0 site_key=matched unrevoked_sessions=0 unrevoked_devices=1");
   check(a,"disabled",0,null,1);
   check(b,"enabled",1,null,1);
   await worker(async (db, call) => {
+    assert.equal(await db.prepare("SELECT revoked FROM sessions WHERE owner=? AND expires=901")
+      .bind(a.id).first("revoked"),1);
+    await call("me",fresh,403);
     await call("session",a.login(),403);
     await call("me",b1,200,b);
     // Deliberately break the binding in this disposable database.

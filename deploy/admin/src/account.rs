@@ -1,7 +1,42 @@
-//! A read-only check for one enrolled account. No site roster needed.
+//! Check a single account for inspection and before/after administrative changes.
 use crate::{FAILED, Id, Result, Status, USAGE};
 use serde_json::Value;
 use std::ffi::OsString;
+
+// Constructed only after matching a validated P-256 key to the verified
+// HTTPS origin and the independently supplied account ID.
+#[derive(Debug, PartialEq)]
+pub(super) struct Enrollment {
+    owner: String,
+    public_key: String,
+    sessions: u64,
+    devices: u64,
+}
+
+impl Status {
+    pub(super) fn account_summary(&self) -> Result<String> {
+        let account = self.enrollment.as_ref().ok_or(FAILED)?;
+        Ok(format!(
+            "{} site_key=matched unrevoked_sessions={} unrevoked_devices={}",
+            self.describe(),
+            account.sessions,
+            account.devices
+        ))
+    }
+
+    pub(super) fn checked_key(&self, id: &Id) -> Result<&str> {
+        self.enrollment
+            .as_ref()
+            .filter(|e| e.owner == id.as_str())
+            .map(|e| e.public_key.as_str())
+            .ok_or(FAILED)
+    }
+
+    pub(super) fn same_account(&self, other: &Self) -> bool {
+        matches!((&self.enrollment, &other.enrollment), (Some(a),Some(b))
+            if a.owner == b.owner && a.public_key == b.public_key)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Expected {
@@ -19,7 +54,14 @@ impl Expected {
     }
 
     pub fn verify(self, host: &str, id: &Id, row: &Value) -> Result<String> {
-        let status = Status::parse(row)?;
+        Ok(format!(
+            "check-account verified. {}",
+            self.checked(host, id, row)?.account_summary()?
+        ))
+    }
+
+    pub fn checked(self, host: &str, id: &Id, row: &Value) -> Result<Status> {
+        let mut status = Status::parse(row)?;
         let disabled = matches!(self, Self::Disabled);
         if row["disabled"] != i64::from(disabled) {
             return Err("Account missing or state differs from expectation. Check status.");
@@ -39,10 +81,13 @@ impl Expected {
         if row["inconsistent"] != 0 || status.active() > sessions || (disabled && sessions != 0) {
             return Err(FAILED);
         }
-        Ok(format!(
-            "check-account verified. {} site_key=matched unrevoked_sessions={sessions} unrevoked_devices={devices}",
-            status.describe()
-        ))
+        status.enrollment = Some(Enrollment {
+            owner: id.as_str().to_owned(),
+            public_key: key.to_owned(),
+            sessions,
+            devices,
+        });
+        Ok(status)
     }
 }
 
