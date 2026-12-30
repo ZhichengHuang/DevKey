@@ -170,7 +170,7 @@ fn main()->Result<()> {
     examples = tmp / "examples"
     examples.mkdir()
     (examples / "support").mkdir()
-    for filename in ["build_status.rs", "identity_wait.rs", "build_review.rs"]:
+    for filename in ["build_status.rs", "identity_wait.rs", "build_review.rs", "xcode_failure.rs"]:
         shutil.copyfile(checkout / "xtask/examples/support" / filename, examples / "support" / filename)
     # The fixture is Linux-only. Replace just the console sensor with an
     # explicit lock signal. Only the joint review cases simulate recovery.
@@ -213,6 +213,29 @@ pub(super) fn current(_: u32) -> Option<(u32, bool)> {
         check=True,
     )
     return target / "debug" / "devkey-xtask", tools
+
+
+def check_offline_log(exe, tmp):
+    # The enabled test sensors leave files on any read. Reviewing a saved
+    # log must not consult the current console or either keychain.
+    base = tmp / "chain-wait-log"
+    base.mkdir()
+    key = base / "PRIVATE_TEST_keys with spaces.keychain-db"
+    key.write_bytes(b"fixture")
+    key.chmod(0o600)
+    probe = exe.parent / "examples" / "devkey-signing-check"
+    env = dict(PATH="/usr/bin:/bin", HOME=str(base), TRIAL=str(base),
+               DEVKEY_SIGNING_KEYCHAIN=str(key), DEVKEY_IOS_IDENTITY=LABEL)
+    result = subprocess.run([probe, "explain-xcode"], cwd=base, env=env, timeout=5, capture_output=True,
+                            input=b"    /usr/bin/codesign --force --sign PRIVATE\n"
+                                  b"PRIVATE: errSecInteractionNotAllowed\n"
+                                  b"Command CodeSign failed with a nonzero exit code\n")
+    assert result.returncode == 2 and not result.stderr and b"PRIVATE" not in result.stdout
+    report = json.loads(result.stdout)
+    assert not any(report[k] for k in ("keychainChecked", "screenChecked", "signingTested", "retryAllowed"))
+    assert [f["diagnostic"] for f in report["findings"]] == ["interactionBlocked"]
+    assert list(base.iterdir()) == [key] and key.read_bytes() == b"fixture"
+    print("Verified Xcode log review without console, keychain or tool access.")
 
 
 def check_prebuild(exe, tools, tmp):
@@ -851,6 +874,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="devkey-iphone-") as directory:
         tmp = Path(directory).resolve()
         exe, tools = build(Path(__file__).resolve().parents[1], tmp)
+        check_offline_log(exe, tmp)
         check_prebuild(exe, tools, tmp)
         for case in ("ok", "unset", "compile", "swap", "cancel", "timeout", "relock", "failed"):
             check(exe, tools, tmp, "chain-wait-package-" + case, set())

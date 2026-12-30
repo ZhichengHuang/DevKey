@@ -97,6 +97,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   python3 -I .github/kit/check-signing-trial.py "$CARGO_TARGET_DIR/debug/examples/devkey-signing-trial"
   python3 -I .github/kit/check-signing-failure.py "$CARGO_TARGET_DIR/debug/examples/devkey-signing-check"
   python3 -I checks/ios-install.py | tee "$work/ios-install.log"
+  grep -Fxq 'Verified Xcode log review without console, keychain or tool access.' "$work/ios-install.log"
   grep -Fxq 'Verified 12 default-file identity waits without console access or signing.' "$work/ios-install.log"
   grep -Fxq 'Verified nine default-file CLI and MCP joint waits under simulated locks.' "$work/ios-install.log"
   grep -Fxq 'Verified nine isolated desktop and signing identity waits including delayed desktop recovery.' "$work/ios-install.log"
