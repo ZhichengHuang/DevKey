@@ -254,6 +254,13 @@ tool_timeout_sec = 315
                 assert spec["annotations"]["readOnlyHint"] is True
                 assert spec["inputSchema"]["additionalProperties"] is False
                 assert spec["inputSchema"]["required"] == ["seconds"]
+                props = spec["inputSchema"]["properties"]
+                if default_watch:
+                    assert "recheck" not in props
+                else:
+                    assert props["recheck"]["type"] == "boolean"
+                assert call(38, name, {"seconds": 19, "recheck": True})["isError"]
+                assert call(39, name, {"seconds": 22, "recheck": 1})["isError"]
                 for i, args in enumerate([{}, {"seconds": 9}, {"seconds": 301},
                                           {"seconds": 10, "path": "PRIVATE_CANARY"}], 40):
                     assert call(i, name, args)["isError"]
@@ -261,11 +268,18 @@ tool_timeout_sec = 315
                     for i, other in enumerate([reader, "get_screen_status", signing_tool,
                                                "watch_signing_keychain", "wait_for_signing_review"], 46):
                         assert call(i, other, {"seconds": 10})["isError"]
-                result = call(60, name, {"seconds": 10})
+                recheck = default_review or signing_cycle
+                result = call(60, name, {"seconds": 22, "recheck": True} if recheck else {"seconds": 10})
                 assert call(61, name, {"seconds": 10})["isError"]
                 if mac:
                     report = json.loads(result["content"][0]["text"])
                     assert report["resumeAllowed"] is report["signingTested"] is report["uiTested"] is False
+                    if recheck:
+                        assert report["recheckSeconds"] == 15 and "recheckStartedMs" in report
+                        if report["event"] == "reviewRequired":
+                            assert 2000 <= report["recheckStartedMs"] <= report["lastSample"]["elapsedMs"] - 15000
+                    else:
+                        assert "recheckSeconds" not in report
                     allowed = {"interrupted", "timeout", "keychainLocked" if default_watch else "reviewRequired"}
                     if cycle:
                         # Hosted runners must not manufacture a lock/unlock sequence.

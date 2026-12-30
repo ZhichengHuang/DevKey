@@ -294,6 +294,8 @@ env_vars = ["DEVKEY_SIGNING_KEYCHAIN"]
 tool_timeout_sec = 315
 ```
 
+若担心断开屏幕共享后再次锁定，可以使用 `./devkey-lock-check wait-signing-review 120 --recheck`，或给下方 Codex 调用加上 `"recheck":true`。[额外复查 15 秒](remote-desktop.md#断开远控时复查桌面和钥匙串)时遇到桌面或文件重锁会立即停止。
+
 > 调用 devkey_signing_review 的 wait_for_signing_review 一次，参数为 `{"seconds":120}`。只报告最终读数和待核对事项。保持暂停，不重试打包。
 
 每条连接只提供这一个只读工具，时限为 10 至 300 秒。文件在启动时选定，调用方不能提供路径、命令或密码。有效调用仅一次，取消后也不能复用。只返回最后一条记录，超时或中断标为错误。

@@ -196,6 +196,34 @@ def check_codex(path, expected):
     assert settings() == before, "observer changed default or search list"
 
 
+def check_relock_during_review(path, release):
+    before = settings()
+    env = dict(environment, DEVKEY_SIGNING_KEYCHAIN=str(path))
+    with subprocess.Popen([observer, "wait-signing-review", "25", "--recheck"], env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli:
+        first = json.loads(cli.stdout.readline())
+        assert first["recheckSeconds"] == 15 and first["recheckStartedMs"] is None
+        if first["lastSample"] is None or first["lastSample"]["screen"] != "noLockSignal":
+            cli.terminate()
+            cli.wait(timeout=5)
+            print("Skipped actual file relock during recheck because no clear console was available.")
+            return
+        assert first["event"] == "waitingForReview"
+        armed = json.loads(cli.stdout.readline())
+        assert armed["event"] == "rechecking" and armed["recheckStartedMs"] >= 2000
+        security("lock-keychain", str(path))
+        out, err = cli.communicate(timeout=15)
+        assert cli.returncode == 2 and not err and os.fsencode(path) not in out
+        last = json.loads(out)
+        assert last["event"] == "recheckFailed" and last["recheckStartedMs"] == armed["recheckStartedMs"]
+        assert last["lastSample"]["screen"] == "noLockSignal"
+        assert last["lastSample"]["signingKeychain"] == "locked"
+        assert last["signingTested"] is last["uiTested"] is last["resumeAllowed"] is False
+        release()
+    assert settings() == before
+    print("Verified an actual signing file relock during joint review on an empty macOS fixture.")
+
+
 def check_lock_during_build(path):
     # Only the test controls this disposable empty file. Neither observer
     # nor Codex is given the password, a signing identity or a command.
@@ -376,6 +404,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         check(path, "unlocked")
         check_build_hint(path, "unlocked")
         check_release(path, locked=False)
+        check_relock_during_review(path, lambda: security("unlock-keychain", "-p", password, str(path)))
         check_lock_during_build(path)
         check(path, "locked")
         check_build_hint(path, "locked")

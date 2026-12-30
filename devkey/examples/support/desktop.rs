@@ -107,11 +107,15 @@ fn tools(mode: Mode) -> Value {
                 "Observe one selected signing file and local screen lock signal once per connection. A screen lock does not imply keychain lock. lastSample is historical. No UI access, unlock, signing, or automatic resume. A timeout or missing signal proves nothing about readiness."
             }
         };
+        let mut properties = json!({"seconds":{"type":"integer","minimum":10,"maximum":300}});
+        if purpose != Purpose::FirstLock {
+            properties["recheck"] = json!({"type":"boolean","description":"With seconds >= 20, add 15 seconds of continuous sampling after two stable seconds within the same deadline. Stops on relock or uncertainty. Does not detect remote disconnect."});
+        }
         return json!({"tools":[{
             "name":name,
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},
             "description":description,
-            "inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":10,"maximum":300}},"required":["seconds"],"additionalProperties":false}
+            "inputSchema":{"type":"object","properties":properties,"required":["seconds"],"additionalProperties":false}
         }]});
     }
     if mode == Mode::Policy {
@@ -239,6 +243,20 @@ fn limit(params: &Value) -> Option<u64> {
         .then_some(seconds)
 }
 
+fn file_limit(params: &Value, purpose: Purpose) -> Option<(u64, bool)> {
+    if let Some(seconds) = limit(params) {
+        return Some((seconds, false));
+    }
+    let args = &params["arguments"];
+    let seconds = args["seconds"].as_u64()?;
+    let recheck = args["recheck"].as_bool()?;
+    let min = if recheck { 20 } else { 10 };
+    (purpose != Purpose::FirstLock
+        && (min..=300).contains(&seconds)
+        && args == &json!({"seconds":seconds,"recheck":recheck}))
+        .then_some((seconds, recheck))
+}
+
 // A locked snapshot is usable for one wait only. Keep the first stable
 // session ID private and reject switches, even between separate tool calls.
 #[derive(Default)]
@@ -266,7 +284,7 @@ impl Observer {
         let args = params.get("arguments");
         let invalid = Some(failure("工具或参数无效。"));
         if let Some((name, purpose, source)) = self.mode.file_observer() {
-            let Some(seconds) = limit(params) else {
+            let Some((seconds, recheck)) = file_limit(params, purpose) else {
                 return invalid;
             };
             if params["name"] != name || self.signing.is_none() {
@@ -275,7 +293,7 @@ impl Observer {
             if std::mem::replace(&mut self.watch_used, true) {
                 return Some(failure("本次观察已使用，请重新连接。"));
             }
-            let Some(watch) = signing_watch::Watch::start(seconds, purpose, source) else {
+            let Some(watch) = signing_watch::Watch::start(seconds, purpose, source, recheck) else {
                 return Some(failure("无法核对观察时间。"));
             };
             return self.begin(id, Condition::SigningWatch(watch), read);

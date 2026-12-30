@@ -285,7 +285,7 @@ Mac 在选择后固定路径和文件身份，读取前后复核。检测到替�
 
 #### 在本地 Codex 使用
 
-按需将下面的服务器分别添加到 Codex 配置中，替换为已核对的绝对路径。每条连接只允许调用一次，参数仅为 `{"seconds":120}` 这样的对象，范围 10 至 300 秒。连接在服务器启动时绑定默认文件。中断或超时后先手动排查。
+按需将下面的服务器分别添加到 Codex 配置中，替换为已核对的绝对路径。每条连接只允许调用一次，常规参数如 `{"seconds":120}`，范围 10 至 300 秒。默认文件复核工具还可[延长观察](#断开远控时复查桌面和钥匙串)。连接在服务器启动时绑定默认文件。中断或超时后先手动排查。
 
 ```toml
 [mcp_servers.devkey_default_watch]
@@ -325,7 +325,7 @@ tool_timeout_sec = 315
 | firstScreenLockMs | 从开始到首次明确采到锁屏的毫秒数。空值表示未采到 |
 | keychainLockedWithScreen | 是否有一次明确的锁屏读数与文件锁定同时出现。不能据此认定因果关系 |
 | keychainAtFirstReturn | 首次锁屏之后，第一次前后均未见锁屏时的文件读数。locked 表示那一刻文件仍锁着，unlocked 表示已解锁，空值表示未取得该读数 |
-| screenRelocked | 首次返回后是否再次观察到锁屏。重锁会重新计算稳定时间，不会覆盖第一次返回的文件读数 |
+| screenRelocked | 首次返回后是否再次观察到锁屏。初始稳定期重锁会重新计时，进入可选复查后重锁直接停止。均保留第一次返回的文件读数 |
 
 终端总时限 10 至 600 秒。约每半秒采样，可能遗漏短暂变化。已经锁屏时请使用原有的 wait-default-review 或 wait-signing-review，无法补采锁屏前的状态。
 
@@ -347,6 +347,28 @@ tool_timeout_sec = 315
 默认文件用 `observe_default_lock_cycle`，独立文件用 `observe_signing_lock_cycle`。例如给 Codex 的指令可以写成
 
 > 暂停自动操作。只调用一次 observe_default_lock_cycle，观察 120 秒，告诉我第一次回到桌面时默认文件是否仍锁定，期间有没有重锁。不要签名、输入密码、截图或重试。
+
+### 断开远控时复查桌面和钥匙串
+
+如果通过 iPhone 解锁后打包又卡住，可以加 `--recheck`。在实际构建用户的原会话中运行。暂停自动输入、录屏和构建重试。按实际签名位置和开始观察的时机选一条。
+
+| 开始时机 | 默认文件 | 独立签名文件 |
+| --- | --- | --- |
+| 已经锁屏或刚恢复桌面 | `./devkey-lock-check wait-default-review 120 --recheck` | `./devkey-lock-check wait-signing-review 120 --recheck` |
+| 锁屏前开始演练 | `./devkey-lock-check observe-default-cycle 120 --recheck` | `./devkey-lock-check observe-signing-cycle 120 --recheck` |
+
+独立文件要求事先设置 `DEVKEY_SIGNING_KEYCHAIN`。命令行总时限为 20 至 600 秒，覆盖等候和复查。本人完成 Mac 认证，必要时单独解锁钥匙串。桌面连续两秒未见锁屏且原文件报告已解锁后，终端显示 `rechecking`。此时可断开手机远控。程序在同一会话、同一文件上再采样至少 15 秒。
+
+**计时从进入复查开始。** 工具无法知道手机何时断开。如果要覆盖断开后的完整 15 秒，请在断开后启动上述等候命令。通过另一台 Mac 远程操作时，必须在实际运行打包的那台 Mac 上检查。采样之间可能漏掉短暂变化。
+
+- `recheckStartedMs` 是从命令开始到复查启动的毫秒数，空值表示尚未进入复查。`recheckSeconds` 是预定复查时长。
+- `recheckFailed`（退出 2）表示复查期间观察到重锁。查看 `lastSample.screen` 和 `lastSample.signingKeychain` 或 `lastSample.defaultFileKeychain`。哪项为 `locked` 就先核对哪项，两项可能同时锁定。此时程序立即停止。
+- `interrupted` 或 `baselineRequired`（退出 3）、`timeout`（退出 4）都要保持暂停。会话变化或采样中断后不能根据历史读数继续操作。
+- `reviewRequired`（退出 0）仅提示本人复核。确认原窗口、上一步结果和签名私钥访问。工具不会签名或恢复任务，`resumeAllowed` 始终为 false。
+
+本地 Codex 使用相应的 `wait_for_default_review`、`wait_for_signing_review`、`observe_default_lock_cycle` 或 `observe_signing_lock_cycle`，参数可传 `{"seconds":120,"recheck":true}`，总时限为 20 至 300 秒。每条连接仍只有一次有效调用，MCP 只返回最终报告。省略 `recheck` 沿用两秒稳定检查。单独监听文件上锁的工具不接受此选项。
+
+> 我已暂停打包。只调用一次 wait_for_signing_review，传入 `{"seconds":120,"recheck":true}`。报告是否开始复查、最终事件、屏幕和钥匙串各自的读数。不要输入密码、截图、签名或重试。
 
 ### 比较锁屏前后的签名钥匙串
 

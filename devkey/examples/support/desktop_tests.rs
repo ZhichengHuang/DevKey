@@ -965,7 +965,8 @@ fn default_file_modes_are_separate_one_shot_and_ignore_signing_requests() {
                 Ok(crate::Command::WatchFile(
                     limit,
                     purpose,
-                    Source::DefaultFile
+                    Source::DefaultFile,
+                    false
                 ))
             );
         }
@@ -1054,7 +1055,12 @@ fn cycle_only_exposes_one_source_and_consumes_a_failed_attempt() {
                     format!("observe-{family}-cycle").into(),
                     limit.to_string().into()
                 ]),
-                Ok(crate::Command::WatchFile(limit, Purpose::Cycle, source))
+                Ok(crate::Command::WatchFile(
+                    limit,
+                    Purpose::Cycle,
+                    source,
+                    false
+                ))
             );
         }
         let mut observer = Observer {
@@ -1087,5 +1093,74 @@ fn cycle_only_exposes_one_source_and_consumes_a_failed_attempt() {
                 .unwrap()["isError"],
             true
         );
+    }
+}
+
+#[test]
+fn joint_recheck_is_opt_in_and_keeps_the_original_scope() {
+    for (mode, cli) in [
+        (Mode::DefaultCycle, "observe-default-cycle"),
+        (Mode::SigningCycle, "observe-signing-cycle"),
+        (Mode::DefaultReview, "wait-default-review"),
+        (Mode::SigningReview, "wait-signing-review"),
+    ] {
+        let (name, purpose, source) = mode.file_observer().unwrap();
+        let props = &tools(mode)["tools"][0]["inputSchema"]["properties"];
+        assert_eq!(props["recheck"]["type"], "boolean");
+        for n in [20, 300, 600] {
+            assert_eq!(
+                crate::command(&[cli.into(), n.to_string().into(), "--recheck".into()]),
+                Ok(crate::Command::WatchFile(n, purpose, source, true))
+            );
+        }
+        let mut observer = Observer {
+            mode,
+            signing: Some(SigningProbe(None)),
+            ..Observer::default()
+        };
+        for args in [
+            json!({"seconds":19,"recheck":true}),
+            json!({"seconds":301,"recheck":true}),
+            json!({"seconds":20,"recheck":1}),
+            json!({"seconds":20,"recheck":true,"path":"PRIVATE"}),
+        ] {
+            let err = observer
+                .call(
+                    &json!(1),
+                    &json!({"name":name,"arguments":args}),
+                    &mut || panic!(),
+                    &mut || panic!(),
+                )
+                .unwrap();
+            assert_eq!(err["isError"], true);
+            assert!(!observer.watch_used);
+        }
+        let params = json!({"name":name,"arguments":{"seconds":20,"recheck":true}});
+        let err = observer
+            .call(&json!(2), &params, &mut || None, &mut || panic!())
+            .unwrap();
+        assert!(observer.watch_used);
+        assert_eq!(err["isError"], true);
+        assert_eq!(err["structuredContent"]["recheckSeconds"], 15);
+        assert!(err["structuredContent"]["recheckStartedMs"].is_null());
+        assert_eq!(err["structuredContent"]["event"], "interrupted");
+        assert_eq!(
+            observer
+                .call(&json!(3), &params, &mut || panic!(), &mut || panic!())
+                .unwrap()["isError"],
+            true
+        );
+    }
+    let extra = json!({"arguments":{"seconds":20,"recheck":true}});
+    assert_eq!(file_limit(&extra, Purpose::FirstLock), None);
+    for cmd in [
+        "watch-screen",
+        "watch-signing",
+        "watch-default",
+        "wait-clear",
+        "wait-signing",
+        "observe-signing",
+    ] {
+        assert!(crate::command(&[cmd.into(), "20".into(), "--recheck".into()]).is_err());
     }
 }

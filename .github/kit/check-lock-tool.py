@@ -31,6 +31,14 @@ with tempfile.TemporaryDirectory() as temp:
     assert "mcp --screen-watch" in help_text.stdout
     assert "mcp --screen-only" in help_text.stdout and "screen-status" in help_text.stdout
     assert "mcp --signing-policy" in help_text.stdout and " signing-policy " in help_text.stdout
+    assert "--recheck" in help_text.stdout
+    for mode in ["observe-signing-cycle", "observe-default-cycle", "wait-signing-review", "wait-default-review"]:
+        for invalid in [["19"], ["020"], ["601"], ["30", canary], ["30", "--recheck"]]:
+            bad=run(mode,*invalid,"--recheck")
+            assert bad.returncode==1 and not bad.stdout and "--help" in bad.stderr and canary not in bad.stderr
+        if sys.platform != "darwin":
+            denied=run(mode,"20","--recheck")
+            assert denied.returncode==1 and "Apple Silicon Mac" in denied.stderr
     for mode, flag, tool_name in [("observe-default-cycle", "--default-cycle", "observe_default_lock_cycle"),
                                   ("observe-signing-cycle", "--signing-cycle", "observe_signing_lock_cycle"),
                                   ("watch-default", "--default-watch", "watch_default_keychain"),
