@@ -318,6 +318,56 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 
 恢复目录包含 `DevKey.primary`、`DevKey.envrc` 和 `DevKey.check`。不要执行、提交或分开移动。若在准备这三份文件时中断且状态无法核实，请保留原目录，独立确认两个项目文件仍是旧版，再用新的空目录重新做计划。若发生手工编辑、文件替换、权限变化或无法确定当前状态，请先保留现场并核查独立备份。撤销只恢复两个项目文件，不改配置或外部密钥库。
 
+### 同步更新已有的 .dev.vars
+
+当项目根目录没有 Wrangler 配置，但子项目的本地 Worker 还使用根目录已有的 `.dev.vars`，可在上节的四条 `pull-update` 命令中加 `--with-dev-vars`。默认仍只更新主文件和 `.envrc`。显式选择后，现有的 `.dev.vars` 必须与主文件都完全匹配旧配置生成的引用。程序不会创建缺失的 `.dev.vars`。如果文件里还有注释、本地变量或其他值，使用[按字段合并](#补齐已有的-devvars)分别核对和恢复。
+
+| 字段或模板后的选项 | 写入顺序 | 恢复目录中除 DevKey.check 外的文件 |
+| --- | --- | --- |
+| 无 | 主文件、.envrc | DevKey.primary、DevKey.envrc |
+| `--with-dev-vars` | 主文件、.dev.vars、.envrc | DevKey.primary、DevKey.vars、DevKey.envrc |
+| `--with-dev-vars --no-envrc` | 主文件、.dev.vars。跳过 .envrc，不检查也不写入 | DevKey.primary、DevKey.vars |
+
+沿用上节的新旧配置、受信清单、暂停自动加载和独立备份要求。请核对 `.dev.vars` 的实际使用环境，文件名没有环境后缀。更换环境时不要沿用其他环境的文件。引用本身不会替 Wrangler 解析真实值。
+
+**用虚构项目验证三文件更新**。先设置经过核验的辅助程序绝对路径。以下命令仅在新的私人临时目录生成测试输入，不读取真实库。实际项目应先人工核对计划，勿复制覆盖已有配置。
+
+```sh
+helper=/Applications/DevKey.app/Contents/Helpers/devkey
+(
+  set -eu
+  umask 077
+  lab="$(mktemp -d)"
+  mkdir "$lab/project" "$lab/recovery"
+  cd "$lab/project"
+  printf '%s\n' '{"project":"demo","vault":"Before","providers":{"Sample":{"fields":["DEMO_ONE"]}}}' >shipkey.json
+  printf '%s\n' '[{"vault":"Before","provider":"Sample","project":"demo","env":"dev","field":"DEMO_ONE"}]' >old.json
+  "$helper" vault pull-set-plan dev DEMO_ONE <old.json >initial.json
+  initial=$(python3 -c 'import json; print(json.load(open("initial.json"))["sha256"])')
+  "$helper" vault pull-set dev "$initial" DEMO_ONE <old.json
+  cp .env.development.local .dev.vars
+  mv shipkey.json shipkey.previous.json
+  sed 's/Before/After/g' shipkey.previous.json >shipkey.json
+  sed 's/Before/After/g' old.json >names.json
+  set -- "$lab/recovery" DEMO_ONE --with-dev-vars
+  "$helper" vault pull-update-plan dev "$@" <names.json >plan.json
+  cat plan.json
+  pin=$(python3 -c 'import json; print(json.load(open("plan.json"))["sha256"])')
+  "$helper" vault pull-update dev "$pin" "$@" <names.json
+  "$helper" vault pull-update-status dev "$pin" "$@"
+  cmp .env.development.local .dev.vars
+  grep -q 'op://After/' .envrc
+  "$helper" vault pull-update-undo dev "$pin" "$@"
+  cmp .env.development.local .dev.vars
+  grep -q 'op://Before/' .dev.vars
+  grep -q 'op://Before/' .envrc
+)
+```
+
+- 核对 `target`、`secondary`、`tertiary`。新增模式中后两项分别是 `.dev.vars` 和 `.envrc`。跳过脚本时第三项是 null。可用 `--template FILE` 代替字段列表。原版清单需把 `--shipkey-list` 放在最后。四条命令使用完全相同的选项和恢复目录。
+- 多次交换之间可能看到不同版本。断线后先查 `pull-update-status`。`primaryUpdated` 表示只有主文件更新。三文件模式的 `devVarsUpdated` 表示主文件和 `.dev.vars` 已更新，脚本仍是旧版。只有 `complete=true` 才表示所有选定文件均已更新。可以用原摘要继续，也可以逆序撤销。
+- 恢复目录中的文件身份、顺序或内容对不上时，停止并保留现场。不要交换同内容的备份，也不要从新计划覆盖中断的工作。旧版两文件计划可以继续用原摘要和原选项核对、更新和撤销。
+
 ## 合并已有环境文件并撤销
 
 已有目标文件时可以用单独的合并命令。默认只处理当前 1Password 映射中**为空或缺失**的字段。已匹配的引用、未配置项、行内注释和 export 前缀保持原样。与 ShipKey 的明文 pull 有两处重要差异。DevKey 写入引用，默认在遇到同名明文或其他引用时拒绝整次合并。更新已知旧引用时需[显式指定字段和旧配置](#更新已有的-1password-引用)。

@@ -948,6 +948,8 @@ PYTHON
   for check in scanner_accepts_spaced_vault_and_item_titles_from_private_selection \
       pull_refresh_replaces_only_the_prior_assignment_and_binds_both_mappings \
       pull_update_resumes_or_reverses_a_verified_partial_pair \
+      pull_update_dev_vars_verifies_every_interruption_and_reverses_in_order \
+      pull_update_dev_vars_requires_an_existing_exact_companion_and_explicit_scope \
       pull_update_rejects_drift_and_never_touches_custom_files \
       pull_update_refuses_unsealed_recovery_replacement_and_reverse_order \
       pull_update_distinguishes_selected_from_changed_positions \

@@ -68,7 +68,7 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
         assert with_companion != pull
         with_envrc = pull.replace('"--no-envrc", ', '')
         assert with_envrc != pull
-        total = companions = exports = 0
+        total = companions = exports = joint = 0
         for stage in checks["STAGES"]:
             for index, marker in enumerate((None, "wrangler.toml", "wrangler.json", "wrangler.jsonc")):
                 upstream = root / f"{stage}-{index}-upstream"
@@ -136,6 +136,36 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                 assert call(paired, ["pull-update-status", *update, "--shipkey-list"], None)["complete"]
                 assert call(paired, ["pull-update-undo", *update, "--shipkey-list"], None)["restored"]
                 assert [file.read_bytes() for file in pair] == old_pair
+                if not marker:
+                    # Exercise upstream's full pull with an existing Worker
+                    # companion in its own private, synthetic project.
+                    demo = root / f"full-{stage}"
+                    demo.mkdir(mode=0o700)
+                    (demo / "shipkey.json").write_text(config)
+                    (demo / ".dev.vars").write_bytes(b"")
+                    (demo / ".dev.vars").chmod(0o600)
+                    paths.write_text("")
+                    reference(with_companion.replace(', "--no-envrc"', ''), demo, stage)
+                    assert sorted(paths.read_text().splitlines()) == sorted(locations)
+                    assert sorted((demo / target).read_text().splitlines()) == sorted((demo / ".dev.vars").read_text().splitlines())
+                    assert sorted(line for line in (demo / ".envrc").read_text().splitlines() if line.startswith("export ")) == sorted(
+                        f"export {uri.rsplit('/',1)[1]}=$(op read '{uri}')" for uri in locations)
+                    vars_file = paired / ".dev.vars"
+                    vars_file.write_bytes(old_pair[0])
+                    vars_file.chmod(0o600)
+                    restore = root / f"joint-{stage}"
+                    restore.mkdir(mode=0o700)
+                    flags = [str(restore), *keys, "--with-dev-vars"]
+                    review = call(paired, ["pull-update-plan", stage, *flags], listing)
+                    update = [stage,review["sha256"],*flags]
+                    assert call(paired, ["pull-update", *update], listing)["complete"]
+                    assert vars_file.read_bytes() == (paired / target).read_bytes() == expected_pair[0]
+                    assert pair[1].read_bytes() == expected_pair[1]
+                    assert call(paired, ["pull-update-undo", *update, "--shipkey-list"], None)["restored"]
+                    assert vars_file.read_bytes() == old_pair[0]
+                    assert [file.read_bytes() for file in pair] == old_pair
+                    vars_file.unlink()
+                    joint += len(locations)
                 prior.unlink()
                 # Select alternating entries from the actual upstream request
                 # list. Only the selected paths should reach the paired output.
@@ -315,6 +345,8 @@ await pullCommand.parseAsync(["-e", process.env.STAGE, "--no-envrc", "--no-dev-v
                     assert secondary.read_text() == generated.read_text() == "# user managed\n"
                     exports += len(locations)
                 total += len(locations)
+        assert joint == 156
+        print("Compared 156 coordinated placements per file in the primary, .dev.vars and .envrc with exact undo.")
         assert total == 624 and companions == exports == 156
         print("Compared 312 named locations in primary-only pulls and existing-file merges with 12 independent restores.")
         print("Compared 12 template selections against 312 ShipKey locations in each file.")

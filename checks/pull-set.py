@@ -1,4 +1,4 @@
-"""Run the reference-only single and two-file pull against synthetic inventories."""
+"""Run the reference-only single and multi-file pull against synthetic inventories."""
 import hashlib
 import json
 import os
@@ -50,7 +50,10 @@ def main():
                         return None
                     reply = json.loads(p.stdout)
                     assert reply["target"] == name
-                    if "--no-envrc" in args:
+                    if "--with-dev-vars" in args:
+                        assert reply["secondary"] == ".dev.vars"
+                        assert reply["tertiary"] == (None if "--no-envrc" in args else ".envrc")
+                    elif "--no-envrc" in args:
                         assert reply["secondary"] is None and reply["envrcPresent"] is None
                         assert not reply["envrcCreated"]
                     else:
@@ -209,6 +212,37 @@ def main():
                 for file, content in zip((primary, rc), old):
                     file.write_bytes(content)
                 original = [identity(f) for f in (primary, rc)]
+                # Only an explicit existing companion outside Wrangler projects.
+                companion = root / ".dev.vars"
+                extra = (*opts, "--with-dev-vars")
+                with tempfile.TemporaryDirectory() as private:
+                    assert call("pull-update-plan", private, *extra, code=1) is None
+                    assert not list(Path(private).iterdir())
+                if not marker:
+                    kept = root / "custom"
+                    companion.rename(kept)
+                    companion.write_bytes(old[0])
+                    companion.chmod(0o600)
+                    for include_script in (True, False):
+                        flags = extra if include_script else (*extra, "--no-envrc")
+                        with tempfile.TemporaryDirectory() as private:
+                            proposal = call("pull-update-plan", private, *flags)
+                            args = (proposal["sha256"], private, *flags)
+                            # No writes after drift, including unrelated text.
+                            companion.write_bytes(old[0] + b"LEAVE=CANARY\n")
+                            assert call("pull-update", *args, code=1) is None
+                            assert not list(Path(private).iterdir())
+                            assert [identity(f) for f in (primary, rc)] == original
+                            companion.write_bytes(old[0])
+                            saved = identity(companion)
+                            assert call("pull-update", *args)["complete"]
+                            assert primary.read_bytes() == companion.read_bytes() == render(fields)
+                            assert rc.read_bytes() == (script if include_script else old[1])
+                            assert call("pull-update-status", *args, data=b"")["phase"] == "updated"
+                            assert call("pull-update-undo", *args, data=b"")["restored"]
+                            assert identity(companion) == saved
+                            assert [identity(f) for f in (primary, rc)] == original
+                    kept.replace(companion)
                 with tempfile.TemporaryDirectory() as private:
                     recovery = Path(private)
                     proposed = call("pull-update-plan", private, *opts)
@@ -312,6 +346,7 @@ def main():
                 assert primary.read_bytes() == b"CANARY=local\n" and identity(rc) == preserved
                 if not marker:
                     assert (root / ".dev.vars").read_text() == "LEAVE=CANARY\n"
+    print("Verified six companion updates across three environments, with optional .envrc and exact undo.")
     print("Verified 12 paired template updates, 312 references per file and exact reversal before reapplying.")
     print("Verified 12 primary-only pulls with 312 selected references and untouched custom or linked .envrc files.")
     print("Verified 12 blank template plans with JSON and ShipKey lists, including changed selections and partial resumes.")

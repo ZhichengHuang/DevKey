@@ -4015,3 +4015,171 @@ fn pull_update_distinguishes_selected_from_changed_positions() {
         );
     }
 }
+
+#[test]
+fn pull_update_dev_vars_verifies_every_interruption_and_reverses_in_order() {
+    use std::os::unix::fs::MetadataExt;
+    let (p, r) = update_fixture();
+    let dir = r.0.to_str().unwrap();
+    let files = [MERGE_FILE, ".dev.vars", ".envrc"].map(|name| p.0.join(name));
+    let backups = ["DevKey.primary", "DevKey.vars", "DevKey.envrc"].map(|name| r.0.join(name));
+    fs::copy(&files[0], &files[1]).unwrap();
+    let versions = || {
+        files
+            .each_ref()
+            .map(|f| (fs::metadata(f).unwrap().ino(), fs::read(f).unwrap()))
+    };
+    let original = versions();
+    let data = MERGE_LIST.as_bytes();
+    let flags = [dir, "KEY_NAME", "--with-dev-vars", "--shipkey-list"];
+    let plan: Value = serde_json::from_slice(
+        &p.run(
+            &[&["pull-update-plan", "dev"][..], &flags].concat(),
+            data,
+            true,
+        )
+        .stdout,
+    )
+    .unwrap();
+    assert_eq!(plan["secondary"], ".dev.vars");
+    assert_eq!(plan["tertiary"], ".envrc");
+    let pin = plan["sha256"].as_str().unwrap();
+    assert_ne!(update_pin(&p, dir), pin);
+    let call = |action: &str, ok| {
+        let args = [&[action, "dev", pin][..], &flags].concat();
+        let reply = p.run(&args, if action == "pull-update" { data } else { b"" }, ok);
+        if ok {
+            serde_json::from_slice::<Value>(&reply.stdout).unwrap()
+        } else {
+            assert!(reply.stdout.is_empty());
+            Value::Null
+        }
+    };
+    assert_eq!(call("pull-update", true)["complete"], true);
+    let replaced = versions();
+    assert_eq!(replaced[0].1, replaced[1].1);
+    assert_ne!(replaced[0].1, original[0].1);
+    // A non-prefix mix and a swap of two byte-identical backups both fail.
+    for (a, b) in [
+        (&files[1], &backups[1]),
+        (&backups[0], &backups[1]),
+        (&files[0], &files[1]),
+    ] {
+        swap_fixture(a, b);
+        let mixed = versions();
+        for action in ["pull-update-status", "pull-update-undo", "pull-update"] {
+            call(action, false);
+            assert_eq!(versions(), mixed);
+        }
+        swap_fixture(a, b);
+    }
+    for (n, phase) in [
+        (2, "devVarsUpdated"),
+        (1, "primaryUpdated"),
+        (0, "prepared"),
+    ] {
+        for resume in [true, false] {
+            for i in (n..3).rev() {
+                swap_fixture(&files[i], &backups[i]);
+            }
+            assert_eq!(call("pull-update-status", true)["phase"], phase);
+            assert_eq!(versions()[..n], replaced[..n]);
+            assert_eq!(versions()[n..], original[n..]);
+            if !resume {
+                assert_eq!(call("pull-update-undo", true)["restored"], true);
+                assert_eq!(versions(), original);
+            }
+            assert_eq!(call("pull-update", true)["complete"], true);
+            assert_eq!(versions(), replaced);
+        }
+    }
+    assert_eq!(call("pull-update-undo", true)["restored"], true);
+    assert_eq!(versions(), original);
+}
+
+#[test]
+fn pull_update_dev_vars_requires_an_existing_exact_companion_and_explicit_scope() {
+    let (p, r) = update_fixture();
+    let dir = r.0.to_str().unwrap();
+    let primary = p.0.join(MERGE_FILE);
+    let vars = p.0.join(".dev.vars");
+    let rc = p.0.join(".envrc");
+    let data = MERGE_LIST.as_bytes();
+    let contents = fs::read(&primary).unwrap();
+    let plan = [
+        "pull-update-plan",
+        "dev",
+        dir,
+        "KEY_NAME",
+        "--with-dev-vars",
+        "--no-envrc",
+        "--shipkey-list",
+    ];
+    let refuse = || {
+        assert!(p.run(&plan, data, false).stdout.is_empty());
+        assert_eq!(fs::read(&primary).unwrap(), contents);
+        assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    };
+    refuse();
+    assert!(!vars.exists());
+    std::os::unix::fs::symlink(&primary, &vars).unwrap();
+    refuse();
+    fs::remove_file(&vars).unwrap();
+    fs::hard_link(&primary, &vars).unwrap();
+    refuse();
+    fs::remove_file(&vars).unwrap();
+    fs::copy(&primary, &vars).unwrap();
+    fs::set_permissions(&vars, fs::Permissions::from_mode(0o644)).unwrap();
+    refuse();
+    fs::set_permissions(&vars, fs::Permissions::from_mode(0o600)).unwrap();
+    for bad in [
+        "KEY_NAME=CANARY\n",
+        "",
+        "KEY_NAME=\"op://Previous Vault/Sample Test API/sample-app-prod/KEY_NAME\"\n",
+    ] {
+        fs::write(&vars, bad).unwrap();
+        refuse();
+        assert_eq!(fs::read(&vars).unwrap(), bad.as_bytes());
+    }
+    fs::write(&vars, &contents).unwrap();
+    let full = [
+        "pull-update-plan",
+        "dev",
+        dir,
+        "KEY_NAME",
+        "--with-dev-vars",
+        "--shipkey-list",
+    ];
+    let full: Value = serde_json::from_slice(&p.run(&full, data, true).stdout).unwrap();
+    let review: Value = serde_json::from_slice(&p.run(&plan, data, true).stdout).unwrap();
+    let pin = review["sha256"].as_str().unwrap();
+    assert_ne!(full["sha256"], pin);
+    assert_eq!(review["secondary"], ".dev.vars");
+    assert_eq!(review.get("tertiary"), Some(&Value::Null));
+    for flags in [
+        vec![],
+        vec!["--with-dev-vars"],
+        vec!["--no-envrc"],
+        vec!["--with-dev-vars", "--with-dev-vars"],
+        vec!["--no-envrc", "--with-dev-vars"],
+    ] {
+        let args = [
+            &["pull-update", "dev", pin, dir, "KEY_NAME"][..],
+            &flags,
+            &["--shipkey-list"],
+        ]
+        .concat();
+        assert!(p.run(&args, data, false).stdout.is_empty());
+    }
+    assert_eq!(fs::read_dir(&r.0).unwrap().count(), 0);
+    fs::remove_file(&rc).unwrap();
+    std::os::unix::fs::symlink("CANARY", &rc).unwrap();
+    let mut update = [&["pull-update", "dev", pin][..], &plan[2..]].concat();
+    p.run(&update, data, true);
+    assert_eq!(fs::read(&primary).unwrap(), fs::read(&vars).unwrap());
+    assert_ne!(fs::read(&primary).unwrap(), contents);
+    update[0] = "pull-update-undo";
+    assert_eq!(p.check(&update)["restored"], true);
+    assert_eq!(fs::read(&vars).unwrap(), contents);
+    assert_eq!(fs::read_link(&rc).unwrap(), PathBuf::from("CANARY"));
+}
