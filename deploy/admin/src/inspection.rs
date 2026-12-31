@@ -113,14 +113,14 @@ impl Inspection {
 // Fixed, trusted migration inputs only. These migrations put each CREATE
 // at the start of a line. Preserve trigger bodies, including internal ';'.
 // Never interpolate CLI arguments, database values or plan files into SQL.
-fn definitions() -> Vec<String> {
-    const SCHEMA: [&str; 4] = [
-        include_str!("../../../cloud/migrations/0001_accounts.sql"),
-        include_str!("../../../cloud/migrations/0002_sessions.sql"),
-        include_str!("../../../cloud/migrations/0003_registration_approvals.sql"),
-        include_str!("../../../cloud/migrations/0004_catalog_grants.sql"),
-    ];
-    SCHEMA
+const SCHEMA: [&str; 4] = [
+    include_str!("../../../cloud/migrations/0001_accounts.sql"),
+    include_str!("../../../cloud/migrations/0002_sessions.sql"),
+    include_str!("../../../cloud/migrations/0003_registration_approvals.sql"),
+    include_str!("../../../cloud/migrations/0004_catalog_grants.sql"),
+];
+fn definitions(files: &[&str]) -> Vec<String> {
+    files
         .iter()
         .flat_map(|migration| {
             let source = migration
@@ -147,8 +147,8 @@ fn definitions() -> Vec<String> {
         .collect()
 }
 
-fn schema_list(triggers_only: bool) -> String {
-    definitions()
+fn schema_list(files: &[&str], triggers_only: bool) -> String {
+    definitions(files)
         .into_iter()
         .filter(|sql| !triggers_only || sql.starts_with("CREATE TRIGGER "))
         .map(|sql| {
@@ -163,31 +163,47 @@ fn schema_list(triggers_only: bool) -> String {
 
 const TRIGGER_FILTER: &str = "type='trigger' AND lower(tbl_name) IN ('accounts','devices','sessions','registration_approvals','catalog_grants')";
 
-// Recheck in the conditional write itself, so a trigger replaced during
-// operator confirmation cannot silently change an account action.
+// Each optional writer and its cleanup must be present as a complete,
+// exact set or absent. Reject extra triggers on the new tables too.
+fn history_schema(queue: &str, source: &str) -> String {
+    let known = schema_list(&[source], false);
+    format!("(SELECT COUNT(*)=0 OR (COUNT(*)=4 AND COUNT(CASE WHEN replace(sql,char(13)||char(10),char(10)) IN ({known}) THEN 1 END)=4)
+        FROM sqlite_master WHERE lower(name) IN ('decision_{queue}','decision_{queue}_age','record_decision_{queue}','clear_decision_{queue}')
+        OR (type='trigger' AND lower(tbl_name)='decision_{queue}'))")
+}
+
+// Return the number of trusted core triggers only, or zero on any drift.
+// Recheck in the conditional write itself, including both optional sets.
 pub fn trigger_count() -> String {
-    let schema = schema_list(true);
+    let schema = schema_list(&SCHEMA, true);
+    let catalog = history_schema(
+        "catalog",
+        include_str!("../../../cloud/history/catalog.sql"),
+    );
+    let paid = history_schema("paid", include_str!("../../../cloud/history/paid.sql"));
     format!(
-        "(SELECT CASE WHEN COUNT(*)=3 THEN SUM(replace(sql,char(13)||char(10),char(10)) IN ({schema})) ELSE 0 END FROM sqlite_master WHERE {TRIGGER_FILTER})"
+        "(SELECT CASE WHEN COUNT(*)=3 AND {catalog} AND {paid} THEN SUM(replace(sql,char(13)||char(10),char(10)) IN ({schema})) ELSE 0 END FROM sqlite_master WHERE {TRIGGER_FILTER}
+            AND lower(name) NOT IN ('record_decision_catalog','clear_decision_catalog','clear_decision_paid'))"
     )
 }
 
 pub fn query() -> String {
-    let schema = schema_list(false);
+    let schema = schema_list(&SCHEMA, false);
+    let trusted = trigger_count();
     format!(
         "SELECT
       (SELECT CASE WHEN COUNT(*)=4 THEN group_concat(name,'|') END FROM (SELECT name FROM d1_migrations ORDER BY id)) =
        '0001_accounts.sql|0002_sessions.sql|0003_registration_approvals.sql|0004_catalog_grants.sql' AS migrations,
       (SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','index','trigger')
        AND replace(sql,char(13)||char(10),char(10)) IN ({schema})) AS definitions,
-      (SELECT COUNT(*) FROM sqlite_master WHERE {TRIGGER_FILTER}) AS triggers,
+      {trusted} AS triggers,
       (SELECT COUNT(*) FROM accounts) AS accounts,
       (SELECT COUNT(*) FROM accounts WHERE disabled=1) AS disabled,
       (SELECT COUNT(*) FROM sessions) AS sessions,
       (SELECT COUNT(*) FROM sessions WHERE revoked=0) AS unrevoked,
       (SELECT COUNT(*) FROM registration_approvals) AS approvals,
       ((SELECT COUNT(*) FROM catalog_grants)+(SELECT COUNT(*) FROM devices WHERE revoked=0)
-        +EXISTS(SELECT 1 FROM sqlite_master WHERE lower(name) IN ('catalog_invites','catalog_windows','catalog_team','catalog_cosigns','devkey_cosign_session'))) AS grant_access,
+        +EXISTS(SELECT 1 FROM sqlite_master WHERE lower(name) IN ('catalog_invites','catalog_windows','catalog_team','catalog_cosigns','devkey_cosign_session','decision_catalog','decision_paid'))) AS grant_access,
       (EXISTS(SELECT 1 FROM catalog_grants g LEFT JOIN devices d ON g.owner=d.owner AND g.device=d.device
           WHERE d.owner IS NULL OR g.expires<>g.issued+180)
        OR EXISTS(SELECT 1 FROM sessions s LEFT JOIN accounts a ON s.owner=a.id

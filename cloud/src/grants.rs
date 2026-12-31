@@ -13,6 +13,7 @@ pub mod budget;
 pub mod clients;
 pub mod enrollment;
 pub mod finance;
+pub mod history;
 pub mod invitations;
 pub mod link;
 pub mod summary;

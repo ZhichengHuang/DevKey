@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+chrono = { version = "=0.4.46", default-features = false, features = ["alloc"] }
 getrandom = "0.2"
 zeroize = "1"
 devkey-cloud = {path="../cloud"}

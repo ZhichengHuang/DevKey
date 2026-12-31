@@ -1,6 +1,7 @@
 mod catalog;
 mod clients;
 mod enrollment;
+mod history;
 mod invitations;
 mod oauth;
 mod reviewed;

@@ -586,6 +586,10 @@ Codex 接入独立测试站点时，请先看 source/deploy/grant/README.md 的�
 
 正式交付前的实机和部署要求见 source/docs/acceptance.md。网络恢复见 source/docs/network.md。请勿将本验证包用作主力 Mac 上的特权服务，也不要向 Codex 开放任意 sudo 权限。
 
+### 可选的本站审批历史
+
+仅希望用户跨登录查看最近的批准或拒绝时，先阅读 source/cloud/history/README.md 并告知用户。使用同版 Worker、管理工具和手机。在隔离站点按队列验证安装、过期清理及卸载。默认部署不执行这些脚本。手机上的「本站审批历史」只显示决定，无法证明已领取或消费。
+
 ## 环境文件和停止检查
 
 按 source/docs/vault-review.md 的临时目录示例运行 vault pull-plan、pull-refs 和 pull-check。只会新建 1Password 引用文件，已有文件不会替换。已有文件使用同页的独立示例验证 pull-merge-plan、pull-merge、pull-merge-check 和 pull-undo。只补空值或缺项。恢复目录保留完整原件，可能包含其他明文，请单独保护。

@@ -358,10 +358,10 @@ fn inspection_refuses_incomplete_inconsistent_or_untrusted_results() {
 fn inspection_uses_one_fixed_aggregate_query_with_the_packaged_definitions() {
     let sql = inspection::query();
     assert!(sql.starts_with("SELECT") && !sql.contains(';'));
-    assert_eq!(sql.matches("CREATE TABLE ").count(), 5);
-    assert_eq!(sql.matches("CREATE TRIGGER ").count(), 3);
-    assert_eq!(sql.matches("CREATE INDEX ").count(), 2);
-    assert!(sql.len() < 8192);
+    assert_eq!(sql.matches("CREATE TABLE ").count(), 7);
+    assert_eq!(sql.matches("CREATE TRIGGER ").count(), 10);
+    assert_eq!(sql.matches("CREATE INDEX ").count(), 4);
+    assert!(sql.len() < 16 * 1024);
 }
 
 mod roster_checks {

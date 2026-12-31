@@ -76,7 +76,39 @@ fn add_site(routes: &mut Vec<(String, StubRoute)>, site: &'static str, fault: &'
                     ),
                     _ => panic!(),
                 };
-                if let Some(query) = devkey_cloud::grants::summary::ListRequest::parse(&data) {
+                if let Some(query) = devkey_cloud::grants::history::Query::parse(&data) {
+                    assert!(!state.1.contains(&query.history_nonce));
+                    state.1.push(query.history_nonce.clone());
+                    let entry = |seq| {
+                        json!({"seq":seq,"recorded":now()-10,"ticket_prefix":format!("TICKET{seq:06}"),
+                        "device_prefix":"DEVICE000001","decision":if seq==2 {"denied"}else{"approved"}})
+                    };
+                    let entries = match query.before {
+                        0 if fault == "history-empty" => vec![],
+                        0 => (3..=10).rev().map(entry).collect(),
+                        3 => vec![entry(2)],
+                        _ => panic!("unexpected history cursor"),
+                    };
+                    let mut page = json!({"owner":owner,"session_id":session_id(site,&state.0).unwrap(),
+                        "queue":queue,"history_nonce":query.history_nonce,"before":query.before,
+                        "observed":now(),"more":entries.len()==8,"entries":entries});
+                    match fault {
+                        "history-delay" => response.delay = Duration::from_secs(9),
+                        "history-foreign" => page["owner"] = json!(id(9)),
+                        "history-session" => page["session_id"] = json!("A".repeat(22)),
+                        "history-queue" => page["queue"] = json!("paid"),
+                        "history-leak" => page["entries"][1]["prompt"] = json!("PRIVATE-CANARY"),
+                        "history-seq" => page["entries"][1]["seq"] = json!(10),
+                        "history-off" => response.status = 404,
+                        "history-replay" if query.before != 0 => {
+                            page["history_nonce"] = json!(state.1[0])
+                        }
+                        "history-second" if query.before != 0 => page["before"] = json!(0),
+                        _ => (),
+                    }
+                    page
+                } else if let Some(query) = devkey_cloud::grants::summary::ListRequest::parse(&data)
+                {
                     assert!(!state.1.contains(&query.list_nonce));
                     state.1.push(query.list_nonce.clone());
                     assert_eq!(queue == "paid", matches!(fault, "paid" | "turn-paid"));
@@ -1053,6 +1085,132 @@ fn multi_site_combined_overview_contacts_only_the_active_cloud_account() -> Resu
         app.press(MULTI).unwrap();
         app.wait_for(REFRESH).unwrap();
         assert!(!app.shows(&at(site, LIST)));
+    }
+    Ok(())
+}
+
+const HISTORY: &str = "本站审批历史";
+const HCAT: &str = "查看模型列表决定";
+const HPAID: &str = "查看计费生成决定";
+const OLDER: &str = "查看更早的决定";
+const HERROR: &str = "未能核实历史。请检查站点是否已开启此类记录、登录和网络状态。";
+
+#[test]
+fn history_pages_use_only_the_selected_site_and_never_issue_a_decision() -> Result<()> {
+    let (mut app, network) = directory(&["catalog", "paid"])?;
+    app.press(RETURN).unwrap();
+    for (i, (site, kind, label, title)) in [
+        (SECOND_SITE, "streams", HPAID, "计费生成"),
+        (SITE, "grants", HCAT, "模型列表"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i == 1 {
+            app.press(MULTI).unwrap();
+            app.press(&format!("进入站点 · {SITE}")).unwrap();
+        }
+        app.press(HISTORY).unwrap();
+        app.wait_for(&format!("本站审批历史 · {site}")).unwrap();
+        let count = 2 + i * 2;
+        assert_eq!(network.requests().len(), count);
+        app.press(label).unwrap();
+        app.wait_for(OLDER).unwrap();
+        assert!(!app.shows(MULTI) && !app.shows("拒绝申请"));
+        assert!(app.screen().texts().iter().any(|s| s.contains(title)
+            && s.contains("TICKET000010")
+            && s.contains("TICKET000003")
+            && s.contains("UTC · 批准")));
+        app.press(OLDER).unwrap();
+        app.fast_forward(Duration::from_millis(250)).unwrap();
+        assert!(!app.shows(OLDER));
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("TICKET000002") && s.contains("UTC · 拒绝"))
+        );
+        app.press("关闭本站审批历史").unwrap();
+        app.wait_for(MULTI).unwrap();
+        assert!(!app.screen().texts().iter().any(|s| s.contains("TICKET")));
+        let requests = network.requests();
+        assert_eq!(requests.len(), count + 2);
+        assert!(
+            requests[count..]
+                .iter()
+                .all(|r| r.url == format!("{site}/v1/{kind}/next"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn history_rejects_foreign_replayed_and_malformed_responses() -> Result<()> {
+    for fault in [
+        "history-foreign",
+        "history-session",
+        "history-leak",
+        "history-queue",
+        "history-off",
+        "history-seq",
+        "history-empty",
+        "history-second",
+        "history-replay",
+    ] {
+        let (mut app, network, _) = login(None, fault)?;
+        app.press(HISTORY).unwrap();
+        app.press(HCAT).unwrap();
+        let second = matches!(fault, "history-second" | "history-replay");
+        if second {
+            app.wait_for(OLDER).unwrap();
+            app.press(OLDER).unwrap();
+        }
+        app.wait_for(if fault == "history-empty" {
+            "模型列表 · 当前范围内没有记录。"
+        } else {
+            HERROR
+        })
+        .unwrap();
+        assert!(!app.shows(OLDER));
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("TICKET") || s.contains("PRIVATE-CANARY"))
+        );
+        assert_eq!(network.requests().len(), if second { 3 } else { 2 });
+    }
+    Ok(())
+}
+
+#[test]
+fn history_clears_on_interruption_expiry_and_late_reply() -> Result<()> {
+    for fault in ["short", "minute", "background", "timeout", "close"] {
+        let delay = matches!(fault, "timeout" | "close");
+        let (mut app, network, _) = login(None, if delay { "history-delay" } else { fault })?;
+        app.press(HISTORY).unwrap();
+        app.press(HPAID).unwrap();
+        app.wait_for(if delay {
+            "正在读取本站审批历史…"
+        } else {
+            OLDER
+        })
+        .unwrap();
+        match fault {
+            "background" => background_and_return(&mut app),
+            "short" => app.fast_forward(Duration::from_secs(21)).unwrap(),
+            "minute" => app.fast_forward(Duration::from_secs(61)).unwrap(),
+            "close" => app.press("关闭本站审批历史").unwrap(),
+            _ => {
+                app.fast_forward(Duration::from_secs(6)).unwrap();
+                app.wait_for(HERROR).unwrap();
+            }
+        }
+        app.fast_forward(Duration::from_secs(10)).unwrap();
+        assert_eq!(app.shows(HPAID), fault == "timeout");
+        assert!(!app.shows(OLDER));
+        assert!(!app.screen().texts().iter().any(|s| s.contains("TICKET")));
+        assert_eq!(network.requests().len(), 2);
     }
     Ok(())
 }

@@ -178,6 +178,7 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，使用原申请
 - [首次部署独立账号站点](deploy/review/README.md#一次准备独立账号站点)可用 prepare-accounts 一次生成 Worker、迁移和站点配置，使用 check-accounts 离线复查。[升级与回滚](deploy/review/README.md#在新目录生成升级或回滚计划)支持保留站点配置，并用三个临时账号演练注册、登录与会话撤销。
 - 独立部署者升级账号服务前可[离线对比两个账号服务版本](deploy/review/README.md#离线对比两个账号服务版本)，核对 Worker、模板和四份 D1 迁移脚本。
 - [Apple Silicon 命令行工具预览](.github/kit/MAC-TOOLS.md)在同一预览包工作流中单独提供。包含 devkey-site、[devkey-tunnel](deploy/tunnel/README.md)、devkey-accounts、devkey-review、devkey-grant、devkey-stream、[锁屏预检工具](docs/paired.md#先独立检查锁屏标志)和[Codex 与 iPhone 联调工具](docs/paired.md#使用预编译工具)，均为临时签名。可[为各项服务指定独立子域名](deploy/README.md#使用指定测试域名)，先做本地演练。受管隧道仅使用当前用户的私有 Unix 套接字，旧 TCP 登录项须[重新生成](deploy/tunnel/README.md#从-tcp-计划升级)。
+- [iPhone 本站审批历史](docs/bridge.md#在-iphone-查看本站审批历史)可在再次登录后核对最近的模型列表和计费生成决定。需由站点管理员[按队列开启](cloud/history/README.md)，默认关闭。
 - [iPhone 多站点收件箱](docs/bridge.md#在-iphone-查看多站点收件箱)支持同时登录最多 3 个独立域名，按站点查看模型列表和计费生成申请。每个站点单独核对、签名与退出，无需配对 Mac。
 - [iPhone 本站待审收件箱](docs/bridge.md#仅查看本站待审收件箱)可在未配对 Mac 时分页查看当前账号的模型列表和计费生成申请。选定编号才加载详情，逐笔核对后签名。
 - [iPhone 批准一次计费生成](deploy/grant/REVIEWED.md)支持五家服务商。Mac 使用 devkey-grant 离线核对后提交申请，手机可[扫码或粘贴计费生成查找链接](deploy/grant/REVIEWED.md#扫码或粘贴计费生成查找链接)，核实原文、模型和输出上限后再决定。签名前可选择[随计费回执回看声明](deploy/grant/REVIEWED.md#随计费回执回看声明)，每笔默认关闭。私有网关核验正文并拒绝重复提交。可[启用专用审批范围](deploy/grant/REVIEWED.md#按审批范围限制私有网关)，仅允许指定签发方和服务商的固定 POST 请求。新实例可用 [D1 实时撤销](deploy/grant/REVIEWED.md#私有网关实时撤销)封禁单笔或暂停整个实例，免维护 KV 快照。默认停用，待审正文加密存储，过期自动清理。原审批会话可以在领取前查询或撤回批准。

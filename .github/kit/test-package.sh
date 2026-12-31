@@ -537,6 +537,9 @@ PYTHON
       tests::reader::combined::multi_site_equal_tickets_require_the_originating_session_and_explicit_signature \
       tests::reader::combined::multi_site_rejects_duplicate_login_and_keeps_logout_local_to_one_origin \
       tests::reader::combined::multi_site_late_reads_foreign_pages_and_shortest_session_never_open_a_review \
+      tests::reader::combined::history_pages_use_only_the_selected_site_and_never_issue_a_decision \
+      tests::reader::combined::history_rejects_foreign_replayed_and_malformed_responses \
+      tests::reader::combined::history_clears_on_interruption_expiry_and_late_reply \
       tests::reader::combined::multi_site_combined_overview_contacts_only_the_active_cloud_account \
       tests::reader::combined::standalone_inbox_paginates_without_mac_and_requires_a_confirmed_decision \
       tests::reader::combined::standalone_inbox_never_reads_paired_macs_or_opens_changed_entries \
@@ -745,6 +748,8 @@ PYTHON
     for policy in closed approved open; do
       grep -Fxq "Verified read-only registration checks with policy $policy." "$work/grants.log"
     done
+    grep -Fxq 'Verified opt-in decision history, two isolated queues, bounded paging and cleanup in local D1.' "$work/grants.log"
+    grep -Fxq 'test grants::history::tests::history_pages_bind_origin_session_queue_nonce_and_order ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::counts_require_a_single_nonce_and_an_exact_reply ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::page_is_bounded_ordered_and_unambiguous ... ok' "$work/tests.log"
     grep -Fxq 'test grants::summary::tests::paged_reads_bind_direction_and_preserve_legacy_first_page ... ok' "$work/tests.log"

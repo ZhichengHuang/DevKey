@@ -145,12 +145,126 @@ async function checkReadiness(root,opts,policy){
     console.log("Verified read-only registration checks with policy "+policy+".");
   }finally{await local.dispose()}
 }
+async function checkHistory(root,bindings,opts){
+  const paidKey=generateKeyPairSync("ed25519");
+  const local=new Miniflare(options(root,{
+    ...bindings,REVIEW_STATE:"paid-once",REVIEW_CLEANUP:"expired-only",
+    REVIEW_GATEWAY:gateway,REVIEW_ENVIRONMENT:"demo",REVIEW_PROVIDER:"openai",
+    REVIEW_MODEL:"demo-text",REVIEW_PUBLIC_KEY:paidKey.publicKey.export({format:"jwk"}).x,
+    REVIEW_SEED:paidKey.privateKey.export({format:"jwk"}).d,REVIEW_STORE_KEY:b64(randomBytes(32))
+  },{...opts,ratelimits:{...opts.ratelimits,REVIEW_LIMIT:limit("11113")}}));
+  try{
+    const db=await local.getD1Database("DB");
+    await migrate(db,root);
+    async function apply(path){
+      const sql=readFileSync(resolve(__dirname,path),"utf8").replace(/^--.*$/gm,"");
+      for(const statement of sql.trim().split(/\n(?=CREATE |DROP )/))await db.prepare(statement).run();
+    }
+    await apply("review-schema.sql");
+    const alice=user(),bob=user(),client=user(),old=session(alice),fresh=session(alice),other=session(bob);
+    async function send(path,data,s,expected=200){
+      const headers={"content-type":"application/json","cf-connecting-ip":"192.0.2.120"};
+      if(s)headers.authorization="Bearer "+s.secret;
+      const res=await local.dispatchFetch(site+"/v1/"+path,{method:"POST",headers,body:JSON.stringify(data)});
+      assert.equal(res.status,expected,path+" HTTP "+res.status+" expected "+expected);
+      assert.equal(res.headers.get("cache-control"),"no-store");
+      const text=await res.text();
+      assert(text.length<=2048);
+      for(const v of [old.secret,fresh.secret,other.secret,old.proof.session_hash,"HISTORY_CANARY"])assert(!text.includes(v));
+      if(expected===200)return JSON.parse(text);
+      assert(!text.includes("entries"));
+    }
+    for(const s of [old,fresh,other])await send("session",s.proof);
+    await db.prepare("INSERT INTO devices(owner,device,public_key) VALUES(?,?,?)").bind(alice.id,client.device,client.pub).run();
+    await db.prepare("INSERT INTO review_access VALUES(?,?,1)").bind(alice.id,client.device).run();
+    for(const [queue,route,source] of [["catalog","grants","catalog_grants"],["paid","streams","review_requests"]]){
+      const path=route+"/next",table="decision_"+queue;
+      const query=before=>({history_nonce:b64(randomBytes(32)),before});
+      async function page(user,s,before=0){
+        const q=query(before),p=await send(path,q,s);
+        assert.deepEqual({...p,entries:null},{...q,owner:user.id,session_id:s.label,observed:p.observed,queue,entries:null,more:p.more});
+        assert(Math.abs(now()-p.observed)<=5);
+        return p;
+      }
+      await send(path,query(0),fresh,404);
+      await apply("history/"+queue+".sql");
+      assert.deepEqual((await page(alice,fresh)).entries,[]);
+      await send(path,query(0),null,403);
+      for(const bad of [query(-1),query(2**53),{...query(0),owner:alice.id},{...query(0),ticket:b64(randomBytes(32))},{...query(0),history_nonce:"x"}]){
+        await send(path,bad,other,403);
+      }
+      let ticket;
+      if(queue==="catalog"){
+        const r=request(alice,client);
+        ticket=r.claim.ticket;
+        await send("grants/request",r.proof);
+        assert.deepEqual((await page(alice,fresh)).entries,[]);
+        await send("grants/decide",r.decide(alice,old),old);
+        await send("grants/decide",r.decide(alice,old),old,403);
+        await send("grants/status",{ticket,device:client.device,issued:r.claim.issued,withdraw:true},old);
+      }else{
+        // Seed a synthetic state transition; no model, credential or network call.
+        ticket=b64(randomBytes(32));
+        await db.prepare("INSERT INTO review_requests(owner,device,ticket,resource,issued,expires,state,details) VALUES(?,?,?,?,unixepoch(),unixepoch()+180,'pending','HISTORY_CANARY')")
+          .bind(alice.id,client.device,ticket,resource).run();
+        await db.prepare("UPDATE review_requests SET state='approved',details=NULL,approval_session=?").bind(old.proof.session_hash).run();
+        await db.prepare("UPDATE review_requests SET state='spent'").run();
+      }
+      const p=await page(alice,fresh);
+      assert.equal(p.more,false);
+      assert.deepEqual(p.entries,[{seq:1,recorded:p.entries[0].recorded,decision:"approved",device_prefix:client.device.slice(0,12),ticket_prefix:ticket.slice(0,12)}]);
+      assert(!JSON.stringify(p).includes(ticket));
+      const stored=JSON.stringify((await db.prepare("SELECT * FROM "+table).all()).results);
+      for(const v of [ticket,client.device,old.proof.session_hash,"HISTORY_CANARY",resource])assert(!stored.includes(v));
+      const writes=[];
+      for(let i=0;i<49;i++){
+        writes.push(db.prepare("UPDATE "+source+" SET ticket=?,state='pending',approval_session=NULL").bind(b64(randomBytes(32))));
+        writes.push(db.prepare("UPDATE "+source+" SET state='denied',approval_session=?").bind(old.proof.session_hash));
+      }
+      await db.batch(writes);
+      assert.deepEqual((await page(bob,other)).entries,[]);
+      const all=[];
+      let more=true;
+      while(more){
+        const part=await page(alice,fresh,all.at(-1)?.seq||0);
+        assert.equal(part.entries.length,8);
+        all.push(...part.entries);
+        assert(all.length<=48);
+        more=part.more;
+      }
+      assert.deepEqual(all.map(e=>e.seq),Array.from({length:48},(_,i)=>50-i));
+      assert(all.every(e=>e.decision==="denied"));
+      await db.prepare("UPDATE "+table+" SET recorded=unixepoch()-604800").run();
+      assert.deepEqual((await page(alice,fresh)).entries,[]);
+      await db.prepare("UPDATE "+source+" SET state='pending',approval_session=NULL").run();
+      await db.prepare("UPDATE "+source+" SET state='denied',approval_session=?").bind(old.proof.session_hash).run();
+      assert.equal((await db.prepare("SELECT count(*) AS n FROM "+table).first()).n,1);
+    }
+    await send("logout",{},old);
+    for(const route of ["grants","streams"]){
+      const body={history_nonce:b64(randomBytes(32)),before:0};
+      await send(route+"/next",body,old,403);
+      assert.equal((await send(route+"/next",body,fresh)).entries.length,1);
+    }
+    await db.prepare("UPDATE accounts SET disabled=1 WHERE id=?").bind(alice.id).run();
+    for(const [queue,route] of [["catalog","grants"],["paid","streams"]]){
+      const body={history_nonce:b64(randomBytes(32)),before:0};
+      assert.equal((await db.prepare("SELECT count(*) AS n FROM decision_"+queue).first()).n,0);
+      await send(route+"/next",body,fresh,403);
+      await apply("history/remove-"+queue+".sql");
+      await send(route+"/next",body,other,404);
+    }
+    console.log("Verified opt-in decision history, two isolated queues, bounded paging and cleanup in local D1.");
+  }finally{await local.dispose()}
+}
+
 async function run(){
   const root=resolve(process.argv[2]||".");
   const bindings={AUDIENCE:site,REGISTRATION:"open",GRANT_STATE:"catalog-test",GRANT_GATEWAY:gateway,GRANT_PROVIDER:"openai",
     GRANT_ENVIRONMENT:"demo",GRANT_PUBLIC_KEY:issuerPublic,GRANT_SEED:issuer.privateKey.export({format:"jwk"}).d};
   const opts={d1Databases:["DB"],ratelimits:{AUTH_LIMIT:limit("11111"),GRANT_LIMIT:limit("11112")},
     outboundService:()=>{throw Error("unexpected outbound request")}};
+  await checkHistory(root,bindings,opts);
   for(const policy of ["closed","approved","open"])await checkReadiness(root,opts,policy);
   const closed=new Miniflare(options(root,{AUDIENCE:site,REGISTRATION:"closed"},opts));
   try{

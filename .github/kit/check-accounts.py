@@ -176,6 +176,26 @@ def check(root, directory):
     sensitive = []
     header = "devkey-roster-v1 https://devkey-accounts.example.org "
     inspect("check-site", empty)
+    # Optional history must be a complete known set on each queue.
+    db.executescript((root / "cloud/review-schema.sql").read_text())
+    for queue in ("catalog", "paid"):
+        history = root / "cloud/history"
+        setup = (history / (queue + ".sql")).read_text()
+        drop = (history / ("remove-" + queue + ".sql")).read_text()
+        db.executescript(setup)
+        inspect("check-site", empty)
+        db.executescript(f"CREATE TRIGGER extra AFTER INSERT ON decision_{queue} BEGIN SELECT 1; END;")
+        inspect("check-site", None)
+        db.executescript(f"DROP TRIGGER extra; DROP TRIGGER clear_decision_{queue};")
+        inspect("check-site", None)
+        db.executescript(f"CREATE TRIGGER clear_decision_{queue} AFTER UPDATE ON accounts BEGIN SELECT 1; END;")
+        inspect("check-site", None)
+        db.executescript(drop + setup)
+    inspect("check-site", empty)
+    for queue in ("catalog", "paid"):
+        db.executescript((history / ("remove-" + queue + ".sql")).read_text())
+    db.executescript("DROP TABLE review_requests; DROP TABLE review_access;")
+    print("Verified both optional history schemas and rejected partial or modified triggers.")
     inspect("check-site", empty+" roster=verified", roster=header+"0\n")
     inspect("check-site", None, roster="")
     inspect("check-site", None, roster=header+"1\n")
@@ -566,6 +586,9 @@ def check(root, directory):
     inspect("check-restore", None, 2, 1, 3)
     inspect("check-restore", "check-restore verified. accounts=2 disabled=1 sessions=2 unrevoked_sessions=0 approvals=0",
             2, 1, 2, remote=True)
+    db.executescript((history / "catalog.sql").read_text())
+    inspect("check-restore", None, 2, 1, 2)  # Reject even empty history on a restored site.
+    db.executescript((history / "remove-catalog.sql").read_text())
     with db:
         db.execute("CREATE TABLE catalog_invites(invite TEXT PRIMARY KEY)")
     inspect("check-restore", None, 2, 1, 2)

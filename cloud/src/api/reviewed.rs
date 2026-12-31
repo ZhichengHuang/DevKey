@@ -203,6 +203,10 @@ pub(super) async fn handle(
             receipt(c, "pending")
         }
         NEXT => {
+            if let Some(query) = grants::history::Query::parse(&body) {
+                return history::read(&db, origin, &hash, grants::summary::Queue::Paid, query)
+                    .await;
+            }
             if let Some(query) = grants::unclaimed::Query::parse(&body) {
                 return summary::unclaimed(&db, origin, &hash, None, query).await;
             }

@@ -83,6 +83,21 @@ impl Reader {
         ensure!(window.matches(&query, &owner, &label, queue, now()));
         Ok(window)
     }
+    pub(super) async fn history(
+        &self,
+        queue: Queue,
+        before: u64,
+    ) -> Result<devkey_cloud::grants::history::Page> {
+        use devkey_cloud::grants::history::{Page, Query};
+        let q = Query {
+            history_nonce: nonce()?,
+            before,
+        };
+        let (owner, label, body) = self.request(queue, serde_json::to_vec(&q)?).await?;
+        let page = Page::parse(body.as_bytes()).context("invalid history")?;
+        ensure!(page.matches(&q, queue, &owner, &label, now()));
+        Ok(page)
+    }
     pub(super) async fn unclaimed(
         &self,
         queue: Queue,

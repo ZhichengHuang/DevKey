@@ -2,6 +2,7 @@
 //! available to the Mac approval bridge or its pairing UI.
 mod clients;
 mod grants;
+mod history;
 mod inbox;
 mod invitations;
 mod manage;

@@ -22,6 +22,7 @@ pub(crate) struct Accounts {
     owner: Owner,
     slots: Stored<[Slot; MAX]>,
     selected: Signal<usize>,
+    history: history::History,
     open: Signal<bool>,
     message: Signal<String>,
     snapshot: Signal<Vec<(usize, Reader)>>,
@@ -44,12 +45,16 @@ impl Accounts {
             owner: Owner::current(),
             slots: stored(slots),
             selected: signal(0),
+            history: history::History::new(),
             open: signal(false),
             message: signal(String::new()),
             snapshot: signal(vec![]),
             task: stored(None),
         };
         effect(move || {
+            if hub.history.open() && !hub.history.current(hub.active()) {
+                untracked(move || hub.history.close());
+            }
             if !hub.open.get() {
                 return;
             }
@@ -75,19 +80,21 @@ impl Accounts {
     }
 
     pub(crate) fn receive_link(self, link: AccountLink) {
-        if !self.open.get() {
+        if !self.open.get() && !self.history.open() {
             self.active().receive_link(link);
         }
     }
 
     pub(crate) fn dismiss_grant(self) {
+        self.history.close();
         self.close();
         self.active().dismiss_grant();
     }
 
     fn ready(self) -> bool {
         let panel = self.active();
-        !panel.busy.get()
+        !self.history.open()
+            && !panel.busy.get()
             && !panel.inbox_open()
             && panel.site_draft.with(Option::is_none)
             && panel.idle_for_browsing()
@@ -303,6 +310,14 @@ impl Accounts {
     }
 
     pub(crate) fn view(self) -> impl IntoElement {
+        when(
+            move || self.history.open(),
+            move || self.history.view(self.active()),
+        )
+        .otherwise(move || self.settings())
+    }
+
+    fn settings(self) -> impl IntoElement {
         when(move || self.open.get(), move || self.directory()).otherwise(move || {
             let mut area = view().gap_2().child(when(
                 move || self.ready() && !self.readers().is_empty(),
@@ -316,6 +331,20 @@ impl Accounts {
                             }
                         })
                         .child(text("多站点收件箱"))
+                },
+            ));
+            area = area.child(when(
+                move || self.ready() && self.active().queue_reader().is_some(),
+                move || {
+                    button()
+                        .p_3()
+                        .bg(move || theme().secondary)
+                        .on_press(move || {
+                            if self.ready() && !self.open.get() {
+                                self.history.start(self.active());
+                            }
+                        })
+                        .child(text("本站审批历史"))
                 },
             ));
             for i in 0..MAX {
