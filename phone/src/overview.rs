@@ -112,7 +112,7 @@ impl Summary {
 pub(super) struct Overview {
     owner: Owner,
     book: Signal<Book>,
-    account: account::Panel,
+    account: account::Accounts,
     has_mac: Signal<bool>,
     multiple: Signal<bool>,
     combined: Signal<bool>,
@@ -131,7 +131,7 @@ pub(super) struct Overview {
 impl Overview {
     pub fn new(
         book: Signal<Book>,
-        account: account::Panel,
+        account: account::Accounts,
         help: Signal<bool>,
         allowed: impl Fn() -> bool + 'static,
     ) -> Self {
@@ -159,7 +159,7 @@ impl Overview {
             } else {
                 0
             };
-            let combined = count > 0 && account.queue_reader().is_some();
+            let combined = count > 0 && account.active().queue_reader().is_some();
             let interrupted = wait::interruption().is_some();
             let in_help = help.get();
             untracked(|| {
@@ -201,7 +201,7 @@ impl Overview {
     fn current(self, original: &Book, reader: Option<&account::Reader>) -> bool {
         reader.map_or_else(
             || self.multiple.get(),
-            |r| self.combined.get() && r.current(self.account),
+            |r| self.combined.get() && r.current(self.account.active()),
         ) && self.active_book(original)
     }
 
@@ -298,7 +298,7 @@ impl Overview {
             return;
         }
         let reader = if include_cloud && self.combined.get() {
-            let Some(reader) = self.account.queue_reader() else {
+            let Some(reader) = self.account.active().queue_reader() else {
                 self.clear();
                 return;
             };

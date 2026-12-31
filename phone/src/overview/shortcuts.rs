@@ -100,7 +100,7 @@ impl Overview {
         let valid = wait::interruption().is_none()
             && snapshot.reader.as_ref().map_or_else(
                 || self.multiple.get(),
-                |reader| self.combined.get() && reader.current(self.account),
+                |reader| self.combined.get() && reader.current(self.account.active()),
             )
             && self.book.with(|book| *book == snapshot.original)
             && Book::load().is_ok_and(|book| book == snapshot.original)

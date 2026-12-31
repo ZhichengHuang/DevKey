@@ -5,6 +5,7 @@ mod grants;
 mod inbox;
 mod invitations;
 mod manage;
+mod multi;
 mod readiness;
 mod site_link;
 mod summary;
@@ -12,6 +13,7 @@ use super::{enclave, now, origin};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use devkey_cloud::{SESSION_SECONDS, SessionInfo, session_hash};
+pub(crate) use multi::Accounts;
 use nsh_base::{button, input, theme};
 use nsh_core::prelude::*;
 use std::{rc::Rc, time::Duration};
@@ -193,6 +195,7 @@ pub(super) struct Panel {
     domain: Signal<String>,
     site_draft: Signal<Option<site_link::Draft>>,
     current: Signal<Option<Rc<Session>>>,
+    sites: Stored<Vec<Signal<Option<Rc<Session>>>>>,
     inbox: inbox::Inbox,
     busy: Signal<bool>,
     readiness: Signal<Option<String>>,
@@ -218,6 +221,7 @@ impl Panel {
             domain: signal(String::new()),
             site_draft: signal(None),
             current: signal(None),
+            sites: stored(vec![]),
             inbox: inbox::Inbox::new(),
             busy: signal(false),
             readiness: signal(None),
@@ -396,9 +400,14 @@ impl Panel {
             return;
         }
         if action == Action::LogoutAll && self.confirm.get() != Some(action) {
+            let Some(session) = self.current.get() else {
+                return;
+            };
             self.confirm.set(Some(action));
-            self.info
-                .set("将退出此账号的所有会话，Mac 配对不受影响。".into());
+            self.info.set(format!(
+                "将退出 {} 上此账号的所有会话，其他站点和 Mac 配对不受影响。",
+                session.origin
+            ));
             return;
         }
         self.confirm.set(None);
@@ -437,6 +446,16 @@ impl Panel {
                 self.info.set("请输入账号域名".into());
                 return;
             };
+            if matches!(action, Action::Login | Action::Enroll)
+                && self.sites.with(|sites| {
+                    sites.iter().any(|s| {
+                        s.with(|session| session.as_ref().is_some_and(|s| s.origin == site))
+                    })
+                })
+            {
+                self.info.set("本站已登录，请从多站点收件箱进入。".into());
+                return;
+            }
             if action == Action::CopyId {
                 return self.copy_id(site);
             }
@@ -509,6 +528,10 @@ impl Panel {
             .bg(move || theme().secondary)
             .rounded(px(12.))
             .child(text("独立部署账号").text_size(px(18.)))
+            .child(when(move || self.current.with(Option::is_some) && self.sites.with(|sites|
+                sites.iter().filter(|s| s.with(Option::is_some)).count()>1),
+                move || text(move || self.current.with(|s|s.as_ref().map(|s|format!("当前账号站点 · {}",s.origin)).unwrap_or_default()))
+            ))
             .child(text(move || self.readiness.get().unwrap_or_else(|| self.info.get())))
             .child(
                 when(

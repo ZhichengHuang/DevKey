@@ -534,6 +534,10 @@ PYTHON
       tests::reader::paste::stale_paste_cannot_display_a_similar_request \
       tests::reader::foreground_background_clears_controls_until_explicit_refresh \
       tests::reader::foreground_background_keeps_sent_decision_and_revocation_available \
+      tests::reader::combined::multi_site_equal_tickets_require_the_originating_session_and_explicit_signature \
+      tests::reader::combined::multi_site_rejects_duplicate_login_and_keeps_logout_local_to_one_origin \
+      tests::reader::combined::multi_site_late_reads_foreign_pages_and_shortest_session_never_open_a_review \
+      tests::reader::combined::multi_site_combined_overview_contacts_only_the_active_cloud_account \
       tests::reader::combined::standalone_inbox_paginates_without_mac_and_requires_a_confirmed_decision \
       tests::reader::combined::standalone_inbox_never_reads_paired_macs_or_opens_changed_entries \
       tests::reader::combined::standalone_inbox_discards_late_reads_after_close_background_or_expiry \

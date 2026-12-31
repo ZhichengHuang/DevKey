@@ -8,18 +8,7 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
     login(Some(multi), fault)
 }
 
-fn login(
-    paired: Option<bool>,
-    fault: &'static str,
-) -> Result<(Headless, Arc<StubNetwork>, Server)> {
-    let (mac, first) = mock_mac(MAC, 7, None, Duration::ZERO, (1, Duration::ZERO))?;
-    let (_, second) = mock_mac(
-        overview::OTHER,
-        8,
-        None,
-        Duration::ZERO,
-        (1, Duration::ZERO),
-    )?;
+fn add_site(routes: &mut Vec<(String, StubRoute)>, site: &'static str, fault: &'static str) {
     let issued = now() - 4;
     let state = Arc::new(Mutex::new((String::new(), Vec::new())));
     let handler: StubHandler = Arc::new(move |req, reply| {
@@ -35,24 +24,30 @@ fn login(
         let mut response = StubResponse::default();
         response.status = 200;
         let mut state = state.lock().unwrap();
-        let owner = enclave::enrollment_id(SITE).unwrap();
-        let body = match req.url.strip_prefix(SITE).unwrap() {
+        let owner = enclave::enrollment_id(site).unwrap();
+        let body = match req.url.strip_prefix(site).unwrap() {
             "/v1/session" => {
                 assert!(auth.is_none());
                 let login: devkey_cloud::Login = serde_json::from_slice(&data).unwrap();
-                assert_eq!(login.account_id(SITE, now()).unwrap(), owner);
+                assert_eq!(login.account_id(site, now()).unwrap(), owner);
                 state.0 = login.session_hash;
                 let ttl = if fault == "short" { 20 } else { 600 };
                 json!({"account_id":owner,"expires":now()+ttl,"active_sessions":1})
             }
+            "/v1/logout" | "/v1/logout-all" => {
+                let secret = auth.unwrap().1.strip_prefix("Bearer ").unwrap();
+                assert_eq!(session_hash(site, secret).unwrap(), state.0);
+                state.0.clear();
+                json!({"signed_out":true})
+            }
             path @ ("/v1/grants/decide" | "/v1/streams/decide") => {
                 let secret = auth.unwrap().1.strip_prefix("Bearer ").unwrap();
-                assert_eq!(session_hash(SITE, secret).unwrap(), state.0);
+                assert_eq!(session_hash(site, secret).unwrap(), state.0);
                 let decision: devkey_cloud::grants::Decision =
                     serde_json::from_slice(&data).unwrap();
                 let key = SigningKey::from_slice(&[8; 32]).unwrap();
                 let public = B64.encode(key.verifying_key().to_encoded_point(false).as_bytes());
-                assert!(decision.valid(SITE, &public, &session_id(SITE, &state.0).unwrap(), now()));
+                assert!(decision.valid(site, &public, &session_id(site, &state.0).unwrap(), now()));
                 assert_eq!(
                     path == "/v1/streams/decide",
                     matches!(fault, "paid" | "turn-paid")
@@ -68,7 +63,7 @@ fn login(
             }
             path => {
                 let secret = auth.unwrap().1.strip_prefix("Bearer ").unwrap();
-                assert_eq!(session_hash(SITE, secret).unwrap(), state.0);
+                assert_eq!(session_hash(site, secret).unwrap(), state.0);
                 let (queue, waiting) = match path {
                     "/v1/grants/next" => ("catalog", 100),
                     "/v1/streams/next" => (
@@ -85,13 +80,16 @@ fn login(
                     assert!(!state.1.contains(&query.list_nonce));
                     state.1.push(query.list_nonce.clone());
                     assert_eq!(queue == "paid", matches!(fault, "paid" | "turn-paid"));
-                    let mut page = json!({"owner":owner,"session_id":session_id(SITE,&state.0).unwrap(),
+                    let mut page = json!({"owner":owner,"session_id":session_id(site,&state.0).unwrap(),
                         "queue":queue,"list_nonce":query.list_nonce,
                         "entries":[{"ticket":id(1),"device":id(3),"issued":issued-1},
                                    {"ticket":id(2),"device":id(4),"issued":issued}]});
                     match fault {
                         "page-delay" => response.delay = Duration::from_secs(9),
                         "page-tuple" => page["entries"][1] = json!([id(2), id(4), issued]),
+                        "page-foreign" => {
+                            page["owner"] = json!(enclave::enrollment_id(SITE).unwrap())
+                        }
                         "page-owner" => page["owner"] = json!(id(14)),
                         "page-queue" => page["queue"] = json!("paid"),
                         "page-secret" => page["entries"][1]["prompt"] = json!("PRIVATE-CANARY"),
@@ -142,7 +140,7 @@ fn login(
                 } else if let Some(query) = CountRequest::parse(&data) {
                     assert!(!state.1.contains(&query.count_nonce));
                     state.1.push(query.count_nonce.clone());
-                    let mut out = json!({"count_nonce":query.count_nonce,"session_id":session_id(SITE,&state.0).unwrap(),"owner":owner,"queue":queue,"waiting":waiting});
+                    let mut out = json!({"count_nonce":query.count_nonce,"session_id":session_id(site,&state.0).unwrap(),"owner":owner,"queue":queue,"waiting":waiting});
                     match (queue, fault) {
                         ("catalog", "delay") => response.delay = Duration::from_secs(8),
                         ("paid", "off") => response.status = 404,
@@ -193,22 +191,40 @@ fn login(
         response.body = serde_json::to_vec(&body).unwrap();
         reply.send(response);
     });
-    let mut routes = vec![
-        ("POST https://watch.example.org/devkey/v2".into(), first),
-        ("POST https://second.example.org/devkey/v2".into(), second),
-    ];
     for path in [
         "session",
+        "logout",
+        "logout-all",
         "grants/next",
         "streams/next",
         "grants/decide",
         "streams/decide",
     ] {
         routes.push((
-            format!("POST {SITE}/v1/{path}"),
+            format!("POST {site}/v1/{path}"),
             StubRoute::Handler(handler.clone()),
         ));
     }
+}
+
+fn login(
+    paired: Option<bool>,
+    fault: &'static str,
+) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+    let (mac, first) = mock_mac(MAC, 7, None, Duration::ZERO, (1, Duration::ZERO))?;
+    let (_, second) = mock_mac(
+        overview::OTHER,
+        8,
+        None,
+        Duration::ZERO,
+        (1, Duration::ZERO),
+    )?;
+    let mut routes = vec![
+        ("POST https://watch.example.org/devkey/v2".into(), first),
+        ("POST https://second.example.org/devkey/v2".into(), second),
+    ];
+    add_site(&mut routes, SITE, fault);
+    add_site(&mut routes, SECOND_SITE, "paid");
     let root = match paired {
         Some(true) => nsh_engine::Root::of::<overview::MultiMac>(),
         Some(false) => nsh_engine::Root::of::<WaitingApp>(),
@@ -804,6 +820,239 @@ fn standalone_inbox_discards_late_reads_after_close_background_or_expiry() -> Re
         app.wait_for(INBOX).unwrap();
         assert!(!app.shows(CLOSE) && !app.shows(LIST) && !app.shows(&second(false)));
         assert_eq!(network.requests().len(), if rows { 4 } else { 2 });
+    }
+    Ok(())
+}
+
+const SECOND_SITE: &str = "https://other.example.org";
+const THIRD_SITE: &str = "https://third.example.org";
+const MULTI: &str = "多站点收件箱";
+const ADD: &str = "登录另一个站点";
+const RETURN: &str = "返回当前账号";
+const REFRESH: &str = "汇总已登录站点";
+const DOMAIN: &str = "text:账号域名，如 accounts.example.com";
+
+fn sign_in_at(app: &mut Headless, site: &str) {
+    app.type_text(DOMAIN, site.strip_prefix("https://").unwrap())
+        .unwrap();
+    app.press("登录已有账号").unwrap();
+    app.wait_for("刷新会话").unwrap();
+}
+
+fn directory(faults: &[&'static str]) -> Result<(Headless, Arc<StubNetwork>)> {
+    let mut routes = Vec::new();
+    let sites = [SITE, SECOND_SITE, THIRD_SITE];
+    for (site, fault) in sites.into_iter().zip(faults) {
+        add_site(&mut routes, site, fault);
+    }
+    let (mut app, network) = start_screen(nsh_engine::Root::of::<FirstRun>(), routes)?;
+    app.press("独立部署账号设置").unwrap();
+    assert!(!app.shows(MULTI));
+    for (i, site) in sites[..faults.len()].iter().enumerate() {
+        if i > 0 {
+            app.press(ADD).unwrap();
+        }
+        sign_in_at(&mut app, site);
+        app.press(MULTI).unwrap();
+        app.wait_for(&format!("当前站点 · {site}")).unwrap();
+        assert_eq!(app.shows(ADD), i < 2);
+        assert_eq!(app.shows(REFRESH), i > 0);
+        assert_eq!(network.requests().len(), i + 1);
+    }
+    Ok((app, network))
+}
+
+fn at(site: &str, label: &str) -> String {
+    format!("站点 · {site}\n{label}")
+}
+
+#[test]
+fn multi_site_equal_tickets_require_the_originating_session_and_explicit_signature() -> Result<()> {
+    for paid in [false, true] {
+        let fault = if paid { "turn-paid" } else { "turn-catalog" };
+        let (mut app, network) = directory(&[fault, fault, "off"])?;
+        app.press(REFRESH).unwrap();
+        let queue = if paid { PAID } else { LIST };
+        app.wait_for(&at(SITE, queue)).unwrap();
+        assert_eq!(network.requests().len(), 9);
+        assert!(app.shows(&at(SECOND_SITE, queue)) && !app.shows(&at(THIRD_SITE, PAID)));
+        let label = second(paid);
+        for site in [SITE, SECOND_SITE] {
+            app.press(&at(site, queue)).unwrap();
+            app.wait_for(&at(site, NEXT_PAGE)).unwrap();
+            app.press(&at(site, NEXT_PAGE)).unwrap();
+            app.wait_for(&at(site, &label)).unwrap();
+        }
+        assert!(app.shows(&at(SITE, &label)) && app.shows(&at(SECOND_SITE, &label)));
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("PRIVATE-CANARY"))
+        );
+        assert_eq!(network.requests().len(), 13);
+        let chosen = if paid { SECOND_SITE } else { SITE };
+        app.press(&at(chosen, &label)).unwrap();
+        app.wait_for("拒绝申请").unwrap();
+        assert!(!app.shows(RETURN) && !app.shows(MULTI) && !app.shows(&at(SITE, &label)));
+        assert_eq!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("PRIVATE-CANARY")),
+            paid
+        );
+        let (action, confirm, result) = if paid {
+            ("拒绝申请", "确认签名拒绝", "已拒绝计费生成。")
+        } else {
+            (
+                "已核对，批准读取",
+                "确认签名批准",
+                "已批准模型列表读取，领取和使用结果请在发起端核对。",
+            )
+        };
+        assert!(app.shows(&format!("当前账号站点 · {chosen}")));
+        app.press(action).unwrap();
+        app.wait_for(confirm).unwrap();
+        assert_eq!(network.requests().len(), 14);
+        app.press(confirm).unwrap();
+        app.wait_for(result).unwrap();
+        let requests = network.requests();
+        let kind = if paid { "streams" } else { "grants" };
+        assert_eq!(requests.len(), 15);
+        assert_eq!(requests[13].url, format!("{chosen}/v1/{kind}/next"));
+        assert_eq!(requests[14].url, format!("{chosen}/v1/{kind}/decide"));
+        app.press("收起账号设置").unwrap();
+        app.press("独立部署账号设置").unwrap();
+        app.press(MULTI).unwrap();
+        app.wait_for(&format!("当前站点 · {chosen}")).unwrap();
+        assert!(!app.shows(&at(SITE, &label)));
+    }
+    Ok(())
+}
+
+#[test]
+fn multi_site_rejects_duplicate_login_and_keeps_logout_local_to_one_origin() -> Result<()> {
+    let (mut app, network) = directory(&["catalog", "catalog"])?;
+    app.press(ADD).unwrap();
+    app.type_text(DOMAIN, "ACCOUNTS.EXAMPLE.ORG").unwrap();
+    for label in ["登录已有账号", "注册并登录"] {
+        app.press(label).unwrap();
+        app.wait_for("本站已登录，请从多站点收件箱进入。").unwrap();
+    }
+    app.press(MULTI).unwrap();
+    app.press(&format!("进入站点 · {SITE}")).unwrap();
+    app.wait_for("退出所有会话").unwrap();
+    app.press("退出所有会话").unwrap();
+    app.wait_for("确认退出所有会话").unwrap();
+    assert!(!app.shows(MULTI));
+    assert_eq!(network.requests().len(), 2);
+    app.press("确认退出所有会话").unwrap();
+    app.wait_for("已退出登录").unwrap();
+    assert_eq!(network.requests()[2].url, format!("{SITE}/v1/logout-all"));
+    app.press(MULTI).unwrap();
+    app.wait_for(&format!("进入站点 · {SECOND_SITE}")).unwrap();
+    assert!(!app.shows(REFRESH) && !app.shows(&format!("进入站点 · {SITE}")));
+    app.press(&format!("进入站点 · {SECOND_SITE}")).unwrap();
+    app.press(INBOX).unwrap();
+    app.wait_for(LIST).unwrap();
+    assert_eq!(network.requests().len(), 5);
+    assert!(
+        network.requests()[3..]
+            .iter()
+            .all(|r| r.url.starts_with(SECOND_SITE))
+    );
+    Ok(())
+}
+
+#[test]
+fn multi_site_late_reads_foreign_pages_and_shortest_session_never_open_a_review() -> Result<()> {
+    for fault in ["short", "page-foreign", "page-delay", "delay", "close"] {
+        let (mut app, network) =
+            directory(&["catalog", if fault == "close" { "delay" } else { fault }])?;
+        app.press(REFRESH).unwrap();
+        if matches!(fault, "delay" | "close") {
+            app.wait_for("正在查询云端 · 模型列表待审批").unwrap();
+            if fault == "close" {
+                app.press(RETURN).unwrap();
+            } else {
+                background_and_return(&mut app);
+            }
+            let before = network.requests().len();
+            app.fast_forward(Duration::from_secs(12)).unwrap();
+            app.wait_for(MULTI).unwrap();
+            app.press(MULTI).unwrap();
+            app.wait_for(REFRESH).unwrap();
+            assert_eq!(network.requests().len(), before);
+        } else {
+            app.wait_for(&at(SECOND_SITE, LIST)).unwrap();
+            app.press(&at(SECOND_SITE, LIST)).unwrap();
+            match fault {
+                "short" => {
+                    app.wait_for(&at(SECOND_SITE, &second(false))).unwrap();
+                    app.fast_forward(Duration::from_secs(20)).unwrap();
+                    app.wait_for("多站点快照已过期，请重新汇总。").unwrap();
+                    assert!(!app.shows(&at(SITE, LIST)));
+                }
+                "page-delay" => {
+                    app.wait_for("正在读取申请编号…").unwrap();
+                    app.press("收起账号设置").unwrap();
+                    app.fast_forward(Duration::from_secs(10)).unwrap();
+                    app.press("独立部署账号设置").unwrap();
+                    app.press(MULTI).unwrap();
+                    app.wait_for(REFRESH).unwrap();
+                }
+                _ => {
+                    app.wait_for("未能核实列表，申请可能已变化。请重新查看待审申请。")
+                        .unwrap();
+                    assert!(app.shows(&at(SITE, LIST)));
+                }
+            }
+            assert_eq!(network.requests().len(), 7);
+        }
+        assert!(!app.shows(&at(SECOND_SITE, &second(false))) && !app.shows("拒绝申请"));
+    }
+    Ok(())
+}
+
+#[test]
+fn multi_site_combined_overview_contacts_only_the_active_cloud_account() -> Result<()> {
+    let (mut app, network, _) = signed_in(true, "catalog")?;
+    app.press("独立部署账号设置").unwrap();
+    app.press(MULTI).unwrap();
+    app.press(ADD).unwrap();
+    sign_in_at(&mut app, SECOND_SITE);
+    assert_eq!(network.requests().len(), 2);
+    app.press(MULTI).unwrap();
+    app.press(REFRESH).unwrap();
+    app.wait_for(&at(SECOND_SITE, PAID)).unwrap();
+    assert_eq!(network.requests().len(), 6);
+    assert!(
+        network
+            .requests()
+            .iter()
+            .all(|req| req.url.starts_with(SITE) || req.url.starts_with(SECOND_SITE))
+    );
+    for (site, paid) in [(SITE, false), (SECOND_SITE, true)] {
+        app.press(&format!("进入站点 · {site}")).unwrap();
+        app.wait_for(&format!("当前账号站点 · {site}")).unwrap();
+        app.press("收起账号设置").unwrap();
+        app.wait_for(START).unwrap();
+        let before = network.requests().len();
+        app.press(START).unwrap();
+        app.wait_for(LIST).unwrap();
+        assert_eq!(app.shows(PAID), paid);
+        let requests = network.requests();
+        assert_eq!(requests.len(), before + 4);
+        assert!(
+            requests[before + 2..]
+                .iter()
+                .all(|r| r.url.starts_with(site))
+        );
+        app.press("独立部署账号设置").unwrap();
+        app.press(MULTI).unwrap();
+        app.wait_for(REFRESH).unwrap();
+        assert!(!app.shows(&at(site, LIST)));
     }
     Ok(())
 }

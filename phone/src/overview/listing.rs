@@ -10,13 +10,15 @@ use nsh_core::time::Instant;
 pub(crate) enum Host {
     Combined(Overview, Signal<bool>),
     Account(account::Panel),
+    Multi(account::Accounts, usize),
 }
 
 impl Host {
     fn panel(self) -> account::Panel {
         match self {
-            Self::Combined(overview, _) => overview.account,
+            Self::Combined(overview, _) => overview.account.active(),
             Self::Account(panel) => panel,
+            Self::Multi(hub, i) => hub.panel(i),
         }
     }
     fn current(self, original: Option<&Book>) -> bool {
@@ -29,13 +31,25 @@ impl Host {
                     && Book::load().is_ok_and(|book| &book == original)
             }
             (Self::Account(panel), None) => panel.inbox_open(),
+            (Self::Multi(hub, _), None) => hub.fresh(),
             _ => false,
         }
     }
+    fn label(self, label: &str) -> String {
+        if let Self::Multi(hub, i) = self
+            && let Some(reader) = hub.panel(i).queue_reader()
+            && let Ok(site) = reader.site()
+        {
+            return format!("站点 · {site}\n{label}");
+        }
+        label.to_owned()
+    }
+
     fn clear(self) {
         match self {
             Self::Combined(overview, _) => overview.clear(),
             Self::Account(panel) => panel.close_inbox(),
+            Self::Multi(hub, _) => hub.close(),
         }
     }
 }
@@ -168,6 +182,11 @@ impl Listing {
         self.binding
             .with(|b| b.as_ref().is_some_and(|b| b.queues.contains(&queue)))
     }
+    // A slot can be reused for a different site after logout. Even a
+    // matching ticket tuple must have been rendered for this same login.
+    fn login(self) -> Option<account::Reader> {
+        self.binding.with(|b| b.as_ref().map(|b| b.reader.clone()))
+    }
     fn checked(self, host: Host, queue: Queue) -> Option<Binding> {
         self.binding.get().filter(|b| {
             b.queues.contains(&queue)
@@ -230,9 +249,15 @@ impl Listing {
             self.note.set("所选申请已过期，请重新查看待审申请。".into());
             return;
         }
-        host.clear();
-        if let Host::Combined(_, accounts) = host {
-            accounts.set(true);
+        if let Host::Multi(hub, i) = host {
+            if !hub.select(i, &binding.reader) {
+                return;
+            }
+        } else {
+            host.clear();
+            if let Host::Combined(_, accounts) = host {
+                accounts.set(true);
+            }
         }
         binding.reader.open(host.panel(), row.0, row.1.clone());
     }
@@ -245,12 +270,17 @@ impl Listing {
             panel = panel.child(when(
                 move || self.available(queue) && !self.pending.get(),
                 move || {
+                    let shown = self.login();
                     button()
                         .p_3()
                         .rounded(px(10.))
                         .bg(move || theme().background)
-                        .on_press(move || self.load(host, queue, Position::First {}))
-                        .child(text(label))
+                        .on_press(move || {
+                            if shown.is_some() && shown == self.login() {
+                                self.load(host, queue, Position::First {});
+                            }
+                        })
+                        .child(text(host.label(label)))
                 },
             ));
         }
@@ -261,7 +291,7 @@ impl Listing {
                     button()
                         .p_2()
                         .on_press(move || self.close())
-                        .child(text("关闭申请列表")),
+                        .child(text(host.label("关闭申请列表"))),
                 )
             },
         ));
@@ -269,6 +299,7 @@ impl Listing {
             panel = panel.child(when(
                 move || self.rows.with(|rows| i < rows.len()),
                 move || {
+                    let login = self.login();
                     let row = self.rows.with(|rows| rows.get(i).cloned());
                     let label = row
                         .as_ref()
@@ -285,11 +316,14 @@ impl Listing {
                         .rounded(px(10.))
                         .bg(move || theme().background)
                         .on_press(move || {
-                            if let Some(row) = &row {
+                            if let Some(row) = &row
+                                && login.is_some()
+                                && login == self.login()
+                            {
                                 self.open(host, i, row)
                             }
                         })
-                        .child(text(label))
+                        .child(text(host.label(&label)))
                 },
             ));
         }
@@ -309,18 +343,21 @@ impl Listing {
                 move || target().is_some(),
                 move || {
                     let shown = target();
+                    let login = self.login();
                     button()
                         .p_3()
                         .rounded(px(10.))
                         .bg(move || theme().background)
                         .on_press(move || {
                             if let Some((queue, ref position)) = shown
+                                && login.is_some()
+                                && login == self.login()
                                 && target() == shown
                             {
                                 self.load(host, queue, position.clone());
                             }
                         })
-                        .child(text(label))
+                        .child(text(host.label(label)))
                 },
             ));
         }

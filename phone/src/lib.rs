@@ -661,7 +661,7 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
     let release_open = signal(false);
     let help_open = signal(false);
     let accounts = signal(false);
-    let panel = account::Panel::new();
+    let panel = account::Accounts::new();
     let host = signal(saved_host);
     let mac = signal(saved_code);
     let rows = signal(Vec::<Entry>::new());
