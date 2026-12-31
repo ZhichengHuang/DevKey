@@ -977,10 +977,14 @@ fn desktop_help_discards_stale_review_and_never_connects_or_approves() -> Result
     app.press("打包与签名").unwrap();
     app.wait_for("核对钥匙串提示").unwrap();
     app.wait_for("打包前如何等候解锁").unwrap();
+    app.wait_for("默认文件钥匙串用 --wait-default-desktop")
+        .unwrap();
+    app.wait_for("独立签名钥匙串用 --wait-desktop").unwrap();
     assert!(!app.shows(approve) && wire.requests().len() == 1);
     app.press("跨 Mac 测试").unwrap();
     app.wait_for("A 通过共享窗口操作 B").unwrap();
     assert!(!app.shows("打包前如何等候解锁"));
+    assert!(!app.shows("默认文件钥匙串用 --wait-default-desktop"));
     app.send_url_scheme(ReviewLink::new(&entry.scope, true).url());
     background_and_return(&mut app);
     app.wait_for("先核对，再恢复").unwrap();

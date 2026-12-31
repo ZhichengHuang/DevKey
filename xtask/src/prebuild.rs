@@ -44,13 +44,18 @@ pub(super) enum Wait {
     Off,
     File,
     Desktop,
+    DefaultDesktop,
 }
 
 // Keep only the file and optional desktop pins across the pause. Never leave an app
 // sitting around to be signed after the operator returns. The final build
 // must run the standard profile, identity, packaging and signature checks.
 pub(super) fn package_keychain(root: &Path, target: Target, wait: Wait) -> Result<Keychain> {
-    let mut keychain = Keychain::configured(root)?;
+    let mut keychain = if wait == Wait::DefaultDesktop {
+        Keychain::default_desktop(root)?
+    } else {
+        Keychain::configured(root)?
+    };
     if wait == Wait::Off {
         return Ok(keychain);
     }
@@ -62,7 +67,10 @@ pub(super) fn package_keychain(root: &Path, target: Target, wait: Wait) -> Resul
         keychain.pin_desktop()?;
     }
     run(root, target)?;
-    package::wait_for_package(&keychain, wait == Wait::Desktop)?;
+    package::wait_for_package(
+        &keychain,
+        matches!(wait, Wait::Desktop | Wait::DefaultDesktop),
+    )?;
     Ok(keychain)
 }
 

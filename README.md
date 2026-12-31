@@ -76,7 +76,9 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 锁屏期间可以让 Codex [先编译 DevKey 并检查应用结构](docs/apple.md#锁屏期间预构建)。在源码根目录运行 `cargo run --locked --manifest-path xtask/Cargo.toml -- prebuild mac`，iPhone 真机目标改用 `prebuild iphone`。不需要签名身份，保留编译缓存，确认签名条件后再单独打包。其他受信任的 Xcode 工程可用 [devkey-xcode-check](docs/apple.md#检查其他-xcode-工程) 检查 macOS 或 iPhone 的 Debug 构建。修改 UI 测试时可加 [`--build-tests`](docs/apple.md#锁屏时预编译测试目标) 先编译测试代码，不启动应用或运行测试。
 
-其他已配置签名的 macOS 和 iPhone 工程可用 [devkey-xcode-archive](docs/apple.md#解锁后归档其他-xcode-工程)。启动即同意执行一次 Release 归档。本人恢复原桌面和独立签名钥匙串后，程序调用 Xcode 并核对主应用标识与签名证书，保存到全新 `.xcarchive` 路径。
+其他已配置签名的 macOS 和 iPhone 工程可用 [devkey-xcode-archive](docs/apple.md#解锁后归档其他-xcode-工程)。启动即同意执行一次 Release 归档。本人恢复原桌面和所选文件钥匙串后，程序调用 Xcode 并核对主应用标识与签名证书，保存到全新 `.xcarchive` 路径。
+
+签名证书和私钥在默认文件钥匙串时，可在启动 DevKey 打包或 Xcode 归档时选 [`--wait-default-desktop`](docs/apple.md#使用默认文件等待本人解锁后签名)。无需另建文件。请先取消设置 DEVKEY_SIGNING_KEYCHAIN，核对本人账户的默认文件和证书。程序等候本人解锁，不会代填密码。
 
 如果已决定签名打包 DevKey，可在 `ios` 或 `mac-release` 后加 [`--wait-keychain`](docs/apple.md#解锁指定钥匙串后自动继续打包)。需预先指定独立签名钥匙串。程序先预编译，再等文件稳定解锁并继续打包。它不会解锁 Mac、重试签名或安装应用。
 

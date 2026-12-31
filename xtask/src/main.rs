@@ -141,6 +141,30 @@ fn mac(root: &Path, dir: &Path, selected: Option<signing::Keychain>) -> Result<(
     println!("{} (not notarized)", app.display());
     Ok(())
 }
+fn package_wait(
+    mode: &str,
+    input: Option<&Path>,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<prebuild::Wait> {
+    let wait = match (mode, args.next()) {
+        (_, None) => prebuild::Wait::Off,
+        ("mac-release" | "ios", Some(flag)) if flag == "--wait-keychain" => prebuild::Wait::File,
+        ("mac-release" | "ios", Some(flag)) if flag == "--wait-desktop" => prebuild::Wait::Desktop,
+        ("mac-release" | "ios", Some(flag)) if flag == "--wait-default-desktop" => {
+            prebuild::Wait::DefaultDesktop
+        }
+        _ => bail!("unexpected arguments"),
+    };
+    ensure!(
+        args.next().is_none()
+            && !input.is_some_and(|p| p == Path::new("--wait-keychain")
+                || p == Path::new("--wait-desktop")
+                || p == Path::new("--wait-default-desktop")),
+        "unexpected arguments"
+    );
+    Ok(wait)
+}
+
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let mode = args.next().unwrap_or_default();
@@ -229,22 +253,10 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release [--wait-keychain|--wait-desktop], mac-installed-check, ios-check, ios [--wait-keychain|--wait-desktop], ios-install, ios-upgrade PREVIOUS_BUILD_DIR, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
+            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release [--wait-keychain|--wait-desktop|--wait-default-desktop], mac-installed-check, ios-check, ios [--wait-keychain|--wait-desktop|--wait-default-desktop], ios-install, ios-upgrade PREVIOUS_BUILD_DIR, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
-    let wait = match (mode, args.next()) {
-        (_, None) => prebuild::Wait::Off,
-        ("mac-release" | "ios", Some(flag)) if flag == "--wait-keychain" => prebuild::Wait::File,
-        ("mac-release" | "ios", Some(flag)) if flag == "--wait-desktop" => prebuild::Wait::Desktop,
-        _ => bail!("unexpected arguments"),
-    };
-    ensure!(
-        args.next().is_none()
-            && !input.as_ref().is_some_and(
-                |p| p == Path::new("--wait-keychain") || p == Path::new("--wait-desktop")
-            ),
-        "unexpected arguments"
-    );
+    let wait = package_wait(mode, input.as_deref(), args)?;
     ensure!(
         cfg!(target_os = "macos"),
         "Apple builds require a Mac with Xcode"
@@ -348,6 +360,35 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_desktop_requires_an_explicit_packaging_mode_and_single_flag() -> Result<()> {
+        use prebuild::Wait;
+        const FLAG: &str = "--wait-default-desktop";
+        let flags = || [FLAG.into()].into_iter();
+        for mode in ["ios", "mac-release"] {
+            assert!(package_wait(mode, None, flags())? == Wait::DefaultDesktop);
+            assert!(package_wait(mode, None, std::iter::empty())? == Wait::Off);
+            for extra in [FLAG, "--wait-keychain", "--wait-desktop", "install"] {
+                assert!(package_wait(mode, None, [FLAG.into(), extra.into()].into_iter()).is_err());
+                assert!(package_wait(mode, None, [extra.into(), FLAG.into()].into_iter()).is_err());
+            }
+        }
+        for mode in [
+            "ios-install",
+            "ios-upgrade",
+            "mac-notarize",
+            "mac-finalize",
+            "mac",
+            "ios-check",
+            "ios-simulator",
+            "signing-status",
+        ] {
+            assert!(package_wait(mode, None, flags()).is_err());
+            assert!(package_wait(mode, Some(Path::new(FLAG)), std::iter::empty()).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn bundle_layout_is_complete_and_never_overwritten() -> Result<()> {
         let test = env::temp_dir().join(format!(

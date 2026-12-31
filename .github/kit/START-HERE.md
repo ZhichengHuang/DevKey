@@ -324,7 +324,9 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 ## 在本人解锁后继续签名打包
 
-只适用于已审核的源码和独立签名钥匙串。请先按 source/docs/apple.md 的「等候原桌面和钥匙串后打包」完成签名预检。在 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- mac-release --wait-desktop`，iPhone 目标把 mac-release 换成 ios。启动即同意签名。预构建后最多等 120 秒，原桌面和指定钥匙串同时恢复后自动继续。本人在原会话完成认证并保持连接直到验包结束。不要将密码交给程序。此选项不会解锁、安装或上传。
+请先审核源码，核实签名身份实际存放在哪个文件。若使用独立签名钥匙串，按下列步骤操作。请先按 source/docs/apple.md 的「等候原桌面和钥匙串后打包」完成签名预检。在 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- mac-release --wait-desktop`，iPhone 目标把 mac-release 换成 ios。启动即同意签名。预构建后最多等 120 秒，原桌面和指定钥匙串同时恢复后自动继续。本人在原会话完成认证并保持连接直到验包结束。不要将密码交给程序。此选项不会解锁、安装或上传。
+
+若身份使用原账户的默认文件，请阅读 source/docs/apple.md 的「使用默认文件等待本人解锁后签名」。取消设置 DEVKEY_SIGNING_KEYCHAIN，先核对默认文件中的身份。已确认本次签名时，将上方命令的最后一项换成 `--wait-default-desktop`。外部 Xcode 归档工具同样支持。工具不会修改钥匙串设置。
 
 ## 未指定独立文件时排查打包中断
 

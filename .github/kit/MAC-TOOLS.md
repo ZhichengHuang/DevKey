@@ -67,6 +67,8 @@ export DEVKEY_MAC_IDENTITY="Developer ID Application: Example (TEAM000001)"
   com.example.myapp "$HOME/DevKeyArchives/Mac-001.xcarchive" --wait-desktop
 ```
 
+若签名身份在构建账户的默认文件中，先在专用终端运行 `unset DEVKEY_SIGNING_KEYCHAIN`，保留相应的身份变量。用 `./devkey-signing-check diagnose mac --default-file` 只读核实。确定要签名时，将以上归档命令的最后一项改成 `--wait-default-desktop`，使用全新的输出路径。检测到默认文件切换会停止。无需改系统设置，不能与独立文件选项同用。
+
 iPhone 项目用 iphone 和 DEVKEY_IOS_IDENTITY。最多等 120 秒，请回到原桌面完成认证并解锁文件，保持连接直到验签结束。工具会检查主应用的 Bundle ID、平台和证书指纹，不替 Xcode 指定私钥来源。重锁、失败或中断请检查进程和输出，已执行的签名不能撤销。不要自动重试。详见完整包 source/docs/apple.md 的「解锁后归档其他 Xcode 工程」。
 
 ## 为已有脚本逐步核对桌面

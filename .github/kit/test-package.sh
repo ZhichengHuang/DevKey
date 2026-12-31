@@ -45,6 +45,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   # Exercise the isolated install build as soon as the xtask dependencies
   # are cached, before building the larger application crates.
   cargo test --locked --manifest-path xtask/Cargo.toml | tee -a "$work/tests.log"
+  grep -Fxq 'test tests::default_desktop_requires_an_explicit_packaging_mode_and_single_flag ... ok' "$work/tests.log"
   grep -Fxq 'test signing::screen::tests::transient_locks_survive_later_clear_without_identifying_the_console ... ok' "$work/tests.log"
   grep -Fxq 'test signing::screen::tests::never_continue_a_trace_across_a_gap_clock_fault_or_session_change ... ok' "$work/tests.log"
   for check in lookup_and_sign_use_one_keychain_without_changing_default_search \
@@ -62,7 +63,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'test tests::archive_request_is_explicit_and_does_not_accept_xcode_options ... ok' "$work/archiver.log"
   grep -Fxq 'test tests::never_replace_an_existing_archive_or_a_dangling_link ... ok' "$work/archiver.log"
   python3 -I checks/xcode-archive.py | tee "$work/archive-flow.log"
-  grep -Fxq 'Verified 19 simulated Xcode archive scenarios including relock, identity, cleanup and no overwrite.' "$work/archive-flow.log"
+  grep -Fxq 'Verified 30 simulated Xcode archive scenarios including relock, identity, cleanup and no overwrite.' "$work/archive-flow.log"
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-xcode-check | tee "$work/xcode.log"
   grep -Fxq 'test tests::project_and_workspace_use_fixed_unsigned_build_arguments ... ok' "$work/xcode.log"
   grep -Fxq 'test tests::build_tests_only_changes_the_requested_action_and_never_runs_tests ... ok' "$work/xcode.log"
@@ -110,6 +111,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   grep -Fxq 'Verified nine default-file CLI and MCP joint waits under simulated locks.' "$work/ios-install.log"
   grep -Fxq 'Verified nine isolated desktop and signing identity waits including delayed desktop recovery.' "$work/ios-install.log"
   grep -Fxq 'Verified 13 joint desktop and keychain packaging cases including transient relocks and session changes.' "$work/ios-install.log"
+  grep -Fxq 'Verified nine default desktop packaging cases with pinned identity, no fallback and no retry.' "$work/ios-install.log"
   grep -Fxq 'Verified five Mac packaging waits with separate helper and application signature attempts.' "$work/ios-install.log"
   grep -Fxq 'Verified 8 packaging wait cases with no install, no stale app and no signature retries.' "$work/ios-install.log"
   grep -Fxq 'Verified 8 device prebuild cases without signing, profile lookup or install.' "$work/ios-install.log"

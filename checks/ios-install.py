@@ -163,13 +163,20 @@ fn main()->Result<()> {
     }
     let out=Path::new("build").canonicalize()?;
     if std::env::args().nth(1).as_deref()==Some("mac-wait") {
-        let selected=prebuild::package_keychain(&root,prebuild::Target::Mac,prebuild::Wait::Desktop)?;
+        let wait=if std::env::args().nth(2).as_deref()==Some("default") {
+            prebuild::Wait::DefaultDesktop
+        } else {prebuild::Wait::Desktop};
+        let selected=prebuild::package_keychain(&root,prebuild::Target::Mac,wait)?;
         let identity=selected.identity(&distribution::identity(&distribution::expected_team()?)?)?;
         let app=build_mac(&root,&out,true)?;
         return distribution::sign_bundle(&app,&selected,&identity,true);
     }
-    if let Some(flag @ ("package-wait" | "desktop-wait"))=std::env::args().nth(1).as_deref() {
-        let wait=if flag=="desktop-wait" {prebuild::Wait::Desktop} else {prebuild::Wait::File};
+    if let Some(flag @ ("package-wait" | "desktop-wait" | "default-wait"))=std::env::args().nth(1).as_deref() {
+        let wait=match flag {
+            "default-wait"=>prebuild::Wait::DefaultDesktop,
+            "desktop-wait"=>prebuild::Wait::Desktop,
+            _=>prebuild::Wait::File,
+        };
         let selected=prebuild::package_keychain(&root,prebuild::Target::Iphone,wait)?;
         let device=ios::Device::check(&root,selected)?;
         return ios::package(&root,&out,Some(&device)).map(|_|());
@@ -690,6 +697,12 @@ def check_packaging_wait(exe, base, env, keychain, scenario):
 
 
 def check_desktop_wait(exe, base, env, keychain, case):
+    default = case.startswith("default-")
+    if default:
+        case = case.removeprefix("default-")
+        if case != "conflict":
+            env.pop("DEVKEY_SIGNING_KEYCHAIN")
+        (base/"other.keychain-db").touch(mode=0o600)
     warm = ["version", "package", "arch"]
     built = warm + ["package", "arch"]
     signed = built + ["sign"]
@@ -704,10 +717,10 @@ def check_desktop_wait(exe, base, env, keychain, case):
         path = base / file
         return path.read_text().splitlines() if path.exists() else []
 
-    proc = subprocess.Popen([exe, "desktop-wait"], cwd=base, env=env, stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen([exe, "default-wait" if default else "desktop-wait"], cwd=base, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        if case not in ("unset", "absent"):
+        if case not in ("unset", "absent", "conflict"):
             deadline = time.monotonic() + 12
             while not (base / "sample").exists() and proc.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.02)
@@ -718,6 +731,8 @@ def check_desktop_wait(exe, base, env, keychain, case):
                 keychain.rename(base / "original")
                 keychain.write_bytes(b"another")
                 keychain.chmod(0o600)
+            if case == "new-default":
+                (base / "changed").touch()
             if case == "cancel":
                 proc.terminate()
             first = "desktop" if case == "desktop-first" else "release"
@@ -730,17 +745,18 @@ def check_desktop_wait(exe, base, env, keychain, case):
         out, err = proc.communicate(timeout=16)
         assert (proc.returncode == 0) == success, (case, err[-300:])
         assert not any(v in out + err for v in (b"PRIVATE_TEST", b"483713", b"483714", b"INSTALL", UDID.encode()))
-        assert not (base / "default-read").exists() and not list(temp.iterdir())
+        assert (base / "default-read").exists() == (default and case != "conflict")
+        assert not list(temp.iterdir())
         assert (base / "build/DevKey.ipa").is_file() == success
-        expected = {"unset": [], "absent": [], "relock": built, "after-sign": signed, "sign-pulse": signed}
+        expected = {"unset": [], "absent": [], "conflict": [], "after-lookup": warm, "after-submit":signed, "relock": built, "after-sign": signed, "sign-pulse": signed}
         events = signed + ["verify", "verify", "arch"] if success else expected.get(case, warm)
         assert records("events") == events, (case, records("events"))
-        queried = success or case in ("relock", "query-pulse", "sign-pulse", "after-sign")
+        queried = success or case in ("relock", "query-pulse", "sign-pulse", "after-sign", "after-lookup", "after-submit")
         assert records("queries") == (["cms", "find-identity"] if queried else []), case
         if case in ("sign-pulse", "query-pulse"):
             assert (base / "saw-transient").exists() and b"locked again" in err
         if case == "timeout":
-            assert "等待原桌面和独立签名钥匙串超时" in err.decode()
+            assert "等待原桌面和所选签名钥匙串超时" in err.decode()
         if case == "file-first":
             assert b"screen=locked signingKeychain=unlocked" in err
         if case == "desktop-first":
@@ -757,17 +773,22 @@ def check_mac_wait(exe, base, env, case):
     # Same two signing calls as the real release. No Apple credentials, compiler,
     # notary service, ZIP or signature verification is substituted for a release.
     env["DEVKEY_MAC_IDENTITY"] = env["LABEL"] = f"Developer ID Application: PRIVATE_TEST ({TEAM})"
+    default = case.startswith("default-")
+    if default:
+        case = case.removeprefix("default-")
+        env.pop("DEVKEY_SIGNING_KEYCHAIN")
+        (base/"other.keychain-db").touch(mode=0o600)
     temp = base / "scratch"
     temp.mkdir()
     env["TMPDIR"] = str(temp)
     (base / "release").touch()
     (base / "desktop").touch()
-    result = subprocess.run([exe, "mac-wait"], cwd=base, env=env, stdin=subprocess.DEVNULL,
+    result = subprocess.run([exe, "mac-wait"] + (["default"] if default else []), cwd=base, env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=15)
     assert (result.returncode == 0) == (case == "ok"), (case, result.stderr[-300:])
     assert not any(v in result.stdout + result.stderr for v in (b"PRIVATE_TEST", b"483713", b"483714"))
     assert (base / "queries").read_text().splitlines() == ["find-identity"]
-    assert not list(temp.iterdir()) and not (base / "default-read").exists()
+    assert not list(temp.iterdir()) and (base / "default-read").exists() == default
     events = (base / "events").read_text().splitlines()
     assert events == (["helper", "app"] if case in ("ok", "app-pulse") else ["helper"]), (case, events)
     if case.endswith("-pulse"):
@@ -998,6 +1019,11 @@ if __name__ == "__main__":
         for case in ("ok", "helper-relock", "helper-file", "helper-pulse", "app-pulse"):
             check(exe, tools, tmp, "chain-wait-package-desktop-mac-" + case, set())
         print("Verified five Mac packaging waits with separate helper and application signature attempts.", flush=True)
+        for case in ("desktop-first", "file-first", "conflict", "swap", "new-default", "after-lookup", "after-submit"):
+            check(exe, tools, tmp, "chain-wait-package-desktop-default-" + case, set())
+        for case in ("ok", "helper-change"):
+            check(exe, tools, tmp, "chain-wait-package-desktop-mac-default-" + case, set())
+        print("Verified nine default desktop packaging cases with pinned identity, no fallback and no retry.", flush=True)
         check_probe(exe, tmp)
         check_probe(exe, tmp, default=True)
         check_wait_probe(exe, tmp, default=True)

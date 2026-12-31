@@ -131,7 +131,10 @@ pub(super) fn page(open: Signal<bool>, from_comparison: bool) -> impl IntoElemen
                             .rounded(px(12.))
                             .bg(move || theme().secondary)
                             .child(text("打包前如何等候解锁").font_weight(FontWeight::SEMIBOLD))
-                            .child(text("仅限已用 --wait-desktop 启动的 DevKey 打包。预构建后有 120 秒。请回到原桌面，解锁指定钥匙串，保持远控连接以便核对系统提示。两项稳定 2 秒后会自动继续。"))
+                            .child(text("启动 DevKey 打包或 devkey-xcode-archive 时选择一项。仅适用于本人已同意构建和签名的任务。"))
+                            .child(text("默认文件钥匙串用 --wait-default-desktop"))
+                            .child(text("独立签名钥匙串用 --wait-desktop"))
+                            .child(text("开始等候后有 120 秒。请回到原桌面，解锁原来的文件，保持远控连接以核对私钥提示。两项稳定 2 秒后会自动继续。"))
                             .child(text("签名失败或重锁时，请先核对构建结果，勿重复提交。")),
                     ))
                     .child(dynamic(move || {

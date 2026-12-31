@@ -191,7 +191,8 @@ int main(void) {{ return 0; }}
         flags = [archiver, target, bundle.name, "Compile Only", "dev.devkey.compilefixture", out]
         denied = {**env, "DEVKEY_MAC_IDENTITY": "Apple Development: PRIVATE_TEST",
                   "DEVKEY_IOS_IDENTITY": "Apple Development: PRIVATE_TEST"}
-        for extra, code in [([], 1), (["--wait-desktop"], 2), (["--wait-desktop", "install"], 1)]:
+        for extra, code in [([], 1), (["--wait-desktop"], 2), (["--wait-desktop", "install"], 1),
+                            (["--wait-default-desktop"], 2), (["--wait-default-desktop","--wait-desktop"], 1)]:
             p = subprocess.run([*flags, *extra], env=denied, cwd=root, timeout=10, capture_output=True)
             assert p.returncode == code and not out.exists() and not list(root.glob("devkey-prebuild-*"))
             assert b"PRIVATE_TEST" not in p.stdout + p.stderr and b"private-test.keychain" not in p.stderr

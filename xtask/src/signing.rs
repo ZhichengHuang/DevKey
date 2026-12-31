@@ -92,6 +92,30 @@ impl Keychain {
         Self::from_env(Some(root))
     }
 
+    // Only an explicit foreground packaging request may select the default
+    // file. An absent configured path is never implicit consent.
+    #[allow(dead_code)]
+    pub(crate) fn default_desktop(root: &Path) -> Result<Self> {
+        ensure!(
+            env::var_os("DEVKEY_SIGNING_KEYCHAIN").is_none(),
+            "--wait-default-desktop 与 DEVKEY_SIGNING_KEYCHAIN 不能同时使用。"
+        );
+        let desktop = keychain::Desktop::pin()?;
+        let mut selected = Self::current_default()
+            .context("无法确认 macOS 默认文件钥匙串。请检查构建用户和文件权限。")?;
+        let file = selected.0.as_mut().context("缺少默认文件钥匙串。")?;
+        let root = root.canonicalize().ok().context("无法核对工程目录。")?;
+        ensure!(
+            !file.path.starts_with(root),
+            "默认文件钥匙串必须位于工程目录之外。"
+        );
+        file.desktop = Some(desktop);
+        file.track_default = true;
+        selected.check()?;
+        desktop.locked()?;
+        Ok(selected)
+    }
+
     pub(crate) fn pin_desktop(&mut self) -> Result<()> {
         let file = self.0.as_mut().context("no selected signing file")?;
         ensure!(file.desktop.is_none(), "desktop already selected");

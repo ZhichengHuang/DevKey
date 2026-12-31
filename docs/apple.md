@@ -109,10 +109,12 @@ cargo run --locked --manifest-path xtask/Cargo.toml --example devkey-xcode-check
 
 适合已能在 Xcode 中生成签名归档、且仅有一个主应用的 macOS 或 iPhone 项目。使用独立的 Apple Silicon 工具包中的 `devkey-xcode-archive`。**运行命令即同意 Xcode 按工程 Release 配置构建并签名一次**。如果桌面和文件已经可用，就会直接继续。仅需无签名预编译时使用上面的 `devkey-xcode-check`。
 
+若日常签名使用构建账户的默认文件，可直接按[默认文件等候步骤](#使用默认文件等待本人解锁后签名)操作。下方示例使用单独指定的文件。
+
 ### 首次在场配置
 
 1. 在已登录且保持唤醒的 Apple Silicon Mac 上，使用实际构建账户。审核共享 Scheme、Release 设置、依赖、插件和构建脚本，确认没有自动上传或安装步骤。这里只支持通用 macOS 或 iOS 设备目标，要求工程中已有 Release 配置。工程代码可访问当前账户的文件和网络。
-2. 在 Xcode 核对实际归档证书的完整名称、主应用 Bundle ID、开发团队和描述文件。尤其注意归档证书与导出证书可能不同。先按[独立签名钥匙串](#使用独立签名钥匙串)准备工程所在目录之外的私有文件。确保 Xcode 已可使用该身份。工具只检查这个文件，**不会更改 Xcode 的证书选择、钥匙串搜索列表或项目设置**。
+2. 在 Xcode 核对实际归档证书的完整名称、主应用 Bundle ID、开发团队和描述文件。尤其注意归档证书与导出证书可能不同。使用 --wait-desktop 时按[独立签名钥匙串](#使用独立签名钥匙串)准备工程所在目录之外的私有文件。确保 Xcode 已可使用该身份。工具只检查这个文件，**不会更改 Xcode 的证书选择、钥匙串搜索列表或项目设置**。
 3. 选择本用户拥有、组和其他用户不可写的现有输出目录，建议使用源码目录之外的私有目录。指定全新的绝对路径，已有文件、目录或符号链接都会被拒绝。下面以工具包目录为起点，替换示例路径和身份。不要在命令或环境变量里放密码。
 
 ```sh
@@ -227,7 +229,44 @@ cargo run --locked --manifest-path xtask/Cargo.toml -- mac-release --wait-deskto
 
 等待时任一项重锁会重新计时。切换会话、检测到明显休眠、文件被替换、采样中断或等待超时会停止。系统调用可能延迟退出。继续打包后，工具会在身份查询与每次签名前后复查，并在查询和签名期间采样桌面。发现重锁即视为失败，未开始的下一步不会继续，已启动的工具可能运行到结束，已经发生的签名无法撤销。请丢弃失败产物，人工复核后再决定是否重跑。采样有间隔，无法保证发现所有瞬时变化，也不能证明私钥可访问或桌面可操作。
 
-**在场验收**　用独立测试钥匙串，分别只解锁桌面、只解锁文件，确认均未开始签名。两项满足后检查签名和包。另测断开远控后重锁、切换用户和超时。Mac 辅助程序签名期间观察到桌面重锁时，应报告失败并停止主应用签名。若只有钥匙串需要等待，可改用上面的 `--wait-keychain`。两个选项互斥。
+**在场验收**　用独立测试钥匙串，分别只解锁桌面、只解锁文件，确认均未开始签名。两项满足后检查签名和包。另测断开远控后重锁、切换用户和超时。Mac 辅助程序签名期间观察到桌面重锁时，应报告失败并停止主应用签名。若只有钥匙串需要等待，可改用上面的 `--wait-keychain`。--wait-keychain、--wait-desktop 和 --wait-default-desktop 三个选项互斥。
+
+### 使用默认文件等待本人解锁后签名
+
+适用于签名身份已经在构建账户默认文件钥匙串中的情况。可直接用现有文件，无需为 DevKey 另建钥匙串。默认文件通常是登录钥匙串，具体由构建用户的系统设置决定。先在实际构建机确认项目、证书和私钥，另请核对[归档前提](#首次在场配置)或 [DevKey 签名预检](#按测试目标预检)。数据保护钥匙串、默认文件之外的身份、无法独占读取的文件均不适用。
+
+**运行归档或打包命令即同意执行本次构建和签名。** 桌面和文件已就绪时，程序会直接进入后续步骤。仅需检查身份时，只执行下方第一组命令。先在构建账户的专用终端操作，不要提交身份、密码或私钥到仓库。
+
+```sh
+# macOS 项目示例。请替换为实际的完整证书名称
+unset DEVKEY_SIGNING_KEYCHAIN
+export DEVKEY_MAC_IDENTITY="Developer ID Application: Example (TEAM000001)"
+./devkey-signing-check diagnose mac --default-file
+```
+
+核对 `keychainSource=defaultFile` 和 `identity=visible`。iPhone 身份用 DEVKEY_IOS_IDENTITY，核对时目标写 ios。若身份只在其他文件中，请使用独立文件流程。即使 DEVKEY_SIGNING_KEYCHAIN 是空字符串也与此选项冲突。请勿更改系统默认文件、放宽访问控制或将密码交给 Agent。
+
+**其他 Xcode 工程**　从 Apple Silicon 工具包目录运行。按工程实际情况替换路径、共享 Scheme、主应用 Bundle ID。输出必须是全新的归档路径，父目录需已存在且安全。工作区也可以使用 .xcworkspace，iPhone 目标写 iphone。
+
+```sh
+mkdir -p -m 700 "$HOME/DevKeyArchives"
+./devkey-xcode-archive mac "$HOME/Projects/My App/My App.xcodeproj" \
+  "My App" com.example.myapp "$HOME/DevKeyArchives/Mac-002.xcarchive" --wait-default-desktop
+```
+
+**DevKey 自身**　在源码根目录完成各自的团队、身份和描述文件配置后，选一条运行。iPhone 只打包，不安装或升级。Mac 只生成发布候选包。
+
+```sh
+cargo run --locked --manifest-path xtask/Cargo.toml -- ios --wait-default-desktop
+cargo run --locked --manifest-path xtask/Cargo.toml -- mac-release --wait-default-desktop
+```
+
+1. 工具固定原控制台会话及系统报告的默认文件。文件须由当前用户独占、可读，位于源码目录之外，不能是符号链接或多重硬链接。只接受这一个文件。DevKey 自身先无签名预构建，外部工程直接开始等候。
+2. 最多等 120 秒。看到 `screen=locked` 时，先暂停 Agent 键鼠、截屏和录制，[从 iPhone 或另一台 Mac 回到原桌面](remote-desktop.md#连接并解锁)。若 `signingKeychain=locked` 仍未消失，需本人在原账户处理钥匙串锁定。两项同时满足至少 2 秒后自动继续。保持远控连接直至确认构建结果，以便处理系统私钥提示。
+3. 只在启动时选中的文件内核对完整身份。DevKey 自身签名显式指定此文件。外部工程沿用 Xcode 原签名配置，工具核对归档主应用的证书与身份是否匹配，无法证明 Xcode 使用了哪份私钥副本。
+4. 检测到默认选择改变、文件替换或会话切换时停止。签名阶段发现重锁时按失败处理。DevKey 自身在身份查询与签名前后复查文件，外部工程在归档和验签中周期复查。采样间隔内短暂变化可能漏检。已发生的签名不能撤销，请人工复核失败产物和进程，不自动重试。
+
+**真机验收**　先使用隔离测试账户和已授权的开发身份。分别测试只锁桌面、只锁默认文件、两者都锁、远程解锁后保留连接和断开后重锁。确认原账户、系统提示、最终签名和归档位置。工具不会替你解锁、保存密码、修改默认文件或更改私钥访问控制。
 
 ### 其他项目打包前检查
 

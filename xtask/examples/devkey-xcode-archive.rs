@@ -28,9 +28,11 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "devkey-xcode-archive mac|iphone PROJECT.xcodeproj|WORKSPACE.xcworkspace SCHEME BUNDLE_ID /absolute/NEW.xcarchive --wait-desktop
+const HELP: &str = "devkey-xcode-archive mac|iphone PROJECT.xcodeproj|WORKSPACE.xcworkspace SCHEME BUNDLE_ID /absolute/NEW.xcarchive --wait-desktop|--wait-default-desktop
 在 Apple Silicon Mac 上运行。启动即同意按已审查工程的 Release 配置构建和签名一次。
-先设 DEVKEY_SIGNING_KEYCHAIN 和 DEVKEY_MAC_IDENTITY 或 DEVKEY_IOS_IDENTITY。
+先设 DEVKEY_MAC_IDENTITY 或 DEVKEY_IOS_IDENTITY。
+--wait-desktop 需设置 DEVKEY_SIGNING_KEYCHAIN。
+--wait-default-desktop 只使用当前默认文件做身份检查，需取消设置 DEVKEY_SIGNING_KEYCHAIN。
 等待原桌面和指定文件最多 120 秒。请在原会话完成认证并保持连接。
 会执行工程脚本。请独占源码与输出目录。不会导出、安装或上传。";
 
@@ -46,6 +48,7 @@ struct Plan<'a> {
     project: xcode::Project,
     scheme: &'a str,
     mac: bool,
+    default_desktop: bool,
     bundle: &'a str,
     output: PathBuf,
     parent: Pin,
@@ -72,7 +75,7 @@ impl<'a> Plan<'a> {
             bail!(HELP)
         };
         ensure!(
-            flag == "--wait-desktop"
+            matches!(flag.as_str(), "--wait-desktop" | "--wait-default-desktop")
                 && bundle.len() <= 255
                 && bundle.contains('.')
                 && bundle
@@ -104,6 +107,7 @@ impl<'a> Plan<'a> {
             project,
             scheme,
             mac: target == "mac",
+            default_desktop: flag == "--wait-default-desktop",
             bundle,
             output: parent.join(output.file_name().context(HELP)?),
             parent: directory(&parent)?,
@@ -139,8 +143,14 @@ impl<'a> Plan<'a> {
         };
         let label = env::var(key).context("请配置完整的预期签名身份。")?;
         ensure!(signing::valid_label(target, &label), "签名身份名称无效。");
-        let mut chain = Keychain::configured(self.project.path.parent().context(HELP)?)?;
-        chain.pin_desktop()?;
+        let root = self.project.path.parent().context(HELP)?;
+        let chain = if self.default_desktop {
+            Keychain::default_desktop(root)?
+        } else {
+            let mut selected = Keychain::configured(root)?;
+            selected.pin_desktop()?;
+            selected
+        };
         package::wait_for_package(&chain, true)?;
         self.recheck()?;
         let identity = chain
@@ -272,6 +282,12 @@ mod tests {
                 "--wait-desktop".into(),
             ];
             let plan = Plan::parse(&args)?;
+            assert!(!plan.default_desktop);
+            let mut default = args.clone();
+            default[5] = "--wait-default-desktop".into();
+            assert!(Plan::parse(&default)?.default_desktop);
+            default.push("--wait-desktop".into());
+            assert!(Plan::parse(&default).is_err());
             let candidate = dir.join("Build.xcarchive");
             let derived = dir.join("DerivedData");
             let cmd = plan.command(dir, &candidate);

@@ -6,7 +6,7 @@ use std::time::Duration;
 const STABLE: Duration = Duration::from_secs(2);
 const GAP: Duration = Duration::from_secs(2);
 pub(super) const POLL: Duration = Duration::from_millis(500);
-pub(super) const LOST: &str = "无法持续核实独立签名钥匙串。请检查构建用户、配置和文件状态。";
+pub(super) const LOST: &str = "无法持续核实所选签名钥匙串。请检查构建用户、配置和文件状态。";
 pub(crate) const TIMEOUT: &str = "等待签名钥匙串超时。请由本人核对原构建会话，勿自动重试签名。";
 
 pub(crate) struct SigningWait {

@@ -33,6 +33,7 @@ pub(super) struct File {
     pub(super) path: PathBuf,
     original: PathBuf,
     pub(super) desktop: Option<Desktop>,
+    pub(super) track_default: bool,
     dev: u64,
     ino: u64,
 }
@@ -82,6 +83,7 @@ impl Keychain {
             path,
             original,
             desktop: None,
+            track_default: false,
             dev: m.dev(),
             ino: m.ino(),
         }));
@@ -97,6 +99,18 @@ impl Keychain {
                 CHANGED
             );
             ensure!(m.dev() == file.dev && m.ino() == file.ino, CHANGED);
+            if file.track_default {
+                // current_default resolves an untracked snapshot. Never
+                // switch the selected path to follow a new system default.
+                let current = Self::current_default().and_then(|chain| chain.0);
+                ensure!(
+                    current.is_some_and(|other| other.dev == file.dev
+                        && other.ino == file.ino
+                        && other.original == file.original
+                        && other.path == file.path),
+                    "默认文件钥匙串已切换或无法核实，请停止并重新核对。"
+                );
+            }
         }
         Ok(())
     }

@@ -55,6 +55,8 @@ if exe == "security":
         if case == "chain-absent":
             sys.exit(0)
         print("  1) " + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
+        if case == "chain-wait-package-desktop-default-after-lookup":
+            (base / "changed").touch()
         if case == "chain-wait-package-desktop-query-pulse":
             desktop_pulse()
         if case == "chain-query-transient":
@@ -171,6 +173,8 @@ elif exe == "codesign":
                 desktop_pulse()
             if helper and case.endswith("helper-relock"):
                 (base / "desktop").unlink()
+            if helper and case.endswith("default-helper-change"):
+                (base / "changed").touch()
             if helper and case.endswith("helper-file"):
                 (base / "release").unlink()
             sys.exit(0)
@@ -180,6 +184,8 @@ elif exe == "codesign":
         info = plistlib.loads((Path(args[-1]) / "Info.plist").read_bytes())
         assert "DevKeyDevelopmentBuildID" in info
         event("sign")
+        if case == "chain-wait-package-desktop-default-after-submit":
+            (base / "changed").touch()
         if case == "chain-wait-package-desktop-after-sign":
             (base / "desktop").unlink()
         if case == "chain-wait-package-desktop-sign-pulse":

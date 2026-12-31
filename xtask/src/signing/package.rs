@@ -46,7 +46,7 @@ pub(super) fn wait_for_package(keychain: &Keychain, desktop: bool) -> Result<()>
         return Err(error);
     }
     if desktop && result == Err(stability::TIMEOUT) {
-        bail!("等待原桌面和独立签名钥匙串超时。请核对构建会话，勿自动重试签名。");
+        bail!("等待原桌面和所选签名钥匙串超时。请核对构建会话，勿自动重试签名。");
     }
     result.map_err(anyhow::Error::msg)?;
     eprintln!(
