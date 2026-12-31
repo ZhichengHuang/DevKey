@@ -65,14 +65,15 @@ pub fn valid_round(operation: &str, pin: &str) -> bool {
     })
 }
 
-struct Sample {
+/// A local observation clock. Compare only samples from this process.
+pub struct Sample {
     elapsed: Duration,
     wall: u64,
     suspended: Duration,
 }
 
 impl Sample {
-    fn read() -> Result<Self, Stop> {
+    pub fn read() -> Result<Self, Stop> {
         Ok(Self {
             elapsed: continuous_time().map_err(|_| Stop::ClockChanged)?,
             wall: now(),
@@ -80,7 +81,8 @@ impl Sample {
         })
     }
 
-    fn since(&self, earlier: &Self) -> Result<Duration, Stop> {
+    /// Reject a reversed or inconsistent clock and detected suspend gaps.
+    pub fn since(&self, earlier: &Self) -> Result<Duration, Stop> {
         let span = self
             .elapsed
             .checked_sub(earlier.elapsed)

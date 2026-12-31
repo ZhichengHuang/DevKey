@@ -1078,8 +1078,15 @@ fn codex_discovers_and_calls_devkey() {
             "devkey_recovery",
             |check| {
                 for (i, pin) in pins.iter().enumerate() {
-                    let lookup = recovery_query(pin)["recovery"].clone();
-                    let report = check(4 + i as i32, "check_network_recovery", lookup, i == 2);
+                    let mut lookup = recovery_query(pin)["recovery"].clone();
+                    let mut report = check(
+                        4 + i as i32,
+                        "check_network_recovery",
+                        lookup.clone(),
+                        i == 2,
+                    );
+                    lookup["observe"] = json!(true);
+                    let stable = check(7 + i as i32, "check_network_recovery", lookup, i == 2);
                     if i == 2 {
                         assert_eq!(
                             report,
@@ -1090,6 +1097,11 @@ fn codex_discovers_and_calls_devkey() {
                                 "confirmed":true,"finishReceiptChecked":false
                             })
                         );
+                        report["observation"] =
+                            json!({"samples":3,"confirmedSamples":3,"stable":true});
+                        report["resumeAllowed"] = json!(false);
+                        assert_eq!(stable, report);
+                        println!("Codex recovery verified three matching restored preview samples");
                     }
                 }
             },

@@ -266,6 +266,19 @@ helper=/Applications/DevKey.app/Contents/Helpers/devkey
 
 [实机验收程序](system-network.md#判断结果)会在任务结束后核对最后一轮。三轮测试还会检查服务是否明确拒绝前两轮的编号。仅命令失败或没有输出不能证明旧编号已被拒绝。
 
+### 连续核对最后一轮
+
+Codex 刚断开，服务可能还在恢复。若已保留最后一轮的完整参数，自动化程序可以将上节的五项 JSON 数组通过标准输入传给以下命令。请使用受信任的本地管道，不要将核对码和轮次编号写入脚本、日志或命令历史。
+
+```sh
+/Applications/DevKey.app/Contents/Helpers/devkey check-network-recovery --stdin --observe
+```
+
+- 只接受 `[申请编号, 核对码, "--round", 操作名, 轮次编号]` 五个字符串，输入后关闭管道。命令不接受交互输入。系统版在命令名前加 `--system`。不加 `--observe` 仍只查询一次。
+- 连接核实后，在同一连接上最多观察 12 秒。仅当原轮次仍在占用目标并等待恢复时，允许先看到最多三次这样的结果。每次收到回复后等一秒再查，要求连续三次确认恢复，且返回的状态和轮次信息相同。第一次确认后又未确认会立即停止。
+- 成功时命令退出码为 0。核对原任务、模式、操作名、尝试次数和 `roundMatched`，同时要求 `confirmed` 与 `observation.stable` 为 true，`observation.confirmedSamples` 为 3。`observation.samples` 含最初的等待次数。只确认采样时刻的设置，无法判断间隔内的变化、实际流量和桌面状态。
+- 退出码非零、缺少结果、已换轮次、连接中断、时钟异常或采样间隔达到四秒时，一律按未确认处理。不要降级为仅凭申请编号查询。服务重启后改用下节的启动记录。此查询不恢复设置、补发操作或授权继续，`resumeAllowed` 和 `finishReceiptChecked` 固定为 false。
+
 ## 重启后核对网络恢复
 
 如果 Mac 授权服务在网络测试中意外退出，先核对系统设置。重新启动后，在 Mac 概览的「本机授权」查看「本次启动」提示。也可在对应模式的本机终端查看 `devkey status` 或 `devkey --system status` 的 `startupRecovery`。该记录只说明本次启动时的处理结果，不能用来确认此刻的网络设置，不能恢复旧授权或继续原来的轮次。

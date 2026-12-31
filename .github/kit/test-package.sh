@@ -1588,6 +1588,7 @@ PYTHON
   done
   grep -Fxq 'Codex finished recovery: 20 final rounds, 10 stale refusals and 5 denial receipts on the original connection.' "$work/codex.log"
   grep -Fxq 'Codex acceptance: 20 final rounds, 10 stale round refusals and 5 denials verified.' "$work/codex.log"
+  grep -Fxq 'Codex recovery verified three matching restored preview samples' "$work/codex.log"
   grep -Fxq 'Codex recovery-only profile: independent binding, final round and unchanged audit verified.' "$work/codex.log"
   grep -Fxq 'Codex round recovery: only the last HTTPS round matched after finish.' "$work/codex.log"
   grep -Fxq 'Codex local revoke: VPN restored, later round refused and encrypted phone readback verified.' "$work/codex.log"

@@ -159,6 +159,7 @@ supports_websockets = false
     if server_name == "devkey_recovery" {
         assert_eq!(tools.len(), 1);
         let schema = &tools["check_network_recovery"]["inputSchema"];
+        assert_eq!(schema["properties"]["observe"]["enum"], json!([true]));
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(
             schema["required"],

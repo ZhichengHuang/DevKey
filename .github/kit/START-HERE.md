@@ -218,6 +218,8 @@ Rust 测试可按 source/docs/network.md 的「在 Rust 异步测试中监测本
 
 网络测试结束后可在原 Codex 连接用 get_status 的 recovery 参数复查最后一轮。按 source/docs/codex.md 的「结束后复查最后一轮网络恢复」核对结束审计、轮次和当前设置。预览只确认模拟状态，断线后请按 source/docs/network.md 在 Mac 复查。也可提前按 source/docs/codex.md 的「断线后用独立连接核对恢复」生成只读配置 codex-recovery-config，在新连接只核对原任务的最后一轮。
 
+复查时可在独立的 check_network_recovery 参数中加 `"observe": true`，核对 observation.stable 和三个匹配的模拟样本。命令行见 source/docs/network.md 的「连续核对最后一轮」。此结果不授予继续测试的权限。
+
 先调用 mac_list_operations，按操作名检查 approvalPolicy 中的影响与次数上限。预览下的重启和网络设置均为模拟，单独启用的模型列表读取仍会访问外部接口。实际批准范围由 iPhone 决定。
 
 参照 source/docs/codex.md 接入 mac_current_task、mac_update_reason 和 mac_wait_for_approval，并更新项目中的 source/devkey/codex/AGENTS.example.md 对应段落。上方 Codex 测试使用一次模拟会话批准，验证两次测试服务重启、回执找回、重复调用不重复扣减、撤销后拒绝执行。手机决定前可用原申请编号等待，默认 15 秒，seconds 可设为 0 至 50 的整数。更正等待中的理由后请在手机刷新并核对新码，原申请的目标和期限不变。测试还会验证旧签名被拒绝。重复提交操作、目标和理由完全一致的当前申请不会重新触发审批，已撤销或用完的许可仍然失效。网络操作按手机选择的单次或多轮权限执行。查询可确认同一测试设置是否继续生效，不能延长授权时间。

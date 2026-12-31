@@ -1,4 +1,4 @@
-//! Watch the host's input during approval waits. The daemon sees only one
+//! Watch the host's input during approval waits and recovery checks. The daemon sees only one
 //! outstanding call. A cancellation interrupts a read, never a phone decision.
 use super::*;
 use std::collections::VecDeque;
@@ -60,6 +60,30 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
         frame(&mut self.source, &mut self.partial, MAX).await
     }
 
+    // Keep complete unrelated calls in order and preserve partially read frames.
+    // Only approval waits have a corresponding daemon-side cancellation RPC.
+    pub(super) async fn interruption(&mut self, id: &Value) -> Result<()> {
+        loop {
+            let Some(message) = frame(&mut self.source, &mut self.partial, MAX).await? else {
+                self.closed = true;
+                return Ok(());
+            };
+            if let Some(cancelled) = cancellation(&message) {
+                if cancelled == id {
+                    return Ok(());
+                }
+                self.queued.retain(|m| &m["id"] != cancelled);
+            } else if let Some(next_id) = message.get("id") {
+                ensure!(self.queued.len() < MAX_PENDING, "too many queued requests");
+                ensure!(
+                    next_id != id && !self.queued.iter().any(|q| q["id"] == *next_id),
+                    "duplicate in-flight request ID"
+                );
+                self.queued.push_back(message);
+            }
+        }
+    }
+
     pub(super) async fn call(
         &mut self,
         peer: &mut BufReader<UnixStream>,
@@ -74,28 +98,14 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
         body["interruptible"] = json!(true);
         send(peer.get_mut(), &body).await?;
         let mut reply = vec![];
-        loop {
-            tokio::select! {
+        tokio::select! {
                 result = frame(peer, &mut reply, 256*1024) => {
                     return Ok(Some(result?.context("connection lost")?));
                 }
-                next = frame(&mut self.source, &mut self.partial, MAX) => {
-                    let Some(message) = next? else {
-                        // Do not run queued operations once the host is gone.
-                        self.closed=true;
-                        return Ok(None);
-                    };
-                    if let Some(cancelled)=cancellation(&message) {
-                        if cancelled==id {break;}
-                        self.queued.retain(|m| &m["id"]!=cancelled);
-                    } else if let Some(next_id)=message.get("id") {
-                        ensure!(self.queued.len()<MAX_PENDING, "too many queued requests");
-                        ensure!(next_id!=id && !self.queued.iter().any(|q| q["id"]==*next_id),
-                            "duplicate in-flight request ID");
-                        self.queued.push_back(message);
-                    }
+                stop = self.interruption(id) => {
+                    stop?;
+                    if self.closed {return Ok(None);}
                 }
-            }
         }
 
         // The decision might have won the race. Always drain the original

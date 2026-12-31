@@ -588,6 +588,12 @@ fn codex_to_bridge_and_back() {
             assert_eq!(live["readiness"], "busy");
             assert_eq!(live["progress"]["recovery"], "pending");
             assert_eq!(live["finishReceiptChecked"], false);
+            if op == "network.vpn" {
+                let mut observing = lookup.clone();
+                observing["observe"] = json!(true);
+                check.cancel_wait(&json!({"name":name,"arguments":observing}));
+                assert_eq!(check.tool(name, lookup.clone()), live);
+            }
             check.end_input();
             assert!(journal.exists());
             let current = local_check(&s.check_code());
@@ -601,6 +607,24 @@ fn codex_to_bridge_and_back() {
             // Losing the original owner while an async test is waiting
             // must drop that test, even though this observer remains open.
             let (mut pending, _) = start_watch();
+            let observe = |input: Value| {
+                let mut child = command()
+                    .args(["check-network-recovery", "--stdin", "--observe"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+                child
+            };
+            let watching = (op == "network.vpn").then(|| {
+                let unbound = observe(json!([s.id, s.check_code()]))
+                    .wait_with_output()
+                    .unwrap();
+                assert!(!unbound.status.success() && unbound.stdout.is_empty());
+                observe(json!([s.id, s.check_code(), "--round", op, pin]))
+            });
             let outcome = runtime.block_on(round_guard::run(mode, op, pin, 15, || async move {
                 drop(mcp);
                 std::future::pending::<Result<(), ()>>().await
@@ -674,6 +698,20 @@ fn codex_to_bridge_and_back() {
             expected["roundMatched"] = json!(true);
             assert_eq!(bound_report, expected);
             assert!(!bound_report.to_string().contains(pin));
+            if let Some(watching) = watching {
+                let output = watching.wait_with_output().unwrap();
+                assert!(output.status.success(), "{:?}", output.stderr);
+                assert!(output.stderr.is_empty());
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let samples = report["observation"]["samples"].as_u64().unwrap();
+                assert!((3..=6).contains(&samples));
+                let mut stable = expected.clone();
+                stable["observation"] =
+                    json!({"samples":samples,"confirmedSamples":3,"stable":true});
+                stable["finishReceiptChecked"] = json!(false);
+                stable["resumeAllowed"] = json!(false);
+                assert_eq!(report, stable);
+            }
             let mut wrong = s.check_code();
             wrong.replace_range(0..1, if wrong.starts_with('F') { "0" } else { "F" });
             // Re-open on a third control connection after the original MCP died.

@@ -1,4 +1,5 @@
 //! Request-scoped, local-only readback after a network task ends.
+mod observation;
 use anyhow::{Context, Result, ensure};
 use devkey::{Handler, Manager, RecoveryCheck};
 use serde_json::{Value, json};
@@ -8,7 +9,7 @@ use std::{
 };
 
 const KIND: &str = "check-network-recovery";
-const USAGE: &str = "check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK] | check-network-recovery --stdin";
+const USAGE: &str = "check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK] | check-network-recovery --stdin [--observe]";
 const FAILED: &str = "no recent matching recovery report, inspect status and network settings";
 
 pub(super) fn schema(description: &str) -> Value {
@@ -23,6 +24,11 @@ pub(super) fn schema(description: &str) -> Value {
 const TOOL: &str = "check_network_recovery";
 
 pub(super) fn tool(preview: bool) -> Value {
+    let mut input = schema(
+        "Use the exact id, approved checkCode, operation and last confirmed roundCheck from the same task. Do not guess missing values.",
+    );
+    input["properties"]["observe"] = json!({"type":"boolean","enum":[true],
+        "description":"Opt in to bounded readbacks on this connection. Allow brief pending cleanup, then require three matching restored samples at least one second apart. Only accept observation.stable=true. Never resume or retry a change."});
     let mode = if preview {
         "Preview only. Checks simulated settings."
     } else {
@@ -31,7 +37,7 @@ pub(super) fn tool(preview: bool) -> Value {
     json!({
         "name":TOOL,
         "description":format!("{mode} Read back the last network round after disconnect. Check confirmed, state, progress and readiness. No finish receipt, traffic test, retry or permission to resume. Never reapply a change."),
-        "inputSchema":schema("Use the exact id, approved checkCode, operation and last confirmed roundCheck from the same task. Do not guess missing values."),
+        "inputSchema":input,
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}
     })
 }
@@ -60,20 +66,41 @@ pub(super) async fn call(
     peer: &mut tokio::io::BufReader<tokio::net::UnixStream>,
     preview: bool,
     params: &Value,
-) -> Result<Value> {
-    let Ok(req) = lookup(params, preview) else {
-        return Ok(unavailable());
+    interrupt: impl Future<Output = Result<()>>,
+) -> Result<Option<Value>> {
+    let mut params = params.clone();
+    let observe = match params
+        .get_mut("arguments")
+        .and_then(Value::as_object_mut)
+        .and_then(|args| args.remove("observe"))
+    {
+        Some(Value::Bool(true)) => true,
+        None => false,
+        _ => return Ok(Some(unavailable())),
     };
-    let (reply, _) = super::round_check::timed(super::exchange(peer, req.clone()), FAILED)
-        .await
-        .map_err(|_| anyhow::anyhow!(FAILED))?;
-    let Ok(mut report) = validate(&req, reply) else {
-        return Ok(unavailable());
+    let Ok(req) = lookup(&params, preview) else {
+        return Ok(Some(unavailable()));
+    };
+    let report = if observe {
+        let observation::Outcome::Completed(result) =
+            observation::run(peer, &req, interrupt).await?
+        else {
+            return Ok(None);
+        };
+        result
+    } else {
+        let (reply, _) = super::round_check::timed(super::exchange(peer, req.clone()), FAILED)
+            .await
+            .map_err(|_| anyhow::anyhow!(FAILED))?;
+        validate(&req, reply)
+    };
+    let Ok(mut report) = report else {
+        return Ok(Some(unavailable()));
     };
     // A disconnected task may have been restored without mac_finish.
     report["finishReceiptChecked"] = json!(false);
-    Ok(json!({"isError":false,"structuredContent":report,
-        "content":[{"type":"text","text":report.to_string()}]}))
+    Ok(Some(json!({"isError":false,"structuredContent":report,
+        "content":[{"type":"text","text":report.to_string()}]})))
 }
 
 fn request(id: &str, code: &str, preview: bool) -> Result<Value> {
@@ -191,13 +218,29 @@ fn from_pipe(input: impl Read, preview: bool) -> Result<Value> {
 }
 
 pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<Value> {
-    let req = if matches!(args, [flag] if flag == "--stdin") {
+    let observe = matches!(args,[pipe,flag] if pipe=="--stdin" && flag=="--observe");
+    let req = if observe || matches!(args, [flag] if flag == "--stdin") {
         let input = io::stdin();
         ensure!(!input.is_terminal(), USAGE);
         from_pipe(input.lock(), !system)?
     } else {
         parse(args, !system)?
     };
+    if observe {
+        ensure!(req.get("roundCheck").is_some(), USAGE);
+        let mut peer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::binding::connect(sock, system),
+        )
+        .await
+        .context(FAILED)??;
+        let observation::Outcome::Completed(result) =
+            observation::run(&mut peer, &req, std::future::pending()).await?
+        else {
+            anyhow::bail!(FAILED)
+        };
+        return result;
+    }
     let (reply, _) = super::round_check::checked_exchange(sock, system, &req, FAILED).await?;
     validate(&req, reply)
 }
@@ -205,6 +248,16 @@ pub async fn run(sock: &Path, system: bool, args: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn call(
+        peer: &mut tokio::io::BufReader<tokio::net::UnixStream>,
+        preview: bool,
+        params: &Value,
+    ) -> Result<Value> {
+        super::call(peer, preview, params, std::future::pending())
+            .await?
+            .context(FAILED)
+    }
 
     #[tokio::test]
     async fn recovery_mcp_accepts_only_an_exact_round_and_filters_peer_failures() {

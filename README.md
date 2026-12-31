@@ -156,6 +156,8 @@ Codex 也可[通过 SSH 连接远端的 HTTP MCP](deploy/grant/README.md#通过-
 
 原 Codex 连接中断后，已配置的 [devkey_recovery](docs/codex.md#断线后用独立连接核对恢复) 可在新连接按最后一轮编号核对 DNS、HTTP、HTTPS、SOCKS 或 VPN 的恢复记录和当前设置。它只有一项只读工具。
 
+刚断线时可在独立复查工具中加 `"observe": true`，[连续核对最后一轮](docs/network.md#连续核对最后一轮)。只有连续三次读到相同的已恢复状态才报告通过。
+
 同一目标的多轮网络测试中，如果 Codex 没收到某轮恢复回复，可以在原连接[核对恢复记录和当前设置](docs/network.md#核对轮次间的恢复)。符合原审批范围且时间、次数仍足够时，可以继续下一轮。
 
 还可[按能力名申请](docs/codex.md#按能力名申请和等待)。request_capability 从已登记的目标中选择一个，add_reason 可更正待审批理由，wait_for_approval 使用当前连接的票据等待手机决定。票据不具备执行权限，结束任务或断开连接后失效。
