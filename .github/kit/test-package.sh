@@ -37,8 +37,11 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED_TEST
 (
   cd "$kit/source"
-  # Verify the catalog script pin before starting the full build.
+  # Verify the full D1 script and the extracted provider comparison.
   python3 -I checks/shipkey-issuer.py --check-fixture
+  for script in catalog paid remove-catalog remove-paid; do
+    test -s "cloud/history/$script.sql"
+  done
   # Exercise the isolated install build as soon as the xtask dependencies
   # are cached, before building the larger application crates.
   cargo test --locked --manifest-path xtask/Cargo.toml | tee -a "$work/tests.log"

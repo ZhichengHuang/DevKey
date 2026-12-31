@@ -18,7 +18,15 @@ def verified(name, expected):
         raise SystemExit(f"Unexpected input digest for {name}. Review the source before updating its pin.")
     return data.decode()
 
-source = verified("cloud/check-grants.cjs", "4d5cc1813bace619070ffa6eaec02d5c5d01fd787d43abdae59e97f21a6f6de9")
+source = verified("cloud/check-grants.cjs", "010898ccb16787b282f6d81f5b27a928077f171471341a90f8aaa6b192b8e0ed")
+# Only the catalog fixture is rewritten for each provider. The opt-in D1
+# history cases need their original SQL files and paid-provider settings.
+# The kit runs those separately from the unmodified source tree.
+start = source.index("async function checkHistory(")
+end = source.index("async function run(){", start)
+source = (source[:start] + source[end:]).replace("  await checkHistory(root,bindings,opts);\n", "", 1)
+if hashlib.sha256(source.encode()).hexdigest() != "4d5cc1813bace619070ffa6eaec02d5c5d01fd787d43abdae59e97f21a6f6de9":
+    sys.exit("Provider comparison fixture differs from the reviewed catalog cases.")
 if fixture_only:
     print("Verified the pinned local catalog fixture.")
     sys.exit(0)
