@@ -1457,6 +1457,10 @@ PYTHON
       lock_hint::tests::sharing_control_is_opt_in_requires_phone_and_preserves_stop \
       tests::reader::overview::desktop_help_before_pairing_ignores_links_and_leaves_setup_intact \
       tests::reader::overview::desktop_help_discards_stale_review_and_never_connects_or_approves \
+      tests::reader::overview::screens::build::requires_four_new_reads_of_the_chosen_file_kind_after_handoff \
+      tests::reader::overview::screens::build::stops_on_current_or_between_read_locks_of_either_kind \
+      tests::reader::overview::screens::build::never_substitutes_another_file_or_assumes_a_legacy_sample_is_stable \
+      tests::reader::overview::screens::build::rejects_pair_mode_and_cancels_on_interruption_or_late_read \
       tests::reader::overview::screens::after_sharing::uses_four_fresh_paired_reads_after_return_without_grant_or_restart \
       tests::reader::overview::screens::after_sharing::stops_at_first_current_or_transient_lock_on_either_mac \
       tests::reader::overview::screens::after_sharing::no_partial_result_on_legacy_changed_missing_or_late_peer \

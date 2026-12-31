@@ -48,7 +48,7 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 从 iPhone 远程登录后，担心断开连接又锁屏，可以在单机或双机观察页点[断开后复查 15 秒](docs/remote-desktop.md#在-iphone-复查断开后的-15-秒)。请先结束远控并保持自动化暂停。复查会指出哪台 Mac 报告过锁屏，签名钥匙串状态单独显示。
 
-只有一台打包机时，可在 iPhone「连接设置」点[观察一台 Mac 锁屏](docs/remote-desktop.md#在-iphone-观察一台-mac-锁屏)。开启限时共享后可单独核对该机，断开屏幕共享后再间隔 5 秒复查。
+打包时，在 iPhone「连接设置 → 观察一台 Mac 锁屏」选中打包机。断开远控后可[同时复查桌面和钥匙串 15 秒](docs/remote-desktop.md#打包机断开远控后同时复查桌面和钥匙串)。请选择与 Mac 共享一致的默认或所选文件。任一项锁定或无法连续核实时都会停止复查。
 
 在 iPhone 上可[对照两台 Mac 的锁屏提示](docs/remote-desktop.md#在-iphone-对照两台-mac-锁屏)。两端分别开启限时共享后，在「连接设置」点「对照两台 Mac 锁屏」，选好 A 和 B，单次核对或连续观察最多 1 分钟。断开屏幕共享后，可点「间隔 5 秒核对两次」，检查哪台 Mac 再次报告锁屏。新版本还会指出[两次读取间曾报告锁屏](docs/remote-desktop.md#两次读取之间的锁屏)，即使两次查看时都没看到锁屏信号。点「停止观察并查看解锁方法」可清空读数并暂留两台 Mac 的选择 5 分钟，由本人认证后返回手动复查。
 

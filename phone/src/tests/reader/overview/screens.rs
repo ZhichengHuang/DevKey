@@ -1,4 +1,5 @@
 mod after_sharing;
+mod build;
 use super::*;
 const OPEN: &str = "对照两台 Mac 锁屏";
 const START_WATCH: &str = "开始观察 · 最多 1 分钟";

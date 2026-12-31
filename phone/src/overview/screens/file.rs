@@ -2,20 +2,32 @@
 //! Dropping the foreground observation discards the entire history.
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum FileKind {
+    Default,
+    Selected,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct FileSample {
-    selected: bool,
+    kind: FileKind,
     locked: bool,
     episode: Option<uuid::Uuid>,
 }
 
 impl FileSample {
+    // A file from a different sharing mode, or a legacy point reading,
+    // cannot establish the requested build observation.
+    pub(super) fn covers(self, kind: FileKind) -> bool {
+        self.kind == kind && self.episode.is_some()
+    }
+
     pub(super) fn label(self) -> &'static str {
-        match (self.selected, self.locked) {
-            (true, true) => "所选钥匙串已锁定。请本人核对打包命令使用的文件。",
-            (true, false) => "所选钥匙串已解锁。尚未验证签名私钥。",
-            (false, true) => "默认文件钥匙串已锁定。请本人核对打包账户和钥匙串。",
-            (false, false) => "默认文件钥匙串已解锁。尚未验证签名私钥。",
+        match (self.kind, self.locked) {
+            (FileKind::Selected, true) => "所选钥匙串已锁定。请本人核对打包命令使用的文件。",
+            (FileKind::Selected, false) => "所选钥匙串已解锁。尚未验证签名私钥。",
+            (FileKind::Default, true) => "默认文件钥匙串已锁定。请本人核对打包账户和钥匙串。",
+            (FileKind::Default, false) => "默认文件钥匙串已解锁。尚未验证签名私钥。",
         }
     }
 }
@@ -24,10 +36,9 @@ impl Inbox {
     pub(super) fn file_sample(&self) -> Option<FileSample> {
         self.lock_hint?.label()?;
         let screen = Continuity::parse(&self.lock_continuity)?;
-        let (selected, value) = match (self.file_lock.is_null(), self.selected_file_lock.is_null())
-        {
-            (false, true) => (false, self.file_lock.as_str()?),
-            (true, false) => (true, self.selected_file_lock.as_str()?),
+        let (kind, value) = match (self.file_lock.is_null(), self.selected_file_lock.is_null()) {
+            (false, true) => (FileKind::Default, self.file_lock.as_str()?),
+            (true, false) => (FileKind::Selected, self.selected_file_lock.as_str()?),
             _ => return None,
         };
         let locked = match value {
@@ -45,7 +56,7 @@ impl Inbox {
             Some(id)
         };
         Some(FileSample {
-            selected,
+            kind,
             locked,
             episode,
         })
@@ -59,11 +70,17 @@ pub(super) struct FileHistory {
 }
 
 impl FileHistory {
+    // Called after incorporating this round. An inconsistent transition
+    // must never be reported as a clear interval.
+    pub(super) fn build_lock(&self) -> Option<bool> {
+        (!self.interrupted).then_some(self.seen)
+    }
+
     pub(super) fn note(&mut self, previous: Option<&Sample>, file: Option<FileSample>) -> String {
         let mut event = None;
         if let Some(before) = previous {
             match (before.file, file) {
-                (Some(a), Some(b)) if a.selected == b.selected => match (a.episode, b.episode) {
+                (Some(a), Some(b)) if a.kind == b.kind => match (a.episode, b.episode) {
                     (Some(x), Some(y)) => {
                         if x == y && !a.locked && b.locked {
                             self.interrupted = true;

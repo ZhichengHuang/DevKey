@@ -3,7 +3,7 @@
 mod file;
 use super::*;
 use crate::ScreenLockHint;
-use file::{FileHistory, FileSample};
+use file::{FileHistory, FileKind, FileSample};
 use nsh_core::time::Instant;
 use std::{future::poll_fn, pin::pin, task::Poll};
 
@@ -19,6 +19,10 @@ const RECHECK_LOST: &str =
     "无法连续核实锁屏提示。请检查各台 Mac 的服务版本、共享和连接，保持测试暂停。";
 const RECHECK_LOCK: &str = "复查期间发现锁屏。请保持测试暂停，由本人核对原桌面。";
 const RECHECK_DONE: &str = "复查结束，读数已清空。请本人核对原窗口、焦点和打包状态。";
+const BUILD_LOST: &str =
+    "无法连续核实桌面与钥匙串。请检查连接、服务版本和共享时限，核对打包机共享的文件类型。";
+const BUILD_LOCK: &str = "复查期间钥匙串曾锁定。请检查原构建账户和打包结果，勿直接重试。";
+const BUILD_DONE: &str = "打包复查已结束，读数已清空。请在原构建账户检查私钥授权和打包结果。";
 const RETURN_LIMIT: Duration = Duration::from_secs(300);
 const DISPLAY: Duration = Duration::from_secs(10);
 const CHECKED: &str = "单次核对已结束，读数已清空。请核对原窗口、焦点和上一步结果。";
@@ -28,7 +32,14 @@ enum Mode {
     Once,
     Twice,
     AfterSharing,
+    Build(FileKind),
     Watch,
+}
+
+impl Mode {
+    fn recheck(self) -> bool {
+        matches!(self, Self::AfterSharing | Self::Build(_))
+    }
 }
 
 // In-memory only. Neither lock readings nor approval records survive the
@@ -363,6 +374,7 @@ impl Overview {
             return;
         };
         if self.running.get()
+            || (matches!(mode, Mode::Build(_)) && selection.scope != Scope::One)
             || selection.sites.len() != selection.scope.size()
             || !selection.scope.available(self)
         {
@@ -410,7 +422,9 @@ impl Overview {
         } else {
             "两台 Mac"
         };
-        let lost = if mode == Mode::AfterSharing {
+        let lost = if matches!(mode, Mode::Build(_)) {
+            BUILD_LOST
+        } else if mode == Mode::AfterSharing {
             RECHECK_LOST
         } else if scope == Scope::One {
             "已停止观察。无法核实所选 Mac，请检查共享、网络和原会话。"
@@ -433,14 +447,14 @@ impl Overview {
         let rounds = match mode {
             Mode::Once => 1,
             Mode::Twice => 2,
-            Mode::AfterSharing => RECHECKS,
+            Mode::AfterSharing | Mode::Build(_) => RECHECKS,
             Mode::Watch => ROUNDS,
         };
         let mut prior: Option<Vec<Sample>> = None;
         let mut next_deadline = expires;
         for i in 1..=rounds {
             if !active()? {
-                if mode == Mode::AfterSharing {
+                if mode.recheck() {
                     return Ok(lost);
                 }
                 break;
@@ -451,7 +465,9 @@ impl Overview {
             }
             self.message.set(match mode {
                 Mode::Twice => format!("正在核对{target} · 第 {i}/2 次"),
-                Mode::AfterSharing => format!("正在复查{target} · 第 {i}/{RECHECKS} 次"),
+                Mode::AfterSharing | Mode::Build(_) => {
+                    format!("正在复查{target} · 第 {i}/{RECHECKS} 次")
+                }
                 Mode::Once => format!("正在核对{target} · 仅读取一次"),
                 Mode::Watch => format!("正在读取{target} · 第 {i}/{ROUNDS} 次"),
             });
@@ -463,12 +479,11 @@ impl Overview {
             let complete = readings.iter().all(|v| v.reading.valid());
             // A missing marker cannot rule out a lock between two reads.
             // Don't silently downgrade either peer to point samples.
-            if mode == Mode::AfterSharing
-                && (!complete || readings.iter().any(|r| r.marker.is_none()))
-            {
+            if mode.recheck() && (!complete || readings.iter().any(|r| r.marker.is_none())) {
                 return Ok(lost);
             }
             let mut lines = vec![match mode {
+                Mode::Build(_) => format!("打包复查 · 第 {i}/{RECHECKS} 次 · 请保持打包暂停"),
                 Mode::AfterSharing => format!("断开后复查 · 第 {i}/{RECHECKS} 次 · 请保持测试暂停"),
                 Mode::Twice if !complete => "本轮无法核实 · 请保持测试暂停".into(),
                 Mode::Twice if i == 1 => "首次核对 · 5 秒后复查 · 请保持测试暂停".into(),
@@ -490,6 +505,21 @@ impl Overview {
                     false
                 };
                 seen[index] |= reading == Reading::Locked || new_lock;
+                // Never substitute a different keychain. Preserve an
+                // independently observed desktop lock even if the file
+                // sample is missing or unusable.
+                let file_note = if let Mode::Build(kind) = mode
+                    && !sample.file.is_some_and(|f| f.covers(kind))
+                {
+                    if !seen[index] {
+                        return Ok(BUILD_LOST);
+                    }
+                    format!("\n{BUILD_LOST}")
+                } else if complete {
+                    files[index].note(first, sample.file)
+                } else {
+                    String::new()
+                };
                 lines.push(format!(
                     "{} · {}\n{}{}",
                     if scope == Scope::One {
@@ -511,11 +541,7 @@ impl Overview {
                             "未能同时核实两端",
                         _ => reading.label(seen[index]),
                     },
-                    if complete {
-                        files[index].note(first, sample.file)
-                    } else {
-                        String::new()
-                    }
+                    file_note
                 ));
             }
             if !complete {
@@ -525,9 +551,23 @@ impl Overview {
                 return Ok(lost);
             }
             let end = match mode {
-                Mode::AfterSharing if seen.iter().any(|v| *v) => {
+                mode if mode.recheck() && seen.iter().any(|v| *v) => {
                     lines.push("发现锁屏，已停止复查。请核对上方对应的 Mac。".into());
                     Some(RECHECK_LOCK)
+                }
+                Mode::Build(_) => {
+                    match files[0].build_lock() {
+                        None => return Ok(BUILD_LOST),
+                        Some(true) => {
+                            lines.push(BUILD_LOCK.into());
+                            Some(BUILD_LOCK)
+                        }
+                        Some(false) if i == rounds => {
+                            lines.push("至少 15 秒内未见锁屏或钥匙串锁定提示。仍需核对签名私钥和打包结果。".into());
+                            Some(BUILD_DONE)
+                        }
+                        Some(false) => None,
+                    }
                 }
                 Mode::AfterSharing if i == rounds => {
                     lines.push("至少 15 秒内未见锁屏提示。仍需本人核对原桌面和签名状态。".into());
@@ -547,12 +587,12 @@ impl Overview {
             let due = now() + BREAK;
             let next = expires.min(due);
             prior = Some(readings);
-            if matches!(mode, Mode::Twice | Mode::AfterSharing) {
+            if mode == Mode::Twice || mode.recheck() {
                 // A late wake-up can shorten the next round, never restart it.
                 next_deadline = expires.min(next + PER_SITE);
             }
             timer_until(next).await;
-            if mode == Mode::AfterSharing && now() < due {
+            if mode.recheck() && now() < due {
                 return Ok(lost);
             }
         }
@@ -657,11 +697,18 @@ impl Overview {
                     }))
             };
             let note = "请先断开远控再复查。15 秒复查每台最多读 4 次，间隔 5 秒。发现锁屏或无法连续核实时提前停止。仍可能漏掉短暂锁屏。离开前台即停止，不会解锁或恢复输入。";
-            list.child(text(note))
+            let list = list
+                .child(text(note))
                 .child(action("仅核对一次", Mode::Once))
                 .child(action("间隔 5 秒核对两次", Mode::Twice))
                 .child(action("断开后复查 15 秒", Mode::AfterSharing))
-                .child(action("开始观察 · 最多 1 分钟", Mode::Watch))
+                .child(action("开始观察 · 最多 1 分钟", Mode::Watch));
+            if !single {
+                return list;
+            }
+            list.child(text("打包时请按 Mac 共享的文件类型选择下方一项。同时复查桌面和钥匙串，任一项锁定或缺失即停止。不会试签或重启打包。"))
+                .child(action("复查桌面和默认钥匙串 15 秒", Mode::Build(FileKind::Default)))
+                .child(action("复查桌面和所选钥匙串 15 秒", Mode::Build(FileKind::Selected)))
         };
         view()
             .gap_2()
