@@ -75,6 +75,8 @@ grep -Fxq 'test recovery::tests::suspension_or_reversed_clocks_invalidate_the_wa
 grep -Fxq 'test recovery::tests::review_rejects_either_stale_peer_even_after_a_recent_join ... ok' "$log"
 grep -Fxq 'test recovery::tests::exited_observer_stops_pending_work_and_prevents_review ... ok' "$log"
 grep -Fxq 'test second_observer_has_a_fixed_destination_and_no_interactive_fallback ... ok' "$log"
+grep -Fxq 'test tests::steps_require_fixed_scope_count_and_explicit_review ... ok' "$log"
+grep -Fxq 'test tests::pipes_reject_truncated_and_overlong_messages ... ok' "$log"
 test_name=tests::two_local_helpers_use_only_the_screen_watch_protocol
 cargo test --locked --manifest-path "$manifest" --lib -- --nocapture --ignored --exact "$test_name" | tee "$log"
 grep -Fxq "test $test_name ... ok" "$log"
@@ -98,6 +100,19 @@ done
 "$demo" --help | grep -Fq 'mcp-cycle-pair'
 "$demo" --help | grep -Fq 'mcp-return-pair'
 "$demo" --help | grep -Fq 'mcp-review-pair'
+steps="$(dirname "$1")/devkey-ui-steps"
+sdk=integrations/ui-checkpoints/examples/devkey_steps.py
+if [[ "$(uname -s)" == Darwin && -f "$(dirname "$1")/devkey_steps.py" ]]; then
+    sdk="$(dirname "$1")/devkey_steps.py"
+fi
+"$steps" --help | grep -Fq 'devkey-ui-b'
+python3 -I .github/kit/check-ui-steps.py "$steps" "$sdk" | tee "$log"
+grep -Fxq 'Verified script boundaries, interruption and no replay for local.' "$log"
+if [[ "$(uname -s)" == Linux ]]; then
+    grep -Fxq 'Verified terminal review with original observers for pair.' "$log"
+    grep -Fxq 'Verified terminal review with original observers for local.' "$log"
+    grep -Fxq 'Verified script boundaries, interruption and no replay for pair.' "$log"
+fi
 python3 -I .github/kit/check-ui-review.py "$demo"
 python3 -I .github/kit/check-ui-restart.py "$demo"
 python3 -I .github/kit/check-ui-wait.py "$demo"

@@ -64,6 +64,8 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 本人已解锁并断开手机远程控制时，可[复查是否再次锁屏](docs/remote-desktop.md#解锁后复查是否重锁)。在工具目录运行 `./devkey-ui-rehearse recheck-local` 或已配置的 `recheck-pair`，也可通过 Codex 插件 0.29.0 在[同一配置下选择等候或复查](docs/remote-desktop.md#固定配置下选择等候或复查)。会连续观察至少五秒，发现锁屏或断线就停止，不会操作桌面。
 
+已有测试脚本可用 [devkey-ui-steps](integrations/ui-checkpoints/README.md#让已有测试脚本逐步检查桌面) 在每个短动作前后核对一台或两台 Mac。工具包附 Python 标准库调用示例。默认锁屏即停止，另可由本人在可信终端复核后继续，已确认的动作不会重放。
+
 Rust UI 测试可在[锁屏时取消异步等待](integrations/ui-checkpoints/README.md#锁屏时取消异步等待)，用 `guard-local` 或 `guard-pair` 演练十秒可取消的等待。需要在取消后等候本人认证时，可用 [guard-review-local 或 guard-review-pair](integrations/ui-checkpoints/README.md#取消等待后复核原桌面) 保留原观察连接。
 
 Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/README.md)。在每个短操作前后核对锁屏和连接，出错就停止后续步骤。先用 Apple Silicon 工具包中的 `./devkey-ui-rehearse local` 演练，不发送输入。其他测试程序可提前启动 [watch-pair 接收双机锁屏通知](integrations/ui-checkpoints/README.md#提前观察两台-mac-的锁屏中断)，由测试端停止后续操作。测试暂停后，可用 [wait-pair 同时等候两台 Mac](integrations/ui-checkpoints/README.md#暂停后同时等候两台-mac)，由本人认证并核实原窗口。

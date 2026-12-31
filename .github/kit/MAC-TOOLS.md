@@ -5,14 +5,14 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-signing-trial devkey-xcode-check devkey-xcode-archive devkey-ui-rehearse devkey-paired-check; do
+for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-signing-trial devkey-xcode-check devkey-xcode-archive devkey-ui-rehearse devkey-ui-steps devkey-paired-check; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-十四份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+十五份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
 - devkey-grant-check 用于核对 ShipKey 短期令牌。按 GATEWAY.md 使用 --request 逐个检查方法、服务路径和来源范围，结果不触发调用。
 - devkey-signing-check 可[检查指定签名身份](#检查指定签名身份)，只对选定的已解锁文件查询，不执行签名。
@@ -68,6 +68,16 @@ export DEVKEY_MAC_IDENTITY="Developer ID Application: Example (TEAM000001)"
 ```
 
 iPhone 项目用 iphone 和 DEVKEY_IOS_IDENTITY。最多等 120 秒，请回到原桌面完成认证并解锁文件，保持连接直到验签结束。工具会检查主应用的 Bundle ID、平台和证书指纹，不替 Xcode 指定私钥来源。重锁、失败或中断请检查进程和输出，已执行的签名不能撤销。不要自动重试。详见完整包 source/docs/apple.md 的「解锁后归档其他 Xcode 工程」。
+
+## 为已有脚本逐步核对桌面
+
+核对同目录的 devkey-ui-steps、devkey-lock-check 和 devkey_steps.py 后，先在本人确认的原桌面执行两个空步骤。
+
+```sh
+python3 -I -c 'import runpy; runpy.run_path("devkey_steps.py")["run_steps"]([lambda: True, lambda: True])'
+```
+
+工具只传递步骤编号与状态，动作仍由测试脚本执行。每步应短于一秒，明确成功才返回 True。动作已发出时不能撤销。默认在锁屏时结束。只在已核实下文专用双机连接时使用 pair=True。仅本人独占可信终端时可用 review=True 人工核实后继续。请勿允许 Agent 代答或重开失败任务。接入真实输入前按完整包 source/integrations/ui-checkpoints/README.md 的「让已有测试脚本逐步检查桌面」操作。
 
 ## 检查测试中断
 

@@ -350,6 +350,8 @@ Mac「接入设置 → 查看远程解锁方法」可在目标机打开共享设
 
 两次都未见锁屏信号时，新版 Mac 和 iPhone 还会比较同一次共享内的采样记录。如果看到「两次读取间曾报告锁屏」，请保持暂停，在对应的 Mac 核对原窗口和上一步结果。切到后台、重新开启共享后请重新观察。未采到的短暂变化仍可能遗漏。详见 source/docs/remote-desktop.md 的「两次读取之间的锁屏」。
 
+工具包的 devkey-ui-steps 可接入已有测试脚本。附 devkey_steps.py 调用示例。默认遇到锁屏即停，需要人工复核后继续时请先在独占终端用空步骤演练。参看 source/integrations/ui-checkpoints/README.md 的「让已有测试脚本逐步检查桌面」。
+
 想区分锁屏是在动作前还是动作返回成功后发生，可在 Mac 工具目录先用 `./devkey-ui-rehearse step-local` 进行空步骤演练。核实受限连接后才用 step-pair。即使收到 reviewRequired，也需人工核对原窗口和本步结果，不能自动重放。
 
 若需要在本人核对效果和输入确认期间继续观察，用 `./devkey-ui-rehearse restart-live-local`。已核实受限双机连接时可用 `restart-live-pair`。沿用原连接，等候解锁、本人确认和末尾至少 5 秒的复查共用 120 秒。出现确认提示后任一端再锁屏就停止。只演练空步骤，不会解锁 Mac 或控制窗口。
@@ -490,7 +492,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## Apple Silicon 命令行工具包
 
-同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-xcode-archive、devkey-xcode-check、devkey-grant-check、devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check、devkey-signing-check、devkey-signing-trial、devkey-ui-rehearse 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。十四个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
+同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-xcode-archive、devkey-xcode-check、devkey-grant-check、devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check、devkey-signing-check、devkey-signing-trial、devkey-ui-rehearse、devkey-ui-steps 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。十五个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
 
 ## 打包前核对 App Store Connect 应用
 

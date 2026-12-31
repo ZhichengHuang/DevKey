@@ -129,21 +129,22 @@ grep -Fxq 'test build_status::tests::build_review_is_isolated_and_spent_after_ca
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-signing-check
 cargo build --locked --manifest-path gateway/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --bin devkey-grant-check
 cp gateway/README.md "$stage/GATEWAY.md"
-cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-ui-rehearse
+cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-ui-rehearse --example devkey-ui-steps
+cp integrations/ui-checkpoints/examples/devkey_steps.py "$stage/devkey_steps.py"
 cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-check
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-check
 cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-archive -- tests::never_replace_an_existing_archive_or_a_dangling_link
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-archive
-tools=(devkey-xcode-check devkey-xcode-archive devkey-ui-rehearse devkey-grant-check devkey-signing-check devkey-signing-trial devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
+tools=(devkey-xcode-check devkey-xcode-archive devkey-ui-rehearse devkey-ui-steps devkey-grant-check devkey-signing-check devkey-signing-trial devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
 for tool in "${tools[@]}"; do
   source_dir="$RUNNER_TEMP/cli/debug"
-  if [[ "$tool" == devkey-xcode-archive || "$tool" == devkey-xcode-check || "$tool" == devkey-ui-rehearse || "$tool" == devkey-signing-check || "$tool" == devkey-signing-trial || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
+  if [[ "$tool" == devkey-xcode-archive || "$tool" == devkey-xcode-check || "$tool" == devkey-ui-steps || "$tool" == devkey-ui-rehearse || "$tool" == devkey-signing-check || "$tool" == devkey-signing-trial || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
   install -m 0755 "$source_dir/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done
 (
   cd "$stage"
-  files=("${tools[@]}" LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GATEWAY.md GRANT.md REVIEWED.md TEAM.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
+  files=("${tools[@]}" devkey_steps.py LICENSE REVISION README.md SITE.md ACCOUNTS.md TUNNEL.md GATEWAY.md GRANT.md REVIEWED.md TEAM.md STREAM.md REVIEW.md OIDC.md devkey-export.yml.example)
   shasum -a 256 "${files[@]}" > SHA256SUMS
   zip -q -X "$out/DevKey-Tools.zip" SHA256SUMS "${files[@]}"
 )
@@ -152,6 +153,7 @@ check=$(mktemp -d "$RUNNER_TEMP/check-tools.XXXXXXXX")
 unzip -q "$out/DevKey-Tools.zip" -d "$check"
 (cd "$check" && shasum -a 256 -c SHA256SUMS)
 cmp deploy/grant/TEAM.md "$check/TEAM.md"
+cmp integrations/ui-checkpoints/examples/devkey_steps.py "$check/devkey_steps.py"
 for tool in "${tools[@]}"; do
   test -x "$check/$tool"
   test "$(lipo -archs "$check/$tool")" = arm64

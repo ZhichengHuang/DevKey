@@ -11,36 +11,12 @@ use devkey_ui_checkpoints::{
     watch_for_interruption,
 };
 use serde_json::json;
-use std::process::Stdio;
 use std::{env, process::ExitCode, time::Duration};
-use tokio::process::Command;
 use ui_mcp::Review;
 
-// The operator must verify this alias and restrict the server to the
-// same command. Never construct a remote command from program arguments.
-fn second_mac() -> Command {
-    let mut ssh = Command::new("/usr/bin/ssh");
-    ssh.args([
-        "-T",
-        "-a",
-        "-x",
-        "-oBatchMode=yes",
-        "-oStrictHostKeyChecking=yes",
-        "-oClearAllForwardings=yes",
-        "-oPermitLocalCommand=no",
-        "-oControlPath=none",
-        "-oConnectTimeout=8",
-        "devkey-ui-b",
-        "/Users/tester/Tools/DevKey/devkey-lock-check",
-        "mcp",
-        "--screen-watch",
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
-    ssh
-}
+#[path = "support/connections.rs"]
+mod connections;
+use connections::second_mac;
 
 #[test]
 fn second_observer_has_a_fixed_destination_and_no_interactive_fallback() {
@@ -170,7 +146,7 @@ async fn cycle(
 }
 
 async fn cycle_cli(pair: bool) -> ExitCode {
-    let Ok((local, second)) = ui_mcp::connect(pair) else {
+    let Ok((local, second)) = connections::connect(pair) else {
         eprintln!("无法启动指定的观察连接。请保持测试暂停。");
         return ExitCode::FAILURE;
     };

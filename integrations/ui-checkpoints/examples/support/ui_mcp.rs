@@ -1,8 +1,8 @@
 //! Single-use read-only wait or post-return check. Discovery and rejected calls must never start
 //! either observer. The operator selects the topology outside the protocol.
-use super::{Observer, WaitError, second_mac, wait_for_review_report};
+use super::{Observer, WaitError, connections::connect, wait_for_review_report};
 use serde_json::{Value, json};
-use std::{env, io, process::ExitCode, time::Duration};
+use std::{io, process::ExitCode, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,35 +114,6 @@ fn matches_call(bytes: &[u8], req: &Value, pair: bool, mode: Review) -> bool {
                 && call.params.name == mode.name()
                 && call.params.arguments.scope == scope(pair)
         })
-}
-
-#[cfg(target_os = "macos")]
-fn pair_supported() -> bool {
-    // SAFETY: both functions only read this process's numeric identity.
-    let (real, effective) = unsafe { (libc::getuid(), libc::geteuid()) };
-    cfg!(target_arch = "aarch64") && real != 0 && real == effective
-}
-#[cfg(not(target_os = "macos"))]
-fn pair_supported() -> bool {
-    false
-}
-
-pub(super) fn connect(pair: bool) -> io::Result<(Observer, Option<Observer>)> {
-    if pair && !pair_supported() {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let local = Observer::local(&env::current_exe()?.with_file_name("devkey-lock-check"))?;
-    let second = if pair {
-        let mut command = second_mac();
-        command.env_clear();
-        if let Some(socket) = env::var_os("SSH_AUTH_SOCK") {
-            command.env("SSH_AUTH_SOCK", socket);
-        }
-        Some(Observer::from_child(command.spawn()?)?)
-    } else {
-        None
-    };
-    Ok((local, second))
 }
 
 async fn review(local: Observer, second: Option<Observer>, mode: Review) -> Value {
@@ -334,7 +305,7 @@ async fn serve(
 #[tokio::test]
 #[ignore = "needs two synthetic observers from check-ui-review.py"]
 async fn pair_review_uses_both_original_pipes_or_stops() {
-    use std::path::PathBuf;
+    use std::{env, path::PathBuf};
     use tokio::io::duplex;
     let root = PathBuf::from(env::var_os("DEVKEY_UI_FIXTURE").unwrap());
     for (mode, a, b, expected) in [

@@ -27,6 +27,57 @@
 
 初始化与首次联合检查共用 12 秒。每次从发出状态请求到采用读数须少于 2 秒，包括等待另一端的时间。后续每轮共用 2 秒，刷新不会延长时限。收到任一端回复后若已过去半秒仍不能完成联合核对，必须取得新的读数，否则停止。等候期间同一轮中先锁屏又解锁，按 previouslyLocked 处理。这个时限只适用于观察通道，无法据此判断屏幕共享连接是否正常。
 
+## 让已有测试脚本逐步检查桌面
+
+`devkey-ui-steps` 是独立的 Rust 进程。它观察锁屏信号，与受信的测试程序交换步骤编号和检查结果。测试程序仍负责操作目标应用。先在原桌面上核对测试用户、连接、窗口、焦点和计划。**默认一旦发现锁屏就结束本轮**。可由本人选择在操作员终端复核后继续。不会自动解锁，不向 Agent 开放继续测试的 MCP 权限。
+
+### 先用无输入脚本确认连接
+
+在 Apple Silicon Mac 的同一份[工具包](../../.github/kit/MAC-TOOLS.md)中保留 `devkey-ui-steps`、`devkey-lock-check` 和 [devkey_steps.py](examples/devkey_steps.py)。核对来源、摘要和版本后，在工具目录用普通用户运行。下面的脚本只记录编号，约 12 秒。用 Control + Command + Q 锁屏一次，保持至少五秒，再由本人解锁。检查调用记录是否停在中断处。
+
+```sh
+python3 -I - <<'PYTHON'
+import runpy, time
+run_steps = runpy.run_path("devkey_steps.py")["run_steps"]
+def record(index):
+    print("step", index, flush=True)
+    time.sleep(0.6)
+    return True
+run_steps([lambda i=i: record(i) for i in range(1, 21)])
+PYTHON
+```
+
+- 单机在实际执行 UI 测试的 Mac 上运行。若 A 上的脚本通过系统屏幕共享操作 B，先按本文开头验证专用 SSH 观察连接，再给 `run_steps` 添加 `pair=True`。双机共享同一轮，任一端失联、返回未知或缺少连续读数都会停止。不要回退到单机。
+- 示例适配器只依赖 Python 标准库。已有 Python 测试可用 `runpy.run_path("/绝对路径/DevKey/devkey_steps.py")["run_steps"]` 载入。先传入两个已有的只读检查函数，例如 `run_steps([check_project, check_window], pair=True)`。传函数本身，不要提前调用。再按需选择少量安全步骤。所有设备、脚本、工程和终端都须由本人控制。
+- 每轮固定 1 到 100 个同步回调。每个回调仅执行一个极短、可核对的操作，明确成功才返回布尔值 `True`。建议少于一秒。不可使用异步队列、重试、后台输入、持续截图、录屏或需跨步确认的不可逆操作。回调期间可能锁屏，工具无法中止正在执行的回调。应在动作自身核实窗口和目标，避免使用盲目的全局键鼠输入。
+- 任意异常、中断、脚本退出或超时均结束本轮。若某步已发出但结果不明，请按可能已经生效处理。脚本不得在异常处理、测试框架重试或 Agent 中自动重开整轮。成功才返回总步数。工具不判断 UI 结果，也不读取或传送回调内容。
+
+### 人工复核后继续脚本
+
+仅在可信、独占的交互终端由本人主动设置 `review=True`，例如将上方演练的最后一行改为 `run_steps([lambda i=i: record(i) for i in range(1, 21)], pair=True, review=True)`。单机去掉 `pair=True`。无人值守、终端由 Agent 控制或无法及时切回目标窗口时保持默认设置。控制终端不能证明回答者身份。
+
+1. 启动时所有桌面必须通过检查。若在步骤边界发现锁屏，先确认脚本停在边界，并暂停其他自动输入、截屏和录制。在 [iPhone 或另一台 Mac](../../docs/remote-desktop.md#连接并解锁) 上回到原会话并本人认证。结束临时远控，保留测试依赖的共享连接。
+2. 两端连续至少两秒未见锁屏后，核实原窗口、上一步结果和计划，按控制终端显示的提示输入一次性整行。不要输入密码或让 Agent 代答。动作前显示 `START`，核实该步尚未发出才确认。动作后显示 `DONE`，只有脚本已返回成功且本人独立确认效果才确认。结果不明请按回车停止。
+3. 确认后立即切回目标窗口。工具沿用原观察连接复查至少五秒。复查通过后，动作前中断会重新检查尚未发出的同一步，动作后中断只会进入下一步。提示和复查期间再次锁屏、答错或断线都会停止。锁屏后的等候、答复和复查共用 120 秒。没有重新连接或重放选项。
+
+**真机检查**　先做空步骤，分别只锁 A、只锁 B、断开观察通道，再测复核时重锁和核实效果后继续。核对编号没有重复。切断屏幕共享连接不一定会锁屏。若关闭共享后脚本仍会误操作，请不要接入真实输入。观察进程最长五分钟，过期应停止。
+
+### 其他语言的管道协议
+
+固定启动同目录 `devkey-ui-steps local COUNT` 或 `devkey-ui-steps pair COUNT`。仅由本人选择时末尾加 `--review`。标准输入和输出必须使用独立管道，按 ASCII 单行传输，每行含换行最多 64 字节。禁止附加参数、提前发送或重用回复。以下 N 从 1 开始，R 和 S 为每次新生成的 16 位大写十六进制比较值。
+
+| 收到 | 客户端行为 |
+| --- | --- |
+| `ready N R` | 核对计划位置并立即回复 `check N R`，尚不执行动作 |
+| `begin N S` | 只在确认是本次请求、从发送 check 至今不到一秒且子进程仍在线时执行第 N 步一次。成功后立即回复 `ok N S`，失败时直接停止 |
+| `pause N Before/After Local/Second Locked/PreviouslyLocked` | 每组斜线只取一个值。只在已选择人工复核时接受，保持暂停，不向管道发送答复 |
+| `reviewed N Before` | 等同一步的新 ready。之前不可已收到该步的 begin |
+| `reviewed N After` | 该步已经成功返回且人工确认，等待 done，禁止重试 |
+| `done N` | 结束本步，等待下一步或 complete |
+| `complete COUNT` | 核对总数与进程退出码 0，均匹配才算本轮完成 |
+
+每次管道问答上限两秒。收到 stop、非法顺序、意外 EOF 或其他异常时立即停止，不依靠旧记录继续。测试脚本须独立设置超时、限制消息长度并正确关闭和回收子进程。退出码 1 表示启动条件不满足，2 表示检查或协议中断。控制终端上的确认不会通过管道发给客户端。
+
 ## 锁屏时取消异步等待
 
 例如 A 上的测试正在等 B 的窗口就绪，任一端锁屏时应放弃当前等待。先在本人控制的终端运行 `./devkey-ui-rehearse guard-local`。已核对专用连接的双机环境可在 A 运行 `./devkey-ui-rehearse guard-pair`。演练只等待十秒，无需真实窗口。
@@ -394,7 +445,8 @@ async fn one_step(run: &mut Run, notify: impl FnMut(StepReview)) -> Result<(), S
 ```sh
 export CARGO_TARGET_DIR="$PWD/target"
 cargo build --locked --manifest-path devkey/Cargo.toml --example devkey-lock-check
-cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --example devkey-ui-rehearse
+cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --example devkey-ui-rehearse --example devkey-ui-steps
+cp integrations/ui-checkpoints/examples/devkey_steps.py "$CARGO_TARGET_DIR/debug/examples/"
 bash .github/kit/check-ui-checkpoints.sh "$CARGO_TARGET_DIR/debug/examples/devkey-lock-check"
 ```
 
