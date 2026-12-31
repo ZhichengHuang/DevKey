@@ -1,13 +1,13 @@
 ---
 name: devkey
-description: 用户明确指定 DevKey 时，用已配置的 devkey_ui 一次等候本机或两台 Mac 的锁屏信号消失，或按要求复查本人返回后有无重锁，按需用 devkey_screen_a 或 devkey_screen_b 查询对应的锁屏信号，用 devkey_build 排查打包中断，用 devkey_default_identity 或 devkey_identity 仅等候签名文件并核对身份，用 devkey_build_review 等待原桌面和文件后核对签名身份，通过 devkey_signing_policy 核对签名钥匙串的自动锁定设置，用独立配置的 devkey_desktop 只读检查签名钥匙串或排查本机桌面中断，或通过已绑定的本地 devkey MCP 检查 Mac 权限和 iPhone 审批，按请求处理允许的服务重启、VPN、DNS、代理测试与恢复或模型列表。不要为一般开发任务主动申请权限。
+description: 用户明确指定 DevKey 时，用已配置的 devkey_ui 一次等候本机或两台 Mac 的锁屏信号消失，或按要求复查本人返回后有无重锁，按需用 devkey_screen_a 或 devkey_screen_b 查询对应的锁屏信号，用 devkey_build 排查打包中断，用 devkey_default_identity 或 devkey_identity 仅等候签名文件并核对身份，用 devkey_build_review 等待原桌面和文件后核对签名身份，通过 devkey_signing_policy 核对签名钥匙串的自动锁定设置，用独立配置的 devkey_desktop 只读检查签名钥匙串或排查本机桌面中断，或通过已绑定的本地 devkey MCP 检查 Mac 权限和 iPhone 审批，按请求处理允许的服务重启、VPN、DNS、代理测试与恢复、模型列表或 App Store Connect 应用标识核对。不要为一般开发任务主动申请权限。
 ---
 
 只使用用户已经独立配置的服务。明确要求等候或复查本机或双机时使用 devkey_ui。分别查询锁屏时使用 devkey_screen_a 或 devkey_screen_b。用户明确要求同时检查本机钥匙串状态时才使用 devkey_desktop。核对签名钥匙串自动锁定设置时仅用 devkey_signing_policy。用户明确请求合并检查桌面、签名文件和身份时使用 devkey_build。用户明确要求等候两项并核对身份时仅使用 devkey_build_review。上述工具只读，无需连接审批服务。其余操作只使用已绑定的 devkey 服务。若未连接，请说明需要先按 DevKey 安装说明核对本机绑定。不要安装服务、修改配置或通过 shell 模拟工具。只读请求不得发起申请、执行操作、更改或结束任务。
 
 ## 使用本机 DevKey
 
-仅处理用户已明确要求的操作。可用 get_deployment 核对项目、模式和阻塞标志，用 list_capabilities 查目标及最坏影响，用 get_status 查当前连接的等待状态和可用次数。发现停止、手机已撤销或网络待恢复时请在 Mac 核实。调用 mac_list_operations 核对项目、资源和 preview 字段。预览下的服务重启和网络测试只报告模拟结果，单独启用的模型列表读取仍是真实外部请求。资源不匹配或工具不可用时说明阻塞，继续不依赖该权限的测试。不要索取管理员密码或服务商密钥。
+仅处理用户已明确要求的操作。可用 get_deployment 核对项目、模式和阻塞标志，用 list_capabilities 查目标及最坏影响，用 get_status 查当前连接的等待状态和可用次数。发现停止、手机已撤销或网络待恢复时请在 Mac 核实。调用 mac_list_operations 核对项目、资源和 preview 字段。预览下的服务重启和网络测试只报告模拟结果，单独启用的模型列表读取和 Apple 应用核对仍会发出真实外部请求。资源不匹配或工具不可用时说明阻塞，继续不依赖该权限的测试。不要索取管理员密码或服务商密钥。
 
 发起申请前，按操作名核对 approvalPolicy.operations 中的 effect 和 options，说明是否会改变系统设置或访问外部服务。上限仅描述手机可选的权限，不能当作已获批。目标或影响不明确时停止，不能主动指定手机的决定或索取更长权限。
 
@@ -60,7 +60,7 @@ description: 用户明确指定 DevKey 时，用已配置的 devkey_ui 一次等
 
 ### 防止延迟申请再次弹窗
 
-仅在本人明确要求一项新任务时，用同一 devkey 连接查询 get_status 空对象。确认 task 为空、mac_current_task 的 grant 为空且无未确认的旧操作。把这次 get_status 返回的 requestGuard 原样传给一次 mac_request、mac_request_network、provider_request_models 或 request_capability。该字段只用于首次申请，不是执行授权。不要把它写进理由、文件、其他工具或用户消息。
+仅在本人明确要求一项新任务时，用同一 devkey 连接查询 get_status 空对象。确认 task 为空、mac_current_task 的 grant 为空且无未确认的旧操作。把这次 get_status 返回的 requestGuard 原样传给一次 mac_request、mac_request_network、provider_request_models、asc_request 或 request_capability。该字段只用于首次申请，不是执行授权。不要把它写进理由、文件、其他工具或用户消息。
 
 一旦提交，无论成功、失败、超时或断线，不得移除、替换或再次使用 requestGuard 重试。只在原连接查 mac_current_task。字段缺失、旧程序不支持或任务不明时停止，核实 Mac 状态及工具版本。新编号不证明旧操作没有发生。
 
@@ -119,6 +119,10 @@ HTTP、HTTPS 和 SOCKS 是三个独立开关。即使服务和端口相同，也
 - 恢复回复丢失时，不再发送恢复命令。只在原连接用 mac_current_task 读取 lastRoundRestore。收到过直接回复时，两者须完全一致。核对 id、callId、preview、until 与刚才一轮一致，restored、confirmedBeforeRestore、auditRecorded 均为 true，原执行回执也要成功且审计完整。
 - 再确认当前 grant 身份、目标和模式未变，state 为 active、networkRounds 为 true，remaining、until 与恢复回执一致，剩余次数和时间足够。要求 appliedCallId 为空、networkConfirmed 为 false、baselineConfirmed 为 true。只有用户原本要求继续的测试才可用新 callId 进入下一轮。不要把回执当作实时流量证明。
 - 旧版本缺少字段、回执无法核实或任一检查失败时，停止新操作。确认是原任务后按编号结束，并在 Mac 核实恢复。不要重新申请或延长权限。
+
+### 核对 App Store Connect 应用
+
+仅在本人要求且 list_capabilities 列出 gateway.asc 时使用。会实际向 Apple 发起一次只读查询。通过 asc_request 提交 reason，展示原申请编号、核对码、网关、环境、应用数字 ID 和 Bundle ID。在同一连接用 mac_wait_for_approval 等待手机决定。核实 active、剩余次数和期限后，只向 asc_check 提交原 id 一次。用 mac_finish 结束并检查结果。失败或不确定时禁止重试。不要收集 Apple 私钥。查询成功无法证明钥匙串已解锁或打包成功。
 
 ### 模型列表
 

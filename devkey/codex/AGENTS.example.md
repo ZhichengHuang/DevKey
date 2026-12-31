@@ -1,6 +1,6 @@
 ## 使用本机 DevKey
 
-仅处理用户已明确要求的操作。可用 get_deployment 核对项目、模式和阻塞标志，用 list_capabilities 查目标及最坏影响，用 get_status 查当前连接的等待状态和可用次数。发现停止、手机已撤销或网络待恢复时请在 Mac 核实。调用 mac_list_operations 核对项目、资源和 preview 字段。预览下的服务重启和网络测试只报告模拟结果，单独启用的模型列表读取仍是真实外部请求。资源不匹配或工具不可用时说明阻塞，继续不依赖该权限的测试。不要索取管理员密码或服务商密钥。
+仅处理用户已明确要求的操作。可用 get_deployment 核对项目、模式和阻塞标志，用 list_capabilities 查目标及最坏影响，用 get_status 查当前连接的等待状态和可用次数。发现停止、手机已撤销或网络待恢复时请在 Mac 核实。调用 mac_list_operations 核对项目、资源和 preview 字段。预览下的服务重启和网络测试只报告模拟结果，单独启用的模型列表读取和 Apple 应用核对仍会发出真实外部请求。资源不匹配或工具不可用时说明阻塞，继续不依赖该权限的测试。不要索取管理员密码或服务商密钥。
 
 发起申请前，按操作名核对 approvalPolicy.operations 中的 effect 和 options，说明是否会改变系统设置或访问外部服务。上限仅描述手机可选的权限，不能当作已获批。目标或影响不明确时停止，不能主动指定手机的决定或索取更长权限。
 
@@ -53,7 +53,7 @@
 
 ### 防止延迟申请再次弹窗
 
-仅在本人明确要求一项新任务时，用同一 devkey 连接查询 get_status 空对象。确认 task 为空、mac_current_task 的 grant 为空且无未确认的旧操作。把这次 get_status 返回的 requestGuard 原样传给一次 mac_request、mac_request_network、provider_request_models 或 request_capability。该字段只用于首次申请，不是执行授权。不要把它写进理由、文件、其他工具或用户消息。
+仅在本人明确要求一项新任务时，用同一 devkey 连接查询 get_status 空对象。确认 task 为空、mac_current_task 的 grant 为空且无未确认的旧操作。把这次 get_status 返回的 requestGuard 原样传给一次 mac_request、mac_request_network、provider_request_models、asc_request 或 request_capability。该字段只用于首次申请，不是执行授权。不要把它写进理由、文件、其他工具或用户消息。
 
 一旦提交，无论成功、失败、超时或断线，不得移除、替换或再次使用 requestGuard 重试。只在原连接查 mac_current_task。字段缺失、旧程序不支持或任务不明时停止，核实 Mac 状态及工具版本。新编号不证明旧操作没有发生。
 

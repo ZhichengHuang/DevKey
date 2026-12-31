@@ -203,7 +203,7 @@ scope 固定为 macConnection。name 和 env 使用 Mac 的项目标签。同名
 升级前先结束任务，确认临时网络设置已经恢复。新参数改变了工具绑定摘要。一起更新 Mac 服务和 MCP 辅助程序，按[绑定说明](#绑定本机授权服务)重新生成并合并 codex-config，重启 Codex 连接。更新插件至 0.28.0 或合并新版项目说明。仅升级工具无需重新配对手机。
 
 1. 仅在用户明确需要新任务时，用同一个 devkey 连接调用 get_status，参数为 `{}`。核对 task 与 mac_current_task 的 grant 都为空，且没有结果不明的旧操作。此时 get_status 返回 requestGuard，重复查询不会更换它。
-2. 原样传给一次 mac_request、mac_request_network、provider_request_models 或 request_capability。例如完成下方目标检查后，mac_request_network 的参数为
+2. 原样传给一次 mac_request、mac_request_network、provider_request_models、asc_request 或 request_capability。例如完成下方目标检查后，mac_request_network 的参数为
 
    ```json
    {"operation":"network.https","reason":"仅测试已登记的 HTTPS 代理","requestGuard":"从本次 get_status 原样复制"}
@@ -304,8 +304,9 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 | service.restart | simulation 表示模拟，serviceRestart 表示实际重启已登记的测试服务 | once 为 60 秒内 1 次，session 为 30 分钟内最多 10 次 |
 | network.dns、network.http、network.https、network.socks、network.vpn | simulation 表示模拟，networkChange 会改变系统设置，可能中断连接 | once 为 60 秒内 1 次，启用后最长约 300 秒。network-rounds 为批准后 300 秒内最多 3 轮，恢复不续期 |
 | gateway.models | externalHttpsRead 将向 externalModelCatalogs 中选定的服务商发起真实 HTTPS 请求，即使 preview 为 true | models 为 60 秒内 1 次，仅可读取模型列表 |
+| gateway.asc | phoneAppIdentity 经已登记网关向 Apple 查询预设应用，见[配置和退役](../edge/ASC.md#用配对-iphone-批准一次核对) | asc-check 从申请起 60 秒内最多 1 次，只核对数字 ID 和 Bundle ID |
 
-- decisionSeconds 表示提交申请后等待手机决定的上限，目前为 120 秒。每个 options 项的 action 由手机选择，maxUses 和 validSeconds 表示从批准时开始计算的次数与有效期上限。网络的 restoreAfterSeconds 单独从执行阶段计算。
+- decisionSeconds 表示提交申请后等待手机决定的上限，通常为 120 秒。若操作含 deadlineFromRequestSeconds，则从申请创建时起受此更短期限限制，批准不会延长。每个 options 项的 action 由手机选择，maxUses 和 validSeconds 表示从批准时开始计算的次数与有效期上限。网络的 restoreAfterSeconds 单独从执行阶段计算。
 - 此结果只说明可申请的范围。它不会预先验证网络基线、读取服务商密钥或保留执行次数。实际权限以原连接 mac_current_task 中的状态、剩余时间和次数为准。休眠、撤销、结束任务或检查失败都可能提前终止。
 - 手机做决定前，Codex 不能指定 action，也不能要求把网络权限升级为会话权限。只执行用户明确需要的步骤。真实网络测试时必须核查恢复结果。
 
@@ -414,7 +415,7 @@ cargo test --locked --manifest-path devkey/Cargo.toml --test codex -- --ignored 
 
 对接 MCP 的开发者应使用不重复的调用编号。等待期间最多排队 16 条带编号的后续请求，按顺序处理。收到匹配的取消通知时，尚未派发的对应请求会从队列移除。重复的在途编号、队列溢出或内部取消响应无法确认会使连接关闭。请勿并发排队依赖上一次审批的执行操作。
 
-旧客户端未传 requestGuard 时，如果重发的是**当前连接最近一项申请**，操作和资源一致，且传入该申请的当前或历史理由，mac_request、mac_request_network 和 provider_request_models 会在策略仍允许查询时返回已有申请。即使授权已用尽、撤销或过期，也不会因这一重试创建新申请。原始执行回执仍通过 mac_current_task 核对。不要更改理由、通过 mac_finish 重新申请或更换连接来绕过拒绝。结束任务或断开连接后不再保留这项去重记录。不同连接之间不共享权限。
+旧客户端未传 requestGuard 时，如果重发的是**当前连接最近一项申请**，操作和资源一致，且传入该申请的当前或历史理由，mac_request、mac_request_network、provider_request_models 和 asc_request 会在策略仍允许查询时返回已有申请。即使授权已用尽、撤销或过期，也不会因这一重试创建新申请。原始执行回执仍通过 mac_current_task 核对。不要更改理由、通过 mac_finish 重新申请或更换连接来绕过拒绝。结束任务或断开连接后不再保留这项去重记录。不同连接之间不共享权限。
 
 Mac 操作者可以在[本机单独撤销申请](devices.md#在-mac-撤销单项申请)。此时当前任务状态为 revoked，revokedByPhone 为 false。手机撤销、紧急停止和睡眠等也可能终止权限，不能只凭 revokedByPhone 为 false 推断具体原因。请停止使用该授权，核对网络和回执，仅清理原任务，勿自动重提。撤销入口仅供本机操作，Codex 的 MCP 工具清单不包含它。
 

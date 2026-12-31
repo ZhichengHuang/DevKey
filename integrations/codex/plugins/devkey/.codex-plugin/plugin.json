@@ -1,7 +1,7 @@
 {
   "name": "devkey",
-  "version": "0.39.0",
-  "description": "Use independently bound DevKey MCP services for Mac operations and cloud model catalog requests reviewed on iPhone.",
+  "version": "0.40.0",
+  "description": "Use independently bound DevKey MCP services for Mac operations, model catalogs and App Store Connect identity checks reviewed on iPhone.",
   "license": "MIT",
   "homepage": "https://github.com/ZhichengHuang/DevKey",
   "skills": "./skills/",
