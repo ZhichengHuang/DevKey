@@ -49,8 +49,8 @@ def _review(proc, frame, number, phase, enabled):
         raise Stopped("review incomplete")
 
 
-def run_steps(actions, *, pair=False, review=False):
-    """Each callback must return exactly True. No implicit replay or fallback."""
+def run_steps(actions, *, pair=False, review=False, report=None):
+    """Optionally create a new private JSONL report. Never use it for replay."""
     plan = tuple(actions)
     if not 1 <= len(plan) <= 100 or not all(map(callable, plan)):
         raise ValueError("provide 1 to 100 callbacks")
@@ -60,6 +60,11 @@ def run_steps(actions, *, pair=False, review=False):
     args = [tool, "pair" if pair else "local", str(len(plan))]
     if review:
         args.append("--review")
+    if report is not None:
+        path = Path(report)
+        if not path.is_absolute():
+            raise ValueError("report requires an absolute path in a private directory")
+        args.extend(["--report", path])
     env = {k: os.environ[k] for k in ("SSH_AUTH_SOCK",) if pair and k in os.environ}
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0, env=env) as proc:

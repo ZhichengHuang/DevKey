@@ -1,5 +1,6 @@
 """Run the packaged sidecar with inert callbacks and private synthetic observers only."""
 import errno
+import json
 import os
 from pathlib import Path
 import pty
@@ -23,7 +24,7 @@ def client(root, paired):
     fcntl.ioctl(2, termios.TIOCSCTTY, 0)
     sdk = runpy.run_path(str(root/"devkey_steps.py"))
     try:
-        result = sdk["run_steps"](callbacks(root), pair=paired, review=True)
+        result = sdk["run_steps"](callbacks(root), pair=paired, review=True, report=root/"report")
     except sdk["Stopped"]:
         return 2
     return 0 if result == 3 else 3
@@ -56,11 +57,30 @@ def effects(root):
     return file.read_text().splitlines() if file.exists() else []
 
 
+def events(root, pair, count=3):
+    path = root/"report"
+    assert path.stat().st_mode & 0o777 == 0o600
+    text = path.read_text()
+    assert text.endswith("\n") and "PRIVATE" not in text
+    assert not re.search(r"[A-F0-9]{16}", text)
+    rows = [json.loads(line) for line in text.splitlines()]
+    assert rows[0]["event"] == "started"
+    confirmed = 0
+    for index, row in enumerate(rows, 1):
+        assert row.keys() <= {"sequence","event","step","completed","pair","total",
+                              "phase","resumeAllowed","side","reason"}
+        assert row["resumeAllowed"] is False and row["pair"] is pair
+        assert row["total"] == count and row["sequence"] == index
+        confirmed += row["event"] == "confirmed"
+        assert row["completed"] == confirmed
+    return rows
+
+
 def plain(root, program, case, expected, pair):
     setup(root, program, case, pair)
     sdk = runpy.run_path(str(root/"devkey_steps.py"))
     try:
-        assert sdk["run_steps"](callbacks(root, case=="fresh"), pair=pair) == 3
+        assert sdk["run_steps"](callbacks(root, case=="fresh"), pair=pair, report=root/"report") == 3
         assert case == "step-clear"
     except sdk["Stopped"] as error:
         assert case != "step-clear", case
@@ -68,6 +88,23 @@ def plain(root, program, case, expected, pair):
             assert ("Second" if pair else "Local") in str(error)
             assert ("Before" if case=="step-before" else "After") in str(error)
     assert effects(root) == expected, (case, effects(root))
+    last = events(root, pair)[-1]
+    if case == "step-clear":
+        assert last["event"] == "complete" and last["completed"] == 3
+        return
+    phase, step, reason = {
+        "step-initial": ("initial", 0, "locked"),
+        "step-before": ("before", 2, "locked"),
+        "step-after": ("after", 2, "previouslyLocked"),
+        "fresh": ("action", 2, None),
+        "step-invalid": ("before", 1, "invalidReply"),
+        "lost": ("after", 1, "coverageLost"),
+        "step-eof": ("after", 1, "disconnected"),
+    }[case]
+    assert last["event"]=="stopped" and last["step"]==step and last["phase"]==phase, (case,last)
+    assert last["completed"] == max(0,step-1)
+    assert last.get("reason")==reason, (case,last)
+    assert last.get("side")==(("second" if pair else "local") if reason else None)
 
 
 def protocol(root, program, case):
@@ -96,6 +133,56 @@ def protocol(root, program, case):
                 response=start.replace(b"begin 1",b"ok 2")
         out, err=child.communicate(response,timeout=5)
         assert child.returncode == 2 and not out and b"PRIVATE_CANARY" not in err,case
+
+
+def report_failures(root, program):
+    tool=setup(root,program,"step-clear")
+    target=root/"report"
+    shared=root/"shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+    existing=root/"existing"
+    existing.write_text("unchanged")
+    link=root/"link"
+    link.symlink_to(target)
+    for path in (existing,link,shared/"log"):
+        result=subprocess.run([tool,"local","1","--report",path],input=b"",capture_output=True,timeout=5)
+        assert result.returncode==1 and not result.stdout
+    assert existing.read_text()=="unchanged" and not target.exists() and not (shared/"log").exists()
+    with subprocess.Popen([tool,"local","1","--report",target],stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as child:
+        ready=child.stdout.readline()
+        assert ready.startswith(b"ready 1 ")
+        child.stdin.write(ready.replace(b"ready",b"check"))
+        child.stdin.flush()
+        assert child.stdout.readline().startswith(b"begin 1 ")
+        child.kill()
+        child.wait(timeout=5)
+    last=events(root,False,1)[-1]
+    assert last["event"]=="pending" and last["step"]==1 and last["completed"]==0
+    if sys.platform=="linux":
+        (root/"case").write_text("fresh")
+        import resource
+        import signal
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE,(cap,cap))
+        cap=160
+        result=subprocess.run([tool,"local","1","--report",root/"limited"],preexec_fn=limit,
+                              input=b"",capture_output=True,timeout=5)
+        assert result.returncode==2 and not result.stdout and (root/"limited").stat().st_size==cap
+        # Cut off the confirmation after a valid action receipt. No done or ready 2.
+        cap=target.stat().st_size + 16
+        with subprocess.Popen([tool,"local","2","--report",root/"late"], preexec_fn=limit,
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as child:
+            ready=child.stdout.readline()
+            assert ready.startswith(b"ready 1 ")
+            child.stdin.write(ready.replace(b"ready",b"check"))
+            child.stdin.flush()
+            begin=child.stdout.readline()
+            assert begin.startswith(b"begin 1 ")
+            out, _=child.communicate(begin.replace(b"begin",b"ok"),timeout=5)
+            assert child.returncode==2 and not out and (root/"late").stat().st_size==cap
 
 
 def operator(root, program, case, pair):
@@ -142,6 +229,12 @@ def operator(root, program, case, pair):
         assert effects(root)==(["1","2","3"] if passed else [])
         assert not child.stdout.read()
         assert (marker/"connections").read_text()=="open\n"
+        rows=events(root,pair)
+        paused=[row for row in rows if row["event"]=="paused"]
+        assert len(paused)==1 and paused[0]["side"]==("second" if pair else "local")
+        assert paused[0]["phase"]==("after" if case=="after" else "before")
+        assert rows[-1]["event"]==("complete" if passed else "stopped")
+        assert sum(row["event"]=="reviewed" for row in rows)==int(passed)
         if passed:
             assert time.monotonic()-sent>=5
     finally:
@@ -154,11 +247,11 @@ def operator(root, program, case, pair):
 def isolated_pair(root):
     # Linux-only test copy. No test switch or alternate path is compiled into the kit.
     crate = root/"ui"
-    for name in ("Cargo.toml","Cargo.lock","README.md","examples/devkey-ui-steps.rs"):
+    for name in ("Cargo.toml","Cargo.lock","README.md","examples/devkey-ui-steps.rs",
+                 "examples/support/progress.rs"):
         (crate/name).parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(project/name,crate/name)
     shutil.copytree(project/"src",crate/"src")
-    (crate/"examples/support").mkdir()
     conn = Path("examples/support/connections.rs")
     source=(project/conn).read_text()
     # Keep both original pipes but substitute a second local test observer for SSH.
@@ -181,6 +274,7 @@ program=Path(sys.argv[1]).resolve(strict=True)
 sdk_file=Path(sys.argv[2]).resolve(strict=True)
 with tempfile.TemporaryDirectory() as work:
     root=Path(work).resolve()
+    report_failures(root,program)
     for case in ("extra","oversize","eof","timeout","stale","wrong-step"):
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             protocol(Path(tmp),program,case)
@@ -188,7 +282,7 @@ with tempfile.TemporaryDirectory() as work:
         tool=isolated_pair(root) if pair else program
         for case,expected in [("step-clear",["1","2","3"]),("step-initial",[]),
                               ("step-before",["1"]),("step-after",["1","2"]),
-                              ("fresh",["1","2"]),("bad",[]),("lost",["1"])]:
+                              ("fresh",["1","2"]),("step-invalid",[]),("lost",["1"]),("step-eof",["1"])]:
             with tempfile.TemporaryDirectory(dir=root) as tmp:
                 plain(Path(tmp),tool,case,expected,pair)
         print("Verified script boundaries, interruption and no replay for", "pair." if pair else "local.",flush=True)

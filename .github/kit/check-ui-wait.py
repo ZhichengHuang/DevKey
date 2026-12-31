@@ -69,7 +69,7 @@ def serve():
             interval = "firstCheck" if first else "sampled"
             if not first and case == "gap":
                 interval = "interrupted"
-            if not first and case == "bad":
+            if not first and case in ("bad", "step-invalid"):
                 print("INVALID_PRIVATE_REPLY", flush=True)
                 return
             observed = count == 1 if not case.startswith("watch-") else count == 2 and case == "watch-past"
@@ -102,6 +102,10 @@ def serve():
                 locked = (count, case) in {(1, "guard-before"), (3, "guard-lock")}
                 observed = count == 2 and case == "guard-past"
                 if count == 2 and case == "guard-eof":
+                    return
+            elif case == "step-eof":
+                observed = False
+                if count == 2:
                     return
             elif case in ("step-clear", "step-initial"):
                 locked = first and case == "step-initial"

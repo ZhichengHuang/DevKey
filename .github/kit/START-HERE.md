@@ -358,6 +358,8 @@ Mac「接入设置 → 查看远程解锁方法」可在目标机打开共享设
 
 工具包的 devkey-ui-steps 可接入已有测试脚本。附 devkey_steps.py 调用示例。默认遇到锁屏即停，需要人工复核后继续时请先在独占终端用空步骤演练。参看 source/integrations/ui-checkpoints/README.md 的「让已有测试脚本逐步检查桌面」。
 
+如果解锁时原终端已断开，可在运行前为 run_steps 指定 report。参看 source/integrations/ui-checkpoints/README.md 的「解锁后查脚本停在哪一步」。只在本机记录步骤状态，不能从记录恢复执行。
+
 想区分锁屏是在动作前还是动作返回成功后发生，可在 Mac 工具目录先用 `./devkey-ui-rehearse step-local` 进行空步骤演练。核实受限连接后才用 step-pair。即使收到 reviewRequired，也需人工核对原窗口和本步结果，不能自动重放。
 
 若需要在本人核对效果和输入确认期间继续观察，用 `./devkey-ui-rehearse restart-live-local`。已核实受限双机连接时可用 `restart-live-pair`。沿用原连接，等候解锁、本人确认和末尾至少 5 秒的复查共用 120 秒。出现确认提示后任一端再锁屏就停止。只演练空步骤，不会解锁 Mac 或控制窗口。

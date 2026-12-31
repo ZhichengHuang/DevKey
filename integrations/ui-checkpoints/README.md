@@ -52,6 +52,44 @@ PYTHON
 - 每轮固定 1 到 100 个同步回调。每个回调仅执行一个极短、可核对的操作，明确成功才返回布尔值 `True`。建议少于一秒。不可使用异步队列、重试、后台输入、持续截图、录屏或需跨步确认的不可逆操作。回调期间可能锁屏，工具无法中止正在执行的回调。应在动作自身核实窗口和目标，避免使用盲目的全局键鼠输入。
 - 任意异常、中断、脚本退出或超时均结束本轮。若某步已发出但结果不明，请按可能已经生效处理。脚本不得在异常处理、测试框架重试或 Agent 中自动重开整轮。成功才返回总步数。工具不判断 UI 结果，也不读取或传送回调内容。
 
+### 解锁后查脚本停在哪一步
+
+在运行脚本的 Mac 上用 `report=` 指定新的绝对路径。平时不写记录。下面用空步骤演练，启动后可以在第一个步骤出现时手动锁屏。若已核实专用双机连接，可给 `run_steps` 增加 `pair=True`，在 B 锁屏。解锁后在 A 核对末尾几行。
+
+```sh
+python3 -I - <<'PYTHON'
+from pathlib import Path
+import runpy, tempfile, time
+steps = runpy.run_path("devkey_steps.py")
+report = Path(tempfile.mkdtemp(dir=Path.home(), prefix="devkey-test-")) / "progress.jsonl"
+print("报告保存在", report, flush=True)
+def check():
+    time.sleep(0.6)
+    return True
+try:
+    steps["run_steps"]([check] * 20, report=report)
+finally:
+    if report.is_file():
+        print(*report.read_text().splitlines()[-3:], sep="\n")
+PYTHON
+```
+
+其他客户端在命令尾部加 `--report /绝对路径/progress.jsonl`，若使用 `--review`，将其放在 `--report` 前。请用本人独占的本地目录（0700），核实路径、所有者、ACL 和备份范围。工具拒绝父目录为符号链接、组或其他用户有权限、或目标已存在的路径。按 0600 新建。写入失败会终止本轮，已经执行的操作仍可能生效。每轮使用新文件，用后自行删除。记录不上传，也不含地址、操作内容、随机口令或屏幕信息。手机端看不到这份文件。
+
+每行一个 JSON 对象。按 sequence 自 1 连续读取。step 是计划中的位置，0 表示首次检查。completed 是已经确认的步数。pair 标明双机模式。side 为 local 时检查 A，second 时检查 B。reason 可能为 locked、previouslyLocked、disconnected 或 coverageLost 等。观察连接中断时无法确定桌面是否锁屏。
+
+| 最后事件 | 如何核对 |
+| --- | --- |
+| started 或 stopped 且 phase 为 initial | 尚未开始步骤，检查观察连接和登录用户 |
+| stopped 或 paused，phase 为 before | 本次未发出该步，先处理锁屏或断连 |
+| stopped 且 phase 为 action | 没有有效成功回执，动作可能已生效 |
+| stopped 或 paused，phase 为 after | 回调已返回成功，后续核对未完成。先只读检查效果 |
+| pending | 开始握手前已写入。进程若消失，无法断定本步有没有执行 |
+| reviewed | 人工复核已通过。before 仍需重新握手，after 已核实效果 |
+| confirmed 或 complete | 本步已通过事后检查或人工确认。只有 complete 且脚本也正常返回才表示全轮完成 |
+
+例如 B 在第二步回调成功后报告曾锁屏，末行会包含 `"step":2,"completed":1`、`"phase":"after"`、`"side":"second"`。不要根据 completed 再做第二步。日志可被本地用户修改，缺行、截断或末行不完整时视作结果未知。所有行均为 `resumeAllowed=false`。工具不会从记录恢复任务，不能据此让 Agent 自动重放。
+
 ### 人工复核后继续脚本
 
 仅在可信、独占的交互终端由本人主动设置 `review=True`，例如将上方演练的最后一行改为 `run_steps([lambda i=i: record(i) for i in range(1, 21)], pair=True, review=True)`。单机去掉 `pair=True`。无人值守、终端由 Agent 控制或无法及时切回目标窗口时保持默认设置。控制终端不能证明回答者身份。

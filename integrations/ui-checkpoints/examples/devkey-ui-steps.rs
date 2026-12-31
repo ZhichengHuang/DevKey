@@ -2,19 +2,26 @@
 //! The test owns all UI operations. No arbitrary commands, input or screenshots.
 #[path = "support/connections.rs"]
 mod connections;
+#[path = "support/progress.rs"]
+mod progress;
 use devkey_ui_checkpoints::{
-    LiveStep, OperatorReview, ReviewPoint, Run, StepError, StepPhase, StepReview, Stop,
+    LiveStep, LiveStepError, OperatorReview, RestartError, ReviewPoint, Run, StepError, StepPhase,
+    StepReview, Stop, WatchEnd,
 };
+use progress::{Event, Phase, Progress};
 use std::{
+    cell::Cell,
     env,
     fs::{File, OpenOptions},
     io::{self, BufRead, IsTerminal, Read, Write},
+    path::PathBuf,
     process::ExitCode,
     time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-const HELP: &str = "devkey-ui-steps local|pair COUNT [--review]
+const HELP: &str = "devkey-ui-steps local|pair COUNT [--review] [--report /absolute/path.jsonl]
+可选进度记录只在本机私有目录中新建。记录不授权恢复或重试。
 仅供受信任的测试脚本通过管道调用，1 到 100 个短步骤。pair 固定使用 devkey-ui-b。
 先人工核对原桌面和焦点。默认锁屏即停止。--review 只由本人在控制终端复核。
 不执行 UI 动作，不接收命令或密码。测试方须自行停止输入、录屏和截图。";
@@ -25,6 +32,7 @@ struct Plan {
     pair: bool,
     count: u64,
     review: bool,
+    report: Option<PathBuf>,
 }
 impl Plan {
     fn parse(args: &[String]) -> Option<Self> {
@@ -36,9 +44,12 @@ impl Plan {
             "pair" => true,
             _ => return None,
         };
-        let review = match tail {
-            [] => false,
-            [s] if s == "--review" => true,
+        let review = tail.first().is_some_and(|s| s == "--review");
+        let report = match &tail[usize::from(review)..] {
+            [] => None,
+            [flag, path] if flag == "--report" && std::path::Path::new(path).is_absolute() => {
+                Some(path.into())
+            }
             _ => return None,
         };
         let count = n.parse().ok()?;
@@ -46,6 +57,7 @@ impl Plan {
             pair,
             count,
             review,
+            report,
         })
     }
 }
@@ -113,7 +125,15 @@ impl Pipe {
 
 // No approval text or comparison value travels on the test script pipes.
 // A controlling terminal is a user interface, not an authentication boundary.
-async fn confirm(pipe: &Pipe, tty: &File, point: ReviewPoint) -> Option<OperatorReview> {
+async fn confirm(
+    pipe: &Pipe,
+    tty: &File,
+    point: ReviewPoint,
+    report_failed: bool,
+) -> Option<OperatorReview> {
+    if report_failed {
+        return None;
+    }
     pipe.idle().await.ok()?;
     let mut tty = tty.try_clone().ok()?;
     let step = point.step;
@@ -150,18 +170,62 @@ fn stopped(step: u64, phase: &str, stop: Stop) {
     ));
 }
 
-async fn session(mut run: Run, count: u64, tty: Option<File>) -> Result<(), ()> {
+fn step_failure(
+    report: &mut Progress,
+    step: u64,
+    error: StepError<()>,
+    notify: bool,
+) -> Result<(), ()> {
+    let (phase, reason) = match error {
+        StepError::Before(stop) => {
+            if notify {
+                stopped(step, "Before", stop)
+            }
+            (Phase::Before, Some(WatchEnd::Observer(stop)))
+        }
+        StepError::After(stop) => {
+            if notify {
+                stopped(step, "After", stop)
+            }
+            (Phase::After, Some(WatchEnd::Observer(stop)))
+        }
+        StepError::Action(()) | StepError::Ended => (Phase::Action, None),
+    };
+    report.record(step, Event::Stopped(phase, reason))?;
+    Err(())
+}
+
+async fn session(
+    mut run: Run,
+    count: u64,
+    tty: Option<File>,
+    mut report: Progress,
+) -> Result<(), ()> {
     let pipe = Pipe::open();
     loop {
         let n = run.next_step().ok_or(())?;
         if n == count + 1 {
-            return send(&format!("complete {count}")).map_err(|_| ());
+            send(&format!("complete {count}")).map_err(|_| ())?;
+            return report.record(count, Event::Complete);
         }
-        pipe.exchange(n, "ready", "check").await?;
+        // Persist uncertainty before the handshake. Never do file I/O between
+        // a successful pre-check and begin, or between ok and the post-check.
+        report.record(n, Event::Pending)?;
+        if pipe.exchange(n, "ready", "check").await.is_err() {
+            report.record(n, Event::Stopped(Phase::Before, None))?;
+            return Err(());
+        }
         let action = || pipe.exchange(n, "begin", "ok");
         if let Some(tty) = tty.as_ref() {
+            let mut pause = None;
+            let mut failure = None;
+            let failed = Cell::new(false);
             let notice = |event| {
+                if let StepReview::Finished(Err(end)) = event {
+                    failure = Some(end)
+                }
                 if let StepReview::Paused(at, stop) = event {
+                    pause = Some(at);
                     let _ = send(&format!(
                         "pause {n} {at:?} {:?} {:?}",
                         stop.side, stop.reason
@@ -171,14 +235,34 @@ async fn session(mut run: Run, count: u64, tty: Option<File>) -> Result<(), ()> 
                         "第 {n} 步暂停 {at:?} {:?} {:?}。停止自动输入、截图和录制，由本人解锁。",
                         stop.side, stop.reason
                     );
+                    failed.set(report.record(n, Event::Paused(at, stop)).is_err());
                 }
             };
-            let (next, outcome) = run
-                .step_with_live_review(action, notice, |point| confirm(&pipe, tty, point))
-                .await
-                .map_err(|_| ())?;
+            let result = run
+                .step_with_live_review(action, notice, |point| {
+                    confirm(&pipe, tty, point, failed.get())
+                })
+                .await;
+            if failed.get() {
+                return Err(());
+            }
+            let (next, outcome) = match result {
+                Ok(value) => value,
+                Err(LiveStepError::Step(error)) if failure.is_none() => {
+                    return step_failure(&mut report, n, error, false);
+                }
+                Err(error) => {
+                    let at = pause.ok_or(())?;
+                    if let LiveStepError::Review(RestartError::Recheck(end)) = error {
+                        failure = Some(end);
+                    }
+                    report.record(n, Event::Stopped(at.into(), failure))?;
+                    return Err(());
+                }
+            };
             run = next;
             if let LiveStep::Reviewed(point) = outcome {
+                report.record(n, Event::Reviewed(point.phase))?;
                 send(&format!("reviewed {n} {:?}", point.phase)).map_err(|_| ())?;
                 // No action was issued in Before. Require an entirely new handshake.
                 if point.phase == StepPhase::Before {
@@ -186,13 +270,9 @@ async fn session(mut run: Run, count: u64, tty: Option<File>) -> Result<(), ()> 
                 }
             }
         } else if let Err(error) = run.step(action).await {
-            match error {
-                StepError::Before(stop) => stopped(n, "Before", stop),
-                StepError::After(stop) => stopped(n, "After", stop),
-                _ => {}
-            }
-            return Err(());
+            return step_failure(&mut report, n, error, true);
         }
+        report.record(n, Event::Confirmed)?;
         send(&format!("done {n}")).map_err(|_| ())?;
     }
 }
@@ -229,7 +309,12 @@ async fn main() -> ExitCode {
     } else {
         None
     };
+    let Ok(mut report) = Progress::open(&plan) else {
+        eprintln!("无法新建测试记录，请使用本人私有目录下不存在的绝对路径。");
+        return ExitCode::FAILURE;
+    };
     let Ok((a, b)) = connections::connect(plan.pair) else {
+        let _ = report.record(0, Event::Stopped(Phase::Initial, None));
         eprintln!("无法启动原观察连接。");
         return ExitCode::FAILURE;
     };
@@ -237,10 +322,14 @@ async fn main() -> ExitCode {
         Ok(run) => run,
         Err(stop) => {
             stopped(0, "Initial", stop);
+            let _ = report.record(
+                0,
+                Event::Stopped(Phase::Initial, Some(WatchEnd::Observer(stop))),
+            );
             return ExitCode::from(2);
         }
     };
-    match session(run, plan.count, tty).await {
+    match session(run, plan.count, tty, report).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(()) => {
             eprintln!("测试检查中止，请手动核对上一步，勿自动重试。");
@@ -261,7 +350,8 @@ mod tests {
             Some(Plan {
                 pair: true,
                 count: 100,
-                review: true
+                review: true,
+                report: None
             })
         );
         assert_eq!(
@@ -269,8 +359,15 @@ mod tests {
             Some(Plan {
                 pair: false,
                 count: 1,
-                review: false
+                review: false,
+                report: None
             })
+        );
+        assert_eq!(
+            parse("pair 4 --review --report /private/log")
+                .unwrap()
+                .report,
+            Some("/private/log".into())
         );
         for s in [
             "",
@@ -283,6 +380,9 @@ mod tests {
             "remote 1",
             "pair 2 cmd",
             "local 1 --review --review",
+            "pair 1 --report",
+            "local 2 --report relative",
+            "pair 1 --report /a --report /b",
         ] {
             assert_eq!(parse(s), None)
         }

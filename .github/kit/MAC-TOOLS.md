@@ -81,6 +81,8 @@ python3 -I -c 'import runpy; runpy.run_path("devkey_steps.py")["run_steps"]([lam
 
 工具只传递步骤编号与状态，动作仍由测试脚本执行。每步应短于一秒，明确成功才返回 True。动作已发出时不能撤销。默认在锁屏时结束。只在已核实下文专用双机连接时使用 pair=True。仅本人独占可信终端时可用 review=True 人工核实后继续。请勿允许 Agent 代答或重开失败任务。接入真实输入前按完整包 source/integrations/ui-checkpoints/README.md 的「让已有测试脚本逐步检查桌面」操作。
 
+需要在终端断开后核对进度时，给 run_steps 加 `report=`，指向本人私有目录（0700）下未使用过的绝对路径。按[进度示例](https://github.com/ZhichengHuang/DevKey/blob/main/integrations/ui-checkpoints/README.md#解锁后查脚本停在哪一步)先测试空步骤。记录只留在运行脚本的 Mac 上。after 表示动作已返回成功，pending 表示结果未知。均不可自动重做。
+
 ## 检查测试中断
 
 在实际运行测试的 Mac 上，以任务用户运行。下面三个命令可供脚本使用，不需要管理员权限。

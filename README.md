@@ -54,6 +54,8 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 在 iPhone 上可[对照两台 Mac 的锁屏提示](docs/remote-desktop.md#在-iphone-对照两台-mac-锁屏)。两端分别开启限时共享后，在「连接设置」点「对照两台 Mac 锁屏」，选好 A 和 B，单次核对或连续观察最多 1 分钟。断开屏幕共享后，可点「间隔 5 秒核对两次」，检查哪台 Mac 再次报告锁屏。新版本还会指出[两次读取间曾报告锁屏](docs/remote-desktop.md#两次读取之间的锁屏)，即使两次查看时都没看到锁屏信号。点「停止观察并查看解锁方法」可清空读数并暂留两台 Mac 的选择 5 分钟，由本人认证后返回手动复查。
 
+远程终端可能中断时，可在脚本启动前选择[把步骤进度留在 Mac 本机](integrations/ui-checkpoints/README.md#解锁后查脚本停在哪一步)。本人解锁后可对照哪台 Mac 报告锁屏或失联，确认最后一个动作是否已返回成功。操作结果不明时切勿自动重试。
+
 如果担心解锁后重复点击，先用 [step-local 或 step-pair](integrations/ui-checkpoints/README.md#区分动作前和动作后的锁屏) 演练。Rust 接口 `Run::step_with_review` 在锁屏后保留原观察连接，区分动作尚未开始和动作已返回成功但效果待核实两种情况。
 
 在 iPhone 解锁 Mac 后，担心人工核对时再次锁屏，可用 [restart-live-pair 双机空步骤演练](integrations/ui-checkpoints/README.md#在人工确认期间沿用原连接)。原观察连接一直保留到本人确认和最后 5 秒复查结束。单机使用 `restart-live-local`。
