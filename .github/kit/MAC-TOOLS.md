@@ -5,14 +5,14 @@
 ```sh
 shasum -a 256 -c SHA256SUMS
 cat REVISION
-for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-signing-trial devkey-xcode-check devkey-ui-rehearse devkey-paired-check; do
+for name in devkey-grant-check devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-signing-check devkey-signing-trial devkey-xcode-check devkey-xcode-archive devkey-ui-rehearse devkey-paired-check; do
   lipo -archs "./$name"
   codesign --verify --strict "./$name"
   codesign -dvvv "./$name"
 done
 ```
 
-十三份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
+十四份工具均为 Apple Silicon 开发构建，临时签名。预期架构为 arm64，签名信息包含 Signature=adhoc。此签名不证明开发者身份，未做 Apple 公证。若 macOS 阻止运行，请保持系统安全设置，核对 REVISION 并从可信的相同提交源码编译。不要用 sudo，不需安装常驻服务。
 
 - devkey-grant-check 用于核对 ShipKey 短期令牌。按 GATEWAY.md 使用 --request 逐个检查方法、服务路径和来源范围，结果不触发调用。
 - devkey-signing-check 可[检查指定签名身份](#检查指定签名身份)，只对选定的已解锁文件查询，不执行签名。
@@ -55,6 +55,19 @@ done
 工具使用系统选定的 Xcode，固定 Debug、arm64、通用目标和 CODE_SIGNING_ALLOWED=NO。默认请求 build。若需同时编译测试目标，在 Scheme 之后追加 `--build-tests`，工具会请求 build-for-testing 并确认清单列出至少一个启用的测试目标。两种模式都不请求运行测试、签名、归档、上传或安装。每次新建并清理私有 DerivedData。工程仍可能自行写入其他目录或触发交互。首次请在机器旁准备依赖并实际核实。
 
 退出码 0 表示构建成功，未验证签名或 UI。1 表示输入或运行条件无效，2 表示构建失败，3 表示超过 30 分钟，4 表示运行或清理异常，5 表示无法从生成的清单确认测试目标。超时后检查是否仍有后台任务。遇到异常请停止，不要自动签名或重试。本人可在私有终端添加末尾选项 `--show-log` 查看敏感构建输出。环境限制和真机检查见完整包 source/docs/apple.md 的「检查其他 Xcode 工程」。
+
+## 为已审核的工程签名归档
+
+`./devkey-xcode-archive --help` 仅显示说明。实际启动即同意执行工程脚本和一次 Release 签名归档。请先确认 Xcode 已能用指定身份归档，并在独占的可信构建环境中操作。以下用现有私有输出目录和全新归档名，替换为自己的真实配置。
+
+```sh
+export DEVKEY_SIGNING_KEYCHAIN="$HOME/Library/Keychains/DevKeyBuild.keychain-db"
+export DEVKEY_MAC_IDENTITY="Developer ID Application: Example (TEAM000001)"
+./devkey-xcode-archive mac "$HOME/Projects/My App/My App.xcodeproj" "My App" \
+  com.example.myapp "$HOME/DevKeyArchives/Mac-001.xcarchive" --wait-desktop
+```
+
+iPhone 项目用 iphone 和 DEVKEY_IOS_IDENTITY。最多等 120 秒，请回到原桌面完成认证并解锁文件，保持连接直到验签结束。工具会检查主应用的 Bundle ID、平台和证书指纹，不替 Xcode 指定私钥来源。重锁、失败或中断请检查进程和输出，已执行的签名不能撤销。不要自动重试。详见完整包 source/docs/apple.md 的「解锁后归档其他 Xcode 工程」。
 
 ## 检查测试中断
 

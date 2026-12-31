@@ -55,6 +55,11 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
       signing_process_reaps_on_timeout_and_never_retries_or_echoes_stderr; do
     grep -Fxq "test signing::tests::$check ... ok" "$work/tests.log"
   done
+  cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-xcode-archive | tee "$work/archiver.log"
+  grep -Fxq 'test tests::archive_request_is_explicit_and_does_not_accept_xcode_options ... ok' "$work/archiver.log"
+  grep -Fxq 'test tests::never_replace_an_existing_archive_or_a_dangling_link ... ok' "$work/archiver.log"
+  python3 -I checks/xcode-archive.py | tee "$work/archive-flow.log"
+  grep -Fxq 'Verified 19 simulated Xcode archive scenarios including relock, identity, cleanup and no overwrite.' "$work/archive-flow.log"
   cargo test --locked --offline --manifest-path xtask/Cargo.toml --example devkey-xcode-check | tee "$work/xcode.log"
   grep -Fxq 'test tests::project_and_workspace_use_fixed_unsigned_build_arguments ... ok' "$work/xcode.log"
   grep -Fxq 'test tests::build_tests_only_changes_the_requested_action_and_never_runs_tests ... ok' "$work/xcode.log"

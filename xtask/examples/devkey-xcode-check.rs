@@ -4,11 +4,13 @@
 mod staging;
 #[path = "support/test_manifest.rs"]
 mod test_manifest;
+#[path = "support/xcode.rs"]
+mod xcode;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, bail};
 use std::{
-    env, fs,
-    path::{Path, PathBuf},
+    env,
+    path::Path,
     process::{Command, ExitCode, Stdio},
     thread,
     time::{Duration, Instant},
@@ -22,9 +24,7 @@ const USAGE: &str =
 const TIMEOUT: Duration = Duration::from_secs(1800);
 
 struct Plan<'a> {
-    project: PathBuf,
-    kind: &'static str,
-    destination: &'static str,
+    project: xcode::Project,
     scheme: &'a str,
     build_tests: bool,
     logs: bool,
@@ -44,33 +44,9 @@ impl<'a> Plan<'a> {
             [flag] if flag == "--show-log" => true,
             _ => bail!(USAGE),
         };
-        let destination = match target.as_str() {
-            "mac" => "generic/platform=macOS",
-            "iphone" => "generic/platform=iOS",
-            _ => bail!(USAGE),
-        };
-        ensure!(
-            !scheme.is_empty()
-                && scheme.trim() == scheme
-                && !scheme.starts_with('-')
-                && !scheme.contains(['=', '/', '\\'])
-                && !scheme.chars().any(char::is_control),
-            "Invalid scheme."
-        );
-        let project = Path::new(path).canonicalize()?;
-        let (kind, marker) = match project.extension().and_then(|s| s.to_str()) {
-            Some("xcodeproj") => ("-project", "project.pbxproj"),
-            Some("xcworkspace") => ("-workspace", "contents.xcworkspacedata"),
-            _ => bail!(USAGE),
-        };
-        ensure!(
-            project.is_dir() && fs::symlink_metadata(project.join(marker))?.is_file(),
-            "Invalid project or workspace."
-        );
+        let project = xcode::Project::parse(target, path, scheme)?;
         Ok(Self {
             project,
-            kind,
-            destination,
             scheme,
             build_tests,
             logs,
@@ -78,45 +54,20 @@ impl<'a> Plan<'a> {
     }
 
     fn command(&self, dir: &Path) -> Command {
-        let mut cmd = Command::new("/usr/bin/xcodebuild");
-        cmd.current_dir(self.project.parent().expect("canonical bundle path"))
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null());
-        // Do not propagate XCODE_XCCONFIG_FILE, DEVKEY_* or caller tokens.
-        for key in ["HOME", "USER", "LOGNAME", "TMPDIR"] {
-            if let Some(value) = env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
+        let mut cmd = self.project.command(self.scheme, "Debug", dir);
         if !self.logs {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
-        cmd.arg(self.kind)
-            .arg(&self.project)
-            .args([
-                "-scheme",
-                self.scheme,
-                "-configuration",
-                "Debug",
-                "-destination",
-                self.destination,
-                "-derivedDataPath",
-            ])
-            .arg(dir.join("DerivedData"))
-            .args([
-                "-disableAutomaticPackageResolution",
-                "-skipPackageUpdates",
-                "ARCHS=arm64",
-                "ONLY_ACTIVE_ARCH=NO",
-                "CODE_SIGNING_ALLOWED=NO",
-            ])
-            .arg(if self.build_tests {
-                "build-for-testing"
-            } else {
-                "build"
-            });
+        cmd.args([
+            "ARCHS=arm64",
+            "ONLY_ACTIVE_ARCH=NO",
+            "CODE_SIGNING_ALLOWED=NO",
+        ])
+        .arg(if self.build_tests {
+            "build-for-testing"
+        } else {
+            "build"
+        });
         cmd
     }
 
@@ -228,6 +179,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn project_and_workspace_use_fixed_unsigned_build_arguments() -> Result<()> {

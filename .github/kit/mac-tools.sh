@@ -132,10 +132,12 @@ cp gateway/README.md "$stage/GATEWAY.md"
 cargo build --locked --manifest-path integrations/ui-checkpoints/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-ui-rehearse
 cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-check
 cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-check
-tools=(devkey-xcode-check devkey-ui-rehearse devkey-grant-check devkey-signing-check devkey-signing-trial devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
+cargo test --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-archive -- tests::never_replace_an_existing_archive_or_a_dangling_link
+cargo build --locked --manifest-path xtask/Cargo.toml --target-dir "$RUNNER_TEMP/cli" --example devkey-xcode-archive
+tools=(devkey-xcode-check devkey-xcode-archive devkey-ui-rehearse devkey-grant-check devkey-signing-check devkey-signing-trial devkey-grant devkey-stream devkey-review devkey-site devkey-accounts devkey-tunnel devkey-lock-check devkey-paired-check)
 for tool in "${tools[@]}"; do
   source_dir="$RUNNER_TEMP/cli/debug"
-  if [[ "$tool" == devkey-xcode-check || "$tool" == devkey-ui-rehearse || "$tool" == devkey-signing-check || "$tool" == devkey-signing-trial || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
+  if [[ "$tool" == devkey-xcode-archive || "$tool" == devkey-xcode-check || "$tool" == devkey-ui-rehearse || "$tool" == devkey-signing-check || "$tool" == devkey-signing-trial || "$tool" == devkey-lock-check || "$tool" == devkey-paired-check ]]; then source_dir="$source_dir/examples"; fi
   install -m 0755 "$source_dir/$tool" "$stage/$tool"
   codesign --force --sign - --timestamp=none --identifier "dev.devkey.preview.$tool" "$stage/$tool"
 done

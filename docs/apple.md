@@ -105,6 +105,43 @@ cargo run --locked --manifest-path xtask/Cargo.toml --example devkey-xcode-check
 
 真机验收时，先在桌面可用时基准测试，再由本人锁屏，用同一用户的后台任务重复。确认未触发签名或登录提示、没有输出待安装包，并单独验证原来的正式签名流程。用测试分支在仅用于测试的源码中临时加入一个编译错误，核实普通构建通过而 --build-tests 失败。恢复该文件后再复查。
 
+## 解锁后归档其他 Xcode 工程
+
+适合已能在 Xcode 中生成签名归档、且仅有一个主应用的 macOS 或 iPhone 项目。使用独立的 Apple Silicon 工具包中的 `devkey-xcode-archive`。**运行命令即同意 Xcode 按工程 Release 配置构建并签名一次**。如果桌面和文件已经可用，就会直接继续。仅需无签名预编译时使用上面的 `devkey-xcode-check`。
+
+### 首次在场配置
+
+1. 在已登录且保持唤醒的 Apple Silicon Mac 上，使用实际构建账户。审核共享 Scheme、Release 设置、依赖、插件和构建脚本，确认没有自动上传或安装步骤。这里只支持通用 macOS 或 iOS 设备目标，要求工程中已有 Release 配置。工程代码可访问当前账户的文件和网络。
+2. 在 Xcode 核对实际归档证书的完整名称、主应用 Bundle ID、开发团队和描述文件。尤其注意归档证书与导出证书可能不同。先按[独立签名钥匙串](#使用独立签名钥匙串)准备工程所在目录之外的私有文件。确保 Xcode 已可使用该身份。工具只检查这个文件，**不会更改 Xcode 的证书选择、钥匙串搜索列表或项目设置**。
+3. 选择本用户拥有、组和其他用户不可写的现有输出目录，建议使用源码目录之外的私有目录。指定全新的绝对路径，已有文件、目录或符号链接都会被拒绝。下面以工具包目录为起点，替换示例路径和身份。不要在命令或环境变量里放密码。
+
+```sh
+mkdir -p -m 700 "$HOME/DevKeyArchives"
+export DEVKEY_SIGNING_KEYCHAIN="$HOME/Library/Keychains/DevKeyBuild.keychain-db"
+
+# macOS 项目
+export DEVKEY_MAC_IDENTITY="Developer ID Application: Example (TEAM000001)"
+./devkey-xcode-archive mac "$HOME/Projects/My App/My App.xcodeproj" \
+  "My App" com.example.myapp "$HOME/DevKeyArchives/Mac-001.xcarchive" --wait-desktop
+
+# iPhone 工作区
+export DEVKEY_IOS_IDENTITY="Apple Development: Example (ABC1234567)"
+./devkey-xcode-archive iphone "$HOME/Projects/Phone/Phone.xcworkspace" \
+  "Phone" com.example.phone "$HOME/DevKeyArchives/Phone-001.xcarchive" --wait-desktop
+```
+
+从源码运行时，在 DevKey 源码根目录把上面的 `./devkey-xcode-archive` 换为 `cargo run --locked --manifest-path xtask/Cargo.toml --example devkey-xcode-archive --`，后面的参数不变。
+
+### 等候、验签与恢复
+
+- 最多等 120 秒。看到 `screen=locked`，先暂停 Agent 输入和截屏，使用[屏幕共享或 iPhone 上的 Screens](remote-desktop.md#从-devkey-打开-screens)回到原账户完成 macOS 认证。看到 `signingKeychain=locked`，在「钥匙串访问」解锁指定文件。保持远控连接以处理系统私钥提示。
+- 两项连续至少 2 秒满足后查询一次唯一匹配的签名身份，再运行一次系统 `xcodebuild archive`。专用工具不先编译 Debug。归档最多 30 分钟，构建输出默认隐藏。沿用上方无签名检查的环境限制和依赖更新限制。工具没有 MCP 执行入口，不使用管理员权限，不主动导出、安装、公证或上传。
+- 工具在私有临时目录中构建，监测原桌面和文件，每约 250 毫秒采样。观察到重锁、切换会话、文件替换、明显休眠或采样超时会停止，尝试终止当前直接子进程。短暂变化可能落在采样间隔内。已发生的签名无法撤销，独立脚本和其他 Xcode 进程可能继续。仅检查工程或工作区入口文件的标识和内容，其他源码、子项目、Scheme、缓存和依赖须由本人全程保持可信且独占。
+- 保存前检查归档路径、主应用标识、平台、严格签名和主应用证书指纹。Xcode 自行选择签名身份，只有签名后才可确认结果。相同证书也可能存在于其他钥匙串。指纹匹配不能证明私钥来自哪一份文件。归档检查不替代授权项、嵌套组件身份、描述文件、导出或发布审核。
+- 退出码 0 表示已保存并清理临时目录。1 表示参数、输入路径或运行条件无效。2 表示未确认完成。出现错误或中断，请先检查构建进程、输出位置和可能残留的 `devkey-prebuild-*` 目录。清理异常时归档可能已经保存。不要自动重试。单独在 Xcode Organizer 核对结果后再决定是否导出。
+
+**真机验收**　用可信测试工程与独立测试钥匙串，分别保持其中一项锁定、解锁两项、处理中途私钥提示、签名时断开远控、创建同名输出。核对成功时的主应用签名和原工程设置，失败时确认无覆盖或重复提交。对开发身份、发布身份和有嵌套扩展的工程分别验证。
+
 ## 使用独立签名钥匙串
 
 尚未指定独立文件时，可先[观察默认文件钥匙串和桌面](remote-desktop.md#打包时观察默认文件钥匙串)。按原流程打包，在另一个终端运行 `./devkey-lock-check watch-default 300`，对照两项读数与签名报错时间。

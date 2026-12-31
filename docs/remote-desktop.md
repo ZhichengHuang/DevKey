@@ -764,6 +764,8 @@ tool_timeout_sec = 315
 
 打包 DevKey 时，iPhone 的「查看 Mac 解锁方法 → 打包与签名」可查看等候说明。要在预构建后等本人回到原桌面并解锁指定文件，再自动继续签名，请在**启动打包时**使用 [`--wait-desktop`](apple.md#等候原桌面和钥匙串后打包)。保留连接以便处理私钥确认框。已中断的签名和其他项目的 UI 测试仍需单独复核。
 
+若是其他已配置签名的 Xcode 项目，可在启动新任务时使用 [devkey-xcode-archive](apple.md#解锁后归档其他-xcode-工程)。本人认证后继续一次 Release 归档，请勿对已中断的任务自动重跑。
+
 如果打包身份保存在默认文件钥匙串，在构建终端按[默认文件身份检查说明](apple.md#在默认文件钥匙串核对签名身份)指定证书完整名称。后台构建只需核对文件和身份时，可用 `./devkey-signing-check wait mac --default-file`，即使桌面锁住也可等候。若还需核实原桌面，请改用 `./devkey-signing-check wait-review mac --default-file`。两种查询都可能触发系统提示，身份可见仍可能需要本人授权私钥访问。
 
 **一次排查**。在实际构建机上运行 [devkey-signing-check diagnose mac 或 ios](apple.md#一次排查锁屏和打包中断)，或在已配置 devkey_build 的本地 Codex 中查询一次。A 的控制台状态不能说明 B 上的签名身份是否可见。

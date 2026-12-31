@@ -1,5 +1,6 @@
 """Compile two local fixtures with the unpacked Apple Silicon CLI. No device."""
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -110,6 +111,7 @@ def project(root, sdk):
       </TestableReference>
     </Testables>
   </TestAction>
+  <ArchiveAction buildConfiguration="Debug" revealArchiveInOrganizer="NO"/>
 </Scheme>
 """)
     if sdk == "macosx":
@@ -120,6 +122,32 @@ def project(root, sdk):
 <Workspace version="1.0"><FileRef location="group:Fixture App.xcodeproj"></FileRef></Workspace>
 """)
     return workspace
+
+
+def inspect_unsigned(root, bundle, target):
+    # Confirm the Xcode layout assumptions independently, using the same C fixture.
+    # No certificate, developer account, interactive desktop or deployment.
+    mac = target == "mac"
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        archive = Path(tmp) / "Layout.xcarchive"
+        cmd = ["/usr/bin/xcodebuild", "-project" if mac else "-workspace", str(bundle),
+               "-scheme", "Compile Only", "-configuration", "Debug", "-destination",
+               "generic/platform=macOS" if mac else "generic/platform=iOS",
+               "-derivedDataPath", str(Path(tmp)/"DerivedData"), "-disableAutomaticPackageResolution",
+               "-skipPackageUpdates", "-archivePath", str(archive), "ARCHS=arm64",
+               "CODE_SIGNING_ALLOWED=NO", "archive"]
+        result = subprocess.run(cmd, cwd=root, timeout=120, stdin=subprocess.DEVNULL, capture_output=True)
+        assert result.returncode == 0, (result.stdout[-2400:], result.stderr[-1400:])
+        props = plistlib.loads((archive/"Info.plist").read_bytes())["ApplicationProperties"]
+        assert props["ApplicationPath"] == "Applications/Fixture.app", sorted(props)
+        assert props["CFBundleIdentifier"] == "dev.devkey.compilefixture", sorted(props)
+        app = archive/"Products"/props["ApplicationPath"]
+        assert not app.is_symlink() and list(app.parent.iterdir()) == [app]
+        info = plistlib.loads(((app/"Contents" if mac else app)/"Info.plist").read_bytes())
+        assert info["CFBundleIdentifier"] == props["CFBundleIdentifier"]
+        assert info["CFBundlePackageType"] == "APPL"
+        assert info["DTPlatformName"] == ("macosx" if mac else "iphoneos")
+        print(f"Verified {target} unsigned archive layout with Xcode. Signing untested.")
 
 
 def check(program, target, sdk, macro):
@@ -158,6 +186,19 @@ int main(void) {{ return 0; }}
                 assert not list(root.rglob(pattern))
             return p
 
+        archiver = program.with_name("devkey-xcode-archive")
+        out = root / "New.xcarchive"
+        flags = [archiver, target, bundle.name, "Compile Only", "dev.devkey.compilefixture", out]
+        denied = {**env, "DEVKEY_MAC_IDENTITY": "Apple Development: PRIVATE_TEST",
+                  "DEVKEY_IOS_IDENTITY": "Apple Development: PRIVATE_TEST"}
+        for extra, code in [([], 1), (["--wait-desktop"], 2), (["--wait-desktop", "install"], 1)]:
+            p = subprocess.run([*flags, *extra], env=denied, cwd=root, timeout=10, capture_output=True)
+            assert p.returncode == code and not out.exists() and not list(root.glob("devkey-prebuild-*"))
+            assert b"PRIVATE_TEST" not in p.stdout + p.stderr and b"private-test.keychain" not in p.stderr
+            if code == 2:
+                assert b"DEVKEY_SIGNING_KEYCHAIN" in p.stderr
+        print(f"Verified {target} archive CLI rejects missing consent, unavailable keychain and extra actions.")
+        inspect_unsigned(root, bundle, target)
         assert run("archive").returncode == 1
         result = run("--show-log")
         assert result.returncode == 0, (result.stdout[-2400:], result.stderr[-1400:])

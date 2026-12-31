@@ -89,6 +89,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         "signing/keychain.rs",
         "signing/failure.rs",
         "signing/stability.rs",
+        "signing/package.rs",
         "signing/screen.rs",
         "signing/trial.rs",
         "ios/install.rs",
@@ -104,7 +105,7 @@ pub(super) fn unlocked(file: &super::File) -> Option<bool> {
         text = (src / name).read_text()
         for exe in ["security", "xcrun", "codesign", "lipo", "ditto"]:
             text = text.replace('"/usr/bin/' + exe + '"', json.dumps(str(tools / exe)))
-        if name == "prebuild.rs":
+        if name == "signing/package.rs":
             # A finite pause only in this Linux fixture. Production has no override.
             token = "SigningWait::new(120,"
             assert text.count(token) == 1

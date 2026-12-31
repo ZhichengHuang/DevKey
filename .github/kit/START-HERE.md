@@ -314,6 +314,10 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 在 Apple Silicon Mac 的 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- prebuild mac`。真机目标改用 `prebuild iphone`，需要 Native Shell 0.9.0 和 aarch64-apple-ios。两条命令会编译、检查布局并清理临时应用，可复用构建缓存，不输出可安装的包。仅从受信任的源码运行。正式签名和锁屏复测详见 source/docs/apple.md 的「锁屏期间预构建」。其他受信任的 Xcode 工程可用独立工具包中的 devkey-xcode-check。要连同测试代码一起编译可在 Scheme 之后加 --build-tests。实际 UI 测试需恢复原桌面后另行运行。详见同一文档的「检查其他 Xcode 工程」。
 
+## 解锁后为其他 Xcode 工程生成归档
+
+对已审核且配置好 Release 签名的工程，使用独立工具包中的 devkey-xcode-archive。本人确认本次构建后按 source/docs/apple.md 的「解锁后归档其他 Xcode 工程」操作。命令会运行工程脚本并签名。只检查 Debug 编译请继续用 devkey-xcode-check。
+
 ## 在本人解锁后继续签名打包
 
 只适用于已审核的源码和独立签名钥匙串。请先按 source/docs/apple.md 的「等候原桌面和钥匙串后打包」完成签名预检。在 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- mac-release --wait-desktop`，iPhone 目标把 mac-release 换成 ios。启动即同意签名。预构建后最多等 120 秒，原桌面和指定钥匙串同时恢复后自动继续。本人在原会话完成认证并保持连接直到验包结束。不要将密码交给程序。此选项不会解锁、安装或上传。
@@ -486,7 +490,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## Apple Silicon 命令行工具包
 
-同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-xcode-check、devkey-grant-check、devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check、devkey-signing-check、devkey-signing-trial、devkey-ui-rehearse 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。十三个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
+同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-xcode-archive、devkey-xcode-check、devkey-grant-check、devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check、devkey-signing-check、devkey-signing-trial、devkey-ui-rehearse 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。十四个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
 
 ## 打包前核对 App Store Connect 应用
 
