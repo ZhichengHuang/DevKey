@@ -103,7 +103,8 @@
 
 - **模型列表**可分别配置 OpenAI、Anthropic、Gemini、DeepSeek、xAI、OpenRouter、[火山方舟 Ark](edge-compatibility.md#火山方舟-ark-模型列表)、[ElevenLabs](edge-compatibility.md#elevenlabs-模型列表) 和 [Fish Audio](edge-compatibility.md#fish-audio-公开语音模型)。单实例选定一个环境和服务商，只取第一页模型 ID。
 - **生成和流式输出**有[单次审批生成](../deploy/grant/REVIEWED.md)、[受限文本 SSE](../edge/STREAM.md) 和 [OpenAI Realtime 文本](../edge/REALTIME.md)。SSE 限 OpenAI、xAI、DeepSeek、OpenRouter 和火山方舟（北京）的单条文本请求。不能据此推断支持多轮、工具调用、音频或文件。
-- **尚缺整条服务商路由**的上游示例包括 fal、RunPod、Browser Use、App Store Connect。扫描器识别一项密钥不代表网关能调用它。
+- **App Store Connect** 已按 [ShipKey 的 asc 路由](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/gateway/src/providers.ts#L80-L88)迁移[单一应用的只读核对](../edge/ASC.md)。管理员签发 60 秒 sk1，客户端通过网关核实数字 ID 和 Bundle ID。网关按请求生成短期 Apple JWT。固定上游签名测试仅核实票据格式，尚未接入 iPhone 签发、通用 App Store Connect API、构建管理或发布，真实 Apple API 待验。
+- **尚缺整条服务商路由**的上游示例包括 fal、RunPod、Browser Use。扫描器识别一项密钥不代表网关能调用它。
 - [145 组模型列表对照](edge-compatibility.md)中，20 组转发一致，72 组双方拒绝，53 组 DevKey 额外拒绝。这是选定输入的对照结果，不能换算为迁移百分比。
 
 ## DevKey 新增的 Mac 权限管理

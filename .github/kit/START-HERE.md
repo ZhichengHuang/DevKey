@@ -484,6 +484,10 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 同一提交的预览包工作流另提供 DevKey-Tools-macOS-arm64 构件，内含 devkey-xcode-check、devkey-grant-check、devkey-grant、devkey-stream、devkey-review、devkey-site、devkey-accounts、devkey-tunnel、devkey-lock-check、devkey-signing-check、devkey-signing-trial、devkey-ui-rehearse 和 devkey-paired-check。新版受管隧道只支持当前用户的私有 Unix 套接字。升级前先停用原 TCP 登录项，再用 --private-home 生成新计划。单桥隧道的启动检查与可选登录项请看 source/deploy/tunnel/README.md。工具包单独下载，核对外部摘要、REVISION 及 source/.github/kit/MAC-TOOLS.md。十三个工具使用临时签名，未公证。如无法运行，请按源码说明自行构建，保持系统安全设置。
 
+## 打包前核对 App Store Connect 应用
+
+按 source/edge/ASC.md 在解包的独立网关目录运行 `node check-asc.cjs`。在可信源码目录运行 `node deploy/stream/check-asc.cjs "$EDGE_DIR"`，其中 EDGE_DIR 是上述网关目录的绝对路径。两项使用临时凭据和模拟 Apple 服务。线上部署需要独立的授权签发方、撤销源和 Apple API 权限。只核对一个应用，不上传或发布。不要向 Agent 提供 Apple 私钥或签发种子。
+
 ## 独立的文本流测试
 
 文本流可选 OpenAI、xAI、DeepSeek、OpenRouter 或火山方舟（北京），每个实例只启用一个固定目标，限单条用户文本和最多 64 个输出 token，可能收费。只读令牌和手机模型列表签名无法请求生成。请勿复用账号、只读网关、签发公钥、撤销源或服务商密钥。先阅读 source/edge/STREAM.md，配置本地工具后，在独立网关解包目录运行 `node check-stream.cjs` 和 `node check-stream.cjs --providers`。源码内的 Rust 客户端和离线核对步骤详见 source/deploy/stream/README.md。测试使用模拟上游验证授权到期、断流和撤销，不调用真实服务商。客户端必须把缺少 [DONE] 视作中断。直接流式模式需要单独的授权。

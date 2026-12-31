@@ -22,6 +22,9 @@ async fn main(req: Request, env: Env, ctx: Context) -> Result<Response> {
 
 async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     let mode = env.var("CATALOG_STATE")?.to_string();
+    if mode == "asc-app" {
+        return asc::serve(req, env).await;
+    }
     use devkey_catalog_routes::stream::ReviewGrant;
     let (name, grant) = if let Some(name) = mode.strip_prefix("scoped-review-") {
         (name, Some(ReviewGrant::Scoped))
@@ -243,6 +246,13 @@ async fn authorize(
     route: &Route,
     token: &str,
 ) -> std::result::Result<(u64, Vec<u8>, u64), u16> {
+    checked_snapshot(store, |bytes, now| route.check(token, Some(bytes), now)).await
+}
+
+async fn checked_snapshot(
+    store: &KvStore,
+    check: impl FnOnce(&[u8], u64) -> std::result::Result<(), devkey_gateway::Error>,
+) -> std::result::Result<(u64, Vec<u8>, u64), u16> {
     #[derive(serde::Deserialize)]
     struct Time {
         at: u64,
@@ -254,7 +264,7 @@ async fn authorize(
         .map_err(|_| 503u16)?
         .ok_or(503u16)?;
     let now = Date::now().as_millis();
-    route.check(token, Some(&bytes), now).map_err(status)?;
+    check(&bytes, now).map_err(status)?;
     serde_json::from_slice::<Time>(&bytes)
         .map(|t| (t.at, bytes, now))
         .map_err(|_| 503u16)
@@ -389,6 +399,13 @@ async fn upstream(
         }
         return Ok(None);
     }
+    let Some(body) = json_body(&mut response, body_limit(provider)).await? else {
+        return Ok(None);
+    };
+    Ok(filter_page(provider, &body, key))
+}
+
+async fn json_body(response: &mut Response, limit: usize) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let h = response.headers();
     if h.has("content-encoding")?
         || !h.get("content-type")?.is_some_and(|v| {
@@ -402,7 +419,7 @@ async fn upstream(
     }
     let expected = match h.get("content-length")? {
         Some(value) => match value.parse::<usize>() {
-            Ok(n) if n <= body_limit(provider) => Some(n),
+            Ok(n) if n <= limit => Some(n),
             _ => return Ok(None),
         },
         None => None,
@@ -411,7 +428,7 @@ async fn upstream(
     let mut chunks = response.stream()?;
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk?;
-        if chunk.len() > body_limit(provider) - body.len() {
+        if chunk.len() > limit - body.len() {
             return Ok(None);
         }
         body.extend_from_slice(&chunk);
@@ -419,9 +436,10 @@ async fn upstream(
     if expected.is_some_and(|n| n != body.len()) {
         return Ok(None);
     }
-    Ok(filter_page(provider, &body, key))
+    Ok(Some(body))
 }
 
+mod asc;
 mod live;
 mod phone;
 mod pool;

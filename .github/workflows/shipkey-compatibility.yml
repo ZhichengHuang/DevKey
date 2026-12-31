@@ -75,6 +75,8 @@ jobs:
           cargo build --locked --manifest-path deploy/pools/Cargo.toml --target-dir "$RUNNER_TEMP/pools"
       - name: Compare pinned GitHub and Hayabuild deployment approval views
         run: node checks/shipkey-deploy.cjs route-reference
+      - name: Verify single-app ASC access with the pinned ShipKey signer and local workerd
+        run: node checks/shipkey-asc.cjs upstream "$RUNNER_TEMP/isolated/edge"
       - name: Verify one-shot scoped streams with the pinned ShipKey signer and local workerd
         run: node checks/shipkey-reviewed.cjs route-reference "$RUNNER_TEMP/isolated/edge"
       - name: Compare grant verification for nine providers

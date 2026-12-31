@@ -695,6 +695,10 @@ PYTHON
     done
     (cd "$work/independent/edge"; node "$kit/source/edge/check.cjs" --federated) | tee "$work/federated.log"
     grep -Fxq 'Verified 110 federated catalog binding requests with synthetic signatures and revocations.' "$work/federated.log"
+    (cd "$work/independent/edge"; node "$kit/source/edge/check-asc.cjs") | tee "$work/asc.log"
+    grep -Fxq 'Verified 56 isolated App Store Connect requests and 18 scoped Apple JWTs.' "$work/asc.log"
+    node deploy/stream/check-asc.cjs "$work/independent/edge" | tee "$work/asc-client.log"
+    grep -Fxq 'Verified 10 Rust ASC issuer and client cases with 6 isolated Apple lookups.' "$work/asc-client.log"
     node deploy/stream/check.cjs "$work/independent/edge" | tee "$work/stream-client.log"
     grep -Fxq 'Verified 40 Rust stream client cases with five isolated gateway targets and 25 simulated forwards.' "$work/stream-client.log"
     cp edge/account-ticket.sql "$work/independent/edge/"

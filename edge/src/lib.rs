@@ -14,6 +14,20 @@ use serde_json::json;
 pub use devkey_catalog_routes::Provider;
 const _: () = assert!(devkey_catalog_routes::MAX_TOKEN == devkey_gateway::MAX_TOKEN);
 
+pub mod asc;
+fn valid_host(host: &str) -> bool {
+    !(host.len() > 253
+        || !host.contains('.')
+        || host.split('.').any(|label| {
+            !(1..=63).contains(&label.len())
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }))
+}
+
 pub struct Route {
     provider: Provider,
     path: String,
@@ -42,17 +56,7 @@ impl Route {
         issuer: &str,
         origin: Option<Pool>,
     ) -> Option<Self> {
-        if host.len() > 253
-            || !host.contains('.')
-            || host.split('.').any(|label| {
-                !(1..=63).contains(&label.len())
-                    || label.starts_with('-')
-                    || label.ends_with('-')
-                    || !label
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
-        {
+        if !valid_host(host) {
             return None;
         }
         let provider = Provider::parse(provider)?;

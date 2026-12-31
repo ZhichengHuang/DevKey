@@ -2,6 +2,8 @@
 
 开发预览。Rust 程序支持 OpenAI、xAI、DeepSeek、OpenRouter 与火山方舟（北京） 的受限文本流。只连接明确指定的 DevKey 网关。服务商可能计费。需要已经部署并经管理员核实的[独立文本流实例](../../edge/STREAM.md)和外部签发方。默认没有有效的站点、签发凭据或生成授权。
 
+另有两个独立编译的 [App Store Connect 只读工具](../../edge/ASC.md)共用本包的 HTTPS 依赖。文本生成客户端不读取 Apple 凭据。
+
 ## 构建和本地复测
 
 从仓库根目录或完整预览包的 source 目录以普通用户运行。需要 Rust 稳定版。

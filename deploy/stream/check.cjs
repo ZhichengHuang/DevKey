@@ -20,7 +20,7 @@ function compile(...args){
   assert.equal(bins.length,1);
   return bins[0];
 }
-const cli=compile("build"),test=compile("test","--no-run");
+const cli=compile("build","--bin","devkey-stream"),test=compile("test","--bin","devkey-stream","--no-run");
 const endpoints={openai:"https://api.openai.com",xai:"https://api.x.ai",deepseek:"https://api.deepseek.com",openrouter:"https://openrouter.ai/api",ark:"https://ark.cn-beijing.volces.com"};
 const event=(content,finish_reason=null)=>"data: "+JSON.stringify({choices:[{index:0,delta:{content},finish_reason}]})+"\n\n";
 const limit=namespace_id=>({namespace_id,simple:{limit:60,period:60}});

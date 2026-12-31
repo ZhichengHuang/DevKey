@@ -1,6 +1,8 @@
 # DevKey 网关 · Cloudflare Worker
 
-开发预览，提供十二个互斥的网关模式和一个独立的私有状态服务。七种模型列表模式仅支持读取，OpenAI 与 Anthropic 可选用 [Cloudflare 联合凭据](#cloudflare-联合凭据)，其中[签名密钥池](POOL.md)在独立实例内按短期授权选择一个成员。[D1 热更新模式](REGISTRY.md)允许管理员在同一部署下轮换已登记的成员。[账号实时检查](LIVE.md)可将两种测试池接入手机审批会话，退出后由网关直接核查 D1，无需轮询发布 KV。可选的[文本生成流](STREAM.md)可选 OpenAI、xAI、DeepSeek、OpenRouter 或火山方舟（北京）。[实时文本 WebSocket](REALTIME.md)仅支持 OpenAI。两类请求都会向服务商发送输入并可能产生费用，使用独立主机、签发方和密钥。使用 Mac 和 iPhone 时请按 [手机签名与 D1 单次读取](PHONE.md) 操作。下文为使用单一服务商密钥的 sk1 模式。每个 Worker 只绑定一个独立签发方、一把 Ed25519 公钥、一个环境和一个服务商。只返回模型 ID。默认关闭，不公开 workers.dev 或预览地址。启用后，持有有效授权的客户端可重复读取，服务商会收到真实 HTTPS 请求和专用 API 凭据。不要接入生产密钥。
+开发预览。新加的 [App Store Connect 应用核对](ASC.md)使用独立实例，只读核对一个固定应用的数字 ID 和 Bundle ID。模板默认关闭。
+
+其他网关模式和私有状态服务分别部署。七种模型列表模式仅支持读取，OpenAI 与 Anthropic 可选用 [Cloudflare 联合凭据](#cloudflare-联合凭据)，其中[签名密钥池](POOL.md)在独立实例内按短期授权选择一个成员。[D1 热更新模式](REGISTRY.md)允许管理员在同一部署下轮换已登记的成员。[账号实时检查](LIVE.md)可将两种测试池接入手机审批会话，退出后由网关直接核查 D1，无需轮询发布 KV。可选的[文本生成流](STREAM.md)可选 OpenAI、xAI、DeepSeek、OpenRouter 或火山方舟（北京）。[实时文本 WebSocket](REALTIME.md)仅支持 OpenAI。两类请求都会向服务商发送输入并可能产生费用，使用独立主机、签发方和密钥。使用 Mac 和 iPhone 时请按 [手机签名与 D1 单次读取](PHONE.md) 操作。下文为使用单一服务商密钥的 sk1 模式。每个 Worker 只绑定一个独立签发方、一把 Ed25519 公钥、一个环境和一个服务商。只返回模型 ID。默认关闭，不公开 workers.dev 或预览地址。启用后，持有有效授权的客户端可重复读取，服务商会收到真实 HTTPS 请求和专用 API 凭据。不要接入生产密钥。
 
 此 Worker 使用 Rust 实现，复用 DevKey 的 sk1 校验器。它不签发授权，不接受账号 Worker 的会话，不提供手机配对或 Mac 管理权限。需要独立管理的兼容签发方和专用撤销源。**请勿信任 DevKey 本地预览服务的公钥。** sk1 没有独立的测试池标志。把测试公钥配置到这里会把它提升为受信签发方。
 
@@ -57,6 +59,8 @@ export PATH="$NODE_PATH/.bin:$PATH"
 export WRANGLER_SEND_METRICS=false
 node check-pool.cjs &&
   wrangler deploy --dry-run --config wrangler.pool.example.toml --outdir "$tools/dry-pool" &&
+  node check-asc.cjs &&
+  wrangler deploy --dry-run --config wrangler.asc.example.toml --outdir "$tools/dry-asc" &&
   node check-realtime.cjs &&
   wrangler deploy --dry-run --config wrangler.realtime.example.toml --outdir "$tools/dry-realtime" &&
   node check-stream.cjs &&

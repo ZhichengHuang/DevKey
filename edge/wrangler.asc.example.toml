@@ -1,0 +1,27 @@
+name = "devkey-asc-app"
+main = "build/index.js"
+compatibility_date = "2026-03-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+CATALOG_STATE = "disabled"
+GATEWAY_HOST = "asc.example.com"
+ENVIRONMENT = "demo"
+ASC_APP_ID = "REPLACE_WITH_APPLE_APP_ID"
+ASC_BUNDLE_ID = "REPLACE_WITH_EXACT_BUNDLE_ID"
+ASC_ISSUER_ED25519 = "REPLACE_WITH_VERIFIED_ASC_GRANT_PUBLIC_KEY"
+
+[[kv_namespaces]]
+binding = "REVOCATIONS"
+id = "REPLACE_WITH_ISOLATED_KV_ID"
+
+[[ratelimits]]
+name = "ASC_LIMIT"
+namespace_id = "10790"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "INGRESS_LIMIT"
+namespace_id = "10791"
+simple = { limit = 30, period = 60 }

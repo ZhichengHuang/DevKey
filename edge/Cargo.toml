@@ -12,7 +12,7 @@ devkey-catalog-routes = { path = "../cloud/routes" }
 chrono = { version = "0.4.46", default-features = false, features = ["alloc"] }
 devkey-pool-rules = { path = "pools" }
 devkey-protocol = { path = "../protocol" }
-p256 = { version="0.13", default-features=false, features=["ecdsa"] }
+p256 = { version="0.13", default-features=false, features=["ecdsa","pem"] }
 base64 = "0.22"
 devkey-gateway = { path = "../gateway" }
 serde = { version = "1", features = ["derive"] }
