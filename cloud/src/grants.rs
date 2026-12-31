@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 pub mod budget;
 pub mod clients;
 pub mod enrollment;
+pub mod finance;
 pub mod invitations;
 pub mod link;
 pub mod summary;
@@ -301,6 +302,8 @@ pub struct WatchReceipt {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finance_reviewer: Option<String>,
     pub claim: Claim,
     pub session_id: String,
     pub approve: bool,
@@ -314,6 +317,13 @@ impl Decision {
             } else {
                 "deny"
             };
+            if let Some(reviewer) = &self.finance_reviewer {
+                return format!(
+                    "devkey.stream.member.v1\n{intent}\n{reviewer}\n{}\n{}",
+                    self.session_id,
+                    self.claim.message(origin)
+                );
+            }
             return format!(
                 "devkey.stream.decision.v1\n{intent}\n{}\n{}",
                 self.session_id,
@@ -329,6 +339,10 @@ impl Decision {
     }
     pub fn valid(&self, origin: &str, key: &str, session_id: &str, now: u64) -> bool {
         self.claim.valid(origin, now)
+            && self
+                .finance_reviewer
+                .as_ref()
+                .is_none_or(|r| self.claim.generation.is_some() && id(r) && r != &self.claim.owner)
             && self.session_id == session_id
             && super::sessions::valid_id(session_id)
             && super::enrollment_id(origin, key).as_ref() == Some(&self.claim.owner)
@@ -561,6 +575,7 @@ mod tests {
             signature: sign(&cli, c.message(ORIGIN)),
         };
         let mut decision = Decision {
+            finance_reviewer: None,
             claim: c.clone(),
             session_id: session.clone(),
             approve: true,

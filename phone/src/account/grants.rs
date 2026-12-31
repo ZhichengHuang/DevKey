@@ -21,6 +21,7 @@ pub(super) enum Kind {
     Paid,
     Pinned,
     Cosign,
+    Finance,
     Link,
     PaidLink,
 }
@@ -37,6 +38,7 @@ pub(super) enum Source {
     Ticket(String),
     Pinned(String, String),
     Cosign(String, String),
+    Finance(String, String),
     Row(devkey_cloud::grants::summary::Entry),
     Link(LookupLink),
 }
@@ -52,6 +54,8 @@ pub(super) struct Lookup {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Review {
+    finance: Option<devkey_cloud::grants::finance::Offer>,
+    reviewer: Option<String>,
     cosign: Option<devkey_cloud::grants::team::cosign::Offer>,
     claim: Claim,
     expected_client: Option<String>,
@@ -98,6 +102,19 @@ impl Tracked {
 impl Review {
     fn load(session: &Session, body: &str, at: u64, paid: bool) -> Result<Self> {
         let shape: serde_json::Value = serde_json::from_str(body)?;
+        let (claim, reviewer, shape) = if paid && shape.get("finance_reviewer").is_some() {
+            let m: devkey_cloud::grants::finance::Member = serde_json::from_str(body)?;
+            ensure!(
+                shape.is_object()
+                    && devkey_cloud::grants::id(&m.finance_reviewer)
+                    && m.finance_reviewer != session.id
+                    && devkey_cloud::grants::budget::Policy::for_claim(true, &m.claim).is_some(),
+                "invalid finance consent"
+            );
+            (m.claim, Some(m.finance_reviewer), &shape["claim"])
+        } else {
+            (serde_json::from_str::<Claim>(body)?, None, &shape)
+        };
         ensure!(shape["target"].is_object(), "invalid request");
         ensure!(
             if paid {
@@ -107,7 +124,7 @@ impl Review {
             },
             "wrong approval scope"
         );
-        let claim: Claim = serde_json::from_str(body)?;
+
         ensure!(
             claim.owner == session.id && session.expires > at && claim.valid(&session.origin, at),
             "unavailable"
@@ -116,6 +133,8 @@ impl Review {
             claim,
             expected_client: None,
             cosign: None,
+            finance: None,
+            reviewer,
             link: None,
             seen: at,
             opened: nsh_core::time::now(),
@@ -135,12 +154,15 @@ impl Review {
         if current < self.opened || at < self.seen {
             return 0;
         }
-        (self.claim.issued + REVIEW).saturating_sub(
-            at.max(
-                self.seen
-                    .saturating_add(current.duration_since(self.opened).as_secs()),
-            ),
-        )
+        self.finance
+            .as_ref()
+            .map_or(self.claim.issued + REVIEW, |f| f.until)
+            .saturating_sub(
+                at.max(
+                    self.seen
+                        .saturating_add(current.duration_since(self.opened).as_secs()),
+                ),
+            )
     }
     fn decision(&self, s: &Session, approve: bool) -> Result<Decision> {
         let at = now();
@@ -149,6 +171,7 @@ impl Review {
                 && self.remaining(at) > 0
                 && self.claim.valid(&s.origin, at)
                 && self.cosign.is_none()
+                && self.finance.is_none()
                 && self.claim.owner == s.id
                 && self.client_matches(&s.origin)
                 && self
@@ -159,6 +182,7 @@ impl Review {
         );
         let hash = session_hash(&s.origin, &s.secret).context("session")?;
         let mut d = Decision {
+            finance_reviewer: self.reviewer.clone(),
             claim: self.claim.clone(),
             approve,
             session_id: session_id(&s.origin, &hash).context("session")?,
@@ -240,6 +264,8 @@ impl Panel {
                 "计费生成查找链接"
             } else if kind == Kind::Link {
                 "模型列表查找链接"
+            } else if kind == Kind::Finance {
+                "计费申请编号（43 位）"
             } else if matches!(kind, Kind::Pinned | Kind::Cosign) {
                 "模型列表授权编号 cg-…"
             } else {
@@ -300,6 +326,10 @@ impl Panel {
             let next = async {
                 ensure!(current(), "account view closed");
                 let wanted = match &source {
+                    Source::Finance(ticket, pin) => {
+                        ensure!(paid, "wrong scope");
+                        return cosign::finance_lookup(&s, ticket, pin).await;
+                    }
                     Source::Cosign(ticket, pin) => {
                         ensure!(!paid, "wrong scope");
                         return cosign::lookup(&s, ticket, pin).await;
@@ -335,7 +365,7 @@ impl Panel {
                         );
                         review.link = Some(link.clone());
                     }
-                    Source::Cosign(..) => anyhow::bail!("unexpected cosign"),
+                    Source::Cosign(..) | Source::Finance(..) => anyhow::bail!("unexpected cosign"),
                     Source::Next | Source::Ticket(_) => {}
                 }
                 Ok::<_, anyhow::Error>(review)
@@ -347,8 +377,11 @@ impl Panel {
             }
             match next {
                 Ok(r) => {
-                    self.info
-                        .set(format!("{}\n请与发起端核对完整核对码和目标。", s.origin));
+                    self.info.set(if r.finance.is_some() {
+                        format!("{}\n请与成员独立核对申请编号、申报金额和目标。", s.origin)
+                    } else {
+                        format!("{}\n请与发起端核对完整核对码和目标。", s.origin)
+                    });
                     self.grant.set(Some(r));
                 }
                 Err(_) if paid && matches!(source, Source::Link(_)) => self
@@ -360,6 +393,9 @@ impl Panel {
                 Err(_) if matches!(source, Source::Row(_)) => self
                     .info
                     .set("无法核实所选申请，可能已变化或失效。请重新汇总。".into()),
+                Err(_) if matches!(source, Source::Finance(..)) => self
+                    .info
+                    .set("无法核实费用，请核对成员已确认、所有者身份、编号和指纹。".into()),
                 Err(_) if matches!(source, Source::Cosign(..)) => self.info.set(
                     "无法联签，请核对本站所有者身份、双人模式、成员申请编号和客户端指纹。".into(),
                 ),
@@ -399,7 +435,8 @@ impl Panel {
                     self.lookup.set(Some(Lookup {
                         ticket: String::new(),
                         kind,
-                        fingerprint: matches!(kind, Kind::Pinned | Kind::Cosign).then(String::new),
+                        fingerprint: matches!(kind, Kind::Pinned | Kind::Cosign | Kind::Finance)
+                            .then(String::new),
                     }));
                     if kind == Kind::PaidLink {
                         self.info.set("核对计费生成查找链接".into());
@@ -418,7 +455,10 @@ impl Panel {
             action,
             Action::NextGrant | Action::NextStream | Action::Lookup(..)
         ) {
-            let paid = matches!(action, Action::NextStream | Action::Lookup(Kind::Paid, _));
+            let paid = matches!(
+                action,
+                Action::NextStream | Action::Lookup(Kind::Paid | Kind::Finance, _)
+            );
             let source = if let Action::Lookup(kind, _) = action {
                 let Some(input) = self.lookup.get() else {
                     return;
@@ -429,7 +469,10 @@ impl Panel {
                     }
                     return;
                 }
-                if matches!(kind, Kind::Pinned | Kind::Cosign) != input.fingerprint.is_some()
+                if matches!(kind, Kind::Pinned | Kind::Cosign | Kind::Finance)
+                    != input.fingerprint.is_some()
+                    || ((kind == Kind::Finance || input.kind == Kind::Finance)
+                        && input.kind != kind)
                     || ((kind == Kind::Cosign || input.kind == Kind::Cosign) && input.kind != kind)
                 {
                     return;
@@ -455,6 +498,9 @@ impl Panel {
                     return;
                 }
                 match pin {
+                    Some(pin) if kind == Kind::Finance => {
+                        Source::Finance(ticket.to_owned(), pin.to_owned())
+                    }
                     Some(pin) if kind == Kind::Cosign => {
                         Source::Cosign(ticket.to_owned(), pin.to_owned())
                     }
@@ -486,7 +532,7 @@ impl Panel {
         let keep_declaration = approve && self.declarations.selected();
         self.close_review();
         let epoch = self.epoch.get();
-        if r.cosign.is_some() {
+        if r.cosign.is_some() || r.finance.is_some() {
             self.cosign(s, r, approve, epoch);
             return;
         }
@@ -549,6 +595,9 @@ impl Panel {
                     self.last_review.set(Some(entry));
                 }
                 let note = match (accepted.is_ok(), approve) {
+                    (true, true) if d.finance_reviewer.is_some() => {
+                        "已确认并共享费用摘要。仍需指定所有者复核，领取前可撤回。"
+                    }
                     (true, true) if d.claim.generation.is_some() => {
                         "已批准一次计费生成，请在发起端核对结果。"
                     }
@@ -622,6 +671,12 @@ impl Panel {
             }
             let (terminal, note) = match result.as_deref() {
                 Ok("withdrawn") if q.withdraw => (true, "已撤回本次批准，客户端无法再领取。"),
+                Ok("awaiting_owner") if paid && !q.withdraw => {
+                    (false, "成员已确认，正在等所有者复核。未领取前仍可撤回。")
+                }
+                Ok("released") if paid && !q.withdraw => {
+                    (false, "所有者已批准，客户端尚未领取。领取前仍可撤回。")
+                }
                 Ok("approved") if !q.withdraw => (false, "查询时尚未领取，状态可能随时变化。"),
                 Ok("collected") if !paid => (
                     true,
@@ -705,6 +760,14 @@ impl Panel {
             self.grant
                 .with(|r| r.as_ref().is_some_and(|r| r.cosign.is_some()))
         };
+        let finance = move || {
+            self.grant
+                .with(|r| r.as_ref().is_some_and(|r| r.finance.is_some()))
+        };
+        let member = move || {
+            self.grant
+                .with(|r| r.as_ref().is_some_and(|r| r.reviewer.is_some()))
+        };
         let choose = move |approve: bool| {
             let action = Action::Decide(approve, epoch);
             button()
@@ -718,6 +781,10 @@ impl Panel {
                 .on_press(move || self.perform(action))
                 .child(text(move || {
                     match (approve, self.confirm.get() == Some(action)) {
+                        (true, false) if finance() => "已核对费用，允许计费一次",
+                        (true, true) if finance() => "确认所有者计费签名",
+                        (true, false) if member() => "同意共享摘要并申请计费",
+                        (true, true) if member() => "确认签名并交所有者复核",
                         (true, false) if cosign() => "已核对成员，联签读取",
                         (true, true) if cosign() => "确认所有者联签",
                         (true, false) if paid() => "已核对，批准一次计费生成",
@@ -742,6 +809,10 @@ impl Panel {
                     let region = if c.target.provider == "ark" { "\n火山方舟 · 北京区域" } else { "" };
                     return format!("计费生成 · 仅一次{region}\n申请 {}\n核对码 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n账号 {}\n客户端 {}\n签发公钥 {}\n申请还剩 {} 秒",c.ticket,c.code(&s.origin),c.audience(),c.target.environment,g.model,g.max_tokens,c.owner,c.device,c.target.issuer,seconds.get())
                 }
+                if let Some(f)=&r.finance {
+                    let a=&f.summary;
+                    return format!("所有者复核 · 仅一次计费生成\n成员账号 {}\n客户端 {}\n申请 {}\n{}\n环境 {}\n模型 {}\n输出上限 {} token\n申报最高费用 USD {}.{:02}\n签发公钥 {}\n还剩 {} 秒",c.owner,c.device,c.ticket,a.audience().unwrap_or_default(),c.target.environment,a.model,a.max_tokens,a.cents/100,a.cents%100,c.target.issuer,seconds.get())
+                }
                 if r.cosign.is_some(){
                     return format!("所有者联签 · 仅限成员查看模型列表\n成员账号 {}\n客户端 {}\n授权编号 cg-{}\n核对码 {}\n{}\n环境 {}\n签发公钥 {}\n还剩 {} 秒",c.owner,c.device,c.ticket,c.code(&s.origin),c.target.audience(),c.target.environment,c.target.issuer,seconds.get())
                 }
@@ -754,7 +825,8 @@ impl Panel {
             }))
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()?.details.as_ref()).map(|d|d.display()).unwrap_or_default())))
             .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.claim.generation.as_ref()).map(|g|format!("待发送的用户文本（仅供核对）\n{}",g.text)).unwrap_or_default())))
-            .child(text(move||if cosign(){"联签后还需成员本人批准，最长可重复读取 60 秒，可能产生用量。退出本次会话可停止后续访问。"}else if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
+            .child(text(move||if finance(){"成员已确认。仅核对费用摘要，未查看正文。实际账单可能更高。签名后可立即扣额并提交，退出会话只能阻止尚未领取的申请。"}else if member(){"签名后将账号、设备、编号、服务目标、模型、输出上限和申报最高费用共享给下方所有者，最长 60 秒内可领取。不共享正文、标题或预计费用。"}else if cosign(){"联签后还需成员本人批准，最长可重复读取 60 秒，可能产生用量。退出本次会话可停止后续访问。"}else if paid(){"批准后 60 秒内可提交一次，服务商可能计费。输出上限不等于费用上限。请核对全文与目标。"}else{"仅签发一次。领取后可重复读取，批准起最长 60 秒，可能产生用量。无生成或 Mac 管理权限。"}))
+            .child(text(move||self.grant.with(|r|r.as_ref().and_then(|r|r.reviewer.as_ref()).map(|id|format!("指定所有者账号 {id}")).unwrap_or_default())))
             .child(self.declaration_choice(epoch))
             .child(choose(false)).child(choose(true))
     }
@@ -773,7 +845,13 @@ mod tests {
         Session {
             origin: SITE.into(),
             id: enclave::enrollment_id(SITE).unwrap(),
-            secret: Zeroizing::new(URL_SAFE_NO_PAD.encode([2; 32])),
+            secret: Zeroizing::new(URL_SAFE_NO_PAD.encode(
+                if std::env::var_os("DEVKEY_TEST_FINANCE_OWNER").is_some() {
+                    [3; 32]
+                } else {
+                    [2; 32]
+                },
+            )),
             expires: now() + 600,
         }
     }
@@ -985,6 +1063,7 @@ mod tests {
         assert!(net.requests().is_empty());
     }
     mod cosign;
+    mod finance;
     mod locator;
     mod pinned;
     mod recent;

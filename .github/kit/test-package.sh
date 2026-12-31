@@ -376,6 +376,10 @@ PYTHON
       account::grants::tests::unclaimed::opening_an_unclaimed_receipt_is_offline_and_withdrawal_needs_two_taps \
       account::grants::tests::unclaimed::unclaimed_pages_never_accept_swaps_or_fall_back_to_pending \
       account::grants::tests::unclaimed::unclaimed_pages_clear_on_navigation_background_and_expiry \
+      account::grants::tests::finance::separate_signatures_and_metadata_only \
+      account::grants::tests::finance::reject_wrong_session_pin_member_and_expiry \
+      account::grants::tests::cosign::distinct_owner_confirmation_and_denial \
+      account::tests::other_sessions_require_confirmation \
       account::grants::tests::recent::declarations::retention_is_per_approval_and_defaults_off \
       account::grants::tests::recent::declarations::only_the_matching_receipt_reveals_details_without_a_new_request \
       account::grants::tests::recent::declarations::declaration_hides_on_interruption_and_expires_with_its_receipt \
@@ -728,6 +732,7 @@ PYTHON
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified paid QR lookup through Native Shell and both decision paths with local D1.' "$work/paid-review.log"
+    grep -Fxq 'Verified member consent and private owner signoff with two Native Shell sessions and D1.' "$work/paid-review.log"
     grep -Fxq 'Verified site-wide declaration limits, concurrent independent clients and atomic D1 redemption.' "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"
     grep -Fxq 'Verified unclaimed paid paging after collection and access changes.' "$work/paid-review.log"
@@ -745,7 +750,8 @@ PYTHON
         live-openai live-openrouter live-xai live-deepseek live-ark live-empty live-missing live-paused live-block \
         live-pause-flight live-block-flight live-version-flight live-wrong-model live-dual live-typo live-future live-midstream \
         scoped-{,live-}{openai,xai,deepseek,openrouter,ark,legacy-issuer,legacy-edge} scoped-revoked scoped-live-midstream scoped-disable \
-        budget-{downgrade,xai,deny,withdraw,logout,truncated,revoked}; do
+        budget-{downgrade,xai,deny,withdraw,logout,truncated,revoked} \
+        finance-{xai,deny,withdraw,logout,retire,device,expired,in-flight}; do
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --cosign | tee "$work/catalog-cosign.log"

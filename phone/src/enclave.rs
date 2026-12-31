@@ -223,6 +223,28 @@ pub fn account_cosign(
     Ok(())
 }
 
+pub fn account_finance(origin: &str, vote: &mut devkey_cloud::grants::finance::Vote) -> Result<()> {
+    let (key, public) = account_key(origin, false)?;
+    let reviewer = devkey_cloud::enrollment_id(origin, &public).context("invalid reviewer")?;
+    anyhow::ensure!(
+        vote.offer
+            .valid(origin, &reviewer, &vote.offer.session_id, super::now()),
+        "invalid finance decision"
+    );
+    let der = key
+        .create_signature(
+            Algorithm::ECDSASignatureMessageX962SHA256,
+            vote.message(origin).as_bytes(),
+        )
+        .map_err(|_| anyhow!("finance decision cancelled"))?;
+    vote.signature = B64.encode(der);
+    anyhow::ensure!(
+        vote.valid(origin, &public, &vote.offer.session_id, super::now()),
+        "invalid finance decision signature"
+    );
+    Ok(())
+}
+
 // A release reviewer must be enrolled separately from the Mac and login keys.
 const RELEASE: &str = "dev.devkey.accounts-review.v1";
 

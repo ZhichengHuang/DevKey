@@ -486,6 +486,7 @@ impl Panel {
                                 let kind = self.lookup.with(|v| v.as_ref().map(|v|v.kind).unwrap_or(grants::Kind::Catalog));
                                 view().gap_2()
                                     .child(text(match kind {
+                                        grants::Kind::Finance => "成员确认后，仅凭完整编号和独立保存的成员客户端指纹查看费用摘要。请勿粘贴申请链接或密码。",
                                         grants::Kind::Cosign => "仅限双人模式。请从可信渠道取得成员的完整申请编号和登记指纹。指纹只在本机比对。",
                                         grants::Kind::Pinned => "仅查模型列表。请使用登记时独立保存的客户端指纹。指纹只在本机核对，请勿输入密码或密钥。",
                                         grants::Kind::PaidLink => "仅查计费生成申请。任何人都能制作链接。批准可能产生费用，请独立核对正文、模型、上限和核对码。",
@@ -493,9 +494,9 @@ impl Panel {
                                         _ => "粘贴客户端显示的完整编号。仅在当前账号查找，不会自动批准。",
                                     }))
                                     .child(self.lookup_field(epoch, false, kind))
-                                    .child(when(move || matches!(kind,grants::Kind::Pinned|grants::Kind::Cosign), move || view().gap_2()
+                                    .child(when(move || matches!(kind,grants::Kind::Pinned|grants::Kind::Cosign|grants::Kind::Finance), move || view().gap_2()
                                         .child(self.lookup_field(epoch, true, kind))
-                                        .child(control(if kind==grants::Kind::Cosign{"核对指纹并查找成员申请"}else{"核对指纹并查找"}, Action::Lookup(kind, epoch)))
+                                        .child(control(if kind==grants::Kind::Finance{"核对指纹并查找费用"}else if kind==grants::Kind::Cosign{"核对指纹并查找成员申请"}else{"核对指纹并查找"}, Action::Lookup(kind, epoch)))
                                     ).otherwise(move || when(move ||kind.is_link(),
                                         move || view().gap_2()
                                             .child(self.link_summary())
@@ -507,7 +508,9 @@ impl Panel {
                             }).otherwise(move || view().gap_2()
                                 .child(control("粘贴模型列表查找链接",Action::OpenLookup(grants::Kind::Link)))
                                 .child(control("粘贴计费生成查找链接",Action::OpenLookup(grants::Kind::PaidLink)))
-                                .child(when(move || self.inventory.with(Option::is_none),move || control("所有者联签成员申请",Action::OpenLookup(grants::Kind::Cosign))))
+                                .child(when(move ||self.inventory.with(Option::is_none),move||view().flex_row().gap_2()
+                                    .child(control("所有者联签成员申请",Action::OpenLookup(grants::Kind::Cosign)).flex_1())
+                                    .child(control("所有者复核成员费用",Action::OpenLookup(grants::Kind::Finance)).flex_1())))
                                 .child(control("按编号和指纹查找",Action::OpenLookup(grants::Kind::Pinned)))
                                 .child(control("按编号查找申请",Action::OpenLookup(grants::Kind::Catalog)))
                                 .child(control("查看云端模型申请",Action::NextGrant))

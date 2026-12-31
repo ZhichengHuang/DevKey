@@ -48,9 +48,11 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
   }
   cases.push("scoped-revoked","scoped-live-midstream","scoped-disable");
   cases.unshift("budget-downgrade","budget-xai","budget-deny","budget-withdraw","budget-logout","budget-truncated","budget-revoked");
+  cases.unshift("finance-xai","finance-deny","finance-withdraw","finance-logout","finance-retire","finance-device","finance-expired","finance-in-flight");
   for(const testCase of cases) {
-    const budget=testCase.startsWith("budget-");
-    const scoped=budget||testCase.startsWith("scoped-"),scenario=testCase.replace(/^(budget|scoped)-/,"");
+    const finance=testCase.startsWith("finance-")?require("./finance.cjs")({site,b64,hash,ui,cli}):null;
+    const budget=!!finance||testCase.startsWith("budget-");
+    const scoped=budget||testCase.startsWith("scoped-"),scenario=testCase.replace(/^(finance|budget|scoped)-/,"");
     const live=scenario.startsWith("live-"),route=scenario.replace(/^live-/,"");
     const scopedIssuer=scoped&&route!=="legacy-issuer",scopedEdge=scoped&&route!=="legacy-edge";
     const useKV=!live||["live-dual","live-typo"].includes(scenario);
@@ -81,7 +83,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     let success=Boolean(endpoints[route])||scenario==="race";
     let billed=success||scenario==="live-midstream"||scenario.endsWith("-flight")||scenario==="in-flight"||scenario==="truncated";
     const early=["downgrade","no-access","off","no-store","reused-key","no-cleanup"].includes(scenario);
-    const state=budget&&scenario!=="downgrade"?"paid-once-budget":
+    const state=finance?"paid-once-dual":budget&&scenario!=="downgrade"?"paid-once-budget":
       scenario==="off"?"disabled":scopedIssuer?"paid-once-scoped":"paid-once";
     // Keep the same-day assertions away from a real UTC rollover. The
     // disposable ledger exercises rollover explicitly after the race.
@@ -90,7 +92,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
     const storage=scenario==="reused-key"?issuer.privateKey.export({format:"jwk"}).d:b64(randomBytes(32));
     let query,db,kv,spent,release,code,locator,calls=0,requests=0,enrollment,gid,problem;
     const managePaid=testCase==="scoped-disable";
-    const account=worker(accounts,{...(managePaid?{REVIEW_CLIENT_MANAGERS:owner}:{}),AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:state,
+    const account=worker(accounts,{...(managePaid?{REVIEW_CLIENT_MANAGERS:owner}:{}),AUDIENCE:site,REGISTRATION:"open",REVIEW_STATE:state,...(finance?{REVIEW_OWNER:finance.owner}:{}),
       REVIEW_CLEANUP:scenario==="no-cleanup"?"off":"expired-only",
       ...(scenario==="no-store"?{}:{REVIEW_STORE_KEY:storage}),
       REVIEW_GATEWAY:target.gateway,REVIEW_ENVIRONMENT:target.environment,REVIEW_PROVIDER:provider,
@@ -109,7 +111,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
           assert.equal(req.url,endpoints[provider]);assert.equal(req.method,"POST");
           assert.equal(req.headers.get("authorization"),"Bearer only_synthetic_secret");
           assert.deepEqual(await req.json(),wire);
-          if(scenario==="in-flight")await post("logout",{},true,200);
+          if(scenario==="in-flight")await post("logout",{},true,200,finance?.token);
           if(scenario==="live-pause-flight")assert.equal((await control("pause")).enabled,0);
           if(scenario==="live-block-flight")assert.equal((await control("block",query.ticket)).ticket,query.ticket);
           if(scenario==="live-version-flight")await spent.prepare("UPDATE review_control SET version=lower(hex(randomblob(16)))").run();
@@ -308,6 +310,10 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
               console.log("Verified encrypted D1 review and rejection of plaintext, tampered and swapped rows.");
             }
           }
+        }else if(requests===2&&finance){
+          reply=await post(path,data,false,200);
+          assert.equal(JSON.parse(reply.body).state,"pending");
+          query=await finance.approve({db,post,data,scenario,calls:()=>calls});
         }else if(requests===2){
           reply=await post(path,data,false,200);assert.equal(JSON.parse(reply.body).state,"pending");
           if(scenario==="account"){
@@ -472,6 +478,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
         const ddl=execFileSync(cli,["budget-schema","100","150","300"],{encoding:"utf8"});
         for(const statement of ddl.trim().split(/\n(?=CREATE |INSERT )/))await db.prepare(statement).run();
       }
+      if(finance)await finance.install(db);
       spent=await runtime.getD1Database("REVIEW_SPENT","gateway");
       for(const statement of readFileSync(resolve(edge,"review-spent.sql"),"utf8").replace(/^--.*$/gm,"").trim().split(/\n(?=CREATE )/)){
         await spent.prepare(statement).run();
@@ -503,7 +510,7 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
       if(scenario==="disable"&&!managePaid)await post("streams/clients",{client_action:"list",after:"",nonce:b64(randomBytes(32))},true,404);
       server.listen(0,"127.0.0.1");await once(server,"listening");
       const child=spawn(test,["read::tests::grant_client_with_packaged_workers","--exact","--ignored","--nocapture"],{
-        env:{...process.env,DEVKEY_GRANT_TEST_CASE:"paid-"+(budget?testCase:scenario),DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
+        env:{...process.env,DEVKEY_GRANT_TEST_CASE:"paid-"+(budget?"budget-":"")+scenario,DEVKEY_GRANT_TEST_ENDPOINT:"127.0.0.1:"+server.address().port,
           DEVKEY_GRANT_TEST_PROFILE:JSON.stringify({site,owner,target})},timeout:60000});
       let output="";
       for(const stream of [child.stdout,child.stderr])stream.on("data",chunk=>output+=chunk);
@@ -512,13 +519,19 @@ module.exports=async function({recoverReceipt,accounts,edge,worker,issuer,limit,
       assert.equal(exitCode,0,"Rust transport failed "+scenario+" after "+requests);
       assert.equal(output.includes("TEST_PAID_LOCATOR="+locator),!early);
       if(declared&&success)console.log("Verified signed paid declaration and provider payload isolation.");
-      if(!early && scenario==="deny")console.log("Verified paid QR lookup through Native Shell and both decision paths with local D1.");
+      if(!early && !finance && scenario==="deny")console.log("Verified paid QR lookup through Native Shell and both decision paths with local D1.");
       if(scenario==="withdraw-race")assert.equal(output.includes("Withdrawal won."),!success);
       assert.equal(requests,early?1:3);assert.equal(calls,Number(billed),scenario);
       assert.equal((await spent.prepare("SELECT count(*) AS n FROM review_spent").first()).n,Number(billed));
       assert(output.includes("Verified reviewed client."));if(!early)assert(output.includes("核对码 "+code));
       assert(!output.includes(prompt)&&!output.includes("sk1.")&&!output.includes("only_synthetic_secret")&&!output.includes(secret));
-      if(budget){
+      if(finance){
+        const stats=execFileSync(cli,["finance-status"],{encoding:"utf8"});
+        const balance=await db.prepare(stats).first();
+        if(scenario==="expired")assert.equal(balance,null);
+        else assert.equal(balance.reserved_cents,billed?150:0);
+        if(scenario==="xai")console.log("Verified member consent and private owner signoff with two Native Shell sessions and D1.");
+      }else if(budget){
         const stats=execFileSync(cli,["budget-status"],{encoding:"utf8"});
         const reserved=["xai","truncated","revoked"].includes(scenario)?150:0;
         const balance=await db.prepare(stats).first();

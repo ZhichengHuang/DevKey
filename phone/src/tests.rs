@@ -630,7 +630,9 @@ fn one_phone_cannot_mix_two_paired_mac_inboxes_or_approvals() -> Result<()> {
         let (msg, response) = wire::start(&right.public(), &serde_json::to_vec(p)?)?;
         assert!(wrong.open(&msg).is_err());
         let (bytes, reply) = right.open(&msg)?;
-        let result = manager.phone(serde_json::from_slice(&bytes)?, at)?;
+        // Manager compares arrival time against a running monotonic clock.
+        // Do not reuse the original request time for later encrypted exchanges.
+        let result = manager.phone(serde_json::from_slice(&bytes)?, now())?;
         response.finish(&reply.seal(&serde_json::to_vec(&result)?)?)
     };
     let read_a = request(&a.config.mac, None, "inbox", at, sign)?;

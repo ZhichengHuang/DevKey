@@ -31,9 +31,17 @@ mod enclave {
         anyhow::bail!("Requires iPhone")
     }
     #[cfg(test)]
+    fn fixture_signer() -> [u8; 32] {
+        if std::env::var_os("DEVKEY_TEST_FINANCE_OWNER").is_some() {
+            [9; 32]
+        } else {
+            [8; 32]
+        }
+    }
+    #[cfg(test)]
     pub fn enrollment_id(site: &str) -> anyhow::Result<String> {
         use super::{B64, Engine};
-        let key = p256::ecdsa::SigningKey::from_slice(&[8; 32])?;
+        let key = p256::ecdsa::SigningKey::from_slice(&fixture_signer())?;
         let point = key.verifying_key().to_encoded_point(false);
         devkey_cloud::enrollment_id(site, &B64.encode(point.as_bytes()))
             .ok_or_else(|| anyhow::anyhow!("invalid test key"))
@@ -81,6 +89,34 @@ mod enclave {
             );
             let sig: Signature =
                 SigningKey::from_slice(&[8; 32])?.sign(vote.message(site).as_bytes());
+            vote.signature = B64.encode(sig.to_der());
+            Ok(())
+        }
+    }
+    pub fn account_finance(
+        site: &str,
+        vote: &mut devkey_cloud::grants::finance::Vote,
+    ) -> anyhow::Result<()> {
+        #[cfg(not(test))]
+        {
+            let _ = (site, vote);
+            anyhow::bail!("Requires iPhone")
+        }
+        #[cfg(test)]
+        {
+            use super::{B64, Engine};
+            use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+            anyhow::ensure!(
+                vote.offer.valid(
+                    site,
+                    &enrollment_id(site)?,
+                    &vote.offer.session_id,
+                    super::now()
+                ),
+                "invalid test finance decision"
+            );
+            let sig: Signature =
+                SigningKey::from_slice(&fixture_signer())?.sign(vote.message(site).as_bytes());
             vote.signature = B64.encode(sig.to_der());
             Ok(())
         }
