@@ -31,6 +31,7 @@ impl Panel {
             return;
         }
         match link {
+            AccountLink::Finance(link) => self.receive_finance(link),
             AccountLink::Lookup(link) => self.receive_lookup(link),
             AccountLink::Site(site) => self.start_site(Step::Review(site)),
         }

@@ -40,6 +40,7 @@ pub(super) async fn lookup(s: &Session, ticket: &str, pin: &str) -> Result<Revie
         claim: offer.claim.clone(),
         cosign: Some(offer),
         finance: None,
+        handoff: None,
         reviewer: None,
         expected_client: Some(pin.to_owned()),
         link: None,
@@ -51,7 +52,10 @@ pub(super) async fn lookup(s: &Session, ticket: &str, pin: &str) -> Result<Revie
 }
 
 fn sign(s: &Session, r: Review, endorse: bool) -> Result<Vote> {
-    ensure!(r.finance.is_none() && r.reviewer.is_none(), "wrong review");
+    ensure!(
+        r.finance.is_none() && r.handoff.is_none() && r.reviewer.is_none(),
+        "wrong review"
+    );
     let offer = r.cosign.as_ref().context("not a cosign review")?;
     check(s, offer)?;
     ensure!(
@@ -83,7 +87,16 @@ fn check_finance(s: &Session, f: &finance::Offer) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn finance_lookup(s: &Session, ticket: &str, pin: &str) -> Result<Review> {
+pub(super) async fn finance_lookup(
+    s: &Session,
+    ticket: &str,
+    pin: &str,
+    handoff: Option<&FinanceLink>,
+) -> Result<Review> {
+    ensure!(
+        handoff.is_none_or(|l| l.ticket() == ticket && l.for_client(&s.origin, &s.id, pin, now())),
+        "wrong finance locator"
+    );
     let lookup = finance::Lookup {
         finance_ticket: ticket.into(),
     };
@@ -97,10 +110,15 @@ pub(super) async fn finance_lookup(s: &Session, ticket: &str, pin: &str) -> Resu
     );
     let offer: finance::Offer = serde_json::from_str(&body)?;
     check_finance(s, &offer)?;
-    ensure!(offer.summary.claim.ticket == ticket, "wrong ticket");
+    ensure!(
+        offer.summary.claim.ticket == ticket
+            && handoff.is_none_or(|l| l.matches(&s.origin, &offer, now())),
+        "wrong ticket"
+    );
     let r = Review {
         claim: offer.summary.claim.clone(),
         finance: Some(offer),
+        handoff: handoff.cloned(),
         reviewer: None,
         cosign: None,
         expected_client: Some(pin.into()),
@@ -119,6 +137,9 @@ fn signed_body(s: &Session, r: Review, endorse: bool) -> Result<Vec<u8>> {
     check_finance(s, offer)?;
     ensure!(
         r.claim == offer.summary.claim
+            && r.handoff
+                .as_ref()
+                .is_none_or(|l| l.matches(&s.origin, offer, now()))
             && r.reviewer.is_none()
             && r.cosign.is_none()
             && r.expected_client.is_some()

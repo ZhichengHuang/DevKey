@@ -42,6 +42,7 @@ enum Action {
     WithdrawApproval(u64),
     Decide(bool, u64),
     CopyId,
+    CopyFinance(u64),
     CheckRegistration,
     Enroll,
     Login,
@@ -203,6 +204,7 @@ pub(super) struct Panel {
     invitation: Signal<Option<invitations::Screen>>,
     unclaimed: Signal<Option<grants::Unclaimed>>,
     last_review: Signal<Option<grants::Tracked>>,
+    handoff: Signal<Option<grants::FinanceLink>>,
     saved: Signal<grants::Saved>,
     declarations: grants::Declarations,
     epoch: Signal<u64>,
@@ -225,6 +227,7 @@ impl Panel {
             invitation: signal(None),
             unclaimed: signal(None),
             last_review: signal(None),
+            handoff: signal(None),
             saved: signal(grants::Saved::default()),
             declarations: grants::Declarations::new(),
             epoch: signal(0),
@@ -247,6 +250,7 @@ impl Panel {
             panel.expire_code();
             panel.expire_clients();
             panel.expire_reviews();
+            panel.expire_handoff();
             panel.expire_unclaimed();
             if !panel.busy.get()
                 && panel
@@ -276,6 +280,35 @@ impl Panel {
     fn launch(self, task: impl Future<Output = ()> + 'static) {
         self.owner.run(|| spawn(task));
     }
+    fn export_code(self, code: Rc<Zeroizing<String>>, seconds: u64) {
+        if seconds == 0 {
+            return;
+        }
+        #[cfg(target_os = "ios")]
+        {
+            if enclave::copy_local(code.as_str(), seconds).is_ok() {
+                self.info
+                    .set("已请求复制到本机剪贴板，最多保留 60 秒。".into());
+            } else {
+                self.info.set("未能复制。".into());
+            }
+        }
+        #[cfg(all(not(target_os = "ios"), test))]
+        {
+            self.busy.set(true);
+            self.launch(async move {
+                let _ = set_clipboard_text(code.as_str().to_owned()).await;
+                self.busy.set(false);
+                self.info.set("测试剪贴板已更新".into());
+            });
+        }
+        #[cfg(all(not(target_os = "ios"), not(test)))]
+        {
+            let _ = code;
+            self.info.set("需要在 iPhone 上复制。".into());
+        }
+    }
+
     fn copy_id(self, site: String) {
         let Ok(id) = enclave::enrollment_id(&site) else {
             self.info
@@ -311,6 +344,10 @@ impl Panel {
             if let Some(s) = self.current.get() {
                 self.manage_invite(s, action)
             }
+            return;
+        }
+        if let Action::CopyFinance(epoch) = action {
+            self.copy_finance(epoch);
             return;
         }
         if let Action::KeepApproval(epoch) | Action::ForgetApproval(epoch) = action {
@@ -438,7 +475,11 @@ impl Panel {
                 .on_press(move || self.perform(action))
                 .child(
                     text(move || {
-                        if matches!(action, Action::WithdrawApproval(_))
+                        if matches!(action, Action::CopyFinance(_))
+                            && self.confirm.get() == Some(action)
+                        {
+                            "确认复制到本机"
+                        } else if matches!(action, Action::WithdrawApproval(_))
                             && self.confirm.get() == Some(action)
                         {
                             "确认撤回这笔批准"
@@ -474,6 +515,7 @@ impl Panel {
                                 let epoch = self.epoch.get();
                                 view().gap_2()
                                   .child(text(move||self.last_review.with(|q|q.as_ref().map(grants::Tracked::label).unwrap_or_default())))
+                                  .child(when(move||self.handoff.with(Option::is_some),move||control("复制费用复核链接",Action::CopyFinance(epoch))))
                                   .child(control("查询领取状态",Action::CheckApproval(epoch)))
                                   .child(control("撤回本次批准",Action::WithdrawApproval(epoch)))
                                   .child(self.receipt_declaration(epoch))
@@ -486,7 +528,7 @@ impl Panel {
                                 let kind = self.lookup.with(|v| v.as_ref().map(|v|v.kind).unwrap_or(grants::Kind::Catalog));
                                 view().gap_2()
                                     .child(text(match kind {
-                                        grants::Kind::Finance => "成员确认后，仅凭完整编号和独立保存的成员客户端指纹查看费用摘要。请勿粘贴申请链接或密码。",
+                                        grants::Kind::Finance => "使用成员的费用复核链接或完整编号，再输入独立保存的客户端指纹。请勿粘贴成员的生成申请链接或密码。",
                                         grants::Kind::Cosign => "仅限双人模式。请从可信渠道取得成员的完整申请编号和登记指纹。指纹只在本机比对。",
                                         grants::Kind::Pinned => "仅查模型列表。请使用登记时独立保存的客户端指纹。指纹只在本机核对，请勿输入密码或密钥。",
                                         grants::Kind::PaidLink => "仅查计费生成申请。任何人都能制作链接。批准可能产生费用，请独立核对正文、模型、上限和核对码。",
@@ -494,6 +536,7 @@ impl Panel {
                                         _ => "粘贴客户端显示的完整编号。仅在当前账号查找，不会自动批准。",
                                     }))
                                     .child(self.lookup_field(epoch, false, kind))
+                                    .child(when(move|| kind==grants::Kind::Finance,move||self.finance_hint()))
                                     .child(when(move || matches!(kind,grants::Kind::Pinned|grants::Kind::Cosign|grants::Kind::Finance), move || view().gap_2()
                                         .child(self.lookup_field(epoch, true, kind))
                                         .child(control(if kind==grants::Kind::Finance{"核对指纹并查找费用"}else if kind==grants::Kind::Cosign{"核对指纹并查找成员申请"}else{"核对指纹并查找"}, Action::Lookup(kind, epoch)))

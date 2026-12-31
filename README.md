@@ -32,7 +32,7 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 手机批准网络测试后，可[在前台跟踪网络恢复](docs/bridge.md#在前台跟踪网络恢复)，连续查看同一任务的轮次与恢复结果，最长两分钟。处理过其他申请后，也可在「最近决定」里[按原申请跟踪](docs/bridge.md#从最近决定跟踪原申请)。断网或切到后台会停止，查询不会重复批准。任务结束后，可在同一列表点[只读复查网络设置](docs/bridge.md#从手机复查网络设置)，检查原目标在读取时是否仍符合初始状态。
 
-**DevKey 无法解锁 Mac 桌面、登录账户或解锁 FileVault。** iPhone 只批准预先登记的操作。离开 Mac 屏幕后，可从本人私有 Codex 会话[复制查找链接到 iPhone](docs/bridge.md#从-codex-粘贴申请链接)定位待审申请。离开电脑后需要继续测试时，可先用 [lock-check 独立检查锁屏标志](docs/paired.md#先独立检查锁屏标志)，再用 [locked 验证锁屏期间的审批、撤销与恢复](docs/paired.md#在锁屏期间审批和撤销)。两项均需真机验收。
+**Mac 已经锁屏时，可[用屏幕共享或 iPhone 连接原桌面](docs/remote-desktop.md#现在已经锁屏)，由本人完成 macOS 认证。** DevKey 无法直接解锁 Mac 桌面、登录账户或解锁 FileVault。 iPhone 只批准预先登记的操作。离开 Mac 屏幕后，可从本人私有 Codex 会话[复制查找链接到 iPhone](docs/bridge.md#从-codex-粘贴申请链接)定位待审申请。离开电脑后需要继续测试时，可先用 [lock-check 独立检查锁屏标志](docs/paired.md#先独立检查锁屏标志)，再用 [locked 验证锁屏期间的审批、撤销与恢复](docs/paired.md#在锁屏期间审批和撤销)。两项均需真机验收。
 
 可在目标 Mac 上[向配对 iPhone 共享锁屏提示 15 分钟或 1 小时](docs/remote-desktop.md#在-iphone-查看目标-mac-的锁屏提示)。手机刷新或汇总申请时按连接查看上次读数。默认关闭，提示不会触发解锁或自动恢复输入。需要主动提醒时，可在 Mac 和手机分别确认[本次共享锁屏时提醒一次](docs/alerts.md#mac-锁屏时提醒一次)。
 

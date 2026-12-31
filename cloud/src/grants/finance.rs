@@ -1,6 +1,7 @@
 //! A paid owner only sees metadata explicitly released by the member.
 //! The commitment is the per-ticket keyed inbox resource, never a public
 //! digest that the owner could use to guess the prompt.
+pub mod link;
 use super::{Claim, Provider, REVIEW, id, signed};
 use devkey_catalog_routes::stream;
 use serde::{Deserialize, Serialize};

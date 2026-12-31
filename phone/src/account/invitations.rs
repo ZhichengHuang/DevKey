@@ -534,35 +534,6 @@ impl Panel {
         });
     }
 
-    fn export_code(self, code: Rc<Zeroizing<String>>, seconds: u64) {
-        if seconds == 0 {
-            return;
-        }
-        #[cfg(target_os = "ios")]
-        {
-            if enclave::copy_invitation(code.as_str(), seconds).is_ok() {
-                self.info
-                    .set("已请求复制到本机剪贴板，最多保留 60 秒。".into());
-            } else {
-                self.info.set("未能复制。".into());
-            }
-        }
-        #[cfg(all(not(target_os = "ios"), test))]
-        {
-            self.busy.set(true);
-            self.launch(async move {
-                let _ = set_clipboard_text(code.as_str().to_owned()).await;
-                self.busy.set(false);
-                self.info.set("测试剪贴板已更新".into());
-            });
-        }
-        #[cfg(all(not(target_os = "ios"), not(test)))]
-        {
-            let _ = code;
-            self.info.set("需要在 iPhone 上复制。".into());
-        }
-    }
-
     pub(super) fn invitation_card(self) -> impl IntoElement {
         let epoch = self.epoch.get();
         let control = move |step: Step, normal: &'static str, confirm: &'static str| {

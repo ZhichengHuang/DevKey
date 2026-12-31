@@ -9,6 +9,7 @@ use nsh_core::prelude::*;
 
 pub(crate) enum AccountLink {
     Site(AccountSite),
+    Finance(devkey_cloud::grants::finance::link::Link),
     Lookup(LookupLink),
 }
 
@@ -56,6 +57,10 @@ impl Scan {
                     if let Some(site) = AccountSite::parse(&url) {
                         account(AccountLink::Site(site));
                     }
+                    continue;
+                }
+                if let Some(link) = devkey_cloud::grants::finance::link::Link::parse(&url) {
+                    account(AccountLink::Finance(link));
                     continue;
                 }
                 if let Some(link) = LookupLink::parse(&url) {

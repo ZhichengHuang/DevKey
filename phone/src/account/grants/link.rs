@@ -16,7 +16,7 @@ impl Lookup {
 }
 
 impl Panel {
-    pub(crate) fn receive_lookup(self, link: LookupLink) {
+    pub(super) fn idle_lookup(self) -> Option<Rc<Session>> {
         if lifecycle() != Lifecycle::Active
             || self.busy.get()
             || self.lookup.with(Option::is_some)
@@ -29,9 +29,13 @@ impl Panel {
             || self.inventory.with(Option::is_some)
             || !self.saved.with(Saved::empty)
         {
-            return;
+            return None;
         }
-        let Some(s) = self.current.get() else { return };
+        self.current.get()
+    }
+
+    pub(crate) fn receive_lookup(self, link: LookupLink) {
+        let Some(s) = self.idle_lookup() else { return };
         let at = now();
         if s.expires <= at || !link.for_account(&s.origin, &s.id, at) {
             self.info.set(WRONG.into());

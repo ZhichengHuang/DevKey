@@ -13,11 +13,13 @@ module.exports=({site,b64,hash,ui,cli})=>{
   const raw=Buffer.alloc(32,3),token=b64(raw);
   const session_hash=hash("devkey.session.secret.v1\0",site,"\0",raw);
   const sql=op=>execFileSync(cli,[op],{encoding:"utf8"}).trim();
+  let handoff;
   const press=(body,action)=>{
     const result=spawnSync(ui,["account::grants::tests::finance::with_worker","--exact","--ignored","--nocapture"],{
       timeout:12000,encoding:"utf8",env:{...process.env,DEVKEY_TEST_FINANCE:JSON.stringify(body),
-        ...(action?{DEVKEY_TEST_FINANCE_OWNER:action}:{})}});
+        ...(action?{DEVKEY_TEST_FINANCE_OWNER:action,DEVKEY_TEST_FINANCE_LINK:handoff}:{})}});
     assert.equal(result.status,0,"phone finance screen failed");
+    if(!action)handoff=result.stdout.match(/TEST_HANDOFF=(.+)/)[1];
     return JSON.parse(result.stdout.match(/TEST_FINANCE=(.+)/)[1]);
   };
   return {
@@ -40,6 +42,14 @@ module.exports=({site,b64,hash,ui,cli})=>{
       const member=JSON.parse((await post(next,{ticket:c.ticket},true,200)).body);
       assert.deepEqual(member,{claim:c,finance_reviewer:owner});
       const consent=press(member);
+      const pin=execFileSync(cli,["cloud-pin",c.owner,c.device],{
+        input:JSON.stringify({site,target:c.target}),encoding:"utf8",timeout:4000
+      }).trim();
+      const until=Number(handoff.split("/")[5]),now=Math.floor(Date.now()/1000);
+      assert(Number.isSafeInteger(until)&&until>now&&until<=now+60&&until<=c.issued+180);
+      const client=hash(["devkey.finance.lookup.client.v1",site,owner,c.ticket,pin].join("\0"));
+      const account=hash(["devkey.finance.lookup.owner.v1",site,owner,c.ticket,c.issued,until,client].join("\0"));
+      assert.equal(handoff,'devkey-pair://finance/v1/'+[c.issued,until,c.ticket,client,account].join('/'));
       for(const changed of [undefined,c.owner,b64(Buffer.alloc(32,12))]){
         await post(decide,{...consent,finance_reviewer:changed},true,403);
       }
@@ -82,6 +92,7 @@ module.exports=({site,b64,hash,ui,cli})=>{
       await ownerPost(decide,vote,403);
       await ownerPost(next,lookup,403);
       assert.equal(await status(),scenario==="deny"?"denied":"released");
+      if(scenario==="xai")console.log("Verified short-lived finance handoff with independently pinned owner lookup.");
       await ownerPost("streams/status",query,403);
       if(scenario==="withdraw"){
         assert.equal(JSON.parse((await post("streams/status",{...query,withdraw:true},true,200)).body).state,"withdrawn");

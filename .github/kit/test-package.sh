@@ -377,6 +377,8 @@ PYTHON
       account::grants::tests::unclaimed::unclaimed_pages_never_accept_swaps_or_fall_back_to_pending \
       account::grants::tests::unclaimed::unclaimed_pages_clear_on_navigation_background_and_expiry \
       account::grants::tests::finance::separate_signatures_and_metadata_only \
+      account::grants::tests::finance::owner_link_requires_independent_pin_and_current_offer \
+      account::grants::tests::finance::handoff_cannot_replace_a_draft_or_outlive_the_receipt \
       account::grants::tests::finance::reject_wrong_session_pin_member_and_expiry \
       account::grants::tests::cosign::distinct_owner_confirmation_and_denial \
       account::tests::other_sessions_require_confirmation \
@@ -732,6 +734,7 @@ PYTHON
     cp edge/review-spent.sql "$work/independent/edge/"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --reviewed | tee "$work/paid-review.log"
     grep -Fxq 'Verified paid QR lookup through Native Shell and both decision paths with local D1.' "$work/paid-review.log"
+    grep -Fxq 'Verified short-lived finance handoff with independently pinned owner lookup.' "$work/paid-review.log"
     grep -Fxq 'Verified member consent and private owner signoff with two Native Shell sessions and D1.' "$work/paid-review.log"
     grep -Fxq 'Verified site-wide declaration limits, concurrent independent clients and atomic D1 redemption.' "$work/paid-review.log"
     grep -Fxq 'Verified aggregate cleanup checks, overdue data, missing index and isolated recovery.' "$work/paid-review.log"

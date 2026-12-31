@@ -1,7 +1,9 @@
 //! Catalog approvals stay separate from Mac permissions and login proofs.
 mod cosign;
 mod declarations;
+mod handoff;
 mod link;
+pub(super) use devkey_cloud::grants::finance::link::Link as FinanceLink;
 mod saved;
 mod unclaimed;
 use super::*;
@@ -38,7 +40,7 @@ pub(super) enum Source {
     Ticket(String),
     Pinned(String, String),
     Cosign(String, String),
-    Finance(String, String),
+    Finance(String, String, Option<FinanceLink>),
     Row(devkey_cloud::grants::summary::Entry),
     Link(LookupLink),
 }
@@ -55,6 +57,7 @@ pub(super) struct Lookup {
 #[derive(Clone, PartialEq)]
 pub(super) struct Review {
     finance: Option<devkey_cloud::grants::finance::Offer>,
+    handoff: Option<FinanceLink>,
     reviewer: Option<String>,
     cosign: Option<devkey_cloud::grants::team::cosign::Offer>,
     claim: Claim,
@@ -134,6 +137,7 @@ impl Review {
             expected_client: None,
             cosign: None,
             finance: None,
+            handoff: None,
             reviewer,
             link: None,
             seen: at,
@@ -157,6 +161,7 @@ impl Review {
         self.finance
             .as_ref()
             .map_or(self.claim.issued + REVIEW, |f| f.until)
+            .min(self.handoff.as_ref().map_or(u64::MAX, FinanceLink::until))
             .saturating_sub(
                 at.max(
                     self.seen
@@ -172,6 +177,7 @@ impl Review {
                 && self.claim.valid(&s.origin, at)
                 && self.cosign.is_none()
                 && self.finance.is_none()
+                && self.handoff.is_none()
                 && self.claim.owner == s.id
                 && self.client_matches(&s.origin)
                 && self
@@ -265,7 +271,7 @@ impl Panel {
             } else if kind == Kind::Link {
                 "模型列表查找链接"
             } else if kind == Kind::Finance {
-                "计费申请编号（43 位）"
+                "费用复核链接或 43 位编号"
             } else if matches!(kind, Kind::Pinned | Kind::Cosign) {
                 "模型列表授权编号 cg-…"
             } else {
@@ -282,7 +288,10 @@ impl Panel {
                         if fingerprint {
                             form.fingerprint = Some(value.to_owned());
                         } else {
-                            form.ticket = if kind.is_link() && value.len() > 180 {
+                            form.ticket = if (kind.is_link() && value.len() > 180)
+                                || (kind == Kind::Finance
+                                    && value.len() > devkey_cloud::grants::finance::link::MAX_LEN)
+                            {
                                 String::new()
                             } else {
                                 value.to_owned()
@@ -326,9 +335,9 @@ impl Panel {
             let next = async {
                 ensure!(current(), "account view closed");
                 let wanted = match &source {
-                    Source::Finance(ticket, pin) => {
+                    Source::Finance(ticket, pin, link) => {
                         ensure!(paid, "wrong scope");
-                        return cosign::finance_lookup(&s, ticket, pin).await;
+                        return cosign::finance_lookup(&s, ticket, pin, link.as_ref()).await;
                     }
                     Source::Cosign(ticket, pin) => {
                         ensure!(!paid, "wrong scope");
@@ -477,9 +486,18 @@ impl Panel {
                 {
                     return;
                 }
-                let Some(ticket) = lookup_ticket(&input.ticket, paid) else {
+                let handoff = (kind == Kind::Finance)
+                    .then(|| FinanceLink::parse(&input.ticket))
+                    .flatten();
+                let Some(ticket) = handoff
+                    .as_ref()
+                    .map(FinanceLink::ticket)
+                    .or_else(|| lookup_ticket(&input.ticket, paid))
+                else {
                     self.info.set(
-                        if paid {
+                        if kind == Kind::Finance {
+                            "请填写完整费用复核链接或 43 位申请编号。"
+                        } else if paid {
                             "请填写计费申请的完整 43 位编号。"
                         } else {
                             "请填写以 cg- 开头的完整授权编号。"
@@ -499,7 +517,16 @@ impl Panel {
                 }
                 match pin {
                     Some(pin) if kind == Kind::Finance => {
-                        Source::Finance(ticket.to_owned(), pin.to_owned())
+                        if handoff
+                            .as_ref()
+                            .is_some_and(|link| !link.for_client(&s.origin, &s.id, pin, now()))
+                        {
+                            self.info.set(
+                                "复核链接与本站、账号或指纹不符，或已到期。未发起查询。".into(),
+                            );
+                            return;
+                        }
+                        Source::Finance(ticket.to_owned(), pin.to_owned(), handoff)
                     }
                     Some(pin) if kind == Kind::Cosign => {
                         Source::Cosign(ticket.to_owned(), pin.to_owned())
@@ -545,6 +572,7 @@ impl Panel {
         }
         self.busy.set(true);
         self.info.set("正在提交本站签名…".into());
+        let handoff = FinanceLink::new(&s.origin, &d, now(), s.expires);
         self.launch(async move {
             let accepted = async {
                 let (status, body) =
@@ -593,6 +621,10 @@ impl Panel {
                         self.declarations.remember(&entry, &d);
                     }
                     self.last_review.set(Some(entry));
+                    if accepted.is_ok() {
+                        self.handoff.set(handoff);
+                        self.expire_handoff();
+                    }
                 }
                 let note = match (accepted.is_ok(), approve) {
                     (true, true) if d.finance_reviewer.is_some() => {
@@ -669,6 +701,9 @@ impl Panel {
             {
                 return;
             }
+            if !matches!(result.as_deref(), Ok("awaiting_owner")) {
+                self.handoff.set(None);
+            }
             let (terminal, note) = match result.as_deref() {
                 Ok("withdrawn") if q.withdraw => (true, "已撤回本次批准，客户端无法再领取。"),
                 Ok("awaiting_owner") if paid && !q.withdraw => {
@@ -705,6 +740,7 @@ impl Panel {
     }
 
     fn close_review(self) {
+        self.handoff.set(None);
         if self.clients.with(Option::is_some) {
             self.clients.set(None);
             self.confirm.set(None);
@@ -797,6 +833,7 @@ impl Panel {
                 }))
         };
         view().gap_2().p_3().rounded(px(12.)).bg(move||theme().secondary)
+            .child(when(move||self.grant.with(|r|r.as_ref().is_some_and(|r|r.handoff.is_some())),move||text("费用复核链接与申请匹配 · 请独立核对成员和金额")))
             .child(when(move || self.grant.with(|r| r.as_ref().is_some_and(|r| r.link.is_some())),
                 move || text("申请与链接一致 · 请另行核对来源和核对码")))
             .child(when(move || self.grant.with(|r| r.as_ref().is_some_and(|r| r.expected_client.is_some())),

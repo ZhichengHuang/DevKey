@@ -311,7 +311,7 @@ pub fn account_client_revocation(
 
 // Only an explicit, confirmed user gesture may export a code. Restrict
 // the iOS pasteboard item to this device and limit its lifetime.
-pub fn copy_invitation(code: &str, seconds: u64) -> Result<()> {
+pub fn copy_local(code: &str, seconds: u64) -> Result<()> {
     use objc2::runtime::AnyObject;
     use objc2_foundation::{NSArray, NSDate, NSDictionary, NSNumber, NSString};
     use objc2_ui_kit::{
