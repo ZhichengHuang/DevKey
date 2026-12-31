@@ -98,7 +98,7 @@ impl Inspection {
                 }
                 if grants != 0 || unrevoked != 0 || approvals != 0 {
                     return Err(
-                        "Restore incomplete. Verify all sessions are revoked and all registration approvals removed, including expired entries. Clear grants, remove optional invitation, window and team tables and revoke client devices.",
+                        "Restore incomplete. Verify all sessions are revoked and all registration approvals removed, including expired entries. Clear grants, remove optional invitation, window, team and history tables and revoke client devices.",
                     );
                 }
                 "check-restore"
@@ -163,24 +163,43 @@ fn schema_list(files: &[&str], triggers_only: bool) -> String {
 
 const TRIGGER_FILTER: &str = "type='trigger' AND lower(tbl_name) IN ('accounts','devices','sessions','registration_approvals','catalog_grants')";
 
-// Each optional writer and its cleanup must be present as a complete,
-// exact set or absent. Reject extra triggers on the new tables too.
-fn history_schema(queue: &str, source: &str) -> String {
-    let known = schema_list(&[source], false);
-    format!("(SELECT COUNT(*)=0 OR (COUNT(*)=4 AND COUNT(CASE WHEN replace(sql,char(13)||char(10),char(10)) IN ({known}) THEN 1 END)=4)
-        FROM sqlite_master WHERE lower(name) IN ('decision_{queue}','decision_{queue}_age','record_decision_{queue}','clear_decision_{queue}')
-        OR (type='trigger' AND lower(tbl_name)='decision_{queue}'))")
+#[path = "../../../cloud/history/schema.rs"]
+mod history_schema;
+pub(super) use history_schema::HistoryTable;
+
+impl HistoryTable {
+    pub(super) fn backlog(self) -> String {
+        let installed = self.guard(false);
+        let expired = self.expired(devkey_cloud::grants::history::MAX_AGE, true);
+        format!("SELECT {installed} AS installed, (SELECT count(*) FROM ({expired})) AS expired")
+    }
+
+    pub(super) fn report(self, row: &Value) -> Result<String> {
+        if row["installed"] != 1 {
+            return Err("Check the optional history schema and its triggers.");
+        }
+        if row.as_object().is_none_or(|fields| fields.len() != 2) {
+            return Err(FAILED);
+        }
+        let n = row["expired"]
+            .as_u64()
+            .filter(|n| *n <= history_schema::BATCH + 1)
+            .ok_or(FAILED)?;
+        let queue = match self {
+            Self::Catalog => "catalog",
+            Self::Paid => "paid",
+        };
+        let suffix = if n > history_schema::BATCH { "+" } else { "" };
+        Ok(format!("check-history queue={queue} expired={n}{suffix}"))
+    }
 }
 
 // Return the number of trusted core triggers only, or zero on any drift.
 // Recheck in the conditional write itself, including both optional sets.
 pub fn trigger_count() -> String {
     let schema = schema_list(&SCHEMA, true);
-    let catalog = history_schema(
-        "catalog",
-        include_str!("../../../cloud/history/catalog.sql"),
-    );
-    let paid = history_schema("paid", include_str!("../../../cloud/history/paid.sql"));
+    let catalog = HistoryTable::Catalog.guard(true);
+    let paid = HistoryTable::Paid.guard(true);
     format!(
         "(SELECT CASE WHEN COUNT(*)=3 AND {catalog} AND {paid} THEN SUM(replace(sql,char(13)||char(10),char(10)) IN ({schema})) ELSE 0 END FROM sqlite_master WHERE {TRIGGER_FILTER}
             AND lower(name) NOT IN ('record_decision_catalog','clear_decision_catalog','clear_decision_paid'))"

@@ -27,6 +27,8 @@ mkdir -p cloud/routes protocol/src
 cp "$source_dir"/../protocol/src/details.rs protocol/src/
 cp "$source_dir"/{Cargo.toml,Cargo.lock} cloud/
 cp -R "$source_dir"/{src,migrations} cloud/
+mkdir cloud/history
+cp "$source_dir"/history/{schema.rs,catalog.sql,paid.sql} cloud/history/
 cp -R "$source_dir"/routes/{Cargo.toml,src} cloud/routes/
 # Make the local route crate's identity independent of the checkout path.
 printf '%s\n' '[workspace]' 'members=["cloud"]' 'exclude=["cloud/routes"]' 'resolver="3"' >Cargo.toml

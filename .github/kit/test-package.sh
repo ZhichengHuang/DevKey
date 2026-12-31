@@ -364,7 +364,9 @@ PYTHON
       roster_uses_one_static_query_without_input_or_session_credentials; do
     grep -Fxq "test tests::roster_checks::$check ... ok" "$work/tests.log"
   done
-  python3 -I .github/kit/check-accounts.py
+  grep -Fxq 'test tests::history_backlog_is_bounded_read_only_and_reports_no_row_contents ... ok' "$work/tests.log"
+  python3 -I .github/kit/check-accounts.py | tee "$work/check-accounts.log"
+  grep -Fxq 'Verified bounded read-only history backlog checks for catalog and paid queues.' "$work/check-accounts.log"
   for check in grants::tests::reviewed_request_binds_prompt_budget_and_purpose \
       control::tests::recovery_requires_an_inactive_drained_gateway \
       cleanup::tests::cleanup_rejects_mismatched_and_inconsistent_reports \
@@ -747,6 +749,8 @@ PYTHON
     grep -Fxq 'Verified single account state, scoped revocation and rejection of a mismatched site key.' "$work/account-logout.log"
     node deploy/admin/check-https.cjs "$account_worker" | tee "$work/account-https.log"
     grep -Fxq 'Verified two and eight account routes over local TLS, untrusted CA and blocked registration.' "$work/account-https.log"
+    node cloud/check-history-cleanup.cjs "$account_worker" | tee "$work/history-cleanup.log"
+    grep -Fxq 'Verified scheduled decision history cleanup, batch limits, schema drift and independent paid expiry in local D1.' "$work/history-cleanup.log"
     node cloud/check-grants.cjs "$account_worker" "$work/independent/edge" | tee "$work/grants.log"
     for policy in closed approved open; do
       grep -Fxq "Verified read-only registration checks with policy $policy." "$work/grants.log"

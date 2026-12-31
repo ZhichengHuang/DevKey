@@ -699,3 +699,30 @@ mod approval_checks {
         assert!(Status::parse(&row).is_err());
     }
 }
+
+#[test]
+fn history_backlog_is_bounded_read_only_and_reports_no_row_contents() {
+    use inspection::HistoryTable::*;
+    for (table, queue) in [(Catalog, "catalog"), (Paid, "paid")] {
+        let sql = table.backlog();
+        assert!(sql.starts_with("SELECT") && !sql.contains(';'));
+        assert!(sql.contains("recorded<=unixepoch()-604800"));
+        assert!(sql.contains("ORDER BY recorded,rowid LIMIT 501"));
+        for (n, label) in [(0, "0"), (500, "500"), (501, "501+")] {
+            assert_eq!(
+                table.report(&json!({"installed":1,"expired":n})).unwrap(),
+                format!("check-history queue={queue} expired={label}")
+            );
+        }
+        for bad in [
+            json!({"installed":0,"expired":0}),
+            json!({"installed":1,"expired":502}),
+            json!({"installed":1,"expired":-1}),
+            json!({"installed":1,"expired":"0"}),
+            json!({"installed":1,"expired":0,"owner":"private"}),
+            json!({}),
+        ] {
+            assert!(table.report(&bad).is_err());
+        }
+    }
+}

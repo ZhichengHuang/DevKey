@@ -324,6 +324,8 @@ read -r pin
 
 若启用[云端审批历史](../../cloud/history/README.md)，请使用同版管理工具。站点检查与管理写入会校验两套可选表、索引和触发器的定义，拒绝不完整的安装及历史表上的额外触发器。恢复检查不接受带历史表的副本。请先在隔离副本中按文档移除历史。
 
+已安装历史表的站点可用 `check-history --local --catalog` 或 `check-history --local --paid`，后接完整计划参数。[核对过期积压](../../cloud/history/README.md#只读检查积压)不返回任何个人记录。退出码表示检查是否成功，监控时还要读取 expired 数量。远程只读检查请使用 --remote。
+
 上面的本地演练已运行 `check-site`。独立站点在补齐迁移后、接入流量前，使用已核实的完整计划参数数组 args。在可信终端核对 Cloudflare 身份、账号域名、D1 名称和 UUID，再选择远程查询。
 
 ```sh

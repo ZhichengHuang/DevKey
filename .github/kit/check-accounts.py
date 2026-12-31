@@ -139,8 +139,10 @@ def check(root, directory):
 
     # Inspect a real SQLite snapshot through the CLI, using a separate
     # branch of the simulated Wrangler transport with query_only enabled.
-    def inspect(action, expected, *counts, remote=False, changed=False, roster=None):
+    def inspect(action, expected, *counts, remote=False, changed=False, roster=None, queue=None):
         flags = [] if roster is None else ["--roster-stdin"]
+        if queue:
+            flags.append("--" + queue)
         if counts:
             assert len(counts) == 3
             for field, n in zip(["accounts", "disabled", "sessions"], counts):
@@ -182,10 +184,29 @@ def check(root, directory):
         history = root / "cloud/history"
         setup = (history / (queue + ".sql")).read_text()
         drop = (history / ("remove-" + queue + ".sql")).read_text()
+        inspect("check-history", None, queue=queue)
         db.executescript(setup)
         inspect("check-site", empty)
+        label = f"check-history queue={queue} expired="
+        inspect("check-history", label+"0", queue=queue)
+        db.executescript(f"""
+          INSERT INTO accounts VALUES ('{first}', 'canary', unixepoch()-700000, 0);
+          INSERT INTO decision_{queue} VALUES ('{first}',1,unixepoch()-604800,'TICKET000001','DEVICE000001','denied');
+          INSERT INTO decision_{queue} VALUES ('{first}',2,unixepoch()-10,'TICKET000002','DEVICE000001','approved');
+        """)
+        inspect("check-history", label+"1", queue=queue, remote=True)
+        inspect("check-history", None, queue=queue, changed=True)
+        db.executescript(f"""
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<501)
+          INSERT INTO accounts SELECT printf('%043d',i),'canary'||i,unixepoch()-700000,0 FROM n;
+          INSERT INTO decision_{queue} SELECT id,1,unixepoch()-700000,'TICKET000003','DEVICE000002','denied'
+            FROM accounts WHERE id<>'{first}';
+        """)
+        inspect("check-history", label+"501+", queue=queue)
+        db.executescript(f"DELETE FROM decision_{queue}; DELETE FROM accounts;")
         db.executescript(f"CREATE TRIGGER extra AFTER INSERT ON decision_{queue} BEGIN SELECT 1; END;")
         inspect("check-site", None)
+        inspect("check-history", None, queue=queue)
         db.executescript(f"DROP TRIGGER extra; DROP TRIGGER clear_decision_{queue};")
         inspect("check-site", None)
         db.executescript(f"CREATE TRIGGER clear_decision_{queue} AFTER UPDATE ON accounts BEGIN SELECT 1; END;")
@@ -195,6 +216,9 @@ def check(root, directory):
     for queue in ("catalog", "paid"):
         db.executescript((history / ("remove-" + queue + ".sql")).read_text())
     db.executescript("DROP TABLE review_requests; DROP TABLE review_access;")
+    inspect("check-history", None, queue="another")
+    inspect("check-history", None)
+    print("Verified bounded read-only history backlog checks for catalog and paid queues.")
     print("Verified both optional history schemas and rejected partial or modified triggers.")
     inspect("check-site", empty+" roster=verified", roster=header+"0\n")
     inspect("check-site", None, roster="")

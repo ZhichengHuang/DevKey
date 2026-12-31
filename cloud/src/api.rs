@@ -433,6 +433,12 @@ async fn revoke_others(db: &D1Database, hash: &str, target: Option<&str>) -> Res
 // D1 time, never an event or request timestamp, controls replay retention.
 #[event(scheduled)]
 async fn expire_reviews(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    if event.cron() == "17 * * * *" {
+        if !matches!(history::expire(&env).await, Ok(true)) {
+            worker::wasm_bindgen::throw_str("decision history cleanup failed")
+        }
+        return;
+    }
     if event.cron() != "* * * * *" || !reviewed::sweeping(&env) {
         return;
     }

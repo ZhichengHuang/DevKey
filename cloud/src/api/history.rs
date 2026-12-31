@@ -1,8 +1,11 @@
 use super::*;
+#[path = "../../history/schema.rs"]
+mod schema;
 use crate::grants::{
     history::{Entry, Page, Query, SIZE},
     summary::Queue,
 };
+use schema::HistoryTable;
 
 /// Optional tables are deliberately not part of the default migrations.
 /// Only the authenticated session selects the owner, even on empty pages.
@@ -23,17 +26,16 @@ pub(super) async fn read(
         device_prefix: Option<String>,
         decision: Option<crate::grants::history::Decision>,
     }
-    let table = match queue {
-        Queue::Catalog => "decision_catalog",
-        Queue::Paid => "decision_paid",
+    let history = match queue {
+        Queue::Catalog => HistoryTable::Catalog,
+        Queue::Paid => HistoryTable::Paid,
     };
-    let trigger = format!("record_{table}");
+    let table = history.name();
     if db
-        .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name=?1")
-        .bind(&[trigger.as_str().into()])?
-        .first::<String>(Some("name"))
+        .prepare(format!("SELECT {} AS installed", history.guard(false)))
+        .first::<u32>(Some("installed"))
         .await?
-        .is_none()
+        != Some(1)
     {
         return Response::error("Not found", 404);
     }
@@ -101,4 +103,47 @@ pub(super) async fn read(
         return denied();
     }
     Response::from_json(&page)
+}
+
+// Only the dedicated hourly trigger calls this. Never derive a table, age
+// or clock from the event, the request body, or an operator-supplied string.
+pub(super) async fn expire(env: &Env) -> Result<bool> {
+    use HistoryTable::{Catalog, Paid};
+    let Ok(setting) = env.var("HISTORY_CLEANUP") else {
+        return Ok(true);
+    };
+    let tables: &[HistoryTable] = match setting.to_string().as_str() {
+        "expired-catalog" => &[Catalog],
+        "expired-paid" => &[Paid],
+        "expired-both" => &[Catalog, Paid],
+        "off" => return Ok(true),
+        _ => return Ok(false),
+    };
+    let db = env.d1("DB")?;
+    let installed = tables
+        .iter()
+        .map(|t| t.guard(false))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    // All statements run in one D1 transaction. A partial or altered
+    // installation makes the entire batch a no-op, reported as a failure.
+    let mut statements = vec![db.prepare(format!("SELECT {installed} AS ready"))];
+    for table in tables {
+        let name = table.name();
+        let expired = table.expired(grants::history::MAX_AGE, false);
+        statements.push(db.prepare(format!(
+            "DELETE FROM {name} WHERE {installed} AND rowid IN ({expired})"
+        )));
+    }
+    #[derive(Deserialize)]
+    struct Check {
+        ready: u32,
+    }
+    let results = db.batch(statements).await?;
+    Ok(results.len() == tables.len() + 1
+        && results.iter().all(|r| r.success())
+        && matches!(
+            results[0].results::<Check>()?.as_slice(),
+            [Check { ready: 1 }]
+        ))
 }
