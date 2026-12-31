@@ -1,6 +1,6 @@
 # 离线核对手机网关登记
 
-站点管理员可以用 Rust 工具从 Mac 申请和独立取得的手机公钥生成**一条待审阅的 SQL**，代替手工复制长字段。程序只读标准输入、向标准输出写语句，不连接 Cloudflare 或执行 SQL。配对和账号注册不会自动启用云端授权。仅配合 [手机单次读取模式](../../edge/PHONE.md) 的专用 D1 使用。
+站点管理员可以用 Rust 工具从 Mac 申请和独立取得的手机公钥生成**一条待审阅的 SQL**，代替手工复制长字段。程序只读标准输入、向标准输出写语句，不连接 Cloudflare 或执行 SQL。配对和账号注册不会自动启用云端授权。适用于[手机单次读取模型列表](../../edge/PHONE.md)和[手机核对 Apple 应用](../../edge/ASC.md#用配对-iphone-批准一次核对)。两种实例使用各自的专用 D1。
 
 ## 在可信管理终端准备
 
@@ -56,3 +56,14 @@ python3 -I .github/kit/check-catalog.py
 ```sh
 node checks/catalog-operator.cjs /path/to/verified/edge "$CARGO_TARGET_DIR/debug"
 ```
+
+
+## 核对 App Store Connect 的登记
+
+使用上文同样的两行独立输入和核对方法。管理员需独立确认数字 ID 和 Bundle ID。每次只生成一条语句，分别检查操作结果，退役时再用 retire。
+
+```sh
+"$planner" stage asc-phone.example.com demo asc 1234567890 org.example.DevKey "$binding" "$phone" < "$tools/registration.txt"
+```
+
+仅在人工复核该行后将 stage 换成 enable。退役时将 stage 换成 retire。不要把语句发到聊天或项目日志。

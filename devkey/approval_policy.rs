@@ -39,6 +39,11 @@ pub(super) fn approval_options(operation: &str) -> &'static [ApprovalOption] {
                 valid_seconds: LEASE_SECONDS,
             },
         ],
+        models::ASC_OPERATION => &[ApprovalOption {
+            action: models::ASC_ACTION,
+            max_uses: 1,
+            valid_seconds: models::SECONDS,
+        }],
         models::OPERATION => &[ApprovalOption {
             action: models::ACTION,
             max_uses: 1,
@@ -52,6 +57,12 @@ pub(super) fn approval_options(operation: &str) -> &'static [ApprovalOption] {
 pub fn operation_policy(operation: &str, resource: &str, preview: bool) -> Value {
     let mut policy = json!({"options":approval_options(operation)});
     let effect = match operation {
+        models::ASC_OPERATION => {
+            // Also pin the complete target in Manager::codex_binding.
+            policy["resource"] = json!(resource);
+            policy["deadlineFromRequestSeconds"] = json!(models::SECONDS);
+            "phoneAppIdentity"
+        }
         models::OPERATION if models::cloud(resource).is_some() => {
             policy["deadlineFromRequestSeconds"] = json!(models::SECONDS);
             "phoneGatewayRead"

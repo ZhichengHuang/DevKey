@@ -164,9 +164,19 @@ async fn send<W: AsyncWriteExt + Unpin>(w: &mut W, v: &Value) -> Result<()> {
     w.write_all(&data).await?;
     Ok(())
 }
+fn external_operation(req: &Value) -> Option<&'static str> {
+    if req["kind"] != "tool" {
+        return None;
+    }
+    match req["name"].as_str()? {
+        "provider_read_models" => Some(devkey_protocol::catalog::OPERATION),
+        "asc_check" => Some(devkey_protocol::catalog::ASC_OPERATION),
+        _ => None,
+    }
+}
 async fn dispatch(shared: &Shared, session: &str, req: Value) -> Result<Value> {
-    if req["kind"] == "tool" && req["name"] == "provider_read_models" {
-        return devkey::catalog::read(&shared.authority, session, &req["args"]).await;
+    if let Some(operation) = external_operation(&req) {
+        return devkey::catalog::read(operation, &shared.authority, session, &req["args"]).await;
     }
     let mut manager = shared.authority.lock().await;
     let at = now();
@@ -426,7 +436,7 @@ async fn serve_client(shared: Shared, stream: UnixStream) -> Result<()> {
                         }
                     }
                 }
-            } else if req["kind"] == "tool" && req["name"] == "provider_read_models" {
+            } else if external_operation(&req).is_some() {
                 // A Keychain dialog may still be open after the requester
                 // exits. Cancel the continuation and retire this session.
                 // Never allow pipelining during an external read.
@@ -755,6 +765,8 @@ fn tools() -> Vec<Value> {
  ("wait_for_approval","Query a current ticket on this connection. Default 25 seconds, maximum 50. Only pending may be polled again. No execution. Confirm the original target, ID and receipts with mac_current_task before using any approval.",vec!["ticket"]),
  ("mac_list_operations","Show configured targets and approvalPolicy with effects, use limits and deadlines. External HTTPS reads are real even in preview. Only the phone selects an approval. Check mac_current_task before requesting.",vec![]),
  ("mac_request","Show checkCode and the full request ID. Ask iPhone to approve restarting the registered service. Include requestGuard from idle get_status. On a missing reply inspect mac_current_task. Never retry a terminal result.",vec!["reason"]),
+ ("asc_request","Request one phone-approved App Store Connect identity check only if gateway.asc is listed. Show checkCode, request ID and exact target. No credentials or URLs.",vec!["reason"]),
+ ("asc_check","Consume one approved gateway.asc request on this connection. Only the configured app ID and bundle ID are returned. Do not retry.",vec!["id"]),
  ("provider_request_models","Request separate iPhone approval to read real provider model IDs. Show checkCode and the full request ID. Only listed externalModelCatalogs are eligible. No credentials, URLs or prompts.",vec!["provider","reason"]),
  ("provider_read_models","Use one approved catalog request for a real GET /v1/models. Only model IDs are returned. Do not retry.",vec!["id"]),
  ("mac_check_network","Before a NEW network request, copy operation and exact resource from list_capabilities. Only ready means the baseline matched, never approval. For current_task check mac_current_task. Otherwise stop and verify on Mac. No phone request or change.",vec!["operation","resource"]),
@@ -769,7 +781,7 @@ fn tools() -> Vec<Value> {
  ].into_iter().map(|(name,description,fields)|{
  let mut props=json!({});
  for field in &fields {props[field]=json!({"type":"string"})}
- if matches!(name,"mac_request"|"mac_request_network"|"provider_request_models"|"request_capability") {
+ if matches!(name,"mac_request"|"mac_request_network"|"provider_request_models"|"asc_request"|"request_capability") {
      props["requestGuard"]=json!({"type":"string","minLength":36,"maxLength":36,"description":"Copy from idle get_status on this connection for a new task. Single submission only. Never retry without it or substitute another guard. On error inspect mac_current_task."});
  }
  if name == "get_status" {
@@ -815,6 +827,9 @@ fn tools() -> Vec<Value> {
 }
 // Uses the same authority and exact operation as the two MCP tools.
 async fn models(sock: &Path, provider: &str, reason: &str) -> Result<Value> {
+    external_read(sock, Some(provider), reason).await
+}
+async fn external_read(sock: &Path, provider: Option<&str>, reason: &str) -> Result<Value> {
     async fn tool(peer: &mut BufReader<UnixStream>, name: &str, args: Value) -> Result<Value> {
         let response = exchange(peer, json!({"kind":"tool","name":name,"args":args})).await?;
         if let Some(message) = response["error"].as_str() {
@@ -823,26 +838,40 @@ async fn models(sock: &Path, provider: &str, reason: &str) -> Result<Value> {
         Ok(response["result"].clone())
     }
     let mut peer = BufReader::new(UnixStream::connect(sock).await?);
-    let grant = tool(
-        &mut peer,
-        "provider_request_models",
-        json!({"provider":provider,"reason":reason}),
-    )
-    .await?;
+    let (ask, read, args) = match provider {
+        Some(p) => (
+            "provider_request_models",
+            "provider_read_models",
+            json!({"provider":p,"reason":reason}),
+        ),
+        None => ("asc_request", "asc_check", json!({"reason":reason})),
+    };
+    let grant = tool(&mut peer, ask, args).await?;
     let id = grant["scope"]["id"].as_str().context("no request ID")?;
     let scope = grant["scope"]["resource"]
         .as_str()
         .context("missing resource")?;
-    let (target, env) = devkey_protocol::catalog::parse_any(scope).context("invalid catalog")?;
-    ensure!(target.name() == provider, "wrong provider");
-    if let Some((_, _, host)) = devkey_protocol::catalog::cloud(scope) {
-        eprintln!("经云端网关 https://{host} 验证本次手机签名，须在申请起 60 秒内完成。");
+    if let Some(provider) = provider {
+        let (target, env) =
+            devkey_protocol::catalog::parse_any(scope).context("invalid catalog")?;
+        ensure!(target.name() == provider, "wrong provider");
+        if let Some((_, _, host)) = devkey_protocol::catalog::cloud(scope) {
+            eprintln!("经云端网关 https://{host} 验证本次手机签名，须在申请起 60 秒内完成。");
+        }
+        eprintln!(
+            "真实外部请求 GET {}，环境 {env}。请在 iPhone 核对申请 {id}，核对码 {}。",
+            target.endpoint(),
+            grant["checkCode"].as_str().context("missing check code")?
+        );
+    } else {
+        let (app, env, host) = devkey_protocol::catalog::asc(scope).context("invalid app")?;
+        eprintln!(
+            "通过 {host} 核对 App Store Connect 应用 {}，Bundle ID {}，环境 {env}。请在 iPhone 核对申请 {id}，核对码 {}。申请起 60 秒内有效。",
+            app.app_id,
+            app.bundle_id,
+            grant["checkCode"].as_str().context("missing check code")?
+        );
     }
-    eprintln!(
-        "真实外部请求 GET {}，环境 {env}。请在 iPhone 核对申请 {id}，核对码 {}。",
-        target.endpoint(),
-        grant["checkCode"].as_str().context("missing check code")?
-    );
     let args = json!({"id":id});
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -850,10 +879,10 @@ async fn models(sock: &Path, provider: &str, reason: &str) -> Result<Value> {
         match status["state"].as_str() {
             Some("waiting") => continue,
             Some("active") => break,
-            _ => bail!("model catalog approval unavailable"),
+            _ => bail!("external read approval unavailable"),
         }
     }
-    let reply = tool(&mut peer, "provider_read_models", args).await?;
+    let reply = tool(&mut peer, read, args).await?;
     let finish = tool(&mut peer, "mac_finish", json!({"id":id})).await?;
     ensure!(
         finish["finished"] == true && finish["id"] == id && finish["auditRecorded"] == true,
@@ -1387,6 +1416,14 @@ async fn main() -> Result<()> {
             let policy = model_key::policy(&home)?.context("missing model-catalog.json")?;
             println!("{}", policy.registration(&config)?);
         }
+        "asc-check" if !system && args.len() == 2 => {
+            let reply = timeout(
+                Duration::from_secs(70),
+                external_read(&sock, None, &args[1]),
+            )
+            .await??;
+            println!("{reply}");
+        }
         "models" if !system && args.len() == 3 => {
             let reply =
                 timeout(Duration::from_secs(160), models(&sock, &args[1], &args[2])).await??;
@@ -1479,7 +1516,7 @@ async fn main() -> Result<()> {
             );
         }
         _ => bail!(
-            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--private | --local-port PORT | --https HOST] | codex-config|codex-recovery-config|codex-startup-config|codex-baseline-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp-recovery CHECKSUM | mcp-startup CHECKSUM | mcp-baseline CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST | grant-mcp ENV --profiles PROFILE,PROFILE HOST (preview only) | deploy-mcp HTTPS_ISSUER REPOSITORY [--hayabuild HTTPS_GIT_SERVER CHECK] [--approval-page HTTPS_URL] [--show-target] | draft-network KIND SERVICE_OR_VPN_UUID [...] | review-handoff UID | check-handoff-network UID CONFIG_SHA NETWORK_SHA | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | check-policy-network UID CONFIG_SHA256 NETWORK_SHA256_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | plan-script [--check-network] < script | review-script [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] < script | review-policy (offline system candidates in current directory) | vault sync-run history [--scope [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS...] | vault sync-run status [RUN] | vault sync-run start-rotation ROTATION [--manual] [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run record-rotation ROTATION RUN [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run review RUN [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run start [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run send RUN POSITION [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run archive|abandon RUN | vault sync-worker (check | [--record] create|replace) ENV WORKER CF_ACCOUNT SCRIPT_TAG NAME FIELD OP_ACCOUNT VAULT_ID ITEM_ID | vault sync-github (check | [--record] create|replace) ENV REPO REPO_ID NAME FIELD ACCOUNT_ID VAULT_ID ITEM_ID GH_SHA256 | vault bw-list|bw-ledger-status ENV USER_ID FOLDER_ID BW_SHA256 | vault bw-create|bw-recover ENV FIELD USER_ID FOLDER_ID BW_SHA256 | vault bw-create-fields|bw-verify-create ENV FILE USER_ID FOLDER_ID BW_SHA256 FIELD... | vault bw-add-field|bw-update-field|bw-verify-edit ENV FIELD USER_ID FOLDER_ID ITEM_ID BW_SHA256 | vault bw-push-many|bw-verify-many ENV FILE USER_ID FOLDER_ID BW_SHA256 --item ITEM_ID add:FIELD|update:FIELD ... --item ... | vault bw-push|bw-verify-push ENV FILE USER_ID FOLDER_ID ITEM_ID BW_SHA256 add:FIELD|update:FIELD ... | vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE [--also FIELD...] | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR [--also FIELD...] | vault reference-plan-many ENV FILE --item FIELD... --item FIELD... | vault op-reference-many|op-undo-reference-many ENV FILE ACCOUNT_ID VAULT_ID RECOVERY_DIR --item ITEM_ID FIELD... --item ITEM_ID FIELD... | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault envrc-plan ENV FIELD... [--shipkey-list] | vault envrc-create ENV SHA256 FIELD... [--shipkey-list] | vault envrc-check ENV FIELD... | vault pull-merge-plan ENV TARGET [--template FILE | --fields FIELD... | --refresh-refs FIELD...] [--from PRIMARY] [--shipkey-list] | vault pull-merge ENV TARGET RECOVERY_DIR [--template FILE SHA256 | --fields FIELD... --sha256 SHA256 | --refresh-refs FIELD... --sha256 SHA256] [--from PRIMARY] [--shipkey-list] | vault pull-merge-check|pull-undo ENV TARGET RECOVERY_DIR [--template FILE | --fields FIELD... | --refresh-refs FIELD...] [--from PRIMARY] | vault pull-update-plan ENV RECOVERY_DIR (FIELD... | --template FILE) [--with-dev-vars [--no-envrc]] [--shipkey-list] | vault pull-update|pull-update-status|pull-update-undo ENV SHA256 RECOVERY_DIR (FIELD... | --template FILE) [--with-dev-vars [--no-envrc]] [--shipkey-list] | vault pull-set-plan ENV (FIELD... | --template FILE) [--no-envrc] [--shipkey-list] | vault pull-set|pull-set-check ENV SHA256 (FIELD... | --template FILE) [--no-envrc] [--shipkey-list] | vault pull-plan ENV [--shipkey-list] | vault pull-refs|pull-check ENV TARGET [--shipkey-list] | vault project-status ENV [--ledger /absolute/path/to/synced.json [--compare FILE]] | vault ledger-status ENV /absolute/path/to/synced.json [--peer /other/path/to/synced.json] [--compare FILE] | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION [--worker-pin CF_ACCOUNT SCRIPT_TAG] | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT [--github OWNER/REPO | --github-origin] [--github-source ENV] [(--worker NAME | --worker-env ENV NAME | --worker-env-at DIR ENV NAME) [--worker-pin CF_ACCOUNT SCRIPT_TAG]]... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | maintenance-pin | maintenance-check SHA256 | check-tunnel-login | check-network | check-network-round OPERATION ROUND_CHECK MIN_SECONDS | watch-network-round OPERATION SECONDS (pipes only) | check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK] | check-network-recovery --stdin | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
+            "devkey [--system] init PROJECT READER.APPROVER [devkey.test.LABEL] | serve | notify development|production TEAM_ID KEY_ID BUNDLE_ID | bridge [PORT] | bridge-check [--private | --local-port PORT | --https HOST] | codex-config|codex-recovery-config|codex-startup-config|codex-baseline-config [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] | codex-check | codex-doctor | mcp-bound CHECKSUM | mcp-recovery CHECKSUM | mcp-startup CHECKSUM | mcp-baseline CHECKSUM | mcp | grant-mcp ENV PROVIDER HOST | grant-mcp ENV --profiles PROFILE,PROFILE HOST (preview only) | deploy-mcp HTTPS_ISSUER REPOSITORY [--hayabuild HTTPS_GIT_SERVER CHECK] [--approval-page HTTPS_URL] [--show-target] | draft-network KIND SERVICE_OR_VPN_UUID [...] | review-handoff UID | check-handoff-network UID CONFIG_SHA NETWORK_SHA | pack-policy | verify-policy UID CONFIG_SHA NETWORK_SHA_OR_none | check-policy-network UID CONFIG_SHA256 NETWORK_SHA256_OR_none | --system install-policy UID CONFIG_SHA NETWORK_SHA_OR_none | review-network-update UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | --system update-network-policy UID CONFIG_SHA OLD_NETWORK_SHA_OR_none NEW_NETWORK_SHA_OR_none | plan-script [--check-network] < script | review-script [--reviewed CONFIG_SHA256 NETWORK_SHA256_OR_none] < script | review-policy (offline system candidates in current directory) | vault sync-run history [--scope [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS...] | vault sync-run status [RUN] | vault sync-run start-rotation ROTATION [--manual] [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run record-rotation ROTATION RUN [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run review RUN [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run start [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run send RUN POSITION [--single] ENV FIELD OP_ACCOUNT VAULT_ID ITEM_ID TARGETS... | vault sync-run archive|abandon RUN | vault sync-worker (check | [--record] create|replace) ENV WORKER CF_ACCOUNT SCRIPT_TAG NAME FIELD OP_ACCOUNT VAULT_ID ITEM_ID | vault sync-github (check | [--record] create|replace) ENV REPO REPO_ID NAME FIELD ACCOUNT_ID VAULT_ID ITEM_ID GH_SHA256 | vault bw-list|bw-ledger-status ENV USER_ID FOLDER_ID BW_SHA256 | vault bw-create|bw-recover ENV FIELD USER_ID FOLDER_ID BW_SHA256 | vault bw-create-fields|bw-verify-create ENV FILE USER_ID FOLDER_ID BW_SHA256 FIELD... | vault bw-add-field|bw-update-field|bw-verify-edit ENV FIELD USER_ID FOLDER_ID ITEM_ID BW_SHA256 | vault bw-push-many|bw-verify-many ENV FILE USER_ID FOLDER_ID BW_SHA256 --item ITEM_ID add:FIELD|update:FIELD ... --item ... | vault bw-push|bw-verify-push ENV FILE USER_ID FOLDER_ID ITEM_ID BW_SHA256 add:FIELD|update:FIELD ... | vault op-list ENV ACCOUNT_ID VAULT_ID [--show-items] | vault op-check|op-create ENV FIELD ACCOUNT_ID VAULT_ID | vault op-replace ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID | vault op-add-field|op-update-field ENV FIELD ACCOUNT_ID VAULT_ID ITEM_ID [--preserve ENV...] | vault reference-plan ENV FIELD FILE [--also FIELD...] | vault op-reference|op-undo-reference ENV FIELD FILE ACCOUNT_ID VAULT_ID ITEM_ID RECOVERY_DIR [--also FIELD...] | vault reference-plan-many ENV FILE --item FIELD... --item FIELD... | vault op-reference-many|op-undo-reference-many ENV FILE ACCOUNT_ID VAULT_ID RECOVERY_DIR --item ITEM_ID FIELD... --item ITEM_ID FIELD... | vault rotation ENV FIELD [--manual] [start | record RUN STEP | archive RUN] | vault plan|refs|check ENV | vault push-plan|push-stage|push-check ENV FILE... | vault envrc-plan ENV FIELD... [--shipkey-list] | vault envrc-create ENV SHA256 FIELD... [--shipkey-list] | vault envrc-check ENV FIELD... | vault pull-merge-plan ENV TARGET [--template FILE | --fields FIELD... | --refresh-refs FIELD...] [--from PRIMARY] [--shipkey-list] | vault pull-merge ENV TARGET RECOVERY_DIR [--template FILE SHA256 | --fields FIELD... --sha256 SHA256 | --refresh-refs FIELD... --sha256 SHA256] [--from PRIMARY] [--shipkey-list] | vault pull-merge-check|pull-undo ENV TARGET RECOVERY_DIR [--template FILE | --fields FIELD... | --refresh-refs FIELD...] [--from PRIMARY] | vault pull-update-plan ENV RECOVERY_DIR (FIELD... | --template FILE) [--with-dev-vars [--no-envrc]] [--shipkey-list] | vault pull-update|pull-update-status|pull-update-undo ENV SHA256 RECOVERY_DIR (FIELD... | --template FILE) [--with-dev-vars [--no-envrc]] [--shipkey-list] | vault pull-set-plan ENV (FIELD... | --template FILE) [--no-envrc] [--shipkey-list] | vault pull-set|pull-set-check ENV SHA256 (FIELD... | --template FILE) [--no-envrc] [--shipkey-list] | vault pull-plan ENV [--shipkey-list] | vault pull-refs|pull-check ENV TARGET [--shipkey-list] | vault project-status ENV [--ledger /absolute/path/to/synced.json [--compare FILE]] | vault ledger-status ENV /absolute/path/to/synced.json [--peer /other/path/to/synced.json] [--compare FILE] | vault inventory ENV [--shipkey-list] | vault inventory-all ENV... [--shipkey-list] | vault inspect ENV FILE | vault select|select-check ENV TEMPLATE | vault status | vault target|audit ENV github|cloudflare DESTINATION [--worker-pin CF_ACCOUNT SCRIPT_TAG] | scan [--check] (--project [--git] | [--compare] FILE...) | scan --project --draft PROJECT [--github OWNER/REPO | --github-origin] [--github-source ENV] [(--worker NAME | --worker-env ENV NAME | --worker-env-at DIR ENV NAME) [--worker-pin CF_ACCOUNT SCRIPT_TAG]]... | model-key add|replace|remove ENV PROVIDER (macOS preview offline) | catalog-binding | asc-check REASON | models PROVIDER REASON | models-http PROVIDER REASON (preview only) | grant-test PROVIDER REASON [STATUS_PORT] | grant-status [PORT] | grants (preview pipes only) | pause-environment ENV | resume-environment ENV (preview offline) | pairing | phone-id READER.APPROVER | preview-network-examples (preview offline) | check-install | maintenance-pin | maintenance-check SHA256 | check-tunnel-login | check-network | check-network-round OPERATION ROUND_CHECK MIN_SECONDS | watch-network-round OPERATION SECONDS (pipes only) | check-network-recovery REQUEST_ID CHECK_CODE [--round OPERATION ROUND_CHECK] | check-network-recovery --stdin | status | stop | revoke-task REQUEST_ID CHECK_CODE | revoke-phone PHONE_FINGERPRINT | replace-phone OLD_PHONE_FINGERPRINT READER.APPROVER (preview offline) | --system replace-phone OLD_PHONE_FINGERPRINT NEW_PHONE_FINGERPRINT (administrator offline)"
         ),
     }
     Ok(())

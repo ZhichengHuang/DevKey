@@ -20,7 +20,8 @@ function token(fields={},key=issuer.privateKey){
 const limit=(namespace_id,limit)=>({namespace_id,simple:{limit,period:60}});
 let checked=0, forwarded=0;
 async function fixture(root,variant,run,trust=publicKey){
-  const user=variant==="individual";
+  const phone=variant.startsWith("phone-");
+  const user=variant==="individual"||variant==="phone-individual";
   const signer=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
   const key=signer.privateKey.export({type:"pkcs8",format:"pem"});
   const who=user?{sub:"user"}:{iss};
@@ -32,16 +33,17 @@ async function fixture(root,variant,run,trust=publicKey){
   const bindings={GATEWAY_HOST:host,ENVIRONMENT:"demo",CATALOG_STATE:"asc-app",
     ASC_APP_ID:id,ASC_BUNDLE_ID:bundleId,ASC_ISSUER_ED25519:trust,
     ASC_PRIVATE_KEY:JSON.stringify(credential)};
+  if(phone){bindings.CATALOG_STATE="asc-phone";delete bindings.ASC_ISSUER_ED25519;}
   if(variant==="disabled")bindings.CATALOG_STATE="disabled";
   if(variant==="missing")delete bindings.ASC_PRIVATE_KEY;
   if(variant==="wrong-id")bindings.ASC_APP_ID=id+"/users";
   const build=resolve(root,"build");
-  let mode="ok", calls=0, kv, bad=false;
+  let mode="ok", calls=0, kv, db, bad=false;
   const publish=(revoked=[],env=[],at=Date.now()-50)=>kv.put("revoked",JSON.stringify({at,revoked,environments:env}));
   const mf=new Miniflare(convertV4MiniflareOptions({
     modules:[{type:"ESModule",path:resolve(build,"index.js")},{type:"CompiledWasm",path:resolve(build,"index_bg.wasm")}],
     modulesRoot:build,compatibilityDate:"2026-03-01",cf:false,host:"127.0.0.1",
-    bindings,kvNamespaces:["REVOCATIONS"],ratelimits:{
+    bindings,...(phone?{d1Databases:["PHONE_DB"]}:{kvNamespaces:["REVOCATIONS"]}),ratelimits:{
       INGRESS_LIMIT:limit("10791",variant==="ingress"?1:100),ASC_LIMIT:limit("10790",variant==="quota"?1:80)},
     outboundService:async req=>{
       calls++;forwarded++;
@@ -72,6 +74,7 @@ async function fixture(root,variant,run,trust=publicKey){
         if(mode==="compressed")headers["content-encoding"]="gzip";
         if(mode==="html")headers["content-type"]="text/html";
         if(mode==="oversize")sample.extra="x".repeat(65536);
+        if(mode==="disable-phone")await db.prepare("UPDATE phone_access SET enabled=0").run();
         if(mode==="revoked")await publish([gid]);
         if(mode==="rollback")await publish([],[],Date.now()-60000);
         if(mode==="missing-feed")await kv.delete("revoked");
@@ -83,7 +86,8 @@ async function fixture(root,variant,run,trust=publicKey){
     }
   }));
   try{
-    kv=await mf.getKVNamespace("REVOCATIONS");
+    if(phone) db=await mf.getD1Database("PHONE_DB");
+    else kv=await mf.getKVNamespace("REVOCATIONS");
     const dispatch=(dest,headers,method="GET")=>mf.dispatchFetch(dest,{method,headers:{"cf-connecting-ip":"192.0.2.1",...headers}});
     async function check(status,expected=0,options={}){
       mode=options.mode||"ok";
@@ -100,8 +104,8 @@ async function fixture(root,variant,run,trust=publicKey){
       else assert(["not found","unavailable","denied"].includes(text));
       checked++;
     }
-    await publish();
-    await run({check,publish,dispatch,setMode:v=>{mode=v},count:()=>calls});
+    if(!phone)await publish();
+    await run({mf,db,check,publish,dispatch,setMode:v=>{mode=v},count:()=>calls});
     assert(!bad,"fixture validation failed");
   }finally{await mf.dispose()}
 }

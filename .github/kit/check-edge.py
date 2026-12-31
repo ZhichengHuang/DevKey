@@ -21,7 +21,7 @@ def check(file, source, revision, rebuilt=None):
         "check-live.cjs", "LIVE.md", "review-spent.sql", "account-ticket.sql", "wrangler.live.example.toml",
         "wrangler.live-registry.example.toml", "wrangler.status.example.toml",
         "README.md", "PHONE.md", "STREAM.md", "check.cjs", "check-window.cjs", "check-phone.cjs", "check-stream.cjs",
-        "wrangler.asc.example.toml", "ASC.md", "check-asc.cjs",
+        "wrangler.asc.example.toml", "ASC.md", "check-asc.cjs", "check-asc-phone.cjs", "wrangler.asc-phone.example.toml",
         "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "REALTIME.md", "check-realtime.cjs",
         "wrangler.example.toml", "wrangler.phone.example.toml", "migrations/0001_phone.sql",
         "wrangler.pool.example.toml", "POOL.md", "check-pool.cjs", "check-cooldown.cjs",
@@ -32,7 +32,7 @@ def check(file, source, revision, rebuilt=None):
     namespaces = set()
     hosts = set()
     for name in ("wrangler.example.toml", "wrangler.phone.example.toml", "wrangler.stream.example.toml", "wrangler.realtime.example.toml", "wrangler.pool.example.toml", "wrangler.registry.example.toml",
-                 "wrangler.live.example.toml", "wrangler.live-registry.example.toml", "wrangler.status.example.toml", "wrangler.asc.example.toml"):
+                 "wrangler.live.example.toml", "wrangler.live-registry.example.toml", "wrangler.status.example.toml", "wrangler.asc.example.toml", "wrangler.asc-phone.example.toml"):
         config = tomllib.loads(expected[name].decode("utf-8"))
         assert config["main"] == "build/index.js" and "routes" not in config and "route" not in config
         assert config["workers_dev"] is config["preview_urls"] is False
@@ -99,6 +99,17 @@ def check(file, source, revision, rebuilt=None):
                         "database_id": "REPLACE_WITH_ISOLATED_POOL_DATABASE_ID", "migrations_dir": "pool-migrations"}]
                 else:
                     assert config["kv_namespaces"] == [{"binding":"POOL_STORE", "id":"REPLACE_WITH_ISOLATED_POOL_ID"}]
+        if name == "wrangler.asc-phone.example.toml":
+            assert set(config) == {"main", "name", "compatibility_date", "workers_dev", "preview_urls",
+                                   "vars", "ratelimits", "d1_databases"}
+            assert variables["GATEWAY_HOST"] not in hosts
+            assert variables == {
+                "CATALOG_STATE": "disabled", "GATEWAY_HOST": "asc-phone.example.com", "ENVIRONMENT": "demo",
+                "ASC_APP_ID": "REPLACE_WITH_APPLE_APP_ID", "ASC_BUNDLE_ID": "REPLACE_WITH_EXACT_BUNDLE_ID",
+            }
+            assert config["d1_databases"] == [{"binding": "PHONE_DB", "database_name": "devkey-asc-phone",
+                "database_id": "REPLACE_WITH_ISOLATED_D1_ID", "migrations_dir": "migrations"}]
+            assert {r["name"] for r in config["ratelimits"]} == {"INGRESS_LIMIT", "ASC_LIMIT"}
         if name == "wrangler.asc.example.toml":
             assert set(config) == {"main", "name", "compatibility_date", "workers_dev", "preview_urls",
                                    "vars", "ratelimits", "kv_namespaces"}

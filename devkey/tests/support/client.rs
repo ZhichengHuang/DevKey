@@ -216,6 +216,8 @@ supports_websockets = false
             "mac_request_network",
             "provider_request_models",
             "provider_read_models",
+            "asc_request",
+            "asc_check",
             "mac_status",
             "mac_wait_for_approval",
             "mac_update_reason",

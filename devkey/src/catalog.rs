@@ -21,6 +21,8 @@ pub struct Policy {
     allow_external_read: bool,
     pub(super) environment: String,
     providers: Vec<Provider>,
+    #[serde(default, deserialize_with = "configured_asc")]
+    asc: Option<wire::Asc>,
     #[serde(default, deserialize_with = "configured_host")]
     phone_gateway: Option<String>,
 }
@@ -31,7 +33,18 @@ fn configured_host<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
+fn configured_asc<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<wire::Asc>, D::Error> {
+    wire::Asc::deserialize(d).map(Some)
+}
 impl Policy {
+    fn asc_resource(&self) -> Option<String> {
+        self.asc
+            .as_ref()?
+            .resource(&self.environment, self.phone_gateway.as_deref()?)
+    }
+
     fn resource(&self, p: Provider) -> String {
         match &self.phone_gateway {
             Some(host) => {
@@ -51,10 +64,15 @@ impl Policy {
         );
         Ok(
             json!({"binding":wire::binding(&config.mac,config.uid,&config.project),
-                  "approver":config.approver,"resource":self.resource(self.providers[0]),"host":host}),
+                  "approver":config.approver,"resource":self.asc_resource().unwrap_or_else(||self.resource(self.providers[0])),"host":host}),
         )
     }
     pub fn valid(&self) -> bool {
+        if self.asc.is_some() {
+            return self.allow_external_read
+                && self.providers.is_empty()
+                && self.asc_resource().is_some();
+        }
         self.allow_external_read
             && self
                 .phone_gateway
@@ -80,9 +98,10 @@ impl Policy {
     }
 }
 
-enum Source {
-    Direct(String),
-    Cloud(String, Zeroizing<Vec<u8>>),
+enum Source<T = String> {
+    Direct(Provider, T),
+    Cloud(Provider, String, Zeroizing<Vec<u8>>),
+    App(wire::Asc, String, Zeroizing<Vec<u8>>),
 }
 impl<H: Handler> Manager<H> {
     pub fn with_catalog(mut self, policy: Policy) -> Result<Self> {
@@ -112,6 +131,13 @@ impl<H: Handler> Manager<H> {
         );
         Ok(policy.resource(provider))
     }
+    pub(super) fn asc_resource(&self) -> Result<String> {
+        self.catalog
+            .as_ref()
+            .filter(|p| !self.paused.contains_key(&p.environment))
+            .and_then(Policy::asc_resource)
+            .context("App Store Connect check disabled")
+    }
     fn live_catalog(&mut self, session: &str, id: &str, at: u64) -> Result<&mut Grant> {
         self.tick(at);
         ensure!(!self.stopped && !self.phone_revoked, "stopped");
@@ -125,19 +151,29 @@ impl<H: Handler> Manager<H> {
             .get_mut(id)
             .filter(|g| {
                 g.scope.session == session
-                    && g.scope.operation == wire::OPERATION
+                    && matches!(
+                        g.scope.operation.as_str(),
+                        wire::OPERATION | wire::ASC_OPERATION
+                    )
                     && g.state == "active"
                     && g.until > at
             })
             .context("active catalog approval required")
     }
-    fn reserve_catalog(&mut self, session: &str, id: &str, at: u64) -> Result<(Provider, Source)> {
+    fn reserve_catalog(
+        &mut self,
+        session: &str,
+        id: &str,
+        at: u64,
+        operation: &str,
+    ) -> Result<Source> {
         let grant = self.live_catalog(session, id, at)?;
-        ensure!(grant.remaining == 1, "already used");
-        let (provider, source) = if let Some((provider, _, host)) =
-            wire::cloud(&grant.scope.resource)
-        {
-            let claim = wire::Claim::from_scope(&grant.scope).context("wrong cloud scope")?;
+        ensure!(
+            grant.scope.operation == operation && grant.remaining == 1,
+            "wrong operation or already used"
+        );
+        let resource = &grant.scope.resource;
+        let source = if let Some(claim) = wire::Claim::from_scope(&grant.scope) {
             ensure!(claim.valid_at(at), "cloud scope expired");
             let signature = grant.cloud_signature.take().context("missing approval")?;
             let proof = wire::Proof {
@@ -145,24 +181,37 @@ impl<H: Handler> Manager<H> {
                 signature: signature.to_string(),
             };
             let body = Zeroizing::new(serde_json::to_vec(&proof)?);
-            (provider, Source::Cloud(host.to_owned(), body))
+            if operation == wire::ASC_OPERATION {
+                let (app, _, host) = wire::asc(resource).context("wrong Apple app")?;
+                Source::App(app, host.into(), body)
+            } else {
+                let (provider, _, host) = wire::cloud(resource).context("invalid target")?;
+                Source::Cloud(provider, host.into(), body)
+            }
         } else {
-            let (provider, env) = wire::parse(&grant.scope.resource).context("invalid target")?;
-            (
-                provider,
-                Source::Direct(format!("{env}:{}", provider.name())),
-            )
+            ensure!(operation == wire::OPERATION, "no direct Apple access");
+            let (provider, env) = wire::parse(resource).context("invalid target")?;
+            Source::Direct(provider, format!("{env}:{}", provider.name()))
         };
         grant.remaining = 0;
         if self.handler.record(at, id, "catalog_reserved").is_err() {
             self.grants.get_mut(id).unwrap().close("spent");
             bail!("audit unavailable");
         }
-        Ok((provider, source))
+        Ok(source)
     }
 }
 
 trait Transport: Send + Sync + 'static {
+    fn asc(
+        &self,
+        _app: &wire::Asc,
+        _host: &str,
+        _id: &str,
+        _proof: Zeroizing<Vec<u8>>,
+    ) -> Option<()> {
+        None
+    }
     fn cloud(&self, _host: &str, _id: &str, _proof: Zeroizing<Vec<u8>>) -> Option<Vec<String>> {
         None
     }
@@ -171,6 +220,17 @@ trait Transport: Send + Sync + 'static {
 }
 struct External;
 impl Transport for External {
+    #[cfg(target_os = "macos")]
+    fn asc(&self, app: &wire::Asc, host: &str, id: &str, proof: Zeroizing<Vec<u8>>) -> Option<()> {
+        http::asc(
+            app,
+            host,
+            id,
+            proof,
+            #[cfg(test)]
+            None,
+        )
+    }
     #[cfg(target_os = "macos")]
     fn cloud(&self, host: &str, id: &str, proof: Zeroizing<Vec<u8>>) -> Option<Vec<String>> {
         http::cloud(
@@ -210,16 +270,18 @@ impl Transport for External {
 }
 
 pub async fn read<H: Handler + 'static>(
+    operation: &str,
     state: &Arc<Mutex<Manager<H>>>,
     session: &str,
     args: &Value,
 ) -> Result<Value> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let slot = SLOTS.try_acquire().context("catalog busy")?;
-    execute(state, session, args, Arc::new(External), slot).await
+    execute(operation, state, session, args, Arc::new(External), slot).await
 }
 
 async fn execute<H: Handler + 'static, T: Transport>(
+    operation: &str,
     state: &Arc<Mutex<Manager<H>>>,
     session: &str,
     args: &Value,
@@ -228,21 +290,25 @@ async fn execute<H: Handler + 'static, T: Transport>(
 ) -> Result<Value> {
     let id = args["id"].as_str().context("missing id")?;
     ensure!(args == &json!({"id":id}), "only id is allowed");
-    let (provider, source) = state.lock().await.reserve_catalog(session, id, now())?;
+    let source = state
+        .lock()
+        .await
+        .reserve_catalog(session, id, now(), operation)?;
     // Keychain may wait for a user. Never hold the authority lock during
     // Keychain access or network I/O. Dropping the receiver after timeout
     // cannot cause a delayed lookup to continue into an HTTP request.
     let task = async {
         let lookup = transport.clone();
-        let (host, secret, slot) = match source {
-            Source::Cloud(host, body) => (Some(host), body, slot),
-            Source::Direct(account) => {
+        let (source, slot) = match source {
+            Source::Direct(provider, account) => {
                 let (secret, slot) =
                     tokio::task::spawn_blocking(move || (lookup.credential(&account), slot))
                         .await
                         .ok()?;
-                (None, secret?, slot)
+                (Source::Direct(provider, secret?), slot)
             }
+            Source::Cloud(p, h, b) => (Source::Cloud(p, h, b), slot),
+            Source::App(a, h, b) => (Source::App(a, h, b), slot),
         };
         let state = state.clone();
         let session = session.to_owned();
@@ -258,10 +324,20 @@ async fn execute<H: Handler + 'static, T: Transport>(
                     .ok()?;
                 manager.live_catalog(&session, &id, now()).ok()?;
             }
-            match host {
-                Some(host) => transport.cloud(&host, &id, secret),
-                None => transport.fetch(provider, secret),
-            }
+            let (provider, models) = match source {
+                Source::App(app, host, body) => {
+                    transport.asc(&app, &host, &id, body)?;
+                    return Some(json!({
+                        "appId":app.app_id, "bundleId":app.bundle_id,
+                        "external":true, "state":"spent"
+                    }));
+                }
+                Source::Cloud(provider, host, body) => {
+                    (provider, transport.cloud(&host, &id, body)?)
+                }
+                Source::Direct(provider, secret) => (provider, transport.fetch(provider, secret)?),
+            };
+            Some(json!({"provider":provider,"models":models,"external":true,"state":"spent"}))
         })
         .await
         .ok()?
@@ -281,8 +357,7 @@ async fn execute<H: Handler + 'static, T: Transport>(
             "catalog_failed"
         },
     )?;
-    let models = result.context("model catalog unavailable")?;
-    Ok(json!({"provider":provider,"models":models,"external":true,"state":"spent"}))
+    result.context("external lookup unavailable")
 }
 
 #[cfg(any(target_os = "macos", test))]

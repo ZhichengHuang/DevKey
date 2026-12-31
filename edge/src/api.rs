@@ -38,7 +38,7 @@ async fn serve(req: Request, env: &Env, ctx: &Context) -> Result<Response> {
     }
     let pooled = match mode.as_str() {
         "realtime-text" => return realtime::serve(req, env, ctx).await,
-        "phone" => return phone::serve(req, env).await,
+        "phone" | "asc-phone" => return phone::serve(req, env, mode == "asc-phone").await,
         "grant-status" => return live::serve(req, env).await,
         "enabled" | "federated-catalog" => false,
         "pool-catalog" | "pool-registry" | "account-pool" | "account-registry" => true,

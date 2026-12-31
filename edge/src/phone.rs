@@ -12,7 +12,9 @@ pub fn resource(environment: &str, provider: crate::Provider, host: &str) -> Opt
     catalog::cloud_resource(environment, target, host)
 }
 pub fn valid(proof: &Proof, target: &str, key: &str, now: u64) -> bool {
-    if !proof.claim.valid_at(now) || catalog::cloud(target).is_none() || proof.signature.len() > 96
+    if !proof.claim.valid_at(now)
+        || (catalog::cloud(target).is_none() && catalog::asc(target).is_none())
+        || proof.signature.len() > 96
     {
         return false;
     }

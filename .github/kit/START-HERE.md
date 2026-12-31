@@ -486,7 +486,7 @@ bash source/checks/rebuild-edge-kit.sh "$work/rebuilt"
 
 ## 打包前核对 App Store Connect 应用
 
-按 source/edge/ASC.md 在解包的独立网关目录运行 `node check-asc.cjs`。在可信源码目录运行 `node deploy/stream/check-asc.cjs "$EDGE_DIR"`，其中 EDGE_DIR 是上述网关目录的绝对路径。两项使用临时凭据和模拟 Apple 服务。线上部署需要独立的授权签发方、撤销源和 Apple API 权限。只核对一个应用，不上传或发布。不要向 Agent 提供 Apple 私钥或签发种子。
+按 source/edge/ASC.md 在解包的独立网关目录运行 `node check-asc.cjs`。在可信源码目录运行 `node deploy/stream/check-asc.cjs "$EDGE_DIR"`，其中 EDGE_DIR 是上述网关目录的绝对路径。两项使用临时凭据和模拟 Apple 服务。管理员票据模式需要独立的授权签发方、撤销源和 Apple API 权限。也可在解包网关目录运行 `node check-asc-phone.cjs` 验证手机逐次批准模式。此模式单独部署，使用配对公钥、专用 D1 和 Apple API 权限。实际配置与退役步骤见 source/edge/ASC.md。只核对一个应用，不上传或发布。不要向 Agent 提供 Apple 私钥或签发种子。
 
 ## 独立的文本流测试
 

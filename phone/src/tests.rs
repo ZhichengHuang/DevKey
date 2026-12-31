@@ -2615,6 +2615,10 @@ fn cloud_catalog_phone_signs_only_the_reviewed_gateway_and_deadline() -> Result<
 // Only generated test identities and synthetic requests enter the child process.
 #[test]
 fn phone_catalog_mac_approval_and_optional_worker() -> Result<()> {
+    paired_lookup(false)?;
+    paired_lookup(true)
+}
+fn paired_lookup(apple: bool) -> Result<()> {
     let mac = random();
     let sign_key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
     let reader_key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
@@ -2635,23 +2639,64 @@ fn phone_catalog_mac_approval_and_optional_worker() -> Result<()> {
         ),
         approver: B64.encode(sign_key.verifying_key().to_encoded_point(false).as_bytes()),
     };
-    let policy: devkey::catalog::Policy = serde_json::from_value(json!({
-        "allowExternalRead":true,"environment":"demo","providers":["openai"],"phoneGateway":"catalog.example.com"
-    }))?;
+    let (policy, tool, args, action) = if apple {
+        (
+            json!({"allowExternalRead":true,"environment":"demo","providers":[],"phoneGateway":"asc.example.com","asc":{"appId":"1234567890","bundleId":"org.example.DevKey"}}),
+            "asc_request",
+            json!({"reason":"Synthetic test only"}),
+            catalog::ASC_ACTION,
+        )
+    } else {
+        (
+            json!({"allowExternalRead":true,"environment":"demo","providers":["openai"],"phoneGateway":"catalog.example.com"}),
+            "provider_request_models",
+            json!({"provider":"openai","reason":"Synthetic test only"}),
+            catalog::ACTION,
+        )
+    };
+    let policy: devkey::catalog::Policy = serde_json::from_value(policy)?;
     let registration = policy.registration(&config)?;
     let mut manager = Manager::new(config, Preview, false)?.with_catalog(policy)?;
     let t = now();
-    let proposal = manager.local(
-        &random(),
-        "provider_request_models",
-        json!({"provider":"openai","reason":"Synthetic test only"}),
-        t,
-    )?;
+    let proposal = manager.local(&random(), tool, args, t)?;
     let inbox: Inbox =
         serde_json::from_value(manager.phone(request(&mac, None, "inbox", t, sign)?, t)?)?;
     let e = &inbox.grants[0];
     assert_eq!(proposal["checkCode"], e.scope.check_code());
-    let packet = request(&mac, Some(e), catalog::ACTION, t, sign)?;
+    if apple {
+        let label = describe(e);
+        for word in [
+            "App Store Connect",
+            "1234567890",
+            "org.example.DevKey",
+            "asc.example.com/v1/phone-asc",
+            "demo",
+            "60 秒",
+        ] {
+            assert!(label.contains(word));
+        }
+        assert_eq!(e.scope.deadline, t + 60);
+        assert!(e.offers(PAUSE_ENVIRONMENT) && e.offers("deny"));
+        for other in [catalog::ACTION, "once", "issue", "session"] {
+            assert!(request(&mac, Some(e), other, t, sign).is_err());
+        }
+        assert!(request(&mac, Some(e), action, t + 60, sign).is_err());
+        assert!(e.scope.message(action).starts_with("devkey.edge.asc.v1\n"));
+        let mut bad = e.clone();
+        bad.scope.resource = bad
+            .scope
+            .resource
+            .replace("org.example.DevKey", "org.example.Other");
+        bad.reported_code = None;
+        assert!(
+            manager
+                .phone(request(&mac, Some(&bad), action, t, sign)?, t)
+                .is_err()
+        );
+        bad.scope.resource.push_str("?debug");
+        assert!(request(&mac, Some(&bad), action, t, sign).is_err());
+    }
+    let packet = request(&mac, Some(e), action, t, sign)?;
     let proof = catalog::Proof {
         claim: catalog::Claim::from_scope(&e.scope).unwrap(),
         signature: packet.signature.clone(),
@@ -2666,7 +2711,14 @@ fn phone_catalog_mac_approval_and_optional_worker() -> Result<()> {
         };
         assert!(std::path::Path::new(&dir).is_absolute());
         let mut child = Command::new("node")
-            .args(["check-phone.cjs", "--fixture"])
+            .args([
+                if apple {
+                    "check-asc-phone.cjs"
+                } else {
+                    "check-phone.cjs"
+                },
+                "--fixture",
+            ])
             .current_dir(dir)
             .stdin(Stdio::piped())
             .spawn()?;

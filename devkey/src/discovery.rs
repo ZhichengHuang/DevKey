@@ -31,6 +31,10 @@ impl Target {
     fn describe(&self, preview: bool, task: Option<&Grant>, at: u64) -> Value {
         let (request, description) = match self.operation {
             "service.restart" => ("mac_request", "Restart the configured test service"),
+            models::ASC_OPERATION => (
+                "asc_request",
+                "Verify one registered App Store Connect app and bundle ID",
+            ),
             models::OPERATION => (
                 "provider_request_models",
                 "Read model IDs from one provider",
@@ -42,6 +46,10 @@ impl Target {
             Some("simulation") => (
                 "green",
                 "Simulated changes do not establish actual system behavior.",
+            ),
+            Some("phoneAppIdentity") => (
+                "yellow",
+                "The gateway receives the signed request proof and checks this app identity with Apple.",
             ),
             Some("phoneGatewayRead") => (
                 "yellow",
@@ -66,7 +74,7 @@ impl Target {
         json!({
             "name":self.name(), "operation":self.operation, "provider":self.provider,
             "resource":self.resource, "requestTool":request, "description":description,
-            "mode":if self.operation==models::OPERATION {"once"}else{"task"},
+            "mode":if matches!(self.operation,models::OPERATION|models::ASC_OPERATION) {"once"}else{"task"},
             "tier":tier, "worst":worst,"effect":policy["effect"],"policy":policy,
             "held":false, "temporaryUses":uses,
         })
@@ -133,6 +141,13 @@ impl<H: Handler> Manager<H> {
     fn targets(&self) -> Vec<Target> {
         let network = self.network.as_ref().map_or(&[][..], |n| n.targets());
         let mut targets = local_targets(&self.config, network);
+        if let Ok(resource) = self.asc_resource() {
+            targets.push(Target {
+                operation: models::ASC_OPERATION,
+                resource,
+                provider: None,
+            });
+        }
         for (provider, resource) in self.catalog_targets() {
             targets.push(Target {
                 operation: models::OPERATION,
@@ -155,6 +170,7 @@ impl<H: Handler> Manager<H> {
             .context("unknown capability")?;
         match target.operation {
             "service.restart" => Ok(("mac_request", json!({"reason":why}))),
+            models::ASC_OPERATION => Ok(("asc_request", json!({"reason":why}))),
             models::OPERATION => Ok((
                 "provider_request_models",
                 json!({"provider":target.provider,"reason":why}),
@@ -395,7 +411,13 @@ impl<H: Handler> Manager<H> {
                 "invalid step"
             );
             let g = task
-                .filter(|g| g.scope.id == step["id"] && g.scope.operation != models::OPERATION)
+                .filter(|g| {
+                    g.scope.id == step["id"]
+                        && !matches!(
+                            g.scope.operation.as_str(),
+                            models::OPERATION | models::ASC_OPERATION
+                        )
+                })
                 .context("unknown mac_perform task")?;
             let receipt = g.calls.get(call);
             // No device reads or implicit state changes. This count is a

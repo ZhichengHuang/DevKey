@@ -281,8 +281,7 @@ impl Entry {
 
     fn valid_deadline(&self, at: u64) -> bool {
         let s = &self.scope;
-        let maximum = if s.operation == catalog::OPERATION && catalog::cloud(&s.resource).is_some()
-        {
+        let maximum = if catalog::cloud_action(&s.operation, &s.resource).is_some() {
             catalog::SECONDS
         } else {
             120
@@ -302,6 +301,7 @@ impl Entry {
                 self.network_rounds
                     && Network::parse(&self.scope.operation, &self.scope.resource).is_some()
             }
+            ("waiting", catalog::ASC_ACTION) => self.scope.operation == catalog::ASC_OPERATION,
             ("waiting", catalog::ACTION) => self.scope.operation == catalog::OPERATION,
             ("waiting", "issue" | "renewable") => {
                 self.scope.operation == grant::OPERATION
@@ -451,6 +451,7 @@ fn valid_scope(s: &Scope, mac: &str) -> bool {
             || (s.operation == grant::OPERATION
                 && (grant::parse(&s.resource).is_some()
                     || grant::parse_verification(&s.resource).is_some()))
+            || (s.operation == catalog::ASC_OPERATION && catalog::asc(&s.resource).is_some())
             || (s.operation == catalog::OPERATION && catalog::parse_any(&s.resource).is_some())
             || Network::parse(&s.operation, &s.resource).is_some())
         && s.valid_details()
@@ -506,7 +507,27 @@ async fn send(url: String, pin: &str, p: &Phone) -> Result<String> {
 fn describe(e: &Entry) -> String {
     let s = &e.scope;
     let gateway = s.operation == grant::OPERATION;
-    let label = if s.operation == catalog::OPERATION
+    let label = if s.operation == catalog::ASC_OPERATION {
+        let Some((app, env, host)) = catalog::asc(&s.resource) else {
+            return "无效的 Apple 应用".into();
+        };
+        let wrap = |v: &str| {
+            v.as_bytes()
+                .chunks(22)
+                .map(|s| std::str::from_utf8(s).expect("ASCII"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        format!(
+            "App Store Connect · 核对一次\n应用 ID {}\nBundle ID\n{}\n环境 {}\n网关 https://{}{}\nApple GET /v1/apps/{} · 只核对 bundleId\n网关将收到签名、绑定摘要、申请摘要、编号和期限。使用云端 Apple 密钥，不签名或发布应用。申请起 60 秒内有效，撤销无法收回已发出的查询。",
+            app.app_id,
+            wrap(&app.bundle_id),
+            wrap(env),
+            wrap(host),
+            catalog::ASC_PATH,
+            app.app_id
+        )
+    } else if s.operation == catalog::OPERATION
         && let Some((provider, env, host)) = catalog::cloud(&s.resource)
     {
         format!(
@@ -571,7 +592,12 @@ fn describe(e: &Entry) -> String {
     };
     let state = if e.state == "applied" {
         "网络测试中 · 可撤销".into()
-    } else if e.state == "active" && s.operation == catalog::OPERATION {
+    } else if e.state == "active"
+        && matches!(
+            s.operation.as_str(),
+            catalog::OPERATION | catalog::ASC_OPERATION
+        )
+    {
         if e.remaining == 0 {
             "正在读取 · 撤销后不再返回结果".into()
         } else {
@@ -1614,6 +1640,10 @@ fn screen(loaded: Result<Book>) -> impl IntoElement {
                 },
             ))
             .child(review::destination(rows, saved_site))
+            .child(when(
+                move || allowed(catalog::ASC_ACTION),
+                move || action("允许核对一次 Apple 应用",catalog::ASC_ACTION),
+            ))
             .child(when(
                 move || allowed(catalog::ACTION) && is_cloud(),
                 move || action("允许云端读取一次", catalog::ACTION),

@@ -62,10 +62,57 @@ pub(super) fn cloud(
     proof: Zeroizing<Vec<u8>>,
     #[cfg(test)] local: Option<std::net::SocketAddr>,
 ) -> Option<Vec<String>> {
+    let reply = post(
+        host,
+        wire::CLOUD_PATH,
+        proof,
+        #[cfg(test)]
+        local,
+    )?;
+    parse_reply(reply, None, Some(id))
+}
+
+pub(super) fn asc(
+    app: &wire::Asc,
+    host: &str,
+    id: &str,
+    proof: Zeroizing<Vec<u8>>,
+    #[cfg(test)] local: Option<std::net::SocketAddr>,
+) -> Option<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        request_id: String,
+        #[serde(rename = "appId")]
+        app_id: String,
+        #[serde(rename = "bundleId")]
+        bundle_id: String,
+    }
+    let reply = post(
+        host,
+        wire::ASC_PATH,
+        proof,
+        #[cfg(test)]
+        local,
+    )?;
+    let bytes = read_json(reply, 1024)?;
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return None;
+    }
+    let r: Reply = serde_json::from_slice(&bytes).ok()?;
+    (r.request_id == id && r.app_id == app.app_id && r.bundle_id == app.bundle_id).then_some(())
+}
+
+fn post(
+    host: &str,
+    suffix: &str,
+    proof: Zeroizing<Vec<u8>>,
+    #[cfg(test)] local: Option<std::net::SocketAddr>,
+) -> Option<ureq::http::Response<ureq::Body>> {
     if !devkey_protocol::grant::valid_host(host) {
         return None;
     }
-    let endpoint = format!("https://{host}{}", wire::CLOUD_PATH);
+    let endpoint = format!("https://{host}{}", suffix);
     let config = Agent::config_builder()
         .proxy(None)
         .https_only(true)
@@ -75,29 +122,26 @@ pub(super) fn cloud(
         .timeout_global(Some(Duration::from_secs(18)));
     #[cfg(test)]
     let (endpoint, config) = match local {
-        Some(a) if a.ip().is_loopback() => (
-            format!("http://{a}{}", wire::CLOUD_PATH),
-            config.https_only(false),
-        ),
+        Some(a) if a.ip().is_loopback() => {
+            (format!("http://{a}{}", suffix), config.https_only(false))
+        }
         Some(_) => return None,
         None => (endpoint, config),
     };
-    let reply = Agent::new_with_config(config.build())
+    Agent::new_with_config(config.build())
         .post(&endpoint)
         .header("content-type", "application/json")
         .header("accept", "application/json")
         .header("accept-encoding", "identity")
         .header("cache-control", "no-store")
         .send(proof.as_slice())
-        .ok()?;
-    parse_reply(reply, None, Some(id))
+        .ok()
 }
 
-fn parse_reply(
+fn read_json(
     mut reply: ureq::http::Response<ureq::Body>,
-    key: Option<&str>,
-    expected: Option<&str>,
-) -> Option<Vec<String>> {
+    limit: u64,
+) -> Option<Zeroizing<Vec<u8>>> {
     if reply.status() != 200
         || reply.headers().contains_key("content-encoding")
         || !reply
@@ -116,10 +160,19 @@ fn parse_reply(
         reply
             .body_mut()
             .with_config()
-            .limit(512 * 1024)
+            .limit(limit)
             .read_to_vec()
             .ok()?,
     );
+    Some(body)
+}
+
+fn parse_reply(
+    reply: ureq::http::Response<ureq::Body>,
+    key: Option<&str>,
+    expected: Option<&str>,
+) -> Option<Vec<String>> {
+    let body = read_json(reply, 512 * 1024)?;
     let page: Page = serde_json::from_slice(&body).ok()?;
     if page.data.len() > 512 || (expected.is_some() && page.request_id.as_deref() != expected) {
         return None;

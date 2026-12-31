@@ -99,7 +99,14 @@ fn state(entry: &Entry) -> Option<State> {
         ("expired", 0) => State::Expired,
         ("denied", 0) => State::Denied,
         ("revoked", 0) => State::Revoked,
-        ("active", 0) if scope.operation == catalog::OPERATION => State::Reserved,
+        ("active", 0)
+            if matches!(
+                scope.operation.as_str(),
+                catalog::OPERATION | catalog::ASC_OPERATION
+            ) =>
+        {
+            State::Reserved
+        }
         ("active", n) if n > 0 && n <= limit => State::Active,
         ("applied", n) if network && n < limit => State::Applied,
         ("spent", 0) => State::Spent,

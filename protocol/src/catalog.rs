@@ -91,13 +91,10 @@ pub struct Claim {
 
 impl Claim {
     pub fn from_scope(s: &super::Scope) -> Option<Self> {
-        if s.operation != OPERATION {
-            return None;
-        }
-        cloud(&s.resource)?;
+        let action = cloud_action(&s.operation, &s.resource)?;
         Some(Self {
             binding: binding(&s.mac, s.uid, &s.project),
-            digest: format!("{:x}", Sha256::digest(s.local_message(ACTION))),
+            digest: format!("{:x}", Sha256::digest(s.local_message(action))),
             id: s.id.clone(),
             deadline: s.deadline,
         })
@@ -114,8 +111,13 @@ impl Claim {
             })
     }
     pub fn message(&self, resource: &str) -> String {
+        let authority = if resource.starts_with("asc-v1|") {
+            "asc"
+        } else {
+            "models"
+        };
         format!(
-            "devkey.edge.models.v1\n{}\n{}\n{}\n{}\n{}",
+            "devkey.edge.{authority}.v1\n{}\n{}\n{}\n{}\n{}",
             self.binding, self.digest, self.id, self.deadline, resource
         )
     }
@@ -126,4 +128,76 @@ impl Claim {
 pub struct Proof {
     pub claim: Claim,
     pub signature: String,
+}
+
+/// One phone-approved App Store Connect identity lookup. This authority
+/// cannot be consumed by the model catalog or by the sk1 gateway.
+pub const ASC_OPERATION: &str = "gateway.asc";
+pub const ASC_ACTION: &str = "asc-check";
+pub const ASC_PATH: &str = "/v1/phone-asc";
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Asc {
+    pub app_id: String,
+    pub bundle_id: String,
+}
+
+impl Asc {
+    pub fn valid(&self) -> bool {
+        (1..=19).contains(&self.app_id.len())
+            && !self.app_id.starts_with('0')
+            && self.app_id.bytes().all(|b| b.is_ascii_digit())
+            && self.bundle_id.len() <= 255
+            && self.bundle_id.contains('.')
+            && self
+                .bundle_id
+                .split('.')
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    }
+    pub fn endpoint(&self) -> String {
+        format!(
+            "https://api.appstoreconnect.apple.com/v1/apps/{}?fields%5Bapps%5D=bundleId",
+            self.app_id
+        )
+    }
+    pub fn resource(&self, env: &str, host: &str) -> Option<String> {
+        (self.valid()
+            && super::grant::name(env)
+            && super::grant::valid_host(host)
+            && host
+                .rsplit('.')
+                .next()?
+                .bytes()
+                .all(|b| b.is_ascii_lowercase()))
+        .then(|| {
+            format!(
+                "asc-v1|{env}|{host}|{}|{}|POST|{ASC_PATH}|GET|{}|{SECONDS}s",
+                self.app_id,
+                self.bundle_id,
+                self.endpoint()
+            )
+        })
+    }
+}
+
+pub fn asc(resource: &str) -> Option<(Asc, &str, &str)> {
+    let mut parts = resource.split('|');
+    if parts.next()? != "asc-v1" {
+        return None;
+    }
+    let (env, host) = (parts.next()?, parts.next()?);
+    let app = Asc {
+        app_id: parts.next()?.into(),
+        bundle_id: parts.next()?.into(),
+    };
+    (app.resource(env, host)? == resource).then_some((app, env, host))
+}
+
+pub fn cloud_action(operation: &str, resource: &str) -> Option<&'static str> {
+    match operation {
+        ASC_OPERATION => asc(resource).map(|_| ASC_ACTION),
+        OPERATION => cloud(resource).map(|_| ACTION),
+        _ => None,
+    }
 }

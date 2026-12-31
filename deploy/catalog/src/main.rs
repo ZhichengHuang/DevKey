@@ -1,7 +1,7 @@
 //! Generate a single reviewed D1 statement. No network, subprocess or database.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use devkey_protocol::{
-    catalog::{Provider, cloud_resource},
+    catalog::{Asc, Provider, cloud_resource},
     phone_keys,
 };
 use serde::Deserialize;
@@ -34,16 +34,26 @@ fn canonical_point(key: &str) -> bool {
 // Two independent inputs: one JSON line from the Mac, then the public pair
 // from the phone. Never accept an approval key taken only from the JSON.
 fn statement(args: &[String], data: &[u8]) -> Option<String> {
-    let [
-        operation,
-        host,
-        environment,
-        provider,
-        expected_binding,
-        expected_phone,
-    ] = args
-    else {
+    let [operation, host, environment, provider, rest @ ..] = args else {
         return None;
+    };
+    let (resource, expected_binding, expected_phone) = match (provider.as_str(), rest) {
+        ("asc", [app_id, bundle_id, binding, phone]) => {
+            let app = Asc {
+                app_id: app_id.clone(),
+                bundle_id: bundle_id.clone(),
+            };
+            (app.resource(environment, host)?, binding, phone)
+        }
+        ("openai" | "anthropic", [binding, phone]) => {
+            let p = if provider == "openai" {
+                Provider::Openai
+            } else {
+                Provider::Anthropic
+            };
+            (cloud_resource(environment, p, host)?, binding, phone)
+        }
+        _ => return None,
     };
     if data.len() > LIMIT {
         return None;
@@ -51,12 +61,6 @@ fn statement(args: &[String], data: &[u8]) -> Option<String> {
     let mut lines = std::str::from_utf8(data).ok()?.lines();
     let registration: Registration = serde_json::from_str(lines.next()?).ok()?;
     let (reader, approver) = lines.next()?.split_once('.')?;
-    let target = match provider.as_str() {
-        "openai" => Provider::Openai,
-        "anthropic" => Provider::Anthropic,
-        _ => return None,
-    };
-    let resource = cloud_resource(environment, target, host)?;
     let binding = &registration.binding;
     if lines.next().is_some()
         || binding != expected_binding
@@ -98,7 +102,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let mut data = Vec::new();
-    if args.len() == 6
+    if matches!(args.len(), 6 | 8)
         && io::stdin()
             .take((LIMIT + 1) as u64)
             .read_to_end(&mut data)
@@ -109,7 +113,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     eprintln!(
-        "Refused. Usage: devkey-catalog stage|enable|retire HOST ENV PROVIDER BINDING PHONE_ID\nstdin: one catalog-binding JSON line then the independent public READER.APPROVER line."
+        "Refused. Usage: devkey-catalog stage|enable|retire HOST ENV (openai|anthropic|asc APP_ID BUNDLE_ID) BINDING PHONE_ID\nstdin: one catalog-binding JSON line then the independent public READER.APPROVER line."
     );
     ExitCode::FAILURE
 }

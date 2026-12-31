@@ -116,6 +116,7 @@ impl Last {
             "issue" => "签发测试令牌",
             "renewable" => "允许续期",
             catalog::ACTION => "允许读取模型列表",
+            catalog::ASC_ACTION => "允许核对 Apple 应用",
             _ => anyhow::bail!("unexpected action"),
         })
     }

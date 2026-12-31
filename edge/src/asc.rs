@@ -2,6 +2,7 @@
 //! request selects an Apple account, host, key, path, field or bundle ID.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use devkey_gateway::{Error, Pool, Request, RequestGateway};
+use devkey_protocol::catalog::Asc;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -9,8 +10,7 @@ pub struct App {
     audience: String,
     path: String,
     environment: String,
-    id: String,
-    bundle: String,
+    target: Asc,
     policy: RequestGateway,
 }
 
@@ -22,20 +22,17 @@ impl App {
         bundle: &str,
         issuer: &str,
     ) -> Option<Self> {
+        let target = Asc {
+            app_id: id.into(),
+            bundle_id: bundle.into(),
+        };
         if !super::valid_host(host)
             || !host
                 .rsplit('.')
                 .next()?
                 .bytes()
                 .all(|b| b.is_ascii_lowercase())
-            || !(1..=19).contains(&id.len())
-            || id.starts_with('0')
-            || !id.bytes().all(|b| b.is_ascii_digit())
-            || bundle.len() > 255
-            || !bundle.contains('.')
-            || !bundle
-                .split('.')
-                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            || !target.valid()
         {
             return None;
         }
@@ -51,8 +48,7 @@ impl App {
             policy: RequestGateway::from_policy(&serde_json::to_vec(&policy).ok()?).ok()?,
             path,
             audience,
-            id: id.into(),
-            bundle: bundle.into(),
+            target,
             environment: environment.into(),
         })
     }
@@ -60,10 +56,7 @@ impl App {
         &self.audience
     }
     pub fn endpoint(&self) -> String {
-        format!(
-            "https://api.appstoreconnect.apple.com{}?fields%5Bapps%5D=bundleId",
-            self.path
-        )
+        self.target.endpoint()
     }
 
     /// Extra shape checks on an already signature-verified payload. A local
@@ -123,40 +116,44 @@ impl App {
     // Project only the two operator-configured identifiers. Never copy an
     // Apple response, relationship, diagnostic or URL into the result.
     pub fn report(&self) -> serde_json::Value {
-        json!({"data":{"type":"apps","id":self.id,"attributes":{"bundleId":self.bundle}}})
+        json!({"data":{"type":"apps","id":self.target.app_id,"attributes":{"bundleId":self.target.bundle_id}}})
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn matches(&self, bytes: &[u8]) -> bool {
-        #[derive(Deserialize)]
-        struct Resource {
-            data: Data,
-        }
-        #[derive(Deserialize)]
-        struct Data {
-            r#type: String,
-            id: String,
-            attributes: Attributes,
-        }
-        #[derive(Deserialize)]
-        struct Attributes {
-            #[serde(rename = "bundleId")]
-            bundle: String,
-        }
-        // Struct deserializers can accept arrays, so also require object
-        // shapes at every level and a successful JSON:API document.
-        let Ok(root) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-            return false;
-        };
-        if !root["data"]["attributes"].is_object() || root.get("errors").is_some() {
-            return false;
-        }
-        serde_json::from_slice::<Resource>(bytes).is_ok_and(|r| {
-            r.data.r#type == "apps"
-                && r.data.id == self.id
-                && r.data.attributes.bundle == self.bundle
-        })
+    pub(crate) fn target(&self) -> &Asc {
+        &self.target
     }
+}
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn matches(target: &Asc, bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Resource {
+        data: Data,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        r#type: String,
+        id: String,
+        attributes: Attributes,
+    }
+    #[derive(Deserialize)]
+    struct Attributes {
+        #[serde(rename = "bundleId")]
+        bundle: String,
+    }
+    // Struct deserializers can accept arrays, so also require object
+    // shapes at every level and a successful JSON:API document.
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    if !root["data"]["attributes"].is_object() || root.get("errors").is_some() {
+        return false;
+    }
+    serde_json::from_slice::<Resource>(bytes).is_ok_and(|r| {
+        r.data.r#type == "apps"
+            && r.data.id == target.app_id
+            && r.data.attributes.bundle == target.bundle_id
+    })
 }
 
 #[cfg(test)]

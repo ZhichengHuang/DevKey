@@ -21,6 +21,8 @@ def verify_plan(helper, home, registration, keys, phone_id, provider):
         target = json.loads(registration)
         binding = target["binding"]
         args = [target["host"], "demo", provider, binding, phone_id]
+        if provider == "asc":
+            args[3:3] = ["1234567890", "org.example.DevKey"]
         payload = registration + keys.encode() + b"\n"
 
         def plan(action, params=args, raw=payload, ok=True):
@@ -34,7 +36,10 @@ def verify_plan(helper, home, registration, keys, phone_id, provider):
             for secret in [binding, phone_id, target["approver"], "CANARY"]:
                 assert secret.encode() not in result.stderr
 
-        for index, bad in enumerate(["other.example.com", "prod", "unknown", "0" * 64, "wrong"]):
+        edits = ["other.example.com", "prod", "unknown", "0" * 64, "wrong"]
+        if provider == "asc":
+            edits[3:3] = ["1234567891", "org.example.Other"]
+        for index, bad in enumerate(edits):
             edited = args.copy()
             edited[index] = bad
             plan("enable", edited, ok=False)
@@ -42,7 +47,7 @@ def verify_plan(helper, home, registration, keys, phone_id, provider):
                     registration + ".".join(reversed(keys.split("."))).encode(),
                     payload.replace(b'{"', b'{"extra":"CANARY","', 1),
                     payload.replace(b'{"', b'{"approver":"CANARY","', 1),
-                    payload.replace(b"/v1/models", b"/v1/other"),
+                    payload.replace(b"/v1/apps" if provider == "asc" else b"/v1/models", b"/v1/other"),
                     payload.replace(binding.encode(), b"' OR 1=1 --")]:
             plan("stage", raw=raw, ok=False)
         plan("execute", ok=False)
@@ -103,11 +108,23 @@ def check(helper, home):
             "host": host, "binding": binding, "approver": base64.b64encode(approver).decode(),
             "resource": f"cloud-v1|demo|{provider}|{host}|POST|/v1/phone-models|GET|https://api.{provider}.com/v1/models|60s"
         }
+    app = dict(appId="1234567890", bundleId="org.example.DevKey")
+    asc = dict(policy, providers=[], asc=app, phoneGateway="asc-phone.example.com")
+    for changes in [dict(asc=None), dict(asc=dict(app, appId="0")), dict(asc=dict(app, bundleId="a.*")),
+                    dict(asc=dict(app, path="/v1/users")), dict(providers=["openai"]), dict(phoneGateway=None)]:
+        write(path, dict(asc, **changes))
+        run("catalog-binding", ok=False)
+    write(path, asc)
+    registration = run("catalog-binding")
+    verify_plan(helper, home, registration, keys, fingerprint(reader, approver), "asc")
     # Exercise the actual service socket and bound MCP without a signing
     # key, provider credential or any approved outbound call.
     last_pin = None
-    for target in [host, "other.example.com"]:
-        write(path, dict(policy, phoneGateway=target))
+    for current in [policy, dict(policy, phoneGateway="other.example.com"), asc,
+                    dict(asc, asc=dict(app, bundleId="org.example.Other")),
+                    dict(asc, asc=dict(app, appId="1234567891"))]:
+        is_asc = "asc" in current
+        write(path, current)
         registration = json.loads(run("catalog-binding"))
         env = {"HOME": str(home)}
         daemon = subprocess.Popen([helper, "serve"], cwd=home, env=env, stdin=subprocess.DEVNULL,
@@ -144,8 +161,13 @@ def check(helper, home):
                     return json.loads(result["content"][0]["text"])
 
                 items = call(1, "list_capabilities")["capabilities"]
-                model, = [item for item in items if item["name"] == "gateway.models.openai"]
-                assert model["effect"] == "phoneGatewayRead"
+                name = "gateway.asc" if is_asc else "gateway.models.openai"
+                model, = [item for item in items if item["name"] == name]
+                assert model["effect"] == ("phoneAppIdentity" if is_asc else "phoneGatewayRead")
+                if is_asc:
+                    call(21, "asc_request", False, reason="do not select", appId="999")
+                else:
+                    call(21, "asc_request", False, reason="not enrolled")
                 assert model["policy"]["deadlineFromRequestSeconds"] == 60
                 assert model["resource"] == registration["resource"]
                 call(2, "provider_request_models", False, provider="anthropic", reason="different provider")
@@ -153,6 +175,7 @@ def check(helper, home):
                 assert task["resource"] == registration["resource"] and task["state"] == "pending"
                 assert 0 < task["decisionDeadline"] - int(time.time()) <= 60
                 call(4, "provider_read_models", False, id=task["requestId"])
+                call(41, "asc_check", False, id=task["requestId"])
                 call(5, "mac_finish")
             finally:
                 peer.stdin.close()
@@ -187,4 +210,4 @@ if __name__ == "__main__":
         check((Path(os.environ["CARGO_TARGET_DIR"]) / "debug/devkey").resolve(), Path(directory))
     print("Verified offline phone catalog enrollment for two providers and refused invalid or revoked bindings.")
     print("Verified bound MCP gateway discovery, pending read refusal and stale domain rejection.")
-    print("Verified two SQLite enrollment lifecycles, 28 rejected plans and stale activation refusal.")
+    print("Verified three SQLite enrollment lifecycles including ASC, rejected plans and stale activation refusal.")

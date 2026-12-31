@@ -53,13 +53,14 @@ impl Scope {
             grant::OPERATION => grant::parse(&self.resource)
                 .or_else(|| grant::parse_verification(&self.resource))
                 .map(|(env, _, _)| env),
+            catalog::ASC_OPERATION => catalog::asc(&self.resource).map(|(_, env, _)| env),
             catalog::OPERATION => catalog::parse_any(&self.resource).map(|(_, env)| env),
             _ => None,
         }
     }
 
     pub fn message(&self, decision: &str) -> String {
-        if decision == catalog::ACTION
+        if catalog::cloud_action(&self.operation, &self.resource) == Some(decision)
             && let Some(claim) = catalog::Claim::from_scope(self)
         {
             return claim.message(&self.resource);

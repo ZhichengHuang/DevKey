@@ -2,7 +2,7 @@
 //! checks current enrollment and burns the request ID before provider I/O.
 use super::*;
 use crate::phone::{resource, valid};
-use devkey_protocol::catalog::{CLOUD_PATH, Proof};
+use devkey_protocol::catalog::{ASC_PATH, Asc, CLOUD_PATH, Proof};
 
 fn now() -> u64 {
     Date::now().as_millis() / 1000
@@ -15,17 +15,41 @@ async fn enrolled(db: &D1Database, proof: &Proof, target: &str) -> Result<Option
         .await
 }
 
-pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
-    let provider = match env.var("PROVIDER")?.to_string().as_str() {
-        "openai" => Provider::Openai,
-        "anthropic" => Provider::Anthropic,
-        _ => return failure(503),
-    };
+enum Read {
+    Models(Provider),
+    App(Asc),
+}
+
+pub(super) async fn serve(mut req: Request, env: &Env, apple: bool) -> Result<Response> {
     let host = env.var("GATEWAY_HOST")?.to_string();
-    let Some(target) = resource(&env.var("ENVIRONMENT")?.to_string(), provider, &host) else {
-        return failure(503);
+    let environment = env.var("ENVIRONMENT")?.to_string();
+    let (read, target, suffix, limiter, bucket) = if apple {
+        let app = Asc {
+            app_id: env.var("ASC_APP_ID")?.to_string(),
+            bundle_id: env.var("ASC_BUNDLE_ID")?.to_string(),
+        };
+        let Some(target) = app.resource(&environment, &host) else {
+            return failure(503);
+        };
+        (Read::App(app), target, ASC_PATH, "ASC_LIMIT", "app")
+    } else {
+        let provider = match env.var("PROVIDER")?.to_string().as_str() {
+            "openai" => Provider::Openai,
+            "anthropic" => Provider::Anthropic,
+            _ => return failure(503),
+        };
+        let Some(target) = resource(&environment, provider, &host) else {
+            return failure(503);
+        };
+        (
+            Read::Models(provider),
+            target,
+            CLOUD_PATH,
+            "CATALOG_LIMIT",
+            "catalog",
+        )
     };
-    let path = format!("https://{host}{CLOUD_PATH}");
+    let path = format!("https://{host}{suffix}");
     if req.method() != Method::Post || req.url()?.as_str() != path {
         return Response::error("not found", 404);
     }
@@ -92,8 +116,8 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
         return failure(403);
     }
     if !env
-        .rate_limiter("CATALOG_LIMIT")?
-        .limit("catalog".into())
+        .rate_limiter(limiter)?
+        .limit(bucket.into())
         .await?
         .success
     {
@@ -123,14 +147,22 @@ pub(super) async fn serve(mut req: Request, env: &Env) -> Result<Response> {
     {
         return failure(403);
     }
-    let page = match read_page(provider, env).await? {
-        Ok(page) => page,
-        Err(error) => return Ok(error),
+    let reply = match read {
+        Read::Models(provider) => match read_page(provider, env).await? {
+            Ok(page) => serde_json::json!({"request_id":claim.id,"data":page.data}),
+            Err(error) => return Ok(error),
+        },
+        Read::App(app) => {
+            if let Err(error) = super::asc::apple(env, &app, dispatch).await? {
+                return Ok(error);
+            }
+            serde_json::json!({"request_id":claim.id,"appId":app.app_id,"bundleId":app.bundle_id})
+        }
     };
     let current = enrolled(&db, &proof, &target).await?;
     let end = now();
     if current.as_deref() != Some(key.as_str()) || end < dispatch || !claim.valid_at(end) {
         return failure(403);
     }
-    Response::from_json(&serde_json::json!({"request_id":claim.id,"data":page.data}))
+    Response::from_json(&reply)
 }

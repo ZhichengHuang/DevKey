@@ -61,7 +61,7 @@ impl Site {
         }
         let preview = match s.operation.as_str() {
             "service.restart" => s.resource == "preview",
-            grant::OPERATION | catalog::OPERATION => true,
+            grant::OPERATION | catalog::OPERATION | catalog::ASC_OPERATION => true,
             _ => match Network::parse(&s.operation, &s.resource) {
                 Some((_, preview)) => preview,
                 None => return false,

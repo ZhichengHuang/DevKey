@@ -130,6 +130,7 @@ async fn two_real_http_exchanges_one_per_approval_strip_untrusted_data() {
             let m = m.clone();
             async move {
                 execute(
+                    wire::OPERATION,
                     &m,
                     &session,
                     &args,
@@ -244,7 +245,15 @@ async fn revoke_while_keychain_or_http_is_blocked() {
             let m = m.clone();
             let args = json!({"id":s.id});
             tokio::spawn(async move {
-                execute(&m, "agent", &args, transport, SLOTS.try_acquire().unwrap()).await
+                execute(
+                    wire::OPERATION,
+                    &m,
+                    "agent",
+                    &args,
+                    transport,
+                    SLOTS.try_acquire().unwrap(),
+                )
+                .await
             })
         };
         transport.phase.notified().await;
@@ -346,14 +355,23 @@ fn phone_gateway_cannot_downgrade_or_extend_a_read() {
             m.phone(sign(&s, "revoke"), t + 56).unwrap();
         }
         assert!(
-            m.reserve_catalog(&s.session, &s.id, t + if revoke { 57 } else { 60 })
-                .is_err()
+            m.reserve_catalog(
+                &s.session,
+                &s.id,
+                t + if revoke { 57 } else { 60 },
+                wire::OPERATION
+            )
+            .is_err()
         );
         assert!(m.grants[&s.id].cloud_signature.is_none());
     }
 }
 struct Gateway(SocketAddr);
 impl Transport for Gateway {
+    fn asc(&self, app: &wire::Asc, host: &str, id: &str, proof: Zeroizing<Vec<u8>>) -> Option<()> {
+        assert_eq!(host, "asc.example.com");
+        http::asc(app, host, id, proof, Some(self.0))
+    }
     fn credential(&self, _: &str) -> Option<Zeroizing<Vec<u8>>> {
         panic!("no Keychain fallback")
     }
@@ -386,6 +404,7 @@ async fn cloud_posts_only_one_signature_and_rejects_swapped_responses() {
             let args = json!({"id":s.id});
             async move {
                 execute(
+                    wire::OPERATION,
                     &state,
                     &session,
                     &args,
@@ -415,5 +434,143 @@ async fn cloud_posts_only_one_signature_and_rejects_swapped_responses() {
         assert_eq!(proof.claim.binding, registration["binding"]);
         assert_eq!(proof.claim.message(&s.resource), s.message("models"));
         assert!(state.lock().await.grants[&s.id].cloud_signature.is_none());
+    }
+}
+
+fn asc_pending(t: u64) -> (Manager<Audit>, Scope) {
+    let policy: Policy = serde_json::from_value(json!({
+        "allowExternalRead":true,"providers":[],"phoneGateway":"asc.example.com",
+        "environment":"demo","asc":{"appId":"123","bundleId":"org.example.App"}
+    }))
+    .unwrap();
+    assert!(policy.model_account("demo", Provider::Openai).is_err());
+    let mut m = service().with_catalog(policy).unwrap();
+    let proposal = m
+        .local(
+            "agent",
+            "asc_request",
+            json!({"reason":"private reason"}),
+            t,
+        )
+        .unwrap();
+    let s: Scope = serde_json::from_value(proposal["scope"].clone()).unwrap();
+    assert_eq!(s.deadline, t + 60);
+    assert!(wire::parse_any(&s.resource).is_none());
+    (m, s)
+}
+
+#[test]
+fn apple_decision_is_bound_to_the_exact_operation_app_and_environment() {
+    for end in ["deny", "revoke", "pause", "expiry"] {
+        let t = now();
+        let (mut m, s) = asc_pending(t);
+        for action in [wire::ACTION, "once", "session", "issue"] {
+            assert!(m.phone(sign(&s, action), t).is_err());
+        }
+        let mut changed = s.clone();
+        changed.resource = changed
+            .resource
+            .replace("org.example.App", "org.example.Other");
+        assert!(m.phone(sign(&changed, wire::ASC_ACTION), t).is_err());
+        if end == "deny" {
+            m.phone(sign(&s, "deny"), t).unwrap();
+        } else {
+            m.phone(sign(&s, wire::ASC_ACTION), t + 56).unwrap();
+            match end {
+                "revoke" => {
+                    m.phone(sign(&s, "revoke"), t + 57).unwrap();
+                }
+                "pause" => {
+                    m.pause_environment("demo", t + 57).unwrap();
+                    assert!(m.asc_resource().is_err());
+                }
+                _ => {}
+            }
+        }
+        let at = if end == "expiry" { t + 60 } else { t + 58 };
+        assert!(
+            m.reserve_catalog("agent", &s.id, at, wire::ASC_OPERATION)
+                .is_err()
+        );
+        assert!(m.grants[&s.id].cloud_signature.is_none());
+    }
+}
+
+#[tokio::test]
+async fn apple_read_never_uses_model_keys_and_rejects_unexpected_or_replayed_results() {
+    for variant in [
+        "ok",
+        "other",
+        "bundle",
+        "extra",
+        "wrong-id",
+        "duplicate",
+        "array",
+        "redirect",
+    ] {
+        let t = now();
+        let (mut m, s) = asc_pending(t);
+        let packet = sign(&s, wire::ASC_ACTION);
+        let signature = packet.signature.clone();
+        m.phone(packet, t).unwrap();
+        assert!(!m.snapshot().to_string().contains(&signature));
+        assert!(
+            m.reserve_catalog("agent", &s.id, t, wire::OPERATION)
+                .is_err()
+        );
+        assert!(
+            m.reserve_catalog("other", &s.id, t, wire::ASC_OPERATION)
+                .is_err()
+        );
+        let state = Arc::new(Mutex::new(m));
+        let mut reply = json!({"request_id":s.id,"appId":"123","bundleId":"org.example.App"});
+        match variant {
+            "other" => reply["appId"] = json!("456"),
+            "bundle" => reply["bundleId"] = json!("org.other.App"),
+            "extra" => reply["leak"] = json!(KEY),
+            "wrong-id" => reply["request_id"] = json!(random()),
+            "array" => reply = json!([s.id, "123", "org.example.App"]),
+            _ => {}
+        }
+        let mut body = reply.to_string();
+        if variant == "duplicate" {
+            body = body.replacen('{', "{\"appId\":\"123\",", 1);
+        }
+        let (addr, server) = endpoint(
+            if variant == "redirect" { 302 } else { 200 },
+            "Content-Type: application/json",
+            &body,
+        );
+        let args = json!({"id":s.id});
+        let run = || {
+            execute(
+                wire::ASC_OPERATION,
+                &state,
+                "agent",
+                &args,
+                Arc::new(Gateway(addr)),
+                SLOTS.try_acquire().unwrap(),
+            )
+        };
+        let result = run().await;
+        if variant == "ok" {
+            assert_eq!(
+                result.unwrap(),
+                json!({"appId":"123","bundleId":"org.example.App","external":true,"state":"spent"})
+            );
+        } else {
+            assert!(result.is_err());
+        }
+        assert!(run().await.is_err());
+        let raw = server.join().unwrap();
+        assert!(raw.starts_with("POST /v1/phone-asc HTTP/1.1"));
+        assert!(!raw.contains("private reason") && !raw.to_lowercase().contains("authorization:"));
+        let proof: wire::Proof =
+            serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(proof.signature, signature);
+        assert_eq!(
+            proof.claim.message(&s.resource),
+            s.message(wire::ASC_ACTION)
+        );
     }
 }

@@ -757,9 +757,9 @@ impl<H: Handler> Manager<H> {
         g.revoked_by_phone = p.action == "revoke";
         g.remaining = uses;
         g.until = at + lifetime;
-        if g.scope.operation == models::OPERATION && models::cloud(&g.scope.resource).is_some() {
+        if let Some(action) = models::cloud_action(&g.scope.operation, &g.scope.resource) {
             g.until = g.until.min(g.scope.deadline);
-            g.cloud_signature = (status == "active" && p.action == models::ACTION)
+            g.cloud_signature = (status == "active" && p.action == action)
                 .then(|| zeroize::Zeroizing::new(p.signature.clone()));
         }
         self.recent.remember(&p, at, None, Some(g));
@@ -832,7 +832,7 @@ impl<H: Handler> Manager<H> {
         }
         let id = random();
         let deadline = at
-            + if operation == models::OPERATION && models::cloud(&resource).is_some() {
+            + if models::cloud_action(operation, &resource).is_some() {
                 models::SECONDS
             } else {
                 DECISION_SECONDS
@@ -1167,6 +1167,7 @@ impl<H: Handler> Manager<H> {
             "mac_request"
                 | "mac_request_network"
                 | "provider_request_models"
+                | "asc_request"
                 | "request_capability"
         ) && let Some(presented) = args
             .as_object_mut()
@@ -1206,7 +1207,7 @@ impl<H: Handler> Manager<H> {
             "mac_list_operations" | "mac_current_task" | "mac_finish" => &[],
             "request_capability" => &["capability", "why"],
             "add_reason" => &["ticket", "why"],
-            "mac_request" => &["reason"],
+            "mac_request" | "asc_request" => &["reason"],
             "provider_request_models" => &["provider", "reason"],
             "mac_request_network" => &["operation", "reason"],
             "mac_status" => &["id"],
@@ -1245,6 +1246,19 @@ impl<H: Handler> Manager<H> {
                 self.finish(session);
                 ensure!(!self.recovery_required(), "network recovery required");
                 return Ok(json!({"finished":true}));
+            }
+            "asc_request" => {
+                return self.propose(
+                    session,
+                    Proposal {
+                        operation: models::ASC_OPERATION,
+                        resource: self.asc_resource()?,
+                        reason: args["reason"].as_str().unwrap(),
+                        network_target: None,
+                        details,
+                    },
+                    at,
+                );
             }
             "provider_request_models" => {
                 let provider = serde_json::from_value(args["provider"].clone())
@@ -1302,8 +1316,11 @@ impl<H: Handler> Manager<H> {
             return Ok(json!(g));
         }
         ensure!(
-            g.scope.operation != models::OPERATION,
-            "use provider_read_models"
+            !matches!(
+                g.scope.operation.as_str(),
+                models::OPERATION | models::ASC_OPERATION
+            ),
+            "use the approved external read tool"
         );
         let call = args["callId"].as_str().unwrap();
         ensure!(label(call), "invalid callId");

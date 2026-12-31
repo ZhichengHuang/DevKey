@@ -2,7 +2,7 @@
 
 开发预览。打包前可以检查 App Store Connect 中一个已知的 Apple 数字 App ID 是否与预期的 Bundle ID 一致。适合核对开发版和正式版是否指向各自的应用。不能检查本地签名身份、描述文件、TestFlight 构建或上架状态。
 
-每个独立 Worker 只接受一个环境和一个固定的 `GET /asc/v1/apps/{数字ID}` 地址。查询参数、其他应用、用户、邀请和写入请求均不可用。不接收上传、安装或发布任务。原版 ShipKey 的 [asc 配置](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/gateway/src/providers.ts#L80-L88)和 [JWT 签名实现](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/gateway/src/jwt.ts)用于对照。DevKey 以 Rust 实现了其中一个只读操作。
+每个独立 Worker 只接受一个环境和一个固定应用。可选[配对 iPhone 批准一次核对](#用配对-iphone-批准一次核对)或[管理员签发短期票据](#分开保管三类凭据)。前者仅接受 `POST /v1/phone-asc`，后者仅接受 `GET /asc/v1/apps/{数字ID}`。查询参数、其他应用、用户、邀请和写入请求均不可用。不接收上传、安装或发布任务。原版 ShipKey 的 [asc 配置](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/gateway/src/providers.ts#L80-L88)和 [JWT 签名实现](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/gateway/src/jwt.ts)用于对照。DevKey 以 Rust 实现了其中一个只读操作。
 
 ## 先做本地验证
 
@@ -21,7 +21,29 @@ node deploy/stream/check-asc.cjs "$EDGE_DIR"
 
 第一项在本地验证 56 次请求，包括个人与团队两种 API 密钥的 JWT、限流、拒绝其他路径、过期、查询期间撤销、重定向、错误或过大响应。第二项运行 Rust 签发工具、客户端和 Worker 的 10 组联调，检查 6 次模拟 Apple 请求。测试专用的回环适配器不在普通客户端中。另有 9 组使用固定版本 ShipKey 签名库的[兼容性测试](https://github.com/ZhichengHuang/DevKey/blob/main/checks/shipkey-asc.cjs)。签发规则、个人 API 密钥以及 Apple 服务端的 scope 接受情况均需独立验收。
 
+## 用配对 iPhone 批准一次核对
+
+这个模式只需已配对的普通用户版 Mac、iPhone 和专用 Worker。Mac 不读取 Apple 私钥或本地签名钥匙串。**锁屏时若 Mac 保持唤醒、服务仍运行且网络可用，可以尝试这项查询。** 查询成功不表示 Mac 已解锁、私钥可访问或构建可上传。真实锁屏行为需要单独验证。
+
+1. 在已验证的网关解包目录运行 `node check-asc-phone.cjs`。本地 60 次隔离请求覆盖两类临时 Apple 凭据、并发重放、错应用、期间撤销与失败后再次提交。再运行 `wrangler deploy --dry-run --config wrangler.asc-phone.example.toml`。这两步无需线上凭据。
+2. 在独立测试账号复制该模板到私有配置，替换域名、应用数字 ID、Bundle ID、环境、两个未使用的限流编号和新 D1 的名称及 ID。保持 disabled，在这个专用数据库执行一次 migrations/0001_phone.sql。核对两张空表。先离线检查，再部署关闭状态的 Worker，绑定专属域名。仅为这个实例配置下文说明的 ASC_PRIVATE_KEY Secret。无需签发种子、KV、模型密钥或账号服务。关闭缓存、公开预览、请求体及授权头日志。
+3. 在 Mac 核实配对，停止普通用户服务。请使用独立的开发预览环境。以下配置占用 `~/.devkey/model-catalog.json` 的外部读取位置，不能同时启用模型列表。原来有配置时先妥善备份，勿覆盖他人设置。保存为当前用户所有，权限 0600。替换为与网关完全相同的值。
+
+```json
+{"allowExternalRead":true,"providers":[],"phoneGateway":"asc-phone.example.com","environment":"demo","asc":{"appId":"1234567890","bundleId":"org.example.DevKey"}}
+```
+
+4. 在服务停用期间运行 `devkey catalog-binding`。核对 Mac、用户、项目、完整目标和 iPhone 的批准公钥。参照 [登记工具](https://github.com/ZhichengHuang/DevKey/blob/main/deploy/catalog/README.md) 从独立来源取得公钥和指纹，分别生成、检查并执行 stage 和 enable 两条语句。先核对新增行 enabled 为 0，再单独启用。每个绑定单独登记。
+5. 在核实过的专用实例设 `CATALOG_STATE = "asc-phone"` 并重新检查和部署。启动 Mac 预览服务和桥接。按当前配置重新生成 Codex 连接，旧连接配置不可沿用。先用 `devkey asc-check "打包前核实目标应用"` 请求一次并在手机拒绝，核对没有 Apple 请求。再申请，核实手机显示的 Mac、核对码、网关、环境、数字 ID 和 Bundle ID，选择「允许核对一次 Apple 应用」。从申请起共 60 秒。成功时只返回这两个配置值、external 和 spent 状态。失败或不确定时不要自动重试。
+6. Codex 可在同一条已绑定连接调用 `list_capabilities`，仅在出现 `gateway.asc` 时用 `asc_request` 提交 reason。展示完整申请编号、核对码和目标。用 `mac_wait_for_approval` 或 `mac_status` 观察。只有 active 时才用原 id 调用一次 `asc_check`，最后以该 id 调用 `mac_finish` 并核对清理结果。Agent 不能指定应用、域名或凭据。
+
+网关收到绑定摘要、申请摘要、编号、期限和签名。签名绑定完整目标和原 Mac 申请。网关验证已登记的手机公钥和摘要，无法独立确认本地进程、申请理由或 Face ID。保护传输和终端，泄漏的有效证明可能被抢先使用。D1 在上游调用前占用编号，即使失败也不会释放。返回前复核登记与时间。已经发送的查询无法收回。
+
+**暂停和卸载。** Mac 的撤销和暂停不会同步更新 D1。丢失手机时先在 D1 禁用该行，再撤销本机配对。永久退役使用 retire，保留已用编号和撤销记录。停止实例时关闭入口、改回 disabled、撤销专用 Apple 密钥并移除 Secret。停服后移除专用本机配置或恢复核实过的备份，重启并更新 Codex 绑定。升级和回滚均应保留同一 D1，详见 [手机网关维护](PHONE.md#安全边界与维护)。
+
 ## 分开保管三类凭据
+
+以下为管理员签发 sk1 的独立模式。
 
 | 凭据 | 由谁持有 | 用途 |
 | --- | --- | --- |

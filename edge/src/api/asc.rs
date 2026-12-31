@@ -3,6 +3,7 @@
 use super::{checked_snapshot, failure, json_body, lease, status};
 use crate::asc::App;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use devkey_protocol::catalog::Asc;
 use p256::{
     ecdsa::{Signature, SigningKey, signature::Signer},
     pkcs8::DecodePrivateKey,
@@ -74,7 +75,7 @@ fn jwt(raw: &str, id: &str, now: u64) -> Option<Zeroizing<String>> {
     )))
 }
 
-async fn lookup(app: &App, bearer: &str, signal: &AbortSignal) -> Result<bool> {
+async fn lookup(app: &Asc, bearer: &str, signal: &AbortSignal) -> Result<bool> {
     let headers = Headers::new();
     headers.set("accept", "application/json")?;
     headers.set("accept-encoding", "identity")?;
@@ -91,7 +92,7 @@ async fn lookup(app: &App, bearer: &str, signal: &AbortSignal) -> Result<bool> {
     }
     Ok(json_body(&mut response, 64 * 1024)
         .await?
-        .is_some_and(|body| app.matches(&body)))
+        .is_some_and(|body| crate::asc::matches(app, &body)))
 }
 
 pub(super) async fn serve(req: Request, env: &Env) -> Result<Response> {
@@ -177,26 +178,37 @@ pub(super) async fn serve(req: Request, env: &Env) -> Result<Response> {
     if let Err(error) = verify(&snapshot, now) {
         return failure(status(error));
     }
-    let Some(bearer) = jwt(
-        &Zeroizing::new(env.secret("ASC_PRIVATE_KEY")?.to_string()),
-        &id,
-        now / 1000,
-    ) else {
-        return failure(503);
-    };
-    let controller = AbortController::default();
-    let signal = controller.signal();
-    if !matches!(
-        lease::within(10_000, lookup(&app, &bearer, &signal)).await,
-        Some(Ok(true))
-    ) {
-        controller.abort();
-        return failure(502);
+    if let Err(error) = apple(env, app.target(), now / 1000).await? {
+        return Ok(error);
     }
-    drop(bearer);
     match checked_snapshot(&store, verify).await {
         Ok((at, _, end)) if at >= first && end >= now => Response::from_json(&app.report()),
         Ok(_) => failure(503),
         Err(code) => failure(code),
     }
+}
+
+pub(super) async fn apple(
+    env: &Env,
+    app: &Asc,
+    now: u64,
+) -> Result<std::result::Result<(), Response>> {
+    let Some(bearer) = jwt(
+        &Zeroizing::new(env.secret("ASC_PRIVATE_KEY")?.to_string()),
+        &app.app_id,
+        now,
+    ) else {
+        return Ok(Err(failure(503)?));
+    };
+    let controller = AbortController::default();
+    let signal = controller.signal();
+    if !matches!(
+        lease::within(10_000, lookup(app, &bearer, &signal)).await,
+        Some(Ok(true))
+    ) {
+        controller.abort();
+        return Ok(Err(failure(502)?));
+    }
+    drop(bearer);
+    Ok(Ok(()))
 }
