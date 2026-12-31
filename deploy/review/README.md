@@ -6,6 +6,48 @@
 
 可选择[在发布机核对 GitHub 来源](#在发布机核对-github-来源)，以免手填运行、提交和内部包摘要。此模式需联网，使用独立目录。原有离线流程保持可用。
 
+## 离线核对 ShipKey 发布权限
+
+运维者可用 `devkey-review shipkey-rules` 检查 ShipKey 的一份已签名发布规则，或按时间顺序对比两份。适用于迁移前核对 Cloudflare 权限。比如某次修改给测试和生产 Worker 都增加了容器发布权限，报告会指出两条规则各自新增的**整个账号的写权限**。
+
+先用随源码分发的公开样本演练。在仓库根目录运行。使用独立 Mac 工具包时，把 review 改为包内 devkey-review 的绝对路径，把 samples 指向同版源码的 deploy/review/tests/rules。
+
+```sh
+cargo build --locked --manifest-path deploy/review/Cargo.toml
+review="${CARGO_TARGET_DIR:-deploy/review/target}/debug/devkey-review"
+samples=deploy/review/tests/rules
+"$review" shipkey-rules "$samples/signer.pub" "$samples/routes.txt"
+status=0
+"$review" shipkey-rules "$samples/signer.pub" "$samples/routes.txt" "$samples/account.txt" || status=$?
+printf '对比退出码 %s\n' "$status"
+```
+
+第一条命令应返回 0。第二条应返回 2，`changes.changed` 和 `current.accountWideWrites` 都应列出 p-sample 与 p-sample-stage。将 `previous.rules` 和 `current.rules` 中的同名项对照查看。区域 ID 调序不算变化，申请编号、仓库来源、Worker ID、区域、分支、检查项或权限变化都会列出。新增和删除分别见 added 与 removed。按同名规则核对 changes.accountWritesAdded 和 changes.accountWritesRemoved 中的具体账号权限。即使早已能写 D1，新增容器写权限也会单列。移除规则不能证明旧令牌已失效。
+
+| 退出码 | 处理 |
+| --- | --- |
+| 0 | 当前清单未声明 D1 或容器账号级写权限。仍需核对各规则的 Worker、区域和来源 |
+| 2 | 验签及解析通过，当前清单有账号级写权限。即使上次也有，仍返回 2。逐项复核 D1 Write 或 Containers Write 与 Cloudchamber Write |
+| 1 | 核验未完成。检查原始文件、公钥、支持的字段、时钟及版本顺序，不使用任何输出作决定 |
+
+### 核对自托管站点的文件
+
+- 从独立可信的管理渠道核实签发端配置的 **一把** DEPLOY_RULES_KEYS 公钥。文件只有 32 字节 Ed25519 公钥的无填充 Base64URL 表示，可有一个末尾换行。不要用样本公钥、iPhone 审批密钥、私钥或 API 令牌。不要从待查文件本身取得信任依据。
+- 由站点管理员提供 DEPLOY_RULES_STORE 中原始的已签名 JSON 封装（默认键 deploy-rules），保留 doc 和 sig。使用本地普通文件。以上命令中替换公钥、旧清单和新清单路径。输入和报告含仓库、区域及资源 ID，请留在可信管理机上。
+- 签名按 [ShipKey 发布端](https://github.com/chekusu/shipkey/blob/b4feafbdbfd12dae6bea7d4a829f1b000541f70b/packages/provisioner/src/deploy.ts) 的 v1 原文验证。keySha256 对应解码后的公钥，documentSha256 对应解码后的文档原文。atMs 是签名中的 Unix 毫秒数。两份文件须用同一把公钥，时间须递增或文档完全相同。未来时间、重复规则名、重复区域、未知字段和格式错误都会使整批失败。单份不超过 512 KiB、256 条规则，每条最多 5 个区域。仅处理原版 deployEntries 的完整条目，含请求号、产品和 Worker 名，支持默认 GitHub 和 git.chekusu.com 两种来源及 main/deploy、stage/deploy-stage 组合。不能导入自定义来源或手写简化条目。
+- 单份文件可能过时。工具未访问线上 KV，也无法检查站点是否有同名 CI_RULES 覆盖、已轮换公钥或已撤销凭据。provisionedDefaults 显示[原签发端推导的默认约束](https://github.com/chekusu/shipkey/blob/b4feafbdbfd12dae6bea7d4a829f1b000541f70b/packages/issuer/src/provisioned.ts)，并不证明已经过 Passkey 审批。livePolicyChecked 和 deploymentAuthorized 始终为 false。命令不会写入审批状态、申请令牌或触发部署。
+
+### 复测规则兼容性
+
+常规测试 `cargo test --locked --manifest-path deploy/review/Cargo.toml --test provisioned` 只用本地数据。两个签名样本来自下方脚本的 github.com 组合 1 和 7，仅保存公钥和签名清单。另可在隔离环境用 Node.js 24、esbuild 0.28.2 和经过核实的干净 ShipKey 检出执行下方交叉验证。指定 Node.js 可找到 esbuild 的目录。此步骤会运行上游代码，不要在有部署凭据的终端执行。
+
+```sh
+NODE_PATH=/absolute/tools/node_modules node deploy/review/tests/shipkey-rules.cjs \
+  /absolute/shipkey-b4feafb "$review"
+```
+
+脚本锁定 b4feafbdbfd12dae6bea7d4a829f1b000541f70b，使用临时测试密钥与虚构资源，分别比较 16 份清单、32 条规则的分支、检查项、来源、审批模式和 Cloudflare 权限。未连接真实站点。
+
 ## 一次准备独立账号站点
 
 首次部署时，可用 `devkey-review prepare-accounts` 把已核实的账号发布包、四份 D1 迁移和指定站点计划一起写入**新的私有目录**。复查用 `check-accounts`。两者均离线运行，不需要账号、手机、发布审批密钥或 Wrangler。复查不签发部署批准，也不检查 D1 归属和线上状态。若团队采用发布审批制度，按原流程另行审批。

@@ -244,6 +244,7 @@ unset DEVKEY_EDGE_TEST_DIR DEVKEY_TEST_HELPER DEVKEY_PAIRED_HELPER DEVKEY_PAIRED
   cargo build --locked --offline --manifest-path deploy/review/Cargo.toml
   (
     export DEVKEY_REVIEW_BIN="$CARGO_TARGET_DIR/debug/devkey-review"
+    bash .github/kit/check-shipkey-rules.sh "$DEVKEY_REVIEW_BIN"
     export DEVKEY_REVIEW_ZIP="$kit/DevKey-accounts.zip"
     export DEVKEY_REVIEW_DIR="$work/accounts-review"
     DEVKEY_REVIEW_SHA=$(awk '$1=="DevKey-accounts.zip"{print $2}' "$kit/BUILDS")

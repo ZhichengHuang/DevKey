@@ -184,6 +184,7 @@ python3 -I .github/kit/check-signing-failure.py "$check/devkey-signing-check"
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I .github/kit/check-signing-status.py "$RUNNER_TEMP/cli/debug/devkey-xtask" "$check/devkey-lock-check" "$check/devkey-signing-check"
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I checks/cloud-mcp.py "$check/devkey-grant" --codex --gateway-only
 PATH="$DEVKEY_CODEX_DIR:$PATH" python3 -I checks/cloud-mcp.py "$check/devkey-grant" --codex --probe-only
+bash .github/kit/check-shipkey-rules.sh "$check/devkey-review"
 python3 -I .github/kit/check-paired-tool.py "$check/devkey-paired-check"
 python3 -I checks/tunnel.py "$check"
 CARGO_TARGET_DIR="$RUNNER_TEMP/cli" python3 -I checks/pair-terminal.py

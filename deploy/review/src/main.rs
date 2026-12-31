@@ -6,6 +6,7 @@ mod compare;
 mod github;
 mod oidc;
 mod package;
+mod provisioned;
 mod site_package;
 mod state;
 use anyhow::{Context, Result, bail, ensure};
@@ -31,6 +32,7 @@ devkey-review stage-pending DIR
 devkey-review stage-audit DIR ID < private-pipe
 devkey-review stage-revoke DIR ID TOKEN_ID < private-pipe
 devkey-review check-oidc-keys
+devkey-review shipkey-rules PUBLIC_KEY_FILE [PREVIOUS_ENVELOPE] CURRENT_ENVELOPE
 devkey-review revise-accounts OLD_REV OLD_SHA OLD_ZIP REV SHA256 ZIP NEW_DIRECTORY --next-registration closed|approved ZONE CURRENT_DIRECTORY --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [current devkey-site options]
 devkey-review prepare-accounts|check-accounts REV SHA256 ZIP ZONE DIRECTORY --accounts WORKER DATABASE D1_UUID LIMIT_NAMESPACE [other devkey-site options]
 devkey-review compare-accounts OLD_REV OLD_SHA256 OLD_ZIP NEW_REV NEW_SHA256 NEW_ZIP
@@ -556,6 +558,12 @@ impl std::fmt::Display for GithubFailure {
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     // These offline operations never open gate state or a provider connection.
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("shipkey-rules")) {
+        return arguments().and_then(|args| provisioned::run(&args[1..])).unwrap_or_else(|_| {
+            eprintln!("Offline ShipKey review failed. Check the pinned public key, original signed files, supported rule format, order and clock. No deployment authorized.");
+            ExitCode::FAILURE
+        });
+    }
     if let Some(action @ ("prepare-accounts" | "check-accounts" | "revise-accounts")) =
         env::args_os().nth(1).as_ref().and_then(|s| s.to_str())
     {

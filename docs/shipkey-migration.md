@@ -14,6 +14,8 @@
 
 继续核对了 ShipKey [成员和所有者](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/issuer/src/people.ts)及[声明支出的审批规则](https://github.com/chekusu/shipkey/blob/173d037eb1e9eecea939e1b47850de7bdbc054a8/packages/issuer/src/grants.ts#L410-L433)。DevKey 站点管理员现在可[逐账号核对并单独停用设备的计费文本许可](../deploy/admin/README.md#只停用单台设备的计费文本生成)，保留普通登记和登录会话。允许名单内的账号本人也可在 [iPhone 单独停用计费许可](../deploy/grant/REVIEWED.md#在-iphone-只停用一台设备的计费许可)，需本站单独启用。当前独立账号仍由本人在手机上逐次审批生成。专用站点可选[单笔和全站每日申报额度](../deploy/grant/REVIEWED.md#每日申报额度)，在领取时累计申报值，无法限制实际账单。[团队只读测试环境](../deploy/grant/TEAM.md)支持按账号和设备分配成员范围，owner 可使用本人全部有效设备。可另建[双人联签站点](../deploy/grant/TEAM.md#双人联签模式)，由所有者先签名、成员再批准模型列表读取。专用[双人计费站点](../deploy/grant/REVIEWED.md#双人计费审批)支持成员先核对全文并授权共享摘要，再由一名指定所有者复核费用。成员可私下转交限时复核链接，所有者需用独立保存的客户端指纹主动查询并签名。限一次文本生成和共享申报额度。尚不支持所有者单方面代批、多环境团队管理和通用支出审批。
 
+已按 [ShipKey b4feafb](https://github.com/chekusu/shipkey/commit/b4feafbdbfd12dae6bea7d4a829f1b000541f70b) 增加[发布规则离线验签与比较](../deploy/review/README.md#离线核对-shipkey-发布权限)。可查 D1 和容器发布涉及的账号级权限，核对 Worker、区域及分支绑定。用两种默认 Git 来源生成了 16 份测试清单，32 条规则与原版签发端对应字段一致。未接管上游签发、Passkey 审批或 Cloudflare 部署。
+
 ## 从使用场景判断
 
 | 想做的事 | 当前可以验证 | 仍缺或尚未验收 |
