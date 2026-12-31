@@ -16,6 +16,8 @@
 
 已按 [ShipKey b4feafb](https://github.com/chekusu/shipkey/commit/b4feafbdbfd12dae6bea7d4a829f1b000541f70b) 增加[发布规则离线验签与比较](../deploy/review/README.md#离线核对-shipkey-发布权限)。可查 D1 和容器发布涉及的账号级权限，核对 Worker、区域及分支绑定。用两种默认 Git 来源生成了 16 份测试清单，32 条规则与原版签发端对应字段一致。未接管上游签发、Passkey 审批或 Cloudflare 部署。
 
+团队只读站点支持[按账号移除分配并核对回执](../deploy/grant/TEAM.md#按账号移除团队权限)，可同时处理多台设备及离开者的历史联签。范围限于同一资源的团队模型列表，不回收账号、Mac 权限或租户基础设施。
+
 ## 从使用场景判断
 
 | 想做的事 | 当前可以验证 | 仍缺或尚未验收 |

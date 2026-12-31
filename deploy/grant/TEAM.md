@@ -129,6 +129,58 @@ wrangler d1 execute "$db" --local --config "$config" --file audit.sql --json > r
 
 该核对只检查一个时间点的分配。owner 范围内新增的设备不会改变分配条数，仍需用 devkey-accounts 逐账号复核设备。提交、决定和领取凭证时，团队模式会在数据库写入中重新检查表和触发器。若结构异常，team-add、team-remove 和 team-check 也可能没有返回行。**无返回行不能当成已撤销**。先关闭网关和签发，隔离排查。旧版工具生成的语句不含这些检查，升级后重新生成。
 
+## 按账号移除团队权限
+
+用于一个专属团队站点。例如成员在三台开发机上登记了客户端，离开项目时可一次移除这三条分配，保留其他成员。移除 owner 会取消该账号在该资源上的所有者权限。双人模式还会作废**由这个所有者联签**的申请和授权。其他成员的设备分配不受影响。
+
+这项操作**不会停用账号、退出登录、撤销设备登记、变更 Mac 权限或追回已返回的数据**。员工离职还要按账号管理指南处理其他访问。需要立即中止访问时先关闭签发和网关，勿依赖一次本地查询。仅适用于启用了实时网关校验的专用测试站点。
+
+### 先只读预检
+
+1. 从上节准备已独立核实的移除前完整名单 roster.json 和它的摘要 pin。另备一份仅删除该账号所有分配的 after.json，独立审阅后将其文件摘要设为 after_pin。两份都要保留。确认本次账号的完整编号 account、完整 resource、站点、数据库 UUID 和审批模式。本人审批选 single，所有者联签选 dual。
+2. 以下为本地 D1 演练。沿用本页开头的 grant、db、config。在新的私有目录下操作，避免覆盖旧回执。用同一版命令行工具生成语句和核对结果。只有管理员能执行 SQL，请勿将数据库凭据交给 Agent。
+
+```bash
+set -eu
+umask 077
+policy=single
+"$grant" team-impact "$resource" "$pin" "$account" "$policy" < roster.json > impact.sql
+wrangler d1 execute "$db" --local --config "$config" --file impact.sql --json > impact.json
+```
+
+3. 在私有终端核对 impact.json。只接受成功且恰好一行的结果。核对 resource、roster_sha256、account、policy、observed 和以下字段。没有结果、账号不在名单内、触发器或外键异常、审批模式不符、其他资源混用、任意一台设备被替换时都应停止排查。
+
+| 字段 | 含义 |
+| --- | --- |
+| removing | 将移除的分配数。成员按设备计，owner 计一条 |
+| other_owners | 名单中其他 owner 的数量，不代表这些人当前能审批。双人模式剩零位时无人可联签 |
+| own_pending、own_approved、own_collected | 本账号分配范围内尚未到期的待批、已批未领取、已领取记录数 |
+| endorsed_pending、endorsed_approved、endorsed_collected | 该所有者联签的成员申请在相应阶段的数量，单人模式均为零 |
+
+统计只按记录状态和期限汇总，无法证明此时凭据可用。预检后申请状态还会变化。移除针对该账号的全部已核实分配，也会处理执行前刚签发的对应授权。
+
+### 移除和核对回执
+
+只有确认影响、备份和账号都正确时才生成下一条语句。审阅 offboard.sql。执行时会在同一条 DELETE 内重新核对**全站完整分配集合**、审批模式、表、触发器和外键开关。任一检查失败会报错或返回零行。SQL 从生成起有效 120 秒，容许数据库时钟最多落后五秒。在时限内恢复相同名单后可能再次生效，切勿重复执行。
+
+```bash
+"$grant" team-offboard "$resource" "$pin" "$account" "$policy" < roster.json > offboard.sql
+wrangler d1 execute "$db" --local --config "$config" --file offboard.sql --json > removed.json
+"$grant" team-verify-offboard "$resource" "$pin" "$account" "$policy" removed.json < roster.json
+```
+
+用原名单核对 removed.json。该文件必须是当前用户独占的普通文件，不能是符号链接或硬链接，最多 128 KiB。命令逐项复核资源、账号、审批模式、名单摘要、分配数和完整设备集合，拒绝缺行、重复行、替换设备、混用时间和超过 120 秒的回执。只有看到 Matched team removal receipt 且条数与预检一致时，才能认为回执中的分配与计划相符。回执没有签名，无法证明数据库身份或此后的状态。
+
+最后用**移除后的独立名单**复查数据库。即使上一步中断或回执丢失，也先只读核对，不要重试删除。若使用了 set -e，请在新终端重新核对变量和路径。
+
+```bash
+"$grant" team-audit "$resource" "$after_pin" < after.json > after.sql
+wrangler d1 execute "$db" --local --config "$config" --file after.sql --json > after-result.json
+"$grant" team-verify "$resource" "$after_pin" < after-result.json
+```
+
+核实余下分配和实时网关对旧凭据的拒绝结果。未过期且未撤销的会话仍有效，其他未被作废的联签可能继续有效。验收覆盖单人模式下一个账号的多设备同时移除，以及双人模式下联签人重新加入后原凭据仍被拒绝。自动测试使用本地 D1 和模拟上游，实际站点还需核对 Cloudflare 执行回执、两台设备及真实网关。
+
 ## 恢复团队站点
 
 1. 关闭网关、签发、注册和外部访问。只在隔离恢复副本操作，保留原库及审计资料。按同版账号管理指南撤销历史设备与会话，清空旧申请，在双人模式的隔离副本中先移除 catalog_cosigns 表及其触发器，再移除 devkey_cosign_session 索引，最后移除 catalog_team 及其触发器。即使表为空，devkey-accounts check-restore 也会拒绝放行。

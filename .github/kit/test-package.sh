@@ -795,8 +795,10 @@ PYTHON
       grep -Fxq "Verified one-shot review: $scenario" "$work/paid-review.log"
     done
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --cosign | tee "$work/catalog-cosign.log"
+    grep -Fxq 'Verified owner departure invalidates endorsed pending and collected grants after reassignment.' "$work/catalog-cosign.log"
     grep -Fxq 'Verified Native Shell owner endorsement, separate member approval and live revocation by either account.' "$work/catalog-cosign.log"
     node deploy/grant/check.cjs "$account_worker" "$work/independent/edge" --enrollment | tee "$work/catalog-join.log"
+    grep -Fxq 'Verified atomic team departure across four devices, roster drift and unrelated owner preservation.' "$work/catalog-join.log"
     grep -Fxq 'Verified Native Shell and Rust live grant case: team' "$work/catalog-join.log"
     grep -Fxq 'Verified team roster swaps and refusal of writes with a replaced D1 removal trigger.' "$work/catalog-join.log"
     grep -Fxq 'Verified scoped team removal before approval, before collection and at live gateway use.' "$work/catalog-join.log"

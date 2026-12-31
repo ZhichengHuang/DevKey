@@ -102,9 +102,19 @@ module.exports=async({cli,ui,db,site,target,owner,resource,receive,secret,sessio
   await change("remove",id,"member",one.device);
   await read(one.token,403);
   const two=await issue();
-  await change("remove",owner,"owner");
+  const waiting=await fixture();
+  await waiting.request();
+  await call("decide",waiting.vote(true),secret);
+  const entries=[{account:owner,role:"owner"},...[denied.claim.device,two.device,waiting.claim.device]
+    .map(device=>({account:id,role:"member",device}))];
+  const plan=require("./offboard.cjs")({cli,db,site,target,resource},owner,"dual",entries);
+  await plan.check({endorsed_collected:1,endorsed_pending:1});
+  await plan.remove();
   await change("add",owner,"owner");
+  assert.equal((await waiting.collect()).state,"denied");
+  await waiting.decide(403);
   await read(two.token,403);
+  console.log("Verified owner departure invalidates endorsed pending and collected grants after reassignment.");
   const expires=now()+42;
   await db.prepare("UPDATE sessions SET expires=? WHERE owner=?").bind(expires,owner).run();
   const three=await issue();

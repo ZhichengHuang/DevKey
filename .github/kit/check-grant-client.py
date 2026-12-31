@@ -27,6 +27,108 @@ def run(*args, data=None, fail=False):
     return proc.stdout.strip()
 
 
+def test_team_departure(team, target):
+    # Full supported roster. Keep one other owner on the deployment.
+    # Do not reuse a statement compiled against the clock before its test override.
+    sql = sqlite3.connect(":memory:", isolation_level=None, cached_statements=0)
+    sql.execute("PRAGMA foreign_keys=ON")
+    for migration in sorted(Path("cloud/migrations").glob("*.sql")):
+        sql.executescript(migration.read_text())
+    sql.executescript(run("team-schema"))
+    def label(i):
+        return base64.urlsafe_b64encode(i.to_bytes(32, "big")).decode().rstrip("=")
+    peer = label(200)
+    devices = [label(i) for i in range(1,128)]
+    sql.executemany("INSERT INTO accounts VALUES(?,?,1,0)", [(owner,"one"),(peer,"two")])
+    sql.executemany("INSERT INTO devices VALUES(?,?,?,0)", [(owner,d,d) for d in devices])
+    sql.executemany("INSERT INTO catalog_team VALUES(?,?,?)",
+                    [(team,owner,d) for d in devices] + [(team,peer,"owner")])
+    sql.executemany("INSERT INTO catalog_grants VALUES(?,?,?,?,unixepoch(),unixepoch()+180,'pending',NULL,NULL)",
+                    [(owner,d,label(i+301),team) for i,d in enumerate(devices[:2])])
+    entries = [dict(account=owner,role="member",device=d) for d in devices] + [dict(account=peer,role="owner")]
+    roster = dict(version=1,site=site,target=target,assignments=entries)
+    pin = hashlib.sha256(json.dumps(roster).encode()).hexdigest()
+    args = (team,pin,owner,"single")
+    for op in ["team-impact","team-offboard"]:
+        for invalid in [(team,pin,label(199),"single"),(owner,pin,owner,"single"),
+                        (team,"0"*64,owner,"single"),(team,pin,owner,"canary"),
+                        (team,pin,"' OR 1--","single"),args + ("extra",)]:
+            run(op,*invalid,data=roster,fail=True)
+        run(op,*args,data=dict(roster,assignments=entries[:-1]),fail=True)
+    impact = run("team-impact",*args,data=roster)
+    delete = run("team-offboard",*args,data=roster)
+    assert len(delete)<100000 and len(impact)<100000
+    def blocked():
+        assert sql.execute(impact).fetchall()==[]
+        assert sql.execute(delete).fetchall()==[]
+        assert sql.execute("SELECT count(*) FROM catalog_team WHERE owner=?",(owner,)).fetchone()==(127,)
+    sql.execute("PRAGMA foreign_keys=OFF")
+    blocked()
+    sql.execute("PRAGMA foreign_keys=ON")
+    sql.execute("DELETE FROM catalog_team WHERE owner=?",(peer,))
+    blocked()
+    sql.execute("INSERT INTO catalog_team VALUES(?,?,'owner')",(team,peer))
+    result = sql.execute(impact)
+    row = dict(zip([c[0] for c in result.description],result.fetchone(),strict=True))
+    assert row["own_pending"]==2 and row["removing"]==127 and row["other_owners"]==1
+    clock = row["observed"]
+    sql.create_function("unixepoch",0,lambda:clock+130)
+    assert sql.execute(delete).fetchall()==[]
+    sql.create_function("unixepoch",0,lambda:clock-30)
+    assert sql.execute(delete).fetchall()==[]
+    sql.create_function("unixepoch",0,lambda:clock)
+    # Force a constraint failure on the SECOND grant invalidation. No partial changes.
+    sql.execute("CREATE UNIQUE INDEX simulated_conflict ON catalog_grants(owner) WHERE state='denied'")
+    try:
+        sql.execute(delete).fetchall()
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("partial departure")
+    assert sql.execute("SELECT count(*) FROM catalog_team").fetchone()==(128,)
+    assert sql.execute("SELECT count(*) FROM catalog_grants WHERE state='pending'").fetchone()==(2,)
+    sql.execute("DROP INDEX simulated_conflict")
+    sql.executescript(run("team-cosign-schema"))
+    blocked()  # A single-approval removal cannot be applied after a mode change.
+    dual = run("team-offboard",team,pin,owner,"dual",data=roster)
+    cursor=sql.execute(dual)
+    rows=cursor.fetchall()
+    assert sorted(rows)==sorted((team,owner,d,pin,127,"dual",clock) for d in devices)
+    receipts=[dict(zip([c[0] for c in cursor.description],r,strict=True)) for r in rows]
+    with tempfile.TemporaryDirectory() as work:
+        path=Path(work)/"removal.json"
+        spec=("team-verify-offboard",team,pin,owner,"dual")
+        def verify(result, ok=False):
+            path.write_text(json.dumps(result))
+            path.chmod(0o600)
+            out=run(*spec,path,data=roster,fail=not ok)
+            if ok:
+                assert out=="Matched team removal receipt. assignments=127. Audit the remaining roster."
+        valid=[dict(success=True,results=receipts[::-1],meta={})]
+        verify(valid,True)
+        run(*spec[:-1],"single",path,data=roster,fail=True)
+        run(*spec,path,data=dict(roster,assignments=entries[:-1]),fail=True)
+        link=Path(work)/"link"
+        link.symlink_to(path)
+        run(*spec,link,data=roster,fail=True)
+        path.chmod(0o644)
+        run(*spec,path,data=roster,fail=True)
+        verify(valid+valid)
+        verify([dict(success=False,results=receipts)])
+        for invalid in [[],receipts[1:],receipts+[receipts[0]],receipts[1:]+[receipts[1]],
+                        [dict(row,observed=clock-200) for row in receipts]]:
+            verify([dict(success=True,results=invalid)])
+        for key,value in dict(resource=peer,scope=peer,owner=peer,policy="single",roster_sha256="0"*64,
+                              expected_rows=126,observed=clock+1,extra="canary").items():
+            verify([dict(success=True,results=[{**receipts[0],key:value}]+receipts[1:])])
+    assert sql.execute(dual).fetchall()==[]
+    assert sql.execute("SELECT * FROM catalog_team").fetchall()==[(team,peer,"owner")]
+    assert sql.execute("SELECT COUNT(*) FROM catalog_grants WHERE state='denied'").fetchone()==(2,)
+    assert sql.execute("SELECT COUNT(*) FROM devices WHERE revoked=0").fetchone()==(127,)
+    sql.close()
+    print("Verified bounded team departure, exact roster, stale plans, schema modes and rollback.")
+
+
 def config(role):
     path = Path(f"deploy/grant/wrangler.review-{role}.example.toml")
     conf = tomllib.loads(path.read_text())
@@ -386,6 +488,7 @@ with tempfile.TemporaryDirectory() as scratch:
     assert db.execute(run("team-remove", *role, data=profile)).fetchall() == [(team, owner, device)]
     assert db.execute(run("team-check", *role, data=profile)).fetchone() == (0,)
     check_audit(empty, empty_pin, True, assignments=0)
+    test_team_departure(team, profile["target"])
     print("Verified pinned team inventory, empty roster, stale devices and inconsistent grants.")
     db.executescript(Path("cloud/review-schema.sql").read_text())
     for model, n in (("org/example", "32"), ("model", "0"), ("model", "65")):

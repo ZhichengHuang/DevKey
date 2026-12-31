@@ -30,7 +30,7 @@ use std::{
 use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Invalid private profile, file permissions or enrollment data.";
-const USAGE: &str = "Use budget-schema MIN_CENTS MAX_CENTS DAILY_CENTS | budget-status | finance-schema | finance-status | team-schema | team-cosign-schema | team-audit RESOURCE SHA256 < roster.json | team-verify RESOURCE SHA256 < result.json | team-add|team-remove|team-check RESOURCE ACCOUNT (owner | member DEVICE) < profile.json | workload-schema | window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|gemini|generic --ref COMMIT [--inventory SHA256 RESOURCE] [--script|--json] | cloud-routes [--select SHA256 RESOURCE] < routes.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN [--key-dir KEYDIR] gemini-config|gemini-check [--allow-request] [--allow-watch] | cloud-client DIR PIN [--key-dir KEYDIR] codex-config|codex-check [STDIO_CATALOG_FLAGS] | cloud-client DIR PIN [--key-dir KEYDIR] mcp-http PORT [--allow-watch] [--allow-window-status | [--require-probe] [--allow-request --exchange-wag]] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --gateway [--allow-health] | cloud-client DIR PIN [--key-dir KEYDIR] mcp [--require-probe] [--allow-request] [--require-wag|--exchange-wag] [--allow-watch] [--allow-model-read] [--allow-window-status] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --allow-window-status --allow-window-read | cloud-client DIR PIN [--key-dir KEYDIR] window-status | cloud-client DIR PIN [--key-dir KEYDIR] watch GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-resume GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-outcome GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] review-link GRANT_ID [--qr] | cloud-client DIR PIN [--key-dir KEYDIR] check|check-wag|check-oauth|probe|status|request|request-wag|request-oauth|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | review-link DIR GRANT_ID [--qr] | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | check-text-json PROVIDER MODEL MAX_TOKENS < request.json | request-text-json DIR MODEL MAX_TOKENS [--review-link|--review-qr] < request.json | request-text DIR MODEL MAX_TOKENS [--review-link|--review-qr] < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
+const USAGE: &str = "Use budget-schema MIN_CENTS MAX_CENTS DAILY_CENTS | budget-status | finance-schema | finance-status | team-schema | team-cosign-schema | team-audit RESOURCE SHA256 < roster.json | team-verify RESOURCE SHA256 < result.json | team-verify-offboard RESOURCE SHA256 ACCOUNT single|dual RECEIPT_FILE < roster.json | team-impact|team-offboard RESOURCE SHA256 ACCOUNT single|dual < roster.json | team-add|team-remove|team-check RESOURCE ACCOUNT (owner | member DEVICE) < profile.json | workload-schema | window-schema | read-window DIR [--gateway-report] | invite-schema | invite NEW_DIR < profile.json | join DIR < invite.code | device-status DIR | cloud-setup --platform codex|claude|cursor|copilot|gemini|generic --ref COMMIT [--inventory SHA256 RESOURCE] [--script|--json] | cloud-routes [--select SHA256 RESOURCE] < routes.json | cloud-pin OWNER DEVICE < route.json | cloud-client DIR PIN [--key-dir KEYDIR] gemini-config|gemini-check [--allow-request] [--allow-watch] | cloud-client DIR PIN [--key-dir KEYDIR] codex-config|codex-check [STDIO_CATALOG_FLAGS] | cloud-client DIR PIN [--key-dir KEYDIR] mcp-http PORT [--allow-watch] [--allow-window-status | [--require-probe] [--allow-request --exchange-wag]] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --gateway [--allow-health] | cloud-client DIR PIN [--key-dir KEYDIR] mcp [--require-probe] [--allow-request] [--require-wag|--exchange-wag] [--allow-watch] [--allow-model-read] [--allow-window-status] | cloud-client DIR PIN [--key-dir KEYDIR] mcp --allow-window-status --allow-window-read | cloud-client DIR PIN [--key-dir KEYDIR] window-status | cloud-client DIR PIN [--key-dir KEYDIR] watch GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-resume GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] check-outcome GRANT_ID | cloud-client DIR PIN [--key-dir KEYDIR] review-link GRANT_ID [--qr] | cloud-client DIR PIN [--key-dir KEYDIR] check|check-wag|check-oauth|probe|status|request|request-wag|request-oauth|wait|read|read-window [ARGS] | cloud-route < route.json | cloud-profile OWNER < route.json | control-upgrade | check-control [--restored] | control-text MODEL init|status|pause|resume VERSION|block TICKET < profile.json | cleanup-query account|gateway | check-cleanup account|gateway [--restored] | storage-key DIR | issuer-key DIR | gateway [check] DIR | inspect [DIR] | inspect-text MODEL MAX_TOKENS < profile.json | init DIR | public DIR | request DIR | status DIR | review-link DIR GRANT_ID [--qr] | wait DIR GRANT_ID [--gateway-report] | read DIR [--gateway-report] | check-text-json PROVIDER MODEL MAX_TOKENS < request.json | request-text-json DIR MODEL MAX_TOKENS [--review-link|--review-qr] < request.json | request-text DIR MODEL MAX_TOKENS [--review-link|--review-qr] < prompt.txt | enable-text SITE OWNER DEVICE | disable-text SITE OWNER DEVICE | enroll SITE OWNER DEVICE | revoke SITE OWNER DEVICE | retire SITE OWNER DEVICE GRANT_ID | retire-text SITE OWNER DEVICE TICKET. See deploy/grant/README.md.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -239,14 +239,20 @@ fn save(file: &Path, data: &[u8]) -> Result<()> {
         .map_err(|_| INVALID)
 }
 fn load(file: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    load_limited(file, 4096)
+}
+fn load_limited(file: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     let input = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(file)
         .map_err(|_| INVALID)?;
-    private_bytes(input)
+    private_bytes_limited(input, limit)
 }
 fn private_bytes(input: fs::File) -> Result<Zeroizing<Vec<u8>>> {
+    private_bytes_limited(input, 4096)
+}
+fn private_bytes_limited(input: fs::File, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     let meta = input.metadata().map_err(|_| INVALID)?;
     if !meta.is_file()
         || meta.mode() & 0o077 != 0
@@ -255,7 +261,7 @@ fn private_bytes(input: fs::File) -> Result<Zeroizing<Vec<u8>>> {
     {
         return Err(INVALID);
     }
-    bounded(input)
+    read_limit(input, limit)
 }
 fn existing(dir: &Path) -> Result<(Profile, SigningKey)> {
     directory(dir, false)?;
@@ -318,6 +324,28 @@ fn text_input(
 fn run() -> Result<String> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [mode, resource, pin, account, policy, result] if mode == "team-verify-offboard" => {
+            team::verify_departure(
+                resource,
+                pin,
+                account,
+                policy,
+                &read_limit(io::stdin().lock(), 32768)?,
+                &load_limited(Path::new(result), 131072)?,
+            )
+        }
+        [mode, resource, pin, account, policy]
+            if matches!(mode.as_str(), "team-impact" | "team-offboard") =>
+        {
+            team::departure(
+                mode,
+                resource,
+                pin,
+                account,
+                policy,
+                &read_limit(io::stdin().lock(), 32768)?,
+            )
+        }
         [mode, resource, pin] if mode == "team-audit" => {
             team::audit(resource, pin, &read_limit(io::stdin().lock(), 32768)?)
         }

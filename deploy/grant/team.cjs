@@ -75,6 +75,7 @@ module.exports=async ({cli,db,site,target,owner,resource,receive,secret,b64,hash
     await db.prepare(removal).run();
   };
   const member=client=>({account:id,role:"member",device:client.device});
+  const depart=(account,entries)=>require("./offboard.cjs")({cli,db,site,target,resource},account,"single",entries);
   await audit([]);
   await a.request(403);
   await a.add();
@@ -110,9 +111,26 @@ module.exports=async ({cli,db,site,target,owner,resource,receive,secret,b64,hash
   await b.collect(403);
   await repair();
   await audit([member(a),member(b)]);
-  await a.remove();
+  const d=await fixture(),e=await fixture();
+  await d.add();await d.request();
+  await e.add();await e.request();await e.decide();
+  assert((await e.collect()).startsWith("sk1."));
+  const peer={account:owner,role:"owner"};
+  await change("add",owner,"owner");
+  const plan=depart(id,[member(a),member(b),member(d),member(e),peer]);
+  await plan.check({own_pending:1,own_approved:1,own_collected:1});
+  await tamper();await plan.blocked();await repair();
+  await a.remove();await c.add();
+  await plan.blocked(); // Same count, different device. No partial removal.
+  await audit([member(c),member(b),member(d),member(e),peer]);
+  await c.remove();await a.add();
+  await plan.remove();
+  await audit([peer]);
+  assert.equal((await d.collect()).state,"denied");
+  assert.equal((await db.prepare("SELECT approved_until FROM catalog_grants WHERE ticket=?").bind(e.claim.ticket).first()).approved_until,null);
+  await change("remove",owner,"owner");
+  console.log("Verified atomic team departure across four devices, roster drift and unrelated owner preservation.");
   await c.request(403);
-  await b.remove();
   assert.deepEqual(await b.collect(),{ticket:b.claim.ticket,state:"denied"});
   await b.add();
   assert.deepEqual(await b.collect(),{ticket:b.claim.ticket,state:"denied"});
@@ -130,7 +148,9 @@ module.exports=async ({cli,db,site,target,owner,resource,receive,secret,b64,hash
   return {
     assign:device=>change("add",owner,"member",device),
     async retire(device){
-      await change("remove",owner,"member",device);
+      const plan=depart(owner,[{account:owner,role:"member",device}]);
+      await plan.check({own_collected:1});
+      await plan.remove();
       await change("add",owner,"member",device);
       const row=await db.prepare("SELECT d.revoked,g.state,g.approved_until FROM devices d JOIN catalog_grants g USING(owner,device) WHERE d.owner=? AND d.device=?").bind(owner,device).first();
       assert.deepEqual(row,{revoked:0,state:"collected",approved_until:null});

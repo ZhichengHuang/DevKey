@@ -190,6 +190,7 @@ Codex 断线后，在 Mac 概览点击「核对网络恢复」，使用原申请
 - [受限文本流](edge/STREAM.md)使用单独的 sk1 签发方和完整路径受众，每批输出前复查授权。可能收费，默认关闭。只读授权无法请求生成。[Rust 客户端](deploy/stream/README.md)支持 OpenAI、xAI、DeepSeek、OpenRouter 和火山方舟（北京），已与上游做[75 组流式对照](docs/edge-compatibility.md#75-组文本流对照)。
 - [实时文本 WebSocket](edge/REALTIME.md)每条连接只接受一次 OpenAI 文本生成，逐条复核授权，空闲时也检查撤销。使用独立签发方和专用模型，可能收费，默认关闭。见[11 组上游对照](docs/edge-compatibility.md#11-组实时连接对照)。
 - [从整包源码重编网关](docs/edge-compatibility.md#从整包复核)可在独立的 Linux 主机核对 ZIP 里的 Wasm、JavaScript 和包描述文件，不需要线上服务凭据。
+- [按账号移除团队权限](deploy/grant/TEAM.md#按账号移除团队权限)支持核对影响、一次移除多台设备的团队分配和逐行核对回执。双人审批可同时作废离开者此前联签的授权。
 - [iPhone 批准云端模型读取](deploy/grant/README.md) 支持独立站点登记 Mac 客户端、核对申请、签发和领取短期 sk1。Rust 客户端只输出模型 ID。可选[逐次核对账号授权](edge/LIVE.md)，退出批准会话或停用设备后会阻止下一次检查。默认关闭，限隔离测试池，不授予 Mac 管理权限。
 - [App Store Connect 核对](edge/ASC.md)可在打包前确认一个预设应用的数字 ID 和 Bundle ID。可由[配对 iPhone 逐次批准](edge/ASC.md#用配对-iphone-批准一次核对)，或由管理员单独签发短期票据。Rust 客户端不接触 Apple 私钥。已通过本地模拟联调，线上需独立开通。
 - [独立 Cloudflare 只读网关](edge/README.md)验证 ShipKey sk1 和 KV 撤销快照后，向预先绑定的一家服务商查询第一页模型 ID，支持 OpenAI、Anthropic、xAI、DeepSeek、OpenRouter、Gemini、ElevenLabs、火山方舟 Ark 和 Fish Audio。默认关闭，需单独配置信任的签发方与服务商凭据。OpenAI 和 Anthropic 可选用 [Cloudflare 联合凭据](edge/README.md#cloudflare-联合凭据)，免存长期 API 密钥。已在 workerd 中用原版签发、撤销函数与模拟服务商验证。迁移前请核对[96 组双网关对照和接口差异](docs/edge-compatibility.md)。
