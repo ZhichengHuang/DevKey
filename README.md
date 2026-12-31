@@ -74,6 +74,8 @@ Rust UI 测试程序可[逐步检查两台 Mac](integrations/ui-checkpoints/READ
 
 如果已决定签名打包 DevKey，可在 `ios` 或 `mac-release` 后加 [`--wait-keychain`](docs/apple.md#解锁指定钥匙串后自动继续打包)。需预先指定独立签名钥匙串。程序先预编译，再等文件稳定解锁并继续打包。它不会解锁 Mac、重试签名或安装应用。
 
+如果私钥访问可能需要本人点击确认，改用 [`--wait-desktop`](docs/apple.md#等候原桌面和钥匙串后打包)。程序在预构建后最多等 120 秒，原桌面和指定钥匙串同时恢复后自动进入签名流程。请通过原会话完成认证，保持连接直到验包结束。
+
 想知道打包期间 Mac 是否曾锁屏，可在 DevKey 构建命令前加 `DEVKEY_SIGNING_SCREEN=1`，查看[每次签名期间的锁屏变化](docs/apple.md#签名期间记录锁屏变化)。默认关闭，结果只写到标准错误。
 
 只有 xcodebuild 文本日志时，用 [explain-xcode](docs/apple.md#从-xcode-构建日志定位签名错误) 在本机找出签名、团队、描述文件与权限声明的错误类别和行号。可把分类交给 Codex，原始日志留在本机。

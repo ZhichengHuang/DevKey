@@ -122,20 +122,7 @@ fn signed_mac(root: &Path, dir: &Path, selected: Option<signing::Keychain>) -> R
         None => "-".to_owned(),
     };
     let app = build_mac(root, dir, release)?;
-    let contents = app.join("Contents");
-    for file in [contents.join("Helpers/devkey"), app.clone()] {
-        keychain.sign(&identity, |sign| {
-            if file != app {
-                sign.args(["--identifier", distribution::HELPER_ID]);
-            }
-            if release {
-                sign.args(["--options", "runtime", "--timestamp"]);
-            } else {
-                sign.arg("--timestamp=none");
-            }
-            sign.arg(&file);
-        })?;
-    }
+    distribution::sign_bundle(&app, &keychain, &identity, release)?;
     distribution::check(&app, team.as_deref(), false)?;
     Ok(app)
 }
@@ -242,19 +229,20 @@ fn main() -> Result<()> {
             args.next().context("provide the path to DevKey.app")?,
         )),
         _ => bail!(
-            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release [--wait-keychain], mac-installed-check, ios-check, ios [--wait-keychain], ios-install, ios-upgrade PREVIOUS_BUILD_DIR, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
+            "expected prebuild mac|iphone, preflight TARGET, signing-status, mac, mac-preview-install, mac-preview-installed-check|mac-preview-retire|mac-preview-restore SHA256, mac-release [--wait-keychain|--wait-desktop], mac-installed-check, ios-check, ios [--wait-keychain|--wait-desktop], ios-install, ios-upgrade PREVIOUS_BUILD_DIR, ios-simulator or mac-preview-check|mac-candidate-check|mac-verify|mac-notarize|mac-notary-status|mac-finalize APP"
         ),
     };
     let wait = match (mode, args.next()) {
-        (_, None) => false,
-        ("mac-release" | "ios", Some(flag)) if flag == "--wait-keychain" => true,
+        (_, None) => prebuild::Wait::Off,
+        ("mac-release" | "ios", Some(flag)) if flag == "--wait-keychain" => prebuild::Wait::File,
+        ("mac-release" | "ios", Some(flag)) if flag == "--wait-desktop" => prebuild::Wait::Desktop,
         _ => bail!("unexpected arguments"),
     };
     ensure!(
         args.next().is_none()
-            && !input
-                .as_ref()
-                .is_some_and(|p| p == Path::new("--wait-keychain")),
+            && !input.as_ref().is_some_and(
+                |p| p == Path::new("--wait-keychain") || p == Path::new("--wait-desktop")
+            ),
         "unexpected arguments"
     );
     ensure!(
@@ -262,8 +250,8 @@ fn main() -> Result<()> {
         "Apple builds require a Mac with Xcode"
     );
     ensure!(
-        !wait || cfg!(target_arch = "aarch64"),
-        "--wait-keychain requires Apple Silicon"
+        wait == prebuild::Wait::Off || cfg!(target_arch = "aarch64"),
+        "packaging wait requires Apple Silicon"
     );
     if mode == "mac-installed-check" {
         return distribution::installed::check(&distribution::expected_team()?);

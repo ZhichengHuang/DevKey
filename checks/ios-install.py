@@ -144,8 +144,13 @@ fn run(cmd: &mut Command) -> Result<()> {
     ensure!(cmd.status()?.success(),"mock returned failure");
     Ok(())
 }
-fn build_mac(_: &Path, _: &Path, _: bool) -> Result<std::path::PathBuf> {
-    panic!("unexpected Mac build in iPhone harness")
+fn build_mac(_: &Path, dir: &Path, release: bool) -> Result<std::path::PathBuf> {
+    ensure!(release && std::env::args().nth(1).as_deref()==Some("mac-wait"),"unexpected Mac build");
+    let app=dir.join("DevKey.app");
+    let helpers=app.join("Contents/Helpers");
+    std::fs::create_dir_all(&helpers)?;
+    std::fs::write(helpers.join("devkey"),b"fixture")?;
+    Ok(app)
 }
 fn signed_mac(_: &Path, _: &Path, _: Option<signing::Keychain>) -> Result<std::path::PathBuf> {
     panic!("unexpected Mac signing in iPhone harness")
@@ -156,8 +161,15 @@ fn main()->Result<()> {
         return prebuild::run(&root,prebuild::Target::Iphone);
     }
     let out=Path::new("build").canonicalize()?;
-    if std::env::args().nth(1).as_deref()==Some("package-wait") {
-        let selected=prebuild::package_keychain(&root,prebuild::Target::Iphone,true)?;
+    if std::env::args().nth(1).as_deref()==Some("mac-wait") {
+        let selected=prebuild::package_keychain(&root,prebuild::Target::Mac,prebuild::Wait::Desktop)?;
+        let identity=selected.identity(&distribution::identity(&distribution::expected_team()?)?)?;
+        let app=build_mac(&root,&out,true)?;
+        return distribution::sign_bundle(&app,&selected,&identity,true);
+    }
+    if let Some(flag @ ("package-wait" | "desktop-wait"))=std::env::args().nth(1).as_deref() {
+        let wait=if flag=="desktop-wait" {prebuild::Wait::Desktop} else {prebuild::Wait::File};
+        let selected=prebuild::package_keychain(&root,prebuild::Target::Iphone,wait)?;
         let device=ios::Device::check(&root,selected)?;
         return ios::package(&root,&out,Some(&device)).map(|_|());
     }
@@ -192,9 +204,19 @@ pub(super) fn current(_: u32) -> Option<(u32, bool)> {
             "busy" => std::thread::sleep(std::time::Duration::from_secs(30)),
             _ => {}
         }
-        return Some((483713, n == 0 || n == 2));
+        // Only the cycle scenario relocks. An extra sample during a slow
+        // successful process exit must still observe the unlocked desktop.
+        return Some((483713, n == 0 || (case=="cycle" && n==2)));
     }
     std::fs::write(base.join("console-read"), []).ok()?;
+    if let Some(case)=base.file_name()?.to_str()?.strip_prefix("chain-wait-package-desktop-") {
+        if case=="absent" {return None;}
+        if case=="switch" && base.join("sample").exists(){return Some((483714,false));}
+        if case=="lost" && base.join("release").exists(){return None;}
+        let transient=base.join("during-tool").exists();
+        if transient {std::fs::write(base.join("saw-transient"),[]).ok()?;}
+        return Some((483713, transient || !base.join("desktop").exists()));
+    }
     let review = base.parent()?.ends_with("review");
     Some((483713, !review || !base.join("desktop").exists()))
 }
@@ -666,6 +688,91 @@ def check_packaging_wait(exe, base, env, keychain, scenario):
             proc.wait()
 
 
+def check_desktop_wait(exe, base, env, keychain, case):
+    warm = ["version", "package", "arch"]
+    built = warm + ["package", "arch"]
+    signed = built + ["sign"]
+    success = case in ("desktop-first", "file-first")
+    temp = base / "scratch"
+    temp.mkdir()
+    env["TMPDIR"] = str(temp)
+    if case == "unset":
+        env.pop("DEVKEY_SIGNING_KEYCHAIN")
+
+    def records(file):
+        path = base / file
+        return path.read_text().splitlines() if path.exists() else []
+
+    proc = subprocess.Popen([exe, "desktop-wait"], cwd=base, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        if case not in ("unset", "absent"):
+            deadline = time.monotonic() + 12
+            while not (base / "sample").exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert (base / "sample").exists() and (base / "console-read").exists(), case
+            assert records("events") == warm and not records("queries"), case
+            assert not list(temp.iterdir()) and not list((base / "build").iterdir())
+            if case == "swap":
+                keychain.rename(base / "original")
+                keychain.write_bytes(b"another")
+                keychain.chmod(0o600)
+            if case == "cancel":
+                proc.terminate()
+            first = "desktop" if case == "desktop-first" else "release"
+            (base / first).touch()
+            if success:
+                time.sleep(2.3)
+                assert not records("queries") and proc.poll() is None, case
+            if case != "timeout":
+                (base / ("release" if first == "desktop" else "desktop")).touch()
+        out, err = proc.communicate(timeout=16)
+        assert (proc.returncode == 0) == success, (case, err[-300:])
+        assert not any(v in out + err for v in (b"PRIVATE_TEST", b"483713", b"483714", b"INSTALL", UDID.encode()))
+        assert not (base / "default-read").exists() and not list(temp.iterdir())
+        assert (base / "build/DevKey.ipa").is_file() == success
+        expected = {"unset": [], "absent": [], "relock": built, "after-sign": signed, "sign-pulse": signed}
+        events = signed + ["verify", "verify", "arch"] if success else expected.get(case, warm)
+        assert records("events") == events, (case, records("events"))
+        queried = success or case in ("relock", "query-pulse", "sign-pulse", "after-sign")
+        assert records("queries") == (["cms", "find-identity"] if queried else []), case
+        if case in ("sign-pulse", "query-pulse"):
+            assert (base / "saw-transient").exists() and b"locked again" in err
+        if case == "timeout":
+            assert "等待原桌面和独立签名钥匙串超时" in err.decode()
+        if case == "file-first":
+            assert b"screen=locked signingKeychain=unlocked" in err
+        if case == "desktop-first":
+            assert b"screen=noLockSignal signingKeychain=locked" in err
+        if success:
+            assert b"screen=noLockSignal signingKeychain=unlocked" in err and b"Verified development IPA" in out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def check_mac_wait(exe, base, env, case):
+    # Same two signing calls as the real release. No Apple credentials, compiler,
+    # notary service, ZIP or signature verification is substituted for a release.
+    env["DEVKEY_MAC_IDENTITY"] = env["LABEL"] = f"Developer ID Application: PRIVATE_TEST ({TEAM})"
+    temp = base / "scratch"
+    temp.mkdir()
+    env["TMPDIR"] = str(temp)
+    (base / "release").touch()
+    (base / "desktop").touch()
+    result = subprocess.run([exe, "mac-wait"], cwd=base, env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=15)
+    assert (result.returncode == 0) == (case == "ok"), (case, result.stderr[-300:])
+    assert not any(v in result.stdout + result.stderr for v in (b"PRIVATE_TEST", b"483713", b"483714"))
+    assert (base / "queries").read_text().splitlines() == ["find-identity"]
+    assert not list(temp.iterdir()) and not (base / "default-read").exists()
+    events = (base / "events").read_text().splitlines()
+    assert events == (["helper", "app"] if case in ("ok", "app-pulse") else ["helper"]), (case, events)
+    if case.endswith("-pulse"):
+        assert (base / "saw-transient").exists() and b"locked again" in result.stderr
+
+
 def check(exe, tools, tmp, name, seen):
     base = tmp / name
     (base / "project" / "phone").mkdir(parents=True)
@@ -714,6 +821,10 @@ def check(exe, tools, tmp, name, seen):
         keychain.write_bytes(b"fixture")
         keychain.chmod(0o600)
         env["DEVKEY_SIGNING_KEYCHAIN"] = str(keychain)
+    if name.startswith("chain-wait-package-desktop-mac-"):
+        return check_mac_wait(exe, base, env, name.removeprefix("chain-wait-package-desktop-mac-"))
+    if name.startswith("chain-wait-package-desktop-"):
+        return check_desktop_wait(exe, base, env, keychain, name.removeprefix("chain-wait-package-desktop-"))
     if name.startswith("chain-wait-package-"):
         return check_packaging_wait(exe, base, env, keychain, name.removeprefix("chain-wait-package-"))
     upgrade = name.startswith("upgrade-")
@@ -879,6 +990,13 @@ if __name__ == "__main__":
         for case in ("ok", "unset", "compile", "swap", "cancel", "timeout", "relock", "failed"):
             check(exe, tools, tmp, "chain-wait-package-" + case, set())
         print("Verified 8 packaging wait cases with no install, no stale app and no signature retries.", flush=True)
+        for case in ("desktop-first", "file-first", "unset", "absent", "switch", "lost", "timeout", "cancel",
+                     "swap", "relock", "query-pulse", "sign-pulse", "after-sign"):
+            check(exe, tools, tmp, "chain-wait-package-desktop-" + case, set())
+        print("Verified 13 joint desktop and keychain packaging cases including transient relocks and session changes.", flush=True)
+        for case in ("ok", "helper-relock", "helper-file", "helper-pulse", "app-pulse"):
+            check(exe, tools, tmp, "chain-wait-package-desktop-mac-" + case, set())
+        print("Verified five Mac packaging waits with separate helper and application signature attempts.", flush=True)
         check_probe(exe, tmp)
         check_probe(exe, tmp, default=True)
         check_wait_probe(exe, tmp, default=True)

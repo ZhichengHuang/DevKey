@@ -976,8 +976,11 @@ fn desktop_help_discards_stale_review_and_never_connects_or_approves() -> Result
     assert!(!app.shows(approve) && !app.shows("拒绝") && !app.shows(locked));
     app.press("打包与签名").unwrap();
     app.wait_for("核对钥匙串提示").unwrap();
+    app.wait_for("打包前如何等候解锁").unwrap();
+    assert!(!app.shows(approve) && wire.requests().len() == 1);
     app.press("跨 Mac 测试").unwrap();
     app.wait_for("A 通过共享窗口操作 B").unwrap();
+    assert!(!app.shows("打包前如何等候解锁"));
     app.send_url_scheme(ReviewLink::new(&entry.scope, true).url());
     background_and_return(&mut app);
     app.wait_for("先核对，再恢复").unwrap();
@@ -1037,6 +1040,7 @@ fn desktop_screens_requires_fresh_explicit_confirmation_in_foreground() -> Resul
             "topic" => {
                 app.press("打包与签名").unwrap();
                 app.wait_for("核对钥匙串提示").unwrap();
+                app.wait_for("打包前如何等候解锁").unwrap();
                 assert!(!app.shows(choose) && !app.shows(confirm));
                 app.press("连接原桌面").unwrap();
             }

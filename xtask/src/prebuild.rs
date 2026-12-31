@@ -39,43 +39,93 @@ pub(super) fn run(root: &Path, target: Target) -> Result<()> {
     Ok(())
 }
 
-// Keep just the selected keychain across the pause. Never leave an app
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Wait {
+    Off,
+    File,
+    Desktop,
+}
+
+// Keep only the file and optional desktop pins across the pause. Never leave an app
 // sitting around to be signed after the operator returns. The final build
 // must run the standard profile, identity, packaging and signature checks.
-pub(super) fn package_keychain(root: &Path, target: Target, wait: bool) -> Result<Keychain> {
-    let keychain = Keychain::configured(root)?;
-    if !wait {
+pub(super) fn package_keychain(root: &Path, target: Target, wait: Wait) -> Result<Keychain> {
+    let mut keychain = Keychain::configured(root)?;
+    if wait == Wait::Off {
         return Ok(keychain);
     }
     ensure!(
         keychain != Keychain::default(),
-        "--wait-keychain requires an explicit DEVKEY_SIGNING_KEYCHAIN file"
+        "packaging wait requires an explicit DEVKEY_SIGNING_KEYCHAIN file"
     );
+    if wait == Wait::Desktop {
+        keychain.pin_desktop()?;
+    }
     run(root, target)?;
-    eprintln!(
-        "Waiting up to 120s for the selected signing keychain. Unlock it in the original build account if needed. Packaging will continue automatically."
-    );
-    wait_for_file(
+    if wait == Wait::Desktop {
+        eprintln!(
+            "Waiting up to 120s for the original desktop and selected signing keychain. Authenticate in the original Mac session if needed. Packaging will continue automatically."
+        );
+    } else {
+        eprintln!(
+            "Waiting up to 120s for the selected signing keychain. Unlock it in the original build account if needed. Packaging will continue automatically."
+        );
+    }
+    let mut previous = None;
+    let mut failure = None;
+    let result = wait_for_file(
         || crate::clock::continuous_time().ok(),
-        || keychain.inspect().unwrap_or(State::Invalid),
+        || match keychain.package_sample() {
+            Ok((state, locked)) => {
+                if wait == Wait::Desktop
+                    && matches!(state, State::Locked | State::Unlocked)
+                    && previous != Some((state, locked))
+                {
+                    let desktop = if locked { "locked" } else { "noLockSignal" };
+                    let file = if state == State::Locked {
+                        "locked"
+                    } else {
+                        "unlocked"
+                    };
+                    eprintln!("DevKey packaging wait: screen={desktop} signingKeychain={file}");
+                    previous = Some((state, locked));
+                }
+                joint_state(state, locked)
+            }
+            Err(error) => {
+                failure = Some(error);
+                State::Invalid
+            }
+        },
         std::thread::sleep,
-    )?;
+    );
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if wait == Wait::Desktop && result == Err(stability::TIMEOUT) {
+        bail!("等待原桌面和独立签名钥匙串超时。请核对构建会话，勿自动重试签名。");
+    }
+    result.map_err(anyhow::Error::msg)?;
     eprintln!(
         "Signing keychain reported unlocked. Checking the signing configuration before packaging."
     );
     Ok(keychain)
 }
 
+fn joint_state(state: State, locked: bool) -> State {
+    match state {
+        State::Unlocked if locked => State::Locked,
+        other => other,
+    }
+}
+
 fn wait_for_file(
     mut clock: impl FnMut() -> Option<std::time::Duration>,
     mut read: impl FnMut() -> State,
     mut sleep: impl FnMut(std::time::Duration),
-) -> Result<()> {
-    let mut window = stability::SigningWait::new(120, clock()).map_err(anyhow::Error::msg)?;
-    while let Some(delay) = window
-        .step(&mut clock, &mut read)
-        .map_err(anyhow::Error::msg)?
-    {
+) -> std::result::Result<(), &'static str> {
+    let mut window = stability::SigningWait::new(120, clock())?;
+    while let Some(delay) = window.step(&mut clock, &mut read)? {
         sleep(delay);
     }
     Ok(())
@@ -113,6 +163,30 @@ mod tests {
         assert!(
             wait_for_file(now, || State::Unlocked, |_| advance(Duration::from_secs(3))).is_err()
         );
+    }
+
+    #[test]
+    fn desktop_and_file_require_the_same_clear_window() {
+        use std::{cell::Cell, time::Duration};
+        let time = Cell::new(Duration::ZERO);
+        wait_for_file(
+            || Some(time.get()),
+            || {
+                let ms = time.get().as_millis();
+                let file = if ms == 1500 {
+                    State::Locked
+                } else {
+                    State::Unlocked
+                };
+                joint_state(file, ms == 0 || ms == 3500)
+            },
+            |d| time.set(time.get() + d),
+        )
+        .unwrap();
+        assert_eq!(time.get(), Duration::from_secs(6));
+        for state in [State::NotSelected, State::Invalid, State::Unavailable] {
+            assert_eq!(joint_state(state, true), state);
+        }
     }
 
     #[test]

@@ -21,6 +21,31 @@ const HELPER: &str = "Contents/Helpers/devkey";
 const MAIN: &str = "Contents/MacOS/DevKey";
 const TICKET: &str = "Contents/CodeResources";
 
+// Recheck the same selected file and optional desktop pin at each signature.
+// Any interruption while signing the helper must prevent signing the app.
+pub(super) fn sign_bundle(
+    app: &Path,
+    keychain: &crate::signing::Keychain,
+    identity: &str,
+    release: bool,
+) -> Result<()> {
+    let contents = app.join("Contents");
+    for file in [contents.join("Helpers/devkey"), app.to_owned()] {
+        keychain.sign(identity, |sign| {
+            if file != app {
+                sign.args(["--identifier", HELPER_ID]);
+            }
+            if release {
+                sign.args(["--options", "runtime", "--timestamp"]);
+            } else {
+                sign.arg("--timestamp=none");
+            }
+            sign.arg(&file);
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn valid_team(s: &str) -> bool {
     s.len() == 10
         && s.bytes()

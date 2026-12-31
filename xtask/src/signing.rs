@@ -92,8 +92,40 @@ impl Keychain {
         Self::from_env(Some(root))
     }
 
+    pub(crate) fn pin_desktop(&mut self) -> Result<()> {
+        let file = self.0.as_mut().context("no selected signing file")?;
+        ensure!(file.desktop.is_none(), "desktop already selected");
+        file.desktop = Some(keychain::Desktop::pin()?);
+        Ok(())
+    }
+
+    fn desktop(&self) -> Option<keychain::Desktop> {
+        self.0.as_ref()?.desktop
+    }
+
+    // Neither a transition while reading the file nor a stalled sample
+    // can count as a clear desktop, even if the last screen hint is clear.
+    pub(crate) fn package_sample(&self) -> Result<(State, bool)> {
+        let Some(pin) = self.desktop() else {
+            return Ok((self.inspect()?, false));
+        };
+        let start = crate::clock::continuous_time()?;
+        let before = pin.locked()?;
+        let state = self.inspect()?;
+        let after = pin.locked()?;
+        let end = crate::clock::continuous_time()?;
+        ensure!(
+            end.checked_sub(start)
+                .is_some_and(|d| d <= Duration::from_secs(2)),
+            screen::LOST
+        );
+        Ok((state, before || after))
+    }
+
     fn ready(&self) -> Result<()> {
-        match self.inspect()? {
+        let (state, locked) = self.package_sample()?;
+        ensure!(!locked, screen::RELOCK);
+        match state {
             State::NotSelected | State::Unlocked => Ok(()),
             State::Locked => bail!(QueryIssue::Locked),
             State::Invalid | State::Unavailable => bail!(
@@ -113,7 +145,12 @@ impl Keychain {
 
     pub(crate) fn identity(&self, label: &str) -> Result<String> {
         self.ready()?;
-        let lookup = capture(&mut self.lookup(), Task::Identities, QUERY_LIMIT);
+        let lookup = guarded_capture(
+            &mut self.lookup(),
+            Task::Identities,
+            QUERY_LIMIT,
+            self.desktop(),
+        );
         // A relock or file change takes precedence even on tool failure.
         self.ready()?;
         let out = lookup?;
@@ -143,7 +180,12 @@ impl Keychain {
         let mut cmd = self.command(identity)?;
         options(&mut cmd);
         self.ready()?;
-        if let Err(error) = execute(&mut cmd, Duration::from_secs(300)) {
+        if let Err(error) = guarded_capture(
+            &mut cmd,
+            Task::Sign,
+            Duration::from_secs(300),
+            self.desktop(),
+        ) {
             // Preserve the tool error separately from this later observation.
             // Only read the pinned file and never repeat a signing attempt.
             let note = match self.inspect() {
@@ -162,6 +204,9 @@ impl Keychain {
                 }
             };
             return Err(error.context(note));
+        }
+        if self.desktop().is_some() {
+            self.ready()?;
         }
         self.check()
     }
@@ -254,6 +299,7 @@ pub(crate) fn decode_profile(path: &Path) -> Result<Vec<u8>> {
     )
 }
 
+#[cfg(test)]
 fn execute(cmd: &mut Command, limit: Duration) -> Result<()> {
     capture(cmd, Task::Sign, limit).map(|_| ())
 }
@@ -312,6 +358,20 @@ fn identity_diagnostic(raw: &[u8]) -> Result<()> {
 // Drain both identity streams under one deadline. A plausible identity
 // printed before an interaction failure must never authorize a signing step.
 fn capture(cmd: &mut Command, task: Task, limit: Duration) -> Result<Vec<u8>> {
+    guarded_capture(cmd, task, limit, None)
+}
+
+fn log_screen(task: Task) -> bool {
+    task == Task::Sign
+        && env::var_os("DEVKEY_SIGNING_SCREEN").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+fn guarded_capture(
+    cmd: &mut Command,
+    task: Task,
+    limit: Duration,
+    desktop: Option<keychain::Desktop>,
+) -> Result<Vec<u8>> {
     let start = Instant::now();
     let cmd = clean(cmd);
     match task {
@@ -319,14 +379,17 @@ fn capture(cmd: &mut Command, task: Task, limit: Duration) -> Result<Vec<u8>> {
         Task::Identities => cmd.stdout(Stdio::piped()).stderr(Stdio::piped()),
         Task::Profile => cmd.stdout(Stdio::piped()).stderr(Stdio::null()),
     };
+    let observe = log_screen(task);
+    let mut watch = None;
+    if let Some(pin) = desktop {
+        watch = screen::Watch::start();
+        ensure!(!pin.locked()?, screen::RELOCK);
+        screen::Watch::require_clear(&mut watch, pin)?;
+    }
     let mut child = cmd.spawn().context("cannot start Apple signing tool")?;
-    let observe = task == Task::Sign
-        && env::var_os("DEVKEY_SIGNING_SCREEN").as_deref() == Some(std::ffi::OsStr::new("1"));
-    let mut watch = if observe {
-        screen::Watch::start()
-    } else {
-        None
-    };
+    if observe && desktop.is_none() {
+        watch = screen::Watch::start();
+    }
     let result = poll(&mut child, task, start, limit, &mut watch, || Ok(()));
     if result.is_err() {
         let _ = child.kill();
@@ -334,7 +397,6 @@ fn capture(cmd: &mut Command, task: Task, limit: Duration) -> Result<Vec<u8>> {
     }
     if observe {
         screen::Watch::log(&watch, "end");
-        drop(watch);
     }
     let (status, message, diagnostics) = result?;
     if task == Task::Identities {
@@ -348,6 +410,9 @@ fn capture(cmd: &mut Command, task: Task, limit: Duration) -> Result<Vec<u8>> {
             Task::Profile => bail!("cannot decode provisioning profile"),
             Task::Sign => bail!("{} ({status})", diagnostic(&message)),
         }
+    }
+    if let Some(pin) = desktop {
+        screen::Watch::require_clear(&mut watch, pin)?;
     }
     Ok(message)
 }
@@ -469,7 +534,7 @@ fn poll(
             screen::Watch::tick(watch);
         }
         if !warned && elapsed >= Duration::from_secs(15) {
-            if watch.is_some() {
+            if watch.is_some() && log_screen(task) {
                 screen::Watch::log(watch, "waiting");
             }
             warned = true;

@@ -123,6 +123,17 @@ pub(super) fn page(open: Signal<bool>, from_comparison: bool) -> impl IntoElemen
                         || text("已停止观察并清空读数。5 分钟内返回可核对原先选中的 Mac，请手动复查。结束远控后，可选「断开后复查 15 秒」检查是否重锁。请独立核对 Screens 中的连接。"),
                     ))
                     .child(choices)
+                    .child(when(
+                        move || topic.get() == Topic::Build,
+                        || view()
+                            .gap_1()
+                            .p_3()
+                            .rounded(px(12.))
+                            .bg(move || theme().secondary)
+                            .child(text("打包前如何等候解锁").font_weight(FontWeight::SEMIBOLD))
+                            .child(text("仅限已用 --wait-desktop 启动的 DevKey 打包。预构建后有 120 秒。请回到原桌面，解锁指定钥匙串，保持远控连接以便核对系统提示。两项稳定 2 秒后会自动继续。"))
+                            .child(text("签名失败或重锁时，请先核对构建结果，勿重复提交。")),
+                    ))
                     .child(dynamic(move || {
                         let mut steps = view().gap_3();
                         for (title, body) in topic.get().steps() {

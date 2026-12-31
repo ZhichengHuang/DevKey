@@ -1,6 +1,8 @@
 //! Optional observations from the build user's console while codesign runs.
 //! No console call or thread join on the child supervision path.
+use super::keychain::Desktop;
 use crate::{clock, console};
+use anyhow::{Context, Result, ensure};
 use std::{
     io::Write,
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
@@ -10,6 +12,39 @@ use std::{
 
 const INTERVAL: Duration = Duration::from_millis(250);
 const MAX_GAP: Duration = Duration::from_secs(2);
+
+pub(super) const LOST: &str = "Cannot confirm the original build desktop. Check the console session and sleep history. Discard this build.";
+pub(super) const RELOCK: &str = "Build desktop locked again. Check the original session and discard this build. Do not retry signing automatically.";
+
+impl Desktop {
+    pub(super) fn pin() -> Result<Self> {
+        // SAFETY: neither UID getter takes pointers or requires initialization.
+        let (uid, effective) = unsafe { (libc::getuid(), libc::geteuid()) };
+        ensure!(uid != 0 && uid == effective, LOST);
+        let suspended = clock::suspended().ok().context(LOST)?;
+        let (session, _) = console::current(uid).context(LOST)?;
+        ensure!(session != 0, LOST);
+        Ok(Self {
+            uid,
+            session,
+            suspended,
+        })
+    }
+
+    pub(super) fn locked(self) -> Result<bool> {
+        let reading = console::current(self.uid);
+        self.check(reading, clock::suspended().ok())
+    }
+
+    fn check(self, reading: Reading, suspended: Option<Duration>) -> Result<bool> {
+        let (session, locked) = reading.context(LOST)?;
+        ensure!(
+            session == self.session && !clock::changed(self.suspended, suspended.context(LOST)?),
+            LOST
+        );
+        Ok(locked)
+    }
+}
 
 type Reading = Option<(u32, bool)>;
 struct Sample {
@@ -130,6 +165,20 @@ impl Watch {
         }
     }
 
+    // A short command can finish between samples. The caller also brackets
+    // every lookup and signature with synchronous checks on the pinned session.
+    pub(super) fn require_clear(active: &mut Option<Self>, pin: Desktop) -> Result<()> {
+        Self::tick(active);
+        let trace = &active.as_ref().context(LOST)?.trace;
+        let now = clock::continuous_time().ok().context(LOST)?;
+        ensure!(
+            trace.report(now).is_some() && trace.session.is_none_or(|s| s == pin.session),
+            LOST
+        );
+        ensure!(!trace.saw_lock, RELOCK);
+        Ok(())
+    }
+
     pub(super) fn log(active: &Option<Self>, stage: &str) {
         let value = active
             .as_ref()
@@ -150,6 +199,28 @@ mod tests {
         Sample {
             start: Duration::from_millis(ms),
             reading,
+        }
+    }
+
+    #[test]
+    fn pinned_desktop_never_changes_session_or_crosses_suspend() {
+        let pin = Desktop {
+            session: 321,
+            uid: 501,
+            suspended: Duration::from_secs(10),
+        };
+        for locked in [true, false] {
+            let reading = Some((321, locked));
+            assert_eq!(pin.check(reading, Some(pin.suspended)).unwrap(), locked);
+            for (session, time) in [
+                (Some((322, locked)), Some(pin.suspended)),
+                (None, Some(pin.suspended)),
+                (reading, None),
+                (reading, Some(Duration::from_secs(13))),
+            ] {
+                let err = pin.check(session, time).unwrap_err();
+                assert_eq!(err.to_string(), LOST);
+            }
         }
     }
 

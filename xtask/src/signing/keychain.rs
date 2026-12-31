@@ -20,10 +20,19 @@ static INTERACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const SETTING: &str = "DEVKEY_SIGNING_KEYCHAIN";
 const INVALID: &str = "DEVKEY_SIGNING_KEYCHAIN must name an existing, private, user-owned keychain file outside the checkout (absolute path, no file links)";
 pub(super) const CHANGED: &str = "signing keychain changed, stop and repeat preflight";
+// Set only by an explicit packaging request. This pin never leaves the process.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Desktop {
+    pub(super) uid: u32,
+    pub(super) session: u32,
+    pub(super) suspended: std::time::Duration,
+}
+
 #[derive(PartialEq)]
 pub(super) struct File {
     pub(super) path: PathBuf,
     original: PathBuf,
+    pub(super) desktop: Option<Desktop>,
     dev: u64,
     ino: u64,
 }
@@ -72,6 +81,7 @@ impl Keychain {
         let result = Self(Some(File {
             path,
             original,
+            desktop: None,
             dev: m.dev(),
             ino: m.ino(),
         }));

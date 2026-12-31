@@ -23,6 +23,15 @@ selected = case.startswith("chain-")
 package_wait = case.startswith("chain-wait-package-")
 
 
+def desktop_pulse():
+    (base / "during-tool").touch()
+    deadline = time.monotonic() + 2
+    while not (base / "saw-transient").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    (base / "during-tool").unlink()
+    time.sleep(0.35)
+
+
 def event(tag):
     with open(base / "events", "a") as log:
         print(tag, file=log)
@@ -46,6 +55,8 @@ if exe == "security":
         if case == "chain-absent":
             sys.exit(0)
         print("  1) " + hashlib.sha1(leaf).hexdigest() + ' "' + name + '"')
+        if case == "chain-wait-package-desktop-query-pulse":
+            desktop_pulse()
         if case == "chain-query-transient":
             # Hold the synthetic lock only until a live observer sees it.
             (base / "locked").touch()
@@ -96,6 +107,8 @@ elif exe == "nsh":
         ]
     )
     event("package")
+    if case == "chain-wait-package-desktop-relock" and (base / "queries").exists():
+        (base / "desktop").unlink()
     if case == "chain-wait-package-relock" and (base / "queries").exists():
         (base / "release").unlink()
     if case == "chain-swap":
@@ -143,12 +156,34 @@ elif exe == "codesign":
             print(args[0], file=log)
     elif args[0] == "--force":
         assert args[:3] == ["--force", "--sign", hashlib.sha1(leaf).hexdigest().upper()]
+        if case.startswith("chain-wait-package-desktop-mac-"):
+            assert not any(k.startswith("DEVKEY_") for k in os.environ)
+            assert sys.stdin.buffer.read(1) == b""
+            app = base / "build/DevKey.app"
+            file = Path(args[-1])
+            helper = file == app / "Contents/Helpers/devkey"
+            assert helper or file == app
+            identifier = ["--identifier", "dev.devkey.helper"] if helper else []
+            assert args[3:-1] == ["--keychain", str(chain), *identifier, "--options", "runtime", "--timestamp"]
+            tag = "helper" if helper else "app"
+            event(tag)
+            if case.endswith(tag + "-pulse"):
+                desktop_pulse()
+            if helper and case.endswith("helper-relock"):
+                (base / "desktop").unlink()
+            if helper and case.endswith("helper-file"):
+                (base / "release").unlink()
+            sys.exit(0)
         assert args[3:-2] == (["--keychain", str(chain)] if selected else []) + [
             "--generate-entitlement-der", "--entitlements"
         ]
         info = plistlib.loads((Path(args[-1]) / "Info.plist").read_bytes())
         assert "DevKeyDevelopmentBuildID" in info
         event("sign")
+        if case == "chain-wait-package-desktop-after-sign":
+            (base / "desktop").unlink()
+        if case == "chain-wait-package-desktop-sign-pulse":
+            desktop_pulse()
         if case == "chain-wait-package-failed":
             sys.exit("PRIVATE_TEST_path: errSecAuthFailed")
         assert not any(k.startswith("DEVKEY_") for k in os.environ)

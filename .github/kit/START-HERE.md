@@ -314,6 +314,10 @@ cargo test --locked --manifest-path source/phone/Cargo.toml --lib
 
 在 Apple Silicon Mac 的 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- prebuild mac`。真机目标改用 `prebuild iphone`，需要 Native Shell 0.9.0 和 aarch64-apple-ios。两条命令会编译、检查布局并清理临时应用，可复用构建缓存，不输出可安装的包。仅从受信任的源码运行。正式签名和锁屏复测详见 source/docs/apple.md 的「锁屏期间预构建」。其他受信任的 Xcode 工程可用独立工具包中的 devkey-xcode-check。要连同测试代码一起编译可在 Scheme 之后加 --build-tests。实际 UI 测试需恢复原桌面后另行运行。详见同一文档的「检查其他 Xcode 工程」。
 
+## 在本人解锁后继续签名打包
+
+只适用于已审核的源码和独立签名钥匙串。请先按 source/docs/apple.md 的「等候原桌面和钥匙串后打包」完成签名预检。在 DevKey 目录运行 `cargo run --locked --manifest-path source/xtask/Cargo.toml -- mac-release --wait-desktop`，iPhone 目标把 mac-release 换成 ios。启动即同意签名。预构建后最多等 120 秒，原桌面和指定钥匙串同时恢复后自动继续。本人在原会话完成认证并保持连接直到验包结束。不要将密码交给程序。此选项不会解锁、安装或上传。
+
 ## 未指定独立文件时排查打包中断
 
 在实际构建机上使用单独的 Mac 工具包。在另一终端运行 `./devkey-lock-check watch-default 300`，同时观察默认文件钥匙串和桌面。暂停操作后可用 `./devkey-lock-check wait-default-review 300` 等候本人完成认证。返回成功也仅提示人工复核，不能证明有权使用签名私钥。使用方法和可选的本地 Codex 配置见 source/docs/remote-desktop.md 的「打包时观察默认文件钥匙串」。

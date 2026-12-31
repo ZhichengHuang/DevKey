@@ -231,6 +231,17 @@ fn package_wait_is_explicit_and_excludes_install_and_upload() {
     let exe = env!("CARGO_BIN_EXE_devkey-xtask");
     for args in [
         &["mac", "--wait-keychain"][..],
+        &["mac", "--wait-desktop"],
+        &["ios-simulator", "--wait-desktop"],
+        &["ios-install", "--wait-desktop"],
+        &["ios-check", "--wait-desktop"],
+        &["ios-upgrade", "--wait-desktop"],
+        &["ios-upgrade", "private-test", "--wait-desktop"],
+        &["mac-notarize", "--wait-desktop"],
+        &["mac-notarize", "private-test", "--wait-desktop"],
+        &["mac-release", "--wait-desktop", "--wait-keychain"],
+        &["ios", "--wait-keychain", "--wait-desktop"],
+        &["ios", "--wait-desktop", "--wait-desktop"],
         &["ios-simulator", "--wait-keychain"],
         &["ios-check", "--wait-keychain"],
         &["ios-install", "--wait-keychain"],
@@ -254,9 +265,14 @@ fn package_wait_is_explicit_and_excludes_install_and_upload() {
             "{args:?}"
         );
     }
-    for command in ["mac-release", "ios"] {
+    for (command, flag) in [
+        ("mac-release", "--wait-keychain"),
+        ("ios", "--wait-keychain"),
+        ("mac-release", "--wait-desktop"),
+        ("ios", "--wait-desktop"),
+    ] {
         let out = Command::new(exe)
-            .args([command, "--wait-keychain"])
+            .args([command, flag])
             .env("PATH", "")
             .env_remove("DEVKEY_SIGNING_KEYCHAIN")
             .output()
