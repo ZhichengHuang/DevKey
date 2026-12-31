@@ -60,8 +60,43 @@ impl Offer {
 /// Never registers a token, changes the offer or extends a deadline.
 pub const LOCK_ACTION: &str = "lock-alert-v1";
 
+pub const DEFAULT_FILE_ACTION: &str = "default-file-alert-v1";
+pub const SELECTED_FILE_ACTION: &str = "selected-file-alert-v1";
+
+/// Separate signed domains keep file consent distinct from screen consent,
+/// and the selected signing file distinct from the default keychain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    Screen,
+    DefaultFile,
+    SelectedFile,
+}
+
+impl Trigger {
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::Screen => LOCK_ACTION,
+            Self::DefaultFile => DEFAULT_FILE_ACTION,
+            Self::SelectedFile => SELECTED_FILE_ACTION,
+        }
+    }
+
+    pub fn from_action(action: &str) -> Option<Self> {
+        match action {
+            LOCK_ACTION => Some(Self::Screen),
+            DEFAULT_FILE_ACTION => Some(Self::DefaultFile),
+            SELECTED_FILE_ACTION => Some(Self::SelectedFile),
+            _ => None,
+        }
+    }
+}
+
 impl Offer {
     pub fn lock_message(&self, mac: &str, id: &str) -> Result<String> {
+        self.reminder_message(Trigger::Screen, mac, id)
+    }
+
+    pub fn reminder_message(&self, trigger: Trigger, mac: &str, id: &str) -> Result<String> {
         let (time, session) = id
             .split_once(':')
             .ok_or_else(|| anyhow::anyhow!("missing session"))?;
@@ -76,8 +111,13 @@ impl Offer {
                 && sent < self.until,
             "invalid lock reminder"
         );
+        let domain = match trigger {
+            Trigger::Screen => "devkey.lock-alert.v1",
+            Trigger::DefaultFile => "devkey.default-file-alert.v1",
+            Trigger::SelectedFile => "devkey.selected-file-alert.v1",
+        };
         Ok(format!(
-            "devkey.lock-alert.v1\n{mac}\n{}\n{}\n{}\n{}\n{id}",
+            "{domain}\n{mac}\n{}\n{}\n{}\n{}\n{id}",
             self.nonce, self.topic, self.environment, self.until
         ))
     }

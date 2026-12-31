@@ -42,6 +42,8 @@ cargo run --quiet --locked --manifest-path xtask/Cargo.toml -- mac-preview-insta
 
 打包卡住时，可在 Mac 另选[共享锁屏与默认钥匙串状态 15 分钟](docs/remote-desktop.md#在-iphone-区分锁屏和默认钥匙串锁定)。若构建指定了独立文件，可改用[选择签名钥匙串并共享状态 15 分钟](docs/remote-desktop.md#在-iphone-查看所选签名钥匙串状态)。iPhone 刷新后可分开核对两个状态。默认关闭，不读取条目，也不会解锁或尝试签名。若想离开 Mac 等待打包，可在 Mac 展开[「打包时也需要锁屏提醒」](docs/remote-desktop.md#打包时同时查看钥匙串状态和接收锁屏提醒)，共享文件状态 15 分钟，并在 iPhone 单独登记一次锁屏提醒。
 
+若桌面仍可用，签名钥匙串却会单独锁定，可改用[钥匙串锁定提醒](docs/alerts.md#钥匙串锁定时提醒一次)。在 Mac 和 iPhone 分别确认同一类型，15 分钟内最多提醒一次。收到通知后仍需本人处理。
+
 签名失败后手机却显示文件已解锁时，可在打包前开始[观察两次读取之间的钥匙串锁定](docs/remote-desktop.md#两次读取之间的钥匙串锁定)。即便桌面一直可见，Mac 采到的短暂文件锁定也能单独显示。
 
 离开前可用 [cycle-local 或 cycle-pair 演练从 iPhone 解锁](docs/remote-desktop.md#从锁屏前演练到断开远控)。本人锁屏、远程认证并断开后，查看是否再次锁屏。复查从采到完整无锁屏间隔起算 15 秒，工具无法识别手机断开的时刻。

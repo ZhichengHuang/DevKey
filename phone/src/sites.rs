@@ -265,6 +265,8 @@ mod tests {
             lock_continuity: serde_json::Value::Null,
             lock_alert_armed: false,
             lock_alert_challenge: None,
+            file_alert_challenge: None,
+            file_alert_armed: false,
             mac: mac.clone(),
             service: if preview { "preview" } else { "network-only" }.into(),
             stopped: false,

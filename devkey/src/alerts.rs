@@ -82,14 +82,23 @@ impl<H: Handler> Manager<H> {
         self.alerts.as_ref().is_some_and(|a| a.notices)
     }
 
+    /// Existing callers can only verify the original screen reminder.
+    pub fn verify_lock_alert(&mut self, p: &Phone, challenge: &str, at: u64) -> Result<String> {
+        self.verify_window_alert(p, devkey_protocol::alerts::Trigger::Screen, challenge, at)
+    }
+
     // Returns the enrollment identity. Changing/closing it invalidates the
     // separate consent kept by the ephemeral local publisher.
-    pub fn verify_lock_alert(&mut self, p: &Phone, challenge: &str, at: u64) -> Result<String> {
+    pub fn verify_window_alert(
+        &mut self,
+        p: &Phone,
+        trigger: devkey_protocol::alerts::Trigger,
+        challenge: &str,
+        at: u64,
+    ) -> Result<String> {
         self.tick(at);
         ensure!(
-            self.supports_lock_alert()
-                && !self.recovery_required()
-                && p.action == devkey_protocol::alerts::LOCK_ACTION,
+            self.supports_lock_alert() && !self.recovery_required() && p.action == trigger.action(),
             "unavailable"
         );
         let offer = self
@@ -103,7 +112,7 @@ impl<H: Handler> Manager<H> {
         );
         verify(
             &self.config.approver,
-            &offer.lock_message(&self.config.mac, &p.id)?,
+            &offer.reminder_message(trigger, &self.config.mac, &p.id)?,
             &p.signature,
         )?;
         Ok(offer.nonce.clone())

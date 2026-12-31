@@ -361,6 +361,10 @@ struct Inbox {
     lock_alert_challenge: Option<String>,
     #[serde(default, rename = "lockAlertArmed")]
     lock_alert_armed: bool,
+    #[serde(default, rename = "fileAlertChallenge")]
+    file_alert_challenge: Option<String>,
+    #[serde(default, rename = "fileAlertArmed")]
+    file_alert_armed: bool,
     #[serde(default)]
     alerts: Option<devkey_protocol::alerts::Offer>,
     #[serde(rename = "pausedEnvironments", default)]

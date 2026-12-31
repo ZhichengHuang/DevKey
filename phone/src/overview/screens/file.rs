@@ -33,6 +33,21 @@ impl FileSample {
 }
 
 impl Inbox {
+    // Require a current, unambiguous sample, including the sharing window
+    // and file episode. A legacy point reading cannot enable notifications.
+    pub(crate) fn unlocked_file_trigger(&self) -> Option<devkey_protocol::alerts::Trigger> {
+        use devkey_protocol::alerts::Trigger;
+        let sample = self.file_sample()?;
+        sample.episode?;
+        if sample.locked {
+            return None;
+        }
+        Some(match sample.kind {
+            FileKind::Default => Trigger::DefaultFile,
+            FileKind::Selected => Trigger::SelectedFile,
+        })
+    }
+
     pub(super) fn file_sample(&self) -> Option<FileSample> {
         self.lock_hint?.label()?;
         let screen = Continuity::parse(&self.lock_continuity)?;

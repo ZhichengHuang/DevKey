@@ -754,6 +754,8 @@ pub(super) mod reader {
         assert!(if decision {
             input.starts_with(b"devkey.alerts.v1\n")
                 || input.starts_with(b"devkey.lock-alert.v1\n")
+                || input.starts_with(b"devkey.default-file-alert.v1\n")
+                || input.starts_with(b"devkey.selected-file-alert.v1\n")
                 || [
                     "deny",
                     "once",
@@ -956,6 +958,8 @@ pub(super) mod reader {
                     | devkey_protocol::NETWORK_ROUNDS
                     | devkey_protocol::alerts::ACTION
                     | devkey_protocol::alerts::LOCK_ACTION
+                    | devkey_protocol::alerts::DEFAULT_FILE_ACTION
+                    | devkey_protocol::alerts::SELECTED_FILE_ACTION
             ));
             let inbox = p.action == "inbox";
             let delayed = p.action == "once";
@@ -970,9 +974,25 @@ pub(super) mod reader {
                     | receipt::NETWORK_QUERY
                     | receipt::RESTART_QUERY
             );
-            let response = if p.action == devkey_protocol::alerts::LOCK_ACTION {
+            use devkey_protocol::alerts::Trigger;
+            let file_mode = file["fileOnlyAlert"] == true;
+            let response = if let Some(trigger) = Trigger::from_action(&p.action) {
+                let expected = if !file_mode {
+                    Trigger::Screen
+                } else if file.get("selectedFileLock").is_some() {
+                    Trigger::SelectedFile
+                } else {
+                    Trigger::DefaultFile
+                };
+                assert_eq!(trigger, expected);
                 assert_eq!(hint, Some("absent"));
-                let nonce = manager.verify_lock_alert(&p, &challenge, now()).unwrap();
+                let nonce = if file_mode {
+                    assert!(manager.verify_lock_alert(&p, &challenge, now()).is_err());
+                    manager.verify_window_alert(&p, expected, &challenge, now())
+                } else {
+                    manager.verify_lock_alert(&p, &challenge, now())
+                }
+                .unwrap();
                 armed.set(nonce.clone()).unwrap();
                 Ok(json!({"nonce":nonce,"mac":manager.config.mac,"id":p.id,"armed":true}))
             } else {
@@ -1010,11 +1030,24 @@ pub(super) mod reader {
                         .as_u64()
                         .is_some_and(|t| t > now())
                 {
+                    if file["alsoScreen"] == true {
+                        result["lockAlertChallenge"] = json!(random());
+                    }
                     match armed.get() {
                         Some(nonce) if result["alerts"]["nonce"] == nonce.as_str() => {
-                            result["lockAlertArmed"] = json!(true)
+                            result[if file_mode {
+                                "fileAlertArmed"
+                            } else {
+                                "lockAlertArmed"
+                            }] = json!(true)
                         }
-                        None => result["lockAlertChallenge"] = json!(challenge),
+                        None => {
+                            result[if file_mode {
+                                "fileAlertChallenge"
+                            } else {
+                                "lockAlertChallenge"
+                            }] = json!(challenge)
+                        }
                         _ => (),
                     }
                 }
@@ -1095,7 +1128,7 @@ pub(super) mod reader {
                 .is_null()
         );
         app.press("连接设置").unwrap();
-        app.wait_for("锁屏提醒仅在本次共享期间有效。只锁定钥匙串不会触发提醒。Apple 会收到通用通知和发送时间。").unwrap();
+        app.wait_for("锁屏提醒仅在本次共享期间有效。只锁定钥匙串不会触发锁屏提醒。Apple 会收到通用通知和发送时间。").unwrap();
         app.press("开启提醒 · 最长 8 小时").unwrap();
         app.wait_for("已登记此 Mac 的提醒，最长 8 小时。收到后请手动刷新申请。")
             .unwrap();
@@ -1115,6 +1148,129 @@ pub(super) mod reader {
         app.wait_for("上次读取时未见锁屏信号。请核对原桌面，暂勿自动恢复测试。\n所选钥匙串已锁定。请本人核对打包命令使用的文件。").unwrap();
         assert_eq!(network.requests().len(), before + 4);
         assert_eq!(server.lock().unwrap().0.snapshot()["grants"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn file_notice_signs_only_for_matching_unlocked_files_in_a_fresh_window() -> Result<()> {
+        let default = "默认钥匙串锁定时提醒一次";
+        let selected = "所选钥匙串锁定时提醒一次";
+        let screen = "本次共享锁屏时提醒一次";
+        for case in [
+            "selected",
+            "default",
+            "locked",
+            "legacy",
+            "both",
+            "swapped",
+            "screen-only",
+            "ambiguous",
+        ] {
+            let window = random();
+            let episode = random();
+            let file = random();
+            let (server, route) = mock_mac_with_sensors(
+                MAC,
+                7,
+                None,
+                Duration::ZERO,
+                (0, Duration::ZERO),
+                move |_| {
+                    let mut frame =
+                        json!({"fileOnlyAlert":true,"selectedFileLock":"U","fileLockEpisode":file});
+                    match case {
+                        "default" => {
+                            frame.as_object_mut().unwrap().remove("selectedFileLock");
+                            frame["defaultFileLock"] = json!("U");
+                        }
+                        "screen-only" => frame["fileOnlyAlert"] = json!(false),
+                        "legacy" => frame["fileLockEpisode"] = json!(null),
+                        "locked" => frame["selectedFileLock"] = json!("L"),
+                        "both" => frame["defaultFileLock"] = json!("U"),
+                        "swapped" => frame["fileLockEpisode"] = json!(window),
+                        "ambiguous" => frame["alsoScreen"] = json!(true),
+                        _ => (),
+                    }
+                    (
+                        (Some("absent"), json!({"window":window,"episode":episode})),
+                        frame,
+                    )
+                },
+            )?;
+            let (mut app, network) = start_screen(
+                nsh_engine::Root::of::<DelayedLockNotice>(),
+                [("POST https://watch.example.org/devkey/v2".into(), route)],
+            )?;
+            let sender = devkey::alerts::Sender {
+                instance: random(),
+                topic: "test.example.devkey".into(),
+                environment: "development".into(),
+            };
+            assert!(
+                server
+                    .lock()
+                    .unwrap()
+                    .0
+                    .poll_reminder(sender, now(), false, true, None)?
+                    .is_null()
+            );
+            let (arm, wrong, ok) = if case == "default" {
+                (
+                    default,
+                    selected,
+                    "已开启默认钥匙串锁定提醒，最多一次。收到后请手动刷新。",
+                )
+            } else {
+                (
+                    selected,
+                    default,
+                    "已开启所选钥匙串锁定提醒，最多一次。收到后请手动刷新。",
+                )
+            };
+            app.press("连接设置").unwrap();
+            app.wait_for(arm).unwrap();
+            app.press(arm).unwrap();
+            app.wait_for("请先开启审批提醒，再为本次共享登记钥匙串锁定提醒。")
+                .unwrap();
+            app.press("开启提醒 · 最长 8 小时").unwrap();
+            app.wait_for("已登记此 Mac 的提醒，最长 8 小时。收到后请手动刷新申请。")
+                .unwrap();
+            let count = network.requests().len();
+            let mismatch = "无法核实对应钥匙串已解锁。请核对 Mac 共享类型和文件状态。";
+            let stale = "未确认提醒设置，请检查连接并查询提醒状态。";
+            if !matches!(case, "selected" | "default") {
+                app.press(arm).unwrap();
+                app.wait_for(match case {
+                    "screen-only" => "请在 Mac 的「打包时只需钥匙串锁定提醒」中开启共享。",
+                    "ambiguous" => stale,
+                    _ => mismatch,
+                })
+                .unwrap();
+                assert_eq!(network.requests().len(), count + 1);
+                app.press("关闭此 Mac 的提醒").unwrap();
+                app.wait_for("已关闭此 Mac 的提醒。已发出的通知仍可能到达。")
+                    .unwrap();
+                continue;
+            }
+            app.press(wrong).unwrap();
+            app.wait_for(mismatch).unwrap();
+            app.press(screen).unwrap();
+            app.wait_for("请在 Mac 核对手机，选择允许提醒的共享。打包时可展开「打包时也需要锁屏提醒」。每次共享最多提醒一次。").unwrap();
+            app.press("delay-on-sign").unwrap();
+            app.press(arm).unwrap();
+            app.wait_for(stale).unwrap();
+            assert_eq!(network.requests().len(), count + 3);
+            app.press(arm).unwrap();
+            app.wait_for(ok).unwrap();
+            app.press("查询提醒状态").unwrap();
+            app.wait_for("已登记审批提醒，本次共享的钥匙串锁定提醒尚未发送。")
+                .unwrap();
+            app.press(arm).unwrap();
+            app.wait_for("本次共享已开启一次提醒，无需重复登记。")
+                .unwrap();
+            assert_eq!(network.requests().len(), count + 7);
+            assert_eq!(server.lock().unwrap().0.snapshot()["grants"], json!([]));
+        }
         Ok(())
     }
 

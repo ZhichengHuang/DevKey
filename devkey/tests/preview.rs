@@ -2880,3 +2880,112 @@ fn build_hint_pairs_equal_length_states_only_in_authenticated_inbox() {
         });
     }
 }
+
+#[test]
+fn file_only_notice_binds_source_signature_and_spends_without_file_metadata() {
+    use devkey_protocol::alerts::{ACTION, Offer, Trigger};
+    for (source, field, trigger, other) in [
+        (
+            "selectedFile",
+            "selectedFileLocked",
+            Trigger::SelectedFile,
+            Trigger::DefaultFile,
+        ),
+        (
+            "defaultFile",
+            "defaultFileLocked",
+            Trigger::DefaultFile,
+            Trigger::SelectedFile,
+        ),
+    ] {
+        lock_fixture(|home, mac, reader, approver, post, inbox, sock| {
+            let mut sender = lock_peer(sock);
+            let peer =
+                json!({"instance":random(),"topic":"org.example.test","environment":"development"});
+            let mut poll =
+                || sender(json!({"kind":"reminder-desktop","noticeVersion":1,"sender":peer}));
+            assert_eq!(poll()["enrolled"], false);
+            let offer: Offer = serde_json::from_value(inbox()["alerts"].clone()).unwrap();
+            let token = "fe".repeat(32);
+            let id = format!("{}:{token}", now());
+            post(
+                &signed(approver, ACTION, &id, &offer.message(mac, &id).unwrap()),
+                200,
+            );
+            let state = inbox();
+            let mut share = lock_peer(sock);
+            assert_eq!(
+                share(
+                    json!({"kind":"begin-file-lock-alert","phoneId":state["phoneId"],
+                    "service":"preview",(source):true,"fileOnlyAlert":true})
+                ),
+                json!({"accepted":true,(source):true,"fileOnlyAlert":true})
+            );
+            let mut sample = |screen, file| {
+                assert_eq!(
+                    share(json!({"kind":"lock-hint","locked":screen,(field):file})),
+                    json!({"accepted":true})
+                );
+            };
+            sample(false, false);
+            let first = inbox();
+            assert!(first.get("lockAlertChallenge").is_none());
+            let offer: Offer = serde_json::from_value(first["alerts"].clone()).unwrap();
+            let id = format!(
+                "{}:{}",
+                now(),
+                first["fileAlertChallenge"].as_str().unwrap()
+            );
+            let msg = offer.reminder_message(trigger, mac, &id).unwrap();
+            for wrong in [Trigger::Screen, other] {
+                let wrong_msg = offer.reminder_message(wrong, mac, &id).unwrap();
+                post(&signed(approver, wrong.action(), &id, &wrong_msg), 403);
+                post(&signed(approver, trigger.action(), &id, &wrong_msg), 403);
+            }
+            post(&signed(reader, trigger.action(), &id, &msg), 403);
+            let arm = signed(approver, trigger.action(), &id, &msg);
+            sample(false, true);
+            post(&arm, 403);
+            sample(false, false);
+            assert_eq!(post(&arm, 200)["armed"], true);
+            sample(true, false);
+            sleep(Duration::from_millis(2100));
+            sample(true, false);
+            assert!(poll()["delivery"].is_null());
+            let mid = inbox();
+            assert_eq!(mid["fileAlertArmed"], true);
+            assert!(mid.get("lockAlertArmed").is_none());
+            sample(false, true);
+            assert!(poll()["delivery"].is_null());
+            sleep(Duration::from_millis(2100));
+            sample(false, true);
+            let notice = poll();
+            assert!(notice["delivery"]["until"].as_u64().is_some());
+            assert_eq!(
+                notice,
+                json!({"enrolled":true,"delivery":{
+                "token":token,"notice":true,"until":notice["delivery"]["until"]}})
+            );
+            post(&arm, 403);
+            let after = inbox();
+            assert_eq!(after["screenLockHint"], "absent");
+            assert_eq!(after["grants"], state["grants"]);
+            assert!(
+                after.get("fileAlertArmed").is_none() && after.get("fileAlertChallenge").is_none()
+            );
+            assert!(poll()["delivery"].is_null());
+            let audit = fs::read_to_string(home.0.join("audit.jsonl")).unwrap();
+            for secret in [
+                &token[..],
+                source,
+                field,
+                "fileOnlyAlert",
+                "fileLockEpisode",
+                trigger.action(),
+                &id,
+            ] {
+                assert!(!audit.contains(secret));
+            }
+        });
+    }
+}

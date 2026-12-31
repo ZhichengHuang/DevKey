@@ -1462,6 +1462,10 @@ PYTHON
       lock_hint::tests::lock_notice_requires_fresh_baseline_and_continuous_samples \
       lock_hint::tests::build_alert_only_tracks_screen_after_both_opt_ins_and_expires_with_file \
       lock_hint::tests::build_reminder_choices_require_a_phone_and_explicit_selection \
+      lock_hint::tests::file_notice_needs_distinct_consent_and_continuous_file_lock \
+      lock_hint::tests::file_only_choices_are_separate_from_screen_reminders_and_cancel_cleanly \
+      file_only_notice_binds_source_signature_and_spends_without_file_metadata \
+      tests::reader::file_notice_signs_only_for_matching_unlocked_files_in_a_fresh_window \
       build_alert_delivery_contains_no_file_fields_and_requires_a_screen_lock \
       tests::reader::build_alert_keeps_file_status_in_manual_inbox_and_requires_separate_consent \
       lock_notice_requires_both_opt_ins_and_is_spent_before_delivery \

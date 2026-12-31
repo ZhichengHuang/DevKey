@@ -1,7 +1,14 @@
 //! Local desktop/helper contract. Existing formats stay unchanged.
-//! A combined build window explicitly requests and acknowledges screen-only alerts.
+//! Build windows opt in to one specific trigger, never both.
 use serde_json::{Value, json};
 use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Reminder {
+    Quiet,
+    Screen,
+    File,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Window {
@@ -29,7 +36,7 @@ impl Window {
         }
     }
 
-    fn tag(self, alert: bool, mut message: Value) -> Value {
+    fn tag(self, alert: Reminder, mut message: Value) -> Value {
         if self == Self::Hour {
             message["durationSeconds"] = json!(self.limit().as_secs());
         }
@@ -40,17 +47,21 @@ impl Window {
             message["selectedFile"] = json!(true);
         }
         // Changing only the kind on a quiet window cannot enable alerts.
-        if alert && self.file_field().is_some() {
-            message["screenOnlyAlert"] = json!(true);
+        if self.file_field().is_some() {
+            match alert {
+                Reminder::Quiet => (),
+                Reminder::Screen => message["screenOnlyAlert"] = json!(true),
+                Reminder::File => message["fileOnlyAlert"] = json!(true),
+            }
         }
         message
     }
 
-    pub(crate) fn begin(self, service: &str, phone: &str, alert: bool) -> Value {
-        let kind = if alert {
-            "begin-lock-hint-alert"
-        } else {
-            "begin-lock-hint"
+    pub(crate) fn begin(self, service: &str, phone: &str, alert: Reminder) -> Value {
+        let kind = match alert {
+            Reminder::Quiet => "begin-lock-hint",
+            Reminder::Screen => "begin-lock-hint-alert",
+            Reminder::File => "begin-file-lock-alert",
         };
         self.tag(
             alert,
@@ -58,7 +69,7 @@ impl Window {
         )
     }
 
-    pub(crate) fn ack(self, alert: bool) -> Value {
+    pub(crate) fn ack(self, alert: Reminder) -> Value {
         self.tag(alert, json!({"accepted":true}))
     }
 }

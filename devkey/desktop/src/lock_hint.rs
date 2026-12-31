@@ -16,7 +16,7 @@ use std::{
 
 #[path = "../../lock_window.rs"]
 mod lock_window;
-use lock_window::Window;
+use lock_window::{Reminder, Window};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
@@ -58,7 +58,7 @@ struct Target {
     clock: Countdown,
     system: bool,
     phone: String,
-    alert: bool,
+    alert: Reminder,
 }
 
 fn publish(
@@ -192,7 +192,7 @@ enum State {
 pub(crate) struct Control {
     worker: Stored<Option<Worker>>,
     state: Signal<State>,
-    alert: Signal<bool>,
+    alert: Signal<Reminder>,
     mode: Signal<Window>,
 }
 
@@ -201,7 +201,7 @@ impl Control {
         let this = Self {
             worker: stored(None),
             state: signal(State::Off),
-            alert: signal(false),
+            alert: signal(Reminder::Quiet),
             mode: signal(Window::Quarter),
         };
         set_interval(Duration::from_millis(500), move || {
@@ -256,10 +256,10 @@ impl Control {
                             } else {
                                 ""
                             };
-                            let reminder = if self.alert.get() {
-                                " · 提醒需在 iPhone 单独开启"
-                            } else {
-                                ""
+                            let reminder = match self.alert.get() {
+                                Reminder::Screen => " · 提醒需在 iPhone 单独开启",
+                                Reminder::File => " · 钥匙串锁定提醒需在 iPhone 单独开启",
+                                Reminder::Quiet => "",
                             };
                             format!(
                                 "正在向配对手机共享锁屏提示 · 剩余 {:02}:{:02}{prompt}{reminder}",
@@ -288,7 +288,7 @@ impl Control {
         busy: Signal<bool>,
         phone: Signal<String>,
     ) -> impl IntoElement {
-        let start = move |window: Window, alert: bool, selected: Option<Selected>| {
+        let start = move |window: Window, alert: Reminder, selected: Option<Selected>| {
             let id = phone.get();
             if busy.get() || self.active() || id.is_empty() {
                 return;
@@ -310,7 +310,7 @@ impl Control {
                 self.state.set(State::Lost);
             }
         };
-        let select_file = move |alert: bool| {
+        let select_file = move |alert: Reminder| {
             let id = phone.get();
             let mode = system.get();
             if busy.get() || self.active() || id.is_empty() {
@@ -322,12 +322,16 @@ impl Control {
                 let dialog = OpenDialog::files()
                     .multiple(false)
                     .filter(FileFilter::new("文件钥匙串", ["keychain-db"]))
-                    .title(if alert {
-                        "共享锁屏和所选钥匙串状态 15 分钟，允许手机登记一次锁屏提醒。仅锁屏可触发。"
-                    } else {
-                        "选择打包使用的 .keychain-db 文件。仅向配对手机共享锁屏和该文件的锁定状态 15 分钟。"
+                    .title(match alert {
+                        Reminder::File => "共享锁屏和所选钥匙串状态 15 分钟。仅该文件锁定可触发一次提醒。",
+                        Reminder::Screen => "共享锁屏和所选钥匙串状态 15 分钟，允许手机登记一次锁屏提醒。仅锁屏可触发。",
+                        Reminder::Quiet => "选择打包使用的 .keychain-db 文件。仅向配对手机共享锁屏和该文件的锁定状态 15 分钟。",
                     })
-                    .button_label(if alert {"共享并允许锁屏提醒"} else {"确认共享状态"});
+                    .button_label(match alert {
+                        Reminder::File => "共享并允许钥匙串提醒",
+                        Reminder::Screen => "共享并允许锁屏提醒",
+                        Reminder::Quiet => "确认共享状态",
+                    });
                 let picked = pick_paths(dialog).await;
                 busy.set(false);
                 if self.state.get() != State::Choosing {
@@ -369,31 +373,39 @@ impl Control {
                 .child(text(title))
         };
         let enable = move || {
-            let extra = signal(false);
+            let extra = signal(Reminder::Quiet);
             view()
                 .gap_2()
                 .child(
                     text("普通共享只发送锁屏信号，手机可核对两次读取间是否曾锁屏。不发送画面或钥匙串状态。到期或退出应用即停止，不会保持唤醒。")
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(choice(Window::Quarter, false, "向此手机共享锁屏提示 15 分钟"))
-                .child(choice(Window::Hour, false, "向此手机共享锁屏提示 1 小时"))
+                .child(choice(Window::Quarter, Reminder::Quiet, "向此手机共享锁屏提示 15 分钟"))
+                .child(choice(Window::Hour, Reminder::Quiet, "向此手机共享锁屏提示 1 小时"))
                 .child(
                     text("也可允许配对手机为本次共享开启一次通用推送。需另行登记审批提醒。")
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(choice(Window::Quarter, true, "共享 15 分钟并允许一次提醒"))
-                .child(choice(Window::Hour, true, "共享 1 小时并允许一次提醒"))
+                .child(choice(Window::Quarter, Reminder::Screen, "共享 15 分钟并允许一次提醒"))
+                .child(choice(Window::Hour, Reminder::Screen, "共享 1 小时并允许一次提醒"))
                 .child(text("打包排查可共享默认或手动选择的文件钥匙串是否锁定。只读状态，不读取条目。以下两项不发推送。请自行核对打包命令实际使用的文件。").text_color(move || theme().muted_foreground))
-                .child(choice(Window::Build, false, "共享锁屏与默认钥匙串状态 15 分钟"))
-                .child(selected(false, "选择签名钥匙串并共享状态 15 分钟"))
+                .child(choice(Window::Build, Reminder::Quiet, "共享锁屏与默认钥匙串状态 15 分钟"))
+                .child(selected(Reminder::Quiet, "选择签名钥匙串并共享状态 15 分钟"))
                 .child(button().p_2().bg(move || theme().secondary).rounded(px(9.))
-                    .disabled(move || busy.get()).on_press(move || extra.set(!extra.get()))
-                    .child(text(move || if extra.get() {"收起打包提醒选项"} else {"打包时也需要锁屏提醒"})))
-                .child(when(move || extra.get(), move || view().gap_2()
+                    .disabled(move || busy.get()).on_press(move || extra.set(if extra.get() == Reminder::Screen {Reminder::Quiet} else {Reminder::Screen}))
+                    .child(text(move || if extra.get() == Reminder::Screen {"收起打包提醒选项"} else {"打包时也需要锁屏提醒"})))
+                .child(when(move || extra.get() == Reminder::Screen, move || view().gap_2()
                     .child(text("仅共享 15 分钟。请在 iPhone 单独开启一次锁屏提醒。仅钥匙串锁定不会触发推送，通知不含文件信息。"))
-                    .child(choice(Window::Build, true, "共享默认钥匙串状态并允许一次锁屏提醒"))
-                    .child(selected(true, "选择签名钥匙串并允许一次锁屏提醒"))
+                    .child(choice(Window::Build, Reminder::Screen, "共享默认钥匙串状态并允许一次锁屏提醒"))
+                    .child(selected(Reminder::Screen, "选择签名钥匙串并允许一次锁屏提醒"))
+                ))
+                .child(button().p_2().bg(move || theme().secondary).rounded(px(9.))
+                    .disabled(move || busy.get()).on_press(move || extra.set(if extra.get() == Reminder::File {Reminder::Quiet} else {Reminder::File}))
+                    .child(text(move || if extra.get() == Reminder::File {"收起钥匙串提醒选项"} else {"打包时只需钥匙串锁定提醒"})))
+                .child(when(move || extra.get() == Reminder::File, move || view().gap_2()
+                    .child(text("共享锁屏和文件锁定状态 15 分钟。仅所用钥匙串锁定可触发一次通用推送，需在 iPhone 单独开启。不会读取条目或解锁。"))
+                    .child(choice(Window::Build, Reminder::File, "默认钥匙串锁定时允许提醒一次"))
+                    .child(selected(Reminder::File, "选择签名钥匙串并允许锁定时提醒一次"))
                 ))
         };
         let message = move || match self.state.get() {
@@ -441,7 +453,7 @@ mod tests {
                     clock: Countdown::new(Window::Quarter),
                     system: true,
                     phone: "A".into(),
-                    alert: false,
+                    alert: Reminder::Quiet,
                 },
                 || samples.next(),
                 ready,
@@ -469,10 +481,22 @@ mod tests {
     #[test]
     fn hour_requires_exact_ack_before_publishing_and_cannot_restart_on_clock_changes() {
         for (alert, reply, valid) in [
-            (false, json!({"accepted":true}), false),
-            (true, json!({"accepted":true,"durationSeconds":900}), false),
-            (false, json!({"accepted":true,"durationSeconds":3600}), true),
-            (true, json!({"accepted":true,"durationSeconds":3600}), true),
+            (Reminder::Quiet, json!({"accepted":true}), false),
+            (
+                Reminder::Screen,
+                json!({"accepted":true,"durationSeconds":900}),
+                false,
+            ),
+            (
+                Reminder::Quiet,
+                json!({"accepted":true,"durationSeconds":3600}),
+                true,
+            ),
+            (
+                Reminder::Screen,
+                json!({"accepted":true,"durationSeconds":3600}),
+                true,
+            ),
         ] {
             let (a, b) = UnixStream::pair().unwrap();
             let (_stop, receiver) = mpsc::channel();
@@ -497,7 +521,7 @@ mod tests {
             let mut peer = BufReader::new(b);
             let mut line = String::new();
             peer.read_line(&mut line).unwrap();
-            let kind = if alert {
+            let kind = if alert == Reminder::Screen {
                 "begin-lock-hint-alert"
             } else {
                 "begin-lock-hint"
@@ -543,7 +567,7 @@ mod tests {
                         clock: Countdown::new(Window::Hour),
                         system: true,
                         phone: "A".into(),
-                        alert: true,
+                        alert: Reminder::Screen,
                     },
                     || {
                         samples += 1;
@@ -568,12 +592,12 @@ mod tests {
                 peer.read_line(&mut line).unwrap();
                 assert_eq!(
                     serde_json::from_str::<Value>(&line).unwrap(),
-                    Window::Hour.begin("system", "A", true)
+                    Window::Hour.begin("system", "A", Reminder::Screen)
                 );
                 writeln!(
                     peer.get_mut(),
                     "{}",
-                    json!({"result":Window::Hour.ack(true)})
+                    json!({"result":Window::Hour.ack(Reminder::Screen)})
                 )
                 .unwrap();
             }
@@ -589,12 +613,16 @@ mod tests {
             (Window::Build, "defaultFile", "defaultFileLocked"),
             (Window::Selected, "selectedFile", "selectedFileLocked"),
         ] {
-            for (case, alert) in [false, true].into_iter().flat_map(|alert| {
-                [
-                    "old", "other", "mismatch", "relock", "switch", "missing", "cancel", "paired",
-                ]
-                .map(|case| (case, alert))
-            }) {
+            for (case, alert) in [Reminder::Quiet, Reminder::Screen, Reminder::File]
+                .into_iter()
+                .flat_map(|alert| {
+                    [
+                        "old", "other", "mismatch", "relock", "switch", "missing", "cancel",
+                        "paired",
+                    ]
+                    .map(|case| (case, alert))
+                })
+            {
                 let (a, b) = UnixStream::pair().unwrap();
                 let (stop, receiver) = mpsc::channel();
                 let (ready, rx) = mpsc::channel();
@@ -637,7 +665,10 @@ mod tests {
                 peer.read_line(&mut line).unwrap();
                 let mut expected =
                     json!({"kind":"begin-lock-hint","phoneId":"A","service":"system",(tag):true});
-                if alert {
+                if alert == Reminder::File {
+                    expected["kind"] = json!("begin-file-lock-alert");
+                    expected["fileOnlyAlert"] = json!(true);
+                } else if alert == Reminder::Screen {
                     expected["kind"] = json!("begin-lock-hint-alert");
                     expected["screenOnlyAlert"] = json!(true);
                 }
@@ -651,7 +682,11 @@ mod tests {
                         Window::Build.ack(alert)
                     }
                 } else if case == "mismatch" {
-                    mode.ack(!alert)
+                    mode.ack(if alert == Reminder::Screen {
+                        Reminder::File
+                    } else {
+                        Reminder::Screen
+                    })
                 } else {
                     mode.ack(alert)
                 };
@@ -696,11 +731,42 @@ mod tests {
             .child(
                 button()
                     .on_press(move || {
-                        control.alert.set(true);
+                        control.alert.set(Reminder::Screen);
                         control.state.set(State::Sharing(899));
                     })
                     .child(text("reminder")),
             )
+    }
+
+    #[test]
+    fn file_only_choices_are_separate_from_screen_reminders_and_cancel_cleanly() {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                Fixture,
+            >()))
+            .unwrap();
+        let more = "打包时只需钥匙串锁定提醒";
+        let selected = "选择签名钥匙串并允许锁定时提醒一次";
+        let default = "默认钥匙串锁定时允许提醒一次";
+        let screen = "共享默认钥匙串状态并允许一次锁屏提醒";
+        app.wait_for("pair").unwrap();
+        assert!(!app.shows(more) && !app.shows(default));
+        app.press("pair").unwrap();
+        app.wait_for(more).unwrap();
+        assert!(!app.shows(selected) && !app.shows(default));
+        app.press("打包时也需要锁屏提醒").unwrap();
+        app.wait_for(screen).unwrap();
+        app.press(more).unwrap();
+        app.wait_for(selected).unwrap();
+        assert!(!app.shows(screen));
+        app.on_pick_paths(vec![]).unwrap();
+        app.press(selected).unwrap();
+        app.wait_for("已取消或连接已变更，未共享所选文件状态。")
+            .unwrap();
+        assert!(!app.shows("停止共享锁屏提示"));
+        app.press(default).unwrap();
+        app.wait_for("打包排查已到期或中断。请检查默认文件钥匙串、登录会话、服务版本和手机指纹。")
+            .unwrap();
     }
 
     #[test]

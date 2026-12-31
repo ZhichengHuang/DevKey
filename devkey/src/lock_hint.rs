@@ -6,7 +6,8 @@ use std::time::Duration;
 
 #[path = "../lock_window.rs"]
 mod lock_window;
-use lock_window::Window;
+use devkey_protocol::alerts::Trigger;
+use lock_window::{Reminder, Window};
 
 const FRESH: Duration = Duration::from_secs(5);
 
@@ -19,7 +20,7 @@ enum Alert {
 // Only present for the two opt-in file windows. A new lock carries no
 // event count, timestamp, path or stable file identifier.
 struct FileSample {
-    locked: bool,
+    locked_since: Option<Duration>,
     episode: String,
 }
 
@@ -29,6 +30,7 @@ struct Session {
     window: String,
     episode: String,
     alert: Alert,
+    trigger: Trigger,
     locked_since: Option<Duration>,
     owner: String,
     start: Duration,
@@ -72,8 +74,13 @@ impl Publisher {
                 && state["recoveryRequired"] == false,
             "service not ready"
         );
-        let alert = req["kind"] == "begin-lock-hint-alert";
-        if req["kind"] == "begin-lock-hint" || alert {
+        let alert = match req["kind"].as_str() {
+            Some("begin-lock-hint") => Some(Reminder::Quiet),
+            Some("begin-lock-hint-alert") => Some(Reminder::Screen),
+            Some("begin-file-lock-alert") => Some(Reminder::File),
+            _ => None,
+        };
+        if let Some(alert) = alert {
             let mode = match state["service"]
                 .as_str()
                 .and_then(devkey_protocol::pairing::system_service)
@@ -97,10 +104,17 @@ impl Publisher {
             .find(|window| req == &window.begin(mode, phone, alert)) else {
                 anyhow::bail!("cannot start lock hint")
             };
+            let trigger = match (alert, window) {
+                (Reminder::File, Window::Build) => Trigger::DefaultFile,
+                (Reminder::File, Window::Selected) => Trigger::SelectedFile,
+                (Reminder::File, _) => anyhow::bail!("missing file consent"),
+                _ => Trigger::Screen,
+            };
             self.0 = Some(Session {
+                trigger,
                 window: devkey::random(),
                 episode: devkey::random(),
-                alert: if alert {
+                alert: if alert != Reminder::Quiet {
                     Alert::Offered(devkey::random())
                 } else {
                     Alert::Off
@@ -134,13 +148,15 @@ impl Publisher {
             ensure!(req == &expected, "invalid lock hint");
             if let Some(locked) = file {
                 let sample = s.file.get_or_insert_with(|| FileSample {
-                    locked,
+                    locked_since: None,
                     episode: devkey::random(),
                 });
-                if locked && !sample.locked {
+                if !locked {
+                    sample.locked_since = None;
+                } else if sample.locked_since.is_none() {
                     sample.episode = devkey::random();
+                    sample.locked_since = Some(at);
                 }
-                sample.locked = locked;
             }
             // The desktop samples after the preceding acknowledgment. Bound
             // freshness by that earlier instant, including transport stalls.
@@ -163,7 +179,7 @@ impl Publisher {
     pub fn arm(
         &mut self,
         at: Duration,
-        verify: impl FnOnce(&str) -> Result<String>,
+        verify: impl FnOnce(Trigger, &str) -> Result<String>,
     ) -> Result<String> {
         self.expire(at);
         let Some(s) = self.0.as_mut() else {
@@ -176,7 +192,13 @@ impl Publisher {
             matches!(s.hint,Some((time,false)) if at-time<FRESH),
             "need fresh baseline"
         );
-        let enrollment = verify(challenge)?;
+        if s.trigger != Trigger::Screen {
+            ensure!(
+                s.file.as_ref().is_some_and(|f| f.locked_since.is_none()),
+                "need unlocked file baseline"
+            );
+        }
+        let enrollment = verify(s.trigger, challenge)?;
         s.alert = Alert::Armed(enrollment.clone());
         Ok(enrollment)
     }
@@ -184,10 +206,13 @@ impl Publisher {
     pub fn eligible(&mut self, at: Duration) -> Option<&str> {
         self.expire(at);
         let s = self.0.as_ref()?;
+        let since = match s.trigger {
+            Trigger::Screen => s.locked_since?,
+            Trigger::DefaultFile | Trigger::SelectedFile => s.file.as_ref()?.locked_since?,
+        };
         if let Alert::Armed(nonce) = &s.alert
-            && let Some((time, true)) = s.hint
-            && at - time < FRESH
-            && s.last - s.locked_since? >= Duration::from_secs(2)
+            && at - s.hint?.0 < FRESH
+            && s.last - since >= Duration::from_secs(2)
         {
             return Some(nonce);
         }
@@ -215,10 +240,14 @@ impl Publisher {
             && at - start < FRESH
         {
             if notices && inbox["alerts"]["until"].as_u64().is_some_and(|t| t > 0) {
+                let (offer, armed) = match s.trigger {
+                    Trigger::Screen => ("lockAlertChallenge", "lockAlertArmed"),
+                    _ => ("fileAlertChallenge", "fileAlertArmed"),
+                };
                 match &s.alert {
-                    Alert::Offered(challenge) => inbox["lockAlertChallenge"] = json!(challenge),
+                    Alert::Offered(challenge) => inbox[offer] = json!(challenge),
                     Alert::Armed(nonce) if inbox["alerts"]["nonce"] == nonce.as_str() => {
-                        inbox["lockAlertArmed"] = json!(true);
+                        inbox[armed] = json!(true);
                     }
                     _ => (),
                 }
@@ -231,7 +260,11 @@ impl Publisher {
                     Window::Build => "defaultFileLock",
                     _ => return,
                 };
-                inbox[key] = json!(if file.locked { "L" } else { "U" });
+                inbox[key] = json!(if file.locked_since.is_some() {
+                    "L"
+                } else {
+                    "U"
+                });
                 inbox["fileLockEpisode"] = json!(file.episode);
             }
             inbox["screenLockContinuity"] = json!({"window":s.window,"episode":s.episode});
@@ -244,12 +277,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn file_notice_needs_distinct_consent_and_continuous_file_lock() {
+        let state = json!({"phoneId":"A","service":"preview","phoneRevoked":false,"stopped":false,"recoveryRequired":false,
+            "alerts":{"until":1,"nonce":"reg"}});
+        let at = Duration::from_secs;
+        for (mode, trigger) in [
+            (Window::Build, Trigger::DefaultFile),
+            (Window::Selected, Trigger::SelectedFile),
+        ] {
+            let mut p = Publisher::default();
+            let begin = mode.begin("preview", "A", Reminder::File);
+            for bad in [
+                Window::Quarter.begin("preview", "A", Reminder::File),
+                Window::Hour.begin("preview", "A", Reminder::File),
+                {
+                    let mut v = begin.clone();
+                    v["screenOnlyAlert"] = json!(true);
+                    v
+                },
+                {
+                    let mut v = begin.clone();
+                    v["kind"] = json!("begin-lock-hint-alert");
+                    v
+                },
+                {
+                    let mut v = begin.clone();
+                    v.as_object_mut().unwrap().remove("fileOnlyAlert");
+                    v
+                },
+            ] {
+                assert!(p.accept("a", &bad, &state, at(0)).is_err());
+            }
+            assert_eq!(
+                p.accept("a", &begin, &state, at(0)).unwrap(),
+                mode.ack(Reminder::File)
+            );
+            let write = |p: &mut Publisher, t, screen, file| {
+                p.accept(
+                    "a",
+                    &json!({"kind":"lock-hint","locked":screen,(mode.file_field().unwrap()):file}),
+                    &state,
+                    at(t),
+                )
+                .unwrap();
+            };
+            write(&mut p, 0, false, true);
+            assert!(p.arm(at(0), |_, _| unreachable!()).is_err());
+            write(&mut p, 1, true, false);
+            assert!(p.arm(at(1), |_, _| unreachable!()).is_err());
+            write(&mut p, 2, false, false);
+            let mut view = state.clone();
+            p.attach(&mut view, at(2), false);
+            assert!(view.get("fileAlertChallenge").is_none());
+            p.attach(&mut view, at(2), true);
+            p.arm(at(2), |actual, id| {
+                assert_eq!(actual, trigger);
+                assert_eq!(id, view["fileAlertChallenge"]);
+                Ok("reg".into())
+            })
+            .unwrap();
+            write(&mut p, 3, false, true);
+            assert!(p.eligible(at(5)).is_none());
+            write(&mut p, 5, false, false);
+            write(&mut p, 6, true, true);
+            write(&mut p, 7, false, true);
+            assert!(p.eligible(at(7)).is_none());
+            write(&mut p, 8, false, true);
+            assert_eq!(p.eligible(at(8)), Some("reg"));
+            write(&mut p, 9, false, false);
+            assert!(p.eligible(at(9)).is_none());
+            write(&mut p, 10, true, true);
+            write(&mut p, 12, true, true);
+            assert_eq!(p.eligible(at(12)), Some("reg"));
+            assert!(p.eligible(at(15)).is_none());
+            assert!(p.eligible(at(17)).is_none());
+            assert!(
+                p.accept(
+                    "a",
+                    &json!({"kind":"lock-hint","locked":false,(mode.file_field().unwrap()):true}),
+                    &state,
+                    at(17)
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn quiet_selected_file_rejects_default_samples_paths_alerts_and_long_sessions() {
         let state = json!({"phoneId":"A","service":"preview","phoneRevoked":false,"stopped":false,"recoveryRequired":false,
             "alerts":{"until":1,"nonce":"reg"}});
         let at = Duration::from_secs;
         let mut p = Publisher::default();
-        let begin = Window::Selected.begin("preview", "A", false);
+        let begin = Window::Selected.begin("preview", "A", Reminder::Quiet);
         let frame = json!({"kind":"lock-hint","locked":false,"selectedFileLocked":false});
         let default = json!({"kind":"lock-hint","locked":false,"defaultFileLocked":false});
         for (key, value) in [
@@ -263,8 +383,13 @@ mod tests {
             assert!(p.accept("a", &bad, &state, at(0)).is_err());
         }
         for mode in [Window::Build, Window::Hour, Window::Quarter] {
-            p.accept("a", &mode.begin("preview", "A", false), &state, at(0))
-                .unwrap();
+            p.accept(
+                "a",
+                &mode.begin("preview", "A", Reminder::Quiet),
+                &state,
+                at(0),
+            )
+            .unwrap();
             assert!(p.accept("a", &frame, &state, at(0)).is_err());
             p.close("a");
         }
@@ -286,7 +411,7 @@ mod tests {
         for t in (0..900).step_by(2) {
             p.accept("a", &frame, &state, at(t)).unwrap();
         }
-        assert!(p.arm(at(899), |_| unreachable!()).is_err());
+        assert!(p.arm(at(899), |_, _| unreachable!()).is_err());
         let mut last = state.clone();
         p.attach(&mut last, at(899), true);
         assert_eq!(last["selectedFileLock"], "U");
@@ -302,7 +427,7 @@ mod tests {
             "alerts":{"until":1,"nonce":"reg"}});
         let at = Duration::from_secs;
         let mut p = Publisher::default();
-        let begin = Window::Build.begin("system", "A", false);
+        let begin = Window::Build.begin("system", "A", Reminder::Quiet);
         let ordinary = json!({"kind":"lock-hint","locked":false});
         let paired = json!({"kind":"lock-hint","locked":false,"defaultFileLocked":true});
         for (key, v) in [
@@ -316,8 +441,13 @@ mod tests {
             assert!(p.accept("a", &bad, &state, at(0)).is_err());
         }
         for mode in [Window::Quarter, Window::Hour] {
-            p.accept("a", &mode.begin("system", "A", false), &state, at(0))
-                .unwrap();
+            p.accept(
+                "a",
+                &mode.begin("system", "A", Reminder::Quiet),
+                &state,
+                at(0),
+            )
+            .unwrap();
             assert!(p.accept("a", &paired, &state, at(0)).is_err());
             p.accept("a", &ordinary, &state, at(0)).unwrap();
             let mut read = state.clone();
@@ -343,7 +473,7 @@ mod tests {
         for t in (0..900).step_by(2) {
             p.accept("a", &paired, &state, at(t)).unwrap();
         }
-        assert!(p.arm(at(899), |_| unreachable!()).is_err());
+        assert!(p.arm(at(899), |_, _| unreachable!()).is_err());
         let mut last = state.clone();
         p.attach(&mut last, at(899), true);
         assert_eq!(last["defaultFileLock"], "L");
@@ -373,7 +503,7 @@ mod tests {
             ),
         ] {
             let mut p = Publisher::default();
-            let begin = mode.begin("system", "A", true);
+            let begin = mode.begin("system", "A", Reminder::Screen);
             assert_eq!(
                 begin,
                 json!({"kind":"begin-lock-hint-alert","service":"system","phoneId":"A",(source):true,"screenOnlyAlert":true})
@@ -397,7 +527,7 @@ mod tests {
                 p.accept("a", &begin, &state, at(0)).unwrap(),
                 json!({"accepted":true,(source):true,"screenOnlyAlert":true})
             );
-            assert!(p.arm(at(0), |_| unreachable!()).is_err());
+            assert!(p.arm(at(0), |_, _| unreachable!()).is_err());
             assert!(
                 p.accept(
                     "a",
@@ -412,12 +542,12 @@ mod tests {
                 p.accept("a", &sample(true, true), &state, at(t)).unwrap();
                 assert!(p.eligible(at(t)).is_none());
             }
-            assert!(p.arm(at(2), |_| unreachable!()).is_err());
+            assert!(p.arm(at(2), |_, _| unreachable!()).is_err());
             p.accept("a", &sample(false, false), &state, at(4)).unwrap();
             let mut first = state.clone();
             p.attach(&mut first, at(4), true);
             let challenge = first["lockAlertChallenge"].as_str().unwrap();
-            p.arm(at(4), |value| {
+            p.arm(at(4), |_, value| {
                 assert_eq!(value, challenge);
                 Ok("reg".into())
             })
@@ -437,7 +567,7 @@ mod tests {
             p.accept("a", &sample(true, false), &state, at(12)).unwrap();
             assert_eq!(p.eligible(at(12)), Some("reg"));
             p.spend();
-            assert!(p.arm(at(12), |_| unreachable!()).is_err());
+            assert!(p.arm(at(12), |_, _| unreachable!()).is_err());
             for t in (14..900).step_by(2) {
                 p.accept("a", &sample(true, false), &state, at(t)).unwrap();
                 assert!(p.eligible(at(t)).is_none());
@@ -515,7 +645,7 @@ mod tests {
                     )
                     .is_err()
                 );
-                p.arm(at(t), |id| {
+                p.arm(at(t), |_, id| {
                     assert_eq!(Some(id), challenge.as_deref());
                     Ok("reg".into())
                 })
@@ -535,7 +665,7 @@ mod tests {
         let mut last = state.clone();
         p.attach(&mut last, at(3609), true);
         assert_eq!(last["screenLockHint"], "absent");
-        assert!(p.arm(at(3609), |_| unreachable!()).is_err());
+        assert!(p.arm(at(3609), |_, _| unreachable!()).is_err());
         assert!(p.accept("a", &sample(true), &state, at(3610)).is_err());
         let mut expired = state.clone();
         p.attach(&mut expired, at(3610), true);
@@ -551,7 +681,7 @@ mod tests {
         let at = Duration::from_secs;
         for mode in [Window::Build, Window::Selected] {
             let mut p = Publisher::default();
-            let begin = mode.begin("preview", "A", false);
+            let begin = mode.begin("preview", "A", Reminder::Quiet);
             let read = |p: &mut Publisher, t| {
                 let mut v = state.clone();
                 p.attach(&mut v, at(t), true);
@@ -599,7 +729,7 @@ mod tests {
             assert!(read(&mut p, 14).get(key).is_none());
             p.accept(
                 "a",
-                &Window::Quarter.begin("preview", "A", false),
+                &Window::Quarter.begin("preview", "A", Reminder::Quiet),
                 &state,
                 at(15),
             )
@@ -681,11 +811,11 @@ mod tests {
             )
             .unwrap();
         };
-        assert!(p.arm(at(0), |_| unreachable!()).is_err());
+        assert!(p.arm(at(0), |_, _| unreachable!()).is_err());
         sample(&mut p, 3, false);
-        assert!(p.arm(at(5), |_| unreachable!()).is_err());
+        assert!(p.arm(at(5), |_, _| unreachable!()).is_err());
         sample(&mut p, 5, false);
-        p.arm(at(5), |_| Ok("enrollment".into())).unwrap();
+        p.arm(at(5), |_, _| Ok("enrollment".into())).unwrap();
         sample(&mut p, 6, true);
         assert_eq!(p.eligible(at(8)), None); // elapsed time alone is insufficient
         sample(&mut p, 8, false);
