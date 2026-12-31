@@ -5,6 +5,13 @@ const SITE: &str = "https://accounts.example.org";
 const START: &str = "汇总 Mac 与云端";
 
 fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetwork>, Server)> {
+    login(Some(multi), fault)
+}
+
+fn login(
+    paired: Option<bool>,
+    fault: &'static str,
+) -> Result<(Headless, Arc<StubNetwork>, Server)> {
     let (mac, first) = mock_mac(MAC, 7, None, Duration::ZERO, (1, Duration::ZERO))?;
     let (_, second) = mock_mac(
         overview::OTHER,
@@ -202,13 +209,15 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
             StubRoute::Handler(handler.clone()),
         ));
     }
-    let root = if multi {
-        nsh_engine::Root::of::<overview::MultiMac>()
-    } else {
-        nsh_engine::Root::of::<WaitingApp>()
+    let root = match paired {
+        Some(true) => nsh_engine::Root::of::<overview::MultiMac>(),
+        Some(false) => nsh_engine::Root::of::<WaitingApp>(),
+        None => nsh_engine::Root::of::<FirstRun>(),
     };
     let (mut app, network) = start_screen(root, routes)?;
-    app.press("连接设置").unwrap();
+    if paired.is_some() {
+        app.press("连接设置").unwrap();
+    }
     assert!(!app.shows(START));
     app.press("独立部署账号设置").unwrap();
     app.type_text(
@@ -219,8 +228,10 @@ fn signed_in(multi: bool, fault: &'static str) -> Result<(Headless, Arc<StubNetw
     app.press("登录已有账号").unwrap();
     app.wait_for("刷新会话").unwrap();
     assert!(!app.shows(START));
-    app.press("收起账号设置").unwrap();
-    app.wait_for(START).unwrap();
+    if paired.is_some() {
+        app.press("收起账号设置").unwrap();
+        app.wait_for(START).unwrap();
+    }
     assert_eq!(network.requests().len(), 1);
     Ok((app, network, mac))
 }
@@ -410,7 +421,7 @@ fn changed_cloud_entries_never_fall_back_to_the_queue_head() -> Result<()> {
         let (mut app, network) = listed(fault)?;
         app.wait_for(&second(false)).unwrap();
         app.press(&second(false)).unwrap();
-        app.wait_for("无法核实所选申请，可能已变化或失效。请重新汇总。")
+        app.wait_for("无法核实所选申请，可能已变化或失效。请重新查看待审申请。")
             .unwrap();
         assert!(!app.shows("拒绝申请"));
         assert_eq!(network.requests().len(), 6);
@@ -436,7 +447,7 @@ fn untrusted_cloud_pages_cannot_enable_detail_or_decision() -> Result<()> {
         if fault == "page-delay" {
             app.fast_forward(Duration::from_secs(10)).unwrap()
         }
-        app.wait_for("未能核实列表，申请可能已变化。请重新汇总。")
+        app.wait_for("未能核实列表，申请可能已变化。请重新查看待审申请。")
             .unwrap();
         assert!(!app.shows(&second(false)) && !app.shows("拒绝申请"));
         assert!(
@@ -594,7 +605,7 @@ fn invalid_page_transitions_discard_both_pages_without_fallback() -> Result<()> 
         if fault == "turn-delay" {
             app.fast_forward(Duration::from_secs(10)).unwrap()
         }
-        app.wait_for("未能核实列表，申请可能已变化。请重新汇总。")
+        app.wait_for("未能核实列表，申请可能已变化。请重新查看待审申请。")
             .unwrap();
         assert!(!app.shows(&second(false)) && !app.shows(PREVIOUS_PAGE) && !app.shows(NEXT_PAGE));
         assert!(!app.screen().texts().iter().any(|s| s.contains(&id(47))));
@@ -648,5 +659,151 @@ fn combined_shortcut_clears_cloud_list_and_only_refreshes_selected_mac() -> Resu
     assert_eq!(network.requests().len(), reads + 1);
     assert_eq!(mac.lock().unwrap().1.len(), 2);
     assert!(!app.shows("拒绝"));
+    Ok(())
+}
+
+const INBOX: &str = "查看本站待审收件箱";
+const CLOSE: &str = "关闭本站收件箱";
+
+#[test]
+fn standalone_inbox_paginates_without_mac_and_requires_a_confirmed_decision() -> Result<()> {
+    for fault in ["turn-catalog", "turn-paid"] {
+        let paid = fault == "turn-paid";
+        let (mut app, network, _) = login(None, fault)?;
+        app.press(INBOX).unwrap();
+        app.wait_for(LIST).unwrap();
+        assert_eq!(network.requests().len(), 3);
+        assert!(!app.shows(START) && !app.shows("刷新会话"));
+        app.press(if paid { PAID } else { LIST }).unwrap();
+        app.wait_for(NEXT_PAGE).unwrap();
+        app.press(NEXT_PAGE).unwrap();
+        app.wait_for(&second(paid)).unwrap();
+        assert_eq!(network.requests().len(), 5);
+        assert!(!app.shows("拒绝申请"));
+        let canary = |a: &Headless| {
+            a.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("PRIVATE-CANARY"))
+        };
+        assert!(!canary(&app));
+        app.press(&second(paid)).unwrap();
+        app.wait_for("拒绝申请").unwrap();
+        assert_eq!(canary(&app), paid);
+        assert!(!app.shows(CLOSE));
+        let (action, confirm, result) = if paid {
+            ("拒绝申请", "确认签名拒绝", "已拒绝计费生成。")
+        } else {
+            (
+                "已核对，批准读取",
+                "确认签名批准",
+                "已批准模型列表读取，领取和使用结果请在发起端核对。",
+            )
+        };
+        app.press(action).unwrap();
+        app.wait_for(confirm).unwrap();
+        assert_eq!(network.requests().len(), 6);
+        app.press(confirm).unwrap();
+        app.wait_for(result).unwrap();
+        assert_eq!(network.requests().len(), 7);
+        assert!(network.requests().iter().all(|r| r.url.starts_with(SITE)));
+        assert!(!canary(&app));
+    }
+    Ok(())
+}
+
+#[test]
+fn standalone_inbox_never_reads_paired_macs_or_opens_changed_entries() -> Result<()> {
+    let (mut app, network, _) = signed_in(true, "detail-ticket")?;
+    app.press("独立部署账号设置").unwrap();
+    app.press(INBOX).unwrap();
+    app.wait_for(LIST).unwrap();
+    app.press(LIST).unwrap();
+    app.wait_for(&second(false)).unwrap();
+    app.press(&second(false)).unwrap();
+    app.wait_for("无法核实所选申请，可能已变化或失效。请重新查看待审申请。")
+        .unwrap();
+    assert!(!app.shows("拒绝申请"));
+    assert_eq!(network.requests().len(), 5);
+    assert!(network.requests().iter().all(|r| r.url.starts_with(SITE)));
+    Ok(())
+}
+
+#[test]
+fn standalone_inbox_discards_late_reads_after_close_background_or_expiry() -> Result<()> {
+    use nsh_core::platform::{Network, NetworkKind};
+    for interrupt in [
+        "close",
+        "background",
+        "offline",
+        "constrained",
+        "collapse",
+        "page",
+        "short",
+        "ttl",
+    ] {
+        let fault = match interrupt {
+            "page" => "page-delay",
+            "short" => "short",
+            "ttl" => "replay",
+            _ => "delay",
+        };
+        let (mut app, network, _) = login(None, fault)?;
+        app.press(INBOX).unwrap();
+        let rows = matches!(interrupt, "page" | "short" | "ttl");
+        if rows {
+            app.wait_for(LIST).unwrap();
+            if interrupt == "ttl" {
+                app.wait_for(&format!(
+                    "text:{SITE}\n模型列表待审批 100+ 条\n计费生成待核对 未核实"
+                ))
+                .unwrap();
+                assert!(!app.shows(PAID));
+            }
+            app.press(LIST).unwrap();
+            if interrupt == "page" {
+                app.wait_for("正在读取申请编号…").unwrap();
+            } else {
+                app.wait_for(&second(false)).unwrap();
+            }
+        } else {
+            app.wait_for("正在查询云端 · 模型列表待审批").unwrap();
+        }
+        match interrupt {
+            "background" => background_and_return(&mut app),
+            "offline" | "constrained" => {
+                app.set_environment("unavailable", |env| {
+                    env.network = if interrupt == "offline" {
+                        Network::new(NetworkKind::None)
+                    } else {
+                        Network::new(NetworkKind::Cellular).constrained(true)
+                    }
+                })
+                .unwrap();
+                app.set_environment("back", |env| env.network = Network::new(NetworkKind::Wifi))
+                    .unwrap();
+            }
+            "collapse" => app.press("收起账号设置").unwrap(),
+            "short" | "ttl" => {
+                app.fast_forward(Duration::from_secs(if interrupt == "short" {
+                    20
+                } else {
+                    60
+                }))
+                .unwrap();
+                app.wait_for("收件箱已过期，请关闭后重新查看。").unwrap();
+                assert!(!app.shows(LIST) && !app.shows(&second(false)));
+                app.press(CLOSE).unwrap();
+            }
+            _ => app.press(CLOSE).unwrap(),
+        }
+        app.fast_forward(Duration::from_secs(10)).unwrap();
+        if interrupt == "collapse" {
+            app.press("独立部署账号设置").unwrap();
+        }
+        app.wait_for(INBOX).unwrap();
+        assert!(!app.shows(CLOSE) && !app.shows(LIST) && !app.shows(&second(false)));
+        assert_eq!(network.requests().len(), if rows { 4 } else { 2 });
+    }
     Ok(())
 }

@@ -534,6 +534,9 @@ PYTHON
       tests::reader::paste::stale_paste_cannot_display_a_similar_request \
       tests::reader::foreground_background_clears_controls_until_explicit_refresh \
       tests::reader::foreground_background_keeps_sent_decision_and_revocation_available \
+      tests::reader::combined::standalone_inbox_paginates_without_mac_and_requires_a_confirmed_decision \
+      tests::reader::combined::standalone_inbox_never_reads_paired_macs_or_opens_changed_entries \
+      tests::reader::combined::standalone_inbox_discards_late_reads_after_close_background_or_expiry \
       tests::reader::combined::paging_both_queues_reloads_reversed_boundaries_and_reviews_the_exact_later_ticket \
       tests::reader::combined::invalid_page_transitions_discard_both_pages_without_fallback \
       tests::reader::combined::paging_never_extends_the_original_snapshot_or_restarts_after_interruption \

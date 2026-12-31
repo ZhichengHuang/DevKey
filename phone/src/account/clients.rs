@@ -162,7 +162,7 @@ async fn manage(s: &Session, prior: Option<&Screen>, q: Request, scope: Scope) -
 }
 
 impl Panel {
-    pub(super) fn can_open_clients(self) -> bool {
+    pub(super) fn idle_for_browsing(self) -> bool {
         self.clients.with(Option::is_none)
             && self.invitation.with(Option::is_none)
             && self.grant.with(Option::is_none)
@@ -190,7 +190,7 @@ impl Panel {
         let prior = self.clients.get();
         let epoch = self.epoch.get();
         let (step, scope) = match (action, prior.as_ref()) {
-            (Action::Clients(scope), None) if self.can_open_clients() => (Step::First, scope),
+            (Action::Clients(scope), None) if self.idle_for_browsing() => (Step::First, scope),
             (Action::Client(step, e), Some(view)) if epoch == e => (step, view.reply.scope),
             _ => return,
         };

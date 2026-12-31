@@ -27,7 +27,7 @@ fn choice(label: &'static str, press: impl Fn() + 'static) -> impl IntoElement {
 
 impl Panel {
     pub(crate) fn receive_link(self, link: AccountLink) {
-        if self.site_draft.with(Option::is_some) {
+        if self.inbox_open() || self.site_draft.with(Option::is_some) {
             return;
         }
         match link {

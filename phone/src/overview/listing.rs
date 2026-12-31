@@ -4,10 +4,77 @@ use super::*;
 use devkey_cloud::grants::summary::{Entry, PAGE_SIZE, Position, Window};
 use nsh_core::time::Instant;
 
+// A cloud-only view neither loads nor authenticates against the Mac book.
+// The existing combined view must still validate its exact original book.
+#[derive(Clone, Copy)]
+pub(crate) enum Host {
+    Combined(Overview, Signal<bool>),
+    Account(account::Panel),
+}
+
+impl Host {
+    fn panel(self) -> account::Panel {
+        match self {
+            Self::Combined(overview, _) => overview.account,
+            Self::Account(panel) => panel,
+        }
+    }
+    fn current(self, original: Option<&Book>) -> bool {
+        match (self, original) {
+            (Self::Combined(overview, accounts), Some(original)) => {
+                !accounts.get()
+                    && overview.combined.get()
+                    && !overview.running.get()
+                    && overview.book.with(|book| book == original)
+                    && Book::load().is_ok_and(|book| &book == original)
+            }
+            (Self::Account(panel), None) => panel.inbox_open(),
+            _ => false,
+        }
+    }
+    fn clear(self) {
+        match self {
+            Self::Combined(overview, _) => overview.clear(),
+            Self::Account(panel) => panel.close_inbox(),
+        }
+    }
+}
+
+pub(crate) async fn counts(
+    reader: &account::Reader,
+    expires: Instant,
+    message: Signal<String>,
+    current: impl Fn() -> bool,
+) -> Result<(String, Vec<Queue>)> {
+    let mut lines = vec![reader.site()?];
+    let mut available = Vec::new();
+    for (queue, label) in [
+        (Queue::Catalog, "模型列表待审批"),
+        (Queue::Paid, "计费生成待核对"),
+    ] {
+        ensure!(current() && now() < expires);
+        message.set(format!("正在查询云端 · {label}"));
+        let until = (now() + PER_SITE).min(expires);
+        let reply = wait::bounded(reader.read(queue), until).await;
+        ensure!(current() && now() < expires);
+        let reply = reply.filter(|_| now() < until);
+        if matches!(reply, Some(Ok(1..))) {
+            available.push(queue);
+        }
+        let value = match reply {
+            Some(Ok(LIMIT)) => format!("{LIMIT}+ 条"),
+            Some(Ok(count)) => format!("{count} 条"),
+            _ => "未核实".into(),
+        };
+        lines.push(format!("{label} {value}"));
+    }
+    Ok((lines.join("\n"), available))
+}
+
 #[derive(Clone, PartialEq)]
 struct Binding {
     reader: account::Reader,
-    original: Book,
+    original: Option<Book>,
     expires: Instant,
     queues: Vec<Queue>,
 }
@@ -48,7 +115,8 @@ impl Links {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Listing {
+pub(crate) struct Listing {
+    owner: Owner,
     binding: Signal<Option<Binding>>,
     rows: Signal<Vec<(Queue, Entry)>>,
     links: Signal<Option<Links>>,
@@ -58,8 +126,9 @@ pub(super) struct Listing {
 }
 
 impl Listing {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
+            owner: Owner::current(),
             binding: signal(None),
             rows: signal(vec![]),
             links: signal(None),
@@ -68,10 +137,10 @@ impl Listing {
             task: stored(None),
         }
     }
-    pub(super) fn bind(
+    pub(crate) fn bind(
         self,
         reader: account::Reader,
-        original: Book,
+        original: Option<Book>,
         expires: Instant,
         queues: Vec<Queue>,
     ) {
@@ -91,7 +160,7 @@ impl Listing {
         self.rows.set(vec![]);
         self.note.set(String::new());
     }
-    pub(super) fn reset(self) {
+    pub(crate) fn reset(self) {
         self.close();
         self.binding.set(None);
     }
@@ -99,37 +168,35 @@ impl Listing {
         self.binding
             .with(|b| b.as_ref().is_some_and(|b| b.queues.contains(&queue)))
     }
-    fn checked(self, overview: Overview, queue: Queue) -> Option<Binding> {
+    fn checked(self, host: Host, queue: Queue) -> Option<Binding> {
         self.binding.get().filter(|b| {
             b.queues.contains(&queue)
                 && now() < b.expires
-                && b.reader.current(overview.account)
-                && overview.combined.get()
-                && !overview.running.get()
+                && b.reader.current(host.panel())
                 && wait::interruption().is_none()
-                && overview.book.with(|book| book == &b.original)
-                && Book::load().is_ok_and(|book| book == b.original)
+                && host.current(b.original.as_ref())
         })
     }
-    fn load(self, overview: Overview, queue: Queue, position: Position) {
+    fn load(self, host: Host, queue: Queue, position: Position) {
         if self.pending.get() {
             return;
         }
-        let Some(binding) = self.checked(overview, queue) else {
-            overview.clear();
+        let Some(binding) = self.checked(host, queue) else {
+            host.clear();
             return;
         };
         self.close();
         self.pending.set(true);
         self.note.set("正在读取申请编号…".into());
         let until = (now() + PER_SITE).min(binding.expires);
-        let task = overview.owner.run(|| {
+        let task = self.owner.run(|| {
             spawn(async move {
                 let result = wait::bounded(binding.reader.list(queue, position), until).await;
-                if self.checked(overview, queue).as_ref() != Some(&binding) {
+                if self.checked(host, queue).as_ref() != Some(&binding) {
                     self.pending.set(false);
                     self.rows.set(vec![]);
-                    self.note.set("连接或会话已变化，请重新汇总。".into());
+                    self.note
+                        .set("连接或会话已变化，请重新查看待审申请。".into());
                     return;
                 }
                 self.pending.set(false);
@@ -144,31 +211,32 @@ impl Listing {
                         .set(entries.into_iter().map(|entry| (queue, entry)).collect());
                 } else {
                     self.note
-                        .set("未能核实列表，申请可能已变化。请重新汇总。".into());
+                        .set("未能核实列表，申请可能已变化。请重新查看待审申请。".into());
                 }
             })
         });
         self.task.replace(Some(task));
     }
-    fn open(self, overview: Overview, accounts: Signal<bool>, i: usize, row: &(Queue, Entry)) {
-        if self.pending.get() || accounts.get() || !self.rows.with(|rows| rows.get(i) == Some(row))
-        {
+    fn open(self, host: Host, i: usize, row: &(Queue, Entry)) {
+        if self.pending.get() || !self.rows.with(|rows| rows.get(i) == Some(row)) {
             return;
         }
-        let Some(binding) = self.checked(overview, row.0) else {
-            overview.clear();
+        let Some(binding) = self.checked(host, row.0) else {
+            host.clear();
             return;
         };
         if !row.1.current(crate::now()) {
             self.close();
-            self.note.set("所选申请已过期，请重新汇总。".into());
+            self.note.set("所选申请已过期，请重新查看待审申请。".into());
             return;
         }
-        overview.clear();
-        accounts.set(true);
-        binding.reader.open(overview.account, row.0, row.1.clone());
+        host.clear();
+        if let Host::Combined(_, accounts) = host {
+            accounts.set(true);
+        }
+        binding.reader.open(host.panel(), row.0, row.1.clone());
     }
-    pub(super) fn view(self, overview: Overview, accounts: Signal<bool>) -> impl IntoElement {
+    pub(crate) fn view(self, host: Host) -> impl IntoElement {
         let mut panel = view().gap_2();
         for (queue, label) in [
             (Queue::Catalog, "列出模型列表申请"),
@@ -181,7 +249,7 @@ impl Listing {
                         .p_3()
                         .rounded(px(10.))
                         .bg(move || theme().background)
-                        .on_press(move || self.load(overview, queue, Position::First {}))
+                        .on_press(move || self.load(host, queue, Position::First {}))
                         .child(text(label))
                 },
             ));
@@ -218,7 +286,7 @@ impl Listing {
                         .bg(move || theme().background)
                         .on_press(move || {
                             if let Some(row) = &row {
-                                self.open(overview, accounts, i, row)
+                                self.open(host, i, row)
                             }
                         })
                         .child(text(label))
@@ -249,7 +317,7 @@ impl Listing {
                             if let Some((queue, ref position)) = shown
                                 && target() == shown
                             {
-                                self.load(overview, queue, position.clone());
+                                self.load(host, queue, position.clone());
                             }
                         })
                         .child(text(label))

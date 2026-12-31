@@ -1,6 +1,6 @@
 //! One user-initiated pass over previously verified Mac connections.
 //! A summary never becomes an approval target or a saved inbox.
-mod listing;
+pub(crate) mod listing;
 mod screens;
 mod shortcuts;
 use super::{Book, Inbox, account, sites::Site, wait};
@@ -246,31 +246,13 @@ impl Overview {
             self.rows.update(|rows| rows.push((site.clone(), summary)));
         }
         if let Some(reader) = reader.as_ref() {
-            let mut lines = vec![reader.site()?];
-            let mut available = Vec::new();
-            for (queue, label) in [
-                (Queue::Catalog, "模型列表待审批"),
-                (Queue::Paid, "计费生成待核对"),
-            ] {
-                ensure!(self.current(&original, Some(reader)) && now() < expires);
-                self.message.set(format!("正在查询云端 · {label}"));
-                let until = (now() + PER_SITE).min(expires);
-                let reply = wait::bounded(reader.read(queue), until).await;
-                ensure!(self.current(&original, Some(reader)) && now() < expires);
-                let reply = reply.filter(|_| now() < until);
-                if matches!(reply, Some(Ok(1..))) {
-                    available.push(queue);
-                }
-                let value = match reply {
-                    Some(Ok(LIMIT)) => format!("{LIMIT}+ 条"),
-                    Some(Ok(count)) => format!("{count} 条"),
-                    _ => "未核实".into(),
-                };
-                lines.push(format!("{label} {value}"));
-            }
+            let (summary, available) = listing::counts(reader, expires, self.message, || {
+                self.current(&original, Some(reader))
+            })
+            .await?;
             self.listing
-                .bind(reader.clone(), original.clone(), expires, available);
-            self.cloud.set(lines.join("\n"));
+                .bind(reader.clone(), Some(original.clone()), expires, available);
+            self.cloud.set(summary);
         }
         let mac = if checked == 0 {
             "未取得可统计的申请，请逐项核对连接".into()
@@ -406,7 +388,7 @@ impl Overview {
                     )
                     .text_color(move || theme().muted_foreground),
                 )
-                .child(self.listing.view(self, accounts))
+                .child(self.listing.view(listing::Host::Combined(self, accounts)))
         };
         when(
             move || self.has_mac.get(),

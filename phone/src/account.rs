@@ -2,6 +2,7 @@
 //! available to the Mac approval bridge or its pairing UI.
 mod clients;
 mod grants;
+mod inbox;
 mod invitations;
 mod manage;
 mod readiness;
@@ -192,6 +193,7 @@ pub(super) struct Panel {
     domain: Signal<String>,
     site_draft: Signal<Option<site_link::Draft>>,
     current: Signal<Option<Rc<Session>>>,
+    inbox: inbox::Inbox,
     busy: Signal<bool>,
     readiness: Signal<Option<String>>,
     cooldown: Signal<Option<Cooldown>>,
@@ -216,6 +218,7 @@ impl Panel {
             domain: signal(String::new()),
             site_draft: signal(None),
             current: signal(None),
+            inbox: inbox::Inbox::new(),
             busy: signal(false),
             readiness: signal(None),
             cooldown: signal(None),
@@ -233,6 +236,11 @@ impl Panel {
             epoch: signal(0),
             info: signal("账号独立于 Mac 审批。请只登录你信任的站点。".into()),
         };
+        effect(move || {
+            if crate::wait::interruption().is_some() {
+                untracked(move || panel.close_inbox());
+            }
+        });
         effect(move || {
             if lifecycle() == nsh_core::platform::Lifecycle::Background {
                 untracked(move || {
@@ -328,7 +336,7 @@ impl Panel {
         });
     }
     fn perform(self, action: Action) {
-        if self.busy.get() || self.site_draft.with(Option::is_some) {
+        if self.busy.get() || self.site_draft.with(Option::is_some) || self.inbox_open() {
             return;
         }
         if matches!(action, Action::Clients(_) | Action::Client(..)) {
@@ -505,10 +513,16 @@ impl Panel {
             .child(
                 when(
                     move || self.current.with(Option::is_some),
-                    move || when(move || self.clients.with(Option::is_some),move || self.client_card()).otherwise(move || {
+                    move || when(move || self.inbox_open(),move || self.inbox_card()).otherwise(move ||
+                    when(move || self.clients.with(Option::is_some),move || self.client_card()).otherwise(move || {
                         view()
                             .gap_2()
-                            .child(control("刷新会话", Action::Refresh))
+                            .child(view().flex_row().flex_wrap().gap_2()
+                                .child(control("刷新会话", Action::Refresh))
+                                .child(when(
+                                    move || self.idle_for_browsing() && self.queue_reader().is_some(),
+                                    move || self.inbox_button(),
+                                )))
                             .child(when(move||self.grant.with(Option::is_some),move||self.grant_card()))
                             .child(when(move||self.invitation.with(Option::is_some),move||self.invitation_card()))
                             .child(when(move||self.last_review.with(Option::is_some),move||{
@@ -561,8 +575,8 @@ impl Panel {
                             .child(when(move|| self.can_browse_receipts(),move|| self.receipts_panel()))
                             .child(when(move||self.show_saved(),move||self.saved_panel()))
                             .child(when(move||self.invitation.with(Option::is_none),move||control("邀请新客户端",Action::Invitations)))
-                            .child(when(move||self.can_open_clients(),move||control("管理本站云端客户端", Action::Clients(clients::Scope::Registration))))
-                            .child(when(move||self.can_open_clients(),move||control("管理设备计费许可", Action::Clients(clients::Scope::PaidText))))
+                            .child(when(move||self.idle_for_browsing(),move||control("管理本站云端客户端", Action::Clients(clients::Scope::Registration))))
+                            .child(when(move||self.idle_for_browsing(),move||control("管理设备计费许可", Action::Clients(clients::Scope::PaidText))))
                             .child(control("查看其他会话", Action::Review))
                             .child(when(
                                 move || self.inventory.with(Option::is_some),
@@ -578,7 +592,7 @@ impl Panel {
                             ))
                             .child(control("退出登录", Action::Logout))
                             .child(control("退出所有会话", Action::LogoutAll))
-                    }),
+                    })),
                 )
                 .otherwise(move || {
                     when(move || self.site_draft.with(Option::is_some), move || self.site_card())

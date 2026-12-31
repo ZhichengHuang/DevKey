@@ -401,7 +401,7 @@ impl Panel {
                 ),
                 Err(_) if matches!(source, Source::Row(_)) => self
                     .info
-                    .set("无法核实所选申请，可能已变化或失效。请重新汇总。".into()),
+                    .set("无法核实所选申请，可能已变化或失效。请重新查看待审申请。".into()),
                 Err(_) if matches!(source, Source::Finance(..)) => self
                     .info
                     .set("无法核实费用，请核对成员已确认、所有者身份、编号和指纹。".into()),
@@ -740,6 +740,7 @@ impl Panel {
     }
 
     fn close_review(self) {
+        self.close_inbox();
         self.handoff.set(None);
         if self.clients.with(Option::is_some) {
             self.clients.set(None);
